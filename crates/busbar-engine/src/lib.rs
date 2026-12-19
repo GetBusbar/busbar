@@ -8,8 +8,8 @@
 /// Emits each method as written, one line each (plain accessors and builders kept on one line); busbar-admin uses it too.
 #[macro_export]
 macro_rules! impl_one {
-    ($($(#[$m:meta])* $vis:vis fn $f:ident $(<$($g:tt)*>)? ($($args:tt)*) $(-> $r:ty)? $body:block)*) => {
-        $($(#[$m])* $vis fn $f $(<$($g)*>)? ($($args)*) $(-> $r)? $body)*
+    ($($(#[$m:meta])* $vis:vis fn $f:ident ($($args:tt)*) $(-> $r:ty)? $body:block)*) => {
+        $($(#[$m])* $vis fn $f ($($args)*) $(-> $r)? $body)*
     };
 }
 

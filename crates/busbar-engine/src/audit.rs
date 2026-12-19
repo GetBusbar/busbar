@@ -30,7 +30,7 @@ mod restart;
 
 pub use amend::{hook_fields, Unconfirmed};
 pub(crate) use journal::AUDIT_STORE_INSTANCE;
-pub use journal::{audit_position, audit_position_for, has_live_peers_sync, AdminRow};
+pub use journal::{audit_position, audit_position_for, has_live_peers_sync, AdminRow, StreamPage};
 pub(crate) use money::bucket_id;
 pub use prices::{Amended, Correction};
 
@@ -1150,17 +1150,19 @@ impl Ledger {
                 let start = bounds(limit.per, now).map_or(0, |(s, _)| s);
                 let (bucket, rkey) = (bucket_of(g, limit), reserve_key(g, limit));
                 let over = match limit.metric {
-                    Metric::Concurrent => state.inflight.get(&concurrent_key(g, limit)).copied().unwrap_or(0) >= limit.amount,
-                    Metric::Requests => win_get(&state.admitted, &bucket, start) + use_sum(&state, &bucket, start, false, &requests_of) >= limit.amount,
-                    Metric::Budget if limit.unit.is_some() => over_cap(use_sum(&state, &bucket, start, true, &|c, n| units_in(&sums, c, n, limit.word())), win_get(&state.reserved, &rkey, start), estimate_of(limit.word()), limit.amount * MICROS),
+                    Metric::Concurrent => { let ck = concurrent_key(g, limit); !hold.held.contains(&ck) && state.inflight.get(&ck).copied().unwrap_or(0) >= limit.amount }
+                    Metric::Requests => !hold.admitted.iter().any(|(k, s)| k == &bucket && *s == start) && win_get(&state.admitted, &bucket, start) + use_sum(&state, &bucket, start, false, &requests_of) >= limit.amount,
+                    Metric::Budget if limit.unit.is_some() => !hold.reserved.iter().any(|(k, s, _)| k == &rkey && *s == start) && over_cap(use_sum(&state, &bucket, start, true, &|c, n| units_in(&sums, c, n, limit.word())), win_get(&state.reserved, &rkey, start), estimate_of(limit.word()), limit.amount * MICROS),
                     Metric::Budget if money => {
-                        if let Err((_, why)) = self.check_prices_ok() { return fail(Metric::Budget, format!("cannot establish monetary budget spend: {why}"), true); }
-                        let empty = prices::Book::default();
-                        let spent = match try_use_sum_priced(&state, &bucket, start, true, book.as_deref().map(Arc::as_ref).unwrap_or(&empty), staged.as_deref().map_or(&[], Vec::as_slice), cards.as_deref().map_or(&[], Vec::as_slice)) {
-                            Ok(v) => v,
-                            Err((_, why)) => return fail(Metric::Budget, format!("cannot establish monetary budget spend: {why}"), false),
-                        };
-                        over_cap(spent, win_get(&state.reserved, &rkey, start), fee_est, limit.amount * NANOS_PER_MINOR)
+                        if hold.reserved.iter().any(|(k, s, _)| k == &rkey && *s == start) { false } else {
+                            if let Err((_, why)) = self.check_prices_ok() { return fail(Metric::Budget, format!("cannot establish monetary budget spend: {why}"), true); }
+                            let empty = prices::Book::default();
+                            let spent = match try_use_sum_priced(&state, &bucket, start, true, book.as_deref().map(Arc::as_ref).unwrap_or(&empty), staged.as_deref().map_or(&[], Vec::as_slice), cards.as_deref().map_or(&[], Vec::as_slice)) {
+                                Ok(v) => v,
+                                Err((_, why)) => return fail(Metric::Budget, format!("cannot establish monetary budget spend: {why}"), false),
+                            };
+                            over_cap(spent, win_get(&state.reserved, &rkey, start), fee_est, limit.amount * NANOS_PER_MINOR)
+                        }
                     }
                     Metric::Tokens | Metric::Unit => use_sum(&state, &bucket, start, true, &|c, n| units_in(&sums, c, n, limit.word())) >= limit.amount * MICROS,
                     Metric::Budget => false,

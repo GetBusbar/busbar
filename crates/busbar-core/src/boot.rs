@@ -533,6 +533,50 @@ pub(crate) fn validate(built_in: &[Linked], argv: &Argv, hooks: crate::Migration
     }
 }
 
+/// Runs every side-effect-free subsystem check shared by `busbar --check` and `POST /config/validate` (`M26`).
+fn check_subsystems(
+    images: &[Image],
+    planes: &[(&Image, busbar_config::Plane)],
+    settled: &busbar_config::Settled,
+) -> (Vec<String>, Vec<String>) {
+    let (mut refusals, mut reach) = (Vec::new(), Vec::new());
+    let mut checked = |done: Result<Vec<String>, Refusal>| match done {
+        Ok(lines) => reach.extend(lines),
+        Err(refusal) => refusals.push(refusal.to_string()),
+    };
+    let mut transports: Vec<&str> = Vec::new();
+    for (slot, _) in settled.listeners() {
+        match carriers::supplier(images, slot) {
+            Ok(image) if transports.contains(&image.alias.as_ref()) => {}
+            Ok(image) => { transports.push(image.alias.as_ref()); checked(Transport::check(image, slot)); }
+            Err(_) => {}
+        }
+    }
+    checked(busbar_engine::store::check(images, settled));
+    let chains = settled_chains(images, settled);
+    for members in [&chains.data, &chains.admin] {
+        checked(busbar_engine::Chain::check(images, members, &settled.unset, &provider_accept(settled)));
+    }
+    refusals.extend(busbar_engine::secrets::SecretCustody::check(images, settled));
+    refusals.extend(busbar_engine::hooks::HookRuntime::check(images, settled));
+    refusals.extend(busbar_engine::export::ExportHub::check(images, settled));
+    for (image, plane) in planes {
+        if !is_written(settled, plane) { continue; }
+        let accept = Accept(settled.accept(&[plane.term.as_str()]));
+        let public_url_path = image.declared().public_url_path;
+        let bag = settled.bag_with_public_url(plane, public_url_path.as_deref());
+        let bag = match busbar_engine::secrets::SecretCustody::bind_check(image, &bag) {
+            Ok(b) => b,
+            Err(r) => { refusals.push(section_invalid(&plane.term, &r.text)); continue; }
+        };
+        match Plane::check(image, instance(plane), bag.as_bytes(), accept) {
+            Ok(lines) => reach.extend(lines),
+            Err(r) => refusals.push(section_invalid(&plane.term, &r.text)),
+        }
+    }
+    (refusals, reach)
+}
+
 fn validate_inner(
     built_in: &[Linked],
     argv: &Argv,
@@ -575,56 +619,8 @@ fn validate_inner(
         }
     }
     let plugins = preflight.map_err(|why| Refusal::new(PLUGIN_PREFLIGHT, why))?;
-    let mut reach = Vec::new();
-    let mut checked = |done: Result<Vec<String>, Refusal>| match done {
-        Ok(lines) => reach.extend(lines),
-        Err(refusal) => refusals.push(refusal.to_string()),
-    };
-    let mut transports: Vec<&str> = Vec::new();
-    for (slot, _) in settled.listeners() {
-        match carriers::supplier(&images, slot) {
-            Ok(image) if transports.contains(&image.alias.as_ref()) => {}
-            Ok(image) => {
-                transports.push(image.alias.as_ref());
-                checked(Transport::check(image, slot));
-            }
-            Err(_) => {}
-        }
-    }
-    checked(busbar_engine::store::check(&images, &settled));
-    let chains = settled_chains(&images, &settled);
-    for members in [&chains.data, &chains.admin] {
-        checked(busbar_engine::Chain::check(
-            &images,
-            members,
-            &settled.unset,
-            &provider_accept(&settled),
-        ));
-    }
-    refusals.extend(busbar_engine::secrets::SecretCustody::check(
-        &images, &settled,
-    ));
-    refusals.extend(busbar_engine::hooks::HookRuntime::check(&images, &settled));
-    refusals.extend(busbar_engine::export::ExportHub::check(&images, &settled));
-    for (image, plane) in &planes {
-        if !is_written(&settled, plane) {
-            continue;
-        }
-        let accept = Accept(settled.accept(&[plane.term.as_str()]));
-        let public_url_path = image.declared().public_url_path;
-        let bag = settled.bag_with_public_url(plane, public_url_path.as_deref());
-        let bag = match busbar_engine::secrets::SecretCustody::bind_check(image, &bag) {
-            Ok(b) => b,
-            Err(r) => {
-                refusals.push(section_invalid(&plane.term, &r.text));
-                continue;
-            }
-        };
-        match Plane::check(image, instance(plane), bag.as_bytes(), accept) {
-            Ok(lines) => reach.extend(lines),
-            Err(r) => refusals.push(section_invalid(&plane.term, &r.text)),
-        }
-    }
+    let (sub_refusals, reach) = check_subsystems(&images, &planes, &settled);
+    refusals.extend(sub_refusals);
     if !refusals.is_empty() {
         return Err(Refused::Config(refusals));
     }
@@ -1229,17 +1225,20 @@ fn boot_with(
         }
     }));
     // Verify external disk stability BEFORE authorized migration write-back (H1 + H18 + H21 + H22).
-    if !booted_from_overlay && !argv.config_only && config_path.is_file() {
-        let unchanged = if settled.upgraded { std::fs::read_to_string(&config_path).ok().as_deref() == Some(disk_read.as_str()) } else { busbar_config::load_as(&config_path, argv.providers.as_deref(), false).is_ok_and(|re| re.source.0 == disk_boot_source && re.providers_source.0 == settled.providers_source.0) };
+    if !booted_from_overlay && !settled.upgraded && !argv.config_only && config_path.is_file() {
+        let unchanged = busbar_config::load_as(&config_path, argv.providers.as_deref(), false).is_ok_and(|re| re.source.0 == disk_boot_source && re.providers_source.0 == settled.providers_source.0);
         if !unchanged { return Err(boot_fatal("config.yaml or providers.yaml changed on disk during boot; retry").into()); }
     }
-    let (wrote_plan, mut wrote_store) = ((hooks.write_back)(&config_path, argv.config_only, &disk_read)?, false);
+    let (wrote_plan, mut wrote_store) = ((hooks.write_back)(&config_path, argv.config_only, &disk_read)?, None);
     if wrote_plan { for line in &settled.migration { log("WARN", line); } }
     let same_store_anchor = hop_guards.is_empty() && (!booted_from_overlay || busbar_config::load::same_section(&disk_boot_source, &settled.source.0, "store"));
-    if !argv.config_only && same_store_anchor { if let Some(bag) = store.as_ref().and_then(|s| s.store().settled_config()) { wrote_store = busbar_config::stamp::write_back_store_settings(&config_path, bag)?; } }
-    if (wrote_plan || wrote_store) && !booted_from_overlay && !argv.config_only && config_path.is_file() {
+    if !argv.config_only && same_store_anchor { if let Some(bag) = store.as_ref().and_then(|s| s.store().settled_config()) { wrote_store = busbar_config::stamp::write_back_store_settings(&config_path, bag, (!booted_from_overlay).then_some(disk_boot_source.as_str()))?; } }
+    if (wrote_plan || wrote_store.is_some()) && !booted_from_overlay && !argv.config_only && config_path.is_file() {
         let post = busbar_config::load_as(&config_path, argv.providers.as_deref(), false).map_err(|r| boot_fatal(format!("config.yaml unreadable after migration: {r}")))?;
-        let ok_delta = post.providers_source.0 == settled.providers_source.0 && busbar_config::load::same_except_store_settings(&disk_boot_source, &post.source.0) && (wrote_store || busbar_config::load::same_section(&disk_boot_source, &post.source.0, "store"));
+        let ok_delta = post.providers_source.0 == settled.providers_source.0 && match wrote_store.as_deref() {
+            Some(written) => std::fs::read_to_string(&config_path).ok().as_deref() == Some(written),
+            None => busbar_config::load::same_tree(&disk_boot_source, &post.source.0),
+        };
         if !ok_delta { return Err(boot_fatal("config.yaml changed concurrently during migration write-back; retry").into()); }
         disk_boot_source.clone_from(&post.source.0); settled.source = post.source; settled.providers_source = post.providers_source;
     }
@@ -1280,19 +1279,23 @@ fn boot_with(
         let re = busbar_config::load_as(&config_path, argv.providers.as_deref(), false).map_err(|r| boot_fatal(format!("config.yaml changed during boot: {r}")))?;
         if re.source.0 != disk_boot_source || re.providers_source.0 != settled.providers_source.0 { return Err(boot_fatal("config.yaml or providers.yaml changed on disk during boot; retry").into()); }
     }
-    let staged_tx = if !hop_guards.is_empty() { store.as_ref().map(busbar_admin::begin_store_transition).transpose().map_err(boot_fatal)? } else { None };
+    let mut staged_tx = if !hop_guards.is_empty() { store.as_ref().map(busbar_admin::begin_store_transition).transpose().map_err(boot_fatal)? } else { None };
+    let tx_guard = staged_tx.as_ref().map(|tx| tx.payload.clone());
     let has_peers = store.as_ref().is_some_and(|s| busbar_engine::audit::has_live_peers_sync(s).unwrap_or(true));
     let allow_digest_replace = if !hop_guards.is_empty() && expected_overlay_cfg.is_none() { expected_boot_gen.is_none() && !has_peers } else { (booted_from_overlay && hop_guards.is_empty()) || expected_boot_gen.is_none() || !has_peers };
-    let eff_prov = live_overlay_providers.unwrap_or_else(|| settled.providers_source.0.clone());
+    let disk_boot_prov = settled.providers_source.0.clone();
+    let eff_prov = live_overlay_providers.unwrap_or_else(|| disk_boot_prov.clone());
     let root_for_verify = live_overlay_root.as_deref().unwrap_or("{}").to_owned();
+    let mut boot_reg: busbar_admin::BootRegistration = (None, None);
     let admin_res: Result<Option<Arc<busbar_admin::Admin>>, busbar_errors::Refusal> = if admin_listeners.is_empty() {
         if node.store().is_some() {
             let guard = (!argv.config_only).then_some((expected_overlay_cfg.as_deref(), expected_boot_gen.as_deref()));
-            busbar_admin::recover_groups_with(&node, &settled.source.0, &eff_prov, &root_for_verify, guard, allow_digest_replace, argv.config_only).map_err(boot_fatal).map(|()| None)
+            busbar_admin::recover_groups_with(&node, &settled.source.0, &eff_prov, &root_for_verify, guard, tx_guard.as_deref(), allow_digest_replace, argv.config_only).map_err(boot_fatal).map(|reg| { boot_reg = reg; None })
         } else { Ok(None) }
     } else {
-        let boot_ctx = (!argv.config_only).then_some(busbar_admin::BootOverlayContext { disk_boot_source: disk_boot_source.clone(), effective_providers: Some(eff_prov.clone()), root_settings_json: live_overlay_root, expected_overlay_cfg, expected_boot_gen, allow_digest_replace });
+        let boot_ctx = (!argv.config_only).then_some(busbar_admin::BootOverlayContext { disk_boot_source: disk_boot_source.clone(), disk_boot_providers: Some(disk_boot_prov), effective_providers: Some(eff_prov.clone()), root_settings_json: live_overlay_root, expected_overlay_cfg, expected_boot_gen, transition_guard: tx_guard, allow_digest_replace });
         busbar_admin::Admin::try_new_boot(Arc::clone(&node), admin_chain, &settled, release, argv.config_only, boot_ctx).map_err(boot_fatal).map(|a| {
+            boot_reg = a.take_boot_registration();
             let admin = a.with_images(&images).with_retired_header(build.retired_header).issuing(issuer).exporting(Arc::clone(&exports)).reloading(config_path, argv.providers.clone());
             let admin = match opened.first() {
                 Some((_, transport)) => {
@@ -1301,13 +1304,18 @@ fn boot_with(
                 }
                 None => admin,
             };
-            let (val_images, val_specs, val_words) = (Arc::clone(&images), specs.clone(), words.clone());
+            let val_images = Arc::clone(&images);
             let admin = admin.validating(move |cand| {
+                let (val_planes, val_words) = declared(&val_images);
+                let val_specs: Vec<busbar_config::Plane> = val_planes.iter().map(|(_, p)| p.clone()).collect();
                 let mut errs = cand.refusals.clone();
                 errs.extend(cand.unset.iter().map(|u| format!("config.yaml: unset environment variable: {u}")));
                 errs.extend(judge_config(&val_images, cand, &val_specs, &val_words));
                 errs.extend(busbar_admin::issuer::judge(cand));
+                errs.extend(busbar_engine::snapshot::judge_styled(&val_images, cand));
                 if let Err(why) = busbar_engine::tokens::Signer::configured(cand) { errs.push(why); }
+                let (sub_errs, _) = check_subsystems(&val_images, &val_planes, cand);
+                errs.extend(sub_errs);
                 if let Err(r) = busbar_engine::Snapshot::check(cand) { errs.push(r.to_string()); }
                 errs
             });
@@ -1316,11 +1324,21 @@ fn boot_with(
             Some(admin)
         })
     };
-    let admin = match admin_res { Ok(a) => a, Err(e) => { if let (Some(s), Some(tx)) = (store.as_ref(), staged_tx.as_ref()) { busbar_admin::abort_store_transition(s, tx); } return Err(e.into()); } };
-    if let Err(e) = verify_hop_guards(&hop_guards, &disk_boot_source) { if let (Some(s), Some(tx)) = (store.as_ref(), staged_tx.as_ref()) { busbar_admin::abort_store_transition(s, tx); } return Err(e.into()); }
-    if let (Some(s), Some(tx)) = (store.as_ref(), staged_tx.as_ref()) { busbar_admin::commit_store_transition(s, tx).map_err(boot_fatal)?; }
+    let cleanup_boot = |store: &Option<Arc<busbar_engine::store::CoreStore>>, claim: &mut Option<String>, tx: &Option<busbar_admin::TransitionState>| {
+        if let (Some(s), Some(tok)) = (store.as_ref(), claim.take()) { busbar_admin::release_boot_claim(s, &tok); }
+        if let (Some(s), Some(tx)) = (store.as_ref(), tx.as_ref()) { if let Err(aw) = busbar_admin::abort_store_transition(s, tx) { log("ERROR", &format!("failed to abort store transition: {aw}")); } }
+    };
+    let (mut boot_claim, staged_bytes) = boot_reg;
+    if let Some(ref mut tx) = staged_tx { tx.record_staged(staged_bytes); }
+    let admin = match admin_res { Ok(a) => a, Err(e) => { cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(e.into()); } };
+    if let Err(e) = verify_hop_guards(&hop_guards, &disk_boot_source) { cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(e.into()); }
+    if let (Some(s), Some(tx)) = (store.as_ref(), staged_tx.as_ref()) { if let Err(e) = busbar_admin::commit_store_transition(s, tx) { cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(boot_fatal(e).into()); } }
     // Start notary after group recovery so initial money cold_read hydrates all persisted group budget windows.
-    let notary = busbar_engine::audit::Ledger::notarize(&node, settled.seal_every(), at_rest_key)?;
+    let notary = match busbar_engine::audit::Ledger::notarize(&node, settled.seal_every(), at_rest_key) {
+        Ok(n) => n,
+        Err(e) => { if let (Some(s), Some(tok)) = (store.as_ref(), boot_claim.take()) { busbar_admin::release_boot_claim(s, &tok); } return Err(e.into()); }
+    };
+    if let (Some(s), Some(tok)) = (store.as_ref(), boot_claim.take()) { busbar_admin::release_boot_claim(s, &tok); }
     if !argv.config_only { if let Some(s) = store.as_ref() { busbar_admin::verify_boot_digest(s, &settled.source.0, &eff_prov, &root_for_verify).map_err(boot_fatal)?; } }
     let (mut running, mut admin_running) = (None, None);
     let mut exit_code = if argv.stdio {
