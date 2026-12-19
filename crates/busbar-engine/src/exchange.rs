@@ -182,13 +182,29 @@ pub(crate) async fn run<R: Respond>(
         (&mut hold, &mut handed_off, since),
     )
     .await;
-    if handed_off { return; }
-    if served.is_ok() && client.error.is_none() { let _ = drain_output_gate(serving, serving.snapshot.term.as_str(), &mut client).await; }
-    if served.is_ok() && client.error.is_none() { let _ = admit_run_usage(serving, &mut client); }
-    if served.is_ok() && client.error.is_none() { client.settle().await; } else { client.writes.clear(); client.pending_runs.clear(); }
+    if handed_off {
+        return;
+    }
     if served.is_ok() && client.error.is_none() {
-        if let Err(why) = client.emit_pending_end() { client.error = Some(why); }
-        if client.error.is_none() { client.record_flush(); let _ = client.flush().await; }
+        let _ = drain_output_gate(serving, serving.snapshot.term.as_str(), &mut client).await;
+    }
+    if served.is_ok() && client.error.is_none() {
+        let _ = admit_run_usage(serving, &mut client);
+    }
+    if served.is_ok() && client.error.is_none() {
+        client.settle().await;
+    } else {
+        client.writes.clear();
+        client.pending_runs.clear();
+    }
+    if served.is_ok() && client.error.is_none() {
+        if let Err(why) = client.emit_pending_end() {
+            client.error = Some(why);
+        }
+        if client.error.is_none() {
+            client.record_flush();
+            let _ = client.flush().await;
+        }
     }
     let failed = served.err().or(client.error.take());
     let core_failed = |client: &mut ToClient<'_, R>| {
@@ -204,7 +220,9 @@ pub(crate) async fn run<R: Respond>(
         warn(&format!("exchange failed: {why}"));
         if client.began {
             client.out.cut();
-            if client.unit.end == End::Completed { client.unit.end = End::Failed; }
+            if client.unit.end == End::Completed {
+                client.unit.end = End::Failed;
+            }
         } else if client.billing_unavailable {
             answer_core(client.out, 503, crate::pipeline::UNAVAILABLE, &[]);
             client.unit.status = 503;
@@ -250,7 +268,11 @@ pub(crate) async fn run<R: Respond>(
             h.refund();
         }
     }
-    meter.ledger.seal_with_slots(unit, std::mem::take(&mut client.extra_plane_slots.1).saturating_add(std::mem::take(&mut client.extra_plane_slots.2)));
+    meter.ledger.seal_with_slots(
+        unit,
+        std::mem::take(&mut client.extra_plane_slots.1)
+            .saturating_add(std::mem::take(&mut client.extra_plane_slots.2)),
+    );
     drop(hold);
 }
 
@@ -442,7 +464,9 @@ impl SessionAsks {
             client.pending_runs.clear();
             return Err(why);
         }
-        if !client.pending_runs.is_empty() && (!client.writes.is_empty() || !self.signals.is_empty()) {
+        if !client.pending_runs.is_empty()
+            && (!client.writes.is_empty() || !self.signals.is_empty())
+        {
             admit_run_usage(serving, client)?;
         }
         client.settle().await;
@@ -581,8 +605,16 @@ async fn exchange<'m, R: Respond>(
         return deny(serving, &req, &request.body, client);
     }
     if is_line && hold_slot.is_none() && meter.group.is_some() {
-        match meter.ledger.admit_with_slots(meter.group, client.unit.named.as_deref(), route.money, client.extra_plane_slots.1 + client.extra_plane_slots.2) {
-            Ok(mut hold) => { client.extra_plane_slots.1 += hold.take_plane_reserved(); *hold_slot = Some(hold); }
+        match meter.ledger.admit_with_slots(
+            meter.group,
+            client.unit.named.as_deref(),
+            route.money,
+            client.extra_plane_slots.1 + client.extra_plane_slots.2,
+        ) {
+            Ok(mut hold) => {
+                client.extra_plane_slots.1 += hold.take_plane_reserved();
+                *hold_slot = Some(hold);
+            }
             Err(over) => return refuse_limit(serving, &req, &request.body, client, &over),
         }
     }
@@ -711,8 +743,16 @@ async fn exchange<'m, R: Respond>(
             return deny(serving, &req, &request.body, client);
         }
         if hold_slot.is_none() {
-            match meter.ledger.admit_with_slots(meter.group, client.unit.named.as_deref(), route.money, client.extra_plane_slots.1 + client.extra_plane_slots.2) {
-                Ok(mut hold) => { client.extra_plane_slots.1 += hold.take_plane_reserved(); *hold_slot = Some(hold); }
+            match meter.ledger.admit_with_slots(
+                meter.group,
+                client.unit.named.as_deref(),
+                route.money,
+                client.extra_plane_slots.1 + client.extra_plane_slots.2,
+            ) {
+                Ok(mut hold) => {
+                    client.extra_plane_slots.1 += hold.take_plane_reserved();
+                    *hold_slot = Some(hold);
+                }
                 Err(over) => {
                     refuse_exhausted((plane, &mut session, &mut buf, client), &over);
                     drop(session);
@@ -770,7 +810,9 @@ async fn exchange<'m, R: Respond>(
             {
                 return Ok(());
             }
-            if let Some(why) = client.error.clone() { return Err(why); }
+            if let Some(why) = client.error.clone() {
+                return Err(why);
+            }
             admit_run_usage(serving, client)?;
             client.settle().await;
             fire_signals(serving, &mut asks.sess.signals, client.subject);
@@ -783,7 +825,10 @@ async fn exchange<'m, R: Respond>(
                     .take()
                     .map(|h| h.into_owned(std::sync::Arc::clone(&ledger_arc)));
                 if let Some(h) = owned_hold.as_mut() {
-                    h.add_plane_slots(std::mem::take(&mut client.extra_plane_slots.1), std::mem::take(&mut client.extra_plane_slots.2));
+                    h.add_plane_slots(
+                        std::mem::take(&mut client.extra_plane_slots.1),
+                        std::mem::take(&mut client.extra_plane_slots.2),
+                    );
                 }
                 let unit = std::mem::take(&mut client.unit);
                 crate::rendezvous::spawn_held_call(crate::rendezvous::HeldCall {
@@ -859,10 +904,22 @@ async fn exchange<'m, R: Respond>(
             },
             None => None,
         };
-        if drain_output_gate(serving, serving.snapshot.term.as_str(), client).await.is_some() { return Ok(()); }
-        if let Some(why) = client.error.clone() { return Err(why); }
+        if drain_output_gate(serving, serving.snapshot.term.as_str(), client)
+            .await
+            .is_some()
+        {
+            return Ok(());
+        }
+        if let Some(why) = client.error.clone() {
+            return Err(why);
+        }
         let response_open = !client.ended;
-        if !response_open { admit_run_usage(serving, client)?; client.settle().await; fire_signals(serving, &mut asks.sess.signals, client.subject); client.emit_pending_end()?; }
+        if !response_open {
+            admit_run_usage(serving, client)?;
+            client.settle().await;
+            fire_signals(serving, &mut asks.sess.signals, client.subject);
+            client.emit_pending_end()?;
+        }
         client.record_flush();
         let _ = client.flush().await;
         if let Some(line) = meter.line {
@@ -929,7 +986,11 @@ async fn exchange<'m, R: Respond>(
                         Plane::piece(&mut session, &mut buf, p::FROM_CORE, p::P_CLIENT_GONE, &[])
                     {
                         absorb(plane, Call::Piece(p::FROM_CORE), &ans, &mut asks, client)?;
-                        if !client.pending_runs.is_empty() && (!client.writes.is_empty() || !asks.sess.signals.is_empty()) { admit_run_usage(serving, client)?; }
+                        if !client.pending_runs.is_empty()
+                            && (!client.writes.is_empty() || !asks.sess.signals.is_empty())
+                        {
+                            admit_run_usage(serving, client)?;
+                        }
                         client.settle().await;
                         fire_signals(serving, &mut asks.sess.signals, client.subject);
                     }
@@ -953,18 +1014,28 @@ async fn exchange<'m, R: Respond>(
     walked?;
     if let Some(why) = client.error.clone() {
         if !had_err && !client.billing_unavailable && why.contains("plane audit") {
-            if let Some(l) = client.extra_plane_slots.0 { l.record_plane_audit_overflow(1); }
+            if let Some(l) = client.extra_plane_slots.0 {
+                l.record_plane_audit_overflow(1);
+            }
         }
         return Err(why);
     }
-    if drain_output_gate(serving, serving.snapshot.term.as_str(), client).await.is_some() { return Ok(()); }
-    if let Some(why) = client.error.clone() { return Err(why); }
+    if drain_output_gate(serving, serving.snapshot.term.as_str(), client)
+        .await
+        .is_some()
+    {
+        return Ok(());
+    }
+    if let Some(why) = client.error.clone() {
+        return Err(why);
+    }
     admit_run_usage(serving, client)?;
     client.settle().await;
     fire_signals(serving, &mut asks.sess.signals, client.subject);
     Ok(())
 }
 
+impl_one! {
 /// Atomically admits and meters every staged `RunUsage` batch before effects or response completion (`E_END`).
 fn admit_run_usage<R: Respond>(serving: &Serving, client: &mut ToClient<'_, R>) -> Result<(), String> {
     let Some(ledger) = client.extra_plane_slots.0 else { client.pending_runs.clear(); return Ok(()); };
@@ -994,6 +1065,7 @@ fn refuse_exhausted<R: Respond>((plane, session, buf, client): (&Plane, &mut Ses
         answer_core(client.out, status, &body, &extra);
         (client.unit.status, client.unit.body_bytes, client.began, client.ended) = (status, body.len() as u64, true, true);
     }
+}
 }
 
 /// Drains buffered `STAGE_OUTPUT` hook chunks for any response path (upstream HTTP, channels, SSE, stdio, DETACH,
@@ -1141,8 +1213,18 @@ async fn drain_asks<'m, R: Respond>(
                     let admitted = if !granted {
                         Err("caller is not granted access to channel member".to_owned())
                     } else if hold_slot.is_none() {
-                        meter.ledger.admit_with_slots(meter.group, client.unit.named.as_deref(), route.money, client.extra_plane_slots.1 + client.extra_plane_slots.2)
-                            .map(|mut h| { client.extra_plane_slots.1 += h.take_plane_reserved(); *hold_slot = Some(h); })
+                        meter
+                            .ledger
+                            .admit_with_slots(
+                                meter.group,
+                                client.unit.named.as_deref(),
+                                route.money,
+                                client.extra_plane_slots.1 + client.extra_plane_slots.2,
+                            )
+                            .map(|mut h| {
+                                client.extra_plane_slots.1 += h.take_plane_reserved();
+                                *hold_slot = Some(h);
+                            })
                             .map_err(|over| over.text)
                     } else {
                         Ok(())
@@ -1320,7 +1402,9 @@ async fn run_forward<'m, R: Respond>(
                     match hold.admit_member_set(meter.group, set, route.money) {
                         Ok(()) => Some(Ok(None)),
                         Err(over) => {
-                            if let Some(mut h) = hold_slot.take() { h.refund(); }
+                            if let Some(mut h) = hold_slot.take() {
+                                h.refund();
+                            }
                             Some(Err(over))
                         }
                     }
@@ -1328,7 +1412,17 @@ async fn run_forward<'m, R: Respond>(
                     Some(Ok(None))
                 }
             } else {
-                Some(meter.ledger.admit_with_slots(meter.group, client.unit.named.as_deref(), route.money, client.extra_plane_slots.1 + client.extra_plane_slots.2).map(Some))
+                Some(
+                    meter
+                        .ledger
+                        .admit_with_slots(
+                            meter.group,
+                            client.unit.named.as_deref(),
+                            route.money,
+                            client.extra_plane_slots.1 + client.extra_plane_slots.2,
+                        )
+                        .map(Some),
+                )
             };
             match admitted {
                 None => {}
@@ -1453,7 +1547,11 @@ async fn answers<R: Respond>(
     client: &mut ToClient<'_, R>,
     meter: Meter<'_>,
 ) -> Result<Vec<(u32, Vec<u8>)>, String> {
-    if !client.pending_runs.is_empty() && (!client.writes.is_empty() || !asks.sess.signals.is_empty()) { admit_run_usage(serving, client)?; }
+    if !client.pending_runs.is_empty()
+        && (!client.writes.is_empty() || !asks.sess.signals.is_empty())
+    {
+        admit_run_usage(serving, client)?;
+    }
     client.settle().await;
     fire_signals(serving, &mut asks.sess.signals, client.subject);
     let mut pieces = drain_core_pieces(
@@ -1933,7 +2031,9 @@ fn absorb<R: Respond>(
     });
     client.finish_answer(walked.is_ok());
     walked?;
-    if let Some(why) = client.error.clone() { return Err(why); }
+    if let Some(why) = client.error.clone() {
+        return Err(why);
+    }
     Ok(())
 }
 
@@ -2383,7 +2483,8 @@ async fn walk_members<R: Respond>(
                 continue;
             }
             let target = (attempt_no, if sight { p::TGT_SIGHT } else { 0 });
-            let attempt_started = Instant::now(); serving.enter_lane(at);
+            let attempt_started = Instant::now();
+            serving.enter_lane(at);
             let answered = Cell::new(client.began);
             let meta = AttemptMeta {
                 answered: &answered,
@@ -2407,7 +2508,11 @@ async fn walk_members<R: Respond>(
                 Walk::Member(_) => attempt.await,
                 Walk::Set(_) => before_head(left(), &answered, attempt).await,
             };
-            client.standing = standing; serving.record_lane_latency(at, u64::try_from(attempt_started.elapsed().as_micros()).unwrap_or(u64::MAX));
+            client.standing = standing;
+            serving.record_lane_latency(
+                at,
+                u64::try_from(attempt_started.elapsed().as_micros()).unwrap_or(u64::MAX),
+            );
             match outcome {
                 Ok(Tried::Truncated) if client.unit.end != End::CallerGone => {
                     serving.leave_lane_with(at, false, breaker);
@@ -3163,14 +3268,32 @@ async fn exchanges<R: Respond>(
                                 is_msg,
                             )
                             .await;
-                            if client.error.is_none() { let _ = apply_ups(serving, (&mut *session, &mut *buf, member), client, &mut relay.ups, &mut ch_ctx).await; }
+                            if client.error.is_none() {
+                                let _ = apply_ups(
+                                    serving,
+                                    (&mut *session, &mut *buf, member),
+                                    client,
+                                    &mut relay.ups,
+                                    &mut ch_ctx,
+                                )
+                                .await;
+                            }
                             up.close(t::CR_NORMAL).await;
                             return Ok(Tried::Served {
                                 status: cur_status(&relay),
                             });
                         }
                         Step::Client(Msg::Draining) => {
-                            if client.error.is_none() { let _ = apply_ups(serving, (&mut *session, &mut *buf, member), client, &mut relay.ups, &mut ch_ctx).await; }
+                            if client.error.is_none() {
+                                let _ = apply_ups(
+                                    serving,
+                                    (&mut *session, &mut *buf, member),
+                                    client,
+                                    &mut relay.ups,
+                                    &mut ch_ctx,
+                                )
+                                .await;
+                            }
                             let end = (p::END_DRAINING, t::CR_DRAIN);
                             end_upgraded(
                                 (plane, session, buf),
@@ -3765,16 +3888,32 @@ impl_one! {
 }
 
 /// The upstream exchanges a plane's `upstream`, `channel` or `probe` answer states, routing non-upstream records (billing, audit, writes) through `client`.
-fn requests<R: Respond>(plane: &Plane, call: Call, answer: &Answer<'_>, client: &mut ToClient<'_, R>) -> Result<Ups, String> {
-    let mut ups = Ups { out: vec![UpEx::default()], open: true, ..Ups::default() };
+fn requests<R: Respond>(
+    plane: &Plane,
+    call: Call,
+    answer: &Answer<'_>,
+    client: &mut ToClient<'_, R>,
+) -> Result<Ups, String> {
+    let mut ups = Ups {
+        out: vec![UpEx::default()],
+        open: true,
+        ..Ups::default()
+    };
     let walked = walk(plane, call, answer, &mut |item| {
-        if !ups.take(&item) { client.take(item); }
+        if !ups.take(&item) {
+            client.take(item);
+        }
         ups.open = true;
     });
     client.finish_answer(walked.is_ok());
     walked?;
-    if let Some(why) = client.error.clone() { client.writes.clear(); client.pending_runs.clear(); return Err(why); }
-    ups.out.retain(|ex| ex.method.is_some() || ex.path.is_some());
+    if let Some(why) = client.error.clone() {
+        client.writes.clear();
+        client.pending_runs.clear();
+        return Err(why);
+    }
+    ups.out
+        .retain(|ex| ex.method.is_some() || ex.path.is_some());
     Ok(ups)
 }
 
@@ -4309,7 +4448,11 @@ impl<'a> Relay<'a> {
             });
             client.finish_answer(walked.is_ok());
             walked?;
-            if let Some(why) = client.error.clone() { client.writes.clear(); client.pending_runs.clear(); return Err(why); }
+            if let Some(why) = client.error.clone() {
+                client.writes.clear();
+                client.pending_runs.clear();
+                return Err(why);
+            }
             ex = 0;
             if let Some(worked) = answer_works(self.serving, client, &mut works)? {
                 (from, flags, bytes) = (p::FROM_CORE, p::P_WORK, Cow::Owned(worked));
@@ -4667,7 +4810,10 @@ impl<R: Respond> ToClient<'_, R> {
     /// Applies the queued STOREs and DELETEs in order (through the store when one is open); the keys of those not
     /// applied are told to the plane at its next answer (P_STORE_FAILED).
     async fn settle(&mut self) {
-        if self.error.is_some() { self.writes.clear(); return; }
+        if self.error.is_some() {
+            self.writes.clear();
+            return;
+        }
         let (records, caller) = (self.records, self.caller());
         let caller = caller.as_ref();
         for write in std::mem::take(&mut self.writes) {
@@ -4704,8 +4850,17 @@ impl<R: Respond> ToClient<'_, R> {
 
     fn take(&mut self, item: PlaneOut<'_>) {
         match item {
-            PlaneOut::RunUsage(ru) => { self.staged_run = Some(ru.run.to_owned()); return; }
-            PlaneOut::Ledger { thing, total_micros } => { stage_usage(&mut self.staged_usage, thing, total_micros); return; }
+            PlaneOut::RunUsage(ru) => {
+                self.staged_run = Some(ru.run.to_owned());
+                return;
+            }
+            PlaneOut::Ledger {
+                thing,
+                total_micros,
+            } => {
+                stage_usage(&mut self.staged_usage, thing, total_micros);
+                return;
+            }
             _ if self.error.is_some() => return,
             _ => {}
         }
@@ -4846,11 +5001,7 @@ impl<R: Respond> ToClient<'_, R> {
                 } else {
                     "unread:unreadable"
                 };
-                self.push_plane_audit(
-                    p::AUDIT_DEGRADED,
-                    "plane-usage-unread".into(),
-                    res.into(),
-                )
+                self.push_plane_audit(p::AUDIT_DEGRADED, "plane-usage-unread".into(), res.into())
             }
             PlaneOut::Audit {
                 verdict,
@@ -4888,7 +5039,7 @@ impl<R: Respond> ToClient<'_, R> {
     }
 
     impl_one! {
-        fn finish_answer(&mut self, ok: bool) { let usage = std::mem::take(&mut self.staged_usage); let run = self.staged_run.take(); if !ok { return; } if let Some(run_ref) = run { let mut rc = Vec::new(); for (c, m) in usage { if matches!(c.as_str(), "per_request" | "per_session") { self.unit.ledger(&c, m); } else if m > 0 { rc.push((c, m)); } } if self.error.is_none() { if self.extra_plane_slots.0.is_some_and(crate::audit::Ledger::money_unavailable) { self.billing_unavailable = true; self.error = Some("money billing durability unavailable".to_owned()); } else { self.pending_runs.push((run_ref, rc)); } } } else { for (c, m) in usage { if self.error.is_none() || matches!(c.as_str(), "per_request" | "per_session") { self.unit.ledger(&c, m); } } } }
+        fn finish_answer(&mut self, ok: bool) { let usage = std::mem::take(&mut self.staged_usage); let run = self.staged_run.take(); if !ok { return; } else if let Some(run_ref) = run { let mut rc = Vec::new(); for (c, m) in usage { if matches!(c.as_str(), "per_request" | "per_session") { self.unit.ledger(&c, m); } else if m > 0 { rc.push((c, m)); } } if self.error.is_none() { if self.extra_plane_slots.0.is_some_and(crate::audit::Ledger::money_unavailable) { self.billing_unavailable = true; self.error = Some("money billing durability unavailable".to_owned()); } else { self.pending_runs.push((run_ref, rc)); } } } else { for (c, m) in usage { if self.error.is_none() || matches!(c.as_str(), "per_request" | "per_session") { self.unit.ledger(&c, m); } } } }
         fn has_response(&self) -> bool { self.began || self.head.is_some() || self.pending_end || self.output_gate_ended }
         fn clear_pending_response(&mut self) { self.head = None; self.pending_body = None; self.trailers = None; self.pending_end = false; self.output_gate_buf = None; self.output_gate_msgs.clear(); self.output_gate_ended = false; }
         fn emit_pending_end(&mut self) -> Result<(), String> { if !std::mem::take(&mut self.pending_end) { return Ok(()); } match (self.head.take(), self.pending_body.take(), self.trailers.take()) { (Some(head), Some(body), None) => self.emit(t::E_HEAD | t::E_BODY | t::E_END, &[head.as_bytes(), &body, &[]]), (Some(head), None, None) => self.emit(t::E_HEAD | t::E_END, &[head.as_bytes(), &[]]), (None, Some(body), None) => self.emit(t::E_BODY | t::E_END, &[&body, &[]]), (None, None, Some(trailers)) => self.emit(t::E_TRAILERS | t::E_END, &[trailers.as_bytes(), &[]]), (None, None, None) => self.emit(t::E_END, &[&[]]), (head, body, trailers) => { self.head = head; self.pending_body = body; self.flush_pending().and_then(|()| match trailers { Some(trailers) => self.emit(t::E_TRAILERS | t::E_END, &[trailers.as_bytes(), &[]]), None => self.emit(t::E_END, &[&[]]) }) } } }
@@ -5577,8 +5728,8 @@ mod tests {
         let classes = || vec![("input".to_owned(), 5_000_000)];
         // First claim bills original opener key/group via meter_run.
         let u1 = make_unit(false);
-        let (ru, rc) =
-            apply_run_usage_classes(&book, Some("alice"), &run_ref, classes(), &u1).expect("claimed");
+        let (ru, rc) = apply_run_usage_classes(&book, Some("alice"), &run_ref, classes(), &u1)
+            .expect("claimed");
         assert_eq!(ru.key.as_deref(), Some("k_orig"));
         assert_eq!(ru.group.as_deref(), Some("g_orig"));
         assert!(ru.money);

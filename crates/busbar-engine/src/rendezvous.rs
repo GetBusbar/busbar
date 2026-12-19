@@ -1292,7 +1292,11 @@ async fn wait_standing_lost(standing: &mut Option<crate::standing::OwnedStanding
     }
 }
 
-enum HeldWrite { Store(u32, Vec<u8>, Vec<u8>, u64), Delete(u32, Vec<u8>), Commit(u32, Vec<u8>) }
+enum HeldWrite {
+    Store(u32, Vec<u8>, Vec<u8>, u64),
+    Delete(u32, Vec<u8>),
+    Commit(u32, Vec<u8>),
+}
 
 #[derive(Default)]
 struct HeldTurn {
@@ -1351,7 +1355,7 @@ impl HeldTurn {
 
     crate::impl_one! {
         fn clear_effects(&mut self) { self.writes.clear(); self.signals.clear(); self.pending_runs.clear(); }
-        fn absorb(&mut self, plane: &Plane, call: PlaneCall, ans: &Answer<'_>, unit: &mut Unit) -> Result<(), String> { let (mut audit_cap, mut staged_usage, mut staged_run) = (false, Vec::new(), None); let walked = crate::exchange::walk(plane, call, ans, &mut |item| match item { PlaneOut::RunUsage(ru) => staged_run = Some(ru.run.to_owned()), PlaneOut::Ledger { thing, total_micros } => crate::exchange::stage_usage(&mut staged_usage, thing, total_micros), _ if audit_cap => {} PlaneOut::Forward { .. } => { self.forward = true; self.open_up = false; } PlaneOut::Want(p::W_MEMBER, FactRef::Text(m)) | PlaneOut::Fact(p::W_MEMBER, FactRef::Text(m)) => self.member = Some(m.to_owned()), PlaneOut::WakeAt(at) => self.wake_at = Some(at), PlaneOut::Finish => self.finish = true, PlaneOut::Rendezvous { exchange, flags, description } if flags & p::RV_REMOTE != 0 => self.rv_remotes.push((exchange, description.to_owned())), PlaneOut::ExMsg { exchange, stream, flags, bytes } => self.ex_msgs.push((exchange, stream, flags, bytes.to_vec())), PlaneOut::UpCarrier { carrier, outbound } => self.push_up(0, carrier, outbound), PlaneOut::UpNew { exchange, carrier, outbound } => self.push_up(exchange, carrier, outbound), PlaneOut::UpMethod(m) => self.on_up(|u| u.method = Some(m.to_owned())), PlaneOut::UpPath(path) => self.on_up(|u| u.path = Some(path.to_owned())), PlaneOut::UpOriginPath => self.on_up(|u| u.origin = true), PlaneOut::Header(name, val) => self.on_up(|u| u.headers.push((name.to_owned(), val.to_vec()))), PlaneOut::UpBody(b) => self.on_up(|u| u.body.extend_from_slice(b)), PlaneOut::UpEnd => self.open_up = false, PlaneOut::Lookup { flags, limit, key } => self.lookups.push((flags, limit, key.to_vec())), PlaneOut::Entitle { check, grant } => self.entitles.push((check, grant.to_owned())), PlaneOut::Store { flags, ttl_s, key, value } => self.writes.push(HeldWrite::Store(flags, key.to_vec(), value.to_vec(), ttl_s)), PlaneOut::Delete { flags, key } => self.writes.push(HeldWrite::Delete(flags, key.to_vec())), PlaneOut::Commit { check, ops } => self.writes.push(HeldWrite::Commit(check, ops.rest().to_vec())), PlaneOut::Signal { flags, key } => self.signals.push((flags, key.to_vec())), PlaneOut::Audit { verdict, action, resource } => { if self.plane_unused > 0 { self.plane_unused -= 1; self.plane_slots += 1; } else if let Some(ref l) = self.ledger { match l.try_reserve_plane_row() { Ok(true) => self.plane_slots += 1, Ok(false) => {} Err(()) => { audit_cap = true; return; } } } unit.plane_audits.push((verdict, action.to_owned(), resource.to_owned())); } _ => {} }); if let Err(why) = walked { self.clear_effects(); return Err(why); } if let Some(run_ref) = staged_run { let mut rc = Vec::new(); for (c, m) in staged_usage { if matches!(c.as_str(), "per_request" | "per_session") { unit.ledger(&c, m); } else if m > 0 { rc.push((c, m)); } } if audit_cap { self.clear_effects(); return Err("plane audit evidence queue is at capacity; durability unavailable".to_owned()); } if self.ledger.as_ref().is_some_and(|l| l.money_unavailable()) { self.clear_effects(); return Err("money billing durability unavailable".to_owned()); } self.pending_runs.push((run_ref, rc)); } else { for (c, m) in staged_usage { if !audit_cap || matches!(c.as_str(), "per_request" | "per_session") { unit.ledger(&c, m); } } if audit_cap { self.clear_effects(); return Err("plane audit evidence queue is at capacity; durability unavailable".to_owned()); } } Ok(()) }
+        fn absorb(&mut self, plane: &Plane, call: PlaneCall, ans: &Answer<'_>, unit: &mut Unit) -> Result<(), String> { let (mut audit_cap, mut staged_usage, mut staged_run) = (false, Vec::new(), None); let walked = crate::exchange::walk(plane, call, ans, &mut |item| match item { PlaneOut::RunUsage(ru) => staged_run = Some(ru.run.to_owned()), PlaneOut::Ledger { thing, total_micros } => crate::exchange::stage_usage(&mut staged_usage, thing, total_micros), _ if audit_cap => {} PlaneOut::Forward { .. } => { self.forward = true; self.open_up = false; } PlaneOut::Want(p::W_MEMBER, FactRef::Text(m)) | PlaneOut::Fact(p::W_MEMBER, FactRef::Text(m)) => self.member = Some(m.to_owned()), PlaneOut::WakeAt(at) => self.wake_at = Some(at), PlaneOut::Finish => self.finish = true, PlaneOut::Rendezvous { exchange, flags, description } if flags & p::RV_REMOTE != 0 => self.rv_remotes.push((exchange, description.to_owned())), PlaneOut::ExMsg { exchange, stream, flags, bytes } => self.ex_msgs.push((exchange, stream, flags, bytes.to_vec())), PlaneOut::UpCarrier { carrier, outbound } => self.push_up(0, carrier, outbound), PlaneOut::UpNew { exchange, carrier, outbound } => self.push_up(exchange, carrier, outbound), PlaneOut::UpMethod(m) => self.on_up(|u| u.method = Some(m.to_owned())), PlaneOut::UpPath(path) => self.on_up(|u| u.path = Some(path.to_owned())), PlaneOut::UpOriginPath => self.on_up(|u| u.origin = true), PlaneOut::Header(name, val) => self.on_up(|u| u.headers.push((name.to_owned(), val.to_vec()))), PlaneOut::UpBody(b) => self.on_up(|u| u.body.extend_from_slice(b)), PlaneOut::UpEnd => self.open_up = false, PlaneOut::Lookup { flags, limit, key } => self.lookups.push((flags, limit, key.to_vec())), PlaneOut::Entitle { check, grant } => self.entitles.push((check, grant.to_owned())), PlaneOut::Store { flags, ttl_s, key, value } => self.writes.push(HeldWrite::Store(flags, key.to_vec(), value.to_vec(), ttl_s)), PlaneOut::Delete { flags, key } => self.writes.push(HeldWrite::Delete(flags, key.to_vec())), PlaneOut::Commit { check, ops } => self.writes.push(HeldWrite::Commit(check, ops.rest().to_vec())), PlaneOut::Signal { flags, key } => self.signals.push((flags, key.to_vec())), PlaneOut::Audit { verdict, action, resource } => { if self.plane_unused > 0 { self.plane_unused -= 1; self.plane_slots += 1; } else if let Some(ref l) = self.ledger { match l.try_reserve_plane_row() { Ok(true) => self.plane_slots += 1, Ok(false) => {} Err(()) => { audit_cap = true; return; } } } unit.plane_audits.push((verdict, action.to_owned(), resource.to_owned())); } _ => {} }); if let Err(why) = walked { self.clear_effects(); return Err(why); } else if let Some(run_ref) = staged_run { let mut rc = Vec::new(); for (c, m) in staged_usage { if matches!(c.as_str(), "per_request" | "per_session") { unit.ledger(&c, m); } else if m > 0 { rc.push((c, m)); } } if audit_cap { self.clear_effects(); return Err("plane audit evidence queue is at capacity; durability unavailable".to_owned()); } else if self.ledger.as_ref().is_some_and(|l| l.money_unavailable()) { self.clear_effects(); return Err("money billing durability unavailable".to_owned()); } self.pending_runs.push((run_ref, rc)); } else { for (c, m) in staged_usage { if !audit_cap || matches!(c.as_str(), "per_request" | "per_session") { unit.ledger(&c, m); } } if audit_cap { self.clear_effects(); return Err("plane audit evidence queue is at capacity; durability unavailable".to_owned()); } } Ok(()) }
         fn admit_runs(&mut self, serving: &HeldServing, subject: Option<&str>, unit: &Unit) -> Result<(), String> { let Some(ref l) = self.ledger else { self.pending_runs.clear(); return Ok(()); }; while let Some((run_ref, rc)) = self.pending_runs.first().cloned() { if l.try_admit_and_meter_run(|| crate::exchange::apply_run_usage_classes(&serving.works, subject, &run_ref, rc, unit)).is_err() { self.clear_effects(); return Err("money billing durability unavailable".to_owned()); } self.pending_runs.remove(0); } Ok(()) }
     }
 }
@@ -1403,8 +1407,16 @@ async fn drive_held_call(mut call: HeldCall) {
                 p_leg.close(t::CR_REVOKED).await;
             }
             let mut buf = Plane::buffer();
-            if let Ok(ans) = Plane::piece(&mut call.session, &mut buf, p::FROM_CORE, p::P_ENDING, &end_budget) {
-                if let Err(why) = turn.absorb(plane, PlaneCall::Piece(p::FROM_CORE), &ans, &mut call.unit) {
+            if let Ok(ans) = Plane::piece(
+                &mut call.session,
+                &mut buf,
+                p::FROM_CORE,
+                p::P_ENDING,
+                &end_budget,
+            ) {
+                if let Err(why) =
+                    turn.absorb(plane, PlaneCall::Piece(p::FROM_CORE), &ans, &mut call.unit)
+                {
                     eprintln!(" WARN busbar: held media ending absorb error: {why}");
                     call.ledger.record_plane_audit_overflow(1);
                 }
@@ -1500,7 +1512,15 @@ async fn drive_held_call(mut call: HeldCall) {
                 let target = crate::exchange::target_of(m);
                 let mut buf = Plane::buffer();
                 match Plane::upstream(&mut call.session, &mut buf, &target) {
-                    Ok(ans) => if let Err(why) = turn.absorb(plane, PlaneCall::Upstream, &ans, &mut call.unit) { eprintln!(" WARN busbar: held media upstream absorb error: {why}"); close_reason = "error"; break; },
+                    Ok(ans) => {
+                        if let Err(why) =
+                            turn.absorb(plane, PlaneCall::Upstream, &ans, &mut call.unit)
+                        {
+                            eprintln!(" WARN busbar: held media upstream absorb error: {why}");
+                            close_reason = "error";
+                            break;
+                        }
+                    }
                     Err(why) => {
                         eprintln!(" WARN busbar: held media upstream error: {why}");
                         close_reason = "upstream_error";
@@ -1533,8 +1553,24 @@ async fn drive_held_call(mut call: HeldCall) {
                     Ok((p_leg, local_offer)) => {
                         provider_leg = Some(p_leg);
                         let mut buf = Plane::buffer();
-                        if let Ok(ans) = Plane::piece_on(&mut call.session, &mut buf, p::FROM_CORE, dial_ex, p::P_RENDEZVOUS, local_offer.as_bytes()) {
-                            if let Err(why) = turn.absorb(plane, PlaneCall::Piece(p::FROM_CORE), &ans, &mut call.unit) { eprintln!(" WARN busbar: held media dial absorb error: {why}"); close_reason = "error"; break; }
+                        if let Ok(ans) = Plane::piece_on(
+                            &mut call.session,
+                            &mut buf,
+                            p::FROM_CORE,
+                            dial_ex,
+                            p::P_RENDEZVOUS,
+                            local_offer.as_bytes(),
+                        ) {
+                            if let Err(why) = turn.absorb(
+                                plane,
+                                PlaneCall::Piece(p::FROM_CORE),
+                                &ans,
+                                &mut call.unit,
+                            ) {
+                                eprintln!(" WARN busbar: held media dial absorb error: {why}");
+                                close_reason = "error";
+                                break;
+                            }
                         }
                         continue;
                     }
@@ -1614,8 +1650,16 @@ async fn drive_held_call(mut call: HeldCall) {
             if vt::mono() >= wake {
                 wake_at = None;
                 let mut buf = Plane::buffer();
-                if let Ok(ans) = Plane::piece(&mut call.session, &mut buf, p::FROM_CORE, p::P_TIMER, &[]) {
-                    if let Err(why) = turn.absorb(plane, PlaneCall::Piece(p::FROM_CORE), &ans, &mut call.unit) { eprintln!(" WARN busbar: held media timer absorb error: {why}"); close_reason = "error"; break; }
+                if let Ok(ans) =
+                    Plane::piece(&mut call.session, &mut buf, p::FROM_CORE, p::P_TIMER, &[])
+                {
+                    if let Err(why) =
+                        turn.absorb(plane, PlaneCall::Piece(p::FROM_CORE), &ans, &mut call.unit)
+                    {
+                        eprintln!(" WARN busbar: held media timer absorb error: {why}");
+                        close_reason = "error";
+                        break;
+                    }
                 }
             }
         }
@@ -1631,8 +1675,16 @@ async fn drive_held_call(mut call: HeldCall) {
             }
             if let Some((exchange, from, flags, bytes)) = ev.into_piece() {
                 let mut buf = Plane::buffer();
-                if let Ok(ans) = Plane::piece_on(&mut call.session, &mut buf, from, exchange, flags, &bytes) {
-                    if let Err(why) = turn.absorb(plane, PlaneCall::Piece(from), &ans, &mut call.unit) { eprintln!(" WARN busbar: held media event absorb error: {why}"); close_reason = "error"; break 'call; }
+                if let Ok(ans) =
+                    Plane::piece_on(&mut call.session, &mut buf, from, exchange, flags, &bytes)
+                {
+                    if let Err(why) =
+                        turn.absorb(plane, PlaneCall::Piece(from), &ans, &mut call.unit)
+                    {
+                        eprintln!(" WARN busbar: held media event absorb error: {why}");
+                        close_reason = "error";
+                        break 'call;
+                    }
                 }
             }
         }
@@ -1646,18 +1698,51 @@ async fn drive_held_call(mut call: HeldCall) {
     let mut buf = Plane::buffer();
     let end_ok = match Plane::end(call.session, &mut buf) {
         Ok(ans) => match turn.absorb(plane, PlaneCall::End, &ans, &mut call.unit) {
-            Ok(()) => turn.admit_runs(serving, call.subject.as_deref(), &call.unit).inspect_err(|why| eprintln!(" WARN busbar: held media end run admission error: {why}")).is_ok(),
-            Err(why) => { eprintln!(" WARN busbar: held media end absorb error: {why}"); if why.contains("plane audit") { call.ledger.record_plane_audit_overflow(1); } false }
+            Ok(()) => turn
+                .admit_runs(serving, call.subject.as_deref(), &call.unit)
+                .inspect_err(|why| {
+                    eprintln!(" WARN busbar: held media end run admission error: {why}")
+                })
+                .is_ok(),
+            Err(why) => {
+                eprintln!(" WARN busbar: held media end absorb error: {why}");
+                if why.contains("plane audit") {
+                    call.ledger.record_plane_audit_overflow(1);
+                }
+                false
+            }
         },
-        Err(why) => { eprintln!(" WARN busbar: held media end error: {why}"); false }
+        Err(why) => {
+            eprintln!(" WARN busbar: held media end error: {why}");
+            false
+        }
     };
     if end_ok && close_reason != "error" {
         let caller_scope = call.subject.as_deref().map(crate::store::subject_scope);
-        for w in turn.writes.drain(..) { match w { HeldWrite::Store(f, k, v, ttl) => { let _ = serving.records.put(f, ttl, &k, &v, caller_scope.as_ref()).await; } HeldWrite::Delete(f, k) => { let _ = serving.records.remove(f, &k, caller_scope.as_ref()).await; } HeldWrite::Commit(_, ops) => { let _ = serving.records.commit(&ops, caller_scope.as_ref()).await; } } }
-        for (flags, key) in turn.signals.drain(..) { serving.signals.signal(flags, &key, call.subject.as_deref()); }
+        for w in turn.writes.drain(..) {
+            match w {
+                HeldWrite::Store(f, k, v, ttl) => {
+                    let _ = serving
+                        .records
+                        .put(f, ttl, &k, &v, caller_scope.as_ref())
+                        .await;
+                }
+                HeldWrite::Delete(f, k) => {
+                    let _ = serving.records.remove(f, &k, caller_scope.as_ref()).await;
+                }
+                HeldWrite::Commit(_, ops) => {
+                    let _ = serving.records.commit(&ops, caller_scope.as_ref()).await;
+                }
+            }
+        }
+        for (flags, key) in turn.signals.drain(..) {
+            serving.signals.signal(flags, &key, call.subject.as_deref());
+        }
     } else {
         turn.clear_effects();
-        if !end_ok && close_reason == "completed" { close_reason = "error"; }
+        if !end_ok && close_reason == "completed" {
+            close_reason = "error";
+        }
     }
     if let Some(allowed) = &call.route.charges {
         call.unit
@@ -1668,7 +1753,11 @@ async fn drive_held_call(mut call: HeldCall) {
     if call.unit.end == End::Completed && close_reason == "error" {
         call.unit.end = End::Failed;
     }
-    call.ledger.seal_with_slots(call.unit, std::mem::take(&mut turn.plane_unused).saturating_add(std::mem::take(&mut turn.plane_slots)));
+    call.ledger.seal_with_slots(
+        call.unit,
+        std::mem::take(&mut turn.plane_unused)
+            .saturating_add(std::mem::take(&mut turn.plane_slots)),
+    );
     drop(call.hold);
 }
 
@@ -1717,9 +1806,24 @@ async fn drain_turn(
         let (mut store_failed, mut committed) = (Vec::new(), Vec::new());
         for w in turn.writes.drain(..) {
             match w {
-                HeldWrite::Store(f, k, v, ttl) => { if !serving.records.put(f, ttl, &k, &v, caller_scope.as_ref()).await { store_failed.push(k); } }
-                HeldWrite::Delete(f, k) => { if !serving.records.remove(f, &k, caller_scope.as_ref()).await { store_failed.push(k); } }
-                HeldWrite::Commit(check, ops) => { let (o, f, s) = serving.records.commit(&ops, caller_scope.as_ref()).await; committed.push((check, o, f, s)); }
+                HeldWrite::Store(f, k, v, ttl) => {
+                    if !serving
+                        .records
+                        .put(f, ttl, &k, &v, caller_scope.as_ref())
+                        .await
+                    {
+                        store_failed.push(k);
+                    }
+                }
+                HeldWrite::Delete(f, k) => {
+                    if !serving.records.remove(f, &k, caller_scope.as_ref()).await {
+                        store_failed.push(k);
+                    }
+                }
+                HeldWrite::Commit(check, ops) => {
+                    let (o, f, s) = serving.records.commit(&ops, caller_scope.as_ref()).await;
+                    committed.push((check, o, f, s));
+                }
             }
         }
         for (flags, key) in turn.signals.drain(..) {

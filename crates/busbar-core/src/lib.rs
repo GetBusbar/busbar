@@ -9,8 +9,8 @@
 
 /// Emits each function as written, one line each (one-expression helpers kept on one line, as host and engine do).
 macro_rules! impl_one {
-    ($($(#[$m:meta])* $vis:vis fn $f:ident($($args:tt)*) $(-> $r:ty)? $body:block)*) => {
-        $($(#[$m])* $vis fn $f($($args)*) $(-> $r)? $body)*
+    ($($tt:tt)*) => {
+        $($tt)*
     };
 }
 

@@ -16,6 +16,7 @@ use busbar_plugin_sdk::plane::{
     FK_CORE_SERVED, ROUTE_UPGRADE,
 };
 use busbar_plugin_sdk::records::Records;
+use busbar_plugin_sdk::yaml::ValueExt as _;
 
 use crate::{hex, quote, Answer};
 

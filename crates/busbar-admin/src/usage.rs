@@ -15,7 +15,6 @@ busbar_engine::impl_one! {
     fn page_answer(res: Result<String, (&'static str, String)>) -> Answer { match res { Ok(p) => Answer::new(200, p), Err((r @ ("store_unavailable" | "price_history_corrupt"), m)) => Answer::refuse(503, r, m), Err((r @ ("unpriced_class" | "cursor_capacity" | "cursor_key_unshared"), m)) => Answer::conflict(r, m), Err(("cursor_expired", o)) => Answer::refuse_details(410, "cursor_expired", "cursor is no longer retained", format!(r#"{{"oldest_available":{}}}"#, crate::quote(&o))), Err((r, m)) => Answer::refuse(400, r, m) } }
     pub(crate) fn record_err_answer(err: RecordErr) -> Answer { match err { RecordErr::Malformed(m) => Answer::bad("malformed_cursor", m), RecordErr::InvalidQuery(m) => Answer::bad("invalid_query_value", m), RecordErr::Mismatch { cursor_node_id } => Answer::refuse_details(400, "cursor_mismatch", "the cursor belongs to another node", format!(r#"{{"cursor_node_id":{}}}"#, crate::quote(&cursor_node_id))), RecordErr::Expired { oldest } => Answer::refuse_details(410, "cursor_expired", "cursor is no longer retained", format!(r#"{{"oldest_available":{}}}"#, crate::quote(&oldest))) } }
     fn record_page_answer(res: Result<String, RecordErr>) -> Answer { res.map_or_else(record_err_answer, |p| Answer::new(200, p)) }
-}
 
 pub(crate) async fn route(node: &Node, route: &str, request: &Request) -> Option<Answer> {
     let ledger = node.ledger();
@@ -117,4 +116,5 @@ pub(crate) async fn route(node: &Node, route: &str, request: &Request) -> Option
         Some(key) => page_answer(ledger.try_key_usage(id, key.group.as_deref())),
         None => Answer::refuse(404, "unknown_resource", format!("key `{id}` not found")),
     })
+}
 }

@@ -415,6 +415,7 @@ impl CoreStore {
         })
     }
 
+    impl_one! {
     /// Every page of [`Self::scan_raw`] from the start at one consistent Store generation (H13).
     pub(crate) async fn scan_all_raw(&self, namespace: [u8; 16], prefix: &[u8]) -> Result<Page, StoreError> {
         for _ in 0..8 {
@@ -464,7 +465,6 @@ impl CoreStore {
     // minted and its rows kept, so [`CoreStore::redrive`] re-sends the IDENTICAL attempt after an uncertain answer.
     // The attempt holds its slot until it is dropped; dropped undecided, the slot goes back at the next sequence, so
     // no later commit is read as this one.
-    impl_one! {
         pub fn commit_attempt(&self, ops: &[Op<'_>]) -> Result<Attempt<'_>, StoreError> { let (c, w) = rows_of(ops)?; self.attempt(c, w) }
         pub(crate) fn commit_attempt_raw(&self, conditions: Vec<([u8; 16], Vec<u8>, Option<SecureVec>)>, writes: Vec<([u8; 16], Vec<u8>, Option<SecureVec>)>) -> Result<Attempt<'_>, StoreError> { self.attempt(conditions, writes) }
     }
@@ -592,6 +592,15 @@ impl CoreStore {
         };
         let attempt = self.attempt(owned(conditions), owned(writes))?;
         self.settle(&attempt).await
+    }
+
+    impl_one! {
+        /// Raw namespaces written during `Ledger::notarize` (`bind` + `money`) for transition rollback (`H10`).
+        pub fn notary_namespaces(node: u64) -> Vec<[u8; 16]> { let mut nss = vec![*b"busbar.prices1\0\0", *b"busbar.moneywm1\0", partition(b"busbar.audhead1\0", &[&node.to_be_bytes()]), partition(b"busbar.journal4\0", &[&node.to_be_bytes()])]; if let Ok(sc) = Scope::host_private("busbar.boot") { for sch in ["busbar.keyset.v1", crate::atrest::AT_REST_KID_SCHEMA, "busbar.node.v1"] { if let Ok((ns, _)) = sc.frame(sch) { nss.push(ns); } } } nss }
+        /// Snapshots all raw rows across `nss` for store-transition rollback coverage (`H10`).
+        pub async fn snapshot_raw_ns(&self, nss: &[[u8; 16]]) -> Result<Vec<([u8; 16], Vec<(Vec<u8>, Vec<u8>)>)>, StoreError> { let mut out = Vec::with_capacity(nss.len()); for &ns in nss { let page = self.scan_all_raw(ns, &[]).await?; out.push((ns, page.rows.into_iter().map(|(k, v)| (k, v.as_slice().to_vec())).collect())); } Ok(out) }
+        /// Restores raw rows across each snapshotted namespace to `prev` with exact current-state guards (`H10`).
+        pub async fn restore_raw_ns(&self, prev: &[([u8; 16], Vec<(Vec<u8>, Vec<u8>)>)]) -> Result<(), StoreError> { let nss: Vec<[u8; 16]> = prev.iter().map(|(ns, _)| *ns).collect(); let cur = self.snapshot_raw_ns(&nss).await?; if cur == prev { return Ok(()); } let (mut conds, mut writes) = (Vec::new(), Vec::new()); for ((ns, cur_rows), (_, prev_rows)) in cur.iter().zip(prev.iter()) { for (ck, cv) in cur_rows { match prev_rows.iter().find(|(pk, _)| pk == ck) { Some((_, pv)) if pv == cv => {} Some((_, pv)) => { conds.push((*ns, ck.clone(), Some(cv.as_slice()))); writes.push((*ns, ck.clone(), Some(pv.as_slice()))); } None => { conds.push((*ns, ck.clone(), Some(cv.as_slice()))); writes.push((*ns, ck.clone(), None)); } } } for (pk, pv) in prev_rows { if !cur_rows.iter().any(|(ck, _)| ck == pk) { conds.push((*ns, pk.clone(), None)); writes.push((*ns, pk.clone(), Some(pv.as_slice()))); } } } match self.commit_raw(&conds, &writes).await? { Outcome::Applied => Ok(()), Outcome::Conflict => Err(StoreError::Unavailable("notary rollback conflicted".into())) } }
     }
 
     /// `attempt` sent, and re-sent identically after an uncertain answer, up to [`REDRIVES`] times: its verdict.
@@ -1244,7 +1253,13 @@ fn op_write<'a>(scope: &'a Scope, schema: &'a str, key: &'a [u8], val: Option<&'
 /// One host-private CAS write: `(instance, schema, key, expected, value)`.
 pub type HostCasWrite<'a> = (&'a str, &'a str, &'a [u8], Option<&'a [u8]>, &'a [u8]);
 /// One host-private CAS mutation: `(instance, schema, key, expected, value)` (`None` deletes).
-pub type HostCasMut<'a> = (&'a str, &'a str, &'a [u8], Option<&'a [u8]>, Option<&'a [u8]>);
+pub type HostCasMut<'a> = (
+    &'a str,
+    &'a str,
+    &'a [u8],
+    Option<&'a [u8]>,
+    Option<&'a [u8]>,
+);
 /// One read-only host-private CAS precondition: `(instance, schema, key, expected)`.
 pub type HostCasGuard<'a> = (&'a str, &'a str, &'a [u8], Option<&'a [u8]>);
 
@@ -1297,14 +1312,26 @@ async fn host_cas_ops_async(store: &CoreStore, owned: &[OwnedCasOp]) -> Result<b
 }
 
 /// Atomically CAS-writes one or more host-private records asynchronously (`expected: None` requires absent).
-pub async fn host_cas_batch(store: &CoreStore, writes: &[HostCasWrite<'_>]) -> Result<bool, String> {
-    let owned: Vec<_> = writes.iter().map(|&(i, s, k, e, v)| owned_cas(i, s, k, e, Some(v))).collect();
+pub async fn host_cas_batch(
+    store: &CoreStore,
+    writes: &[HostCasWrite<'_>],
+) -> Result<bool, String> {
+    let owned: Vec<_> = writes
+        .iter()
+        .map(|&(i, s, k, e, v)| owned_cas(i, s, k, e, Some(v)))
+        .collect();
     host_cas_ops_async(store, &owned).await
 }
 
 /// Atomically applies one or more host-private CAS puts or deletes asynchronously.
-pub async fn host_cas_mut_batch(store: &CoreStore, muts: &[HostCasMut<'_>]) -> Result<bool, String> {
-    let owned: Vec<_> = muts.iter().map(|&(i, s, k, e, v)| owned_cas(i, s, k, e, v)).collect();
+pub async fn host_cas_mut_batch(
+    store: &CoreStore,
+    muts: &[HostCasMut<'_>],
+) -> Result<bool, String> {
+    let owned: Vec<_> = muts
+        .iter()
+        .map(|&(i, s, k, e, v)| owned_cas(i, s, k, e, v))
+        .collect();
     host_cas_ops_async(store, &owned).await
 }
 

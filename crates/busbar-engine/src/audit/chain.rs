@@ -758,7 +758,8 @@ impl Ledger {
                 if stamped && node.ledger().flush().await {
                     node.ledger().registry_step(true).await;
                 } else if notary_res.is_ok() {
-                    notary_res = Err("shutdown ended with unpersisted audit chain frames".to_owned());
+                    notary_res =
+                        Err("shutdown ended with unpersisted audit chain frames".to_owned());
                 }
                 node.ledger().notary_live.store(false, Ordering::Release);
                 let _ = drained.send(notary_res);
@@ -969,8 +970,14 @@ impl Ledger {
             super::money::hydrate(store, (now - now % 86_400, &windows), self.node).await?;
         let cur_prices = Arc::clone(&super::read(&self.prices));
         let fresh_prices = match super::prices::read_cached(store, Some(&cur_prices)).await {
-            Ok(p) => { self.clear_prices_error(); p }
-            Err(why) => { self.note_prices_error(&why); return Err(why); }
+            Ok(p) => {
+                self.clear_prices_error();
+                p
+            }
+            Err(why) => {
+                self.note_prices_error(&why);
+                return Err(why);
+            }
         };
         self.publish_prices(fresh_prices);
         let mut indexed = super::UseIndex::new();
@@ -1005,7 +1012,13 @@ impl Ledger {
         let now0 = now_ms() / 1000;
         let today0 = now0 - now0 % 86_400;
         let windows0 = self.budget_windows(now0);
-        let taken = match self.take_pending_if_rates_durable(now0, today0, &windows0, writer.has_pending(), |ev| writer.has_pending_meter_before(ev)) {
+        let taken = match self.take_pending_if_rates_durable(
+            now0,
+            today0,
+            &windows0,
+            writer.has_pending(),
+            |ev| writer.has_pending_meter_before(ev),
+        ) {
             Err(true) => return super::money::Tick::Held,
             Err(false) | Ok(None) => return super::money::Tick::Idle,
             Ok(Some(taken)) => taken,
@@ -1019,7 +1032,11 @@ impl Ledger {
                 let _s = self.state();
                 self.money_terminal.store(true, Ordering::Release);
             } else if tick == super::money::Tick::Committed {
-                if writer.has_pending() { self.latch.progress(now_ms()); } else { self.latch.committed(now_ms()); }
+                if writer.has_pending() {
+                    self.latch.progress(now_ms());
+                } else {
+                    self.latch.committed(now_ms());
+                }
             }
             (tick, adopted)
         } else {
@@ -1028,8 +1045,11 @@ impl Ledger {
         let now = now_ms() / 1000;
         let today = now - now % 86_400;
         let windows = self.budget_windows(now);
-        let cutoff = matches!(tick, super::money::Tick::Committed | super::money::Tick::Idle)
-            .then(|| writer.evict_inactive(today, &windows));
+        let cutoff = matches!(
+            tick,
+            super::money::Tick::Committed | super::money::Tick::Idle
+        )
+        .then(|| writer.evict_inactive(today, &windows));
         let mut state = self.state();
         let mut changed = !adopted.is_empty();
         let prev_ev = state.evicted_before_day;
@@ -1037,28 +1057,45 @@ impl Ledger {
             if cell.day < prev_ev {
                 if let Some(live) = state.live_meter.get_mut(&cell) {
                     *live = live.saturating_sub(delta);
-                    if *live == 0 { state.live_meter.remove(&cell); }
+                    if *live == 0 {
+                        state.live_meter.remove(&cell);
+                    }
                 }
             }
         }
         if let Some(cutoff) = cutoff {
-            let pending_floor = state.pending.keys().filter_map(|r| match r { super::money::Row::Meter(c) if c.day < cutoff => Some(c.day), _ => None }).min().unwrap_or(cutoff);
+            let pending_floor = state
+                .pending
+                .keys()
+                .filter_map(|r| match r {
+                    super::money::Row::Meter(c) if c.day < cutoff => Some(c.day),
+                    _ => None,
+                })
+                .min()
+                .unwrap_or(cutoff);
             let new_ev = prev_ev.max(pending_floor);
             if new_ev > prev_ev {
                 state.evicted_before_day = new_ev;
-                state.live_meter.retain(|c, _| c.day < prev_ev || c.day >= new_ev);
+                state
+                    .live_meter
+                    .retain(|c, _| c.day < prev_ev || c.day >= new_ev);
                 changed = true;
             }
         }
         let still_committing = writer.has_pending_meter_before(state.evicted_before_day);
-        if state.money_committing != still_committing { state.money_committing = still_committing; changed = true; }
-        if changed { state.money_commit_epoch = state.money_commit_epoch.wrapping_add(1); }
+        if state.money_committing != still_committing {
+            state.money_committing = still_committing;
+            changed = true;
+        }
+        if changed {
+            state.money_commit_epoch = state.money_commit_epoch.wrapping_add(1);
+        }
         tick
     }
 
     impl_one! {
         /// Shutdown, after the data plane drained: waits for the notary, money writer, and audit journal worker to finish cleanly.
-        pub fn drain_journal(&self) -> Result<(), String> { self.flush_intake(); self.finishing.store(true, Ordering::Release); let finished = lock(&self.drained).take(); let mut first_err: Option<String> = None; let deadline = std::time::Instant::now() + Duration::from_secs(65); if let Some(finished) = finished { for _ in 0..2 { let left = deadline.saturating_duration_since(std::time::Instant::now()); match finished.recv_timeout(left) { Ok(Ok(())) => {} Ok(Err(why)) => { if first_err.is_none() { first_err = Some(why); } } Err(_) => { let msg = "the audit notary or the money writer did not finish within shutdown deadline".to_owned(); warn(&msg); if first_err.is_none() { first_err = Some(msg); } break; } } } } if let Err(why) = self.journal.drain_pending(deadline) { if first_err.is_none() { first_err = Some(why); } } if let Some(err) = first_err { return Err(err); } if !self.plane_rows_drained() { return Err("plane audit rows remained unpersisted at shutdown".to_owned()); } Ok(()) }
+        pub fn drain_journal(&self) -> Result<(), String> { self.flush_intake(); self.finishing.store(true, Ordering::Release); let finished = lock(&self.drained).take(); let mut first_err: Option<String> = None; let deadline = std::time::Instant::now() + Duration::from_secs(65); if let Some(finished) = finished { for _ in 0..2 { let left = deadline.saturating_duration_since(std::time::Instant::now()); match finished.recv_timeout(left) { Ok(Ok(())) => {} Ok(Err(why)) => { first_err.get_or_insert(why); } Err(_) => { let msg = "the audit notary or the money writer did not finish within shutdown deadline".to_owned(); warn(&msg); first_err.get_or_insert(msg); break; } } } } let jres = self.journal.drain_pending(deadline); if let Err(why) = jres { first_err.get_or_insert(why); } match first_err { Some(err) => Err(err), None if !self.plane_rows_drained() => Err("plane audit rows remained unpersisted at shutdown".to_owned()), None => Ok(()) } }
     }
 
     /// Signs one page of `kind` over the lines linked since the last stamp; nothing when none are new, the final
@@ -2058,18 +2095,25 @@ async fn money_task(
     };
     // The price history, read before the node serves, and the boot's rate card durably activated before serving.
     if !ledger.reprice(&store).await {
-        let _ = opened.send(Err(refuse("failed to read rate-card history at boot".into())));
+        let _ = opened.send(Err(refuse(
+            "failed to read rate-card history at boot".into(),
+        )));
         return;
     }
     let mut boot_rate_err = None;
     for _ in 0..8 {
         match ledger.record_rates(&store).await {
-            Ok(()) => { boot_rate_err = None; break; }
+            Ok(()) => {
+                boot_rate_err = None;
+                break;
+            }
             Err(why) => boot_rate_err = Some(why),
         }
     }
     if let Some(why) = boot_rate_err {
-        let _ = opened.send(Err(refuse(format!("failed to activate boot rate card: {why}"))));
+        let _ = opened.send(Err(refuse(format!(
+            "failed to activate boot rate card: {why}"
+        ))));
         return;
     }
     ledger
@@ -2120,12 +2164,25 @@ async fn money_task(
                 money_res = Err("money writer stopped with unbilled cells".to_owned());
                 break;
             }
-            super::money::Tick::Idle if !ledger.has_pending_rates() && !writer.has_pending() && !ledger.has_pending_money() => break,
+            super::money::Tick::Idle
+                if !ledger.has_pending_rates()
+                    && !writer.has_pending()
+                    && !ledger.has_pending_money() =>
+            {
+                break
+            }
             super::money::Tick::Idle => held_attempts += u32::from(ledger.has_pending_rates()),
             super::money::Tick::Committed => {
                 (held_attempts, backoff) = (0, Duration::from_millis(50));
-                if !ledger.has_pending_rates() && !writer.has_pending() && !ledger.has_pending_money() { break; }
-                if std::time::Instant::now() < deadline { continue; }
+                if !ledger.has_pending_rates()
+                    && !writer.has_pending()
+                    && !ledger.has_pending_money()
+                {
+                    break;
+                }
+                if std::time::Instant::now() < deadline {
+                    continue;
+                }
             }
             super::money::Tick::Held => held_attempts += 1,
         }

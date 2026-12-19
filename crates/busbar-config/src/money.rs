@@ -161,7 +161,7 @@ impl Limit {
 impl_one! {
     fn parse_scope_field(v: &Value) -> Result<Option<String>, &'static str> { let read = |k: &str| match v.get(k).filter(|x| !x.is_null()) { None => Ok(None), Some(x) => x.as_str().filter(|s| !s.is_empty()).map(Some).ok_or("`member_set`/`pool` must be a non-empty string") }; match (read("member_set")?, read("pool")?) { (Some(a), Some(b)) if a != b => Err("`member_set` and `pool` conflict"), (a, b) => Ok(a.or(b).map(str::to_owned)) } }
     pub(crate) fn judge_group_sets(doc: &Value, known_sets: &[&str], out: &mut Vec<String>) { for (name, entry) in doc.map_of("groups").into_iter().flatten() { let Some(name) = name.as_str() else { continue }; let child = entry.get("child_default").and_then(|c| c.seq_of("limits")); for limit in entry.seq_of("limits").into_iter().flatten().chain(child.into_iter().flatten()) { if let Ok(Some(ref set)) = parse_scope_field(limit) { if !known_sets.contains(&set.as_str()) { let msg = format!("groups.{name}.limits: unknown member_set `{set}`"); if !out.contains(&msg) { out.push(msg); } } } } } }
-    pub(crate) fn judge_groups(doc: &Value, out: &mut Vec<String>) { let bad = |v: &Value| !v.is_null() && v.as_str().and_then(Per::parse).is_none(); for (name, entry) in doc.map_of("groups").into_iter().flatten() { let Some(name) = name.as_str() else { continue }; let child = entry.get("child_default").and_then(|c| c.seq_of("limits")); for limit in entry.seq_of("limits").into_iter().flatten().chain(child.into_iter().flatten()) { if limit.get("per").is_some_and(bad) { out.push(format!("groups.{name}.limits: invalid `per` (expected minute, hour, day, month, or total)")); } if let Err(why) = parse_scope_field(limit) { out.push(format!("groups.{name}.limits: {why}")); } if METRICS[..4].iter().filter(|(_, w)| limit.get(*w).is_some()).count() > 1 { out.push(format!("groups.{name}.limits: an entry names more than one of requests, tokens, budget and concurrent; write one entry per limit")); } } } }
+    pub(crate) fn judge_groups(doc: &Value, out: &mut Vec<String>) { let bad = |v: &Value| !v.is_null() && v.as_str().and_then(Per::parse).is_none(); for (name, entry) in doc.map_of("groups").into_iter().flatten() { let Some(name) = name.as_str() else { continue }; let child = entry.get("child_default").and_then(|c| c.seq_of("limits")); for limit in entry.seq_of("limits").into_iter().flatten().chain(child.into_iter().flatten()) { out.extend(limit.get("per").is_some_and(bad).then(|| format!("groups.{name}.limits: invalid `per` (expected minute, hour, day, month, or total)"))); out.extend(parse_scope_field(limit).err().map(|why| format!("groups.{name}.limits: {why}"))); out.extend((METRICS[..4].iter().filter(|(_, w)| limit.get(*w).is_some()).count() > 1).then(|| format!("groups.{name}.limits: an entry names more than one of requests, tokens, budget and concurrent; write one entry per limit"))); } } }
 }
 
 fn parse_per_field(v: &Value) -> Option<Option<Per>> {
@@ -596,7 +596,10 @@ groups:
         let mut refusals = Vec::new();
         judge_groups(&doc, &mut refusals);
         judge_group_sets(&doc, &["fast"], &mut refusals);
-        assert!(refusals.is_empty(), "valid pool/member_set refused: {refusals:?}");
+        assert!(
+            refusals.is_empty(),
+            "valid pool/member_set refused: {refusals:?}"
+        );
         let groups = parse_limit_groups(yaml);
         assert_eq!(groups[0].limits.len(), 3);
         for l in &groups[0].limits {
@@ -604,11 +607,15 @@ groups:
         }
         let v_pool = Limit::of_view(r#"{"metric":"budget","amount":50,"per":"day","pool":"fast"}"#)
             .expect("pool view");
-        let v_set = Limit::of_view(r#"{"metric":"budget","amount":50,"per":"day","member_set":"fast"}"#)
-            .expect("member_set view");
+        let v_set =
+            Limit::of_view(r#"{"metric":"budget","amount":50,"per":"day","member_set":"fast"}"#)
+                .expect("member_set view");
         assert_eq!(v_pool.member_set.as_deref(), Some("fast"));
         assert_eq!(v_pool, v_set);
-        assert!(Limit::of_view(r#"{"metric":"budget","amount":50,"pool":"a","member_set":"b"}"#).is_none());
+        assert!(
+            Limit::of_view(r#"{"metric":"budget","amount":50,"pool":"a","member_set":"b"}"#)
+                .is_none()
+        );
 
         for bad in [
             "pools:\n  fast: { members: [{ model: m1 }] }\ngroups:\n  g:\n    limits:\n      - { budget: 10, pool: fast, member_set: other }\n",
@@ -619,12 +626,21 @@ groups:
             judge_groups(&d, &mut r);
             assert!(!r.is_empty(), "must refuse invalid scope: {bad}");
         }
-        let d_unk = document("groups:\n  g:\n    limits:\n      - { budget: 10, member_set: unknown_pool }\n").expect("unk");
+        let d_unk = document(
+            "groups:\n  g:\n    limits:\n      - { budget: 10, member_set: unknown_pool }\n",
+        )
+        .expect("unk");
         let mut r_unk = Vec::new();
         judge_group_sets(&d_unk, &["fast"], &mut r_unk);
-        assert!(!r_unk.is_empty(), "resolved set check must refuse unknown_pool");
+        assert!(
+            !r_unk.is_empty(),
+            "resolved set check must refuse unknown_pool"
+        );
         let mut r_empty = Vec::new();
         judge_group_sets(&d_unk, &[], &mut r_empty);
-        assert!(!r_empty.is_empty(), "empty resolved sets must refuse member_set");
+        assert!(
+            !r_empty.is_empty(),
+            "empty resolved sets must refuse member_set"
+        );
     }
 }

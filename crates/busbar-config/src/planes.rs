@@ -1470,7 +1470,10 @@ impl Settled {
                 ));
             }
         }
-        let resolved_sets: Vec<String> = planes.iter().flat_map(|p| self.walks(p).sets.into_iter().map(|(s, _)| s)).collect();
+        let resolved_sets: Vec<String> = planes
+            .iter()
+            .flat_map(|p| self.walks(p).sets.into_iter().map(|(s, _)| s))
+            .collect();
         let set_refs: Vec<&str> = resolved_sets.iter().map(String::as_str).collect();
         crate::money::judge_group_sets(&doc, &set_refs, &mut out);
         out.append(&mut lines);

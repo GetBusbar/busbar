@@ -290,7 +290,9 @@ pub struct Settled {
 }
 
 impl Settled {
-    pub(crate) fn document(&self) -> Value { document(&self.source.0).unwrap_or(Value::Null) }
+    pub(crate) fn document(&self) -> Value {
+        document(&self.source.0).unwrap_or(Value::Null)
+    }
 
     /// Maps each string-named entry of top-level map `term`, in document order, skipping `None`s.
     pub(crate) fn named<T>(&self, term: &str, f: impl Fn(&str, &Value) -> Option<T>) -> Vec<T> {
@@ -609,7 +611,8 @@ fn settle(
     Ok(Settled {
         listen: address("listen")?.unwrap_or_else(|| DEFAULT_LISTEN.to_owned()),
         admin_listen,
-        providers_path, providers_source,
+        providers_path,
+        providers_source,
         providers,
         unset,
         refusals: judged.refusals,

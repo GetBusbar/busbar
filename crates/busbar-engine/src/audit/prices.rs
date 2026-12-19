@@ -301,7 +301,7 @@ impl Entry {
 
     impl_one! {
         /// An entry read back with its status: `Ok(None)` only for legitimately inactive entries (`prepared`/`activating`/`aborted`), `Err` for any corrupt active entry or corrupt status row.
-        fn read(key: [u8; 20], value: &[u8], status: &[u8]) -> Result<Option<Self>, String> { let bad = |why: &str| format!("corrupt rate-card history entry {}: {why}", hex(&key)); let state = json::parse_value(status).map_err(|_| bad("malformed status JSON"))?; let phase = state.get("phase").and_then(json::Value::as_str).ok_or_else(|| bad("missing status phase"))?; if matches!(phase, "prepared" | "activating" | "aborted" | "rolled_back") { return Ok(None); } if phase != "active" { return Err(bad("unknown status phase")); } let digest: Vec<u8> = state.get("digest").and_then(json::Value::as_array).ok_or_else(|| bad("missing status digest"))?.iter().map(|b| b.as_u64().and_then(|n| u8::try_from(n).ok())).collect::<Option<_>>().ok_or_else(|| bad("invalid status digest"))?; if digest != busbar_crypto::sha256(value) { return Err(bad("status digest mismatch")); } let doc = json::parse_value(value).map_err(|_| bad("malformed entry JSON"))?; if !matches!(doc.get("v").and_then(json::Value::as_u64), Some(1 | 2)) { return Err(bad("unsupported entry version")); } let activation = match state.get("activation") { None => None, Some(a) if a.is_null() => None, Some(a) => Some(a.get("effective_from").and_then(json::Value::as_u64).ok_or_else(|| bad("invalid activation"))?) }; let author = doc.get("author").ok_or_else(|| bad("missing author"))?; let author = match author.get("kind").and_then(json::Value::as_str) { Some("opening") => Author::Opening, Some("change") => Author::Change, Some("amend") => Author::Amend(author.get("reason").and_then(json::Value::as_str).ok_or_else(|| bad("missing amend reason"))?.to_owned()), Some("migrated") => Author::Migrated(json::to_string(author).map_err(|_| bad("migrated author"))?), _ => return Err(bad("unknown author kind")) }; let req_u64 = |k| doc.get(k).and_then(json::Value::as_u64).ok_or_else(|| bad(k)); let req_str = |k| doc.get(k).and_then(json::Value::as_str).map(str::to_owned).ok_or_else(|| bad(k)); let from = match activation { Some(f) => f, None => req_u64("from")? }; let until = match doc.get("until") { None => None, Some(v) if v.is_null() => None, Some(v) => Some(v.as_u64().ok_or_else(|| bad("invalid until"))?) }; if until.is_some_and(|u| u <= from) { return Err(bad("until <= from")); } let base = match doc.get("base") { None => None, Some(v) if v.is_null() => None, Some(v) => Some(v.as_str().and_then(unhex::<20>).ok_or_else(|| bad("invalid base"))?) }; let raw_sheet = json::to_vec(doc.get("rate_card").ok_or_else(|| bad("missing rate_card"))?).map_err(|_| bad("rate_card encode"))?; let sheet = Stored::parse(&raw_sheet).ok_or_else(|| bad("corrupt rate_card"))?.bytes(); let cards = decode_cards(&sheet).ok_or_else(|| bad("corrupt rate_card"))?; Ok(Some(Self { key, id: id(&key), from, until, appended_at: req_u64("appended_at")?, author, actor: req_str("actor")?, base, writer: req_u64("writer")?, set: Vec::new(), sheet, cards, voided: false, stored: (value.to_vec(), status.to_vec()) })) }
+        fn read(key: [u8; 20], value: &[u8], status: &[u8]) -> Result<Option<Self>, String> { let bad = |why: &str| format!("corrupt rate-card history entry {}: {why}", hex(&key)); let state = json::parse_value(status).map_err(|_| bad("malformed status JSON"))?; let phase = state.get("phase").and_then(json::Value::as_str).ok_or_else(|| bad("missing status phase"))?; if matches!(phase, "prepared" | "activating" | "aborted" | "rolled_back") { return Ok(None); } else if phase != "active" { return Err(bad("unknown status phase")); } let digest: Vec<u8> = state.get("digest").and_then(json::Value::as_array).ok_or_else(|| bad("missing status digest"))?.iter().map(|b| b.as_u64().and_then(|n| u8::try_from(n).ok())).collect::<Option<_>>().ok_or_else(|| bad("invalid status digest"))?; if digest != busbar_crypto::sha256(value) { return Err(bad("status digest mismatch")); } let doc = json::parse_value(value).map_err(|_| bad("malformed entry JSON"))?; if !matches!(doc.get("v").and_then(json::Value::as_u64), Some(1 | 2)) { return Err(bad("unsupported entry version")); } let activation = match state.get("activation") { None => None, Some(a) if a.is_null() => None, Some(a) => Some(a.get("effective_from").and_then(json::Value::as_u64).ok_or_else(|| bad("invalid activation"))?) }; let author = doc.get("author").ok_or_else(|| bad("missing author"))?; let author = match author.get("kind").and_then(json::Value::as_str) { Some("opening") => Author::Opening, Some("change") => Author::Change, Some("amend") => Author::Amend(author.get("reason").and_then(json::Value::as_str).ok_or_else(|| bad("missing amend reason"))?.to_owned()), Some("migrated") => Author::Migrated(json::to_string(author).map_err(|_| bad("migrated author"))?), _ => return Err(bad("unknown author kind")) }; let req_u64 = |k| doc.get(k).and_then(json::Value::as_u64).ok_or_else(|| bad(k)); let req_str = |k| doc.get(k).and_then(json::Value::as_str).map(str::to_owned).ok_or_else(|| bad(k)); let from = match activation { Some(f) => f, None => req_u64("from")? }; let until = match doc.get("until") { None => None, Some(v) if v.is_null() => None, Some(v) => Some(v.as_u64().ok_or_else(|| bad("invalid until"))?) }; if until.is_some_and(|u| u <= from) { return Err(bad("until <= from")); } let base = match doc.get("base") { None => None, Some(v) if v.is_null() => None, Some(v) => Some(v.as_str().and_then(unhex::<20>).ok_or_else(|| bad("invalid base"))?) }; let raw_sheet = json::to_vec(doc.get("rate_card").ok_or_else(|| bad("missing rate_card"))?).map_err(|_| bad("rate_card encode"))?; let sheet = Stored::parse(&raw_sheet).ok_or_else(|| bad("corrupt rate_card"))?.bytes(); let cards = decode_cards(&sheet).ok_or_else(|| bad("corrupt rate_card"))?; Ok(Some(Self { key, id: id(&key), from, until, appended_at: req_u64("appended_at")?, author, actor: req_str("actor")?, base, writer: req_u64("writer")?, set: Vec::new(), sheet, cards, voided: false, stored: (value.to_vec(), status.to_vec()) })) }
         pub(super) fn card(&self, plane: &str) -> Option<&RateCard> { self.cards.get(plane) }
         fn opening(&self) -> bool { self.author == Author::Opening || matches!(&self.author, Author::Migrated(raw) if raw.contains(r#""opening":true"#)) }
         fn amend(&self) -> bool { matches!(self.author, Author::Amend(_)) || matches!(&self.author, Author::Migrated(raw) if raw.contains(r#""reason":""#)) }
@@ -585,7 +585,10 @@ fn sheet_row(out: &mut String, stored: &[u8]) {
 }
 
 /// Every `busbar.prices1` row, every page; probes Store generation via single-row `H` scan before full scan (M20 + M24).
-pub(super) async fn read_cached(store: &CoreStore, prev: Option<&Arc<Book>>) -> Result<Arc<Book>, String> {
+pub(super) async fn read_cached(
+    store: &CoreStore,
+    prev: Option<&Arc<Book>>,
+) -> Result<Arc<Book>, String> {
     if let Some(existing) = prev.filter(|b| b.generation.is_some()) {
         let probe = store
             .scan_raw(PRICES, b"H", None)
@@ -916,127 +919,24 @@ async fn prepare(
     Ok(outcome == Outcome::Applied)
 }
 
+impl_one! {
 /// Recovers unfinished own-flow rate-card activations already authorized (`own == true && phase == "activating"`)
 /// in `store` before serving; leaves unauthorized `prepared`, non-own, or terminal entries untouched (H5).
-pub(super) async fn recover_unfinished(store: &CoreStore) -> Result<(), String> {
-    let page = store
-        .scan_all_raw(PRICES, &[])
-        .await
-        .map_err(|e| format!("the rate-card history: the store answered {e:?}"))?;
-    let rows: Vec<_> = page.rows.into_iter().map(|(k, v)| (k, v.as_slice().to_vec())).collect();
-    let mut pending: Vec<([u8; 20], Vec<u8>, Vec<u8>, u64)> = Vec::new();
-    for (at, status) in rows.iter().filter(|(at, _)| at.first() == Some(&b'S')) {
-        let state = json::parse_value(status).map_err(|_| "corrupt rate-card status row".to_owned())?;
-        let own = state.get("own").and_then(json::Value::as_bool).unwrap_or(false);
-        let phase = state.get("phase").and_then(json::Value::as_str).ok_or_else(|| "corrupt rate-card status phase".to_owned())?;
-        if !own || phase != "activating" {
-            continue;
-        }
-        let key: [u8; 20] = at.get(1..).and_then(|k| k.try_into().ok()).ok_or_else(|| "corrupt rate-card status key".to_owned())?;
-        let value = rows.iter().find(|(k, _)| k.first() == Some(&b'E') && k.get(1..21) == Some(&key[..])).map(|(_, v)| v.clone()).ok_or_else(|| format!("unfinished rate-card entry {} missing E row", hex(&key)))?;
-        let digest: Vec<u8> = state.get("digest").and_then(json::Value::as_array).ok_or_else(|| "corrupt unfinished status digest".to_owned())?.iter().map(|b| b.as_u64().and_then(|n| u8::try_from(n).ok())).collect::<Option<_>>().ok_or_else(|| "corrupt unfinished status digest".to_owned())?;
-        if digest != busbar_crypto::sha256(&value) {
-            return Err(format!("unfinished rate-card entry {} digest mismatch", hex(&key)));
-        }
-        let from = state.get("activation").and_then(|a| a.get("effective_from")).and_then(json::Value::as_u64).ok_or_else(|| format!("activating rate-card entry {} missing activation.effective_from", hex(&key)))?;
-        pending.push((key, value, status.clone(), from));
-    }
-    pending.sort_by_key(|(k, _, _, _)| *k);
-    for (key, value, exact_status, from) in pending {
-        finish_activate_raw(store, key, &value, from, Some(&exact_status)).await?;
-    }
-    Ok(())
-}
-
-impl_one! {
+pub(super) async fn recover_unfinished(store: &CoreStore) -> Result<(), String> { let page = store .scan_all_raw(PRICES, &[]) .await .map_err(|e| format!("the rate-card history: the store answered {e:?}"))?; let rows: Vec<_> = page.rows.into_iter().map(|(k, v)| (k, v.as_slice().to_vec())).collect(); let mut pending: Vec<([u8; 20], Vec<u8>, Vec<u8>, u64)> = Vec::new(); for (at, status) in rows.iter().filter(|(at, _)| at.first() == Some(&b'S')) { let state = json::parse_value(status).map_err(|_| "corrupt rate-card status row".to_owned())?; let own = state.get("own").and_then(json::Value::as_bool).unwrap_or(false);
+        let phase = state.get("phase").and_then(json::Value::as_str).ok_or_else(|| "corrupt rate-card status phase".to_owned())?; if !own || phase != "activating" { continue; } let key: [u8; 20] = at.get(1..).and_then(|k| k.try_into().ok()).ok_or_else(|| "corrupt rate-card status key".to_owned())?; let value = rows.iter().find(|(k, _)| k.first() == Some(&b'E') && k.get(1..21) == Some(&key[..])).map(|(_, v)| v.clone()).ok_or_else(|| format!("unfinished rate-card entry {} missing E row", hex(&key)))?;
+        let digest: Vec<u8> = state.get("digest").and_then(json::Value::as_array).ok_or_else(|| "corrupt unfinished status digest".to_owned())?.iter().map(|b| b.as_u64().and_then(|n| u8::try_from(n).ok())).collect::<Option<_>>().ok_or_else(|| "corrupt unfinished status digest".to_owned())?; if digest != busbar_crypto::sha256(&value) { return Err(format!("unfinished rate-card entry {} digest mismatch", hex(&key))); } let from = state.get("activation").and_then(|a| a.get("effective_from")).and_then(json::Value::as_u64).ok_or_else(|| format!("activating rate-card entry {} missing activation.effective_from", hex(&key)))?;
+        pending.push((key, value, status.clone(), from)); } pending.sort_by_key(|(k, _, _, _)| *k); for (key, value, exact_status, from) in pending { finish_activate_raw(store, key, &value, from, Some(&exact_status)).await?; } Ok(()) }
     fn status_phase_checked(raw: &[u8], value: &[u8]) -> Result<(bool, String), String> { let st = json::parse_value(raw).map_err(|_| "corrupt rate-card status".to_owned())?; let own = st.get("own").and_then(json::Value::as_bool).ok_or_else(|| "corrupt rate-card status own".to_owned())?; let phase = st.get("phase").and_then(json::Value::as_str).ok_or_else(|| "corrupt rate-card status phase".to_owned())?.to_owned(); let digest: Vec<u8> = st.get("digest").and_then(json::Value::as_array).ok_or_else(|| "corrupt rate-card status digest".to_owned())?.iter().map(|b| b.as_u64().and_then(|n| u8::try_from(n).ok())).collect::<Option<_>>().ok_or_else(|| "corrupt rate-card status digest".to_owned())?; if digest != busbar_crypto::sha256(value) { return Err("rate-card status digest mismatch".to_owned()); } Ok((own, phase)) }
-}
-
-async fn finish_activate_raw(store: &CoreStore, key: [u8; 20], value: &[u8], from: u64, recovery_exact: Option<&[u8]>) -> Result<(), String> {
-    let (e, s) = ([b"E".as_slice(), &key].concat(), [b"S".as_slice(), &key].concat());
-    let read = || {
-        let at = [(PRICES, s.as_slice()), (PRICES, b"H".as_slice())];
-        async move {
-            let rows = store.read_raw(&at).await.map_err(|e| format!("the rate-card history: {e:?}"))?;
-            let mut rows = rows.into_iter().map(|r| r.map(|r| r.as_slice().to_vec()));
-            Ok::<_, String>((rows.next().flatten(), rows.next().flatten()))
-        }
-    };
-    let (mut held, mut head) = read().await?;
-    if let Some(exact) = recovery_exact {
-        if held.as_deref() != Some(exact) {
-            return match held.as_deref() {
-                Some(cur) => match status_phase_checked(cur, value)? {
-                    (true, p) if matches!(p.as_str(), "active" | "aborted" | "rolled_back") => Ok(()),
-                    _ => Err(format!("the rate-card entry {} changed disposition before recovery", hex(&key))),
-                },
-                None => Ok(()),
-            };
-        }
-    }
-    let steps: &[(&str, bool)] = if recovery_exact.is_some() { &[("active", true)] } else { &[("activating", false), ("active", true)] };
-    for &(phase, moves) in steps {
-        let next = status_of(value, true, phase, Some(from));
-        let Some(cur) = held.as_deref() else {
-            return Err(format!("the rate-card entry {} missing predecessor status", hex(&key)));
-        };
-        let (own, cur_phase) = status_phase_checked(cur, value)?;
-        if !own {
-            return Err(format!("the rate-card entry {} is not own-flow", hex(&key)));
-        }
-        if cur_phase == "active" {
-            return Ok(());
-        }
-        if matches!(cur_phase.as_str(), "aborted" | "rolled_back") {
-            return if recovery_exact.is_some() { Ok(()) } else { Err(format!("the rate-card entry {} is {cur_phase}", hex(&key))) };
-        }
-        let expected_prev = if phase == "activating" { "prepared" } else { "activating" };
-        if cur_phase == phase {
-            continue;
-        }
-        if cur_phase != expected_prev {
-            return Err(format!("the rate-card entry {} unexpected phase {cur_phase}", hex(&key)));
-        }
-        let mut guards = vec![(PRICES, e.clone(), Some(value)), (PRICES, s.clone(), Some(cur))];
-        let mut writes = vec![(PRICES, s.clone(), Some(next.as_slice()))];
-        if moves {
-            guards.push((PRICES, b"H".to_vec(), head.as_deref()));
-            if head.as_deref().is_none_or(|h| key.as_slice() > h) {
-                writes.push((PRICES, b"H".to_vec(), Some(&key[..])));
-            }
-        }
-        let outcome = store.commit_raw(&guards, &writes).await.map_err(|e| format!("the rate-card history: {e:?}"))?;
-        if outcome == Outcome::Conflict {
-            (held, head) = read().await?;
-            if let Some(now_s) = held.as_deref() {
-                let (o2, p2) = status_phase_checked(now_s, value)?;
-                if o2 && p2 == "active" { return Ok(()); }
+async fn finish_activate_raw(store: &CoreStore, key: [u8; 20], value: &[u8], from: u64, recovery_exact: Option<&[u8]>) -> Result<(), String> { let (e, s) = ([b"E".as_slice(), &key].concat(), [b"S".as_slice(), &key].concat()); let read = || { let at = [(PRICES, s.as_slice()), (PRICES, b"H".as_slice())]; async move { let rows = store.read_raw(&at).await.map_err(|e| format!("the rate-card history: {e:?}"))?; let mut rows = rows.into_iter().map(|r| r.map(|r| r.as_slice().to_vec())); Ok::<_, String>((rows.next().flatten(), rows.next().flatten())) } }; let (mut held, mut head) = read().await?; if let Some(exact) = recovery_exact {
+        if held.as_deref() != Some(exact) { return match held.as_deref() { Some(cur) => match status_phase_checked(cur, value)? { (true, p) if matches!(p.as_str(), "active" | "aborted" | "rolled_back") => Ok(()), _ => Err(format!("the rate-card entry {} changed disposition before recovery", hex(&key))), }, None => Ok(()), }; } } let steps: &[(&str, bool)] = if recovery_exact.is_some() { &[("active", true)] } else { &[("activating", false), ("active", true)] }; for &(phase, moves) in steps { let next = status_of(value, true, phase, Some(from)); let Some(cur) = held.as_deref() else {
+            return Err(format!("the rate-card entry {} missing predecessor status", hex(&key))); }; let (own, cur_phase) = status_phase_checked(cur, value)?; if !own { return Err(format!("the rate-card entry {} is not own-flow", hex(&key))); }
+        if cur_phase == "active" { return Ok(()); }
+        if matches!(cur_phase.as_str(), "aborted" | "rolled_back") { return if recovery_exact.is_some() { Ok(()) } else { Err(format!("the rate-card entry {} is {cur_phase}", hex(&key))) }; } let expected_prev = if phase == "activating" { "prepared" } else { "activating" }; if cur_phase == phase { continue; }
+        if cur_phase != expected_prev { return Err(format!("the rate-card entry {} unexpected phase {cur_phase}", hex(&key))); } let mut guards = vec![(PRICES, e.clone(), Some(value)), (PRICES, s.clone(), Some(cur))]; let mut writes = vec![(PRICES, s.clone(), Some(next.as_slice()))]; if moves { guards.push((PRICES, b"H".to_vec(), head.as_deref())); if head.as_deref().is_none_or(|h| key.as_slice() > h) { writes.push((PRICES, b"H".to_vec(), Some(&key[..]))); } } let outcome = store.commit_raw(&guards, &writes).await.map_err(|e| format!("the rate-card history: {e:?}"))?; if outcome == Outcome::Conflict { (held, head) = read().await?;
+            if let Some(now_s) = held.as_deref() { let (o2, p2) = status_phase_checked(now_s, value)?; if o2 && p2 == "active" { return Ok(()); }
                 if o2 && recovery_exact.is_some() && matches!(p2.as_str(), "aborted" | "rolled_back") { return Ok(()); }
-                if now_s == next.as_slice() { continue; }
-            }
-            return Err(format!("the rate-card entry {} moved under its activation", hex(&key)));
-        }
-        held = Some(next);
-    }
-    Ok(())
-}
-
-pub(super) async fn activate(
-    store: &CoreStore,
-    book: &Book,
-    entry: &Entry,
-) -> Result<bool, String> {
-    let value = entry.value();
-    let s = [b"S".as_slice(), &entry.key].concat();
-    let rows = store.read_raw(&[(PRICES, s.as_slice())]).await.map_err(|e| format!("the rate-card history: {e:?}"))?;
-    if rows.into_iter().next().flatten().is_none() {
-        let prepared = status_of(&value, true, "prepared", None);
-        if !prepare(store, book, entry, &prepared, false).await? {
-            return Ok(false);
-        }
-    }
-    finish_activate_raw(store, entry.key, &value, entry.from, None).await?;
-    Ok(true)
+                if now_s == next.as_slice() { continue; } } return Err(format!("the rate-card entry {} moved under its activation", hex(&key))); } held = Some(next); } Ok(()) } pub(super) async fn activate( store: &CoreStore, book: &Book, entry: &Entry, ) -> Result<bool, String> { let value = entry.value(); let s = [b"S".as_slice(), &entry.key].concat(); let rows = store.read_raw(&[(PRICES, s.as_slice())]).await.map_err(|e| format!("the rate-card history: {e:?}"))?; if rows.into_iter().next().flatten().is_none() { let prepared = status_of(&value, true, "prepared", None); if !prepare(store, book, entry, &prepared, false).await? {
+            return Ok(false); } } finish_activate_raw(store, entry.key, &value, entry.from, None).await?; Ok(true) }
 }
 
 #[cfg(test)]

@@ -464,7 +464,13 @@ fn carry_acceptances(resolved: &Value, new: &mut Value) {
     }
 }
 
-fn read_set_with_cat(config: &Path, raw: &str, doc: &Value, cat_path: &Path, cat_text: Option<&str>) -> String {
+fn read_set_with_cat(
+    config: &Path,
+    raw: &str,
+    doc: &Value,
+    cat_path: &Path,
+    cat_text: Option<&str>,
+) -> String {
     let mut read = raw.to_owned();
     if !crate::upgrade::stamped(doc) {
         if let Some(overlay) = crate::upgrade::folded(doc, config) {
@@ -901,7 +907,13 @@ pub fn write_back<S: Seal>(
     read: &str,
     open: impl FnOnce(&Path, &Path) -> Result<S, Refusal>,
 ) -> Result<Wrote, Refusal> {
-    write_back_committed(config, config_only, read, open).map(|r| if r.is_some() { Wrote::Stamped } else { Wrote::Nothing })
+    write_back_committed(config, config_only, read, open).map(|r| {
+        if r.is_some() {
+            Wrote::Stamped
+        } else {
+            Wrote::Nothing
+        }
+    })
 }
 
 /// Like [`write_back`], returning `Ok(Some((committed_config, committed_catalog, committed_catalog_path)))` when stamped (`H37`/`H38`).
@@ -951,7 +963,14 @@ pub fn write_back_committed<S: Seal>(
             )))
         }
     };
-    if read_set_with_cat(config, &text, &resolved, &snap_cat_path, snap_cat_raw.as_deref()) != read {
+    if read_set_with_cat(
+        config,
+        &text,
+        &resolved,
+        &snap_cat_path,
+        snap_cat_raw.as_deref(),
+    ) != read
+    {
         return Err(fatal(format!(
             "LIVE_WRITER: {} or the 1.5.5 overlay/catalog changed between the plan and the write: stop every 1.5.5 instance \
              and every other writer of these files, then boot again; nothing was written",
@@ -970,7 +989,8 @@ pub fn write_back_committed<S: Seal>(
     carry_acceptances(&resolved, &mut new);
     written_moves(&mut new);
     convert_legacy_key_files(&mut new, &resolved, config)?;
-    let staged_catalog = sanitize_providers_file(&mut new, &snap_cat_path, snap_cat_raw.as_deref(), config)?;
+    let staged_catalog =
+        sanitize_providers_file(&mut new, &snap_cat_path, snap_cat_raw.as_deref(), config)?;
     let (check_cat_text, check_cat_path) = match &staged_catalog {
         Some((_, p, t)) => (t.clone(), p.clone()),
         None => (snap_cat_raw.unwrap_or_default(), snap_cat_path),
@@ -1005,11 +1025,13 @@ pub fn write_back_committed<S: Seal>(
     seal_lifted_credentials(&mut new, config, &sealer)?;
     let stamped = crate::edit::patch(&text, &old, &new, Some(FORMAT))
         .map_err(|why| fatal(format!("VERIFY: {why}; nothing was written")))?;
-    busbar_config::load::read_with(&stamped, &check_cat_text, check_cat_path.clone()).map_err(|r| {
-        fatal(format!(
-            "VERIFY: migrated config fails to parse: {r}; nothing was written"
-        ))
-    })?;
+    busbar_config::load::read_with(&stamped, &check_cat_text, check_cat_path.clone()).map_err(
+        |r| {
+            fatal(format!(
+                "VERIFY: migrated config fails to parse: {r}; nothing was written"
+            ))
+        },
+    )?;
     let fresh = create_like(config, config, stamped.as_bytes())?;
     let kept =
         keep(&sealer, &CONFIG, config, &backup, text.as_bytes()).and_then(|()| match &overlay {

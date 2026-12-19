@@ -102,12 +102,20 @@ pub(crate) async fn exchange<R: Respond>(node: &Node, principal: &Principal, out
     };
     let mut issued = None;
     let res = tree.with_leaf(&group, team, node.keys(), &mut |guard| {
-        issued = Some(node.keys().issue_self_guarded((provider, subject), grants.fields(), group.clone(), exp, guard)?);
+        issued = Some(node.keys().issue_self_guarded(
+            (provider, subject),
+            grants.fields(),
+            group.clone(),
+            exp,
+            guard,
+        )?);
         Ok(())
     });
     match res {
         Ok(()) => {
-            let Some((key, token)) = issued else { return refused(out, 500, MINT_FAILED); };
+            let Some((key, token)) = issued else {
+                return refused(out, 500, MINT_FAILED);
+            };
             let body = format!(
                 "{{\"api_key\":{},\"base_url\":{},\"exp\":{exp},\"group\":{},\"key_id\":{}}}",
                 quote(&token),

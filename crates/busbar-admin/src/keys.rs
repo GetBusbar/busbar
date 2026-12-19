@@ -152,7 +152,15 @@ pub(crate) fn route_query(
         let full = ("full", None);
         return match method {
             "GET" | "HEAD" => Some(list_page(keys, query)),
-            "POST" => Some(mint_issuing_audited(keys, groups, body, &[], full, audit, None)),
+            "POST" => Some(mint_issuing_audited(
+                keys,
+                groups,
+                body,
+                &[],
+                full,
+                audit,
+                None,
+            )),
             _ => None,
         };
     }
@@ -340,7 +348,9 @@ pub(crate) fn mint_issuing_audited(
     match minted {
         Ok((key, token, credential)) => {
             let _ = finish_pin(pin, keys, true);
-            if let (Some(gname), Some(gen)) = (group.as_ref().filter(|_| provision), provisioned_gen) {
+            if let (Some(gname), Some(gen)) =
+                (group.as_ref().filter(|_| provision), provisioned_gen)
+            {
                 if let Some(slot) = provisioned_out {
                     *slot = Some((gname.clone(), gen, true));
                 }
@@ -361,13 +371,17 @@ pub(crate) fn mint_issuing_audited(
             let indet = why.starts_with("indeterminate:");
             let rb = finish_pin(pin, keys, indet);
             if indet {
-                if let (Some(gname), Some(gen)) = (group.as_ref().filter(|_| provision), provisioned_gen) {
+                if let (Some(gname), Some(gen)) =
+                    (group.as_ref().filter(|_| provision), provisioned_gen)
+                {
                     if let Some(slot) = provisioned_out {
                         *slot = Some((gname.clone(), gen, true));
                     }
                 }
             } else if let Ok(Some(rb_gen)) = rb {
-                if let (Some(gname), Some(slot)) = (group.as_ref().filter(|_| provision), provisioned_out) {
+                if let (Some(gname), Some(slot)) =
+                    (group.as_ref().filter(|_| provision), provisioned_out)
+                {
                     *slot = Some((gname.clone(), rb_gen, false));
                 }
             }
@@ -390,7 +404,10 @@ fn store_err(op: &str, why: &str) -> Answer {
         let msg = "store commit outcome indeterminate; check resource state before retrying";
         Answer::refuse(503, "store_indeterminate", msg)
     } else if why.starts_with("group_changed:") {
-        Answer::conflict("stale_if_match", "group configuration changed during key mutation")
+        Answer::conflict(
+            "stale_if_match",
+            "group configuration changed during key mutation",
+        )
     } else {
         Answer::new(500, "")
     }
@@ -446,7 +463,9 @@ fn patch(
         },
         None => None,
     };
-    let group_guard = group_pin.as_ref().and_then(crate::groups::GroupPin::gen_guard);
+    let group_guard = group_pin
+        .as_ref()
+        .and_then(crate::groups::GroupPin::gen_guard);
     let changed = keys.try_change_guarded(id, audit, group_guard, |key| {
         if enabled == Some(true) && key.revoked {
             return Err("BUSBAR-4044: a revoked key is never re-enabled");
@@ -570,7 +589,9 @@ fn list_page(keys: &Keys, query: &str) -> Answer {
         (tombstoned || key.deleted_at.is_none())
             && enabled.is_none_or(|e| key.enabled == e)
             && prefix.as_deref().is_none_or(|p| key.id.starts_with(p))
-            && group.as_deref().is_none_or(|g| key.group.as_deref() == Some(g))
+            && group
+                .as_deref()
+                .is_none_or(|g| key.group.as_deref() == Some(g))
             && labels.iter().all(|(k, v)| key.labels.get(k) == Some(v))
     });
     crate::finish_keyset_page(

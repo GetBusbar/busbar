@@ -162,82 +162,35 @@ fn lock(config: &Path) -> Result<File, Refusal> {
     }
 }
 
-fn keep_template_slots(existing: &Value, settled: &mut Value) {
-    let (Some(old_map), Some(new_map)) = (existing.as_mapping(), settled.as_mapping_mut()) else {
-        return;
-    };
-    for (k, new_val) in new_map.iter_mut() {
-        let Some((_, old_val)) = old_map.iter().find(|(ok, _)| ok == k) else {
-            continue;
-        };
-        if let Some(text) = old_val.as_str() {
-            if text.contains("${") {
-                *new_val = old_val.clone();
-                continue;
-            }
+crate::impl_one! {
+    fn keep_template_slots(existing: &Value, settled: &mut Value) { let (Some(old_map), Some(new_map)) = (existing.as_mapping(), settled.as_mapping_mut()) else { return; }; for (k, new_val) in new_map.iter_mut() { let Some((_, old_val)) = old_map.iter().find(|(ok, _)| ok == k) else { continue; }; if old_val.as_str().is_some_and(|t| t.contains("${")) { *new_val = old_val.clone(); continue; } keep_template_slots(old_val, new_val); } }
+    /// Writes a store plugin's settled/migrated settings bag (`tag::CONFIG`) back to `config_path` under the config directory lock, preserving permissions and `${VAR}` slots.
+    pub fn write_back_store_settings(config_path: &Path, settled_json: &[u8], expected_settled_source: Option<&str>) -> Result<Option<String>, Refusal> {
+        let Ok(settled_text) = std::str::from_utf8(settled_json) else { return Ok(None); };
+        let Ok(mut settled_val) = yaml::from_str::<Value>(settled_text) else { return Ok(None); };
+        if !settled_val.is_mapping() { return Ok(None); }
+        let meta = fs::symlink_metadata(config_path).map_err(|e| io_refusal(config_path, "cannot stat", &e))?;
+        if meta.file_type().is_symlink() { return Err(fatal(format!("CONFIG: {} is a symlink; refusing to replace it with settled store settings", config_path.display()))); }
+        let _guard = lock(config_path)?;
+        let raw = fs::read_to_string(config_path).map_err(|e| io_refusal(config_path, "cannot read", &e))?;
+        if let Some(exp) = expected_settled_source {
+            let (interp, _) = crate::load::interpolate(&raw)?;
+            if !crate::load::same_tree(&interp, exp) { return Err(fatal(format!("CONFIG: {} changed concurrently before store settings write-back; retry", config_path.display()))); }
         }
-        keep_template_slots(old_val, new_val);
-    }
-}
-
-/// Writes a store plugin's settled/migrated settings bag (`tag::CONFIG`) back to `config_path`
-/// under the config directory lock, preserving permissions and `${VAR}` slots, and only writing
-/// when the rendered settings differ from what is already on disk.
-///
-/// # Errors
-/// Returns a [`Refusal`] when `config_path` is a symlink, cannot be locked, or cannot be atomically replaced.
-pub fn write_back_store_settings(
-    config_path: &Path,
-    settled_json: &[u8],
-    expected_settled_source: Option<&str>,
-) -> Result<Option<String>, Refusal> {
-    let Ok(settled_text) = std::str::from_utf8(settled_json) else { return Ok(None); };
-    let Ok(mut settled_val) = yaml::from_str::<Value>(settled_text) else { return Ok(None); };
-    if !settled_val.is_mapping() { return Ok(None); }
-    let meta = fs::symlink_metadata(config_path)
-        .map_err(|e| io_refusal(config_path, "cannot stat", &e))?;
-    if meta.file_type().is_symlink() {
-        return Err(fatal(format!(
-            "CONFIG: {} is a symlink; refusing to replace it with settled store settings",
-            config_path.display()
-        )));
-    }
-    let _guard = lock(config_path)?;
-    let raw =
-        fs::read_to_string(config_path).map_err(|e| io_refusal(config_path, "cannot read", &e))?;
-    if let Some(exp) = expected_settled_source {
-        let (interp, _) = crate::load::interpolate(&raw)?;
-        if !crate::load::same_tree(&interp, exp) {
-            return Err(fatal(format!(
-                "CONFIG: {} changed concurrently before store settings write-back; retry",
-                config_path.display()
-            )));
+        let Ok(mut doc) = yaml::from_str::<Value>(&raw) else { return Ok(None); };
+        let Some(store_map) = doc.as_mapping_mut().and_then(|m| m.iter_mut().find(|(k, _)| k.as_str() == Some("store")).map(|(_, v)| v)).and_then(Value::as_mapping_mut) else { return Ok(None); };
+        if let Some((_, cur)) = store_map.iter().find(|(k, _)| k.as_str() == Some("settings")) {
+            keep_template_slots(cur, &mut settled_val);
+            let (mut cur_json, mut new_json) = (String::new(), String::new());
+            crate::load::json(cur, &mut cur_json);
+            crate::load::json(&settled_val, &mut new_json);
+            if cur_json == new_json { return Ok(None); }
         }
+        if let Some((_, cur)) = store_map.iter_mut().find(|(k, _)| k.as_str() == Some("settings")) { *cur = settled_val; } else { store_map.push((Value::Text("settings".into()), settled_val)); }
+        let mut out = String::new();
+        crate::load::json(&doc, &mut out);
+        out.push('\n');
+        let fresh = create_like(config_path, config_path, out.as_bytes())?;
+        replace(&fresh, config_path).map(|()| Some(out))
     }
-    let Ok(mut doc) = yaml::from_str::<Value>(&raw) else { return Ok(None); };
-    let Some(store_map) = doc
-        .as_mapping_mut()
-        .and_then(|m| m.iter_mut().find(|(k, _)| k.as_str() == Some("store")).map(|(_, v)| v))
-        .and_then(Value::as_mapping_mut)
-    else { return Ok(None); };
-    if let Some((_, cur)) = store_map.iter().find(|(k, _)| k.as_str() == Some("settings")) {
-        keep_template_slots(cur, &mut settled_val);
-        let (mut cur_json, mut new_json) = (String::new(), String::new());
-        crate::load::json(cur, &mut cur_json);
-        crate::load::json(&settled_val, &mut new_json);
-        if cur_json == new_json { return Ok(None); }
-    }
-    if let Some((_, cur)) = store_map
-        .iter_mut()
-        .find(|(k, _)| k.as_str() == Some("settings"))
-    {
-        *cur = settled_val;
-    } else {
-        store_map.push((Value::Text("settings".into()), settled_val));
-    }
-    let mut out = String::new();
-    crate::load::json(&doc, &mut out);
-    out.push('\n');
-    let fresh = create_like(config_path, config_path, out.as_bytes())?;
-    replace(&fresh, config_path).map(|()| Some(out))
 }

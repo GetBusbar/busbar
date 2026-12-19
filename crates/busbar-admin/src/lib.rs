@@ -42,8 +42,13 @@ use busbar_host::Image;
 use busbar_plugin_sdk::records::{tag as g, Records};
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
-pub use control::{load_persisted_config_overlay, load_persisted_config_overlay_raw, LoadedOverlay};
-pub use groups::{abort_store_transition, begin_store_transition, commit_store_transition, compensate_committed_transition, config_identity, release_boot_claim, verify_boot_digest, BootRegistration, HighWaterUpdate, TransitionState};
+pub use control::{
+    load_persisted_config_overlay, load_persisted_config_overlay_raw, LoadedOverlay,
+};
+pub use groups::{
+    abort_store_transition, begin_store_transition, commit_store_transition, config_identity,
+    release_boot_claim, verify_boot_digest, BootRegistration, HighWaterUpdate, TransitionState,
+};
 pub use reads::{blocked_hosts, METADATA};
 
 use groups::Groups;
@@ -165,19 +170,43 @@ struct Who {
     roles: Vec<String>,
 }
 
-struct OpSpec { method: String, segs: Vec<String>, verb: String, full: bool }
+struct OpSpec {
+    method: String,
+    segs: Vec<String>,
+    verb: String,
+    full: bool,
+}
 
 static OPENAPI_OPS: std::sync::LazyLock<Vec<OpSpec>> = std::sync::LazyLock::new(|| {
     use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
     let mut ops = Vec::new();
-    let Ok(doc) = json::parse_value(OPENAPI.as_bytes()) else { return ops; };
-    let Some(paths) = doc.get("paths").and_then(|v| v.as_object()) else { return ops; };
+    let Ok(doc) = json::parse_value(OPENAPI.as_bytes()) else {
+        return ops;
+    };
+    let Some(paths) = doc.get("paths").and_then(|v| v.as_object()) else {
+        return ops;
+    };
     for (path, item) in paths.iter() {
-        let Some(methods) = item.as_object() else { continue; };
-        let segs: Vec<String> = path.strip_prefix(MOUNT).unwrap_or(path).trim_start_matches('/').split('/').map(str::to_owned).collect();
+        let Some(methods) = item.as_object() else {
+            continue;
+        };
+        let segs: Vec<String> = path
+            .strip_prefix(MOUNT)
+            .unwrap_or(path)
+            .trim_start_matches('/')
+            .split('/')
+            .map(str::to_owned)
+            .collect();
         for (m, op) in methods.iter() {
-            let Some(verb) = op.get("x-busbar-verb").and_then(|v| v.as_str()) else { continue; };
-            ops.push(OpSpec { method: m.to_ascii_uppercase(), segs: segs.clone(), verb: verb.to_owned(), full: op.get("x-busbar-required-scope").and_then(|v| v.as_str()) == Some("full") });
+            let Some(verb) = op.get("x-busbar-verb").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            ops.push(OpSpec {
+                method: m.to_ascii_uppercase(),
+                segs: segs.clone(),
+                verb: verb.to_owned(),
+                full: op.get("x-busbar-required-scope").and_then(|v| v.as_str()) == Some("full"),
+            });
         }
     }
     ops.sort_by_key(|o| std::cmp::Reverse(o.segs.iter().filter(|s| !s.starts_with('{')).count()));
@@ -190,7 +219,7 @@ busbar_engine::impl_one! {
 
 impl OpSpec {
     busbar_engine::impl_one! {
-        fn matches(&self, method: &str, segs: &[&str]) -> bool { let m = if method == "HEAD" { "GET" } else { method }; if self.method != m { return false; } if self.segs.len() == segs.len() { return self.segs.iter().zip(segs).all(|(p, s)| !s.is_empty() && (p.starts_with('{') || p == s)); } self.segs.last().is_some_and(|p| p == "{target}") && segs.len() > self.segs.len() && self.segs[..self.segs.len() - 1].iter().zip(segs).all(|(p, s)| !s.is_empty() && (p.starts_with('{') || p == s)) && segs[self.segs.len() - 1..].iter().all(|s| !s.is_empty()) }
+        fn matches(&self, method: &str, segs: &[&str]) -> bool { let m = if method == "HEAD" { "GET" } else { method }; if self.method != m { return false; } else if self.segs.len() == segs.len() { return self.segs.iter().zip(segs).all(|(p, s)| !s.is_empty() && (p.starts_with('{') || p == s)); } self.segs.last().is_some_and(|p| p == "{target}") && segs.len() > self.segs.len() && self.segs[..self.segs.len() - 1].iter().zip(segs).all(|(p, s)| !s.is_empty() && (p.starts_with('{') || p == s)) && segs[self.segs.len() - 1..].iter().all(|s| !s.is_empty()) }
     }
 }
 
@@ -272,7 +301,10 @@ impl Who {
             .iter()
             .filter(|op| !op.full || self.scope == "full")
             .map(|op| op.verb.as_str())
-            .filter(|v| always_allowed_verb(v) || self.verbs.as_ref().is_none_or(|l| l.iter().any(|h| h == v)))
+            .filter(|v| {
+                always_allowed_verb(v)
+                    || self.verbs.as_ref().is_none_or(|l| l.iter().any(|h| h == v))
+            })
             .collect();
         let vs = quoted_join(&verbs.into_iter().collect::<Vec<_>>());
         format!(
@@ -494,7 +526,9 @@ pub struct BootOverlayContext {
 type ValidatorFn = Box<dyn Fn(&Settled) -> Vec<String> + Send + Sync>;
 struct Validator(ValidatorFn);
 impl std::fmt::Debug for Validator {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Validator(..)") }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Validator(..)")
+    }
 }
 
 impl Admin {
@@ -504,6 +538,7 @@ impl Admin {
         pub fn new(node: Arc<Node>, chain: Chain, settled: &Settled, release: &'static str, config_only: bool) -> Self { Self::try_new(node, chain, settled, release, config_only).unwrap_or_else(|why| panic!("admin initialization failed: {why}")) }
     }
 
+    busbar_engine::impl_one! {
     /// Boot constructor taking resolved overlay context so effective providers, validated root settings,
     /// and CAS boot guards are bound before advancing durable config generation (H1, H3, M23).
     pub fn try_new_boot(node: Arc<Node>, chain: Chain, settled: &Settled, release: &'static str, config_only: bool, boot_ctx: Option<BootOverlayContext>) -> Result<Self, String> {
@@ -522,7 +557,8 @@ impl Admin {
             }
             None => (settled.source.0.clone(), settled.providers_source.0.clone(), parsed.at_bool("config", "locked") == Some(true), settled.providers_source.0.clone(), Value::Map(Vec::new()), "{}".to_owned(), None, None, None, true),
         };
-        let (init_doc_stages, init_prov_stages, init_typed_ov, init_base_dig) = if locked { (Vec::new(), Vec::new(), Value::Map(Vec::new()), String::new()) } else { exp_cfg.as_ref().and_then(Option::as_deref).map(control::decode_overlay_meta).unwrap_or_else(|| (Vec::new(), Vec::new(), Value::Map(Vec::new()), String::new())) };
+        let (init_doc_stages, init_prov_stages, init_typed_ov, mut init_base_dig) = if locked { (Vec::new(), Vec::new(), Value::Map(Vec::new()), String::new()) } else { exp_cfg.as_ref().and_then(Option::as_deref).map(control::decode_overlay_meta).unwrap_or_else(|| (Vec::new(), Vec::new(), Value::Map(Vec::new()), String::new())) };
+        if !locked && init_base_dig.is_empty() && !boot_source.is_empty() { init_base_dig = hex(&busbar_crypto::sha256(boot_source.as_bytes())); }
         let init_persisted_raw = if locked { None } else { exp_cfg.as_ref().and_then(Clone::clone) };
         let (_, init_hooks) = control::overlay_caches(&parsed, &[]);
         let servings = node.servings();
@@ -551,6 +587,7 @@ impl Admin {
         admin.meter_groups();
         Ok(admin)
     }
+    }
 
     /// Preserves disk config source (`locked` from disk, never an overlay), live overlay catalog, and authored root settings (M19).
     #[must_use]
@@ -577,7 +614,12 @@ impl Admin {
                 }
             }
         }
-        { let mut lg = wlock(&self.live); let mut l = (**lg).clone(); self.refresh_live_views(&mut l); *lg = Arc::new(l); }
+        {
+            let mut lg = wlock(&self.live);
+            let mut l = (**lg).clone();
+            self.refresh_live_views(&mut l);
+            *lg = Arc::new(l);
+        }
         self
     }
 
@@ -625,6 +667,12 @@ impl Admin {
         self.auth_modules = auth;
         self.hook_plugins = hooks;
         self.loaded_plugins = loaded;
+        {
+            let mut lg = wlock(&self.live);
+            let mut l = (**lg).clone();
+            self.refresh_live_views(&mut l);
+            *lg = Arc::new(l);
+        }
         self
     }
 
@@ -673,7 +721,10 @@ impl Admin {
 
     /// Registers boot's side-effect-free resolved validator for `POST /config/validate` dry-run checks (M26).
     #[must_use]
-    pub fn validating(mut self, validate: impl Fn(&Settled) -> Vec<String> + Send + Sync + 'static) -> Self {
+    pub fn validating(
+        mut self,
+        validate: impl Fn(&Settled) -> Vec<String> + Send + Sync + 'static,
+    ) -> Self {
         self.validator = Some(Validator(Box::new(validate)));
         self
     }
@@ -687,9 +738,9 @@ impl Admin {
         /// Returns and clears the transient boot claim token + staged Store bytes captured during `try_new_boot` (`H1`/`H10`).
         pub fn take_boot_registration(&self) -> groups::BootRegistration { std::mem::take(&mut *lock_of(&self.boot_reg)) }
         pub(crate) fn next_version(&self) -> u64 { self.config_version.fetch_add(1, Ordering::AcqRel).saturating_add(1) }
-        pub(crate) fn refresh_live_views(&self, next: &mut Live) { let (bs, bp, ds, lp, pp) = (rlock(&self.boot_source).clone(), rlock(&self.boot_providers).clone(), rlock(&self.desired_source).clone(), rlock(&self.live_providers).clone(), rlock(&self.providers_path).clone()); let live_admin: Vec<Value> = control::chain_names(&self.chain()).into_iter().map(Value::Text).collect(); let mut changed_eff = false; if !live_admin.is_empty() { let cur_aa = next.effective_public.get("auth").and_then(|a| a.get("admin_auth")); let want_aa = Value::Array(live_admin); if !cur_aa.is_some_and(|v| yaml::same_tree(v, &want_aa)) { if let Some(root) = next.effective_public.as_mapping_mut() { let auth = root.entry_or_insert_with("auth", || Value::Map(Vec::new())); if !auth.is_mapping() { *auth = Value::Map(Vec::new()); } if let Some(am) = auth.as_mapping_mut() { am.insert_key(Value::Text("admin_auth".into()), want_aa); } } changed_eff = true; } } if changed_eff || !self.planes.is_empty() { next.digest = hex(&busbar_crypto::sha256(control::to_json(&next.effective_public).as_bytes())); if let Ok(s) = busbar_config::load::read_with(&next.source.0, &lp, pp) { next.configured = configured_for(&s, &next.effective_public, &self.planes); } } let base_doc = yaml::from_str::<Value>(&bs).unwrap_or(Value::Map(Vec::new())); let des_doc = yaml::from_str::<Value>(if ds.is_empty() { &next.source.0 } else { &ds }).unwrap_or(Value::Map(Vec::new())); let mut base_pub = control::project_public_config(&base_doc, None); if !bp.trim().is_empty() { if let Some(m) = base_pub.as_mapping_mut() { m.insert_key(Value::Text("provider_catalog".into()), Value::Map(vec![(Value::Text("public".into()), control::project_catalog_public(&bp))])); } } next.base_public = base_pub; next.overlay_public = control::diff_public_overlay(&base_doc, &des_doc, &bp, &lp); let (d_st, p_st, t_ov, b_dg, p_raw) = (rlock(&self.doc_stages).clone(), rlock(&self.prov_stages).clone(), rlock(&self.typed_overrides).clone(), rlock(&self.overlay_base_digest).clone(), rlock(&self.persisted_overlay_raw).clone()); let rev_bytes = match p_raw { Some(raw) => raw, None => control::desired_rev_bytes(&ds, &lp, &next.root_settings_json, &d_st, &p_st, &t_ov, &b_dg) }; next.desired_revision = format!("sha256:{}", hex(&busbar_crypto::sha256(&rev_bytes))); let has_ov_meta = !d_st.is_empty() || !p_st.is_empty() || t_ov.as_mapping().is_some_and(|m| !m.is_empty()); let has_diff = (!ds.is_empty() && !bs.is_empty() && !yaml::same_tree(&des_doc, &base_doc)) || !control::same_catalog(&lp, &bp) || has_ov_meta; next.desired_status = if self.locked || self.node.store().is_none() { "disabled" } else if !next.root_settings.as_mapping().is_none_or(Vec::is_empty) || has_diff { "loaded" } else { "absent" }; }
+        pub(crate) fn refresh_live_views(&self, next: &mut Live) { let (bs, bp, ds, lp, pp) = (rlock(&self.boot_source).clone(), rlock(&self.boot_providers).clone(), rlock(&self.desired_source).clone(), rlock(&self.live_providers).clone(), rlock(&self.providers_path).clone()); let live_admin: Vec<Value> = control::chain_names(&self.chain()).into_iter().map(Value::Text).collect(); let mut changed_eff = false; if !live_admin.is_empty() { let cur_aa = next.effective_public.get("auth").and_then(|a| a.get("admin_auth")); let want_aa = Value::Array(live_admin); if !cur_aa.is_some_and(|v| yaml::same_tree(v, &want_aa)) { if let Some(root) = next.effective_public.as_mapping_mut() { let auth = root.entry_or_insert_with("auth", || Value::Map(Vec::new())); if !auth.is_mapping() { *auth = Value::Map(Vec::new()); } let am_opt = auth.as_mapping_mut(); if let Some(am) = am_opt { am.insert_key(Value::Text("admin_auth".into()), want_aa); } } changed_eff = true; } } let rebuild_cfg = changed_eff || !self.planes.is_empty(); if rebuild_cfg { next.digest = hex(&busbar_crypto::sha256(control::to_json(&next.effective_public).as_bytes())); if let Ok(s) = busbar_config::load::read_with(&next.source.0, &lp, pp) { next.configured = configured_for(&s, &next.effective_public, &self.planes); } } let base_doc = yaml::from_str::<Value>(&bs).unwrap_or(Value::Map(Vec::new())); let des_doc = yaml::from_str::<Value>(if ds.is_empty() { &next.source.0 } else { &ds }).unwrap_or(Value::Map(Vec::new())); let mut base_pub = control::project_public_config(&base_doc, None); if !bp.trim().is_empty() { if let Some(m) = base_pub.as_mapping_mut() { m.insert_key(Value::Text("provider_catalog".into()), Value::Map(vec![(Value::Text("public".into()), control::project_catalog_public(&bp))])); } } next.base_public = base_pub; next.overlay_public = control::diff_public_overlay(&base_doc, &des_doc, &bp, &lp); let (d_st, p_st, t_ov, b_dg, p_raw) = (rlock(&self.doc_stages).clone(), rlock(&self.prov_stages).clone(), rlock(&self.typed_overrides).clone(), rlock(&self.overlay_base_digest).clone(), rlock(&self.persisted_overlay_raw).clone()); let rev_bytes = match p_raw { Some(raw) => raw, None => control::desired_rev_bytes(&ds, &lp, &next.root_settings_json, &d_st, &p_st, &t_ov, &b_dg) }; next.desired_revision = format!("sha256:{}", hex(&busbar_crypto::sha256(&rev_bytes))); let has_ov_meta = !d_st.is_empty() || !p_st.is_empty() || t_ov.as_mapping().is_some_and(|m| !m.is_empty()); let has_diff = (!ds.is_empty() && !bs.is_empty() && !yaml::same_tree(&des_doc, &base_doc)) || !control::same_catalog(&lp, &bp) || has_ov_meta; next.desired_status = if self.locked || self.node.store().is_none() { "disabled" } else if !next.root_settings.as_mapping().is_none_or(Vec::is_empty) || has_diff { "loaded" } else { "absent" }; }
         pub(crate) fn publish_live(&self, mut next: Live, gen: u64) -> u64 { let _p = lock_of(&self.publish_lock); let mut guard = wlock(&self.live); let ver = self.next_version(); let mono = guard.generation.max(gen); next.generation = mono; next.version = ver; self.refresh_live_views(&mut next); self.groups.publish_generation(mono); *guard = Arc::new(next); ver }
-        pub(crate) fn publish_meta(&self, gen: u64, reload_to_apply: Option<Vec<String>>, root_settings: Option<Value>) -> u64 { let _p = lock_of(&self.publish_lock); let mut guard = wlock(&self.live); let mut next = (**guard).clone(); let ver = self.next_version(); let mono = next.generation.max(gen); next.generation = mono; next.version = ver; if let Some(r) = reload_to_apply { next.reload_to_apply = r; } if let Some(rs) = root_settings { next.root_settings_json = control::to_json(&rs); next.root_settings = rs; } self.refresh_live_views(&mut next); self.groups.publish_generation(mono); *guard = Arc::new(next); ver }
+        pub(crate) fn publish_meta(&self, gen: u64, reload_to_apply: Option<Vec<String>>, root_settings: Option<Value>) -> u64 { let _p = lock_of(&self.publish_lock); let mut guard = wlock(&self.live); let mut next = (**guard).clone(); let ver = self.next_version(); let mono = next.generation.max(gen); next.generation = mono; next.version = ver; if let Some(r) = reload_to_apply { next.reload_to_apply = r; } let rs_opt = root_settings; if let Some(rs) = rs_opt { next.root_settings_json = control::to_json(&rs); next.root_settings = rs; } self.refresh_live_views(&mut next); self.groups.publish_generation(mono); *guard = Arc::new(next); ver }
         pub(crate) fn publish_group_event(&self, gen: u64, actor: &str, summary: Option<&str>) -> u64 { let _p = lock_of(&self.publish_lock); let mut guard = wlock(&self.live); let mut next = (**guard).clone(); let ver = self.next_version(); let mono = next.generation.max(gen); next.generation = mono; next.version = ver; self.groups.publish_generation(mono); let src = next.source.0.clone(); *guard = Arc::new(next); drop(guard); if let Some(s) = summary { let hooks = rlock(&self.hooks_store).clone(); let globals = control::global_hooks_of(&src); self.versions.record_with(ver, actor, s, hooks, globals); } ver }
     }
 
@@ -698,7 +749,7 @@ impl Admin {
         fn who_req(&self, request: &Request) -> Option<Who> { self.who_with(Records::new(&request.head), &request.peer.map(|ip| ip.to_string()).unwrap_or_default(), request.tls_peer_cert.as_deref().unwrap_or(&[])) }
         fn who_req_no_replay(&self, request: &Request) -> Option<Who> { let outcome = self.chain().authenticate_for_recheck(Records::new(&request.head), &[], &request.peer.map(|ip| ip.to_string()).unwrap_or_default(), request.tls_peer_cert.as_deref().unwrap_or(&[]), self.node.keys(), None); Who::of(outcome, self.node.keys(), &self.live()) }
         /// Revalidates a queued administrative write under the serialization lock against live policy, chain, keys, identity, normalized roles, and verbs (`H24`).
-        pub(crate) fn revalidate_write(&self, request: &Request, who: &Who, method: &str, route: &str) -> Result<Who, Answer> { let Some(fresh) = self.who_req_no_replay(request) else { return Err(Answer::refuse(403, "forbidden", "admin credential no longer valid for write admission")); }; let (mut r1, mut r2) = (who.roles.clone(), fresh.roles.clone()); r1.sort(); r1.dedup(); r2.sort(); r2.dedup(); if fresh.principal != who.principal || fresh.kind != who.kind || fresh.id != who.id || r1 != r2 { return Err(Answer::refuse(403, "forbidden", "admin identity or roles changed before write admission")); } if let Some(refused) = self.denied(&fresh, method, route) { return Err(refused); } Ok(fresh) }
+        pub(crate) fn revalidate_write(&self, request: &Request, who: &Who, method: &str, route: &str) -> Result<Who, Answer> { let Some(fresh) = self.who_req_no_replay(request) else { return Err(Answer::refuse(403, "forbidden", "admin credential no longer valid for write admission")); }; let (mut r1, mut r2) = (who.roles.clone(), fresh.roles.clone()); r1.sort(); r1.dedup(); r2.sort(); r2.dedup(); if fresh.principal != who.principal || fresh.kind != who.kind || fresh.id != who.id || r1 != r2 { return Err(Answer::refuse(403, "forbidden", "admin identity or roles changed before write admission")); } else if let Some(refused) = self.denied(&fresh, method, route) { return Err(refused); } Ok(fresh) }
         /// Extracts Scheme-4 audit attribution metadata from request headers and computes canonical `op_{digest}` when `Idempotency-Key` is present (`M37`).
         pub(crate) fn request_audit_meta(method: &str, target: &str, body: &[u8], head: Records<'_>) -> (Option<String>, Option<String>, Option<String>, Option<bool>) { let uncond = Some(header(head, "if-match").is_some_and(|v| v.trim() == "*")); let crid = header(head, "x-request-id").filter(|s| !s.is_empty() && s.len() <= 128).map(str::to_owned); let trace = header(head, "traceparent").and_then(|s| s.split('-').nth(1)).filter(|t| t.len() == 32 && t.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_owned); let op = header(head, "idempotency-key").filter(|s| !s.is_empty() && s.len() <= 128).map(|_| format!("op_{}", hex(&trust::request_digest(method, target, body)))); (crid, trace, op, uncond) }
     }
@@ -818,7 +869,11 @@ impl Admin {
         let overlay = format!(
             r#"{{"code":"overlay_ignored","message":"booted with --config-only: the persisted config overlay was not merged; a later reload or apply re-merges it","since_ms":{st}}}"#
         );
-        let mut warn: Vec<String> = (self.config_only && !self.overlay_remerged.load(Ordering::Acquire)).then_some(overlay).into_iter().collect();
+        let mut warn: Vec<String> = (self.config_only
+            && !self.overlay_remerged.load(Ordering::Acquire))
+        .then_some(overlay)
+        .into_iter()
+        .collect();
         warn.extend(lp.iter().filter_map(|p| p.fips_warning(st)));
         let (warn, crypto) = (warn.join(","), crypto_json());
         format!(
@@ -889,6 +944,7 @@ impl Admin {
         )
     }
 
+    busbar_engine::impl_one! {
     /// The answer to `method` on `route` (the path below [`MOUNT`]) for the caller `who`. A read-only caller is
     /// refused every method but a read (403); a config write is held to its `If-Match` first.
     #[cfg(test)]
@@ -966,7 +1022,7 @@ impl Admin {
             ("POST", "/chain-break") => { let _s = self.admin_auth_lock.lock().await; if reauth { if let Err(e) = self.revalidate_write(request, who, m, r) { return e; } } Answer::conflict("state_conflict", control::NO_BREAK) }
             ("GET" | "HEAD", "/config/versions") => self.versions.list_query(q),
             ("GET" | "HEAD", "/hooks") => tagged(self.hooks(q)),
-            ("GET" | "HEAD", "/kinds") => planes::list(&self.planes, &self.node.servings(), &self.instances, (self.configured_auth_count(), rlock(&self.hooks_store).len(), usize::from(self.exports.is_some()), self.loaded_plugins.iter().filter(|p| p.kind == "secret").count()), q),
+            ("GET" | "HEAD", "/kinds") => planes::list(&self.planes, &self.node.servings(), &self.instances, self.configured_kind_counts(), q),
             _ => {
                 let lei = raw_header(head, "last-event-id");
                 let des_doc = yaml::from_str::<Value>(&rlock(&self.desired_source)).unwrap_or(Value::Null);
@@ -1088,9 +1144,11 @@ impl Admin {
             }
         }
     }
+    }
 }
 
 impl Exchange for Admin {
+    busbar_engine::impl_one! {
     async fn serve<R: Respond>(&self, request: &Request, out: &mut R) {
         let head = Records::new(&request.head);
         let (method, target) = method_and_target(head);
@@ -1115,16 +1173,13 @@ impl Exchange for Admin {
             .as_deref()
             .filter(|_| path == issuer::CONSENT_PATH || path == issuer::OPERATOR_DEVICE_PATH)
         {
-            // The issuer's consent/device routes: operator mutations hold the shared admission guard and revalidate against live policy (`H24`).
+            // The issuer's consent/device routes perform durable effects (including GET session/form/PAR writes) and always hold the shared admission guard (`H24`).
             match self.who_req(request) {
                 Some(who) if who.scope == "full" && who.permits(method, path) => {
-                    let is_mut = !matches!(method, "GET" | "HEAD");
-                    let _s = if is_mut { Some(self.admin_auth_lock.lock().await) } else { None };
-                    if is_mut {
-                        match self.revalidate_write(request, &who, method, path) {
-                            Ok(fw) if fw.scope == "full" && fw.permits(method, path) => {}
-                            _ => { self.write_refusal(out, 403); return; }
-                        }
+                    let _s = self.admin_auth_lock.lock().await;
+                    match self.revalidate_write(request, &who, method, path) {
+                        Ok(fw) if fw.scope == "full" && fw.permits(method, path) => {}
+                        _ => { self.write_refusal(out, 403); return; }
                     }
                     let opened = owner.operator(method, target, request).await;
                     let opened = opened.unwrap_or_else(issuer::not_found);
@@ -1263,6 +1318,7 @@ impl Exchange for Admin {
         if let Err(why) = out.flush().await {
             eprintln!(" WARN busbar: admin answer not written: {why}");
         }
+    }
     }
 }
 
@@ -2966,6 +3022,7 @@ pub(crate) mod tests {
         );
     }
 
+    busbar_engine::impl_one! {
     #[test]
     fn config_version_is_process_local_settings_persist_restart_fields_and_overlay_guards_tree() {
         use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
@@ -3155,6 +3212,7 @@ pub(crate) mod tests {
         let (st, usage) = test_call(&a, &rt, &tok, "GET", "/api/v1/admin/usage", b"");
         assert_eq!(st, 200, "{usage}");
         assert!(usage.contains(&format!(r#""id":{},"name":null"#, quote(&del_id))), "{usage}");
+    }
     }
 }
 #[cfg(test)]
