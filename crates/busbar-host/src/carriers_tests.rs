@@ -519,24 +519,18 @@ fn collect_worker_ready_fails_when_any_worker_errors_or_drops() {
 
 #[test]
 fn background_waits_for_runtime_readiness_and_runs_task() {
-    use std::sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    };
-    let registered = Arc::new(AtomicBool::new(false));
-    let reg_in = Arc::clone(&registered);
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
+    let (polled, (tx, rx)) = (Arc::new(AtomicBool::new(false)), std::sync::mpsc::sync_channel(1));
+    let polled_chk = Arc::clone(&polled);
     let running = background("test-bg-ready", move || {
-        reg_in.store(true, Ordering::Release);
         vec![Box::pin(async move {
+            polled_chk.store(tokio::runtime::Handle::try_current().is_ok(), Ordering::Release);
+            tokio::task::yield_now().await;
             let _ = tx.send(true);
         })]
     })
     .expect("background carrier must signal runtime readiness");
-    assert!(
-        registered.load(Ordering::Acquire),
-        "background() must not return before runtime init and task registration finish"
-    );
+    assert!(polled.load(Ordering::Acquire), "spawned local task must be registered and polled on worker LocalSet before background() returns");
     assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(true));
     running.stop();
 }

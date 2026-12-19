@@ -8,7 +8,7 @@
 //! routes and `POST /plugins/{kind}/{name}/reopen`.
 
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, RwLock};
 
 use busbar_engine::{Chain, Link, Node};
@@ -50,7 +50,8 @@ fn admin(source: &str) -> Admin {
             ..Live::default()
         })),
         config_version: AtomicU64::new(0),
-        providers_path: PathBuf::new(),
+        providers_path: RwLock::new(PathBuf::new()),
+        overlay_remerged: AtomicBool::new(true),
         rebuild: None,
         files: None,
         instances: vec![crate::Instance {
