@@ -201,24 +201,16 @@ impl RemoteSnapshot {
 
 #[derive(Clone, Debug)]
 struct RemoteCache {
-    chunks: VecDeque<RowChunk>,
-    head_offset: usize,
     snap: RemoteSnapshot,
-    total_rows: usize,
-    last_seq: u64,
-    last_hash: String,
-    oldest_seq: u64,
-    oldest_hash: String,
+    chain_digest: String,
     refreshed_at: std::time::Instant,
 }
 
 impl RemoteCache {
     impl_one! {
         fn snapshot(&self) -> RemoteSnapshot { self.snap.clone() }
-        fn rebuild_snap(&mut self) { self.snap = RemoteSnapshot { chunks: Arc::from_iter(self.chunks.iter().cloned()), head_offset: self.head_offset }; }
-        fn push_chunked(chunks: &mut VecDeque<RowChunk>, items: VecDeque<Row>) -> usize { let (mut count, mut it) = (0usize, items.into_iter().peekable()); if let Some(tail) = chunks.back_mut() { if tail.len() < REMOTE_CHUNK_CAP && it.peek().is_some() { let mut t: Vec<Arc<Row>> = tail.iter().cloned().collect(); while t.len() < REMOTE_CHUNK_CAP { let Some(r) = it.next() else { break }; t.push(Arc::new(r)); count += 1; } *tail = Arc::from(t); } } let mut buf = Vec::new(); for r in it { if buf.is_empty() { buf.reserve(REMOTE_CHUNK_CAP); } buf.push(Arc::new(r)); count += 1; if buf.len() >= REMOTE_CHUNK_CAP { chunks.push_back(Arc::from(std::mem::take(&mut buf))); } } if !buf.is_empty() { chunks.push_back(Arc::from(buf)); } count }
-        fn from_rows(scanned: VecDeque<Row>, last_seq: u64, last_hash: String) -> Self { let mut chunks = VecDeque::new(); let total_rows = Self::push_chunked(&mut chunks, scanned); let (oldest_seq, oldest_hash) = chunks.front().and_then(|c| c.first()).map_or((0, String::new()), |r| (r.seq, r.hash.clone())); let snap = RemoteSnapshot { chunks: Arc::from_iter(chunks.iter().cloned()), head_offset: 0 }; Self { chunks, head_offset: 0, snap, total_rows, last_seq, last_hash, oldest_seq, oldest_hash, refreshed_at: std::time::Instant::now() } }
-        fn append(&mut self, added: VecDeque<Row>, new_last: u64, new_hash: String) { let added_n = Self::push_chunked(&mut self.chunks, added); self.total_rows = self.total_rows.saturating_add(added_n); while self.total_rows > ROWS_MAX { let Some(front) = self.chunks.front() else { break }; let avail = front.len().saturating_sub(self.head_offset); let excess = self.total_rows - ROWS_MAX; if avail <= excess { self.total_rows -= avail; self.chunks.pop_front(); self.head_offset = 0; } else { self.head_offset += excess; self.total_rows -= excess; break; } } self.last_seq = new_last; self.last_hash = new_hash; (self.oldest_seq, self.oldest_hash) = self.chunks.front().and_then(|c| c.get(self.head_offset)).map_or((0, String::new()), |r| (r.seq, r.hash.clone())); self.rebuild_snap(); }
+        fn rows_digest(rows: &VecDeque<Row>) -> String { let mut b = Vec::with_capacity(rows.len() * 24); for r in rows { b.extend_from_slice(&r.seq.to_be_bytes()); push_len(&mut b, r.hash.as_bytes()); } sha256_hex(&b) }
+        fn from_rows(scanned: VecDeque<Row>, chain_digest: String) -> Self { let mut chunks: Vec<RowChunk> = Vec::new(); let mut buf = Vec::new(); for r in scanned { if buf.is_empty() { buf.reserve(REMOTE_CHUNK_CAP); } buf.push(Arc::new(r)); if buf.len() >= REMOTE_CHUNK_CAP { chunks.push(Arc::from(std::mem::take(&mut buf))); } } if !buf.is_empty() { chunks.push(Arc::from(buf)); } Self { snap: RemoteSnapshot { chunks: Arc::from(chunks), head_offset: 0 }, chain_digest, refreshed_at: std::time::Instant::now() } }
     }
 }
 
@@ -431,42 +423,24 @@ impl JournalCore {
         if let Some(c) = lock(&self.remote_chains).get(chain).filter(|c| c.refreshed_at.elapsed() < ttl) { return Ok(c.snapshot()); }
         let gate = Arc::clone(lock(&self.remote_locks).entry(chain.to_owned()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))));
         let _refresh = gate.lock().await;
-        let prev_meta = {
+        let prev_digest = {
             let map = lock(&self.remote_chains);
             if let Some(c) = map.get(chain) {
                 if c.refreshed_at.elapsed() < ttl { return Ok(c.snapshot()); }
-                Some((c.last_seq, c.last_hash.clone(), c.oldest_seq, c.oldest_hash.clone()))
+                Some(c.chain_digest.clone())
             } else { None }
         };
         let schema = format!("{AUDIT_STORE_SCHEMA}.{chain}");
-        let mut full_rescan = prev_meta.as_ref().is_none_or(|(ls, _, _, _)| *ls == 0);
-        if let Some((last, ref lh, oldest, ref oh)) = prev_meta.as_ref().filter(|_| !full_rescan) {
-            let mut ok = true;
-            if *oldest > 0 {
-                let raw = st::host_get(&store, AUDIT_STORE_INSTANCE, &schema, &oldest.to_be_bytes()).await?;
-                ok = raw.as_deref().and_then(|b| parse_stored_row_opt(chain, &oldest.to_be_bytes(), b, (*oldest == 1).then_some(GENESIS)).ok()).is_some_and(|(_, h)| h == *oh);
-            }
-            if ok && *last != *oldest {
-                let raw = st::host_get(&store, AUDIT_STORE_INSTANCE, &schema, &last.to_be_bytes()).await?;
-                ok = raw.as_deref().and_then(|b| parse_stored_row_opt(chain, &last.to_be_bytes(), b, (*last == 1).then_some(GENESIS)).ok()).is_some_and(|(_, h)| h == *lh);
-            }
-            if !ok { full_rescan = true; }
-        }
-        if !full_rescan {
-            let (last, last_hash, _, _) = prev_meta.unwrap_or((0, String::new(), 0, String::new()));
-            let after_key = last.to_be_bytes();
-            let inc = st::host_scan_fold_after(&store, AUDIT_STORE_INSTANCE, &schema, Some(&after_key), (VecDeque::new(), last, last_hash), |s, kb, vb| fold_resync_row(chain, s, last, kb, vb)).await;
-            if let Ok((added, new_last, new_hash)) = inc {
-                let mut map = lock(&self.remote_chains);
-                if let Some(entry) = map.get_mut(chain) {
-                    entry.refreshed_at = std::time::Instant::now();
-                    if !added.is_empty() { entry.append(added, new_last, new_hash); }
-                    return Ok(entry.snapshot());
-                }
+        let (scanned, _, _) = st::host_scan_fold_after(&store, AUDIT_STORE_INSTANCE, &schema, None, (VecDeque::new(), 0u64, String::new()), |s, kb, vb| fold_resync_row(chain, s, 0, kb, vb)).await?;
+        let digest = RemoteCache::rows_digest(&scanned);
+        if prev_digest.as_deref() == Some(digest.as_str()) {
+            let mut map = lock(&self.remote_chains);
+            if let Some(entry) = map.get_mut(chain) {
+                entry.refreshed_at = std::time::Instant::now();
+                return Ok(entry.snapshot());
             }
         }
-        let (scanned, last_seq, last_hash) = st::host_scan_fold_after(&store, AUDIT_STORE_INSTANCE, &schema, None, (VecDeque::new(), 0u64, String::new()), |s, kb, vb| fold_resync_row(chain, s, 0, kb, vb)).await?;
-        let entry = RemoteCache::from_rows(scanned, last_seq, last_hash);
+        let entry = RemoteCache::from_rows(scanned, digest);
         let out = entry.snapshot();
         lock(&self.remote_chains).insert(chain.to_owned(), entry);
         self.prune_remote_caches();
@@ -698,11 +672,12 @@ impl_one! {
     fn fmt_bloom(b: &[u64; 4]) -> String { format!("{:016x}{:016x}{:016x}{:016x}", b[0], b[1], b[2], b[3]) }
     fn parse_bloom(s: &str) -> Option<[u64; 4]> { if s.len() != 64 { return None; } Some([u64::from_str_radix(&s[0..16], 16).ok()?, u64::from_str_radix(&s[16..32], 16).ok()?, u64::from_str_radix(&s[32..48], 16).ok()?, u64::from_str_radix(&s[48..64], 16).ok()?]) }
     fn retired_tuple_upto(per_chain: &BTreeMap<String, VecDeque<Row>>, active: &BTreeSet<String>, wm: &BTreeMap<String, ChainProg>, upto: (u64, &str, u64)) -> RetiredSig { let mut b = Vec::new(); let (mut chains, mut rows_n, mut bloom) = (0usize, 0usize, [0u64; 4]); for (c, rows) in per_chain.iter().filter(|(c, _)| !active.contains(*c) && !wm.contains_key(*c)) { let mut hit = 0usize; let (mut fseq, mut bseq, mut bhash) = (0u64, 0u64, ""); for r in rows { if (r.at_ms, c.as_str(), r.seq) <= upto { if hit == 0 { fseq = r.seq; } bseq = r.seq; bhash = &r.hash; hit += 1; bloom_set(&mut bloom, c, r.seq); } } if hit == 0 { continue; } chains += 1; rows_n += hit; push_len(&mut b, c.as_bytes()); b.extend_from_slice(&fseq.to_be_bytes()); b.extend_from_slice(&bseq.to_be_bytes()); b.extend_from_slice(&(hit as u64).to_be_bytes()); push_len(&mut b, bhash.as_bytes()); } (chains, rows_n, if chains == 0 { String::new() } else { sha256_hex(&b)[..16].to_owned() }, bloom) }
-    fn retired_loss(per_chain: &BTreeMap<String, VecDeque<Row>>, active: &BTreeSet<String>, wm: &BTreeMap<String, ChainProg>, upto: (u64, &str, u64), prev: &RetiredSig, _cur: &RetiredSig) -> bool { if prev.1 == 0 { return false; } let all = retired_tuple_upto(per_chain, &BTreeSet::new(), wm, upto); if all.0 < prev.0 || all.1 < prev.1 || (0..4).any(|i| (prev.3[i] & !all.3[i]) != 0) || (all.0 == prev.0 && all.1 == prev.1 && all.2 != prev.2) { return true; } if per_chain.iter().any(|(c, r)| !active.contains(c) && !wm.contains_key(c) && (r.is_empty() || r.front().is_some_and(|f| f.seq > 1))) { return true; } all.3.iter().map(|w| w.count_ones()).sum::<u32>() >= 224 && all != *prev }
+    fn retired_loss(per_chain: &BTreeMap<String, VecDeque<Row>>, _active: &BTreeSet<String>, wm: &BTreeMap<String, ChainProg>, upto: (u64, &str, u64), prev: &RetiredSig, _cur: &RetiredSig) -> bool { if prev.1 == 0 { return false; } let all = retired_tuple_upto(per_chain, &BTreeSet::new(), wm, upto); all.0 < prev.0 || all.1 < prev.1 || (0..4).any(|i| (prev.3[i] & !all.3[i]) != 0) || (all.0 == prev.0 && all.1 == prev.1 && all.2 != prev.2) }
     fn stream_cursor_fp(chain: &str) -> String { let mut b = Vec::with_capacity(chain.len() + 16); push_len(&mut b, b"audit.stream"); push_len(&mut b, chain.as_bytes()); sha256_hex(&b)[..16].to_owned() }
     fn encode_stream_cursor(key: &[u8; 32], chain: &str, seq: u64) -> Result<String, (&'static str, String)> { encode_k2_cursor(key, &stream_cursor_fp(chain), &format!("st.{chain}.{seq}")) }
-    fn is_legacy_k1_audit(raw: &str) -> bool { raw.strip_prefix("k1.audit.").and_then(|r| r.split_once("..")).is_some_and(|(fp, hx)| !fp.is_empty() && !hx.is_empty() && hx.len() % 2 == 0 && hx.bytes().all(|b| b.is_ascii_hexdigit())) }
-    fn parse_stream_cursor(raw: &str, keys: &[[u8; 32]], expected_chain: &str) -> Result<u64, (&'static str, String)> { let bad = || ("malformed_cursor", "invalid pagination cursor".to_owned()); if raw.starts_with("a1.") { audit_position_for(raw, expected_chain).map_err(|(c, m)| (c, m.to_owned()))?; return Err(("legacy_upgrade", String::new())); } if is_legacy_k1_audit(raw) || raw.strip_prefix("v1:").or_else(|| raw.strip_prefix("v2:")).or_else(|| raw.strip_prefix("v3:")).is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'-' | b'_' | b'/' | b'='))) { return Err(("legacy_upgrade", String::new())); } let rest = raw.strip_prefix("k2.audit.").ok_or_else(bad)?; let (fp, b64) = rest.split_once('.').ok_or_else(bad)?; if fp.len() != 16 || !fp.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) { return Err(bad()); } let bytes = busbar_plugin_sdk::codec::base64url_decode(b64.as_bytes()).ok_or_else(bad)?; let slice = bytes.as_slice(); if slice.len() < 32 { return Err(bad()); } let (payload, tag) = slice.split_at(slice.len() - 32); if !keys.iter().any(|k| busbar_crypto::hmac_sha256_parts_verify(k, &[b"k2.audit.", fp.as_bytes(), b".", payload], tag).is_ok()) { return Err(bad()); } if fp != stream_cursor_fp(expected_chain) { return Err(("cursor_mismatch", "cursor does not match this audit stream".to_owned())); } let text = std::str::from_utf8(payload).map_err(|_| bad())?; let (ch, seq_s) = text.strip_prefix("st.").and_then(|r| r.rsplit_once('.')).ok_or_else(bad)?; if ch != expected_chain { return Err(("cursor_mismatch", "cursor does not match this audit stream".to_owned())); } seq_s.parse::<u64>().map_err(|_| bad()) }
+    fn is_legacy_k1_audit(raw: &str) -> bool { raw.strip_prefix("k1.audit.").and_then(|r| r.split_once("..")).is_some_and(|(fp, hx)| fp.len() == 16 && fp.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) && busbar_plugin_sdk::codec::hex_decode(hx.as_bytes()).and_then(|b| std::str::from_utf8(b.as_slice()).ok().map(str::to_owned)).is_some_and(|s| s.starts_with("s.") || s.starts_with("fa.") || s.starts_with("fd.") || s.starts_with("st.") || (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())))) }
+    fn is_legacy_v13_pos(raw: &str) -> bool { raw.strip_prefix("v1:").or_else(|| raw.strip_prefix("v2:")).or_else(|| raw.strip_prefix("v3:")).is_some_and(|r| (!r.is_empty() && r.bytes().all(|b| b.is_ascii_digit())) || r.rsplit_once(':').or_else(|| r.rsplit_once('.')).is_some_and(|(ch, sq)| !ch.is_empty() && !sq.is_empty() && ch.bytes().all(|b| b.is_ascii_graphic()) && sq.bytes().all(|b| b.is_ascii_digit()))) }
+    fn parse_stream_cursor(raw: &str, keys: &[[u8; 32]], expected_chain: &str) -> Result<u64, (&'static str, String)> { let bad = || ("malformed_cursor", "invalid pagination cursor".to_owned()); if raw.starts_with("a1.") { audit_position_for(raw, expected_chain).map_err(|(c, m)| (c, m.to_owned()))?; return Err(("legacy_upgrade", String::new())); } if is_legacy_k1_audit(raw) || is_legacy_v13_pos(raw) { return Err(("legacy_upgrade", String::new())); } let rest = raw.strip_prefix("k2.audit.").ok_or_else(bad)?; let (fp, b64) = rest.split_once('.').ok_or_else(bad)?; if fp.len() != 16 || !fp.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) { return Err(bad()); } let bytes = busbar_plugin_sdk::codec::base64url_decode(b64.as_bytes()).ok_or_else(bad)?; let slice = bytes.as_slice(); if slice.len() < 32 { return Err(bad()); } let (payload, tag) = slice.split_at(slice.len() - 32); if !keys.iter().any(|k| busbar_crypto::hmac_sha256_parts_verify(k, &[b"k2.audit.", fp.as_bytes(), b".", payload], tag).is_ok()) { return Err(bad()); } if fp != stream_cursor_fp(expected_chain) { return Err(("cursor_mismatch", "cursor does not match this audit stream".to_owned())); } let text = std::str::from_utf8(payload).map_err(|_| bad())?; let (ch, seq_s) = text.strip_prefix("st.").and_then(|r| r.rsplit_once('.')).ok_or_else(bad)?; if ch != expected_chain { return Err(("cursor_mismatch", "cursor does not match this audit stream".to_owned())); } seq_s.parse::<u64>().map_err(|_| bad()) }
     fn fmt_retired_sig(sig: &RetiredSig) -> String { if sig.0 == 0 { String::new() } else { format!("v3:{}:{}:{}:{}", sig.0, sig.1, sig.2, fmt_bloom(&sig.3)) } }
     fn fmt_retired_replay(is_late: bool, pos: Option<&(String, u64)>, sig: &RetiredSig) -> String { let tag = if is_late { "r1" } else { "r0" }; let (ch, sq) = match pos { Some((c, s)) => (hex_str(c), *s), None => (String::new(), 0) }; format!("{tag}:{ch}:{sq}:{}:{}:{}:{}", sig.0, sig.1, sig.2, fmt_bloom(&sig.3)) }
     fn parse_retired_summary(s: &str) -> Option<RetiredSig> { if s.is_empty() { return Some((0, 0, String::new(), [0; 4])); } let rest = s.strip_prefix("v3:")?; let mut p = rest.splitn(4, ':'); let (c, r, h, bl) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?, p.next()?, parse_bloom(p.next()?)?); (h.len() == 16 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).then(|| (c, r, h.to_owned(), bl)) }
@@ -890,12 +865,12 @@ impl Ledger {
         self.prepare_audit_read_async().await?;
         let chain = f.chain.clone().unwrap_or_else(|| self.journal.chain_name());
         let snap = self.journal.core.load_chain_snapshot_async(&chain, after).await.map_err(|_| ("store_unavailable", "audit journal read failed".to_owned()))?;
-        if after > 0 { Self::check_audit_retained_snap(&snap, Some(after), &chain, &ckeys[0])?; }
+        Self::check_audit_retained_snap(&snap, Some(after), &chain, &ckeys[0])?;
         snap.collect_after(after, max, &f, &ckeys[0])
     }
 
     impl_one! {
-        pub fn audit_from_scanned(&self, query: &str, after: u64, max: usize) -> Result<StreamPage, (&'static str, String)> { let (f, _, _, _) = parse_audit_query(query, false)?; let ckeys = self.journal.cursor_keys()?; self.prepare_audit_read()?; let chain = f.chain.clone().unwrap_or_else(|| self.journal.chain_name()); let rows = self.journal.load_chain_rows(&chain).map_err(|_| ("store_unavailable", "audit journal read failed".to_owned()))?; if after > 0 { Self::check_audit_retained(&rows, Some(after), &chain, &ckeys[0])?; } let (mut last_scanned, mut out) = (after, Vec::new()); for r in rows.iter().filter(|r| r.seq > after) { if out.len() >= max { break; } last_scanned = r.seq; if r.admitted(&f) { out.push((r.seq, encode_stream_cursor(&ckeys[0], &r.chain, r.seq)?, format!("{}}}", r.text))); } } Ok((last_scanned, out)) }
+        pub fn audit_from_scanned(&self, query: &str, after: u64, max: usize) -> Result<StreamPage, (&'static str, String)> { let (f, _, _, _) = parse_audit_query(query, false)?; let ckeys = self.journal.cursor_keys()?; self.prepare_audit_read()?; let chain = f.chain.clone().unwrap_or_else(|| self.journal.chain_name()); let rows = self.journal.load_chain_rows(&chain).map_err(|_| ("store_unavailable", "audit journal read failed".to_owned()))?; Self::check_audit_retained(&rows, Some(after), &chain, &ckeys[0])?; let (mut last_scanned, mut out) = (after, Vec::new()); for r in rows.iter().filter(|r| r.seq > after) { if out.len() >= max { break; } last_scanned = r.seq; if r.admitted(&f) { out.push((r.seq, encode_stream_cursor(&ckeys[0], &r.chain, r.seq)?, format!("{}}}", r.text))); } } Ok((last_scanned, out)) }
     }
 
     pub async fn audit_wait(

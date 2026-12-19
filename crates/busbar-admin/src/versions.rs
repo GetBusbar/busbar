@@ -234,15 +234,21 @@ impl Admin {
         expected_gen: Option<u64>,
         meta: (Option<&str>, Option<&str>, Option<&str>, Option<bool>),
     ) -> Answer {
-        let invalid = |why: &str| Answer::bad("malformed_body", format!("invalid body: {why}"));
-        let Some(doc) = object(body) else { return invalid("expected a JSON object"); };
-        if let Some(k) = crate::control::unknown_field(&doc, &["version"]) {
-            return invalid(&format!("unknown field `{k}`, expected `version`"));
-        }
-        let Some(v) = doc.get("version") else { return invalid("missing field `version`"); };
-        let Some(version) = v.as_u64() else {
-            return invalid("invalid type for `version`: expected a non-negative integer");
+        let bad_why = match object(body) {
+            None => Some("expected a JSON object".to_owned()),
+            Some(ref doc) => if let Some(k) = crate::control::unknown_field(doc, &["version"]) {
+                Some(format!("unknown field `{k}`, expected `version`"))
+            } else if let Some(v) = doc.get("version") {
+                if v.as_u64().is_none() { Some("invalid type for `version`: expected a non-negative integer".to_owned()) } else { None }
+            } else {
+                Some("missing field `version`".to_owned())
+            }
         };
+        if let Some(why) = bad_why {
+            self.node.ledger().admin_config_meta_async("config.rollback", "/config/rollback", "rejected", &who.principal, None, meta).await;
+            return Answer::bad("malformed_body", format!("invalid body: {why}"));
+        }
+        let version = object(body).and_then(|d| d.get("version")?.as_u64()).unwrap_or(0);
         let resource = format!("config:v{version}");
         let Some(target) = self.versions.get(version) else {
             self.node.ledger().admin_config_meta_async("config.rollback", &resource, "rejected", &who.principal, None, meta).await;

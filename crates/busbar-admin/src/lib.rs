@@ -683,7 +683,7 @@ impl Admin {
         /// Returns and clears the transient boot claim token + staged Store bytes captured during `try_new_boot` (`H1`/`H10`).
         pub fn take_boot_registration(&self) -> groups::BootRegistration { std::mem::take(&mut *lock_of(&self.boot_reg)) }
         pub(crate) fn next_version(&self) -> u64 { self.config_version.fetch_add(1, Ordering::AcqRel).saturating_add(1) }
-        pub(crate) fn refresh_live_views(&self, next: &mut Live) { let (bs, bp, ds, lp) = (rlock(&self.boot_source).clone(), rlock(&self.boot_providers).clone(), rlock(&self.desired_source).clone(), rlock(&self.live_providers).clone()); let base_doc = yaml::from_str::<Value>(&bs).unwrap_or(Value::Map(Vec::new())); let des_doc = yaml::from_str::<Value>(if ds.is_empty() { &next.source.0 } else { &ds }).unwrap_or(Value::Map(Vec::new())); next.base_public = control::project_public_config(&base_doc, None); next.overlay_public = control::diff_public_overlay(&base_doc, &des_doc); let mut id_in = Vec::with_capacity(ds.len() + lp.len() + 1); id_in.extend_from_slice(ds.as_bytes()); id_in.push(0); id_in.extend_from_slice(lp.as_bytes()); next.desired_revision = format!("sha256:{}", hex(&busbar_crypto::sha256(&id_in))); let has_diff = (!ds.is_empty() && !bs.is_empty() && !yaml::same_tree(&des_doc, &base_doc)) || !control::same_catalog(&lp, &bp); next.desired_status = if self.locked || self.node.store().is_none() { "disabled" } else if !next.root_settings.as_mapping().is_none_or(Vec::is_empty) || has_diff { "loaded" } else { "absent" }; }
+        pub(crate) fn refresh_live_views(&self, next: &mut Live) { let (bs, bp, ds, lp) = (rlock(&self.boot_source).clone(), rlock(&self.boot_providers).clone(), rlock(&self.desired_source).clone(), rlock(&self.live_providers).clone()); let base_doc = yaml::from_str::<Value>(&bs).unwrap_or(Value::Map(Vec::new())); let des_doc = yaml::from_str::<Value>(if ds.is_empty() { &next.source.0 } else { &ds }).unwrap_or(Value::Map(Vec::new())); let mut base_pub = control::project_public_config(&base_doc, None); if !bp.trim().is_empty() { if let Some(m) = base_pub.as_mapping_mut() { m.insert_key(Value::Text("provider_catalog".into()), Value::Map(vec![(Value::Text("public".into()), control::project_catalog_public(&bp))])); } } next.base_public = base_pub; next.overlay_public = control::diff_public_overlay(&base_doc, &des_doc, &bp, &lp); let mut id_in = Vec::with_capacity(ds.len() + lp.len() + 1); id_in.extend_from_slice(ds.as_bytes()); id_in.push(0); id_in.extend_from_slice(lp.as_bytes()); next.desired_revision = format!("sha256:{}", hex(&busbar_crypto::sha256(&id_in))); let has_diff = (!ds.is_empty() && !bs.is_empty() && !yaml::same_tree(&des_doc, &base_doc)) || !control::same_catalog(&lp, &bp); next.desired_status = if self.locked || self.node.store().is_none() { "disabled" } else if !next.root_settings.as_mapping().is_none_or(Vec::is_empty) || has_diff { "loaded" } else { "absent" }; }
         pub(crate) fn publish_live(&self, mut next: Live, gen: u64) -> u64 { let _p = lock_of(&self.publish_lock); let mut guard = wlock(&self.live); let ver = self.next_version(); let mono = guard.generation.max(gen); next.generation = mono; next.version = ver; self.refresh_live_views(&mut next); self.groups.publish_generation(mono); *guard = Arc::new(next); ver }
         pub(crate) fn publish_meta(&self, gen: u64, reload_to_apply: Option<Vec<String>>, root_settings: Option<Value>) -> u64 { let _p = lock_of(&self.publish_lock); let mut guard = wlock(&self.live); let mut next = (**guard).clone(); let ver = self.next_version(); let mono = next.generation.max(gen); next.generation = mono; next.version = ver; if let Some(r) = reload_to_apply { next.reload_to_apply = r; } if let Some(rs) = root_settings { next.root_settings_json = control::to_json(&rs); next.root_settings = rs; } self.refresh_live_views(&mut next); self.groups.publish_generation(mono); *guard = Arc::new(next); ver }
         pub(crate) fn publish_group_event(&self, gen: u64, actor: &str, summary: Option<&str>) -> u64 { let _p = lock_of(&self.publish_lock); let mut guard = wlock(&self.live); let mut next = (**guard).clone(); let ver = self.next_version(); let mono = next.generation.max(gen); next.generation = mono; next.version = ver; self.groups.publish_generation(mono); let src = next.source.0.clone(); *guard = Arc::new(next); drop(guard); if let Some(s) = summary { let hooks = rlock(&self.hooks_store).clone(); let globals = control::global_hooks_of(&src); self.versions.record_with(ver, actor, s, hooks, globals); } ver }
@@ -694,7 +694,7 @@ impl Admin {
         fn who_req(&self, request: &Request) -> Option<Who> { self.who_with(Records::new(&request.head), &request.peer.map(|ip| ip.to_string()).unwrap_or_default(), request.tls_peer_cert.as_deref().unwrap_or(&[])) }
         fn who_req_no_replay(&self, request: &Request) -> Option<Who> { let outcome = self.chain().authenticate_for(Records::new(&request.head), &[], &request.peer.map(|ip| ip.to_string()).unwrap_or_default(), request.tls_peer_cert.as_deref().unwrap_or(&[]), self.node.keys(), None); Who::of(outcome, self.node.keys(), &self.live()) }
         /// Revalidates a queued administrative write under the serialization lock against live policy, chain, keys, identity, roles, and verbs (`H24`).
-        pub(crate) fn revalidate_write(&self, request: &Request, who: &Who, method: &str, route: &str) -> Result<Who, Answer> { let Some(fresh) = self.who_req_no_replay(request) else { return Err(Answer::new(401, "")); }; if fresh.principal != who.principal || fresh.kind != who.kind || fresh.id != who.id || fresh.roles != who.roles { return Err(Answer::new(401, "")); } if let Some(refused) = self.denied(&fresh, method, route) { return Err(refused); } Ok(fresh) }
+        pub(crate) fn revalidate_write(&self, request: &Request, who: &Who, method: &str, route: &str) -> Result<Who, Answer> { let Some(fresh) = self.who_req_no_replay(request) else { return Err(Answer::new(401, "")); }; if fresh.principal != who.principal || fresh.kind != who.kind || fresh.id != who.id || fresh.roles != who.roles { return Err(Answer::refuse(403, "forbidden", "admin identity or roles changed before write admission")); } if let Some(refused) = self.denied(&fresh, method, route) { return Err(refused); } Ok(fresh) }
         /// Extracts Scheme-4 audit attribution metadata from request headers and computes canonical `op_{digest}` when `Idempotency-Key` is present (`M37`).
         pub(crate) fn request_audit_meta(method: &str, target: &str, body: &[u8], head: Records<'_>) -> (Option<String>, Option<String>, Option<String>, Option<bool>) { let uncond = Some(header(head, "if-match").is_some_and(|v| v.trim() == "*")); let crid = header(head, "x-request-id").filter(|s| !s.is_empty() && s.len() <= 128).map(str::to_owned); let trace = header(head, "traceparent").and_then(|s| s.split('-').nth(1)).filter(|t| t.len() == 32 && t.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_owned); let op = header(head, "idempotency-key").filter(|s| !s.is_empty() && s.len() <= 128).map(|_| format!("op_{}", hex(&trust::request_digest(method, target, body)))); (crid, trace, op, uncond) }
     }
@@ -924,8 +924,8 @@ impl Admin {
             ("GET" | "HEAD", "/config/settings") => self.get_settings(),
             ("POST", "/config/validate") => self.validate_config(body),
             ("GET" | "HEAD", "/auth" | "/admin-auth") => tagged(self.admin_auth()),
-            ("POST", "/auth/cache/flush") => self.flush_auth_cache(who, body),
-            ("POST", "/restart") => self.restart(who, head, body),
+            ("POST", "/auth/cache/flush") => { let _s = self.admin_auth_lock.lock().await; let fw; let w = if reauth { fw = match self.revalidate_write(request, who, m, r) { Ok(v) => v, Err(e) => return e }; &fw } else { who }; self.flush_auth_cache(w, body) }
+            ("POST", "/restart") => { let _s = self.admin_auth_lock.lock().await; let fw; let w = if reauth { fw = match self.revalidate_write(request, who, m, r) { Ok(v) => v, Err(e) => return e }; &fw } else { who }; self.restart(w, head, body) }
             ("GET" | "HEAD", "/whoami") => {
                 let mut view = who.view(snap.require_if_match);
                 view.pop();
@@ -958,8 +958,8 @@ impl Admin {
                 finish_keyset_page(items, limit, &prefix, |p| p.name.clone(), |p| p.json())
             }
             ("GET" | "HEAD", "/config/tree") => self.config_tree(q),
-            ("POST", "/commit-upgrade") => Box::pin(self.commit_upgrade(who, request)).await,
-            ("POST", "/chain-break") => Answer::conflict("state_conflict", control::NO_BREAK),
+            ("POST", "/commit-upgrade") => { let _s = self.admin_auth_lock.lock().await; let fw; let w = if reauth { fw = match self.revalidate_write(request, who, m, r) { Ok(v) => v, Err(e) => return e }; &fw } else { who }; Box::pin(self.commit_upgrade(w, request)).await }
+            ("POST", "/chain-break") => { let _s = self.admin_auth_lock.lock().await; if reauth { if let Err(e) = self.revalidate_write(request, who, m, r) { return e; } } Answer::conflict("state_conflict", control::NO_BREAK) }
             ("GET" | "HEAD", "/config/versions") => self.versions.list_query(q),
             ("GET" | "HEAD", "/hooks") => tagged(self.hooks(q)),
             ("GET" | "HEAD", "/kinds") => planes::list(&self.planes, &self.node.servings(), &self.instances, (self.auth_modules.len(), { let hs = rlock(&self.hooks_store); if hs.is_empty() { self.hook_plugins.len() } else { hs.len() } }, usize::from(self.exports.is_some()), self.loaded_plugins.iter().filter(|p| p.kind == "secret").count()), q),
@@ -1019,13 +1019,13 @@ impl Admin {
                     return tagged(answer);
                 }
                 let _policy_serial = if is_key_mutation(m, r) { Some(self.admin_auth_lock.lock().await) } else { None };
-                let audit = Some((self.node.ledger(), who.principal.as_str()));
+                let fresh_key_who;
+                let eff_who = if reauth && is_key_mutation(m, r) { fresh_key_who = match self.revalidate_write(request, who, m, r) { Ok(w) => w, Err(refused) => return refused }; &fresh_key_who } else { who };
+                let audit = Some((self.node.ledger(), eff_who.principal.as_str()));
                 let is_mint = (m, r) == ("POST", "/keys");
                 let is_rot = m == "POST" && r.starts_with("/keys/") && r.ends_with("/rotate");
                 let mut provisioned: Option<(String, u64, bool)> = None;
                 let mut run_keys = || {
-                    let fresh_w;
-                    let eff_who = if reauth && is_key_mutation(m, r) { fresh_w = match self.revalidate_write(request, who, m, r) { Ok(w) => w, Err(refused) => return refused }; &fresh_w } else { who };
                     if (is_mint || (m == "PATCH" && r.starts_with("/keys/")))
                         && keys::misnamed_grant(&self.grants, body)
                     {
@@ -1040,7 +1040,7 @@ impl Admin {
                 };
                 let (answer, outcome, applied) = if is_mint || is_rot {
                     let (st, ik) = (self.node.store(), raw_header(head, "idempotency-key"));
-                    keys::with_idempotency(st, g, &who.principal, m, target, ik, body, run_keys)
+                    keys::with_idempotency(st, g, &eff_who.principal, m, target, ik, body, run_keys)
                         .await
                 } else {
                     let _g = is_key_mutation(m, r).then(|| lock_of(&self.key_write_lock));
@@ -1569,7 +1569,7 @@ busbar_engine::impl_one! {
     fn hex(bytes: &[u8]) -> String { busbar_plugin_sdk::codec::hex_lower(bytes) }
     pub(crate) fn make_cursor(prefix: &str, last: &str) -> String { format!("{prefix}{}", hex(last.as_bytes())) }
     fn envelope(cat: &str, code: &str, rsn: &str, msg: &str, id: &str, det: Option<&str>) -> String { let retry = matches!(code, "unavailable" | "rate_limited"); format!(r#"{{"code":"{cat}","error":{{"code":"{code}","reason":{},"message":{},"request_id":"{id}","retryable":{retry},"details":{}}}}}"#, opt_quote((!rsn.is_empty()).then_some(rsn)), quote(msg), det.unwrap_or("{}")) }
-    fn configured(settled: &Settled, eff: &Value) -> String { let auth_j = eff.get("auth").map(control::to_json).unwrap_or_else(|| "{}".to_owned()); let mut out = format!(r#""auth":{auth_j},"planes":["#); if let Some(inst) = busbar_engine::audit::first_plane_term() { let bag = settled.block_json(inst); if bag != "{}" { let safe = yaml::from_str::<Value>(&bag).map(|v| control::to_json(&control::project_plane_section(inst, &v))).unwrap_or_else(|_| "{}".to_owned()); let _ = write!(out, r#"{{"instance":{},"settings":{safe}}}"#, quote(inst)); } } out.push_str(r#"],"providers":["#); for (n, p) in settled.providers.iter().enumerate() { let sep = if n == 0 { "" } else { "," }; let prov_doc = eff.get("providers").and_then(|m| m.get(&p.name)); let auth_st = prov_doc.and_then(|d| d.str_of("auth_style")).map(quote).unwrap_or_else(|| "null".to_owned()); let proto_ov = prov_doc.and_then(|d| d.str_of("protocol_override")).map(quote).unwrap_or_else(|| "null".to_owned()); let health_j = prov_doc.and_then(|d| d.get("health")).map(control::to_json).unwrap_or_else(|| "null".to_owned()); let _ = write!(out, r#"{sep}{{"name":{},"protocol":{},"protocol_override":{proto_ov},"auth_style":{auth_st},"health":{health_j},"base_url_present":{},"accepts_plaintext":{},"allow_private":{}}}"#, quote(&p.name), quote(&p.protocol), !p.base_url.is_empty(), p.accepts_plaintext, p.private_reach); } let hooks = settled.hooks(); let h = hooks.iter().map(|h| quote(&h.name)).collect::<Vec<_>>().join(","); let g = hooks.iter().filter(|h| h.global).map(|h| quote(&h.name)).collect::<Vec<_>>().join(","); let sec_j = control::to_json(eff); let cat_j = eff.get("providers").map(control::to_json).unwrap_or_else(|| "{}".to_owned()); let _ = write!(out, r#"],"provider_catalog":{{"public":{cat_j}}},"sections":{sec_j},"library":[],"hooks":[{h}],"global_hooks":[{g}]"#); out }
+    fn configured(settled: &Settled, eff: &Value) -> String { let auth_j = eff.get("auth").map(control::to_json).unwrap_or_else(|| "{}".to_owned()); let mut out = format!(r#""auth":{auth_j},"planes":["#); if let Some(inst) = busbar_engine::audit::first_plane_term() { let bag = settled.block_json(inst); if bag != "{}" { let safe = yaml::from_str::<Value>(&bag).map(|v| control::to_json(&control::project_plane_section(inst, &v))).unwrap_or_else(|_| "{}".to_owned()); let _ = write!(out, r#"{{"instance":{},"settings":{safe}}}"#, quote(inst)); } } out.push_str(r#"],"providers":["#); for (n, p) in settled.providers.iter().enumerate() { let sep = if n == 0 { "" } else { "," }; let prov_doc = eff.get("providers").and_then(|m| m.get(&p.name)); let auth_st = prov_doc.and_then(|d| d.str_of("auth_style")).map(quote).unwrap_or_else(|| "null".to_owned()); let proto_ov = prov_doc.and_then(|d| d.str_of("protocol_override")).map(quote).unwrap_or_else(|| "null".to_owned()); let health_j = prov_doc.and_then(|d| d.get("health")).map(control::to_json).unwrap_or_else(|| "null".to_owned()); let _ = write!(out, r#"{sep}{{"name":{},"protocol":{},"protocol_override":{proto_ov},"auth_style":{auth_st},"health":{health_j},"base_url_present":{},"accepts_plaintext":{},"allow_private":{}}}"#, quote(&p.name), quote(&p.protocol), !p.base_url.is_empty(), p.accepts_plaintext, p.private_reach); } let hooks = settled.hooks(); let h = hooks.iter().map(|h| quote(&h.name)).collect::<Vec<_>>().join(","); let g = hooks.iter().filter(|h| h.global).map(|h| quote(&h.name)).collect::<Vec<_>>().join(","); let sec_j = control::to_json(eff); let cat_j = eff.get("provider_catalog").and_then(|c| c.get("public")).map(control::to_json).unwrap_or_else(|| "{}".to_owned()); let _ = write!(out, r#"],"provider_catalog":{{"public":{cat_j}}},"sections":{sec_j},"library":[],"hooks":[{h}],"global_hooks":[{g}]"#); out }
 }
 
 fn quoted_join<S: AsRef<str>>(items: &[S]) -> String {
@@ -1812,6 +1812,7 @@ pub(crate) mod tests {
             id: "vk_1".into(),
             scope: "read-only".into(),
             verbs: None,
+            roles: Vec::new(),
         };
         let post = request(&[], b"{}");
         assert_eq!(admin.route(&who, "POST", "/keys", &post).status, 403);
@@ -2097,6 +2098,7 @@ pub(crate) mod tests {
             id: full_key.clone(),
             scope: "full".into(),
             verbs: None,
+            roles: Vec::new(),
         };
         let req1 = request(&[("Idempotency-Key", "mint-idem-r4-1")], br#"{"name":"a"}"#);
         let r1 = admin.route(&who, "POST", "/keys", &req1);
@@ -2273,6 +2275,7 @@ pub(crate) mod tests {
             id: "admin-tokens".into(),
             scope: "full".into(),
             verbs: None,
+            roles: Vec::new(),
         };
         assert!(who.view(true).contains(r#""require_if_match":true"#));
     }
@@ -2315,6 +2318,7 @@ pub(crate) mod tests {
             id: full_key.clone(),
             scope: "full".into(),
             verbs: Some(Vec::new()),
+            roles: Vec::new(),
         };
         assert!(
             !denied_who.permits("GET", "/trust"),
@@ -2894,6 +2898,7 @@ pub(crate) mod tests {
             id: "op".into(),
             scope: "full".into(),
             verbs: None,
+            roles: Vec::new(),
         };
         let etag0 = admin.etag();
         let req = request(
@@ -2980,7 +2985,7 @@ pub(crate) mod tests {
         assert!(get_cfg.contains(r#""reload_to_apply":["listen"]"#), "{get_cfg}");
 
         // M11 + M12 + M17: parse exact audit rows proving rejected group write and applied write's config_generation.
-        let who = Who { principal: "key:op".into(), kind: "key", id: "op".into(), scope: "full".into(), verbs: None };
+        let who = Who { principal: "key:op".into(), kind: "key", id: "op".into(), scope: "full".into(), verbs: None, roles: Vec::new() };
         let stale_req = request(&[("Authorization", &bearer(&tok1)), ("If-Match", "\"bogus\"")], br#"{"name":"x","config":{}}"#);
         let stale_ans = rt.block_on(a1.route_async(&who, "POST", "/groups", &stale_req));
         assert_eq!(stale_ans.status, 409, "{stale_ans:?}");
