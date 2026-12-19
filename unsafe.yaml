@@ -14,7 +14,7 @@ ffi:
   path: crates/busbar-ffi
   # Every `unsafe` token in the crate (tests and doc code included) plus every allow/expect(unsafe_code).
   # It never rises (against the merge base and the target tip) and only falls.
-  total: 140
+  total: 176
   # The only files the crate may hold, each with its own pinned count: no file is added, and unsafe
   # cannot move between files without the owner's approval of this file.
   files:
@@ -34,6 +34,7 @@ ffi:
     src/os/win_file.rs: { tokens: 13, reason: "Windows file identity, descriptors and handle rename (moved from plugin-loader durable_documents.rs): the zeroed info record and its query, the descriptor length query and read, the control read, the component pointer, SetSecurityInfo, the rename record's three field writes, its name field address, the name copy and SetFileInformationByHandle" }
     src/os/win_job.rs: { tokens: 16, reason: "Windows helper containment (moved from busbar-core-connector child_job.rs): OwnedHandle from a fresh handle, the SDDL conversion, CreateDirectoryW, LocalFree, GetSystemDirectoryW, CreateJobObjectW, SetInformationJobObject, AssignProcessToJobObject, the thread snapshot and its walk (first, next), GetLastError, OpenThread, GetProcessIdOfThread, ResumeThread, TerminateJobObject" }
     src/test_alloc.rs: { tokens: 26, reason: "test code only (feature test-support): the observing global allocator (moved from busbar-contract tests/allocation_observer.rs and busbar-core-connector tests/support_lib.rs): GlobalAlloc and its four fns, the four forwarding calls, the seen reallocation's layout, allocation, copy and free; macOS: the kernel copy's declarations, task port and call; its tests' ten direct calls" }
+    src/zero_alloc.rs: { tokens: 36, reason: "feature zero-alloc: the zeroizing global allocator binaries install over their backing allocator: GlobalAlloc for Zeroizing and its four fns, the four forwarding calls, realloc's copy and old-block free, wipe (def and its two volatile stores); its tests' Peek allocator (impl, two fns, System alloc, fill, read and free) and their fourteen direct calls" }
   # Exactly these dependencies, each with its role: always, the first feature that enables an optional one, dev,
   # or the cfg. None is a busbar crate, a path or a workspace row: busbar-ffi builds alone.
   dependencies:
@@ -51,6 +52,8 @@ ffi:
     crates/busbar-core-connector/Cargo.toml: no host
     crates/busbar-plugin-sdk/Cargo.toml: forwards host
     crates/plugin-loader/Cargo.toml: host
+    crates/busbar/Cargo.toml: no host (zero-alloc)
+    dist/default/Cargo.toml: no host (zero-alloc)
   # The owner's approved rises of `total`, each exact: against a comparison revision whose total is `from`,
   # the total may be `to` only when the measured total is exactly `to`, the named file measures exactly
   # `tokens` (= to - from) and is a module behind `feature`, and every other busbar-ffi file together still
@@ -63,6 +66,13 @@ ffi:
       feature: test-support
       ruling: "owner, 18 Nov 2026: 'Yes: move it into ffi'"
       reason: "the allocation watch (Watch, Freed, Block; a GlobalAlloc, test code only) leaves busbar-contract (abi/sdk/test_support/watch.rs, 14 tokens outside ffi) for ffi; 16 here because ffi's lints split realloc's copy and free into two blocks and the file carries its own allow. Two copies exist until the cut: the 14 interim tokens outside ffi go with the cut's deletion of abi/."
+    - from: 140
+      to: 176
+      file: src/zero_alloc.rs
+      tokens: 36
+      feature: zero-alloc
+      ruling: "owner, 17 Dec 2026: build the zeroizing global allocator wrapper and retire the http, h2 and hyper forks"
+      reason: "the binaries' zeroizing global allocator (Zeroizing over jemalloc, System on MSVC) replaces the forks' per-crate zeroize features after upstream closed hyperium/http#901 #902, h2#1033 #1034 and hyper#4306 #4307; 15 product tokens, 21 in its tests"
 # E1: every other tracked .rs file holding an escape token (unsafe, a linker identifier, an extern block,
 # an allow/expect/warn of unsafe_code, an OUT_DIR include, a build.rs writing .rs), with its exact count
 # and the package that deletes it. Rows are never added or raised; the whole map is deleted at the end

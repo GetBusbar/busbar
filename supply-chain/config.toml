@@ -29,10 +29,6 @@ notes = "MattJackson/dimpl fork at 472c6c5 (branch pin/0.9.0-backports): dimpl 0
 [policy.h2]
 audit-as-crates-io = true
 
-[policy.http]
-audit-as-crates-io = true
-notes = "Exact-revision adopted native HTTP fork; its explicit exemption is not an imported or self-authored audit."
-
 [policy.hyper]
 audit-as-crates-io = true
 notes = "Exact-revision adopted native HTTP fork; its explicit exemption is not an imported or self-authored audit."
@@ -329,9 +325,9 @@ version = "0.5.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.http]]
-version = "1.5.0@git:7e71322105371bae475f8e68d86324e73f4a11c9"
+version = "1.6.0"
 criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for this exact adopted fork revision: HTTP-PROJECTION-PRODUCER r2 requires library-owned allocation quotation and shared method/header backing; full-map replacement regressions are included. Trusted imported audits do not cover these local deltas. Source selection and approval are recorded in house-recovery-execution/w07/SOURCE.md; remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
+notes = "crates.io http 1.6.0 replaces the MattJackson/http fork revision 7e713221 (HeaderMapPlan and the shared name/method constructors, upstream PRs hyperium/http#901 and #902 closed; no busbar caller). No imported audit covers 1.6.0. No self-audit is claimed."
 
 [[exemptions.http-body]]
 version = "1.1.0"
