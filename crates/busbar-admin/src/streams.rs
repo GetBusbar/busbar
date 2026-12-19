@@ -313,4 +313,35 @@ mod tests {
             .expect("expired check");
         assert_eq!(expired.status, 410, "{expired:?}");
     }
+
+    #[test]
+    fn streams_close_with_draining_only_when_node_is_stopping() {
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        let node = Node::default();
+        assert!(!node.is_stopping());
+        node.stop();
+        assert!(node.is_stopping());
+        #[derive(Default)]
+        struct DrainCap {
+            seen: Vec<String>,
+        }
+        impl Respond for DrainCap {
+            fn emit(&mut self, _: u32, _: u32, parts: &[&[u8]]) -> Result<(), String> {
+                for p in parts {
+                    self.seen.push(String::from_utf8_lossy(p).into_owned());
+                }
+                Ok(())
+            }
+            async fn flush(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            fn cut(&mut self) {}
+        }
+        let open_res = open(&node, "/audit/stream", "", None).expect("open");
+        let feed = open_res.stream.expect("feed");
+        let mut cap = DrainCap::default();
+        rt.block_on(serve(&node, *feed, "r_stop", &mut cap));
+        let out = cap.seen.concat();
+        assert!(out.contains(r#""reason":"draining""#), "{out}");
+    }
 }
