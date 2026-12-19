@@ -9,11 +9,11 @@
 use busbar_engine::audit::Correction;
 use busbar_engine::Node;
 use busbar_host::carriers::Request;
+use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
 use busbar_plugin_sdk::records::Records;
-use busbar_plugin_sdk::yaml::prelude::*;
 
 use crate::trust::{replayable, By, Held};
-use crate::{header, object, quote, Answer};
+use crate::{header, quote, Answer};
 
 /// rc1's malformed-body answer of this verb (`AMEND_RATE_HISTORY_SHAPE`).
 const SHAPE: &str = "amend-rate-history: body must carry effective_from, reason, and rates and/or per_request_fee; rate_card/window is the pre-1.6.0 shape";
@@ -75,29 +75,25 @@ pub(crate) fn nanos(text: &str) -> Option<u64> {
     Some(value)
 }
 
-/// A JSON number's text (rc1 reads the number's own spelling).
-fn number(value: &Value) -> Option<String> {
-    match value {
-        Value::Integer(n) => Some(i128::from(*n).to_string()),
-        Value::Float(f) => Some(f.to_string()),
-        _ => None,
-    }
-}
-
 /// The correction `body` states, judged as rc1's verb judges it at `now_ms` (`Err`: rc1's Validation).
 pub(crate) fn correction(body: &[u8], now_ms: u64) -> Result<Correction, ()> {
-    let doc = object(body).ok_or(())?;
+    let doc = json::parse_value(body)
+        .ok()
+        .filter(|v| v.is_object())
+        .ok_or(())?;
     let field = |name: &str| doc.get(name).filter(|v| !v.is_null());
     let (from_ms, until_ms) = (
-        field("effective_from").and_then(Value::as_u64).ok_or(())?,
-        field("effective_until").and_then(Value::as_u64).ok_or(())?,
+        field("effective_from").and_then(|v| v.as_u64()).ok_or(())?,
+        field("effective_until")
+            .and_then(|v| v.as_u64())
+            .ok_or(())?,
     );
     if until_ms <= from_ms || from_ms > now_ms || until_ms > now_ms || doc.get("currency").is_some()
     {
         return Err(());
     }
     let reason = field("reason")
-        .and_then(Value::as_str)
+        .and_then(|v| v.as_str())
         .filter(|r| !r.is_empty())
         .ok_or(())?;
     let per_request_fee = field("per_request_fee")
@@ -119,15 +115,16 @@ pub(crate) fn correction(body: &[u8], now_ms: u64) -> Result<Correction, ()> {
     let mut cells: Vec<(String, String, u64)> = Vec::new();
     if let Some(rates) = doc.get("rates") {
         for row in rates
-            .as_sequence()
+            .as_array()
             .filter(|r| r.len() <= MAX_AMEND_RATES)
             .ok_or(())?
+            .iter()
         {
-            let text = |k| row.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
+            let text = |k| row.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty());
             let (lane, class) = (text("lane").ok_or(())?, text("class").ok_or(())?);
             let rate = row
                 .get("micro_per_unit")
-                .and_then(number)
+                .and_then(json::number_text)
                 .and_then(|n| nanos(&n))
                 .ok_or(())?;
             if cells.iter().any(|(l, c, _)| l == lane && c == class) {

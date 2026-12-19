@@ -34,6 +34,11 @@ pub(crate) async fn route(node: &Node, route: &str, request: &Request) -> Option
     match route {
         "/verify" => return Some(Answer::new(200, ledger.verify())),
         "/ledger/checkpoints" => return Some(Answer::new(200, r#"{"checkpoints":[]}"#)),
+        "/ledger/migration" => {
+            return Some(Answer::new(200, r#"{"migrated":false,"marker":null}"#));
+        }
+        "/ledger/reconciliation" => return Some(Answer::new(200, ledger.ledger_reconciliation())),
+        "/ledger/totals" => return Some(Answer::new(200, ledger.ledger_totals())),
         "/usage" => {
             let name_of = |id: &str| node.keys().get(id).map(|k| k.name);
             let store = node.store().map(std::sync::Arc::as_ref);

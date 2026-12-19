@@ -156,7 +156,7 @@ pub(crate) fn route_query(
     if route == "/keys" {
         let full = ("full", None);
         return match method {
-            "GET" | "HEAD" => Some(Answer::page(&list(keys, query))),
+            "GET" | "HEAD" => Some(list_page(keys, query)),
             "POST" => Some(mint_issuing_audited(keys, groups, body, &[], full, audit)),
             _ => None,
         };
@@ -518,22 +518,74 @@ fn decode_query(raw: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// `GET /keys`: every matching key, oldest first, as one page (filtered by `?label=k:v` when stated).
-fn list(keys: &Keys, query: &str) -> Vec<String> {
-    let filters: Vec<(String, String)> = query
-        .split('&')
-        .filter(|part| !part.is_empty())
-        .filter_map(|part| part.split_once('='))
-        .filter(|(k, _)| *k == "label")
-        .filter_map(|(_, v)| {
-            let decoded = decode_query(v);
-            let (lk, lv) = decoded.split_once(':')?;
-            Some((lk.to_owned(), lv.to_owned()))
+/// `GET /keys`: id-sorted matching keys with strict filters and keyset pagination.
+fn list_page(keys: &Keys, query: &str) -> Answer {
+    let bad = |msg: &str| Answer::bad("invalid_query_value", msg);
+    let (mut enabled, mut prefix, mut group, mut tombstoned) = (None, None, None, false);
+    let mut labels: Vec<(String, String)> = Vec::new();
+    for part in query.split('&').filter(|p| !p.is_empty()) {
+        let Some((k, v)) = part.split_once('=') else {
+            return bad("malformed query parameter");
+        };
+        let dec = decode_query(v);
+        match k {
+            "limit" | "cursor" => {}
+            "enabled" if enabled.is_none() => match dec.as_str() {
+                "true" => enabled = Some(true),
+                "false" => enabled = Some(false),
+                _ => return bad("`enabled` must be `true` or `false`"),
+            },
+            "prefix" if prefix.is_none() => prefix = Some(dec),
+            "group" if group.is_none() => group = Some(dec),
+            "include" if !tombstoned && dec == "tombstoned" => tombstoned = true,
+            "include" => return bad("`include` must be `tombstoned`"),
+            "label" => {
+                let Some((lk, lv)) = dec.split_once(':') else {
+                    return bad("`label` must be `key:value`");
+                };
+                labels.push((lk.to_owned(), lv.to_owned()));
+            }
+            _ => return bad("unknown or duplicate query parameter"),
+        }
+    }
+    labels.sort();
+    let fkey = format!(
+        "{enabled:?}|{prefix:?}|{group:?}|{tombstoned}|{labels:?}"
+    );
+    let fhash = hex(&busbar_crypto::sha256(fkey.as_bytes())[..8]);
+    let cur_prefix = format!("k1.keys.{fhash}..");
+    let allowed = ["enabled", "prefix", "group", "include", "label"];
+    let (limit, cursor) = match crate::parse_page_query(query, &cur_prefix, 200, &allowed) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let mut matched: Vec<Key> = keys
+        .list()
+        .into_iter()
+        .filter(|key| {
+            (tombstoned || key.deleted_at.is_none())
+                && enabled.is_none_or(|e| key.enabled == e)
+                && prefix.as_deref().is_none_or(|p| key.id.starts_with(p))
+                && group.as_deref().is_none_or(|g| key.group.as_deref() == Some(g))
+                && labels.iter().all(|(k, v)| key.labels.get(k) == Some(v))
         })
         .collect();
-    let held = |key: &&Key| filters.iter().all(|(k, v)| key.labels.get(k) == Some(v));
-    let all = keys.list();
-    all.iter().filter(held).map(|key| view(key, None)).collect()
+    matched.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut page: Vec<Key> = matched
+        .into_iter()
+        .filter(|k| cursor.as_deref().is_none_or(|a| k.id.as_str() > a))
+        .take(limit.saturating_add(1))
+        .collect();
+    let more = page.len() > limit;
+    if more {
+        page.truncate(limit);
+    }
+    let next = page
+        .last()
+        .filter(|_| more)
+        .map(|k| crate::make_cursor(&cur_prefix, &k.id));
+    let items: Vec<String> = page.iter().map(|key| view(key, None)).collect();
+    Answer::page_with(&items, next)
 }
 
 /// `KeyView.state`: tombstoned, revoked, disabled, expired or active, the first that holds.

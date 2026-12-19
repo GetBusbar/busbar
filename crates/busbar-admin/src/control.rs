@@ -273,7 +273,10 @@ impl Admin {
             return err;
         }
         *wlock(&self.chain) = Arc::new(candidate);
-        let version = self.groups.publish();
+        let version = match self.groups.try_publish() {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
         Answer::new(200, format!(r#"{{"configured":true,"modules":{mods},"applied":true,"config_version":{version},"note":"stored in the config overlay: kept across every config change, reload and restart; DELETE /api/v1/admin/overlay/root returns to config.yaml's auth.admin_auth"}}"#)).tagged(self.etag())
     }
 
@@ -323,7 +326,10 @@ impl Admin {
                     return err;
                 }
             }
-            self.groups.publish()
+            match self.groups.try_publish() {
+                Ok(v) => v,
+                Err(e) => return e,
+            }
         } else {
             let catalog = providers_text.clone().unwrap_or(disk);
             let overlay = persist.then_some(OverlayOp::Save {
@@ -374,7 +380,10 @@ impl Admin {
                     && same_catalog(&disk_cat, &rlock(&self.live_providers))
             };
         let version = if skip {
-            self.groups.publish()
+            match self.groups.try_publish() {
+                Ok(v) => v,
+                Err(e) => return e,
+            }
         } else {
             let fut = self.next_with(read, false, clear, Some(disk_cat), None);
             match Box::pin(fut).await {
@@ -492,7 +501,7 @@ impl Admin {
         } else {
             effective_chain
         };
-        Ok(self.groups.publish())
+        self.groups.try_publish()
     }
 
     /// Re-syncs the cached settings and hooks views from the newly applied live config text.
@@ -517,7 +526,7 @@ impl Admin {
                 }
                 *wlock(&self.chain) = Arc::clone(&rlock(&self.boot_chain));
             }
-            return Ok(self.groups.publish());
+            return self.groups.try_publish();
         }
         let live_cat = rlock(&self.live_providers).clone();
         let disk = if live_cat.is_empty() {
@@ -1013,7 +1022,11 @@ impl Admin {
                             return e;
                         }
                     }
-                    return self.cleared_answer(section, true, self.groups.publish());
+                    let version = match self.groups.try_publish() {
+                        Ok(v) => v,
+                        Err(e) => return e,
+                    };
+                    return self.cleared_answer(section, true, version);
                 }
                 let clear_op = had_overlay.then_some(OverlayOp::Clear);
                 let path = self.providers_path.clone();
@@ -1030,15 +1043,10 @@ impl Admin {
             "plugin_versions" | "identity-providers" | "export" => {
                 self.cleared_answer(section, false, self.groups.generation())
             }
-            "groups" => {
-                let changed = self.groups.clear_overlay(&self.live().source.0);
-                let v = if changed {
-                    self.groups.publish()
-                } else {
-                    self.groups.generation()
-                };
-                self.cleared_answer(section, changed, v)
-            }
+            "groups" => match self.groups.clear_overlay_durable(&self.live().source.0) {
+                Ok((changed, v)) => self.cleared_answer(section, changed, v),
+                Err(e) => e,
+            },
             _ => Answer::unknown(format!("overlay section `{section}` not found")),
         }
     }
@@ -1160,11 +1168,11 @@ impl Admin {
             return Some(locked_refusal());
         }
         let _serial = self.admin_auth_lock.lock().await;
-        if let Err(refused) = self.precondition(Records::new(&request.head)) {
-            return Some(refused);
-        }
         let (before_gen, p) = (self.groups.generation(), who.principal.as_str());
         let decide = async {
+            if let Err(refused) = self.precondition(Records::new(&request.head)) {
+                return (refused, false);
+            }
             let answer = if let Some(sec) = overlay {
                 Box::pin(self.delete_overlay(sec, request)).await
             } else {

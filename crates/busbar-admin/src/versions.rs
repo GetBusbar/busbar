@@ -90,10 +90,41 @@ impl Versions {
         kept.iter().find(|v| v.version == version).cloned()
     }
 
+    #[cfg(test)]
     pub(crate) fn list(&self) -> Answer {
+        self.list_query("")
+    }
+
+    pub(crate) fn list_query(&self, query: &str) -> Answer {
+        const PREFIX: &str = "k1.config-versions..";
+        let (limit, cursor) = match crate::parse_page_query(query, PREFIX, 100, &[]) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let after = match cursor {
+            Some(raw) => match raw.parse::<u64>() {
+                Ok(n) => Some(n),
+                Err(_) => return Answer::bad("malformed_cursor", "invalid pagination cursor"),
+            },
+            None => None,
+        };
         let kept = crate::lock_of(&self.0);
-        let items: Vec<_> = kept.iter().rev().map(|v| v.json("")).collect();
-        Answer::page(&items)
+        let mut rows: Vec<_> = kept
+            .iter()
+            .rev()
+            .filter(|v| after.is_none_or(|a| v.version < a))
+            .take(limit.saturating_add(1))
+            .collect();
+        let more = rows.len() > limit;
+        if more {
+            rows.truncate(limit);
+        }
+        let next = rows
+            .last()
+            .filter(|_| more)
+            .map(|v| crate::make_cursor(PREFIX, &v.version.to_string()));
+        let items: Vec<_> = rows.iter().map(|v| v.json("")).collect();
+        Answer::page_with(&items, next)
     }
 
     pub(crate) fn one(&self, v: &str) -> Answer {
