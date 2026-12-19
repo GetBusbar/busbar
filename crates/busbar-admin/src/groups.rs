@@ -256,7 +256,9 @@ impl GroupPin<'_> {
         let (remaining, auto_uncommitted) = self.groups.unpin_locked(&self.name, false);
         self.released = true;
         if auto_uncommitted && remaining == 0 {
-            let in_use = rows.values().any(|g| g.parent.as_deref() == Some(self.name.as_str()))
+            let in_use = rows
+                .values()
+                .any(|g| g.parent.as_deref() == Some(self.name.as_str()))
                 || keys.list().iter().any(|k| {
                     k.deleted_at.is_none() && k.group.as_deref() == Some(self.name.as_str())
                 });
@@ -271,7 +273,9 @@ impl GroupPin<'_> {
     }
 }
 
-impl Drop for GroupPin<'_> { busbar_engine::impl_one! { fn drop(&mut self) { if !self.released { let _rows = self.groups.rows(); let _ = self.groups.unpin_locked(&self.name, false); } } } }
+impl Drop for GroupPin<'_> {
+    busbar_engine::impl_one! { fn drop(&mut self) { if !self.released { let _rows = self.groups.rows(); let _ = self.groups.unpin_locked(&self.name, false); } } }
+}
 
 busbar_engine::impl_one! {
     fn malformed(what: &str, why: &str) -> Answer { Answer::refuse(400, "malformed_body", format!("malformed {what} body: {why}")) }

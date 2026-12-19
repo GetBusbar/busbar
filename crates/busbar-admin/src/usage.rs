@@ -43,7 +43,9 @@ pub(crate) async fn route(node: &Node, route: &str, request: &Request) -> Option
         "/usage" => {
             let name_of = |id: &str| node.keys().get(id).map(|k| k.name);
             let store = node.store().map(std::sync::Arc::as_ref);
-            return Some(page_answer(ledger.usage_query(store, query, &name_of).await));
+            return Some(page_answer(
+                ledger.usage_query(store, query, &name_of).await,
+            ));
         }
         "/audit/keys" => return Some(Answer::new(200, ledger.audit_keys())),
         "/audit/head" => return Some(Answer::new(200, ledger.audit_head())),

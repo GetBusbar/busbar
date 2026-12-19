@@ -173,7 +173,9 @@ impl BodyCharge {
     impl_one! { fn release(&mut self) { let bytes = std::mem::take(&mut self.bytes); peer_hold(self.peer.take(), 0, bytes); if let Some(budget) = self.budget.take() { budget.release(bytes); } } }
 }
 
-impl Drop for BodyCharge { impl_one! { fn drop(&mut self) { self.release(); } } }
+impl Drop for BodyCharge {
+    impl_one! { fn drop(&mut self) { self.release(); } }
+}
 
 /// One request the transport framed, read to its end.
 #[derive(Debug, Default)]
@@ -507,7 +509,10 @@ pub fn serve<E: Exchange>(listeners: Vec<Listener>, exchange: Arc<E>) -> Result<
             Ok(t) => threads.push(t),
             Err(e) => {
                 abort(threads);
-                return Err(Refusal::new(BOOT_FATAL, format!("cannot start a worker: {e}")));
+                return Err(Refusal::new(
+                    BOOT_FATAL,
+                    format!("cannot start a worker: {e}"),
+                ));
             }
         }
     }
@@ -619,7 +624,10 @@ fn worker<E: Exchange>(
     };
     let local = tokio::task::LocalSet::new();
     local.block_on(&runtime, async move {
-        let (active, drained) = (Rc::new(Cell::new(0usize)), Rc::new(tokio::sync::Notify::new()));
+        let (active, drained) = (
+            Rc::new(Cell::new(0usize)),
+            Rc::new(tokio::sync::Notify::new()),
+        );
         let mut accept_handles: Vec<tokio::task::JoinHandle<()>> = Vec::with_capacity(share.len());
         for (socket, door) in share {
             let Ok(listener) = TcpListener::from_std(socket)
@@ -773,7 +781,9 @@ impl Slot {
     impl_one! { fn take(gate: &Arc<Gate>) -> Option<Self> { gate.live.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| { (n < gate.max).then_some(n + 1) }).ok().map(|_| Self(Arc::clone(gate))) } }
 }
 
-impl Drop for Slot { impl_one! { fn drop(&mut self) { self.0.live.fetch_sub(1, Ordering::AcqRel); } } }
+impl Drop for Slot {
+    impl_one! { fn drop(&mut self) { self.0.live.fetch_sub(1, Ordering::AcqRel); } }
+}
 
 struct OpenReq {
     req: Request,
@@ -1689,7 +1699,9 @@ impl H2Shared {
 }
 
 struct H2Drop<F: FnMut()>(F);
-impl<F: FnMut()> Drop for H2Drop<F> { impl_one! { fn drop(&mut self) { (self.0)(); } } }
+impl<F: FnMut()> Drop for H2Drop<F> {
+    impl_one! { fn drop(&mut self) { (self.0)(); } }
+}
 
 struct H2Answer {
     shared: Rc<RefCell<H2Shared>>,
@@ -2132,7 +2144,9 @@ impl std::fmt::Display for DialError {
     }
 }
 
-impl From<String> for DialError { impl_one! { fn from(why: String) -> Self { Self::Unreachable(why) } } }
+impl From<String> for DialError {
+    impl_one! { fn from(why: String) -> Self { Self::Unreachable(why) } }
+}
 
 /// One upstream connection: a dialled socket (TLS over it for an `https` member) and its client transport
 /// session, carrying one exchange (one stream) at a time.

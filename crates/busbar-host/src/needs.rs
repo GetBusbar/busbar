@@ -91,7 +91,9 @@ impl_one! { pub(crate) fn snapshot_candidate_blocked() -> Option<Arc<BlockedHost
 
 pub(crate) fn with_candidate_arc<T>(cand: Option<Arc<BlockedHosts>>, f: impl FnOnce() -> T) -> T {
     struct Guard(Option<Arc<BlockedHosts>>);
-    impl Drop for Guard { impl_one! { fn drop(&mut self) { CANDIDATE_BLOCKED.with(|c| *c.borrow_mut() = self.0.take()); } } }
+    impl Drop for Guard {
+        impl_one! { fn drop(&mut self) { CANDIDATE_BLOCKED.with(|c| *c.borrow_mut() = self.0.take()); } }
+    }
     let _g = Guard(CANDIDATE_BLOCKED.with(|c| std::mem::replace(&mut *c.borrow_mut(), cand)));
     f()
 }

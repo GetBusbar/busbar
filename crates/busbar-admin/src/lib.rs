@@ -1460,7 +1460,11 @@ busbar_engine::impl_one! {
 }
 
 fn quoted_join<S: AsRef<str>>(items: &[S]) -> String {
-    items.iter().map(|s| quote(s.as_ref())).collect::<Vec<_>>().join(",")
+    items
+        .iter()
+        .map(|s| quote(s.as_ref()))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn raw_header<'h>(head: Records<'h>, name: &str) -> Option<&'h [u8]> {
@@ -1483,7 +1487,10 @@ pub(crate) fn parse_page_query(
     let (mut limit, mut cursor) = (None, None);
     for part in query.split('&').filter(|p| !p.is_empty()) {
         let Some((k, v)) = part.split_once('=') else {
-            return Err(Answer::bad("invalid_query_value", "malformed query parameter"));
+            return Err(Answer::bad(
+                "invalid_query_value",
+                "malformed query parameter",
+            ));
         };
         match k {
             "limit" => {
@@ -2736,7 +2743,10 @@ mod tests {
             let (st2, b2) = call("GET", &format!("{base}?limit=2&cursor={cursor}"), b"");
             assert_eq!(st2, 200, "{path}: {b2}");
             let doc2 = json::parse_value(b2.as_bytes()).expect("json2");
-            let items2 = doc2.get("items").and_then(|v| v.as_array()).expect("items2");
+            let items2 = doc2
+                .get("items")
+                .and_then(|v| v.as_array())
+                .expect("items2");
             assert!(!items2.is_empty(), "{path}: {b2}");
         }
     }

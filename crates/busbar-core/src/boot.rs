@@ -1435,7 +1435,8 @@ where
     G: Fn() -> Result<Option<Vec<u8>>, String>,
     C: Fn(&[u8; 16]) -> Result<bool, String>,
 {
-    let map_err = |op: &str, why: String| Refusal::new(BOOT_FATAL, format!("deployment id: {op}: {why}"));
+    let map_err =
+        |op: &str, why: String| Refusal::new(BOOT_FATAL, format!("deployment id: {op}: {why}"));
     if let Some(raw) = get().map_err(|why| map_err("store read failed", why))? {
         return parse_deployment_id(&raw);
     }

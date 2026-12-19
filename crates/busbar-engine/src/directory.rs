@@ -115,7 +115,6 @@ impl_one! {
     fn member_key(gid: &str, mid: &str) -> Option<Vec<u8>> { let glen = u16::try_from(gid.len()).ok()?; let mut out = Vec::with_capacity(3 + gid.len() + mid.len()); out.push(b'M'); out.extend_from_slice(&glen.to_be_bytes()); out.extend_from_slice(gid.as_bytes()); out.extend_from_slice(mid.as_bytes()); Some(out) }
     fn count_key(kind: u32) -> [u8; 2] { [b'C', u8::try_from(kind).unwrap_or(0)] }
     fn active_key() -> [u8; 1] { *b"A" }
-}
     fn read_u64(raw: Option<&[u8]>) -> u64 { raw.and_then(|b| b.get(..8)).and_then(|b| <[u8; 8]>::try_from(b).ok()).map_or(0, u64::from_be_bytes) }
 }
 

@@ -120,7 +120,11 @@ pub(crate) fn correction(body: &[u8], now_ms: u64) -> Result<Correction, ()> {
             .ok_or(())?
             .iter()
         {
-            let text = |k| row.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+            let text = |k| {
+                row.get(k)
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+            };
             let (lane, class) = (text("lane").ok_or(())?, text("class").ok_or(())?);
             let rate = row
                 .get("micro_per_unit")
