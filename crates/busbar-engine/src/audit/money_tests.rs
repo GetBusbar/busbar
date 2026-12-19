@@ -320,10 +320,10 @@ fn the_horizon_never_prunes_the_lifetime_window() {
 #[test]
 fn a_keys_own_bucket_is_its_lifetime_window() {
     assert_eq!(
-        super::super::budget_buckets(&[], None, Some("vk_1"), 100),
+        super::super::budget_buckets(&[], None, Some("vk_1"), None, 100),
         vec![("vk_1".to_owned(), 0)]
     );
-    assert!(super::super::budget_buckets(&[], None, None, 100).is_empty());
+    assert!(super::super::budget_buckets(&[], None, None, None, 100).is_empty());
 }
 
 #[test]
@@ -350,7 +350,7 @@ fn a_group_charges_one_bucket_per_window_its_limits_count() {
     };
     // At midnight the minute and the day start at the same second: still two buckets, as rc1 keeps them.
     assert_eq!(
-        super::super::budget_buckets(&[group], Some("g"), Some("vk_1"), 86_400),
+        super::super::budget_buckets(&[group], Some("g"), Some("vk_1"), None, 86_400),
         vec![
             ("vk_1".to_owned(), 0),
             ("group:g@minute".to_owned(), 86_400),
