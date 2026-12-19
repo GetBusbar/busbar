@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Writes `$OUT_DIR/linked.rs` and `$OUT_DIR/common_test_sources.rs` from `dist/default/Cargo.toml`,
-//! emits the `linked_section_*` / `linked_operator_auth` / `always-on` feature cfgs and
+//! emits the `linked_section_*` and `linked_operator_auth` cfgs and
 //! `BUSBAR_SOURCE_SCAN_NEEDLES` / `BUSBAR_LINKED_SECTIONS` / `BUSBAR_CORE_DIR` envs that
 //! `dist/default/tests` consumes, and sets the `BUSBAR_BUILD_*` provenance env vars overridden by
 //! `scripts/build-provenance-gate.sh` as `RUSTC_WRAPPER` on the final release binary invocation.
@@ -23,7 +23,6 @@ fn main() {
     let mut linked_names: Vec<(String, String)> = Vec::new();
     let mut operator_auths: Vec<String> = Vec::new();
     let mut retired_header: Option<String> = None;
-    let mut always_on: Vec<String> = Vec::new();
     let mut secret_crates: Vec<String> = Vec::new();
 
     for line in text.lines().map(str::trim) {
@@ -77,9 +76,6 @@ fn main() {
                         retired_header = Some(v.to_owned());
                     }
                 }
-                "[package.metadata.busbar.always-on]" => {
-                    always_on.push(k.to_owned());
-                }
                 _ => {}
             }
         }
@@ -88,8 +84,8 @@ fn main() {
     let out = std::env::var("OUT_DIR").expect("OUT_DIR");
     let out_dir = PathBuf::from(&out);
 
-    // Emit check-cfg and cfg flags for linked sections, operator auth, and always-on rows so
-    // `dist/default/tests` compiles every gated black-box integration suite.
+    // Only Cargo declares features. cargo-auditable passes feature cfgs back to Cargo
+    // metadata, which rejects the always-on plugin aliases as unknown features.
     let mut enabled_sections: Vec<&str> = Vec::new();
     for (alias, sec) in &linked_sections {
         let cfg_name = format!("linked_section_{sec}");
@@ -145,10 +141,6 @@ fn main() {
         .any(|a| linked_aliases.iter().any(|l| l == a))
     {
         println!("cargo::rustc-cfg=linked_operator_auth");
-    }
-    for key in &always_on {
-        println!("cargo::rustc-check-cfg=cfg(feature, values(\"{key}\"))");
-        println!("cargo::rustc-cfg=feature=\"{key}\"");
     }
 
     // Emit build-provenance env defaults. `scripts/build-provenance-gate.sh` (as RUSTC_WRAPPER)
