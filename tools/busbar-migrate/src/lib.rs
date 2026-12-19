@@ -91,13 +91,17 @@ pub fn plan_file(
 }
 
 /// Runs first-boot atomic write-back for an unstamped `config_path` (or retires any held
-/// folded overlay on a stamped config). Returns `Ok(true)` when `config_path` was stamped.
+/// folded overlay on a stamped config). Returns `Ok(Some((committed_config, committed_catalog, committed_catalog_path)))`
+/// when `config_path` was stamped, or `Ok(None)` when no write-back was needed.
 ///
 /// # Errors
 /// Returns a coded [`Refusal`] when sealing, validation, or atomic replacement fails.
-pub fn write_back_file(config_path: &Path, config_only: bool, read: &str) -> Result<bool, Refusal> {
-    let wrote = stamp::write_back(config_path, config_only, read, sealer::Sealer::load)?;
-    Ok(matches!(wrote, stamp::Wrote::Stamped))
+pub fn write_back_file(
+    config_path: &Path,
+    config_only: bool,
+    read: &str,
+) -> Result<Option<(String, String, std::path::PathBuf)>, Refusal> {
+    stamp::write_back_committed(config_path, config_only, read, sealer::Sealer::load)
 }
 
 /// Restores the authenticated 1.5.5 rollback copy `<config>.1.5.5` over `config_path`.

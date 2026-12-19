@@ -61,86 +61,21 @@ struct Inner {
 }
 
 impl Sessions {
-    fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
-        crate::lock_of(&self.inner)
-    }
-
-    /// The operator answered for session `id`: it is live for [`SESSION_TTL`], the oldest dropped past
-    /// [`MAX_SESSIONS`].
-    fn open(&self, id: &str) {
-        let mut inner = self.inner();
-        let now = Instant::now();
-        inner.live.retain(|_, (_, until)| *until > now);
-        if inner.live.len() >= MAX_SESSIONS {
-            let oldest = inner.live.iter().min_by_key(|(_, (_, until))| *until);
-            if let Some(oldest) = oldest.map(|(id, _)| id.clone()) {
-                inner.live.remove(&oldest);
-            }
-        }
-        inner
-            .live
-            .insert(id.to_owned(), (SUBJECT, now + SESSION_TTL));
-        let Inner { live, staked, .. } = &mut *inner;
-        staked.retain(|id, _| live.contains_key(id));
-    }
-
-    fn subject(&self, id: &str) -> Option<&'static str> {
-        let inner = self.inner();
-        let (subject, until) = inner.live.get(id)?;
-        (*until > Instant::now()).then_some(*subject)
-    }
-
-    fn stake(&self, id: &str, key: [u8; 32], approve: bool) {
-        let mut inner = self.inner();
-        if inner.live.contains_key(id) {
-            let pending = inner.staked.entry(id.to_owned()).or_default();
-            match pending.iter_mut().find(|(k, _)| *k == key) {
-                Some(slot) => slot.1 = approve,
-                None => pending.push((key, approve)),
-            }
-        }
-    }
-
-    fn staked(&self, id: &str, key: &[u8; 32]) -> bool {
-        let inner = self.inner();
-        let answers = inner.staked.get(id);
-        answers.is_some_and(|p| p.iter().any(|(k, _)| k == key))
-    }
-
-    fn spend(&self, id: &str, key: &[u8; 32]) -> Option<bool> {
-        let mut inner = self.inner();
-        let pending = inner.staked.get_mut(id)?;
-        let at = pending.iter().position(|(k, _)| k == key)?;
-        Some(pending.swap_remove(at).1)
+    busbar_engine::impl_one! {
+        fn inner(&self) -> std::sync::MutexGuard<'_, Inner> { crate::lock_of(&self.inner) }
+        fn open(&self, id: &str) { let mut inner = self.inner(); let now = Instant::now(); inner.live.retain(|_, (_, until)| *until > now); if inner.live.len() >= MAX_SESSIONS { if let Some(oldest) = inner.live.iter().min_by_key(|(_, (_, u))| *u).map(|(id, _)| id.clone()) { inner.live.remove(&oldest); } } inner.live.insert(id.to_owned(), (SUBJECT, now + SESSION_TTL)); let Inner { live, staked, .. } = &mut *inner; staked.retain(|id, _| live.contains_key(id)); }
+        fn subject(&self, id: &str) -> Option<&'static str> { let inner = self.inner(); let (subject, until) = inner.live.get(id)?; (*until > Instant::now()).then_some(*subject) }
+        fn stake(&self, id: &str, key: [u8; 32], approve: bool) { let mut inner = self.inner(); if inner.live.contains_key(id) { let pending = inner.staked.entry(id.to_owned()).or_default(); match pending.iter_mut().find(|(k, _)| *k == key) { Some(slot) => slot.1 = approve, None => pending.push((key, approve)), } } }
+        fn staked(&self, id: &str, key: &[u8; 32]) -> bool { self.inner().staked.get(id).is_some_and(|p| p.iter().any(|(k, _)| k == key)) }
+        fn spend(&self, id: &str, key: &[u8; 32]) -> Option<bool> { let mut inner = self.inner(); let pending = inner.staked.get_mut(id)?; let at = pending.iter().position(|(k, _)| k == key)?; Some(pending.swap_remove(at).1) }
     }
 }
 
-/// A request's key bound to the T it was answered with: SHA-256 of `client_id`, the target and T.
-fn handled_key(client_id: &str, target: &str, handle: &str) -> [u8; 32] {
-    busbar_crypto::sha256_parts(&[
-        client_id.as_bytes(),
-        "\u{1f}\u{1d}".as_bytes(),
-        target.as_bytes(),
-        "\u{1f}\u{1c}".as_bytes(),
-        handle.as_bytes(),
-    ])
-}
-
-/// 32 fresh random bytes as 64 lowercase hex digits; `None` when the system has no entropy.
-fn new_handle() -> Option<String> {
-    Some(codec::hex_lower(&busbar_crypto::random::<32>().ok()?))
-}
-
-fn is_handle(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-/// The consent session a start cookie names: `hex(SHA-256(S))`.
-fn session_of(start: &str) -> String {
-    codec::hex_lower(&busbar_crypto::sha256(start.as_bytes()))
+busbar_engine::impl_one! {
+    fn handled_key(client_id: &str, target: &str, handle: &str) -> [u8; 32] { busbar_crypto::sha256_parts(&[client_id.as_bytes(), "\u{1f}\u{1d}".as_bytes(), target.as_bytes(), "\u{1f}\u{1c}".as_bytes(), handle.as_bytes()]) }
+    fn new_handle() -> Option<String> { Some(codec::hex_lower(&busbar_crypto::random::<32>().ok()?)) }
+    fn is_handle(value: &str) -> bool { value.len() == 64 && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) }
+    fn session_of(start: &str) -> String { codec::hex_lower(&busbar_crypto::sha256(start.as_bytes())) }
 }
 
 /// The first `name=` value among the head's `Cookie` fields.
@@ -180,22 +115,9 @@ pub(super) fn pairs(query: &str) -> impl Iterator<Item = (String, String)> + '_ 
         .map(move |(k, v)| (decode(k), decode(v)))
 }
 
-/// The first value of `name` in `target`'s query.
-pub(super) fn query_value(target: &str, name: &str) -> Option<String> {
-    pairs(target.split_once('?')?.1)
-        .find(|(k, _)| k == name)
-        .map(|(_, v)| v)
-}
-
-/// A path on this origin a browser cannot read as another site's.
-fn is_local_path(value: &str) -> bool {
-    let mut bytes = value.bytes();
-    bytes.next() == Some(b'/')
-        && !matches!(bytes.next(), Some(b'/' | b'\\'))
-        && value.bytes().all(|b| (0x21..=0x7e).contains(&b))
-        && !value
-            .chars()
-            .any(|c| c == '\\' || c.is_control() || c.is_whitespace())
+busbar_engine::impl_one! {
+    pub(super) fn query_value(target: &str, name: &str) -> Option<String> { pairs(target.split_once('?')?.1).find(|(k, _)| k == name).map(|(_, v)| v) }
+    fn is_local_path(value: &str) -> bool { let mut b = value.bytes(); b.next() == Some(b'/') && !matches!(b.next(), Some(b'/' | b'\\')) && value.bytes().all(|b| (0x21..=0x7e).contains(&b)) && !value.chars().any(|c| c == '\\' || c.is_control() || c.is_whitespace()) }
 }
 
 /// HTML-escaped text.

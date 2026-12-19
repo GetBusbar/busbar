@@ -57,10 +57,7 @@ struct Rolling {
     sum: f64,
 }
 
-/// An empty sketch with rc1's parameters.
-fn sketch() -> DDSketch {
-    DDSketch::new(Config::new(0.0001, 32_768, 1.0e-9))
-}
+impl_one! { fn sketch() -> DDSketch { DDSketch::new(Config::new(0.0001, 32_768, 1.0e-9)) } }
 
 impl Rolling {
     fn add(&mut self, value: f64, at: Instant, width: Duration) {
@@ -114,21 +111,9 @@ fn stated<'l>(labels: Labels<'l>) -> impl Iterator<Item = (&'l str, &'l str)> {
 }
 
 impl Series {
-    fn is(&self, kind: u32, name: &str, labels: Labels<'_>) -> bool {
-        let held = self.labels.iter().map(|(k, v)| (k.as_str(), v.as_str()));
-        self.kind == kind && self.name == name && held.eq(stated(labels))
-    }
-
-    /// The labels as served: a repeated key keeps its first place and its last value.
-    fn served(&self) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = Vec::with_capacity(self.labels.len());
-        for (key, value) in &self.labels {
-            match out.iter_mut().find(|(k, _)| k == key) {
-                Some(held) => held.1.clone_from(value),
-                None => out.push((key.clone(), value.clone())),
-            }
-        }
-        out
+    impl_one! {
+        fn is(&self, kind: u32, name: &str, labels: Labels<'_>) -> bool { self.kind == kind && self.name == name && self.labels.iter().map(|(k, v)| (k.as_str(), v.as_str())).eq(stated(labels)) }
+        fn served(&self) -> Vec<(String, String)> { let mut out: Vec<(String, String)> = Vec::with_capacity(self.labels.len()); for (key, value) in &self.labels { match out.iter_mut().find(|(k, _)| k == key) { Some(held) => held.1.clone_from(value), None => out.push((key.clone(), value.clone())), } } out }
     }
 
     fn samples(&self, now: Instant, width: Duration) -> Vec<Sample> {
@@ -162,18 +147,13 @@ impl Series {
 pub struct SeriesHandle(Arc<Series>);
 
 impl std::fmt::Debug for SeriesHandle {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.0.name)
-    }
+    impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.0.name) } }
 }
 
 impl SeriesHandle {
-    pub fn count_add(&self, by: u64) {
-        self.0.value.fetch_add(by, Ordering::AcqRel);
-    }
-    pub fn observe_batch(&self, values: &[f64], at: Instant, width: Duration) {
-        let mut rolling = crate::lock_of(&self.0.rolling);
-        values.iter().for_each(|&v| rolling.add(v, at, width));
+    impl_one! {
+        pub fn count_add(&self, by: u64) { self.0.value.fetch_add(by, Ordering::AcqRel); }
+        pub fn observe_batch(&self, values: &[f64], at: Instant, width: Duration) { let mut rolling = crate::lock_of(&self.0.rolling); values.iter().for_each(|&v| rolling.add(v, at, width)); }
     }
 }
 
@@ -191,28 +171,12 @@ pub struct Registry {
 }
 
 impl Default for Registry {
-    fn default() -> Self {
-        Self {
-            hasher: RandomState::new(),
-            table: RwLock::default(),
-            began: Instant::now(),
-            width_ms: AtomicU64::new(RETENTION_SECS * 1000 / u64::from(SPANS)),
-            off: AtomicBool::new(false),
-        }
-    }
+    impl_one! { fn default() -> Self { Self { hasher: RandomState::new(), table: RwLock::default(), began: Instant::now(), width_ms: AtomicU64::new(RETENTION_SECS * 1000 / u64::from(SPANS)), off: AtomicBool::new(false) } } }
 }
 
 impl Registry {
-    /// `telemetry:` at boot: how long a distribution's samples are kept, or `None` to record nothing.
-    pub fn retain(&self, kept: Option<Duration>) {
-        self.off.store(kept.is_none(), Ordering::Release);
-        if let Some(kept) = kept {
-            let span = u64::try_from((kept / SPANS).as_millis()).unwrap_or(u64::MAX);
-            self.width_ms.store(span.max(1), Ordering::Release);
-        }
-    }
-
     impl_one! {
+        pub fn retain(&self, kept: Option<Duration>) { self.off.store(kept.is_none(), Ordering::Release); if let Some(kept) = kept { self.width_ms.store(u64::try_from((kept / SPANS).as_millis()).unwrap_or(u64::MAX).max(1), Ordering::Release); } }
         pub fn is_off(&self) -> bool { self.off.load(Ordering::Acquire) }
         pub fn width(&self) -> Duration { Duration::from_millis(self.width_ms.load(Ordering::Acquire)) }
     }
@@ -249,51 +213,13 @@ impl Registry {
         }))
     }
 
-    pub fn handle(
-        &self,
-        kind: u32,
-        name: &'static str,
-        labels: Labels<'_>,
-    ) -> Option<SeriesHandle> {
-        self.series(kind, name, labels).map(SeriesHandle)
-    }
-
-    /// Adds `by` to a counter (0 only makes its series); what it held before.
-    pub fn count(&self, name: &'static str, labels: Labels<'_>, by: u64) -> Option<u64> {
-        self.series(FAMILY_COUNTER, name, labels)
-            .map(|s| s.value.fetch_add(by, Ordering::AcqRel))
-    }
-
-    /// A counter kept elsewhere stands at `value` (it never goes down).
-    pub fn total(&self, name: &'static str, labels: Labels<'_>, value: u64) {
-        if let Some(s) = self.series(FAMILY_COUNTER, name, labels) {
-            s.value.fetch_max(value, Ordering::AcqRel);
-        }
-    }
-
-    /// Sets a gauge.
-    pub fn set(&self, name: &'static str, labels: Labels<'_>, value: f64) {
-        if let Some(s) = self.series(FAMILY_GAUGE, name, labels) {
-            s.value.store(value.to_bits(), Ordering::Release);
-            s.set_at
-                .store(self.began.elapsed().as_secs(), Ordering::Release);
-        }
-    }
-
-    /// Adds one sample to a distribution.
-    pub fn observe(&self, name: &'static str, labels: Labels<'_>, value: f64) {
-        let width = self.width();
-        if let Some(s) = self.series(FAMILY_SUMMARY, name, labels) {
-            crate::lock_of(&s.rolling).add(value, Instant::now(), width);
-        }
-    }
-
-    /// Every family rendered with the engine's frozen customer label words.
-    pub fn default_families(&self) -> Vec<Family> {
-        self.families((
-            crate::frozen_customer_text::METRIC_LABEL_GROUP,
-            crate::frozen_customer_text::METRIC_LABEL_MEMBER,
-        ))
+    impl_one! {
+        pub fn handle(&self, kind: u32, name: &'static str, labels: Labels<'_>) -> Option<SeriesHandle> { self.series(kind, name, labels).map(SeriesHandle) }
+        pub fn count(&self, name: &'static str, labels: Labels<'_>, by: u64) -> Option<u64> { self.series(FAMILY_COUNTER, name, labels).map(|s| s.value.fetch_add(by, Ordering::AcqRel)) }
+        pub fn total(&self, name: &'static str, labels: Labels<'_>, value: u64) { if let Some(s) = self.series(FAMILY_COUNTER, name, labels) { s.value.fetch_max(value, Ordering::AcqRel); } }
+        pub fn set(&self, name: &'static str, labels: Labels<'_>, value: f64) { if let Some(s) = self.series(FAMILY_GAUGE, name, labels) { s.value.store(value.to_bits(), Ordering::Release); s.set_at.store(self.began.elapsed().as_secs(), Ordering::Release); } }
+        pub fn observe(&self, name: &'static str, labels: Labels<'_>, value: f64) { let w = self.width(); if let Some(s) = self.series(FAMILY_SUMMARY, name, labels) { crate::lock_of(&s.rolling).add(value, Instant::now(), w); } }
+        pub fn default_families(&self) -> Vec<Family> { self.families((crate::frozen_customer_text::METRIC_LABEL_GROUP, crate::frozen_customer_text::METRIC_LABEL_MEMBER)) }
     }
 
     /// Every family, in rc1's order, its help in the words `(set, member)`. A gauge idle for a day is dropped.
@@ -331,13 +257,9 @@ impl Registry {
     }
 }
 
-/// The catalogue's help for `name` in the plane's words (empty for a family it does not list).
-fn help(name: &str, (set, member): (&str, &str)) -> String {
-    let mut rows = CATALOGUE.lines().map(|row| row.splitn(4, '\t'));
-    rows.find_map(|mut row| (row.next() == Some(name)).then(|| row.nth(2)).flatten())
-        .map_or_else(String::new, |help| {
-            help.replace("{set}", set).replace("{member}", member)
-        })
+// The catalogue's help for `name` in the plane's words (empty for a family it does not list).
+impl_one! {
+    fn help(name: &str, (set, member): (&str, &str)) -> String { CATALOGUE.lines().map(|r| r.splitn(4, '\t')).find_map(|mut r| (r.next() == Some(name)).then(|| r.nth(2)).flatten()).map_or_else(String::new, |h| h.replace("{set}", set).replace("{member}", member)) }
 }
 
 /// The process's registry.

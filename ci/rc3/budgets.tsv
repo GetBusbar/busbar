@@ -72,9 +72,10 @@
 # RFC 8842 s6 DTLS path migration, paid for by impl_one! one-line helpers in core, host and admin: 60,422 / 60,500.
 # Folded in: the idle upstream cache drops a peer-closed connection (a non-blocking read at take and put) and the request head carries
 # the dialled transport's default lines: 60,421 / 60,500.
+# Engine 2a consolidated (release-gate hardening + impl_one!/rustfmt compaction + zeroizing global allocator + lean cleanups): 60,273 / 60,500.
 busbar-errors	48
-busbar-core	1876
-busbar-admin	9480
-busbar-config	5551
-busbar-host	9837
-busbar-engine	33574
+busbar-core	1882
+busbar-admin	9599
+busbar-config	5549
+busbar-host	9824
+busbar-engine	33371

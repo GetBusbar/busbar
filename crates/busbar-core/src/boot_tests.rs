@@ -247,3 +247,76 @@ fn validate_names_the_crypto_features_the_linked_backend_refuses() {
     let refuses_any = alg::ALL.iter().any(|name| !busbar_crypto::supports(name));
     assert_eq!(linked.is_some(), refuses_any, "{linked:?}");
 }
+
+#[test]
+fn deployment_id_resolution_enforces_cas_and_fails_closed() {
+    use std::cell::RefCell;
+
+    assert!(
+        super::resolve_deployment_id_with(|| Err("store down".to_owned()), |_| Ok(true),).is_err()
+    );
+    assert!(super::resolve_deployment_id_with(|| Ok(Some(vec![0u8; 16])), |_| Ok(true),).is_err());
+    let stored = [7u8; 16];
+    assert_eq!(
+        super::resolve_deployment_id_with(
+            || Ok(Some(stored.to_vec())),
+            |_| panic!("existing deployment id must not overwrite via CAS"),
+        )
+        .expect("adopts stored deployment id"),
+        stored
+    );
+    assert!(
+        super::resolve_deployment_id_with(|| Ok(None), |_| Err("write rejected".to_owned()),)
+            .is_err()
+    );
+    let winner = [9u8; 16];
+    let slot = RefCell::new(None::<Vec<u8>>);
+    let got = super::resolve_deployment_id_with(
+        || Ok(slot.borrow().clone()),
+        |_| {
+            *slot.borrow_mut() = Some(winner.to_vec());
+            Ok(false)
+        },
+    )
+    .expect("adopts CAS race winner");
+    assert_eq!(got, winner);
+}
+
+#[test]
+fn first_boot_migration_accepts_legacy_catalog_notes_cleanup() {
+    let dir = std::env::temp_dir().join(format!("busbar-boot-notes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let cfg_path = dir.join("config.yaml");
+    let raw_cfg = "listen: \"127.0.0.1:0\"\nlisten_insecure_transport: {accept: [plaintext], reason: \"test\"}\nauth: {chain: [anonymous]}\nproviders:\n  openai:\n    api_key: none\n";
+    let raw_cat = "openai:\n  protocol: openai\n  base_url: https://api.openai.com/v1\n  notes: legacy-155-note\n";
+    std::fs::write(&cfg_path, raw_cfg).expect("write cfg");
+    std::fs::write(dir.join("providers.yaml"), raw_cat).expect("write cat");
+    let planned_cfg = format!("config_version: 1\n{raw_cfg}");
+    let settled = busbar_config::load::load_planned(
+        &cfg_path,
+        planned_cfg.clone(),
+        Vec::new(),
+        Vec::new(),
+        raw_cfg.to_owned(),
+    )
+    .expect("load planned");
+    let written_cat_path = dir.join("providers.busbar-1.6.yaml");
+    let cleaned_cat = "openai:\n  protocol: openai\n  base_url: https://api.openai.com/v1\n";
+    std::fs::write(&written_cat_path, cleaned_cat).expect("write cleaned cat");
+    std::fs::write(
+        &cfg_path,
+        format!("providers_file: providers.busbar-1.6.yaml\n{planned_cfg}"),
+    )
+    .expect("write stamped cfg");
+    let post = busbar_config::load_as(&cfg_path, None, false).expect("post load");
+    assert_eq!(post.providers_path, written_cat_path);
+    let eff = busbar_config::load::read_with(
+        &settled.source.0,
+        &post.providers_source.0,
+        post.providers_path,
+    )
+    .expect("effective providers");
+    assert_eq!(eff.providers, settled.providers);
+    let _ = std::fs::remove_dir_all(&dir);
+}

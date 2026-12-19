@@ -9,8 +9,8 @@
 
 /// Emits each function as written, one line each (one-expression helpers kept on one line, as host and engine do).
 macro_rules! impl_one {
-    ($($(#[$m:meta])* $vis:vis fn $f:ident($($args:tt)*) $(-> $r:ty)? $body:block)*) => {
-        $($(#[$m])* $vis fn $f($($args)*) $(-> $r)? $body)*
+    ($($tt:tt)*) => {
+        $($tt)*
     };
 }
 
@@ -78,11 +78,16 @@ pub(crate) fn self_test_passed() {
 pub type PlannedUpgrade = (String, Vec<String>, Vec<String>, String);
 pub type PlanUpgradeFn = fn(&Path, Option<&str>, bool) -> Result<Option<PlannedUpgrade>, Refusal>;
 
+/// Committed migration write-back result: `(committed_config, committed_catalog, committed_catalog_path)`.
+pub type CommittedMigration = (String, String, std::path::PathBuf);
+/// Returns `Ok(Some(CommittedMigration))` when an unstamped config was atomically stamped, or `Ok(None)` otherwise.
+pub type WriteBackFn = fn(&Path, bool, &str) -> Result<Option<CommittedMigration>, Refusal>;
+
 /// 1.5.5 -> 1.6.0 config migration hooks supplied by the `busbar` binary entrypoints.
 #[derive(Clone, Copy)]
 pub struct MigrationHooks {
     pub plan: PlanUpgradeFn,
-    pub write_back: fn(&Path, bool, &str) -> Result<bool, Refusal>,
+    pub write_back: WriteBackFn,
     pub restore: fn(&Path) -> Result<(), Refusal>,
 }
 
@@ -91,7 +96,7 @@ impl Default for MigrationHooks {
     fn default() -> Self {
         Self {
             plan: |_, _, _| Ok(None),
-            write_back: |_, _, _| Ok(false),
+            write_back: |_, _, _| Ok(None),
             restore: |p| {
                 Err(busbar_errors::Refusal::new(
                     9102,

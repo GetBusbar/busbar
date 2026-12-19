@@ -473,9 +473,7 @@ struct Selected {
 }
 
 impl Selected {
-    fn below(&self) -> u64 {
-        self.base.as_ref().map_or(0, |(base, _)| base.head.count)
-    }
+    impl_one! { fn below(&self) -> u64 { self.base.as_ref().map_or(0, |(base, _)| base.head.count) } }
 }
 
 /// One node's journal in the store.
@@ -489,9 +487,7 @@ pub struct Journal {
     driver: tokio::sync::Mutex<bool>,
 }
 
-fn store_error(error: StoreError) -> String {
-    format!("the journal: the store answered {error:?}")
-}
+impl_one! { fn store_error(error: StoreError) -> String { format!("the journal: the store answered {error:?}") } }
 
 impl Journal {
     /// Node `node`'s journal in `store` (its head and owner read; a journal a retention cut has rebased is not read
@@ -550,28 +546,13 @@ impl Journal {
         Ok(journal)
     }
 
-    fn key(&self, tag: u8, ordinal: u64) -> Vec<u8> {
-        let mut key = Vec::with_capacity(33);
-        key.extend_from_slice(&NAMESPACE);
-        key.extend_from_slice(&self.node.to_be_bytes());
-        key.push(tag);
-        key.extend_from_slice(&ordinal.to_be_bytes());
-        key
-    }
-
     impl_one! {
-        /// The last frame's node_seq (0 for an empty journal): the journal position the next frame takes is one more.
+        fn key(&self, tag: u8, ordinal: u64) -> Vec<u8> { let mut key = Vec::with_capacity(33); key.extend_from_slice(&NAMESPACE); key.extend_from_slice(&self.node.to_be_bytes()); key.push(tag); key.extend_from_slice(&ordinal.to_be_bytes()); key }
         pub fn sequence(&self) -> u64 { lock(&self.selected).head.sequence }
-        /// The store the journal is kept in.
         pub(crate) fn store(&self) -> &CoreStore { &self.store }
-        /// The most frames, and bytes of them, one append carries under the store's request bound (rc1's
-        /// `within_commit_bound`): 64 KiB for a candidate's fixed parts and 512 bytes a frame for its encoding.
         pub(crate) fn limits(&self) -> (usize, usize) { let room = self.store.store().max_out().saturating_sub(64 * 1024); let frames = APPEND_MAX.min((room / 1024).max(1)); (frames, room.saturating_sub(frames * 512)) }
-        /// Whether the store's data ends with this process (`Ephemeral`): only such a journal is cut.
         pub(crate) fn ephemeral(&self) -> bool { self.store.store().info().durability == Durability::Ephemeral }
-        /// The journal position of the newest row a cut deleted below (0: never cut).
         pub(crate) fn base(&self) -> u64 { lock(&self.selected).below() }
-        /// Whether a previous cut moved the base past rows whose delete commits have not finished yet.
         pub(crate) fn has_pending_deletes(&self) -> bool { let selected = lock(&self.selected); selected.deleted < selected.below() }
     }
 
@@ -580,14 +561,8 @@ impl Journal {
         self.driver.lock().await
     }
 
-    /// This process's owner row: the writer's epoch and identity.
-    fn owner(&self) -> Vec<u8> {
-        let (epoch, writer) = self.store.writer();
-        let mut out = Vec::with_capacity(32);
-        out.extend_from_slice(OWNER_MAGIC);
-        out.extend_from_slice(&epoch.to_le_bytes());
-        out.extend_from_slice(&writer);
-        out
+    impl_one! {
+        fn owner(&self) -> Vec<u8> { let (epoch, writer) = self.store.writer(); let mut out = Vec::with_capacity(32); out.extend_from_slice(OWNER_MAGIC); out.extend_from_slice(&epoch.to_le_bytes()); out.extend_from_slice(&writer); out }
     }
 
     /// The frames at journal positions `from..from + count` that the store holds, each verified on its own (digests,

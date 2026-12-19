@@ -18,8 +18,8 @@ pub mod scrub;
 pub mod watch;
 
 /// The boundary crate's kind markers and live session, for core's host-side crates (busbar-ports):
-/// only this crate, the loader and plugin-test may depend on busbar-ffi (unsafe.yaml `dependents`, E12),
-/// so the others name these through here.
+/// only this crate, the loader, plugin-test, and the two binary manifests (`busbar`, `busbar-core`)
+/// may depend on busbar-ffi (unsafe.yaml `dependents`, E12), so the others name these through here.
 pub mod boundary {
     pub use crate::ffi::host::Session;
     pub use crate::ffi::{Kind, kind};

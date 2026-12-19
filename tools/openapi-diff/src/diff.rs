@@ -173,11 +173,14 @@ impl<'a> Walk<'a> {
     }
 
     fn request_body(&mut self, at: &str, old: &json::Value, new: &json::Value) {
+        let was = old.get("requestBody");
         let Some(now) = new.get("requestBody") else {
+            if was.is_some() {
+                self.out.push(format!("{at}: request body removed"));
+            }
             return;
         };
         let required = |b: &json::Value| b.get("required").and_then(|v| v.as_bool()) == Some(true);
-        let was = old.get("requestBody");
         if required(now) && !was.is_some_and(required) {
             self.out.push(format!("{at}: request body became required"));
         }

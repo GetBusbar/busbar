@@ -684,9 +684,7 @@ impl ConnCache {
         }
     }
 
-    pub(crate) fn release(&self, cx: &Caller<'_>) {
-        crate::lock_of(&self.active).remove(&(cx.instance, cx.chain));
-    }
+    impl_one! { pub(crate) fn release(&self, cx: &Caller<'_>) { crate::lock_of(&self.active).remove(&(cx.instance, cx.chain)); } }
 
     pub(crate) fn retire(&self, instance: u64) {
         crate::lock_of(&self.active).retain(|(inst, _), _| *inst != instance);

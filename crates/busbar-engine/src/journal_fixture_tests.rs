@@ -5,7 +5,7 @@
 //! rows in memory. It evaluates every commit (predicates, then mutations, whole or not at all), replays a sent
 //! attempt's verdict, and fails on demand: [`Kept::lose`] applies a commit and withholds that many answers,
 //! [`Kept::reads`] says which of the next reads fail, [`Kept::gate`] holds one commit until the test lets it go. Its
-//! `scan` answers an empty page.
+//! `scan` returns stored rows matching namespace, prefix, and continuation.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{mpsc, Arc, Mutex};
@@ -26,11 +26,17 @@ const AUTHORITY: [u8; 16] = [3; 16];
 const OBSERVED_AT: u64 = 1_800_000_000;
 
 type Gate = (mpsc::Sender<()>, mpsc::Receiver<()>);
+type ScanHook = Box<dyn FnMut(&mut Kept) + Send>;
 
 /// What one store holds, and what it is told to do next.
 #[derive(Default)]
 pub(crate) struct Kept {
     pub(crate) rows: BTreeMap<([u8; 16], Vec<u8>), Vec<u8>>,
+    pub(crate) generation: u64,
+    pub(crate) page_cap: Option<usize>,
+    pub(crate) on_scan: Option<ScanHook>,
+    pub(crate) stale_scans: usize,
+    pub(crate) first_page_scans: usize,
     verdicts: BTreeMap<(u32, u64), u32>,
     /// Commit answers still to withhold (a commit is sent three times before it is given up).
     pub(crate) lose: u32,
@@ -98,6 +104,9 @@ impl Fixture {
                             kept.rows.remove(&at);
                         }
                     }
+                    if !commit.mutations.is_empty() {
+                        kept.generation = kept.generation.saturating_add(1);
+                    }
                     wire::COMMIT_APPLIED
                 } else {
                     wire::COMMIT_CONDITION_CONFLICT
@@ -146,14 +155,92 @@ impl Store for Fixture {
         Ok(reply)
     }
 
-    async fn scan(&self, _h: &'static Host, _req: ChainBytes) -> Result<Reply, Fail> {
+    async fn scan(&self, _h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
+        let mut kept = lock(&self.0);
+        let (ns, prefix, after, mut limit, flags, req_gen) = req.with(|request| {
+            let (mut ns, mut prefix, mut after, mut limit, mut flags, mut req_gen) =
+                ([0u8; 16], Vec::new(), None, 0usize, 0u32, 0u64);
+            for rec in Records::new(request).flatten() {
+                match rec.tag {
+                    wire::tag::SCAN_HEAD => {
+                        if let Ok(h) = rec.pod::<wire::ScanHead>() {
+                            ns = h.namespace;
+                            limit = usize::try_from(h.max_rows).unwrap_or(0);
+                            flags = h.flags;
+                            req_gen = h.generation;
+                        }
+                    }
+                    wire::tag::SCAN_PREFIX => prefix = rec.body.to_vec(),
+                    wire::tag::SCAN_AFTER => after = Some(rec.body.to_vec()),
+                    _ => {}
+                }
+            }
+            (ns, prefix, after, limit, flags, req_gen)
+        });
+        if after.is_none() {
+            kept.first_page_scans = kept.first_page_scans.saturating_add(1);
+        } else if let Some(mut cb) = kept.on_scan.take() {
+            cb(&mut kept);
+        }
+        if (flags & wire::SCAN_FLAG_GENERATION) != 0
+            && (flags & wire::SCAN_FLAG_ALLOW_CHANGE) == 0
+            && req_gen != kept.generation
+        {
+            kept.stale_scans = kept.stale_scans.saturating_add(1);
+            let mut reply = Reply::new();
+            let done = wire::ScanDone {
+                code: wire::SCAN_STALE,
+                continuation: wire::SCAN_EXHAUSTED,
+                generation: kept.generation,
+            };
+            reply.put_pod(wire::tag::SCAN_DONE, &done)?;
+            return Ok(reply);
+        }
+        if let Some(cap) = kept.page_cap {
+            limit = if limit == 0 { cap } else { limit.min(cap) };
+        }
+        let matched: Vec<(&[u8], &[u8])> = kept
+            .rows
+            .iter()
+            .filter(|((row_ns, key), _)| {
+                *row_ns == ns
+                    && key.starts_with(&prefix)
+                    && after.as_deref().is_none_or(|a| key.as_slice() > a)
+            })
+            .map(|((_, k), v)| (k.as_slice(), v.as_slice()))
+            .collect();
+        let truncated = limit > 0 && matched.len() > limit;
+        let page = if truncated {
+            &matched[..limit]
+        } else {
+            matched.as_slice()
+        };
         let mut reply = Reply::new();
         let done = wire::ScanDone {
             code: wire::SCAN_PAGE,
-            continuation: wire::SCAN_EXHAUSTED,
-            generation: 0,
+            continuation: if truncated {
+                wire::SCAN_CONTINUE
+            } else {
+                wire::SCAN_EXHAUSTED
+            },
+            generation: kept.generation,
         };
         reply.put_pod(wire::tag::SCAN_DONE, &done)?;
+        for (key, val) in page {
+            let head = wire::RowRec {
+                key_len: u32::try_from(key.len()).unwrap_or(u32::MAX),
+                _r: 0,
+            };
+            let mut tail = Vec::with_capacity(key.len() + val.len());
+            tail.extend_from_slice(key);
+            tail.extend_from_slice(val);
+            reply.put_pod_tail(wire::tag::ROW, &head, &tail)?;
+        }
+        if truncated {
+            if let Some((last_key, _)) = page.last() {
+                reply.put_parts(wire::tag::NEXT, &[last_key])?;
+            }
+        }
         Ok(reply)
     }
 

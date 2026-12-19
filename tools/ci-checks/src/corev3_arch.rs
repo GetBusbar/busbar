@@ -8,8 +8,9 @@
 //! - **budget**: a crate in `ci/rc3/budgets.tsv` over its row, the crates' total over 60,500 (owner ruling C-43,
 //!   adjusted 13 Dec 2026), or the rows themselves summing over 60,500. Counted as `core-lines` counts (`count_lines`),
 //!   but stricter: `build.rs` counts, so no code hides in a generator;
-//! - **abi-untouched**: the change since the merge request's diff base touches the ABI or a crate above it
-//!   (`ABI_PATHS`); rc3 reuses them byte-identical;
+//! - **abi-untouched**: on pre-cutover rc3 (`dist/corev3/Cargo.toml`), the diff from base touches
+//!   none of `ABI_PATHS`; post-cutover on `dev`, `abi-frozen` holds `crates/busbar-plugin-sdk/abi.frozen`
+//!   and its guarded paths frozen without an `Owner-Ruling`;
 //! - **unsafe / allow**: an rc3 crate root without `#![forbid(unsafe_code)]`, or any `#[allow(`/`#![allow(`;
 //! - **layering**: an rc3 crate depending on a busbar crate its row in `LAYERS` does not name;
 //! - **host-side contract**: an rc3 crate naming one of `busbar-contract`'s HOST-SIDE modules (core code);
@@ -260,6 +261,10 @@ fn abi_untouched(root: &Path, findings: &mut Vec<String>) -> Result<(), String> 
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "HEAD".into());
     if (!has_commit(root, &base) || !has_commit(root, &head)) && is_shallow(root) {
+        return Ok(());
+    }
+    if !root.join("dist/corev3/Cargo.toml").exists() {
+        findings.extend(super::abi_frozen::abi_frozen(root, &[base, head])?);
         return Ok(());
     }
     let out = Command::new("git")

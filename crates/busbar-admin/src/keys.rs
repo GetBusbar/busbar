@@ -33,11 +33,8 @@ const KEY_REPLAY_SECS: u64 = 600;
 pub(crate) static KEY_REPLAYS: LazyLock<Mutex<BTreeMap<(String, String), crate::trust::Held>>> =
     LazyLock::new(Mutex::default);
 
-pub(crate) fn is_indeterminate(answer: &Answer) -> bool {
-    answer
-        .refusal
-        .as_ref()
-        .is_some_and(|(r, _)| *r == "store_indeterminate")
+busbar_engine::impl_one! {
+    pub(crate) fn is_indeterminate(answer: &Answer) -> bool { answer.refusal.as_deref().is_some_and(|(r, _)| *r == "store_indeterminate") }
 }
 
 /// Computes the raw hex ETag digest over a key's mutable metadata fields (`DE-E13`), shared by HTTP `ETag` and body `etag`.
@@ -63,35 +60,27 @@ fn key_etag_raw(key: &Key) -> String {
     hex(&busbar_crypto::sha256(raw.as_bytes())[..16])
 }
 
-/// Computes a stable quoted ETag over a key's mutable metadata fields (`DE-E13`).
-pub(crate) fn key_etag(key: &Key) -> String {
-    format!("\"{}\"", key_etag_raw(key))
-}
-
-/// Enforces `If-Match` against a single key's ETag for `PATCH`/`DELETE /keys/{id}`.
-pub(crate) fn check_key_if_match(
-    keys: &Keys,
-    id: &str,
-    if_match: Option<&str>,
-    require_if_match: bool,
-) -> Result<(), Answer> {
-    crate::check_etag(if_match, require_if_match, "key", || {
-        keys.get(id).map(|k| key_etag(&k))
-    })
+busbar_engine::impl_one! {
+    pub(crate) fn key_etag(key: &Key) -> String { format!("\"{}\"", key_etag_raw(key)) }
+    pub(crate) fn check_key_if_match(keys: &Keys, id: &str, if_match: Option<&str>, require_if_match: bool) -> Result<(), Answer> { crate::check_etag(if_match, require_if_match, "key", || keys.get(id).map(|k| key_etag(&k))) }
 }
 
 /// Honors `Idempotency-Key` on `POST /keys` and `POST /keys/{id}/rotate` (docs/admin-api.md).
 pub(crate) async fn with_idempotency(
     store: Option<&Arc<CoreStore>>,
+    groups: &Groups,
     actor: &str,
     method: &str,
-    route: &str,
+    target: &str,
     key_raw: Option<&[u8]>,
     body: &[u8],
     run: impl FnOnce() -> Answer,
-) -> (Answer, bool) {
+) -> (Answer, crate::trust::IdempOutcome, bool) {
+    use crate::trust::IdempOutcome;
     let Some(raw) = key_raw else {
-        return (run(), false);
+        let a = run();
+        let ok = a.status < 300;
+        return (a, IdempOutcome::Executed, ok);
     };
     let ok = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-');
     if raw.is_empty() || raw.len() > 128 || !raw.iter().all(ok) {
@@ -101,46 +90,52 @@ pub(crate) async fn with_idempotency(
                 "Idempotency-Key must be 1 to 128 of A-Z a-z 0-9 . _ : -",
             )
             .with("x-busbar-effect", "not_applied"),
+            IdempOutcome::Refused,
             false,
         );
     }
     let key = std::str::from_utf8(raw).unwrap_or_default();
-    let digest =
-        busbar_crypto::sha256(&[method.as_bytes(), b"\0", route.as_bytes(), b"\0", body].concat());
-    let slot = (actor.to_owned(), format!("{method}:{route}:{key}"));
-    let skey = busbar_crypto::sha256(format!("{actor}\0{method}\0{route}\0{key}").as_bytes());
-    let (ans, replayed) = crate::trust::idemp_guard(
+    let digest = crate::trust::request_digest(method, target, body);
+    let slot = (actor.to_owned(), key.to_owned());
+    let skey = crate::trust::idemp_store_key(actor, key);
+    let path = target.split_once('?').map_or(target, |(r, _)| r);
+    let route = path.strip_prefix("/api/v1/admin").unwrap_or(path);
+    let leg_key = busbar_crypto::sha256(format!("{actor}\0{method}\0{route}\0{key}").as_bytes());
+    let leg_dh = hex(&busbar_crypto::sha256(
+        &[method.as_bytes(), b"\0", route.as_bytes(), b"\0", body].concat(),
+    ));
+    let did_apply = std::sync::atomic::AtomicBool::new(false);
+    let did_ref = &did_apply;
+    let (ans, _, outcome) = crate::trust::idemp_guard(
         store,
         crate::trust::IdempCfg {
             table: &KEY_REPLAYS,
-            schema: "key.v1",
+            schema: "idemp.v1",
             replay_secs: KEY_REPLAY_SECS,
             replayed_msg:
                 "this Idempotency-Key was already applied; secret cannot be replayed after restart",
+            persist_response: false,
+            legacy: Some(("key.v1", leg_key, leg_dh)),
         },
         (slot, skey, digest),
         async move {
             let a = run();
             let (applied, indet) = (a.status < 300, is_indeterminate(&a));
-            (a, applied, indet)
+            did_ref.store(applied, std::sync::atomic::Ordering::Relaxed);
+            (a, applied, indet, Some(groups.generation()))
         },
     )
     .await;
-    (ans, replayed.is_some())
+    (
+        ans,
+        outcome,
+        did_apply.load(std::sync::atomic::Ordering::Relaxed),
+    )
 }
 
-fn key_not_found(id: &str) -> Answer {
-    Answer::refuse(404, "unknown_resource", format!("key `{id}` not found"))
-}
-
-fn finish_pin(pin: Option<crate::groups::GroupPin<'_>>, keys: &Keys, commit: bool) {
-    if let Some(p) = pin {
-        if commit {
-            p.commit();
-        } else {
-            p.rollback(keys);
-        }
-    }
+busbar_engine::impl_one! {
+    fn key_not_found(id: &str) -> Answer { Answer::refuse(404, "unknown_resource", format!("key `{id}` not found")) }
+    fn finish_pin(pin: Option<crate::groups::GroupPin<'_>>, keys: &Keys, commit: bool) -> Result<Option<u64>, Answer> { match pin { Some(p) if commit => { p.commit(); Ok(None) } Some(p) => p.rollback(keys), None => Ok(None) } }
 }
 
 /// The answer to `method` on `route` (below the mount) with raw URL `query` when it is a key route.
@@ -156,8 +151,16 @@ pub(crate) fn route_query(
     if route == "/keys" {
         let full = ("full", None);
         return match method {
-            "GET" | "HEAD" => Some(Answer::page(&list(keys, query))),
-            "POST" => Some(mint_issuing_audited(keys, groups, body, &[], full, audit)),
+            "GET" | "HEAD" => Some(list_page(keys, query)),
+            "POST" => Some(mint_issuing_audited(
+                keys,
+                groups,
+                body,
+                &[],
+                full,
+                audit,
+                None,
+            )),
             _ => None,
         };
     }
@@ -204,7 +207,7 @@ fn mint_issuing(
     shapes: &[(String, IssuedShape)],
     caller: (&str, Option<&[String]>),
 ) -> Answer {
-    mint_issuing_audited(keys, groups, body, shapes, caller, None)
+    mint_issuing_audited(keys, groups, body, shapes, caller, None, None)
 }
 
 /// [`mint`], an `issue: [<kind>]` judged against the issued kinds the linked auth plugins declare (`shapes`): at most
@@ -216,6 +219,7 @@ pub(crate) fn mint_issuing_audited(
     shapes: &[(String, IssuedShape)],
     caller: (&str, Option<&[String]>),
     audit: Option<KeyAudit<'_>>,
+    provisioned_out: Option<&mut Option<(String, u64, bool)>>,
 ) -> Answer {
     let (caller_scope, caller_verbs) = caller;
     if caller_scope != "full" {
@@ -328,6 +332,7 @@ pub(crate) fn mint_issuing_audited(
         },
     };
     let provision = pin.as_ref().is_some_and(|p| p.provisioned);
+    let provisioned_gen = pin.as_ref().and_then(|p| p.committed_gen);
     let asked = Mint {
         name: name.unwrap_or_default(),
         admin: scope,
@@ -338,10 +343,18 @@ pub(crate) fn mint_issuing_audited(
         labels,
         exp,
     };
-    let minted = keys.mint_audited(asked, issued, audit);
+    let group_guard = pin.as_ref().and_then(crate::groups::GroupPin::gen_guard);
+    let minted = keys.mint_audited_guarded(asked, issued, audit, group_guard, provisioned_gen);
     match minted {
         Ok((key, token, credential)) => {
-            finish_pin(pin, keys, true);
+            let _ = finish_pin(pin, keys, true);
+            if let (Some(gname), Some(gen)) =
+                (group.as_ref().filter(|_| provision), provisioned_gen)
+            {
+                if let Some(slot) = provisioned_out {
+                    *slot = Some((gname.clone(), gen, true));
+                }
+            }
             let mut body = view(&key, Some(&token));
             body.pop();
             if let (Some((kind, _)), Some((public_id, secret))) = (issued, credential) {
@@ -355,7 +368,26 @@ pub(crate) fn mint_issuing_audited(
             Answer::new(201, body)
         }
         Err(why) => {
-            finish_pin(pin, keys, why.starts_with("indeterminate:"));
+            let indet = why.starts_with("indeterminate:");
+            let rb = finish_pin(pin, keys, indet);
+            if indet {
+                if let (Some(gname), Some(gen)) =
+                    (group.as_ref().filter(|_| provision), provisioned_gen)
+                {
+                    if let Some(slot) = provisioned_out {
+                        *slot = Some((gname.clone(), gen, true));
+                    }
+                }
+            } else if let Ok(Some(rb_gen)) = rb {
+                if let (Some(gname), Some(slot)) =
+                    (group.as_ref().filter(|_| provision), provisioned_out)
+                {
+                    *slot = Some((gname.clone(), rb_gen, false));
+                }
+            }
+            if let Err(rb_err) = rb {
+                return rb_err;
+            }
             store_err("create_key", &why)
         }
     }
@@ -371,6 +403,11 @@ fn store_err(op: &str, why: &str) -> Answer {
     if why.starts_with("indeterminate:") {
         let msg = "store commit outcome indeterminate; check resource state before retrying";
         Answer::refuse(503, "store_indeterminate", msg)
+    } else if why.starts_with("group_changed:") {
+        Answer::conflict(
+            "stale_if_match",
+            "group configuration changed during key mutation",
+        )
     } else {
         Answer::new(500, "")
     }
@@ -421,11 +458,15 @@ fn patch(
     let group_pin = match group.as_ref().and_then(|g| g.as_deref()) {
         Some(name) => match groups.acquire_for_mint(name, None) {
             Ok(pin) => Some(pin),
+            Err(e) if e.status >= 500 => return e,
             Err(_) => return Answer::new(400, ""),
         },
         None => None,
     };
-    let changed = keys.try_change_with(id, audit, |key| {
+    let group_guard = group_pin
+        .as_ref()
+        .and_then(crate::groups::GroupPin::gen_guard);
+    let changed = keys.try_change_guarded(id, audit, group_guard, |key| {
         if enabled == Some(true) && key.revoked {
             return Err("BUSBAR-4044: a revoked key is never re-enabled");
         }
@@ -454,7 +495,9 @@ fn patch(
         || changed
             .as_ref()
             .is_err_and(|w| w.starts_with("indeterminate:"));
-    finish_pin(group_pin, keys, commit);
+    if let Err(rb_err) = finish_pin(group_pin, keys, commit) {
+        return rb_err;
+    }
     match changed {
         Ok(Some(Ok(key))) => Answer::new(200, view(&key, None)).tagged(key_etag(&key)),
         Ok(Some(Err(why))) => Answer::conflict("state_conflict", why),
@@ -463,9 +506,8 @@ fn patch(
     }
 }
 
-/// rc1's refusal of a key expiry that has already passed.
-fn past() -> Answer {
-    Answer::refuse(400, "key_expiry_fields", "expires_at is in the past")
+busbar_engine::impl_one! {
+    fn past() -> Answer { Answer::refuse(400, "key_expiry_fields", "expires_at is in the past") }
 }
 
 /// A duration as rc1 writes one (`3600s`, `30m`, `24h`, `7d`), in seconds; `None` for anything else or zero.
@@ -481,21 +523,9 @@ fn lifetime(span: &str) -> Option<u64> {
     count.checked_mul(unit).filter(|secs| *secs > 0)
 }
 
-/// Whether a key body's `field` is a grant: an `allowed_<term>` list or `allow_caller_credential`.
-fn is_grant(field: &str) -> bool {
-    field.starts_with("allowed_") || field == busbar_config::CALLER_GRANT
-}
-
-/// Whether a mint body states a grant field (`allowed_*`) that is none of `grants` (each linked plane's
-/// `allowed_<root term>`, the term exactly as the plane declares it): rc1 refuses it 400 and mints nothing.
-pub(crate) fn misnamed_grant(grants: &[String], body: &[u8]) -> bool {
-    crate::object(body)
-        .as_ref()
-        .and_then(Value::as_mapping)
-        .into_iter()
-        .flatten()
-        .filter_map(|(field, _)| field.as_str())
-        .any(|field| field.starts_with("allowed_") && !grants.iter().any(|g| g == field))
+busbar_engine::impl_one! {
+    fn is_grant(field: &str) -> bool { field.starts_with("allowed_") || field == busbar_config::CALLER_GRANT }
+    pub(crate) fn misnamed_grant(grants: &[String], body: &[u8]) -> bool { crate::object(body).as_ref().and_then(Value::as_mapping).into_iter().flatten().filter_map(|(f, _)| f.as_str()).any(|f| f.starts_with("allowed_") && !grants.iter().any(|g| g == f)) }
 }
 
 /// Parses a `labels` object (or absent/`null` -> empty map). Refuses non-string keys or values.
@@ -512,28 +542,65 @@ fn parse_labels(value: Option<&Value>) -> Result<BTreeMap<String, String>, ()> {
         .ok_or(())
 }
 
-/// Decodes percent-escapes in a query parameter value (`%3A` -> `:`, `+` -> ` `).
-fn decode_query(raw: &str) -> String {
-    let bytes = busbar_plugin_sdk::codec::percent_decode_lossy(raw.as_bytes(), true);
-    String::from_utf8_lossy(&bytes).into_owned()
+busbar_engine::impl_one! {
+    fn decode_query(raw: &str) -> String { String::from_utf8_lossy(&busbar_plugin_sdk::codec::percent_decode_lossy(raw.as_bytes(), true)).into_owned() }
 }
 
-/// `GET /keys`: every matching key, oldest first, as one page (filtered by `?label=k:v` when stated).
-fn list(keys: &Keys, query: &str) -> Vec<String> {
-    let filters: Vec<(String, String)> = query
-        .split('&')
-        .filter(|part| !part.is_empty())
-        .filter_map(|part| part.split_once('='))
-        .filter(|(k, _)| *k == "label")
-        .filter_map(|(_, v)| {
-            let decoded = decode_query(v);
-            let (lk, lv) = decoded.split_once(':')?;
-            Some((lk.to_owned(), lv.to_owned()))
-        })
-        .collect();
-    let held = |key: &&Key| filters.iter().all(|(k, v)| key.labels.get(k) == Some(v));
-    let all = keys.list();
-    all.iter().filter(held).map(|key| view(key, None)).collect()
+/// `GET /keys`: id-sorted matching keys with strict filters and keyset pagination.
+fn list_page(keys: &Keys, query: &str) -> Answer {
+    let bad = |msg: &str| Answer::bad("invalid_query_value", msg);
+    let (mut enabled, mut prefix, mut group, mut tombstoned) = (None, None, None, false);
+    let mut labels: Vec<(String, String)> = Vec::new();
+    for part in query.split('&').filter(|p| !p.is_empty()) {
+        let Some((k, v)) = part.split_once('=') else {
+            return bad("malformed query parameter");
+        };
+        let dec = decode_query(v);
+        match k {
+            "limit" | "cursor" => {}
+            "enabled" if enabled.is_none() => match dec.as_str() {
+                "true" => enabled = Some(true),
+                "false" => enabled = Some(false),
+                _ => return bad("`enabled` must be `true` or `false`"),
+            },
+            "prefix" if prefix.is_none() => prefix = Some(dec),
+            "group" if group.is_none() => group = Some(dec),
+            "include" if !tombstoned && dec == "tombstoned" => tombstoned = true,
+            "include" => return bad("`include` must be `tombstoned`"),
+            "label" => {
+                let Some((lk, lv)) = dec.split_once(':') else {
+                    return bad("`label` must be `key:value`");
+                };
+                labels.push((lk.to_owned(), lv.to_owned()));
+            }
+            _ => return bad("unknown or duplicate query parameter"),
+        }
+    }
+    labels.sort();
+    let fkey = format!("{enabled:?}|{prefix:?}|{group:?}|{tombstoned}|{labels:?}");
+    let fhash = hex(&busbar_crypto::sha256(fkey.as_bytes())[..8]);
+    let cur_prefix = format!("k1.keys.{fhash}..");
+    let allowed = ["enabled", "prefix", "group", "include", "label"];
+    let (limit, cursor) = match crate::parse_page_query(query, &cur_prefix, 200, &allowed) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let matched = keys.page(limit, cursor.as_deref(), |key| {
+        (tombstoned || key.deleted_at.is_none())
+            && enabled.is_none_or(|e| key.enabled == e)
+            && prefix.as_deref().is_none_or(|p| key.id.starts_with(p))
+            && group
+                .as_deref()
+                .is_none_or(|g| key.group.as_deref() == Some(g))
+            && labels.iter().all(|(k, v)| key.labels.get(k) == Some(v))
+    });
+    crate::finish_keyset_page(
+        matched,
+        limit,
+        &cur_prefix,
+        |k| k.id.clone(),
+        |key| view(key, None),
+    )
 }
 
 /// `KeyView.state`: tombstoned, revoked, disabled, expired or active, the first that holds.
@@ -590,10 +657,13 @@ fn view(key: &Key, token: Option<&str>) -> String {
     let etag = key_etag_raw(key);
     let _ = write!(
         out,
-        r#","expires_at":{},"deleted_at":{},"minted_by":null,"minted_via":null,"idp_subject":{},"binding_mode":null,"admin":{admin},"rotation":{{"generation":"1","rotated_at":null,"count":"0"}},"origin":"created","etag":{},"state":{}"#,
+        r#","expires_at":{},"deleted_at":{},"minted_by":null,"minted_via":null,"idp_subject":{},"binding_mode":null,"admin":{admin},"rotation":{{"generation":"{}","rotated_at":{},"count":"{}"}},"origin":"created","etag":{},"state":{}"#,
         secs(key.expires_at),
         secs(key.deleted_at),
         crate::opt_quote(key.idp.as_ref().map(|(_, subject)| subject.as_str())),
+        key.rotation_count.saturating_add(1),
+        secs(key.rotated_at),
+        key.rotation_count,
         quote(&etag),
         quote(state(key)),
     );
@@ -717,8 +787,8 @@ mod review_tests {
         let past = mint(&keys, &groups, br#"{"name":"k","expires_at":1}"#);
         assert_eq!(past.status, 400);
         assert_eq!(
-            past.refusal,
-            Some(("key_expiry_fields", "expires_at is in the past".to_owned()))
+            past.refusal.as_deref(),
+            Some(&("key_expiry_fields", "expires_at is in the past".to_owned()))
         );
         assert!(keys.list().is_empty());
         let at = busbar_engine::authn::now_s() + 600;
@@ -967,6 +1037,7 @@ mod issue_tests {
             br#"{"name":"deny-all","admin":{"scope":"full","verbs":[]}}"#,
             &[],
             ("full", None),
+            None,
             None,
         );
         assert_eq!(empty_v.status, 201);

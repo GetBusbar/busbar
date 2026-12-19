@@ -56,24 +56,11 @@ pub enum StoreError {
 }
 
 impl From<Failure> for StoreError {
-    fn from(failure: Failure) -> Self {
-        match failure {
-            Failure::Unknown(why) => Self::Unavailable(why),
-            Failure::Refused(code) => Self::Refused(code),
-            Failure::Corrupt => Self::Corrupt,
-        }
-    }
+    impl_one! { fn from(failure: Failure) -> Self { match failure { Failure::Unknown(why) => Self::Unavailable(why), Failure::Refused(code) => Self::Refused(code), Failure::Corrupt => Self::Corrupt } } }
 }
 
-/// rc1's `keys::framed`: `tag ‖ (u32 BE length ‖ part)*`.
-pub(crate) fn framed(tag: u8, parts: &[&[u8]]) -> Result<Vec<u8>, StoreError> {
-    let mut key = vec![tag];
-    for part in parts {
-        let len = u32::try_from(part.len()).map_err(|_| StoreError::Invalid)?;
-        key.extend_from_slice(&len.to_be_bytes());
-        key.extend_from_slice(part);
-    }
-    Ok(key)
+impl_one! {
+    pub(crate) fn framed(tag: u8, parts: &[&[u8]]) -> Result<Vec<u8>, StoreError> { let mut key = vec![tag]; for part in parts { key.extend_from_slice(&u32::try_from(part.len()).map_err(|_| StoreError::Invalid)?.to_be_bytes()); key.extend_from_slice(part); } Ok(key) }
 }
 
 /// rc1's `partition::namespace`.
@@ -110,33 +97,12 @@ pub struct Scope {
 }
 
 impl Scope {
-    fn new(owner: [u8; 16], instance: &str) -> Result<Self, StoreError> {
-        let len = u16::try_from(instance.len()).map_err(|_| StoreError::Invalid)?;
-        let mut scope = len.to_be_bytes().to_vec();
-        scope.extend_from_slice(instance.as_bytes());
-        Ok(Self { owner, scope })
-    }
-
     impl_one! {
-        /// `instance`'s scope in core's host-private namespace (rc1 `ScopedStore::host_private`).
+        fn new(owner: [u8; 16], instance: &str) -> Result<Self, StoreError> { let len = u16::try_from(instance.len()).map_err(|_| StoreError::Invalid)?; let mut scope = len.to_be_bytes().to_vec(); scope.extend_from_slice(instance.as_bytes()); Ok(Self { owner, scope }) }
         pub fn host_private(instance: &str) -> Result<Self, StoreError> { Self::new(HOST_RECORDS, instance) }
-        /// A plugin instance's records (rc1 `plugin_records::store::label`): `<len>:<stamp name>/<instance name>`.
         pub fn plugin(stamp: &str, instance: &str) -> Result<Self, StoreError> { Self::host_private(&format!("{}:{stamp}/{instance}", stamp.len())) }
-    }
-
-    /// The native namespace and the key prefix every record of `schema` here has.
-    fn frame(&self, schema: &str) -> Result<([u8; 16], Vec<u8>), StoreError> {
-        let namespace = partition(&self.owner, &[schema.as_bytes(), &self.scope]);
-        let mut prefix = framed(b'R', &[&self.owner, schema.as_bytes()])?;
-        prefix.extend_from_slice(&self.scope);
-        Ok((namespace, prefix))
-    }
-
-    /// The native address of record `key` of `schema` here.
-    pub fn address(&self, schema: &str, key: &[u8]) -> Result<([u8; 16], Vec<u8>), StoreError> {
-        let (namespace, mut at) = self.frame(schema)?;
-        at.extend_from_slice(key);
-        Ok((namespace, at))
+        fn frame(&self, schema: &str) -> Result<([u8; 16], Vec<u8>), StoreError> { let namespace = partition(&self.owner, &[schema.as_bytes(), &self.scope]); let mut prefix = framed(b'R', &[&self.owner, schema.as_bytes()])?; prefix.extend_from_slice(&self.scope); Ok((namespace, prefix)) }
+        pub fn address(&self, schema: &str, key: &[u8]) -> Result<([u8; 16], Vec<u8>), StoreError> { let (namespace, mut at) = self.frame(schema)?; at.extend_from_slice(key); Ok((namespace, at)) }
     }
 }
 
@@ -170,13 +136,7 @@ pub fn plugin_key(caller: Option<&[u8; 32]>, key: &[u8]) -> Vec<u8> {
     out
 }
 
-fn pack_envelope(ver: u8, expires_at: u64, body: &[u8]) -> SecureVec {
-    let mut out = SecureVec::default();
-    out.extend_from_slice(&[ver]);
-    out.extend_from_slice(&expires_at.to_be_bytes());
-    out.extend_from_slice(body);
-    out
-}
+impl_one! { fn pack_envelope(ver: u8, expires_at: u64, body: &[u8]) -> SecureVec { let mut out = SecureVec::default(); out.extend_from_slice(&[ver]); out.extend_from_slice(&expires_at.to_be_bytes()); out.extend_from_slice(body); out } }
 
 /// A stored plugin record opened (rc1 `opened`): `(expires_at, sealed, body)`; `None` for bytes no owner of the
 /// envelope wrote.
@@ -217,9 +177,7 @@ pub struct RowSeal {
 }
 
 impl std::fmt::Debug for RowSeal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("RowSeal(..)")
-    }
+    impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("RowSeal(..)") } }
 }
 
 impl RowSeal {
@@ -255,15 +213,7 @@ impl RowSeal {
     }
 }
 
-/// rc1's `row_seal::framed`: each field as `u32 BE length ‖ field`.
-pub fn framed_fields(fields: &[&[u8]]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    for field in fields {
-        out.extend_from_slice(&u32::try_from(field.len()).ok()?.to_be_bytes());
-        out.extend_from_slice(field);
-    }
-    Some(out)
-}
+impl_one! { pub fn framed_fields(fields: &[&[u8]]) -> Option<Vec<u8>> { let mut out = Vec::new(); for field in fields { out.extend_from_slice(&u32::try_from(field.len()).ok()?.to_be_bytes()); out.extend_from_slice(field); } Some(out) } }
 
 /// What a sealed plugin record's MAC binds (rc1 `sealed_binding` then `bound_at`): `record`, the stamp name, the
 /// instance name, the record's scope (`0` or `1 ‖ SHA-256(subject)`) and key, length-framed, then its expiry.
@@ -465,61 +415,42 @@ impl CoreStore {
         })
     }
 
-    /// Every page of [`Self::scan_raw`] from the start, as one: all their rows, at the first page's generation.
-    pub(crate) async fn scan_all_raw(
-        &self,
-        namespace: [u8; 16],
-        prefix: &[u8],
-    ) -> Result<Page, StoreError> {
-        let mut all = self.scan_raw(namespace, prefix, None).await?;
-        while let Some(after) = all.next.take() {
-            let page = self.scan_raw(namespace, prefix, Some(&after)).await?;
-            all.rows.extend(page.rows);
-            all.next = page.next;
+    impl_one! {
+    /// Every page of [`Self::scan_raw`] from the start at one consistent Store generation (H13).
+    pub(crate) async fn scan_all_raw(&self, namespace: [u8; 16], prefix: &[u8]) -> Result<Page, StoreError> {
+        for _ in 0..8 {
+            let mut all = self.scan_raw_at(namespace, prefix, None, None).await?;
+            let gen0 = all.generation;
+            let mut consistent = true;
+            while let Some(after) = all.next.take() {
+                match self.scan_raw_at(namespace, prefix, Some(&after), Some(gen0)).await {
+                    Ok(page) if page.generation == gen0 => { all.rows.extend(page.rows); all.next = page.next; }
+                    Ok(_) | Err(StoreError::Busy) => { consistent = false; break; }
+                    Err(e) => return Err(e),
+                }
+            }
+            if consistent { return Ok(all); }
         }
-        Ok(all)
+        Err(StoreError::Unavailable("store generation changed repeatedly during consistent scan".into()))
     }
 
-    /// One page of the rows at native keys in `namespace` starting with `prefix`, after the native key `after`, in
-    /// key order: core's fixed-layout owners (the audit heads) list their rows here.
-    pub(crate) async fn scan_raw(
-        &self,
-        namespace: [u8; 16],
-        prefix: &[u8],
-        after: Option<&[u8]>,
-    ) -> Result<Page, StoreError> {
-        let request = ScanRequest {
-            dataset: self.store.info().dataset,
-            namespace,
-            prefix,
-            after,
-            generation: None,
-            allow_change: true,
-            max_items: PAGE_ROWS,
-            max_bytes: PAGE_BYTES,
-        };
+    /// One page of the rows at native keys in `namespace` starting with `prefix`, after `after`.
+    pub(crate) async fn scan_raw(&self, namespace: [u8; 16], prefix: &[u8], after: Option<&[u8]>) -> Result<Page, StoreError> {
+        self.scan_raw_at(namespace, prefix, after, None).await
+    }
+
+    async fn scan_raw_at(&self, namespace: [u8; 16], prefix: &[u8], after: Option<&[u8]>, pin_gen: Option<u64>) -> Result<Page, StoreError> {
+        let request = ScanRequest { dataset: self.store.info().dataset, namespace, prefix, after, generation: pin_gen, allow_change: pin_gen.is_none(), max_items: PAGE_ROWS, max_bytes: PAGE_BYTES };
         match self.store.scan(&request).await? {
-            ScanOut::Page {
-                rows,
-                next,
-                generation,
-            } => {
-                let mut page = Page {
-                    rows: Vec::with_capacity(rows.len()),
-                    next,
-                    generation,
-                };
+            ScanOut::Page { rows, next, generation } => {
+                let mut page = Page { rows: Vec::with_capacity(rows.len()), next, generation };
                 for (key, value) in rows {
-                    if !key.starts_with(prefix) {
-                        return Err(StoreError::Corrupt);
-                    }
+                    if !key.starts_with(prefix) { return Err(StoreError::Corrupt); }
                     page.rows.push((key, SecureVec::from(value.into_vec())));
                 }
                 Ok(page)
             }
-            ScanOut::Stale => Err(StoreError::Unavailable(
-                "the scan's generation changed".to_owned(),
-            )),
+            ScanOut::Stale => Err(if pin_gen.is_some() { StoreError::Busy } else { StoreError::Unavailable("the scan's generation changed".to_owned()) }),
         }
     }
 
@@ -530,24 +461,12 @@ impl CoreStore {
         self.settle(&attempt).await
     }
 
-    /// `ops` as one retained attempt (rc1's exactly-once candidate): its slot and sequence leased, its operation id
-    /// minted and its rows kept, so [`CoreStore::redrive`] re-sends the IDENTICAL attempt after an uncertain answer.
-    /// The attempt holds its slot until it is dropped; dropped undecided, the slot goes back at the next sequence, so
-    /// no later commit is read as this one.
-    pub fn commit_attempt(&self, ops: &[Op<'_>]) -> Result<Attempt<'_>, StoreError> {
-        let (conditions, writes) = rows_of(ops)?;
-        self.attempt(conditions, writes)
-    }
-
-    /// [`CoreStore::commit_attempt`] at native addresses (core's fixed-layout owners: the money writer): `conditions`
-    /// (namespace, key, the value it must hold, or `None` for absent) and `writes` (namespace, key, the value, or
-    /// `None` to delete).
-    pub(crate) fn commit_attempt_raw(
-        &self,
-        conditions: Vec<([u8; 16], Vec<u8>, Option<SecureVec>)>,
-        writes: Vec<([u8; 16], Vec<u8>, Option<SecureVec>)>,
-    ) -> Result<Attempt<'_>, StoreError> {
-        self.attempt(conditions, writes)
+    // `ops` as one retained attempt (rc1's exactly-once candidate): its slot and sequence leased, its operation id
+    // minted and its rows kept, so [`CoreStore::redrive`] re-sends the IDENTICAL attempt after an uncertain answer.
+    // The attempt holds its slot until it is dropped; dropped undecided, the slot goes back at the next sequence, so
+    // no later commit is read as this one.
+        pub fn commit_attempt(&self, ops: &[Op<'_>]) -> Result<Attempt<'_>, StoreError> { let (c, w) = rows_of(ops)?; self.attempt(c, w) }
+        pub(crate) fn commit_attempt_raw(&self, conditions: Vec<([u8; 16], Vec<u8>, Option<SecureVec>)>, writes: Vec<([u8; 16], Vec<u8>, Option<SecureVec>)>) -> Result<Attempt<'_>, StoreError> { self.attempt(conditions, writes) }
     }
 
     /// One send of `attempt`, identical every time (the same slot, sequence, operation and rows): its decision, or
@@ -673,6 +592,17 @@ impl CoreStore {
         };
         let attempt = self.attempt(owned(conditions), owned(writes))?;
         self.settle(&attempt).await
+    }
+
+    impl_one! {
+        /// Raw namespaces written during `Ledger::notarize` (`bind` + `money`) for transition rollback (`H10`).
+        pub fn notary_namespaces(node: u64) -> Vec<[u8; 16]> { let mut nss = vec![*b"busbar.prices1\0\0", *b"busbar.moneywm1\0", partition(b"busbar.audhead1\0", &[&node.to_be_bytes()]), partition(b"busbar.journal4\0", &[&node.to_be_bytes()])]; if let Ok(sc) = Scope::host_private("busbar.boot") { for sch in ["busbar.keyset.v1", crate::atrest::AT_REST_KID_SCHEMA, "busbar.node.v1"] { if let Ok((ns, _)) = sc.frame(sch) { nss.push(ns); } } } nss }
+        /// Snapshots all raw rows across `nss` for store-transition rollback coverage (`H10`).
+        pub async fn snapshot_raw_ns(&self, nss: &[[u8; 16]]) -> Result<Vec<NamespaceSnapshot>, StoreError> { let mut out = Vec::with_capacity(nss.len()); for &ns in nss { let page = self.scan_all_raw(ns, &[]).await?; out.push((ns, page.rows.into_iter().map(|(k, v)| (k, v.as_slice().to_vec())).collect())); } Ok(out) }
+        /// Atomically applies `ops` together with restoring raw rows across each snapshotted namespace to `prev` (`H10`).
+        pub async fn restore_raw_ns_ops(&self, prev: &[NamespaceSnapshot], ops: &[Op<'_>]) -> Result<Outcome, StoreError> { let nss: Vec<[u8; 16]> = prev.iter().map(|(ns, _)| *ns).collect(); let cur = self.snapshot_raw_ns(&nss).await?; let (mut conds, mut writes) = rows_of(ops)?; for ((ns, cur_rows), (_, prev_rows)) in cur.iter().zip(prev.iter()) { for (ck, cv) in cur_rows { match prev_rows.iter().find(|(pk, _)| pk == ck) { Some((_, pv)) if pv == cv => {} Some((_, pv)) => { conds.push((*ns, ck.clone(), Some(SecureVec::from(cv.clone())))); writes.push((*ns, ck.clone(), Some(SecureVec::from(pv.clone())))); } None => { conds.push((*ns, ck.clone(), Some(SecureVec::from(cv.clone())))); writes.push((*ns, ck.clone(), None)); } } } for (pk, pv) in prev_rows { if !cur_rows.iter().any(|(ck, _)| ck == pk) { conds.push((*ns, pk.clone(), None)); writes.push((*ns, pk.clone(), Some(SecureVec::from(pv.clone())))); } } } let attempt = self.attempt(conds, writes)?; self.settle(&attempt).await }
+        /// Restores raw rows across each snapshotted namespace to `prev` with exact current-state guards (`H10`).
+        pub async fn restore_raw_ns(&self, prev: &[NamespaceSnapshot]) -> Result<(), StoreError> { match self.restore_raw_ns_ops(prev, &[]).await? { Outcome::Applied => Ok(()), Outcome::Conflict => Err(StoreError::Unavailable("notary rollback conflicted".into())) } }
     }
 
     /// `attempt` sent, and re-sent identically after an uncertain answer, up to [`REDRIVES`] times: its verdict.
@@ -878,16 +808,8 @@ impl CoreStore {
     }
 }
 
-/// A store verdict as the commit outcome callers see: a refused capacity is the budget refusal, anything else unknown is corrupt.
-fn outcome_of(verdict: Verdict) -> Result<Outcome, StoreError> {
-    match verdict {
-        Verdict::Applied => Ok(Outcome::Applied),
-        Verdict::ConditionConflict => Ok(Outcome::Conflict),
-        Verdict::CapacityRefused { .. } => Err(StoreError::Refused(
-            busbar_plugin_sdk::fail::refused::R_BUDGET,
-        )),
-        _ => Err(StoreError::Corrupt),
-    }
+impl_one! {
+    fn outcome_of(verdict: Verdict) -> Result<Outcome, StoreError> { match verdict { Verdict::Applied => Ok(Outcome::Applied), Verdict::ConditionConflict => Ok(Outcome::Conflict), Verdict::CapacityRefused { .. } => Err(StoreError::Refused(busbar_plugin_sdk::fail::refused::R_BUDGET)), _ => Err(StoreError::Corrupt) } }
 }
 
 /// A claim attempt kept across a cancelled or uncertain send: its identity (leased slot, sequence, operation, time
@@ -901,12 +823,7 @@ struct Parked {
 }
 
 impl std::fmt::Debug for Parked {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Parked")
-            .field("slot", &self.head.slot)
-            .field("seq", &self.head.seq)
-            .finish()
-    }
+    impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("Parked").field("slot", &self.head.slot).field("seq", &self.head.seq).finish() } }
 }
 
 /// A kept attempt marked in flight; dropped (decided, uncertain or cancelled), it is free to be sent again.
@@ -916,12 +833,7 @@ struct Sending<'s> {
 }
 
 impl Drop for Sending<'_> {
-    fn drop(&mut self) {
-        let mut parked = crate::lock_of(self.parked);
-        if let Some(p) = parked.get_mut(&self.logical) {
-            p.sending = false;
-        }
-    }
+    impl_one! { fn drop(&mut self) { if let Some(p) = crate::lock_of(self.parked).get_mut(&self.logical) { p.sending = false; } } }
 }
 
 /// rc1's logical claim digest: SHA-256(`busbar.claim-attempt.v1` ‖ (u64 BE len ‖ owner, kind, token) ‖ expiry BE).
@@ -1027,6 +939,8 @@ fn rows_of(ops: &[Op<'_>]) -> Result<(Vec<Row>, Vec<Row>), StoreError> {
     }
     Ok((conditions, writes))
 }
+
+type NamespaceSnapshot = ([u8; 16], Vec<(Vec<u8>, Vec<u8>)>);
 
 /// One native row of an attempt: its namespace, key and value (`None`: absent, or a delete).
 type Row = ([u8; 16], Vec<u8>, Option<SecureVec>);
@@ -1235,7 +1149,7 @@ pub fn open_with(
     Ok(Some(core))
 }
 
-fn run_sync<T, F, Fut>(store: &Arc<CoreStore>, f: F) -> Result<T, String>
+pub fn run_sync<T, F, Fut>(store: &Arc<CoreStore>, f: F) -> Result<T, String>
 where
     T: Send + 'static,
     F: FnOnce(Arc<CoreStore>) -> Fut + Send + 'static,
@@ -1342,6 +1256,16 @@ fn op_write<'a>(scope: &'a Scope, schema: &'a str, key: &'a [u8], val: Option<&'
 
 /// One host-private CAS write: `(instance, schema, key, expected, value)`.
 pub type HostCasWrite<'a> = (&'a str, &'a str, &'a [u8], Option<&'a [u8]>, &'a [u8]);
+/// One host-private CAS mutation: `(instance, schema, key, expected, value)` (`None` deletes).
+pub type HostCasMut<'a> = (
+    &'a str,
+    &'a str,
+    &'a [u8],
+    Option<&'a [u8]>,
+    Option<&'a [u8]>,
+);
+/// One read-only host-private CAS precondition: `(instance, schema, key, expected)`.
+pub type HostCasGuard<'a> = (&'a str, &'a str, &'a [u8], Option<&'a [u8]>);
 
 fn owned_cas(i: &str, s: &str, k: &[u8], e: Option<&[u8]>, v: Option<&[u8]>) -> OwnedCasOp {
     (
@@ -1367,6 +1291,11 @@ pub fn host_cas_batch_sync(
     )
 }
 
+impl_one! {
+    /// Atomically CAS-writes `writes` guarded by additional read-only preconditions `guards` synchronously.
+    pub fn host_cas_guarded_sync(store: &Arc<CoreStore>, guards: &[HostCasGuard<'_>], writes: &[HostCasWrite<'_>]) -> Result<bool, String> { let gs: Vec<_> = guards.iter().map(|&(i, s, k, e)| (i.to_owned(), s.to_owned(), k.to_vec(), e.map(<[u8]>::to_vec))).collect(); let ws: Vec<_> = writes.iter().map(|&(i, s, k, e, v)| owned_cas(i, s, k, e, Some(v))).collect(); run_sync(store, move |st| async move { let mut ops = Vec::with_capacity(gs.len() + ws.len() * 2); let gsc: Vec<_> = gs.iter().map(|(i, ..)| host_scope(i)).collect::<Result<_, _>>()?; let wsc: Vec<_> = ws.iter().map(|(i, ..)| host_scope(i)).collect::<Result<_, _>>()?; for (sc, (_, schema, key, exp)) in gsc.iter().zip(&gs) { ops.push(op_cond(sc, schema, key, exp.as_deref())); } for (sc, (_, schema, key, exp, val)) in wsc.iter().zip(&ws) { ops.push(op_cond(sc, schema, key, exp.as_deref())); ops.push(op_write(sc, schema, key, val.as_deref())); } Ok(st.commit(&ops).await.map_err(|e| format!("store write: {e:?}"))? == Outcome::Applied) }) }
+}
+
 type OwnedCasOp = (String, String, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
 
 async fn host_cas_ops_async(store: &CoreStore, owned: &[OwnedCasOp]) -> Result<bool, String> {
@@ -1384,6 +1313,30 @@ async fn host_cas_ops_async(store: &CoreStore, owned: &[OwnedCasOp]) -> Result<b
         .await
         .map_err(|e| format!("store write: {e:?}"))?
         == Outcome::Applied)
+}
+
+/// Atomically CAS-writes one or more host-private records asynchronously (`expected: None` requires absent).
+pub async fn host_cas_batch(
+    store: &CoreStore,
+    writes: &[HostCasWrite<'_>],
+) -> Result<bool, String> {
+    let owned: Vec<_> = writes
+        .iter()
+        .map(|&(i, s, k, e, v)| owned_cas(i, s, k, e, Some(v)))
+        .collect();
+    host_cas_ops_async(store, &owned).await
+}
+
+/// Atomically applies one or more host-private CAS puts or deletes asynchronously.
+pub async fn host_cas_mut_batch(
+    store: &CoreStore,
+    muts: &[HostCasMut<'_>],
+) -> Result<bool, String> {
+    let owned: Vec<_> = muts
+        .iter()
+        .map(|&(i, s, k, e, v)| owned_cas(i, s, k, e, v))
+        .collect();
+    host_cas_ops_async(store, &owned).await
 }
 
 /// Conditionally writes one host-private record asynchronously (`expected: None` requires absent).
@@ -1423,16 +1376,17 @@ fn host_cas_ops_sync(store: &Arc<CoreStore>, owned: Vec<OwnedCasOp>) -> Result<b
     })
 }
 
-/// Streams all host-private records under `(instance, schema)` asynchronously, folding each row into `state`.
-pub async fn host_scan_fold<T>(
+/// Streams host-private records under `(instance, schema)` strictly after `start_after` asynchronously.
+pub async fn host_scan_fold_after<T>(
     store: &CoreStore,
     instance: &str,
     schema: &str,
+    start_after: Option<&[u8]>,
     mut state: T,
     mut visit: impl FnMut(&mut T, &[u8], &[u8]) -> Result<(), String>,
 ) -> Result<T, String> {
     let scope = host_scope(instance)?;
-    let mut after: Option<Vec<u8>> = None;
+    let mut after: Option<Vec<u8>> = start_after.map(<[u8]>::to_vec);
     loop {
         let page = store
             .scan(&scope, schema, b"", after.as_deref())
@@ -1445,6 +1399,17 @@ pub async fn host_scan_fold<T>(
         after = Some(next);
     }
     Ok(state)
+}
+
+/// Streams all host-private records under `(instance, schema)` asynchronously, folding each row into `state`.
+pub async fn host_scan_fold<T>(
+    store: &CoreStore,
+    instance: &str,
+    schema: &str,
+    state: T,
+    visit: impl FnMut(&mut T, &[u8], &[u8]) -> Result<(), String>,
+) -> Result<T, String> {
+    host_scan_fold_after(store, instance, schema, None, state, visit).await
 }
 
 /// Streams all host-private records under `(instance, schema)` synchronously, folding each row into `state`.

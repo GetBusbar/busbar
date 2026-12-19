@@ -320,10 +320,10 @@ fn the_horizon_never_prunes_the_lifetime_window() {
 #[test]
 fn a_keys_own_bucket_is_its_lifetime_window() {
     assert_eq!(
-        super::super::budget_buckets(&[], None, Some("vk_1"), 100),
+        super::super::budget_buckets(&[], None, Some("vk_1"), None, 100),
         vec![("vk_1".to_owned(), 0)]
     );
-    assert!(super::super::budget_buckets(&[], None, None, 100).is_empty());
+    assert!(super::super::budget_buckets(&[], None, None, None, 100).is_empty());
 }
 
 #[test]
@@ -350,7 +350,7 @@ fn a_group_charges_one_bucket_per_window_its_limits_count() {
     };
     // At midnight the minute and the day start at the same second: still two buckets, as rc1 keeps them.
     assert_eq!(
-        super::super::budget_buckets(&[group], Some("g"), Some("vk_1"), 86_400),
+        super::super::budget_buckets(&[group], Some("g"), Some("vk_1"), None, 86_400),
         vec![
             ("vk_1".to_owned(), 0),
             ("group:g@minute".to_owned(), 86_400),
@@ -439,4 +439,58 @@ fn session_fees_write_separate_per_session_cells_and_price_at_session_fee_minor(
         .sum();
     assert_eq!(meter_total, 26 * super::super::NANOS_PER_MINOR);
     assert_eq!(use_total, 26 * super::super::NANOS_PER_MINOR);
+}
+
+#[test]
+fn writer_evicts_committed_historical_partitions_and_inactive_windows() {
+    let (store, _held) = crate::journal::fixture::store("m14-writer-evict");
+    crate::journal::fixture::run(async {
+        let mut writer = Writer::open(&store, 7).await.expect("open writer");
+        let old_day = 86_400u64;
+        let today = 10 * 86_400u64;
+        let active_win = today;
+        let old_win = 2 * 86_400u64;
+        let old_cell = Row::Meter(Cell {
+            day: old_day,
+            ..cell(Counter::Requests)
+        });
+        let cur_cell = Row::Meter(Cell {
+            day: today,
+            ..cell(Counter::Requests)
+        });
+        let old_use = Row::Use(Use {
+            bucket: "g".into(),
+            window: old_win,
+            lane: String::new(),
+            counter: Counter::Requests,
+            era: String::new(),
+        });
+        let life_use = Row::Use(Use {
+            bucket: "g".into(),
+            window: 0,
+            lane: String::new(),
+            counter: Counter::Requests,
+            era: String::new(),
+        });
+        let mut batch = BTreeMap::new();
+        batch.insert(old_cell.clone(), 2);
+        batch.insert(cur_cell.clone(), 3);
+        batch.insert(old_use.clone(), 1);
+        batch.insert(life_use.clone(), 4);
+        assert_eq!(writer.tick(|| batch).await, Tick::Committed);
+        let cutoff = writer.evict_inactive(today, &[active_win]);
+        assert_eq!(cutoff, today);
+        assert!(!writer.own.contains_key(&old_cell));
+        assert!(writer.own.contains_key(&cur_cell));
+        assert!(!writer.own.contains_key(&old_use));
+        assert!(writer.own.contains_key(&life_use));
+        let reloaded = hydrate_day(&store, old_day, 0).await.expect("reload day");
+        assert_eq!(
+            reloaded.get(&Cell {
+                day: old_day,
+                ..cell(Counter::Requests)
+            }),
+            Some(&2)
+        );
+    });
 }

@@ -47,55 +47,17 @@ pub(super) const REGISTERED_CLIENT_IDLE: Duration = Duration::from_secs(24 * 60 
 
 const SUBJECTS: &str = "ix.subj";
 
-pub(super) fn kind(name: &str) -> String {
-    format!("{LABEL}{name}")
-}
-
-pub(super) fn atomic(name: &str) -> String {
-    format!("{LABEL}{name}.atomic.v1")
-}
-
-fn ix_atomic(ix: &str) -> String {
-    format!("{LABEL}ix.{ix}.atomic.v1")
-}
-
-fn fail(what: &str, f: impl std::fmt::Debug) -> StorageError {
-    StorageError::new(format!("oauth_as store: {what}: {f:?}"))
-}
-
-/// A store error, in the store's words.
-fn err(why: &str) -> StorageError {
-    StorageError::new(format!("oauth_as store: {why}"))
-}
-
-/// A user code already held by another device grant.
-fn taken() -> StorageError {
-    StorageError::new("user code is already indexed for a different device_code")
-}
-
-/// rc1's `digest`: SHA-256, 64 lowercase hex digits.
-pub(super) fn digest(value: &str) -> String {
-    codec::hex_lower(&busbar_crypto::sha256(value.as_bytes()))
-}
-
-fn nonce() -> Result<String, StorageError> {
-    busbar_crypto::random::<16>()
-        .map(|bytes| codec::hex_lower(&bytes))
-        .map_err(|_| StorageError::new("oauth_as store: the system's random source gave nothing"))
-}
-
-/// A retired cell: `-` and a fresh nonce.
-pub(super) fn tombstone() -> Result<Vec<u8>, StorageError> {
-    Ok(format!("-{}", nonce()?).into_bytes())
-}
-
-/// A live cell's body, `None` for a retired one; anything else is not a cell this store wrote.
-pub(super) fn body(value: &[u8]) -> Result<Option<&[u8]>, StorageError> {
-    match value.split_first() {
-        Some((b'-', nonce)) if nonce.len() == 32 => Ok(None),
-        Some((b'-', _)) | None => Err(err("invalid authoritative record")),
-        _ => Ok(Some(value)),
-    }
+busbar_engine::impl_one! {
+    pub(super) fn kind(name: &str) -> String { format!("{LABEL}{name}") }
+    pub(super) fn atomic(name: &str) -> String { format!("{LABEL}{name}.atomic.v1") }
+    fn ix_atomic(ix: &str) -> String { format!("{LABEL}ix.{ix}.atomic.v1") }
+    fn fail(what: &str, f: impl std::fmt::Debug) -> StorageError { StorageError::new(format!("oauth_as store: {what}: {f:?}")) }
+    fn err(why: &str) -> StorageError { StorageError::new(format!("oauth_as store: {why}")) }
+    fn taken() -> StorageError { StorageError::new("user code is already indexed for a different device_code") }
+    pub(super) fn digest(value: &str) -> String { codec::hex_lower(&busbar_crypto::sha256(value.as_bytes())) }
+    fn nonce() -> Result<String, StorageError> { busbar_crypto::random::<16>().map(|b| codec::hex_lower(&b)).map_err(|_| StorageError::new("oauth_as store: the system's random source gave nothing")) }
+    pub(super) fn tombstone() -> Result<Vec<u8>, StorageError> { Ok(format!("-{}", nonce()?).into_bytes()) }
+    pub(super) fn body(value: &[u8]) -> Result<Option<&[u8]>, StorageError> { match value.split_first() { Some((b'-', nonce)) if nonce.len() == 32 => Ok(None), Some((b'-', _)) | None => Err(err("invalid authoritative record")), _ => Ok(Some(value)) } }
 }
 
 fn encode<T: Serialize>(what: &str, value: &T) -> Result<Vec<u8>, StorageError> {
@@ -108,9 +70,7 @@ fn decode<T: DeserializeOwned>(what: &str, body: &[u8]) -> Result<T, StorageErro
         .map_err(|e| StorageError::new(format!("oauth_as store: {what} did not decode: {e}")))
 }
 
-fn secs_of(t: SystemTime) -> u64 {
-    t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
+busbar_engine::impl_one! { fn secs_of(t: SystemTime) -> u64 { t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) } }
 
 /// A revocation barrier's two instants.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -120,17 +80,9 @@ struct Times {
 }
 
 impl Times {
-    fn merge(slot: &mut Option<Times>, w: RevocationWindow) {
-        let t = slot.get_or_insert(Times {
-            recorded_at: w.recorded_at,
-            until: w.until,
-        });
-        t.until = t.until.max(w.until);
-        t.recorded_at = t.recorded_at.max(w.recorded_at);
-    }
-
-    fn covers(self, established: SystemTime) -> bool {
-        established <= self.recorded_at
+    busbar_engine::impl_one! {
+        fn merge(slot: &mut Option<Times>, w: RevocationWindow) { let t = slot.get_or_insert(Times { recorded_at: w.recorded_at, until: w.until }); t.until = t.until.max(w.until); t.recorded_at = t.recorded_at.max(w.recorded_at); }
+        fn covers(self, established: SystemTime) -> bool { established <= self.recorded_at }
     }
 }
 
@@ -168,19 +120,10 @@ impl Bucket {
         })
     }
 
-    fn records(&self) -> usize {
-        self.tokens.len() + self.refresh.len() + self.codes.len() + self.devices.len()
-    }
-
-    fn idle(&self) -> bool {
-        self.records() == 0 && self.pushed.is_empty() && self.consents.is_empty()
-    }
-
-    fn holds_nothing(&self) -> bool {
-        self.client.is_none()
-            && self.client_barrier.is_none()
-            && self.consent_barriers.is_empty()
-            && self.idle()
+    busbar_engine::impl_one! {
+        fn records(&self) -> usize { self.tokens.len() + self.refresh.len() + self.codes.len() + self.devices.len() }
+        fn idle(&self) -> bool { self.records() == 0 && self.pushed.is_empty() && self.consents.is_empty() }
+        fn holds_nothing(&self) -> bool { self.client.is_none() && self.client_barrier.is_none() && self.consent_barriers.is_empty() && self.idle() }
     }
 
     /// Whether this bucket holds the credential whose digest is `key` under index `ix`.
@@ -272,14 +215,8 @@ struct SubjectIndex {
 }
 
 impl SubjectIndex {
-    /// Records `client` at `now` unless it was recorded within half the grace: whether it wrote.
-    fn touch(&mut self, client: &str, now: u64) -> bool {
-        let fresh = |i: &Indexed| now.saturating_sub(i.at) <= INDEX_GRACE_SECS / 2;
-        if self.clients.get(client).is_some_and(fresh) {
-            return false;
-        }
-        self.clients.insert(client.to_owned(), Indexed { at: now });
-        true
+    busbar_engine::impl_one! {
+        fn touch(&mut self, client: &str, now: u64) -> bool { if self.clients.get(client).is_some_and(|i| now.saturating_sub(i.at) <= INDEX_GRACE_SECS / 2) { return false; } self.clients.insert(client.to_owned(), Indexed { at: now }); true }
     }
 }
 

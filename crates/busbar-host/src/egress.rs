@@ -98,10 +98,8 @@ impl Endpoint {
         })
     }
 
-    /// The egress class the plugin stated.
-    pub fn class(&self) -> u32 {
-        self.flags >> need_flag::EGRESS_SHIFT
-    }
+    // The egress class the plugin stated.
+    impl_one! { pub fn class(&self) -> u32 { self.flags >> need_flag::EGRESS_SHIFT } }
 }
 
 /// How far a dial may reach, by the class it is judged under.
@@ -164,11 +162,9 @@ pub fn private_reach_covers(lifts: &[String], dest: &str) -> bool {
         })
 }
 
-/// What a FETCH of `url` in egress class `class` may reach for an instance whose CHECK froze `frozen` with no
-/// explicit `private_reach` lift: `OPERATOR_INFRASTRUCTURE` is refused without explicit consent.
-pub fn admitted(frozen: &[Endpoint], url: &str, class: u32) -> Option<Reach> {
-    admitted_with_consent(frozen, url, class, false, &[])
-}
+// What a FETCH of `url` in egress class `class` may reach for an instance whose CHECK froze `frozen` with no
+// explicit `private_reach` lift: `OPERATOR_INFRASTRUCTURE` is refused without explicit consent.
+impl_one! { pub fn admitted(frozen: &[Endpoint], url: &str, class: u32) -> Option<Reach> { admitted_with_consent(frozen, url, class, false, &[]) } }
 
 /// Like [`admitted`], allowing plaintext `http://` endpoints when `plaintext` is true and checking explicit
 /// instance `private_reach` consent (`OPERATOR_INFRASTRUCTURE` requires consent; other classes may be lifted).
@@ -636,9 +632,9 @@ fn pointer_of(at: &[String]) -> String {
     out
 }
 
-/// A concrete pointer's tokens (one this module wrote: it always reads).
-fn pointer_tokens_of(pointer: &str) -> Vec<String> {
-    tokens(pointer).unwrap_or_default()
+// A concrete pointer's tokens (one this module wrote: it always reads).
+impl_one! {
+    fn pointer_tokens_of(pointer: &str) -> Vec<String> { tokens(pointer).unwrap_or_default() }
 }
 
 /// The unescaped tokens of a describe pointer; `None` when it is not a JSON Pointer, or is `""` (the whole bag).
@@ -664,9 +660,9 @@ fn tokens(pointer: &str) -> Option<Vec<String>> {
         .collect()
 }
 
-/// Whether the pointer `pattern` (`*` = any token) names the concrete position `at`.
-fn names(pattern: &[String], at: &[String]) -> bool {
-    pattern.len() == at.len() && pattern.iter().zip(at).all(|(p, a)| p == "*" || p == a)
+// Whether the pointer `pattern` (`*` = any token) names the concrete position `at`.
+impl_one! {
+    fn names(pattern: &[String], at: &[String]) -> bool { pattern.len() == at.len() && pattern.iter().zip(at).all(|(p, a)| p == "*" || p == a) }
 }
 
 /// The host and port a frozen endpoint dials, as frozen; `None` for a `unix:` path.

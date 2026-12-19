@@ -91,6 +91,8 @@ pub struct Signer {
     sets: Vec<Keyset>,
     /// At-rest AES-256-GCM sealers derived from the current and verify-only secrets.
     sealers: Vec<crate::atrest::Sealer>,
+    /// HMAC-SHA256 cursor keys derived from the current and verify-only secrets.
+    cursor_keys: Vec<[u8; 32]>,
 }
 
 impl std::fmt::Debug for Signer {
@@ -164,11 +166,13 @@ impl Signer {
         let identity_key = identity_key?;
         let mut sets = vec![Keyset::of(current)?];
         let mut sealers = vec![crate::atrest::Sealer::of_material(current)?];
+        let mut cursor_keys = vec![seed(b"busbar.audit.cursor.v2\0", current)];
         for secret in verify_only {
             let set = Keyset::of(secret)?;
             if !sets.iter().any(|known| known.verifying == set.verifying) {
                 sets.push(set);
                 sealers.push(crate::atrest::Sealer::of_material(secret)?);
+                cursor_keys.push(seed(b"busbar.audit.cursor.v2\0", secret));
             }
         }
         Ok(Self {
@@ -177,6 +181,7 @@ impl Signer {
             identity_key,
             sets,
             sealers,
+            cursor_keys,
         })
     }
 
@@ -191,6 +196,8 @@ impl Signer {
     impl_one! {
         /// The at-rest AES-256-GCM sealers derived from `auth.signing_key` (current first, then verify-only).
         pub(crate) fn sealers(&self) -> &[crate::atrest::Sealer] { &self.sealers }
+        /// HMAC-SHA256 keys for authenticating `/audit` `k2.audit` pagination cursors.
+        pub fn cursor_keys(&self) -> &[[u8; 32]] { &self.cursor_keys }
         /// The keys of one secret alone.
         pub fn of_secret(secret: &[u8; 32]) -> Result<Self, String> { Self::of_secrets(secret, &[]) }
     }

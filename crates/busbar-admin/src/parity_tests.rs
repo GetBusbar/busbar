@@ -8,7 +8,7 @@
 //! routes and `POST /plugins/{kind}/{name}/reopen`.
 
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, RwLock};
 
 use busbar_engine::{Chain, Link, Node};
@@ -26,6 +26,7 @@ fn admin(source: &str) -> Admin {
     let chain = Arc::new(Chain(vec![Link::Keys]));
     let parsed = yaml::from_str::<yaml::Value>(source).unwrap_or(yaml::Value::Null);
     let (settings, hooks) = crate::control::overlay_caches(&parsed, &["security"]);
+    let settings_json = crate::control::to_json(&settings);
     Admin {
         node: Arc::new(
             Node::default()
@@ -34,18 +35,25 @@ fn admin(source: &str) -> Admin {
         chain: RwLock::new(Arc::clone(&chain)),
         admin_auth_lock: tokio::sync::Mutex::new(()),
         key_write_lock: std::sync::Mutex::new(()),
+        publish_lock: std::sync::Mutex::new(()),
         boot_chain: RwLock::new(chain),
-        boot_source: String::new(),
+        boot_source: RwLock::new(String::new()),
+        boot_providers: RwLock::new(String::new()),
+        desired_source: RwLock::new(source.to_owned()),
         live_providers: RwLock::new(String::new()),
         verifiers: RwLock::new(Vec::new()),
         groups: Groups::default(),
-        live: RwLock::new(Live {
+        live: RwLock::new(Arc::new(Live {
             source: busbar_config::Source(source.to_owned()),
             configured: String::from(r#""planes":[]"#),
+            root_settings_json: settings_json.into(),
             ..Live::default()
-        }),
-        providers_path: PathBuf::new(),
+        })),
+        config_version: AtomicU64::new(0),
+        providers_path: RwLock::new(PathBuf::new()),
+        overlay_remerged: AtomicBool::new(true),
         rebuild: None,
+        validator: None,
         files: None,
         instances: vec![crate::Instance {
             kind: "store",
@@ -57,7 +65,6 @@ fn admin(source: &str) -> Admin {
         release: "1.6.0",
         config_only: false,
         locked: false,
-        root_config: RwLock::new(settings),
         hooks_store: RwLock::new(hooks),
         started_at_ms: 7,
         incarnation: None,
@@ -84,6 +91,12 @@ fn admin(source: &str) -> Admin {
         issuer: None,
         budget: budget::Budget::default(),
         next_id: AtomicU64::new(1),
+        boot_reg: std::sync::Mutex::new((None, None)),
+        doc_stages: RwLock::new(Vec::new()),
+        prov_stages: RwLock::new(Vec::new()),
+        typed_overrides: RwLock::new(yaml::Value::Map(Vec::new())),
+        overlay_base_digest: RwLock::new(String::new()),
+        persisted_overlay_raw: RwLock::new(None),
         exports: None,
         retired_header: None,
     }
@@ -96,6 +109,7 @@ fn who(principal: &str, scope: &str, verbs: Option<&[&str]>) -> Who {
         id: "admin-tokens".into(),
         scope: scope.into(),
         verbs: verbs.map(|v| v.iter().map(|s| (*s).to_owned()).collect()),
+        roles: Vec::new(),
     }
 }
 
@@ -125,7 +139,27 @@ fn call(
     pairs: &[(&str, &str)],
     body: &[u8],
 ) -> Answer {
-    let req = request(method, target, pairs, body);
+    let owned_auth;
+    let mut hdrs = pairs.to_vec();
+    if !pairs
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+        && !who.scope.is_empty()
+    {
+        let (_, tok) = admin
+            .node
+            .keys()
+            .mint(busbar_engine::authn::Mint {
+                name: who.principal.clone(),
+                admin: Some(who.scope.clone()),
+                admin_verbs: who.verbs.clone(),
+                ..Default::default()
+            })
+            .expect("mint parity key");
+        owned_auth = format!("Bearer {tok}");
+        hdrs.push(("Authorization", owned_auth.as_str()));
+    }
+    let req = request(method, target, &hdrs, body);
     let route = target.split_once('?').map_or(target, |(r, _)| r);
     busbar_host::rt::current_thread()
         .expect("test rt")
@@ -194,9 +228,18 @@ fn whoami_states_the_callers_sorted_verbs_and_its_rate() {
 
     let listed = who("k", "full", Some(&["post_keys", "get_keys"]));
     let only = call(&admin, &listed, "GET", "/whoami", &[], b"");
+    let listed_view = parsed(&only);
+    assert_eq!(listed_view["verbs_all"].as_bool(), Some(false));
+    // Whoami lists every callable operation, including the three built-in discovery verbs.
     assert_eq!(
-        strs(&parsed(&only), "verbs"),
-        ["get_keys", "post_keys"],
+        strs(&listed_view, "verbs"),
+        [
+            "get_keys",
+            "get_openapi_json",
+            "get_operations_key",
+            "get_whoami",
+            "post_keys",
+        ],
         "{}",
         only.body
     );
@@ -206,25 +249,27 @@ fn whoami_states_the_callers_sorted_verbs_and_its_rate() {
 fn the_plugin_list_is_a_plugin_view_page_filtered_by_type() {
     let admin = admin("");
     let op = who("op", "full", None);
-    let all = call(&admin, &op, "GET", "/plugins", &[], b"");
-    assert_eq!(all.status, 200, "{}", all.body);
-    let page = parsed(&all);
-    assert!(page.get("next_cursor").is_some(), "{}", all.body);
+    let missing = call(&admin, &op, "GET", "/plugins", &[], b"");
+    assert_eq!(missing.status, 400, "{}", missing.body);
+
+    let hooks = call(&admin, &op, "GET", "/plugins?type=hooks", &[], b"");
+    assert_eq!(hooks.status, 200, "{}", hooks.body);
+    let page = parsed(&hooks);
+    assert!(page.get("next_cursor").is_some(), "{}", hooks.body);
     let items: Vec<&Value> = page["items"].as_array().expect("items").iter().collect();
-    assert_eq!(items.len(), 2, "{}", all.body);
-    for item in &items {
-        has_all(
-            item,
-            &["name", "type", "loader", "active", "target", "has_schema"],
-            &all.body,
-        );
-    }
+    assert_eq!(items.len(), 1, "{}", hooks.body);
+    has_all(
+        items[0],
+        &["name", "type", "loader", "active", "target", "has_schema"],
+        &hooks.body,
+    );
     assert_eq!(items[0]["type"].as_str(), Some("hook"));
     assert_eq!(items[0]["loader"].as_str(), Some("plugin"));
     assert_eq!(items[0]["target"].as_str(), Some("hook-a"));
     assert_eq!(items[0]["has_schema"].as_bool(), Some(false));
 
     let stores = call(&admin, &op, "GET", "/plugins?type=store", &[], b"");
+    assert_eq!(stores.status, 200, "{}", stores.body);
     let page = parsed(&stores);
     let items: Vec<&Value> = page["items"].as_array().expect("items").iter().collect();
     assert_eq!(items.len(), 1, "{}", stores.body);
@@ -313,7 +358,14 @@ fn a_hook_reads_with_the_config_etag_and_states_its_status_view() {
 
 #[test]
 fn a_hook_write_answers_the_hook_view() {
-    let admin = admin(HOOKS);
+    let config = crate::tests::WriteConfig::new("");
+    let settled = busbar_config::load::read(&config.source).expect("settled hook fixture");
+    let node = Arc::new(
+        Node::default()
+            .signing(busbar_engine::tokens::Signer::of_secret(&[7; 32]).expect("a signer")),
+    );
+    let admin = Admin::new(node, Chain(vec![Link::Keys]), &settled, "1.6.0", false)
+        .rebuilding(|_| Ok((Vec::new(), Chain(vec![Link::Keys]), Chain(vec![Link::Keys]))));
     let op = who("op", "full", None);
     let view_of = |answer: &Answer| {
         let view = parsed(answer);
@@ -326,8 +378,11 @@ fn a_hook_write_answers_the_hook_view() {
     };
     let posted = br#"{"name":"h","config":{"module":"m","settings":{"a":1}}}"#;
     let created = call(&admin, &op, "POST", "/hooks", &[], posted);
-    assert_eq!(created.status, 201, "{}", created.body);
+    assert_eq!(created.status, 201, "{created:?}");
     view_of(&created);
+    let upserted = call(&admin, &op, "POST", "/hooks", &[], posted);
+    assert_eq!(upserted.status, 200, "{}", upserted.body);
+    view_of(&upserted);
     let put = call(
         &admin,
         &op,
@@ -344,7 +399,7 @@ fn a_hook_write_answers_the_hook_view() {
         "PATCH",
         "/hooks/h/settings",
         &[],
-        br#"{"a":1}"#,
+        br#"{"edit":{"set":{"a":1}}}"#,
     );
     assert_eq!(patched.status, 200, "{}", patched.body);
     view_of(&patched);
@@ -352,7 +407,9 @@ fn a_hook_write_answers_the_hook_view() {
 
 #[test]
 fn a_hook_attachment_is_put_and_deleted_through_its_routes() {
-    let admin = admin(HOOKS);
+    let config = crate::tests::WriteConfig::new(HOOKS);
+    let admin = admin(&config.source)
+        .rebuilding(|_| Ok((Vec::new(), Chain(vec![Link::Keys]), Chain(vec![Link::Keys]))));
     let op = who("op", "full", None);
     let last = br#"{"position":"last"}"#;
     let put = call(&admin, &op, "PUT", "/hooks/h/attachments/pools", &[], last);
@@ -430,7 +487,16 @@ fn a_key_takes_allow_caller_credential_on_mint_and_patch() {
 
 #[test]
 fn an_operation_reads_by_its_idempotency_key_and_config_writes_honor_it() {
-    let admin = admin("");
+    let (store, _held) = crate::issuer::shared_tests::fixture::store("parity-op-idemp");
+    let settled =
+        busbar_config::load::read("config_version: 1\nproviders: {}\nauth: {chain: [anonymous]}\n")
+            .expect("settled");
+    let node = Arc::new(
+        Node::default()
+            .storing(Some(Arc::clone(&store)))
+            .signing(busbar_engine::tokens::Signer::of_secret(&[7; 32]).expect("signer")),
+    );
+    let admin = Admin::new(node, Chain(vec![Link::Keys]), &settled, "1.6.0", false);
     let op = who("op-ops", "full", None);
     let key = [("Idempotency-Key", "parity-op-1")];
     let first = call(&admin, &op, "DELETE", "/overlay/groups", &key, b"");
@@ -529,7 +595,10 @@ fn the_config_tree_and_the_release_and_plugin_verbs_are_served() {
 
 #[test]
 fn a_settings_put_keeps_a_section_stated_null() {
-    let admin = admin("security:\n  blocked_metadata_hosts: [a.example]\n");
+    let config =
+        crate::tests::WriteConfig::new("security:\n  blocked_metadata_hosts: [a.example]\n");
+    let admin = admin(&config.source)
+        .rebuilding(|_| Ok((Vec::new(), Chain(vec![Link::Keys]), Chain(vec![Link::Keys]))));
     let put = call(
         &admin,
         &who("op", "full", None),

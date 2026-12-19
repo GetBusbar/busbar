@@ -258,6 +258,7 @@ pub struct Settled {
     pub admin_listen: Option<String>,
     /// The provider catalog file read.
     pub providers_path: PathBuf,
+    pub providers_source: Source,
     /// The provider library, in catalog order.
     pub providers: Vec<Provider>,
     /// The `${VAR}` names the config text interpolates that are unset here (`--validate` notes them; boot
@@ -336,6 +337,8 @@ impl Settled {
         pub fn max_inbound(&self) -> Option<usize> { usize::try_from(self.document().at_u64("limits", "max_inbound_concurrent")?).ok() }
         /// `limits.request_body_max_bytes`: the data listener's request body size cap, when stated.
         pub fn max_request_body(&self) -> Option<usize> { usize::try_from(self.document().at_u64("limits", "request_body_max_bytes")?).ok() }
+        /// Judges `groups.*.limits` member-set scopes and their legacy alias against `known_sets` (`H15`/`M26`).
+        pub fn judge_group_sets(&self, known_sets: &[&str]) -> Vec<String> { let mut out = Vec::new(); crate::money::judge_group_sets(&self.document(), known_sets, &mut out); out }
     }
 
     /// Top-level `public_url` (trimmed, trailing slash stripped), when configured.
@@ -452,7 +455,32 @@ pub fn load_as(
     settle(&doc, text, unset, &catalog, catalog_path)
 }
 
+impl_one! {
+    /// Like [`load_as`], also returning the canonical interpolated provider catalog text (M6/H3).
+    pub fn load_as_with_catalog(path: &Path, providers: Option<&str>, _config_only: bool) -> Result<(Settled, String), Refusal> { let raw = read_file(path)?; let (text, unset) = interpolate(&raw)?; let doc = document(&text)?; if doc.get("config_version").is_none() { let p = path.display(); return Err(Refusal::new(BOOT_FATAL, format!("CONFIG: {p} is an unstamped 1.5.x config (missing `config_version: 1`); run `busbar-migrate {p}` first"))); } let (catalog, catalog_path) = resolve_catalog(path, &doc, providers)?; let settled = settle(&doc, text, unset, &catalog, catalog_path)?; let prov = settled.providers_source.0.clone(); Ok((settled, prov)) }
+    /// Whether top-level section `key` is structurally equal in YAML/JSON documents `a` and `b`.
+    pub fn same_section(a: &str, b: &str, key: &str) -> bool { let get = |s: &str| document(s).ok().and_then(|d| d.get(key).cloned()).unwrap_or(Value::Null); yaml::same_tree(&get(a), &get(b)) }
+    /// Whether YAML/JSON documents `a` and `b` are structurally equal across all sections (`H22`).
+    pub fn same_tree(a: &str, b: &str) -> bool { match (document(a), document(b)) { (Ok(va), Ok(vb)) => yaml::same_tree(&va, &vb), _ => false } }
+}
+
 /// Settles an in-memory planned 1.5.5 -> 1.6.0 config document for `path` without writing to disk.
+/// Removes removed 1.5.5 `notes:` fields from catalog entries (`true` when any changed).
+pub fn strip_legacy_catalog_notes(catalog: &mut Value) -> bool {
+    let Value::Map(entries) = catalog else {
+        return false;
+    };
+    let mut changed = false;
+    for (_, v) in entries.iter_mut() {
+        if let Value::Map(fields) = v {
+            if fields.remove_key("notes").is_some() {
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 pub fn load_planned(
     path: &Path,
     text: String,
@@ -461,7 +489,14 @@ pub fn load_planned(
     read: String,
 ) -> Result<Settled, Refusal> {
     let doc = document(&text)?;
-    let (catalog, catalog_path) = resolve_catalog(path, &doc, None)?;
+    let (mut catalog, catalog_path) = resolve_catalog(path, &doc, None)?;
+    if let Ok(mut cat_doc) = yaml::from_str::<Value>(&catalog) {
+        if strip_legacy_catalog_notes(&mut cat_doc) {
+            if let Ok(cleaned) = yaml::to_string(&cat_doc) {
+                catalog = cleaned;
+            }
+        }
+    }
     let mut settled = settle(&doc, text, unset, &catalog, catalog_path)?;
     settled.migration.append(&mut report);
     settled.read = Source(read);
@@ -562,7 +597,8 @@ fn settle(
     catalog: &str,
     providers_path: PathBuf,
 ) -> Result<Settled, Refusal> {
-    let (catalog, catalog_unset) = interpolate(catalog)?;
+    let (catalog_text, catalog_unset) = interpolate(catalog)?;
+    let providers_source = Source(catalog_text.clone());
     for name in catalog_unset {
         if !unset.iter().any(|u| u == &name) {
             unset.push(name);
@@ -575,10 +611,10 @@ fn settle(
             .map(|a| Some(a.to_owned()))
             .ok_or_else(|| refuse(format!("`{key}` is an address such as \"127.0.0.1:8080\""))),
     };
-    let catalog: Value = if catalog.trim().is_empty() {
+    let catalog: Value = if catalog_text.trim().is_empty() {
         Value::Map(Vec::new())
     } else {
-        yaml::from_str(&catalog)
+        yaml::from_str(&catalog_text)
             .map_err(|e| Refusal::new(BOOT_FATAL, format!("{}: {e}", providers_path.display())))?
     };
     let (providers, provider_refusals) = library(doc.get("providers"), &catalog)?;
@@ -599,6 +635,7 @@ fn settle(
         listen: address("listen")?.unwrap_or_else(|| DEFAULT_LISTEN.to_owned()),
         admin_listen,
         providers_path,
+        providers_source,
         providers,
         unset,
         refusals: judged.refusals,
@@ -1086,5 +1123,46 @@ mod tests {
             custom.request_body_read_timeout(),
             std::time::Duration::from_secs(12)
         );
+    }
+
+    #[test]
+    fn load_planned_normalizes_legacy_catalog_notes() {
+        let dir = std::env::temp_dir().join(format!(
+            "busbar-config-planned-notes-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let cfg = dir.join("config.yaml");
+        let cat = dir.join("providers.yaml");
+        std::fs::write(
+            &cat,
+            "openai:\n  protocol: openai\n  base_url: https://api.openai.com/v1\n  notes: legacy-note\n",
+        )
+        .expect("write cat");
+        let cfg_text = "config_version: 1\nproviders:\n  openai:\n    api_key: {env: OPENAI_KEY}\n";
+        let settled = load_planned(
+            &cfg,
+            cfg_text.to_owned(),
+            Vec::new(),
+            Vec::new(),
+            cfg_text.to_owned(),
+        )
+        .expect("planned config settles");
+        let cleaned = "openai:\n  protocol: openai\n  base_url: https://api.openai.com/v1\n";
+        let eff = read_with(
+            &settled.source.0,
+            cleaned,
+            dir.join("providers.busbar-1.6.yaml"),
+        )
+        .expect("cleaned catalog settles");
+        assert_eq!(eff.providers, settled.providers);
+        assert!(
+            !settled
+                .providers
+                .iter()
+                .any(|p| p.extra.contains_key("notes")),
+            "legacy notes must be stripped during planning"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

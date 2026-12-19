@@ -8,8 +8,8 @@
 /// Emits each method as written, one line each (plain accessors and builders kept on one line); busbar-admin uses it too.
 #[macro_export]
 macro_rules! impl_one {
-    ($($(#[$m:meta])* $vis:vis fn $f:ident($($args:tt)*) $(-> $r:ty)? $body:block)*) => {
-        $($(#[$m])* $vis fn $f($($args)*) $(-> $r)? $body)*
+    ($($tt:tt)*) => {
+        $($tt)*
     };
 }
 
@@ -26,7 +26,7 @@ pub mod directory;
 mod envelope;
 mod exchange;
 pub mod export;
-mod frozen_customer_text;
+use busbar_config::frozen_customer_text;
 pub mod grants;
 pub mod hooks;
 pub mod journal;

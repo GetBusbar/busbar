@@ -16,6 +16,7 @@ use busbar_plugin_sdk::plane::{
     FK_CORE_SERVED, ROUTE_UPGRADE,
 };
 use busbar_plugin_sdk::records::Records;
+use busbar_plugin_sdk::yaml::ValueExt as _;
 
 use crate::{hex, quote, Answer};
 
@@ -23,10 +24,10 @@ use crate::{hex, quote, Answer};
 /// FK_CORE_SERVED or FK_CORE_NAMED: name and source), in declared order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PlaneKind {
-    kind: String,
-    term: String,
-    plugin: String,
-    version: String,
+    pub(crate) kind: String,
+    pub(crate) term: String,
+    pub(crate) plugin: String,
+    pub(crate) version: String,
     attributes: Vec<(String, &'static str)>,
     things: Vec<String>,
 }
@@ -40,25 +41,9 @@ const METHODS: [(u32, &str); 5] = [
     (1 << 5, "DELETE"),
 ];
 
-/// rc1's `plane_kind`: the key folded to the kind grammar (lower-case alphanumerics and `_`, at most 32, a letter
-/// first).
+/// Shared canonical plane kind identifier (busbar-engine::audit::plane_kind).
 fn kind_of(key: &str) -> String {
-    let mut id: String = key
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '_'
-            }
-        })
-        .take(32)
-        .collect();
-    if !id.starts_with(|c: char| c.is_ascii_lowercase()) {
-        id.insert(0, 'p');
-        id.truncate(32);
-    }
-    id
+    busbar_engine::audit::plane_kind(key)
 }
 
 /// The plane kinds of the linked `images`, in table order.
@@ -113,10 +98,10 @@ fn record_attributes(attributes: &[(String, &'static str)], out: &mut String) {
     out.push_str(r#"},"additionalProperties":false}"#);
 }
 
-/// A quoted strong entity tag of `text`: the first 32 hex digits of its SHA-256.
-fn etag(text: &str) -> String {
-    let digest = hex(&busbar_crypto::sha256(text.as_bytes()));
-    quote(&format!("\"{}\"", digest.get(..32).unwrap_or_default()))
+// A quoted strong entity tag of `text`: the first 32 hex digits of its SHA-256.
+busbar_engine::impl_one! {
+    fn etag(text: &str) -> String { quote(&format!("\"{}\"", hex(&busbar_crypto::sha256(text.as_bytes())).get(..32).unwrap_or_default())) }
+    pub(crate) fn instance_rev(plane: &PlaneKind, des: &busbar_plugin_sdk::yaml::Value) -> String { let id = busbar_engine::audit::instance_of(&plane.term); let cfg = des.get(&plane.term).map(crate::control::to_json).unwrap_or_default(); hex(&busbar_crypto::sha256(format!("{}\n{id}\n{}\n{}\n{cfg}", plane.kind, plane.plugin, plane.version).as_bytes())).get(..32).unwrap_or_default().to_owned() }
 }
 
 /// The opened serving of `plane` in the generation in force.
@@ -124,32 +109,9 @@ fn opened<'s>(plane: &PlaneKind, servings: &'s [Serving]) -> Option<&'s Serving>
     servings.iter().find(|s| s.snapshot.term == plane.term)
 }
 
-/// `GET /kinds[?category=plane]`: one row per linked plane kind. Another category lists no plane.
-pub(crate) fn list(planes: &[PlaneKind], servings: &[Serving], query: &str) -> Answer {
-    let category = crate::query_param(query, "category");
-    let mut rows = Vec::new();
-    for plane in planes
-        .iter()
-        .filter(|_| category.is_none_or(|c| c == "plane"))
-    {
-        let count = usize::from(opened(plane, servings).is_some());
-        let mut row = String::with_capacity(512);
-        let _ = write!(
-            row,
-            r#"{{"kind":{kind},"category":"plane","plane":{key},"root_term":{term},"grant_field":{grant},"served":{served},"display":{{"label":{kind},"plural":{kind},"description":{kind}}},"instance_count":{count},"views":[],"record_attributes":"#,
-            kind = quote(&plane.kind),
-            key = quote(busbar_engine::audit::instance_of(&plane.term)),
-            term = quote(&plane.term),
-            grant = quote(&format!("allowed_{}", plane.term)),
-            served = count > 0,
-        );
-        record_attributes(&plane.attributes, &mut row);
-        row.push_str(r#","descriptors_uniform":true"#);
-        let tag = etag(&row);
-        let _ = write!(row, r#","etag":{tag}}}"#);
-        rows.push(row);
-    }
-    Answer::page(&rows)
+busbar_engine::impl_one! {
+    /// `GET /kinds[?category=...]`: one row per registered kind across all documented categories, keyset-paginated and bound to `category`.
+    pub(crate) fn list(planes: &[PlaneKind], servings: &[Serving], instances: &[crate::Instance], counts: (usize, usize, usize, usize), query: &str) -> Answer { let category = crate::query_param(query, "category"); if let Some(c) = category { if !matches!(c, "plane" | "auth" | "store" | "secret" | "export" | "hook" | "transport" | "core") { return Answer::bad("invalid_query_value", format!("unknown category `{c}`")); } } let ftag = category.map_or_else(|| "none".to_owned(), |c| format!("some:{c}")); let fhash = hex(&busbar_crypto::sha256(ftag.as_bytes())[..8]); let prefix = format!("k1.kinds.{fhash}.."); let (limit, cursor) = match crate::parse_page_query(query, &prefix, 200, &["category"]) { Ok(v) => v, Err(e) => return e }; let mut rows: Vec<(String, String)> = Vec::new(); if category.is_none_or(|c| c == "plane") { for plane in planes { let count = usize::from(opened(plane, servings).is_some()); let mut row = String::with_capacity(512); let _ = write!(row, r#"{{"kind":{kind},"category":"plane","plane":{key},"root_term":{term},"grant_field":{grant},"served":{served},"display":{{"label":{kind},"plural":{kind},"description":{kind}}},"instance_count":{count},"views":[],"record_attributes":"#, kind = quote(&plane.kind), key = quote(busbar_engine::audit::instance_of(&plane.term)), term = quote(&plane.term), grant = quote(&format!("allowed_{}", plane.term)), served = count > 0); record_attributes(&plane.attributes, &mut row); row.push_str(r#","descriptors_uniform":true"#); let tag = etag(&row); let _ = write!(row, r#","etag":{tag}}}"#); rows.push((plane.kind.clone(), row)); } } let (auth_n, hook_n, export_n, secret_n) = counts; let store_n = instances.iter().filter(|i| i.kind == "store").count(); let tr_n = instances.iter().filter(|i| i.kind == "transport").count(); for (cat, cnt) in [("core", 2usize), ("auth", auth_n), ("hook", hook_n), ("store", store_n), ("transport", tr_n), ("export", export_n), ("secret", secret_n)] { if cnt > 0 && category.is_none_or(|c| c == cat) { let mut row = format!(r#"{{"kind":{k},"category":{k},"served":true,"display":{{"label":{k},"plural":{k},"description":{k}}},"instance_count":{cnt},"views":[],"descriptors_uniform":true"#, k = quote(cat)); let tag = etag(&row); let _ = write!(row, r#","etag":{tag}}}"#); rows.push((cat.to_owned(), row)); } } rows.sort_by(|a, b| a.0.cmp(&b.0)); let matched: Vec<(String, String)> = rows.into_iter().filter(|(k, _)| cursor.as_deref().is_none_or(|a| k.as_str() > a)).take(limit.saturating_add(1)).collect(); crate::finish_keyset_page(matched, limit, &prefix, |(k, _)| k.clone(), |(_, r)| r.clone()) }
 }
 
 /// The instance row of `plane` (its id is its instance key).
@@ -194,8 +156,10 @@ fn route_row(route: &Route, out: &mut String) {
 pub(crate) fn instances(
     planes: &[PlaneKind],
     servings: &[Serving],
+    desired_doc: &busbar_plugin_sdk::yaml::Value,
     method: &str,
     route: &str,
+    query: &str,
 ) -> Option<Answer> {
     if !matches!(method, "GET" | "HEAD") {
         return None;
@@ -206,14 +170,31 @@ pub(crate) fn instances(
     let serving = opened(plane, servings);
     let id = busbar_engine::audit::instance_of(&plane.term);
     if rest.is_empty() {
-        let mut row = String::from("{");
-        if serving.is_some() {
-            instance_row(plane, &mut row);
-            let tag = etag(&row);
-            let _ = write!(row, r#","etag":{tag}}}"#);
-        }
-        let items: Vec<String> = serving.is_some().then_some(row).into_iter().collect();
-        return Some(Answer::page(&items));
+        let prefix = format!("k1.instances.{kind}..");
+        let (limit, cursor) = match crate::parse_page_query(query, &prefix, 200, &[]) {
+            Ok(v) => v,
+            Err(e) => return Some(e),
+        };
+        let page: Vec<&str> = serving
+            .is_some()
+            .then_some(id)
+            .filter(|i| cursor.as_deref().is_none_or(|a| *i > a))
+            .into_iter()
+            .take(limit.saturating_add(1))
+            .collect();
+        return Some(crate::finish_keyset_page(
+            page,
+            limit,
+            &prefix,
+            |i| (*i).to_owned(),
+            |_| {
+                let mut row = String::from("{");
+                instance_row(plane, &mut row);
+                let tag = quote(&format!("\"{}\"", instance_rev(plane, desired_doc)));
+                let _ = write!(row, r#","etag":{tag}}}"#);
+                row
+            },
+        ));
     }
     let Some(serving) = serving.filter(|_| rest.strip_prefix('/') == Some(id)) else {
         return Some(Answer::unknown(format!(

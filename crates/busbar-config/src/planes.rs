@@ -58,6 +58,8 @@ pub struct Entry {
     pub command: Option<StdioCommand>,
     /// Its lifetime request budget (`max_requests`; negative: unlimited).
     pub max_requests: Option<i64>,
+    /// Per-member concurrency cap (`max_concurrent`), when stated.
+    pub max_concurrent: Option<u64>,
     /// A registration's own `tls:` block (`trust`, `pin_spki`), on top of the outbound store.
     pub tls: Option<busbar_host::tls::Trust>,
     /// A registration's inline `auth: { bearer: <secret> }` credential, when stated.
@@ -862,6 +864,7 @@ impl Settled {
             url: text("url").or_else(|| text("base_url")),
             command,
             max_requests: entry.get("max_requests").and_then(Value::as_i64),
+            max_concurrent: entry.get("max_concurrent").and_then(Value::as_u64),
             tls: crate::outbound::provider(name, entry).ok().flatten(),
             bearer,
             bearer_cache_max_s,
@@ -1467,6 +1470,12 @@ impl Settled {
                 ));
             }
         }
+        let resolved_sets: Vec<String> = planes
+            .iter()
+            .flat_map(|p| self.walks(p).sets.into_iter().map(|(s, _)| s))
+            .collect();
+        let set_refs: Vec<&str> = resolved_sets.iter().map(String::as_str).collect();
+        crate::money::judge_group_sets(&doc, &set_refs, &mut out);
         out.append(&mut lines);
         trust(&doc, planes, &mut out);
         out
