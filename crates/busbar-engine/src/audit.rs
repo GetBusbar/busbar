@@ -3354,8 +3354,8 @@ mod tests {
         assert_eq!(book2.entries.len(), 2, "retried consistent scan must see both entries");
         assert!(book2.entries.iter().all(|e| !e.voided), "neither opening nor change entry may be voided");
         let change_ver = format!("{}{}", prices::VERSION_PREFIX, prices::id(&back_key));
-        let card = book2.sheet(&change_ver, u64::MAX, "pools").expect("recovered change entry must price");
-        assert_eq!(card.lane("m"), Some(&[("input".to_owned(), 2_000_000u128)][..]));
+        let card = book2.sheet(&change_ver, u64::MAX, instance_of("pools")).expect("recovered change entry must price");
+        assert_eq!(card.lane("m"), Some(&[("input".to_owned(), 2_000u128)][..]));
         // Verify unchanged-generation cache reuse (M25).
         let book3 = crate::journal::fixture::run(async {
             prices::read_cached(&store, Some(&book2)).await.expect("cached reuse")

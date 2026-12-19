@@ -1136,7 +1136,7 @@ pub fn open_with(
     Ok(Some(core))
 }
 
-fn run_sync<T, F, Fut>(store: &Arc<CoreStore>, f: F) -> Result<T, String>
+pub fn run_sync<T, F, Fut>(store: &Arc<CoreStore>, f: F) -> Result<T, String>
 where
     T: Send + 'static,
     F: FnOnce(Arc<CoreStore>) -> Fut + Send + 'static,
