@@ -37,7 +37,7 @@ fn admin(source: &str) -> Admin {
         key_write_lock: std::sync::Mutex::new(()),
         publish_lock: std::sync::Mutex::new(()),
         boot_chain: RwLock::new(chain),
-        boot_source: RwLock::new(source.to_owned()),
+        boot_source: RwLock::new(String::new()),
         boot_providers: RwLock::new(String::new()),
         desired_source: RwLock::new(source.to_owned()),
         live_providers: RwLock::new(String::new()),
@@ -95,6 +95,9 @@ fn admin(source: &str) -> Admin {
         boot_reg: std::sync::Mutex::new((None, None)),
         doc_stages: RwLock::new(Vec::new()),
         prov_stages: RwLock::new(Vec::new()),
+        typed_overrides: RwLock::new(yaml::Value::Map(Vec::new())),
+        overlay_base_digest: RwLock::new(String::new()),
+        persisted_overlay_raw: RwLock::new(None),
         exports: None,
         retired_header: None,
     }
@@ -358,7 +361,7 @@ fn a_hook_write_answers_the_hook_view() {
         "PATCH",
         "/hooks/h/settings",
         &[],
-        br#"{"a":1}"#,
+        br#"{"edit":{"set":{"a":1}}}"#,
     );
     assert_eq!(patched.status, 200, "{}", patched.body);
     view_of(&patched);
