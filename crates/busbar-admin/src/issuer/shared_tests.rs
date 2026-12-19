@@ -1290,10 +1290,13 @@ fn durable_groups_and_generation_survive_restart() {
         gen_after > gen_before,
         "generation must advance monotonically across restart (before={gen_before}, after={gen_after})",
     );
-    let (fst, fetched) = call(&admin2, &rt, "GET", "/api/v1/admin/groups/team-persist", b"");
-    assert_eq!(
-        fst, 200,
-        "persisted group must survive restart: {fetched}"
+    let (fst, fetched) = call(
+        &admin2,
+        &rt,
+        "GET",
+        "/api/v1/admin/groups/team-persist",
+        b"",
     );
+    assert_eq!(fst, 200, "persisted group must survive restart: {fetched}");
     assert!(fetched.contains(r#""amount":500"#), "{fetched}");
 }
