@@ -690,7 +690,7 @@ pub fn check_ready(
     admit_ready(p, 0, admitted, floors, true).map(|(_, mans)| mans)
 }
 
-crate::impl_one! {
+impl_one! {
     fn admit_ready(p: &Plugins, start_slot: u32, admitted: &[Image], floors: &LoadFloors, dry_run: bool) -> Result<(Vec<Image>, Vec<Manifest>), busbar_errors::Refusal> {
         if !p.enabled { return Ok((Vec::new(), Vec::new())); }
         let fail = |why: String| busbar_errors::Refusal::new(crate::image::PLUGIN_REFUSED, why);

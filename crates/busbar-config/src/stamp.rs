@@ -162,7 +162,7 @@ fn lock(config: &Path) -> Result<File, Refusal> {
     }
 }
 
-crate::impl_one! {
+impl_one! {
     fn keep_template_slots(existing: &Value, settled: &mut Value) { let (Some(old_map), Some(new_map)) = (existing.as_mapping(), settled.as_mapping_mut()) else { return; }; for (k, new_val) in new_map.iter_mut() { let Some((_, old_val)) = old_map.iter().find(|(ok, _)| ok == k) else { continue; }; if old_val.as_str().is_some_and(|t| t.contains("${")) { *new_val = old_val.clone(); continue; } keep_template_slots(old_val, new_val); } }
     /// Writes a store plugin's settled/migrated settings bag (`tag::CONFIG`) back to `config_path` under the config directory lock, preserving permissions and `${VAR}` slots.
     pub fn write_back_store_settings(config_path: &Path, settled_json: &[u8], expected_settled_source: Option<&str>) -> Result<Option<String>, Refusal> {

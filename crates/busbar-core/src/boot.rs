@@ -537,7 +537,7 @@ pub(crate) fn validate(built_in: &[Linked], argv: &Argv, hooks: crate::Migration
     }
 }
 
-crate::impl_one! {
+impl_one! {
 /// Runs every side-effect-free subsystem check shared by `busbar --check` and `POST /config/validate` (`M26`).
 fn check_subsystems(images: &[Image], planes: &[(&Image, busbar_config::Plane)], settled: &busbar_config::Settled) -> (Vec<String>, Vec<String>) {
     let (mut refusals, mut reach, mut transports) = (Vec::new(), Vec::new(), Vec::<&str>::new());
@@ -845,7 +845,7 @@ fn boot(
     )
 }
 
-crate::impl_one! {
+impl_one! {
 fn boot_with(
     built_in: &[Linked],
     build: crate::Build,
@@ -1484,7 +1484,7 @@ where
     parse_deployment_id(&raw)
 }
 
-crate::impl_one! {
+impl_one! {
 /// Publishes the process-wide 16-byte deployment identity into the plugin host vtable once at boot.
 /// When `persist` is `false` (Store transition boot), defers creating a new ID in Store until `commit_store_transition` (`H10`).
 fn publish_deployment_id(store: Option<&Arc<busbar_engine::store::CoreStore>>, persist: bool) -> Result<Option<[u8; 16]>, Refusal> {
