@@ -2383,7 +2383,7 @@ async fn walk_members<R: Respond>(
                 continue;
             }
             let target = (attempt_no, if sight { p::TGT_SIGHT } else { 0 });
-            serving.enter_lane(at);
+            let attempt_started = Instant::now(); serving.enter_lane(at);
             let answered = Cell::new(client.began);
             let meta = AttemptMeta {
                 answered: &answered,
@@ -2407,7 +2407,7 @@ async fn walk_members<R: Respond>(
                 Walk::Member(_) => attempt.await,
                 Walk::Set(_) => before_head(left(), &answered, attempt).await,
             };
-            client.standing = standing;
+            client.standing = standing; serving.record_lane_latency(at, u64::try_from(attempt_started.elapsed().as_micros()).unwrap_or(u64::MAX));
             match outcome {
                 Ok(Tried::Truncated) if client.unit.end != End::CallerGone => {
                     serving.leave_lane_with(at, false, breaker);
