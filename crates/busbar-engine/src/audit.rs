@@ -3109,4 +3109,86 @@ mod tests {
         assert!(page.contains(&format!(r#""rate_card_version":"{e1_hex}""#)), "{page}");
         assert!(page.contains(r#""spend_micros":10000"#), "{page}");
     }
+
+    #[test]
+    fn records_filters_by_time_range_provider_reason_and_unit_and_defaults_to_200() {
+        let ledger = Ledger::new(Vec::new(), Vec::new());
+        let mut u1 = Unit {
+            instance: "llm".into(),
+            provider: Some("openai".into()),
+            arrived_ms: 1_000,
+            request_id: 11,
+            end: End::Refused("rate_limited"),
+            ..Unit::default()
+        };
+        u1.member = Some("m1".into());
+        let u2 = Unit {
+            instance: "llm".into(),
+            provider: Some("anthropic".into()),
+            arrived_ms: 2_000,
+            request_id: 22,
+            end: End::Completed,
+            ..Unit::default()
+        };
+        ledger.seal(u1);
+        ledger.seal(u2);
+
+        let by_prov = ledger.records("provider=openai").expect("provider");
+        assert!(by_prov.contains(r#""provider":"openai""#), "{by_prov}");
+        assert!(!by_prov.contains(r#""provider":"anthropic""#), "{by_prov}");
+
+        let by_time = ledger.records("from_ms=1500&to_ms=2500").expect("time");
+        assert!(by_time.contains(r#""provider":"anthropic""#), "{by_time}");
+        assert!(!by_time.contains(r#""provider":"openai""#), "{by_time}");
+
+        let by_reason = ledger.records("reason=rate_limited").expect("reason");
+        assert!(by_reason.contains(r#""provider":"openai""#), "{by_reason}");
+        assert!(!by_reason.contains(r#""provider":"anthropic""#), "{by_reason}");
+
+        let unit_id = format!("node_{:016x}.{:032x}.11", ledger.node, ledger.boot_nonce);
+        let by_unit = ledger.records(&format!("unit={unit_id}")).expect("unit");
+        assert!(by_unit.contains(&unit_id), "{by_unit}");
+        assert!(!by_unit.contains(r#""provider":"anthropic""#), "{by_unit}");
+
+        let ledger2 = Ledger::new(Vec::new(), Vec::new());
+        for i in 1..=205 {
+            ledger2.seal(Unit {
+                instance: "llm".into(),
+                arrived_ms: i,
+                request_id: i,
+                ..Unit::default()
+            });
+        }
+        let default_page = ledger2.records("").expect("default 200");
+        assert_eq!(
+            default_page.matches(r#""schema":""#).count(),
+            200,
+            "default /records limit must be 200"
+        );
+    }
+
+    #[test]
+    fn drain_intake_requeues_plane_audit_rows_on_store_failure() {
+        let (store, held) = crate::journal::fixture::store("m16-plane-requeue");
+        let ledger = Ledger::new(Vec::new(), Vec::new());
+        ledger.attach_journal_store(store).expect("attach");
+        ledger.notary_live.store(true, Ordering::Release);
+        ledger.seal(Unit {
+            instance: "plane-a".into(),
+            status: 200,
+            arrived_ms: now_ms(),
+            plane_audits: vec![(
+                busbar_plugin_sdk::plane::AUDIT_DEGRADED,
+                "plane.degraded".into(),
+                "plane-a".into(),
+            )],
+            ..Unit::default()
+        });
+        lock(&held).lose = 4;
+        crate::journal::fixture::run(ledger.drain_intake());
+        assert!(
+            !lock(&ledger.plane_rows).is_empty(),
+            "failed store append must re-queue plane_rows instead of discarding them"
+        );
+    }
 }
