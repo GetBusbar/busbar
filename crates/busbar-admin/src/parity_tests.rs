@@ -38,6 +38,7 @@ fn admin(source: &str) -> Admin {
         publish_lock: std::sync::Mutex::new(()),
         boot_chain: RwLock::new(chain),
         boot_source: RwLock::new(source.to_owned()),
+        boot_providers: RwLock::new(String::new()),
         desired_source: RwLock::new(source.to_owned()),
         live_providers: RwLock::new(String::new()),
         verifiers: RwLock::new(Vec::new()),
