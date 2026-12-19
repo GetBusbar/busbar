@@ -1342,10 +1342,10 @@ impl Keys {
     }
 
     fn mutate_with<R>(&self, audit: Option<(&crate::audit::Ledger, &str, &str, &str)>, apply: impl FnMut(&mut Vec<Key>, &mut Vec<(String, u64)>, &mut Vec<Issued>) -> Result<(R, bool), String>) -> Result<R, String> {
-        self.mutate_guarded(audit, None, apply)
+        self.mutate_guarded(audit.map(|(l, a, r, p)| (l, a, r, p, None)), None, apply)
     }
 
-    fn mutate_guarded<R>(&self, audit: Option<(&crate::audit::Ledger, &str, &str, &str)>, extra_guard: Option<st::HostCasGuard<'_>>, mut apply: impl FnMut(&mut Vec<Key>, &mut Vec<(String, u64)>, &mut Vec<Issued>) -> Result<(R, bool), String>) -> Result<R, String> {
+    fn mutate_guarded<R>(&self, audit: Option<(&crate::audit::Ledger, &str, &str, &str, Option<u64>)>, extra_guard: Option<st::HostCasGuard<'_>>, mut apply: impl FnMut(&mut Vec<Key>, &mut Vec<(String, u64)>, &mut Vec<Issued>) -> Result<(R, bool), String>) -> Result<R, String> {
         let snap = || {
             (
                 locked(&self.rows).clone(),
@@ -1359,8 +1359,8 @@ impl Keys {
             let (mut rows, mut rev, mut iss) = snap();
             let (out, changed) = apply(&mut rows, &mut rev, &mut iss)?;
             if changed {
-                if let Some((l, act, res, actor)) = audit {
-                    l.try_admin(act, res, "applied", actor)?;
+                if let Some((l, act, res, actor, cg)) = audit {
+                    l.try_admin_typed(&crate::audit::AdminRow { action: act, resource: res, outcome: "applied", actor, config_generation: cg, ..Default::default() })?;
                 }
                 self.commit_mem(rows, rev, iss, None);
             }
@@ -1402,7 +1402,7 @@ impl Keys {
             let next = encode_state(&rows, &rev, &iss, sealers.first())?;
             let mut staged = audit
                 .filter(|(l, ..)| l.journal_has_store())
-                .map(|(l, a, r, p)| l.prepare_audit(a, r, p))
+                .map(|(l, a, r, p, cg)| l.prepare_audit_with(a, r, p, cg))
                 .transpose()?;
             let mut batch = vec![(
                 "busbar.keys",
@@ -1501,8 +1501,8 @@ impl Keys {
             if applied {
                 if let Some(s) = staged.take() {
                     s.commit();
-                } else if let Some((l, act, res, actor)) = audit {
-                    let _ = l.try_admin(act, res, "applied", actor);
+                } else if let Some((l, act, res, actor, cg)) = audit {
+                    let _ = l.try_admin_typed(&crate::audit::AdminRow { action: act, resource: res, outcome: "applied", actor, config_generation: cg, ..Default::default() });
                 }
                 self.publish_mem(rows, rev, iss, &expected, next);
                 return Ok(out);
@@ -1648,9 +1648,9 @@ impl Keys {
 
     impl_one! {
         /// Mints a key (with optional core-issued credential `issue`) and optional atomic admin audit row.
-        pub fn mint_audited(&self, mint: Mint, issue: Option<(&str, &busbar_plugin_sdk::host_side::codec::auth::IssuedShape)>, audit: Option<KeyAudit<'_>>) -> Result<MintOutcome, String> { self.mint_audited_guarded(mint, issue, audit, None) }
-        /// [`Self::mint_audited`] with an additional read-only Store precondition (e.g. authoritative group generation).
-        pub fn mint_audited_guarded(&self, mint: Mint, issue: Option<(&str, &busbar_plugin_sdk::host_side::codec::auth::IssuedShape)>, audit: Option<KeyAudit<'_>>, guard: Option<st::HostCasGuard<'_>>) -> Result<MintOutcome, String> { let drawn = match issue { Some((kind, shape)) => { let mut public_id = shape.id_prefix.to_string(); public_id.push_str(&draw(&shape.id_alphabet, shape.id_len.saturating_sub(public_id.len()))?); Some((kind, public_id, draw(&shape.secret_alphabet, shape.secret_len)?)) } None => None }; let (key, token) = self.build_key(mint)?; let cred = drawn.as_ref().map(|(kind, public_id, secret)| Issued { key: key.id.clone(), kind: (*kind).to_owned(), public_id: public_id.clone(), secret: SecureVec(secret.clone().into_bytes()) }); let res = format!("key:{}", key.id); self.mutate_guarded(audit.map(|(l, a)| (l, "key.create", res.as_str(), a)), guard, |rows, _, issued| { rows.push(key.clone()); if let Some(c) = &cred { issued.push(c.clone()); } Ok(((), true)) })?; Ok((key, token, drawn.map(|(_, id, sec)| (id, sec)))) }
+        pub fn mint_audited(&self, mint: Mint, issue: Option<(&str, &busbar_plugin_sdk::host_side::codec::auth::IssuedShape)>, audit: Option<KeyAudit<'_>>) -> Result<MintOutcome, String> { self.mint_audited_guarded(mint, issue, audit, None, None) }
+        /// [`Self::mint_audited`] with an additional read-only Store precondition and optional provisioned config generation (M11).
+        pub fn mint_audited_guarded(&self, mint: Mint, issue: Option<(&str, &busbar_plugin_sdk::host_side::codec::auth::IssuedShape)>, audit: Option<KeyAudit<'_>>, guard: Option<st::HostCasGuard<'_>>, config_generation: Option<u64>) -> Result<MintOutcome, String> { let drawn = match issue { Some((kind, shape)) => { let mut public_id = shape.id_prefix.to_string(); public_id.push_str(&draw(&shape.id_alphabet, shape.id_len.saturating_sub(public_id.len()))?); Some((kind, public_id, draw(&shape.secret_alphabet, shape.secret_len)?)) } None => None }; let (key, token) = self.build_key(mint)?; let cred = drawn.as_ref().map(|(kind, public_id, secret)| Issued { key: key.id.clone(), kind: (*kind).to_owned(), public_id: public_id.clone(), secret: SecureVec(secret.clone().into_bytes()) }); let res = format!("key:{}", key.id); self.mutate_guarded(audit.map(|(l, a)| (l, "key.create", res.as_str(), a, config_generation)), guard, |rows, _, issued| { rows.push(key.clone()); if let Some(c) = &cred { issued.push(c.clone()); } Ok(((), true)) })?; Ok((key, token, drawn.map(|(_, id, sec)| (id, sec)))) }
     }
 
     /// [`Self::verify`], with what the token was verified at.

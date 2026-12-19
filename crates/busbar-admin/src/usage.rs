@@ -26,8 +26,8 @@ pub(crate) async fn route(node: &Node, route: &str, request: &Request) -> Option
         "/ledger/migration" => {
             return Some(Answer::new(200, r#"{"migrated":false,"marker":null}"#));
         }
-        "/ledger/reconciliation" => return Some(Answer::new(200, ledger.ledger_reconciliation())),
-        "/ledger/totals" => return Some(Answer::new(200, ledger.ledger_totals())),
+        "/ledger/reconciliation" => return Some(page_answer(ledger.try_ledger_reconciliation())),
+        "/ledger/totals" => return Some(page_answer(ledger.try_ledger_totals())),
         "/usage" => {
             let name_of = |id: &str| node.keys().get(id).filter(|k| k.deleted_at.is_none()).map(|k| k.name);
             let store = node.store().map(std::sync::Arc::as_ref);

@@ -152,7 +152,7 @@ pub(crate) fn route_query(
         let full = ("full", None);
         return match method {
             "GET" | "HEAD" => Some(list_page(keys, query)),
-            "POST" => Some(mint_issuing_audited(keys, groups, body, &[], full, audit)),
+            "POST" => Some(mint_issuing_audited(keys, groups, body, &[], full, audit, None)),
             _ => None,
         };
     }
@@ -199,7 +199,7 @@ fn mint_issuing(
     shapes: &[(String, IssuedShape)],
     caller: (&str, Option<&[String]>),
 ) -> Answer {
-    mint_issuing_audited(keys, groups, body, shapes, caller, None)
+    mint_issuing_audited(keys, groups, body, shapes, caller, None, None)
 }
 
 /// [`mint`], an `issue: [<kind>]` judged against the issued kinds the linked auth plugins declare (`shapes`): at most
@@ -211,6 +211,7 @@ pub(crate) fn mint_issuing_audited(
     shapes: &[(String, IssuedShape)],
     caller: (&str, Option<&[String]>),
     audit: Option<KeyAudit<'_>>,
+    provisioned_out: Option<&mut Option<(String, u64)>>,
 ) -> Answer {
     let (caller_scope, caller_verbs) = caller;
     if caller_scope != "full" {
@@ -323,6 +324,7 @@ pub(crate) fn mint_issuing_audited(
         },
     };
     let provision = pin.as_ref().is_some_and(|p| p.provisioned);
+    let provisioned_gen = pin.as_ref().and_then(|p| p.committed_gen);
     let asked = Mint {
         name: name.unwrap_or_default(),
         admin: scope,
@@ -334,11 +336,16 @@ pub(crate) fn mint_issuing_audited(
         exp,
     };
     let group_guard = pin.as_ref().and_then(crate::groups::GroupPin::gen_guard);
-    let minted = keys.mint_audited_guarded(asked, issued, audit, group_guard);
+    let minted = keys.mint_audited_guarded(asked, issued, audit, group_guard, provisioned_gen);
     match minted {
         Ok((key, token, credential)) => {
             let _ = finish_pin(pin, keys, true);
             groups.drain_pending_rollbacks(keys);
+            if let (Some(gname), Some(gen)) = (group.as_ref().filter(|_| provision), provisioned_gen) {
+                if let Some(slot) = provisioned_out {
+                    *slot = Some((gname.clone(), gen));
+                }
+            }
             let mut body = view(&key, Some(&token));
             body.pop();
             if let (Some((kind, _)), Some((public_id, secret))) = (issued, credential) {
@@ -352,7 +359,15 @@ pub(crate) fn mint_issuing_audited(
             Answer::new(201, body)
         }
         Err(why) => {
-            let rb = finish_pin(pin, keys, why.starts_with("indeterminate:"));
+            let indet = why.starts_with("indeterminate:");
+            let rb = finish_pin(pin, keys, indet);
+            if indet {
+                if let (Some(gname), Some(gen)) = (group.as_ref().filter(|_| provision), provisioned_gen) {
+                    if let Some(slot) = provisioned_out {
+                        *slot = Some((gname.clone(), gen));
+                    }
+                }
+            }
             if let Err(rb_err) = rb {
                 return rb_err;
             }

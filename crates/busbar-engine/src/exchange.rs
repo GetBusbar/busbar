@@ -711,7 +711,7 @@ async fn exchange<'m, R: Respond>(
             return deny(serving, &req, &request.body, client);
         }
         if hold_slot.is_none() {
-            match meter.ledger.admit_with_slots(meter.group, client.unit.named.as_deref().or(admitted_member.as_deref()), route.money, client.extra_plane_slots.1 + client.extra_plane_slots.2) {
+            match meter.ledger.admit_with_slots(meter.group, client.unit.named.as_deref(), route.money, client.extra_plane_slots.1 + client.extra_plane_slots.2) {
                 Ok(mut hold) => { client.extra_plane_slots.1 += hold.take_plane_reserved(); *hold_slot = Some(hold); }
                 Err(over) => {
                     refuse_exhausted((plane, &mut session, &mut buf, client), &over);
@@ -1141,7 +1141,7 @@ async fn drain_asks<'m, R: Respond>(
                     let admitted = if !granted {
                         Err("caller is not granted access to channel member".to_owned())
                     } else if hold_slot.is_none() {
-                        meter.ledger.admit_with_slots(meter.group, client.unit.named.as_deref().or(target_name.as_deref()), route.money, client.extra_plane_slots.1 + client.extra_plane_slots.2)
+                        meter.ledger.admit_with_slots(meter.group, client.unit.named.as_deref(), route.money, client.extra_plane_slots.1 + client.extra_plane_slots.2)
                             .map(|mut h| { client.extra_plane_slots.1 += h.take_plane_reserved(); *hold_slot = Some(h); })
                             .map_err(|over| over.text)
                     } else {
@@ -1315,8 +1315,18 @@ async fn run_forward<'m, R: Respond>(
             }
             let admitted = if refused_key {
                 None
-            } else if hold_slot.is_some() {
-                Some(Ok(None))
+            } else if let Some(hold) = hold_slot.as_mut() {
+                if let Some(set) = client.unit.named.as_deref() {
+                    match hold.admit_member_set(meter.group, set, route.money) {
+                        Ok(()) => Some(Ok(None)),
+                        Err(over) => {
+                            if let Some(mut h) = hold_slot.take() { h.refund(); }
+                            Some(Err(over))
+                        }
+                    }
+                } else {
+                    Some(Ok(None))
+                }
             } else {
                 Some(meter.ledger.admit_with_slots(meter.group, client.unit.named.as_deref(), route.money, client.extra_plane_slots.1 + client.extra_plane_slots.2).map(Some))
             };

@@ -96,7 +96,6 @@ impl Answer {
         pub(crate) fn refuse(status: u16, reason: &'static str, message: impl Into<String>) -> Self { Self::refuse_details(status, reason, message, String::new()) }
         pub(crate) fn bad(reason: &'static str, message: impl Into<String>) -> Self { Self::refuse(400, reason, message) }
         pub(crate) fn unknown(message: impl Into<String>) -> Self { Self::refuse(404, "unknown_resource", message) }
-        pub(crate) fn page(items: &[String]) -> Self { Self::page_with(items, None) }
         pub(crate) fn page_with(items: &[String], next: Option<String>) -> Self { Self::new(200, format!(r#"{{"items":[{}],"next_cursor":{}}}"#, items.join(","), crate::opt_quote(next.as_deref()))) }
         pub(crate) fn conflict(reason: &'static str, message: impl Into<String>) -> Self { Self::refuse(409, reason, message) }
         pub(crate) fn tagged(mut self, etag: String) -> Self { self.etag = Some(etag.into_boxed_str()); self }
@@ -359,6 +358,8 @@ struct Live {
     providers: Vec<busbar_config::Provider>,
     configured: String,
     reload_to_apply: Vec<String>,
+    root_settings: Value,
+    root_settings_json: String,
     telemetry_disabled: bool,
     require_if_match: bool,
     admin_bindings: Vec<(String, String, String)>,
@@ -371,7 +372,7 @@ struct Live {
 
 impl Live {
     busbar_engine::impl_one! {
-        fn from_settled(settled: &Settled, generation: u64, version: u64) -> Self { let admin_bindings = settled.bindings().into_iter().filter_map(|b| b.admin_scope.map(|s| (b.member, b.role, s))).collect(); let doc = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null); Self { generation, version, digest: hex(&busbar_crypto::sha256(settled.source.0.as_bytes())), source: settled.source.clone(), providers: settled.providers.clone(), configured: configured(settled), reload_to_apply: Vec::new(), telemetry_disabled: !settled.telemetry_enabled(), require_if_match: settled.require_if_match(), admin_bindings, idp_max_scope: settled.admin_idp_max_scopes(), listeners: (settled.listen.clone(), settled.admin_listen.clone()), tls: settled.tls.clone(), admin_require_mtls: !matches!(doc.get("admin_require_mtls"), Some(Value::Bool(false))), plugins: settled.plugins.clone() } }
+        fn from_settled(settled: &Settled, generation: u64, version: u64) -> Self { let admin_bindings = settled.bindings().into_iter().filter_map(|b| b.admin_scope.map(|s| (b.member, b.role, s))).collect(); let doc = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null); Self { generation, version, digest: hex(&busbar_crypto::sha256(settled.source.0.as_bytes())), source: settled.source.clone(), providers: settled.providers.clone(), configured: configured(settled), reload_to_apply: Vec::new(), root_settings: Value::Map(Vec::new()), root_settings_json: "{}".to_owned(), telemetry_disabled: !settled.telemetry_enabled(), require_if_match: settled.require_if_match(), admin_bindings, idp_max_scope: settled.admin_idp_max_scopes(), listeners: (settled.listen.clone(), settled.admin_listen.clone()), tls: settled.tls.clone(), admin_require_mtls: !matches!(doc.get("admin_require_mtls"), Some(Value::Bool(false))), plugins: settled.plugins.clone() } }
     }
 }
 
@@ -413,8 +414,6 @@ pub struct Admin {
     config_only: bool,
     /// Whether `config.locked: true` was configured: refuses config-mutating admin calls (400).
     locked: bool,
-    /// Live root settings mutable via `PUT /config/settings` (`security.blocked_metadata_hosts`, etc.).
-    root_config: RwLock<Value>,
     /// Live runtime hooks registry (`POST/GET/PUT/PATCH/DELETE /hooks...`).
     hooks_store: RwLock<Vec<(String, Value)>>,
     started_at_ms: u64,
@@ -461,7 +460,7 @@ impl Admin {
         let incarnation = busbar_crypto::random::<16>().ok().map(|b| hex(&b));
         let parsed = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null);
         let locked = parsed.at_bool("config", "locked") == Some(true);
-        let (init_settings, init_hooks) = control::overlay_caches(&parsed, control::ROOT_SETTINGS_KEYS);
+        let (_, init_hooks) = control::overlay_caches(&parsed, &[]);
         let groups = Groups::try_from_config_in(&settled.source.0, node.store().cloned(), config_only)?;
         let boot_gen = groups.generation();
         // Process-local config_version always starts at 0 on boot, independent of durable config_generation.
@@ -505,7 +504,6 @@ impl Admin {
             release,
             config_only,
             locked,
-            root_config: RwLock::new(init_settings),
             hooks_store: RwLock::new(init_hooks),
             started_at_ms,
             incarnation,
@@ -640,7 +638,7 @@ impl Admin {
     busbar_engine::impl_one! {
         pub(crate) fn next_version(&self) -> u64 { self.config_version.fetch_add(1, Ordering::AcqRel).saturating_add(1) }
         pub(crate) fn publish_live(&self, mut next: Live, gen: u64, ver: u64) { next.generation = gen; next.version = ver; self.groups.publish_generation(gen); *wlock(&self.live) = Arc::new(next); }
-        pub(crate) fn publish_meta(&self, gen: u64, ver: u64, reload_to_apply: Option<Vec<String>>) { let mut next = (*self.live()).clone(); if let Some(r) = reload_to_apply { next.reload_to_apply = r; } self.publish_live(next, gen, ver); }
+        pub(crate) fn publish_meta(&self, gen: u64, ver: u64, reload_to_apply: Option<Vec<String>>, root_settings: Option<Value>) { let mut next = (*self.live()).clone(); if let Some(r) = reload_to_apply { next.reload_to_apply = r; } if let Some(rs) = root_settings { next.root_settings_json = control::to_json(&rs); next.root_settings = rs; } self.publish_live(next, gen, ver); }
     }
 
     busbar_engine::impl_one! {
@@ -723,8 +721,12 @@ impl Admin {
     busbar_engine::impl_one! {
         fn meter_groups(&self) { self.groups.publish_to(self.node.ledger()); }
         pub(crate) fn etag_of(&self, gen: u64) -> String { format!("\"{}.{}\"", busbar_host::deployment_id().unwrap_or_else(|| NO_DEPLOYMENT.to_owned()), gen) }
-        fn etag(&self) -> String { self.etag_of(self.live().generation) }
         fn precondition(&self, head: Records<'_>) -> Result<(), Answer> { let snap = self.live(); check_etag(header(head, "if-match"), snap.require_if_match, "config", || Some(self.etag_of(snap.generation))) }
+    }
+
+    #[cfg(test)]
+    fn etag(&self) -> String {
+        self.etag_of(self.live().generation)
     }
 
     /// `GET /info`: live `InfoView` with real deployment/node identity, Ed25519 engine identity proof,
@@ -876,8 +878,15 @@ impl Admin {
                 Answer::new(200, format!(r#"{view},"rate":{rate}}}"#))
             }
             ("GET" | "HEAD", "/plugins") => {
-                let t = query_param(q, "type").map(|t| t.trim_end_matches('s'));
-                let fhash = hex(&busbar_crypto::sha256(t.unwrap_or("").as_bytes())[..8]);
+                let Some(raw_t) = query_param(q, "type") else {
+                    return Answer::bad("invalid_query_value", "missing required query parameter `type`");
+                };
+                let norm = match raw_t {
+                    "auth" | "secret" | "store" | "export" | "plane" | "transport" => raw_t,
+                    "hook" | "hooks" => "hook",
+                    _ => return Answer::bad("invalid_query_value", format!("unknown plugin type `{raw_t}`")),
+                };
+                let fhash = hex(&busbar_crypto::sha256(format!("some:{norm}").as_bytes())[..8]);
                 let prefix = format!("k1.plugins.{fhash}..");
                 let (limit, cursor) = match parse_page_query(q, &prefix, 200, &["type"]) {
                     Ok(v) => v,
@@ -886,12 +895,12 @@ impl Admin {
                 let mut items: Vec<&LoadedPlugin> = self
                     .loaded_plugins
                     .iter()
-                    .filter(|p| t.is_none_or(|t| p.kind.trim_end_matches('s') == t))
+                    .filter(|p| p.kind.trim_end_matches('s') == norm)
                     .filter(|p| cursor.as_deref().is_none_or(|a| p.name.as_str() > a))
                     .collect();
                 items.sort_by(|a, b| a.name.cmp(&b.name));
                 items.truncate(limit.saturating_add(1));
-                finish_keyset_page(items, limit, &prefix, |p| p.name.clone(), LoadedPlugin::json)
+                finish_keyset_page(items, limit, &prefix, |p| p.name.clone(), |p| p.json())
             }
             ("GET" | "HEAD", "/config/tree") => self.config_tree(q),
             ("POST", "/commit-upgrade") => Box::pin(self.commit_upgrade(who, request)).await,
@@ -939,9 +948,10 @@ impl Admin {
                         }
                         let exp_gen = if_match_gen(head);
                         let servings = self.node.servings();
-                        let known_sets: Vec<&str> = servings.iter().flat_map(|s| s.snapshot.names()).collect();
+                        let known_sets: Vec<&str> = servings.iter().flat_map(|s| s.snapshot.set_names()).collect();
+                        let ks = (!self.planes.is_empty() || !servings.is_empty()).then_some(known_sets.as_slice());
                         let Some((answer, committed_gen)) =
-                            g.route_write_checked(k, m, r, body, exp_gen, &known_sets)
+                            g.route_write_checked(k, m, r, body, exp_gen, ks)
                         else {
                             return (Answer::new(404, ""), false);
                         };
@@ -951,7 +961,7 @@ impl Admin {
                         if ok {
                             let gen = if let Some(gen) = committed_gen {
                                 let ver = self.next_version();
-                                self.publish_meta(gen, ver, None);
+                                self.publish_meta(gen, ver, None, None);
                                 if let Some(s) = versions::group_write(m, r, body) {
                                     let hooks = rlock(&self.hooks_store).clone();
                                     let globals = control::global_hooks_of(&self.live().source.0);
@@ -975,6 +985,7 @@ impl Admin {
                 let audit = Some((self.node.ledger(), who.principal.as_str()));
                 let is_mint = (m, r) == ("POST", "/keys");
                 let is_rot = m == "POST" && r.starts_with("/keys/") && r.ends_with("/rotate");
+                let mut provisioned: Option<(String, u64)> = None;
                 let run_keys = || {
                     if (is_mint || (m == "PATCH" && r.starts_with("/keys/")))
                         && keys::misnamed_grant(&self.grants, body)
@@ -982,7 +993,7 @@ impl Admin {
                         Answer::new(400, "")
                     } else if is_mint {
                         let caller = (who.scope.as_str(), who.verbs.as_deref());
-                        keys::mint_issuing_audited(k, g, body, &self.shapes, caller, audit)
+                        keys::mint_issuing_audited(k, g, body, &self.shapes, caller, audit, Some(&mut provisioned))
                     } else {
                         keys::route_query(k, g, m, r, q, body, audit)
                             .unwrap_or_else(|| Answer::new(404, ""))
@@ -1011,6 +1022,21 @@ impl Admin {
                     let ok = a.status < 300;
                     (a, trust::IdempOutcome::Executed, ok)
                 };
+                if let Some((gname, gen)) = provisioned {
+                    let ver = self.next_version();
+                    self.publish_meta(gen, ver, None, None);
+                    let hooks = rlock(&self.hooks_store).clone();
+                    let globals = control::global_hooks_of(&self.live().source.0);
+                    self.versions.record_with(ver, &who.principal, &format!("group.create group:{gname}"), hooks, globals);
+                    self.meter_groups();
+                } else {
+                    let gcur = self.groups.generation();
+                    if gcur > self.live().generation {
+                        let ver = self.next_version();
+                        self.publish_meta(gcur, ver, None, None);
+                        self.meter_groups();
+                    }
+                }
                 if is_key_mutation(m, r) {
                     match outcome {
                         trust::IdempOutcome::Executed if applied => self.node.ledger().seal_admin(answer.status),
@@ -1562,7 +1588,7 @@ pub(crate) fn finish_keyset_page<T>(
 }
 
 busbar_engine::impl_one! {
-    pub(crate) fn parse_page_query(query: &str, prefix: &str, default_limit: usize, allowed: &[&str]) -> Result<(usize, Option<String>), Answer> { let (mut limit, mut cursor) = (None, None); for part in query.split('&').filter(|p| !p.is_empty()) { let Some((k, v)) = part.split_once('=') else { return Err(Answer::bad("invalid_query_value", "malformed query parameter")); }; match k { "limit" => { if limit.is_some() || v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) { return Err(Answer::bad("invalid_query_value", "invalid `limit`")); } limit = Some(v.parse::<usize>().unwrap_or(1000).clamp(1, 1000)); } "cursor" => { if cursor.is_some() { return Err(Answer::bad("invalid_query_value", "duplicate `cursor`")); } let bad = || Answer::bad("malformed_cursor", "invalid pagination cursor"); let (head, raw) = v.split_once("..").filter(|(h, _)| h.starts_with("k1.")).ok_or_else(bad)?; let bytes = busbar_plugin_sdk::codec::hex_decode(raw.as_bytes()).ok_or_else(bad)?; let decoded = String::from_utf8(bytes.as_slice().to_vec()).map_err(|_| bad())?; if format!("{head}..") != prefix { return Err(Answer::bad("cursor_mismatch", "cursor does not match this list or filter set")); } cursor = Some(decoded); } _ if allowed.contains(&k) => {} _ => return Err(Answer::bad("invalid_query_value", format!("unknown query parameter `{k}`"))), } } Ok((limit.unwrap_or(default_limit), cursor)) }
+    pub(crate) fn parse_page_query(query: &str, prefix: &str, default_limit: usize, allowed: &[&str]) -> Result<(usize, Option<String>), Answer> { let (mut limit, mut cursor, mut seen) = (None, None, Vec::new()); for part in query.split('&').filter(|p| !p.is_empty()) { let Some((k, v)) = part.split_once('=') else { return Err(Answer::bad("invalid_query_value", "malformed query parameter")); }; match k { "limit" => { if limit.is_some() || v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) { return Err(Answer::bad("invalid_query_value", "invalid `limit`")); } limit = Some(v.parse::<usize>().unwrap_or(1000).clamp(1, 1000)); } "cursor" => { if cursor.is_some() { return Err(Answer::bad("invalid_query_value", "duplicate `cursor`")); } let bad = || Answer::bad("malformed_cursor", "invalid pagination cursor"); let (head, raw) = v.split_once("..").filter(|(h, _)| h.starts_with("k1.")).ok_or_else(bad)?; let bytes = busbar_plugin_sdk::codec::hex_decode(raw.as_bytes()).ok_or_else(bad)?; let decoded = String::from_utf8(bytes.as_slice().to_vec()).map_err(|_| bad())?; if format!("{head}..") != prefix { return Err(Answer::bad("cursor_mismatch", "cursor does not match this list or filter set")); } cursor = Some(decoded); } _ if allowed.contains(&k) => { if k != "label" && seen.contains(&k) { return Err(Answer::bad("invalid_query_value", format!("duplicate query parameter `{k}`"))); } seen.push(k); } _ => return Err(Answer::bad("invalid_query_value", format!("unknown query parameter `{k}`"))), } } Ok((limit.unwrap_or(default_limit), cursor)) }
 }
 
 /// The wall clock in unix milliseconds (every admin timestamp reads it).
@@ -1626,7 +1652,7 @@ fn is_key_mutation(method: &str, route: &str) -> bool {
 impl busbar_engine::pipeline::GroupTree for Admin {
     busbar_engine::impl_one! {
         /// Holds the provisioned personal group pin and its authoritative generation guard across self-service key issuance.
-        fn with_leaf(&self, leaf: &str, parent: &str, keys: &busbar_engine::authn::Keys, run: &mut dyn FnMut(Option<busbar_engine::store::HostCasGuard<'_>>) -> Result<(), busbar_engine::authn::SelfMint>) -> Result<(), busbar_engine::authn::SelfMint> { let fb = || "the group cannot be provisioned".to_owned(); let pin = self.groups.acquire_for_mint(leaf, Some(parent)).map_err(|r| busbar_engine::authn::SelfMint::Failed(r.refusal.map_or_else(fb, |(_, w)| w)))?; let res = run(pin.gen_guard()); match &res { Ok(()) => pin.commit(), Err(busbar_engine::authn::SelfMint::Failed(why)) if why.starts_with("indeterminate:") => pin.commit(), Err(_) => { let _ = pin.rollback(keys); } } self.groups.drain_pending_rollbacks(keys); self.meter_groups(); res }
+        fn with_leaf(&self, leaf: &str, parent: &str, keys: &busbar_engine::authn::Keys, run: &mut dyn FnMut(Option<busbar_engine::store::HostCasGuard<'_>>) -> Result<(), busbar_engine::authn::SelfMint>) -> Result<(), busbar_engine::authn::SelfMint> { let fb = || "the group cannot be provisioned".to_owned(); let pin = self.groups.acquire_for_mint(leaf, Some(parent)).map_err(|r| busbar_engine::authn::SelfMint::Failed(r.refusal.map_or_else(fb, |(_, w)| w)))?; let (prov, cgen) = (pin.provisioned, pin.committed_gen); let res = run(pin.gen_guard()); let kept = matches!(&res, Ok(())) || matches!(&res, Err(busbar_engine::authn::SelfMint::Failed(why)) if why.starts_with("indeterminate:")); if kept { pin.commit(); if let Some(gen) = cgen.filter(|_| prov) { let ver = self.next_version(); self.publish_meta(gen, ver, None, None); let hooks = rlock(&self.hooks_store).clone(); let globals = control::global_hooks_of(&self.live().source.0); self.versions.record_with(ver, "system", &format!("group.create group:{leaf}"), hooks, globals); self.node.ledger().admin_typed(&busbar_engine::audit::AdminRow { action: "group.create", resource: &format!("/groups/{leaf}"), outcome: "applied", actor: "system", config_generation: Some(gen), ..Default::default() }); } } else { let _ = pin.rollback(keys); } self.groups.drain_pending_rollbacks(keys); let gcur = self.groups.generation(); if gcur > self.live().generation { let ver = self.next_version(); self.publish_meta(gcur, ver, None, None); } self.meter_groups(); res }
     }
 }
 
@@ -1665,7 +1691,6 @@ pub(crate) mod tests {
             release: "1.6.0",
             config_only,
             locked: false,
-            root_config: RwLock::new(Value::Map(Vec::new())),
             hooks_store: RwLock::new(Vec::new()),
             started_at_ms: 7,
             incarnation: None,
@@ -2892,7 +2917,7 @@ pub(crate) mod tests {
         // H1: replacing base config removing `parent-g` must fail closed with 409 invalid_tree.
         let orphan_base = "config_version: 1\nproviders: {}\nauth: {chain: [anonymous]}\ngroups: {}\n";
         let err = rt
-            .block_on(a1.groups.publish_with_overlay(Some(orphan_base), &[], None))
+            .block_on(a1.groups.publish_with_overlay(Some(orphan_base), None, &[], None))
             .expect_err("removing parent of durable overlay child must be refused");
         assert_eq!(err.status, 409, "{err:?}");
         assert_eq!(err.refusal.as_ref().map(|r| r.0), Some("invalid_tree"));
@@ -2915,14 +2940,21 @@ pub(crate) mod tests {
         // M11 + M12: stale If-Match on group write is audited as `rejected`; applied writes carry config_generation.
         let who = Who { principal: "key:op".into(), kind: "key", id: "op".into(), scope: "full".into(), verbs: None };
         let stale_req = request(&[("Authorization", &bearer(&tok1)), ("If-Match", "\"bogus\"")], br#"{"name":"x","config":{}}"#);
-        let stale_ans = rt.block_on(a1.route(&who, "POST", "/groups", &stale_req));
-        assert_eq!(stale_ans.status, 412, "{stale_ans:?}");
+        let stale_ans = rt.block_on(a1.route_async(&who, "POST", "/groups", &stale_req));
+        assert_eq!(stale_ans.status, 409, "{stale_ans:?}");
         let audit_page = a1.node.ledger().audit("limit=50").expect("audit");
         assert!(audit_page.contains(r#""outcome":"rejected""#), "M12 rejected write must be audited: {audit_page}");
         assert!(audit_page.contains(r#""config_generation":""#), "M11 applied write must carry config_generation: {audit_page}");
 
-        // M4 across restart: second Admin on same Store resets version to 0 while config_generation continues monotonically.
-        let a2 = make_admin(&store);
+        // M4 + M5 across restart: reload persisted overlay and verify `listen` is restored while version resets to 0.
+        let (overlaid_src, _) = control::load_persisted_config_overlay(&store, base_yaml)
+            .expect("persisted overlay")
+            .expect("some overlay");
+        assert!(overlaid_src.contains("127.0.0.1:9090"), "{overlaid_src}");
+        let s2 = busbar_config::load::read_with(&overlaid_src, "", PathBuf::new()).expect("overlaid settled");
+        assert_eq!(s2.listen, "127.0.0.1:9090");
+        let n2 = Arc::new(Node::default().storing(Some(Arc::clone(&store))).signing(busbar_engine::tokens::Signer::of_secret(&[7; 32]).expect("signer")));
+        let a2 = Admin::try_new(n2, Chain(vec![Link::Keys]), &s2, "1.6.0", false).expect("admin2");
         let (_, tok2) = mint(&a2, Some("full"));
         let (st, cfg2) = test_call(&a2, &rt, &tok2, "GET", "/api/v1/admin/config", b"");
         assert_eq!(st, 200, "{cfg2}");
@@ -2938,7 +2970,7 @@ pub(crate) mod tests {
         let mut a = admin(Chain(vec![Link::Keys]), false);
         a.loaded_plugins = vec![
             LoadedPlugin { file: "a.bbp".into(), name: "p-a".into(), kind: "hook", version: "1".into() },
-            LoadedPlugin { file: "b.bbp".into(), name: "p-b".into(), kind: "store", version: "1".into() },
+            LoadedPlugin { file: "b.bbp".into(), name: "p-b".into(), kind: "hook", version: "1".into() },
         ];
         a.instances = vec![
             Instance { kind: "store", id: "s1".into(), plugin: "p".into(), version: "1".into() },
@@ -2947,21 +2979,20 @@ pub(crate) mod tests {
         *wlock(&a.hooks_store) = vec![("h1".into(), Value::Map(Vec::new())), ("h2".into(), Value::Map(Vec::new()))];
         let (_, tok) = mint(&a, Some("full"));
 
-        // M7: /plugins, /hooks, /kinds/store/instances, /audit/keys all paginate cleanly.
-        for path in [
-            "/api/v1/admin/plugins?limit=1",
-            "/api/v1/admin/hooks?limit=1",
-            "/api/v1/admin/kinds/store/instances?limit=1",
+        // M7: /plugins (with required type=), /hooks, /kinds/store/instances, /audit/keys all paginate cleanly.
+        for (path, next_base) in [
+            ("/api/v1/admin/plugins?type=hook&limit=1", "/api/v1/admin/plugins?type=hook&limit=1&cursor="),
+            ("/api/v1/admin/hooks?limit=1", "/api/v1/admin/hooks?limit=1&cursor="),
+            ("/api/v1/admin/kinds/store/instances?limit=1", "/api/v1/admin/kinds/store/instances?limit=1&cursor="),
         ] {
             let (st, b1) = test_call(&a, &rt, &tok, "GET", path, b"");
             assert_eq!(st, 200, "{path}: {b1}");
             let d1 = json::parse_value(b1.as_bytes()).expect("d1");
             let cur = d1.get("next_cursor").and_then(|v| v.as_str()).expect("cursor");
-            let base = path.split('?').next().expect("base");
-            let (st2, b2) = test_call(&a, &rt, &tok, "GET", &format!("{base}?limit=1&cursor={cur}"), b"");
+            let (st2, b2) = test_call(&a, &rt, &tok, "GET", &format!("{next_base}{cur}"), b"");
             assert_eq!(st2, 200, "{path}: {b2}");
             let d2 = json::parse_value(b2.as_bytes()).expect("d2");
-            assert_eq!(d2.get("items").and_then(|v| v.as_array()).map(Vec::len), Some(1));
+            assert_eq!(d2.get("items").and_then(|v| v.as_array()).map(|a| a.len()), Some(1));
         }
         let (st, ak) = test_call(&a, &rt, &tok, "GET", "/api/v1/admin/audit/keys?limit=1", b"");
         assert_eq!(st, 200, "{ak}");
@@ -2978,15 +3009,19 @@ pub(crate) mod tests {
         assert_eq!(st, 200, "{got_rev}");
         assert!(got_rev.contains(r#""enabled":false"#), "{got_rev}");
 
-        // L4: deleted key renders `name: null` in /usage.
+        // L4: active key renders its real name in /usage and `name: null` after deletion.
         let (del_id, _) = mint(&a, None);
         a.node.ledger().seal(busbar_engine::audit::Unit {
             arrived_ms: now_ms(),
             instance: "llm".into(),
             key: Some(del_id.clone()),
             status: 200,
+            counted: true,
             ..Default::default()
         });
+        let (st, before_usage) = test_call(&a, &rt, &tok, "GET", "/api/v1/admin/usage", b"");
+        assert_eq!(st, 200, "{before_usage}");
+        assert!(before_usage.contains(&format!(r#""id":{},"name":"k""#, quote(&del_id))), "{before_usage}");
         let (st, _) = test_call(&a, &rt, &tok, "DELETE", &format!("/api/v1/admin/keys/{del_id}"), b"");
         assert_eq!(st, 204);
         let (st, usage) = test_call(&a, &rt, &tok, "GET", "/api/v1/admin/usage", b"");
