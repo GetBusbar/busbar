@@ -919,6 +919,7 @@ fn boot_with(
     }
     // The plugin pre-flight `--validate` runs: a module only a dropped-in plugin supplies, the trust block, the
     // directory's tarballs (rc1 runs it before any image is opened).
+    let linked_count = images.len();
     busbar_host::image::dir::preflight(&settled.plugins, &images).map_err(boot_fatal)?;
     let load_into = |imgs: &mut Vec<Image>, floors: &busbar_host::image::dir::LoadFloors, cfg: &busbar_host::image::dir::Plugins| -> Result<(), Refused> {
         let start = u32::try_from(imgs.len()).unwrap_or(0);
@@ -1008,9 +1009,10 @@ fn boot_with(
         (live_overlay_providers, live_overlay_root, settled) = (Some(catalog), overlay_root, overlaid);
     }
     let pending_dep_id = publish_deployment_id(store.as_ref(), hop_guards.is_empty())?;
+    let (mut pending_hw, mut pending_kf) = (Vec::new(), None);
     if let Some(ref core_store) = store {
         busbar_engine::transition::check_boot_fence(core_store).map_err(boot_fatal)?;
-        check_first_party_high_water(core_store, &images, hop_guards.is_empty()).map_err(boot_fatal)?;
+        (pending_hw, pending_kf) = check_first_party_high_water(core_store, &images, hop_guards.is_empty()).map_err(boot_fatal)?;
     }
     // Open `KindCode::Secret` custody (`secret-env`, `secret-file`, and operator `secrets:` instances).
     let custody = busbar_engine::secrets::SecretCustody::open(&images, &settled, &opening)?;
@@ -1210,12 +1212,12 @@ fn boot_with(
         if !unchanged { return Err(boot_fatal("config.yaml or providers.yaml changed on disk during boot; retry").into()); }
     }
     let written_plan = (hooks.write_back)(&config_path, argv.config_only, &disk_read)?;
-    if let Some((ref plan_cfg, ref plan_cat)) = written_plan {
+    if let Some((ref plan_cfg, ref plan_cat, _)) = written_plan {
         for line in &settled.migration { log("WARN", line); }
         let (icfg, _) = busbar_config::load::interpolate(plan_cfg)?;
         let (icat, _) = busbar_config::load::interpolate(plan_cat)?;
         disk_boot_source = icfg;
-        disk_boot_prov = icat.clone();
+        disk_boot_prov.clone_from(&icat);
         if !booted_from_overlay { settled.providers_source = busbar_config::Source(icat); }
     }
     let mut wrote_store: Option<String> = None;
@@ -1223,14 +1225,16 @@ fn boot_with(
     if !argv.config_only && same_store_anchor { if let Some(bag) = store.as_ref().and_then(|s| s.store().settled_config()) { wrote_store = busbar_config::stamp::write_back_store_settings(&config_path, bag, Some(disk_boot_source.as_str()))?; } }
     if (written_plan.is_some() || wrote_store.is_some()) && !argv.config_only && config_path.is_file() {
         let post = busbar_config::load_as(&config_path, argv.providers.as_deref(), false).map_err(|r| boot_fatal(format!("config.yaml unreadable after migration: {r}")))?;
-        let ok_delta = post.providers_source.0 == disk_boot_prov && match wrote_store.as_deref() {
+        let path_ok = written_plan.as_ref().is_none_or(|(_, _, p)| post.providers_path == *p);
+        let prov_sem_ok = booted_from_overlay || written_plan.is_none() || post.providers == settled.providers;
+        let ok_delta = path_ok && prov_sem_ok && post.providers_source.0 == disk_boot_prov && match wrote_store.as_deref() {
             Some(written) => std::fs::read_to_string(&config_path).ok().as_deref() == Some(written),
             None => busbar_config::load::same_tree(&disk_boot_source, &post.source.0),
         };
-        if !ok_delta { return Err(boot_fatal("config.yaml changed concurrently during migration write-back; retry").into()); }
+        if !ok_delta { return Err(boot_fatal("config.yaml or providers catalog changed concurrently during migration write-back; retry").into()); }
         disk_boot_source.clone_from(&post.source.0);
         disk_boot_prov.clone_from(&post.providers_source.0);
-        if !booted_from_overlay { settled.source = post.source; settled.providers_source = post.providers_source; }
+        if !booted_from_overlay { settled.source = post.source; settled.providers_source = post.providers_source; settled.providers_path = post.providers_path; }
     }
     // A listener served in the clear under its written acceptance: one ERROR banner and one audit row each.
     let accepted = "config.insecure_transport_accepted";
@@ -1293,19 +1297,34 @@ fn boot_with(
                 }
                 None => admin,
             };
-            let val_images = Arc::clone(&images);
+            let (val_images, built_in_owned, boot_plugins, val_store) = (Arc::clone(&images), built_in.to_vec(), settled.plugins.clone(), store.clone());
             let admin = admin.validating(move |cand| {
-                let (val_planes, val_words) = declared(&val_images);
-                let val_specs: Vec<busbar_config::Plane> = val_planes.iter().map(|(_, p)| p.clone()).collect();
                 let mut errs = cand.refusals.clone();
                 errs.extend(cand.unset.iter().map(|u| format!("config.yaml: unset environment variable: {u}")));
-                if let Err(why) = busbar_host::image::dir::preflight(&cand.plugins, &val_images) { errs.push(why); }
-                errs.extend(judge_config(&val_images, cand, &val_specs, &val_words));
+                let linked_only = &val_images[..linked_count];
+                if let Err(why) = busbar_host::image::dir::preflight(&cand.plugins, linked_only) { errs.push(why); }
+                let fresh_imgs = if cand.plugins.enabled && cand.plugins != boot_plugins {
+                    let floors = val_store.as_ref().and_then(|s| read_plugin_floors(s).ok()).unwrap_or_default();
+                    match crate::admit_all(&built_in_owned) {
+                        Ok(mut imgs) => {
+                            let start = u32::try_from(imgs.len()).unwrap_or(0);
+                            match busbar_host::image::dir::load_ready(&cand.plugins, start, &imgs, &floors) {
+                                Ok(extra) => { imgs.extend(extra); if let Err(r) = busbar_engine::transition::verify_release_pins(&imgs) { errs.push(r.to_string()); } }
+                                Err(r) => errs.push(r.to_string()),
+                            }
+                            Some(imgs)
+                        }
+                        Err(r) => { errs.push(r.to_string()); None }
+                    }
+                } else { None };
+                let active_imgs: &[Image] = match fresh_imgs.as_deref() { Some(f) => f, None if cand.plugins.enabled => &val_images[..], None => linked_only };
+                let (val_planes, val_words) = declared(active_imgs);
+                let val_specs: Vec<busbar_config::Plane> = val_planes.iter().map(|(_, p)| p.clone()).collect();
+                errs.extend(judge_config(active_imgs, cand, &val_specs, &val_words));
                 errs.extend(busbar_admin::issuer::judge(cand));
-                errs.extend(busbar_engine::snapshot::judge_styled(&val_images, cand));
+                errs.extend(busbar_engine::snapshot::judge_styled(active_imgs, cand));
                 if let Err(why) = busbar_engine::tokens::Signer::configured(cand) { errs.push(why); }
-                let (sub_errs, _) = check_subsystems(&val_images, &val_planes, cand);
-                errs.extend(sub_errs);
+                errs.extend(check_subsystems(active_imgs, &val_planes, cand).0);
                 if let Err(r) = busbar_engine::Snapshot::check(cand) { errs.push(r.to_string()); }
                 errs
             });
@@ -1327,10 +1346,14 @@ fn boot_with(
         Ok(n) => n,
         Err(e) => { cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(e.into()); }
     };
-    if let (Some(s), Some(tx)) = (store.as_ref(), staged_tx.as_ref()) { if let Err(e) = busbar_admin::commit_store_transition(s, tx, pending_dep_id) { cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(boot_fatal(e).into()); } }
-    let hw_res = if !hop_guards.is_empty() { store.as_ref().map_or(Ok(()), |s| check_first_party_high_water(s, &images, true)) } else { Ok(()) };
+    // Revalidate source revisions immediately before final atomic transition commit (H10).
+    if let Err(e) = verify_hop_guards(&hop_guards, &disk_boot_source) { notary.stop(); cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(e.into()); }
+    if let (Some(s), Some(tx)) = (store.as_ref(), staged_tx.as_ref()) {
+        if let Err(e) = busbar_admin::commit_store_transition(s, tx, pending_dep_id, &pending_hw, pending_kf) {
+            notary.stop(); cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(boot_fatal(e).into());
+        }
+    }
     if let (Some(s), Some(tok)) = (store.as_ref(), boot_claim.take()) { busbar_admin::release_boot_claim(s, &tok); }
-    hw_res.map_err(boot_fatal)?;
     if !argv.config_only { if let Some(s) = store.as_ref() { busbar_admin::verify_boot_digest(s, &settled.source.0, &eff_prov, &root_for_verify).map_err(boot_fatal)?; } }
     let (mut running, mut admin_running) = (None, None);
     let mut exit_code = if argv.stdio {
@@ -1504,49 +1527,44 @@ fn read_plugin_floors(
 
 /// Persists and enforces anti-downgrade high-water marks (first- and third-party trusted plugins)
 /// and the release-keys rollback floor.
-fn check_first_party_high_water(
-    store: &Arc<busbar_engine::store::CoreStore>,
-    images: &[Image],
-    persist: bool,
-) -> Result<(), String> {
-    use busbar_engine::store as es;
-    for img in images
-        .iter()
-        .filter(|i| !i.bundled && i.trusted && !i.version.is_empty())
-    {
+fn check_first_party_high_water(store: &Arc<busbar_engine::store::CoreStore>, images: &[Image], persist: bool) -> Result<(Vec<busbar_admin::HighWaterUpdate>, Option<(u64, u64)>), String> {
+    use busbar_engine::store::{self as es, Op, Outcome, Scope};
+    let mut updates: Vec<busbar_admin::HighWaterUpdate> = Vec::new();
+    for img in images.iter().filter(|i| !i.bundled && i.trusted && !i.version.is_empty()) {
         let key = img.name.as_bytes();
-        let stored = es::host_get_sync(store, "plugins", "high_water", key)?
-            .map(|b| String::from_utf8(b).map_err(|_| format!("corrupt high-water version record for `{}`", img.name)))
-            .transpose()?;
+        let stored = es::host_get_sync(store, "plugins", "high_water", key)?.map(|b| String::from_utf8(b).map_err(|_| format!("corrupt high-water version record for `{}`", img.name))).transpose()?;
         if let Some(ref high) = stored {
-            if semver_less(&img.version, high) {
-                return Err(format!("trusted plugin `{}` {} is below {high}; use POST /api/v1/admin/plugins/rollback for an explicit downgrade", img.name, img.version));
+            if semver_less(&img.version, high) { return Err(format!("trusted plugin `{}` {} is below {high}; use POST /api/v1/admin/plugins/rollback for an explicit downgrade", img.name, img.version)); }
+        }
+        let orig = es::host_get_sync(store, "plugins", "pin_origin", key)?;
+        let want_orig: &[u8] = if img.first_party { b"first_party" } else { b"third_party" };
+        if parse_semver(&img.version).is_some() && (stored.as_deref() != Some(img.version.as_str()) || orig.as_deref() != Some(want_orig)) { updates.push((img.name.clone(), img.version.clone(), img.first_party)); }
+    }
+    let mut kf_update: Option<(u64, u64)> = None;
+    if let Some(min_seen) = images.iter().filter(|i| !i.bundled && i.first_party).filter_map(|i| i.keys_version).min() {
+        let stored = es::host_get_sync(store, "plugins", "keys_floor", b"release")?.and_then(|b| std::str::from_utf8(&b).ok()?.trim().parse::<u64>().ok()).unwrap_or(0);
+        if min_seen < stored { return Err(format!("first-party plugin release-keys version {min_seen} is below persisted floor {stored} (keys-rollback)")); }
+        if min_seen > stored { kf_update = Some((stored, min_seen)); }
+    }
+    if persist && (!updates.is_empty() || kf_update.is_some()) {
+        let (hw_own, kf) = (updates.clone(), kf_update);
+        es::run_sync(store, move |s| async move {
+            let (os, ps) = (Scope::host_private("admin-overlay").map_err(|e| format!("{e:?}"))?, Scope::host_private("plugins").map_err(|e| format!("{e:?}"))?);
+            let kf_prev = kf.and_then(|(old, _)| (old > 0).then(|| old.to_string().into_bytes()));
+            let kf_next = kf.map(|(_, new)| new.to_string().into_bytes());
+            let mut ops = vec![Op::Absent { scope: &os, schema: "overlay", key: b"transition_pending" }];
+            for (name, ver, fp) in &hw_own {
+                ops.push(Op::Put { scope: &ps, schema: "high_water", key: name.as_bytes(), value: ver.as_bytes() });
+                ops.push(Op::Put { scope: &ps, schema: "pin_origin", key: name.as_bytes(), value: if *fp { b"first_party" } else { b"third_party" } });
             }
-        }
-        if persist && stored.as_deref() != Some(img.version.as_str()) && parse_semver(&img.version).is_some() {
-            es::host_put_sync(store, "plugins", "high_water", key, img.version.as_bytes())?;
-        }
-        if persist && img.first_party && parse_semver(&img.version).is_some() {
-            es::host_put_sync(store, "plugins", "first_party_pins", key, b"1")?;
-        }
+            if let Some(ref kn) = kf_next {
+                ops.push(match kf_prev.as_deref() { Some(p) => Op::Exact { scope: &ps, schema: "keys_floor", key: b"release", value: p }, None => Op::Absent { scope: &ps, schema: "keys_floor", key: b"release" } });
+                ops.push(Op::Put { scope: &ps, schema: "keys_floor", key: b"release", value: kn });
+            }
+            match s.commit(&ops).await.map_err(|e| format!("{e:?}"))? { Outcome::Applied => Ok(()), Outcome::Conflict => Err("plugin high-water or transition state changed concurrently; retry".to_owned()) }
+        })?;
     }
-    if let Some(min_seen) = images
-        .iter()
-        .filter(|i| !i.bundled && i.first_party)
-        .filter_map(|i| i.keys_version)
-        .min()
-    {
-        let stored = es::host_get_sync(store, "plugins", "keys_floor", b"release")?
-            .and_then(|b| std::str::from_utf8(&b).ok()?.trim().parse::<u64>().ok())
-            .unwrap_or(0);
-        if min_seen < stored {
-            return Err(format!("first-party plugin release-keys version {min_seen} is below persisted floor {stored} (keys-rollback)"));
-        }
-        if persist && min_seen > stored {
-            es::host_put_sync(store, "plugins", "keys_floor", b"release", min_seen.to_string().as_bytes())?;
-        }
-    }
-    Ok(())
+    Ok((updates, kf_update))
 }
 
 type ParsedSemver<'a> = (u64, u64, u64, bool, Vec<(bool, u64, &'a str)>);

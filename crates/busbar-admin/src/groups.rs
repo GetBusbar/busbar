@@ -38,14 +38,19 @@ pub struct TransitionState {
     pub staged: [Option<Vec<u8>>; 3],
 }
 
+/// Staged Store bytes (`gen`, `dig`, `grp`, optional updated transition payload) captured during boot registration (`H10`).
+pub type StagedBootBytes = (Vec<u8>, Vec<u8>, Vec<u8>, Option<Vec<u8>>);
+/// Planned plugin anti-downgrade high-water entry: `(plugin_name, version, is_first_party)` (`H10`/`H26`).
+pub type HighWaterUpdate = (String, String, bool);
+
 impl TransitionState {
     busbar_engine::impl_one! {
-        pub fn record_staged(&mut self, staged: Option<(Vec<u8>, Vec<u8>, Vec<u8>, Option<Vec<u8>>)>) { if let Some((g, d, gr, next_payload)) = staged { self.staged = [Some(g), Some(d), Some(gr)]; if let Some(p) = next_payload { self.payload = p; } } }
+        pub fn record_staged(&mut self, staged: Option<StagedBootBytes>) { if let Some((g, d, gr, next_payload)) = staged { self.staged = [Some(g), Some(d), Some(gr)]; if let Some(p) = next_payload { self.payload = p; } } }
     }
 }
 
-/// Result of boot group/digest registration: active boot-claim token (`H1`) and exact staged Store bytes + updated transition payload (`H10`).
-pub type BootRegistration = (Option<String>, Option<(Vec<u8>, Vec<u8>, Vec<u8>, Option<Vec<u8>>)>);
+/// Result of boot group/digest registration: active boot-claim token (`H1`) and exact staged Store bytes (`H10`).
+pub type BootRegistration = (Option<String>, Option<StagedBootBytes>);
 type OptBytes4 = [Option<Vec<u8>>; 4];
 type OptBytes3 = [Option<Vec<u8>>; 3];
 type DecodedTransition = (String, u64, OptBytes4, OptBytes3);
@@ -66,8 +71,8 @@ busbar_engine::impl_one! {
     pub fn verify_boot_digest(store: &Arc<CoreStore>, desired_source: &str, providers: &str, root_settings_json: &str) -> Result<(), String> { let want = config_identity(desired_source, providers, root_settings_json); let got = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY).map_err(|e| format!("failed to verify boot config digest: {e}"))?; if got.as_deref() != Some(want.as_bytes()) { return Err("authoritative config digest changed concurrently before lease registration; retry".to_owned()); } Ok(()) }
     /// Begins a two-phase crash-recoverable Store transition on destination `store` (`H10`).
     pub fn begin_store_transition(store: &Arc<CoreStore>) -> Result<TransitionState, String> { for _ in 0..8 { if let Some(pend) = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, TRANSITION_PENDING_KEY).map_err(|e| format!("failed to read transition fence: {e}"))? { if recover_expired_transition(store, &pend)? { continue; } return Err("store transition already pending on destination store; retry".to_owned()); } let prev_gen = host_get_sync(store, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(|e| format!("failed to snapshot destination generation: {e}"))?; let prev_dig = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY).map_err(|e| format!("failed to snapshot destination digest: {e}"))?; let prev_grp = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY).map_err(|e| format!("failed to snapshot destination groups: {e}"))?; let prev_cfg = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, b"config").map_err(|e| format!("failed to snapshot destination config: {e}"))?; let exp_ms = store_now_ms(store)?.saturating_add(TRANSITION_TTL_MS); let tid = crate::hex(&busbar_crypto::random::<16>().map_err(|_| "CSPRNG unavailable for transition fence".to_owned())?); let prev_r = [prev_gen.as_deref(), prev_dig.as_deref(), prev_grp.as_deref(), prev_cfg.as_deref()]; let stg_r = [prev_gen.as_deref(), prev_dig.as_deref(), prev_grp.as_deref()]; let payload = encode_tx(&tid, exp_ms, prev_r, stg_r); let guards = [(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, prev_gen.as_deref()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY, prev_dig.as_deref()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY, prev_grp.as_deref()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, b"config".as_slice(), prev_cfg.as_deref())]; if host_cas_guarded_sync(store, &guards, &[(OVERLAY_INSTANCE, OVERLAY_SCHEMA, TRANSITION_PENDING_KEY, None, payload.as_slice())]).map_err(|e| format!("failed to stage store transition fence: {e}"))? { let staged = [prev_gen.clone(), prev_dig.clone(), prev_grp.clone()]; return Ok(TransitionState { payload, prev: [prev_gen, prev_dig, prev_grp, prev_cfg], staged }); } } Err("destination store changed concurrently while staging store transition; retry".to_owned()) }
-    /// Finalizes a Store transition by clearing `TRANSITION_PENDING_KEY` (and writing any staged deployment ID) atomically (`H10`).
-    pub fn commit_store_transition(store: &Arc<CoreStore>, st: &TransitionState, pending_dep_id: Option<[u8; 16]>) -> Result<(), String> { let payload = st.payload.clone(); busbar_engine::store::run_sync(store, move |s| async move { let os = Scope::host_private(OVERLAY_INSTANCE).map_err(|e| format!("{e:?}"))?; let ds = Scope::host_private("busbar.deployment.v1").map_err(|e| format!("{e:?}"))?; let mut ops = vec![Op::Exact { scope: &os, schema: OVERLAY_SCHEMA, key: TRANSITION_PENDING_KEY, value: &payload }, Op::Delete { scope: &os, schema: OVERLAY_SCHEMA, key: TRANSITION_PENDING_KEY }]; if let Some(ref dep) = pending_dep_id { ops.push(Op::Absent { scope: &ds, schema: "id", key: b"id" }); ops.push(Op::Put { scope: &ds, schema: "id", key: b"id", value: dep.as_slice() }); } match s.commit(&ops).await.map_err(|e| format!("{e:?}"))? { Outcome::Applied => Ok(()), Outcome::Conflict => Err("store transition fence or deployment id changed concurrently; retry".to_owned()) } }) }
+    /// Finalizes a Store transition atomically: clears `TRANSITION_PENDING_KEY` and writes any staged deployment ID, plugin high-water/origin pins, and release-keys floor in one Store commit (`H10`/`H26`).
+    pub fn commit_store_transition(store: &Arc<CoreStore>, st: &TransitionState, pending_dep_id: Option<[u8; 16]>, hw_updates: &[HighWaterUpdate], keys_floor: Option<(u64, u64)>) -> Result<(), String> { let (payload, hw_own) = (st.payload.clone(), hw_updates.to_vec()); busbar_engine::store::run_sync(store, move |s| async move { let (os, ds, ps) = (Scope::host_private(OVERLAY_INSTANCE).map_err(|e| format!("{e:?}"))?, Scope::host_private("busbar.deployment.v1").map_err(|e| format!("{e:?}"))?, Scope::host_private("plugins").map_err(|e| format!("{e:?}"))?); let kf_prev = keys_floor.and_then(|(old, _)| (old > 0).then(|| old.to_string().into_bytes())); let kf_next = keys_floor.map(|(_, new)| new.to_string().into_bytes()); let mut ops = vec![Op::Exact { scope: &os, schema: OVERLAY_SCHEMA, key: TRANSITION_PENDING_KEY, value: &payload }, Op::Delete { scope: &os, schema: OVERLAY_SCHEMA, key: TRANSITION_PENDING_KEY }]; if let Some(ref dep) = pending_dep_id { ops.push(Op::Absent { scope: &ds, schema: "id", key: b"id" }); ops.push(Op::Put { scope: &ds, schema: "id", key: b"id", value: dep.as_slice() }); } for (name, ver, fp) in &hw_own { ops.push(Op::Put { scope: &ps, schema: "high_water", key: name.as_bytes(), value: ver.as_bytes() }); ops.push(Op::Put { scope: &ps, schema: "pin_origin", key: name.as_bytes(), value: if *fp { b"first_party" } else { b"third_party" } }); } if let Some(ref kn) = kf_next { ops.push(match kf_prev.as_deref() { Some(p) => Op::Exact { scope: &ps, schema: "keys_floor", key: b"release", value: p }, None => Op::Absent { scope: &ps, schema: "keys_floor", key: b"release" } }); ops.push(Op::Put { scope: &ps, schema: "keys_floor", key: b"release", value: kn }); } match s.commit(&ops).await.map_err(|e| format!("{e:?}"))? { Outcome::Applied => Ok(()), Outcome::Conflict => Err("store transition fence, deployment id, or floor changed concurrently; retry".to_owned()) } }) }
     /// Rolls back destination `store` generation, digest, groups, and config conditioned on exact intermediate state (`H10`).
     pub fn abort_store_transition(store: &Arc<CoreStore>, st: &TransitionState) -> Result<(), String> { let st = st.clone(); busbar_engine::store::run_sync(store, move |s| async move { let (gs, os) = (Scope::host_private(GEN_INSTANCE).map_err(|e| format!("{e:?}"))?, Scope::host_private(OVERLAY_INSTANCE).map_err(|e| format!("{e:?}"))?); let mut ops = vec![Op::Exact { scope: &os, schema: OVERLAY_SCHEMA, key: TRANSITION_PENDING_KEY, value: &st.payload }, Op::Delete { scope: &os, schema: OVERLAY_SCHEMA, key: TRANSITION_PENDING_KEY }]; for (sc, sch, k, cur) in [(&gs, GEN_SCHEMA, GEN_KEY, st.staged[0].as_deref()), (&os, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY, st.staged[1].as_deref()), (&os, OVERLAY_SCHEMA, GROUPS_KEY, st.staged[2].as_deref()), (&os, OVERLAY_SCHEMA, b"config".as_slice(), st.prev[3].as_deref())] { ops.push(match cur { Some(v) => Op::Exact { scope: sc, schema: sch, key: k, value: v }, None => Op::Absent { scope: sc, schema: sch, key: k } }); } for (sc, sch, k, prev) in [(&gs, GEN_SCHEMA, GEN_KEY, st.prev[0].as_deref()), (&os, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY, st.prev[1].as_deref()), (&os, OVERLAY_SCHEMA, GROUPS_KEY, st.prev[2].as_deref()), (&os, OVERLAY_SCHEMA, b"config".as_slice(), st.prev[3].as_deref())] { ops.push(match prev { Some(v) => Op::Put { scope: sc, schema: sch, key: k, value: v }, None => Op::Delete { scope: sc, schema: sch, key: k } }); } match s.commit(&ops).await.map_err(|e| format!("{e:?}"))? { Outcome::Applied => Ok(()), Outcome::Conflict => Err("abort_store_transition conflicted with concurrent destination change".to_owned()) } }) }
 }
@@ -230,7 +235,7 @@ impl Groups {
         pub(crate) fn try_publish_checked(&self, expected_gen: Option<u64>) -> Result<u64, Answer> { self.cas_gen_overlay(None, expected_gen) }
     }
 
-    /// Atomically clears ONLY first-party `plugins/high_water/*` pins and advances `GEN_KEY` in one Store commit (`H26`/`H32`).
+    /// Atomically clears ONLY first-party (and legacy pre-tag) `plugins/high_water/*` pins while preserving `third_party` pins and `keys_floor/release` (`H26`/`H32`).
     pub(crate) async fn clear_plugin_versions_durable(&self, expected_gen: Option<u64>) -> Result<(bool, u64), Answer> {
         let Some(ref store) = self.store else { return self.verify_gen_noop(expected_gen).await.map(|g| (false, g)); };
         let (gs, os, ps) = (Scope::host_private(GEN_INSTANCE).map_err(|e| store_unavail(format!("{e:?}")))?, Scope::host_private(OVERLAY_INSTANCE).map_err(|e| store_unavail(format!("{e:?}")))?, Scope::host_private("plugins").map_err(|e| store_unavail(format!("{e:?}")))?);
@@ -238,23 +243,32 @@ impl Groups {
             let cur = store.get(&gs, GEN_SCHEMA, GEN_KEY).await.map_err(|e| store_unavail(format!("{e:?}")))?;
             let stored = parse_generation(cur.as_deref()).map_err(store_unavail)?;
             if expected_gen.is_some_and(|e| stored != e) { return Err(stale_gen()); }
-            let fp_pins = host_scan_fold(store, "plugins", "first_party_pins", Vec::new(), |acc, k, v| { acc.push((k.to_vec(), v.to_vec())); Ok(()) }).await.map_err(store_unavail)?;
-            let mut hw_rows = Vec::new();
-            for (k, _) in &fp_pins {
-                if let Some(v) = store.get(&ps, "high_water", k).await.map_err(|e| store_unavail(format!("{e:?}")))? { hw_rows.push((k.clone(), v.to_vec())); }
+            let all_hw = host_scan_fold(store, "plugins", "high_water", Vec::new(), |acc, k, v| { acc.push((k.to_vec(), v.to_vec())); Ok(()) }).await.map_err(store_unavail)?;
+            let origins = host_scan_fold(store, "plugins", "pin_origin", BTreeMap::new(), |acc, k, v| { acc.insert(k.to_vec(), v.to_vec()); Ok(()) }).await.map_err(store_unavail)?;
+            let mut hw_del = Vec::new();
+            let mut orig_del = Vec::new();
+            let mut orig_absent = Vec::new();
+            for (k, v) in all_hw {
+                match origins.get(&k).map(Vec::as_slice) {
+                    Some(b"third_party") => {}
+                    Some(ov) => { hw_del.push((k.clone(), v)); orig_del.push((k, ov.to_vec())); }
+                    None => { hw_del.push((k.clone(), v)); orig_absent.push(k); }
+                }
             }
-            if fp_pins.is_empty() && hw_rows.is_empty() {
+            for (k, ov) in &origins { if ov.as_slice() == b"first_party" && !orig_del.iter().any(|(ek, _)| ek == k) { orig_del.push((k.clone(), ov.clone())); } }
+            if hw_del.is_empty() && orig_del.is_empty() {
                 if store.get(&gs, GEN_SCHEMA, GEN_KEY).await.map_err(|e| store_unavail(format!("{e:?}")))?.as_deref() != cur.as_deref() { continue; }
                 self.generation.fetch_max(stored, Ordering::AcqRel); return Ok((false, stored));
             }
             let next = stored.max(self.committed_gen.load(Ordering::Acquire)).saturating_add(1);
             let nb = next.to_string().into_bytes();
-            let mut ops = Vec::with_capacity(3 + fp_pins.len() * 2 + hw_rows.len() * 2);
+            let mut ops = Vec::with_capacity(3 + hw_del.len() * 2 + orig_del.len() * 2 + orig_absent.len());
             ops.push(Op::Absent { scope: &os, schema: OVERLAY_SCHEMA, key: TRANSITION_PENDING_KEY });
             ops.push(match cur.as_deref() { Some(value) => Op::Exact { scope: &gs, schema: GEN_SCHEMA, key: GEN_KEY, value }, None => Op::Absent { scope: &gs, schema: GEN_SCHEMA, key: GEN_KEY } });
             ops.push(Op::Put { scope: &gs, schema: GEN_SCHEMA, key: GEN_KEY, value: &nb });
-            for (k, v) in &fp_pins { ops.push(Op::Exact { scope: &ps, schema: "first_party_pins", key: k, value: v }); ops.push(Op::Delete { scope: &ps, schema: "first_party_pins", key: k }); }
-            for (k, v) in &hw_rows { ops.push(Op::Exact { scope: &ps, schema: "high_water", key: k, value: v }); ops.push(Op::Delete { scope: &ps, schema: "high_water", key: k }); }
+            for (k, v) in &hw_del { ops.push(Op::Exact { scope: &ps, schema: "high_water", key: k, value: v }); ops.push(Op::Delete { scope: &ps, schema: "high_water", key: k }); }
+            for (k, v) in &orig_del { ops.push(Op::Exact { scope: &ps, schema: "pin_origin", key: k, value: v }); ops.push(Op::Delete { scope: &ps, schema: "pin_origin", key: k }); }
+            for k in &orig_absent { ops.push(Op::Absent { scope: &ps, schema: "pin_origin", key: k }); }
             if store.commit(&ops).await.map_err(|e| if matches!(e, StoreError::Unavailable(_) | StoreError::Corrupt) { store_indet(format!("{e:?}")) } else { store_unavail(format!("{e:?}")) })? == Outcome::Applied { self.publish_generation(next); return Ok((true, next)); }
         }
         Err(store_unavail("CAS conflict after retries"))

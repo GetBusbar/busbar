@@ -43,7 +43,7 @@ use busbar_plugin_sdk::records::{tag as g, Records};
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 pub use control::{load_persisted_config_overlay, load_persisted_config_overlay_raw, LoadedOverlay};
-pub use groups::{abort_store_transition, begin_store_transition, commit_store_transition, release_boot_claim, verify_boot_digest, BootRegistration, TransitionState};
+pub use groups::{abort_store_transition, begin_store_transition, commit_store_transition, release_boot_claim, verify_boot_digest, BootRegistration, HighWaterUpdate, TransitionState};
 pub use reads::{blocked_hosts, METADATA};
 
 use groups::Groups;
@@ -474,6 +474,8 @@ pub struct Admin {
     boot_reg: std::sync::Mutex<groups::BootRegistration>,
     doc_stages: RwLock<Vec<Value>>,
     prov_stages: RwLock<Vec<Value>>,
+    typed_overrides: RwLock<Value>,
+    overlay_base_digest: RwLock<String>,
 }
 
 /// Boot-time authoritative context resolved before advancing durable config generation (H1, H3, M23, M27).
@@ -519,7 +521,7 @@ impl Admin {
             }
             None => (settled.source.0.clone(), settled.providers_source.0.clone(), parsed.at_bool("config", "locked") == Some(true), settled.providers_source.0.clone(), Value::Map(Vec::new()), "{}".to_owned(), None, None, None, true),
         };
-        let (init_doc_stages, init_prov_stages) = exp_cfg.as_ref().and_then(Option::as_deref).map(control::decode_overlay_stages).unwrap_or_default();
+        let (init_doc_stages, init_prov_stages, init_typed_ov, init_base_dig) = exp_cfg.as_ref().and_then(Option::as_deref).map(control::decode_overlay_meta).unwrap_or_else(|| (Vec::new(), Vec::new(), Value::Map(Vec::new()), String::new()));
         let (_, init_hooks) = control::overlay_caches(&parsed, &[]);
         let servings = node.servings();
         let known_sets: Vec<&str> = servings.iter().flat_map(|s| s.snapshot.set_names()).collect();
@@ -541,7 +543,7 @@ impl Admin {
             instances: Vec::new(), planes: Vec::new(), release, config_only, locked, hooks_store: RwLock::new(init_hooks), started_at_ms, incarnation, node_id,
             auth_modules: vec!["keys".to_owned()], hook_plugins: Vec::new(), loaded_plugins: Vec::new(), grants: Vec::new(), shapes: Vec::new(),
             versions: history, issuer: None, exports: None, retired_header: None, budget: budget::Budget::default(), next_id: AtomicU64::new(1),
-            boot_reg: std::sync::Mutex::new(boot_reg), doc_stages: RwLock::new(init_doc_stages), prov_stages: RwLock::new(init_prov_stages),
+            boot_reg: std::sync::Mutex::new(boot_reg), doc_stages: RwLock::new(init_doc_stages), prov_stages: RwLock::new(init_prov_stages), typed_overrides: RwLock::new(init_typed_ov), overlay_base_digest: RwLock::new(init_base_dig),
         };
         { let mut lg = wlock(&admin.live); let mut l = (**lg).clone(); admin.refresh_live_views(&mut l); *lg = Arc::new(l); }
         admin.meter_groups();
@@ -683,7 +685,7 @@ impl Admin {
         /// Returns and clears the transient boot claim token + staged Store bytes captured during `try_new_boot` (`H1`/`H10`).
         pub fn take_boot_registration(&self) -> groups::BootRegistration { std::mem::take(&mut *lock_of(&self.boot_reg)) }
         pub(crate) fn next_version(&self) -> u64 { self.config_version.fetch_add(1, Ordering::AcqRel).saturating_add(1) }
-        pub(crate) fn refresh_live_views(&self, next: &mut Live) { let (bs, bp, ds, lp) = (rlock(&self.boot_source).clone(), rlock(&self.boot_providers).clone(), rlock(&self.desired_source).clone(), rlock(&self.live_providers).clone()); let base_doc = yaml::from_str::<Value>(&bs).unwrap_or(Value::Map(Vec::new())); let des_doc = yaml::from_str::<Value>(if ds.is_empty() { &next.source.0 } else { &ds }).unwrap_or(Value::Map(Vec::new())); let mut base_pub = control::project_public_config(&base_doc, None); if !bp.trim().is_empty() { if let Some(m) = base_pub.as_mapping_mut() { m.insert_key(Value::Text("provider_catalog".into()), Value::Map(vec![(Value::Text("public".into()), control::project_catalog_public(&bp))])); } } next.base_public = base_pub; next.overlay_public = control::diff_public_overlay(&base_doc, &des_doc, &bp, &lp); let mut id_in = Vec::with_capacity(ds.len() + lp.len() + 1); id_in.extend_from_slice(ds.as_bytes()); id_in.push(0); id_in.extend_from_slice(lp.as_bytes()); next.desired_revision = format!("sha256:{}", hex(&busbar_crypto::sha256(&id_in))); let has_diff = (!ds.is_empty() && !bs.is_empty() && !yaml::same_tree(&des_doc, &base_doc)) || !control::same_catalog(&lp, &bp); next.desired_status = if self.locked || self.node.store().is_none() { "disabled" } else if !next.root_settings.as_mapping().is_none_or(Vec::is_empty) || has_diff { "loaded" } else { "absent" }; }
+        pub(crate) fn refresh_live_views(&self, next: &mut Live) { let (bs, bp, ds, lp, pp) = (rlock(&self.boot_source).clone(), rlock(&self.boot_providers).clone(), rlock(&self.desired_source).clone(), rlock(&self.live_providers).clone(), rlock(&self.providers_path).clone()); let live_admin: Vec<Value> = control::chain_names(&self.chain()).into_iter().map(Value::Text).collect(); if !live_admin.is_empty() { let cur_aa = next.effective_public.get("auth").and_then(|a| a.get("admin_auth")); let want_aa = Value::Array(live_admin); if !cur_aa.is_some_and(|v| yaml::same_tree(v, &want_aa)) { if let Some(root) = next.effective_public.as_mapping_mut() { let auth = root.entry_or_insert_with("auth", || Value::Map(Vec::new())); if !auth.is_mapping() { *auth = Value::Map(Vec::new()); } if let Some(am) = auth.as_mapping_mut() { am.insert_key(Value::Text("admin_auth".into()), want_aa); } } next.digest = hex(&busbar_crypto::sha256(control::to_json(&next.effective_public).as_bytes())); if let Ok(s) = busbar_config::load::read_with(&next.source.0, &lp, pp) { next.configured = configured(&s, &next.effective_public); } } } let base_doc = yaml::from_str::<Value>(&bs).unwrap_or(Value::Map(Vec::new())); let des_doc = yaml::from_str::<Value>(if ds.is_empty() { &next.source.0 } else { &ds }).unwrap_or(Value::Map(Vec::new())); let mut base_pub = control::project_public_config(&base_doc, None); if !bp.trim().is_empty() { if let Some(m) = base_pub.as_mapping_mut() { m.insert_key(Value::Text("provider_catalog".into()), Value::Map(vec![(Value::Text("public".into()), control::project_catalog_public(&bp))])); } } next.base_public = base_pub; next.overlay_public = control::diff_public_overlay(&base_doc, &des_doc, &bp, &lp); let (d_st, p_st, t_ov, b_dg) = (rlock(&self.doc_stages).clone(), rlock(&self.prov_stages).clone(), rlock(&self.typed_overrides).clone(), rlock(&self.overlay_base_digest).clone()); let rev_bytes = control::desired_rev_bytes(&ds, &lp, &next.root_settings_json, &d_st, &p_st, &t_ov, &b_dg); next.desired_revision = format!("sha256:{}", hex(&busbar_crypto::sha256(&rev_bytes))); let has_ov_meta = !d_st.is_empty() || !p_st.is_empty() || t_ov.as_mapping().is_some_and(|m| !m.is_empty()); let has_diff = (!ds.is_empty() && !bs.is_empty() && !yaml::same_tree(&des_doc, &base_doc)) || !control::same_catalog(&lp, &bp) || has_ov_meta; next.desired_status = if self.locked || self.node.store().is_none() { "disabled" } else if !next.root_settings.as_mapping().is_none_or(Vec::is_empty) || has_diff { "loaded" } else { "absent" }; }
         pub(crate) fn publish_live(&self, mut next: Live, gen: u64) -> u64 { let _p = lock_of(&self.publish_lock); let mut guard = wlock(&self.live); let ver = self.next_version(); let mono = guard.generation.max(gen); next.generation = mono; next.version = ver; self.refresh_live_views(&mut next); self.groups.publish_generation(mono); *guard = Arc::new(next); ver }
         pub(crate) fn publish_meta(&self, gen: u64, reload_to_apply: Option<Vec<String>>, root_settings: Option<Value>) -> u64 { let _p = lock_of(&self.publish_lock); let mut guard = wlock(&self.live); let mut next = (**guard).clone(); let ver = self.next_version(); let mono = next.generation.max(gen); next.generation = mono; next.version = ver; if let Some(r) = reload_to_apply { next.reload_to_apply = r; } if let Some(rs) = root_settings { next.root_settings_json = control::to_json(&rs); next.root_settings = rs; } self.refresh_live_views(&mut next); self.groups.publish_generation(mono); *guard = Arc::new(next); ver }
         pub(crate) fn publish_group_event(&self, gen: u64, actor: &str, summary: Option<&str>) -> u64 { let _p = lock_of(&self.publish_lock); let mut guard = wlock(&self.live); let mut next = (**guard).clone(); let ver = self.next_version(); let mono = next.generation.max(gen); next.generation = mono; next.version = ver; self.groups.publish_generation(mono); let src = next.source.0.clone(); *guard = Arc::new(next); drop(guard); if let Some(s) = summary { let hooks = rlock(&self.hooks_store).clone(); let globals = control::global_hooks_of(&src); self.versions.record_with(ver, actor, s, hooks, globals); } ver }
@@ -693,8 +695,8 @@ impl Admin {
         fn chain(&self) -> Arc<Chain> { Arc::clone(&rlock(&self.chain)) }
         fn who_req(&self, request: &Request) -> Option<Who> { self.who_with(Records::new(&request.head), &request.peer.map(|ip| ip.to_string()).unwrap_or_default(), request.tls_peer_cert.as_deref().unwrap_or(&[])) }
         fn who_req_no_replay(&self, request: &Request) -> Option<Who> { let outcome = self.chain().authenticate_for(Records::new(&request.head), &[], &request.peer.map(|ip| ip.to_string()).unwrap_or_default(), request.tls_peer_cert.as_deref().unwrap_or(&[]), self.node.keys(), None); Who::of(outcome, self.node.keys(), &self.live()) }
-        /// Revalidates a queued administrative write under the serialization lock against live policy, chain, keys, identity, roles, and verbs (`H24`).
-        pub(crate) fn revalidate_write(&self, request: &Request, who: &Who, method: &str, route: &str) -> Result<Who, Answer> { let Some(fresh) = self.who_req_no_replay(request) else { return Err(Answer::new(401, "")); }; if fresh.principal != who.principal || fresh.kind != who.kind || fresh.id != who.id || fresh.roles != who.roles { return Err(Answer::refuse(403, "forbidden", "admin identity or roles changed before write admission")); } if let Some(refused) = self.denied(&fresh, method, route) { return Err(refused); } Ok(fresh) }
+        /// Revalidates a queued administrative write under the serialization lock against live policy, chain, keys, identity, normalized roles, and verbs (`H24`).
+        pub(crate) fn revalidate_write(&self, request: &Request, who: &Who, method: &str, route: &str) -> Result<Who, Answer> { let Some(fresh) = self.who_req_no_replay(request) else { return Err(Answer::refuse(403, "forbidden", "admin credential no longer valid for write admission")); }; let (mut r1, mut r2) = (who.roles.clone(), fresh.roles.clone()); r1.sort(); r1.dedup(); r2.sort(); r2.dedup(); if fresh.principal != who.principal || fresh.kind != who.kind || fresh.id != who.id || r1 != r2 { return Err(Answer::refuse(403, "forbidden", "admin identity or roles changed before write admission")); } if let Some(refused) = self.denied(&fresh, method, route) { return Err(refused); } Ok(fresh) }
         /// Extracts Scheme-4 audit attribution metadata from request headers and computes canonical `op_{digest}` when `Idempotency-Key` is present (`M37`).
         pub(crate) fn request_audit_meta(method: &str, target: &str, body: &[u8], head: Records<'_>) -> (Option<String>, Option<String>, Option<String>, Option<bool>) { let uncond = Some(header(head, "if-match").is_some_and(|v| v.trim() == "*")); let crid = header(head, "x-request-id").filter(|s| !s.is_empty() && s.len() <= 128).map(str::to_owned); let trace = header(head, "traceparent").and_then(|s| s.split('-').nth(1)).filter(|t| t.len() == 32 && t.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_owned); let op = header(head, "idempotency-key").filter(|s| !s.is_empty() && s.len() <= 128).map(|_| format!("op_{}", hex(&trust::request_digest(method, target, body)))); (crid, trace, op, uncond) }
     }
@@ -1138,12 +1140,28 @@ impl Exchange for Admin {
                         }
                         refused
                     } else {
-                        let p = (who.principal.as_str(), who.scope == "full");
                         let (m, r, q) = (method, route, request);
-                        let mut a = Box::pin(trust::route(n, p, m, r, q)).await;
-                        if a.is_none() {
-                            a = Box::pin(rates::route(n, p, m, r, q)).await;
-                        }
+                        let is_mut = !matches!(m, "GET" | "HEAD");
+                        let is_tr = m == "POST" && (r == "/trust/approve" || r == "/trust/revoke" || r == "/ledger/amend-rate-history" || (!r.starts_with("/config") && !r.starts_with("/keys") && !r.starts_with("/groups") && !r.starts_with("/hooks") && !r.starts_with("/overlay") && !r.starts_with("/plugins") && !r.starts_with("/auth") && r != "/admin-auth" && r != "/restart" && r != "/commit-upgrade" && r != "/chain-break"));
+                        let mut a = if is_tr {
+                            let _s = self.admin_auth_lock.lock().await;
+                            match self.revalidate_write(q, who, m, r) {
+                                Ok(fw) => {
+                                    let p = (fw.principal.as_str(), fw.scope == "full");
+                                    match Box::pin(trust::route(n, p, m, r, q)).await {
+                                        Some(ans) => Some(ans),
+                                        None => Box::pin(rates::route(n, p, m, r, q)).await,
+                                    }
+                                }
+                                Err(refused) => Some(refused),
+                            }
+                        } else if !is_mut {
+                            let p = (who.principal.as_str(), who.scope == "full");
+                            match Box::pin(trust::route(n, p, m, r, q)).await {
+                                Some(ans) => Some(ans),
+                                None => Box::pin(rates::route(n, p, m, r, q)).await,
+                            }
+                        } else { None };
                         if a.is_none() {
                             a = Box::pin(self.config_write_checked(who, m, r, q, true)).await;
                         }
@@ -1178,14 +1196,15 @@ impl Exchange for Admin {
             };
             let unserved =
                 answer.status == 404 && answer.refusal.is_none() && answer.body.is_empty();
-            if unserved
-                && who.as_ref().is_some_and(|w| w.scope == "full")
-                && Box::pin(self.node.admin_verb(method, route, request, out)).await
-            {
-                if let Err(why) = out.flush().await {
-                    eprintln!(" WARN busbar: admin answer not written: {why}");
+            if unserved && who.as_ref().is_some_and(|w| w.scope == "full") {
+                let is_mut = !matches!(method, "GET" | "HEAD");
+                let _s = if is_mut { Some(self.admin_auth_lock.lock().await) } else { None };
+                if let Some(refused) = is_mut.then(|| who.as_ref().and_then(|w| self.revalidate_write(request, w, method, route).err())).flatten() {
+                    answer = refused;
+                } else if Box::pin(self.node.admin_verb(method, route, request, out)).await {
+                    if let Err(why) = out.flush().await { eprintln!(" WARN busbar: admin answer not written: {why}"); }
+                    return;
                 }
-                return;
             }
             if let Some(feed) = answer.stream.take() {
                 return streams::serve(&self.node, *feed, &id, out).await;
@@ -1569,7 +1588,7 @@ busbar_engine::impl_one! {
     fn hex(bytes: &[u8]) -> String { busbar_plugin_sdk::codec::hex_lower(bytes) }
     pub(crate) fn make_cursor(prefix: &str, last: &str) -> String { format!("{prefix}{}", hex(last.as_bytes())) }
     fn envelope(cat: &str, code: &str, rsn: &str, msg: &str, id: &str, det: Option<&str>) -> String { let retry = matches!(code, "unavailable" | "rate_limited"); format!(r#"{{"code":"{cat}","error":{{"code":"{code}","reason":{},"message":{},"request_id":"{id}","retryable":{retry},"details":{}}}}}"#, opt_quote((!rsn.is_empty()).then_some(rsn)), quote(msg), det.unwrap_or("{}")) }
-    fn configured(settled: &Settled, eff: &Value) -> String { let auth_j = eff.get("auth").map(control::to_json).unwrap_or_else(|| "{}".to_owned()); let mut out = format!(r#""auth":{auth_j},"planes":["#); if let Some(inst) = busbar_engine::audit::first_plane_term() { let bag = settled.block_json(inst); if bag != "{}" { let safe = yaml::from_str::<Value>(&bag).map(|v| control::to_json(&control::project_plane_section(inst, &v))).unwrap_or_else(|_| "{}".to_owned()); let _ = write!(out, r#"{{"instance":{},"settings":{safe}}}"#, quote(inst)); } } out.push_str(r#"],"providers":["#); for (n, p) in settled.providers.iter().enumerate() { let sep = if n == 0 { "" } else { "," }; let prov_doc = eff.get("providers").and_then(|m| m.get(&p.name)); let auth_st = prov_doc.and_then(|d| d.str_of("auth_style")).map(quote).unwrap_or_else(|| "null".to_owned()); let proto_ov = prov_doc.and_then(|d| d.str_of("protocol_override")).map(quote).unwrap_or_else(|| "null".to_owned()); let health_j = prov_doc.and_then(|d| d.get("health")).map(control::to_json).unwrap_or_else(|| "null".to_owned()); let _ = write!(out, r#"{sep}{{"name":{},"protocol":{},"protocol_override":{proto_ov},"auth_style":{auth_st},"health":{health_j},"base_url_present":{},"accepts_plaintext":{},"allow_private":{}}}"#, quote(&p.name), quote(&p.protocol), !p.base_url.is_empty(), p.accepts_plaintext, p.private_reach); } let hooks = settled.hooks(); let h = hooks.iter().map(|h| quote(&h.name)).collect::<Vec<_>>().join(","); let g = hooks.iter().filter(|h| h.global).map(|h| quote(&h.name)).collect::<Vec<_>>().join(","); let sec_j = control::to_json(eff); let cat_j = eff.get("provider_catalog").and_then(|c| c.get("public")).map(control::to_json).unwrap_or_else(|| "{}".to_owned()); let _ = write!(out, r#"],"provider_catalog":{{"public":{cat_j}}},"sections":{sec_j},"library":[],"hooks":[{h}],"global_hooks":[{g}]"#); out }
+    fn configured(settled: &Settled, eff: &Value) -> String { let auth_j = eff.get("auth").map(control::to_json).unwrap_or_else(|| "{}".to_owned()); let mut out = format!(r#""auth":{auth_j},"planes":["#); let mut plane_terms: Vec<&str> = Vec::new(); if let Some(inst) = busbar_engine::audit::first_plane_term() { plane_terms.push(inst); } for (k, _) in eff.as_mapping().into_iter().flatten() { if let Some(ks) = k.as_str() { if !matches!(ks, "config_version" | "listen" | "admin_listen" | "admin_require_mtls" | "log" | "global_hooks" | "node" | "limits" | "security" | "health" | "routing" | "advanced" | "tls" | "admin_tls" | "store" | "plugins" | "providers_file" | "providers_file_present" | "auth" | "providers" | "models" | "hooks" | "groups" | "config" | "telemetry" | "provider_catalog" | "identity-providers" | "export" | "secrets" | "issuer" | "outbound") && !plane_terms.contains(&ks) { plane_terms.push(ks); } } } let mut emitted_plane = false; for inst in plane_terms { let bag = settled.block_json(inst); if bag != "{}" { let safe = yaml::from_str::<Value>(&bag).map(|v| control::to_json(&control::project_plane_section(inst, &v))).unwrap_or_else(|_| "{}".to_owned()); if emitted_plane { out.push(','); } emitted_plane = true; let _ = write!(out, r#"{{"instance":{},"settings":{safe}}}"#, quote(inst)); } } out.push_str(r#"],"providers":["#); for (n, p) in settled.providers.iter().enumerate() { let sep = if n == 0 { "" } else { "," }; let prov_doc = eff.get("providers").and_then(|m| m.get(&p.name)); let auth_st = prov_doc.and_then(|d| d.str_of("auth_style")).map(quote).unwrap_or_else(|| "null".to_owned()); let proto_ov = prov_doc.and_then(|d| d.str_of("protocol_override")).map(quote).unwrap_or_else(|| "null".to_owned()); let health_j = prov_doc.and_then(|d| d.get("health")).map(control::to_json).unwrap_or_else(|| "null".to_owned()); let _ = write!(out, r#"{sep}{{"name":{},"protocol":{},"protocol_override":{proto_ov},"auth_style":{auth_st},"health":{health_j},"base_url_present":{},"accepts_plaintext":{},"allow_private":{}}}"#, quote(&p.name), quote(&p.protocol), !p.base_url.is_empty(), p.accepts_plaintext, p.private_reach); } let hooks = settled.hooks(); let h = hooks.iter().map(|h| quote(&h.name)).collect::<Vec<_>>().join(","); let g = hooks.iter().filter(|h| h.global).map(|h| quote(&h.name)).collect::<Vec<_>>().join(","); let sec_j = control::to_json(eff); let cat_val = eff.get("provider_catalog").and_then(|c| c.get("public")); let cat_j = cat_val.map(control::to_json).unwrap_or_else(|| "{}".to_owned()); let mut lib_names: Vec<&str> = cat_val.and_then(Value::as_mapping).into_iter().flatten().filter_map(|(k, _)| k.as_str()).collect(); lib_names.sort(); let lib_j = quoted_join(&lib_names); let _ = write!(out, r#"],"provider_catalog":{{"public":{cat_j}}},"sections":{sec_j},"library":[{lib_j}],"hooks":[{h}],"global_hooks":[{g}]"#); out }
 }
 
 fn quoted_join<S: AsRef<str>>(items: &[S]) -> String {
