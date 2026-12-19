@@ -53,6 +53,7 @@ fn admin(source: &str) -> Admin {
         providers_path: RwLock::new(PathBuf::new()),
         overlay_remerged: AtomicBool::new(true),
         rebuild: None,
+        validator: None,
         files: None,
         instances: vec![crate::Instance {
             kind: "store",

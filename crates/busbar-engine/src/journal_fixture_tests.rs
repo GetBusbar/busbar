@@ -31,6 +31,9 @@ type Gate = (mpsc::Sender<()>, mpsc::Receiver<()>);
 #[derive(Default)]
 pub(crate) struct Kept {
     pub(crate) rows: BTreeMap<([u8; 16], Vec<u8>), Vec<u8>>,
+    pub(crate) generation: u64,
+    pub(crate) page_cap: Option<usize>,
+    pub(crate) on_scan: Option<Box<dyn FnMut(&mut Self) + Send>>,
     verdicts: BTreeMap<(u32, u64), u32>,
     /// Commit answers still to withhold (a commit is sent three times before it is given up).
     pub(crate) lose: u32,
@@ -98,6 +101,9 @@ impl Fixture {
                             kept.rows.remove(&at);
                         }
                     }
+                    if !commit.mutations.is_empty() {
+                        kept.generation = kept.generation.saturating_add(1);
+                    }
                     wire::COMMIT_APPLIED
                 } else {
                     wire::COMMIT_CONDITION_CONFLICT
@@ -147,15 +153,17 @@ impl Store for Fixture {
     }
 
     async fn scan(&self, _h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
-        let kept = lock(&self.0);
-        let (ns, prefix, after, limit) = req.with(|request| {
-            let (mut ns, mut prefix, mut after, mut limit) = ([0u8; 16], Vec::new(), None, 0usize);
+        let mut kept = lock(&self.0);
+        let (ns, prefix, after, mut limit, flags, req_gen) = req.with(|request| {
+            let (mut ns, mut prefix, mut after, mut limit, mut flags, mut req_gen) = ([0u8; 16], Vec::new(), None, 0usize, 0u32, 0u64);
             for rec in Records::new(request).flatten() {
                 match rec.tag {
                     wire::tag::SCAN_HEAD => {
                         if let Ok(h) = rec.pod::<wire::ScanHead>() {
                             ns = h.namespace;
                             limit = usize::try_from(h.max_rows).unwrap_or(0);
+                            flags = h.flags;
+                            req_gen = h.generation;
                         }
                     }
                     wire::tag::SCAN_PREFIX => prefix = rec.body.to_vec(),
@@ -163,8 +171,29 @@ impl Store for Fixture {
                     _ => {}
                 }
             }
-            (ns, prefix, after, limit)
+            (ns, prefix, after, limit, flags, req_gen)
         });
+        if after.is_some() {
+            if let Some(mut cb) = kept.on_scan.take() {
+                cb(&mut kept);
+            }
+        }
+        if (flags & wire::SCAN_FLAG_GENERATION) != 0
+            && (flags & wire::SCAN_FLAG_ALLOW_CHANGE) == 0
+            && req_gen != kept.generation
+        {
+            let mut reply = Reply::new();
+            let done = wire::ScanDone {
+                code: wire::SCAN_STALE,
+                continuation: wire::SCAN_EXHAUSTED,
+                generation: kept.generation,
+            };
+            reply.put_pod(wire::tag::SCAN_DONE, &done)?;
+            return Ok(reply);
+        }
+        if let Some(cap) = kept.page_cap {
+            limit = if limit == 0 { cap } else { limit.min(cap) };
+        }
         let matched: Vec<(&[u8], &[u8])> = kept
             .rows
             .iter()
@@ -189,7 +218,7 @@ impl Store for Fixture {
             } else {
                 wire::SCAN_EXHAUSTED
             },
-            generation: 0,
+            generation: kept.generation,
         };
         reply.put_pod(wire::tag::SCAN_DONE, &done)?;
         for (key, val) in page {
