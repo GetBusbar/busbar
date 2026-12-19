@@ -415,61 +415,41 @@ impl CoreStore {
         })
     }
 
-    /// Every page of [`Self::scan_raw`] from the start, as one: all their rows, at the first page's generation.
-    pub(crate) async fn scan_all_raw(
-        &self,
-        namespace: [u8; 16],
-        prefix: &[u8],
-    ) -> Result<Page, StoreError> {
-        let mut all = self.scan_raw(namespace, prefix, None).await?;
-        while let Some(after) = all.next.take() {
-            let page = self.scan_raw(namespace, prefix, Some(&after)).await?;
-            all.rows.extend(page.rows);
-            all.next = page.next;
+    /// Every page of [`Self::scan_raw`] from the start at one consistent Store generation (H13).
+    pub(crate) async fn scan_all_raw(&self, namespace: [u8; 16], prefix: &[u8]) -> Result<Page, StoreError> {
+        for _ in 0..8 {
+            let mut all = self.scan_raw_at(namespace, prefix, None, None).await?;
+            let gen0 = all.generation;
+            let mut consistent = true;
+            while let Some(after) = all.next.take() {
+                match self.scan_raw_at(namespace, prefix, Some(&after), Some(gen0)).await {
+                    Ok(page) if page.generation == gen0 => { all.rows.extend(page.rows); all.next = page.next; }
+                    Ok(_) | Err(StoreError::Busy) => { consistent = false; break; }
+                    Err(e) => return Err(e),
+                }
+            }
+            if consistent { return Ok(all); }
         }
-        Ok(all)
+        Err(StoreError::Unavailable("store generation changed repeatedly during consistent scan".into()))
     }
 
-    /// One page of the rows at native keys in `namespace` starting with `prefix`, after the native key `after`, in
-    /// key order: core's fixed-layout owners (the audit heads) list their rows here.
-    pub(crate) async fn scan_raw(
-        &self,
-        namespace: [u8; 16],
-        prefix: &[u8],
-        after: Option<&[u8]>,
-    ) -> Result<Page, StoreError> {
-        let request = ScanRequest {
-            dataset: self.store.info().dataset,
-            namespace,
-            prefix,
-            after,
-            generation: None,
-            allow_change: true,
-            max_items: PAGE_ROWS,
-            max_bytes: PAGE_BYTES,
-        };
+    /// One page of the rows at native keys in `namespace` starting with `prefix`, after `after`.
+    pub(crate) async fn scan_raw(&self, namespace: [u8; 16], prefix: &[u8], after: Option<&[u8]>) -> Result<Page, StoreError> {
+        self.scan_raw_at(namespace, prefix, after, None).await
+    }
+
+    async fn scan_raw_at(&self, namespace: [u8; 16], prefix: &[u8], after: Option<&[u8]>, pin_gen: Option<u64>) -> Result<Page, StoreError> {
+        let request = ScanRequest { dataset: self.store.info().dataset, namespace, prefix, after, generation: pin_gen, allow_change: pin_gen.is_none(), max_items: PAGE_ROWS, max_bytes: PAGE_BYTES };
         match self.store.scan(&request).await? {
-            ScanOut::Page {
-                rows,
-                next,
-                generation,
-            } => {
-                let mut page = Page {
-                    rows: Vec::with_capacity(rows.len()),
-                    next,
-                    generation,
-                };
+            ScanOut::Page { rows, next, generation } => {
+                let mut page = Page { rows: Vec::with_capacity(rows.len()), next, generation };
                 for (key, value) in rows {
-                    if !key.starts_with(prefix) {
-                        return Err(StoreError::Corrupt);
-                    }
+                    if !key.starts_with(prefix) { return Err(StoreError::Corrupt); }
                     page.rows.push((key, SecureVec::from(value.into_vec())));
                 }
                 Ok(page)
             }
-            ScanOut::Stale => Err(StoreError::Unavailable(
-                "the scan's generation changed".to_owned(),
-            )),
+            ScanOut::Stale => Err(if pin_gen.is_some() { StoreError::Busy } else { StoreError::Unavailable("the scan's generation changed".to_owned()) }),
         }
     }
 

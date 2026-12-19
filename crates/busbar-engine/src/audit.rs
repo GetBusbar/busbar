@@ -2995,7 +2995,11 @@ mod tests {
         ledger.latch.open(now_ms(), 60_000);
         ledger.seal(unit_past);
         let page = crate::journal::fixture::run(async {
-            ledger.money_tick(&mut writer).await;
+            assert_eq!(
+                ledger.money_tick(&mut writer).await,
+                money::Tick::Committed,
+                "money_tick must report Committed"
+            );
             assert!(!ledger.money_unavailable(), "money commit must not stall or fail");
             assert!(!writer.has_pending(), "writer pending batch must be flushed");
             assert!(ledger.state().pending.is_empty(), "ledger pending money must be drained");
@@ -3287,5 +3291,51 @@ mod tests {
         let (_, refused) = ledger.reconciliation_and_totals().expect("unpriced lanes are refusals, not history corruption");
         assert!(refused.iter().any(|r| r.contains("unpriced_a")), "{refused:?}");
         assert!(refused.iter().any(|r| r.contains("unpriced_b")), "{refused:?}");
+    }
+
+    #[test]
+    fn consistent_price_scan_retries_when_entry_and_status_commit_mid_scan() {
+        let (store, held) = crate::journal::fixture::store("h13-price-consistent-scan");
+        let ledger = Ledger::default();
+        let resolved1 = br#"{"pools":{"fees":{"per_request":0,"per_session":0},"rate_card":{"m":{"input":1000}}}}"#;
+        ledger.rated(resolved1, "boot");
+        let book1 = crate::journal::fixture::run(async {
+            ledger.record_rates(&store).await.expect("record 1");
+            prices::read_cached(&store, None).await.expect("initial read")
+        });
+        assert_eq!(book1.entries.len(), 1);
+        // Force multi-page scans (1 row per page) and inject a second active entry+status pair on the continuation page.
+        let injected = Arc::new(AtomicBool::new(false));
+        let inj_cb = Arc::clone(&injected);
+        {
+            let mut k = lock(&held);
+            k.page_cap = Some(1);
+            let k1_rows = k.rows.clone();
+            k.on_scan = Some(Box::new(move |st| {
+                let mut e_key = vec![b'E'];
+                e_key.extend_from_slice(&[9u8; 20]);
+                let mut s_key = vec![b'S'];
+                s_key.extend_from_slice(&[9u8; 20]);
+                if let Some(((_, _), ev)) = k1_rows.iter().find(|((_, rk), _)| rk.first() == Some(&b'E')) {
+                    if let Some(((_, _), sv)) = k1_rows.iter().find(|((_, rk), _)| rk.first() == Some(&b'S')) {
+                        let ns = st.rows.keys().next().map(|(n, _)| *n).unwrap_or([0; 16]);
+                        st.rows.insert((ns, e_key), ev.clone());
+                        st.rows.insert((ns, s_key), sv.clone());
+                        st.generation = st.generation.saturating_add(1);
+                        inj_cb.store(true, Ordering::Release);
+                    }
+                }
+            }));
+        }
+        let book2 = crate::journal::fixture::run(async {
+            prices::read_cached(&store, None).await.expect("consistent retry must not report corrupt")
+        });
+        assert!(injected.load(Ordering::Acquire), "mid-scan injection must have fired on continuation page");
+        assert_eq!(book2.entries.len(), 2, "retried consistent scan must see both entries");
+        // Verify unchanged-generation cache reuse (M25).
+        let book3 = crate::journal::fixture::run(async {
+            prices::read_cached(&store, Some(&book2)).await.expect("cached reuse")
+        });
+        assert!(Arc::ptr_eq(&book2, &book3), "unchanged generation must reuse cached Book");
     }
 }

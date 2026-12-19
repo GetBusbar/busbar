@@ -416,6 +416,8 @@ pub struct Admin {
     overlay_remerged: AtomicBool,
     /// How an apply or reload builds the next generation (none: a changed configuration is refused).
     rebuild: Option<Rebuilder>,
+    /// Side-effect-free dry-run validator matching boot's full resolved validation pipeline (M26).
+    validator: Option<Validator>,
     /// The files `POST /config/reload` reads: the config path and the `--providers` override.
     files: Option<(PathBuf, Option<String>)>,
     instances: Vec<Instance>,
@@ -464,6 +466,13 @@ pub struct BootOverlayContext {
     pub root_settings_json: Option<String>,
     pub expected_overlay_cfg: Option<Vec<u8>>,
     pub expected_boot_gen: Option<Vec<u8>>,
+    pub allow_digest_replace: bool,
+}
+
+type ValidatorFn = Box<dyn Fn(&Settled) -> Vec<String> + Send + Sync>;
+struct Validator(ValidatorFn);
+impl std::fmt::Debug for Validator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Validator(..)") }
 }
 
 impl Admin {
@@ -478,28 +487,28 @@ impl Admin {
     pub fn try_new_boot(node: Arc<Node>, chain: Chain, settled: &Settled, release: &'static str, config_only: bool, boot_ctx: Option<BootOverlayContext>) -> Result<Self, String> {
         let (started_at_ms, verifiers, incarnation) = (now_ms(), chain_verifiers(&chain), busbar_crypto::random::<16>().ok().map(|b| hex(&b)));
         let parsed = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null);
-        let (boot_source, locked, prov, root_val, root_json, exp_cfg, exp_gen) = match boot_ctx {
+        let (boot_source, locked, prov, root_val, root_json, exp_cfg, exp_gen, allow_dig_rep) = match boot_ctx {
             Some(ctx) => {
                 let lck = yaml::from_str::<Value>(&ctx.disk_boot_source).ok().and_then(|v| v.at_bool("config", "locked")) == Some(true);
-                let eff_prov = ctx.effective_providers.unwrap_or_else(|| std::fs::read_to_string(&settled.providers_path).unwrap_or_default());
+                let eff_prov = ctx.effective_providers.unwrap_or_else(|| settled.providers_source.0.clone());
                 let (rv, rj) = match ctx.root_settings_json {
-                    Some(raw) => { let v = yaml::from_str::<Value>(&raw).ok().filter(Value::is_mapping).ok_or_else(|| "boot overlay has malformed `root_settings` mapping".to_owned())?; let j = control::to_json(&v); (v, j) }
+                    Some(raw) => { let v = yaml::from_str::<Value>(&raw).ok().filter(Value::is_mapping).ok_or_else(|| "boot overlay has malformed `root_settings` mapping".to_owned())?; let j = control::validate_root_settings(&v, &settled.source.0)?; (v, j) }
                     None => (Value::Map(Vec::new()), "{}".to_owned()),
                 };
-                (ctx.disk_boot_source, lck, eff_prov, rv, rj, Some(ctx.expected_overlay_cfg), Some(ctx.expected_boot_gen))
+                (ctx.disk_boot_source, lck, eff_prov, rv, rj, Some(ctx.expected_overlay_cfg), Some(ctx.expected_boot_gen), ctx.allow_digest_replace)
             }
-            None => (settled.source.0.clone(), parsed.at_bool("config", "locked") == Some(true), std::fs::read_to_string(&settled.providers_path).unwrap_or_default(), Value::Map(Vec::new()), "{}".to_owned(), None, None),
+            None => (settled.source.0.clone(), parsed.at_bool("config", "locked") == Some(true), settled.providers_source.0.clone(), Value::Map(Vec::new()), "{}".to_owned(), None, None, true),
         };
         let (_, init_hooks) = control::overlay_caches(&parsed, &[]);
         let servings = node.servings();
         let known_sets: Vec<&str> = servings.iter().flat_map(|s| s.snapshot.set_names()).collect();
         let boot_guard = exp_cfg.as_ref().zip(exp_gen.as_ref()).map(|(c, g)| (c.as_deref(), g.as_deref()));
-        let groups = Groups::try_from_config_in(&settled.source.0, &settled.source.0, &prov, &root_json, boot_guard, node.store().cloned(), config_only, &known_sets)?;
+        let groups = Groups::try_from_config_in(&settled.source.0, &settled.source.0, &prov, &root_json, boot_guard, allow_dig_rep, node.store().cloned(), config_only, &known_sets)?;
         let (boot_gen, history) = (groups.generation(), versions::Versions::default());
         history.record_with(0, "system", "boot", init_hooks.clone(), control::global_hooks_of(&settled.source.0));
         let node_id = settled.node_id().or_else(|| busbar_crypto::random::<8>().ok().map(|b| format!("node_{}", hex(&b))));
         let init_chain = Arc::new(chain);
-        let active = control::load_persisted_admin_auth(&node, &verifiers).map(Arc::new).unwrap_or_else(|| Arc::clone(&init_chain));
+        let active = (!config_only).then(|| control::load_persisted_admin_auth(&node, &verifiers).map(Arc::new)).flatten().unwrap_or_else(|| Arc::clone(&init_chain));
         drop(servings);
         let mut init_live = Live::from_settled(settled, boot_gen, 0);
         (init_live.root_settings, init_live.root_settings_json) = (root_val, root_json);
@@ -507,7 +516,7 @@ impl Admin {
             node, chain: RwLock::new(active), admin_auth_lock: tokio::sync::Mutex::new(()), key_write_lock: std::sync::Mutex::new(()), publish_lock: std::sync::Mutex::new(()),
             boot_chain: RwLock::new(init_chain), boot_source, live_providers: RwLock::new(prov), verifiers: RwLock::new(verifiers), groups,
             config_version: AtomicU64::new(0), live: RwLock::new(Arc::new(init_live)), desired_source: RwLock::new(settled.source.0.clone()),
-            providers_path: RwLock::new(settled.providers_path.clone()), overlay_remerged: AtomicBool::new(!config_only), rebuild: None, files: None,
+            providers_path: RwLock::new(settled.providers_path.clone()), overlay_remerged: AtomicBool::new(!config_only), rebuild: None, validator: None, files: None,
             instances: Vec::new(), planes: Vec::new(), release, config_only, locked, hooks_store: RwLock::new(init_hooks), started_at_ms, incarnation, node_id,
             auth_modules: vec!["keys".to_owned()], hook_plugins: Vec::new(), loaded_plugins: Vec::new(), grants: Vec::new(), shapes: Vec::new(),
             versions: history, issuer: None, exports: None, retired_header: None, budget: budget::Budget::default(), next_id: AtomicU64::new(1),
@@ -630,6 +639,13 @@ impl Admin {
             + 'static,
     ) -> Self {
         self.rebuild = Some(Rebuilder(Box::new(rebuild)));
+        self
+    }
+
+    /// Registers boot's side-effect-free resolved validator for `POST /config/validate` dry-run checks (M26).
+    #[must_use]
+    pub fn validating(mut self, validate: impl Fn(&Settled) -> Vec<String> + Send + Sync + 'static) -> Self {
+        self.validator = Some(Validator(Box::new(validate)));
         self
     }
 
@@ -765,7 +781,7 @@ impl Admin {
         let overlay = format!(
             r#"{{"code":"overlay_ignored","message":"booted with --config-only: the persisted config overlay was not merged; a later reload or apply re-merges it","since_ms":{st}}}"#
         );
-        let mut warn: Vec<String> = self.config_only.then_some(overlay).into_iter().collect();
+        let mut warn: Vec<String> = (self.config_only && !self.overlay_remerged.load(Ordering::Acquire)).then_some(overlay).into_iter().collect();
         warn.extend(lp.iter().filter_map(|p| p.fips_warning(st)));
         let (warn, crypto) = (warn.join(","), crypto_json());
         format!(
@@ -1635,8 +1651,8 @@ fn now_secs() -> u64 {
 
 busbar_engine::impl_one! {
     /// Recovers persisted groups overlay (or advances boot generation in `--config-only` mode) for admin-less boots.
-    pub fn recover_groups(node: &Node, source: &str, config_only: bool) -> Result<(), String> { recover_groups_with(node, source, "", "{}", None, config_only) }
-    pub fn recover_groups_with(node: &Node, source: &str, providers: &str, root_settings_json: &str, boot_guard: Option<(Option<&[u8]>, Option<&[u8]>)>, config_only: bool) -> Result<(), String> { let servings = node.servings(); let known_sets: Vec<&str> = servings.iter().flat_map(|s| s.snapshot.set_names()).collect(); let g = groups::Groups::try_from_config_in(source, source, providers, root_settings_json, boot_guard, node.store().cloned(), config_only, &known_sets)?; g.publish_to(node.ledger()); Ok(()) }
+    pub fn recover_groups(node: &Node, source: &str, config_only: bool) -> Result<(), String> { recover_groups_with(node, source, "", "{}", None, true, config_only) }
+    pub fn recover_groups_with(node: &Node, source: &str, providers: &str, root_settings_json: &str, boot_guard: Option<(Option<&[u8]>, Option<&[u8]>)>, allow_digest_replace: bool, config_only: bool) -> Result<(), String> { let servings = node.servings(); let known_sets: Vec<&str> = servings.iter().flat_map(|s| s.snapshot.set_names()).collect(); let g = groups::Groups::try_from_config_in(source, source, providers, root_settings_json, boot_guard, allow_digest_replace, node.store().cloned(), config_only, &known_sets)?; g.publish_to(node.ledger()); Ok(()) }
 }
 
 fn is_key_mutation(method: &str, route: &str) -> bool {
@@ -1681,6 +1697,7 @@ pub(crate) mod tests {
             providers_path: RwLock::new(PathBuf::new()),
             overlay_remerged: AtomicBool::new(!config_only),
             rebuild: None,
+            validator: None,
             files: None,
             instances: Vec::new(),
             planes: Vec::new(),
@@ -2960,18 +2977,23 @@ pub(crate) mod tests {
             "M11 applied group.create must carry exact committed config_generation {gen_cr}: {audit_page}"
         );
 
-        // M4 + M5 + M19 across restart: reload persisted overlay and verify `listen` + authored root_settings are restored while version resets to 0.
-        let (overlaid_src, overlaid_prov, overlaid_root) = control::load_persisted_config_overlay(&store, base_yaml)
-            .expect("persisted overlay")
-            .expect("some overlay");
+        // M4 + M5 + M17 + M19 across restart: reload persisted overlay through production `Admin::try_new_boot` + `BootOverlayContext`.
+        let loaded = control::load_persisted_config_overlay_raw(&store, base_yaml).expect("persisted overlay raw");
+        let (overlaid_src, overlaid_prov, overlaid_root) = loaded.overlay.expect("some overlay");
         assert!(overlaid_src.contains("127.0.0.1:9090"), "{overlaid_src}");
         assert!(overlaid_root.as_deref().is_some_and(|r| r.contains("127.0.0.1:9090")), "{overlaid_root:?}");
         let s2 = busbar_config::load::read_with(&overlaid_src, "", PathBuf::new()).expect("overlaid settled");
         assert_eq!(s2.listen, "127.0.0.1:9090");
         let n2 = Arc::new(Node::default().storing(Some(Arc::clone(&store))).signing(busbar_engine::tokens::Signer::of_secret(&[7; 32]).expect("signer")));
-        let a2 = Admin::try_new(n2, Chain(vec![Link::Keys]), &s2, "1.6.0", false)
-            .expect("admin2")
-            .with_boot_source(base_yaml.to_owned(), overlaid_prov, overlaid_root);
+        let boot_ctx = BootOverlayContext {
+            disk_boot_source: base_yaml.to_owned(),
+            effective_providers: overlaid_prov,
+            root_settings_json: overlaid_root,
+            expected_overlay_cfg: loaded.cfg_raw,
+            expected_boot_gen: loaded.gen_raw,
+            allow_digest_replace: true,
+        };
+        let a2 = Admin::try_new_boot(n2, Chain(vec![Link::Keys]), &s2, "1.6.0", false, Some(boot_ctx)).expect("admin2");
         let (_, tok2) = mint(&a2, Some("full"));
         let (st, gs2) = test_call(&a2, &rt, &tok2, "GET", "/api/v1/admin/config/settings", b"");
         assert_eq!(st, 200, "{gs2}");

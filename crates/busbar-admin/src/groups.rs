@@ -166,15 +166,15 @@ busbar_engine::impl_one! {
 impl Groups {
     busbar_engine::impl_one! {
         pub(crate) fn from_config(source: &str) -> Self { Self::from_config_in(source, None) }
-        pub(crate) fn from_config_in(source: &str, store: Option<Arc<CoreStore>>) -> Self { Self::try_from_config_in(source, source, "", "{}", None, store, false, &[]).unwrap_or_else(|why| panic!("{why}")) }
+        pub(crate) fn from_config_in(source: &str, store: Option<Arc<CoreStore>>) -> Self { Self::try_from_config_in(source, source, "", "{}", None, true, store, false, &[]).unwrap_or_else(|why| panic!("{why}")) }
         fn rows(&self) -> Rows<'_> { crate::lock_of(&self.rows) }
         pub(crate) fn generation(&self) -> u64 { self.generation.load(Ordering::Acquire) }
         pub(crate) fn publish_generation(&self, next: u64) { self.committed_gen.fetch_max(next, Ordering::AcqRel); self.generation.fetch_max(next, Ordering::AcqRel); }
-        pub(crate) fn install_rebased(&self, rebased: Option<RebasedGroups>, next_gen: u64) { if let Some((rows_base, next_digest)) = rebased { let (mut rows, mut base, mut dig) = (self.rows(), crate::lock_of(&self.base), crate::lock_of(&self.local_digest)); if let Some((next_rows, next_base)) = rows_base { if next_gen >= self.rows_gen.load(Ordering::Acquire) { *rows = next_rows; self.rows_gen.store(next_gen, Ordering::Release); self.rows_dirty.store(true, Ordering::Release); } *base = next_base; } *dig = next_digest; } self.publish_generation(next_gen); }
+        pub(crate) fn install_rebased(&self, rebased: Option<RebasedGroups>, next_gen: u64) { if let Some((rows_base, next_digest)) = rebased { let (mut rows, mut base, mut dig) = (self.rows(), crate::lock_of(&self.base), crate::lock_of(&self.local_digest)); if next_gen >= self.rows_gen.load(Ordering::Acquire) { if let Some((next_rows, next_base)) = rows_base { *rows = next_rows; *base = next_base; self.rows_dirty.store(true, Ordering::Release); } self.rows_gen.store(next_gen, Ordering::Release); *dig = next_digest; } } self.publish_generation(next_gen); }
     }
 
     busbar_engine::impl_one! {
-        pub(crate) fn try_from_config_in(source: &str, desired_source: &str, providers: &str, root_settings_json: &str, boot_guard: Option<(Option<&[u8]>, Option<&[u8]>)>, store: Option<Arc<CoreStore>>, config_only: bool, known_sets: &[&str]) -> Result<Self, String> { let doc = yaml::from_str::<Value>(source).unwrap_or(Value::Null); let (mut base_rows, mut names) = (BTreeMap::new(), Vec::new()); for (name, cfg) in doc.get("groups").and_then(Value::as_mapping).into_iter().flatten() { if let Some(name) = name.as_str() { names.push(name.to_owned()); if let Ok(group) = Group::read(cfg) { base_rows.insert(name.to_owned(), group); } } } let local_digest = config_identity(desired_source, providers, root_settings_json); let (rows, boot_gen) = if let Some(ref s) = store { let mut loaded = None; for _ in 0..32 { let gen_cur = host_get_sync(s, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(|e| format!("failed to read durable config generation: {e}"))?; let dig_cur = host_get_sync(s, OVERLAY_INSTANCE, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY).map_err(|e| format!("failed to read durable config digest: {e}"))?; let cfg_cur = host_get_sync(s, OVERLAY_INSTANCE, OVERLAY_SCHEMA, b"config").map_err(|e| format!("failed to read durable config overlay: {e}"))?; if let Some((exp_cfg, exp_gen)) = boot_guard { if cfg_cur.as_deref() != exp_cfg { return Err("config overlay changed concurrently during boot; retry".to_owned()); } if gen_cur.as_deref() != exp_gen && dig_cur.as_deref().is_some_and(|d| d != local_digest.as_bytes()) { return Err("authoritative config changed concurrently during boot; retry".to_owned()); } } let stored = parse_generation(gen_cur.as_deref())?; let next = stored.saturating_add(1); let nb = next.to_string().into_bytes(); let guards = [(OVERLAY_INSTANCE, OVERLAY_SCHEMA, b"config".as_slice(), cfg_cur.as_deref())]; if config_only { if host_cas_guarded_sync(s, &guards, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY, dig_cur.as_deref(), local_digest.as_bytes())]).map_err(|e| format!("failed to advance boot config generation: {e}"))? { loaded = Some((base_rows.clone(), next)); break; } } else { let grp_cur = host_get_sync(s, OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY).map_err(|e| format!("failed to read durable groups overlay: {e}"))?; let mut cand = base_rows.clone(); if let Some(ref raw) = grp_cur { decode_overlay_into(raw, &names, &mut cand)?; check_overlay_sets(&cand, known_sets)?; } let keep_grp = grp_cur.as_deref().unwrap_or(b"{}"); if host_cas_guarded_sync(s, &guards, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY, grp_cur.as_deref(), keep_grp), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY, dig_cur.as_deref(), local_digest.as_bytes())]).map_err(|e| format!("failed to advance boot config generation: {e}"))? { loaded = Some((cand, next)); break; } } } loaded.ok_or_else(|| "boot config generation CAS conflict after retries".to_owned())? } else { (base_rows, 0) }; Ok(Self { generation: AtomicU64::new(boot_gen), committed_gen: AtomicU64::new(boot_gen), rows_gen: AtomicU64::new(boot_gen), base: Mutex::new((names, busbar_config::parse_limit_groups(source), busbar_config::parse_frozen_groups(source))), local_digest: Mutex::new(local_digest), rows: Mutex::new(rows), pins: Mutex::default(), pending_rollbacks: Mutex::default(), rows_dirty: AtomicBool::new(true), store }) }
+        pub(crate) fn try_from_config_in(source: &str, desired_source: &str, providers: &str, root_settings_json: &str, boot_guard: Option<(Option<&[u8]>, Option<&[u8]>)>, allow_digest_replace: bool, store: Option<Arc<CoreStore>>, config_only: bool, known_sets: &[&str]) -> Result<Self, String> { let doc = yaml::from_str::<Value>(source).unwrap_or(Value::Null); let (mut base_rows, mut names) = (BTreeMap::new(), Vec::new()); for (name, cfg) in doc.get("groups").and_then(Value::as_mapping).into_iter().flatten() { if let Some(name) = name.as_str() { names.push(name.to_owned()); if let Ok(group) = Group::read(cfg) { base_rows.insert(name.to_owned(), group); } } } let local_digest = config_identity(desired_source, providers, root_settings_json); let (rows, boot_gen) = if let Some(ref s) = store { let mut loaded = None; for _ in 0..32 { let gen_cur = host_get_sync(s, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(|e| format!("failed to read durable config generation: {e}"))?; let dig_cur = host_get_sync(s, OVERLAY_INSTANCE, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY).map_err(|e| format!("failed to read durable config digest: {e}"))?; let cfg_cur = host_get_sync(s, OVERLAY_INSTANCE, OVERLAY_SCHEMA, b"config").map_err(|e| format!("failed to read durable config overlay: {e}"))?; if let Some((exp_cfg, exp_gen)) = boot_guard { if cfg_cur.as_deref() != exp_cfg { return Err("config overlay changed concurrently during boot; retry".to_owned()); } if dig_cur.as_deref().is_some_and(|d| d != local_digest.as_bytes()) && (gen_cur.as_deref() != exp_gen || !allow_digest_replace) { return Err("authoritative config digest in Store differs from boot config; sync config.yaml or reload".to_owned()); } } let stored = parse_generation(gen_cur.as_deref())?; let next = stored.saturating_add(1); let nb = next.to_string().into_bytes(); if config_only { let guards = [(OVERLAY_INSTANCE, OVERLAY_SCHEMA, b"config".as_slice(), cfg_cur.as_deref()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY, dig_cur.as_deref())]; if host_cas_guarded_sync(s, &guards, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice())]).map_err(|e| format!("failed to advance boot config generation: {e}"))? { loaded = Some((base_rows.clone(), next)); break; } } else { let guards = [(OVERLAY_INSTANCE, OVERLAY_SCHEMA, b"config".as_slice(), cfg_cur.as_deref())]; let grp_cur = host_get_sync(s, OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY).map_err(|e| format!("failed to read durable groups overlay: {e}"))?; let mut cand = base_rows.clone(); if let Some(ref raw) = grp_cur { decode_overlay_into(raw, &names, &mut cand)?; check_overlay_sets(&cand, known_sets)?; } let keep_grp = grp_cur.as_deref().unwrap_or(b"{}"); if host_cas_guarded_sync(s, &guards, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY, grp_cur.as_deref(), keep_grp), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY, dig_cur.as_deref(), local_digest.as_bytes())]).map_err(|e| format!("failed to advance boot config generation: {e}"))? { loaded = Some((cand, next)); break; } } } loaded.ok_or_else(|| "boot config generation CAS conflict after retries".to_owned())? } else { (base_rows, 0) }; Ok(Self { generation: AtomicU64::new(boot_gen), committed_gen: AtomicU64::new(boot_gen), rows_gen: AtomicU64::new(boot_gen), base: Mutex::new((names, busbar_config::parse_limit_groups(source), busbar_config::parse_frozen_groups(source))), local_digest: Mutex::new(local_digest), rows: Mutex::new(rows), pins: Mutex::default(), pending_rollbacks: Mutex::default(), rows_dirty: AtomicBool::new(true), store }) }
     }
 
     busbar_engine::impl_one! {
@@ -212,8 +212,8 @@ impl Groups {
         let parsed_next = next_source.map(|src| Self::from_config(src).into_parts());
         let next_dig_str = next_identity.map(|(d, p, r)| config_identity(d, p, r));
         let Some(ref store) = self.store else {
-            let rebased = if let Some((next_base_rows, next_base)) = parsed_next {
-                let (rows, base) = (self.rows(), crate::lock_of(&self.base));
+            let (mut rows, mut base, mut dig) = (self.rows(), crate::lock_of(&self.base), crate::lock_of(&self.local_digest));
+            if let Some((next_base_rows, next_base)) = parsed_next {
                 let mut cand = next_base_rows;
                 for (name, g) in rows.iter() {
                     if !base.0.iter().any(|b| b == name) && !next_base.0.iter().any(|b| b == name) {
@@ -226,13 +226,20 @@ impl Groups {
                     }
                 }
                 check_overlay_sets(&cand, known_sets).map_err(|w| Answer::conflict("invalid_tree", w))?;
-                let dig = next_dig_str.unwrap_or_else(|| crate::lock_of(&self.local_digest).clone());
-                Some((Some((cand, next_base)), dig))
-            } else {
-                next_dig_str.map(|dig| (None, dig))
-            };
+                let next = self.bump_local_gen(expected_gen)?;
+                *rows = cand;
+                *base = next_base;
+                if let Some(nd) = next_dig_str { *dig = nd; }
+                self.rows_gen.store(next, Ordering::Release);
+                self.rows_dirty.store(true, Ordering::Release);
+                self.publish_generation(next);
+                return Ok((next, None));
+            }
             let next = self.bump_local_gen(expected_gen)?;
-            return Ok((next, rebased));
+            if let Some(nd) = next_dig_str { *dig = nd; }
+            self.rows_gen.fetch_max(next, Ordering::AcqRel);
+            self.publish_generation(next);
+            return Ok((next, None));
         };
         let gs = Scope::host_private(GEN_INSTANCE).map_err(|e| store_unavail(format!("{e:?}")))?;
         let os = Scope::host_private(OVERLAY_INSTANCE).map_err(|e| store_unavail(format!("{e:?}")))?;
@@ -381,6 +388,7 @@ impl Groups {
                         let gen_after = host_get_sync(store, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(store_unavail)?;
                         if gen_after != gen_cur { continue; }
                         if *rows != cand { *rows = cand; self.rows_dirty.store(true, Ordering::Release); }
+                        self.rows_gen.fetch_max(stored, Ordering::AcqRel);
                         self.generation.fetch_max(stored, Ordering::AcqRel);
                         if let Some(slot) = out_gen.as_deref_mut() { *slot = gen_cur; }
                         return Ok((Answer::new(s, v), None));
