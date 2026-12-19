@@ -5535,6 +5535,50 @@ mod tests {
     }
 
     #[test]
+    fn failed_client_flush_still_admits_staged_pending_runs() {
+        struct Gone;
+        impl Respond for Gone {
+            fn emit(&mut self, _: u32, _: u32, _: &[&[u8]]) -> Result<(), String> {
+                Ok(())
+            }
+            async fn flush(&mut self) -> Result<(), String> {
+                Err("closed".into())
+            }
+            fn cut(&mut self) {}
+        }
+        let ledger = crate::audit::Ledger::default();
+        ledger.declare(vec![("llm".into(), "input".into())]);
+        let mut sink = Gone;
+        let mut client = ToClient::new(&mut sink);
+        client.unit.instance = "llm".into();
+        client.unit.member = Some("gpt-4".into());
+        client.unit.key = Some("vk_1".into());
+        client.unit.money = true;
+        client.unit.arrived_ms = crate::trust::now_ms();
+        client.extra_plane_slots = ExtraPlaneSlots(Some(&ledger), 0, 0);
+        client.staged_run = Some("run-gone-1".to_owned());
+        client.staged_usage = vec![("input".to_owned(), 2_000_000)];
+        client.finish_answer(true);
+        assert_eq!(client.pending_runs.len(), 1);
+        let flush_res: Result<(), String> = busbar_host::rt::current_thread()
+            .expect("runtime")
+            .block_on(client.flush());
+        assert!(flush_res.is_err());
+        assert_eq!(client.unit.end, End::CallerGone);
+        finish_client_runs(&crate::pipeline::WorkBook::default(), false, &mut client);
+        assert!(client.pending_runs.is_empty());
+        let usage = ledger.usage(&|_| None);
+        assert!(
+            usage.contains(r#""input":{"count":2,"cost":0}"#),
+            "staged RunUsage must be metered: {usage}"
+        );
+        assert!(
+            usage.contains(r#""id":"vk_1""#),
+            "staged RunUsage must stay attributed to vk_1: {usage}"
+        );
+    }
+
+    #[test]
     fn the_failover_budget_stops_a_stalled_dial_but_spares_an_answering_stream() {
         busbar_host::rt::current_thread()
             .expect("runtime")
