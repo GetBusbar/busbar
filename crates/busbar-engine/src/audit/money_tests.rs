@@ -486,7 +486,10 @@ fn writer_evicts_committed_historical_partitions_and_inactive_windows() {
         assert!(writer.own.contains_key(&life_use));
         let reloaded = hydrate_day(&store, old_day, 0).await.expect("reload day");
         assert_eq!(
-            reloaded.get(&Cell { day: old_day, ..cell(Counter::Requests) }),
+            reloaded.get(&Cell {
+                day: old_day,
+                ..cell(Counter::Requests)
+            }),
             Some(&2)
         );
     });
