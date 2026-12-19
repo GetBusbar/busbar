@@ -1301,4 +1301,60 @@ mod tests {
         assert_eq!(rows.len(), 3);
         assert!(ledger.verify().contains(r#""ok":true"#));
     }
+
+    #[test]
+    fn audit_filters_comma_actions_severity_kind_instance_and_asc_cursor_and_200_default() {
+        let ledger = Ledger::default();
+        ledger.admin_typed(&AdminRow {
+            action: "plane.a",
+            resource: "r:1",
+            outcome: "applied",
+            actor: "k1",
+            kind: Some("plane"),
+            instance: Some("llm"),
+            severity: Some("warn"),
+            ..AdminRow::default()
+        });
+        ledger.admin_typed(&AdminRow {
+            action: "group.create",
+            resource: "r:2",
+            outcome: "applied",
+            actor: "k2",
+            kind: Some("admin"),
+            instance: Some("admin"),
+            severity: Some("info"),
+            ..AdminRow::default()
+        });
+        let multi = ledger
+            .audit("action=plane.a,group.create")
+            .expect("comma action");
+        assert!(multi.contains("r:1") && multi.contains("r:2"), "{multi}");
+
+        let filtered = ledger
+            .audit("severity=warn&kind=plane&instance=llm")
+            .expect("severity+kind+instance");
+        assert!(filtered.contains("r:1") && !filtered.contains("r:2"), "{filtered}");
+
+        let asc = ledger.audit("order=asc").expect("asc");
+        assert!(
+            asc.contains(r#""next_cursor":"a1.2""#),
+            "ascending caught-up page must retain next_cursor: {asc}"
+        );
+        let asc_empty = ledger.audit("order=asc&cursor=a1.2").expect("asc empty");
+        assert!(
+            asc_empty.contains(r#""next_cursor":"a1.2""#),
+            "ascending empty page must retain next_cursor: {asc_empty}"
+        );
+
+        let bulk = Ledger::default();
+        for i in 0..205 {
+            bulk.admin("key.create", &format!("k:{i}"), "applied", "op");
+        }
+        let page = bulk.audit("").expect("default 200");
+        assert_eq!(
+            page.matches(r#""action":"key.create""#).count(),
+            200,
+            "default /audit limit must be 200"
+        );
+    }
 }

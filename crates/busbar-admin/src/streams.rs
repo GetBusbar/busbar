@@ -147,6 +147,66 @@ mod tests {
         );
         assert!(answer.stream.is_none());
         let reconnect = open(&node, route, "", Some(id)).expect("stream route");
-        assert!(reconnect.stream.is_some());
+        assert_eq!(reconnect.status, 400);
+        assert_eq!(
+            reconnect.refusal.as_ref().map(|r| r.0),
+            Some("cursor_mismatch")
+        );
+        assert!(reconnect.stream.is_none());
+    }
+
+    #[test]
+    fn records_stream_applies_filters_and_checks_retained_history() {
+        use busbar_engine::audit::{End, Unit};
+        let node = Node::default();
+        for i in 1..=2_050 {
+            node.ledger().seal(Unit {
+                instance: "llm".into(),
+                provider: Some(if i % 2 == 0 { "openai" } else { "anthropic" }.into()),
+                arrived_ms: i,
+                request_id: i,
+                end: End::Completed,
+                ..Unit::default()
+            });
+        }
+        let open_res = open(&node, "/records/stream", "provider=openai", None).expect("open");
+        let feed = open_res.stream.expect("stream feed");
+        #[derive(Default)]
+        struct Cap {
+            chunks: Vec<String>,
+        }
+        impl Respond for Cap {
+            fn emit(&mut self, _: u32, _: u32, parts: &[&[u8]]) -> Result<(), String> {
+                if !self.chunks.is_empty() {
+                    for p in parts {
+                        self.chunks.push(String::from_utf8_lossy(p).into_owned());
+                    }
+                    return Err("stop".into());
+                }
+                self.chunks.push(String::new());
+                Ok(())
+            }
+            async fn flush(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            fn cut(&mut self) {}
+        }
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        let mut cap = Cap::default();
+        rt.block_on(serve(&node, *feed, "r_1", &mut cap));
+        let sent = cap.chunks.concat();
+        assert!(sent.contains(r#""provider":"openai""#), "{sent}");
+        assert!(!sent.contains(r#""provider":"anthropic""#), "{sent}");
+
+        let sample = node.ledger().records("limit=1").expect("sample");
+        let cur = sample
+            .split(r#""next_cursor":""#)
+            .nth(1)
+            .and_then(|s| s.split('"').next())
+            .expect("next_cursor");
+        let node_prefix = cur.rsplit_once('.').expect("node prefix").0;
+        let expired = open(&node, "/records/stream", "", Some(&format!("{node_prefix}.1")))
+            .expect("expired check");
+        assert_eq!(expired.status, 410, "{expired:?}");
     }
 }
