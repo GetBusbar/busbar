@@ -1152,3 +1152,144 @@ fn a_bound_bearer_is_refused_and_every_other_head_goes_on_untouched() {
         );
     });
 }
+
+#[test]
+fn durable_groups_and_generation_survive_restart() {
+    use std::sync::Arc;
+
+    use busbar_host::carriers::{Exchange as _, Respond};
+    use busbar_plugin_sdk::json::{self, JsonValueTrait as _};
+    use busbar_plugin_sdk::records::{Records, Writer as _};
+
+    #[derive(Default)]
+    struct Cap {
+        status: u32,
+        body: Vec<u8>,
+    }
+    impl Respond for Cap {
+        fn emit(&mut self, _: u32, _: u32, parts: &[&[u8]]) -> Result<(), String> {
+            if let Some(first) = parts.first() {
+                for rec in Records::new(first).flatten() {
+                    if rec.tag == busbar_plugin_sdk::records::tag::H_STATUS {
+                        if let Ok(s) = rec.pod::<busbar_plugin_sdk::records::U32Rec>() {
+                            self.status = s.value;
+                        }
+                    }
+                }
+            }
+            if let Some(body) = parts.get(1) {
+                self.body.extend_from_slice(body);
+            }
+            Ok(())
+        }
+        async fn flush(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn cut(&mut self) {}
+    }
+
+    let (store, _held) = fixture::store("h3-h4-groups-gen-restart");
+    let settled = busbar_config::load::read(concat!(
+        "config_version: 1\n",
+        "providers: {}\n",
+        "auth: {chain: [anonymous]}\n",
+    ))
+    .expect("settled");
+    let signer1 = busbar_engine::tokens::Signer::of_secret(&[7; 32]).expect("signer1");
+    let node1 = Arc::new(
+        busbar_engine::Node::default()
+            .storing(Some(Arc::clone(&store)))
+            .signing(signer1),
+    );
+    node1
+        .keys()
+        .attach_store(Arc::clone(&store))
+        .expect("attach store1");
+    let admin1 = crate::Admin::new(
+        Arc::clone(&node1),
+        busbar_engine::Chain(vec![busbar_engine::Link::Keys]),
+        &settled,
+        "1.6.0",
+        false,
+    );
+    let (_, tok) = {
+        let asked = busbar_engine::authn::Mint {
+            name: "op".into(),
+            admin: Some("full".into()),
+            ..busbar_engine::authn::Mint::default()
+        };
+        node1.keys().mint(asked).expect("mint")
+    };
+    let call = |admin: &crate::Admin, rt: &tokio::runtime::Runtime, method: &str, path: &str, body: &[u8]| {
+        let mut h = busbar_plugin_sdk::records::Reply::new();
+        h.put_text(busbar_plugin_sdk::records::tag::H_METHOD, method)
+            .expect("m");
+        h.put_text(busbar_plugin_sdk::records::tag::H_PATH, path)
+            .expect("p");
+        let auth = format!("Bearer {tok}");
+        h.put_pair(
+            busbar_plugin_sdk::records::tag::PAIR,
+            "Authorization",
+            auth.as_bytes(),
+        )
+        .expect("a");
+        let req = busbar_host::carriers::Request {
+            stream: 0,
+            head: h.as_bytes().to_vec(),
+            body: body.to_vec(),
+            ..busbar_host::carriers::Request::default()
+        };
+        let mut cap = Cap::default();
+        rt.block_on(admin.serve(&req, &mut cap));
+        (cap.status, String::from_utf8_lossy(&cap.body).into_owned())
+    };
+    let rt = busbar_host::rt::current_thread().expect("rt");
+    let (st, created) = call(
+        &admin1,
+        &rt,
+        "POST",
+        "/api/v1/admin/groups",
+        br#"{"name":"team-persist","config":{"limits":[{"budget":500,"per":"day"}]}}"#,
+    );
+    assert_eq!(st, 201, "{created}");
+    let (_, info1) = call(&admin1, &rt, "GET", "/api/v1/admin/info", b"");
+    let gen_before = json::parse_value(info1.as_bytes())
+        .ok()
+        .and_then(|v| v.get("config_generation").and_then(|g| g.as_u64()))
+        .expect("config_generation");
+    assert!(gen_before > 0);
+
+    // Simulated restart: fresh Admin on a fresh Node sharing the same durable Store.
+    let signer2 = busbar_engine::tokens::Signer::of_secret(&[7; 32]).expect("signer2");
+    let node2 = Arc::new(
+        busbar_engine::Node::default()
+            .storing(Some(Arc::clone(&store)))
+            .signing(signer2),
+    );
+    node2
+        .keys()
+        .attach_store(Arc::clone(&store))
+        .expect("attach store2");
+    let admin2 = crate::Admin::new(
+        node2,
+        busbar_engine::Chain(vec![busbar_engine::Link::Keys]),
+        &settled,
+        "1.6.0",
+        false,
+    );
+    let (_, info2) = call(&admin2, &rt, "GET", "/api/v1/admin/info", b"");
+    let gen_after = json::parse_value(info2.as_bytes())
+        .ok()
+        .and_then(|v| v.get("config_generation").and_then(|g| g.as_u64()))
+        .expect("config_generation");
+    assert!(
+        gen_after > gen_before,
+        "generation must advance monotonically across restart (before={gen_before}, after={gen_after})",
+    );
+    let (fst, fetched) = call(&admin2, &rt, "GET", "/api/v1/admin/groups/team-persist", b"");
+    assert_eq!(
+        fst, 200,
+        "persisted group must survive restart: {fetched}"
+    );
+    assert!(fetched.contains(r#""amount":500"#), "{fetched}");
+}

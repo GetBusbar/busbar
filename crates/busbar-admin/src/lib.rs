@@ -2657,6 +2657,170 @@ mod tests {
         assert!(!text.contains("\n\n"));
         assert!(text.ends_with("# EOF\n"));
     }
+
+    #[derive(Default)]
+    struct TestCapture {
+        status: u32,
+        body: Vec<u8>,
+    }
+    impl Respond for TestCapture {
+        fn emit(&mut self, _: u32, _: u32, parts: &[&[u8]]) -> Result<(), String> {
+            if let Some(first) = parts.first() {
+                for rec in Records::new(first).flatten() {
+                    if rec.tag == g::H_STATUS {
+                        if let Ok(s) = rec.pod::<busbar_plugin_sdk::records::U32Rec>() {
+                            self.status = s.value;
+                        }
+                    }
+                }
+            }
+            if let Some(body) = parts.get(1) {
+                self.body.extend_from_slice(body);
+            }
+            Ok(())
+        }
+        async fn flush(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn cut(&mut self) {}
+    }
+
+    #[test]
+    fn ledger_migration_reconciliation_and_totals_serve_openapi_shapes() {
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        let admin = admin(Chain(vec![Link::Keys]), false);
+        let (_, ro_tok) = mint(&admin, Some("read-only"));
+        let call = |path: &str| {
+            let mut h = Reply::new();
+            h.put_text(g::H_METHOD, "GET").expect("m");
+            h.put_text(g::H_PATH, path).expect("p");
+            h.put_pair(g::PAIR, "Authorization", bearer(&ro_tok).as_bytes())
+                .expect("a");
+            let req = Request {
+                stream: 0,
+                head: h.as_bytes().to_vec(),
+                ..Request::default()
+            };
+            let mut cap = TestCapture::default();
+            rt.block_on(admin.serve(&req, &mut cap));
+            (cap.status, String::from_utf8_lossy(&cap.body).into_owned())
+        };
+        let (st, body) = call("/api/v1/admin/ledger/migration");
+        assert_eq!(st, 200, "{body}");
+        assert!(body.contains(r#""migrated":false"#), "{body}");
+        assert!(body.contains(r#""marker":null"#), "{body}");
+
+        let (st, body) = call("/api/v1/admin/ledger/reconciliation");
+        assert_eq!(st, 200, "{body}");
+        assert!(body.contains(r#""holds":true"#), "{body}");
+        assert!(body.contains(r#""discrepancies":[]"#), "{body}");
+
+        let (st, body) = call("/api/v1/admin/ledger/totals");
+        assert_eq!(st, 200, "{body}");
+        assert!(body.contains(r#""rows":[]"#), "{body}");
+        assert!(body.contains(r#""refused":[]"#), "{body}");
+    }
+
+    #[test]
+    fn keys_groups_and_versions_honor_limit_and_cursor_pagination() {
+        use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        let admin = admin(Chain(vec![Link::Keys]), false);
+        let (_, full_tok) = mint(&admin, Some("full"));
+        for _ in 0..3 {
+            let _ = mint(&admin, None);
+        }
+        let call = |method: &str, path: &str, body: &[u8]| {
+            let mut h = Reply::new();
+            h.put_text(g::H_METHOD, method).expect("m");
+            h.put_text(g::H_PATH, path).expect("p");
+            h.put_pair(g::PAIR, "Authorization", bearer(&full_tok).as_bytes())
+                .expect("a");
+            let req = Request {
+                stream: 0,
+                head: h.as_bytes().to_vec(),
+                body: body.to_vec(),
+                ..Request::default()
+            };
+            let mut cap = TestCapture::default();
+            rt.block_on(admin.serve(&req, &mut cap));
+            (cap.status, String::from_utf8_lossy(&cap.body).into_owned())
+        };
+        for name in ["g1", "g2", "g3"] {
+            let (st, b) = call(
+                "POST",
+                "/api/v1/admin/groups",
+                format!(r#"{{"name":"{name}","config":{{}}}}"#).as_bytes(),
+            );
+            assert_eq!(st, 201, "{b}");
+        }
+        for path in [
+            "/api/v1/admin/keys?limit=2",
+            "/api/v1/admin/groups?limit=2",
+            "/api/v1/admin/config/versions?limit=2",
+        ] {
+            let (st, b1) = call("GET", path, b"");
+            assert_eq!(st, 200, "{path}: {b1}");
+            let doc = json::parse_value(b1.as_bytes()).expect("json");
+            let items = doc.get("items").and_then(|v| v.as_array()).expect("items");
+            assert_eq!(items.len(), 2, "{path}: {b1}");
+            let cursor = doc
+                .get("next_cursor")
+                .and_then(|v| v.as_str())
+                .expect("non-null next_cursor");
+            let base = path.split('?').next().expect("base");
+            let (st2, b2) = call("GET", &format!("{base}?limit=2&cursor={cursor}"), b"");
+            assert_eq!(st2, 200, "{path}: {b2}");
+            let doc2 = json::parse_value(b2.as_bytes()).expect("json2");
+            let items2 = doc2.get("items").and_then(|v| v.as_array()).expect("items2");
+            assert!(!items2.is_empty(), "{path}: {b2}");
+        }
+    }
+
+    #[test]
+    fn conditional_config_write_idempotency_replay_succeeds_after_etag_advances() {
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        let (store, _held) = crate::issuer::shared_tests::fixture::store("cfg-idemp-retry");
+        let settled = busbar_config::load::read(
+            "config_version: 1\nlisten: 127.0.0.1:8080\nproviders: {}\nauth: {chain: [anonymous]}\n",
+        )
+        .expect("settled");
+        let node = Arc::new(
+            Node::default()
+                .storing(Some(Arc::clone(&store)))
+                .signing(busbar_engine::tokens::Signer::of_secret(&[7; 32]).expect("signer")),
+        );
+        let admin = Admin::new(node, Chain(vec![Link::Keys]), &settled, "1.6.0", false);
+        let (_, full_tok) = mint(&admin, Some("full"));
+        let who = Who {
+            principal: "key:op".into(),
+            kind: "key",
+            id: "op".into(),
+            scope: "full".into(),
+            verbs: None,
+        };
+        let etag0 = admin.etag();
+        let req = request(
+            &[
+                ("Authorization", &bearer(&full_tok)),
+                ("If-Match", &etag0),
+                ("Idempotency-Key", "cfg-retry-1"),
+            ],
+            br#"{}"#,
+        );
+        let first = rt
+            .block_on(admin.config_write(&who, "PUT", "/config/settings", &req))
+            .expect("config_write");
+        assert_eq!(first.status, 200, "{first:?}");
+        assert_ne!(admin.etag(), etag0, "generation must advance on write");
+        let replay = rt
+            .block_on(admin.config_write(&who, "PUT", "/config/settings", &req))
+            .expect("config_write replay");
+        assert_eq!(
+            replay.status, 200,
+            "idempotent retry with original If-Match must replay 200, got: {replay:?}"
+        );
+    }
 }
 #[cfg(test)]
 mod budget_tests;
