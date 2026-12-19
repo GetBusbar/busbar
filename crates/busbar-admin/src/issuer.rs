@@ -39,7 +39,7 @@ mod sender;
 mod shared;
 #[cfg(test)]
 #[path = "issuer/shared_tests.rs"]
-mod shared_tests;
+pub(crate) mod shared_tests;
 mod sign;
 mod throttle;
 
