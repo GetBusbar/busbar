@@ -74,7 +74,7 @@ const RECORDS_MAX: usize = 2_048;
 /// Maximum units queued on the request path before backpressure flushes the batch.
 const INTAKE_MAX: usize = 32_768;
 /// rc1's `/records` page size, by default and at most.
-const LIMIT_DEFAULT: usize = 100;
+const LIMIT_DEFAULT: usize = 200;
 const LIMIT_MAX: usize = 1000;
 /// Nano-units of the cost unit in one minor unit (a fee, a budget).
 const NANOS_PER_MINOR: u128 = 10_000_000;
@@ -1151,14 +1151,125 @@ impl Ledger {
         Ok(next)
     }
 
-    /// The live records stream: the sealed records from position `from` on (a `/records` cursor's), at most `max`,
-    /// each with the position after it, its event id (the cursor that resumes after it) and its text.
-    pub fn records_from(&self, from: u64, max: usize) -> Vec<(u64, String, String)> {
+    /// Checks retained record window bounds for stream/cursor resumption.
+    pub fn records_check(&self, from: Option<u64>) -> Result<u64, (&'static str, String)> {
         self.flush_intake();
-        self.state()
+        let state = self.state();
+        let oldest = state.sealed.front().map_or(1, |s| s.seq);
+        if let Some(pos) = from {
+            if pos < oldest {
+                return Err(("cursor_expired", format!("rc1.{:016x}.{oldest}", self.node)));
+            }
+            return Ok(pos);
+        }
+        Ok(oldest)
+    }
+
+    /// Validates a records query (`query`) and parses pagination + filter predicates.
+    pub fn validate_records_query(&self, query: &str, allow_wait: bool) -> Result<usize, (&'static str, &'static str)> {
+        self.parse_records_query(query, allow_wait).map(|(limit, _, _)| limit)
+    }
+
+    fn parse_records_query<'a>(
+        &self,
+        query: &'a str,
+        allow_wait: bool,
+    ) -> Result<(usize, Option<u64>, RecordFilters<'a>), (&'static str, &'static str)> {
+        let mut f = RecordFilters::default();
+        let (mut limit, mut cursor) = (LIMIT_DEFAULT, None);
+        let bad_num = ("invalid_query_value", "a numeric query parameter is not an integer in its range");
+        for pair in query.split('&').filter(|p| !p.is_empty()) {
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            match name {
+                "limit" => {
+                    limit = value
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|n| (1..=LIMIT_MAX).contains(n))
+                        .ok_or(bad_num)?;
+                }
+                "cursor" => cursor = Some(self.record_position(value)?),
+                "from_ms" => f.from_ms = Some(value.parse::<u64>().map_err(|_| bad_num)?),
+                "to_ms" => f.to_ms = Some(value.parse::<u64>().map_err(|_| bad_num)?),
+                "wait" if allow_wait => {
+                    let _ = value.parse::<u64>().ok().filter(|&w| w <= 30).ok_or(bad_num)?;
+                }
+                "key" | "instance" | "group" | "target" | "outcome" | "kind" | "provider"
+                | "reason" | "unit" => f.exact.push((name, value)),
+                _ => {
+                    let Some(attr) = name.strip_prefix("attr.").filter(|attr| !attr.is_empty())
+                    else {
+                        return Err(("invalid_query_value", "an unknown query parameter"));
+                    };
+                    let declared = read(&self.attributes);
+                    if !declared.iter().any(|a| a.name == attr) {
+                        return Err((
+                            "invalid_query_value",
+                            "an attribute filter names a fact no plane declares its records carry",
+                        ));
+                    }
+                    f.exact.push((name, value));
+                }
+            }
+        }
+        Ok((limit, cursor, f))
+    }
+
+    fn record_admits(&self, f: &RecordFilters<'_>, sealed: &Sealed) -> bool {
+        let unit = &sealed.unit;
+        if f.from_ms.is_some_and(|from_ms| unit.arrived_ms < from_ms)
+            || f.to_ms.is_some_and(|to_ms| unit.arrived_ms >= to_ms)
+        {
+            return false;
+        }
+        f.exact.iter().all(|(name, want)| {
+            if let Some(attr) = name.strip_prefix("attr.") {
+                return unit.attributes.iter().any(|(n, v)| n == attr && v == *want);
+            }
+            match *name {
+                "key" => unit.key.as_deref() == Some(*want),
+                "group" => unit.group.as_deref() == Some(*want),
+                "provider" => unit.provider.as_deref() == Some(*want),
+                "outcome" => outcome(unit.end) == *want,
+                "target" => target(unit).as_deref() == Some(*want),
+                "reason" => record_reason(unit.end) == Some(*want),
+                "unit" => {
+                    let id = format!(
+                        "node_{:016x}.{:032x}.{}",
+                        self.node, self.boot_nonce, unit.request_id
+                    );
+                    id == *want
+                }
+                _ => unit.instance == *want,
+            }
+        })
+    }
+
+    /// The live records stream: filtered sealed records from position `from` on, at most `max`,
+    /// returning `(next_pos, event_id, json)` or `cursor_expired`.
+    pub fn records_from(
+        &self,
+        query: &str,
+        from: u64,
+        max: usize,
+    ) -> Result<Vec<(u64, String, String)>, (&'static str, String)> {
+        let (_, _, f) = self
+            .parse_records_query(query, false)
+            .map_err(|(r, m)| (r, m.to_owned()))?;
+        self.flush_intake();
+        let state = self.state();
+        if let Some(front) = state.sealed.front() {
+            if from < front.seq {
+                return Err((
+                    "cursor_expired",
+                    format!("rc1.{:016x}.{}", self.node, front.seq),
+                ));
+            }
+        }
+        Ok(state
             .sealed
             .iter()
-            .filter(|s| s.seq >= from)
+            .filter(|s| s.seq >= from && self.record_admits(&f, s))
             .take(max)
             .map(|sealed| {
                 let mut text = String::new();
@@ -1166,7 +1277,7 @@ impl Ledger {
                 let next = sealed.seq + 1;
                 (next, format!("rc1.{:016x}.{next}", self.node), text)
             })
-            .collect()
+            .collect())
     }
 
     /// Drains any units queued on the request path into `state`, waiting for any in-flight drain.
@@ -1212,15 +1323,56 @@ impl Ledger {
             }
         }
         let _done = Done(&self.plane_draining);
-        for row in &rows {
-            self.admin_typed_async(&plane_row(row)).await;
+        for (idx, row) in rows.iter().enumerate() {
+            if let Err(why) = self.try_admin_typed_async(&plane_row(row)).await {
+                eprintln!(" WARN busbar: plane audit persist deferred: {why}");
+                self.requeue_plane_rows(&rows[idx..]);
+                break;
+            }
+        }
+    }
+
+    fn requeue_plane_rows(&self, failed: &[PlaneRow]) {
+        const PLANE_ROWS_MAX: usize = 4096;
+        let mut q = lock(&self.plane_rows);
+        let mut combined = Vec::with_capacity((failed.len() + q.len()).min(PLANE_ROWS_MAX));
+        combined.extend(failed.iter().cloned());
+        combined.append(&mut *q);
+        if combined.len() > PLANE_ROWS_MAX {
+            let drop_n = combined.len() - PLANE_ROWS_MAX;
+            combined.drain(..drop_n);
+        }
+        *q = combined;
+    }
+
+    pub(super) fn try_drain_plane_rows(&self) -> Result<(), String> {
+        self.flush_intake();
+        loop {
+            let rows = std::mem::take(&mut *lock(&self.plane_rows));
+            if !rows.is_empty() {
+                for (idx, r) in rows.iter().enumerate() {
+                    if let Err(why) = self.try_admin_typed(&plane_row(r)) {
+                        self.requeue_plane_rows(&rows[idx..]);
+                        return Err(why);
+                    }
+                }
+                continue;
+            }
+            let mut active = lock(&self.plane_draining.0);
+            if *active == 0 {
+                return Ok(());
+            }
+            while *active > 0 {
+                active = self
+                    .plane_draining
+                    .1
+                    .wait(active)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
         }
     }
 
     impl_one! {
-        /// Synchronizes `GET /audit` with queued and in-flight notary plane audit writes so every sealed unit's
-        /// plane-emitted evidence is visible before the page is read (PERF-1-AUDIT C.2).
-        pub(super) fn drain_plane_rows(&self) { self.flush_intake(); loop { let rows = std::mem::take(&mut *lock(&self.plane_rows)); if !rows.is_empty() { rows.iter().for_each(|r| self.admin_typed(&plane_row(r))); continue; } let mut active = lock(&self.plane_draining.0); if *active == 0 { break; } while *active > 0 { active = self.plane_draining.1.wait(active).unwrap_or_else(std::sync::PoisonError::into_inner); } } }
         /// Sends the chain's tip line to the `STREAM_AUDIT` exporter, when one is attached.
         fn export_tip(&self, chain: &chain::Chain) { let Some(sink) = self.audit_sink.load_full() else { return; }; if let Some(ev) = chain.event(chain.seq, self.boot_nonce.to_be_bytes()) { sink.send(ev); } }
     }
@@ -1546,47 +1698,11 @@ impl Ledger {
         }
     }
 
-    /// `GET /records`: one page of the sealed units, oldest first, that the query's filters (`key`, `instance`,
-    /// `group`, `target`, `outcome`) admit, from its `cursor` on, at most its `limit`. `Err`: the query is refused (rc1's reason, its message).
+    /// `GET /records`: one page of the sealed units, oldest first, that the query's filters admit,
+    /// from its `cursor` on, at most its `limit`. `Err`: the query is refused.
     pub fn records(&self, query: &str) -> Result<String, (&'static str, &'static str)> {
-        let mut filters: Vec<(&str, &str)> = Vec::new();
-        let (mut limit, mut from) = (LIMIT_DEFAULT, 1u64);
-        for pair in query.split('&').filter(|p| !p.is_empty()) {
-            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-            match name {
-                "limit" => {
-                    limit = value
-                        .parse::<usize>()
-                        .ok()
-                        .filter(|n| *n <= LIMIT_MAX)
-                        .ok_or((
-                            "invalid_query_value",
-                            "a numeric query parameter is not an integer in its range",
-                        ))?
-                        .max(1);
-                }
-                "cursor" => from = self.record_position(value)?,
-                "key" | "instance" | "group" | "target" | "outcome" | "kind" => {
-                    filters.push((name, value));
-                }
-                "wait" | "from_ms" | "to_ms" | "provider" | "reason" | "unit" => {}
-                // rc1: an attribute filter is judged against what the planes declare their records carry.
-                _ => {
-                    let Some(attr) = name.strip_prefix("attr.").filter(|attr| !attr.is_empty())
-                    else {
-                        return Err(("invalid_query_value", "an unknown query parameter"));
-                    };
-                    let declared = read(&self.attributes);
-                    if !declared.iter().any(|a| a.name == attr) {
-                        return Err((
-                            "invalid_query_value",
-                            "an attribute filter names a fact no plane declares its records carry",
-                        ));
-                    }
-                    filters.push((name, value));
-                }
-            }
-        }
+        let (limit, cursor, f) = self.parse_records_query(query, true)?;
+        let from = cursor.unwrap_or(1);
         self.flush_intake();
         let state = self.state();
         let mut items = String::new();
@@ -1597,24 +1713,7 @@ impl Ledger {
                 break;
             }
             next = sealed.seq + 1;
-            let unit = &sealed.unit;
-            let admits = filters.iter().all(|(name, want)| {
-                if let Some(attr) = name.strip_prefix("attr.") {
-                    return unit.attributes.iter().any(|(n, v)| n == attr && v == *want);
-                }
-                let have = match *name {
-                    "key" => unit.key.as_deref(),
-                    "group" => unit.group.as_deref(),
-                    "outcome" => Some(outcome(unit.end)),
-                    "target" => None,
-                    _ => Some(unit.instance.as_str()),
-                };
-                if *name == "target" {
-                    return target(unit).as_deref() == Some(*want);
-                }
-                have == Some(*want)
-            });
-            if admits {
+            if self.record_admits(&f, sealed) {
                 if count > 0 {
                     items.push(',');
                 }
@@ -2138,6 +2237,22 @@ impl Tally {
             let row = self.classes.entry(class.clone()).or_insert((0, 0));
             (row.0, row.1) = (row.0.saturating_add(*count), row.1.saturating_add(*cost));
         }
+    }
+}
+
+#[derive(Default)]
+struct RecordFilters<'a> {
+    from_ms: Option<u64>,
+    to_ms: Option<u64>,
+    exact: Vec<(&'a str, &'a str)>,
+}
+
+fn record_reason(end: End) -> Option<&'static str> {
+    match end {
+        End::Completed => None,
+        End::Refused(code) => Some(code),
+        End::Failed => Some("upstream_failed"),
+        End::CallerGone => Some("caller_gone"),
     }
 }
 

@@ -759,7 +759,10 @@ impl Admin {
             if let Err(why) = ledger.try_admin(act, v, "applied", actor) {
                 return (Answer::refuse(503, "unavailable", why), false);
             }
-            let mut rows = ledger.audit_from(&format!("action={act}"), 0, usize::MAX);
+            let mut rows = match ledger.audit_from(&format!("action={act}"), 0, usize::MAX) {
+                Ok(rows) => rows,
+                Err((_, msg)) => return (Answer::refuse(503, "unavailable", msg), false),
+            };
             let row =
                 yaml::from_str::<Value>(&rows.pop().unwrap_or_default().2).unwrap_or(Value::Null);
             let n = |k| row.u64_of(k).unwrap_or(0);

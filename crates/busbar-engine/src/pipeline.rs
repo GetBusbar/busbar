@@ -1441,6 +1441,10 @@ impl Node {
     }
 
     /// Conditions currently holding this node back from readiness (empty iff `GET /readyz` returns 200).
+    pub fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
+    }
+
     pub fn readiness_reasons(&self) -> Vec<&'static str> {
         let mut reasons = Vec::new();
         if self.stopping.load(Ordering::Acquire) {

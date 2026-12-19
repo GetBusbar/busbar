@@ -1106,6 +1106,10 @@ impl Exchange for Admin {
                     let (q, w) = (query.clone(), *wait_secs);
                     answer = usage::records_wait(&self.node, &q, w).await;
                 }
+                Some(streams::Feed::AuditWait { query, wait_secs }) => {
+                    let (q, w) = (query.clone(), *wait_secs);
+                    answer = usage::audit_wait(&self.node, &q, w).await;
+                }
                 _ => {}
             }
             if let Some(feed) = answer.stream.take() {
