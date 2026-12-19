@@ -1356,7 +1356,9 @@ mod tests {
         assert!(page.contains(r#""resource":"key:1""#), "{page}");
         assert!(!page.contains(r#""resource":"key:2""#), "{page}");
 
-        let streamed = ledger.audit_from("resource=key%3A1", 0, 10);
+        let streamed = ledger
+            .audit_from("resource=key%3A1", 0, 10)
+            .expect("audit_from");
         assert_eq!(streamed.len(), 1);
         assert!(streamed[0].2.contains(r#""resource":"key:1""#));
 
@@ -1366,7 +1368,9 @@ mod tests {
         assert!(by_action.contains(r#""resource":"key:1""#), "{by_action}");
         assert!(!by_action.contains(r#""resource":"key:2""#), "{by_action}");
 
-        let stream_action = ledger.audit_from("action=key%2Ecreate&chain=adm%69n", 0, 10);
+        let stream_action = ledger
+            .audit_from("action=key%2Ecreate&chain=adm%69n", 0, 10)
+            .expect("audit_from");
         assert_eq!(stream_action.len(), 1);
 
         let wrong_chain = ledger
@@ -1375,11 +1379,15 @@ mod tests {
         assert!(wrong_chain.contains(r#""items":[]"#), "{wrong_chain}");
         assert!(ledger
             .audit_from("action=key%2Ecreate&chain=other%2Dchain", 0, 10)
+            .expect("audit_from")
             .is_empty());
 
         let missing = ledger.audit("resource=key%3A999").expect("empty");
         assert!(missing.contains(r#""items":[]"#), "{missing}");
-        assert!(ledger.audit_from("resource=key%3A999", 0, 10).is_empty());
+        assert!(ledger
+            .audit_from("resource=key%3A999", 0, 10)
+            .expect("audit_from")
+            .is_empty());
     }
 
     #[test]
@@ -1406,12 +1414,12 @@ mod tests {
             "journal.rows mutex must not be held across store I/O"
         );
         assert!(
-            ledger.audit_from("", 0, 10).is_empty(),
+            ledger.audit_from("", 0, 10).expect("audit_from").is_empty(),
             "uncommitted row must not be exposed before CAS commit completes"
         );
         go.send(()).expect("release commit");
         t.join().expect("join").expect("row 1 committed");
-        assert_eq!(ledger.audit_from("", 0, 10).len(), 1);
+        assert_eq!(ledger.audit_from("", 0, 10).expect("audit_from").len(), 1);
 
         // Simulate a peer node committing seq 2 directly to the shared Store so our local journal hits CAS conflict.
         let prev_hash = ledger.journal.rows().2.clone();
@@ -1447,7 +1455,7 @@ mod tests {
             ..AdminRow::default()
         }))
         .expect("async retry after peer conflict succeeds at seq 3");
-        let rows = ledger.audit_from("", 0, 10);
+        let rows = ledger.audit_from("", 0, 10).expect("audit_from");
         assert_eq!(rows.len(), 3);
         assert!(ledger.verify().contains(r#""ok":true"#));
     }
