@@ -348,13 +348,17 @@ impl std::fmt::Debug for Rebuilder {
     }
 }
 
-/// The configuration in force: its text, its provider library and `GET /config`'s members (an apply or reload
-/// replaces it whole).
-#[derive(Debug, Default)]
+/// The configuration in force: its text, its provider library, `GET /config`'s members, and its paired
+/// durable generation + process-local version (published as one immutable `Arc<Live>` snapshot).
+#[derive(Clone, Debug, Default)]
 struct Live {
+    generation: u64,
+    version: u64,
+    digest: String,
     source: busbar_config::Source,
     providers: Vec<busbar_config::Provider>,
     configured: String,
+    reload_to_apply: Vec<String>,
     telemetry_disabled: bool,
     require_if_match: bool,
     admin_bindings: Vec<(String, String, String)>,
@@ -366,26 +370,8 @@ struct Live {
 }
 
 impl Live {
-    fn from_settled(settled: &Settled) -> Self {
-        let admin_bindings = settled
-            .bindings()
-            .into_iter()
-            .filter_map(|b| b.admin_scope.map(|s| (b.member, b.role, s)))
-            .collect();
-        let doc = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null);
-        Self {
-            source: settled.source.clone(),
-            providers: settled.providers.clone(),
-            configured: configured(settled),
-            telemetry_disabled: !settled.telemetry_enabled(),
-            require_if_match: settled.require_if_match(),
-            admin_bindings,
-            idp_max_scope: settled.admin_idp_max_scopes(),
-            listeners: (settled.listen.clone(), settled.admin_listen.clone()),
-            tls: settled.tls.clone(),
-            admin_require_mtls: !matches!(doc.get("admin_require_mtls"), Some(Value::Bool(false))),
-            plugins: settled.plugins.clone(),
-        }
+    busbar_engine::impl_one! {
+        fn from_settled(settled: &Settled, generation: u64, version: u64) -> Self { let admin_bindings = settled.bindings().into_iter().filter_map(|b| b.admin_scope.map(|s| (b.member, b.role, s))).collect(); let doc = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null); Self { generation, version, digest: hex(&busbar_crypto::sha256(settled.source.0.as_bytes())), source: settled.source.clone(), providers: settled.providers.clone(), configured: configured(settled), reload_to_apply: Vec::new(), telemetry_disabled: !settled.telemetry_enabled(), require_if_match: settled.require_if_match(), admin_bindings, idp_max_scope: settled.admin_idp_max_scopes(), listeners: (settled.listen.clone(), settled.admin_listen.clone()), tls: settled.tls.clone(), admin_require_mtls: !matches!(doc.get("admin_require_mtls"), Some(Value::Bool(false))), plugins: settled.plugins.clone() } }
     }
 }
 
@@ -409,8 +395,12 @@ pub struct Admin {
     verifiers: RwLock<Vec<Verifier>>,
     /// The groups, and the configuration generation.
     groups: Groups,
-    /// The configuration in force, and the provider library's file.
-    live: RwLock<Live>,
+    /// Per-process in-memory config version counter (starts at 0 on boot, +1 per publication).
+    config_version: AtomicU64,
+    /// The configuration in force, published atomically as one immutable snapshot with its generation and version.
+    live: RwLock<Arc<Live>>,
+    /// Desired config source text including persisted restart-scoped settings overrides (`PUT /config/settings`).
+    desired_source: RwLock<String>,
     providers_path: PathBuf,
     /// How an apply or reload builds the next generation (none: a changed configuration is refused).
     rebuild: Option<Rebuilder>,
@@ -471,13 +461,14 @@ impl Admin {
         let incarnation = busbar_crypto::random::<16>().ok().map(|b| hex(&b));
         let parsed = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null);
         let locked = parsed.at_bool("config", "locked") == Some(true);
-        let (init_settings, init_hooks) = control::overlay_caches(&parsed, &["security"]);
+        let (init_settings, init_hooks) = control::overlay_caches(&parsed, control::ROOT_SETTINGS_KEYS);
         let groups = Groups::try_from_config_in(&settled.source.0, node.store().cloned(), config_only)?;
-        // M13: record boot version snapshot under the durable boot generation after loading groups.
+        let boot_gen = groups.generation();
+        // Process-local config_version always starts at 0 on boot, independent of durable config_generation.
         let history = versions::Versions::default();
         let gh = control::global_hooks_of(&settled.source.0);
         history.record_with(
-            groups.generation(),
+            0,
             "system",
             "boot",
             init_hooks.clone(),
@@ -503,7 +494,9 @@ impl Admin {
             live_providers: RwLock::new(prov),
             verifiers: RwLock::new(verifiers),
             groups,
-            live: RwLock::new(Live::from_settled(settled)),
+            config_version: AtomicU64::new(0),
+            live: RwLock::new(Arc::new(Live::from_settled(settled, boot_gen, 0))),
+            desired_source: RwLock::new(settled.source.0.clone()),
             providers_path: settled.providers_path.clone(),
             rebuild: None,
             files: None,
@@ -639,9 +632,15 @@ impl Admin {
         self
     }
 
-    /// The configuration in force.
-    fn live(&self) -> std::sync::RwLockReadGuard<'_, Live> {
-        rlock(&self.live)
+    /// The immutable live configuration snapshot in force (paired with its generation and version).
+    fn live(&self) -> Arc<Live> {
+        Arc::clone(&rlock(&self.live))
+    }
+
+    busbar_engine::impl_one! {
+        pub(crate) fn next_version(&self) -> u64 { self.config_version.fetch_add(1, Ordering::AcqRel).saturating_add(1) }
+        pub(crate) fn publish_live(&self, mut next: Live, gen: u64, ver: u64) { next.generation = gen; next.version = ver; self.groups.publish_generation(gen); *wlock(&self.live) = Arc::new(next); }
+        pub(crate) fn publish_meta(&self, gen: u64, ver: u64, reload_to_apply: Option<Vec<String>>) { let mut next = (*self.live()).clone(); if let Some(r) = reload_to_apply { next.reload_to_apply = r; } self.publish_live(next, gen, ver); }
     }
 
     busbar_engine::impl_one! {
@@ -724,9 +723,8 @@ impl Admin {
     busbar_engine::impl_one! {
         fn meter_groups(&self) { self.groups.publish_to(self.node.ledger()); }
         pub(crate) fn etag_of(&self, gen: u64) -> String { format!("\"{}.{}\"", busbar_host::deployment_id().unwrap_or_else(|| NO_DEPLOYMENT.to_owned()), gen) }
-        fn etag(&self) -> String { self.etag_of(self.groups.generation()) }
-        fn config_digest(&self) -> String { hex(&busbar_crypto::sha256(self.live().source.0.as_bytes())) }
-        fn precondition(&self, head: Records<'_>) -> Result<(), Answer> { check_etag(header(head, "if-match"), self.live().require_if_match, "config", || Some(self.etag())) }
+        fn etag(&self) -> String { self.etag_of(self.live().generation) }
+        fn precondition(&self, head: Records<'_>) -> Result<(), Answer> { let snap = self.live(); check_etag(header(head, "if-match"), snap.require_if_match, "config", || Some(self.etag_of(snap.generation))) }
     }
 
     /// `GET /info`: live `InfoView` with real deployment/node identity, Ed25519 engine identity proof,
@@ -734,7 +732,7 @@ impl Admin {
     fn info(&self) -> String {
         let reasons = self.node.readiness_reasons();
         let (ready, dep) = (reasons.is_empty(), busbar_host::deployment_id());
-        let (digest, ts) = (self.config_digest(), now_ms());
+        let (snap, ts) = (self.live(), now_ms());
         let reasons_j: Vec<String> = reasons.into_iter().map(quote).collect();
         let proof = self.incarnation.as_deref().and_then(|inc| {
             let d = dep.as_deref().unwrap_or("");
@@ -756,7 +754,7 @@ impl Admin {
         let am = quoted_join(&self.auth_modules);
         let hp = quoted_join(&self.hook_plugins);
         let (pl_j, inc_q) = (pl.join(","), opt_quote(self.incarnation.as_deref()));
-        let (gen, dig_q) = (self.groups.generation(), quote(&digest));
+        let (gen, dig_q) = (snap.generation, quote(&snap.digest));
         let (st, r_j) = (self.started_at_ms, reasons_j.join(","));
         let overlay = format!(
             r#"{{"code":"overlay_ignored","message":"booted with --config-only: the persisted config overlay was not merged; a later reload or apply re-merges it","since_ms":{st}}}"#
@@ -770,7 +768,7 @@ impl Admin {
     }
 
     busbar_engine::impl_one! {
-        fn config(&self) -> String { format!(r#"{{"version":1,"config_generation":{},"config_digest":{},{}}}"#, self.groups.generation(), quote(&self.config_digest()), &self.live().configured) }
+        fn config_answer(&self) -> Answer { let snap = self.live(); Answer::new(200, format!(r#"{{"version":{},"config_generation":{},"config_digest":{},{}}}"#, snap.version, snap.generation, quote(&snap.digest), &snap.configured)).tagged(self.etag_of(snap.generation)) }
     }
 
     fn flush_auth_cache(&self, who: &Who, body: &[u8]) -> Answer {
@@ -857,52 +855,67 @@ impl Admin {
         let body = request.body.as_slice();
         let (_, target) = method_and_target(head);
         let query = target.split_once('?').map_or("", |(_, q)| q);
-        let tagged = |answer: Answer| answer.tagged(self.etag());
+        let snap = self.live();
+        let tagged = |answer: Answer| answer.tagged(self.etag_of(snap.generation));
         let (m, r, q) = (method, route, query);
         let (k, g) = (self.node.keys(), &self.groups);
         match (m, r) {
             ("GET" | "HEAD", "/openapi.json") => Answer::new(200, OPENAPI),
             ("GET" | "HEAD", "/info") => Answer::new(200, self.info()),
-            ("GET" | "HEAD", "/config") => tagged(Answer::new(200, self.config())),
+            ("GET" | "HEAD", "/config") => self.config_answer(),
             ("GET" | "HEAD", "/config/diff") => tagged(self.versions.diff(q)),
-            ("GET" | "HEAD", "/config/settings") => tagged(self.get_settings()),
+            ("GET" | "HEAD", "/config/settings") => self.get_settings(),
             ("POST", "/config/validate") => self.validate_config(body),
             ("GET" | "HEAD", "/auth" | "/admin-auth") => tagged(self.admin_auth()),
             ("POST", "/auth/cache/flush") => self.flush_auth_cache(who, body),
             ("POST", "/restart") => self.restart(who, head, body),
             ("GET" | "HEAD", "/whoami") => {
-                let mut view = who.view(self.live().require_if_match);
+                let mut view = who.view(snap.require_if_match);
                 view.pop();
                 let rate = self.budget.rates(&who.principal, now_secs());
                 Answer::new(200, format!(r#"{view},"rate":{rate}}}"#))
             }
             ("GET" | "HEAD", "/plugins") => {
                 let t = query_param(q, "type").map(|t| t.trim_end_matches('s'));
-                let of = |p: &&LoadedPlugin| t.is_none_or(|t| p.kind.trim_end_matches('s') == t);
-                let it = self.loaded_plugins.iter().filter(of);
-                Answer::page(&it.map(LoadedPlugin::json).collect::<Vec<_>>())
+                let fhash = hex(&busbar_crypto::sha256(t.unwrap_or("").as_bytes())[..8]);
+                let prefix = format!("k1.plugins.{fhash}..");
+                let (limit, cursor) = match parse_page_query(q, &prefix, 200, &["type"]) {
+                    Ok(v) => v,
+                    Err(e) => return e,
+                };
+                let mut items: Vec<&LoadedPlugin> = self
+                    .loaded_plugins
+                    .iter()
+                    .filter(|p| t.is_none_or(|t| p.kind.trim_end_matches('s') == t))
+                    .filter(|p| cursor.as_deref().is_none_or(|a| p.name.as_str() > a))
+                    .collect();
+                items.sort_by(|a, b| a.name.cmp(&b.name));
+                items.truncate(limit.saturating_add(1));
+                finish_keyset_page(items, limit, &prefix, |p| p.name.clone(), LoadedPlugin::json)
             }
-            ("GET" | "HEAD", "/config/tree") => tagged(self.config_tree(q)),
+            ("GET" | "HEAD", "/config/tree") => self.config_tree(q),
             ("POST", "/commit-upgrade") => Box::pin(self.commit_upgrade(who, request)).await,
             ("POST", "/chain-break") => Answer::conflict("state_conflict", control::NO_BREAK),
             ("GET" | "HEAD", "/config/versions") => self.versions.list_query(q),
-            ("GET" | "HEAD", "/hooks") => tagged(self.hooks()),
+            ("GET" | "HEAD", "/hooks") => tagged(self.hooks(q)),
             ("GET" | "HEAD", "/kinds") => planes::list(&self.planes, &self.node.servings(), q),
             _ => {
-                let lei = header(head, "last-event-id");
+                let lei = raw_header(head, "last-event-id");
                 if let Some(a) = r
                     .strip_prefix("/config/versions/")
                     .filter(|_| read)
                     .map(|v| self.versions.one(v))
                     .or_else(|| self.route_hooks(m, r, body).map(tagged))
                     .or_else(|| self.route_overlay_and_plugins(m, r, body))
-                    .or_else(|| planes::instances(&self.planes, &self.node.servings(), m, r))
-                    .or_else(|| control::kinds(&self.instances, self.started_at_ms, m, r))
-                    .or_else(|| streams::open(&self.node, r, q, lei).filter(|_| read))
+                    .or_else(|| planes::instances(&self.planes, &self.node.servings(), m, r, q))
+                    .or_else(|| control::kinds(&self.instances, self.started_at_ms, m, r, q))
                 {
                     return a;
                 }
                 if read {
+                    if let Some(a) = streams::open(&self.node, r, q, lei).await {
+                        return a;
+                    }
                     if let Some(a) = trust::operation(&self.node, &who.principal, r, q).await {
                         return a;
                     }
@@ -914,36 +927,41 @@ impl Admin {
                     // M12 + H7 + RM3 + P3-M1: serialize group writes with config writes so version history captures authoritative hooks.
                     let _serial = self.admin_auth_lock.lock().await;
                     let by = trust::By::of(&self.node, &who.principal, request);
+                    let act = match m {
+                        "POST" => "group.create",
+                        "DELETE" => "group.delete",
+                        _ => "group.update",
+                    };
                     let decide = async {
                         if let Err(refused) = self.precondition(head) {
+                            self.node.ledger().admin_async(act, r, "rejected", &who.principal).await;
                             return (refused, false);
                         }
                         let exp_gen = if_match_gen(head);
+                        let servings = self.node.servings();
+                        let known_sets: Vec<&str> = servings.iter().flat_map(|s| s.snapshot.names()).collect();
                         let Some((answer, committed_gen)) =
-                            g.route_write_checked(k, m, r, body, exp_gen)
+                            g.route_write_checked(k, m, r, body, exp_gen, &known_sets)
                         else {
                             return (Answer::new(404, ""), false);
                         };
                         let ok = answer.status < 300;
-                        let act = match m {
-                            "POST" => "group.create",
-                            "DELETE" => "group.delete",
-                            _ => "group.update",
-                        };
                         let out = if ok { "applied" } else if keys::is_indeterminate(&answer) { "degraded" } else { "rejected" };
-                        self.node.ledger().admin_async(act, r, out, &who.principal).await;
+                        self.node.ledger().admin_config_async(act, r, out, &who.principal, committed_gen.filter(|_| ok)).await;
                         if ok {
-                            let ver = if let Some(v) = committed_gen {
+                            let gen = if let Some(gen) = committed_gen {
+                                let ver = self.next_version();
+                                self.publish_meta(gen, ver, None);
                                 if let Some(s) = versions::group_write(m, r, body) {
                                     let hooks = rlock(&self.hooks_store).clone();
                                     let globals = control::global_hooks_of(&self.live().source.0);
-                                    self.versions.record_with(v, &who.principal, &s, hooks, globals);
+                                    self.versions.record_with(ver, &who.principal, &s, hooks, globals);
                                 }
-                                v
+                                gen
                             } else {
-                                g.generation()
+                                self.live().generation
                             };
-                            (answer.tagged(self.etag_of(ver)), true)
+                            (answer.tagged(self.etag_of(gen)), true)
                         } else {
                             (answer, false)
                         }

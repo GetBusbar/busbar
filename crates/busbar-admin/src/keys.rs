@@ -619,10 +619,13 @@ fn view(key: &Key, token: Option<&str>) -> String {
     let etag = key_etag_raw(key);
     let _ = write!(
         out,
-        r#","expires_at":{},"deleted_at":{},"minted_by":null,"minted_via":null,"idp_subject":{},"binding_mode":null,"admin":{admin},"rotation":{{"generation":"1","rotated_at":null,"count":"0"}},"origin":"created","etag":{},"state":{}"#,
+        r#","expires_at":{},"deleted_at":{},"minted_by":null,"minted_via":null,"idp_subject":{},"binding_mode":null,"admin":{admin},"rotation":{{"generation":"{}","rotated_at":{},"count":"{}"}},"origin":"created","etag":{},"state":{}"#,
         secs(key.expires_at),
         secs(key.deleted_at),
         crate::opt_quote(key.idp.as_ref().map(|(_, subject)| subject.as_str())),
+        key.rotation_count.saturating_add(1),
+        secs(key.rotated_at),
+        key.rotation_count,
         quote(&etag),
         quote(state(key)),
     );

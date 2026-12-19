@@ -1365,16 +1365,17 @@ fn host_cas_ops_sync(store: &Arc<CoreStore>, owned: Vec<OwnedCasOp>) -> Result<b
     })
 }
 
-/// Streams all host-private records under `(instance, schema)` asynchronously, folding each row into `state`.
-pub async fn host_scan_fold<T>(
+/// Streams host-private records under `(instance, schema)` strictly after `start_after` asynchronously.
+pub async fn host_scan_fold_after<T>(
     store: &CoreStore,
     instance: &str,
     schema: &str,
+    start_after: Option<&[u8]>,
     mut state: T,
     mut visit: impl FnMut(&mut T, &[u8], &[u8]) -> Result<(), String>,
 ) -> Result<T, String> {
     let scope = host_scope(instance)?;
-    let mut after: Option<Vec<u8>> = None;
+    let mut after: Option<Vec<u8>> = start_after.map(<[u8]>::to_vec);
     loop {
         let page = store
             .scan(&scope, schema, b"", after.as_deref())
@@ -1387,6 +1388,17 @@ pub async fn host_scan_fold<T>(
         after = Some(next);
     }
     Ok(state)
+}
+
+/// Streams all host-private records under `(instance, schema)` asynchronously, folding each row into `state`.
+pub async fn host_scan_fold<T>(
+    store: &CoreStore,
+    instance: &str,
+    schema: &str,
+    state: T,
+    visit: impl FnMut(&mut T, &[u8], &[u8]) -> Result<(), String>,
+) -> Result<T, String> {
+    host_scan_fold_after(store, instance, schema, None, state, visit).await
 }
 
 /// Streams all host-private records under `(instance, schema)` synchronously, folding each row into `state`.

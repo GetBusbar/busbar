@@ -753,6 +753,10 @@ pub struct Key {
     pub idp: Option<(String, String)>,
     /// The generation its tokens are minted against (rc1's `g`); a rotation stamps a new one.
     generation: String,
+    /// Unix seconds of the last rotation (`None` until first rotated).
+    pub rotated_at: Option<u64>,
+    /// Number of completed rotations (`0` on mint; `generation` view is `rotation_count + 1`).
+    pub rotation_count: u64,
 }
 
 impl Key {
@@ -1635,6 +1639,8 @@ impl Keys {
             deleted_at: None,
             idp: None,
             generation: generation()?,
+            rotated_at: None,
+            rotation_count: 0,
         };
         let token = signer.mint_for(&key.id, exp, &key.generation, key.audience.as_deref());
         Ok((key, token))
@@ -1851,6 +1857,8 @@ impl Keys {
                             deleted_at: None,
                             idp: Some((provider.to_owned(), subject.to_owned())),
                             generation: fresh.clone(),
+                            rotated_at: None,
+                            rotation_count: 0,
                         };
                         let token = signer.mint(&key.id, exp, &key.generation);
                         rows.push(key.clone());
@@ -2014,6 +2022,7 @@ impl Keys {
                     return Ok((None, false));
                 };
                 key.revoked = true;
+                key.enabled = false;
                 Ok((Some(key.clone()), true))
             },
         )
@@ -2094,6 +2103,7 @@ impl Keys {
                     return Ok((None, false));
                 };
                 k.deleted_at = Some(now_s());
+                k.enabled = false;
                 issued.retain(|i| i.key != id);
                 Ok((Some(k.clone()), true))
             },
@@ -2119,9 +2129,12 @@ impl Keys {
                 };
                 let signer = self.signer("cannot rotate a signed-token key")?;
                 key.generation.clone_from(&fresh_gen);
+                let now = now_s();
+                key.rotated_at = Some(now);
+                key.rotation_count = key.rotation_count.saturating_add(1);
                 let token = signer.mint_for(
                     &key.id,
-                    now_s().saturating_add(KEY_TTL_S),
+                    now.saturating_add(KEY_TTL_S),
                     &key.generation,
                     key.audience.as_deref(),
                 );
@@ -2285,6 +2298,7 @@ fn encode_state(
                     "group": k.group, "audience": k.audience, "grants": grants, "labels": k.labels,
                     "created_at": k.created_at, "revoked": k.revoked, "enabled": k.enabled,
                     "expires_at": k.expires_at, "deleted_at": k.deleted_at, "idp": idp, "generation": k.generation,
+                    "rotated_at": k.rotated_at, "rotation_count": k.rotation_count,
                 })
             })
             .collect();
@@ -2393,6 +2407,9 @@ fn decode_state(
                 .and_then(json::Value::as_bool)
                 .ok_or_else(|| format!("corrupt key row: {f}"))
         };
+        let revoked = req_bool("revoked")?;
+        let deleted_at = opt_u64(item, "deleted_at")?;
+        let enabled = req_bool("enabled")? && !revoked && deleted_at.is_none();
         out.push(Key {
             id: req_str(item.get("id"), "id")?,
             name: opt_str(item, "name")?.unwrap_or_default(),
@@ -2403,12 +2420,14 @@ fn decode_state(
             grants,
             labels,
             created_at: opt_u64(item, "created_at")?.unwrap_or(0),
-            revoked: req_bool("revoked")?,
-            enabled: req_bool("enabled")?,
+            revoked,
+            enabled,
             expires_at: opt_u64(item, "expires_at")?,
-            deleted_at: opt_u64(item, "deleted_at")?,
+            deleted_at,
             idp,
             generation: req_str(item.get("generation"), "generation")?,
+            rotated_at: opt_u64(item, "rotated_at")?,
+            rotation_count: opt_u64(item, "rotation_count")?.unwrap_or(0),
         });
     }
     let revoked = rev_arr

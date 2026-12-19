@@ -23,6 +23,15 @@ use crate::{hex, object, quote, rlock, wlock, Admin, Answer, Instance, Live, Who
 
 /// The built-in key verifier's chain name.
 const KEYS: &str = "keys";
+pub(crate) const ROOT_SETTINGS_KEYS: &[&str] = &[
+    "security", "limits", "listen", "tls", "admin_listen", "admin_tls", "admin_require_mtls", "store",
+];
+const RESTART_TOP_KEYS: &[&str] = &[
+    "listen", "tls", "admin_listen", "admin_tls", "admin_require_mtls", "store",
+];
+const BOOT_LIMIT_KEYS: &[&str] = &[
+    "upstream_request_timeout_secs", "idle_conn_timeout_secs", "max_idle_per_host", "max_inbound_concurrent",
+];
 
 /// Reads `providers_path` from disk: missing file (`NotFound`) yields empty catalog; any other I/O error fails closed.
 fn read_providers_disk(path: &std::path::Path) -> Result<String, Answer> {
@@ -256,16 +265,18 @@ impl Admin {
             return Answer::refuse(503, "store_unavailable", why);
         }
         // H9 + RH5: commit overlay and generation increment atomically with expected_gen before swapping live chain.
-        let version = match self
+        let (gen, _) = match self
             .groups
-            .publish_with_overlay(&[(b"admin_auth", Some(mods.as_bytes()))], expected_gen)
+            .publish_with_overlay(None, &[(b"admin_auth", Some(mods.as_bytes()))], expected_gen)
             .await
         {
             Ok(v) => v,
             Err(e) => return e,
         };
         *wlock(&self.chain) = Arc::new(candidate);
-        Answer::new(200, format!(r#"{{"configured":true,"modules":{mods},"applied":true,"config_version":{version},"note":"stored in the config overlay: kept across every config change, reload and restart; DELETE /api/v1/admin/overlay/root returns to config.yaml's auth.admin_auth"}}"#)).tagged(self.etag_of(version))
+        let ver = self.next_version();
+        self.publish_meta(gen, ver, None);
+        Answer::new(200, format!(r#"{{"configured":true,"modules":{mods},"applied":true,"config_version":{ver},"note":"stored in the config overlay: kept across every config change, reload and restart; DELETE /api/v1/admin/overlay/root returns to config.yaml's auth.admin_auth"}}"#)).tagged(self.etag_of(gen))
     }
 
     pub(crate) async fn apply(&self, request: &Request, expected_gen: Option<u64>) -> Answer {
@@ -305,21 +316,25 @@ impl Admin {
         let same_cat = same_catalog(target_cat, &live_cat);
         let same = yaml::same_tree(config, &running) && same_cat;
         let persist = self.node.store().is_some() && !self.locked;
-        let version = if same {
+        let (gen, version) = if same {
             let enc =
                 persist.then(|| encode_overlay_bundle(&applied_text, providers_text.as_deref()));
             let entries: &[(&[u8], Option<&[u8]>)] = match enc.as_deref() {
                 Some(b) => &[(b"config", Some(b)), (b"providers", None)],
                 None => &[],
             };
-            match self
+            let (g, _) = match self
                 .groups
-                .publish_with_overlay(entries, expected_gen)
+                .publish_with_overlay(None, entries, expected_gen)
                 .await
             {
                 Ok(v) => v,
                 Err(e) => return e,
-            }
+            };
+            *wlock(&self.desired_source) = applied_text.clone();
+            let v = self.next_version();
+            self.publish_meta(g, v, Some(Vec::new()));
+            (g, v)
         } else {
             let catalog = providers_text.clone().unwrap_or(disk);
             let overlay = persist.then_some(OverlayOp::Save {
@@ -338,6 +353,7 @@ impl Admin {
                 Some(catalog),
                 Some(request),
                 expected_gen,
+                (None, Vec::new()),
             );
             match Box::pin(fut).await {
                 Ok(v) => v,
@@ -353,7 +369,7 @@ impl Admin {
             r#"{{"applied":true,"persisted":{persist},"config_version":{version},"note":{}}}"#,
             quote(note)
         );
-        Answer::new(200, body).tagged(self.etag_of(version))
+        Answer::new(200, body).tagged(self.etag_of(gen))
     }
 
     pub(crate) async fn reload(&self, expected_gen: Option<u64>) -> Answer {
@@ -376,20 +392,23 @@ impl Admin {
                     && read.providers == live.providers
                     && same_catalog(&disk_cat, &rlock(&self.live_providers))
             };
-        let version = if skip {
-            match self.groups.try_publish_checked(expected_gen) {
+        let (gen, version) = if skip {
+            let g = match self.groups.try_publish_checked(expected_gen) {
                 Ok(v) => v,
                 Err(e) => return e,
-            }
+            };
+            let v = self.next_version();
+            self.publish_meta(g, v, Some(Vec::new()));
+            (g, v)
         } else {
-            let fut = self.next_with(read, false, clear, Some(disk_cat), None, expected_gen);
+            let fut = self.next_with(read, false, clear, Some(disk_cat), None, expected_gen, (None, Vec::new()));
             match Box::pin(fut).await {
                 Ok(v) => v,
                 Err(refused) => return refused,
             }
         };
         let body = format!(r#"{{"reloaded":true,"config_version":{version}}}"#);
-        Answer::new(200, body).tagged(self.etag_of(version))
+        Answer::new(200, body).tagged(self.etag_of(gen))
     }
 
     async fn next_with(
@@ -400,7 +419,8 @@ impl Admin {
         next_providers: Option<String>,
         caller_req: Option<&Request>,
         expected_gen: Option<u64>,
-    ) -> Result<u64, Answer> {
+        (desired_source_override, reload_to_apply): (Option<String>, Vec<String>),
+    ) -> Result<(u64, u64), Answer> {
         if let Some(err) = settled_err(&settled) {
             return Err(err);
         }
@@ -445,7 +465,8 @@ impl Admin {
             }
             None => Arc::clone(&next_admin_chain),
         };
-        let next_live = Live::from_settled(&settled);
+        let mut next_live = Live::from_settled(&settled, 0, 0);
+        next_live.reload_to_apply = reload_to_apply;
         if caller_req.is_some_and(|req| {
             !self.allows_full_caller(&effective_chain, req, &next_live, Some(&signer))
         }) {
@@ -454,7 +475,7 @@ impl Admin {
                 "the new auth.admin_auth chain or signing_key would not grant THIS caller full scope — refusing to lock you out",
             ));
         }
-        // H9: commit overlay writes and expected generation increment atomically BEFORE mutating live state.
+        // H1 + H9: validate candidate base + durable group overlay and commit overlay writes + generation atomically.
         let encoded = match overlay {
             Some(OverlayOp::Save { config, providers }) => {
                 Some(encode_overlay_bundle(config, providers))
@@ -471,11 +492,11 @@ impl Admin {
                 entries.push((b"admin_auth", None));
             }
         }
-        let version = self
+        let (gen, rebased) = self
             .groups
-            .publish_with_overlay(&entries, expected_gen)
+            .publish_with_overlay(Some(&settled.source.0), &entries, expected_gen)
             .await?;
-        // Infallible in-memory swaps after durable commit succeeds.
+        // Infallible in-memory swaps after durable commit succeeds; generation becomes visible with Live snapshot (H3).
         busbar_host::needs::set_blocked_metadata_hosts(candidate_blocked);
         self.node.publish(servings, &staged);
         self.node.rechain(chain);
@@ -490,9 +511,9 @@ impl Admin {
         self.node.reheader(settled.route_headers);
         // Money: units sealed from now on are priced on the new rate cards; the groups are its `groups:` and the API's.
         self.node.remeter(&settled);
-        self.groups.rebase(&settled.source.0);
-        self.sync_overlay_caches(&settled.source.0);
-        *wlock(&self.live) = next_live;
+        let desired_text = desired_source_override.unwrap_or_else(|| settled.source.0.clone());
+        self.sync_overlay_caches(&desired_text, &settled.source.0);
+        *wlock(&self.desired_source) = desired_text;
         if let Some(cat) = next_providers {
             *wlock(&self.live_providers) = cat;
         }
@@ -503,13 +524,18 @@ impl Admin {
         } else {
             effective_chain
         };
-        Ok(version)
+        self.groups.install_rebased(rebased, gen);
+        let ver = self.next_version();
+        self.publish_live(next_live, gen, ver);
+        Ok((gen, ver))
     }
 
-    /// Re-syncs the cached settings and hooks views from the newly applied live config text.
-    fn sync_overlay_caches(&self, source: &str) {
-        let parsed = yaml::from_str::<Value>(source).unwrap_or(Value::Null);
-        let (settings, hooks) = overlay_caches(&parsed, &["security", "limits"]);
+    /// Re-syncs the cached settings (from desired) and hooks views (from live) after applying a config change.
+    fn sync_overlay_caches(&self, desired: &str, live_src: &str) {
+        let parsed_desired = yaml::from_str::<Value>(desired).unwrap_or(Value::Null);
+        let parsed_live = yaml::from_str::<Value>(live_src).unwrap_or(Value::Null);
+        let (settings, _) = overlay_caches(&parsed_desired, ROOT_SETTINGS_KEYS);
+        let (_, hooks) = overlay_caches(&parsed_live, &[]);
         *wlock(&self.root_config) = settings;
         *wlock(&self.hooks_store) = hooks;
     }
@@ -521,7 +547,7 @@ impl Admin {
         clear_admin_auth: bool,
         caller_req: Option<&Request>,
         expected_gen: Option<u64>,
-    ) -> Result<u64, Answer> {
+    ) -> Result<(u64, u64), Answer> {
         if yaml::same_tree(candidate, &self.live_doc()) {
             let entries: &[(&[u8], Option<&[u8]>)] =
                 if clear_admin_auth && self.node.store().is_some() {
@@ -529,14 +555,16 @@ impl Admin {
                 } else {
                     &[]
                 };
-            let version = self
+            let (gen, _) = self
                 .groups
-                .publish_with_overlay(entries, expected_gen)
+                .publish_with_overlay(None, entries, expected_gen)
                 .await?;
             if clear_admin_auth {
                 *wlock(&self.chain) = Arc::clone(&rlock(&self.boot_chain));
             }
-            return Ok(version);
+            let ver = self.next_version();
+            self.publish_meta(gen, ver, None);
+            return Ok((gen, ver));
         }
         let live_cat = rlock(&self.live_providers).clone();
         let disk = if live_cat.is_empty() {
@@ -559,17 +587,32 @@ impl Admin {
             None,
             caller_req,
             expected_gen,
+            (None, Vec::new()),
         ))
         .await
     }
 
-    /// Restores a recorded version's hook map into the live configuration.
+    /// Restores a recorded version's hook surface over current disk/boot truth (never carrying live-only apply edits; M6).
     pub(crate) async fn restore_hooks(
         &self,
         hooks: &[(String, Value)],
+        global_hooks: &[String],
         expected_gen: Option<u64>,
-    ) -> Result<u64, Answer> {
-        let mut candidate = self.live_doc();
+    ) -> Result<(u64, u64), Answer> {
+        let (base_text, disk_cat) = match &self.files {
+            Some((path, prov_override)) => {
+                let text = std::fs::read_to_string(path)
+                    .map_err(|e| invalid(format!("cannot read `{}`: {e}", path.display())))?;
+                let prov_path = prov_override
+                    .as_ref()
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| self.providers_path.clone());
+                let cat = read_providers_disk(&prov_path)?;
+                (text, cat)
+            }
+            None => (self.boot_source.clone(), read_providers_disk(&self.providers_path)?),
+        };
+        let mut candidate = yaml::from_str::<Value>(&base_text).unwrap_or(Value::Null);
         if let Some(root) = ensure_map(&mut candidate) {
             if hooks.is_empty() {
                 root.retain(|(k, _)| k.as_str() != Some("hooks"));
@@ -580,8 +623,31 @@ impl Admin {
                     .collect();
                 root.insert_key(Value::Text("hooks".into()), Value::Map(map));
             }
+            if global_hooks.is_empty() {
+                root.retain(|(k, _)| k.as_str() != Some("global_hooks"));
+            } else {
+                let seq = global_hooks.iter().map(|g| Value::Text(g.clone())).collect();
+                root.insert_key(Value::Text("global_hooks".into()), Value::Seq(seq));
+            }
         }
-        Box::pin(self.apply_doc(&candidate, false, None, expected_gen)).await
+        let text = to_json(&candidate);
+        let persist = self.node.store().is_some() && !self.locked;
+        let overlay = persist.then_some(OverlayOp::Save {
+            config: &text,
+            providers: (!disk_cat.is_empty()).then_some(disk_cat.as_str()),
+        });
+        let settled = read_with(&text, &disk_cat, self.providers_path.clone())
+            .map_err(|r| invalid(r.to_string()))?;
+        Box::pin(self.next_with(
+            settled,
+            false,
+            overlay,
+            Some(disk_cat),
+            None,
+            expected_gen,
+            (None, Vec::new()),
+        ))
+        .await
     }
 }
 
@@ -638,51 +704,8 @@ pub(crate) fn instances(images: &[Image], source: &str) -> Vec<Instance> {
 
 /// `GET /kinds/{kind}/instances`, `GET /kinds/core/instances/routing[/views/<term>]` and
 /// `GET /kinds/core/instances/process` (its `state.crypto`, CRYPTO-SEAM §2.4).
-pub(crate) fn kinds(
-    instances: &[Instance],
-    started_at_ms: u64,
-    method: &str,
-    route: &str,
-) -> Option<Answer> {
-    if !matches!(method, "GET" | "HEAD") {
-        return None;
-    }
-    let rv = busbar_engine::snapshot::LEGACY_TERM;
-    if route == "/kinds/core/instances/routing" {
-        return Some(Answer::new(
-            200,
-            format!(
-                r#"{{"id":"routing","name":"routing","kind":"core","state":{{"status":"ok","since":{},"reason":null}},"views":[{}]}}"#,
-                started_at_ms / 1000,
-                quote(rv)
-            ),
-        ));
-    }
-    if route.strip_prefix("/kinds/core/instances/routing/views/") == Some(rv) {
-        return Some(Answer::new(200, r#"{"items":[],"next_cursor":null}"#));
-    }
-    if route == "/kinds/core/instances/process" {
-        return Some(Answer::new(200, crate::process_json()));
-    }
-    let kind = route.strip_prefix("/kinds/")?.strip_suffix("/instances")?;
-    if !matches!(kind, "transport" | "store") {
-        return Some(Answer::unknown(format!("kind `{kind}` not found")));
-    }
-    let rows: Vec<String> = instances
-            .iter()
-            .filter(|i| i.kind == kind)
-            .map(|inst| {
-                let rev = hex(&busbar_crypto::sha256(format!("{kind}\n{kind}\n{}\n{}", inst.id, inst.version).as_bytes()));
-                let ver = if inst.version.is_empty() { "null".to_owned() } else { quote(&inst.version) };
-                let (id, etag) = (quote(&inst.id), quote(&format!("\"{}\"", rev.get(..32).unwrap_or_default())));
-                format!(
-                    r#"{{"id":{id},"name":{id},"plugin":{{"name":{},"version":{ver},"publisher":null,"key_fingerprint":null}},"state":{{"status":"ok","since":{},"reason":null}},"labels":{{}},"etag":{etag}}}"#,
-                    quote(&inst.plugin),
-                    started_at_ms / 1000,
-                )
-            })
-            .collect();
-    Some(Answer::page(&rows))
+busbar_engine::impl_one! {
+    pub(crate) fn kinds(instances: &[Instance], started_at_ms: u64, method: &str, route: &str, query: &str) -> Option<Answer> { if !matches!(method, "GET" | "HEAD") { return None; } let rv = busbar_engine::snapshot::LEGACY_TERM; if route == "/kinds/core/instances/routing" { return Some(Answer::new(200, format!(r#"{{"id":"routing","name":"routing","kind":"core","state":{{"status":"ok","since":{},"reason":null}},"views":[{}]}}"#, started_at_ms / 1000, quote(rv)))); } if route.strip_prefix("/kinds/core/instances/routing/views/") == Some(rv) { return Some(Answer::new(200, r#"{"items":[],"next_cursor":null}"#)); } if route == "/kinds/core/instances/process" { return Some(Answer::new(200, crate::process_json())); } let kind = route.strip_prefix("/kinds/")?.strip_suffix("/instances")?; if !matches!(kind, "transport" | "store") { return Some(Answer::unknown(format!("kind `{kind}` not found"))); } let prefix = format!("k1.instances.{kind}.."); let (limit, cursor) = match crate::parse_page_query(query, &prefix, 200, &[]) { Ok(v) => v, Err(e) => return Some(e) }; let page: Vec<&Instance> = instances.iter().filter(|i| i.kind == kind && cursor.as_deref().is_none_or(|a| i.id.as_str() > a)).take(limit.saturating_add(1)).collect(); Some(crate::finish_keyset_page(page, limit, &prefix, |inst| inst.id.clone(), |inst| { let rev = hex(&busbar_crypto::sha256(format!("{kind}\n{kind}\n{}\n{}", inst.id, inst.version).as_bytes())); let ver = if inst.version.is_empty() { "null".to_owned() } else { quote(&inst.version) }; let (id, etag) = (quote(&inst.id), quote(&format!("\"{}\"", rev.get(..32).unwrap_or_default()))); format!(r#"{{"id":{id},"name":{id},"plugin":{{"name":{},"version":{ver},"publisher":null,"key_fingerprint":null}},"state":{{"status":"ok","since":{},"reason":null}},"labels":{{}},"etag":{etag}}}"#, quote(&inst.plugin), started_at_ms / 1000) })) }
 }
 
 /// rc1's `NO_WRITABLE_OVERLAY_MSG` refusal for `config.locked: true`.
@@ -718,22 +741,9 @@ pub(crate) const NO_BREAK: &str = "this engine's audit chain is append-only: no 
 
 impl Admin {
     busbar_engine::impl_one! {
-        pub(crate) fn get_settings(&self) -> Answer { let (v, s) = (self.groups.generation(), to_json(&rlock(&self.root_config))); Answer::new(200, format!(r#"{{"applied":false,"config_version":{v},"settings":{s}}}"#)) }
-    }
-
-    /// `GET /config/tree` (`ConfigTreeView`): the effective, merged generation in force, its sections `GET /config`'s
-    /// members; a declared view, another layer or a `section` narrowing is refused.
-    pub(crate) fn config_tree(&self, query: &str) -> Answer {
-        let asked = |k: &str, ok: &str| crate::query_param(query, k).is_none_or(|v| v == ok);
-        if !asked("view", "effective") || !asked("layer", "merged") || !asked("section", "") {
-            let msg = "only `view=effective&layer=merged` of the whole tree is served";
-            return Answer::bad("invalid_query_value", msg);
-        }
-        let (gen, cfg) = (self.groups.generation(), &self.live().configured);
-        let body = format!(
-            r#"{{"view":"effective","layer":"merged","config_version":{gen},"config_generation":{gen},"sections":{{{cfg}}}}}"#
-        );
-        Answer::new(200, body)
+        pub(crate) fn get_settings(&self) -> Answer { let snap = self.live(); let s = to_json(&rlock(&self.root_config)); let rta = strings(&snap.reload_to_apply); Answer::new(200, format!(r#"{{"applied":false,"config_version":{},"settings":{s},"reload_to_apply":{rta}}}"#, snap.version)).tagged(self.etag_of(snap.generation)) }
+        pub(crate) fn config_tree(&self, query: &str) -> Answer { let asked = |k: &str, ok: &str| crate::query_param(query, k).is_none_or(|v| v == ok); if !asked("view", "effective") || !asked("layer", "merged") || !asked("section", "") { return Answer::bad("invalid_query_value", "only `view=effective&layer=merged` of the whole tree is served"); } let snap = self.live(); Answer::new(200, format!(r#"{{"view":"effective","layer":"merged","config_version":{},"config_generation":{},"sections":{{{}}}}}"#, snap.version, snap.generation, &snap.configured)).tagged(self.etag_of(snap.generation)) }
+        fn split_settings_candidate(desired_doc: &Value, live_doc: &Value) -> (Value, Vec<String>) { let mut restart_fields = Vec::new(); let mut live_cand = desired_doc.clone(); if let Some(map) = live_cand.as_mapping_mut() { for &k in RESTART_TOP_KEYS { if !yaml::same_tree(desired_doc.get(k).unwrap_or(&Value::Null), live_doc.get(k).unwrap_or(&Value::Null)) { restart_fields.push(k.to_owned()); match live_doc.get(k) { Some(v) => { map.insert_key(Value::Text(k.into()), v.clone()); } None => map.retain(|(x, _)| x.as_str() != Some(k)) } } } } for &k in BOOT_LIMIT_KEYS { if !yaml::same_tree(desired_doc.get("limits").and_then(|l| l.get(k)).unwrap_or(&Value::Null), live_doc.get("limits").and_then(|l| l.get(k)).unwrap_or(&Value::Null)) { restart_fields.push(format!("limits.{k}")); } } (live_cand, restart_fields) }
     }
 
     /// `POST /commit-upgrade` (`CommitUpgradeReq`): commits the fleet to the release this node runs as one audit row,
@@ -767,23 +777,72 @@ impl Admin {
         if let Some(map) = patch.as_mapping_mut() {
             map.retain(|(_, v)| !v.is_null());
         }
-        let mut candidate = self.live_doc();
-        ensure_map(&mut candidate);
-        merge_value(&mut candidate, &patch);
-        let version = match Box::pin(self.apply_doc(&candidate, false, None, expected_gen)).await {
-            Ok(v) => v,
-            Err(refused) => return refused,
+        let live_doc = self.live_doc();
+        let mut desired_doc = yaml::from_str::<Value>(&rlock(&self.desired_source)).unwrap_or_else(|_| live_doc.clone());
+        ensure_map(&mut desired_doc);
+        merge_value(&mut desired_doc, &patch);
+        let live_cat = rlock(&self.live_providers).clone();
+        let disk = if live_cat.is_empty() {
+            match read_providers_disk(&self.providers_path) {
+                Ok(d) => d,
+                Err(e) => return e,
+            }
+        } else {
+            live_cat
+        };
+        let desired_text = to_json(&desired_doc);
+        let desired_settled = match read_with(&desired_text, &disk, self.providers_path.clone()) {
+            Ok(s) => s,
+            Err(r) => return invalid(r.to_string()),
+        };
+        if let Some(err) = settled_err(&desired_settled) {
+            return err;
+        }
+        // Separate restart-scoped fields (persisted in Store overlay, flagged in `reload_to_apply`) from live-mutable fields.
+        let (live_candidate, restart_fields) = Self::split_settings_candidate(&desired_doc, &live_doc);
+        let persist = self.node.store().is_some() && !self.locked;
+        let reload_to_apply = if persist { restart_fields } else { Vec::new() };
+        let (gen, version) = if yaml::same_tree(&live_candidate, &live_doc) {
+            let enc = persist.then(|| encode_overlay_bundle(&desired_text, (!disk.is_empty()).then_some(disk.as_str())));
+            let entries: &[(&[u8], Option<&[u8]>)] = match enc.as_deref() {
+                Some(b) => &[(b"config", Some(b)), (b"providers", None)],
+                None => &[],
+            };
+            let (g, _) = match self.groups.publish_with_overlay(None, entries, expected_gen).await {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            self.sync_overlay_caches(&desired_text, &self.live().source.0);
+            *wlock(&self.desired_source) = desired_text;
+            let v = self.next_version();
+            self.publish_meta(g, v, Some(reload_to_apply.clone()));
+            (g, v)
+        } else {
+            let live_text = to_json(&live_candidate);
+            let settled = match read_with(&live_text, &disk, self.providers_path.clone()) {
+                Ok(s) => s,
+                Err(r) => return invalid(r.to_string()),
+            };
+            let overlay = persist.then_some(OverlayOp::Save {
+                config: &desired_text,
+                providers: (!disk.is_empty()).then_some(disk.as_str()),
+            });
+            match Box::pin(self.next_with(settled, false, overlay, None, None, expected_gen, (Some(desired_text), reload_to_apply.clone()))).await {
+                Ok(v) => v,
+                Err(refused) => return refused,
+            }
         };
         let out = to_json(&rlock(&self.root_config));
-        let body = format!(r#"{{"applied":true,"config_version":{version},"settings":{out}}}"#);
-        Answer::new(200, body).tagged(self.etag_of(version))
+        let rta = strings(&reload_to_apply);
+        let body = format!(r#"{{"applied":true,"config_version":{version},"settings":{out},"reload_to_apply":{rta}}}"#);
+        Answer::new(200, body).tagged(self.etag_of(gen))
     }
 
     busbar_engine::impl_one! {
         pub(crate) fn validate_config(&self, body: &[u8]) -> Answer { let Some(doc) = object(body) else { return malformed_body(); }; let Some(config) = doc.get("config").filter(|v| v.is_mapping()) else { return Answer::bad("malformed_body", "missing field `config`"); }; if config.u64_of("config_version") != Some(1) { return invalid("config.yaml: missing required `config_version: 1`".into()); } let catalog = match doc.get("providers") { Some(p) if p.is_mapping() => to_json(p), Some(_) => return Answer::bad("malformed_body", "`providers` must be a JSON object"), None => match read_providers_disk(&self.providers_path) { Ok(d) => d, Err(e) => return e } }; match read_with(&to_json(config), &catalog, self.providers_path.clone()) { Ok(s) => settled_err(&s).unwrap_or_else(|| Answer::new(200, r#"{"valid":true}"#)), Err(r) => invalid(r.to_string()) } }
         fn live_doc(&self) -> Value { yaml::from_str::<Value>(&self.live().source.0).unwrap_or(Value::Null) }
         fn is_base_file_hook(&self, name: &str) -> bool { let disk = self.files.as_ref().and_then(|(p, _)| std::fs::read_to_string(p).ok()); yaml::from_str::<Value>(disk.as_deref().unwrap_or(&self.boot_source)).ok().and_then(|d| d.map_of("hooks").map(|m| m.iter().any(|(k, _)| k.as_str() == Some(name)))).unwrap_or(false) }
-        fn cleared_answer(&self, section: &str, changed: bool, version: u64) -> Answer { let q = quote(section); Answer::new(200, format!(r#"{{"cleared":{changed},"changed":{changed},"reset":{q},"config_version":{version}}}"#)).tagged(self.etag_of(version)) }
+        fn cleared_answer(&self, section: &str, changed: bool, gen: u64, ver: u64) -> Answer { let q = quote(section); Answer::new(200, format!(r#"{{"cleared":{changed},"changed":{changed},"reset":{q},"config_version":{ver}}}"#)).tagged(self.etag_of(gen)) }
         fn base_defined_hook(name: &str) -> Answer { Answer::conflict("base_defined", format!("hook `{name}` is defined in the base config file")) }
     }
 
@@ -795,7 +854,7 @@ impl Admin {
         doc: &Value,
         expected_gen: Option<u64>,
     ) -> Answer {
-        let version = match Box::pin(self.apply_doc(doc, false, None, expected_gen)).await {
+        let (gen, _ver) = match Box::pin(self.apply_doc(doc, false, None, expected_gen)).await {
             Ok(v) => v,
             Err(refused) => {
                 let Some((_, text)) = refused.refusal.clone().filter(|_| refused.status == 400)
@@ -809,7 +868,7 @@ impl Admin {
         let store = rlock(&self.hooks_store);
         let view = store.iter().find(|(n, _)| n == name && status != 204);
         let body = view.map(|(n, c)| hook_item_json(n, c)).unwrap_or_default();
-        Answer::new(status, body).tagged(self.etag_of(version))
+        Answer::new(status, body).tagged(self.etag_of(gen))
     }
 
     /// `POST /hooks`: registers one runtime hook `{ name, config }` and applies it live.
@@ -918,7 +977,7 @@ impl Admin {
         section: &str,
         request: &Request,
         expected_gen: Option<u64>,
-    ) -> (Answer, Option<u64>) {
+    ) -> (Answer, Option<(u64, u64)>) {
         match section {
             "root" | "hooks" => {
                 let boot_chain = Arc::clone(&rlock(&self.boot_chain));
@@ -953,18 +1012,39 @@ impl Admin {
                 if let Some(map) = candidate.as_mapping_mut() {
                     for &key in keys {
                         match boot.get(key) {
-                            Some(v) => {
-                                map.insert_key(Value::Text(key.into()), v.clone());
-                            }
+                            Some(v) => { map.insert_key(Value::Text(key.into()), v.clone()); }
                             None => map.retain(|(k, _)| k.as_str() != Some(key)),
                         }
                     }
                 }
-                if yaml::same_tree(&candidate, &live_doc) && !auth_changed {
+                let had_restart_override = section == "root" && !self.live().reload_to_apply.is_empty();
+                if yaml::same_tree(&candidate, &live_doc) && !auth_changed && !had_restart_override {
+                    let cur_ver = self.live().version;
                     return match self.groups.verify_gen_noop(expected_gen).await {
-                        Ok(v) => (self.cleared_answer(section, false, v), None),
+                        Ok(g) => (self.cleared_answer(section, false, g, cur_ver), None),
                         Err(e) => (e, None),
                     };
+                }
+                if had_restart_override {
+                    let text = to_json(&candidate);
+                    let disk = rlock(&self.live_providers).clone();
+                    let persist = self.node.store().is_some() && !self.locked;
+                    let enc = persist.then(|| encode_overlay_bundle(&text, (!disk.is_empty()).then_some(disk.as_str())));
+                    let mut entries: Vec<(&[u8], Option<&[u8]>)> = Vec::new();
+                    if let Some(ref b) = enc { entries.push((b"config", Some(b.as_slice()))); entries.push((b"providers", None)); }
+                    if auth_changed && self.node.store().is_some() { entries.push((b"admin_auth", None)); }
+                    if yaml::same_tree(&candidate, &live_doc) {
+                        let (g, _) = match self.groups.publish_with_overlay(None, &entries, expected_gen).await {
+                            Ok(v) => v,
+                            Err(e) => return (e, None),
+                        };
+                        if auth_changed { *wlock(&self.chain) = Arc::clone(&rlock(&self.boot_chain)); }
+                        self.sync_overlay_caches(&text, &text);
+                        *wlock(&self.desired_source) = text;
+                        let v = self.next_version();
+                        self.publish_meta(g, v, Some(Vec::new()));
+                        return (self.cleared_answer(section, true, g, v), Some((g, v)));
+                    }
                 }
                 match Box::pin(self.apply_doc(
                     &candidate,
@@ -974,7 +1054,7 @@ impl Admin {
                 ))
                 .await
                 {
-                    Ok(v) => (self.cleared_answer(section, true, v), Some(v)),
+                    Ok((g, v)) => (self.cleared_answer(section, true, g, v), Some((g, v))),
                     Err(refused) => (refused, None),
                 }
             }
@@ -1001,8 +1081,9 @@ impl Admin {
                 let boot = yaml::from_str::<Value>(&self.boot_source).unwrap_or(Value::Null);
                 if yaml::same_tree(&boot, &self.live_doc()) && same_cat {
                     if !had_overlay {
+                        let cur_ver = self.live().version;
                         return match self.groups.verify_gen_noop(expected_gen).await {
-                            Ok(v) => (self.cleared_answer(section, false, v), None),
+                            Ok(g) => (self.cleared_answer(section, false, g, cur_ver), None),
                             Err(e) => (e, None),
                         };
                     }
@@ -1011,15 +1092,19 @@ impl Admin {
                     } else {
                         &[]
                     };
-                    let version = match self
+                    let (g, _) = match self
                         .groups
-                        .publish_with_overlay(entries, expected_gen)
+                        .publish_with_overlay(None, entries, expected_gen)
                         .await
                     {
                         Ok(v) => v,
                         Err(e) => return (e, None),
                     };
-                    return (self.cleared_answer(section, true, version), Some(version));
+                    self.sync_overlay_caches(&self.boot_source, &self.boot_source);
+                    *wlock(&self.desired_source) = self.boot_source.clone();
+                    let v = self.next_version();
+                    self.publish_meta(g, v, Some(Vec::new()));
+                    return (self.cleared_answer(section, true, g, v), Some((g, v)));
                 }
                 let clear_op = had_overlay.then_some(OverlayOp::Clear);
                 let path = self.providers_path.clone();
@@ -1034,15 +1119,17 @@ impl Admin {
                     Some(disk),
                     Some(request),
                     expected_gen,
+                    (None, Vec::new()),
                 );
                 match Box::pin(fut).await {
-                    Ok(v) => (self.cleared_answer(section, true, v), Some(v)),
+                    Ok((g, v)) => (self.cleared_answer(section, true, g, v), Some((g, v))),
                     Err(e) => (e, None),
                 }
             }
             "plugin_versions" | "identity-providers" | "export" => {
+                let cur_ver = self.live().version;
                 match self.groups.verify_gen_noop(expected_gen).await {
-                    Ok(v) => (self.cleared_answer(section, false, v), None),
+                    Ok(g) => (self.cleared_answer(section, false, g, cur_ver), None),
                     Err(e) => (e, None),
                 }
             }
@@ -1051,7 +1138,15 @@ impl Admin {
                 &self.live().source.0,
                 expected_gen,
             ) {
-                Ok((changed, v)) => (self.cleared_answer(section, changed, v), changed.then_some(v)),
+                Ok((true, g)) => {
+                    let v = self.next_version();
+                    self.publish_meta(g, v, None);
+                    (self.cleared_answer(section, true, g, v), Some((g, v)))
+                }
+                Ok((false, g)) => {
+                    let cur_ver = self.live().version;
+                    (self.cleared_answer(section, false, g, cur_ver), None)
+                }
                 Err(e) => (e, None),
             },
             _ => (Answer::unknown(format!("overlay section `{section}` not found")), None),
@@ -1092,7 +1187,7 @@ impl Admin {
                 format!(
                     r#"{{"name":{qn},"module":{qm},"desired":{{"settings_keys":[{}],"settings_version":{}}},"reported":null,"drift":null,"drift_keys":[],"metrics":[],"as_of":{},"source":"config"}}"#,
                     settings_keys_json(cfg),
-                    self.groups.generation(),
+                    self.live().version,
                     crate::now_secs(),
                 ),
             ),
@@ -1179,10 +1274,11 @@ impl Admin {
         let decide = async {
             let head = Records::new(&request.head);
             if let Err(refused) = self.precondition(head) {
+                self.node.ledger().admin_async(action, route, "rejected", p).await;
                 return (refused, false);
             }
             let exp_gen = crate::if_match_gen(head);
-            let (answer, committed_ver) = if let Some(sec) = overlay {
+            let (answer, committed) = if let Some(sec) = overlay {
                 Box::pin(self.delete_overlay(sec, request, exp_gen)).await
             } else {
                 let ans = match (method, route) {
@@ -1205,20 +1301,23 @@ impl Admin {
                         None => return (Answer::new(404, ""), false),
                     },
                 };
-                let ver = (ans.status < 300)
+                let committed = (ans.status < 300)
                     .then(|| {
-                        ans.etag
+                        let g = ans
+                            .etag
                             .as_deref()
                             .and_then(|e| e.trim_matches('"').rsplit_once('.'))
-                            .and_then(|(_, g)| g.parse::<u64>().ok())
+                            .and_then(|(_, g)| g.parse::<u64>().ok())?;
+                        Some((g, self.live().version))
                     })
                     .flatten();
-                (ans, ver)
+                (ans, committed)
             };
             let applied = answer.status < 300;
             let outcome = if applied { "applied" } else if crate::keys::is_indeterminate(&answer) { "degraded" } else { "rejected" };
-            self.node.ledger().admin_async(action, route, outcome, p).await;
-            let Some(ver) = committed_ver.filter(|_| applied) else {
+            let committed_gen = committed.filter(|_| applied).map(|(g, _)| g);
+            self.node.ledger().admin_config_async(action, route, outcome, p, committed_gen).await;
+            let Some((_, ver)) = committed.filter(|_| applied) else {
                 return (answer, applied);
             };
             (self.recorded_at(who, answer, summary, ver), applied)

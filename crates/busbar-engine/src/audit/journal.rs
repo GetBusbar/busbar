@@ -93,6 +93,7 @@ struct OwnedAdminRow {
     resource: String,
     outcome: String,
     actor: String,
+    config_generation: Option<u64>,
     request_id: Option<String>,
     idempotency_key: Option<String>,
     kind: Option<String>,
@@ -104,8 +105,8 @@ struct OwnedAdminRow {
 
 impl OwnedAdminRow {
     impl_one! {
-        fn from_ref(r: &AdminRow<'_>) -> Self { Self { action: r.action.to_owned(), resource: r.resource.to_owned(), outcome: r.outcome.to_owned(), actor: r.actor.to_owned(), request_id: r.request_id.map(str::to_owned), idempotency_key: r.idempotency_key.map(str::to_owned), kind: r.kind.map(str::to_owned), instance: r.instance.map(str::to_owned), data: r.data.to_owned(), severity: r.severity.map(str::to_owned), message: r.message.to_owned() } }
-        fn as_ref(&self) -> AdminRow<'_> { AdminRow { action: &self.action, resource: &self.resource, outcome: &self.outcome, actor: &self.actor, request_id: self.request_id.as_deref(), idempotency_key: self.idempotency_key.as_deref(), kind: self.kind.as_deref(), instance: self.instance.as_deref(), data: &self.data, severity: self.severity.as_deref(), message: &self.message } }
+        fn from_ref(r: &AdminRow<'_>) -> Self { Self { action: r.action.to_owned(), resource: r.resource.to_owned(), outcome: r.outcome.to_owned(), actor: r.actor.to_owned(), config_generation: r.config_generation, request_id: r.request_id.map(str::to_owned), idempotency_key: r.idempotency_key.map(str::to_owned), kind: r.kind.map(str::to_owned), instance: r.instance.map(str::to_owned), data: r.data.to_owned(), severity: r.severity.map(str::to_owned), message: r.message.to_owned() } }
+        fn as_ref(&self) -> AdminRow<'_> { AdminRow { action: &self.action, resource: &self.resource, outcome: &self.outcome, actor: &self.actor, config_generation: self.config_generation, request_id: self.request_id.as_deref(), idempotency_key: self.idempotency_key.as_deref(), kind: self.kind.as_deref(), instance: self.instance.as_deref(), data: &self.data, severity: self.severity.as_deref(), message: &self.message } }
     }
 }
 
@@ -188,6 +189,14 @@ impl std::fmt::Debug for CursorKeys {
     impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("CursorKeys(<redacted>)") } }
 }
 
+#[derive(Clone, Debug)]
+struct RemoteCache {
+    rows: VecDeque<Row>,
+    last_seq: u64,
+    last_hash: String,
+    refreshed_at: std::time::Instant,
+}
+
 #[derive(Debug, Default)]
 struct JournalCore {
     rows: Mutex<(VecDeque<Row>, u64, String)>,
@@ -202,6 +211,8 @@ struct JournalCore {
     notify: tokio::sync::Notify,
     cursor_keys: CursorKeys,
     cursor_key_configured: AtomicBool,
+    remote_chains: Mutex<BTreeMap<String, RemoteCache>>,
+    remote_refresh: tokio::sync::Mutex<()>,
 }
 
 /// The rows, and the hash of the newest, backed by a dedicated writer worker when durable Store is attached.
@@ -363,6 +374,39 @@ impl JournalCore {
         Err("audit journal write conflict after retries".to_owned())
     }
 
+    async fn load_chain_rows_async(&self, chain: &str) -> Result<VecDeque<Row>, String> {
+        if chain == self.chain_name() {
+            return Ok(self.rows().0.clone());
+        }
+        let Some(store) = lock(&self.store).clone() else {
+            return Ok(VecDeque::new());
+        };
+        let ttl = std::time::Duration::from_millis(80);
+        if let Some(c) = lock(&self.remote_chains).get(chain).filter(|c| c.refreshed_at.elapsed() < ttl) {
+            return Ok(c.rows.clone());
+        }
+        let _refresh = self.remote_refresh.lock().await;
+        let cached = lock(&self.remote_chains).get(chain).cloned();
+        if let Some(c) = cached.as_ref().filter(|c| c.refreshed_at.elapsed() < ttl) {
+            return Ok(c.rows.clone());
+        }
+        let schema = format!("{AUDIT_STORE_SCHEMA}.{chain}");
+        let (rows, last_seq, last_hash) = if let Some(prev) = cached.filter(|c| c.last_seq > 0) {
+            let after = prev.last_seq.to_be_bytes();
+            let last = prev.last_seq;
+            let inc = st::host_scan_fold_after(&store, AUDIT_STORE_INSTANCE, &schema, Some(&after), (prev.rows, prev.last_seq, prev.last_hash), |s, kb, vb| fold_resync_row(chain, s, last, kb, vb)).await;
+            match inc {
+                Ok(v) => v,
+                Err(_) => st::host_scan_fold_after(&store, AUDIT_STORE_INSTANCE, &schema, None, (VecDeque::new(), 0u64, String::new()), |s, kb, vb| fold_resync_row(chain, s, 0, kb, vb)).await?,
+            }
+        } else {
+            st::host_scan_fold_after(&store, AUDIT_STORE_INSTANCE, &schema, None, (VecDeque::new(), 0u64, String::new()), |s, kb, vb| fold_resync_row(chain, s, 0, kb, vb)).await?
+        };
+        let out = rows.clone();
+        lock(&self.remote_chains).insert(chain.to_owned(), RemoteCache { rows, last_seq, last_hash, refreshed_at: std::time::Instant::now() });
+        Ok(out)
+    }
+
     impl_one! {
         fn set_cursor_keys(&self, keys: Option<&[[u8; 32]]>) { let mut slot = lock(&self.cursor_keys.0); if let Some(ks) = keys.filter(|k| !k.is_empty()) { let mut next: Vec<[u8; 32]> = ks.to_vec(); for k in slot.iter() { if !next.contains(k) { next.push(*k); } } next.truncate(CURSOR_KEYS_MAX); *slot = next; self.cursor_key_configured.store(true, Ordering::Release); } else { slot.clear(); self.cursor_key_configured.store(false, Ordering::Release); } }
         fn cursor_keys(&self) -> Result<Vec<[u8; 32]>, (&'static str, String)> { let mut slot = lock(&self.cursor_keys.0); if slot.is_empty() { slot.push(random_cursor_key()?); } Ok(slot.clone()) }
@@ -445,292 +489,17 @@ struct SealFields<'a> {
     unconditional: bool,
 }
 
-fn seal_hash(scheme: u64, s: &SealFields<'_>) -> Result<String, String> {
-    match scheme {
-        1 if s.core[..3].iter().any(|x| x.contains('|')) => Err("scheme 1 pipe in field".into()),
-        1 => Ok(sha256_hex(
-            format!(
-                "{}|{}|{}|{}|{}|{}|{}",
-                s.prev, s.seq, s.ts, s.core[0], s.core[1], s.core[2], s.core[3]
-            )
-            .as_bytes(),
-        )),
-        2..=4 => {
-            let mut b = format!("{}|{}", s.prev, s.seq).into_bytes();
-            b.push(match scheme {
-                2 => 0,
-                3 => 3,
-                _ => 4,
-            });
-            push_len(&mut b, &s.ts.to_be_bytes());
-            for f in s.core {
-                push_len(&mut b, f.as_bytes());
-            }
-            if scheme >= 3 {
-                for opt in s.opts {
-                    push_opt(&mut b, opt.map(str::as_bytes));
-                }
-                b.extend_from_slice(&(s.sections.len() as u64).to_be_bytes());
-                for sec in s.sections {
-                    push_len(&mut b, sec.as_bytes());
-                }
-                push_len(&mut b, s.severity.as_bytes());
-                push_len(&mut b, s.message.as_bytes());
-                push_len(&mut b, s.data_canon.as_bytes());
-            }
-            if scheme == 4 {
-                b.extend_from_slice(&s.at_ms.to_be_bytes());
-                for opt in &s.s4_opts[..4] {
-                    push_opt(&mut b, opt.map(str::as_bytes));
-                }
-                b.push(u8::from(s.unconditional));
-                for opt in &s.s4_opts[4..] {
-                    push_opt(&mut b, opt.map(str::as_bytes));
-                }
-            }
-            Ok(sha256_hex(&b))
-        }
-        _ => Err(format!("unsupported scheme {scheme}")),
-    }
+impl_one! {
+    fn seal_hash(scheme: u64, s: &SealFields<'_>) -> Result<String, String> { match scheme { 1 if s.core[..3].iter().any(|x| x.contains('|')) => Err("scheme 1 pipe in field".into()), 1 => Ok(sha256_hex(format!("{}|{}|{}|{}|{}|{}|{}", s.prev, s.seq, s.ts, s.core[0], s.core[1], s.core[2], s.core[3]).as_bytes())), 2..=4 => { let mut b = format!("{}|{}", s.prev, s.seq).into_bytes(); b.push(match scheme { 2 => 0, 3 => 3, _ => 4 }); push_len(&mut b, &s.ts.to_be_bytes()); for f in s.core { push_len(&mut b, f.as_bytes()); } if scheme >= 3 { for opt in s.opts { push_opt(&mut b, opt.map(str::as_bytes)); } b.extend_from_slice(&(s.sections.len() as u64).to_be_bytes()); for sec in s.sections { push_len(&mut b, sec.as_bytes()); } push_len(&mut b, s.severity.as_bytes()); push_len(&mut b, s.message.as_bytes()); push_len(&mut b, s.data_canon.as_bytes()); } if scheme == 4 { b.extend_from_slice(&s.at_ms.to_be_bytes()); for opt in &s.s4_opts[..4] { push_opt(&mut b, opt.map(str::as_bytes)); } b.push(u8::from(s.unconditional)); for opt in &s.s4_opts[4..] { push_opt(&mut b, opt.map(str::as_bytes)); } } Ok(sha256_hex(&b)) } _ => Err(format!("unsupported scheme {scheme}")) } }
+    fn build_row(chain: String, seq: u64, prev: &str, row: &AdminRow<'_>, at_ms: u64) -> (Row, String) { let opt = |v: Option<&str>| v.map_or_else(|| "null".to_owned(), quote); let raw_data = if row.data.is_empty() { "{}" } else { row.data }; let data = canonical_json(raw_data).unwrap_or_else(|_| "{}".to_owned()); let (ts, severity) = (at_ms / 1000, row.severity.unwrap_or("info")); let cg_str = row.config_generation.map(|g| g.to_string()); let seal = SealFields { prev, seq, ts, at_ms, core: [row.action, row.resource, row.outcome, row.actor], opts: [cg_str.as_deref(), row.request_id, row.idempotency_key, row.kind, row.instance], sections: &[], severity, message: row.message, data_canon: &data, s4_opts: [None; 6], unconditional: false }; let hash = seal_hash(4, &seal).unwrap_or_default(); let mut text = String::with_capacity(512); let _ = write!(text, r#"{{"chain":{},"seq":{seq},"ts":{ts},"at_ms":{at_ms},"action":{},"resource":{},"outcome":{},"principal":{},"prev_hash":"{prev}","scheme":4,"config_generation":{},"sections_changed":[],"request_id":{},"client_request_id":null,"idempotency_key":{},"operation_id":null,"trace_id":null,"kind":{},"instance":{},"severity":{},"message":{},"unconditional":null,"data":{data},"hash":"{hash}""#, quote(&chain), quote(row.action), quote(row.resource), quote(row.outcome), quote(row.actor), opt(cg_str.as_deref()), opt(row.request_id), opt(row.idempotency_key), opt(row.kind), opt(row.instance), quote(severity), quote(row.message)); let row = Row { seq, at_ms, hash: hash.clone(), chain, action: row.action.into(), resource: row.resource.into(), severity: severity.into(), kind: row.kind.unwrap_or("").into(), instance: row.instance.unwrap_or("").into(), text }; (row, hash) }
 }
 
-fn build_row(chain: String, seq: u64, prev: &str, row: &AdminRow<'_>, at_ms: u64) -> (Row, String) {
-    let opt = |v: Option<&str>| v.map_or_else(|| "null".to_owned(), quote);
-    let raw_data = if row.data.is_empty() { "{}" } else { row.data };
-    let data = canonical_json(raw_data).unwrap_or_else(|_| "{}".to_owned());
-    let (ts, severity) = (at_ms / 1000, row.severity.unwrap_or("info"));
-    let seal = SealFields {
-        prev,
-        seq,
-        ts,
-        at_ms,
-        core: [row.action, row.resource, row.outcome, row.actor],
-        opts: [
-            None,
-            row.request_id,
-            row.idempotency_key,
-            row.kind,
-            row.instance,
-        ],
-        sections: &[],
-        severity,
-        message: row.message,
-        data_canon: &data,
-        s4_opts: [None; 6],
-        unconditional: false,
-    };
-    let hash = seal_hash(4, &seal).unwrap_or_default();
-    let mut text = String::with_capacity(512);
-    let _ = write!(
-        text,
-        r#"{{"chain":{},"seq":{seq},"ts":{ts},"at_ms":{at_ms},"action":{},"resource":{},"outcome":{},"principal":{},"prev_hash":"{prev}","scheme":4,"config_generation":null,"sections_changed":[],"request_id":{},"client_request_id":null,"idempotency_key":{},"operation_id":null,"trace_id":null,"kind":{},"instance":{},"severity":{},"message":{},"unconditional":null,"data":{data},"hash":"{hash}""#,
-        quote(&chain),
-        quote(row.action),
-        quote(row.resource),
-        quote(row.outcome),
-        quote(row.actor),
-        opt(row.request_id),
-        opt(row.idempotency_key),
-        opt(row.kind),
-        opt(row.instance),
-        quote(severity),
-        quote(row.message),
-    );
-    let row = Row {
-        seq,
-        at_ms,
-        hash: hash.clone(),
-        chain,
-        action: row.action.into(),
-        resource: row.resource.into(),
-        severity: severity.into(),
-        kind: row.kind.unwrap_or("").into(),
-        instance: row.instance.unwrap_or("").into(),
-        text,
-    };
-    (row, hash)
-}
+fn json_str<'a>(d: &'a json::Value, k: &str) -> Option<&'a str> { d.get(k).and_then(json::Value::as_str) }
 
-fn json_str<'a>(d: &'a json::Value, k: &str) -> Option<&'a str> {
-    d.get(k).and_then(json::Value::as_str)
-}
-
-/// Rejects duplicate keys anywhere in an already-parsed RFC 8259 JSON document.
-fn check_no_dup_keys(src: &[u8]) -> Result<(), String> {
-    let mut stack: Vec<Option<std::collections::HashSet<String>>> = Vec::new();
-    let (mut i, mut expect_key) = (0, false);
-    while let Some(&b) = src.get(i) {
-        i += 1;
-        match b {
-            b'{' => {
-                stack.push(Some(std::collections::HashSet::new()));
-                expect_key = true;
-            }
-            b'[' => {
-                stack.push(None);
-                expect_key = false;
-            }
-            b'}' | b']' => {
-                stack.pop();
-                expect_key = false;
-            }
-            b',' => expect_key = matches!(stack.last(), Some(Some(_))),
-            b':' => expect_key = false,
-            b'"' => {
-                let start = i - 1;
-                while let Some(&c) = src.get(i) {
-                    i += 1;
-                    if c == b'\\' {
-                        i += 1;
-                    } else if c == b'"' {
-                        break;
-                    }
-                }
-                if expect_key {
-                    let key = json::parse_value(&src[start..i.min(src.len())])
-                        .ok()
-                        .and_then(|v| v.as_str().map(str::to_owned))
-                        .ok_or("invalid JSON key")?;
-                    if stack
-                        .last_mut()
-                        .and_then(Option::as_mut)
-                        .is_some_and(|s| !s.insert(key))
-                    {
-                        return Err("duplicate JSON key".into());
-                    }
-                    expect_key = false;
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-fn verify_row_body(
-    body: &str,
-    expected_seq: u64,
-    expected_prev: Option<&str>,
-    expected_meta: Option<(&str, &str, &str)>,
-) -> Result<(String, u64, String, String, String), String> {
-    const KNOWN_FIELDS: &str = "chain seq ts at_ms action resource outcome principal prev_hash scheme config_generation sections_changed request_id client_request_id idempotency_key operation_id trace_id on_behalf_of before_digest after_digest kind instance severity message unconditional data hash";
-    let full = format!("{body}}}");
-    let d = json::parse_value(full.as_bytes()).map_err(|e| format!("body: {e}"))?;
-    check_no_dup_keys(full.as_bytes())?;
-    if d.as_object().is_none_or(|o| {
-        !o.iter()
-            .all(|(k, _)| KNOWN_FIELDS.split(' ').any(|w| w == k))
-    }) {
-        return Err("unknown audit field".into());
-    }
-    let u64_of = |k| {
-        d.get(k)
-            .and_then(json::Value::as_u64)
-            .ok_or_else(|| format!("missing {k}"))
-    };
-    let req_s = |k| json_str(&d, k).ok_or_else(|| format!("missing {k}"));
-    let opt_s = |k| match d.get(k) {
-        None => Ok(None),
-        Some(v) if v.is_null() => Ok(None),
-        Some(v) => v.as_str().map(Some).ok_or_else(|| format!("invalid {k}")),
-    };
-    let scheme = d
-        .get("scheme")
-        .map_or(Ok(1), |v| v.as_u64().ok_or("invalid scheme"))?;
-    let (seq, ts) = (u64_of("seq")?, u64_of("ts")?);
-    let (ch, prev, act, res, out, actor, hash) = (
-        req_s("chain")?,
-        req_s("prev_hash")?,
-        req_s("action")?,
-        req_s("resource")?,
-        req_s("outcome")?,
-        req_s("principal")?,
-        req_s("hash")?,
-    );
-    if seq != expected_seq
-        || expected_prev.is_some_and(|p| prev != p)
-        || expected_meta.is_some_and(|m| (ch, act, res) != m)
-        || hash.len() != 64
-        || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
-        return Err("integrity check failed".into());
-    }
-    let sections: Vec<&str> = match d.get("sections_changed") {
-        None => Vec::new(),
-        Some(v) if v.is_null() && scheme < 3 => Vec::new(),
-        Some(v) => v
-            .as_array()
-            .ok_or("invalid sections_changed")?
-            .iter()
-            .map(|e| e.as_str().ok_or("invalid sections_changed"))
-            .collect::<Result<Vec<_>, _>>()?,
-    };
-    let mut data_canon = String::new();
-    match d.get("data") {
-        Some(v) => canonical_val(v, &mut data_canon)?,
-        None if scheme < 3 => data_canon.push_str("{}"),
-        None => return Err("missing data".into()),
-    }
-    let at_ms = match d.get("at_ms") {
-        None if scheme < 4 => ts.saturating_mul(1000),
-        Some(v) if v.is_null() && scheme < 4 => ts.saturating_mul(1000),
-        Some(v) => v.as_u64().ok_or("invalid at_ms")?,
-        None => return Err("missing at_ms".into()),
-    };
-    let str_or = |k, def| match d.get(k) {
-        None if scheme < 3 => Ok(def),
-        Some(v) => v.as_str().ok_or_else(|| format!("invalid {k}")),
-        None => Err(format!("missing {k}")),
-    };
-    let unconditional = match d.get("unconditional") {
-        None => false,
-        Some(v) if v.is_null() => false,
-        Some(v) => v.as_bool().ok_or("invalid unconditional")?,
-    };
-    let kind = opt_s("kind")?;
-    let instance = opt_s("instance")?;
-    let severity = str_or("severity", "info")?;
-    let seal = SealFields {
-        prev,
-        seq,
-        ts,
-        at_ms,
-        core: [act, res, out, actor],
-        opts: [
-            opt_s("config_generation")?,
-            opt_s("request_id")?,
-            opt_s("idempotency_key")?,
-            kind,
-            instance,
-        ],
-        sections: &sections,
-        severity,
-        message: str_or("message", "")?,
-        data_canon: &data_canon,
-        s4_opts: [
-            opt_s("client_request_id")?,
-            opt_s("trace_id")?,
-            opt_s("operation_id")?,
-            opt_s("on_behalf_of")?,
-            opt_s("before_digest")?,
-            opt_s("after_digest")?,
-        ],
-        unconditional,
-    };
-    let legacy_ok = scheme == 1
-        && body
-            .strip_suffix(&format!(r#","hash":"{hash}""#))
-            .is_some_and(|prefix| sha256_hex(prefix.as_bytes()) == hash);
-    if !legacy_ok && seal_hash(scheme, &seal)? != hash {
-        return Err("hash mismatch".into());
-    }
-    Ok((
-        hash.to_owned(),
-        at_ms,
-        severity.to_owned(),
-        kind.unwrap_or("").to_owned(),
-        instance.unwrap_or("").to_owned(),
-    ))
+impl_one! {
+    /// Rejects duplicate keys anywhere in an already-parsed RFC 8259 JSON document.
+    fn check_no_dup_keys(src: &[u8]) -> Result<(), String> { let mut stack: Vec<Option<std::collections::HashSet<String>>> = Vec::new(); let (mut i, mut expect_key) = (0, false); while let Some(&b) = src.get(i) { i += 1; match b { b'{' => { stack.push(Some(std::collections::HashSet::new())); expect_key = true; } b'[' => { stack.push(None); expect_key = false; } b'}' | b']' => { stack.pop(); expect_key = false; } b',' => expect_key = matches!(stack.last(), Some(Some(_))), b':' => expect_key = false, b'"' => { let start = i - 1; while let Some(&c) = src.get(i) { i += 1; if c == b'\\' { i += 1; } else if c == b'"' { break; } } if expect_key { let key = json::parse_value(&src[start..i.min(src.len())]).ok().and_then(|v| v.as_str().map(str::to_owned)).ok_or("invalid JSON key")?; if stack.last_mut().and_then(Option::as_mut).is_some_and(|s| !s.insert(key)) { return Err("duplicate JSON key".into()); } expect_key = false; } } _ => {} } } Ok(()) }
+    fn verify_row_body(body: &str, expected_seq: u64, expected_prev: Option<&str>, expected_meta: Option<(&str, &str, &str)>) -> Result<(String, u64, String, String, String), String> { const KNOWN_FIELDS: &str = "chain seq ts at_ms action resource outcome principal prev_hash scheme config_generation sections_changed request_id client_request_id idempotency_key operation_id trace_id on_behalf_of before_digest after_digest kind instance severity message unconditional data hash"; let full = format!("{body}}}"); let d = json::parse_value(full.as_bytes()).map_err(|e| format!("body: {e}"))?; check_no_dup_keys(full.as_bytes())?; if d.as_object().is_none_or(|o| !o.iter().all(|(k, _)| KNOWN_FIELDS.split(' ').any(|w| w == k))) { return Err("unknown audit field".into()); } let u64_of = |k| d.get(k).and_then(json::Value::as_u64).ok_or_else(|| format!("missing {k}")); let req_s = |k| json_str(&d, k).ok_or_else(|| format!("missing {k}")); let opt_s = |k| match d.get(k) { None => Ok(None), Some(v) if v.is_null() => Ok(None), Some(v) => v.as_str().map(Some).ok_or_else(|| format!("invalid {k}")) }; let scheme = d.get("scheme").map_or(Ok(1), |v| v.as_u64().ok_or("invalid scheme"))?; let (seq, ts) = (u64_of("seq")?, u64_of("ts")?); let (ch, prev, act, res, out, actor, hash) = (req_s("chain")?, req_s("prev_hash")?, req_s("action")?, req_s("resource")?, req_s("outcome")?, req_s("principal")?, req_s("hash")?); if seq != expected_seq || expected_prev.is_some_and(|p| prev != p) || expected_meta.is_some_and(|m| (ch, act, res) != m) || hash.len() != 64 || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) { return Err("integrity check failed".into()); } let sections: Vec<&str> = match d.get("sections_changed") { None => Vec::new(), Some(v) if v.is_null() && scheme < 3 => Vec::new(), Some(v) => v.as_array().ok_or("invalid sections_changed")?.iter().map(|e| e.as_str().ok_or("invalid sections_changed")).collect::<Result<Vec<_>, _>>()? }; let mut data_canon = String::new(); match d.get("data") { Some(v) => canonical_val(v, &mut data_canon)?, None if scheme < 3 => data_canon.push_str("{}"), None => return Err("missing data".into()) } let at_ms = match d.get("at_ms") { None if scheme < 4 => ts.saturating_mul(1000), Some(v) if v.is_null() && scheme < 4 => ts.saturating_mul(1000), Some(v) => v.as_u64().ok_or("invalid at_ms")?, None => return Err("missing at_ms".into()) }; let str_or = |k, def| match d.get(k) { None if scheme < 3 => Ok(def), Some(v) => v.as_str().ok_or_else(|| format!("invalid {k}")), None => Err(format!("missing {k}")) }; let unconditional = match d.get("unconditional") { None => false, Some(v) if v.is_null() => false, Some(v) => v.as_bool().ok_or("invalid unconditional")? }; let (kind, instance, severity) = (opt_s("kind")?, opt_s("instance")?, str_or("severity", "info")?); let seal = SealFields { prev, seq, ts, at_ms, core: [act, res, out, actor], opts: [opt_s("config_generation")?, opt_s("request_id")?, opt_s("idempotency_key")?, kind, instance], sections: &sections, severity, message: str_or("message", "")?, data_canon: &data_canon, s4_opts: [opt_s("client_request_id")?, opt_s("trace_id")?, opt_s("operation_id")?, opt_s("on_behalf_of")?, opt_s("before_digest")?, opt_s("after_digest")?], unconditional }; let legacy_ok = scheme == 1 && body.strip_suffix(&format!(r#","hash":"{hash}""#)).is_some_and(|prefix| sha256_hex(prefix.as_bytes()) == hash); if !legacy_ok && seal_hash(scheme, &seal)? != hash { return Err("hash mismatch".into()); } Ok((hash.to_owned(), at_ms, severity.to_owned(), kind.unwrap_or("").to_owned(), instance.unwrap_or("").to_owned())) }
 }
 
 impl_one! {
@@ -794,6 +563,7 @@ pub struct AdminRow<'a> {
     pub resource: &'a str,
     pub outcome: &'a str,
     pub actor: &'a str,
+    pub config_generation: Option<u64>,
     pub request_id: Option<&'a str>,
     pub idempotency_key: Option<&'a str>,
     pub kind: Option<&'a str>,
@@ -841,7 +611,9 @@ enum AuditPagePos {
 }
 
 impl_one! {
-    fn retired_digest_of(per_chain: &BTreeMap<String, VecDeque<Row>>, active: &BTreeSet<String>, wm: &BTreeMap<String, ChainProg>) -> String { let mut buf = Vec::new(); for (c, rows) in per_chain { if active.contains(c) || wm.contains_key(c) { continue; } if let (Some(f), Some(b)) = (rows.front(), rows.back()) { push_len(&mut buf, c.as_bytes()); buf.extend_from_slice(&f.seq.to_be_bytes()); buf.extend_from_slice(&b.seq.to_be_bytes()); push_len(&mut buf, b.hash.as_bytes()); } } if buf.is_empty() { String::new() } else { sha256_hex(&buf)[..16].to_owned() } }
+    fn chain_tag(c: &str) -> String { sha256_hex(c.as_bytes())[..12].to_owned() }
+    fn retired_summary_of(per_chain: &BTreeMap<String, VecDeque<Row>>, active: &BTreeSet<String>, wm: &BTreeMap<String, ChainProg>) -> String { per_chain.iter().filter(|(c, _)| !active.contains(*c) && !wm.contains_key(*c)).filter_map(|(c, rows)| { let (f, b) = rows.front().zip(rows.back())?; Some(format!("{}:{}:{}:{}", chain_tag(c), f.seq, b.seq, b.hash.get(..8).unwrap_or(&b.hash))) }).collect::<Vec<_>>().join(";") }
+    fn parse_retired_summary(s: &str) -> BTreeMap<&str, (u64, u64, &str)> { s.split(';').filter(|p| !p.is_empty()).filter_map(|item| { let mut p = item.splitn(4, ':'); Some((p.next()?, (p.next()?.parse().ok()?, p.next()?.parse().ok()?, p.next()?))) }).collect() }
     fn encode_k2_cursor(key: &[u8; 32], fp: &str, payload: &str) -> Result<String, (&'static str, String)> { let tag = busbar_crypto::hmac_sha256_parts(key, &[b"k2.audit.", fp.as_bytes(), b".", payload.as_bytes()]).map_err(|_| ("store_unavailable", "audit cursor MAC failed".to_owned()))?; let mut raw = Vec::with_capacity(payload.len() + 32); raw.extend_from_slice(payload.as_bytes()); raw.extend_from_slice(&tag); let mut out = format!("k2.audit.{fp}."); busbar_plugin_sdk::codec::push_base64url(&mut out, &raw); if out.len() > CURSOR_MAX { return Err(("cursor_capacity", "fleet audit cursor exceeds 11 KiB limit; read individual chains with chain=".to_owned())); } Ok(out) }
     fn parse_fleet_desc(pos_s: &str) -> Option<AuditPagePos> { let mut parts = pos_s.splitn(3, '.'); let (ts_s, seq_s, ch_h) = (parts.next()?, parts.next()?, parts.next()?); Some(AuditPagePos::Fleet { ts: ts_s.parse().ok()?, seq: seq_s.parse().ok()?, chain: unhex_str(ch_h)?, retired: String::new(), wm: BTreeMap::new() }) }
     fn parse_fleet_asc(pos_s: &str) -> Option<AuditPagePos> { let mut parts = pos_s.splitn(5, '.'); let (ts_s, seq_s, ch_h, ret, wm_s) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?); let (ts, seq, chain) = (ts_s.parse::<u64>().ok()?, seq_s.parse::<u64>().ok()?, unhex_str(ch_h)?); let mut wm = BTreeMap::new(); for item in wm_s.split(',').filter(|s| !s.is_empty()) { let (k_h, v_s) = item.split_once(':')?; let mut nums = v_s.split('~'); let base = nums.next()?; let (contig, late_until) = match base.split_once('!') { Some((c_s, l_s)) => (c_s.parse::<u64>().ok()?, l_s.parse::<u64>().ok()?), None => (base.parse::<u64>().ok()?, 0) }; let mut extras = BTreeSet::new(); for ex in nums { let s = ex.parse::<u64>().ok()?; if s <= contig { return None; } extras.insert(s); } wm.insert(unhex_str(k_h)?, ChainProg { contig, late_until, extras }); } Some(AuditPagePos::Fleet { ts, chain, seq, retired: ret.to_owned(), wm }) }
@@ -903,6 +675,19 @@ impl Ledger {
             .await;
     }
 
+    pub async fn admin_config_async(
+        &self,
+        action: &str,
+        resource: &str,
+        outcome: &str,
+        actor: &str,
+        config_generation: Option<u64>,
+    ) {
+        let mut spec = Self::admin_row(action, resource, outcome, actor);
+        spec.config_generation = config_generation;
+        self.admin_typed_async(&spec).await;
+    }
+
     impl_one! { pub fn try_admin(&self, action: &str, resource: &str, outcome: &str, actor: &str) -> Result<(), String> { self.try_admin_typed(&Self::admin_row(action, resource, outcome, actor)) } }
 
     pub async fn admin_typed_async(&self, row: &AdminRow<'_>) {
@@ -955,6 +740,38 @@ impl Ledger {
         pub fn audit(&self, query: &str) -> Result<String, (&'static str, &'static str)> { self.audit_page(query).map(|(page, _, _)| page).map_err(|(code, _)| (code, "audit query refused")) }
     }
 
+    async fn prepare_audit_read_async(&self) -> Result<(), (&'static str, String)> {
+        let err = |_| ("store_unavailable", "audit journal resync failed".to_owned());
+        loop {
+            let (ok, done) = self.drain_intake_step().await;
+            if !ok { return Err(err(())); }
+            if done == 0 { break; }
+        }
+        self.journal.core.resync_if_dirty_async().await.map_err(err)
+    }
+
+    pub async fn audit_check_for_async(&self, chain_filter: Option<&str>, after: Option<u64>) -> Result<u64, (&'static str, String)> {
+        self.prepare_audit_read_async().await?;
+        let chain = chain_filter.map_or_else(|| self.journal.chain_name(), str::to_owned);
+        let rows = self.journal.core.load_chain_rows_async(&chain).await.map_err(|_| ("store_unavailable", "audit journal read failed".to_owned()))?;
+        Self::check_audit_retained(&rows, after, &chain)
+    }
+
+    pub async fn audit_from_scanned_async(&self, query: &str, after: u64, max: usize) -> Result<(u64, Vec<(u64, String, String)>), (&'static str, String)> {
+        let (f, _, _, _) = parse_audit_query(query, false)?;
+        self.prepare_audit_read_async().await?;
+        let chain = f.chain.clone().unwrap_or_else(|| self.journal.chain_name());
+        let rows = self.journal.core.load_chain_rows_async(&chain).await.map_err(|_| ("store_unavailable", "audit journal read failed".to_owned()))?;
+        if after > 0 { Self::check_audit_retained(&rows, Some(after), &chain)?; }
+        let (mut last_scanned, mut out) = (after, Vec::new());
+        for r in rows.iter().filter(|r| r.seq > after) {
+            if out.len() >= max { break; }
+            last_scanned = r.seq;
+            if r.admitted(&f) { out.push((r.seq, format!("a1.{}.{}", r.chain, r.seq), format!("{}}}", r.text))); }
+        }
+        Ok((last_scanned, out))
+    }
+
     impl_one! {
         pub fn audit_from_scanned(&self, query: &str, after: u64, max: usize) -> Result<(u64, Vec<(u64, String, String)>), (&'static str, String)> { let (f, _, _, _) = parse_audit_query(query, false)?; self.prepare_audit_read()?; let chain = f.chain.clone().unwrap_or_else(|| self.journal.chain_name()); let rows = self.journal.load_chain_rows(&chain).map_err(|_| ("store_unavailable", "audit journal read failed".to_owned()))?; if after > 0 { Self::check_audit_retained(&rows, Some(after), &chain)?; } let (mut last_scanned, mut out) = (after, Vec::new()); for r in rows.iter().filter(|r| r.seq > after) { if out.len() >= max { break; } last_scanned = r.seq; if r.admitted(&f) { out.push((r.seq, format!("a1.{}.{}", r.chain, r.seq), format!("{}}}", r.text))); } } Ok((last_scanned, out)) }
     }
@@ -982,7 +799,7 @@ impl Ledger {
     }
 
     impl_one! {
-        fn audit_page(&self, query: &str) -> Result<(String, usize, bool), (&'static str, String)> { let (f, limit, cursor_raw, descending) = parse_audit_query(query, true)?; let fp = page_cursor_fp(&f, descending); let is_fleet = f.chain.is_none(); let scope = f.chain.as_deref().unwrap_or("fleet"); let ckeys = self.journal.cursor_keys()?; let sign_key = ckeys[0]; let store_err = |_| ("store_unavailable", "audit journal read failed".to_owned()); let (names, active_chains, live_nodes) = self.journal.fleet_roster().map_err(store_err)?; if !self.journal.cursor_key_configured() && live_nodes > 1 { return Err(("cursor_key_unshared", "multiple live nodes require auth.signing_key for /audit cursors".to_owned())); } let after = match cursor_raw.as_deref().map(|c| parse_page_cursor(c, &ckeys, &fp, scope, is_fleet, descending)) { Some(Err(("k1_upgrade", _))) => { self.prepare_audit_read()?; let oldest = if let Some(ref c) = f.chain { let rows = self.journal.load_chain_rows(c).map_err(store_err)?; encode_k2_cursor(&sign_key, &fp, &format!("s.{c}.{}", rows.front().map_or(0, |r| r.seq.saturating_sub(1))))? } else { encode_k2_cursor(&sign_key, &fp, "fa.0.0...")? }; return Err(("cursor_expired", oldest)); } Some(r) => Some(r?), None => None }; self.prepare_audit_read()?; let mut chain_spans = Vec::new(); let mut add_span = |ch: &str, rows: &VecDeque<Row>| { if let (Some(front), Some(back)) = (rows.front(), rows.back()) { chain_spans.push(format!(r#"{{"chain":{},"retained_from":"{}","retained_to":"{}","retained_count":"{}","head_hash":{}}}"#, quote(ch), front.seq, back.seq, rows.len(), quote(&back.hash))); } }; let text = |seq: Option<u64>| seq.map_or_else(|| "null".into(), |s| format!(r#""{s}""#)); let (mut items, mut count, mut first, mut last, mut more) = (String::new(), 0usize, None, None, false); let (mut late_count, mut missing) = (0usize, false); let (retained, next) = if let Some(ref c) = f.chain { let rows = self.journal.load_chain_rows(c).map_err(store_err)?; add_span(c, &rows); if !descending { if let Some(AuditPagePos::Single(a)) = after { if let Some(front) = rows.front() { if front.seq > a.saturating_add(1) { return Err(("cursor_expired", encode_k2_cursor(&sign_key, &fp, &format!("s.{c}.{}", front.seq.saturating_sub(1)))?)); } } } } let retained = (rows.front().map(|r| r.seq), rows.back().map(|r| r.seq)); let mut scanned_seq = None; let mut take = |row: &Row| { let pass = match after { None => true, Some(AuditPagePos::Single(at)) => if descending { row.seq < at } else { row.seq > at }, Some(AuditPagePos::Fleet { .. }) => false }; if !pass { return true; } if !row.admitted(&f) { scanned_seq = Some(row.seq); return true; } if count == limit { more = true; return false; } if count > 0 { items.push(','); } items.push_str(&row.text); items.push('}'); first = first.or(Some(row.seq)); last = Some(row.seq); scanned_seq = Some(row.seq); count += 1; true }; if descending { rows.iter().rev().all(&mut take); } else { rows.iter().all(&mut take); } let ns = if descending { last.filter(|_| more) } else if more { last } else { last.or(scanned_seq).or(match after { Some(AuditPagePos::Single(a)) => Some(a), _ => None }).or(Some(0)) }; let next_s = match ns { Some(s) => quote(&encode_k2_cursor(&sign_key, &fp, &format!("s.{c}.{s}"))?), None => "null".into() }; (retained, next_s) } else { let (mut per_chain, mut merged) = (BTreeMap::<String, VecDeque<Row>>::new(), Vec::new()); for ch in names { let rows = self.journal.load_chain_rows(&ch).map_err(store_err)?; add_span(&ch, &rows); merged.extend(rows.iter().cloned()); per_chain.insert(ch, rows); } merged.sort_by(|a, b| a.at_ms.cmp(&b.at_ms).then_with(|| a.chain.cmp(&b.chain)).then_with(|| a.seq.cmp(&b.seq))); let retained = (merged.first().map(|r| r.seq), merged.last().map(|r| r.seq)); if descending { let mut last_pos = None; let mut take = |row: &Row| { let pass = match &after { None => true, Some(AuditPagePos::Fleet { ts, chain, seq, .. }) => (row.at_ms, row.chain.as_str(), row.seq) < (*ts, chain.as_str(), *seq), Some(AuditPagePos::Single(_)) => false }; if !pass || !row.admitted(&f) { return true; } if count == limit { more = true; return false; } if count > 0 { items.push(','); } items.push_str(&row.text); items.push('}'); first = first.or(Some(row.seq)); last = Some(row.seq); last_pos = Some((row.at_ms, row.chain.clone(), row.seq)); count += 1; true }; merged.iter().rev().all(&mut take); let next = match last_pos.filter(|_| more) { Some((ts, ch, s)) => quote(&encode_k2_cursor(&sign_key, &fp, &format!("fd.{ts}.{s}.{}", hex_str(&ch)))?), None => "null".into() }; (retained, next) } else { let has_cursor = matches!(after, Some(AuditPagePos::Fleet { .. })); let (cur_ts, cur_ch, cur_seq, mut wm, folded_skip) = match after { Some(AuditPagePos::Fleet { ts, chain, seq, retired, mut wm }) => { for (c, prog) in &mut wm { match per_chain.get(c).and_then(|r| r.front().zip(r.back())) { Some((front, back)) if front.seq > prog.contig.saturating_add(1) => { missing = true; prog.resync_to_front(front.seq, back.seq); } None => missing = true, _ => {} } } let cur_ret = retired_digest_of(&per_chain, &active_chains, &wm); let unchanged = !retired.is_empty() && cur_ret == retired; if !retired.is_empty() && !unchanged { if cur_ret.is_empty() { missing = true; } for (c, rows) in &per_chain { if !active_chains.contains(c) && !wm.contains_key(c) { if let Some(back) = rows.back() { wm.insert(c.clone(), ChainProg::from_front(&per_chain, c, back.seq)); } } } } for (c, rows) in &per_chain { if active_chains.contains(c) || retired.is_empty() { if let Some(back) = rows.back() { wm.entry(c.clone()).or_insert_with(|| ChainProg::from_front(&per_chain, c, back.seq)); } } } (ts, chain, seq, wm, unchanged) } _ => { let mut init = BTreeMap::new(); for (c, rows) in &per_chain { if !rows.is_empty() { init.insert(c.clone(), ChainProg::from_front(&per_chain, c, 0)); } } (0, String::new(), 0, init, false) } }; let (mut late_rows, mut normal_rows) = (Vec::new(), Vec::new()); for row in &merged { if folded_skip && !active_chains.contains(&row.chain) && !wm.contains_key(&row.chain) { continue; } if wm.get(&row.chain).is_some_and(|p| p.seen(row.seq)) { continue; } let chain_late = wm.get(&row.chain).is_some_and(|p| p.late_until > 0 && row.seq <= p.late_until); if has_cursor && (chain_late || (row.at_ms, row.chain.as_str(), row.seq) <= (cur_ts, cur_ch.as_str(), cur_seq)) { late_rows.push(row); } else { normal_rows.push(row); } } late_rows.sort_by(|a, b| a.chain.cmp(&b.chain).then_with(|| a.seq.cmp(&b.seq)).then_with(|| a.hash.cmp(&b.hash))); let (mut next_ts, mut next_ch, mut next_seq) = (cur_ts, cur_ch, cur_seq); for (is_late, row) in late_rows.into_iter().map(|r| (true, r)).chain(normal_rows.into_iter().map(|r| (false, r))) { if !row.admitted(&f) { wm.entry(row.chain.clone()).or_insert_with(|| ChainProg::from_front(&per_chain, &row.chain, 0)).mark(row.seq); if !is_late { (next_ts, next_ch, next_seq) = (row.at_ms, row.chain.clone(), row.seq); } continue; } if count == limit { more = true; break; } if count > 0 { items.push(','); } items.push_str(&row.text); items.push('}'); first = first.or(Some(row.seq)); last = Some(row.seq); if is_late { late_count += 1; } else { (next_ts, next_ch, next_seq) = (row.at_ms, row.chain.clone(), row.seq); } wm.entry(row.chain.clone()).or_insert_with(|| ChainProg::from_front(&per_chain, &row.chain, 0)).mark(row.seq); count += 1; } for (c, p) in &mut wm { if p.extras.len() > 8 { p.extras.clear(); if let Some(b) = per_chain.get(c).and_then(|r| r.back()) { p.late_until = p.late_until.max(b.seq); } } } wm.retain(|c, p| active_chains.contains(c) || !p.extras.is_empty() || p.late_until > 0 || per_chain.get(c).and_then(|r| r.back()).is_some_and(|b| p.contig < b.seq)); let next_ret = retired_digest_of(&per_chain, &active_chains, &wm); (retained, quote(&encode_k2_cursor(&sign_key, &fp, &format!("fa.{next_ts}.{next_seq}.{}.{next_ret}.{}", hex_str(&next_ch), encode_wm(&wm)))?)) } }; let page = format!(r#"{{"items":[{items}],"next_cursor":{next},"returned_from":{},"returned_to":{},"retained_from":{},"retained_to":{},"chains":[{}],"retention_limit":"{ROWS_MAX}","semantics":"keyset","complete":{},"late":{},"late_rows":"{late_count}","overflow":false,"missing":{missing},"truncated":{more}}}"#, text(first), text(last), text(retained.0), text(retained.1), chain_spans.join(","), !descending && !more, late_count > 0); Ok((page, count, descending)) }
+        fn audit_page(&self, query: &str) -> Result<(String, usize, bool), (&'static str, String)> { let (f, limit, cursor_raw, descending) = parse_audit_query(query, true)?; let fp = page_cursor_fp(&f, descending); let is_fleet = f.chain.is_none(); let scope = f.chain.as_deref().unwrap_or("fleet"); let ckeys = self.journal.cursor_keys()?; let sign_key = ckeys[0]; let store_err = |_| ("store_unavailable", "audit journal read failed".to_owned()); let (names, active_chains, live_nodes) = self.journal.fleet_roster().map_err(store_err)?; if !self.journal.cursor_key_configured() && live_nodes > 1 { return Err(("cursor_key_unshared", "multiple live nodes require auth.signing_key for /audit cursors".to_owned())); } let after = match cursor_raw.as_deref().map(|c| parse_page_cursor(c, &ckeys, &fp, scope, is_fleet, descending)) { Some(Err(("k1_upgrade", _))) => { self.prepare_audit_read()?; let oldest = if let Some(ref c) = f.chain { let rows = self.journal.load_chain_rows(c).map_err(store_err)?; encode_k2_cursor(&sign_key, &fp, &format!("s.{c}.{}", rows.front().map_or(0, |r| r.seq.saturating_sub(1))))? } else { encode_k2_cursor(&sign_key, &fp, "fa.0.0...")? }; return Err(("cursor_expired", oldest)); } Some(r) => Some(r?), None => None }; self.prepare_audit_read()?; let mut chain_spans = Vec::new(); let mut add_span = |ch: &str, rows: &VecDeque<Row>| { if let (Some(front), Some(back)) = (rows.front(), rows.back()) { chain_spans.push(format!(r#"{{"chain":{},"retained_from":"{}","retained_to":"{}","retained_count":"{}","head_hash":{}}}"#, quote(ch), front.seq, back.seq, rows.len(), quote(&back.hash))); } }; let text = |seq: Option<u64>| seq.map_or_else(|| "null".into(), |s| format!(r#""{s}""#)); let (mut items, mut count, mut first, mut last, mut more) = (String::new(), 0usize, None, None, false); let (mut late_count, mut missing) = (0usize, false); let (retained, next) = if let Some(ref c) = f.chain { let rows = self.journal.load_chain_rows(c).map_err(store_err)?; add_span(c, &rows); if !descending { if let Some(AuditPagePos::Single(a)) = after { if let Some(front) = rows.front() { if front.seq > a.saturating_add(1) { return Err(("cursor_expired", encode_k2_cursor(&sign_key, &fp, &format!("s.{c}.{}", front.seq.saturating_sub(1)))?)); } } } } let retained = (rows.front().map(|r| r.seq), rows.back().map(|r| r.seq)); let mut scanned_seq = None; let mut take = |row: &Row| { let pass = match after { None => true, Some(AuditPagePos::Single(at)) => if descending { row.seq < at } else { row.seq > at }, Some(AuditPagePos::Fleet { .. }) => false }; if !pass { return true; } if !row.admitted(&f) { scanned_seq = Some(row.seq); return true; } if count == limit { more = true; return false; } if count > 0 { items.push(','); } items.push_str(&row.text); items.push('}'); first = first.or(Some(row.seq)); last = Some(row.seq); scanned_seq = Some(row.seq); count += 1; true }; if descending { rows.iter().rev().all(&mut take); } else { rows.iter().all(&mut take); } let ns = if descending { last.filter(|_| more) } else if more { last } else { last.or(scanned_seq).or(match after { Some(AuditPagePos::Single(a)) => Some(a), _ => None }).or(Some(0)) }; let next_s = match ns { Some(s) => quote(&encode_k2_cursor(&sign_key, &fp, &format!("s.{c}.{s}"))?), None => "null".into() }; (retained, next_s) } else { let (mut per_chain, mut merged) = (BTreeMap::<String, VecDeque<Row>>::new(), Vec::new()); for ch in names { let rows = self.journal.load_chain_rows(&ch).map_err(store_err)?; add_span(&ch, &rows); merged.extend(rows.iter().cloned()); per_chain.insert(ch, rows); } merged.sort_by(|a, b| a.at_ms.cmp(&b.at_ms).then_with(|| a.chain.cmp(&b.chain)).then_with(|| a.seq.cmp(&b.seq))); let retained = (merged.first().map(|r| r.seq), merged.last().map(|r| r.seq)); if descending { let mut last_pos = None; let mut take = |row: &Row| { let pass = match &after { None => true, Some(AuditPagePos::Fleet { ts, chain, seq, .. }) => (row.at_ms, row.chain.as_str(), row.seq) < (*ts, chain.as_str(), *seq), Some(AuditPagePos::Single(_)) => false }; if !pass || !row.admitted(&f) { return true; } if count == limit { more = true; return false; } if count > 0 { items.push(','); } items.push_str(&row.text); items.push('}'); first = first.or(Some(row.seq)); last = Some(row.seq); last_pos = Some((row.at_ms, row.chain.clone(), row.seq)); count += 1; true }; merged.iter().rev().all(&mut take); let next = match last_pos.filter(|_| more) { Some((ts, ch, s)) => quote(&encode_k2_cursor(&sign_key, &fp, &format!("fd.{ts}.{s}.{}", hex_str(&ch)))?), None => "null".into() }; (retained, next) } else { let has_cursor = matches!(after, Some(AuditPagePos::Fleet { .. })); let (cur_ts, cur_ch, cur_seq, mut wm, skip_retired) = match after { Some(AuditPagePos::Fleet { ts, chain, seq, retired, mut wm }) => { for (c, prog) in &mut wm { match per_chain.get(c).and_then(|r| r.front().zip(r.back())) { Some((front, back)) if front.seq > prog.contig.saturating_add(1) => { missing = true; prog.resync_to_front(front.seq, back.seq); } None => missing = true, _ => {} } } let prev_ret = parse_retired_summary(&retired); let by_tag: BTreeMap<String, (&String, &VecDeque<Row>)> = per_chain.iter().map(|(c, r)| (chain_tag(c), (c, r))).collect(); let mut skip_ret = BTreeSet::new(); for (&tag, &(old_f, old_b, old_h)) in &prev_ret { match by_tag.get(tag).and_then(|&(c, r)| r.front().zip(r.back()).map(|fb| (c, fb))) { Some((c, (front, back))) => { if front.seq > old_f || back.seq < old_b || (back.seq == old_b && !back.hash.starts_with(old_h)) { missing = true; } if back.seq > old_b { wm.entry(c.clone()).or_insert_with(|| ChainProg { contig: old_b, late_until: back.seq, extras: BTreeSet::new() }); } else { if active_chains.contains(c) { wm.entry(c.clone()).or_insert_with(|| ChainProg { contig: old_b, late_until: 0, extras: BTreeSet::new() }); } skip_ret.insert(c.clone()); } } None => missing = true } } for (c, rows) in &per_chain { if !wm.contains_key(c) && !skip_ret.contains(c) { if let Some(back) = rows.back() { wm.insert(c.clone(), ChainProg::from_front(&per_chain, c, back.seq)); } } } (ts, chain, seq, wm, skip_ret) } _ => { let mut init = BTreeMap::new(); for (c, rows) in &per_chain { if !rows.is_empty() { init.insert(c.clone(), ChainProg::from_front(&per_chain, c, 0)); } } (0, String::new(), 0, init, BTreeSet::new()) } }; let (mut late_rows, mut normal_rows) = (Vec::new(), Vec::new()); for row in &merged { if skip_retired.contains(&row.chain) { continue; } if wm.get(&row.chain).is_some_and(|p| p.seen(row.seq)) { continue; } let chain_late = wm.get(&row.chain).is_some_and(|p| p.late_until > 0 && row.seq <= p.late_until); if has_cursor && (chain_late || (row.at_ms, row.chain.as_str(), row.seq) <= (cur_ts, cur_ch.as_str(), cur_seq)) { late_rows.push(row); } else { normal_rows.push(row); } } late_rows.sort_by(|a, b| a.chain.cmp(&b.chain).then_with(|| a.seq.cmp(&b.seq)).then_with(|| a.hash.cmp(&b.hash))); let (mut next_ts, mut next_ch, mut next_seq) = (cur_ts, cur_ch, cur_seq); for (is_late, row) in late_rows.into_iter().map(|r| (true, r)).chain(normal_rows.into_iter().map(|r| (false, r))) { if !row.admitted(&f) { wm.entry(row.chain.clone()).or_insert_with(|| ChainProg::from_front(&per_chain, &row.chain, 0)).mark(row.seq); if !is_late { (next_ts, next_ch, next_seq) = (row.at_ms, row.chain.clone(), row.seq); } continue; } if count == limit { more = true; break; } if count > 0 { items.push(','); } items.push_str(&row.text); items.push('}'); first = first.or(Some(row.seq)); last = Some(row.seq); if is_late { late_count += 1; } else { (next_ts, next_ch, next_seq) = (row.at_ms, row.chain.clone(), row.seq); } wm.entry(row.chain.clone()).or_insert_with(|| ChainProg::from_front(&per_chain, &row.chain, 0)).mark(row.seq); count += 1; } for (c, p) in &mut wm { if p.extras.len() > 8 { p.extras.clear(); if let Some(b) = per_chain.get(c).and_then(|r| r.back()) { p.late_until = p.late_until.max(b.seq); } } } wm.retain(|c, p| active_chains.contains(c) || !p.extras.is_empty() || p.late_until > 0 || per_chain.get(c).and_then(|r| r.back()).is_some_and(|b| p.contig < b.seq)); let next_ret = retired_summary_of(&per_chain, &active_chains, &wm); (retained, quote(&encode_k2_cursor(&sign_key, &fp, &format!("fa.{next_ts}.{next_seq}.{}.{next_ret}.{}", hex_str(&next_ch), encode_wm(&wm)))?)) } }; if late_count > 0 { let view = if is_fleet { "fleet" } else { "chain" }; if let Some(h) = crate::metrics::registry().handle(busbar_plugin_sdk::export::FAMILY_COUNTER, "busbar_audit_late_rows_served_total", &[("view", view)]) { h.count_add(late_count as u64); } } let page = format!(r#"{{"items":[{items}],"next_cursor":{next},"returned_from":{},"returned_to":{},"retained_from":{},"retained_to":{},"chains":[{}],"retention_limit":"{ROWS_MAX}","semantics":"keyset","complete":{},"late":{},"late_rows":"{late_count}","overflow":false,"missing":{missing},"truncated":{more}}}"#, text(first), text(last), text(retained.0), text(retained.1), chain_spans.join(","), !descending && !more, late_count > 0); Ok((page, count, descending)) }
     }
 }
 

@@ -12,7 +12,7 @@ use busbar_plugin_sdk::records::Records;
 use crate::Answer;
 
 busbar_engine::impl_one! {
-    fn page_answer(res: Result<String, (&'static str, String)>) -> Answer { match res { Ok(p) => Answer::new(200, p), Err(("store_unavailable", m)) => Answer::refuse(503, "store_unavailable", m), Err((r @ ("unpriced_class" | "cursor_capacity" | "cursor_key_unshared"), m)) => Answer::conflict(r, m), Err(("cursor_expired", o)) => Answer::refuse_details(410, "cursor_expired", "cursor is no longer retained", format!(r#"{{"oldest_available":{}}}"#, crate::quote(&o))), Err((r, m)) => Answer::refuse(400, r, m) } }
+    fn page_answer(res: Result<String, (&'static str, String)>) -> Answer { match res { Ok(p) => Answer::new(200, p), Err((r @ ("store_unavailable" | "price_history_corrupt"), m)) => Answer::refuse(503, r, m), Err((r @ ("unpriced_class" | "cursor_capacity" | "cursor_key_unshared"), m)) => Answer::conflict(r, m), Err(("cursor_expired", o)) => Answer::refuse_details(410, "cursor_expired", "cursor is no longer retained", format!(r#"{{"oldest_available":{}}}"#, crate::quote(&o))), Err((r, m)) => Answer::refuse(400, r, m) } }
     pub(crate) fn record_err_answer(err: RecordErr) -> Answer { match err { RecordErr::Malformed(m) => Answer::bad("malformed_cursor", m), RecordErr::InvalidQuery(m) => Answer::bad("invalid_query_value", m), RecordErr::Mismatch { cursor_node_id } => Answer::refuse_details(400, "cursor_mismatch", "the cursor belongs to another node", format!(r#"{{"cursor_node_id":{}}}"#, crate::quote(&cursor_node_id))), RecordErr::Expired { oldest } => Answer::refuse_details(410, "cursor_expired", "cursor is no longer retained", format!(r#"{{"oldest_available":{}}}"#, crate::quote(&oldest))) } }
     fn record_page_answer(res: Result<String, RecordErr>) -> Answer { res.map_or_else(record_err_answer, |p| Answer::new(200, p)) }
 }
@@ -29,13 +29,19 @@ pub(crate) async fn route(node: &Node, route: &str, request: &Request) -> Option
         "/ledger/reconciliation" => return Some(Answer::new(200, ledger.ledger_reconciliation())),
         "/ledger/totals" => return Some(Answer::new(200, ledger.ledger_totals())),
         "/usage" => {
-            let name_of = |id: &str| node.keys().get(id).map(|k| k.name);
+            let name_of = |id: &str| node.keys().get(id).filter(|k| k.deleted_at.is_none()).map(|k| k.name);
             let store = node.store().map(std::sync::Arc::as_ref);
             return Some(page_answer(
                 ledger.usage_query(store, query, &name_of).await,
             ));
         }
-        "/audit/keys" => return Some(Answer::new(200, ledger.audit_keys())),
+        "/audit/keys" => {
+            let (limit, cursor) = match crate::parse_page_query(query, "k1.audit-keys..", 200, &[]) {
+                Ok(v) => v,
+                Err(e) => return Some(e),
+            };
+            return Some(Answer::new(200, ledger.audit_keys_page(limit, cursor.as_deref())));
+        }
         "/audit/head" => return Some(Answer::new(200, ledger.audit_head())),
         "/audit/range" => {
             return Some(page_answer(
