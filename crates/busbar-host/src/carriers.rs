@@ -549,9 +549,9 @@ where
                 .map_err(|e| { let _ = ready_tx.send(Err(format!("cannot start {label} runtime: {e}"))); })
             else { return; };
             tokio::task::LocalSet::new().block_on(&runtime, async move {
-                for task in tasks() { tokio::task::spawn_local(task); } tokio::task::yield_now().await;
-                let _ = ready_tx.send(Ok(()));
-                let _ = stopped.wait_for(|stop| *stop).await;
+                let list = tasks(); let rem = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(list.len()));
+                for mut task in list { let r = std::sync::Arc::clone(&rem); tokio::task::spawn_local(async move { let mut done = false; std::future::poll_fn(|cx| { let out = task.as_mut().poll(cx); if !done { done = true; r.fetch_sub(1, Ordering::AcqRel); } out }).await; }); }
+                while rem.load(Ordering::Acquire) > 0 { tokio::task::yield_now().await; } let _ = ready_tx.send(Ok(())); let _ = stopped.wait_for(|stop| *stop).await;
             });
         })
         .map_err(|e| Refusal::new(BOOT_FATAL, format!("cannot start {name}: {e}")))?;

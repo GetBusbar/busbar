@@ -258,6 +258,7 @@ pub struct Settled {
     pub admin_listen: Option<String>,
     /// The provider catalog file read.
     pub providers_path: PathBuf,
+    pub providers_source: Source,
     /// The provider library, in catalog order.
     pub providers: Vec<Provider>,
     /// The `${VAR}` names the config text interpolates that are unset here (`--validate` notes them; boot
@@ -569,7 +570,8 @@ fn settle(
     catalog: &str,
     providers_path: PathBuf,
 ) -> Result<Settled, Refusal> {
-    let (catalog, catalog_unset) = interpolate(catalog)?;
+    let (catalog_text, catalog_unset) = interpolate(catalog)?;
+    let providers_source = Source(catalog_text.clone());
     for name in catalog_unset {
         if !unset.iter().any(|u| u == &name) {
             unset.push(name);
@@ -582,10 +584,10 @@ fn settle(
             .map(|a| Some(a.to_owned()))
             .ok_or_else(|| refuse(format!("`{key}` is an address such as \"127.0.0.1:8080\""))),
     };
-    let catalog: Value = if catalog.trim().is_empty() {
+    let catalog: Value = if catalog_text.trim().is_empty() {
         Value::Map(Vec::new())
     } else {
-        yaml::from_str(&catalog)
+        yaml::from_str(&catalog_text)
             .map_err(|e| Refusal::new(BOOT_FATAL, format!("{}: {e}", providers_path.display())))?
     };
     let (providers, provider_refusals) = library(doc.get("providers"), &catalog)?;
@@ -605,7 +607,7 @@ fn settle(
     Ok(Settled {
         listen: address("listen")?.unwrap_or_else(|| DEFAULT_LISTEN.to_owned()),
         admin_listen,
-        providers_path,
+        providers_path, providers_source,
         providers,
         unset,
         refusals: judged.refusals,

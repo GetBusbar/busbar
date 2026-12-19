@@ -70,6 +70,7 @@ pub(crate) struct LaneStats {
     /// Trips since the last success: each doubles the cooldown.
     pub benched: AtomicU64,
     pub trips: AtomicU64,
+    pub last_trip_s: AtomicU64,
 }
 
 impl LaneStats {
@@ -92,8 +93,7 @@ impl LaneStats {
             let next = now.saturating_add(doubled.min(max.max(1)).saturating_mul(1000));
             let (won, lost) = (Ordering::AcqRel, Ordering::Relaxed);
             if until.compare_exchange(prev, next, won, lost).is_ok() {
-                self.benched.fetch_add(1, Ordering::Relaxed);
-                self.trips.fetch_add(1, Ordering::Relaxed);
+                self.benched.fetch_add(1, Ordering::Relaxed); self.trips.fetch_add(1, Ordering::Relaxed); self.last_trip_s.store(now / 1000, Ordering::Relaxed);
             }
         }
     }
@@ -456,6 +456,8 @@ impl Serving {
         pub(crate) fn lane_usable(&self, at: usize) -> bool { self.within_budget(at) && self.lane_open(at) && self.lanes.get(at).is_none_or(|lane| !lane.unhealthy.load(Ordering::Acquire)) }
         /// Whether member `at`'s circuit breaker is closed or past its cooldown (ready for a half-open trial).
         pub(crate) fn lane_open(&self, at: usize) -> bool { let Some(lane) = self.lanes.get(at) else { return true; }; let until = lane.cooldown_until_ms.load(Ordering::Acquire); until == 0 || lane_now_ms() >= until }
+        /// Live lane routing status for admin routing views: `(usable, cooldown_s, inflight, ok, err, trips, last_trip_ms)`.
+        pub fn lane_status(&self, at: usize) -> (bool, u64, usize, u64, u64, u64, Option<u64>) { let Some(l) = self.lanes.get(at) else { return (true, 0, 0, 0, 0, 0, None); }; let u = l.cooldown_until_ms.load(Ordering::Acquire); let cd = u.saturating_sub(lane_now_ms()).div_ceil(1000); let usable = !l.unhealthy.load(Ordering::Acquire) && cd == 0; let ts = l.last_trip_s.load(Ordering::Relaxed); (usable, cd, l.inflight.load(Ordering::Relaxed), l.ok.load(Ordering::Relaxed), l.err.load(Ordering::Relaxed), l.trips.load(Ordering::Relaxed), (ts > 0).then_some(ts.saturating_mul(1000))) }
         /// Marks one in-flight attempt on member `at`.
         pub(crate) fn enter_lane(&self, at: usize) { if let Some(lane) = self.lanes.get(at) { lane.inflight.fetch_add(1, Ordering::Relaxed); } }
     }
