@@ -1074,6 +1074,7 @@ impl Drop for LocalClaim<'_> {
     }
 }
 
+type TableSnapshot = (Vec<Key>, Option<Option<Vec<u8>>>);
 type ReplayPrep = (Arc<st::CoreStore>, [u8; 32], u64, u64, Vec<([u8; 32], u64)>);
 
 impl Keys {
@@ -1132,7 +1133,7 @@ impl Keys {
         /// Every key, oldest first.
         pub fn list(&self) -> Vec<Key> { let _ = self.resync_if_dirty(); locked(&self.rows).clone() }
         /// Fail-closed authoritative snapshot of the key table `(keys, store_table_bytes)` directly from Store when attached (`None` = no store).
-        pub fn authoritative_table_snapshot(&self) -> Result<(Vec<Key>, Option<Option<Vec<u8>>>), String> { let Some(store) = locked(&self.store).clone() else { return Ok((locked(&self.rows).clone(), None)); }; let fenced = Self::is_fenced(&store)?; let signer = self.signer.load(); let sealers = signer.as_deref().map_or(&[][..], |s| s.sealers()); let raw = st::host_get_sync(&store, "busbar.keys", "keys.v1", b"table")?; let (rows, _, _) = raw.as_deref().map(|b| decode_state(b, sealers, fenced)).transpose()?.unwrap_or_default(); Ok((rows, Some(raw))) }
+        pub fn authoritative_table_snapshot(&self) -> Result<TableSnapshot, String> { let Some(store) = locked(&self.store).clone() else { return Ok((locked(&self.rows).clone(), None)); }; let fenced = Self::is_fenced(&store)?; let signer = self.signer.load(); let sealers = signer.as_deref().map_or(&[][..], |s| s.sealers()); let raw = st::host_get_sync(&store, "busbar.keys", "keys.v1", b"table")?; let (rows, _, _) = raw.as_deref().map(|b| decode_state(b, sealers, fenced)).transpose()?.unwrap_or_default(); Ok((rows, Some(raw))) }
         /// Revokes the key `id`: its token is refused from now on. The key as revoked, when it exists.
         pub fn revoke(&self, id: &str) -> Result<Option<Key>, String> { self.revoke_with(id, None) }
         /// Rotates the key `id` (not revoked): a new generation and its token, every earlier token (and every delegate of

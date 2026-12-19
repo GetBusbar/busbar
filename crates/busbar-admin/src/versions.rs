@@ -11,7 +11,7 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use busbar_plugin_sdk::yaml::prelude::*;
+use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 use crate::{object, quote, Admin, Answer, Who};
 
@@ -176,7 +176,7 @@ impl Versions {
         for (name, b_cfg) in &b.hooks {
             match a.hooks.iter().find(|(n, _)| n == name) {
                 None => added.push(quote(name)),
-                Some((_, a_cfg)) if !busbar_plugin_sdk::yaml::same_tree(a_cfg, b_cfg) => {
+                Some((_, a_cfg)) if !yaml::same_tree(a_cfg, b_cfg) => {
                     changed.push(quote(name));
                 }
                 _ => {}
