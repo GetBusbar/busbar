@@ -226,3 +226,14 @@ mod tests { const T: &str = "busbar-overlay.json"; }
     assert_eq!(overlay_word_sites(source), vec![2, 3, 5]);
     assert!(overlay_word_sites("const OK: &str = \"overlay\";").is_empty());
 }
+
+/// Only the root workspace owns the standalone tool. Neither gateway may pull it in,
+/// even as a test dependency (Cargo.lock includes dev-dependencies).
+#[test]
+fn neither_gateway_depends_on_the_standalone_migrator() {
+    let root = include_str!("../../../Cargo.lock");
+    let dist = include_str!("../../../dist/default/Cargo.lock");
+    assert!(root.contains("name = \"busbar-migrate\""));
+    assert!(!root.contains(" \"busbar-migrate\","));
+    assert!(!dist.contains("\"busbar-migrate\""));
+}
