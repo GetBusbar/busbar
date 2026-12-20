@@ -1065,4 +1065,116 @@ mod session {
         });
         assert_eq!(run(&reset, INGEST), Err(GRAMMAR));
     }
+
+    #[test]
+    fn single_pass_batch_supports_peek_overflow_and_owned_fallback() {
+        let mut wire = Wire::new();
+        opened_by_head(&mut wire, 7);
+        let out = answer(|w| {
+            for i in 0..(HELD + 5) {
+                let sb = StreamBody {
+                    stream: 7,
+                    flags: 0,
+                    _r: 0,
+                };
+                w.put_pod_tail(tag::STREAM_BODY, &sb, &[i as u8])?;
+            }
+            w.put_pod(tag::STREAM_END, &StreamFlow { stream: 7 })?;
+            taken(w, 64)
+        });
+        let mut batch = decode_batch(
+            Records::new(out.as_bytes()),
+            Call::Ingest { input: 64 },
+            &mut wire,
+        )
+        .expect("single-pass overflow batch");
+        assert_eq!(batch.len(), HELD + 7);
+        assert!(matches!(
+            batch.peek(),
+            Some(TransportOut::StreamBody { stream: 7, bytes, .. }) if *bytes == [0u8].as_slice()
+        ));
+        let first = batch.next().expect("first");
+        assert!(matches!(
+            first,
+            TransportOut::StreamBody { stream: 7, bytes, .. } if bytes == [0u8].as_slice()
+        ));
+        let mut owned = Vec::new();
+        batch.into_owned_remaining(|item| Some(label(&item)), &mut owned);
+        assert!(batch.is_empty());
+        assert_eq!(owned.len(), HELD + 6);
+        assert_eq!(owned[owned.len() - 2], "end 7");
+        assert_eq!(owned[owned.len() - 1], "taken 64");
+    }
+
+    #[test]
+    fn decode_unwalked_fuses_envelope_and_transport_validation() {
+        use crate::host_side::answer::{Answer, DeferredAnswer};
+        use crate::records::TokenRec;
+        use crate::types::Status;
+
+        let valid = answer(|w| {
+            w.put_pod(
+                tag::SESSION,
+                &t::SessionRec {
+                    flags: 0,
+                    stream_window: 0,
+                    conn_window: 0,
+                    _r: 0,
+                },
+            )
+        });
+        let mut opener_bytes = Reply::new();
+        opener_bytes
+            .put_pod(
+                generic::TOKEN,
+                &TokenRec {
+                    token: (1 << 63) | 1,
+                },
+            )
+            .expect("token");
+        opener_bytes.put_records(&valid).expect("session");
+        let Ok(DeferredAnswer::Unwalked(unwalked)) =
+            Answer::deferred_opener(Status::OK, opener_bytes.as_bytes())
+        else {
+            panic!("deferred OK opener");
+        };
+        let mut wire = Wire::new();
+        let batch = decode_unwalked_batch(unwalked, Call::Begin, &mut wire).expect("valid opener");
+        assert_eq!(batch.len(), 1);
+        assert!(matches!(
+            batch.peek(),
+            Some(TransportOut::Session {
+                multiplex: false,
+                ..
+            })
+        ));
+
+        // Forged TOKEN on a non-opener is rejected as an Envelope fault (outranks transport fault).
+        let Ok(DeferredAnswer::Unwalked(unwalked)) =
+            Answer::deferred(Status::OK, opener_bytes.as_bytes())
+        else {
+            panic!("deferred OK non-opener");
+        };
+        let err =
+            decode_unwalked_batch(unwalked, INGEST, &mut Wire::new()).expect_err("forged token");
+        assert_eq!(
+            err,
+            DecodeUnwalkedErr::Envelope(FaultReason::UnknownTag(generic::TOKEN))
+        );
+
+        // Wire breach delivers nothing to sink.
+        let breach = answer(|w| part(w, 9, t::WIRE_CONTROL, b"unopened"));
+        let Ok(DeferredAnswer::Unwalked(unwalked)) =
+            Answer::deferred(Status::OK, breach.as_bytes())
+        else {
+            panic!("deferred OK");
+        };
+        let mut delivered = 0usize;
+        let err = decode_unwalked(unwalked, Call::Other, &mut Wire::new(), &mut |_| {
+            delivered += 1;
+        })
+        .expect_err("wire breach");
+        assert_eq!(delivered, 0);
+        assert!(matches!(err, DecodeUnwalkedErr::Transport(Bad::Wire(_))));
+    }
 }

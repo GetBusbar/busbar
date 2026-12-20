@@ -17,7 +17,7 @@ use crate::ffi::Kind;
 use crate::ffi::host::{OutLease, Session};
 
 use crate::fail::{CallError, FaultReason};
-use crate::host_side::answer::{Answer, OwnedAnswer};
+use crate::host_side::answer::{Answer, DeferredAnswer, OwnedAnswer};
 use crate::host_side::driver::{Driver, First, Instance, report_fault, step};
 use crate::host_side::needs::Needs;
 use crate::host_side::out_bufs::HostOut;
@@ -28,6 +28,19 @@ pub(crate) const fn entry(method_bit: u64) -> u8 {
     method_bit.trailing_zeros() as u8
 }
 
+fn run_sync(
+    inst: &Instance,
+    entry: u8,
+    buf: &mut HostOut,
+    call: impl FnOnce(&mut OutLease) -> Status,
+) -> Result<Status, CallError> {
+    if !inst.is_live() {
+        return Err(CallError::Quarantined);
+    }
+    // None: busbar-ffi's ACTIVE stack is full, a host fault and not the plugin's (no sink, no quarantine).
+    step(inst.slot, entry, None, buf, call).ok_or(CallError::Fault(FaultReason::BadInstance))
+}
+
 /// One sync entry: `call` runs on `buf` (lent to the plugin for it) under the watchdog word of the instance's
 /// slot. The answer borrows `buf`.
 pub(crate) fn sync<'o>(
@@ -36,13 +49,20 @@ pub(crate) fn sync<'o>(
     buf: &'o mut HostOut,
     call: impl FnOnce(&mut OutLease) -> Status,
 ) -> Result<Answer<'o>, CallError> {
-    if !inst.is_live() {
-        return Err(CallError::Quarantined);
-    }
-    // None: busbar-ffi's ACTIVE stack is full, a host fault and not the plugin's (no sink, no quarantine).
-    let status = step(inst.slot, entry, None, buf, call)
-        .ok_or(CallError::Fault(FaultReason::BadInstance))?;
+    let status = run_sync(inst, entry, buf, call)?;
     Answer::parse(status, buf.bytes()).map_err(|reason| report_fault(inst.slot, false, reason))
+}
+
+/// Deferred-envelope counterpart of [`sync`]: skips the generic OK record walk so the kind decoder
+/// can validate and deliver in one pass (`Answer::deferred`).
+pub(crate) fn sync_deferred<'o>(
+    inst: &Instance,
+    entry: u8,
+    buf: &'o mut HostOut,
+    call: impl FnOnce(&mut OutLease) -> Status,
+) -> Result<DeferredAnswer<'o>, CallError> {
+    let status = run_sync(inst, entry, buf, call)?;
+    Answer::deferred(status, buf.bytes()).map_err(|reason| report_fault(inst.slot, false, reason))
 }
 
 /// The fixed-storage counterpart of `sync`. Exactly one callback; no buffer-queue acquisition, growth or replay.
@@ -71,6 +91,18 @@ pub(crate) fn sync_fixed<'o>(
         .map_err(|reason| report_fault(inst.slot, false, reason))
 }
 
+fn run_opener<K: Kind>(
+    inst: &Instance,
+    entry: u8,
+    buf: &mut HostOut,
+    call: impl FnOnce(&mut OutLease) -> (Status, Option<Session<K>>),
+) -> Result<(Status, Option<Session<K>>), CallError> {
+    if !inst.is_live() {
+        return Err(CallError::Quarantined);
+    }
+    step(inst.slot, entry, None, buf, call).ok_or(CallError::Fault(FaultReason::BadInstance))
+}
+
 /// One session opener: the handle exists if and only if the answer is OK with a leading session TOKEN (which
 /// busbar-ffi's `open_sessionN` consumed). REFUSED and FAILED are `(None, answer)`.
 pub(crate) fn opener<'o, K: Kind>(
@@ -79,16 +111,24 @@ pub(crate) fn opener<'o, K: Kind>(
     buf: &'o mut HostOut,
     call: impl FnOnce(&mut OutLease) -> (Status, Option<Session<K>>),
 ) -> Result<(Option<Session<K>>, Answer<'o>), CallError> {
-    if !inst.is_live() {
-        return Err(CallError::Quarantined);
-    }
-    let (status, session) = step(inst.slot, entry, None, buf, call)
-        .ok_or(CallError::Fault(FaultReason::BadInstance))?;
-    match Answer::parse_opener(status, buf.bytes()) {
-        Ok(answer) => Ok((session, answer)),
-        // `session` drops here: busbar-ffi cancels the token the plugin minted.
-        Err(reason) => Err(report_fault(inst.slot, false, reason)),
-    }
+    let (status, session) = run_opener(inst, entry, buf, call)?;
+    // On Err, `session` drops here: busbar-ffi cancels the token the plugin minted.
+    Answer::parse_opener(status, buf.bytes())
+        .map(|answer| (session, answer))
+        .map_err(|reason| report_fault(inst.slot, false, reason))
+}
+
+/// Deferred-envelope counterpart of [`opener`]: skips the generic OK record walk (`Answer::deferred_opener`).
+pub(crate) fn opener_deferred<'o, K: Kind>(
+    inst: &Instance,
+    entry: u8,
+    buf: &'o mut HostOut,
+    call: impl FnOnce(&mut OutLease) -> (Status, Option<Session<K>>),
+) -> Result<(Option<Session<K>>, DeferredAnswer<'o>), CallError> {
+    let (status, session) = run_opener(inst, entry, buf, call)?;
+    Answer::deferred_opener(status, buf.bytes())
+        .map(|answer| (session, answer))
+        .map_err(|reason| report_fault(inst.slot, false, reason))
 }
 
 /// One async entry: the step loop (§10.5) with `start` making the first step, on `req`. The answer is owned.

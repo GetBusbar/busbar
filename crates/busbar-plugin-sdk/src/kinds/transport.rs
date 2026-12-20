@@ -3,6 +3,36 @@
 
 //! The transport kind: the `Transport` trait and the `transport` module (IF §8, §10.4), one `kind!` block (W1-A4b).
 
+#[cfg(feature = "host")]
+macro_rules! transport_session_pair {
+    ($name:ident, $deferred:ident, $bit:expr, ($($arg:ident: $ty:ty),*), |$self:ident, $lease:ident| $body:expr) => {
+        pub fn $name<'o>(
+            &mut $self,
+            buf: &'o mut crate::host_side::out_bufs::HostOut,
+            $($arg: $ty),*
+        ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
+            crate::host_side::proxy::sync(
+                &$self.inst,
+                crate::host_side::proxy::entry($bit),
+                buf,
+                |$lease| $body,
+            )
+        }
+        pub fn $deferred<'o>(
+            &mut $self,
+            buf: &'o mut crate::host_side::out_bufs::HostOut,
+            $($arg: $ty),*
+        ) -> Result<crate::host_side::answer::DeferredAnswer<'o>, crate::fail::CallError> {
+            crate::host_side::proxy::sync_deferred(
+                &$self.inst,
+                crate::host_side::proxy::entry($bit),
+                buf,
+                |$lease| $body,
+            )
+        }
+    };
+}
+
 crate::kind! {
     /// A transport is a framer. Core owns listeners, sockets (TCP and UDP), child stdio pipes, TLS, DTLS,
     /// ALPN/SNI, accept and dial. The transport turns bytes or datagrams into streams and streams into bytes.
@@ -573,43 +603,31 @@ crate::kind! {
                     &self.inst
                 }
 
-                pub fn begin<'o>(
-                    &self,
-                    buf: &'o mut crate::host_side::out_bufs::HostOut,
-                    conn: &ConnInfo<'_>,
-                ) -> Result<
-                    (Option<SessionHandle>, crate::host_side::answer::Answer<'o>),
-                    crate::fail::CallError,
-                > {
-                    let (session, answer) = crate::host_side::proxy::opener::<Marker>(
-                        &self.inst,
-                        crate::host_side::proxy::entry(M_BEGIN),
-                        buf,
-                        |lease| {
-                            pack::begin(crate::host_side::proxy::now(), conn, |call| {
-                                self.live.open_session(slot::begin, call, lease)
-                            })
-                        },
-                    )?;
-                    Ok((
-                        session.map(|session| SessionHandle {
-                            inst: std::sync::Arc::clone(&self.inst),
-                            session,
-                        }),
-                        answer,
-                    ))
+                fn open_call(&self, conn: &ConnInfo<'_>, lease: &mut crate::ffi::host::OutLease) -> (crate::types::Status, Option<crate::ffi::host::Session<Marker>>) {
+                    pack::begin(crate::host_side::proxy::now(), conn, |call| self.live.open_session(slot::begin, call, lease))
                 }
 
-                pub fn offer<'o>(
-                    &self,
-                    buf: &'o mut crate::host_side::out_bufs::HostOut,
-                    role: u32,
-                ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
+                fn wrap_session(&self, session: Option<crate::ffi::host::Session<Marker>>) -> Option<SessionHandle> {
+                    session.map(|session| SessionHandle { inst: std::sync::Arc::clone(&self.inst), session })
+                }
+
+                pub fn begin<'o>(&self, buf: &'o mut crate::host_side::out_bufs::HostOut, conn: &ConnInfo<'_>) -> Result<(Option<SessionHandle>, crate::host_side::answer::Answer<'o>), crate::fail::CallError> {
+                    let (s, a) = crate::host_side::proxy::opener::<Marker>(&self.inst, crate::host_side::proxy::entry(M_BEGIN), buf, |lease| self.open_call(conn, lease))?;
+                    Ok((self.wrap_session(s), a))
+                }
+
+                /// Deferred-envelope counterpart of [`Self::begin`] for single-pass decoding
+                /// via [`crate::host_side::codec::transport::decode_unwalked_batch`].
+                pub fn begin_deferred<'o>(&self, buf: &'o mut crate::host_side::out_bufs::HostOut, conn: &ConnInfo<'_>) -> Result<(Option<SessionHandle>, crate::host_side::answer::DeferredAnswer<'o>), crate::fail::CallError> {
+                    let (s, a) = crate::host_side::proxy::opener_deferred::<Marker>(&self.inst, crate::host_side::proxy::entry(M_BEGIN), buf, |lease| self.open_call(conn, lease))?;
+                    Ok((self.wrap_session(s), a))
+                }
+
+                pub fn offer<'o>(&self, buf: &'o mut crate::host_side::out_bufs::HostOut, role: u32) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
                     crate::host_side::proxy::sync(&self.inst, crate::host_side::proxy::entry(M_OFFER), buf, |lease| {
                         pack::offer(crate::host_side::proxy::now(), role, |call| self.live.call(slot::offer, call, lease))
                     })
                 }
-
             }
 
             /// One live transport session as the host holds it (IF §10.4): `Send`, not `Sync` and not `Clone`; every
@@ -628,79 +646,21 @@ crate::kind! {
                     &self.inst
                 }
 
-                pub fn ingest<'o>(
-                    &mut self,
-                    buf: &'o mut crate::host_side::out_bufs::HostOut,
-                    bytes: &[u8],
-                ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
-                    use crate::types::Bytes;
-                    crate::host_side::proxy::sync(&self.inst, crate::host_side::proxy::entry(M_INGEST), buf, |lease| {
-                        pack::ingest(crate::host_side::proxy::now(), Bytes::new(bytes), |call| {
-                            self.session.call(slot::ingest, call, lease)
-                        })
-                    })
-                }
-
-                pub fn emit<'o>(
-                    &mut self,
-                    buf: &'o mut crate::host_side::out_bufs::HostOut,
-                    stream: u64,
-                    pieces: u32,
-                    arg: u32,
-                    credit: u64,
-                    parts: &[crate::types::Bytes<'_>],
-                ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
-                    crate::host_side::proxy::sync(&self.inst, crate::host_side::proxy::entry(M_EMIT), buf, |lease| {
-                        pack::emit(
-                            crate::host_side::proxy::now(),
-                            stream,
-                            pieces,
-                            arg,
-                            credit,
-                            crate::types::Slice::new(parts),
-                            |call| self.session.call(slot::emit, call, lease),
-                        )
-                    })
-                }
-
-                pub fn timer<'o>(
-                    &mut self,
-                    buf: &'o mut crate::host_side::out_bufs::HostOut,
-                ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
-                    crate::host_side::proxy::sync(&self.inst, crate::host_side::proxy::entry(M_TIMER), buf, |lease| {
-                        pack::timer(crate::host_side::proxy::now(), |call| self.session.call(slot::timer, call, lease))
-                    })
-                }
-
-                pub fn datagram<'o>(
-                    &mut self,
-                    buf: &'o mut crate::host_side::out_bufs::HostOut,
-                    path: u32,
-                    flags: u32,
-                    bytes: &[u8],
-                ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
-                    use crate::types::Bytes;
-                    crate::host_side::proxy::sync(&self.inst, crate::host_side::proxy::entry(M_DATAGRAM), buf, |lease| {
-                        pack::datagram(crate::host_side::proxy::now(), path, flags, Bytes::new(bytes), |call| {
-                            self.session.call(slot::datagram, call, lease)
-                        })
-                    })
-                }
-
-                pub fn event<'o>(
-                    &mut self,
-                    buf: &'o mut crate::host_side::out_bufs::HostOut,
-                    ev: u32,
-                    arg: &[u8],
-                ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
-                    use crate::types::Bytes;
-                    crate::host_side::proxy::sync(&self.inst, crate::host_side::proxy::entry(M_EVENT), buf, |lease| {
-                        pack::event(crate::host_side::proxy::now(), ev, Bytes::new(arg), |call| {
-                            self.session.call(slot::event, call, lease)
-                        })
-                    })
-                }
-
+                transport_session_pair!(ingest, ingest_deferred, M_INGEST, (bytes: &[u8]), |self, lease| {
+                    pack::ingest(crate::host_side::proxy::now(), crate::types::Bytes::new(bytes), |call| self.session.call(slot::ingest, call, lease))
+                });
+                transport_session_pair!(emit, emit_deferred, M_EMIT, (stream: u64, pieces: u32, arg: u32, credit: u64, parts: &[crate::types::Bytes<'_>]), |self, lease| {
+                    pack::emit(crate::host_side::proxy::now(), stream, pieces, arg, credit, crate::types::Slice::new(parts), |call| self.session.call(slot::emit, call, lease))
+                });
+                transport_session_pair!(timer, timer_deferred, M_TIMER, (), |self, lease| {
+                    pack::timer(crate::host_side::proxy::now(), |call| self.session.call(slot::timer, call, lease))
+                });
+                transport_session_pair!(datagram, datagram_deferred, M_DATAGRAM, (path: u32, flags: u32, bytes: &[u8]), |self, lease| {
+                    pack::datagram(crate::host_side::proxy::now(), path, flags, crate::types::Bytes::new(bytes), |call| self.session.call(slot::datagram, call, lease))
+                });
+                transport_session_pair!(event, event_deferred, M_EVENT, (ev: u32, arg: &[u8]), |self, lease| {
+                    pack::event(crate::host_side::proxy::now(), ev, crate::types::Bytes::new(arg), |call| self.session.call(slot::event, call, lease))
+                });
             }
         }
     }

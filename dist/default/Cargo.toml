@@ -27,8 +27,6 @@ busbar-engine = { path = "../../crates/busbar-engine" }
 busbar-migrate = { path = "../../tools/busbar-migrate" }
 busbar-plugin-sdk = { path = "../../crates/busbar-plugin-sdk", features = ["host"] }
 busbar-crypto = { path = "../../crates/busbar-crypto" }
-# The zeroizing global allocator main.rs installs over jemalloc (System on MSVC); busbar-ffi holds its `unsafe`.
-busbar-ffi = { path = "../../crates/busbar-ffi", features = ["zero-alloc"] }
 # The 15 linked plugins declared in [package.metadata.busbar.rc3] linked.
 busbar-store-memory = { workspace = true }
 busbar-secret-env = { workspace = true }
@@ -47,7 +45,7 @@ busbar-auth-header = { workspace = true }
 busbar-auth-sigv4 = { workspace = true }
 busbar-auth-oauth = { workspace = true }
 
-# Global allocator: jemalloc on EVERY target EXCEPT windows-msvc (System there), behind busbar-ffi's zeroizing wrapper.
+# Global allocator: jemalloc on EVERY target EXCEPT windows-msvc (System there).
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
 tikv-jemallocator = { workspace = true }
 
@@ -440,6 +438,14 @@ name = "root_4"
 path = "tests/root_4/main.rs"
 
 [[test]]
+name = "freed_memory_holds_no_credential"
+path = "tests/freed_memory_holds_no_credential.rs"
+
+[[test]]
+name = "freed_memory_holds_no_credential_h2"
+path = "tests/freed_memory_holds_no_credential_h2.rs"
+
+[[test]]
 name = "cap_perf_streams_2000"
 path = "tests/cap_perf_streams_2000.rs"
 
@@ -509,7 +515,8 @@ busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postg
 # reserved-name sentences, D_METRIC_LABEL pool/lane words and the boot narration (D295). The instance name stays `llm`.
 # 4fbd141 (llm !318, on 6e4f6b1b): only a chat answer is walked by the chat answer grammar (no false
 # `data from openai` drop on image/transcription answers; e2e_xdialect check 4, !3428).
-busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "7dc2da9e4c218b9963552c79db2fc84de6a2a98b" }
+# 37540d2b (llm perf-3b): hot-path optimizations on top of 087298de (zero dep delta).
+busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "37540d2baadf44a5b6d9af67238b80637d97ac66" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "d11168c3a599e9a03e26fa1e142be33494451d74" }
 busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "d11168c3a599e9a03e26fa1e142be33494451d74" }
@@ -592,7 +599,8 @@ busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory"
 # by the github URL, which the [patch] below resolves to this tree's crates. The instance name stays `mcp`.
 # Pinned at 8a03a12 (tag engine-pin-8a03a12): 28e3f87 without 570f306/6d87cdf, the /*/env/* secret
 # declaration for a 1.5.x tools: shape that 1.5.5 never had (V155-TRUTH).
-busbar-plane-tools = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "d950cedd05c843d8f649bd4a7b73e7f4ddabce63" }
+# dd6fc225 (mcp perf-3b): replaces production jsonschema with busbar-plugin-sdk SchemaCheck (json-schema feature).
+busbar-plane-tools = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "dd6fc2253b52fd4afbb4ee763d3673ffeff68eaa" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 # 580aefa (integration head) refuses an unknown section member by name and renders the unverified 401 in the
@@ -762,7 +770,7 @@ syn = { version = "2", features = ["full", "visit", "parsing", "printing"] }
 tar = { version = "0.4", default-features = false }
 # Test-only (the root tests' counting allocator, UNSAFE-MIN §4.4): `StatsAlloc<Jemalloc>`; `nightly` only makes
 # `StatsAlloc::new` a `const fn`.
-tikv-jemallocator = "0.6"
+tikv-jemallocator = "0.8"
 stats_alloc = { version = "0.1.10", features = ["nightly"] }
 # No feature floor: each consumer needs a different slice of the runtime and tokio's default set is
 # empty, so the whole feature choice belongs to the member.

@@ -441,6 +441,10 @@ impl Latch {
         pub(super) fn progress(&self, now: u64) { self.committed.fetch_max(now, Ordering::AcqRel); }
         /// THE REQUEST PATH sealed money at `now` (ms), unless an older unsaved stamp stands.
         pub(super) fn stamp(&self, now: u64) { let _ = self.unsaved.compare_exchange(0, now.max(1), Ordering::AcqRel, Ordering::Acquire); }
+        /// THE CHECK at admission, reading `now` only when `unsaved > 0` or writer `held > 0`.
+        pub(super) fn stalled_with(&self, unsaved: u64, now: impl FnOnce() -> u64) -> bool { if !self.live() { return false; } let since = match (unsaved, self.held.load(Ordering::Acquire)) { (0, 0) => return self.stalled.load(Ordering::Acquire), (0, h) => h, (u, 0) => u, (u, h) => u.min(h) }; if self.stalled.load(Ordering::Acquire) { return true; } let from = since.max(self.committed.load(Ordering::Acquire)); if now().saturating_sub(from) > self.limit.load(Ordering::Acquire) && !self.stalled.swap(true, Ordering::AcqRel) { crate::pipeline::warn("BUSBAR-2060: no money batch has committed for longer than the stall limit while money is unsaved; requests that would create money are refused"); } self.stalled.load(Ordering::Acquire) }
+        /// THE CHECK at admission, reading the wall clock only when unsaved or writer-held money exists.
+        pub(super) fn is_stalled(&self) -> bool { self.stalled_with(self.unsaved(), super::now_ms) }
     }
 
     /// THE WRITER took cells unsaved since `since` (ms; 0: none), unless an older stamp stands.
@@ -463,23 +467,9 @@ impl Latch {
         }
     }
 
-    /// THE CHECK at admission, with the request path's oldest unsaved stamp `unsaved` (0: none): whether stalled.
+    #[cfg(test)]
     pub(super) fn stalled(&self, unsaved: u64, now: u64) -> bool {
-        if !self.live() {
-            return false;
-        }
-        let held = self.held.load(Ordering::Acquire);
-        let since = [unsaved, held].into_iter().filter(|at| *at != 0).min();
-        let from = since.map(|since| since.max(self.committed.load(Ordering::Acquire)));
-        let over =
-            from.is_some_and(|from| now.saturating_sub(from) > self.limit.load(Ordering::Acquire));
-        if over && !self.stalled.swap(true, Ordering::AcqRel) {
-            crate::pipeline::warn(
-                "BUSBAR-2060: no money batch has committed for longer than the stall limit while money is unsaved; \
-                 requests that would create money are refused",
-            );
-        }
-        self.stalled.load(Ordering::Acquire)
+        self.stalled_with(unsaved, || now)
     }
 }
 

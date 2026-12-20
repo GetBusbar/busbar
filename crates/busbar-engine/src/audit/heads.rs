@@ -14,7 +14,7 @@
 //! tip) or `‖ S ‖ seq (BE)` (a sample): `BBAHTIP1 ‖ head ‖ last sample seq ‖ its wall ‖ samples` and `BBAHSMP1 ‖ head`,
 //! a head being seq ‖ wall (LE) and the hash, signature and key id as (0 | 1 ‖ length byte ‖ text).
 
-use super::body::{self, hex, Reader};
+use super::body::{self, Reader};
 use crate::journal::{Class, Frame, Journal, Row};
 use crate::store::{partition, CoreStore};
 
@@ -29,32 +29,38 @@ const WIDTHS: [usize; 3] = [64, 128, 16];
 /// Backfilled rows per commit.
 const BACKFILL_CHUNK: usize = 256;
 
-/// One retained head (rc1's `SignedHead`): the line's chain seq, its fingerprint, its signature and key (a link line
-/// has none) and the wall clock it carried, in seconds.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Anchor {
-    pub(super) seq: u64,
-    pub(super) hash: String,
-    pub(super) signature: Option<String>,
-    pub(super) key_id: Option<String>,
-    pub(super) wall: u64,
+impl_one! {
+    /// Compact typed head metadata carried alongside a pending journal frame (zero allocation).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) struct Head { pub(super) node: u64, pub(super) seq: u64, pub(super) hash: [u8; 32], pub(super) wall: u64 }
+    /// An anchor's fingerprint: kept as raw 32 bytes until row encoding or presentation (`Text` for legacy `audit.v7` frames or non-32-byte-hex rows).
+    #[derive(Clone, Debug)]
+    pub(super) enum Hash { Digest([u8; 32]), Text(String) }
+    fn hex32(bytes: &[u8; 32]) -> [u8; 64] { const D: &[u8; 16] = b"0123456789abcdef"; let mut out = [0u8; 64]; for (dst, &b) in out.as_chunks_mut::<2>().0.iter_mut().zip(bytes) { dst[0] = D[usize::from(b >> 4)]; dst[1] = D[usize::from(b & 0xf)]; } out }
+    fn parse_hex32(bytes: &[u8]) -> Option<[u8; 32]> { if bytes.len() != 64 { return None; } let nib = |b: u8| match b { b'0'..=b'9' => Some(b - b'0'), b'a'..=b'f' => Some(b - b'a' + 10), _ => None }; let mut out = [0u8; 32]; for (slot, pair) in out.iter_mut().zip(bytes.as_chunks::<2>().0) { *slot = (nib(pair[0])? << 4) | nib(pair[1])?; } Some(out) }
+    /// One retained head (rc1's `SignedHead`): the line's chain seq, its fingerprint, its signature and key (a link line has none) and the wall clock it carried, in seconds.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(super) struct Anchor { pub(super) seq: u64, pub(super) hash: Hash, pub(super) signature: Option<String>, pub(super) key_id: Option<String>, pub(super) wall: u64 }
+    /// A node's retained tip and its sample series' bookkeeping.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(super) struct Checkpoint { pub(super) tip: Anchor, pub(super) last_sample_seq: u64, pub(super) last_sample_wall: u64, pub(super) samples: u64 }
+    /// The current checkpoint and its stored bytes (the next commit's condition).
+    #[derive(Clone, Debug)]
+    pub(super) struct Current { checkpoint: Checkpoint, raw: Vec<u8> }
 }
 
-/// A node's retained tip and its sample series' bookkeeping.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Checkpoint {
-    pub(super) tip: Anchor,
-    pub(super) last_sample_seq: u64,
-    pub(super) last_sample_wall: u64,
-    pub(super) samples: u64,
+impl Hash {
+    impl_one! {
+        fn len(&self) -> usize { match self { Self::Digest(_) => 64, Self::Text(s) => s.len() } }
+        fn is_empty(&self) -> bool { matches!(self, Self::Text(s) if s.is_empty()) }
+    }
 }
 
-/// The current checkpoint and its stored bytes (the next commit's condition).
-#[derive(Clone, Debug)]
-pub(super) struct Current {
-    checkpoint: Checkpoint,
-    raw: Vec<u8>,
+impl PartialEq for Hash {
+    impl_one! { fn eq(&self, other: &Self) -> bool { match (self, other) { (Self::Digest(a), Self::Digest(b)) => a == b, (Self::Text(a), Self::Text(b)) => a == b, (Self::Digest(d), Self::Text(t)) | (Self::Text(t), Self::Digest(d)) => t.as_bytes() == hex32(d).as_slice() } } }
 }
+
+impl Eq for Hash {}
 
 /// The head a journaled audit body carries, with the node whose chain it is (rc1's `head_from_journal_body`): a unit
 /// line under any of rc1's three line recipes, or the notary certificate. `None` for any other body, or a head too
@@ -66,14 +72,16 @@ pub(super) fn head_of(bytes: &[u8]) -> Option<(u64, Anchor)> {
     let seq = r.num()?;
     let (anchor, node) = if tag == body::CERT_TAG {
         r.bytes()?;
-        let hash = hex(&r.bytes32()?);
+        let hash = Hash::Digest(r.bytes32()?);
         let wall = r.num()? / 1000;
         (anchor(seq, hash, None, None, wall), r.num()?)
     } else {
         let (hash, signature, key_id) = match (tag, recipe) {
             ("audit.v7", "busbar.audit.digest.v7") => {
                 r.text()?;
-                let hash = r.text()?.to_owned();
+                let text = r.text()?;
+                let hash = parse_hex32(text.as_bytes())
+                    .map_or_else(|| Hash::Text(text.to_owned()), Hash::Digest);
                 (
                     hash,
                     r.opt_text()?.map(str::to_owned),
@@ -83,7 +91,7 @@ pub(super) fn head_of(bytes: &[u8]) -> Option<(u64, Anchor)> {
             (body::LINK_TAG, "busbar.audit.link.v1")
             | ("audit.billing_line.v1", "busbar.audit.billing_link.v1") => {
                 r.bytes32()?;
-                let hash = hex(&r.bytes32()?);
+                let hash = Hash::Digest(r.bytes32()?);
                 r.num()?;
                 (hash, None, None)
             }
@@ -116,20 +124,8 @@ pub(super) fn head_of(bytes: &[u8]) -> Option<(u64, Anchor)> {
     (anchor.seq != 0 && fits).then_some((node, anchor))
 }
 
-fn anchor(
-    seq: u64,
-    hash: String,
-    signature: Option<String>,
-    key_id: Option<String>,
-    wall: u64,
-) -> Anchor {
-    Anchor {
-        seq,
-        hash,
-        signature,
-        key_id,
-        wall,
-    }
+impl_one! {
+    fn anchor(seq: u64, hash: Hash, signature: Option<String>, key_id: Option<String>, wall: u64) -> Anchor { Anchor { seq, hash, signature, key_id, wall } }
 }
 
 /// The head-history sampler over a node's journaled heads, in journal order.
@@ -142,58 +138,14 @@ pub(super) struct Fold {
 }
 
 impl Fold {
-    pub(super) fn new(current: Option<&Current>) -> Self {
-        Self {
-            current: current.map(|current| current.checkpoint.clone()),
-            samples: Vec::new(),
-            moved: false,
-        }
-    }
-
-    /// Folds one head: one at or below the tip anchors nothing; a later one is the tip, and a sample when an hour
-    /// passed since the last.
-    pub(super) fn record(&mut self, head: Anchor) {
-        let sampled = match &mut self.current {
-            None => {
-                self.current = Some(Checkpoint {
-                    last_sample_seq: head.seq,
-                    last_sample_wall: head.wall,
-                    samples: 1,
-                    tip: head.clone(),
-                });
-                true
-            }
-            Some(checkpoint) if head.seq > checkpoint.tip.seq => {
-                let due = head.wall.saturating_sub(checkpoint.last_sample_wall) >= SAMPLE_SECONDS;
-                if due {
-                    checkpoint.last_sample_seq = head.seq;
-                    checkpoint.last_sample_wall = head.wall;
-                    checkpoint.samples = checkpoint.samples.saturating_add(1);
-                }
-                checkpoint.tip = head.clone();
-                due
-            }
-            Some(_) => return,
-        };
-        if sampled {
-            self.samples.push(head);
-        }
-        self.moved = true;
-    }
-
-    /// Folds the heads of node `node`'s `frames`.
-    pub(super) fn frames<'a>(
-        &mut self,
-        node: u64,
-        frames: impl IntoIterator<Item = (Class, &'a [u8])>,
-    ) {
-        for (class, bytes) in frames {
-            if class == Class::Transaction {
-                if let Some((_, head)) = head_of(bytes).filter(|(of, _)| *of == node) {
-                    self.record(head);
-                }
-            }
-        }
+    impl_one! {
+        pub(super) fn new(current: Option<&Current>) -> Self { Self { current: current.map(|c| c.checkpoint.clone()), samples: Vec::new(), moved: false } }
+        /// Folds one head: one at or below the tip anchors nothing; a later one is the tip, and a sample when an hour passed since the last.
+        pub(super) fn record(&mut self, head: Anchor) { match &mut self.current { None => { self.samples.push(head.clone()); self.current = Some(Checkpoint { last_sample_seq: head.seq, last_sample_wall: head.wall, samples: 1, tip: head }); } Some(c) if head.seq > c.tip.seq => { if head.wall.saturating_sub(c.last_sample_wall) >= SAMPLE_SECONDS { (c.last_sample_seq, c.last_sample_wall, c.samples) = (head.seq, head.wall, c.samples.saturating_add(1)); self.samples.push(head.clone()); } c.tip = head; } Some(_) => return } self.moved = true; }
+        /// Folds one typed head for `node` directly (no frame decoding or hex allocation).
+        pub(super) fn record_head(&mut self, node: u64, head: Head) { if head.node == node && head.seq != 0 { self.record(anchor(head.seq, Hash::Digest(head.hash), None, None, head.wall)); } }
+        /// Folds the heads of node `node`'s `frames`.
+        pub(super) fn frames<'a>(&mut self, node: u64, frames: impl IntoIterator<Item = (Class, &'a [u8])>) { for (class, bytes) in frames { if class == Class::Transaction { if let Some((_, head)) = head_of(bytes).filter(|(of, _)| *of == node) { self.record(head); } } } }
     }
 
     /// What the folded heads commit beside their frames, replacing `previous` exactly: `None` when they carried
@@ -229,49 +181,10 @@ impl Fold {
 impl_one! {
     fn namespace(node: u64) -> [u8; 16] { partition(&NAMESPACE, &[&node.to_be_bytes()]) }
     fn sample_key(node: u64, seq: u64) -> Vec<u8> { let mut key = key(node, b'S'); key.extend_from_slice(&seq.to_be_bytes()); key }
-    pub(super) fn encode_sample(head: &Anchor) -> Option<Vec<u8>> { let mut out = SAMPLE_MAGIC.to_vec(); put_head(&mut out, head)?; Some(out) }
-}
-
-fn key(node: u64, tag: u8) -> Vec<u8> {
-    let mut key = Vec::with_capacity(SCHEMA.len() + 17);
-    key.extend_from_slice(SCHEMA.as_bytes());
-    key.extend_from_slice(&node.to_be_bytes());
-    key.push(tag);
-    key
-}
-
-fn put_head(out: &mut Vec<u8>, head: &Anchor) -> Option<()> {
-    out.extend_from_slice(&head.seq.to_le_bytes());
-    out.extend_from_slice(&head.wall.to_le_bytes());
-    let texts = [
-        Some(&head.hash),
-        head.signature.as_ref(),
-        head.key_id.as_ref(),
-    ];
-    for (text, most) in texts.into_iter().zip(WIDTHS) {
-        match text {
-            None => out.push(0),
-            Some(text) if !text.is_empty() && text.len() <= most => {
-                out.extend_from_slice(&[1, u8::try_from(text.len()).ok()?]);
-                out.extend_from_slice(text.as_bytes());
-            }
-            Some(_) => return None,
-        }
-    }
-    Some(())
-}
-
-pub(super) fn encode_checkpoint(checkpoint: &Checkpoint) -> Option<Vec<u8>> {
-    let mut out = TIP_MAGIC.to_vec();
-    put_head(&mut out, &checkpoint.tip)?;
-    for n in [
-        checkpoint.last_sample_seq,
-        checkpoint.last_sample_wall,
-        checkpoint.samples,
-    ] {
-        out.extend_from_slice(&n.to_le_bytes());
-    }
-    Some(out)
+    fn key(node: u64, tag: u8) -> Vec<u8> { let mut key = Vec::with_capacity(SCHEMA.len() + 17); key.extend_from_slice(SCHEMA.as_bytes()); key.extend_from_slice(&node.to_be_bytes()); key.push(tag); key }
+    pub(super) fn encode_sample(head: &Anchor) -> Option<Vec<u8>> { let mut out = Vec::with_capacity(92); out.extend_from_slice(SAMPLE_MAGIC); put_head(&mut out, head)?; Some(out) }
+    pub(super) fn encode_checkpoint(checkpoint: &Checkpoint) -> Option<Vec<u8>> { let mut out = Vec::with_capacity(116); out.extend_from_slice(TIP_MAGIC); put_head(&mut out, &checkpoint.tip)?; for n in [checkpoint.last_sample_seq, checkpoint.last_sample_wall, checkpoint.samples] { out.extend_from_slice(&n.to_le_bytes()); } Some(out) }
+    fn put_head(out: &mut Vec<u8>, head: &Anchor) -> Option<()> { out.extend_from_slice(&head.seq.to_le_bytes()); out.extend_from_slice(&head.wall.to_le_bytes()); match &head.hash { Hash::Digest(bytes) => { out.extend_from_slice(&[1, 64]); out.extend_from_slice(&hex32(bytes)); } Hash::Text(text) if !text.is_empty() && text.len() <= WIDTHS[0] => { out.extend_from_slice(&[1, u8::try_from(text.len()).ok()?]); out.extend_from_slice(text.as_bytes()); } Hash::Text(_) => return None } for (text, most) in [(head.signature.as_ref(), WIDTHS[1]), (head.key_id.as_ref(), WIDTHS[2])] { match text { None => out.push(0), Some(text) if !text.is_empty() && text.len() <= most => { out.extend_from_slice(&[1, u8::try_from(text.len()).ok()?]); out.extend_from_slice(text.as_bytes()); } Some(_) => return None } } Some(()) }
 }
 
 /// A row's fields, read in order (`None`: short, malformed or too wide).
@@ -281,36 +194,9 @@ impl<'a> Fields<'a> {
     impl_one! {
         fn take(&mut self, n: usize) -> Option<&'a [u8]> { let (head, rest) = self.0.split_at_checked(n)?; self.0 = rest; Some(head) }
         fn num(&mut self) -> Option<u64> { Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?)) }
-    }
-
-    fn text(&mut self, most: usize) -> Option<Option<String>> {
-        match self.take(1)? {
-            [0] => Some(None),
-            [1] => {
-                let len = usize::from(*self.take(1)?.first()?);
-                if len == 0 || len > most {
-                    return None;
-                }
-                Some(Some(std::str::from_utf8(self.take(len)?).ok()?.to_owned()))
-            }
-            _ => None,
-        }
-    }
-
-    fn head(&mut self, magic: &[u8; 8]) -> Option<Anchor> {
-        if self.take(8)? != magic {
-            return None;
-        }
-        let (seq, wall) = (self.num()?, self.num()?);
-        let [hash, signature, key_id] = WIDTHS;
-        let head = anchor(
-            seq,
-            self.text(hash)??,
-            self.text(signature)?,
-            self.text(key_id)?,
-            wall,
-        );
-        (seq != 0).then_some(head)
+        fn text(&mut self, most: usize) -> Option<Option<String>> { match self.take(1)? { [0] => Some(None), [1] => { let len = usize::from(*self.take(1)?.first()?); if len == 0 || len > most { return None; } Some(Some(std::str::from_utf8(self.take(len)?).ok()?.to_owned())) } _ => None } }
+        fn hash(&mut self) -> Option<Hash> { if self.take(1)? != [1] { return None; } let len = usize::from(*self.take(1)?.first()?); if len == 0 || len > WIDTHS[0] { return None; } let raw = self.take(len)?; match parse_hex32(raw) { Some(digest) => Some(Hash::Digest(digest)), None => Some(Hash::Text(std::str::from_utf8(raw).ok()?.to_owned())) } }
+        fn head(&mut self, magic: &[u8; 8]) -> Option<Anchor> { if self.take(8)? != magic { return None; } let (seq, wall) = (self.num()?, self.num()?); let head = anchor(seq, self.hash()?, self.text(WIDTHS[1])?, self.text(WIDTHS[2])?, wall); (seq != 0).then_some(head) }
     }
 }
 

@@ -409,11 +409,21 @@ fn same_plugins(root: &Path, findings: &mut Vec<String>) -> Result<(), String> {
     Ok(())
 }
 
+fn raw_alloc(root: &Path, findings: &mut Vec<String>) -> Result<(), String> {
+    if !root.join("crates/busbar/src/main.rs").is_file()
+        && !root.join("crates/busbar-core/src/main.rs").is_file()
+    {
+        return Ok(());
+    }
+    findings.extend(super::raw_alloc::raw_global_alloc(root)?);
+    Ok(())
+}
+
 /// Every guard runs; one that cannot run is a finding too, so no guard hides another's findings.
 pub(crate) fn corev3_arch(root: &Path) -> Outcome {
     type Guard = fn(&Path, &mut Vec<String>) -> Result<(), String>;
     let mut findings = Vec::new();
-    let guards: [Guard; 4] = [budget, sources, same_plugins, abi_untouched];
+    let guards: [Guard; 5] = [budget, sources, same_plugins, abi_untouched, raw_alloc];
     for guard in guards {
         if let Err(error) = guard(root, &mut findings) {
             findings.push(format!("corev3-arch: {error}"));

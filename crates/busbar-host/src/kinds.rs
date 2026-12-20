@@ -16,11 +16,14 @@ use busbar_plugin_sdk::export::{self as x, Proxy as ExportProxy};
 use busbar_plugin_sdk::ffi::{KindCode, Status};
 use busbar_plugin_sdk::hook::{self as h, Proxy as HookProxy};
 use busbar_plugin_sdk::host_side::{
-    answer::OwnedAnswer,
+    answer::{DeferredAnswer, OwnedAnswer},
     codec::{
         auth::{self as acodec, auth_req, decode_verify_ok, VerifyRead},
         export as xcodec, hook as hcodec, secret as scodec,
-        transport::{decode, decode_declares, Call, TransportOut},
+        transport::{
+            decode_batch, decode_declares, decode_unwalked_batch, Call, DecodeUnwalkedErr,
+            TransportOut,
+        },
     },
     driver::Instance,
     needs::Needs,
@@ -329,6 +332,15 @@ impl<'a> Conn<'a> {
     }
 }
 
+/// Largest `HostOut` class kept across idle awaits on a live `Session` (4 KiB, class 0); larger blocks release back to `BufQueues`.
+const SESSION_BUF_KEEP: usize = 4 * 1024;
+
+impl_one! {
+    fn ensure_buf(buf: &mut HostOut) { if !buf.is_held() { *buf = BufQueues::global().acquire(OUT_MAX); } }
+    fn trim_buf(buf: &mut HostOut) { if buf.capacity() > SESSION_BUF_KEEP { *buf = HostOut::default(); } }
+    fn finish_call<E: std::fmt::Debug>(res: Result<DeferredAnswer<'_>, E>, who: (&str, &Instance), call: Call<'_>, wire: &mut Wire, out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let answer = res.map_err(|e| format!("{}: {e:?}", who.0))?; absorb(who, answer, call, wire, out, on) }
+}
+
 impl Session {
     /// `begin` for the connection `conn` describes. The bytes the session writes are appended to `out`.
     pub fn begin(
@@ -346,12 +358,24 @@ impl Session {
         }
         let (handle, answer) = transport
             .proxy
-            .begin(&mut buf, &conn)
+            .begin_deferred(&mut buf, &conn)
             .map_err(|e| format!("begin: {e:?}"))?;
         let Some(handle) = handle else {
-            return Err(format!("begin answered status {}", answer.status.0));
+            let code = match answer {
+                DeferredAnswer::Walked(a) => a.status.0,
+                DeferredAnswer::Unwalked(_) => Status::OK.0,
+            };
+            return Err(format!("begin answered status {code}"));
         };
-        let flow = absorb(answer.records(), Call::Begin, &mut wire, out, on)?;
+        let flow = absorb(
+            ("begin", transport.proxy.instance().as_ref()),
+            answer,
+            Call::Begin,
+            &mut wire,
+            out,
+            on,
+        )?;
+        trim_buf(&mut buf);
         let multiplex = flow.multiplex;
         Ok((
             Self {
@@ -368,152 +392,89 @@ impl Session {
         /// Whether the session declared `S_MULTIPLEX` (carries multiplexed byte streams).
         #[must_use]
         pub fn multiplex(&self) -> bool { self.multiplex }
-    }
-
-    /// Hands the session the bytes read so far that it has not taken (empty = the peer closed).
-    pub fn ingest(
-        &mut self,
-        bytes: &[u8],
-        out: &mut Vec<u8>,
-        on: &mut dyn FnMut(Event<'_>),
-    ) -> Result<Flow, String> {
-        let input = u32::try_from(bytes.len()).map_err(|_| "input over 4 GiB".to_owned())?;
-        let answer = self
-            .handle
-            .ingest(&mut self.buf, bytes)
-            .map_err(|e| format!("ingest: {e:?}"))?;
-        check_ok("ingest", answer.status)?;
-        let flow = absorb(
-            answer.records(),
-            Call::Ingest { input },
-            &mut self.wire,
-            out,
-            on,
-        )?;
-        self.multiplex |= flow.multiplex;
-        Ok(flow)
-    }
-
-    /// Releases HTTP/2 flow-control credit (`E_CONSUMED`) on a multiplexed session.
-    pub fn consumed(&mut self, stream: u64, credit: u64, out: &mut Vec<u8>) {
-        if !self.multiplex || credit == 0 {
-            return;
-        }
-        if let Ok(a) = self
-            .handle
-            .emit(&mut self.buf, stream, t::E_CONSUMED, 0, credit, &[])
-        {
-            if a.status == Status::OK {
-                let c = Call::Emit {
-                    piece: t::E_CONSUMED,
-                    stream,
-                    head: &[],
-                };
-                let _ = absorb(a.records(), c, &mut self.wire, out, &mut |_| {});
-            }
-        }
-    }
-
-    /// The WAKE_AT time passed: the session's `timer` (its answer is as `ingest`'s: parts, events, CLOSE).
-    pub fn timer(
-        &mut self,
-        out: &mut Vec<u8>,
-        on: &mut dyn FnMut(Event<'_>),
-    ) -> Result<Flow, String> {
-        let answer = self
-            .handle
-            .timer(&mut self.buf)
-            .map_err(|e| format!("timer: {e:?}"))?;
-        check_ok("timer", answer.status)?;
-        absorb(answer.records(), Call::Timer, &mut self.wire, out, on)
-    }
-
-    /// Sends `pieces` (a set of E_HEAD, E_BODY, E_TRAILERS, E_END, in that order, one entry of `parts` each) on
-    /// `stream` (0 with E_HEAD dials a new stream on a client session: [`Event::Opened`] names it). `arg` is
-    /// E_BODY's MSG_* flags, else E_HEAD's SH_* flags.
-    pub fn emit(
-        &mut self,
-        stream: u64,
-        pieces: u32,
-        arg: u32,
-        parts: &[&[u8]],
-        out: &mut Vec<u8>,
-        on: &mut dyn FnMut(Event<'_>),
-    ) -> Result<Flow, String> {
-        let mut views = [Bytes::EMPTY; 4];
-        for (view, part) in views.iter_mut().zip(parts) {
-            *view = Bytes::new(part);
-        }
-        let views = views.get(..parts.len().min(4)).unwrap_or_default();
-        let head: &[u8] = if pieces & t::E_HEAD != 0 {
-            parts.first().copied().unwrap_or_default()
-        } else {
-            &[]
-        };
-        let body = if pieces & t::E_BODY != 0 {
-            parts
-                .get(usize::from(pieces & t::E_HEAD != 0))
-                .map_or(0, |b| b.len())
-        } else {
-            0
-        };
-        self.wire
-            .asked(stream, pieces, u64::try_from(body).unwrap_or(u64::MAX), &[]);
-        let answer = self
-            .handle
-            .emit(&mut self.buf, stream, pieces, arg, 0, views)
-            .map_err(|e| format!("emit: {e:?}"))?;
-        check_ok("emit", answer.status)?;
-        let call = Call::Emit {
-            piece: pieces,
-            stream,
-            head,
-        };
-        absorb(answer.records(), call, &mut self.wire, out, on)
+        /// Releases the session's held FFI output buffer back to `BufQueues` while idle.
+        pub fn release_buf(&mut self) { self.buf = HostOut::default(); }
+        /// Hands the session the bytes read so far that it has not taken (empty = the peer closed).
+        pub fn ingest(&mut self, bytes: &[u8], out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let input = u32::try_from(bytes.len()).map_err(|_| "input over 4 GiB".to_owned())?; ensure_buf(&mut self.buf); let res = finish_call(self.handle.ingest_deferred(&mut self.buf, bytes), ("ingest", self.handle.instance().as_ref()), Call::Ingest { input }, &mut self.wire, out, on); trim_buf(&mut self.buf); let flow = res?; self.multiplex |= flow.multiplex; Ok(flow) }
+        /// Releases HTTP/2 flow-control credit (`E_CONSUMED`) on a multiplexed session.
+        pub fn consumed(&mut self, stream: u64, credit: u64, out: &mut Vec<u8>) { if self.multiplex && credit > 0 { ensure_buf(&mut self.buf); let _ = finish_call(self.handle.emit_deferred(&mut self.buf, stream, t::E_CONSUMED, 0, credit, &[]), ("emit", self.handle.instance().as_ref()), Call::Emit { piece: t::E_CONSUMED, stream, head: &[] }, &mut self.wire, out, &mut |_| {}); trim_buf(&mut self.buf); } }
+        /// The WAKE_AT time passed: the session's `timer` (its answer is as `ingest`'s: parts, events, CLOSE).
+        pub fn timer(&mut self, out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { ensure_buf(&mut self.buf); let res = finish_call(self.handle.timer_deferred(&mut self.buf), ("timer", self.handle.instance().as_ref()), Call::Timer, &mut self.wire, out, on); trim_buf(&mut self.buf); res }
+        /// Sends `pieces` (a set of E_HEAD, E_BODY, E_TRAILERS, E_END, in that order, one entry of `parts` each) on
+        /// `stream` (0 with E_HEAD dials a new stream on a client session: [`Event::Opened`] names it). `arg` is
+        /// E_BODY's MSG_* flags, else E_HEAD's SH_* flags.
+        pub fn emit(&mut self, stream: u64, pieces: u32, arg: u32, parts: &[&[u8]], out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let mut views = [Bytes::EMPTY; 4]; for (view, part) in views.iter_mut().zip(parts) { *view = Bytes::new(part); } let views = views.get(..parts.len().min(4)).unwrap_or_default(); let head: &[u8] = if pieces & t::E_HEAD != 0 { parts.first().copied().unwrap_or_default() } else { &[] }; let body = if pieces & t::E_BODY != 0 { parts.get(usize::from(pieces & t::E_HEAD != 0)).map_or(0, |b| b.len()) } else { 0 }; self.wire.asked(stream, pieces, u64::try_from(body).unwrap_or(u64::MAX), &[]); ensure_buf(&mut self.buf); let res = finish_call(self.handle.emit_deferred(&mut self.buf, stream, pieces, arg, 0, views), ("emit", self.handle.instance().as_ref()), Call::Emit { piece: pieces, stream, head }, &mut self.wire, out, on); trim_buf(&mut self.buf); res }
     }
 }
 
-/// Reads one answer (checked whole by the SDK's decoder and the session's `Wire` first): the bytes to write go to
+thread_local! {
+    static NEXT_BODY_HAS_END: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+impl_one! {
+    struct ResetBodyEnd(bool);
+    impl Drop for ResetBodyEnd { fn drop(&mut self) { NEXT_BODY_HAS_END.with(|c| c.set(self.0)); } }
+    pub(crate) fn wipe_bytes(s: &mut [u8]) { s.fill(0); zeroize::optimization_barrier(&*s); }
+    pub(crate) fn clear_wiped(v: &mut Vec<u8>) { wipe_bytes(v); v.clear(); }
+    pub(crate) fn append_wiped(v: &mut Vec<u8>, src: &[u8]) { if src.len() > v.capacity() - v.len() { let mut next = Vec::with_capacity(v.len().saturating_add(src.len()).max(v.capacity().saturating_mul(2))); next.extend_from_slice(v); wipe_bytes(v); *v = next; } v.extend_from_slice(src); }
+    /// Inside an `Event::Body` callback from [`Session::ingest`], true when the immediately following
+    /// item in the validated [`busbar_plugin_sdk::host_side::codec::transport::TransportBatch`] is
+    /// `Event::End` for the same stream.
+    #[must_use]
+    pub fn body_followed_by_end() -> bool { NEXT_BODY_HAS_END.with(std::cell::Cell::get) }
+    fn decode_deferred<'o>((op, inst): (&str, &Instance), answer: DeferredAnswer<'o>, call: Call<'_>, wire: &mut Wire) -> Result<busbar_plugin_sdk::host_side::codec::transport::TransportBatch<'o>, String> { match answer { DeferredAnswer::Walked(ans) => { check_ok(op, ans.status)?; decode_batch(ans.records(), call, wire).map_err(|bad| format!("the transport's answer is refused: {bad:?}")) } DeferredAnswer::Unwalked(unwalked) => decode_unwalked_batch(unwalked, call, wire).map_err(|err| match err { DecodeUnwalkedErr::Envelope(r) => format!("{op}: {:?}", inst.charge(r)), DecodeUnwalkedErr::Transport(b) => format!("the transport's answer is refused: {b:?}"), }), } }
+}
+
+/// Reads one deferred answer in a single pass via `decode_unwalked_batch`: the bytes to write go to
 /// `out`, the stream events to `on`.
 fn absorb(
-    recs: Records<'_>,
+    who: (&str, &Instance),
+    answer: DeferredAnswer<'_>,
     call: Call<'_>,
     wire: &mut Wire,
     out: &mut Vec<u8>,
     on: &mut dyn FnMut(Event<'_>),
 ) -> Result<Flow, String> {
+    let mut batch = decode_deferred(who, answer, call, wire)?;
     let mut flow = Flow::default();
-    decode(recs, call, wire, &mut |item: TransportOut<'_>| match item {
-        TransportOut::Session { multiplex, .. } => flow.multiplex = multiplex,
-        TransportOut::WirePart { bytes, .. } => out.extend_from_slice(bytes),
-        TransportOut::WireEnd { how, .. } => flow.close |= how == t::END_SHUTDOWN,
-        TransportOut::Close { .. } => flow.close = true,
-        TransportOut::NoNewStreams => flow.no_new = true,
-        TransportOut::WakeAt(at) => flow.wake = Some(at),
-        TransportOut::Taken(n) => flow.taken = usize::try_from(n).unwrap_or(usize::MAX),
-        TransportOut::StreamHead {
-            stream,
-            end_stream: end,
-            head,
-        } => on(Event::Head { stream, end, head }),
-        TransportOut::StreamBody {
-            stream,
-            flags,
-            bytes,
-        } => on(Event::Body {
-            stream,
-            flags,
-            bytes,
-        }),
-        TransportOut::StreamTrailers { stream, pairs } => on(Event::Trailers { stream, pairs }),
-        TransportOut::StreamEnd(stream) => on(Event::End(stream)),
-        TransportOut::StreamReset { stream, .. } => on(Event::Reset(stream)),
-        TransportOut::StreamOpened(stream) => on(Event::Opened(stream)),
-        TransportOut::Upgrade { protocol } => on(Event::Upgrade(protocol)),
-        TransportOut::Leftover(bytes) => on(Event::Leftover(bytes)),
-        _ => {}
-    })
-    .map_err(|bad| format!("the transport's answer is refused: {bad:?}"))?;
+    while let Some(item) = batch.next() {
+        match item {
+            TransportOut::Session { multiplex, .. } => flow.multiplex = multiplex,
+            TransportOut::WirePart { bytes, .. } => append_wiped(out, bytes),
+            TransportOut::WireEnd { how, .. } => flow.close |= how == t::END_SHUTDOWN,
+            TransportOut::Close { .. } => flow.close = true,
+            TransportOut::NoNewStreams => flow.no_new = true,
+            TransportOut::WakeAt(at) => flow.wake = Some(at),
+            TransportOut::Taken(n) => flow.taken = usize::try_from(n).unwrap_or(usize::MAX),
+            TransportOut::StreamHead {
+                stream,
+                end_stream: end,
+                head,
+            } => on(Event::Head { stream, end, head }),
+            TransportOut::StreamBody {
+                stream,
+                flags,
+                bytes,
+            } => {
+                let next_end = flags == 0
+                    && !bytes.is_empty()
+                    && matches!(batch.peek(), Some(TransportOut::StreamEnd(s)) if *s == stream);
+                let _reset = ResetBodyEnd(NEXT_BODY_HAS_END.with(|c| c.replace(next_end)));
+                on(Event::Body {
+                    stream,
+                    flags,
+                    bytes,
+                });
+            }
+            TransportOut::StreamTrailers { stream, pairs } => on(Event::Trailers { stream, pairs }),
+            TransportOut::StreamEnd(stream) => on(Event::End(stream)),
+            TransportOut::StreamReset { stream, .. } => on(Event::Reset(stream)),
+            TransportOut::StreamOpened(stream) => on(Event::Opened(stream)),
+            TransportOut::Upgrade { protocol } => on(Event::Upgrade(protocol)),
+            TransportOut::Leftover(bytes) => on(Event::Leftover(bytes)),
+            _ => {}
+        }
+    }
     Ok(flow)
 }
 
@@ -1210,7 +1171,9 @@ impl Secret {
         let resolves_offline = scodec::decode_resolves_offline(Records::new(&items))
             .map_err(|e| fail(&format!("invalid D_RESOLVES_OFFLINE: {e:?}")))?;
         if resolves_offline && !image.bundled {
-            return Err(fail("describe.resolves_offline: only compiled-in secret images may declare D_RESOLVES_OFFLINE"));
+            return Err(fail(
+                "describe.resolves_offline: only compiled-in secret images may declare D_RESOLVES_OFFLINE",
+            ));
         }
         let mut ref_schema: Option<Box<str>> = None;
         for rec in Records::new(&items) {
@@ -1719,6 +1682,25 @@ mod tests {
             .expect("fits");
         let (method, target) = method_and_target(Records::new(head.as_bytes()));
         assert_eq!((method, target), ("GET", "/healthz?x=1"));
+    }
+
+    #[test]
+    fn session_trim_buf_releases_oversized_host_out_and_reacquires_class0() {
+        let mut buf = BufQueues::global().acquire(OUT_MAX);
+        assert_eq!(buf.capacity(), SESSION_BUF_KEEP);
+        trim_buf(&mut buf);
+        assert!(buf.is_held(), "class-0 HostOut stays held across calls");
+        let big = vec![0xABu8; SESSION_BUF_KEEP * 2];
+        buf.put_bytes(&big).expect("HostOut grows to next class");
+        assert!(buf.capacity() > SESSION_BUF_KEEP);
+        trim_buf(&mut buf);
+        assert!(
+            !buf.is_held() && buf.capacity() == 0,
+            "oversized HostOut must release back to BufQueues when idle"
+        );
+        ensure_buf(&mut buf);
+        assert!(buf.is_held());
+        assert_eq!(buf.capacity(), SESSION_BUF_KEEP);
     }
 }
 

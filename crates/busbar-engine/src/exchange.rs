@@ -12,12 +12,12 @@
 //! status, delivery and the usage the plane's LEDGER rows state.
 
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use busbar_host::carriers::{DialError, Msg, Request, Respond, UpEvent, Upstream};
-use busbar_host::kinds::{method_and_target, Event, Plane};
+use busbar_host::kinds::{body_followed_by_end, Event, Plane};
 use busbar_plugin_sdk::fail::{failed, refused};
 use busbar_plugin_sdk::ffi::Status;
 use busbar_plugin_sdk::host_side::codec::plane::answer::{decode_answer, Call, Silent};
@@ -202,7 +202,9 @@ pub(crate) async fn run<R: Respond>(
         }
         if client.error.is_none() {
             client.record_flush();
-            let _ = client.flush().await;
+            if client.out.has_pending() {
+                let _ = client.flush().await;
+            }
         }
     }
     let failed = served.err().or(client.error.take());
@@ -525,37 +527,35 @@ async fn exchange<'m, R: Respond>(
     handoff: (&mut Option<crate::audit::Hold<'m>>, &mut bool, Instant),
 ) -> Result<(), String> {
     let (hold_slot, handed_off, since) = handoff;
-    let head = Records::new(&request.head);
-    let (method, target) = method_and_target(head);
-    let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    let mut headers = Vec::with_capacity(12);
-    // A verified identity's STRIP fields never reach the plane (nor, through it, the upstream).
     let strips: &[String] = match meter.principal {
         Some(crate::authn::Principal::Identity { facts, .. }) => facts.strips.as_slice(),
         _ => &[],
     };
-    for rec in head.flatten().filter(|rec| rec.tag == g::PAIR) {
-        if let Ok((name, value)) = rec.pair() {
-            let stripped = strips.iter().any(|s| s.eq_ignore_ascii_case(name));
-            if !stripped
-                && serving.snapshot.lends(name)
-                && !is_withheld(name, &serving.snapshot.caller_carriers)
-            {
-                headers.push(Pair {
-                    name: Str::new(name),
-                    value: Bytes::new(value),
-                });
-            }
-        }
-    }
+    let mut inline_hdrs = [Pair {
+        name: Str::EMPTY,
+        value: Bytes::EMPTY,
+    }; 8];
+    let mut spill_hdrs = Vec::new();
+    let (method, target, inline_len) = extract_req_head(
+        &request.head,
+        strips,
+        &serving.snapshot,
+        &mut inline_hdrs,
+        &mut spill_hdrs,
+    );
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let headers_slice = if spill_hdrs.is_empty() {
+        &inline_hdrs[..inline_len]
+    } else {
+        &spill_hdrs[..]
+    };
     // Authenticate (step 4) ran in the pipeline on the head; the plane is told the caller class of the route that
     // admitted the request (a holder where the describe states none) and the verified ID_SUBJECT record when present.
-    let identity_buf = subject.filter(|s| !s.is_empty()).map(|sub| {
-        let mut buf = Reply::new();
-        let _ = buf.put_text(g::ID_SUBJECT, sub);
-        buf
-    });
-    let identity_bytes = identity_buf.as_ref().map_or(&[][..], Reply::as_bytes);
+    let mut id_stack = [0u8; 96];
+    let (id_len, id_reply) = encode_identity_subject(subject, &mut id_stack);
+    let identity_bytes = id_reply
+        .as_ref()
+        .map_or(&id_stack[..id_len], Reply::as_bytes);
     let req = PlaneReq {
         route: route.id,
         flags: p::RQ_PROJECT * u32::from(serving.has_project_hooks),
@@ -568,7 +568,7 @@ async fn exchange<'m, R: Respond>(
         method: Str::new(method),
         path: Str::new(path),
         query: Str::new(query),
-        headers: Slice::new(&headers),
+        headers: Slice::new(headers_slice),
         identity: Bytes::new(identity_bytes),
         request_id: id,
         carrier: meter.line.map_or(0, |l| l.carrier),
@@ -1315,16 +1315,22 @@ async fn run_forward<'m, R: Respond>(
         .as_deref()
         .and_then(|upstream| snapshot.members.iter().position(|m| m.upstream == upstream));
     let sighted = crate::trust::sighting(meter.operator, asks.sight, pinned);
-    let name_of = |at: usize| snapshot.members.get(at).map(|m| m.name.clone());
-    let named = match sighted {
+    let name_of = |at: usize| {
+        snapshot
+            .members
+            .get(at)
+            .map(|m| Cow::Borrowed(m.name.as_str()))
+    };
+    let named: Option<Cow<'_, str>> = match sighted {
         Err(()) => None,
         Ok(Some(at)) => name_of(at),
         Ok(None) => asks
             .member
             .take()
+            .map(Cow::Owned)
             .or_else(|| pinned.and_then(name_of))
             .or_else(|| match (&snapshot.members[..], &snapshot.sets[..]) {
-                ([only], []) => Some(only.name.clone()),
+                ([only], []) => Some(Cow::Borrowed(only.name.as_str())),
                 _ => None,
             }),
     };
@@ -1416,7 +1422,9 @@ async fn run_forward<'m, R: Respond>(
                     }
                 }
             }
-            let walk_candidates = walk_candidate_names(serving, walk, &asks.needs);
+            let walk_candidates = (meter.group.is_some() && !refused_key)
+                .then(|| walk_candidate_names(serving, walk, &asks.needs))
+                .flatten();
             let arrived_ms = Some(client.unit.arrived_ms);
             let inst = client.unit.instance.as_str();
             let scope = (
@@ -2306,18 +2314,25 @@ async fn walk_members<R: Respond>(
     );
     let (mut needs, mut any_eligible, mut n) = (initial_needs, false, 0usize);
     let (mut connect, mut denied): (Option<Option<String>>, bool) = (None, false);
-    let (mut current_walk, mut visited_sets, mut rewrote) = (start_walk, Vec::<&str>::new(), false);
+    let (mut current_walk, mut visited_sets, mut visited_len, mut rewrote) =
+        (start_walk, [""; 5], 0usize, false);
     // Fallback sets share the original request's hop cap and wall clock.
     let (max_hops, seconds) = match start_walk {
         Walk::Set(set) => set.failover,
         Walk::Member(_) => (u64::MAX, u64::MAX),
     };
-    let (began, mut hops) = (Instant::now(), 0u64);
-    let left = || Duration::from_secs(seconds).saturating_sub(began.elapsed());
+    let (began, mut hops) = ((seconds != u64::MAX).then(Instant::now), 0u64);
+    let left = || match began {
+        Some(at) => Duration::from_secs(seconds).saturating_sub(at.elapsed()),
+        None => Duration::MAX,
+    };
     for _depth in 0..5usize {
         let (repeatable, strategy, breaker) = match current_walk {
             Walk::Set(set) => {
-                visited_sets.push(set.name.as_str());
+                if let Some(slot) = visited_sets.get_mut(visited_len) {
+                    *slot = set.name.as_str();
+                    visited_len += 1;
+                }
                 (set.repeatable, set.strategy.as_deref(), set.breaker)
             }
             Walk::Member(_) => (serving.snapshot.legacy, None, busbar_config::BREAKER),
@@ -2500,8 +2515,16 @@ async fn walk_members<R: Respond>(
             any_eligible = true;
             n += 1;
             let attempt_no = u32::try_from(n).unwrap_or(u32::MAX);
-            client.unit.member = Some(member.name.clone());
-            client.unit.provider = Some(member.provider.clone());
+            client
+                .unit
+                .member
+                .get_or_insert_with(String::new)
+                .clone_from(&member.name);
+            client
+                .unit
+                .provider
+                .get_or_insert_with(String::new)
+                .clone_from(&member.provider);
             client.unit.attempts = attempt_no;
             // Verify (rc1's `verify_step`): a counterparty of the trust book is dialled only once the operator approved
             // routing to it, but for the operator's own sighting fetch (W_SIGHT), which fetches only what is approved from.
@@ -2551,8 +2574,10 @@ async fn walk_members<R: Respond>(
                 &mut standing,
             );
             let outcome = match start_walk {
-                Walk::Member(_) => attempt.await,
-                Walk::Set(_) => before_head(left(), &answered, attempt).await,
+                Walk::Set(_) if seconds != u64::MAX => {
+                    before_head(left(), &answered, attempt).await
+                }
+                _ => attempt.await,
             };
             client.standing = standing;
             serving.record_lane_latency(
@@ -2649,7 +2674,7 @@ async fn walk_members<R: Respond>(
             Walk::Set(set) => set
                 .fallback
                 .as_deref()
-                .filter(|name| !visited_sets.contains(name))
+                .filter(|name| !visited_sets[..visited_len].contains(name))
                 .and_then(|name| serving.snapshot.sets.iter().find(|s| s.name == name)),
             Walk::Member(_) => None,
         };
@@ -2682,19 +2707,9 @@ async fn walk_members<R: Respond>(
     exhausted((plane, session, buf, client), (status, code, text, None))
 }
 
-/// The word a DISTRUST_* verdict is audited under (rc1's `Unverified::word`).
-fn distrust_word(verdict: u32) -> &'static str {
-    match verdict {
-        p::DISTRUST_UNSIGHTED => "unsighted",
-        p::DISTRUST_QUARANTINED => "quarantined",
-        p::DISTRUST_NOT_APPROVED => "not_approved",
-        p::DISTRUST_CHANGED => "changed",
-        p::DISTRUST_UNKNOWN_ITEM => "unknown_item",
-        _ => "unknown",
-    }
-}
-
 impl_one! {
+    /// The word a DISTRUST_* verdict is audited under (rc1's `Unverified::word`).
+    fn distrust_word(verdict: u32) -> &'static str { match verdict { p::DISTRUST_UNSIGHTED => "unsighted", p::DISTRUST_QUARANTINED => "quarantined", p::DISTRUST_NOT_APPROVED => "not_approved", p::DISTRUST_CHANGED => "changed", p::DISTRUST_UNKNOWN_ITEM => "unknown_item", _ => "unknown", } }
     /// Whether `status` faults the request, not the member: a 4xx but a credential's or a limit's (401, 403, 429), which is
     /// the caller's only on its own credential (`own`), and a timeout (408), which never is.
     fn callers_fault(status: u32, own: bool) -> bool { match status { 401 | 403 | 429 => own, _ => status != 408 && (400..500).contains(&status), } }
@@ -2865,20 +2880,22 @@ async fn exchanges<R: Respond>(
     target.attempt = attempt_no;
     target.flags = flags;
     target.params = Slice::new(&param_pairs);
-    let ups = if member.command.is_some() && (plane.methods() & p::M_CHANNEL != 0) {
-        let answer = Plane::channel(session, buf, &target)?;
-        requests(plane, Call::Channel, &answer, client)?
-    } else {
-        let answer = Plane::upstream(session, buf, &target)?;
-        requests(plane, Call::Upstream, &answer, client)?
+    let (mut fast_ex, mut ch_ctx) = match open_upstream_plan(
+        serving, member, req_body, &minted, session, buf, &target, client,
+    )? {
+        UpstreamPlan::Declined => {
+            return Ok(Tried::fail(
+                502,
+                refused::R_NO_ROUTE,
+                "the plane declined the only member",
+                true,
+            ));
+        }
+        UpstreamPlan::Fast(fast) => (Some(fast), ChanLoop::from_ups(Ups::default())),
+        UpstreamPlan::Slow(ups) => (None, ChanLoop::from_ups(ups)),
     };
-    if ups.declined {
-        let text = "the plane declined the only member";
-        return Ok(Tried::fail(502, refused::R_NO_ROUTE, text, true));
-    }
     let since = Instant::now();
     let tls = member.tls.as_ref();
-    let mut ch_ctx = ChanLoop::from_ups(ups);
     let stop_on_client_end = !client.ended;
     let (mut status, mut dialled) = (0, 0);
     let (mut truncated, mut neutral) = (false, false);
@@ -2897,7 +2914,13 @@ async fn exchanges<R: Respond>(
         if ch_ctx.finished || (stop_on_client_end && client.ended) {
             break;
         }
-        let Some(mut ex) = ch_ctx.extra.pop_front() else {
+        let fast = fast_ex.take();
+        let ex_opt = if fast.is_some() {
+            None
+        } else {
+            ch_ctx.extra.pop_front()
+        };
+        if fast.is_none() && ex_opt.is_none() {
             let Some((att_idx, att)) = ch_ctx
                 .attachments
                 .iter_mut()
@@ -2938,12 +2961,11 @@ async fn exchanges<R: Respond>(
             let ctx = (&mut *session, &mut *buf, member);
             flush_relay_ups(serving, ctx, client, &mut relay.ups, &mut ch_ctx).await?;
             continue;
-        };
+        }
         dialled += 1;
         if dialled > MAX_EXCHANGES {
             return Err("the plane opened more upstream exchanges than one attempt may".into());
         }
-        let first = ex.id == 0;
         // Standing is judged before every dial and send, the first and each retry's.
         if let Some((why, standing)) = standing
             .as_ref()
@@ -2951,105 +2973,128 @@ async fn exchanges<R: Respond>(
         {
             return Ok(revoked(standing, why, client, status));
         }
-        {
-            let m = ex.method.as_deref().unwrap_or("POST");
-            let p = ex.path.as_deref().unwrap_or("/");
-            let scope = (client.unit.named.as_deref(), client.unit.group.as_deref());
-            for payload in std::iter::once(&mut ex.body).chain(ex.chunks.iter_mut().map(|(_, c)| c))
-            {
-                if let Err(reject) =
-                    gate_send_payload(serving, member, scope, (m, p, attempt_no > 1), payload).await
+        let mut ex = ex_opt.unwrap_or_default();
+        let first = ex.id == 0;
+        let (bare, presented, mut chain_state, frame_minter, head, send_body, in_clear) =
+            if let Some((head, send_body)) = fast {
+                let in_clear = member.credential.is_some() || client.byok.is_some();
+                (false, None, None, None, head, send_body, in_clear)
+            } else {
                 {
-                    reject_hook(Some((plane, req, req_body)), client, &reject);
-                    return Ok(Tried::Served {
-                        status: u32::from(reject.status),
-                    });
+                    let m = ex.method.as_deref().unwrap_or("POST");
+                    let p = ex.path.as_deref().unwrap_or("/");
+                    let scope = (client.unit.named.as_deref(), client.unit.group.as_deref());
+                    for payload in
+                        std::iter::once(&mut ex.body).chain(ex.chunks.iter_mut().map(|(_, c)| c))
+                    {
+                        if let Err(reject) = gate_send_payload(
+                            serving,
+                            member,
+                            scope,
+                            (m, p, attempt_no > 1),
+                            payload,
+                        )
+                        .await
+                        {
+                            reject_hook(Some((plane, req, req_body)), client, &reject);
+                            return Ok(Tried::Served {
+                                status: u32::from(reject.status),
+                            });
+                        }
+                    }
                 }
-            }
-        }
-        // A caller-connection binding (`STYLE_CALLER`) presents the verified caller's stored grant, or fails the
-        // exchange with `R_CONNECT_REQUIRED` + `RF_CONNECT_URL` without dialling the upstream.
-        // Resolved before signing: a bare first contact (C1) neither signs nor leases.
-        let caller = client.conn_caller();
-        let resolved = resolve_caller_grant(serving, member, &ex, caller.as_deref()).await;
-        let bare = matches!(resolved, CallerGrant::Bare);
-        let (caller_grant, presented) = match resolved {
-            CallerGrant::Lines(lines, presented) => (lines, presented),
-            // IF §12.12 C1: nothing is presented (no credential line or carrier header, not the member's own credential).
-            CallerGrant::Bare => {
-                ex.outbound = p::OUTBOUND_NONE;
+                let caller = client.conn_caller();
+                let resolved = resolve_caller_grant(serving, member, &ex, caller.as_deref()).await;
+                let bare = matches!(resolved, CallerGrant::Bare);
+                let (caller_grant, presented) = match resolved {
+                    CallerGrant::Lines(lines, presented) => (lines, presented),
+                    CallerGrant::Bare => {
+                        ex.outbound = p::OUTBOUND_NONE;
+                        let carriers = &serving.snapshot.caller_carriers;
+                        ex.headers.retain(|(name, _)| !is_withheld(name, carriers));
+                        (Vec::new(), None)
+                    }
+                    CallerGrant::Connect(url) => {
+                        let mut relay =
+                            Relay::new(ex.id, first.then_some(since), (serving, &member.upstream))
+                                .repeatable(repeatable);
+                        relay.fail_connect(plane, session, buf, client, url.as_deref())?;
+                        let ctx = (&mut *session, &mut *buf, member);
+                        flush_relay_ups(serving, ctx, client, &mut relay.ups, &mut ch_ctx).await?;
+                        if ch_ctx.finished || (stop_on_client_end && client.ended) {
+                            break;
+                        }
+                        continue;
+                    }
+                    CallerGrant::Failed(code) if first => return Ok(cred_unavail(code, true)),
+                    CallerGrant::Failed(_) => {
+                        return Err(
+                            "a later upstream exchange could not present caller grant".into()
+                        );
+                    }
+                };
+                let signing = match bare {
+                    true => Ok((Vec::new(), None, None)),
+                    false => signed(serving, member, &ex).await,
+                };
+                let (signed, chain_state, frame_minter) = match signing {
+                    Ok(out) => out,
+                    Err(code) if first => return Ok(cred_unavail(code, false)),
+                    Err(_) => return Err("a later upstream exchange could not be signed".into()),
+                };
+                let lease_header =
+                    if let Some(lease) = member.bearer_lease.as_ref().filter(|_| !bare) {
+                        match lease.resolve_async(&member.name).await {
+                            crate::snapshot::Lease::Value(val) => Some((
+                                Box::<str>::from("authorization"),
+                                SecureVec::from(val.as_bytes()),
+                            )),
+                            crate::snapshot::Lease::Absent => None,
+                            crate::snapshot::Lease::Revoked if first => {
+                                return Ok(Tried::fail(
+                                    503,
+                                    failed::F_UNAVAILABLE,
+                                    "upstream credential unavailable",
+                                    false,
+                                ));
+                            }
+                            crate::snapshot::Lease::Revoked => {
+                                return Err("upstream credential unavailable".into());
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                let caller = client
+                    .byok
+                    .as_ref()
+                    .map(|key| (Box::<str>::from("authorization"), key.clone()));
+                let lines: Vec<(Box<str>, SecureVec)> = minted
+                    .iter()
+                    .cloned()
+                    .chain(signed)
+                    .chain(lease_header)
+                    .chain(caller_grant)
+                    .chain(caller)
+                    .filter(|_| !bare)
+                    .collect();
+                let (up_t, _) = serving.dial_transport(ex.protocol.as_deref(), &member.scheme);
                 let carriers = &serving.snapshot.caller_carriers;
-                ex.headers.retain(|(name, _)| !is_withheld(name, carriers));
-                (Vec::new(), None)
-            }
-            CallerGrant::Connect(url) => {
-                let mut relay =
-                    Relay::new(ex.id, first.then_some(since), (serving, &member.upstream))
-                        .repeatable(repeatable);
-                relay.fail_connect(plane, session, buf, client, url.as_deref())?;
-                let ctx = (&mut *session, &mut *buf, member);
-                flush_relay_ups(serving, ctx, client, &mut relay.ups, &mut ch_ctx).await?;
-                if ch_ctx.finished || (stop_on_client_end && client.ended) {
-                    break;
-                }
-                continue;
-            }
-            CallerGrant::Failed(code) if first => return Ok(cred_unavail(code, true)),
-            CallerGrant::Failed(_) => {
-                return Err("a later upstream exchange could not present caller grant".into());
-            }
-        };
-        // A request-signing style signs each exchange after send gates so any body rewrite is covered;
-        // with no signature nothing reaches the upstream.
-        let signing = match bare {
-            true => Ok((Vec::new(), None, None)),
-            false => signed(serving, member, &ex).await,
-        };
-        let (signed, mut chain_state, frame_minter) = match signing {
-            Ok(out) => out,
-            Err(code) if first => return Ok(cred_unavail(code, false)),
-            Err(_) => return Err("a later upstream exchange could not be signed".into()),
-        };
-        let lease_header = if let Some(lease) = member.bearer_lease.as_ref().filter(|_| !bare) {
-            match lease.resolve_async(&member.name).await {
-                crate::snapshot::Lease::Value(val) => Some((
-                    Box::<str>::from("authorization"),
-                    SecureVec::from(val.as_bytes()),
-                )),
-                crate::snapshot::Lease::Absent => None,
-                crate::snapshot::Lease::Revoked if first => {
-                    return Ok(Tried::fail(
-                        503,
-                        failed::F_UNAVAILABLE,
-                        "upstream credential unavailable",
-                        false,
-                    ));
-                }
-                crate::snapshot::Lease::Revoked => {
-                    return Err("upstream credential unavailable".into());
-                }
-            }
-        } else {
-            None
-        };
-        // A passthrough walk sends the caller's own key, in place of the provider entry's (rc1's Caller source).
-        let caller = client
-            .byok
-            .as_ref()
-            .map(|key| (Box::<str>::from("authorization"), key.clone()));
-        let lines: Vec<(Box<str>, SecureVec)> = minted
-            .iter()
-            .cloned()
-            .chain(signed)
-            .chain(lease_header)
-            .chain(caller_grant)
-            .chain(caller)
-            .filter(|_| !bare)
-            .collect();
+                let head = head_of(|| up_t.defaults(), carriers, member, &ex, &lines)?;
+                let in_clear = member.credential.is_some() || !lines.is_empty();
+                let body = Cow::Owned(std::mem::take(&mut ex.body));
+                (
+                    bare,
+                    presented,
+                    chain_state,
+                    frame_minter,
+                    head,
+                    body,
+                    in_clear,
+                )
+            };
         let (up_transport, mut up_alpn) =
             serving.dial_transport(ex.protocol.as_deref(), &member.scheme);
-        let carriers = &serving.snapshot.caller_carriers;
-        let head = head_of(|| up_transport.defaults(), carriers, member, &ex, &lines)?;
         let mut relay = Relay::new(ex.id, first.then_some(since), (serving, &member.upstream))
             .repeatable(repeatable);
         // A sighting fetch is plain HTTP request and reply (rc1's `sighting_fetch`): a later exchange the plane frames or
@@ -3062,7 +3107,6 @@ async fn exchanges<R: Respond>(
         }
         // Plaintext egress requires explicit acceptance for every host (loopback included); with a credential
         // in the clear it is permitted ONLY on loopback (BUSBAR-3146).
-        let in_clear = member.credential.is_some() || !lines.is_empty();
         if matches!(member.scheme.as_str(), "http" | "ws") || member.tls.is_none() {
             if let Some((status, text)) = member.plaintext_refusal(in_clear) {
                 if serving.should_audit_plaintext_refused(member, crate::trust::now_ms()) {
@@ -3127,7 +3171,7 @@ async fn exchanges<R: Respond>(
                         sent.map(|()| (up, false))
                     }
                 }
-                Ok((mut up, reused)) => match up.send(head.as_bytes(), &ex.body).await {
+                Ok((mut up, reused)) => match up.send(head.as_bytes(), &send_body).await {
                     Ok(()) => {
                         sent_any = true;
                         Ok((up, reused))
@@ -3400,18 +3444,36 @@ async fn exchanges<R: Respond>(
                     }
                     continue;
                 }
-                let read = tokio::select! {
-                    read = up.read_events() => read,
-                    () = tokio::time::sleep_until(head_deadline), if !relay.headed => {
-                        head_timed_out = true;
-                        Ok((false, Vec::new()))
-                    }
-                    why = wait_lost(standing) => {
-                        cut = Some(why);
-                        Ok((false, Vec::new()))
+                let mut deferred: Vec<UpEvent> = Vec::new();
+                let (mut need_settle, mut coalesced_end) = (false, false);
+                let (need_head, has_standing) = (!relay.headed, standing.is_some());
+                let read = {
+                    let mut on_event = |event: Event<'_>| {
+                        dispatch_up_event(
+                            (
+                                plane,
+                                &mut *session,
+                                &mut *buf,
+                                &mut *client,
+                                &mut relay,
+                                answered,
+                            ),
+                            (&mut need_settle, &mut coalesced_end, &mut deferred),
+                            event,
+                        );
+                    };
+                    if !need_head && !has_standing {
+                        up.read(&mut on_event).await
+                    } else {
+                        tokio::select! {
+                            biased;
+                            why = wait_lost(standing), if has_standing => { cut = Some(why); Ok(false) }
+                            read = up.read(&mut on_event) => read,
+                            () = tokio::time::sleep_until(head_deadline), if need_head => { head_timed_out = true; Ok(false) }
+                        }
                     }
                 };
-                if head_timed_out {
+                if head_timed_out && !relay.headed {
                     warn(&format!(
                         "member {}: response head timed out after {:?}",
                         member.name, client.head_timeout
@@ -3421,16 +3483,20 @@ async fn exchanges<R: Respond>(
                 if let (Some(why), Some(st)) = (cut, standing.as_ref()) {
                     return Ok(revoked(st, why, client, cur_status(&relay)));
                 }
+                if head_timed_out && !relay.ended {
+                    break;
+                }
                 let more = match read {
-                    Ok((more, events)) => {
-                        if !answered.get()
-                            && events.iter().any(|ev| matches!(ev, UpEvent::Head { .. }))
-                        {
-                            answered.set(true);
+                    Ok(more) => {
+                        if need_settle {
+                            let ctx = (&mut *session, &mut *buf, member);
+                            settle_midstream(serving, ctx, client, &mut relay, &mut ch_ctx).await?;
                         }
-                        let ctx = (&mut *session, &mut *buf, member);
-                        feed_up_events(serving, ctx, client, &mut relay, events, &mut ch_ctx)
-                            .await?;
+                        if !deferred.is_empty() {
+                            let ctx = (&mut *session, &mut *buf, member);
+                            feed_up_events(serving, ctx, client, &mut relay, deferred, &mut ch_ctx)
+                                .await?;
+                        }
                         Ok(more)
                     }
                     Err(why) => Err(why),
@@ -3438,8 +3504,11 @@ async fn exchanges<R: Respond>(
                 if let Some(status) = drain_output_gate(serving, &member.protocol, client).await {
                     return Ok(Tried::Served { status });
                 }
-                client.record_flush();
-                if client.out.has_pending() {
+                let defer_final = relay.ended && client.can_defer_final_flush();
+                if !defer_final {
+                    client.record_flush();
+                }
+                if !defer_final && client.out.has_pending() {
                     let flushed = if standing.is_some() {
                         tokio::select! {
                             flushed = client.flush() => flushed,
@@ -3704,8 +3773,10 @@ async fn apply_ups<R: Respond>(
         if ctx.draining {
             ups.sess.wake_at = None;
         }
-        let mono = busbar_plugin_sdk::host_side::host_vt::vt::mono();
-        let mut wake_now = ups.sess.wake_at.is_some_and(|at| at <= mono);
+        let mut wake_now = ups
+            .sess
+            .wake_at
+            .is_some_and(|at| at <= busbar_plugin_sdk::host_side::host_vt::vt::mono());
         if !has_immediate && !wake_now && !client.ended && !ctx.defer_wake && ctx.is_idle() {
             if let Some(at) = ups.sess.wake_at {
                 // Sleeps to the plane's deadline in steps of at most 30 s, each step re-checking what is left and
@@ -3944,61 +4015,36 @@ impl Ups {
     }
 }
 
+enum UpstreamPlan<'a> {
+    Declined,
+    Fast((Reply, Cow<'a, [u8]>)),
+    Slow(Ups),
+}
+
 impl_one! {
     /// Whether `carrier` is plain HTTP request and reply (the default carrier, or core's HTTP one).
     fn plain(carrier: u32) -> bool { carrier == p::CARRIER_DEFAULT || carrier == core_carrier::HTTP }
     fn full() -> String { "a client head does not fit".into() }
     pub(crate) fn stage_usage(staged: &mut Vec<(String, u64)>, thing: &str, total: u64) { if let Some((_, prev)) = staged.iter_mut().find(|(k, _)| k == thing) { *prev = total; } else { staged.push((thing.to_owned(), total)); } }
+    fn needs_midstream_settle<R: Respond>(client: &ToClient<'_, R>, relay: &Relay<'_>) -> bool { relay.error.is_none() && !relay.retry && !(client.writes.is_empty() && relay.ups.sess.signals.is_empty() && relay.ups.sess.lookups.is_empty() && relay.ups.sess.entitles.is_empty()) }
+    fn to_owned_up_event(event: Event<'_>) -> Option<UpEvent> { match event { Event::Head { end, head, .. } => Some(UpEvent::Head { end, head: head.rest().to_vec() }), Event::Body { flags, bytes, .. } => Some(UpEvent::Body { flags, bytes: bytes.to_vec() }), Event::Trailers { pairs, .. } => Some(UpEvent::Trailers(pairs.rest().to_vec())), Event::End(_) => Some(UpEvent::End), Event::Reset(_) => Some(UpEvent::Reset), Event::Opened(_) | Event::Upgrade(_) | Event::Leftover(_) => None } }
+    fn is_core_owned_header(name: &str) -> bool { name.eq_ignore_ascii_case("accept-encoding") || name.eq_ignore_ascii_case("content-length") || name.eq_ignore_ascii_case("transfer-encoding") }
+    fn extract_req_head<'a>(raw: &'a [u8], strips: &[String], snap: &crate::snapshot::Snapshot, inline: &mut [Pair<'a>; 8], spill: &mut Vec<Pair<'a>>) -> (&'a str, &'a str, usize) { let (mut method, mut target, mut len) = ("", "", 0usize); let admitted = crate::authn::CARRIERS.read().unwrap_or_else(std::sync::PoisonError::into_inner); for rec in Records::new(raw).flatten() { match rec.tag { g::H_METHOD => method = rec.text().unwrap_or_default(), g::H_PATH => target = rec.text().unwrap_or_default(), g::PAIR => { if let Ok((name, value)) = rec.pair() { if !strips.iter().any(|s| s.eq_ignore_ascii_case(name)) && snap.lends(name) && !is_withheld_with(name, &snap.caller_carriers, &admitted) { let pair = Pair { name: Str::new(name), value: Bytes::new(value) }; if spill.is_empty() && len < inline.len() { inline[len] = pair; len += 1; } else { if spill.is_empty() { spill.extend_from_slice(&inline[..len]); } spill.push(pair); } } } } _ => {} } } (method, target, len) }
+    fn encode_identity_subject(subject: Option<&str>, stack: &mut [u8; 96]) -> (usize, Option<Reply>) { let Some(sub) = subject.filter(|s| !s.is_empty()) else { return (0, None); }; let mut w = Fixed::new(stack); if w.put_text(g::ID_SUBJECT, sub).is_ok() { (w.len(), None) } else { let mut r = Reply::new(); let _ = r.put_text(g::ID_SUBJECT, sub); (0, Some(r)) } }
+    fn dispatch_up_event<R: Respond>((plane, session, buf, client, relay, answered): (&Plane, &mut SessionHandle, &mut HostOut, &mut ToClient<'_, R>, &mut Relay<'_>, &Cell<bool>), (need_settle, coalesced_end, deferred): (&mut bool, &mut bool, &mut Vec<UpEvent>), event: Event<'_>) { if *need_settle { if let Some(owned) = to_owned_up_event(event) { deferred.push(owned); } return; }; if relay.error.is_some() || relay.retry { return; } match event { Event::Head { end, head, .. } => { if !answered.get() { answered.set(true); } relay.on(plane, session, buf, client, Event::Head { stream: 0, end: false, head }); if needs_midstream_settle(client, relay) { *need_settle = true; if end { deferred.push(UpEvent::End); } } else if end && relay.error.is_none() && !relay.retry { relay.on(plane, session, buf, client, Event::End(0)); *need_settle = needs_midstream_settle(client, relay); } } Event::Body { flags, bytes, .. } => { if flags == 0 && !bytes.is_empty() && !relay.ended && body_followed_by_end() { *coalesced_end = true; relay.ended = true; match relay.feed(plane, session, buf, client, p::P_BODY | p::P_END, bytes) { Ok(retry) => relay.retry |= retry, Err(why) => relay.error = Some(why), } } else { relay.on(plane, session, buf, client, Event::Body { stream: 0, flags, bytes }); } *need_settle = needs_midstream_settle(client, relay); } Event::Trailers { pairs, .. } => { relay.on(plane, session, buf, client, Event::Trailers { stream: 0, pairs }); *need_settle = needs_midstream_settle(client, relay); } Event::End(_) => { if !std::mem::take(coalesced_end) { relay.on(plane, session, buf, client, Event::End(0)); *need_settle = needs_midstream_settle(client, relay); } } Event::Reset(_) => { relay.on(plane, session, buf, client, Event::Reset(0)); *need_settle = needs_midstream_settle(client, relay); } Event::Opened(_) | Event::Upgrade(_) | Event::Leftover(_) => {} } }
+    fn spill_fast(head: &Reply, path: Option<&str>, origin: bool, outbound: u32, body: Vec<u8>, declined: bool) -> Ups { let mut ex = UpEx { path: path.map(str::to_owned), origin, body, outbound, ..UpEx::default() }; for rec in Records::new(head.as_bytes()).flatten() { match rec.tag { g::H_METHOD => ex.method = rec.text().ok().map(str::to_owned), g::PAIR => { if let Ok((k, v)) = rec.pair() { ex.headers.push((k.to_owned(), v.to_vec())); } } _ => {} } } Ups { out: vec![ex], declined, open: true, ..Ups::default() } }
+    fn open_upstream_plan<'a, R: Respond>(serving: &Serving, member: &Member, req_body: &'a [u8], minted: &[(Box<str>, SecureVec)], session: &mut SessionHandle, buf: &mut HostOut, target: &Target<'_>, client: &mut ToClient<'_, R>) -> Result<UpstreamPlan<'a>, String> { let plane = &serving.plane; if member.command.is_some() && (plane.methods() & p::M_CHANNEL != 0) { let answer = Plane::channel(session, buf, target)?; let ups = requests(plane, Call::Channel, &answer, client)?; return Ok(if ups.declined { UpstreamPlan::Declined } else { UpstreamPlan::Slow(ups) }); } let (def_t, _) = serving.dial_transport(None, &member.scheme); if member.command.is_none() && serving.hooks.is_none() && minted.is_empty() && member.bearer_lease.is_none() && member_minter(serving, member).is_none() && !def_t.messages() { return plan_upstream(serving, member, req_body, session, buf, target, client); } let answer = Plane::upstream(session, buf, target)?; let ups = requests(plane, Call::Upstream, &answer, client)?; Ok(if ups.declined { UpstreamPlan::Declined } else { UpstreamPlan::Slow(ups) }) }
+    /// Walks `Plane::upstream` directly into a `Reply` head + borrowed body when exchange 0 is plain HTTP,
+    /// avoiding intermediate `UpEx` / header `String`/`Vec<u8>` / body clones; spills to `Slow(Ups)` otherwise.
+    fn plan_upstream<'a, R: Respond>(serving: &Serving, member: &Member, req_body: &'a [u8], session: &mut SessionHandle, buf: &mut HostOut, target: &Target<'_>, client: &mut ToClient<'_, R>) -> Result<UpstreamPlan<'a>, String> { let plane = &serving.plane; let answer = Plane::upstream(session, buf, target)?; let (up_t, _) = serving.dial_transport(None, &member.scheme); let mut head = Reply::with_capacity(512); let (mut head_full, mut seen_defaults, mut outbound) = (false, 0u64, 0u32); let (mut saw_method, mut saw_path, mut origin, mut declined) = (false, false, false, false); let (mut path_stack, mut path_len) = ([0u8; 192], 0usize); let (mut saw_body, mut body_matches_req, mut body_len, mut owned_body) = (false, false, 0usize, Vec::new()); let has_byok = client.byok.is_some(); let mut slow: Option<Ups> = None; let walked = walk(plane, Call::Upstream, &answer, &mut |item| { if let Some(ups) = slow.as_mut() { if !ups.take(&item) { client.take(item); } ups.open = true; return; } match item { PlaneOut::UpMethod(m) if !saw_method => { saw_method = true; head_full |= head.put_text(g::H_METHOD, m).is_err(); } PlaneOut::UpPath(p) if !saw_path && p.len() <= path_stack.len() => { saw_path = true; path_stack[..p.len()].copy_from_slice(p.as_bytes()); path_len = p.len(); let joined = join_prefix(&member.prefix, p, origin); head_full |= head.put_text(g::H_PATH, &joined).is_err(); head_full |= head.put_text(g::H_AUTHORITY, &member.authority).is_err(); head_full |= head.put_text(g::H_SCHEME, &member.scheme).is_err(); } PlaneOut::UpOriginPath if !saw_path => origin = true, PlaneOut::Header(name, value) => { if !is_core_owned_header(name) && !(has_byok && name.eq_ignore_ascii_case("authorization")) { for (i, (d, _)) in up_t.defaults().enumerate().take(64) { if d.eq_ignore_ascii_case(name) { seen_defaults |= 1u64 << i; } } head_full |= head.put_pair(g::PAIR, name, value).is_err(); } } PlaneOut::UpBody(b) => { if !saw_body && b == req_body { (saw_body, body_matches_req, body_len) = (true, true, b.len()); } else { if body_matches_req { owned_body.extend_from_slice(req_body); body_matches_req = false; } saw_body = true; owned_body.extend_from_slice(b); body_len = owned_body.len(); } } PlaneOut::UpEnd | PlaneOut::UpScope(_) => {} PlaneOut::UpCarrier { carrier, outbound: ob } if plain(carrier) => outbound = ob, PlaneOut::Attempt { verdict, .. } => { declined |= verdict == p::ATT_DECLINE; client.take(item); } PlaneOut::UpMethod(_) | PlaneOut::UpPath(_) | PlaneOut::UpOriginPath | PlaneOut::UpNew { .. } | PlaneOut::UpCarrier { .. } | PlaneOut::UpProtocol(_) | PlaneOut::UpMsg { .. } | PlaneOut::UpOpen | PlaneOut::Fact(p::F_PROBE_OK, _) | PlaneOut::Channel { .. } | PlaneOut::ChReady { .. } | PlaneOut::ExMsg { .. } | PlaneOut::Signal { .. } | PlaneOut::Lookup { .. } | PlaneOut::Entitle { .. } | PlaneOut::WakeAt(_) | PlaneOut::Finish => { let raw_path = saw_path.then(|| std::str::from_utf8(&path_stack[..path_len]).unwrap_or("")); let body = if body_matches_req { req_body.to_vec() } else { std::mem::take(&mut owned_body) }; let mut ups = spill_fast(&head, raw_path, origin, outbound, body, declined); if !ups.take(&item) { client.take(item); } ups.open = true; slow = Some(ups); } other => client.take(other), } }); client.finish_answer(walked.is_ok()); walked?; if let Some(why) = client.error.clone() { client.writes.clear(); client.pending_runs.clear(); return Err(why); }; if let Some(mut ups) = slow { ups.out.retain(|ex| ex.method.is_some() || ex.path.is_some()); return Ok(if ups.declined { UpstreamPlan::Declined } else { UpstreamPlan::Slow(ups) }); }; if declined { return Ok(UpstreamPlan::Declined); }; if !saw_method && !saw_path { return Ok(UpstreamPlan::Slow(Ups::default())); } let mut mark = |name: &str| { for (i, (d, _)) in up_t.defaults().enumerate().take(64) { if d.eq_ignore_ascii_case(name) { seen_defaults |= 1u64 << i; } } }; if let Some(key) = client.byok.as_ref() { mark("authorization"); head_full |= head.put_pair(g::PAIR, "authorization", key.as_slice()).is_err(); } mark("accept-encoding"); head_full |= head.put_pair(g::PAIR, "accept-encoding", b"identity").is_err(); if let Some(credential) = member.credential.as_ref().filter(|_| !has_byok && outbound != p::OUTBOUND_NONE) { mark("authorization"); head_full |= head.put_pair(g::PAIR, "authorization", credential.0.as_bytes()).is_err(); } let carriers = &serving.snapshot.caller_carriers; for (i, (name, value)) in up_t.defaults().enumerate() { let present = if i < 64 { seen_defaults & (1u64 << i) != 0 } else { has_field(head.as_bytes(), name) }; if !present && !(outbound == p::OUTBOUND_NONE && is_withheld(name, carriers)) { head_full |= head.put_pair(g::PAIR, name, value).is_err(); } } if body_len > 0 { head_full |= head.put_pod(g::H_BODY_LEN, &U64Rec { value: u64::try_from(body_len).unwrap_or(u64::MAX) }).is_err(); }; if head_full { return Err("the upstream head does not fit".into()); } let send_body = if body_len == 0 { Cow::Borrowed(&[][..]) } else if body_matches_req { Cow::Borrowed(req_body) } else { Cow::Owned(owned_body) }; Ok(UpstreamPlan::Fast((head, send_body))) }
 }
 
-/// The upstream exchanges a plane's `upstream`, `channel` or `probe` answer states, routing non-upstream records (billing, audit, writes) through `client`.
-fn requests<R: Respond>(
-    plane: &Plane,
-    call: Call,
-    answer: &Answer<'_>,
-    client: &mut ToClient<'_, R>,
-) -> Result<Ups, String> {
-    let mut ups = Ups {
-        out: vec![UpEx::default()],
-        open: true,
-        ..Ups::default()
-    };
-    let walked = walk(plane, call, answer, &mut |item| {
-        if !ups.take(&item) {
-            client.take(item);
-        }
-        ups.open = true;
-    });
-    client.finish_answer(walked.is_ok());
-    walked?;
-    if let Some(why) = client.error.clone() {
-        client.writes.clear();
-        client.pending_runs.clear();
-        return Err(why);
-    }
-    ups.out
-        .retain(|ex| ex.method.is_some() || ex.path.is_some());
-    Ok(ups)
-}
-
-/// Joins a member's URL path prefix with an exchange path (preserving origin-relative paths and
-/// avoiding a spurious trailing `/` when `prefix` is non-empty and `path` is `"/"` or starts with `"?"`).
-pub(crate) fn join_prefix<'a>(prefix: &'a str, path: &'a str, origin: bool) -> Cow<'a, str> {
-    if origin || prefix.is_empty() {
-        return Cow::Borrowed(path);
-    }
-    if path == "/" {
-        return Cow::Borrowed(prefix);
-    }
-    if let Some(rest) = path.strip_prefix("/?") {
-        return Cow::Owned(format!("{prefix}?{rest}"));
-    }
-    let left = prefix.trim_end_matches('/');
-    if path.starts_with('/') || path.starts_with('?') {
-        Cow::Owned(format!("{left}{path}"))
-    } else {
-        Cow::Owned(format!("{left}/{path}"))
-    }
+impl_one! {
+    /// The upstream exchanges a plane's `upstream`, `channel` or `probe` answer states, routing non-upstream records (billing, audit, writes) through `client`.
+    fn requests<R: Respond>(plane: &Plane, call: Call, answer: &Answer<'_>, client: &mut ToClient<'_, R>) -> Result<Ups, String> { let mut ups = Ups { out: vec![UpEx::default()], open: true, ..Ups::default() }; let walked = walk(plane, call, answer, &mut |item| { if !ups.take(&item) { client.take(item); } ups.open = true; }); client.finish_answer(walked.is_ok()); walked?; if let Some(why) = client.error.clone() { client.writes.clear(); client.pending_runs.clear(); return Err(why); } ups.out.retain(|ex| ex.method.is_some() || ex.path.is_some()); Ok(ups) }
+    /// Joins a member's URL path prefix with an exchange path (preserving origin-relative paths and
+    /// avoiding a spurious trailing `/` when `prefix` is non-empty and `path` is `"/"` or starts with `"?"`).
+    pub(crate) fn join_prefix<'a>(prefix: &'a str, path: &'a str, origin: bool) -> Cow<'a, str> { if origin || prefix.is_empty() { return Cow::Borrowed(path); }; if path == "/" { return Cow::Borrowed(prefix); }; if let Some(rest) = path.strip_prefix("/?") { return Cow::Owned(format!("{prefix}?{rest}")); } let left = prefix.trim_end_matches('/'); if path.starts_with('/') || path.starts_with('?') { Cow::Owned(format!("{left}{path}")) } else { Cow::Owned(format!("{left}/{path}")) } }
 }
 
 /// Exchange `ex`'s request head to `member`: the plane's method and path (under the member's url path unless it
@@ -4031,13 +4077,9 @@ fn head_of<'t, D: Iterator<Item = (&'t str, &'t [u8])>>(
         full |= head.put_text(g::H_AUTHORITY, &member.authority).is_err();
         full |= head.put_text(g::H_SCHEME, &member.scheme).is_err();
     }
-    let core_owned = |name: &str| {
-        name.eq_ignore_ascii_case("accept-encoding")
-            || name.eq_ignore_ascii_case("content-length")
-            || name.eq_ignore_ascii_case("transfer-encoding")
+    let replaced = |name: &str| {
+        is_core_owned_header(name) || minted.iter().any(|(n, _)| n.eq_ignore_ascii_case(name))
     };
-    let replaced =
-        |name: &str| core_owned(name) || minted.iter().any(|(n, _)| n.eq_ignore_ascii_case(name));
     for (name, value) in ex.headers.iter().filter(|(name, _)| !replaced(name)) {
         mark_default(name);
         full |= head.put_pair(g::PAIR, name, value).is_err();
@@ -4282,7 +4324,6 @@ struct Relay<'a> {
     up_chunks: Vec<(Option<u32>, Vec<u8>)>,
     up_end: bool,
     up_cut: bool,
-    head_buf: Vec<u8>,
 }
 
 impl<'a> Relay<'a> {
@@ -4313,7 +4354,6 @@ impl<'a> Relay<'a> {
             up_chunks: Vec::new(),
             up_end: false,
             up_cut: false,
-            head_buf: Vec::new(),
         }
     }
 
@@ -4371,13 +4411,17 @@ impl<'a> Relay<'a> {
                     self.transient = true;
                     return;
                 }
-                let mut piece = std::mem::take(&mut self.head_buf);
-                let len = upstream_head_into(head, self.status, &mut piece);
-                let fed = self.feed(plane, session, buf, client, p::P_HEAD, &piece[..len]);
-                if piece.capacity() > 4096 {
-                    piece = Vec::new();
-                }
-                self.head_buf = piece;
+                let need = head.rest().len().saturating_add(32);
+                let mut stack = [0u8; 1024];
+                let mut spill = Vec::new();
+                let dst = if need <= stack.len() {
+                    &mut stack[..need]
+                } else {
+                    spill.resize(need, 0);
+                    spill.as_mut_slice()
+                };
+                let len = encode_upstream_head(head, self.status, dst);
+                let fed = self.feed(plane, session, buf, client, p::P_HEAD, &dst[..len]);
                 if end {
                     self.ended = true;
                     fed.and_then(|retry| {
@@ -4579,84 +4623,13 @@ impl<'a> Relay<'a> {
     }
 }
 
-/// Core's REFUSAL, with the `RF_CONNECT_URL` minted for the caller when there is one that fits.
-fn refusal_of((status, code, text, url): (u16, u32, &str, Option<&str>)) -> Result<Reply, String> {
-    let mut refusal = Reply::new();
-    encode_refusal(&mut refusal, status, code, text)
-        .map_err(|_| "the refusal does not fit".to_owned())?;
-    if let Some(url) =
-        url.filter(|u| !u.is_empty() && u.len() <= crate::connections::CONNECT_URL_MAX)
-    {
-        let fit = refusal.put_text(p::tag::RF_CONNECT_URL, url);
-        fit.map_err(|_| "the connect URL does not fit".to_owned())?;
-    }
-    Ok(refusal)
-}
-
-/// The walk is over with no member served: `piece(FROM_CORE, 0, P_EXHAUSTED, REFUSAL)`, which the plane renders
-/// in the caller's own protocol.
-fn exhausted<R: Respond>(
-    (plane, session, buf, client): (
-        &Plane,
-        &mut SessionHandle,
-        &mut HostOut,
-        &mut ToClient<'_, R>,
-    ),
-    refusal: (u16, u32, &str, Option<&str>),
-) -> Result<(), String> {
-    let refusal = refusal_of(refusal)?;
-    let answer = Plane::piece(
-        session,
-        buf,
-        p::FROM_CORE,
-        p::P_EXHAUSTED,
-        refusal.as_bytes(),
-    )?;
-    let r = walk(plane, Call::Piece(p::FROM_CORE), &answer, &mut |item| {
-        client.take(item);
-    });
-    client.finish_answer(r.is_ok());
-    r
-}
-
-fn upstream_head_into(head: Records<'_>, status: u32, buf: &mut Vec<u8>) -> usize {
-    let need = head.rest().len().saturating_add(32);
-    if buf.len() < need {
-        buf.resize(need, 0);
-    }
-    let mut connection: &[u8] = &[];
-    for rec in head.flatten().filter(|r| r.tag == g::PAIR) {
-        if let Ok((name, value)) = rec.pair() {
-            if name.len() == 10 && name.eq_ignore_ascii_case("connection") {
-                connection = value;
-            }
-        }
-    }
-    let mut piece = Fixed::new(buf.as_mut_slice());
-    let _ = piece.put_pod(
-        g::H_STATUS,
-        &U32Rec {
-            value: status,
-            _r: 0,
-        },
-    );
-    for rec in head.flatten().filter(|rec| rec.tag == g::PAIR) {
-        let Ok((name, value)) = rec.pair() else {
-            continue;
-        };
-        let hop = (matches!(
-            name.as_bytes().first().map(u8::to_ascii_lowercase),
-            Some(b'c' | b'k' | b'p' | b't' | b'u')
-        ) && HOP_BY_HOP.split(' ').any(|h| h.eq_ignore_ascii_case(name)))
-            || (!connection.is_empty()
-                && connection
-                    .split(|b| *b == b',')
-                    .any(|named| named.trim_ascii().eq_ignore_ascii_case(name.as_bytes())));
-        if !hop && !name.is_empty() {
-            let _ = piece.put_pair(g::PAIR, name, value);
-        }
-    }
-    piece.len()
+impl_one! {
+    /// Core's REFUSAL, with the `RF_CONNECT_URL` minted for the caller when there is one that fits.
+    fn refusal_of((status, code, text, url): (u16, u32, &str, Option<&str>)) -> Result<Reply, String> { let mut refusal = Reply::new(); encode_refusal(&mut refusal, status, code, text).map_err(|_| "the refusal does not fit".to_owned())?; if let Some(url) = url.filter(|u| !u.is_empty() && u.len() <= crate::connections::CONNECT_URL_MAX) { refusal.put_text(p::tag::RF_CONNECT_URL, url).map_err(|_| "the connect URL does not fit".to_owned())?; } Ok(refusal) }
+    /// The walk is over with no member served: `piece(FROM_CORE, 0, P_EXHAUSTED, REFUSAL)`, which the plane renders
+    /// in the caller's own protocol.
+    fn exhausted<R: Respond>((plane, session, buf, client): (&Plane, &mut SessionHandle, &mut HostOut, &mut ToClient<'_, R>), refusal: (u16, u32, &str, Option<&str>)) -> Result<(), String> { let refusal = refusal_of(refusal)?; let answer = Plane::piece(session, buf, p::FROM_CORE, p::P_EXHAUSTED, refusal.as_bytes())?; let r = walk(plane, Call::Piece(p::FROM_CORE), &answer, &mut |item| { client.take(item); }); client.finish_answer(r.is_ok()); r }
+    fn encode_upstream_head(head: Records<'_>, status: u32, dst: &mut [u8]) -> usize { let is_static_hop = |name: &str| { matches!(name.as_bytes().first().map(u8::to_ascii_lowercase), Some(b'c' | b'k' | b'p' | b't' | b'u')) && HOP_BY_HOP.split(' ').any(|h| h.eq_ignore_ascii_case(name)) }; let mut connection: &[u8] = &[]; let mut piece = Fixed::new(dst); let _ = piece.put_pod(g::H_STATUS, &U32Rec { value: status, _r: 0 }); for rec in head.flatten().filter(|rec| rec.tag == g::PAIR) { let Ok((name, value)) = rec.pair() else { continue }; if name.len() == 10 && name.eq_ignore_ascii_case("connection") { connection = value; continue; }; if !name.is_empty() && !is_static_hop(name) { let _ = piece.put_pair(g::PAIR, name, value); } } if connection.is_empty() || connection.trim_ascii().eq_ignore_ascii_case(b"keep-alive") { return piece.len(); } let mut piece = Fixed::new(dst); let _ = piece.put_pod(g::H_STATUS, &U32Rec { value: status, _r: 0 }); for rec in head.flatten().filter(|rec| rec.tag == g::PAIR) { let Ok((name, value)) = rec.pair() else { continue }; let hop = is_static_hop(name) || connection.split(|b| *b == b',').any(|named| named.trim_ascii().eq_ignore_ascii_case(name.as_bytes())); if !hop && !name.is_empty() { let _ = piece.put_pair(g::PAIR, name, value); } } piece.len() }
 }
 
 /// FROM_UPSTREAM P_HEAD bytes: H_STATUS, then every field but the hop-by-hop ones (and those `connection` names).
@@ -4667,8 +4640,8 @@ fn upstream_head(head: Records<'_>) -> Reply {
         .find(|r| r.tag == g::H_STATUS)
         .and_then(|r| r.pod::<U32Rec>().ok())
         .map_or(0, |s| s.value);
-    let mut buf = Vec::new();
-    let len = upstream_head_into(head, status, &mut buf);
+    let mut buf = vec![0u8; head.rest().len().saturating_add(32)];
+    let len = encode_upstream_head(head, status, &mut buf);
     let mut reply = Reply::with_capacity(len);
     for rec in Records::new(&buf[..len]).flatten() {
         match rec.tag {
@@ -4691,19 +4664,8 @@ fn upstream_head(head: Records<'_>) -> Reply {
 impl_one! {
     /// Whether the head records state a field named `name`.
     pub(crate) fn has_field(head: &[u8], name: &str) -> bool { Records::new(head).flatten().filter(|rec| rec.tag == g::PAIR).any(|rec| rec.pair().is_ok_and(|(n, _)| n.eq_ignore_ascii_case(name))) }
-}
-
-/// Records one plane-declared `FK_LABEL` fact onto `unit.labels` (first value stands per declared name).
-fn record_label_fact(plane: &Plane, unit: &mut Unit, key: u32, val: &str) {
-    if val.is_empty() {
-        return;
-    }
-    let Some((_, name)) = plane.label_facts().iter().find(|(k, _)| *k == key) else {
-        return;
-    };
-    if !unit.labels.iter().any(|(k, _)| k == name.as_ref()) {
-        unit.labels.push((name.to_string(), val.to_owned()));
-    }
+    /// Records one plane-declared `FK_LABEL` fact onto `unit.labels` (first value stands per declared name).
+    fn record_label_fact(plane: &Plane, unit: &mut Unit, key: u32, val: &str) { if val.is_empty() { return; } let Some((_, name)) = plane.label_facts().iter().find(|(k, _)| *k == key) else { return; }; if !unit.labels.iter().any(|(k, _)| k == name.as_ref()) { unit.labels.push((name.to_string(), val.to_owned())); } }
 }
 
 /// One plane answer, judged whole by the SDK's walk under the image's declaration, item by item into `sink`.
@@ -4746,13 +4708,32 @@ impl Drop for ExtraPlaneSlots<'_> {
     crate::impl_one! { fn drop(&mut self) { if let Some(ledger) = self.0 { ledger.release_plane_slots(self.1.saturating_add(self.2)); } } }
 }
 
+impl_one! {
+    thread_local! { static SPARE_HEAD: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) }; static SPARE_BODY: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) }; }
+    struct HeadBuf { buf: Vec<u8>, len: usize }
+    impl HeadBuf {
+        fn take() -> Self { Self { buf: SPARE_HEAD.try_with(|s| s.borrow_mut().take()).ok().flatten().unwrap_or_else(|| vec![0u8; 512]), len: 0 } }
+        fn as_bytes(&self) -> &[u8] { &self.buf[..self.len] }
+        fn put_pod<T: busbar_plugin_sdk::records::Pod>(&mut self, tag: u16, v: &T) -> Result<(), String> { self.write(|w| w.put_pod(tag, v)) }
+        fn put_pair(&mut self, tag: u16, name: &str, value: &[u8]) -> Result<(), String> { self.write(|w| w.put_pair(tag, name, value)) }
+        fn write(&mut self, f: impl Fn(&mut Fixed<'_>) -> Result<(), busbar_plugin_sdk::records::Full>) -> Result<(), String> { loop { let mut w = Fixed::new(&mut self.buf[self.len..]); if f(&mut w).is_ok() { self.len += w.len(); return Ok(()); } let cap = self.buf.len(); if cap >= 16 * 1024 * 1024 { return Err(full()); } let mut next = vec![0u8; cap.saturating_mul(2).clamp(512, 16 * 1024 * 1024)]; next[..self.len].copy_from_slice(&self.buf[..self.len]); self.buf[..self.len].fill(0); let _ = std::hint::black_box(&self.buf[..self.len]); self.buf = next; } }
+    }
+    impl Drop for HeadBuf { fn drop(&mut self) { if self.len > 0 { self.buf[..self.len].fill(0); let _ = std::hint::black_box(&self.buf[..self.len]); }; if self.buf.len() >= 512 && self.buf.capacity() <= 4096 { let buf = std::mem::take(&mut self.buf); let _ = SPARE_HEAD.try_with(|s| { *s.borrow_mut() = Some(buf); }); } } }
+    struct BodyBuf(Vec<u8>);
+    impl BodyBuf {
+        fn from_slice(bytes: &[u8]) -> Self { let mut v = SPARE_BODY.try_with(|s| s.borrow_mut().take()).ok().flatten().unwrap_or_default(); v.clear(); v.extend_from_slice(bytes); Self(v) }
+        fn as_slice(&self) -> &[u8] { &self.0 }
+    }
+    impl Drop for BodyBuf { fn drop(&mut self) { if self.0.capacity() > 0 && self.0.capacity() <= 16 * 1024 { self.0.clear(); let v = std::mem::take(&mut self.0); let _ = SPARE_BODY.try_with(|s| { *s.borrow_mut() = Some(v); }); } } }
+}
+
 /// The client side of an exchange: the plane's client records (RESPOND, PAIR*, BODY*, TRAILERS, END) out through
 /// the listener's transport session, a head held until its first body or end, as rc1 sends them.
 struct ToClient<'o, R: Respond> {
     out: &'o mut R,
-    head: Option<Reply>,
+    head: Option<HeadBuf>,
     /// First body chunk buffered alongside `head` so a whole response coalesces into one `E_HEAD | E_BODY | E_END` emit.
-    pending_body: Option<Vec<u8>>,
+    pending_body: Option<BodyBuf>,
     /// When `Some`, response body chunks are held here until `STAGE_OUTPUT` hooks approve/rewrite them.
     output_gate_buf: Option<Vec<u8>>,
     /// Framed `PlaneOut::Msg` payloads held until `STAGE_OUTPUT` hooks approve them.
@@ -4931,23 +4912,22 @@ impl<R: Respond> ToClient<'_, R> {
         let done = match item {
             PlaneOut::Respond { status } => self.flush_pending().and_then(|()| {
                 self.unit.status = status;
-                let mut head = Reply::with_capacity(512);
+                let mut head = HeadBuf::take();
                 let status = U32Rec {
                     value: u32::from(status),
                     _r: 0,
                 };
-                head.put_pod(g::H_STATUS, &status).map_err(|_| full())?;
+                head.put_pod(g::H_STATUS, &status)?;
                 if self.unit.request_id != 0 {
                     let mut rid = [0u8; 18];
                     let _ = std::io::Write::write_fmt(
                         &mut &mut rid[..],
                         format_args!("r_{:016x}", self.unit.request_id),
                     );
-                    head.put_pair(g::PAIR, "x-request-id", &rid)
-                        .map_err(|_| full())?;
+                    head.put_pair(g::PAIR, "x-request-id", &rid)?;
                 }
                 if let Some((name, value)) = &self.stamp {
-                    head.put_pair(g::PAIR, name, value).map_err(|_| full())?;
+                    head.put_pair(g::PAIR, name, value)?;
                 }
                 if let (Some(route_id), Some(member)) =
                     (self.route_headers, self.unit.member.as_deref())
@@ -4956,10 +4936,8 @@ impl<R: Respond> ToClient<'_, R> {
                     let mut cur = &mut pbuf[..];
                     let _ = std::io::Write::write_fmt(&mut cur, format_args!("{route_id}"));
                     let plen = 10 - cur.len();
-                    head.put_pair(g::PAIR, "x-busbar-route-policy", &pbuf[..plen])
-                        .map_err(|_| full())?;
-                    head.put_pair(g::PAIR, "x-busbar-route-target", member.as_bytes())
-                        .map_err(|_| full())?;
+                    head.put_pair(g::PAIR, "x-busbar-route-policy", &pbuf[..plen])?;
+                    head.put_pair(g::PAIR, "x-busbar-route-target", member.as_bytes())?;
                 }
                 self.head = Some(head);
                 Ok(())
@@ -4976,10 +4954,15 @@ impl<R: Respond> ToClient<'_, R> {
             {
                 Ok(())
             }
-            PlaneOut::Header(name, value) => match self.trailers.as_mut().or(self.head.as_mut()) {
-                Some(w) => w.put_pair(g::PAIR, name, value).map_err(|_| full()),
-                None => Ok(()),
-            },
+            PlaneOut::Header(name, value) => {
+                if let Some(w) = self.trailers.as_mut() {
+                    w.put_pair(g::PAIR, name, value).map_err(|_| full())
+                } else if let Some(w) = self.head.as_mut() {
+                    w.put_pair(g::PAIR, name, value)
+                } else {
+                    Ok(())
+                }
+            }
             PlaneOut::Body(bytes) => {
                 const MAX_OUTPUT_GATE_BYTES: usize = 16 * 1024 * 1024;
                 self.unit.body_bytes += bytes.len() as u64;
@@ -4995,7 +4978,7 @@ impl<R: Respond> ToClient<'_, R> {
                     && self.trailers.is_none()
                     && bytes.len() <= 64 * 1024
                 {
-                    self.pending_body = Some(bytes.to_vec());
+                    self.pending_body = Some(BodyBuf::from_slice(bytes));
                     Ok(())
                 } else {
                     self.flush_pending()
@@ -5089,25 +5072,30 @@ impl<R: Respond> ToClient<'_, R> {
         /// Emits `STAGE_OUTPUT`-screened framed message payloads (deferring `E_END` until post-admission completion).
         fn emit_gated_msgs(&mut self, msgs: &[(u32, Vec<u8>)], is_final: bool) -> Result<(), String> { self.flush_pending()?; for (flags, bytes) in msgs { self.send(t::E_BODY, *flags, &[bytes])?; } if is_final { (self.ended, self.pending_end) = (true, true); } Ok(()) }
         /// Emits a `STAGE_OUTPUT`-screened chunk while deferring `E_END` until atomic RunUsage admission succeeds.
-        fn emit_gated(&mut self, body: &[u8], is_final: bool) -> Result<(), String> { if is_final && self.head.is_some() && self.pending_body.is_none() && self.trailers.is_none() && body.len() <= 64 * 1024 { if !body.is_empty() { self.pending_body = Some(body.to_vec()); } (self.ended, self.pending_end) = (true, true); return Ok(()); } match (self.head.take(), !body.is_empty()) { (Some(h), true) => self.emit(t::E_HEAD | t::E_BODY, &[h.as_bytes(), body])?, (Some(h), false) => self.emit(t::E_HEAD, &[h.as_bytes()])?, (None, true) => self.emit(t::E_BODY, &[body])?, (None, false) => {} } if is_final { (self.ended, self.pending_end) = (true, true); } Ok(()) }
+        fn emit_gated(&mut self, body: &[u8], is_final: bool) -> Result<(), String> { if is_final && self.head.is_some() && self.pending_body.is_none() && self.trailers.is_none() && body.len() <= 64 * 1024 { if !body.is_empty() { self.pending_body = Some(BodyBuf::from_slice(body)); } (self.ended, self.pending_end) = (true, true); return Ok(()); } match (self.head.take(), !body.is_empty()) { (Some(h), true) => self.emit(t::E_HEAD | t::E_BODY, &[h.as_bytes(), body])?, (Some(h), false) => self.emit(t::E_HEAD, &[h.as_bytes()])?, (None, true) => self.emit(t::E_BODY, &[body])?, (None, false) => {} } if is_final { (self.ended, self.pending_end) = (true, true); } Ok(()) }
+        /// Whether a complete buffered response can skip mid-exchange flushing so `run()` coalesces
+        /// `E_HEAD | [E_BODY |] E_END` into one `Session::emit` + one `write()` after settlement.
+        fn can_defer_final_flush(&self) -> bool { self.pending_end && !self.began && self.error.is_none() && self.trailers.is_none() && self.unit.status != 101 }
     }
 
     /// Sends any buffered head and/or first body chunk (coalescing `E_HEAD | E_BODY` when both are present).
     fn flush_pending(&mut self) -> Result<(), String> {
         match (self.head.take(), self.pending_body.take()) {
-            (Some(head), Some(body)) => self.emit(t::E_HEAD | t::E_BODY, &[head.as_bytes(), &body]),
+            (Some(head), Some(body)) => {
+                self.emit(t::E_HEAD | t::E_BODY, &[head.as_bytes(), body.as_slice()])
+            }
             (Some(head), None) => self.emit(t::E_HEAD, &[head.as_bytes()]),
-            (None, Some(body)) => self.emit(t::E_BODY, &[&body]),
+            (None, Some(body)) => self.emit(t::E_BODY, &[body.as_slice()]),
             (None, None) => Ok(()),
         }
     }
 
     impl_one! {
-        fn finish_answer(&mut self, ok: bool) { let usage = std::mem::take(&mut self.staged_usage); let run = self.staged_run.take(); if !ok { return; }
-            if let Some(run_ref) = run { let mut rc = Vec::new(); for (c, m) in usage { if matches!(c.as_str(), "per_request" | "per_session") { self.unit.ledger(&c, m); } else if m > 0 { rc.push((c, m)); } } if self.error.is_none() { if self.extra_plane_slots.0.is_some_and(crate::audit::Ledger::money_unavailable) { self.billing_unavailable = true; self.error = Some("money billing durability unavailable".to_owned()); } else { self.pending_runs.push((run_ref, rc)); } } } else { for (c, m) in usage { if self.error.is_none() || matches!(c.as_str(), "per_request" | "per_session") { self.unit.ledger(&c, m); } } } }
+        fn finish_answer(&mut self, ok: bool) { let run = self.staged_run.take(); if !ok { self.staged_usage.clear(); return; }
+            if let Some(run_ref) = run { let mut rc = Vec::new(); for (c, m) in self.staged_usage.drain(..) { if matches!(c.as_str(), "per_request" | "per_session") { self.unit.ledger(&c, m); } else if m > 0 { rc.push((c, m)); } } if self.error.is_none() { if self.extra_plane_slots.0.is_some_and(crate::audit::Ledger::money_unavailable) { self.billing_unavailable = true; self.error = Some("money billing durability unavailable".to_owned()); } else { self.pending_runs.push((run_ref, rc)); } } } else { for (c, m) in self.staged_usage.drain(..) { if self.error.is_none() || matches!(c.as_str(), "per_request" | "per_session") { self.unit.ledger(&c, m); } } } }
         fn has_response(&self) -> bool { self.began || self.head.is_some() || self.pending_end || self.output_gate_ended }
         fn clear_pending_response(&mut self) { self.head = None; self.pending_body = None; self.trailers = None; self.pending_end = false; self.output_gate_buf = None; self.output_gate_msgs.clear(); self.output_gate_ended = false; }
-        fn emit_pending_end(&mut self) -> Result<(), String> { if !std::mem::take(&mut self.pending_end) { return Ok(()); } match (self.head.take(), self.pending_body.take(), self.trailers.take()) { (Some(head), Some(body), None) => self.emit(t::E_HEAD | t::E_BODY | t::E_END, &[head.as_bytes(), &body, &[]]), (Some(head), None, None) => self.emit(t::E_HEAD | t::E_END, &[head.as_bytes(), &[]]), (None, Some(body), None) => self.emit(t::E_BODY | t::E_END, &[&body, &[]]), (None, None, Some(trailers)) => self.emit(t::E_TRAILERS | t::E_END, &[trailers.as_bytes(), &[]]), (None, None, None) => self.emit(t::E_END, &[&[]]), (head, body, trailers) => { self.head = head; self.pending_body = body; self.flush_pending().and_then(|()| match trailers { Some(trailers) => self.emit(t::E_TRAILERS | t::E_END, &[trailers.as_bytes(), &[]]), None => self.emit(t::E_END, &[&[]]) }) } } }
+        fn emit_pending_end(&mut self) -> Result<(), String> { if !std::mem::take(&mut self.pending_end) { return Ok(()); } match (self.head.take(), self.pending_body.take(), self.trailers.take()) { (Some(head), Some(body), None) => self.emit(t::E_HEAD | t::E_BODY | t::E_END, &[head.as_bytes(), body.as_slice(), &[]]), (Some(head), None, None) => self.emit(t::E_HEAD | t::E_END, &[head.as_bytes(), &[]]), (None, Some(body), None) => self.emit(t::E_BODY | t::E_END, &[body.as_slice(), &[]]), (None, None, Some(trailers)) => self.emit(t::E_TRAILERS | t::E_END, &[trailers.as_bytes(), &[]]), (None, None, None) => self.emit(t::E_END, &[&[]]), (head, body, trailers) => { self.head = head; self.pending_body = body; self.flush_pending().and_then(|()| match trailers { Some(trailers) => self.emit(t::E_TRAILERS | t::E_END, &[trailers.as_bytes(), &[]]), None => self.emit(t::E_END, &[&[]]) }) } } }
         fn record_flush(&mut self) { if let Err(why) = self.flush_pending() { self.error.get_or_insert(why); } }
         fn emit(&mut self, pieces: u32, parts: &[&[u8]]) -> Result<(), String> { self.send(pieces, 0, parts) }
         fn send(&mut self, pieces: u32, flags: u32, parts: &[&[u8]]) -> Result<(), String> { self.began = true; self.out.emit(pieces, flags, parts).inspect_err(|_| self.unit.end = End::CallerGone) }
@@ -5171,42 +5159,11 @@ async fn signed(serving: &Serving, member: &Member, ex: &UpEx) -> Result<SignedO
     Ok((headers, seed, framed.then(|| Arc::clone(minter))))
 }
 
-async fn wait_lost(standing: &mut Option<crate::standing::Standing<'_>>) -> &'static str {
-    match standing.as_mut() {
-        Some(st) => st.lost().await,
-        None => std::future::pending().await,
-    }
-}
-
-async fn wait_line_stop(stop: &mut Option<tokio::sync::watch::Receiver<bool>>) {
-    match stop.as_mut() {
-        Some(rx) => {
-            let _ = rx.wait_for(|&v| v).await;
-        }
-        None => std::future::pending().await,
-    }
-}
-
-async fn wait_wake(wake_at: Option<u64>) {
-    match wake_at {
-        Some(at) => {
-            let mono = busbar_plugin_sdk::host_side::host_vt::vt::mono();
-            tokio::time::sleep(Duration::from_nanos(at.saturating_sub(mono))).await;
-        }
-        None => std::future::pending().await,
-    }
-}
-
-const fn msg_to_piece(flags: u32) -> u32 {
-    (if flags & t::MSG_TEXT != 0 {
-        p::P_TEXT
-    } else {
-        0
-    }) | (if flags & t::MSG_BINARY != 0 {
-        p::P_BINARY
-    } else {
-        0
-    }) | (if flags & t::MSG_FIN != 0 { p::P_FIN } else { 0 })
+impl_one! {
+    async fn wait_lost(standing: &mut Option<crate::standing::Standing<'_>>) -> &'static str { match standing.as_mut() { Some(st) => st.lost().await, None => std::future::pending().await } }
+    async fn wait_line_stop(stop: &mut Option<tokio::sync::watch::Receiver<bool>>) { match stop.as_mut() { Some(rx) => { let _ = rx.wait_for(|&v| v).await; } None => std::future::pending().await } }
+    async fn wait_wake(wake_at: Option<u64>) { match wake_at { Some(at) => { let mono = busbar_plugin_sdk::host_side::host_vt::vt::mono(); tokio::time::sleep(Duration::from_nanos(at.saturating_sub(mono))).await; } None => std::future::pending().await } }
+    const fn msg_to_piece(flags: u32) -> u32 { (if flags & t::MSG_TEXT != 0 { p::P_TEXT } else { 0 }) | (if flags & t::MSG_BINARY != 0 { p::P_BINARY } else { 0 }) | (if flags & t::MSG_FIN != 0 { p::P_FIN } else { 0 }) }
 }
 
 async fn send_up_chunk(
@@ -5320,17 +5277,11 @@ enum CallerGrant {
     Failed(u32),
 }
 
-/// Whether `name` is withheld from a plane: a fixed credential field, one of `carriers`, or any admitted auth instance's
-/// declared carrier ([`crate::authn::CARRIERS`]).
-pub(crate) fn is_withheld(name: &str, carriers: &[String]) -> bool {
-    let admitted = crate::authn::CARRIERS
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    WITHHELD.iter().any(|w| w.eq_ignore_ascii_case(name))
-        || carriers
-            .iter()
-            .chain(admitted.iter())
-            .any(|c| c.eq_ignore_ascii_case(name))
+impl_one! {
+    fn is_withheld_with(name: &str, carriers: &[String], admitted: &[String]) -> bool { WITHHELD.iter().any(|w| w.eq_ignore_ascii_case(name)) || carriers.iter().chain(admitted.iter()).any(|c| c.eq_ignore_ascii_case(name)) }
+    /// Whether `name` is withheld from a plane: a fixed credential field, one of `carriers`, or any admitted auth instance's
+    /// declared carrier ([`crate::authn::CARRIERS`]).
+    pub(crate) fn is_withheld(name: &str, carriers: &[String]) -> bool { let admitted = crate::authn::CARRIERS.read().unwrap_or_else(std::sync::PoisonError::into_inner); is_withheld_with(name, carriers, &admitted) }
 }
 
 async fn check_grant_op<F: FnMut() -> Fut, Fut: std::future::Future<Output = bool>>(
@@ -5959,5 +5910,113 @@ mod tests {
             over_refusal(&over),
             (409, refused::R_CONFLICT, "unpriced_class")
         );
+    }
+
+    #[test]
+    fn non_streaming_response_coalesces_head_body_end_into_one_emit_and_streaming_does_not_delay() {
+        #[derive(Default)]
+        struct Capture {
+            emits: Vec<(u32, Vec<Vec<u8>>)>,
+        }
+        impl Respond for Capture {
+            fn emit(&mut self, pieces: u32, _arg: u32, parts: &[&[u8]]) -> Result<(), String> {
+                self.emits
+                    .push((pieces, parts.iter().map(|p| p.to_vec()).collect()));
+                Ok(())
+            }
+            async fn flush(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            fn cut(&mut self) {}
+        }
+
+        // Complete non-streaming response defers mid-exchange flush and coalesces into one emit.
+        let mut cap = Capture::default();
+        let mut client = ToClient::new(&mut cap);
+        client.take(PlaneOut::Respond { status: 200 });
+        client.take(PlaneOut::Header("content-type", b"application/json"));
+        client.take(PlaneOut::Body(b"{\"ok\":true}"));
+        client.take(PlaneOut::End);
+        assert!(client.can_defer_final_flush());
+        assert!(!client.began);
+        assert!(client.out.emits.is_empty());
+        client.emit_pending_end().expect("coalesced emit");
+        drop(client);
+        assert_eq!(cap.emits.len(), 1);
+        assert_eq!(cap.emits[0].0, t::E_HEAD | t::E_BODY | t::E_END);
+        assert_eq!(cap.emits[0].1[1], b"{\"ok\":true}");
+
+        // Head-only response (204) coalesces E_HEAD | E_END into one emit.
+        let mut cap2 = Capture::default();
+        let mut c2 = ToClient::new(&mut cap2);
+        c2.take(PlaneOut::Respond { status: 204 });
+        c2.take(PlaneOut::End);
+        assert!(c2.can_defer_final_flush());
+        c2.emit_pending_end().expect("head+end emit");
+        drop(c2);
+        assert_eq!(cap2.emits.len(), 1);
+        assert_eq!(cap2.emits[0].0, t::E_HEAD | t::E_END);
+
+        // Streaming first chunk (no End) is never deferred.
+        let mut cap3 = Capture::default();
+        let mut c3 = ToClient::new(&mut cap3);
+        c3.take(PlaneOut::Respond { status: 200 });
+        c3.take(PlaneOut::Body(b"data: 1\n\n"));
+        assert!(!c3.can_defer_final_flush());
+        c3.record_flush();
+        drop(c3);
+        assert_eq!(cap3.emits.len(), 1);
+        assert_eq!(cap3.emits[0].0, t::E_HEAD | t::E_BODY);
+
+        // Trailers flush head+body before trailers and emit E_TRAILERS | E_END cleanly.
+        let mut cap4 = Capture::default();
+        let mut c4 = ToClient::new(&mut cap4);
+        c4.take(PlaneOut::Respond { status: 200 });
+        c4.take(PlaneOut::Body(b"hi"));
+        c4.take(PlaneOut::Trailers);
+        c4.take(PlaneOut::Header("x-trailer", b"1"));
+        c4.take(PlaneOut::End);
+        assert!(!c4.can_defer_final_flush());
+        c4.emit_pending_end().expect("trailers+end emit");
+        drop(c4);
+        assert_eq!(cap4.emits.len(), 2);
+        assert_eq!(cap4.emits[0].0, t::E_HEAD | t::E_BODY);
+        assert_eq!(cap4.emits[1].0, t::E_TRAILERS | t::E_END);
+
+        // Late error before emit_pending_end clears buffered response with zero emitted bytes.
+        let mut cap5 = Capture::default();
+        let mut c5 = ToClient::new(&mut cap5);
+        c5.take(PlaneOut::Respond { status: 200 });
+        c5.take(PlaneOut::Body(b"secret"));
+        c5.take(PlaneOut::End);
+        assert!(c5.can_defer_final_flush());
+        c5.clear_pending_response();
+        assert!(!c5.began);
+        drop(c5);
+        assert!(cap5.emits.is_empty());
+    }
+
+    #[test]
+    fn head_buf_grows_above_initial_capacity_and_upstream_head_fast_path_drops_keep_alive() {
+        let mut hb = HeadBuf::take();
+        hb.put_pod(g::H_STATUS, &U32Rec { value: 200, _r: 0 })
+            .expect("status");
+        let big = vec![b'x'; 700];
+        hb.put_pair(g::PAIR, "x-big", &big).expect("grow");
+        assert!(hb.as_bytes().len() > 700);
+        assert!(has_field(hb.as_bytes(), "x-big"));
+        drop(hb);
+
+        let given = head(&[
+            ("content-type", "application/json"),
+            ("connection", "keep-alive"),
+            ("x-ok", "1"),
+        ]);
+        let piece = upstream_head(Records::new(given.as_bytes()));
+        let names: Vec<&str> = Records::new(piece.as_bytes())
+            .flatten()
+            .filter_map(|rec| rec.pair().ok().map(|(n, _)| n))
+            .collect();
+        assert_eq!(names, ["content-type", "x-ok"]);
     }
 }

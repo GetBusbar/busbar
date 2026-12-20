@@ -160,9 +160,9 @@ fn h2_idle_deadline_arms_only_when_idle_and_is_not_extended_by_control_frames() 
 
 #[test]
 fn body_read_floor_rejects_slow_trickle_and_releases_budget() {
-    let budget = Arc::new(BodyBudget::new(64 * 1024));
+    let budget: &'static BodyBudget = Box::leak(Box::new(BodyBudget::new(64 * 1024)));
     let mut inbox = Inbox {
-        budget: Some(Arc::clone(&budget)),
+        budget: Some(budget),
         body_floor_grace: Some(Duration::from_secs(10)),
         body_min_bps: Some(1024),
         ..Inbox::default()
@@ -215,7 +215,7 @@ fn body_read_floor_rejects_slow_trickle_and_releases_budget() {
 
     // Fast body at >= 1 KiB/s succeeds cleanly.
     let mut fast = Inbox {
-        budget: Some(Arc::clone(&budget)),
+        budget: Some(budget),
         body_floor_grace: Some(Duration::from_secs(10)),
         body_min_bps: Some(1024),
         ..Inbox::default()
@@ -246,14 +246,14 @@ fn body_read_floor_rejects_slow_trickle_and_releases_budget() {
 
 #[test]
 fn process_body_budget_marks_exhaustion_distinct_from_413_and_releases_on_all_paths() {
-    let budget = Arc::new(BodyBudget::new(4096));
+    let budget: &'static BodyBudget = Box::leak(Box::new(BodyBudget::new(4096)));
     let mut a = Inbox {
-        budget: Some(Arc::clone(&budget)),
+        budget: Some(budget),
         max_body: 16 * 1024,
         ..Inbox::default()
     };
     let mut b = Inbox {
-        budget: Some(Arc::clone(&budget)),
+        budget: Some(budget),
         max_body: 16 * 1024,
         ..Inbox::default()
     };
@@ -392,7 +392,7 @@ fn input_buf_faults_on_two_consecutive_zero_taken_and_caps_at_1mib() {
     // Two consecutive TAKEN == 0 on non-empty input must fault.
     let mut input = InputBuf::default();
     feed_chunks(&mut input, b"partial", |_| Ok(0)).expect("first TAKEN 0 buffers");
-    assert_eq!(input.buf, b"partial");
+    assert_eq!(input.buf.as_slice(), b"partial");
     let err = feed_chunks(&mut input, b"more", |_| Ok(0))
         .expect_err("second consecutive TAKEN 0 must fault");
     assert!(
@@ -415,7 +415,7 @@ fn input_buf_faults_on_two_consecutive_zero_taken_and_caps_at_1mib() {
         }
     })
     .expect("progress resets zero_taken before next 0");
-    assert_eq!(ok.buf, b"cd");
+    assert_eq!(ok.buf.as_slice(), b"cd");
 
     // Exceeding INPUT_CAP (1 MiB) faults on staging and on initial tail.
     let mut capped = InputBuf::default();
@@ -443,10 +443,10 @@ fn cleartext_alpn_only_maps_h2c_and_clears_tls_alpn_tokens() {
 /// its connections, so anonymous chunked POSTs never take the shared body budget from every other caller.
 #[test]
 fn one_source_holds_at_most_64_mib_of_buffered_bodies_across_connections() {
-    let budget = Arc::new(BodyBudget::new(1 << 30));
+    let budget: &'static BodyBudget = Box::leak(Box::new(BodyBudget::new(1 << 30)));
     let chunk = vec![b'a'; 1024 * 1024];
     let from = |ip: &str| Inbox {
-        budget: Some(Arc::clone(&budget)),
+        budget: Some(budget),
         peer: Some(ip.parse().expect("ip")),
         ..Inbox::default()
     };
@@ -553,4 +553,626 @@ fn background_reports_error_when_task_panics_on_first_poll() {
     })
     .expect_err("first-poll panic must fail startup instead of hanging");
     assert!(err.text.contains("failed before startup"), "{err}");
+}
+
+#[test]
+fn admin_reserve_succeeds_when_all_workers_hold_full_leases_and_caps_small_bodies() {
+    const WORKERS: usize = 8;
+    let budget: &'static BodyBudget = Box::leak(Box::new(BodyBudget::new(BODY_BUDGET_BYTES)));
+    let leased_ready = Arc::new(std::sync::Barrier::new(WORKERS + 1));
+    let release_workers = Arc::new(std::sync::Barrier::new(WORKERS + 1));
+    let mut handles = Vec::with_capacity(WORKERS);
+    for _ in 0..WORKERS {
+        let ready = Arc::clone(&leased_ready);
+        let done = Arc::clone(&release_workers);
+        handles.push(std::thread::spawn(move || {
+            let mut inbox = Inbox {
+                budget: Some(budget),
+                budget_reserve: BODY_BUDGET_ADMIN_RESERVE,
+                ..Inbox::default()
+            };
+            let small = vec![b'w'; 4096];
+            inbox.take(Event::Head {
+                stream: 1,
+                end: false,
+                head: Records::new(&[]),
+            });
+            inbox.take(Event::Body {
+                stream: 1,
+                flags: 0,
+                bytes: &small,
+            });
+            inbox.take(Event::End(1));
+            let req = inbox.done.pop_front().expect("worker request");
+            assert!(!req.budget_exhausted);
+            inbox.release_held(req.body.len());
+            inbox.recycle(req);
+            // Worker now holds a full 1 MiB idle lease carved out of the 224 MiB non-admin pool.
+            ready.wait();
+            done.wait();
+        }));
+    }
+    leased_ready.wait();
+    let total_leased = WORKERS * WORKER_LEASE_BYTES;
+    assert_eq!(
+        budget.used(),
+        total_leased,
+        "leased worker bytes must count as used against the 224 MiB non-admin pool"
+    );
+
+    // Fill the remainder of the 224 MiB non-admin pool completely.
+    let non_admin_pool = BODY_BUDGET_BYTES - BODY_BUDGET_ADMIN_RESERVE;
+    let filler = non_admin_pool - total_leased;
+    assert!(
+        budget.try_charge(filler, BODY_BUDGET_ADMIN_RESERVE),
+        "remaining non-admin pool must be chargeable"
+    );
+    assert_eq!(budget.used(), non_admin_pool);
+
+    // A fresh non-admin worker must be rejected even for <= 64 KiB bodies (and 1-byte bodies).
+    std::thread::spawn(move || {
+        for size in [4096usize, 1] {
+            let mut inbox = Inbox {
+                budget: Some(budget),
+                budget_reserve: BODY_BUDGET_ADMIN_RESERVE,
+                ..Inbox::default()
+            };
+            let body = vec![b'n'; size];
+            inbox.take(Event::Head {
+                stream: 1,
+                end: false,
+                head: Records::new(&[]),
+            });
+            inbox.take(Event::Body {
+                stream: 1,
+                flags: 0,
+                bytes: &body,
+            });
+            inbox.take(Event::End(1));
+            let req = inbox.done.pop_front().expect("non-admin request");
+            assert!(
+                req.budget_exhausted,
+                "non-admin {size}-byte body must never bypass the 224 MiB cap"
+            );
+        }
+    })
+    .join()
+    .expect("non-admin probe thread");
+
+    // Admin listener (reserve=0) must still have the exact 32 MiB admin reserve even when all
+    // workers hold full 1 MiB leases and the rest of the 224 MiB non-admin pool is full.
+    let mut admin = Inbox {
+        budget: Some(budget),
+        budget_reserve: 0,
+        max_body: BODY_BUDGET_ADMIN_RESERVE,
+        ..Inbox::default()
+    };
+    admin.take(Event::Head {
+        stream: 1,
+        end: false,
+        head: Records::new(&[]),
+    });
+    let one_mib = vec![b'a'; 1024 * 1024];
+    let small_chunk = vec![b'a'; 64 * 1024];
+    for _ in 0..31 {
+        admin.take(Event::Body {
+            stream: 1,
+            flags: 0,
+            bytes: &one_mib,
+        });
+    }
+    for _ in 0..16 {
+        admin.take(Event::Body {
+            stream: 1,
+            flags: 0,
+            bytes: &small_chunk,
+        });
+    }
+    admin.take(Event::End(1));
+    let admin_req = admin.done.pop_front().expect("admin request");
+    assert!(
+        !admin_req.budget_exhausted && !admin_req.over,
+        "admin request must succeed with the full 32 MiB reserve"
+    );
+    assert_eq!(admin_req.body.len(), BODY_BUDGET_ADMIN_RESERVE);
+    assert_eq!(budget.used(), BODY_BUDGET_BYTES);
+
+    // Global 256 MiB cap is exact even for <= 64 KiB admin bodies.
+    let mut extra_admin = Inbox {
+        budget: Some(budget),
+        budget_reserve: 0,
+        ..Inbox::default()
+    };
+    let tiny = vec![b't'; 1024];
+    extra_admin.take(Event::Head {
+        stream: 1,
+        end: false,
+        head: Records::new(&[]),
+    });
+    extra_admin.take(Event::Body {
+        stream: 1,
+        flags: 0,
+        bytes: &tiny,
+    });
+    extra_admin.take(Event::End(1));
+    let extra_req = extra_admin.done.pop_front().expect("extra admin request");
+    assert!(
+        extra_req.budget_exhausted,
+        "global 256 MiB cap must reject even <= 64 KiB bodies when full"
+    );
+
+    drop(admin_req);
+    assert_eq!(budget.used(), non_admin_pool);
+    budget.release(filler);
+    assert_eq!(budget.used(), total_leased);
+
+    release_workers.wait();
+    for handle in handles {
+        handle.join().expect("worker join");
+    }
+    assert_eq!(
+        budget.used(),
+        0,
+        "worker exit must return all leased bytes to the global pool"
+    );
+}
+
+#[test]
+fn worker_lease_returns_to_global_pool_on_idle() {
+    let budget: &'static BodyBudget = Box::leak(Box::new(BodyBudget::new(BODY_BUDGET_BYTES)));
+    std::thread::spawn(move || {
+        let (active, drained) = (Rc::new(Cell::new(1usize)), Rc::new(Notify::new()));
+        let guard = ConnGuard { active, drained };
+        let mut inbox = Inbox {
+            budget: Some(budget),
+            budget_reserve: BODY_BUDGET_ADMIN_RESERVE,
+            ..Inbox::default()
+        };
+        let small = vec![b'k'; 4096];
+        inbox.take(Event::Head {
+            stream: 1,
+            end: false,
+            head: Records::new(&[]),
+        });
+        inbox.take(Event::Body {
+            stream: 1,
+            flags: 0,
+            bytes: &small,
+        });
+        inbox.take(Event::End(1));
+        let req = inbox.done.pop_front().expect("request");
+        assert!(!req.budget_exhausted);
+        inbox.release_held(req.body.len());
+        inbox.recycle(req);
+        assert_eq!(budget.used(), WORKER_LEASE_BYTES);
+
+        // Last active connection closing returns the worker's 1 MiB lease immediately.
+        drop(guard);
+        assert_eq!(
+            budget.used(),
+            0,
+            "idle worker (0 active connections) must return leased bytes immediately"
+        );
+    })
+    .join()
+    .expect("idle worker test thread");
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn peer_64mib_cap_enforced_for_small_bodies_across_connections() {
+    let budget: &'static BodyBudget = Box::leak(Box::new(BodyBudget::new(1 << 30)));
+    let from = |ip: &str| Inbox {
+        budget: Some(budget),
+        peer: Some(ip.parse().expect("ip")),
+        ..Inbox::default()
+    };
+    let send = |inbox: &mut Inbox, chunks: &[&[u8]]| {
+        inbox.take(Event::Head {
+            stream: 1,
+            end: false,
+            head: Records::new(&[]),
+        });
+        for chunk in chunks {
+            inbox.take(Event::Body {
+                stream: 1,
+                flags: 0,
+                bytes: chunk,
+            });
+        }
+        inbox.take(Event::End(1));
+        inbox.done.pop_front().expect("request read")
+    };
+    let one_mib = vec![b'p'; 1024 * 1024];
+    let k16 = vec![b's'; 16 * 1024];
+    let k4 = vec![b't'; 4096];
+
+    let (mut a, mut b, mut c, mut d) = (
+        from("198.51.100.42"),
+        from("198.51.100.42"),
+        from("198.51.100.42"),
+        from("198.51.100.42"),
+    );
+    let chunks_32m: Vec<&[u8]> = vec![one_mib.as_slice(); 32];
+    let req_a = send(&mut a, &chunks_32m);
+    let mut chunks_32m_minus_16k: Vec<&[u8]> = vec![one_mib.as_slice(); 31];
+    chunks_32m_minus_16k.extend(std::iter::repeat_n(k16.as_slice(), 63));
+    let req_b = send(&mut b, &chunks_32m_minus_16k);
+    assert!(!req_a.budget_exhausted && !req_b.budget_exhausted);
+
+    // Exact 64 MiB reached with a 16 KiB (<= 64 KiB) body.
+    let req_c = send(&mut c, &[k16.as_slice()]);
+    assert!(!req_c.budget_exhausted);
+
+    // Any further <= 64 KiB (or 1-byte) body from the same peer must be refused.
+    assert!(
+        send(&mut d, &[k4.as_slice()]).budget_exhausted,
+        "4 KiB body must not bypass 64 MiB peer cap"
+    );
+    assert!(
+        send(&mut d, &[b"z".as_slice()]).budget_exhausted,
+        "1-byte body must not bypass 64 MiB peer cap"
+    );
+
+    // Another peer succeeds and reuses its cached peer counter across keep-alive recycle.
+    let mut other = from("198.51.100.43");
+    let first_other = send(&mut other, &[k4.as_slice()]);
+    assert!(!first_other.budget_exhausted);
+    other.release_held(first_other.body.len());
+    other.recycle(first_other);
+    let second_other = send(&mut other, &[k4.as_slice()]);
+    assert!(!second_other.budget_exhausted);
+    drop(second_other);
+
+    // Dropping prior bodies releases peer counter cleanly.
+    drop((req_a, req_b, req_c));
+    assert!(
+        !send(&mut d, &[k4.as_slice()]).budget_exhausted,
+        "released peer bytes must allow subsequent <= 64 KiB bodies"
+    );
+}
+
+#[test]
+fn peer_fallback_bucket_enforces_exact_64mib_cap() {
+    let slot = peer_fallback(peer_key("2001:db8:feed:beef::1".parse().expect("ip")));
+    let counter = PeerCounter::Bucket(slot);
+    for _ in 0..1024 {
+        assert!(counter.try_charge(64 * 1024));
+    }
+    assert!(
+        !counter.try_charge(1),
+        "fallback bucket must enforce exact 64 MiB cap"
+    );
+    counter.release(PEER_BODY_MAX);
+    assert!(counter.try_charge(4096));
+    counter.release(4096);
+    assert_eq!(slot.bytes.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn body_pool_reuses_wiped_buffers_bounds_retention_and_clears_on_worker_idle() {
+    let budget: &'static BodyBudget = Box::leak(Box::new(BodyBudget::new(BODY_BUDGET_BYTES)));
+    std::thread::spawn(move || {
+        let (active, drained) = (Rc::new(Cell::new(1usize)), Rc::new(Notify::new()));
+        let guard = ConnGuard { active, drained };
+        let mut inbox = Inbox {
+            budget: Some(budget),
+            budget_reserve: BODY_BUDGET_ADMIN_RESERVE,
+            ..Inbox::default()
+        };
+        let payload = vec![0x5Au8; 4096];
+        inbox.take(Event::Head {
+            stream: 1,
+            end: false,
+            head: Records::new(&[]),
+        });
+        inbox.take(Event::Body {
+            stream: 1,
+            flags: 0,
+            bytes: &payload,
+        });
+        inbox.take(Event::End(1));
+        let req1 = inbox.done.pop_front().expect("req1");
+        let ptr1 = req1.body.as_ptr().addr();
+        let cap1 = req1.body.capacity();
+        inbox.release_held(req1.body.len());
+        inbox.recycle(req1);
+
+        assert_eq!(
+            inbox.spare.as_ref().map_or(0, |r| r.body.capacity()),
+            0,
+            "idle spare Request retains zero body capacity"
+        );
+        let (pooled_count, pooled_bytes) = BODY_STASH.with(|c| {
+            let p = c.borrow();
+            (p.bufs.len(), p.bytes)
+        });
+        assert_eq!(pooled_count, 1);
+        assert_eq!(pooled_bytes, cap1);
+
+        // Next request on this worker reuses the wiped pooled allocation.
+        inbox.take(Event::Head {
+            stream: 2,
+            end: false,
+            head: Records::new(&[]),
+        });
+        inbox.take(Event::Body {
+            stream: 2,
+            flags: 0,
+            bytes: &payload,
+        });
+        inbox.take(Event::End(2));
+        let req2 = inbox.done.pop_front().expect("req2");
+        assert_eq!(
+            req2.body.as_ptr().addr(),
+            ptr1,
+            "worker body pool must reuse wiped buffer without reallocating"
+        );
+        inbox.release_held(req2.body.len());
+        inbox.recycle(req2);
+
+        // Oversized (> 16 KiB) body buffer is wiped and dropped rather than retained in the pool.
+        let big = vec![0xA5u8; BODY_STASH_BUF_MAX * 2];
+        return_body_buf(big);
+        assert_eq!(
+            BODY_STASH.with(|c| c.borrow().bufs.len()),
+            1,
+            "oversized body buffer must not be pooled"
+        );
+
+        // Worker going idle (last active connection closing) drains pool capacity to 0.
+        drop(guard);
+        let (idle_count, idle_bytes) = BODY_STASH.with(|c| {
+            let p = c.borrow();
+            (p.bufs.len(), p.bytes)
+        });
+        assert_eq!((idle_count, idle_bytes), (0, 0));
+    })
+    .join()
+    .expect("body pool test thread");
+}
+
+#[test]
+fn read_pool_trims_oversized_upstream_buffers_and_wipes_used_prefix() {
+    std::thread::spawn(|| {
+        let oversized = vec![0x77u8; 64 * 1024];
+        return_read_buf(oversized, 64 * 1024);
+        assert_eq!(
+            READ_STASH.with(|c| c.borrow().len()),
+            0,
+            "oversized 64 KiB upstream read buffer must be dropped, not pooled"
+        );
+
+        let mut std_buf = take_read_buf();
+        assert_eq!(std_buf.len(), UPSTREAM_READ);
+        std_buf[..128].fill(0xFE);
+        let addr = std_buf.as_ptr().addr();
+        return_read_buf(std::mem::take(&mut std_buf.0), 128);
+        assert_eq!(READ_STASH.with(|c| c.borrow().len()), 1);
+
+        let reused = take_read_buf();
+        assert_eq!(reused.as_ptr().addr(), addr, "reuses 8 KiB read buffer");
+        assert!(
+            reused.iter().all(|&b| b == 0),
+            "used prefix must be wiped before reuse"
+        );
+    })
+    .join()
+    .expect("read pool test thread");
+}
+
+#[test]
+fn upstream_cache_bounds_cap_and_empty_buckets_skips_put_probe_and_amortizes_sweep() {
+    struct Probe {
+        alive: bool,
+        checks: Arc<AtomicUsize>,
+    }
+    fn probe_live(p: &mut Probe) -> bool {
+        p.checks.fetch_add(1, Ordering::AcqRel);
+        p.alive
+    }
+
+    assert_eq!(CACHE_MAX, 1024);
+    assert_eq!(CACHE_EMPTY_MAX, 32);
+
+    let checks = Arc::new(AtomicUsize::new(0));
+    let mut cache = UpstreamCache::new(probe_live);
+    let key = (1, "api.test", 443, 0, crate::egress::Reach::Public);
+
+    // put() never invokes live/wire_open probe.
+    cache.put(
+        key,
+        Probe {
+            alive: true,
+            checks: Arc::clone(&checks),
+        },
+    );
+    assert_eq!(
+        checks.load(Ordering::Acquire),
+        0,
+        "put() must not run wire_open liveness probe"
+    );
+
+    // take() runs checkout liveness and retains the empty bucket.
+    assert!(cache.take(key).is_some());
+    assert_eq!(cache.total, 0);
+    assert_eq!(cache.empty_buckets, 1);
+    assert_eq!(cache.buckets.len(), 1);
+
+    // Rapid repeated put/take within < 1s amortizes sweep (no extra sweep probes).
+    let before = checks.load(Ordering::Acquire);
+    for _ in 0..8 {
+        cache.put(
+            key,
+            Probe {
+                alive: true,
+                checks: Arc::clone(&checks),
+            },
+        );
+        assert!(cache.take(key).is_some());
+    }
+    assert_eq!(
+        checks.load(Ordering::Acquire) - before,
+        8,
+        "only checkout liveness (1/take) runs within 1s sweep window"
+    );
+
+    // Empty buckets are bounded to CACHE_EMPTY_MAX across many distinct hosts.
+    for i in 0..(CACHE_EMPTY_MAX * 2) {
+        let host = format!("host-{i}.test");
+        let k = (1, host.as_str(), 443, 0, crate::egress::Reach::Public);
+        cache.put(
+            k,
+            Probe {
+                alive: true,
+                checks: Arc::clone(&checks),
+            },
+        );
+        assert!(cache.take(k).is_some());
+    }
+    assert!(
+        cache.empty_buckets <= CACHE_EMPTY_MAX,
+        "empty_buckets={} exceeded CACHE_EMPTY_MAX",
+        cache.empty_buckets
+    );
+
+    // Filling past CACHE_MAX evicts oldest non-empty socket cleanly even with empty buckets present.
+    for _ in 0..(CACHE_MAX + 5) {
+        cache.put(
+            key,
+            Probe {
+                alive: true,
+                checks: Arc::clone(&checks),
+            },
+        );
+    }
+    assert_eq!(cache.total, CACHE_MAX);
+}
+
+#[test]
+fn prepared_security_stamps_preserving_tls_hsts_precedence_and_large_head_fallback() {
+    use busbar_plugin_sdk::records::Writer as _;
+
+    let policy = SecurityHeaders {
+        hsts: Some(Arc::from("max-age=31536000; includeSubDomains")),
+        nosniff: true,
+    };
+    let prepared = PreparedSecurity::new(&policy);
+    let mut head = Reply::new();
+    head.put_pod(g::H_STATUS, &U32Rec { value: 200, _r: 0 })
+        .expect("status");
+
+    let extract = |raw: &[u8]| -> Vec<(String, Vec<u8>)> {
+        Records::new(raw)
+            .flatten()
+            .filter_map(|r| {
+                (r.tag == g::PAIR)
+                    .then(|| r.pair().ok().map(|(k, v)| (k.to_owned(), v.to_vec())))
+                    .flatten()
+            })
+            .collect()
+    };
+
+    // Cleartext: nosniff only, no HSTS.
+    with_stamped_head(
+        &prepared,
+        false,
+        t::E_HEAD | t::E_BODY | t::E_END,
+        &[head.as_bytes(), b"ok", &[]],
+        |parts| {
+            assert_eq!(parts.len(), 3);
+            assert_eq!(parts[1], b"ok");
+            assert_eq!(
+                extract(parts[0]),
+                vec![("x-content-type-options".to_owned(), b"nosniff".to_vec())]
+            );
+        },
+    );
+
+    // TLS: HSTS then nosniff, and re-stamping preserves existing header precedence.
+    let tls_stamped = with_stamped_head(&prepared, true, t::E_HEAD, &[head.as_bytes()], |parts| {
+        parts[0].to_vec()
+    });
+    assert_eq!(
+        extract(&tls_stamped),
+        vec![
+            (
+                "strict-transport-security".to_owned(),
+                b"max-age=31536000; includeSubDomains".to_vec()
+            ),
+            ("x-content-type-options".to_owned(), b"nosniff".to_vec()),
+        ]
+    );
+    with_stamped_head(&prepared, true, t::E_HEAD, &[&tls_stamped], |parts| {
+        assert_eq!(
+            parts[0].as_ptr(),
+            tls_stamped.as_ptr(),
+            "already-present headers must not be duplicated or copied"
+        );
+    });
+
+    // Large head (> 1024 B) exercises heap fallback cleanly.
+    let mut big = Reply::new();
+    big.put_pod(g::H_STATUS, &U32Rec { value: 200, _r: 0 })
+        .and_then(|()| big.put_pair(g::PAIR, "x-pad", &[b'p'; 1200]))
+        .expect("large head");
+    with_stamped_head(&prepared, true, t::E_HEAD, &[big.as_bytes()], |parts| {
+        let pairs = extract(parts[0]);
+        assert_eq!(pairs.len(), 3);
+        assert_eq!(pairs[1].0, "strict-transport-security");
+        assert_eq!(pairs[2].0, "x-content-type-options");
+    });
+}
+
+#[test]
+fn try_write_now_fast_path_preserves_pending_flush_under_timeout() {
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    struct PendingFlushOnce {
+        written: Vec<u8>,
+        flushes: usize,
+    }
+
+    impl AsyncWrite for PendingFlushOnce {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            self.written.extend_from_slice(buf);
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            self.flushes += 1;
+            if self.flushes == 1 {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    crate::rt::current_thread().expect("rt").block_on(async {
+        let mut sink = PendingFlushOnce {
+            written: Vec::new(),
+            flushes: 0,
+        };
+        let mut out = b"hello".to_vec();
+        write_batch(&mut sink, &mut out, Duration::from_secs(1))
+            .await
+            .expect("write_batch completes pending flush");
+        assert!(out.is_empty());
+        assert_eq!(sink.written, b"hello");
+        assert_eq!(
+            sink.flushes, 2,
+            "pending flush in try_write_now must complete via write_pending"
+        );
+    });
 }

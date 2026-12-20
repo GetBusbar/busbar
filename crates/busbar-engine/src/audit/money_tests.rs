@@ -104,7 +104,7 @@ fn a_units_money_is_its_metering_cells() {
             ..Unit::default()
         },
         fee_count: 1,
-        costs: None,
+        ..Sealed::default()
     };
     // rc1: a plane fee is one `per_request` unit on the plane's fee lane, metered as `metering_columns` puts it.
     let fee = Cell {
@@ -151,10 +151,28 @@ fn the_latch_stalls_past_rc1s_limit_and_a_commit_clears_it() {
     assert!(!latch.stalled(0, 10_000), "nothing unsaved");
     assert!(!latch.stalled(1_000, 3_000));
     assert!(latch.stalled(1_000, 3_001));
+    assert!(
+        latch.stalled_with(0, || panic!("sticky stall must not read clock")),
+        "sticky stall with zero stamps stays true without reading clock"
+    );
     latch.committed(4_000);
     assert!(!latch.stalled(0, 9_000));
     latch.holding(5_000);
     assert!(latch.stalled(0, 7_001), "the writer's unsaved batch");
+    assert!(
+        latch.stalled_with(0, || panic!("already stalled must not read clock")),
+        "sticky stall stays true without reading clock"
+    );
+    latch.committed(8_000);
+    assert!(
+        !latch.stalled_with(0, || panic!("idle latch must not read clock")),
+        "zero unsaved and zero held skips clock read"
+    );
+    let off = Latch::default();
+    assert!(
+        !off.stalled_with(1_000, || panic!("off latch must not read clock")),
+        "inactive latch skips clock read"
+    );
 }
 
 #[test]
@@ -216,7 +234,7 @@ fn a_units_budget_cells_are_its_requests_fee_and_classes_in_each_bucket() {
             ..Unit::default()
         },
         fee_count: 1,
-        costs: None,
+        ..Sealed::default()
     };
     let cell = |lane: &str, counter| Use {
         bucket: "g".to_owned(),
@@ -380,7 +398,7 @@ fn session_fees_write_separate_per_session_cells_and_price_at_session_fee_minor(
             ..Unit::default()
         },
         fee_count: 2,
-        costs: None,
+        ..Sealed::default()
     };
     let fee_cell = |unit: &str| Cell {
         lane: String::new(),

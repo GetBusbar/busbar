@@ -23,8 +23,8 @@ use busbar_errors::Refusal;
 use busbar_host::carriers::{self, Running};
 
 #[cfg(test)]
-use super::target;
-use super::{decimal, delivery, lock, now_ms, quote, End, Ledger, Sealed, ADMIN, MICROS};
+use super::{decimal, target};
+use super::{delivery, lock, now_ms, quote, write_decimal, End, Ledger, Sealed, ADMIN, MICROS};
 use crate::journal::{Class, Journal, Tail, HEADER};
 use crate::pipeline::{warn, Node};
 
@@ -90,6 +90,12 @@ struct Stamp {
     text: Arc<str>,
 }
 
+impl_one! {
+    /// Typed head metadata paired with a pending journal frame so `confirm()` folds heads without reparsing frames.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum PendingHead { None, Known(super::heads::Head), Raw }
+}
+
 /// The chain: its lines and stamps, its tip, the newest line a stamp vouches for, the journal position counter,
 /// the newest position retention cut (`0`: none), and whether the final page is stamped.
 #[derive(Debug, Default)]
@@ -106,6 +112,8 @@ pub(super) struct Chain {
     sealed: bool,
     /// The journal frames linked and stamped but not yet committed, in journal order (rc1's staged runs).
     pub(super) pending: VecDeque<(Class, u64, Arc<[u8]>)>,
+    /// Typed head metadata aligned 1:1 with `pending` (`Raw` for externally staged Transaction frames).
+    pending_heads: VecDeque<PendingHead>,
     /// What `pending` weighs on the medium, kept as it goes.
     pending_bytes: usize,
     /// The pending positions committed with the next one: a staged run is never split.
@@ -189,8 +197,6 @@ impl Notary {
     impl_one! {
         /// What `stamp` of node `node` is signed over (docs/audit-link-v1.md, "Page stamp"; rc1's `Stamp::preimage`).
         fn preimage(&self, node: u64, stamp: &Stamp) -> Vec<u8> { self.stamp_body(node, stamp).preimage() }
-        /// `stamp` as the range read prints it (rc1's `expose::stamp_json`).
-        fn stamp_json(&self, node: u64, stamp: &Stamp) -> String { self.stamp_body(node, stamp).json(stamp.at) }
     }
 }
 
@@ -426,7 +432,9 @@ impl Chain {
         b.num(u64::try_from(unit.classes.len()).unwrap_or(u64::MAX));
         for (class, micros) in &unit.classes {
             b.text(class);
-            b.text(&decimal(u128::from(*micros), MICROS));
+            self.text_buf.clear();
+            write_decimal(&mut self.text_buf, u128::from(*micros), MICROS);
+            b.text(&self.text_buf);
             b.0.num(0);
             b.1.frame(b"Count");
             b.num(0);
@@ -486,7 +494,13 @@ impl Chain {
         self.frame.extend(self.scratch.as_slice());
         let body: Arc<[u8]> = Arc::from(self.frame.as_slice());
         line.body = Arc::clone(&body);
-        line.at = self.journal(body, linked_ms);
+        let head = PendingHead::Known(super::heads::Head {
+            node,
+            seq: line.seq,
+            hash: line.hash,
+            wall: line.wall,
+        });
+        line.at = self.journal(body, linked_ms, head);
         if line.at == 0 {
             return None;
         }
@@ -495,70 +509,28 @@ impl Chain {
         Some(linked)
     }
 
-    /// Queues one Transaction frame (rc1 journals every audit row as one, at its date's seconds), taking the next
-    /// journal position, bounded by [`HELD_MOST`] so an extended store outage cannot OOM the process.
-    fn journal(&mut self, body: Arc<[u8]>, at_ms: u64) -> u64 {
-        let add = body.len() + HEADER;
-        while !self.durable && !self.pending.is_empty() && self.full(1, add) {
-            self.unqueue();
-        }
-        if self.durable && self.full(1, add) {
-            crate::metrics::count("busbar_audit_pending_dropped_total", &[], 1);
-            if !std::mem::replace(&mut self.dropping, true) {
-                warn("audit: the uncommitted journal is full; audit lines are dropped until it commits");
-            }
-            return 0;
-        }
-        self.dropping = false;
-        self.pending_bytes += add;
-        self.pending
-            .push_back((Class::Transaction, at_ms / 1000, body));
-        self.row()
-    }
-
     impl_one! {
+        /// Queues one Transaction frame (rc1 journals every audit row as one, at its date's seconds), taking the next journal position, bounded by [`HELD_MOST`] so an extended store outage cannot OOM the process.
+        fn journal(&mut self, body: Arc<[u8]>, at_ms: u64, head: PendingHead) -> u64 { let add = body.len() + HEADER; while !self.durable && !self.pending.is_empty() && self.full(1, add) { self.unqueue(); } if self.durable && self.full(1, add) { crate::metrics::count("busbar_audit_pending_dropped_total", &[], 1); if !std::mem::replace(&mut self.dropping, true) { warn("audit: the uncommitted journal is full; audit lines are dropped until it commits"); } return 0; } self.dropping = false; self.pending_bytes += add; self.pending.push_back((Class::Transaction, at_ms / 1000, body)); self.pending_heads.push_back(head); self.row() }
         /// Whether `frames` more pending frames weighing `bytes` would be over [`HELD_MOST`].
         fn full(&self, frames: usize, bytes: usize) -> bool { self.pending.len() + frames > HELD_MOST.0 || self.pending_bytes.saturating_add(bytes) > HELD_MOST.1 }
         /// Drops the oldest pending frame (committed, or shed).
-        fn unqueue(&mut self) { if let Some((_, _, body)) = self.pending.pop_front() { self.pending_bytes = self.pending_bytes.saturating_sub(body.len() + HEADER); } }
+        fn unqueue(&mut self) { if let Some((_, _, body)) = self.pending.pop_front() { self.pending_bytes = self.pending_bytes.saturating_sub(body.len() + HEADER); self.pending_heads.pop_front(); } }
+        /// Queues `run` (class, wall seconds, body) in order, to be committed whole (rc1's `stage`): the journal position of its last frame. `None`: refused, nothing queued.
+        pub(super) fn stage(&mut self, run: Vec<(Class, u64, Vec<u8>)>) -> Option<u64> { let (frames, bytes) = (run.len(), bytes_of(&run)); if frames == 0 || self.sealed || frames > self.limits.0 || bytes > self.limits.1 || self.full(frames, bytes) { return None; } let last = self.rows + u64::try_from(frames).ok()?; self.joined.extend(self.rows + 1..last); self.rows = last; self.pending_bytes += bytes; for (c, w, b) in run { self.pending.push_back((c, w, Arc::from(b))); self.pending_heads.push_back(if c == Class::Transaction { PendingHead::Raw } else { PendingHead::None }); } Some(last) }
+        /// The number of pending frames the next commit carries (rc1's `take_group`): whole runs, within the store's limits.
+        fn group_len(&self) -> usize { let (mut bytes, mut whole) = (0, 0); let first = self.rows.saturating_sub(self.pending.len() as u64) + 1; for ((n, (_, _, body)), at) in self.pending.iter().enumerate().zip(first..) { bytes += body.len() + HEADER; if n > 0 && (n >= self.limits.0 || bytes > self.limits.1) { break; }; if !self.joined.contains(&at) { whole = n + 1; } } whole }
+        /// Fills `run` with the next commit's frames and folds their audit heads without reparsing typed frames.
+        fn group_with_heads(&self, node: u64, run: &mut Vec<(Class, u64, Arc<[u8]>)>) -> (Vec<crate::journal::Row>, Option<super::heads::Current>) { let whole = self.group_len(); run.clear(); run.reserve(whole); let mut fold = super::heads::Fold::new(self.heads.as_ref()); for (i, entry) in self.pending.iter().take(whole).enumerate() { match self.pending_heads.get(i).copied().unwrap_or(PendingHead::Raw) { PendingHead::None => {} PendingHead::Known(head) => fold.record_head(node, head), PendingHead::Raw => { if entry.0 == Class::Transaction { if let Some((_, head)) = super::heads::head_of(&entry.2).filter(|(of, _)| *of == node) { fold.record(head); } } } } run.push(entry.clone()); } fold.finish(node, self.heads.as_ref()).map_or((Vec::new(), None), |(rows, next)| (rows, Some(next))) }
     }
 
-    /// Queues `run` (class, wall seconds, body) in order, to be committed whole (rc1's `stage`): the journal position of
-    /// its last frame. `None`: refused, nothing queued: an empty run, one over a commit's limits or the node's
-    /// uncommitted budget, a node with no journal, or the final page stamped.
-    pub(super) fn stage(&mut self, run: Vec<(Class, u64, Vec<u8>)>) -> Option<u64> {
-        let (frames, bytes) = (run.len(), bytes_of(&run));
-        let refused = frames == 0
-            || self.sealed
-            || frames > self.limits.0
-            || bytes > self.limits.1
-            || self.full(frames, bytes);
-        if refused {
-            return None;
-        }
-        let last = self.rows + u64::try_from(frames).ok()?;
-        self.joined.extend(self.rows + 1..last);
-        self.rows = last;
-        self.pending_bytes += bytes;
-        self.pending
-            .extend(run.into_iter().map(|(c, w, b)| (c, w, Arc::from(b))));
-        Some(last)
-    }
-
-    /// The pending frames the next commit carries (rc1's `take_group`): whole runs, within the store's limits.
+    #[cfg(test)]
     fn group(&self) -> Vec<(Class, u64, Arc<[u8]>)> {
-        let (mut bytes, mut whole) = (0, 0);
-        let first = self.rows.saturating_sub(self.pending.len() as u64) + 1;
-        for ((n, (_, _, body)), at) in self.pending.iter().enumerate().zip(first..) {
-            bytes += body.len() + HEADER;
-            if n > 0 && (n >= self.limits.0 || bytes > self.limits.1) {
-                break;
-            }
-            if !self.joined.contains(&at) {
-                whole = n + 1;
-            }
-        }
-        self.pending.iter().take(whole).cloned().collect()
+        self.pending
+            .iter()
+            .take(self.group_len())
+            .cloned()
+            .collect()
     }
 
     /// Links the certificate line by which `deployment` delegates `notary` on node `node`, at `linked_ms` (rc1's
@@ -611,6 +583,13 @@ impl Chain {
         self.pending_bytes += body.len() + HEADER;
         self.pending
             .push_back((Class::Transaction, linked_ms / 1000, Arc::clone(&body)));
+        self.pending_heads
+            .push_back(PendingHead::Known(super::heads::Head {
+                node,
+                seq,
+                hash,
+                wall: linked_ms / 1000,
+            }));
         let text: Arc<str> = Arc::from(text);
         let cert = Cert {
             at,
@@ -716,17 +695,24 @@ impl Ledger {
                 }
                 node.ledger().notary_live.store(true, Ordering::Release);
                 node.ledger().seal_predecessors().await;
-                let (every, mut renewed) =
-                    (Duration::from_millis(every_ms), std::time::Instant::now());
+                let (every, mut renewed, mut settled) = (
+                    Duration::from_millis(every_ms),
+                    std::time::Instant::now(),
+                    false,
+                );
                 while !node.ledger().finishing.load(Ordering::Acquire) {
                     carriers::sleep(every).await;
-                    node.ledger().drain_intake().await;
-                    node.ledger().stamp();
-                    node.ledger().flush().await;
-                    node.ledger().cut().await;
+                    let ledger = node.ledger();
+                    if !settled || !ledger.notary_idle() {
+                        ledger.drain_intake().await;
+                        let stamped = ledger.seal_page("live");
+                        let flushed = ledger.flush().await;
+                        let cut_done = ledger.cut().await;
+                        settled = stamped && flushed && cut_done;
+                    }
                     if renewed.elapsed() >= RENEW_EVERY {
                         renewed = std::time::Instant::now();
-                        node.ledger().registry_step(false).await;
+                        ledger.registry_step(false).await;
                     }
                 }
                 // RH8 + P2-H7: drain ALL queued plane audit rows while progress continues; fail shutdown if evidence remains.
@@ -799,6 +785,10 @@ impl Ledger {
         fn stamp_final(&self) -> bool { self.seal_page("final") }
     }
 
+    impl_one! {
+        fn notary_idle(&self) -> bool { if self.intake_len.load(Ordering::Acquire) != 0 || self.intake_draining.load(Ordering::Acquire) || self.plane_audit.2.load(Ordering::Acquire) != 0 { return false; } let chain = &self.state().chain; (chain.sealed || chain.seq <= chain.stamped) && chain.pending.is_empty() }
+    }
+
     /// Commits the frames linked and stamped up to now to the node's journal ([`Ledger::confirm`]). A commit that fails
     /// is logged and its frames kept, ahead of any newer, for the next. Without a journal the frames are dropped.
     async fn flush(&self) -> bool {
@@ -806,9 +796,16 @@ impl Ledger {
             let chain = &mut self.state().chain;
             chain.pending_bytes = 0;
             chain.pending.clear();
+            chain.pending_heads.clear();
             return true;
         }
-        let at = self.state().chain.rows;
+        let at = {
+            let chain = &self.state().chain;
+            if chain.pending.is_empty() {
+                return true;
+            }
+            chain.rows
+        };
         if let Err(why) = self.confirm(at).await {
             warn(&format!(
                 "the audit journal could not commit {} frame(s); they are kept for the next commit: {why}",
@@ -828,25 +825,14 @@ impl Ledger {
             return Ok(());
         }
         let mut stale = journal.driver().await;
+        let mut run = Vec::new();
         while journal.sequence() < at {
             if *stale {
                 let tip = super::heads::reload(journal.store(), self.node).await?;
                 self.state().chain.heads = tip;
                 *stale = false;
             }
-            let (run, current) = {
-                let state = self.state();
-                (state.chain.group(), state.chain.heads.clone())
-            };
-            // The run's new audit heads ride in its commit (`busbar.audit.heads.v1`).
-            let mut fold = super::heads::Fold::new(current.as_ref());
-            fold.frames(
-                self.node,
-                run.iter().map(|(class, _, body)| (*class, body.as_ref())),
-            );
-            let (rows, next) = fold
-                .finish(self.node, current.as_ref())
-                .map_or((Vec::new(), None), |(rows, next)| (rows, Some(next)));
+            let (rows, next) = self.state().chain.group_with_heads(self.node, &mut run);
             let held = journal.append(&run, &rows).await?;
             let mut state = self.state();
             for _ in 0..held {
@@ -854,6 +840,7 @@ impl Ledger {
             }
             if state.chain.pending.is_empty() && state.chain.pending.capacity() > 1024 {
                 state.chain.pending.shrink_to(256);
+                state.chain.pending_heads.shrink_to(256);
             }
             state
                 .chain
@@ -871,10 +858,17 @@ impl Ledger {
 
     /// On an Ephemeral store, cuts the journal below the newest stamped line, leaving the newest [`RETAIN_TAIL`]
     /// positions (rc1's notary cut): the base takes the audit tail there, and the lines below it are named cut.
-    async fn cut(&self) {
+    /// Returns `true` when nothing remains to cut or delete.
+    async fn cut(&self) -> bool {
         let Some(journal) = self.wal.get().filter(|journal| journal.ephemeral()) else {
-            return;
+            return true;
         };
+        if !journal.has_pending_deletes()
+            && journal.sequence().saturating_sub(RETAIN_TAIL)
+                < journal.base().saturating_add(CUT_BATCH)
+        {
+            return true;
+        }
         // No append moves the head under the cut's commits.
         let _driver = journal.driver().await;
         if journal.has_pending_deletes() {
@@ -882,14 +876,17 @@ impl Ledger {
                 warn(&format!(
                     "the audit journal did not finish deleting cut rows: {why}"
                 ));
-                return;
+                return false;
+            }
+            if journal.has_pending_deletes() {
+                return false;
             }
         }
         let floor = self.state().chain.stamped_at;
         let base = journal.base();
         let through = floor.min(journal.sequence().saturating_sub(RETAIN_TAIL));
         if through < base.saturating_add(CUT_BATCH) {
-            return;
+            return true;
         }
         // The audit tail at the cut: the newest line journaled at or below it (every stamp follows a line).
         let from = through.saturating_sub(SCAN_POSITIONS - 1);
@@ -899,7 +896,7 @@ impl Ledger {
                 warn(&format!(
                     "the audit journal could not scan for cut tail: {why}"
                 ));
-                return;
+                return false;
             }
         };
         let tail = frames.iter().rev().find_map(|frame| {
@@ -911,7 +908,7 @@ impl Ledger {
             })
         });
         let Some(tail) = tail else {
-            return;
+            return true;
         };
         match journal.cut(through, tail).await {
             Ok(true) => {
@@ -926,9 +923,13 @@ impl Ledger {
                 {
                     state.chain.spans.pop_front();
                 }
+                false
             }
-            Ok(false) => {}
-            Err(why) => warn(&format!("the audit journal was not cut: {why}")),
+            Ok(false) => false,
+            Err(why) => {
+                warn(&format!("the audit journal was not cut: {why}"));
+                false
+            }
         }
     }
 
@@ -1126,26 +1127,29 @@ impl Ledger {
             fingerprint,
             kind,
             stamped_ms: now_ms(),
-            signature: Vec::with_capacity(64),
+            signature: Vec::new(),
             text: Arc::from(""),
         };
-        let preimage = keys.preimage(self.node, &stamp);
-        if let Err(why) = keys.notary.sign(&preimage, &mut stamp.signature) {
+        let mut body = keys.stamp_body(self.node, &stamp);
+        body.signature.reserve(64);
+        let preimage = body.preimage();
+        if let Err(why) = keys.notary.sign(&preimage, &mut body.signature) {
             warn(&format!(
                 "the audit notary could not sign the {kind} page over lines {from} to {to}: {why}"
             ));
             return false;
         }
-        let journaled = keys.stamp_body(self.node, &stamp).encode();
+        let journaled = body.encode();
         let mut state = self.state();
         let chain = &mut state.chain;
         // rc1 journals the stamp (`audit.stamp.v1`) at its signing date's seconds; it takes the next position.
-        let at = chain.journal(Arc::from(journaled), stamp.stamped_ms);
+        let at = chain.journal(Arc::from(journaled), stamp.stamped_ms, PendingHead::None);
         if at == 0 {
             return false;
         }
         stamp.at = at;
-        stamp.text = Arc::from(keys.stamp_json(self.node, &stamp));
+        stamp.text = Arc::from(body.json(at));
+        stamp.signature = body.signature;
         // With a journal only the newest stamps are held; the rest are read back by their position.
         if chain.stamps.len() >= chain.retained() {
             chain.stamps.pop_front();
@@ -2285,7 +2289,7 @@ mod pending_tests {
             limits: (8, 4096),
             ..Chain::default()
         };
-        chain.journal(Arc::from([1u8; 7]), 0);
+        chain.journal(Arc::from([1u8; 7]), 0, PendingHead::None);
         assert_eq!(chain.pending_bytes, HEADER + 7);
         assert_eq!(
             chain.stage(vec![(Class::Transaction, 0, vec![0; 16])]),

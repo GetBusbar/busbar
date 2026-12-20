@@ -1,3 +1,6 @@
+# Setup scripts are an experimental nextest feature; it must be named here or the config does not parse.
+experimental = ["setup-scripts"]
+
 # D-PERF-TESTS-GATE + owner decision 3a: the perf-cap tests (ci/perf-cap-tests.txt, and only those)
 # never run in a gating test job. Every gating profile excludes them (the default profile's
 # `default-filter`; CI's `ci` profile inherits it), and the `perf` profile runs exactly them (CI's
@@ -14,6 +17,15 @@ not (
 | (binary_id(=busbar-default::e2e_keepalive_latency) & test(=e2e_keepalive_latency_plain_kept_alive_round_trip_is_fast))
 )
 '''
+
+# Q24 wipe proofs read freed memory back via `/proc/self/mem`, so their test processes keep freed
+# pages mapped on raw jemalloc (matching `.config/nextest.toml` for archive runs).
+[scripts.setup.canary-jemalloc]
+command = ["sh", "-c", "echo _RJEM_MALLOC_CONF=dirty_decay_ms:-1,muzzy_decay_ms:-1 >> \"$NEXTEST_ENV\""]
+
+[[profile.default.scripts]]
+filter = 'binary(=freed_memory_holds_no_credential) | binary(=freed_memory_holds_no_credential_h2)'
+setup = 'canary-jemalloc'
 
 [profile.perf]
 default-filter = '''

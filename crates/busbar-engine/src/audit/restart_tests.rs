@@ -141,8 +141,7 @@ impl Book {
                 arrived_ms: ms,
                 ..Unit::default()
             },
-            fee_count: 0,
-            costs: None,
+            ..Sealed::default()
         };
         self.chain.link_unit(&sealed, 7, ms);
         self.drain();

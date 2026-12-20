@@ -7,9 +7,11 @@
 use super::*;
 
 fn head(seq: u64, wall: u64) -> Anchor {
+    let mut bytes = [0u8; 32];
+    bytes[24..].copy_from_slice(&seq.to_be_bytes());
     Anchor {
         seq,
-        hash: format!("{seq:064x}"),
+        hash: Hash::Digest(bytes),
         signature: None,
         key_id: None,
         wall,
@@ -45,12 +47,13 @@ fn rows_round_trip_and_refuse_trailing_or_foreign_bytes() {
     assert_eq!(decode_sample(&raw), None, "a checkpoint is not a sample");
     assert_eq!(
         encode_sample(&Anchor {
-            hash: "a".repeat(65),
+            hash: Hash::Text("a".repeat(65)),
             ..head(1, 0)
         }),
         None,
         "a head wider than a row"
     );
+    assert_eq!(Hash::Digest([2; 32]), Hash::Text("02".repeat(32)));
 }
 
 #[test]
@@ -117,10 +120,23 @@ fn a_journaled_link_line_anchors_its_seq_fingerprint_and_wall() {
         Some((
             7,
             Anchor {
-                hash: "02".repeat(32),
+                hash: Hash::Digest([2; 32]),
                 ..head(5, 77)
             }
         ))
     );
+    let (mut by_frame, mut by_head) = (Fold::new(None), Fold::new(None));
+    by_frame.frames(7, [(Class::Transaction, body.as_slice())]);
+    by_head.record_head(
+        7,
+        Head {
+            node: 7,
+            seq: 5,
+            hash: [2; 32],
+            wall: 77,
+        },
+    );
+    assert_eq!(by_frame.current, by_head.current);
+    assert_eq!(by_frame.samples, by_head.samples);
     assert_eq!(head_of(b"not an audit body"), None);
 }

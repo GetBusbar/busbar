@@ -85,7 +85,7 @@ pub use body::Body;
 #[cfg(feature = "json-schema")]
 mod schema;
 #[cfg(feature = "json-schema")]
-pub use schema::SchemaCheck;
+pub use schema::{EcmaPattern, SchemaCheck};
 
 /// An input-free JSON diagnostic with the original error category and position. The one reason
 /// that quotes input is an unknown key's, escaped and bounded.

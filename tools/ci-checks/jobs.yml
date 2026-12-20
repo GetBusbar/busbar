@@ -149,3 +149,35 @@ no-uncompiled-tests:
     - if green_skip; then green_exit; fi
     - k cargo run --locked --quiet -p busbar-ci-checks -- no-uncompiled-tests
     - k_done
+
+# SHIPPED-GRAPH GATES (both root `crates/busbar` and bundled `dist/default`):
+bundle-crypto-graph:
+  stage: check
+  tags: [size-s]
+  extends: .cache-all
+  rules: !reference [.checked, rules]
+  script:
+    - if green_skip; then green_exit; fi
+    - k cargo run --locked --quiet -p busbar-ci-checks -- crypto-graph --bundle
+    - k_done
+
+bundle-deny:
+  stage: check
+  tags: [size-s]
+  extends: .cache-all
+  rules: !reference [.checked, rules]
+  script:
+    - if green_skip; then green_exit; fi
+    - cargo deny --manifest-path dist/default/Cargo.toml --locked --all-features --config deny.toml check bans licenses sources
+    - cargo deny --manifest-path dist/default/Cargo.toml --locked --all-features --config deny.toml check advisories
+    - k_done
+
+runtime-graph:
+  stage: check
+  tags: [size-s]
+  extends: .cache-all
+  rules: !reference [.checked, rules]
+  script:
+    - if green_skip; then green_exit; fi
+    - k cargo run --locked --quiet -p busbar-ci-checks -- runtime-graph
+    - k_done

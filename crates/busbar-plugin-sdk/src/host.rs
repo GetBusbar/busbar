@@ -86,9 +86,10 @@ fn aes_key(key: &[u8]) -> Result<(), CryptoErr> {
 }
 
 /// Appends `bytes` to `out` as I11 requires (§5.1): in place when `out` has room, else into a fresh block, the old
-/// one wiped before it is freed; never `reserve` on `out`. No room for the new block is Err(Limit). Both copies are
-/// byte by byte ([`crate::secure::copy_bytes`]), never `memcpy`, so no output byte is left in a vector register.
-fn append(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), CryptoErr> {
+/// one wiped before it is freed when `secret` is true; never `reserve` on `out`. No room for the new block is
+/// Err(Limit). Secret/plaintext outputs copy byte by byte ([`crate::secure::copy_bytes`]), never `memcpy`, so no
+/// secret byte is left in a vector register; ciphertext outputs use `copy_from_slice`.
+fn append(out: &mut Vec<u8>, bytes: &[u8], secret: bool) -> Result<(), CryptoErr> {
     if out.capacity() - out.len() < bytes.len() {
         let need = out.len().checked_add(bytes.len()).ok_or(CryptoErr::Limit)?;
         let mut grown = Vec::new();
@@ -96,20 +97,29 @@ fn append(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), CryptoErr> {
             .try_reserve_exact(need.max(out.len().saturating_mul(2)))
             .map_err(|_| CryptoErr::Limit)?;
         grown.resize(out.len(), 0);
-        crate::secure::copy_bytes(&mut grown, out);
-        core::mem::swap(out, &mut grown);
-        grown.zeroize();
+        if secret {
+            crate::secure::copy_bytes(&mut grown, out);
+            core::mem::swap(out, &mut grown);
+            grown.zeroize();
+        } else {
+            grown.copy_from_slice(out);
+            *out = grown;
+        }
     }
     // Within the capacity checked above, so neither `resize` reallocates.
     let at = out.len();
     out.resize(at + bytes.len(), 0);
-    crate::secure::copy_bytes(&mut out[at..], bytes);
+    if secret {
+        crate::secure::copy_bytes(&mut out[at..], bytes);
+    } else {
+        out[at..].copy_from_slice(bytes);
+    }
     Ok(())
 }
 
 /// One raw AES-256-CBC call (`alg::AES_CBC_ENCRYPT` or `AES_CBC_DECRYPT`, core 2.2): whole blocks only, checked
-/// before any call; the answer, exactly as long as `data`, appended to `out` as I11 requires (wiping, so a decrypted
-/// block is never left behind in a freed allocation).
+/// before any call; the answer, exactly as long as `data`, appended to `out` as I11 requires (wiping on decrypt, so
+/// a decrypted block is never left behind in a freed allocation).
 #[cfg(feature = "core-2-2")]
 fn aes_cbc(
     code: u32,
@@ -126,7 +136,10 @@ fn aes_cbc(
         aux: Bytes::new(iv),
         ..req(code, key_form::RAW, key, data)
     };
-    call(host, &r, |lent| append(out, sized(lent, data.len())?))
+    let secret = code == alg::AES_CBC_DECRYPT;
+    call(host, &r, |lent| {
+        append(out, sized(lent, data.len())?, secret)
+    })
 }
 
 /// The answer block of `core_service::HMAC_PARTS` as the MAC of `len` bytes: a `crypto_status`, then, only
@@ -976,7 +989,7 @@ impl HostExt for Host {
             aad: Bytes::new(aad),
             ..req(alg::AEAD_SEAL_EXPLICIT, key_form::RAW, key, plaintext)
         };
-        call(self, &r, |lent| append(out, sized(lent, len)?))
+        call(self, &r, |lent| append(out, sized(lent, len)?, false))
     }
     fn aead_open_into(
         &self,
@@ -993,7 +1006,7 @@ impl HostExt for Host {
             aad: Bytes::new(aad),
             ..req(alg::AEAD_OPEN, key_form::RAW, key, sealed)
         };
-        call(self, &r, |lent| append(out, sized(lent, len)?))
+        call(self, &r, |lent| append(out, sized(lent, len)?, true))
     }
     fn aes_ctr_into(
         &self,
@@ -1007,7 +1020,7 @@ impl HostExt for Host {
             aux: Bytes::new(iv),
             ..req(alg::AES_CTR, key_form::RAW, key, data)
         };
-        call(self, &r, |lent| append(out, sized(lent, data.len())?))
+        call(self, &r, |lent| append(out, sized(lent, data.len())?, true))
     }
     #[cfg(feature = "core-2-2")]
     fn aes_cbc_encrypt_into(
