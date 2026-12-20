@@ -8,16 +8,21 @@
 //! (rc1's 404 when none does), then Verify, Route and the response ([`crate::exchange`]).
 
 use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
+use std::future::Future;
+use std::pin::{pin, Pin};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use busbar_config::Breaker;
-use busbar_host::carriers::{Exchange, Request, Respond};
-use busbar_host::kinds::{method_and_target, Facts, Plane, Transport};
-use busbar_plugin_sdk::records::{tag as g, Records, Reply, U32Rec, Writer as _};
+use busbar_host::carriers::{Exchange, Msg, Request, Respond};
+use busbar_host::kinds::{Facts, Plane, Transport};
+use busbar_plugin_sdk::records::{tag as g, Fixed, Records, Reply, U32Rec, Writer as _};
 use busbar_plugin_sdk::{plane as p, transport as t};
 
 use crate::authn::VERIFIER_UNAVAILABLE;
@@ -58,20 +63,34 @@ const PIECE: usize = 64 * 1024;
 
 use crate::trust::now_ms as lane_now_ms;
 
+/// Cache-line-isolated `AtomicUsize` (eliminates false sharing on hot counters like `Node::inflight`).
+#[repr(align(128))]
+#[derive(Debug, Default)]
+struct AlignedAtomicUsize(AtomicUsize);
+
+/// Hot per-request lane counters isolated onto their own cache line away from read-mostly breaker state.
+#[repr(align(128))]
+#[derive(Debug, Default)]
+pub(crate) struct HotLane {
+    pub inflight: AtomicUsize,
+    pub ok: AtomicU64,
+    pub ewma_latency_us: AtomicU64,
+}
+
 /// Lock-free runtime state of one member lane (health probe verdict, breaker cooldown, live counters).
+#[repr(align(128))]
 #[derive(Debug, Default)]
 pub(crate) struct LaneStats {
     pub unhealthy: AtomicBool,
-    pub ok: AtomicU64,
+    pub has_failures: AtomicBool,
     pub err: AtomicU64,
-    pub inflight: AtomicUsize,
     pub streak: AtomicU64,
     pub cooldown_until_ms: AtomicU64,
     /// Trips since the last success: each doubles the cooldown.
     pub benched: AtomicU64,
     pub trips: AtomicU64,
     pub last_trip_s: AtomicU64,
-    pub ewma_latency_us: AtomicU64,
+    pub hot: HotLane,
 }
 
 /// Live per-lane routing status snapshot for admin views (`M7`).
@@ -91,13 +110,13 @@ pub struct LaneStatus {
 
 impl LaneStats {
     impl_one! {
-        /// A success closes the breaker: no failure streak, no cooldown, no backoff (written only where set).
-        fn recover(&self) { for c in [&self.streak, &self.cooldown_until_ms, &self.benched] { if c.load(Ordering::Acquire) != 0 { c.store(0, Ordering::Release); } } }
+        /// A success closes the breaker: no failure streak, no cooldown, no backoff (single clean read when healthy).
+        fn recover(&self) { if !self.has_failures.load(Ordering::Acquire) { return; } self.has_failures.store(false, Ordering::Release); for c in [&self.streak, &self.cooldown_until_ms, &self.benched] { if c.load(Ordering::Acquire) != 0 { c.store(0, Ordering::Release); } } }
     }
 
     fn record(&self, ok: bool, (trip, base, max): Breaker, now: u64) {
         if ok {
-            self.ok.fetch_add(1, Ordering::Relaxed);
+            self.hot.ok.fetch_add(1, Ordering::Relaxed);
             return self.recover();
         }
         self.err.fetch_add(1, Ordering::Relaxed);
@@ -114,7 +133,20 @@ impl LaneStats {
                 self.last_trip_s.store(now / 1000, Ordering::Relaxed);
             }
         }
+        self.has_failures.store(true, Ordering::Release);
     }
+}
+
+/// Precomputed routing plan for one member set (zero runtime sorting or allocation).
+#[derive(Debug)]
+enum SetPlan {
+    Fixed,
+    Equal,
+    Weighted {
+        total: u64,
+        cum_weights: Box<[u64]>,
+        by_weight: Box<[usize]>,
+    },
 }
 
 /// What one plane's routes are served with: its snapshot, the plane instance and the transport upstreams dial on,
@@ -128,6 +160,7 @@ pub struct Serving {
     /// Of `spent`, the slots reserved by attempts still in flight (not carried into the next generation).
     pending: Vec<AtomicU64>,
     turns: Vec<AtomicUsize>,
+    set_plans: Vec<SetPlan>,
     pub(crate) lanes: Vec<LaneStats>,
     /// The instance's records (its LOOKUP, STORE and DELETE intents).
     pub(crate) records: crate::records::Records,
@@ -365,16 +398,34 @@ impl Drop for BudgetGuard<'_> {
     }
 }
 
-/// Zero-allocation iterator over a walk's ordered member indices for single-member walks and 1-member sets.
-pub(crate) enum Ordered {
+/// Zero-allocation iterator over a walk's ordered member indices (falls back to `Many` only for hook-ranked orders).
+pub(crate) enum Ordered<'a> {
     One(Option<usize>),
+    Rotated {
+        members: &'a [usize],
+        start: usize,
+        offset: usize,
+    },
+    Weighted {
+        members: &'a [usize],
+        by_weight: &'a [usize],
+        lead: Option<usize>,
+        skip: usize,
+        pos: usize,
+    },
     Many(std::vec::IntoIter<usize>),
 }
 
-impl Iterator for Ordered {
+impl Iterator for Ordered<'_> {
     type Item = usize;
 
-    impl_one! { fn next(&mut self) -> Option<usize> { match self { Self::One(slot) => slot.take(), Self::Many(iter) => iter.next(), } } }
+    impl_one! {
+        fn next(&mut self) -> Option<usize> { match self { Self::One(slot) => slot.take(), Self::Rotated { members, start, offset } => { if *offset >= members.len() { return None; } let at = (*start + *offset) % members.len(); *offset += 1; members.get(at).copied() } Self::Weighted { members, by_weight, lead, skip, pos } => { if let Some(l) = lead.take() { return members.get(l).copied(); } while let Some(&idx) = by_weight.get(*pos) { *pos += 1; if idx != *skip { return members.get(idx).copied(); } } None } Self::Many(iter) => iter.next() } }
+    }
+}
+
+impl_one! {
+    fn compile_set_plan(set: &crate::snapshot::Set) -> SetPlan { let count = set.members.len(); if count <= 1 || !set.explicit_weights { return SetPlan::Fixed; } let first_w = set.weights.first().copied().unwrap_or(1); if !set.weights.iter().any(|&w| w != first_w) { return SetPlan::Equal; } let total = set.weights.iter().copied().sum::<u64>().max(1); let mut acc = 0u64; let cum_weights: Box<[u64]> = set.weights.iter().map(|&w| { acc = acc.saturating_add(w); acc }).collect(); let mut by_weight: Vec<usize> = (0..count).collect(); by_weight.sort_by(|&a, &b| { let wa = set.weights.get(a).copied().unwrap_or(1); let wb = set.weights.get(b).copied().unwrap_or(1); wb.cmp(&wa).then_with(|| a.cmp(&b)) }); SetPlan::Weighted { total, cum_weights, by_weight: by_weight.into_boxed_slice() } }
 }
 
 impl Serving {
@@ -382,6 +433,7 @@ impl Serving {
         let spent = snapshot.members.iter().map(|_| AtomicU64::new(0)).collect();
         let pending = snapshot.members.iter().map(|_| AtomicU64::new(0)).collect();
         let turns = snapshot.sets.iter().map(|_| AtomicUsize::new(0)).collect();
+        let set_plans = snapshot.sets.iter().map(compile_set_plan).collect();
         let lanes = snapshot
             .members
             .iter()
@@ -402,6 +454,7 @@ impl Serving {
             spent,
             pending,
             turns,
+            set_plans,
             lanes,
             records: crate::records::Records::default(),
             trust,
@@ -475,11 +528,11 @@ impl Serving {
         /// Whether member `at`'s circuit breaker is closed or past its cooldown (ready for a half-open trial).
         pub(crate) fn lane_open(&self, at: usize) -> bool { let Some(lane) = self.lanes.get(at) else { return true; }; let until = lane.cooldown_until_ms.load(Ordering::Acquire); until == 0 || lane_now_ms() >= until }
         /// Live lane routing status for admin routing views (`M7`).
-        pub fn lane_status(&self, at: usize, set_cap: Option<u64>, node_avail: Option<u64>) -> LaneStatus { let mcap = self.snapshot.members.get(at).and_then(|m| m.max_concurrent); let eff_cap = match (mcap, set_cap) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }; let avail_of = |inf: u64| match (eff_cap.map(|c| c.saturating_sub(inf)), node_avail) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }; let Some(l) = self.lanes.get(at) else { return LaneStatus { usable: self.within_budget(at), cooldown_s: 0, available_concurrency: avail_of(0), inflight: 0, latency_us: None, ok: 0, err: 0, dead: !self.within_budget(at), trips: 0, last_trip_ms: None }; }; let u = l.cooldown_until_ms.load(Ordering::Acquire); let cd = u.saturating_sub(lane_now_ms()).div_ceil(1000); let ewma = l.ewma_latency_us.load(Ordering::Relaxed); let ts = l.last_trip_s.load(Ordering::Relaxed); let inf = l.inflight.load(Ordering::Relaxed); LaneStatus { usable: self.lane_usable(at), cooldown_s: cd, available_concurrency: avail_of(inf as u64), inflight: inf, latency_us: (ewma > 0).then_some(ewma), ok: l.ok.load(Ordering::Relaxed), err: l.err.load(Ordering::Relaxed), dead: l.unhealthy.load(Ordering::Acquire) || !self.within_budget(at), trips: l.trips.load(Ordering::Relaxed), last_trip_ms: (ts > 0).then_some(ts.saturating_mul(1000)) } }
+        pub fn lane_status(&self, at: usize, set_cap: Option<u64>, node_avail: Option<u64>) -> LaneStatus { let mcap = self.snapshot.members.get(at).and_then(|m| m.max_concurrent); let eff_cap = match (mcap, set_cap) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }; let avail_of = |inf: u64| match (eff_cap.map(|c| c.saturating_sub(inf)), node_avail) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }; let Some(l) = self.lanes.get(at) else { return LaneStatus { usable: self.within_budget(at), cooldown_s: 0, available_concurrency: avail_of(0), inflight: 0, latency_us: None, ok: 0, err: 0, dead: !self.within_budget(at), trips: 0, last_trip_ms: None }; }; let u = l.cooldown_until_ms.load(Ordering::Acquire); let cd = u.saturating_sub(lane_now_ms()).div_ceil(1000); let ewma = l.hot.ewma_latency_us.load(Ordering::Relaxed); let ts = l.last_trip_s.load(Ordering::Relaxed); let inf = l.hot.inflight.load(Ordering::Relaxed); LaneStatus { usable: self.lane_usable(at), cooldown_s: cd, available_concurrency: avail_of(inf as u64), inflight: inf, latency_us: (ewma > 0).then_some(ewma), ok: l.hot.ok.load(Ordering::Relaxed), err: l.err.load(Ordering::Relaxed), dead: l.unhealthy.load(Ordering::Acquire) || !self.within_budget(at), trips: l.trips.load(Ordering::Relaxed), last_trip_ms: (ts > 0).then_some(ts.saturating_mul(1000)) } }
         /// Records one upstream attempt's duration in microseconds into the lane's EWMA latency.
-        pub(crate) fn record_lane_latency(&self, at: usize, us: u64) { if let Some(l) = self.lanes.get(at) { let s = us.max(1); let p = l.ewma_latency_us.load(Ordering::Relaxed); l.ewma_latency_us.store(if p == 0 { s } else { p.saturating_mul(3).saturating_add(s) / 4 }, Ordering::Relaxed); } }
+        pub(crate) fn record_lane_latency(&self, at: usize, us: u64) { if let Some(l) = self.lanes.get(at) { let s = us.max(1); let p = l.hot.ewma_latency_us.load(Ordering::Relaxed); l.hot.ewma_latency_us.store(if p == 0 { s } else { p.saturating_mul(3).saturating_add(s) / 4 }, Ordering::Relaxed); } }
         /// Marks one in-flight attempt on member `at`.
-        pub(crate) fn enter_lane(&self, at: usize) { if let Some(lane) = self.lanes.get(at) { lane.inflight.fetch_add(1, Ordering::Relaxed); } }
+        pub(crate) fn enter_lane(&self, at: usize) { if let Some(lane) = self.lanes.get(at) { lane.hot.inflight.fetch_add(1, Ordering::Relaxed); } }
     }
 
     /// Attaches a [`crate::hooks::HookRuntime`] to this serving.
@@ -548,126 +601,28 @@ impl Serving {
         pub(crate) fn should_audit_plaintext_refused(&self, member: &crate::snapshot::Member, now_ms: u64) -> bool { self.member_index(member).and_then(|i| self.plaintext_refused_ms.get(i)).is_none_or(|slot| allow_plaintext_refusal_audit(slot, now_ms)) }
     }
 
-    /// Like [`Self::order`], placing the deterministic sticky-affinity member first when `sticky` is `Some`.
-    pub(crate) fn order_sticky(&self, walk: Walk<'_>, sticky: Option<&str>) -> Ordered {
-        let Some(key) = sticky.filter(|k| !k.is_empty()) else {
-            return self.order(walk);
-        };
-        let Walk::Set(set) = walk else {
-            return self.order(walk);
-        };
-        let count = set.members.len();
-        if count <= 1 {
-            return self.order(walk);
-        }
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for &b in key.as_bytes() {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        let lead = usize::try_from(h % u64::try_from(count).unwrap_or(1)).unwrap_or(0);
-        let mut out = Vec::with_capacity(count);
-        for n in 0..count {
-            if let Some(&m) = set.members.get((lead + n) % count) {
-                out.push(m);
-            }
-        }
-        Ordered::Many(out.into_iter())
-    }
-
-    /// The members `walk` tries, in order: one member alone; a set's members from its next turn on (equal weights
-    /// take turns; unequal weights order higher weight first, matching smooth weighted round robin's first pick).
-    /// Returns a zero-allocation stack iterator for single-member walks and 1-member sets.
-    pub(crate) fn order(&self, walk: Walk<'_>) -> Ordered {
-        let set = match walk {
-            Walk::Member(at) => return Ordered::One(Some(at)),
-            Walk::Set(set) => set,
-        };
-        let count = set.members.len();
-        if count == 0 {
-            return Ordered::One(None);
-        }
-        if count == 1 {
-            return Ordered::One(set.members.first().copied());
-        }
-        if !set.explicit_weights {
-            return Ordered::Many(set.members.clone().into_iter());
-        }
-        let turn = self
-            .snapshot
-            .sets
-            .iter()
-            .position(|s| std::ptr::eq(s, set))
-            .and_then(|at| self.turns.get(at))
-            .map_or(0, |turn| turn.fetch_add(1, Ordering::Relaxed));
-        let first_w = set.weights.first().copied().unwrap_or(1);
-        let weighted = set.weights.iter().any(|&w| w != first_w);
-        if !weighted {
-            return Ordered::Many(
-                (0..count)
-                    .filter_map(|n| set.members.get(turn.wrapping_add(n) % count).copied())
-                    .collect::<Vec<_>>()
-                    .into_iter(),
-            );
-        }
-        // Weighted set: pick via smooth weighted round-robin schedule position (`turn % total_weight`)
-        // then remaining members by descending weight.
-        let total: u64 = set.weights.iter().copied().sum::<u64>().max(1);
-        let slot = u64::try_from(turn).unwrap_or(0) % total;
-        let mut acc = 0u64;
-        let mut lead = 0usize;
-        for (i, &w) in set.weights.iter().enumerate() {
-            acc = acc.saturating_add(w);
-            if slot < acc {
-                lead = i;
-                break;
-            }
-        }
-        let mut rest: Vec<usize> = (0..count).filter(|&i| i != lead).collect();
-        rest.sort_by(|&a, &b| {
-            let wa = set.weights.get(a).copied().unwrap_or(1);
-            let wb = set.weights.get(b).copied().unwrap_or(1);
-            wb.cmp(&wa).then_with(|| a.cmp(&b))
-        });
-        let mut out = Vec::with_capacity(count);
-        if let Some(&m) = set.members.get(lead) {
-            out.push(m);
-        }
-        for i in rest {
-            if let Some(&m) = set.members.get(i) {
-                out.push(m);
-            }
-        }
-        Ordered::Many(out.into_iter())
-    }
-
-    /// Records the outcome of an active health probe on member `at`.
-    pub(crate) fn set_probe(&self, at: usize, ok: bool) {
-        if let Some(lane) = self.lanes.get(at) {
-            lane.unhealthy.store(!ok, Ordering::Release);
-            if ok {
-                lane.recover();
-            } else {
-                lane.streak.fetch_add(1, Ordering::Relaxed);
-            }
-        }
+    impl_one! {
+        /// Like [`Self::order`], placing the deterministic sticky-affinity member first when `sticky` is `Some`.
+        pub(crate) fn order_sticky<'a>(&'a self, walk: Walk<'a>, sticky: Option<&str>) -> Ordered<'a> { let (Some(key), Walk::Set(set)) = (sticky.filter(|k| !k.is_empty()), walk) else { return self.order(walk); }; let count = set.members.len(); if count <= 1 { return self.order(walk); } let mut h: u64 = 0xcbf2_9ce4_8422_2325; for &b in key.as_bytes() { h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3); } Ordered::Rotated { members: &set.members, start: usize::try_from(h % u64::try_from(count).unwrap_or(1)).unwrap_or(0), offset: 0 } }
     }
 
     impl_one! {
-        /// Releases lane `at` with neither a success nor a failure (a caller's own fault or departure, or its own
-        /// authorization refused, IF §12.12 C4): its streak and cooldown stand.
-        pub(crate) fn leave_lane_neutral(&self, at: usize) { if let Some(lane) = self.lanes.get(at) { lane.inflight.fetch_sub(1, Ordering::Relaxed); } }
+        /// The members `walk` tries, in order: one member alone; a set's members from its next turn on (equal weights
+        /// take turns; unequal weights order higher weight first, matching smooth weighted round robin's first pick).
+        /// Uses precomputed per-set routing plans for zero-allocation iteration across all routing modes.
+        pub(crate) fn order<'a>(&'a self, walk: Walk<'a>) -> Ordered<'a> { let set = match walk { Walk::Member(at) => return Ordered::One(Some(at)), Walk::Set(set) => set }; let count = set.members.len(); if count <= 1 { return Ordered::One(set.members.first().copied()); } let idx = self.snapshot.sets.iter().position(|s| std::ptr::eq(s, set)); match idx.and_then(|at| self.set_plans.get(at)) { None | Some(SetPlan::Fixed) => Ordered::Rotated { members: &set.members, start: 0, offset: 0 }, Some(SetPlan::Equal) => { let turn = idx.and_then(|at| self.turns.get(at)).map_or(0, |t| t.fetch_add(1, Ordering::Relaxed)); Ordered::Rotated { members: &set.members, start: turn % count, offset: 0 } } Some(SetPlan::Weighted { total, cum_weights, by_weight }) => { let turn = idx.and_then(|at| self.turns.get(at)).map_or(0, |t| t.fetch_add(1, Ordering::Relaxed)); let slot = u64::try_from(turn).unwrap_or(0) % *total; let lead = cum_weights.iter().position(|&acc| slot < acc).unwrap_or(0); Ordered::Weighted { members: &set.members, by_weight, lead: Some(lead), skip: lead, pos: 0 } } } }
     }
 
-    /// Records completion of one attempt on member `at`, updating its circuit breaker: at the failure threshold the
-    /// lane is benched for the base cooldown, doubled each trip without a success, up to the maximum. A failure that
-    /// lands while it is already benched moves neither.
-    pub(crate) fn leave_lane_with(&self, at: usize, ok: bool, breaker: Breaker) {
-        let Some(lane) = self.lanes.get(at) else {
-            return;
-        };
-        lane.inflight.fetch_sub(1, Ordering::Relaxed);
-        lane.record(ok, breaker, lane_now_ms());
+    impl_one! {
+        /// Records the outcome of an active health probe on member `at`.
+        pub(crate) fn set_probe(&self, at: usize, ok: bool) { if let Some(lane) = self.lanes.get(at) { lane.unhealthy.store(!ok, Ordering::Release); if ok { lane.recover(); } else { lane.streak.fetch_add(1, Ordering::Relaxed); lane.has_failures.store(true, Ordering::Release); } } }
+        /// Releases lane `at` with neither a success nor a failure (a caller's own fault or departure, or its own
+        /// authorization refused, IF §12.12 C4): its streak and cooldown stand.
+        pub(crate) fn leave_lane_neutral(&self, at: usize) { if let Some(lane) = self.lanes.get(at) { lane.hot.inflight.fetch_sub(1, Ordering::Relaxed); } }
+        /// Records completion of one attempt on member `at`, updating its circuit breaker: at the failure threshold the
+        /// lane is benched for the base cooldown, doubled each trip without a success, up to the maximum. A failure that
+        /// lands while it is already benched moves neither.
+        pub(crate) fn leave_lane_with(&self, at: usize, ok: bool, breaker: Breaker) { let Some(lane) = self.lanes.get(at) else { return; }; lane.hot.inflight.fetch_sub(1, Ordering::Relaxed); if ok { lane.hot.ok.fetch_add(1, Ordering::Relaxed); lane.recover(); } else { lane.record(false, breaker, lane_now_ms()); } }
     }
 }
 
@@ -750,13 +705,77 @@ struct AnonState {
     group: Option<String>,
 }
 
-/// Snapshot slice of active plane servings stored inside [`ArcSwap`].
+/// Compiled immutable route table for one serving generation: method-indexed sorted literal table +
+/// specificity-ordered parameterized fallback routes (zero per-request string splitting on literal hits).
+const METHOD_COUNT: usize = 9;
+
+#[derive(Debug)]
+enum Segment {
+    Literal(Box<str>),
+    Param,
+    Wildcard,
+}
+
+#[derive(Debug)]
+struct ParamRoute {
+    serving: usize,
+    route: usize,
+    literals: usize,
+    segs: Box<[Segment]>,
+}
+
 #[derive(Debug, Default)]
-pub struct ServingSet(Vec<Serving>);
+struct MethodRoutes {
+    literals: Box<[(Box<str>, usize, usize)]>,
+    params: Box<[ParamRoute]>,
+}
+
+#[derive(Debug, Default)]
+struct CompiledRouter {
+    by_method: [MethodRoutes; METHOD_COUNT],
+}
+
+impl_one! {
+    fn method_index(method: &str) -> Option<usize> { Some(match method { "GET" => 0, "HEAD" => 1, "POST" => 2, "PUT" => 3, "PATCH" => 4, "DELETE" => 5, "OPTIONS" => 6, "CONNECT" => 7, "TRACE" => 8, _ => return None }) }
+    fn is_canonical(path: &str) -> bool { let b = path.as_bytes(); b.first() == Some(&b'/') && (b.len() == 1 || (b[b.len() - 1] != b'/' && !b.windows(2).any(|w| w == b"//"))) }
+    fn canonical_path(path: &str) -> String { let mut out = String::new(); for seg in path.split('/').filter(|s| !s.is_empty()) { out.push('/'); out.push_str(seg); } if out.is_empty() { out.push('/'); } out }
+    fn normalize_into<'a>(path: &str, buf: &'a mut [u8; 256]) -> Option<&'a str> { let mut len = 0usize; for seg in path.split('/').filter(|s| !s.is_empty()) { let need = len + 1 + seg.len(); if need > buf.len() { return None; } buf[len] = b'/'; buf[len + 1..need].copy_from_slice(seg.as_bytes()); len = need; } if len == 0 { buf[0] = b'/'; len = 1; } std::str::from_utf8(&buf[..len]).ok() }
+    fn param_matches(segs: &[Segment], path: &str) -> bool { let mut have = path.split('/').filter(|s| !s.is_empty()); for seg in segs { match seg { Segment::Wildcard => return true, Segment::Param => if have.next().is_none() { return false; }, Segment::Literal(lit) => if have.next() != Some(lit.as_ref()) { return false; } } } have.next().is_none() }
+    fn lookup_literal(literals: &[(Box<str>, usize, usize)], path: &str) -> Option<(usize, usize)> { literals.binary_search_by(|(k, _, _)| k.len().cmp(&path.len()).then_with(|| k.as_bytes().cmp(path.as_bytes()))).ok().map(|i| (literals[i].1, literals[i].2)) }
+}
+
+impl CompiledRouter {
+    impl_one! {
+        fn build(servings: &[Serving]) -> Self { Self::from_route_slices(servings.iter().map(|s| s.snapshot.routes.as_slice())) }
+        fn from_route_slices<'a>(groups: impl Iterator<Item = &'a [Route]>) -> Self { type Literal = (Box<str>, usize, usize, usize); let mut lits: [Vec<Literal>; METHOD_COUNT] = std::array::from_fn(|_| Vec::new()); let mut params: [Vec<ParamRoute>; METHOD_COUNT] = std::array::from_fn(|_| Vec::new()); for (s_idx, routes) in groups.enumerate() { 'routes: for (r_idx, route) in routes.iter().enumerate() { if route.methods == 0 { continue; } let raw_segs: Vec<&str> = route.pattern.split('/').filter(|s| !s.is_empty()).collect(); let (mut is_param, mut lit_count) = (false, 0usize); for (i, &seg) in raw_segs.iter().enumerate() { if seg.starts_with("{*") { if i + 1 != raw_segs.len() { continue 'routes; } is_param = true; } else if seg.starts_with('{') { is_param = true; } else { lit_count += 1; } } if !is_param { let key = canonical_path(&route.pattern); for (m, bucket) in lits.iter_mut().enumerate() { if route.methods & (1 << m) != 0 && !bucket.iter().any(|(k, ..)| k.as_ref() == key.as_str()) { bucket.push((key.as_str().into(), s_idx, r_idx, lit_count)); } } } else { for (m, bucket) in params.iter_mut().enumerate() { if route.methods & (1 << m) != 0 { let segs: Box<[Segment]> = raw_segs.iter().map(|&s| if s.starts_with("{*") { Segment::Wildcard } else if s.starts_with('{') { Segment::Param } else { Segment::Literal(s.into()) }).collect(); bucket.push(ParamRoute { serving: s_idx, route: r_idx, literals: lit_count, segs }); } } } } } let by_method = std::array::from_fn(|m| { let (mut ml, mut mp) = (std::mem::take(&mut lits[m]), std::mem::take(&mut params[m])); for (key, s_idx, r_idx, lit_count) in &mut ml { if let Some(earlier) = mp.iter().find(|p| (p.serving, p.route) < (*s_idx, *r_idx) && p.literals == *lit_count && param_matches(&p.segs, key)) { (*s_idx, *r_idx) = (earlier.serving, earlier.route); } } ml.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.as_bytes().cmp(b.0.as_bytes()))); mp.sort_by(|a, b| b.literals.cmp(&a.literals).then_with(|| (a.serving, a.route).cmp(&(b.serving, b.route)))); MethodRoutes { literals: ml.into_iter().map(|(k, s, r, _)| (k, s, r)).collect(), params: mp.into_boxed_slice() } }); Self { by_method } }
+        fn matched(&self, method: &str, path: &str) -> Option<(usize, usize)> { let mr = &self.by_method[method_index(method)?]; if !mr.literals.is_empty() { let hit = if is_canonical(path) { lookup_literal(&mr.literals, path) } else { let mut stack = [0u8; 256]; normalize_into(path, &mut stack).map_or_else(|| lookup_literal(&mr.literals, &canonical_path(path)), |norm| lookup_literal(&mr.literals, norm)) }; if hit.is_some() { return hit; } } mr.params.iter().find(|p| param_matches(&p.segs, path)).map(|p| (p.serving, p.route)) }
+    }
+}
+
+/// Snapshot slice of active plane servings stored inside [`ArcSwap`], with compiled route index.
+#[derive(Debug, Default)]
+pub struct ServingSet {
+    servings: Vec<Serving>,
+    router: CompiledRouter,
+}
+
+impl ServingSet {
+    impl_one! {
+        fn new(servings: Vec<Serving>) -> Self { let router = CompiledRouter::build(&servings); Self { servings, router } }
+        fn matched(&self, method: &str, path: &str) -> Option<(&Serving, &Route)> { let (s, r) = self.router.matched(method, path)?; let serving = self.servings.get(s)?; Some((serving, serving.snapshot.routes.get(r)?)) }
+    }
+}
 
 impl std::ops::Deref for ServingSet {
     type Target = [Serving];
-    impl_one! { fn deref(&self) -> &[Serving] { &self.0 } }
+    impl_one! { fn deref(&self) -> &[Serving] { &self.servings } }
+}
+
+/// Per-worker cached generation snapshot held as a local `Rc` across `.await` (zero global `Arc` refcount bounces).
+struct WorkerSnap {
+    servings: Arc<ServingSet>,
+    chain: Arc<Chain>,
+    anon: Arc<AnonState>,
 }
 
 /// The serving node's state the pipeline reads.
@@ -767,8 +786,10 @@ pub struct Node {
     /// The node's store (`store:`), when one is configured and opened.
     store: Option<Arc<crate::store::CoreStore>>,
     stopping: AtomicBool,
-    inflight: AtomicUsize,
+    inflight: AlignedAtomicUsize,
     next_id: AtomicU64,
+    /// Monotonic generation bumped on `publish`, `rechain`, and `rebind` to validate per-worker `Rc` caches.
+    generation: AtomicU64,
     /// Every opened plane's routes, in table order: one snapshot, swapped whole when
     /// an apply or reload publishes the next (built off the request path; a request loads it once).
     servings: ArcSwap<ServingSet>,
@@ -806,20 +827,23 @@ pub struct Node {
     holds: Option<Arc<crate::directory::HoldSet>>,
     /// Node-level caller-connection custody (`/auth/connect` and public consent callback routes).
     connections: ArcSwap<Option<Arc<crate::connections::Connections>>>,
-    /// Per-node unique epoch (>= 1) isolating thread-local request-id batches across nodes.
+    /// Per-node unique epoch (>= 1) isolating thread-local caches and request-id batches across nodes.
     id_epoch: std::sync::OnceLock<u64>,
 }
 
 impl Node {
+    impl_one! {
+        fn epoch(&self) -> u64 { static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1); *self.id_epoch.get_or_init(|| NEXT_EPOCH.fetch_add(1, Ordering::Relaxed)) }
+        /// Loads the current `(servings, chain, anon)` generation from a per-worker `Rc` cache (zero global `Arc` RMW on hit; never holds an `ArcSwap` guard across `.await`).
+        fn worker_snap(&self) -> Rc<WorkerSnap> { thread_local! { static CACHE: RefCell<Option<(u64, u64, Rc<WorkerSnap>)>> = const { RefCell::new(None) }; } let ep = self.epoch(); let gen = self.generation.load(Ordering::Acquire); if let Some(snap) = CACHE.with(|c| c.borrow().as_ref().filter(|(e, g, _)| *e == ep && *g == gen).map(|(_, _, s)| Rc::clone(s))) { return snap; } let snap = Rc::new(WorkerSnap { servings: self.servings.load_full(), chain: self.chain.load_full(), anon: self.anon.load_full() }); if self.generation.load(Ordering::Acquire) == gen { let _old = CACHE.with(|c| c.borrow_mut().replace((ep, gen, Rc::clone(&snap)))); } snap }
+    }
+
     /// Allocates a globally unique request id using per-thread stride-256 batching.
     pub(crate) fn next_request_id(&self) -> u64 {
-        static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
         thread_local! {
-            static LOCAL: std::cell::Cell<(u64, u64, u64)> = const { std::cell::Cell::new((0, 0, 0)) };
+            static LOCAL: Cell<(u64, u64, u64)> = const { Cell::new((0, 0, 0)) };
         }
-        let ep = *self
-            .id_epoch
-            .get_or_init(|| NEXT_EPOCH.fetch_add(1, Ordering::Relaxed));
+        let ep = self.epoch();
         LOCAL.with(|c| {
             let (e, cur, end) = c.get();
             if e == ep && cur < end {
@@ -834,15 +858,15 @@ impl Node {
 
     impl_one! {
         /// A node serving the plane routes of `servings`.
-        pub fn new(servings: Vec<Serving>) -> Self { let connections = servings.iter().find_map(|s| s.connections.clone()); let active: Vec<String> = servings.iter().map(|s| crate::audit::instance_of(&s.snapshot.term).to_owned()).collect(); let node = Self { servings: ArcSwap::from_pointee(ServingSet(servings)), connections: ArcSwap::from_pointee(connections), ..Self::default() }; node.ledger.set_instances(active); node }
+        pub fn new(servings: Vec<Serving>) -> Self { let connections = servings.iter().find_map(|s| s.connections.clone()); let active: Vec<String> = servings.iter().map(|s| crate::audit::instance_of(&s.snapshot.term).to_owned()).collect(); let node = Self { servings: ArcSwap::from_pointee(ServingSet::new(servings)), connections: ArcSwap::from_pointee(connections), ..Self::default() }; node.ledger.set_instances(active); node }
         /// Attaches the directory provisioning hold set (`CA-5`) to reject held subjects on inbound auth.
         #[must_use]
         pub fn holding(mut self, holds: Option<Arc<crate::directory::HoldSet>>) -> Self { self.holds = holds; self }
         /// This node authenticating its data requests by `chain`.
         #[must_use]
-        pub fn authenticating(mut self, chain: Chain) -> Self { self.chain = ArcSwap::from_pointee(chain); self }
+        pub fn authenticating(mut self, chain: Chain) -> Self { self.chain = ArcSwap::from_pointee(chain); self.generation.fetch_add(1, Ordering::Release); self }
         /// The data chain every request is authenticated by from now on (an apply or reload).
-        pub fn rechain(&self, chain: Chain) { self.chain.store(Arc::new(chain)); }
+        pub fn rechain(&self, chain: Chain) { self.chain.store(Arc::new(chain)); self.generation.fetch_add(1, Ordering::Release); }
         /// Replays every trust book's kept rulings and quarantines from the store (rc1's `admit_trust`), before anything
         /// is served. A plane holding counterparties with no store to read them from refuses the boot: nothing is served
         /// on trust it cannot read.
@@ -918,7 +942,7 @@ impl Node {
         /// The inbound cap in force.
         fn cap(&self) -> usize { match self.cap.load(Ordering::Acquire) { 0 => INBOUND_MAX, stated => stated - 1 } }
         /// Remaining node inbound concurrency slots matching admission's effective `self.cap()` (`0` = unlimited; `M7`).
-        pub fn inbound_available(&self) -> Option<u64> { let cap = self.cap(); (cap > 0).then(|| cap.saturating_sub(self.inflight.load(Ordering::Acquire)) as u64) }
+        pub fn inbound_available(&self) -> Option<u64> { let cap = self.cap(); (cap > 0).then(|| cap.saturating_sub(self.inflight.0.load(Ordering::Acquire)) as u64) }
         /// What every opened plane's routes are served with, in the generation in force.
         pub fn servings(&self) -> Arc<ServingSet> { self.servings.load_full() }
         /// Publishes `next` as the generation in force (an apply or reload; requests already admitted finish on the one
@@ -1050,6 +1074,7 @@ impl Node {
             grants: anon_grants,
             group: anon_group,
         }));
+        self.generation.fetch_add(1, Ordering::Release);
     }
 
     /// Each opened plane's rate card in `settled`, and the sums it declared (`D_LEDGER_SUM`), by its instance,
@@ -1254,7 +1279,8 @@ impl Node {
             .collect();
         let connections = next.iter().find_map(|s| s.connections.clone());
         self.connections.store(Arc::new(connections));
-        self.servings.store(Arc::new(ServingSet(next)));
+        self.servings.store(Arc::new(ServingSet::new(next)));
+        self.generation.fetch_add(1, Ordering::Release);
         self.ledger.set_instances(active);
     }
 
@@ -1504,20 +1530,9 @@ impl Node {
         reasons
     }
 
-    /// The probe answer for `method` on `path`, when it is a probe.
-    pub fn probe(&self, method: &str, path: &str) -> Option<(u16, &'static str)> {
-        if method != "GET" && method != "HEAD" {
-            return None;
-        }
-        let reasons = self.readiness_reasons();
-        match path {
-            "/livez" => Some((200, "ok")),
-            "/healthz" if reasons.contains(&"draining") => Some((503, "draining")),
-            "/healthz" if reasons.contains(&"no_usable_lanes") => Some((503, "no usable lanes")),
-            "/readyz" if !reasons.is_empty() => Some((503, "not ready")),
-            "/healthz" | "/readyz" => Some((200, "ok")),
-            _ => None,
-        }
+    impl_one! {
+        /// The probe answer for `method` on `path`, when it is a probe.
+        pub fn probe(&self, method: &str, path: &str) -> Option<(u16, &'static str)> { if method != "GET" && method != "HEAD" { return None; } match path { "/livez" => Some((200, "ok")), "/healthz" => { let r = self.readiness_reasons(); Some(if r.contains(&"draining") { (503, "draining") } else if r.contains(&"no_usable_lanes") { (503, "no usable lanes") } else { (200, "ok") }) } "/readyz" => Some(if self.readiness_reasons().is_empty() { (200, "ok") } else { (503, "not ready") }), _ => None } }
     }
 
     /// `GET /stats`: per-lane health snapshot and group membership scoped to the caller's grants.
@@ -1552,8 +1567,8 @@ impl Node {
                 };
                 let n = |c: &AtomicU64| c.load(Ordering::Relaxed);
                 let (ok, err, inflight, streak) = lane.map_or((0, 0, 0, 0), |l| {
-                    let inflight = l.inflight.load(Ordering::Relaxed);
-                    (n(&l.ok), n(&l.err), inflight, n(&l.streak))
+                    let inflight = l.hot.inflight.load(Ordering::Relaxed);
+                    (n(&l.hot.ok), n(&l.err), inflight, n(&l.streak))
                 });
                 let budget = member.max_requests.map_or(-1i64, |max| {
                     let used = serving
@@ -1607,22 +1622,9 @@ impl Node {
     }
 }
 
-/// The plane route `method` and `path` match in `servings`: the most literal route of any plane (the earlier plane
-/// on a tie).
-fn route<'s>(
-    servings: &'s [Serving],
-    method: &str,
-    path: &str,
-) -> Option<(&'s Serving, &'s Route)> {
-    let mut best: Option<(usize, &Serving, &Route)> = None;
-    for serving in servings {
-        if let Some((literal, route)) = serving.snapshot.matched(method, path) {
-            if best.is_none_or(|(most, _, _)| literal > most) {
-                best = Some((literal, serving, route));
-            }
-        }
-    }
-    best.map(|(_, serving, route)| (serving, route))
+impl_one! {
+    /// Extracts `(method, target, has_trailer)` from `request.head` in a single pass.
+    fn scan_head(head: &[u8]) -> (&str, &str, bool) { let (mut method, mut target, mut has_trailer) = ("", "", false); for rec in Records::new(head).flatten() { match rec.tag { g::H_METHOD => method = rec.text().unwrap_or_default(), g::H_PATH => target = rec.text().unwrap_or_default(), g::PAIR if !has_trailer => has_trailer = rec.pair().is_ok_and(|(n, _)| n.eq_ignore_ascii_case("trailer")), _ => {} } } (method, target, has_trailer) }
 }
 
 /// One admitted request: it holds a place under [`INBOUND_MAX`] until dropped.
@@ -1638,53 +1640,44 @@ impl Drop for Admitted<'_> {
 
 impl Exchange for Node {
     async fn serve<R: Respond>(&self, request: &Request, out: &mut R) {
-        if self.timing.load(Ordering::Acquire) {
-            let mut timed = Wrapped {
-                out,
-                timing: Some((Instant::now(), Duration::ZERO)),
-                stamp: None,
-            };
-            self.answer(request, &mut timed).await;
-        } else {
-            self.answer(request, out).await;
-        }
+        let timing = self
+            .timing
+            .load(Ordering::Acquire)
+            .then(|| (Instant::now(), Duration::ZERO));
+        let cell = RefCell::new(Wrapped::new(out, timing));
+        let state = Cell::new(AsyncState::Idle);
+        let mut dyn_out = DynOut::new(&cell, &state);
+        let inner = std::pin::pin!(self.answer(request, &mut dyn_out));
+        drive_loop(&cell, &state, inner).await;
     }
 }
 
 impl Node {
     /// One request's answer, through the locked steps.
-    async fn answer<R: Respond>(&self, request: &Request, out: &mut R) {
-        let (method, target) = method_and_target(Records::new(&request.head));
+    async fn answer(&self, request: &Request, out: &mut DynOut<'_>) {
+        let (method, target, has_trailer) = scan_head(&request.head);
         let path = target.split_once('?').map_or(target, |(path, _)| path);
         if let Some((status, body)) = self.probe(method, path) {
             whole(out, status, TEXT, body, &[]);
         } else if request.budget_exhausted {
             answer_core(out, 503, UNAVAILABLE, &[("retry-after", b"1")]);
-        } else if let Some(_admitted) = Admitted::enter(&self.inflight, self.cap()) {
+        } else if let Some(_admitted) = Admitted::enter(&self.inflight.0, self.cap()) {
+            let snap = self.worker_snap();
             // A4: the data chain's responders (`D_RESPONDER`) answer first; their fields stamp every answer's head and
             // the first `RSP_STATUS` ends the request (a CORS preflight) before anything else is judged.
-            let chain = self.chain.load_full();
-            if chain.first_responder().is_some() {
+            if snap.chain.first_responder().is_some() {
                 let peer = request.peer.map(|ip| ip.to_string()).unwrap_or_default();
                 let cert = request.tls_peer_cert.as_deref().unwrap_or(&[]);
-                let stamp = chain.respond(Records::new(&request.head), &peer, cert);
+                let stamp = snap.chain.respond(Records::new(&request.head), &peer, cert);
                 let short_circuit = stamp.status;
-                let mut wrapped = Wrapped {
-                    out,
-                    timing: None,
-                    stamp: Some(stamp),
-                };
+                out.set_stamp(stamp);
                 if let Some(status) = short_circuit {
-                    bare(&mut wrapped, status);
-                    return flush(&mut wrapped).await;
+                    bare(out, status);
+                    return flush(out).await;
                 }
-                return self
-                    .answer_admitted(request, &mut wrapped, method, target, path)
-                    .await;
             }
-            return self
-                .answer_admitted(request, out, method, target, path)
-                .await;
+            let head = (method, target, path, has_trailer);
+            return pin!(self.answer_admitted(request, out, &snap, head)).await;
         } else {
             answer_core(out, 503, UNAVAILABLE, &[("retry-after", b"1")]);
         }
@@ -1692,13 +1685,12 @@ impl Node {
     }
 
     /// An admitted request's answer (inside the inbound cap), through the locked steps.
-    async fn answer_admitted<R: Respond>(
+    async fn answer_admitted(
         &self,
         request: &Request,
-        out: &mut R,
-        method: &str,
-        target: &str,
-        path: &str,
+        out: &mut DynOut<'_>,
+        snap: &WorkerSnap,
+        (method, target, path, has_trailer): (&str, &str, &str, bool),
     ) {
         {
             let body_cap = self.max_body.load(Ordering::Acquire);
@@ -1757,7 +1749,7 @@ impl Node {
                     .strip_prefix(fct::WELL_KNOWN_PROTECTED_RESOURCE)
                     .unwrap_or("");
                 // The plane's configured authorization servers, else the core issuer when it issues for the audience.
-                let body = protected_resource_audience(&self.servings.load(), suffix).map(|(aud, servers)| {
+                let body = protected_resource_audience(&snap.servings, suffix).map(|(aud, servers)| {
                     let issuer = door.and_then(|d| d.issues_for(&aud)).filter(|_| servers.is_empty());
                     let named = servers.iter().map(String::as_str).chain(issuer);
                     let named: Vec<String> = named.map(busbar_errors::quote).collect();
@@ -1775,10 +1767,10 @@ impl Node {
             // Authenticate (step 4) runs on the head, before the body cap and the route: an unverified caller is
             // told one answer whatever it asked, in the matched route's wire format where its plane renders every
             // refusal there (D_REFUSAL_ENVELOPE, [`crate::envelope`]).
-            // Load the serving generation and match the route ONCE for the entire request.
+            // Match the route ONCE against the generation's compiled route index.
             let auth_body = if over { &[][..] } else { &request.body };
-            let servings = self.servings.load_full();
-            let matched = route(&servings, method, path);
+            let servings = &snap.servings;
+            let matched = servings.matched(method, path);
             let route_chain = matched.and_then(|(s, r)| {
                 s.route_chains
                     .iter()
@@ -1794,14 +1786,7 @@ impl Node {
                 Principal::Anonymous
             } else {
                 let peer_cert = request.tls_peer_cert.as_deref().unwrap_or(&[]);
-                let live;
-                let chain = match route_chain {
-                    Some(chain) => chain,
-                    None => {
-                        live = self.chain.load_full();
-                        &live
-                    }
-                };
+                let chain = route_chain.unwrap_or(&snap.chain);
                 let peer_text = if chain.has_plugin() {
                     request.peer.map(|ip| ip.to_string()).unwrap_or_default()
                 } else {
@@ -1989,13 +1974,11 @@ impl Node {
                     return refuse_401(Some((serving, route)), (method, path), out, true).await;
                 }
                 let id = self.next_request_id();
-                let anon_holder: Option<Arc<AnonState>> = (ticket_auth.is_none()
-                    && matches!(principal, Principal::Anonymous))
-                .then(|| self.anon.load_full());
+                let is_anon = ticket_auth.is_none() && matches!(principal, Principal::Anonymous);
                 let grants = if let Some(ticket) = ticket_auth.as_ref() {
                     Cow::Borrowed(&ticket.grants)
-                } else if let Some(anon) = anon_holder.as_ref() {
-                    Cow::Borrowed(&anon.grants)
+                } else if is_anon {
+                    Cow::Borrowed(&snap.anon.grants)
                 } else {
                     match &principal {
                         Principal::Key { admin: None, .. } => key_entry.as_deref().map_or_else(
@@ -2014,7 +1997,7 @@ impl Node {
                 // Approve (GS-1): refuse a caller whose grant reaches nothing on this plane before judging
                 // oversized bodies (413) or HTTP/1.1 trailers (400), while letting normal requests reach the
                 // plane so protocol-native refusal envelopes (e.g. transport status in trailers) are preserved.
-                if over || crate::exchange::has_field(&request.head, "trailer") {
+                if over || has_trailer {
                     let term = serving.snapshot.term.as_str();
                     let plane_names = serving.snapshot.names();
                     let can_reach_plane = route.scope == p::SCOPE_NONE
@@ -2087,8 +2070,8 @@ impl Node {
                 let (key, group_owned, group_ref): (Option<&str>, Option<String>, Option<&str>) =
                     if let Some(ticket) = ticket_auth.as_ref() {
                         (ticket.key.as_deref(), None, ticket.group.as_deref())
-                    } else if let Some(anon) = anon_holder.as_ref() {
-                        (None, None, anon.group.as_deref())
+                    } else if is_anon {
+                        (None, None, snap.anon.group.as_deref())
                     } else {
                         match &principal {
                             Principal::Key { id, .. } | Principal::Delegate { id, .. } => (
@@ -2141,7 +2124,16 @@ impl Node {
                     line: None,
                     head_timeout: self.upstream_timeout_duration(),
                 };
-                crate::exchange::run(serving, route, request, id, caller, meter, out).await;
+                pin!(crate::exchange::run_dyn(
+                    serving,
+                    route,
+                    request,
+                    id,
+                    caller,
+                    meter,
+                    out.reborrow(),
+                ))
+                .await;
             } else {
                 let allow = core_allowed(path)
                     | servings
@@ -2204,10 +2196,10 @@ fn protected_resource_audience<'a>(
 
 const REJECTED_HDR: &[(&str, &[u8])] = &[("www-authenticate", CHALLENGE_REJECTED)];
 
-async fn refuse_401<R: Respond>(
+async fn refuse_401(
     matched: Option<(&Serving, &Route)>,
     req: (&str, &str),
-    out: &mut R,
+    out: &mut DynOut<'_>,
     rejected: bool,
 ) {
     let challenge = challenge_for(matched, rejected);
@@ -2257,7 +2249,7 @@ fn challenge_for(matched: Option<(&Serving, &Route)>, rejected: bool) -> Cow<'st
     Cow::Owned(header.into_bytes())
 }
 
-async fn send_conn_answer<R: Respond>(out: &mut R, ans: crate::connections::BrowserAnswer) {
+async fn send_conn_answer(out: &mut DynOut<'_>, ans: crate::connections::BrowserAnswer) {
     let mut fields: Vec<(&str, &[u8])> = vec![("cache-control", b"no-store")];
     if let Some(loc) = ans.location.as_deref() {
         fields.push(("location", loc.as_bytes()));
@@ -2352,19 +2344,202 @@ fn allow_value(methods: u32) -> String {
 }
 
 /// Writes what the answer holds; a failure is logged.
-async fn flush<R: Respond>(out: &mut R) {
+async fn flush(out: &mut DynOut<'_>) {
     if let Err(why) = out.flush().await {
         warn(&why);
+    }
+}
+
+/// Object-safe synchronous portion of [`Respond`] (used by [`DynOut`] to collapse monomorphizations).
+pub(crate) trait SyncRespond {
+    fn emit(&self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String>;
+    fn cut(&self);
+    fn waited(&self, upstream: Duration);
+    fn upgrade(&self) -> bool;
+    fn has_pending(&self) -> bool;
+    fn close(&self, reason: u32);
+    fn set_stamp(&self, stamp: crate::authn::Stamp) {
+        let _ = stamp;
+    }
+}
+
+/// Handshake slot between the single non-generic pipeline/exchange future and the stack-pinned [`drive_loop`].
+#[derive(Default)]
+pub(crate) enum AsyncState {
+    #[default]
+    Idle,
+    WantFlush,
+    InFlightFlush,
+    FlushDone(Result<(), String>),
+    WantMessage,
+    InFlightMessage,
+    MessageDone(Msg),
+    Cancel,
+}
+
+/// Concrete, non-generic [`Respond`] facade erasing concrete responder types with zero per-chunk boxed futures.
+pub(crate) struct DynOut<'a> {
+    sync: &'a dyn SyncRespond,
+    state: &'a Cell<AsyncState>,
+}
+
+impl<'a> DynOut<'a> {
+    impl_one! {
+        pub(crate) fn new(sync: &'a dyn SyncRespond, state: &'a Cell<AsyncState>) -> Self { Self { sync, state } }
+        pub(crate) fn reborrow(&mut self) -> DynOut<'_> { DynOut { sync: self.sync, state: self.state } }
+        fn set_stamp(&mut self, stamp: crate::authn::Stamp) { self.sync.set_stamp(stamp); }
+        /// Synchronizes cancellation with [`drive_loop`] after a `select!`/`timeout` drops a pending `flush`/`message` future.
+        pub(crate) async fn cancel_sync(&self) { std::future::poll_fn(|_| match self.state.replace(AsyncState::Idle) { AsyncState::Cancel => { self.state.set(AsyncState::Cancel); Poll::Pending } other => { self.state.set(other); Poll::Ready(()) } }).await; }
+    }
+}
+
+struct DynFlush<'a> {
+    state: &'a Cell<AsyncState>,
+    active: bool,
+}
+
+impl Future for DynFlush<'_> {
+    type Output = Result<(), String>;
+
+    impl_one! {
+        fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> { if !self.active { self.state.set(AsyncState::WantFlush); self.active = true; return Poll::Pending; } match self.state.replace(AsyncState::Idle) { AsyncState::FlushDone(res) => { self.active = false; Poll::Ready(res) } other => { self.state.set(other); Poll::Pending } } }
+    }
+}
+
+impl Drop for DynFlush<'_> {
+    impl_one! {
+        fn drop(&mut self) { if !self.active { return; } match self.state.replace(AsyncState::Idle) { AsyncState::InFlightFlush => self.state.set(AsyncState::Cancel), AsyncState::WantFlush | AsyncState::FlushDone(_) | AsyncState::Idle => {} other => self.state.set(other) } }
+    }
+}
+
+struct DynMessage<'a> {
+    state: &'a Cell<AsyncState>,
+    active: bool,
+}
+
+impl Future for DynMessage<'_> {
+    type Output = Msg;
+
+    impl_one! {
+        fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> { if !self.active { self.state.set(AsyncState::WantMessage); self.active = true; return Poll::Pending; } match self.state.replace(AsyncState::Idle) { AsyncState::MessageDone(msg) => { self.active = false; Poll::Ready(msg) } other => { self.state.set(other); Poll::Pending } } }
+    }
+}
+
+impl Drop for DynMessage<'_> {
+    impl_one! {
+        fn drop(&mut self) { if !self.active { return; } match self.state.replace(AsyncState::Idle) { AsyncState::InFlightMessage => self.state.set(AsyncState::Cancel), AsyncState::WantMessage | AsyncState::MessageDone(_) | AsyncState::Idle => {} other => self.state.set(other) } }
+    }
+}
+
+impl Respond for DynOut<'_> {
+    impl_one! {
+        fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> { self.sync.emit(pieces, arg, parts) }
+        fn flush(&mut self) -> impl Future<Output = Result<(), String>> { DynFlush { state: self.state, active: false } }
+        fn cut(&mut self) { self.sync.cut(); }
+        fn waited(&mut self, upstream: Duration) { self.sync.waited(upstream); }
+        fn upgrade(&mut self) -> bool { self.sync.upgrade() }
+        fn message(&mut self) -> impl Future<Output = Msg> { DynMessage { state: self.state, active: false } }
+        fn has_pending(&self) -> bool { self.sync.has_pending() }
+        fn close(&mut self, reason: u32) { self.sync.close(reason); }
+    }
+}
+
+impl<R: Respond> SyncRespond for RefCell<Wrapped<'_, R>> {
+    impl_one! {
+        fn emit(&self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> { self.borrow_mut().emit(pieces, arg, parts) }
+        fn cut(&self) { self.borrow_mut().cut(); }
+        fn waited(&self, upstream: Duration) { self.borrow_mut().waited(upstream); }
+        fn upgrade(&self) -> bool { self.borrow_mut().upgrade() }
+        fn has_pending(&self) -> bool { self.borrow().has_pending() }
+        fn close(&self, reason: u32) { self.borrow_mut().close(reason); }
+        fn set_stamp(&self, stamp: crate::authn::Stamp) { self.borrow_mut().stamp = Some(stamp); }
+    }
+}
+
+/// Poll the operation first, then let the caller observe cancellation on subsequent polls.
+async fn poll_op<T>(
+    op: impl Future<Output = T>,
+    done: impl Fn(T) -> AsyncState,
+    inner: &mut Pin<&mut dyn Future<Output = ()>>,
+    state: &Cell<AsyncState>,
+) -> Option<AsyncState> {
+    let mut op = std::pin::pin!(op);
+    let mut first = true;
+    std::future::poll_fn(|cx| {
+        if let Poll::Ready(val) = op.as_mut().poll(cx) {
+            return Poll::Ready(Some(done(val)));
+        }
+        if std::mem::replace(&mut first, false) {
+            return Poll::Pending;
+        }
+        if inner.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(None);
+        }
+        match state.replace(AsyncState::Idle) {
+            AsyncState::Cancel => Poll::Ready(Some(AsyncState::Idle)),
+            other => {
+                state.set(other);
+                Poll::Pending
+            }
+        }
+    })
+    .await
+}
+
+/// Drives one non-generic pipeline/exchange future against a concrete responder.
+pub(crate) async fn drive_loop<R: Respond>(
+    cell: &RefCell<Wrapped<'_, R>>,
+    state: &Cell<AsyncState>,
+    mut inner: Pin<&mut dyn Future<Output = ()>>,
+) {
+    loop {
+        let step = std::future::poll_fn(|cx| {
+            if inner.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(None);
+            }
+            match state.replace(AsyncState::Idle) {
+                AsyncState::WantFlush => Poll::Ready(Some(AsyncState::InFlightFlush)),
+                AsyncState::WantMessage => Poll::Ready(Some(AsyncState::InFlightMessage)),
+                other => {
+                    state.set(other);
+                    Poll::Pending
+                }
+            }
+        })
+        .await;
+        let Some(step) = step else { return };
+        // Lend only the responder to the operation. Restore it before resuming the caller,
+        // including when the caller cancelled the operation.
+        let out = cell.borrow_mut().out.take().expect("responder available");
+        let flush = matches!(step, AsyncState::InFlightFlush);
+        state.set(step);
+        let result = if flush {
+            poll_op(out.flush(), AsyncState::FlushDone, &mut inner, state).await
+        } else {
+            poll_op(out.message(), AsyncState::MessageDone, &mut inner, state).await
+        };
+        cell.borrow_mut().out = Some(out);
+        match result {
+            Some(next) => state.set(next),
+            None => return,
+        }
     }
 }
 
 /// An answer whose head (`E_HEAD`) is stamped with the chain responders' (`D_RESPONDER`) fields and/or
 /// `Server-Timing: busbar;dur=<ms>` (rc1's and 1.5.5's meaning): the request's time in busbar until its head goes out,
 /// less the upstream round trip it waited on, in milliseconds at microsecond precision.
-struct Wrapped<'o, R: Respond> {
-    out: &'o mut R,
+pub(crate) struct Wrapped<'o, R: Respond> {
+    out: Option<&'o mut R>,
     timing: Option<(Instant, Duration)>,
     stamp: Option<crate::authn::Stamp>,
+}
+
+impl<'o, R: Respond> Wrapped<'o, R> {
+    impl_one! {
+        pub(crate) fn new(out: &'o mut R, timing: Option<(Instant, Duration)>) -> Self { Self { out: Some(out), timing, stamp: None } }
+        fn responder(&mut self) -> &mut R { self.out.as_deref_mut().expect("responder available") }
+    }
 }
 
 /// Adds each comma-separated token of `raw` to `vary`, once (case-insensitive).
@@ -2431,54 +2606,27 @@ fn stamp_head_bytes(head: &[u8], stamp: &crate::authn::Stamp) -> Result<Option<V
     Ok(Some(out_head.as_bytes().to_vec()))
 }
 
-impl<R: Respond> Respond for Wrapped<'_, R> {
-    fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> {
-        let Some((head, rest)) = parts.split_first().filter(|_| pieces & t::E_HEAD != 0) else {
-            return self.out.emit(pieces, arg, parts);
-        };
-        let mut buf = match self
-            .stamp
-            .as_ref()
-            .map(|s| stamp_head_bytes(head, s))
-            .transpose()?
-        {
-            Some(Some(b)) => Some(b),
-            _ => None,
-        };
-        if let Some((start, upstream)) = self.timing {
-            let micros = start.elapsed().saturating_sub(upstream).as_micros().max(1);
-            let value = format!("busbar;dur={}.{:03}", micros / 1000, micros % 1000);
-            let mut field = Reply::new();
-            field
-                .put_pair(g::PAIR, "server-timing", value.as_bytes())
-                .map_err(|_| "a client head does not fit".to_owned())?;
-            let target = buf.get_or_insert_with(|| head.to_vec());
-            target.extend_from_slice(field.as_bytes());
-        }
-        let Some(ref stamped) = buf else {
-            return self.out.emit(pieces, arg, parts);
-        };
-        let mut all = Vec::with_capacity(parts.len());
-        all.push(stamped.as_slice());
-        all.extend_from_slice(rest);
-        self.out.emit(pieces, arg, &all)
-    }
+impl_one! {
+    /// Applies optional responder field stamping and `Server-Timing` onto `head` in one non-generic pass.
+    fn decorate_head(head: &[u8], timing: Option<(Instant, Duration)>, stamp: Option<&crate::authn::Stamp>) -> Result<Option<Vec<u8>>, String> { let mut buf = match stamp.map(|s| stamp_head_bytes(head, s)).transpose()? { Some(Some(b)) => Some(b), _ => None }; if let Some((start, upstream)) = timing { use std::io::Write as _; let micros = start.elapsed().saturating_sub(upstream).as_micros().max(1); let mut val_buf = [0u8; 48]; let val_len = { let mut cur = std::io::Cursor::new(&mut val_buf[..]); let _ = write!(cur, "busbar;dur={}.{:03}", micros / 1000, micros % 1000); usize::try_from(cur.position()).unwrap_or(val_buf.len()) }; let mut field_buf = [0u8; 96]; let mut field = Fixed::new(&mut field_buf); field.put_pair(g::PAIR, "server-timing", &val_buf[..val_len]).map_err(|_| "a client head does not fit".to_owned())?; let target = buf.get_or_insert_with(|| { let mut v = Vec::with_capacity(head.len() + field.len()); v.extend_from_slice(head); v }); target.extend_from_slice(field.as_bytes()); } Ok(buf) }
+}
 
+impl<R: Respond> Respond for Wrapped<'_, R> {
     impl_one! {
-        fn has_pending(&self) -> bool { self.out.has_pending() }
-        fn cut(&mut self) { self.out.cut(); }
-        fn upgrade(&mut self) -> bool { self.out.upgrade() }
-        fn close(&mut self, reason: u32) { self.out.close(reason); }
+        fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> { if self.timing.is_none() && self.stamp.is_none() { return self.responder().emit(pieces, arg, parts); } let Some((head, rest)) = parts.split_first().filter(|_| pieces & t::E_HEAD != 0) else { return self.responder().emit(pieces, arg, parts); }; let Some(stamped) = decorate_head(head, self.timing, self.stamp.as_ref())? else { return self.responder().emit(pieces, arg, parts); }; if parts.len() <= 4 { let mut stack = [&[][..]; 4]; stack[0] = stamped.as_slice(); stack[1..parts.len()].copy_from_slice(rest); return self.responder().emit(pieces, arg, &stack[..parts.len()]); } let mut all = Vec::with_capacity(parts.len()); all.push(stamped.as_slice()); all.extend_from_slice(rest); self.responder().emit(pieces, arg, &all) }
+        fn has_pending(&self) -> bool { self.out.as_deref().expect("responder available").has_pending() }
+        fn cut(&mut self) { self.responder().cut(); }
+        fn upgrade(&mut self) -> bool { self.responder().upgrade() }
+        fn close(&mut self, reason: u32) { self.responder().close(reason); }
+        fn waited(&mut self, upstream: Duration) { if let Some((_, u)) = &mut self.timing { *u += upstream; } self.responder().waited(upstream); }
     }
 
     async fn flush(&mut self) -> Result<(), String> {
-        self.out.flush().await
+        self.responder().flush().await
     }
 
-    impl_one! { fn waited(&mut self, upstream: Duration) { if let Some((_, u)) = &mut self.timing { *u += upstream; } self.out.waited(upstream); } }
-
-    async fn message(&mut self) -> busbar_host::carriers::Msg {
-        self.out.message().await
+    async fn message(&mut self) -> Msg {
+        self.responder().message().await
     }
 }
 
@@ -2533,19 +2681,21 @@ pub(crate) fn warn(line: &str) {
     eprintln!(" WARN busbar: {line}");
 }
 
-/// A core answer (rc1's admission table rows): JSON, whole.
-pub(crate) fn answer_core<R: Respond>(
-    out: &mut R,
-    status: u16,
-    body: &str,
-    extra: &[(&str, &[u8])],
-) {
-    whole(out, status, JSON, body, extra);
+impl_one! {
+    trait EmitCut { fn emit_raw(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String>; fn cut_raw(&mut self); }
+    impl<R: Respond> EmitCut for R { fn emit_raw(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> { self.emit(pieces, arg, parts) } fn cut_raw(&mut self) { self.cut(); } }
+    /// A core answer (rc1's admission table rows): JSON, whole.
+    pub(crate) fn answer_core<R: Respond>(out: &mut R, status: u16, body: &str, extra: &[(&str, &[u8])]) { whole_dyn(out, status, JSON, body, extra); }
+    /// A bare status answer, as rc1's handlers answer a bare `StatusCode`: no content type and no body (a 204 states no
+    /// length; any other status states length 0).
+    pub(crate) fn bare<R: Respond>(out: &mut R, status: u16) { bare_dyn(out, status); }
+    /// A whole answer: a head with `status`, the content type, the stated length and `extra`, the body and the end,
+    /// in one `emit`; a body over `PIECE` bytes goes out as the head, its pieces and the end (the admin API document).
+    pub fn whole<R: Respond>(out: &mut R, status: u16, kind: &[u8], body: &str, extra: &[(&str, &[u8])]) { whole_dyn(out, status, kind, body, extra); }
+    fn whole_dyn(out: &mut dyn EmitCut, status: u16, kind: &[u8], body: &str, extra: &[(&str, &[u8])]) { let mut head = Reply::new(); let length = itoa(body.len()); let status = U32Rec { value: u32::from(status), _r: 0 }; let mut wrote = head.put_pod(g::H_STATUS, &status).and_then(|()| head.put_pair(g::PAIR, "content-type", kind)).and_then(|()| head.put_pair(g::PAIR, "content-length", length.text())); for (name, value) in extra { wrote = wrote.and_then(|()| head.put_pair(g::PAIR, name, value)); } let sent = wrote.map_err(|_| "a core answer does not fit".to_owned()).and_then(|()| { if body.len() <= PIECE { return out.emit_raw(t::E_HEAD | t::E_BODY | t::E_END, 0, &[head.as_bytes(), body.as_bytes(), &[]]); } out.emit_raw(t::E_HEAD, 0, &[head.as_bytes()])?; for piece in body.as_bytes().chunks(PIECE) { out.emit_raw(t::E_BODY, 0, &[piece])?; } out.emit_raw(t::E_END, 0, &[&[]]) }); if let Err(why) = sent { warn(&why); out.cut_raw(); } }
 }
 
-/// A bare status answer, as rc1's handlers answer a bare `StatusCode`: no content type and no body (a 204 states no
-/// length; any other status states length 0).
-pub(crate) fn bare<R: Respond>(out: &mut R, status: u16) {
+fn bare_dyn(out: &mut dyn EmitCut, status: u16) {
     let mut head = Reply::new();
     let code = U32Rec {
         value: u32::from(status),
@@ -2557,51 +2707,10 @@ pub(crate) fn bare<R: Respond>(out: &mut R, status: u16) {
     }
     let sent = wrote
         .map_err(|_| "a core answer does not fit".to_owned())
-        .and_then(|()| out.emit(t::E_HEAD | t::E_END, 0, &[head.as_bytes(), &[]]));
+        .and_then(|()| out.emit_raw(t::E_HEAD | t::E_END, 0, &[head.as_bytes(), &[]]));
     if let Err(why) = sent {
         warn(&why);
-        out.cut();
-    }
-}
-
-/// A whole answer: a head with `status`, the content type, the stated length and `extra`, the body and the end,
-/// in one `emit`; a body over `PIECE` bytes goes out as the head, its pieces and the end (the admin API document).
-pub fn whole<R: Respond>(
-    out: &mut R,
-    status: u16,
-    kind: &[u8],
-    body: &str,
-    extra: &[(&str, &[u8])],
-) {
-    let mut head = Reply::new();
-    let length = itoa(body.len());
-    let status = U32Rec {
-        value: u32::from(status),
-        _r: 0,
-    };
-    let mut wrote = head
-        .put_pod(g::H_STATUS, &status)
-        .and_then(|()| head.put_pair(g::PAIR, "content-type", kind))
-        .and_then(|()| head.put_pair(g::PAIR, "content-length", length.text()));
-    for (name, value) in extra {
-        wrote = wrote.and_then(|()| head.put_pair(g::PAIR, name, value));
-    }
-    let sent = wrote
-        .map_err(|_| "a core answer does not fit".to_owned())
-        .and_then(|()| {
-            if body.len() <= PIECE {
-                let pieces = t::E_HEAD | t::E_BODY | t::E_END;
-                return out.emit(pieces, 0, &[head.as_bytes(), body.as_bytes(), &[]]);
-            }
-            out.emit(t::E_HEAD, 0, &[head.as_bytes()])?;
-            for piece in body.as_bytes().chunks(PIECE) {
-                out.emit(t::E_BODY, 0, &[piece])?;
-            }
-            out.emit(t::E_END, 0, &[&[]])
-        });
-    if let Err(why) = sent {
-        warn(&why);
-        out.cut();
+        out.cut_raw();
     }
 }
 
@@ -2699,6 +2808,209 @@ mod tests {
         assert_eq!(itoa(0).text(), b"0");
         assert_eq!(itoa(413).text(), b"413");
         assert_eq!(itoa(usize::MAX).text(), usize::MAX.to_string().as_bytes());
+    }
+
+    #[test]
+    fn compiled_router_matches_literal_param_wildcard_and_ties() {
+        use busbar_plugin_sdk::codes::route::{METHOD_GET, METHOD_POST};
+        let mk = |id: u32, methods: u32, pattern: &str| Route {
+            id,
+            methods,
+            pattern: pattern.to_owned(),
+            ..Route::default()
+        };
+        let s0 = vec![
+            mk(1, METHOD_POST, "/v1/chat/completions"),
+            mk(2, METHOD_GET, "/v1/items/{id}"),
+            mk(3, METHOD_GET, "/v1/items/special"),
+            mk(4, METHOD_GET, "/wild/{*rest}"),
+            mk(5, METHOD_GET, "/wild"),
+            mk(6, METHOD_GET, "/bad/{*mid}/tail"),
+            mk(7, METHOD_GET, "/"),
+        ];
+        let s1 = vec![
+            mk(10, METHOD_POST, "/v1/chat/completions/"),
+            mk(11, METHOD_GET, "/v1/items/{id}/meta"),
+        ];
+        let router = CompiledRouter::from_route_slices([s0.as_slice(), s1.as_slice()].into_iter());
+
+        // Exact literal hit + non-canonical normalization + earlier serving tie-break.
+        assert_eq!(router.matched("POST", "/v1/chat/completions"), Some((0, 0)));
+        assert_eq!(
+            router.matched("POST", "//v1//chat/completions/"),
+            Some((0, 0))
+        );
+        assert_eq!(router.matched("GET", "/v1/chat/completions"), None);
+        assert_eq!(router.matched("GET", "/"), Some((0, 6)));
+        assert_eq!(router.matched("GET", "///"), Some((0, 6)));
+
+        // Literal beats parameterized route even when declared after it.
+        assert_eq!(router.matched("GET", "/v1/items/special"), Some((0, 2)));
+        assert_eq!(router.matched("GET", "/v1/items/abc"), Some((0, 1)));
+        assert_eq!(router.matched("GET", "/v1/items/abc/meta"), Some((1, 1)));
+
+        // Earlier terminal wildcard ties literal on `/wild` (1 literal each) and wins by declaration order.
+        assert_eq!(router.matched("GET", "/wild"), Some((0, 3)));
+        assert_eq!(router.matched("GET", "/wild/a/b"), Some((0, 3)));
+
+        // Non-terminal wildcard is unreachable.
+        assert_eq!(router.matched("GET", "/bad/x/tail"), None);
+    }
+
+    #[test]
+    fn precomputed_set_plan_preserves_weighted_fallback_order() {
+        let set = crate::snapshot::Set {
+            name: "w".to_owned(),
+            members: vec![10, 20, 30],
+            weights: vec![1, 3, 2],
+            capacities: Vec::new(),
+            strategy: None,
+            repeatable: true,
+            fallback: None,
+            explicit_weights: true,
+            breaker: busbar_config::BREAKER,
+            failover: (3, 30),
+            caller: None,
+            hooks: Vec::new(),
+        };
+        let SetPlan::Weighted {
+            total,
+            cum_weights,
+            by_weight,
+        } = compile_set_plan(&set)
+        else {
+            panic!("expected weighted plan");
+        };
+        assert_eq!(total, 6);
+        assert_eq!(&*cum_weights, &[1, 4, 6]);
+        // Descending weights: idx 1 (w=3), idx 2 (w=2), idx 0 (w=1).
+        assert_eq!(&*by_weight, &[1, 2, 0]);
+        let run_turn = |turn: u64| -> Vec<usize> {
+            let slot = turn % total;
+            let lead = cum_weights.iter().position(|&acc| slot < acc).unwrap_or(0);
+            Ordered::Weighted {
+                members: &set.members,
+                by_weight: &by_weight,
+                lead: Some(lead),
+                skip: lead,
+                pos: 0,
+            }
+            .collect()
+        };
+        assert_eq!(run_turn(0), vec![10, 20, 30]);
+        assert_eq!(run_turn(1), vec![20, 30, 10]);
+        assert_eq!(run_turn(4), vec![30, 20, 10]);
+    }
+
+    #[test]
+    fn worker_snap_tracks_reloads_and_isolates_nodes() {
+        let node_a = Node::default();
+        let node_b = Node::default();
+        let s1 = node_a.worker_snap();
+        assert!(s1.anon.group.is_none());
+        let s2 = node_a.worker_snap();
+        assert!(Rc::ptr_eq(&s1, &s2), "steady-state hits local Rc cache");
+
+        let binding = busbar_config::Binding {
+            member: "anonymous".to_owned(),
+            role: "*".to_owned(),
+            grants: Vec::new(),
+            group: Some("g-anon".to_owned()),
+            admin_scope: None,
+        };
+        node_a.rebind(&[binding]);
+        let s3 = node_a.worker_snap();
+        assert!(!Rc::ptr_eq(&s1, &s3), "rebind invalidates worker cache");
+        assert_eq!(s3.anon.group.as_deref(), Some("g-anon"));
+
+        let sb = node_b.worker_snap();
+        assert!(
+            sb.anon.group.is_none(),
+            "distinct nodes never cross-contaminate thread-local cache"
+        );
+    }
+
+    #[test]
+    fn scan_head_extracts_method_target_and_trailer_in_one_pass() {
+        let mut head = Reply::new();
+        head.put_text(g::H_METHOD, "POST").unwrap();
+        head.put_text(g::H_PATH, "/v1/chat?x=1").unwrap();
+        head.put_pair(g::PAIR, "content-type", b"application/json")
+            .unwrap();
+        assert_eq!(scan_head(head.as_bytes()), ("POST", "/v1/chat?x=1", false));
+        head.put_pair(g::PAIR, "Trailer", b"x-checksum").unwrap();
+        assert_eq!(scan_head(head.as_bytes()), ("POST", "/v1/chat?x=1", true));
+    }
+
+    #[test]
+    fn aligned_counters_are_cache_line_padded() {
+        assert!(std::mem::align_of::<AlignedAtomicUsize>() >= 128);
+        assert!(std::mem::align_of::<LaneStats>() >= 128);
+        assert!(std::mem::align_of::<HotLane>() >= 128);
+    }
+
+    #[test]
+    fn drive_loop_handles_cancel_sync_and_merged_timing_plus_stamp() {
+        use busbar_plugin_sdk::auth::tag as atag;
+        use busbar_plugin_sdk::host_side::codec::auth::decode_respond_ok;
+        struct SlowFlush {
+            emits: Vec<Vec<u8>>,
+            cut: bool,
+        }
+        impl Respond for SlowFlush {
+            fn emit(&mut self, pieces: u32, _: u32, parts: &[&[u8]]) -> Result<(), String> {
+                if let Some(h) = parts.first().filter(|_| pieces & t::E_HEAD != 0) {
+                    self.emits.push((*h).to_vec());
+                }
+                Ok(())
+            }
+            async fn flush(&mut self) -> Result<(), String> {
+                std::future::pending::<()>().await;
+                Ok(())
+            }
+            fn cut(&mut self) {
+                self.cut = true;
+            }
+        }
+        let mut resp = Reply::new();
+        resp.put_pair(atag::RSP_FIELD, "access-control-allow-origin", b"*")
+            .unwrap();
+        let responded = decode_respond_ok(Records::new(resp.as_bytes()), false).unwrap();
+        let stamp = crate::authn::Stamp::from_answers(vec![responded]);
+
+        let mut sink = SlowFlush {
+            emits: Vec::new(),
+            cut: false,
+        };
+        {
+            let timing = Some((Instant::now(), Duration::ZERO));
+            let cell = RefCell::new(Wrapped::new(&mut sink, timing));
+            let state = Cell::new(AsyncState::Idle);
+            let mut dyn_out = DynOut::new(&cell, &state);
+            let rt = busbar_host::rt::current_thread().expect("rt");
+            rt.block_on(async {
+                let inner = std::pin::pin!(async {
+                    dyn_out.set_stamp(stamp);
+                    bare(&mut dyn_out, 204);
+                    tokio::select! {
+                        _ = dyn_out.flush() => {}
+                        () = tokio::time::sleep(Duration::from_millis(5)) => {}
+                    }
+                    dyn_out.cancel_sync().await;
+                    dyn_out.cut();
+                });
+                drive_loop(&cell, &state, inner).await;
+            });
+        }
+        assert!(sink.cut, "cut after cancel_sync must not panic on RefCell");
+        assert_eq!(sink.emits.len(), 1);
+        let names: Vec<String> = Records::new(&sink.emits[0])
+            .flatten()
+            .filter(|r| r.tag == g::PAIR)
+            .filter_map(|r| r.pair().ok().map(|(k, _)| k.to_ascii_lowercase()))
+            .collect();
+        assert!(names.contains(&"access-control-allow-origin".to_owned()));
+        assert!(names.contains(&"server-timing".to_owned()));
     }
 }
 
