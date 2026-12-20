@@ -187,9 +187,9 @@ impl Gateway {
     }
 
     /// Mint a key, send one chat request and return the total spend the admin usage view derives
-    /// once that request is counted.
-    pub fn one_chat_spend_micros(&self) -> i64 {
-        let before = self.usage_total();
+    /// once that request is counted, or the usage conflict if it cannot be priced.
+    pub fn one_chat_spend_micros(&self) -> Result<i64, json::Value> {
+        let before = self.usage_total().expect("usage before the chat is priced");
         let (status, minted) = self.admin(
             "POST",
             "/api/v1/admin/keys",
@@ -218,10 +218,10 @@ impl Gateway {
         let want = before["requests"].as_u64().unwrap_or(0) + 1;
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            let total = self.usage_total();
+            let total = self.usage_total()?;
             if total["requests"].as_u64() >= Some(want) {
-                return total["spend_micros"].as_i64().expect("spend_micros")
-                    - before["spend_micros"].as_i64().unwrap_or(0);
+                return Ok(total["spend_micros"].as_i64().expect("spend_micros")
+                    - before["spend_micros"].as_i64().unwrap_or(0));
             }
             assert!(
                 Instant::now() < deadline,
@@ -232,11 +232,14 @@ impl Gateway {
         }
     }
 
-    fn usage_total(&self) -> json::Value {
+    fn usage_total(&self) -> Result<json::Value, json::Value> {
         let (status, body) = self.admin("GET", "/api/v1/admin/usage", None);
-        assert_eq!(status, 200, "admin usage: {body}");
         let usage = json::parse_value(body.as_bytes()).expect("admin usage is JSON");
-        usage["total"].clone()
+        match status {
+            200 => Ok(usage["total"].clone()),
+            409 => Err(usage),
+            _ => panic!("admin usage: {status} {body}"),
+        }
     }
 }
 

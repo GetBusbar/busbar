@@ -12,9 +12,8 @@
 //!   (Chat) 1.5.5 billed a cache write inside the input, so the write and its TTL units take the
 //!   lane's `input_utok` and a stated `cache_write_utok` is not applied (docs/migration-1.6.md,
 //!   "Usage and rate cards").
-//! - A present card silent on a class that plane declares boots and bills that class nothing (SDK
-//!   rc.2, owner M2 of d90ca20481: every declared thing may stay unpriced, recorded, not billed,
-//!   never refusing a configuration; it replaces the #42 fail-closed refusal).
+//! - A current card may omit declared classes. Chat still succeeds, but a complete usage total
+//!   requires a price for every counted class. Explicit zero rates make the TTL writes free.
 
 #![cfg(unix)]
 #![cfg(linked_section_pools)]
@@ -23,6 +22,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
+use busbar_contract::json::JsonValueTrait as _;
 use busbar_contract::yaml::prelude::{MappingExt as _, Value, ValueExt as _};
 
 /// The card's per-token prices, in micro-units.
@@ -196,7 +196,7 @@ fn e2e_native_units_priced_a_1_5_5_card_boots_migrated_and_bills_the_ttl_write_a
         + COMPLETION * OUTPUT_UTOK;
     assert_eq!(want, 375, "the fixture's own arithmetic");
     assert_eq!(
-        gateway.one_chat_spend_micros(),
+        gateway.one_chat_spend_micros().expect("migrated prices"),
         want,
         "the partitioned cache write is priced at the rate 1.5.5 billed it at; log:\n{}",
         gateway.log()
@@ -205,15 +205,12 @@ fn e2e_native_units_priced_a_1_5_5_card_boots_migrated_and_bills_the_ttl_write_a
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn e2e_native_units_priced_a_present_card_silent_on_a_declared_class_boots_and_bills_it_nothing() {
-    let dir = workdir("silent-class");
-    // A current document whose card names the model's lane but prices none of the plane's open
-    // classes: the TTL write units the plane declares are among them.
+fn current_card_spend(tag: &str, ttl_rates: &str) -> Result<i64, busbar_contract::json::Value> {
+    let dir = workdir(tag);
     let config = format!(
         "config_version: 1\n{operator}{SHARED}{LLM_CURRENT}  rate_card:\n    test-model: {{ units: \
          {{ input: {INPUT_UTOK}, output: {OUTPUT_UTOK}, cache_read: 0, \
-         cache_write: {INPUT_UTOK} }} }}\n",
+         cache_write: {INPUT_UTOK}{ttl_rates} }} }}\n",
         operator = operator_current()
     );
     let mut gateway = boot(&dir, &config);
@@ -221,17 +218,32 @@ fn e2e_native_units_priced_a_present_card_silent_on_a_declared_class_boots_and_b
     let _dump = common::boot::DumpOnPanic(&log);
     gateway
         .ready()
-        .unwrap_or_else(|log| panic!("a card silent on a declared class boots; log:\n{log}"));
-    // The TTL write units the card leaves out are recorded and bill nothing (the applied card
-    // states them at 0); the cache read is priced 0 as written; input and output at their rates.
-    let want = (PROMPT - CACHED - WRITTEN) * INPUT_UTOK + COMPLETION * OUTPUT_UTOK;
-    assert_eq!(want, 285, "the fixture's own arithmetic");
-    assert_eq!(
-        gateway.one_chat_spend_micros(),
-        want,
-        "the unpriced TTL write units bill nothing; log:\n{}",
-        gateway.log()
-    );
+        .unwrap_or_else(|log| panic!("the current card boots; log:\n{log}"));
+    let spend = gateway.one_chat_spend_micros();
     drop(gateway);
     let _ = std::fs::remove_dir_all(&dir);
+    spend
+}
+
+#[test]
+fn omitted_ttl_rates_allow_chat_but_usage_refuses_an_incomplete_total() {
+    let conflict = current_card_spend("silent-class", "").expect_err("usage must return 409");
+    assert_eq!(conflict["code"].as_str(), Some("BUSBAR-8107"));
+    let error = &conflict["error"];
+    assert_eq!(error["reason"].as_str(), Some("unpriced_class"));
+    // Either partition may be the first unpriced counter the ledger visits.
+    let message = error["message"].as_str().expect("conflict message");
+    assert!(
+        message.contains("cache_write_30m") || message.contains("cache_write_12h"),
+        "{message}"
+    );
+}
+
+#[test]
+fn explicit_zero_ttl_rates_bill_only_uncached_input_and_output() {
+    let spend = current_card_spend("free-ttl", ", cache_write_30m: 0, cache_write_12h: 0")
+        .expect("explicit zero rates give a complete total");
+    let want = (PROMPT - CACHED - WRITTEN) * INPUT_UTOK + COMPLETION * OUTPUT_UTOK;
+    assert_eq!(want, 285, "the fixture's own arithmetic");
+    assert_eq!(spend, want);
 }
