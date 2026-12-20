@@ -883,7 +883,7 @@ fn body_pool_reuses_wiped_buffers_bounds_retention_and_clears_on_worker_idle() {
             0,
             "idle spare Request retains zero body capacity"
         );
-        let (pooled_count, pooled_bytes) = BODY_POOL.with(|c| {
+        let (pooled_count, pooled_bytes) = BODY_STASH.with(|c| {
             let p = c.borrow();
             (p.bufs.len(), p.bytes)
         });
@@ -912,17 +912,17 @@ fn body_pool_reuses_wiped_buffers_bounds_retention_and_clears_on_worker_idle() {
         inbox.recycle(req2);
 
         // Oversized (> 16 KiB) body buffer is wiped and dropped rather than retained in the pool.
-        let big = vec![0xA5u8; BODY_POOL_BUF_MAX * 2];
+        let big = vec![0xA5u8; BODY_STASH_BUF_MAX * 2];
         return_body_buf(big);
         assert_eq!(
-            BODY_POOL.with(|c| c.borrow().bufs.len()),
+            BODY_STASH.with(|c| c.borrow().bufs.len()),
             1,
             "oversized body buffer must not be pooled"
         );
 
         // Worker going idle (last active connection closing) drains pool capacity to 0.
         drop(guard);
-        let (idle_count, idle_bytes) = BODY_POOL.with(|c| {
+        let (idle_count, idle_bytes) = BODY_STASH.with(|c| {
             let p = c.borrow();
             (p.bufs.len(), p.bytes)
         });
@@ -938,7 +938,7 @@ fn read_pool_trims_oversized_upstream_buffers_and_wipes_used_prefix() {
         let oversized = vec![0x77u8; 64 * 1024];
         return_read_buf(oversized, 64 * 1024);
         assert_eq!(
-            READ_POOL.with(|c| c.borrow().len()),
+            READ_STASH.with(|c| c.borrow().len()),
             0,
             "oversized 64 KiB upstream read buffer must be dropped, not pooled"
         );
@@ -948,7 +948,7 @@ fn read_pool_trims_oversized_upstream_buffers_and_wipes_used_prefix() {
         std_buf[..128].fill(0xFE);
         let addr = std_buf.as_ptr().addr();
         return_read_buf(std::mem::take(&mut std_buf.0), 128);
-        assert_eq!(READ_POOL.with(|c| c.borrow().len()), 1);
+        assert_eq!(READ_STASH.with(|c| c.borrow().len()), 1);
 
         let reused = take_read_buf();
         assert_eq!(reused.as_ptr().addr(), addr, "reuses 8 KiB read buffer");
