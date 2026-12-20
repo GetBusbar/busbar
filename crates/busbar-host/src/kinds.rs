@@ -150,7 +150,12 @@ impl Transport {
         /// Registration keys for a non-datagram client transport declaring `D_PROTOCOL` or `FB_CLIENT`.
         #[must_use]
         pub fn client_protocol_keys(img: &Image, default_listen: Option<&str>) -> Option<Vec<String>> {
-            let mut keys = select_client_transport(img.kind, img.masks().1, Self::protocol(img), &img.alias, &img.former_names, default_listen)?;
+            if img.kind != KindCode::Transport { return None; }
+            let items = img.describe().ok()?;
+            let facts = crate::instance::masks(&items).1;
+            if facts & t::FB_DATAGRAM != 0 { return None; }
+            let proto = Records::new(&items).flatten().find(|r| r.tag == t::tag::D_PROTOCOL).and_then(|r| r.text().ok().map(str::to_owned));
+            let mut keys = select_client_transport(img.kind, facts, proto, &img.alias, &img.former_names, default_listen)?;
             if !img.name.is_empty() && !keys.iter().any(|k| k.eq_ignore_ascii_case(&img.name)) { keys.push(img.name.clone()); }
             Some(keys)
         }
@@ -201,6 +206,9 @@ impl Transport {
     #[must_use]
     pub fn upgrade_words(image: &Image) -> Vec<String> {
         Self::describe_bytes(image).map_or_else(Vec::new, |items| {
+            if crate::instance::masks(&items).1 & t::FB_DATAGRAM != 0 {
+                return Vec::new();
+            }
             Records::new(&items)
                 .flatten()
                 .filter(|r| r.tag == t::tag::D_UPGRADE_WORD)
@@ -598,6 +606,15 @@ macro_rules! plane_fwd {
 }
 
 impl Plane {
+    impl_one! {
+        /// True when the plane's `describe()` declares at least one `ROUTE_UPGRADE` route.
+        #[must_use]
+        pub fn has_upgrade_routes(&self) -> bool { self.describe().flatten().any(|r| r.tag == p::tag::D_ROUTE && r.pod_tail::<p::RouteRec>().is_ok_and(|(rec, _)| rec.flags & p::ROUTE_UPGRADE != 0)) }
+        /// True when the plane's `describe()` declares at least one `D_ROUTE_MEDIA` route.
+        #[must_use]
+        pub fn has_media_routes(&self) -> bool { self.describe().flatten().any(|r| r.tag == p::tag::D_ROUTE_MEDIA) }
+    }
+
     plane_fwd! {
         /// `request`: opens the request's session (none when the plane answered without one).
         fn request<'o>(&self, req: &PlaneReq<'_>, body: &[u8]) -> (Option<p::SessionHandle>, Answer<'o>);

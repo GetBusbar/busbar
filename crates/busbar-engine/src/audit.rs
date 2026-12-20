@@ -453,6 +453,10 @@ pub struct Ledger {
     intake_drain: Mutex<IntakeBufs>,
     /// True while `busbar-notary` is running and draining `intake`.
     notary_live: AtomicBool,
+    /// True when no admin listener or external audit reader can inspect `state.sealed`.
+    records_discard: AtomicBool,
+    /// True when headless (no admin listener, ephemeral store, no exports, no groups/cards): skips per-request sealing.
+    audit_headless: AtomicBool,
     /// True when `rated` or `staged` has pending price-history work for `money_task`.
     rates_dirty: AtomicBool,
     /// Money's stall latch (BUSBAR-2060).
@@ -1384,10 +1388,12 @@ impl Ledger {
                 if hub.is_some() && sealed.unit.instance != ADMIN {
                     emitted.push(Arc::clone(&sealed));
                 }
-                if state.sealed.len() >= RECORDS_MAX {
-                    state.sealed.pop_front();
+                if !self.records_discard.load(Ordering::Relaxed) {
+                    if state.sealed.len() >= RECORDS_MAX {
+                        state.sealed.pop_front();
+                    }
+                    state.sealed.push_back(sealed);
                 }
-                state.sealed.push_back(sealed);
             }
         }
         if record_metrics {
@@ -1426,11 +1432,21 @@ impl Ledger {
     }
 
     impl_one! {
+        /// Discards in-memory `/records` ring retention when no admin listener or audit reader exists.
+        pub fn set_records_discard(&self, discard: bool) { self.records_discard.store(discard, Ordering::Release); }
+        /// Disables per-request audit sealing in headless deployments with no admin, durable store, exports, groups, or rate cards.
+        pub fn set_audit_headless(&self, headless: bool) { self.audit_headless.store(headless, Ordering::Release); }
+        /// True when any group limits are configured in the group tree.
+        #[must_use]
+        pub fn has_groups(&self) -> bool { !read(&self.tree).groups.is_empty() }
+        /// True when any plane rate sheet has priced lanes.
+        #[must_use]
+        pub fn has_cards(&self) -> bool { self.has_cards.load(Ordering::Acquire) }
         fn seal_one(&self, unit: Unit, linked_ms: u64) { self.seal_batch(&mut IntakeBufs { batch: vec![(unit, linked_ms, 0)], prepared: Vec::new() }); }
         /// Audit (step 10): the unit is priced and sealed.
         pub fn seal(&self, unit: Unit) { self.seal_with_slots(unit, 0); }
         /// Audit (step 10) transferring `held_slots` pre-reserved plane-audit slots atomically into intake.
-        pub(crate) fn seal_with_slots(&self, unit: Unit, held_slots: usize) { let linked_ms = if unit.arrived_ms != 0 { unit.arrived_ms.saturating_add(unit.total_us / 1000) } else { now_ms() }; if !self.notary_live.load(Ordering::Acquire) { self.release_plane_slots(held_slots); self.seal_one(unit, linked_ms); return; } let needed = if self.journal_has_store() { unit.plane_audits.len() } else { 0 }; let accounted = if needed == 0 { self.release_plane_slots(held_slots); Some(0) } else if needed <= held_slots { self.release_plane_slots(held_slots - needed); lock(&self.plane_audit.0).pending_intake_rows += needed; Some(needed) } else if try_add_plane_slots(&self.plane_audit.2, needed - held_slots) { lock(&self.plane_audit.0).pending_intake_rows += needed; Some(needed) } else { self.release_plane_slots(held_slots); None }; let Some(accounted) = accounted else { self.seal_one(unit, linked_ms); return; }; let overflow = { let mut q = lock(self.intake_shard()); q.push((unit, linked_ms, accounted)); self.intake_len.fetch_add(1, Ordering::AcqRel) + 1 >= INTAKE_MAX }; if overflow { self.flush_intake(); } }
+        pub(crate) fn seal_with_slots(&self, unit: Unit, held_slots: usize) { if self.audit_headless.load(Ordering::Relaxed) { self.release_plane_slots(held_slots); return; } let linked_ms = if unit.arrived_ms != 0 { unit.arrived_ms.saturating_add(unit.total_us / 1000) } else { now_ms() }; if !self.notary_live.load(Ordering::Acquire) { self.release_plane_slots(held_slots); self.seal_one(unit, linked_ms); return; } let needed = if self.journal_has_store() { unit.plane_audits.len() } else { 0 }; let accounted = if needed == 0 { self.release_plane_slots(held_slots); Some(0) } else if needed <= held_slots { self.release_plane_slots(held_slots - needed); lock(&self.plane_audit.0).pending_intake_rows += needed; Some(needed) } else if try_add_plane_slots(&self.plane_audit.2, needed - held_slots) { lock(&self.plane_audit.0).pending_intake_rows += needed; Some(needed) } else { self.release_plane_slots(held_slots); None }; let Some(accounted) = accounted else { self.seal_one(unit, linked_ms); return; }; let overflow = { let mut q = lock(self.intake_shard()); q.push((unit, linked_ms, accounted)); self.intake_len.fetch_add(1, Ordering::AcqRel) + 1 >= INTAKE_MAX }; if overflow { self.flush_intake(); } }
     }
 
     /// `GET /records?wait=<1..=30>`: waits up to `wait_secs` for a matching sealed record to appear.

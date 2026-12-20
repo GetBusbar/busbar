@@ -294,6 +294,8 @@ impl TrustBook {
     }
 
     impl_one! {
+        #[must_use]
+        pub fn has_entries(&self) -> bool { self.has_parties.load(Ordering::Acquire) }
         pub fn holds(&self, party: &str) -> bool { self.has_parties.load(Ordering::Acquire) && self.lock().contains_key(party) }
         pub fn sight(&self, party: &str, catalog: Option<[u8; 32]>, items: &[(&str, [u8; 32])]) -> bool { self.sight_at(party, catalog, items, now_ms()) }
     }

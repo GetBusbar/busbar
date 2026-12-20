@@ -661,7 +661,7 @@ fn checking<T>(body: impl FnOnce(&'static FfiHost) -> T) -> (T, bool) {
 }
 
 /// The D_METHODS and D_FACTS masks of describe items.
-fn masks(items: &[u8]) -> (u64, u64) {
+pub(crate) fn masks(items: &[u8]) -> (u64, u64) {
     let mut masks = (0, 0);
     for rec in Records::new(items).flatten() {
         match rec.tag {

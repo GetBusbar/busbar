@@ -1176,3 +1176,40 @@ fn try_write_now_fast_path_preserves_pending_flush_under_timeout() {
         );
     });
 }
+
+#[test]
+fn evict_expired_reclaims_stale_upstream_cache_and_tightens_stash_caps() {
+    assert_eq!(BODY_STASH_MAX_BYTES, 64 * 1024);
+    assert_eq!(READ_STASH_MAX_BUFS, 4);
+    assert_eq!(CACHE_IDLE_TTL, Duration::from_secs(30));
+
+    let mut cache = UpstreamCache::new(|alive: &mut bool| *alive);
+    let key = (1, "idle.test", 443, 0, crate::egress::Reach::Public);
+    cache.put(key, true);
+    cache.put(key, true);
+    cache.put(key, false);
+    if let Some((_, list)) = cache.buckets.front_mut() {
+        if let Some(first) = list.front_mut() {
+            first.1 = Instant::now() - CACHE_IDLE_TTL - Duration::from_secs(1);
+        }
+    }
+    cache.evict_expired(Instant::now());
+    assert_eq!(
+        cache.total, 1,
+        "expired and dead entries are evicted while live fresh entry stays"
+    );
+
+    std::thread::spawn(|| {
+        let burst: Vec<_> = (0..10)
+            .map(|_| busbar_plugin_sdk::host_side::BufQueues::global().acquire(1 << 20))
+            .collect();
+        drop(burst);
+        busbar_plugin_sdk::host_side::BufQueues::flush_local();
+        assert!(
+            busbar_plugin_sdk::host_side::BufQueues::global().retained_bytes()
+                <= busbar_plugin_sdk::host_side::out_bufs::SHARED_RETENTION_CAP
+        );
+    })
+    .join()
+    .expect("flush_local thread");
+}

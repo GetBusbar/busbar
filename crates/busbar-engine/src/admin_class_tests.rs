@@ -56,3 +56,35 @@ fn a_declaration_core_cannot_apply_names_its_path() {
         );
     }
 }
+
+#[test]
+fn records_discard_and_audit_headless_skip_sealed_ring() {
+    let ledger = crate::audit::Ledger::default();
+    ledger.set_records_discard(true);
+    ledger.seal(crate::audit::Unit {
+        instance: "models".into(),
+        status: 200,
+        arrived_ms: 1_700_000_000_000,
+        request_id: 1,
+        ..crate::audit::Unit::default()
+    });
+    let page = ledger.records_checked("").expect("records page");
+    assert!(
+        page.contains(r#""items":[]"#),
+        "records_discard skips 2,048-record ring retention: {page}"
+    );
+
+    ledger.set_audit_headless(true);
+    ledger.seal(crate::audit::Unit {
+        instance: "models".into(),
+        status: 200,
+        arrived_ms: 1_700_000_000_001,
+        request_id: 2,
+        ..crate::audit::Unit::default()
+    });
+    let page2 = ledger.records_checked("").expect("records page 2");
+    assert!(
+        page2.contains(r#""items":[]"#),
+        "audit_headless skips per-request sealing: {page2}"
+    );
+}

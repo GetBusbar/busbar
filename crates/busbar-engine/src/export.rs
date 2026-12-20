@@ -752,6 +752,9 @@ impl ExportHub {
         /// Whether `path` is a mounted pull scrape scope (e.g. `/metrics` or `/metrics/hooks`).
         #[must_use]
         pub fn has_scope(&self, path: &str) -> bool { self.pull_scopes.contains_key(path) }
+        /// Whether any pull, audit, stream, or trace exporter is active.
+        #[must_use]
+        pub fn has_any(&self) -> bool { !self.pull_scopes.is_empty() || lock(&self.audit_tx).is_some() || !lock(&self.stream_txs).is_empty() || self.has_traces.load(Ordering::Relaxed) }
     }
 
     /// Non-blocking enqueue onto all `STREAM_TRACES` exporters (choosing `span_records` vs plain payload).
