@@ -323,6 +323,9 @@ fn start_docker(
             .map_err(|_| "container name: system RNG failed".to_string())?;
         let id = format!("hammer-{}-{}", std::process::id(), hex(&nonce));
         vars.insert(format!("{}_CONTAINER", svc.var), id.clone());
+        if let Some(stem) = svc.var.strip_suffix("_PORT") {
+            vars.insert(format!("{stem}_CONTAINER"), id.clone());
+        }
         let same = if svc.same_port {
             let held = gateway::Ports::reserve(1)?;
             let p = held.ports[0];
@@ -1718,6 +1721,7 @@ mod tests {
 
     /// `docker logs` that cannot run, or that fails (the container is gone), is an error the
     /// scenario reports, not "not ready yet" until the 90 s deadline.
+    #[cfg(unix)]
     #[test]
     fn a_docker_logs_failure_is_an_error_not_a_not_ready() {
         use std::os::unix::process::ExitStatusExt as _;
