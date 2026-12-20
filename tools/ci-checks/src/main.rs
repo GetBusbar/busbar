@@ -22,16 +22,22 @@
 //!   and `impl GlobalAlloc` are banned in production engine crates (`raw_alloc.rs`).
 //! - `crypto-graph`: AWS-LC is the one crypto provider, reached only through the facade (229). In
 //!   the root workspace's feature-resolved graph (`cargo tree`: every feature, target and edge
-//!   kind), `ring`, `sha2`, `hmac`, `md-5`, `aes`, `cipher`, `ed25519-dalek` and `curve25519-dalek` are built only beneath
-//!   `busbar-crypto*`. Dev edges count: tests use the facade too. And `curve25519-dalek` is built
-//!   only beneath `busbar-crypto-backend`, never by the facade itself: a FIPS build swaps the
-//!   backend and keeps the facade, and admits no unvalidated crypto crate (QE-BOOT-KEYCHECK). And
-//!   the seam itself links no third-party random source (`rand`, `rand_core`, `rand_chacha`,
-//!   `chacha20`, `getrandom`): its randomness is the backend's DRBG (#288). The engine's own workspace
-//!   alone (R5: green solo); `crypto-graph --bundle` also reads dist/default's graph, over the release
-//!   candidate's assembled manifest and lock.
-//! - `runtime-graph`: the shipped graphs (busbar, the pack CLI, the plugin sdk; normal and build edges) build no
-//!   jsonschema, fancy-regex or bit-set: test code only (DEPENDENCY HEALTH, `runtime_graph.rs`).
+//!   kind), `ring`, `sha2`, `hmac`, `md-5`, `aes`, `cipher`, `ed25519-dalek`, `curve25519-dalek`,
+//!   `rsa`, `p256`, `aes-gcm`, `chacha20poly1305`, `hkdf` and `openssl` are built only beneath
+//!   `busbar-crypto*`, and `aws-lc-rs` outside `busbar-crypto*` may appear only under the explicit
+//!   non-first-party TLS wrappers (`rustls`, `rustls-webpki`, `quinn-proto`). Dev edges count:
+//!   tests use the facade too. Inside `busbar-crypto*`, `ring` is forbidden altogether (AWS-LC is
+//!   the sole provider), `curve25519-dalek` is built only beneath `busbar-crypto-backend` (a FIPS
+//!   build swaps the backend and keeps the facade, QE-BOOT-KEYCHECK), and the seam itself links no
+//!   third-party random source (`rand`, `rand_core`, `rand_chacha`, `chacha20`, `getrandom`): its
+//!   randomness is the backend's DRBG (#288). The engine's own workspace alone (R5: green solo);
+//!   `crypto-graph --bundle` also checks dist/default's graph (outside-seam crypto, `aws-lc-rs`
+//!   wrappers, inside-seam `ring`, and inside-seam RNG) over the assembled manifest and lock.
+//! - `bundle-deny [checks...]`: runs `cargo deny` against `dist/default/Cargo.toml` with the root
+//!   `deny.toml` (`bans licenses sources` by default).
+//! - `runtime-graph`: the shipped graphs (busbar, the pack CLI, the plugin sdk, and `dist/default`
+//!   `busbar-default`; normal and build edges) build no jsonschema, jsonschema-regex, fancy-regex
+//!   or bit-set: test code only (DEPENDENCY HEALTH, `runtime_graph.rs`).
 //! - `migrate-flag-text`, `migrate-retired-words`, `migrate-anchors`: the migrate-on-boot checks
 //!   (`migrate.rs`).
 //! - `migrate-overlay-separation`, `migrate-overlay-keys`, `migrate-overlay-docs`: the 1.5.5
@@ -131,9 +137,10 @@ const CHECKS: [&str; 25] = [
     "raw-global-alloc",
 ];
 /// Checks that take arguments (a plugin repo, files). Named first, the rest of the command line is theirs.
-const ARG_CHECKS: [&str; 20] = [
+const ARG_CHECKS: [&str; 21] = [
     "openapi-additive",
     "crypto-graph",
+    "bundle-deny",
     "openapi-breaking",
     "size",
     "fork-pins",
@@ -175,7 +182,7 @@ const SEAM: &str = "busbar-crypto";
 const BACKEND: &str = "busbar-crypto-backend";
 /// Crypto crates reachable only through the seam. `sha2`, `hmac` and `md-5` are what
 /// a SCRAM client builds itself (#289; a database store authenticates through the host).
-const SEAM_ONLY: [&str; 8] = [
+const SEAM_ONLY: [&str; 14] = [
     "ring",
     "sha2",
     "hmac",
@@ -184,7 +191,18 @@ const SEAM_ONLY: [&str; 8] = [
     "cipher",
     "ed25519-dalek",
     "curve25519-dalek",
+    "rsa",
+    "p256",
+    "aes-gcm",
+    "chacha20poly1305",
+    "hkdf",
+    "openssl",
 ];
+/// Non-first-party TLS wrappers allowed to depend on `aws-lc-rs` outside `busbar-crypto*`.
+/// Every first-party crate and every other third-party crate reaches AWS-LC through the seam alone.
+const AWS_LC_TLS_WRAPPERS: [&str; 3] = ["rustls", "rustls-webpki", "quinn-proto"];
+/// Crypto providers forbidden even inside `busbar-crypto*`: AWS-LC is the sole provider.
+const SEAM_FORBIDDEN_CRYPTO: [&str; 1] = ["ring"];
 /// Crates only core's software backend may build: never the facade, which a FIPS build keeps
 /// (QE-BOOT-KEYCHECK: curve25519-dalek decompresses pinned Ed25519 keys in the backend alone).
 const BACKEND_ONLY: [&str; 1] = ["curve25519-dalek"];
@@ -244,6 +262,7 @@ fn main() -> ExitCode {
             "spdx-headers" => spdx::spdx_headers(&root),
             "no-serde-json" => no_serde_json::no_serde_json(&root),
             "crypto-graph" => crypto_graph_cli(&root, rest),
+            "bundle-deny" => bundle_deny_cli(&root, rest),
             "runtime-graph" => runtime_graph::runtime_graph(&root),
             "migrate-flag-text" => migrate::flag_text(&root),
             "migrate-retired-words" => migrate::retired_words(&root),
@@ -727,13 +746,80 @@ fn crypto_graph_report(root: &Path, bundle: bool) -> Result<(Vec<String>, Vec<St
     let (mut findings, mut tracked) = seam_outside_graph(root, &recorded)?;
     let facade = cargo_tree(root, &["--package", SEAM, "--prune", BACKEND])?;
     findings.extend(backend_only_reached(&facade));
+    findings.extend(seam_ring(root)?);
     findings.extend(seam_rng(root)?);
     if bundle {
-        let (fail, note) = seam_outside_graph(&root.join("dist/default"), &recorded)?;
+        let dist = root.join("dist/default");
+        let (fail, note) = seam_outside_graph(&dist, &recorded)?;
         findings.extend(fail.into_iter().map(|f| format!("dist/default: {f}")));
         tracked.extend(note.into_iter().map(|n| format!("dist/default: {n}")));
+        let dist_all = cargo_tree(&dist, &["--workspace"])?;
+        findings.extend(
+            seam_ring_in_workspace(&dist_all)
+                .into_iter()
+                .map(|f| format!("dist/default: {f}")),
+        );
+        let dist_normal = cargo_tree_edges(&dist, &["--workspace"], "normal")?;
+        findings.extend(
+            seam_rng_in_workspace(&dist_normal)
+                .into_iter()
+                .map(|f| format!("dist/default: {f}")),
+        );
     }
     Ok((findings, tracked))
+}
+
+/// Command arguments for running `cargo deny` against `dist/default` using root `deny.toml`.
+fn bundle_deny_args(root: &Path, args: &[String]) -> Vec<std::ffi::OsString> {
+    let mut out: Vec<std::ffi::OsString> = vec![
+        "deny".into(),
+        "--manifest-path".into(),
+        root.join("dist/default/Cargo.toml").into_os_string(),
+        "--locked".into(),
+        "--all-features".into(),
+        "--config".into(),
+        root.join("deny.toml").into_os_string(),
+        "check".into(),
+    ];
+    if args.is_empty() {
+        out.extend(
+            ["bans", "licenses", "sources"]
+                .into_iter()
+                .map(std::ffi::OsString::from),
+        );
+    } else {
+        out.extend(
+            args.iter()
+                .map(|arg| std::ffi::OsString::from(arg.as_str())),
+        );
+    }
+    out
+}
+
+/// Run `cargo deny` against `dist/default/Cargo.toml` using root `deny.toml`.
+fn bundle_deny_cli(root: &Path, args: &[String]) -> Outcome {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = Command::new(cargo)
+        .current_dir(root)
+        .args(bundle_deny_args(root, args))
+        .output()
+        .map_err(|error| format!("cargo deny: {error}"))?;
+    if !output.status.success() {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let mut detail = stdout.trim().to_string();
+        if !stderr.trim().is_empty() {
+            if !detail.is_empty() {
+                detail.push('\n');
+            }
+            detail.push_str(stderr.trim());
+        }
+        return Err(format!(
+            "cargo deny (dist/default) failed ({}): {detail}",
+            output.status
+        ));
+    }
+    Ok(Vec::new())
 }
 
 /// A recorded, tracked exception to the seam: the parents `deny.toml` lets build the crate, and
@@ -800,8 +886,9 @@ fn quoted_after<'a>(row: &'a str, key: &str) -> Option<&'a str> {
     tail.split_once('"').map(|(text, _)| text)
 }
 
-/// Every seam-only crate the workspace reaches outside busbar-crypto (and its backend): the failing
-/// findings, and the recorded exceptions with their issue.
+/// Every seam-only crate the workspace reaches outside busbar-crypto (and its backend), plus any
+/// `aws-lc-rs` outside the seam not directly beneath [`AWS_LC_TLS_WRAPPERS`]: the failing findings,
+/// and the recorded exceptions with their issue.
 fn seam_outside_graph(
     root: &Path,
     recorded: &BTreeMap<String, Tracked>,
@@ -818,17 +905,72 @@ fn seam_outside_graph(
             BACKEND,
         ],
     )?;
-    Ok(reached(
-        &outside,
-        &SEAM_ONLY,
-        "outside busbar-crypto*",
-        recorded,
-    ))
+    let (mut findings, tracked) = reached(&outside, &SEAM_ONLY, "outside busbar-crypto*", recorded);
+    findings.extend(aws_lc_outside_reached(&outside));
+    Ok((findings, tracked))
+}
+
+/// Every `aws-lc-rs` reached outside `busbar-crypto*` whose direct parent is not one of the
+/// explicit non-first-party TLS wrappers in [`AWS_LC_TLS_WRAPPERS`].
+fn aws_lc_outside_reached(tree: &str) -> Vec<String> {
+    let mut path: Vec<&str> = Vec::new();
+    let mut findings = Vec::new();
+    for line in tree.lines() {
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        let Ok(depth) = line[..digits].parse::<usize>() else {
+            continue;
+        };
+        let package = &line[digits..];
+        let name = package.split(' ').next().unwrap_or_default();
+        path.truncate(depth);
+        path.push(name);
+        if name == "aws-lc-rs" {
+            let parent = path.len().checked_sub(2).map(|at| path[at]);
+            if parent.is_some_and(|p| AWS_LC_TLS_WRAPPERS.contains(&p)) {
+                continue;
+            }
+            let package = package.strip_suffix(" (*)").unwrap_or(package);
+            findings.push(format!(
+                "{package} is built outside busbar-crypto* (allowed TLS wrappers: {}): {}",
+                AWS_LC_TLS_WRAPPERS.join(", "),
+                path.join(" -> ")
+            ));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    findings.retain(|finding| seen.insert(finding.clone()));
+    findings
+}
+
+/// Inside-seam check: `busbar-crypto` and `busbar-crypto-backend` must never pull in `ring`.
+fn seam_ring(root: &Path) -> Result<Vec<String>, String> {
+    let seam = cargo_tree(root, &["--package", SEAM])?;
+    Ok(seam_ring_reached(&seam))
+}
+
+/// Each forbidden crypto provider (`ring`) in the seam's listing, with the path that reaches it.
+fn seam_ring_reached(tree: &str) -> Vec<String> {
+    reached(
+        tree,
+        &SEAM_FORBIDDEN_CRYPTO,
+        "beneath busbar-crypto*, where AWS-LC is the sole crypto provider",
+        &BTreeMap::new(),
+    )
+    .0
+}
+
+/// Each forbidden crypto provider (`ring`) reachable beneath `busbar-crypto*` in a full-workspace
+/// `cargo tree --prefix depth` listing (resolving `(*)` elided subtrees across the graph).
+fn seam_ring_in_workspace(tree: &str) -> Vec<String> {
+    seam_subgraph_reached(
+        tree,
+        &SEAM_FORBIDDEN_CRYPTO,
+        "beneath busbar-crypto*, where AWS-LC is the sole crypto provider",
+    )
 }
 
 /// Each third-party random source the facade and its backend link (every feature and target, run-time
-/// edges), with the path that reaches it. Read in the root workspace, where busbar-crypto is a member and
-/// `--all-features` is every feature it has: the shipped and the FIPS build turn on a subset of them.
+/// edges), with the path that reaches it.
 fn seam_rng(root: &Path) -> Result<Vec<String>, String> {
     let seam = cargo_tree_edges(root, &["--package", SEAM], "normal")?;
     Ok(seam_rng_reached(&seam))
@@ -843,6 +985,88 @@ fn seam_rng_reached(tree: &str) -> Vec<String> {
         &BTreeMap::new(),
     )
     .0
+}
+
+/// Each third-party random source reachable beneath `busbar-crypto*` in a full-workspace
+/// `cargo tree --prefix depth` listing (used for `dist/default`, where `busbar-crypto` is a path
+/// dependency rather than a workspace member and `(*)` may elide subtrees expanded elsewhere).
+fn seam_rng_in_workspace(tree: &str) -> Vec<String> {
+    seam_subgraph_reached(
+        tree,
+        &THIRD_PARTY_RNG,
+        "beneath busbar-crypto*, a random source outside the backend's DRBG",
+    )
+}
+
+/// Reconstructs the directed dependency graph from a `cargo tree --prefix depth` listing and finds
+/// every crate in `crates` reachable beneath `busbar-crypto` or `busbar-crypto-backend`.
+fn seam_subgraph_reached(tree: &str, crates: &[&str], detail: &str) -> Vec<String> {
+    let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut seam_nodes: Vec<&str> = Vec::new();
+    let mut backend_nodes: Vec<&str> = Vec::new();
+    let mut stack: Vec<&str> = Vec::new();
+    for line in tree.lines() {
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        let Ok(depth) = line[..digits].parse::<usize>() else {
+            continue;
+        };
+        let package = line[digits..].trim_end();
+        let package = package.strip_suffix(" (*)").unwrap_or(package);
+        let name = package.split(' ').next().unwrap_or_default();
+        stack.truncate(depth);
+        if let Some(&parent) = stack.last() {
+            let kids = children.entry(parent).or_default();
+            if !kids.contains(&package) {
+                kids.push(package);
+            }
+        }
+        if name == SEAM && !seam_nodes.contains(&package) {
+            seam_nodes.push(package);
+        } else if name == BACKEND && !backend_nodes.contains(&package) {
+            backend_nodes.push(package);
+        }
+        stack.push(package);
+    }
+
+    let mut findings = Vec::new();
+    let mut seen_findings = std::collections::HashSet::new();
+    let mut expanded = std::collections::HashSet::new();
+    let mut queue = std::collections::VecDeque::new();
+
+    for seeds in [seam_nodes.as_slice(), backend_nodes.as_slice()] {
+        for &seed in seeds {
+            if expanded.insert(seed) {
+                queue.push_back(vec![seed]);
+            }
+        }
+        while let Some(path) = queue.pop_front() {
+            let Some(&node) = path.last() else {
+                continue;
+            };
+            let Some(kids) = children.get(node) else {
+                continue;
+            };
+            for &kid in kids {
+                let kid_name = kid.split(' ').next().unwrap_or_default();
+                let mut next_path = path.clone();
+                next_path.push(kid);
+                if crates.contains(&kid_name) {
+                    let names: Vec<&str> = next_path
+                        .iter()
+                        .map(|p| p.split(' ').next().unwrap_or_default())
+                        .collect();
+                    let line = format!("{kid} is built {detail}: {}", names.join(" -> "));
+                    if seen_findings.insert(line.clone()) {
+                        findings.push(line);
+                    }
+                }
+                if expanded.insert(kid) {
+                    queue.push_back(next_path);
+                }
+            }
+        }
+    }
+    findings
 }
 
 /// `cargo tree` over every feature, target and edge kind, as `--prefix depth` lines of `{p}`.
