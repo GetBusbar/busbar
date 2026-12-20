@@ -747,7 +747,7 @@ impl_one! {
 impl CompiledRouter {
     impl_one! {
         fn build(servings: &[Serving]) -> Self { Self::from_route_slices(servings.iter().map(|s| s.snapshot.routes.as_slice())) }
-        fn from_route_slices<'a>(groups: impl Iterator<Item = &'a [Route]>) -> Self { let mut lits: [Vec<(Box<str>, usize, usize, usize)>; METHOD_COUNT] = std::array::from_fn(|_| Vec::new()); let mut params: [Vec<ParamRoute>; METHOD_COUNT] = std::array::from_fn(|_| Vec::new()); for (s_idx, routes) in groups.enumerate() { for (r_idx, route) in routes.iter().enumerate() { if route.methods == 0 { continue; } let raw_segs: Vec<&str> = route.pattern.split('/').filter(|s| !s.is_empty()).collect(); let (mut valid, mut is_param, mut lit_count) = (true, false, 0usize); for (i, &seg) in raw_segs.iter().enumerate() { if seg.starts_with("{*") { if i + 1 != raw_segs.len() { valid = false; break; } is_param = true; } else if seg.starts_with('{') { is_param = true; } else { lit_count += 1; } } if !valid { continue; } if !is_param { let key = canonical_path(&route.pattern); for (m, bucket) in lits.iter_mut().enumerate() { if route.methods & (1 << m) != 0 && !bucket.iter().any(|(k, ..)| k.as_ref() == key.as_str()) { bucket.push((key.as_str().into(), s_idx, r_idx, lit_count)); } } } else { for (m, bucket) in params.iter_mut().enumerate() { if route.methods & (1 << m) != 0 { let segs: Box<[Segment]> = raw_segs.iter().map(|&s| if s.starts_with("{*") { Segment::Wildcard } else if s.starts_with('{') { Segment::Param } else { Segment::Literal(s.into()) }).collect(); bucket.push(ParamRoute { serving: s_idx, route: r_idx, literals: lit_count, segs }); } } } } } let by_method = std::array::from_fn(|m| { let (mut ml, mut mp) = (std::mem::take(&mut lits[m]), std::mem::take(&mut params[m])); for (key, s_idx, r_idx, lit_count) in &mut ml { if let Some(earlier) = mp.iter().find(|p| (p.serving, p.route) < (*s_idx, *r_idx) && p.literals == *lit_count && param_matches(&p.segs, key)) { (*s_idx, *r_idx) = (earlier.serving, earlier.route); } } ml.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.as_bytes().cmp(b.0.as_bytes()))); mp.sort_by(|a, b| b.literals.cmp(&a.literals).then_with(|| (a.serving, a.route).cmp(&(b.serving, b.route)))); MethodRoutes { literals: ml.into_iter().map(|(k, s, r, _)| (k, s, r)).collect(), params: mp.into_boxed_slice() } }); Self { by_method } }
+        fn from_route_slices<'a>(groups: impl Iterator<Item = &'a [Route]>) -> Self { type Literal = (Box<str>, usize, usize, usize); let mut lits: [Vec<Literal>; METHOD_COUNT] = std::array::from_fn(|_| Vec::new()); let mut params: [Vec<ParamRoute>; METHOD_COUNT] = std::array::from_fn(|_| Vec::new()); for (s_idx, routes) in groups.enumerate() { 'routes: for (r_idx, route) in routes.iter().enumerate() { if route.methods == 0 { continue; } let raw_segs: Vec<&str> = route.pattern.split('/').filter(|s| !s.is_empty()).collect(); let (mut is_param, mut lit_count) = (false, 0usize); for (i, &seg) in raw_segs.iter().enumerate() { if seg.starts_with("{*") { if i + 1 != raw_segs.len() { continue 'routes; } is_param = true; } else if seg.starts_with('{') { is_param = true; } else { lit_count += 1; } } if !is_param { let key = canonical_path(&route.pattern); for (m, bucket) in lits.iter_mut().enumerate() { if route.methods & (1 << m) != 0 && !bucket.iter().any(|(k, ..)| k.as_ref() == key.as_str()) { bucket.push((key.as_str().into(), s_idx, r_idx, lit_count)); } } } else { for (m, bucket) in params.iter_mut().enumerate() { if route.methods & (1 << m) != 0 { let segs: Box<[Segment]> = raw_segs.iter().map(|&s| if s.starts_with("{*") { Segment::Wildcard } else if s.starts_with('{') { Segment::Param } else { Segment::Literal(s.into()) }).collect(); bucket.push(ParamRoute { serving: s_idx, route: r_idx, literals: lit_count, segs }); } } } } } let by_method = std::array::from_fn(|m| { let (mut ml, mut mp) = (std::mem::take(&mut lits[m]), std::mem::take(&mut params[m])); for (key, s_idx, r_idx, lit_count) in &mut ml { if let Some(earlier) = mp.iter().find(|p| (p.serving, p.route) < (*s_idx, *r_idx) && p.literals == *lit_count && param_matches(&p.segs, key)) { (*s_idx, *r_idx) = (earlier.serving, earlier.route); } } ml.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.as_bytes().cmp(b.0.as_bytes()))); mp.sort_by(|a, b| b.literals.cmp(&a.literals).then_with(|| (a.serving, a.route).cmp(&(b.serving, b.route)))); MethodRoutes { literals: ml.into_iter().map(|(k, s, r, _)| (k, s, r)).collect(), params: mp.into_boxed_slice() } }); Self { by_method } }
         fn matched(&self, method: &str, path: &str) -> Option<(usize, usize)> { let mr = &self.by_method[method_index(method)?]; if !mr.literals.is_empty() { let hit = if is_canonical(path) { lookup_literal(&mr.literals, path) } else { let mut stack = [0u8; 256]; normalize_into(path, &mut stack).map_or_else(|| lookup_literal(&mr.literals, &canonical_path(path)), |norm| lookup_literal(&mr.literals, norm)) }; if hit.is_some() { return hit; } } mr.params.iter().find(|p| param_matches(&p.segs, path)).map(|p| (p.serving, p.route)) }
     }
 }
@@ -2457,25 +2457,89 @@ impl<R: Respond> SyncRespond for RefCell<Wrapped<'_, R>> {
     }
 }
 
-impl_one! {
-    /// Drives one non-generic pipeline/exchange future against a concrete `R: Respond` with stack-pinned `flush`/`message`
-    /// futures (zero per-chunk heap allocations; the only generic async shell instantiated per responder type).
-    async fn poll_op<T>(mut op: Pin<&mut impl Future<Output = T>>, inner: &mut Pin<&mut dyn Future<Output = ()>>, state: &Cell<AsyncState>) -> Option<Option<T>> { let mut first = true; std::future::poll_fn(|cx| { if let Poll::Ready(val) = op.as_mut().poll(cx) { return Poll::Ready(Some(Some(val))); } if std::mem::replace(&mut first, false) { return Poll::Pending; } if inner.as_mut().poll(cx).is_ready() { return Poll::Ready(None); } match state.replace(AsyncState::Idle) { AsyncState::Cancel => Poll::Ready(Some(None)), other => { state.set(other); Poll::Pending } } }).await }
-    pub(crate) async fn drive_loop<R: Respond>(cell: &RefCell<Wrapped<'_, R>>, state: &Cell<AsyncState>, mut inner: Pin<&mut dyn Future<Output = ()>>) { loop { let step = std::future::poll_fn(|cx| { if inner.as_mut().poll(cx).is_ready() { return Poll::Ready(0u8); } match state.replace(AsyncState::Idle) { AsyncState::WantFlush => { state.set(AsyncState::InFlightFlush); Poll::Ready(1u8) } AsyncState::WantMessage => { state.set(AsyncState::InFlightMessage); Poll::Ready(2u8) } other => { state.set(other); Poll::Pending } } }).await; match step { 0 => return, 1 => { let out = { let mut guard = cell.borrow_mut(); poll_op(std::pin::pin!(guard.flush()), &mut inner, state).await }; match out { Some(Some(res)) => state.set(AsyncState::FlushDone(res)), Some(None) => state.set(AsyncState::Idle), None => return } } _ => { let out = { let mut guard = cell.borrow_mut(); poll_op(std::pin::pin!(guard.message()), &mut inner, state).await }; match out { Some(Some(msg)) => state.set(AsyncState::MessageDone(msg)), Some(None) => state.set(AsyncState::Idle), None => return } } } } }
+/// Poll the operation first, then let the caller observe cancellation on subsequent polls.
+async fn poll_op<T>(
+    op: impl Future<Output = T>,
+    done: impl Fn(T) -> AsyncState,
+    inner: &mut Pin<&mut dyn Future<Output = ()>>,
+    state: &Cell<AsyncState>,
+) -> Option<AsyncState> {
+    let mut op = std::pin::pin!(op);
+    let mut first = true;
+    std::future::poll_fn(|cx| {
+        if let Poll::Ready(val) = op.as_mut().poll(cx) {
+            return Poll::Ready(Some(done(val)));
+        }
+        if std::mem::replace(&mut first, false) {
+            return Poll::Pending;
+        }
+        if inner.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(None);
+        }
+        match state.replace(AsyncState::Idle) {
+            AsyncState::Cancel => Poll::Ready(Some(AsyncState::Idle)),
+            other => {
+                state.set(other);
+                Poll::Pending
+            }
+        }
+    })
+    .await
+}
+
+/// Drives one non-generic pipeline/exchange future against a concrete responder.
+pub(crate) async fn drive_loop<R: Respond>(
+    cell: &RefCell<Wrapped<'_, R>>,
+    state: &Cell<AsyncState>,
+    mut inner: Pin<&mut dyn Future<Output = ()>>,
+) {
+    loop {
+        let step = std::future::poll_fn(|cx| {
+            if inner.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(None);
+            }
+            match state.replace(AsyncState::Idle) {
+                AsyncState::WantFlush => Poll::Ready(Some(AsyncState::InFlightFlush)),
+                AsyncState::WantMessage => Poll::Ready(Some(AsyncState::InFlightMessage)),
+                other => {
+                    state.set(other);
+                    Poll::Pending
+                }
+            }
+        })
+        .await;
+        let Some(step) = step else { return };
+        // Lend only the responder to the operation. Restore it before resuming the caller,
+        // including when the caller cancelled the operation.
+        let out = cell.borrow_mut().out.take().expect("responder available");
+        let flush = matches!(step, AsyncState::InFlightFlush);
+        state.set(step);
+        let result = if flush {
+            poll_op(out.flush(), AsyncState::FlushDone, &mut inner, state).await
+        } else {
+            poll_op(out.message(), AsyncState::MessageDone, &mut inner, state).await
+        };
+        cell.borrow_mut().out = Some(out);
+        match result {
+            Some(next) => state.set(next),
+            None => return,
+        }
+    }
 }
 
 /// An answer whose head (`E_HEAD`) is stamped with the chain responders' (`D_RESPONDER`) fields and/or
 /// `Server-Timing: busbar;dur=<ms>` (rc1's and 1.5.5's meaning): the request's time in busbar until its head goes out,
 /// less the upstream round trip it waited on, in milliseconds at microsecond precision.
 pub(crate) struct Wrapped<'o, R: Respond> {
-    out: &'o mut R,
+    out: Option<&'o mut R>,
     timing: Option<(Instant, Duration)>,
     stamp: Option<crate::authn::Stamp>,
 }
 
 impl<'o, R: Respond> Wrapped<'o, R> {
     impl_one! {
-        pub(crate) fn new(out: &'o mut R, timing: Option<(Instant, Duration)>) -> Self { Self { out, timing, stamp: None } }
+        pub(crate) fn new(out: &'o mut R, timing: Option<(Instant, Duration)>) -> Self { Self { out: Some(out), timing, stamp: None } }
+        fn responder(&mut self) -> &mut R { self.out.as_deref_mut().expect("responder available") }
     }
 }
 
@@ -2550,20 +2614,20 @@ impl_one! {
 
 impl<R: Respond> Respond for Wrapped<'_, R> {
     impl_one! {
-        fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> { if self.timing.is_none() && self.stamp.is_none() { return self.out.emit(pieces, arg, parts); } let Some((head, rest)) = parts.split_first().filter(|_| pieces & t::E_HEAD != 0) else { return self.out.emit(pieces, arg, parts); }; let Some(stamped) = decorate_head(head, self.timing, self.stamp.as_ref())? else { return self.out.emit(pieces, arg, parts); }; if parts.len() <= 4 { let mut stack = [&[][..]; 4]; stack[0] = stamped.as_slice(); stack[1..parts.len()].copy_from_slice(rest); return self.out.emit(pieces, arg, &stack[..parts.len()]); } let mut all = Vec::with_capacity(parts.len()); all.push(stamped.as_slice()); all.extend_from_slice(rest); self.out.emit(pieces, arg, &all) }
-        fn has_pending(&self) -> bool { self.out.has_pending() }
-        fn cut(&mut self) { self.out.cut(); }
-        fn upgrade(&mut self) -> bool { self.out.upgrade() }
-        fn close(&mut self, reason: u32) { self.out.close(reason); }
-        fn waited(&mut self, upstream: Duration) { if let Some((_, u)) = &mut self.timing { *u += upstream; } self.out.waited(upstream); }
+        fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> { if self.timing.is_none() && self.stamp.is_none() { return self.responder().emit(pieces, arg, parts); } let Some((head, rest)) = parts.split_first().filter(|_| pieces & t::E_HEAD != 0) else { return self.responder().emit(pieces, arg, parts); }; let Some(stamped) = decorate_head(head, self.timing, self.stamp.as_ref())? else { return self.responder().emit(pieces, arg, parts); }; if parts.len() <= 4 { let mut stack = [&[][..]; 4]; stack[0] = stamped.as_slice(); stack[1..parts.len()].copy_from_slice(rest); return self.responder().emit(pieces, arg, &stack[..parts.len()]); } let mut all = Vec::with_capacity(parts.len()); all.push(stamped.as_slice()); all.extend_from_slice(rest); self.responder().emit(pieces, arg, &all) }
+        fn has_pending(&self) -> bool { self.out.as_deref().expect("responder available").has_pending() }
+        fn cut(&mut self) { self.responder().cut(); }
+        fn upgrade(&mut self) -> bool { self.responder().upgrade() }
+        fn close(&mut self, reason: u32) { self.responder().close(reason); }
+        fn waited(&mut self, upstream: Duration) { if let Some((_, u)) = &mut self.timing { *u += upstream; } self.responder().waited(upstream); }
     }
 
     async fn flush(&mut self) -> Result<(), String> {
-        self.out.flush().await
+        self.responder().flush().await
     }
 
     async fn message(&mut self) -> Msg {
-        self.out.message().await
+        self.responder().message().await
     }
 }
 
@@ -2629,8 +2693,26 @@ impl_one! {
     /// A whole answer: a head with `status`, the content type, the stated length and `extra`, the body and the end,
     /// in one `emit`; a body over `PIECE` bytes goes out as the head, its pieces and the end (the admin API document).
     pub fn whole<R: Respond>(out: &mut R, status: u16, kind: &[u8], body: &str, extra: &[(&str, &[u8])]) { whole_dyn(out, status, kind, body, extra); }
-    fn bare_dyn(out: &mut dyn EmitCut, status: u16) { let mut head = Reply::new(); let code = U32Rec { value: u32::from(status), _r: 0 }; let mut wrote = head.put_pod(g::H_STATUS, &code); if status != 204 { wrote = wrote.and_then(|()| head.put_pair(g::PAIR, "content-length", b"0")); } if let Err(why) = wrote.map_err(|_| "a core answer does not fit".to_owned()).and_then(|()| out.emit_raw(t::E_HEAD | t::E_END, 0, &[head.as_bytes(), &[]])) { warn(&why); out.cut_raw(); } }
     fn whole_dyn(out: &mut dyn EmitCut, status: u16, kind: &[u8], body: &str, extra: &[(&str, &[u8])]) { let mut head = Reply::new(); let length = itoa(body.len()); let status = U32Rec { value: u32::from(status), _r: 0 }; let mut wrote = head.put_pod(g::H_STATUS, &status).and_then(|()| head.put_pair(g::PAIR, "content-type", kind)).and_then(|()| head.put_pair(g::PAIR, "content-length", length.text())); for (name, value) in extra { wrote = wrote.and_then(|()| head.put_pair(g::PAIR, name, value)); } let sent = wrote.map_err(|_| "a core answer does not fit".to_owned()).and_then(|()| { if body.len() <= PIECE { return out.emit_raw(t::E_HEAD | t::E_BODY | t::E_END, 0, &[head.as_bytes(), body.as_bytes(), &[]]); } out.emit_raw(t::E_HEAD, 0, &[head.as_bytes()])?; for piece in body.as_bytes().chunks(PIECE) { out.emit_raw(t::E_BODY, 0, &[piece])?; } out.emit_raw(t::E_END, 0, &[&[]]) }); if let Err(why) = sent { warn(&why); out.cut_raw(); } }
+}
+
+fn bare_dyn(out: &mut dyn EmitCut, status: u16) {
+    let mut head = Reply::new();
+    let code = U32Rec {
+        value: u32::from(status),
+        _r: 0,
+    };
+    let mut wrote = head.put_pod(g::H_STATUS, &code);
+    if status != 204 {
+        wrote = wrote.and_then(|()| head.put_pair(g::PAIR, "content-length", b"0"));
+    }
+    let sent = wrote
+        .map_err(|_| "a core answer does not fit".to_owned())
+        .and_then(|()| out.emit_raw(t::E_HEAD | t::E_END, 0, &[head.as_bytes(), &[]]));
+    if let Err(why) = sent {
+        warn(&why);
+        out.cut_raw();
+    }
 }
 
 /// A decimal length, on the stack.
