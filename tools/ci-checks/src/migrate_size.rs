@@ -8,11 +8,10 @@
 //!   entering the shared `busbar-contract` facade) holds no plugin-loader, no linked dist plugin
 //!   crate (named by `dist/default`'s `[package.metadata.busbar.linked]`/`always-on` rows, no
 //!   literal here), no `busbar-yaml`/`serde_yaml`, no `postcard`, no `sha2`; no `[[bin]]
-//!   busbar-migrate` anywhere and one binary in the `Dockerfile`; the overlay words occur in no
-//!   production source outside `crates/busbar-migrate`.
-//! - **anchors** (3)(3b)(3c): every anchor fn is pinned in source (`migrate-anchors`) and, when a
-//!   `cargo bloat --release -n 0 --message-format json` file is given in `MIGRATE_SIZE_BLOAT`
-//!   (built with `CARGO_PROFILE_RELEASE_STRIP=none`), is a symbol in it.
+//!   busbar-migrate` outside the standalone package and one binary in the `Dockerfile`;
+//!   the overlay words occur in no production source outside the `busbar-migrate` crate.
+//! - **anchors**: keep each standalone anchor pinned in source (`migrate-anchors`). If
+//!   `MIGRATE_SIZE_BLOAT` supplies gateway symbols, none may contain those functions.
 //!
 //! Printed: the line count (crate + seam + call path, gate 5,000 and 600 per plugin) and, with the
 //! bloat file, each prefix's bytes, the distinct gateway sum (gate 300 KB) and linked plugins'
@@ -98,7 +97,7 @@ pub(crate) fn run(root: &Path) -> Result<Vec<String>, String> {
             let fns = parse_bloat(&json)?;
             let lock = read("dist/default/Cargo.lock")?;
             let prefixes = gateway_prefixes(&dist, &lock);
-            findings.extend(anchors_missing(&fns));
+            findings.extend(linked_anchors(&fns));
             for prefix in &prefixes {
                 println!(
                     "migrate-size: {} bytes in `{prefix}`",
@@ -334,18 +333,13 @@ pub(crate) fn gateway_bytes(fns: &[(String, u64)], prefixes: &[String]) -> u64 {
         .sum()
 }
 
-/// (3)(3b) Each anchor symbol must be present in the bloat output.
-pub(crate) fn anchors_missing(fns: &[(String, u64)]) -> Vec<String> {
+/// A standalone migration function in the gateway means the migrator was linked back in.
+pub(crate) fn linked_anchors(fns: &[(String, u64)]) -> Vec<String> {
     super::migrate::ANCHORS
         .iter()
         .map(|anchor| anchor.symbol)
-        .filter(|anchor| !fns.iter().any(|(name, _)| names_symbol(name, anchor)))
-        .map(|anchor| {
-            format!(
-                "bloat: anchor not found: `{anchor}` (renamed, or built without \
-                 CARGO_PROFILE_RELEASE_STRIP=none)"
-            )
-        })
+        .filter(|anchor| fns.iter().any(|(name, _)| names_symbol(name, anchor)))
+        .map(|anchor| format!("bloat: standalone migrator linked into gateway: `{anchor}`"))
         .collect()
 }
 

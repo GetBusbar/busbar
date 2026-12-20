@@ -66,17 +66,9 @@ fn valid_log_filter(raw: &str) -> bool {
     })
 }
 
-fn settle(
-    argv: &Argv,
-    hooks: crate::MigrationHooks,
-) -> Result<(std::path::PathBuf, busbar_config::Settled), Refusal> {
+fn settle(argv: &Argv) -> Result<(std::path::PathBuf, busbar_config::Settled), Refusal> {
     let path = busbar_config::locate(argv.config.as_deref());
-    let settled = match (hooks.plan)(&path, argv.providers.as_deref(), argv.config_only)? {
-        Some((text, unset, report, read)) => {
-            busbar_config::load::load_planned(&path, text, unset, report, read)?
-        }
-        None => busbar_config::load_as(&path, argv.providers.as_deref(), argv.config_only)?,
-    };
+    let settled = busbar_config::load_as(&path, argv.providers.as_deref(), argv.config_only)?;
     Ok((path, settled))
 }
 
@@ -521,11 +513,10 @@ fn rebuild(
     Ok((servings, chain, admin_chain))
 }
 
-/// `--validate`: rc1's report on stdout and 0, or the refusal on stderr and 1. An unstamped document's upgrade
-/// lines are said first, as rc1 says its plan. The planes judge their blocks as at boot and run their CHECKs.
-pub(crate) fn validate(built_in: &[Linked], argv: &Argv, hooks: crate::MigrationHooks) -> u8 {
+/// Validate a stamped config and run the same plane checks as boot.
+pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
     crate::self_test_passed();
-    match validate_inner(built_in, argv, hooks) {
+    match validate_inner(built_in, argv) {
         Ok(()) => 0,
         Err(Refused::One(refusal)) => {
             eprintln!("[error] {refusal}");
@@ -563,19 +554,9 @@ fn check_subsystems(images: &[Image], planes: &[(&Image, busbar_config::Plane)],
 }
 }
 
-fn validate_inner(
-    built_in: &[Linked],
-    argv: &Argv,
-    hooks: crate::MigrationHooks,
-) -> Result<(), Refused> {
+fn validate_inner(built_in: &[Linked], argv: &Argv) -> Result<(), Refused> {
     retired_notices();
-    let (path, settled) = settle(argv, hooks)?;
-    for line in &settled.migration {
-        println!("migration: {line}");
-    }
-    if settled.upgraded {
-        println!("migration: {} predates 1.6.0 (in memory)", path.display());
-    }
+    let (path, settled) = settle(argv)?;
     let mut images = crate::admit_all(built_in)?;
     let preflight = busbar_host::image::dir::preflight(&settled.plugins, &images);
     if settled.plugins.enabled {
@@ -653,9 +634,8 @@ pub(crate) fn serve_with_store(
     build: crate::Build,
     argv: &Argv,
     preopened: Option<Arc<busbar_engine::store::CoreStore>>,
-    hooks: crate::MigrationHooks,
 ) -> u8 {
-    match boot_with(built_in, build, argv, preopened, hooks) {
+    match boot(built_in, build, argv, preopened) {
         Ok(code) => code,
         Err(Refused::One(refusal)) => {
             eprintln!("[error] {refusal}");
@@ -830,36 +810,19 @@ fn audit_hook_private_reach(node: &busbar_engine::Node, settled: &busbar_config:
     }
 }
 
-#[cfg(test)]
+impl_one! {
 fn boot(
     built_in: &[Linked],
     build: crate::Build,
     argv: &Argv,
-    preopened: Option<Arc<busbar_engine::store::CoreStore>>,
-) -> Result<u8, Refused> {
-    boot_with(
-        built_in,
-        build,
-        argv,
-        preopened,
-        crate::MigrationHooks::default(),
-    )
-}
-
-impl_one! {
-fn boot_with(
-    built_in: &[Linked],
-    build: crate::Build,
-    argv: &Argv,
     mut preopened: Option<Arc<busbar_engine::store::CoreStore>>,
-    hooks: crate::MigrationHooks,
 ) -> Result<u8, Refused> {
     retired_notices();
     let release = busbar_artifact_metadata::release::RELEASE;
     if argv.config_only {
         log("WARN", OVERLAY_IGNORED);
     }
-    let (config_path, mut settled) = settle(argv, hooks)?;
+    let (config_path, mut settled) = settle(argv)?;
     // The effective `log:` is the console filter unless `--log` names one.
     if std::env::var_os("RUST_LOG").is_some_and(|v| !v.is_empty()) {
         log(
@@ -949,7 +912,7 @@ fn boot_with(
     // Open initial Store and resolve any multi-hop Store transitions BEFORE reading plugin floors,
     // loading remaining plugins, publishing deployment identity, or running boot-fence/high-water checks (H10).
     let (mut client, mut store, mut opening, mut holds) = busbar_engine::store::opening_with(&images, &settled, preopened.take())?;
-    let (mut disk_boot_source, disk_read) = (settled.source.0.clone(), settled.read.0.clone());
+    let mut disk_boot_source = settled.source.0.clone();
     let (mut live_overlay_providers, mut live_overlay_root) = (None::<String>, None::<String>);
     let (mut expected_overlay_cfg, mut expected_boot_gen, mut active_ov) = (None, None, None);
     let mut hop_guards: Vec<HopGuard> = Vec::new();
@@ -1003,7 +966,7 @@ fn boot_with(
     if !refusals.is_empty() { return Err(Refused::Config(refusals)); }
     let booted_from_overlay = active_ov.is_some();
     let overlay_supplied_prov = active_ov.as_ref().is_some_and(|ov| ov.1.is_some());
-    let mut disk_boot_prov = settled.providers_source.0.clone();
+    let disk_boot_prov = settled.providers_source.0.clone();
     if let Some((overlay_text, overlay_providers, overlay_root)) = active_ov {
         let catalog = overlay_providers.unwrap_or_else(|| settled.providers_source.0.clone());
         let overlaid = busbar_config::load::read_with(&overlay_text, &catalog, settled.providers_path.clone()).map_err(|r| Refused::Config(vec![r.to_string()]))?;
@@ -1215,34 +1178,20 @@ fn boot_with(
                 .admin("egress.dial_refused", &resource, "rejected", "system");
         }
     }));
-    // Verify external disk stability BEFORE authorized migration write-back (H1 + H18 + H21 + H22 + H37 + H38).
-    if (!booted_from_overlay || !overlay_supplied_prov) && !settled.upgraded && !argv.config_only && config_path.is_file() {
+    // Verify external disk stability before store settings write-back (H1 + H18 + H21 + H22 + H37 + H38).
+    if (!booted_from_overlay || !overlay_supplied_prov) && !argv.config_only && config_path.is_file() {
         let unchanged = busbar_config::load_as(&config_path, argv.providers.as_deref(), false).is_ok_and(|re| (booted_from_overlay || re.source.0 == disk_boot_source) && re.providers_source.0 == settled.providers_source.0);
         if !unchanged { return Err(boot_fatal("config.yaml or providers.yaml changed on disk during boot; retry").into()); }
-    }
-    let written_plan = (hooks.write_back)(&config_path, argv.config_only, &disk_read)?;
-    if let Some((ref plan_cfg, ref plan_cat, _)) = written_plan {
-        for line in &settled.migration { log("WARN", line); }
-        let (icfg, _) = busbar_config::load::interpolate(plan_cfg)?;
-        let (icat, _) = busbar_config::load::interpolate(plan_cat)?;
-        disk_boot_source = icfg;
-        disk_boot_prov.clone_from(&icat);
-        if !overlay_supplied_prov { settled.providers_source = busbar_config::Source(icat); }
     }
     let mut wrote_store: Option<String> = None;
     let same_store_anchor = hop_guards.is_empty() && (!booted_from_overlay || busbar_config::load::same_section(&disk_boot_source, &settled.source.0, "store"));
     if !argv.config_only && same_store_anchor { if let Some(bag) = store.as_ref().and_then(|s| s.store().settled_config()) { wrote_store = busbar_config::stamp::write_back_store_settings(&config_path, bag, Some(disk_boot_source.as_str()))?; } }
-    if (written_plan.is_some() || wrote_store.is_some()) && !argv.config_only && config_path.is_file() {
-        let post = busbar_config::load_as(&config_path, argv.providers.as_deref(), false).map_err(|r| boot_fatal(format!("config.yaml unreadable after migration: {r}")))?;
-        let path_ok = written_plan.as_ref().is_none_or(|(_, _, p)| post.providers_path == *p);
-        let prov_sem_ok = overlay_supplied_prov || written_plan.is_none() || busbar_config::load::read_with(&settled.source.0, &post.providers_source.0, post.providers_path.clone()).is_ok_and(|eff| eff.providers == settled.providers);
-        let ok_delta = path_ok && prov_sem_ok && post.providers_source.0 == disk_boot_prov && match wrote_store.as_deref() {
-            Some(written) => std::fs::read_to_string(&config_path).ok().as_deref() == Some(written),
-            None => busbar_config::load::same_tree(&disk_boot_source, &post.source.0),
-        };
-        if !ok_delta { return Err(boot_fatal("config.yaml or providers catalog changed concurrently during migration write-back; retry").into()); }
+    if let Some(written) = wrote_store {
+        let post = busbar_config::load_as(&config_path, argv.providers.as_deref(), false).map_err(|r| boot_fatal(format!("config.yaml unreadable after store write-back: {r}")))?;
+        if post.providers_source.0 != disk_boot_prov || std::fs::read_to_string(&config_path).ok().as_ref() != Some(&written) {
+            return Err(boot_fatal("config.yaml or providers catalog changed concurrently during store write-back; retry").into());
+        }
         disk_boot_source.clone_from(&post.source.0);
-        disk_boot_prov.clone_from(&post.providers_source.0);
         if !booted_from_overlay { settled.source = post.source; }
         if !overlay_supplied_prov {
             if booted_from_overlay { live_overlay_providers = Some(post.providers_source.0.clone()); }

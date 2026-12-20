@@ -303,8 +303,9 @@ fn a_1_5_5_admin_token_reference_passes_validate_without_printing_the_token() {
         "mock:\n  protocol: openai\n  base_url: \"https://127.0.0.1:9\"\n",
     )
     .unwrap();
-    // Unstamped 1.5.5 config validates in memory via --validate without writing anything; after
-    // busbar-migrate it continues to pass --validate without ever resolving or printing the admin token.
+    // Unstamped 1.5.5 config is refused by --validate with BUSBAR-9007 naming busbar-migrate
+    // without writing anything; after busbar-migrate it passes --validate without ever resolving
+    // or printing the admin token.
     let planned = command(&dir, &[("BUSBAR_ADMIN_TOKEN", TOKEN_VALUE)])
         .arg("--validate")
         .output()
@@ -315,8 +316,12 @@ fn a_1_5_5_admin_token_reference_passes_validate_without_printing_the_token() {
         String::from_utf8_lossy(&planned.stderr)
     );
     assert!(
-        planned.status.success(),
-        "unstamped 1.5.5 config must validate in memory:\n{planned_said}"
+        !planned.status.success(),
+        "unstamped 1.5.5 config must be refused before busbar-migrate:\n{planned_said}"
+    );
+    assert!(
+        planned_said.contains("BUSBAR-9007") && planned_said.contains("busbar-migrate"),
+        "validate refusal must name BUSBAR-9007 and busbar-migrate:\n{planned_said}"
     );
     let on_disk = std::fs::read_to_string(dir.join("config.yaml")).expect("config.yaml");
     assert!(

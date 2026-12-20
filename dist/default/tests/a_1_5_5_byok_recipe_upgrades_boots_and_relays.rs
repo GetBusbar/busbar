@@ -124,21 +124,25 @@ fn the_1_5_5_byok_recipe_upgrades_boots_and_relays_the_callers_own_key() {
         ),
     )
     .expect("write providers.yaml");
-    // Unstamped 1.5.5 config validates in memory via `busbar --validate` without touching disk.
+    // Unstamped 1.5.5 config is refused by `busbar --validate` with BUSBAR-9007 naming
+    // `busbar-migrate` without touching disk.
     let validated = std::process::Command::new(common::boot::exe())
         .args(["--validate", "--config"])
         .arg(&config)
         .output()
         .expect("run busbar --validate on unstamped 1.5.5 config");
-    let validated_stdout = String::from_utf8_lossy(&validated.stdout);
-    let validated_stderr = String::from_utf8_lossy(&validated.stderr);
-    assert!(
-        validated.status.success(),
-        "unstamped 1.5.5 config must validate in memory:\nstdout={validated_stdout}\nstderr={validated_stderr}"
+    let validated_log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&validated.stdout),
+        String::from_utf8_lossy(&validated.stderr)
     );
     assert!(
-        validated_stdout.contains("migration:"),
-        "validate should report migration plan:\n{validated_stdout}"
+        !validated.status.success(),
+        "unstamped 1.5.5 config must be refused before busbar-migrate:\n{validated_log}"
+    );
+    assert!(
+        validated_log.contains("BUSBAR-9007") && validated_log.contains("busbar-migrate"),
+        "validate refusal must name BUSBAR-9007 and busbar-migrate:\n{validated_log}"
     );
     let _ = common::boot::migrate(&config);
     let mut gateway = common::chat_spend::Gateway::spawn(

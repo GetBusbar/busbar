@@ -254,8 +254,8 @@ fn list_plugins(argv: &Argv) -> (String, String, u8) {
     }
 }
 
-/// `--restore <config.yaml>`: restores the authenticated 1.5.5 rollback copy `<config>.1.5.5`.
-fn restore_config(argv: &Argv, hooks: crate::MigrationHooks) -> (String, String, u8) {
+/// `--restore <config.yaml>`: direct operators to the standalone rollback command.
+fn restore_config(argv: &Argv) -> (String, String, u8) {
     let usage = |msg: &str| {
         let body = format!("[error] {}\n", Refusal::new(9102, msg));
         (String::new(), body, USAGE)
@@ -271,10 +271,8 @@ fn restore_config(argv: &Argv, hooks: crate::MigrationHooks) -> (String, String,
     else {
         return usage("--restore requires <config.yaml>; try 'busbar --help'");
     };
-    match (hooks.restore)(std::path::Path::new(target)) {
-        Ok(()) => (format!("restored {target}\n"), String::new(), 0),
-        Err(refusal) => (String::new(), format!("[error] {refusal}\n"), FAILURE),
-    }
+    let refusal = Refusal::new(9102, format!("run `busbar-migrate --restore {target}`"));
+    (String::new(), format!("[error] {refusal}\n"), FAILURE)
 }
 
 fn prepare_transition(
@@ -302,12 +300,7 @@ fn prepare_transition(
 }
 
 /// `--principal-transition`: dispatches to `busbar_engine::transition::run`.
-fn principal_transition(
-    rows: &[Linked],
-    build: Build,
-    argv: &Argv,
-    hooks: crate::MigrationHooks,
-) -> (String, String, u8, bool) {
+fn principal_transition(rows: &[Linked], build: Build, argv: &Argv) -> (String, String, u8, bool) {
     let (settled, images) = match prepare_transition(rows, argv) {
         Ok(pair) => pair,
         Err(r) => return (String::new(), format!("[error] {r}\n"), FAILURE, false),
@@ -325,7 +318,7 @@ fn principal_transition(
         (
             String::new(),
             String::new(),
-            crate::boot::serve_with_store(rows, build, argv, res.store, hooks),
+            crate::boot::serve_with_store(rows, build, argv, res.store),
             true,
         )
     } else {
@@ -334,17 +327,12 @@ fn principal_transition(
 }
 
 /// The process's command line: answers what needs no configuration and refuses the rest.
-pub(crate) fn run(
-    linked: &[Linked],
-    build: Build,
-    args: &[String],
-    hooks: crate::MigrationHooks,
-) -> ExitCode {
+pub(crate) fn run(linked: &[Linked], build: Build, args: &[String]) -> ExitCode {
     let argv = Argv::parse(args);
     let (stdout, stderr, code) = match (argv.usage(), argv.words.first().map(String::as_str)) {
         (Err(text), _) => (String::new(), format!("{text}\n"), USAGE),
         (Ok(true), _) => {
-            let (out, err, code, served) = principal_transition(linked, build, &argv, hooks);
+            let (out, err, code, served) = principal_transition(linked, build, &argv);
             if served {
                 return ExitCode::from(code);
             }
@@ -354,14 +342,12 @@ pub(crate) fn run(
         (_, Some("--build-info")) => (format!("{}\n", build.info), String::new(), 0),
         (_, Some("--help" | "-h")) => (help(), String::new(), 0),
         (_, Some("--generate-signing-key")) => signing_key(),
-        (_, Some("--validate")) => {
-            return ExitCode::from(crate::boot::validate(linked, &argv, hooks))
-        }
+        (_, Some("--validate")) => return ExitCode::from(crate::boot::validate(linked, &argv)),
         (_, Some("--print-metadata-blocklist")) => metadata_blocklist(&argv),
         (_, Some("--list-plugins")) => list_plugins(&argv),
-        (_, Some("--restore")) => restore_config(&argv, hooks),
+        (_, Some("--restore")) => restore_config(&argv),
         (_, None) => {
-            let code = crate::boot::serve_with_store(linked, build, &argv, None, hooks);
+            let code = crate::boot::serve_with_store(linked, build, &argv, None);
             return ExitCode::from(code);
         }
         (_, Some(word)) => {

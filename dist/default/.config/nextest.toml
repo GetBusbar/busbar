@@ -18,6 +18,21 @@ not (
 )
 '''
 
+# The upgrade fixtures exercise the standalone CLI. Build it once per nextest run from
+# the root lockfile, outside the distribution graph, including on archive runners.
+[scripts.setup.standalone-migrator]
+command = ["sh", "-ec", """
+if [ -z "$BUSBAR_TEST_MIGRATE_BIN" ]; then
+    root=$(git rev-parse --show-toplevel)
+    cargo build --locked --manifest-path "$root/Cargo.toml" --target-dir "$root/target" -p busbar-migrate --bin busbar-migrate
+    echo "BUSBAR_TEST_MIGRATE_BIN=$root/target/debug/busbar-migrate" >> "$NEXTEST_ENV"
+fi
+"""]
+
+[[profile.default.scripts]]
+filter = 'binary(/^root_[1-4]$/)'
+setup = 'standalone-migrator'
+
 # Q24 wipe proofs read freed memory back via `/proc/self/mem`, so their test processes keep freed
 # pages mapped on raw jemalloc (matching `.config/nextest.toml` for archive runs).
 [scripts.setup.canary-jemalloc]

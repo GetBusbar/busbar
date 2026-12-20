@@ -123,11 +123,13 @@ config:
 
 ### `config_version`
 
-`config_version: 1` is the config stamp, `config.yaml`'s first key. The first 1.6.0 boot of a 1.5.5
-config (one with no stamp) upgrades it in place, writes the stamp, and keeps the original beside it as
-`config.yaml.1.5.5` (see [the 1.6 upgrade instructions](migration-1.6.md)). A config that already
-carries the stamp is read as written; a value other than the current one is refused at boot. A new
-1.6.0 config starts with `config_version: 1`; never edit the stamp of an upgraded file.
+`config_version: 1` is the config stamp, `config.yaml`'s first key. An unstamped 1.5.5 config
+must be migrated once with the standalone `busbar-migrate <config.yaml>` binary, which writes the
+stamp and keeps the sealed original beside it as `config.yaml.1.5.5` (see
+[the 1.6 upgrade instructions](migration-1.6.md)); booting `busbar` directly on an unstamped
+config refuses with `BUSBAR-9007`. A config that already carries the stamp is read as written; a
+value other than the current one is refused at boot. A new 1.6.0 config starts with
+`config_version: 1`; never edit the stamp of an upgraded file.
 
 ### `telemetry`
 
@@ -306,7 +308,7 @@ unnamed entry with the same keys, judged by the same resolver).
 | `api_key`; `auth`; the bound style's settings keys (`token_url`, `scope`, `subject`, ...) | core, then the auth image | Judged by that auth plugin's own schema, never by a plane. |
 | `upstream_credentials`, `tls`, `allow_private`, `insecure_transport`, `health`, `resource` | core | `allow_private` and `insecure_transport` are consent keys: operator document only. |
 | `error_map`, `path`, `path_base`, `model_capabilities`, and the dialect's options | the plane that declares `protocol` | Judged by that plane's provider schema. |
-| `allow_metadata_hosts` | retired | Refused (BUSBAR-3136); the first-boot migration removes it. |
+| `allow_metadata_hosts` | retired | Refused (BUSBAR-3136); `busbar-migrate` removes it. |
 
 Any key that is none of these is refused at startup and in `--validate`, naming the entry and the key.
 
@@ -612,7 +614,7 @@ providers:
   value never does.
 - A `providers.yaml` catalog entry follows the same rule: it may set options, and any other key
   fails startup, naming the file and the key. A catalog also states endpoints only: `api_key`,
-  `allow_private` and `insecure_transport` are refused in it. The first-boot migration reports stray
+  `allow_private` and `insecure_transport` are refused in it. `busbar-migrate` reports stray
   catalog keys.
 
 ### Catalog fields
@@ -670,12 +672,12 @@ In `config.yaml`, a provider entry may selectively override the catalog's `proto
 | *provider options* | per name | no | none | Any value the provider's own API accepts in a request header or query parameter, written under the provider's own name directly in the entry (see [Provider options](#provider-options)). |
 | `auth` | string | no | Catalog value | The egress auth style: a word declared by an admitted `kind: auth` plugin, or a `module:` instance name (see the catalog `auth` field above). |
 | `token_url` | string | no | Catalog value | OAuth token endpoint for `oauth-client-credentials`. |
-| `insecure_transport` | object | no | none | `{ accept: plaintext | unverified_tls | [..], reason: "..." }`: this connection's own acceptance. Every dial to the provider's own destination is judged by it, never a dial to another provider in the same plane; a provider that states none is judged by its plane section's acceptance. The same key is a core connection key of an inline registration. The outbound auth binding Busbar opens for the provider's `auth` style (no config block names it) takes it toward the provider's `token_url` too, and only when the provider has one (with no `token_url` that binding dials with verified TLS only, whatever endpoint its style reaches): refused (BUSBAR-3163) when the effective `token_url` is not on a loopback host (127.0.0.0/8, `::1`, `localhost`), and refused when the provider's `auth` names an `identity-providers:` instance (write `insecure_transport` on that instance instead). Never in `providers.yaml`. The credential crosses in clear to loopback alone (see [the plaintext rule](#advancedtls)). The first-boot upgrade writes it for a 1.5.5 provider whose `token_url` is `http://` on loopback, and reports a `token_url` that is `http://` on any other host (BUSBAR-3160). |
+| `insecure_transport` | object | no | none | `{ accept: plaintext | unverified_tls | [..], reason: "..." }`: this connection's own acceptance. Every dial to the provider's own destination is judged by it, never a dial to another provider in the same plane; a provider that states none is judged by its plane section's acceptance. The same key is a core connection key of an inline registration. The outbound auth binding Busbar opens for the provider's `auth` style (no config block names it) takes it toward the provider's `token_url` too, and only when the provider has one (with no `token_url` that binding dials with verified TLS only, whatever endpoint its style reaches): refused (BUSBAR-3163) when the effective `token_url` is not on a loopback host (127.0.0.0/8, `::1`, `localhost`), and refused when the provider's `auth` names an `identity-providers:` instance (write `insecure_transport` on that instance instead). Never in `providers.yaml`. The credential crosses in clear to loopback alone (see [the plaintext rule](#advancedtls)). `busbar-migrate` writes it for a 1.5.5 provider whose `token_url` is `http://` on loopback, and reports a `token_url` that is `http://` on any other host (BUSBAR-3160). |
 | `scope` | string | no | Catalog value | OAuth scope for `oauth-client-credentials`. |
 | `subject` | string | no | Catalog value | JWT-bearer assertion `sub` claim (RFC 7523 §3) for `jwt-bearer`. Opt-in. See the catalog `subject` row above; unset means no `sub` claim, the correct default for a plain Vertex AI service account. |
 | `health` | object | no | Catalog value | Override the catalog's health probe config. |
 | `allow_private` | bool | no | `false` | Lets this provider's `base_url` be a private or loopback address (the destination guard refuses one otherwise), whether the `base_url` is written in `config.yaml` or comes from the catalog; without it a call fails with BUSBAR-5051. Operator consent: refused in `providers.yaml`. Cloud metadata, link-local and open-web addresses stay refused. |
-| `allow_metadata_hosts` | list<string> | no | — | **Retired in 1.6.0 and refused** (BUSBAR-3136): cloud metadata is refused for every outbound connection and no configuration admits it. the first-boot migration removes it (BUSBAR-3411). |
+| `allow_metadata_hosts` | list<string> | no | — | **Retired in 1.6.0 and refused** (BUSBAR-3136): cloud metadata is refused for every outbound connection and no configuration admits it. `busbar-migrate` removes it (BUSBAR-3411). |
 
 **Credential format by protocol** (the VALUE the `api_key` reference resolves to):
 
@@ -892,7 +894,7 @@ auth:
 | `module` | string | **yes** | n/a | Which `kind: auth` plugin (or built-in) backs this provider: the built-in `keys` / `admin-tokens`, or a `kind: auth` plugin name/alias. The SAME module may back SEVERAL named providers (different issuers, different ceilings). The NAME is the instance. |
 | `settings` | map | no | `{}` | The module's own opaque config, pushed verbatim (SecretRef-typed values resolve first). |
 | `max_admin_scope` | string | no | `read-only` | This provider's ADMIN ceiling, regardless of what `role_bindings` grants. The accepted tokens are exactly `read-only` \| `full`; any other value (including `none`) is an unknown scope token, but the value is checked only when an `auth.chain` or `auth.admin_auth` entry names this provider: then `--validate`/boot refuse it, and on a provider no chain names it is not checked. OMIT the key to get the MOST RESTRICTIVE default (`read-only`). There is no lower ceiling to write. The built-in `admin-tokens` operator credential is exempt (full by definition). `full` from an external IdP is always an explicit opt-in. To give a provider NO admin authority at all, leave this omitted and grant no `admin_scope` under its `role_bindings`. |
-| `token` | n/a | no | n/a | The 1.5 operator credential. Refused in 1.6.0: the operator credential is the `admin-tokens` provider's `settings: { sha256: ... }` (the first-boot upgrade converts it). |
+| `token` | n/a | no | n/a | The 1.5 operator credential. Refused in 1.6.0: the operator credential is the `admin-tokens` provider's `settings: { sha256: ... }` (`busbar-migrate` converts it). |
 | `browser_login` | map | no | none | Serves hosted sign-in for this provider at `/auth/token`. A configured block, including `{}`, adds a button to the `GET /auth/token` page: a redirect sign-in for a plugin that declares one (GitHub, OIDC), whose identity provider returns the browser to `<public_url>/auth/token`. A provider whose plugin offers a credential login (a username and password form), such as LDAP, gets that form at `/auth/token`; Busbar forwards only those two fields to the plugin. It needs top-level `public_url` set to an absolute `https` URL with no user info (`http` only for a loopback host: 127.0.0.0/8, `::1`, `localhost`). It is refused without `auth.signing_key` (the login cookie, the sealed plugin state and the attempt limiter are keyed from it on every node). A redirect sign-in sends the browser only to the origin of the authorization endpoint the provider's settings name (`authorize_base`, `authorization_endpoint` or `authorize_url`; `https`, or `http` only on a loopback host: 127.0.0.0/8, `::1`, `localhost`); no other setting (an OIDC `issuer`, which is not an authorization endpoint, `api_base`, a token endpoint, `jwks_url`) qualifies, so an OIDC provider names its `authorization_endpoint`, and an authorization URL on any other origin is refused (502) and audited. Boot and reload are refused when `public_url` breaks that rule, when `auth.signing_key` is unset, or when the provider's native auth plugin declares no login; the message names `identity-providers.<name>.browser_login` and carries its code: BUSBAR-3179 (`public_url`), BUSBAR-3182 (`auth.signing_key`), BUSBAR-3178 (the plugin or its instance cannot serve the login). A redirect provider whose settings name no authorization endpoint (for GitHub, set `authorize_base` explicitly) refuses neither: that login is left unserved, warned under BUSBAR-3177 at boot, on reload and by `--validate`. Omit the block for a verifier-only provider. `max_failures` (1..=100) and `failure_window` (1m..=24h) override `auth.login_limits.per_account` for this provider's credential form. The 1.5.5 upgrade moves legacy `client_id` and `client_secret` into the provider's `settings`. |
 
 **Where did `auth.upstream_credentials` go?** To `pools.upstream_credentials`: whose credential reaches the provider is a ROUTING property, not an inbound-auth one. See [`pools`](#pools).
@@ -1296,7 +1298,7 @@ as zero. `GET /usage`, `/groups/{name}/usage` and `/keys/{id}/usage` surface tha
 rate card in force names no price for class \`<class>\` of \`<lane>\`"}}`) instead of a bare `500
 internal`; no figure moves, only the status and code the caller sees change.
 
-> **Upgrading from 1.5.5.** The first 1.6.0 boot converts a 1.5.5 `rate_card:` once, into
+> **Upgrading from 1.5.5.** Standalone `busbar-migrate` converts a 1.5.5 `rate_card:` once, into
 > `pools.rate_card` entries of `units` at the figures 1.5.5 billed: each 1.5.5 rate becomes the unit
 > it priced, an absent or `0` cache-write rate becomes the input rate, the cache-write TTL units
 > take that write rate, and every other unit the plane declares is written at `0` (see
@@ -1327,7 +1329,7 @@ internal`; no figure moves, only the status and code the caller sees change.
 
 ### `store`
 
-The store as a plugin instance: `{ module, settings }`. **Optional, and literal**: a config with no `store:` block has no store. No store image is admitted for it, no store instance opens (`busbar --list-plugins` shows none), and the engine still boots and serves; it says once at boot that nothing is kept past the process and that its deployment id changes at every restart. A feature that keeps records past the process is then refused by name at `--validate` and at boot (BUSBAR-3120), each refusal naming the feature's key and `store:` as the remedy: `keys` in `auth.chain` (keys minted by the admin API), self-minted keys (`auth.policy.self_mint` with a sign-in provider in the chain), a group's `limits` or `child_default`, priced usage (a plane's `rate_card` or `fees`), and the core OAuth issuer (`issuer:`). With no store the admin API still answers reads; a key mint answers 409 and a config mutation answers its locked-overlay refusal, each naming `store:`. A principal transition is refused at boot. The first 1.6.0 boot of a 1.5.5 config with no block inserts `store: {module: memory}`, which is what 1.5.5 did. There is no default store. `memory` is the one store compiled into the binary (keys, usage, and the audit log reset on restart); every durable backend is a `kind: store` plugin, a signed tarball released and documented on its own.
+The store as a plugin instance: `{ module, settings }`. **Optional, and literal**: a config with no `store:` block has no store. No store image is admitted for it, no store instance opens (`busbar --list-plugins` shows none), and the engine still boots and serves; it says once at boot that nothing is kept past the process and that its deployment id changes at every restart. A feature that keeps records past the process is then refused by name at `--validate` and at boot (BUSBAR-3120), each refusal naming the feature's key and `store:` as the remedy: `keys` in `auth.chain` (keys minted by the admin API), self-minted keys (`auth.policy.self_mint` with a sign-in provider in the chain), a group's `limits` or `child_default`, priced usage (a plane's `rate_card` or `fees`), and the core OAuth issuer (`issuer:`). With no store the admin API still answers reads; a key mint answers 409 and a config mutation answers its locked-overlay refusal, each naming `store:`. A principal transition is refused at boot. `busbar-migrate` inserts `store: {module: memory}` for a 1.5.5 config with no block, which is what 1.5.5 did. There is no default store. `memory` is the one store compiled into the binary (keys, usage, and the audit log reset on restart); every durable backend is a `kind: store` plugin, a signed tarball released and documented on its own.
 
 ```yaml
 store:
@@ -1569,7 +1571,7 @@ that reaches routing gets the route ID in `x-busbar-route-policy` and, if a memb
 
 Circuit-breaker tuning for one target. On the models plane a target is a `(pool, lane)` cell, and the state is independent per pool: a lane open in pool A can be closed in pool B. Lane-global state (hard-down, lifetime budget, concurrency semaphore) is shared across all pools.
 
-**This block is accepted on a pool, and only on a pool.** On the models plane that is an entry of the top-level `pools:` map. MCP and A2A failover pools are NOT in the top-level `pools:` map: each plane's pools live under the reserved `pools` sub-key of that plane's own section (`tools.pools.<name>`, `agents.pools.<name>`), and the section a pool is written in is its plane. Such a pool takes `members:` (registration names from the same section; a member from another section, or one the section does not define, fails boot) and every other member-set word a models pool takes (`weights`, `tier`, `attempt_timeout_ms`, `failover`, `on_exhausted`, `affinity`, `upstream_credentials`, `repeatable`, `member_granted`), with the same `breaker:` block with the same keys, validation and defaults as below; its `hooks:` list is refused (BUSBAR-3127). A plane pool written in the top-level `pools:` is read as an LLM pool, so its members are refused as unknown models; the first-boot migration moves such pools under their section. A `breaker:` on a registration itself (`tools.<server>.breaker:`, `agents.<agent>.breaker:`) is not accepted: `tools:` and `agents:` entries reject unknown keys, so it fails at boot rather than running with the block ignored. The complete MCP and A2A grammar, with every boot refusal, is in [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md) and [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md). The fourth plane noun, `streams:` (live voice), is a singular section rather than a named-definition registry, so it has no pools and no `breaker:` block of its own; its complete grammar is in [voice.md](https://github.com/GetBusbar/busbar-plane-streaming/blob/main/docs/voice.md). The same is true of the `sampling_bounds` block of a `tools` registration, the per-upstream bounds on a server-initiated `sampling/createMessage` ask (`max_messages`, `max_prompt_bytes`, `max_stop_sequences`, `max_stop_sequence_bytes`, `temperature_min_milli`/`temperature_max_milli`, `max_input_response_bytes`): each defaults to a shipped ceiling and an ask past a bound is refused by name, never relayed; the full grammar is in [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md).
+**This block is accepted on a pool, and only on a pool.** On the models plane that is an entry of the top-level `pools:` map. MCP and A2A failover pools are NOT in the top-level `pools:` map: each plane's pools live under the reserved `pools` sub-key of that plane's own section (`tools.pools.<name>`, `agents.pools.<name>`), and the section a pool is written in is its plane. Such a pool takes `members:` (registration names from the same section; a member from another section, or one the section does not define, fails boot) and every other member-set word a models pool takes (`weights`, `tier`, `attempt_timeout_ms`, `failover`, `on_exhausted`, `affinity`, `upstream_credentials`, `repeatable`, `member_granted`), with the same `breaker:` block with the same keys, validation and defaults as below; its `hooks:` list is refused (BUSBAR-3127). A plane pool written in the top-level `pools:` is read as an LLM pool, so its members are refused as unknown models; `busbar-migrate` moves such pools under their section. A `breaker:` on a registration itself (`tools.<server>.breaker:`, `agents.<agent>.breaker:`) is not accepted: `tools:` and `agents:` entries reject unknown keys, so it fails at boot rather than running with the block ignored. The complete MCP and A2A grammar, with every boot refusal, is in [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md) and [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md). The fourth plane noun, `streams:` (live voice), is a singular section rather than a named-definition registry, so it has no pools and no `breaker:` block of its own; its complete grammar is in [voice.md](https://github.com/GetBusbar/busbar-plane-streaming/blob/main/docs/voice.md). The same is true of the `sampling_bounds` block of a `tools` registration, the per-upstream bounds on a server-initiated `sampling/createMessage` ask (`max_messages`, `max_prompt_bytes`, `max_stop_sequences`, `max_stop_sequence_bytes`, `temperature_min_milli`/`temperature_max_milli`, `max_input_response_bytes`): each defaults to a shipped ceiling and an ask past a bound is refused by name, never relayed; the full grammar is in [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md).
 
 ```yaml
 tools:
@@ -1782,7 +1784,7 @@ a fully live deletion returns `204`. Route mounting has its separate restart req
 absent at boot remains unavailable until restart. Export definitions are not part of the single-value
 `PUT /config/settings` overlay.
 
-**Response headers moved.** `Server-Timing: busbar;dur=<ms>` (formerly `observability.emit_server_timing`) is now a `telemetry.response_headers` toggle, default `false` (an old `advanced.response_headers` key is carried there with one warning line). The 1.5.5 `x-busbar-route-policy` / `x-busbar-route-target` headers are kept as the opt-in `telemetry.response_headers.route_policy` toggle, default `false` (the 1.5.5 `advanced.response_headers.route_policy` is carried as written; see [migration-1.6.md](migration-1.6.md)). See [`telemetry.response_headers`](#telemetryresponse_headers) below and [observability.md#response-headers](observability.md#response-headers) for the full catalogue. the first-boot migration moves an old `observability.emit_server_timing` key for you; the old key is otherwise an `unknown field` boot error.
+**Response headers moved.** `Server-Timing: busbar;dur=<ms>` (formerly `observability.emit_server_timing`) is now a `telemetry.response_headers` toggle, default `false` (an old `advanced.response_headers` key is carried there with one warning line). The 1.5.5 `x-busbar-route-policy` / `x-busbar-route-target` headers are kept as the opt-in `telemetry.response_headers.route_policy` toggle, default `false` (the 1.5.5 `advanced.response_headers.route_policy` is carried as written; see [migration-1.6.md](migration-1.6.md)). See [`telemetry.response_headers`](#telemetryresponse_headers) below and [observability.md#response-headers](observability.md#response-headers) for the full catalogue. `busbar-migrate` moves an old `observability.emit_server_timing` key for you; the old key is otherwise an `unknown field` boot error.
 
 ---
 
@@ -1987,8 +1989,8 @@ security:
 | Field | Type | Default | Notes |
 |---|---|---|---|
 | `blocked_metadata_hosts` | list<string> | `[]` | Additional hosts/IPs appended to the hardcoded denylist. Entries may be IP literals or DNS hostnames. Matched with the same obfuscation-aware canonicalization as the built-in list. |
-| `allow_metadata_hosts` | list<string> | — | **Retired in 1.6.0 and refused** (BUSBAR-3136). the first-boot migration removes it, naming each removed entry (BUSBAR-3411). |
-| `allow_all_metadata` | bool | — | **Retired in 1.6.0 and refused** when `true` (BUSBAR-3136). the first-boot migration removes it. |
+| `allow_metadata_hosts` | list<string> | — | **Retired in 1.6.0 and refused** (BUSBAR-3136). `busbar-migrate` removes it, naming each removed entry (BUSBAR-3411). |
+| `allow_all_metadata` | bool | — | **Retired in 1.6.0 and refused** when `true` (BUSBAR-3136). `busbar-migrate` removes it. |
 
 Cloud credentials come from workload identity (IRSA on EKS, workload identity on AKS and GKE) read from a projected token file, never the instance metadata endpoint.
 
@@ -2120,7 +2122,7 @@ groups:
 
 # ---------------------------------------------------------------------------
 # Store: keys/usage/audit/denylist (a plugin; required by features that keep durable records, no default; `module: memory`
-# is the ephemeral RAM store, and the first 1.6.0 boot of a 1.5.5 config inserts it).
+# is the ephemeral RAM store, and `busbar-migrate` inserts it for a 1.5.5 config).
 # ---------------------------------------------------------------------------
 store:
   module: <store-plugin>            # the alias of an admitted `kind: store` plugin
@@ -2753,7 +2755,7 @@ identity-providers:
   admin's full scope, as a change to `allow_private` does.
   An upstream form's implicit instance is logged and audited the same way, with resource
   `registration:<plane>.<registration>:reach=<origins>`, at every boot and reload that opens it.
-- **Upgrade from 1.5.5.** 1.5.5 reached these hosts with no allowlist. The first boot from 1.5.5 writes the entry
+- **Upgrade from 1.5.5.** 1.5.5 reached these hosts with no allowlist. Standalone `busbar-migrate` writes the entry
   for every endpoint an instance's settings name whose host is, or resolves to, a private or loopback address
   (`https://host:port`, `http://` on loopback, `tcp://host:port` for a database or directory URL), and
   `allow_private: true` for every such provider; each entry is one report line and one
@@ -3013,7 +3015,7 @@ records the budget refused) is written in one `dest:*` summary record with `supp
 ### `providers_file`
 
 Top-level pointer to the provider catalog. Relative paths resolve against the config.yaml directory;
-absent ⇒ `providers.yaml` next to config.yaml; if that default file does not exist the catalog is empty (logged at info, naming the path), which suits an admin-only deployment that configures no provider. Boot never creates that file; a first 1.6.0 boot's configuration upgrade records the absence, and a providers.yaml that appears while that upgrade is still in progress is refused as a changed document. A file named by `providers_file:` or `--providers` must exist, or boot is refused. The `--providers <path>` CLI flag (1.6.0) overrides this
+absent ⇒ `providers.yaml` next to config.yaml; if that default file does not exist the catalog is empty (logged at info, naming the path), which suits an admin-only deployment that configures no provider. Boot never creates that file; standalone `busbar-migrate` records the absence, and a providers.yaml that appears while that upgrade is still in progress is refused as a changed document. A file named by `providers_file:` or `--providers` must exist, or boot is refused. The `--providers <path>` CLI flag (1.6.0) overrides this
 key. The two-file model is unchanged. This just names the catalog that config.yaml's `providers:` map
 references.
 

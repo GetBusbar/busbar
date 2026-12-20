@@ -83,8 +83,9 @@ fn the_published_benchmark_catalog_is_accepted_and_its_open_relay_refused() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// Unstamped 1.5.5 configs validate in memory as boot migrates them (printing `migration:` lines
-/// and writing nothing to disk), and continue validating after `busbar-migrate` upgrades them.
+/// Unstamped 1.5.5 configs are refused by `busbar --validate` with `BUSBAR-9007` naming
+/// `busbar-migrate` (writing nothing to disk), and validate cleanly after `busbar-migrate`
+/// upgrades them.
 #[cfg(linked_section_pools)]
 #[test]
 fn validate_judges_an_unstamped_1_5_5_config_as_boot_migrates_it() {
@@ -102,13 +103,14 @@ fn validate_judges_an_unstamped_1_5_5_config_as_boot_migrates_it() {
     )
     .unwrap();
     let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
-    assert_eq!(
+    let combined = format!("{stdout}{stderr}");
+    assert_ne!(
         code, 0,
-        "unstamped 1.5.5 config validates in memory: stdout={stdout} stderr={stderr}"
+        "unstamped 1.5.5 config must be refused before busbar-migrate: {combined}"
     );
     assert!(
-        stdout.contains("migration:") && stdout.contains("ok: config valid"),
-        "validate reports migration plan and ok: stdout={stdout} stderr={stderr}"
+        combined.contains("BUSBAR-9007") && combined.contains("busbar-migrate"),
+        "validate refusal must name BUSBAR-9007 and busbar-migrate: {combined}"
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("config.yaml")).unwrap(),
@@ -144,13 +146,14 @@ fn validate_judges_a_1_5_5_network_listener_with_the_acceptance_boot_writes() {
                     models:\n  test-model:\n    provider: mock\nauth: { chain: [anonymous] }\n";
     std::fs::write(dir.join("config.yaml"), authored).unwrap();
     let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
-    assert_eq!(
+    let combined = format!("{stdout}{stderr}");
+    assert_ne!(
         code, 0,
-        "unstamped 1.5.5 network listener validates in memory: stdout={stdout} stderr={stderr}"
+        "unstamped 1.5.5 network listener must be refused before busbar-migrate: {combined}"
     );
     assert!(
-        stdout.contains("listen_insecure_transport") && stdout.contains("ok: config valid"),
-        "expected carried acceptance report and ok: {stdout}"
+        combined.contains("BUSBAR-9007") && combined.contains("busbar-migrate"),
+        "validate refusal must name BUSBAR-9007 and busbar-migrate: {combined}"
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("config.yaml")).unwrap(),
@@ -1229,9 +1232,8 @@ fn overlay_validation_tree(dir: &Path) -> std::collections::BTreeMap<PathBuf, Op
 #[cfg(linked_section_pools)]
 #[test]
 /// docs/migration-1.6.md#155-deployments-that-used-a-configuration-overlay "Selection and folding": the upgrade selects `config.overlay.file`
-/// and folds it with its old semantics, so `--validate` (which judges the document boot's upgrade
-/// plans) judges the folded value: an invalid overlay setting is refused by its own rule. With
-/// `--config-only` the upgrade refuses an overlay that still needs folding. Neither writes a file.
+/// and folds it with its old semantics. The standalone migrator refuses a pending fold with
+/// `--config-only`. After migration, `--validate` checks the folded value without writing a file.
 fn validate_judges_a_selected_1_5_5_overlay_folded_without_file_effects() {
     let dir = fixture_dir("rootovl");
     write_configs_1_5_5(&dir, "");
@@ -1242,11 +1244,10 @@ fn validate_judges_a_selected_1_5_5_overlay_folded_without_file_effects() {
     )
     .unwrap();
     write_legacy_overlay_selector(&dir, &overlay);
-    let _ = common::boot::recovery_key();
-    let cfg_only = busbar_migrate::migrate_file(&dir.join("config.yaml"), true)
+    let cfg_only = common::boot::run_migrator(&dir.join("config.yaml"), &["--config-only"], &[])
         .expect_err("config-only migration refuses a selected overlay");
     assert!(
-        cfg_only.to_string().contains("overlay"),
+        cfg_only.contains("overlay"),
         "config-only refusal names overlay: {cfg_only}"
     );
     let _ = common::boot::migrate(&dir.join("config.yaml"));
