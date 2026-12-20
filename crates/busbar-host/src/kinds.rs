@@ -400,56 +400,10 @@ impl Session {
         pub fn consumed(&mut self, stream: u64, credit: u64, out: &mut Vec<u8>) { if self.multiplex && credit > 0 { ensure_buf(&mut self.buf); let _ = finish_call(self.handle.emit_deferred(&mut self.buf, stream, t::E_CONSUMED, 0, credit, &[]), ("emit", self.handle.instance().as_ref()), Call::Emit { piece: t::E_CONSUMED, stream, head: &[] }, &mut self.wire, out, &mut |_| {}); trim_buf(&mut self.buf); } }
         /// The WAKE_AT time passed: the session's `timer` (its answer is as `ingest`'s: parts, events, CLOSE).
         pub fn timer(&mut self, out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { ensure_buf(&mut self.buf); let res = finish_call(self.handle.timer_deferred(&mut self.buf), ("timer", self.handle.instance().as_ref()), Call::Timer, &mut self.wire, out, on); trim_buf(&mut self.buf); res }
-    }
-
-    /// Sends `pieces` (a set of E_HEAD, E_BODY, E_TRAILERS, E_END, in that order, one entry of `parts` each) on
-    /// `stream` (0 with E_HEAD dials a new stream on a client session: [`Event::Opened`] names it). `arg` is
-    /// E_BODY's MSG_* flags, else E_HEAD's SH_* flags.
-    pub fn emit(
-        &mut self,
-        stream: u64,
-        pieces: u32,
-        arg: u32,
-        parts: &[&[u8]],
-        out: &mut Vec<u8>,
-        on: &mut dyn FnMut(Event<'_>),
-    ) -> Result<Flow, String> {
-        let mut views = [Bytes::EMPTY; 4];
-        for (view, part) in views.iter_mut().zip(parts) {
-            *view = Bytes::new(part);
-        }
-        let views = views.get(..parts.len().min(4)).unwrap_or_default();
-        let head: &[u8] = if pieces & t::E_HEAD != 0 {
-            parts.first().copied().unwrap_or_default()
-        } else {
-            &[]
-        };
-        let body = if pieces & t::E_BODY != 0 {
-            parts
-                .get(usize::from(pieces & t::E_HEAD != 0))
-                .map_or(0, |b| b.len())
-        } else {
-            0
-        };
-        self.wire
-            .asked(stream, pieces, u64::try_from(body).unwrap_or(u64::MAX), &[]);
-        ensure_buf(&mut self.buf);
-        let call = Call::Emit {
-            piece: pieces,
-            stream,
-            head,
-        };
-        let res = finish_call(
-            self.handle
-                .emit_deferred(&mut self.buf, stream, pieces, arg, 0, views),
-            ("emit", self.handle.instance().as_ref()),
-            call,
-            &mut self.wire,
-            out,
-            on,
-        );
-        trim_buf(&mut self.buf);
-        res
+        /// Sends `pieces` (a set of E_HEAD, E_BODY, E_TRAILERS, E_END, in that order, one entry of `parts` each) on
+        /// `stream` (0 with E_HEAD dials a new stream on a client session: [`Event::Opened`] names it). `arg` is
+        /// E_BODY's MSG_* flags, else E_HEAD's SH_* flags.
+        pub fn emit(&mut self, stream: u64, pieces: u32, arg: u32, parts: &[&[u8]], out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let mut views = [Bytes::EMPTY; 4]; for (view, part) in views.iter_mut().zip(parts) { *view = Bytes::new(part); } let views = views.get(..parts.len().min(4)).unwrap_or_default(); let head: &[u8] = if pieces & t::E_HEAD != 0 { parts.first().copied().unwrap_or_default() } else { &[] }; let body = if pieces & t::E_BODY != 0 { parts.get(usize::from(pieces & t::E_HEAD != 0)).map_or(0, |b| b.len()) } else { 0 }; self.wire.asked(stream, pieces, u64::try_from(body).unwrap_or(u64::MAX), &[]); ensure_buf(&mut self.buf); let res = finish_call(self.handle.emit_deferred(&mut self.buf, stream, pieces, arg, 0, views), ("emit", self.handle.instance().as_ref()), Call::Emit { piece: pieces, stream, head }, &mut self.wire, out, on); trim_buf(&mut self.buf); res }
     }
 }
 
@@ -457,12 +411,9 @@ thread_local! {
     static NEXT_BODY_HAS_END: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-struct ResetBodyEnd(bool);
-impl Drop for ResetBodyEnd {
-    impl_one! { fn drop(&mut self) { NEXT_BODY_HAS_END.with(|c| c.set(self.0)); } }
-}
-
 impl_one! {
+    struct ResetBodyEnd(bool);
+    impl Drop for ResetBodyEnd { fn drop(&mut self) { NEXT_BODY_HAS_END.with(|c| c.set(self.0)); } }
     pub(crate) fn wipe_bytes(s: &mut [u8]) { s.fill(0); zeroize::optimization_barrier(&*s); }
     pub(crate) fn clear_wiped(v: &mut Vec<u8>) { wipe_bytes(v); v.clear(); }
     pub(crate) fn append_wiped(v: &mut Vec<u8>, src: &[u8]) { if src.len() > v.capacity() - v.len() { let mut next = Vec::with_capacity(v.len().saturating_add(src.len()).max(v.capacity().saturating_mul(2))); next.extend_from_slice(v); wipe_bytes(v); *v = next; } v.extend_from_slice(src); }
