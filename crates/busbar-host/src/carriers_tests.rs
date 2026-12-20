@@ -160,9 +160,9 @@ fn h2_idle_deadline_arms_only_when_idle_and_is_not_extended_by_control_frames() 
 
 #[test]
 fn body_read_floor_rejects_slow_trickle_and_releases_budget() {
-    let budget = Arc::new(BodyBudget::new(64 * 1024));
+    let budget: &'static BodyBudget = Box::leak(Box::new(BodyBudget::new(64 * 1024)));
     let mut inbox = Inbox {
-        budget: Some(Arc::clone(&budget)),
+        budget: Some(budget),
         body_floor_grace: Some(Duration::from_secs(10)),
         body_min_bps: Some(1024),
         ..Inbox::default()
@@ -215,7 +215,7 @@ fn body_read_floor_rejects_slow_trickle_and_releases_budget() {
 
     // Fast body at >= 1 KiB/s succeeds cleanly.
     let mut fast = Inbox {
-        budget: Some(Arc::clone(&budget)),
+        budget: Some(budget),
         body_floor_grace: Some(Duration::from_secs(10)),
         body_min_bps: Some(1024),
         ..Inbox::default()
@@ -246,14 +246,14 @@ fn body_read_floor_rejects_slow_trickle_and_releases_budget() {
 
 #[test]
 fn process_body_budget_marks_exhaustion_distinct_from_413_and_releases_on_all_paths() {
-    let budget = Arc::new(BodyBudget::new(4096));
+    let budget: &'static BodyBudget = Box::leak(Box::new(BodyBudget::new(4096)));
     let mut a = Inbox {
-        budget: Some(Arc::clone(&budget)),
+        budget: Some(budget),
         max_body: 16 * 1024,
         ..Inbox::default()
     };
     let mut b = Inbox {
-        budget: Some(Arc::clone(&budget)),
+        budget: Some(budget),
         max_body: 16 * 1024,
         ..Inbox::default()
     };
@@ -443,10 +443,10 @@ fn cleartext_alpn_only_maps_h2c_and_clears_tls_alpn_tokens() {
 /// its connections, so anonymous chunked POSTs never take the shared body budget from every other caller.
 #[test]
 fn one_source_holds_at_most_64_mib_of_buffered_bodies_across_connections() {
-    let budget = Arc::new(BodyBudget::new(1 << 30));
+    let budget: &'static BodyBudget = Box::leak(Box::new(BodyBudget::new(1 << 30)));
     let chunk = vec![b'a'; 1024 * 1024];
     let from = |ip: &str| Inbox {
-        budget: Some(Arc::clone(&budget)),
+        budget: Some(budget),
         peer: Some(ip.parse().expect("ip")),
         ..Inbox::default()
     };
@@ -553,4 +553,298 @@ fn background_reports_error_when_task_panics_on_first_poll() {
     })
     .expect_err("first-poll panic must fail startup instead of hanging");
     assert!(err.text.contains("failed before startup"), "{err}");
+}
+
+#[test]
+fn admin_reserve_succeeds_when_all_workers_hold_full_leases_and_caps_small_bodies() {
+    const WORKERS: usize = 8;
+    let budget: &'static BodyBudget = Box::leak(Box::new(BodyBudget::new(BODY_BUDGET_BYTES)));
+    let leased_ready = Arc::new(std::sync::Barrier::new(WORKERS + 1));
+    let release_workers = Arc::new(std::sync::Barrier::new(WORKERS + 1));
+    let mut handles = Vec::with_capacity(WORKERS);
+    for _ in 0..WORKERS {
+        let ready = Arc::clone(&leased_ready);
+        let done = Arc::clone(&release_workers);
+        handles.push(std::thread::spawn(move || {
+            let mut inbox = Inbox {
+                budget: Some(budget),
+                budget_reserve: BODY_BUDGET_ADMIN_RESERVE,
+                ..Inbox::default()
+            };
+            let small = vec![b'w'; 4096];
+            inbox.take(Event::Head {
+                stream: 1,
+                end: false,
+                head: Records::new(&[]),
+            });
+            inbox.take(Event::Body {
+                stream: 1,
+                flags: 0,
+                bytes: &small,
+            });
+            inbox.take(Event::End(1));
+            let req = inbox.done.pop_front().expect("worker request");
+            assert!(!req.budget_exhausted);
+            inbox.release_held(req.body.len());
+            inbox.recycle(req);
+            // Worker now holds a full 1 MiB idle lease carved out of the 224 MiB non-admin pool.
+            ready.wait();
+            done.wait();
+        }));
+    }
+    leased_ready.wait();
+    let total_leased = WORKERS * WORKER_LEASE_BYTES;
+    assert_eq!(
+        budget.used(),
+        total_leased,
+        "leased worker bytes must count as used against the 224 MiB non-admin pool"
+    );
+
+    // Fill the remainder of the 224 MiB non-admin pool completely.
+    let non_admin_pool = BODY_BUDGET_BYTES - BODY_BUDGET_ADMIN_RESERVE;
+    let filler = non_admin_pool - total_leased;
+    assert!(
+        budget.try_charge(filler, BODY_BUDGET_ADMIN_RESERVE),
+        "remaining non-admin pool must be chargeable"
+    );
+    assert_eq!(budget.used(), non_admin_pool);
+
+    // A fresh non-admin worker must be rejected even for <= 64 KiB bodies (and 1-byte bodies).
+    std::thread::spawn(move || {
+        for size in [4096usize, 1] {
+            let mut inbox = Inbox {
+                budget: Some(budget),
+                budget_reserve: BODY_BUDGET_ADMIN_RESERVE,
+                ..Inbox::default()
+            };
+            let body = vec![b'n'; size];
+            inbox.take(Event::Head {
+                stream: 1,
+                end: false,
+                head: Records::new(&[]),
+            });
+            inbox.take(Event::Body {
+                stream: 1,
+                flags: 0,
+                bytes: &body,
+            });
+            inbox.take(Event::End(1));
+            let req = inbox.done.pop_front().expect("non-admin request");
+            assert!(
+                req.budget_exhausted,
+                "non-admin {size}-byte body must never bypass the 224 MiB cap"
+            );
+        }
+    })
+    .join()
+    .expect("non-admin probe thread");
+
+    // Admin listener (reserve=0) must still have the exact 32 MiB admin reserve even when all
+    // workers hold full 1 MiB leases and the rest of the 224 MiB non-admin pool is full.
+    let mut admin = Inbox {
+        budget: Some(budget),
+        budget_reserve: 0,
+        max_body: BODY_BUDGET_ADMIN_RESERVE,
+        ..Inbox::default()
+    };
+    admin.take(Event::Head {
+        stream: 1,
+        end: false,
+        head: Records::new(&[]),
+    });
+    let one_mib = vec![b'a'; 1024 * 1024];
+    let small_chunk = vec![b'a'; 64 * 1024];
+    for _ in 0..31 {
+        admin.take(Event::Body {
+            stream: 1,
+            flags: 0,
+            bytes: &one_mib,
+        });
+    }
+    for _ in 0..16 {
+        admin.take(Event::Body {
+            stream: 1,
+            flags: 0,
+            bytes: &small_chunk,
+        });
+    }
+    admin.take(Event::End(1));
+    let admin_req = admin.done.pop_front().expect("admin request");
+    assert!(
+        !admin_req.budget_exhausted && !admin_req.over,
+        "admin request must succeed with the full 32 MiB reserve"
+    );
+    assert_eq!(admin_req.body.len(), BODY_BUDGET_ADMIN_RESERVE);
+    assert_eq!(budget.used(), BODY_BUDGET_BYTES);
+
+    // Global 256 MiB cap is exact even for <= 64 KiB admin bodies.
+    let mut extra_admin = Inbox {
+        budget: Some(budget),
+        budget_reserve: 0,
+        ..Inbox::default()
+    };
+    let tiny = vec![b't'; 1024];
+    extra_admin.take(Event::Head {
+        stream: 1,
+        end: false,
+        head: Records::new(&[]),
+    });
+    extra_admin.take(Event::Body {
+        stream: 1,
+        flags: 0,
+        bytes: &tiny,
+    });
+    extra_admin.take(Event::End(1));
+    let extra_req = extra_admin.done.pop_front().expect("extra admin request");
+    assert!(
+        extra_req.budget_exhausted,
+        "global 256 MiB cap must reject even <= 64 KiB bodies when full"
+    );
+
+    drop(admin_req);
+    assert_eq!(budget.used(), non_admin_pool);
+    budget.release(filler);
+    assert_eq!(budget.used(), total_leased);
+
+    release_workers.wait();
+    for handle in handles {
+        handle.join().expect("worker join");
+    }
+    assert_eq!(
+        budget.used(),
+        0,
+        "worker exit must return all leased bytes to the global pool"
+    );
+}
+
+#[test]
+fn worker_lease_returns_to_global_pool_on_idle() {
+    let budget: &'static BodyBudget = Box::leak(Box::new(BodyBudget::new(BODY_BUDGET_BYTES)));
+    std::thread::spawn(move || {
+        let (active, drained) = (Rc::new(Cell::new(1usize)), Rc::new(Notify::new()));
+        let guard = ConnGuard { active, drained };
+        let mut inbox = Inbox {
+            budget: Some(budget),
+            budget_reserve: BODY_BUDGET_ADMIN_RESERVE,
+            ..Inbox::default()
+        };
+        let small = vec![b'k'; 4096];
+        inbox.take(Event::Head {
+            stream: 1,
+            end: false,
+            head: Records::new(&[]),
+        });
+        inbox.take(Event::Body {
+            stream: 1,
+            flags: 0,
+            bytes: &small,
+        });
+        inbox.take(Event::End(1));
+        let req = inbox.done.pop_front().expect("request");
+        assert!(!req.budget_exhausted);
+        inbox.release_held(req.body.len());
+        inbox.recycle(req);
+        assert_eq!(budget.used(), WORKER_LEASE_BYTES);
+
+        // Last active connection closing returns the worker's 1 MiB lease immediately.
+        drop(guard);
+        assert_eq!(
+            budget.used(),
+            0,
+            "idle worker (0 active connections) must return leased bytes immediately"
+        );
+    })
+    .join()
+    .expect("idle worker test thread");
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn peer_64mib_cap_enforced_for_small_bodies_across_connections() {
+    let budget: &'static BodyBudget = Box::leak(Box::new(BodyBudget::new(1 << 30)));
+    let from = |ip: &str| Inbox {
+        budget: Some(budget),
+        peer: Some(ip.parse().expect("ip")),
+        ..Inbox::default()
+    };
+    let send = |inbox: &mut Inbox, chunks: &[&[u8]]| {
+        inbox.take(Event::Head {
+            stream: 1,
+            end: false,
+            head: Records::new(&[]),
+        });
+        for chunk in chunks {
+            inbox.take(Event::Body {
+                stream: 1,
+                flags: 0,
+                bytes: chunk,
+            });
+        }
+        inbox.take(Event::End(1));
+        inbox.done.pop_front().expect("request read")
+    };
+    let one_mib = vec![b'p'; 1024 * 1024];
+    let k16 = vec![b's'; 16 * 1024];
+    let k4 = vec![b't'; 4096];
+
+    let (mut a, mut b, mut c, mut d) = (
+        from("198.51.100.42"),
+        from("198.51.100.42"),
+        from("198.51.100.42"),
+        from("198.51.100.42"),
+    );
+    let chunks_32m: Vec<&[u8]> = vec![one_mib.as_slice(); 32];
+    let req_a = send(&mut a, &chunks_32m);
+    let mut chunks_32m_minus_16k: Vec<&[u8]> = vec![one_mib.as_slice(); 31];
+    chunks_32m_minus_16k.extend(std::iter::repeat_n(k16.as_slice(), 63));
+    let req_b = send(&mut b, &chunks_32m_minus_16k);
+    assert!(!req_a.budget_exhausted && !req_b.budget_exhausted);
+
+    // Exact 64 MiB reached with a 16 KiB (<= 64 KiB) body.
+    let req_c = send(&mut c, &[k16.as_slice()]);
+    assert!(!req_c.budget_exhausted);
+
+    // Any further <= 64 KiB (or 1-byte) body from the same peer must be refused.
+    assert!(
+        send(&mut d, &[k4.as_slice()]).budget_exhausted,
+        "4 KiB body must not bypass 64 MiB peer cap"
+    );
+    assert!(
+        send(&mut d, &[b"z".as_slice()]).budget_exhausted,
+        "1-byte body must not bypass 64 MiB peer cap"
+    );
+
+    // Another peer succeeds and reuses its cached peer counter across keep-alive recycle.
+    let mut other = from("198.51.100.43");
+    let first_other = send(&mut other, &[k4.as_slice()]);
+    assert!(!first_other.budget_exhausted);
+    other.release_held(first_other.body.len());
+    other.recycle(first_other);
+    let second_other = send(&mut other, &[k4.as_slice()]);
+    assert!(!second_other.budget_exhausted);
+    drop(second_other);
+
+    // Dropping prior bodies releases peer counter cleanly.
+    drop((req_a, req_b, req_c));
+    assert!(
+        !send(&mut d, &[k4.as_slice()]).budget_exhausted,
+        "released peer bytes must allow subsequent <= 64 KiB bodies"
+    );
+}
+
+#[test]
+fn peer_fallback_bucket_enforces_exact_64mib_cap() {
+    let slot = peer_fallback(peer_key("2001:db8:feed:beef::1".parse().expect("ip")));
+    let counter = PeerCounter::Bucket(slot);
+    for _ in 0..1024 {
+        assert!(counter.try_charge(64 * 1024));
+    }
+    assert!(
+        !counter.try_charge(1),
+        "fallback bucket must enforce exact 64 MiB cap"
+    );
+    counter.release(PEER_BODY_MAX);
+    assert!(counter.try_charge(4096));
+    counter.release(4096);
+    assert_eq!(slot.bytes.load(Ordering::Acquire), 0);
 }
