@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use busbar_errors::Refusal;
 use busbar_plugin_sdk::host_side::vt;
 use busbar_plugin_sdk::records::{tag as g, Records, Reply, U32Rec, Writer as _};
+use busbar_plugin_sdk::secure::SecureVec;
 use busbar_plugin_sdk::transport as t;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
@@ -30,7 +31,10 @@ use tokio::sync::{watch, Notify};
 use tokio_rustls::TlsAcceptor;
 
 use crate::image::Image;
-use crate::kinds::{Conn, Event, Flow, Session, Transport, ROLE_CLIENT, ROLE_SERVER};
+use crate::kinds::{
+    append_wiped, clear_wiped, wipe_bytes, Conn, Event, Flow, Session, Transport, ROLE_CLIENT,
+    ROLE_SERVER,
+};
 
 /// rc1's BOOT_FATAL_ERROR: a listener that cannot be bound or served stops the boot.
 const BOOT_FATAL: u16 = 9007;
@@ -194,6 +198,17 @@ pub struct Request {
     pub tls_peer_cert: Option<Arc<[u8]>>,
     /// RAII charge held against the process-wide [`BodyBudget`] for `body`.
     pub budget_charge: BodyCharge,
+}
+
+impl_one! {
+    #[derive(Default)] struct WipedVec(Vec<u8>);
+    #[derive(Default)] struct WipedRequest(Request);
+    impl std::ops::Deref for WipedVec { type Target = Vec<u8>; fn deref(&self) -> &Vec<u8> { &self.0 } }
+    impl std::ops::DerefMut for WipedVec { fn deref_mut(&mut self) -> &mut Vec<u8> { &mut self.0 } }
+    impl Drop for WipedVec { fn drop(&mut self) { wipe_bytes(&mut self.0); } }
+    impl From<Request> for WipedRequest { fn from(r: Request) -> Self { Self(r) } }
+    impl std::ops::Deref for WipedRequest { type Target = Request; fn deref(&self) -> &Request { &self.0 } }
+    impl Drop for WipedRequest { fn drop(&mut self) { wipe_bytes(&mut self.0.head); wipe_bytes(&mut self.0.body); } }
 }
 
 /// Where the engine writes one request's answer: the request's stream of the accepted connection.
@@ -811,7 +826,7 @@ impl Drop for Slot {
 }
 
 struct OpenReq {
-    req: Request,
+    req: WipedRequest,
     started: Instant,
     last_body: Instant,
     received: usize,
@@ -824,12 +839,12 @@ struct Inbox {
     open: Vec<OpenReq>,
     open_body_bytes: usize,
     held_body_bytes: Rc<Cell<usize>>,
-    done: VecDeque<Request>,
+    done: VecDeque<WipedRequest>,
     resets: Vec<u64>,
     credits: Vec<(u64, u64)>,
     peer: Option<std::net::IpAddr>,
     peer_cert: Option<Arc<[u8]>>,
-    spare: Option<Request>,
+    spare: Option<WipedRequest>,
     max_body: usize,
     budget: Option<Arc<BodyBudget>>,
     budget_reserve: usize,
@@ -868,6 +883,7 @@ impl Inbox {
         fn clear_head_due(&mut self, head_due: &mut Option<tokio::time::Instant>) { if std::mem::take(&mut self.saw_head) { *head_due = None; } }
         fn release_held(&self, len: usize) { self.held_body_bytes.set(self.held_body_bytes.get().saturating_sub(len)); }
         fn take(&mut self, event: Event<'_>) { self.take_at(event, Instant::now()); }
+        fn recycle(&mut self, request: impl Into<WipedRequest>) { let mut r = request.into(); r.0.budget_charge.release(); wipe_bytes(&mut r.0.body); r.0.body = Vec::new(); if self.spare.is_none() && r.0.head.capacity() <= 8 * 1024 { clear_wiped(&mut r.0.head); (r.0.over, r.0.budget_exhausted) = (false, false); self.spare = Some(r); } }
     }
 
     fn next_body_deadline(&self, read_timeout: Duration) -> Option<tokio::time::Instant> {
@@ -892,28 +908,18 @@ impl Inbox {
             .min()
     }
 
-    fn recycle(&mut self, mut request: Request) {
-        request.budget_charge.release();
-        request.body = Vec::new();
-        if self.spare.is_none() && request.head.capacity() <= 8 * 1024 {
-            request.head.clear();
-            (request.over, request.budget_exhausted) = (false, false);
-            self.spare = Some(request);
-        }
-    }
-
     fn take_at(&mut self, event: Event<'_>, now: Instant) {
         match event {
             Event::Head { stream, end, head } => {
                 self.saw_head = true;
                 let mut req = self.spare.take().unwrap_or_default();
-                req.budget_charge.release();
-                (req.stream, req.over, req.budget_exhausted, req.peer) =
+                req.0.budget_charge.release();
+                (req.0.stream, req.0.over, req.0.budget_exhausted, req.0.peer) =
                     (stream, false, false, self.peer);
-                req.head.clear();
-                req.head.extend_from_slice(head.rest());
-                req.body.clear();
-                req.tls_peer_cert.clone_from(&self.peer_cert);
+                clear_wiped(&mut req.0.head);
+                append_wiped(&mut req.0.head, head.rest());
+                clear_wiped(&mut req.0.body);
+                req.0.tls_peer_cert.clone_from(&self.peer_cert);
                 if end {
                     self.done.push_back(req);
                 } else {
@@ -937,20 +943,21 @@ impl Inbox {
                     }
                 }
                 let (cap, _, _, _) = self.body_floor_params();
-                if let Some(at) = self.open.iter().position(|r| r.req.stream == stream) {
+                if let Some(at) = self.open.iter().position(|r| r.req.0.stream == stream) {
                     if !bytes.is_empty() {
                         self.open[at].last_body = now;
                     }
                     self.open[at].received = self.open[at].received.saturating_add(bytes.len());
                     if !self.body_floor_ok(&self.open[at], now) {
                         let dropped = self.open.swap_remove(at);
-                        self.open_body_bytes =
-                            self.open_body_bytes.saturating_sub(dropped.req.body.len());
+                        self.open_body_bytes = self
+                            .open_body_bytes
+                            .saturating_sub(dropped.req.0.body.len());
                         self.body_timed_out = true;
                         return;
                     }
                     let open = &mut self.open[at];
-                    if open.req.budget_exhausted {
+                    if open.req.0.budget_exhausted {
                         return;
                     }
                     let total_body = self
@@ -958,36 +965,37 @@ impl Inbox {
                         .saturating_add(self.held_body_bytes.get());
                     let budget: &Arc<BodyBudget> =
                         self.budget.as_ref().unwrap_or(&GLOBAL_BODY_BUDGET);
-                    let over = open.req.over
-                        || open.req.body.len().saturating_add(bytes.len()) > cap
+                    let over = open.req.0.over
+                        || open.req.0.body.len().saturating_add(bytes.len()) > cap
                         || total_body.saturating_add(bytes.len()) > cap;
                     if !over
-                        && open.req.budget_charge.charge(
+                        && open.req.0.budget_charge.charge(
                             budget,
                             self.budget_reserve,
                             bytes.len(),
-                            open.req.peer,
+                            open.req.0.peer,
                         )
                     {
-                        open.req.body.extend_from_slice(bytes);
+                        append_wiped(&mut open.req.0.body, bytes);
                         self.open_body_bytes = self.open_body_bytes.saturating_add(bytes.len());
                     } else {
                         self.open_body_bytes =
-                            self.open_body_bytes.saturating_sub(open.req.body.len());
-                        open.req.budget_charge.release();
-                        open.req.body = Vec::new();
+                            self.open_body_bytes.saturating_sub(open.req.0.body.len());
+                        open.req.0.budget_charge.release();
+                        wipe_bytes(&mut open.req.0.body);
+                        open.req.0.body = Vec::new();
                         if over {
-                            open.req.over = true;
+                            open.req.0.over = true;
                         } else {
-                            open.req.budget_exhausted = true;
+                            open.req.0.budget_exhausted = true;
                         }
                     }
                 }
             }
             Event::End(stream) => {
-                if let Some(at) = self.open.iter().position(|r| r.req.stream == stream) {
+                if let Some(at) = self.open.iter().position(|r| r.req.0.stream == stream) {
                     let open = self.open.swap_remove(at);
-                    let len = open.req.body.len();
+                    let len = open.req.0.body.len();
                     self.open_body_bytes = self.open_body_bytes.saturating_sub(len);
                     self.held_body_bytes
                         .set(self.held_body_bytes.get().saturating_add(len));
@@ -996,9 +1004,9 @@ impl Inbox {
             }
             Event::Reset(stream) => {
                 self.open.retain(|r| {
-                    if r.req.stream == stream {
+                    if r.req.0.stream == stream {
                         self.open_body_bytes =
-                            self.open_body_bytes.saturating_sub(r.req.body.len());
+                            self.open_body_bytes.saturating_sub(r.req.0.body.len());
                         false
                     } else {
                         true
@@ -1006,8 +1014,8 @@ impl Inbox {
                 });
                 let held = &self.held_body_bytes;
                 self.done.retain(|r| {
-                    if r.stream == stream {
-                        held.set(held.get().saturating_sub(r.body.len()));
+                    if r.0.stream == stream {
+                        held.set(held.get().saturating_sub(r.0.body.len()));
                         false
                     } else {
                         true
@@ -1059,7 +1067,7 @@ struct Answer<'c, S> {
     upgraded: bool,
     msg_queue: VecDeque<Msg>,
     msg_input: InputBuf,
-    msg_chunk: Vec<u8>,
+    msg_chunk: WipedVec,
     ws_closed: bool,
     ws_gone: bool,
 }
@@ -1068,7 +1076,7 @@ struct Answer<'c, S> {
 /// (two consecutive `TAKEN == 0` on non-empty input is a fault) and [`INPUT_CAP`].
 #[derive(Default)]
 struct InputBuf {
-    buf: Vec<u8>,
+    buf: SecureVec,
     zero_taken: bool,
 }
 
@@ -1120,7 +1128,7 @@ impl InputBuf {
         if self.buf.is_empty() {
             *off += taken;
         } else {
-            self.buf.drain(..taken);
+            self.buf.consume(taken);
         }
         Ok(false)
     }
@@ -1196,7 +1204,7 @@ fn with_stamped_head<T>(
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Respond for Answer<'_, S> {
     fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> {
-        let (mut up_proto, mut leftover) = (None::<String>, Vec::new());
+        let (mut up_proto, mut leftover) = (None::<String>, WipedVec::default());
         let flow = with_stamped_head(self.security, self.tls, pieces, parts, |effective| {
             self.session.emit(
                 self.stream,
@@ -1206,7 +1214,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Respond for Answer<'_, S> {
                 self.out,
                 &mut |ev| match ev {
                     Event::Upgrade(proto) => up_proto = Some(proto.to_owned()),
-                    Event::Leftover(bytes) => leftover.extend_from_slice(bytes),
+                    Event::Leftover(bytes) => append_wiped(&mut leftover, bytes),
                     _ => {}
                 },
             )
@@ -1226,9 +1234,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Respond for Answer<'_, S> {
             } else {
                 &[]
             };
-            let mut adopted_head = Vec::with_capacity(self.req_head.len() + resp_head.len());
-            adopted_head.extend_from_slice(self.req_head);
-            adopted_head.extend_from_slice(resp_head);
+            let mut adopted_head =
+                WipedVec(Vec::with_capacity(self.req_head.len() + resp_head.len()));
+            append_wiped(&mut adopted_head, self.req_head);
+            append_wiped(&mut adopted_head, resp_head);
             let conn = Conn {
                 role: ROLE_SERVER,
                 flags: t::CONN_UPGRADED,
@@ -1293,7 +1302,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Respond for Answer<'_, S> {
             return Msg::Gone;
         }
         if self.msg_chunk.is_empty() {
-            self.msg_chunk.resize(READ, 0);
+            self.msg_chunk = WipedVec(vec![0u8; READ]);
         }
         loop {
             if *self.stopped.borrow() {
@@ -1383,13 +1392,7 @@ async fn write<S: AsyncWrite + Unpin + ?Sized>(
 ) -> Result<(), String> {
     struct Cursor<'a>(&'a mut Vec<u8>, usize);
     impl Drop for Cursor<'_> {
-        fn drop(&mut self) {
-            if self.1 >= self.0.len() {
-                self.0.clear();
-            } else if self.1 > 0 {
-                self.0.drain(..self.1);
-            }
-        }
+        impl_one! { fn drop(&mut self) { if self.1 >= self.0.len() { clear_wiped(self.0); } else if self.1 > 0 { let rest = self.0.len() - self.1; self.0.copy_within(self.1.., 0); wipe_bytes(&mut self.0[rest..]); self.0.truncate(rest); } } }
     }
     let mut c = Cursor(out, 0);
     while c.1 < c.0.len() {
@@ -1551,7 +1554,7 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
     let read_timeout = limits.read_timeout;
     let mut head_due = Some(tokio::time::Instant::from_std(head_start) + read_timeout);
     let (mut out, mut inbox) = (
-        Vec::with_capacity(2048),
+        WipedVec(Vec::with_capacity(2048)),
         Inbox {
             peer: Some(peer.ip()),
             peer_cert,
@@ -1600,7 +1603,7 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
     macro_rules! run_settle {
         ($flow:expr) => {{
             let Some((next, answered)) = settle(
-                (&mut tcp, &mut session, &mut out),
+                (&mut tcp, &mut session, &mut *out),
                 (&mut inbox, &*exchange, &mut stopped, &mut sleep),
                 meta,
                 $flow,
@@ -1617,7 +1620,8 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
         }};
     }
     let mut wake = run_settle!(flow);
-    let (mut input, mut chunk, mut first_read) = (InputBuf::default(), vec![0u8; READ], true);
+    let (mut input, mut chunk, mut first_read) =
+        (InputBuf::default(), WipedVec(vec![0u8; READ]), true);
     loop {
         if *stopped.borrow() || inbox.body_timed_out {
             return;
@@ -1706,7 +1710,7 @@ const H2_MAX_CONCURRENT: usize = 256;
 
 struct H2Shared {
     session: Session,
-    out: Vec<u8>,
+    out: WipedVec,
     close: bool,
     wake: Option<u64>,
     taken_gen: u64,
@@ -1791,7 +1795,7 @@ impl Respond for H2Answer {
 /// local task while the driver continuously ingests peer frames and flushes outbound bytes without head-of-line stalls.
 async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
     tcp: S,
-    (session, out, mut inbox, flow, initial): (Session, Vec<u8>, Inbox, Flow, Option<&[u8]>),
+    (session, out, mut inbox, flow, initial): (Session, WipedVec, Inbox, Flow, Option<&[u8]>),
     (is_tls, security, limits, mut head_due): (
         bool,
         SecurityHeaders,
@@ -1834,9 +1838,9 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             let tasks = active_tasks.borrow();
             for stream in inbox.resets.drain(..) {
                 inbox.done.retain(|req| {
-                    let drop_it = req.stream == stream;
+                    let drop_it = req.0.stream == stream;
                     if drop_it {
-                        let held = inbox.held_body_bytes.get().saturating_sub(req.body.len());
+                        let held = inbox.held_body_bytes.get().saturating_sub(req.0.body.len());
                         inbox.held_body_bytes.set(held);
                     }
                     !drop_it
@@ -1850,7 +1854,7 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
     };
     let (mut input, mut chunk, mut sleep, mut rd_eof, mut draining) = (
         InputBuf::default(),
-        vec![0u8; READ],
+        WipedVec(vec![0u8; READ]),
         new_timer(),
         false,
         false,
@@ -1865,8 +1869,8 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             let Some(request) = inbox.done.pop_front() else {
                 break;
             };
-            let stream = request.stream;
-            let body_len = request.body.len();
+            let stream = request.0.stream;
+            let body_len = request.0.body.len();
             let (t_drop, d, ex, s_drop, held) = (
                 Rc::clone(&active_tasks),
                 Rc::clone(&done_notify),
@@ -1891,7 +1895,7 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             active_tasks.borrow_mut().insert(stream);
             drop(tokio::task::spawn_local(async move {
                 let _g = guard;
-                ex.serve(&request, &mut answer).await;
+                ex.serve(&request.0, &mut answer).await;
                 drop(request);
                 let _ = answer.flush().await;
             }));
@@ -2049,12 +2053,12 @@ async fn settle<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             write_timeout: Some(due),
             batch_started: None,
             session: &mut *session,
-            stream: request.stream,
+            stream: request.0.stream,
             out: &mut *out,
             close: false,
             wake: None,
             upgrades,
-            req_head: &request.head,
+            req_head: &request.0.head,
             peer,
             local,
             alpn,
@@ -2065,12 +2069,12 @@ async fn settle<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             upgraded: false,
             msg_queue: VecDeque::new(),
             msg_input: InputBuf::default(),
-            msg_chunk: Vec::new(),
+            msg_chunk: WipedVec::default(),
             ws_closed: false,
             ws_gone: false,
         };
-        let body_len = request.body.len();
-        exchange.serve(&request, &mut answer).await;
+        let body_len = request.0.body.len();
+        exchange.serve(&request.0, &mut answer).await;
         close |= answer.close;
         wake = sooner(wake, answer.wake);
         let flushed = answer.flush().await;
@@ -2178,9 +2182,9 @@ impl From<String> for DialError {
 pub struct Upstream {
     tcp: Box<dyn Wire>,
     session: Session,
-    out: Vec<u8>,
+    out: WipedVec,
     input: InputBuf,
-    chunk: Vec<u8>,
+    chunk: WipedVec,
     stream: u64,
     ended: bool,
     closed: bool,
@@ -2412,7 +2416,7 @@ impl Upstream {
             }
             None => (cleartext_alpn(p).to_owned(), Box::new(socket)),
         };
-        let mut out = Vec::with_capacity(1024);
+        let mut out = WipedVec(Vec::with_capacity(1024));
         let conn = Conn {
             role: ROLE_CLIENT,
             peer: &peer,
@@ -2426,7 +2430,7 @@ impl Upstream {
             session,
             out,
             input: InputBuf::default(),
-            chunk: vec![0u8; UPSTREAM_READ],
+            chunk: WipedVec(vec![0u8; UPSTREAM_READ]),
             stream: 0,
             ended: false,
             closed: flow.close || flow.no_new,
@@ -2460,19 +2464,16 @@ impl Upstream {
         self.flush_out().await
     }
 
-    /// Opens a stream with `E_HEAD` alone (leaving request body / message stream open).
-    pub async fn open(&mut self, head: &[u8]) -> Result<(), String> {
-        self.emit_open(t::E_HEAD, &[head]).await
-    }
-
-    /// Sends one body chunk or framed message (`flags` = MSG_* for message transports, 0 for streams).
-    pub async fn send_body(&mut self, flags: u32, bytes: &[u8]) -> Result<(), String> {
-        self.emit_on(t::E_BODY, flags, &[bytes]).await
-    }
-
-    /// Ends the open request body cleanly (`E_END`).
-    pub async fn end_stream(&mut self) -> Result<(), String> {
-        self.emit_on(t::E_END, 0, &[&[]]).await
+    impl_one! {
+        /// Opens a stream with `E_HEAD` alone (leaving request body / message stream open).
+        pub async fn open(&mut self, head: &[u8]) -> Result<(), String> { self.emit_open(t::E_HEAD, &[head]).await }
+        /// Sends one body chunk or framed message (`flags` = MSG_* for message transports, 0 for streams).
+        pub async fn send_body(&mut self, flags: u32, bytes: &[u8]) -> Result<(), String> { self.emit_on(t::E_BODY, flags, &[bytes]).await }
+        /// Ends the open request body cleanly (`E_END`).
+        pub async fn end_stream(&mut self) -> Result<(), String> { self.emit_on(t::E_END, 0, &[&[]]).await }
+        /// Sends one request in a single coalesced `emit` (`HEAD | [BODY |] END`).
+        pub async fn send(&mut self, head: &[u8], body: &[u8]) -> Result<(), String> { if body.is_empty() { self.emit_open(t::E_HEAD | t::E_END, &[head, &[]]).await } else { self.emit_open(t::E_HEAD | t::E_BODY | t::E_END, &[head, body, &[]]).await } }
+        async fn flush_out(&mut self) -> Result<(), String> { write(&mut self.tcp, &mut self.out).await.inspect_err(|_| self.closed = true) }
     }
 
     /// Sends `E_CLOSE` with `reason` (CR_*) on stream 0 and closes the connection.
@@ -2493,22 +2494,6 @@ impl Upstream {
         }
         self.closed = true;
         let _ = self.flush_out().await;
-    }
-
-    /// Sends one request in a single coalesced `emit` (`HEAD | [BODY |] END`).
-    pub async fn send(&mut self, head: &[u8], body: &[u8]) -> Result<(), String> {
-        if body.is_empty() {
-            self.emit_open(t::E_HEAD | t::E_END, &[head, &[]]).await
-        } else {
-            self.emit_open(t::E_HEAD | t::E_BODY | t::E_END, &[head, body, &[]])
-                .await
-        }
-    }
-
-    async fn flush_out(&mut self) -> Result<(), String> {
-        write(&mut self.tcp, &mut self.out)
-            .await
-            .inspect_err(|_| self.closed = true)
     }
 
     /// Reads one chunk and returns owned [`UpEvent`]s without borrowing caller/relay state during the await.
@@ -2610,7 +2595,7 @@ impl Upstream {
             return Ok(false);
         }
         let mut closed = false;
-        let (session, out, wake) = (&mut self.session, &mut self.out, &mut self.wake);
+        let (session, out, wake) = (&mut self.session, &mut *self.out, &mut self.wake);
         feed_chunks(
             &mut self.input,
             self.chunk.get(..n).unwrap_or_default(),
@@ -2622,7 +2607,7 @@ impl Upstream {
             },
         )?;
         if n == self.chunk.len() && self.chunk.len() < 64 * 1024 {
-            self.chunk.resize((self.chunk.len() * 2).min(64 * 1024), 0);
+            self.chunk = WipedVec(vec![0u8; (self.chunk.len() * 2).min(64 * 1024)]);
         }
         if credits > 0 {
             self.session.consumed(stream, credits, &mut self.out);
@@ -2978,10 +2963,10 @@ mod tests {
         };
         feed_chunks(&mut input, b"ab", |s| take4(&mut seen, s)).expect("ok");
         assert!(seen.is_empty());
-        assert_eq!(input.buf, b"ab");
+        assert_eq!(input.buf.as_slice(), b"ab");
         feed_chunks(&mut input, b"cdefghij", |s| take4(&mut seen, s)).expect("ok");
         assert_eq!(seen, vec![b"abcd".to_vec(), b"efgh".to_vec()]);
-        assert_eq!(input.buf, b"ij");
+        assert_eq!(input.buf.as_slice(), b"ij");
     }
 }
 

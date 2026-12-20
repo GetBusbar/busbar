@@ -473,6 +473,12 @@ impl Session {
     }
 }
 
+impl_one! {
+    pub(crate) fn wipe_bytes(s: &mut [u8]) { s.fill(0); zeroize::optimization_barrier(&*s); }
+    pub(crate) fn clear_wiped(v: &mut Vec<u8>) { wipe_bytes(v); v.clear(); }
+    pub(crate) fn append_wiped(v: &mut Vec<u8>, src: &[u8]) { if src.len() > v.capacity() - v.len() { let mut next = Vec::with_capacity(v.len().saturating_add(src.len()).max(v.capacity().saturating_mul(2))); next.extend_from_slice(v); wipe_bytes(v); *v = next; } v.extend_from_slice(src); }
+}
+
 /// Reads one answer (checked whole by the SDK's decoder and the session's `Wire` first): the bytes to write go to
 /// `out`, the stream events to `on`.
 fn absorb(
@@ -485,7 +491,7 @@ fn absorb(
     let mut flow = Flow::default();
     decode(recs, call, wire, &mut |item: TransportOut<'_>| match item {
         TransportOut::Session { multiplex, .. } => flow.multiplex = multiplex,
-        TransportOut::WirePart { bytes, .. } => out.extend_from_slice(bytes),
+        TransportOut::WirePart { bytes, .. } => append_wiped(out, bytes),
         TransportOut::WireEnd { how, .. } => flow.close |= how == t::END_SHUTDOWN,
         TransportOut::Close { .. } => flow.close = true,
         TransportOut::NoNewStreams => flow.no_new = true,

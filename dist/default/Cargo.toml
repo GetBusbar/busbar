@@ -440,6 +440,14 @@ name = "root_4"
 path = "tests/root_4/main.rs"
 
 [[test]]
+name = "freed_memory_holds_no_credential"
+path = "tests/freed_memory_holds_no_credential.rs"
+
+[[test]]
+name = "freed_memory_holds_no_credential_h2"
+path = "tests/freed_memory_holds_no_credential_h2.rs"
+
+[[test]]
 name = "cap_perf_streams_2000"
 path = "tests/cap_perf_streams_2000.rs"
 
