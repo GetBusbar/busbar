@@ -544,3 +544,182 @@ fn the_osv_policy_ignores_only_what_deny_toml_ignores() {
         "osv-scanner.toml ignores {unmirrored:?}, which deny.toml's [advisories] ignore does not record"
     );
 }
+
+fn raw_alloc_scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("busbar-raw-alloc-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch tree");
+    dir
+}
+
+fn raw_alloc_put(root: &Path, path: &str, text: &str) {
+    let file = root.join(path);
+    std::fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
+    std::fs::write(file, text).expect("file");
+}
+
+const VALID_PROD_MAIN: &str = r#"
+#[cfg(not(target_env = "msvc"))]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+#[cfg(target_env = "msvc")]
+#[global_allocator]
+static GLOBAL: std::alloc::System = std::alloc::System;
+
+fn main() {}
+"#;
+
+#[test]
+fn the_real_tree_passes_raw_global_alloc() {
+    let findings =
+        super::raw_alloc::raw_global_alloc(&repo_root()).expect("raw-global-alloc scans real tree");
+    assert!(findings.is_empty(), "{}", findings.join("\n"));
+}
+
+#[test]
+fn raw_global_alloc_accepts_raw_jemalloc_and_system_and_ignores_tests_benches_and_tools() {
+    let root = raw_alloc_scratch("clean");
+    raw_alloc_put(&root, "crates/busbar/src/main.rs", VALID_PROD_MAIN);
+    raw_alloc_put(&root, "crates/busbar-core/src/main.rs", VALID_PROD_MAIN);
+    raw_alloc_put(
+        &root,
+        "crates/busbar-core/src/lib.rs",
+        "#[cfg(test)]\nmod tests {\n    unsafe impl std::alloc::GlobalAlloc for S {}\n}\n",
+    );
+    raw_alloc_put(
+        &root,
+        "crates/busbar-ffi/Cargo.toml",
+        "[package]\nname = \"busbar-ffi\"\n[features]\ntest-support = []\n",
+    );
+    raw_alloc_put(
+        &root,
+        "crates/busbar-ffi/src/lib.rs",
+        "#[cfg(feature = \"test-support\")]\npub mod test_alloc;\n#[cfg(feature = \"test-support\")]\npub mod test_watch;\n",
+    );
+    raw_alloc_put(
+        &root,
+        "crates/busbar-ffi/src/test_alloc.rs",
+        "unsafe impl std::alloc::GlobalAlloc for Observing {}\n",
+    );
+    raw_alloc_put(
+        &root,
+        "crates/busbar-ffi/src/test_watch.rs",
+        "unsafe impl std::alloc::GlobalAlloc for Watch {}\n",
+    );
+    raw_alloc_put(
+        &root,
+        "crates/busbar/tests/probe.rs",
+        "#[global_allocator]\nstatic A: Probe = Probe;\nunsafe impl std::alloc::GlobalAlloc for Probe {}\n",
+    );
+    raw_alloc_put(
+        &root,
+        "crates/busbar-core/benches/probe.rs",
+        "#[global_allocator]\nstatic A: Probe = Probe;\nunsafe impl std::alloc::GlobalAlloc for Probe {}\n",
+    );
+    raw_alloc_put(
+        &root,
+        "dist/default/tests/probe.rs",
+        "#[global_allocator]\nstatic A: Probe = Probe;\nunsafe impl std::alloc::GlobalAlloc for Probe {}\n",
+    );
+    raw_alloc_put(
+        &root,
+        "tools/probe/src/main.rs",
+        "#[global_allocator]\nstatic A: Probe = Probe;\nunsafe impl std::alloc::GlobalAlloc for Probe {}\n",
+    );
+    let findings = super::raw_alloc::raw_global_alloc(&root).expect("scan clean scratch tree");
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn raw_global_alloc_rejects_wrapping_allocators_and_prod_global_alloc_impls() {
+    let root = raw_alloc_scratch("bad");
+    raw_alloc_put(
+        &root,
+        "crates/busbar/src/main.rs",
+        "#[global_allocator]\nstatic GLOBAL: busbar_ffi::Zeroizing<tikv_jemallocator::Jemalloc> = busbar_ffi::Zeroizing::new(tikv_jemallocator::Jemalloc);\nfn main() {}\n",
+    );
+    raw_alloc_put(
+        &root,
+        "crates/busbar-core/src/main.rs",
+        "#[cfg(not(target_env = \"msvc\"))]\n#[global_allocator]\nstatic GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;\nfn main() {}\n",
+    );
+    raw_alloc_put(
+        &root,
+        "dist/default/src/main.rs",
+        "#[cfg(not(target_env = \"msvc\"))]\n#[global_allocator]\nstatic GLOBAL: Custom = Custom;\n#[cfg(target_env = \"msvc\")]\n#[global_allocator]\nstatic GLOBAL: std::alloc::System = std::alloc::System;\nfn main() {}\n",
+    );
+    raw_alloc_put(
+        &root,
+        "crates/busbar-ffi/Cargo.toml",
+        "[package]\nname = \"busbar-ffi\"\n[features]\nzero-alloc = []\n",
+    );
+    raw_alloc_put(
+        &root,
+        "dist/default/Cargo.toml",
+        "[package]\nname = \"busbar-default\"\n[dependencies]\nbusbar-ffi = { path = \"../../crates/busbar-ffi\", features = [\"zero-alloc\"] }\n",
+    );
+    raw_alloc_put(
+        &root,
+        "crates/busbar-ffi/src/lib.rs",
+        "pub mod test_alloc;\n",
+    );
+    raw_alloc_put(
+        &root,
+        "crates/busbar-ffi/src/custom.rs",
+        "pub struct Wrap;\nunsafe impl core::alloc::GlobalAlloc for Wrap {}\n",
+    );
+    raw_alloc_put(
+        &root,
+        "crates/busbar-ffi/src/wrap.rs",
+        "pub struct Zeroizing<A>(A);\n",
+    );
+    let findings = super::raw_alloc::raw_global_alloc(&root).expect("scan bad scratch tree");
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.starts_with("crates/busbar/src/main.rs:") && f.contains("Zeroizing")),
+        "expected Zeroizing finding in crates/busbar/src/main.rs: {findings:?}"
+    );
+    assert!(
+        findings.iter().any(|f| {
+            f.starts_with("crates/busbar-core/src/main.rs:") && f.contains("std::alloc::System")
+        }),
+        "expected missing MSVC System finding in crates/busbar-core/src/main.rs: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.starts_with("dist/default/src/main.rs:") && f.contains("Jemalloc")),
+        "expected non-raw Jemalloc finding in dist/default/src/main.rs: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.starts_with("crates/busbar-ffi/Cargo.toml:") && f.contains("zero-alloc")),
+        "expected banned zero-alloc feature finding: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.starts_with("dist/default/Cargo.toml:") && f.contains("zero-alloc")),
+        "expected banned dist/default busbar-ffi feature finding: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.starts_with("crates/busbar-ffi/src/lib.rs:") && f.contains("test-support")),
+        "expected ungated test_alloc finding: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.starts_with("crates/busbar-ffi/src/custom.rs:") && f.contains("GlobalAlloc")),
+        "expected impl GlobalAlloc finding: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.starts_with("crates/busbar-ffi/src/wrap.rs:") && f.contains("Zeroizing")),
+        "expected Zeroizing struct finding: {findings:?}"
+    );
+}
