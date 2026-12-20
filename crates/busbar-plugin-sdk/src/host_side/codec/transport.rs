@@ -4,8 +4,10 @@
 //! The host's half of the transport kind's records (see [`super`]): the `offer` answer, the describe items, the
 //! one-record `emit`/`event` arguments core writes, and the whole answer grammar of a session call (`decode`).
 
+use std::collections::VecDeque;
+
 use crate::fail::FaultReason;
-use crate::host_side::answer::Answer;
+use crate::host_side::answer::{Answer, Refusal, Unwalked};
 use crate::records::{Full, Rec, RecErr, Records, U32Rec, Writer, tag as generic};
 use crate::transport::{
     self as t, CLOSE_ABORT, CLOSE_GRACEFUL, DG_SECURED, E_HEAD, KeyingRec, MSG_BINARY, MSG_FIN,
@@ -212,25 +214,7 @@ fn offer_from(recs: Records<'_>, role: u32) -> Result<Offer, RecErr> {
 fn is_default_name(name: &str) -> bool {
     !name.is_empty()
         && name.bytes().all(|b| {
-            b.is_ascii_lowercase()
-                || b.is_ascii_digit()
-                || matches!(
-                    b,
-                    b'!' | b'#'
-                        | b'$'
-                        | b'%'
-                        | b'&'
-                        | b'\''
-                        | b'*'
-                        | b'+'
-                        | b'-'
-                        | b'.'
-                        | b'^'
-                        | b'_'
-                        | b'`'
-                        | b'|'
-                        | b'~'
-                )
+            b.is_ascii_lowercase() || b.is_ascii_digit() || b"!#$%&'*+-.^_`|~".contains(&b)
         })
 }
 
@@ -488,9 +472,177 @@ impl Bad {
 /// A grammar breach (count, order, length, flag bit): `RecErr::Size`, as A11's `decode_offer`.
 const GRAMMAR: Bad = Bad::Rec(RecErr::Size);
 
+/// Inline capacity of [`TransportBatch`]: up to 32 decoded items sit on the stack with zero heap
+/// allocation (matching `codec::plane::answer::HELD`); longer answers spill into `overflow`.
+pub const HELD: usize = 32;
+
+/// A validated, single-pass decoded batch of transport outputs borrowing the answer buffer.
+/// Whole-or-nothing: a batch is returned only after every record, grammar rule and `Wire` check
+/// passes. Callers can peek/coalesce adjacent items (e.g. `StreamBody` + `StreamEnd`) without
+/// copying payloads, and materialize remaining unconsumed items into owned form via
+/// [`TransportBatch::into_owned_remaining`] before an `.await` / cancellation boundary.
+pub struct TransportBatch<'o> {
+    inline: [Option<TransportOut<'o>>; HELD],
+    inline_len: usize,
+    overflow: VecDeque<TransportOut<'o>>,
+    pos: usize,
+}
+
+impl<'o> TransportBatch<'o> {
+    pub const fn empty() -> Self {
+        Self {
+            inline: [const { None }; HELD],
+            inline_len: 0,
+            overflow: VecDeque::new(),
+            pos: 0,
+        }
+    }
+
+    fn push(&mut self, item: TransportOut<'o>) {
+        if let Some(slot) = self.inline.get_mut(self.inline_len) {
+            *slot = Some(item);
+            self.inline_len += 1;
+        } else {
+            self.overflow.push_back(item);
+        }
+    }
+
+    /// Remaining unconsumed items.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.inline_len.saturating_sub(self.pos) + self.overflow.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Borrow the next unconsumed item without advancing.
+    #[must_use]
+    pub fn peek(&self) -> Option<&TransportOut<'o>> {
+        if self.pos < self.inline_len {
+            self.inline.get(self.pos).and_then(Option::as_ref)
+        } else {
+            self.overflow.front()
+        }
+    }
+
+    /// Cancellation-safe owned fallback: drain all remaining unconsumed items into `out` via `map`
+    /// so the caller can drop the borrow of the `HostOut` buffer across an `.await` or cancellation.
+    pub fn into_owned_remaining<T>(
+        &mut self,
+        mut map: impl FnMut(TransportOut<'o>) -> Option<T>,
+        out: &mut Vec<T>,
+    ) {
+        for item in self.by_ref() {
+            if let Some(owned) = map(item) {
+                out.push(owned);
+            }
+        }
+    }
+}
+
+impl Default for TransportBatch<'_> {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl<'o> Iterator for TransportBatch<'o> {
+    type Item = TransportOut<'o>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.pos < self.inline_len {
+            let idx = self.pos;
+            self.pos += 1;
+            self.inline.get_mut(idx).and_then(Option::take)
+        } else {
+            self.overflow.pop_front()
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len();
+        (len, Some(len))
+    }
+}
+
+impl ExactSizeIterator for TransportBatch<'_> {}
+impl core::iter::FusedIterator for TransportBatch<'_> {}
+
+/// Why decoding a deferred OK transport answer (`Unwalked`) failed: a generic envelope fault
+/// (which outranks transport faults, matching `Answer::parse` + `decode`) or a transport fault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecodeUnwalkedErr {
+    Envelope(FaultReason),
+    Transport(Bad),
+}
+
+impl DecodeUnwalkedErr {
+    pub fn reason(self) -> FaultReason {
+        match self {
+            DecodeUnwalkedErr::Envelope(reason) => reason,
+            DecodeUnwalkedErr::Transport(bad) => bad.reason(),
+        }
+    }
+}
+
+/// Validates and decodes an OK transport answer in ONE pass into a bounded borrowed
+/// [`TransportBatch`]. Whole-or-nothing: a bad answer returns `Err` and yields no items.
+pub fn decode_batch<'o>(
+    recs: Records<'o>,
+    call: Call<'_>,
+    wire: &mut Wire,
+) -> Result<TransportBatch<'o>, Bad> {
+    // An answer with no records has nothing to check and nothing to deliver; only `begin` (its
+    // SESSION statement), `ingest` and `timer` (their TAKEN) must speak.
+    if recs.rest().is_empty() && !matches!(call, Call::Begin) && call.input().is_none() {
+        return Ok(TransportBatch::empty());
+    }
+    let mut batch = TransportBatch::empty();
+    walk(recs, call, wire, &mut batch)?;
+    Ok(batch)
+}
+
+/// Fuses all three transport FFI answer walks (envelope check, grammar/`Wire` check, and delivery)
+/// into ONE pass over a deferred OK answer (`Unwalked`), returning a borrowed [`TransportBatch`].
+pub fn decode_unwalked_batch<'o>(
+    unwalked: Unwalked<'o>,
+    call: Call<'_>,
+    wire: &mut Wire,
+) -> Result<TransportBatch<'o>, DecodeUnwalkedErr> {
+    let mut bad = None;
+    match unwalked.walk(|recs| {
+        decode_batch(recs, call, wire).map_err(|e| {
+            bad = Some(e);
+            e.reason()
+        })
+    }) {
+        Ok(batch) => Ok(batch),
+        Err(Refusal::Envelope(reason)) => Err(DecodeUnwalkedErr::Envelope(reason)),
+        Err(Refusal::Decode(_)) => Err(DecodeUnwalkedErr::Transport(
+            bad.unwrap_or(Bad::Rec(RecErr::Size)),
+        )),
+    }
+}
+
+/// Sink-delivering wrapper over [`decode_unwalked_batch`].
+pub fn decode_unwalked(
+    unwalked: Unwalked<'_>,
+    call: Call<'_>,
+    wire: &mut Wire,
+    sink: &mut dyn FnMut(TransportOut<'_>),
+) -> Result<(), DecodeUnwalkedErr> {
+    for item in decode_unwalked_batch(unwalked, call, wire)? {
+        sink(item);
+    }
+    Ok(())
+}
+
 /// The whole answer is checked first, then handed to `sink`; a bad answer gives the sink nothing.
 /// `wire` is the session's one validator of the output rules (rules L1 to L7 and L9): every record of
-/// the answer passes through it, in order, in the checking pass. A breach leaves `wire` mid-answer,
+/// the answer passes through it, in order, in one single pass. A breach leaves `wire` mid-answer,
 /// which is right: a breach ends the session.
 pub fn decode(
     recs: Records<'_>,
@@ -498,22 +650,19 @@ pub fn decode(
     wire: &mut Wire,
     sink: &mut dyn FnMut(TransportOut<'_>),
 ) -> Result<(), Bad> {
-    // An answer with no records has nothing to check and nothing to deliver; only `begin` (its
-    // SESSION statement), `ingest` and `timer` (their TAKEN) must speak.
-    if recs.rest().is_empty() && !matches!(call, Call::Begin) && call.input().is_none() {
-        return Ok(());
+    for item in decode_batch(recs, call, wire)? {
+        sink(item);
     }
-    walk(recs, call, Some(wire), &mut |_: TransportOut<'_>| {})?;
-    walk(recs, call, None, sink)
+    Ok(())
 }
 
 /// One pass over an OK answer's records (the leading TOKEN of `begin` is already gone, §10.2). A METRIC
-/// record is passed over: `decode_metrics` reads it (§12.17). `wire` is Some in the checking pass.
-fn walk(
-    recs: Records<'_>,
+/// record is validated and passed over: `decode_metrics` reads it (§12.17).
+fn walk<'o>(
+    recs: Records<'o>,
     call: Call<'_>,
-    mut wire: Option<&mut Wire>,
-    sink: &mut dyn FnMut(TransportOut<'_>),
+    wire: &mut Wire,
+    batch: &mut TransportBatch<'o>,
 ) -> Result<(), Bad> {
     let mut seen = false;
     let mut upgraded = false;
@@ -526,9 +675,7 @@ fn walk(
     for rec in recs {
         let rec = rec?;
         if rec.tag == generic::METRIC {
-            if wire.is_some() {
-                crate::host_side::answer::decode_metric(rec.body)?;
-            }
+            crate::host_side::answer::decode_metric(rec.body)?;
             continue;
         }
         // SDK rc.2: the generic ledger rides any answer; `decode_ledger` reads it (`adapters::record_answer`).
@@ -538,9 +685,7 @@ fn walk(
         if alone || (matches!(call, Call::Begin) && !stated && rec.tag != tag::SESSION) {
             return Err(GRAMMAR);
         }
-        if let Some(wire) = wire.as_deref_mut() {
-            wire.record(rec.tag, rec.body).map_err(Bad::Wire)?;
-        }
+        wire.record(rec.tag, rec.body).map_err(Bad::Wire)?;
         let leftover_ok = core::mem::replace(&mut after_upgrade, false);
         // After UPGRADE the answer holds at most its one LEFTOVER (§12.27 step 3: the framer writes nothing).
         if upgraded && !(leftover_ok && rec.tag == tag::LEFTOVER) {
@@ -604,9 +749,7 @@ fn walk(
                 }
                 alone = true;
                 // Nothing was opened: what the dial's set said is no longer pending.
-                if let Some(wire) = wire.as_deref_mut() {
-                    wire.busy();
-                }
+                wire.busy();
                 TransportOut::StreamBusy
             }
             // The session will open no further stream; the lanes it carries go on.
@@ -745,7 +888,7 @@ fn walk(
             other => return Err(Bad::Tag(other)),
         };
         seen = true;
-        sink(out);
+        batch.push(out);
     }
     // `begin` answers with exactly one SESSION, first.
     if matches!(call, Call::Begin) && !stated {

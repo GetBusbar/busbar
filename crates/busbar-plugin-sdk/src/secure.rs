@@ -412,7 +412,7 @@ pub enum Tail {
 /// optimisation barrier that takes their address and is declared to read them, so the compiler
 /// must keep the zeros in memory even when the next step is the free. Used for every wipe: bytes
 /// the buffer keeps and reuses, and bytes about to be released.
-fn wipe(s: &mut [u8]) {
+pub(crate) fn wipe(s: &mut [u8]) {
     s.fill(0);
     zeroize::optimization_barrier(&*s);
 }

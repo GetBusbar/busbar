@@ -89,8 +89,55 @@ impl SchemaCheck {
     }
 }
 
+/// A compiled linear-time ECMA-262 pattern (the same subset and size limits [`SchemaCheck`]
+/// enforces for JSON Schema `pattern`), matching `&str` directly with zero JSON-string quoting.
+#[derive(Debug, Clone)]
+pub struct EcmaPattern(regex::Regex);
+
+impl EcmaPattern {
+    /// Compile an ECMA-262 regular expression into a linear-time matcher.
+    ///
+    /// # Errors
+    /// A pattern that exceeds the length, size, or nesting bounds, uses an unsupported construct
+    /// (such as lookaround or backreferences), or fails to compile.
+    pub fn new(pattern: &str) -> Result<Self, Error> {
+        compile::compile_pattern(pattern)
+            .map(Self)
+            .map_err(|reason| Error::refused(format_args!("invalid ECMA pattern: {reason}")))
+    }
+
+    /// Whether `text` matches this pattern (ECMA-262 unanchored search semantics).
+    #[must_use]
+    pub fn is_match(&self, text: &str) -> bool {
+        self.0.is_match(text)
+    }
+}
+
 fn compiled(document: &super::Value, mode: Mode) -> Result<SchemaCheck, Error> {
     compile::compile(document, mode)
         .map(SchemaCheck)
         .map_err(|reason| Error::refused(format_args!("invalid JSON Schema: {reason}")))
+}
+
+#[cfg(test)]
+mod ecma_pattern_tests {
+    use super::EcmaPattern;
+
+    #[test]
+    fn matches_str_directly_without_json_quoting_and_refuses_backtracking_constructs() {
+        let pat = EcmaPattern::new(r#"^"[\w\\]+"$"#).expect("valid ECMA pattern");
+        assert!(pat.is_match(r#""abc\123""#));
+        assert!(!pat.is_match("abc"));
+
+        let dot = EcmaPattern::new("^.$").expect("dot");
+        assert!(dot.is_match("a"));
+        assert!(!dot.is_match("\u{2028}"));
+
+        assert!(EcmaPattern::new("(?=a)a").is_err(), "lookaround refused");
+        assert!(EcmaPattern::new(r"(a)\1").is_err(), "backref refused");
+        assert!(
+            EcmaPattern::new(&"a".repeat(5000)).is_err(),
+            "oversized pattern refused"
+        );
+    }
 }

@@ -13,16 +13,13 @@
 //! `with_capacity`, `reserve`, `set_len` or `MaybeUninit` (C-ZEROIZE-FRESH).
 
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use crate::ffi::host::OutLease;
 use crossbeam_queue::ArrayQueue;
 
-use crate::records::{
-    Full, Nested, Pod, RawWrite, Writer, put_fact_in, put_fact_text_in, put_metric_in,
-    put_nested_in, put_pair_in, put_parts, put_prefixed_nested_in,
-};
+use crate::records::{Full, RawWrite, Writer};
 
 /// The four class sizes (§10.1): 4 KiB, 64 KiB, 1 MiB, 16 MiB. One definition: busbar-ffi's, whose `grow` grows to
 /// them (HOT-3 B).
@@ -33,10 +30,9 @@ fn class_of(cap: usize) -> Option<usize> {
     CLASSES.iter().position(|&size| size == cap)
 }
 
-/// Zeroes `bytes` with stores the optimiser cannot drop before a free (the block may be released next).
+/// Zeroes `bytes` using the shared safe block wipe (`fill(0)` + `zeroize::optimization_barrier`).
 fn wipe(bytes: &mut [u8]) {
-    bytes.fill(0);
-    core::hint::black_box(&*bytes);
+    crate::secure::wipe(bytes);
 }
 
 /// Host-owned, 8-aligned. `max_out` from describe, clamped. Tracks a high-water mark of bytes written since the
@@ -303,58 +299,7 @@ impl RawWrite for HostOut {
 /// record opened, filled and back-patched in this buffer (`put_nested_in`, `put_metric_in`), with no scratch
 /// allocation on the §8.8 encoder path. A nested write that runs out of room is truncated, which zeroes it.
 impl Writer for HostOut {
-    fn put_records(&mut self, records: &crate::records::Reply) -> Result<(), Full> {
-        crate::records::put_records_in(self, records)
-    }
-    fn put_parts(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Full> {
-        put_parts(self, tag, parts)
-    }
-    fn put_pod_nested<T: Pod>(
-        &mut self,
-        tag: u16,
-        prefix: &T,
-        fill: impl FnOnce(&mut Nested<'_>) -> Result<(), Full>,
-    ) -> Result<(), Full> {
-        put_prefixed_nested_in(self, tag, prefix.as_bytes(), fill)
-    }
-    fn put(&mut self, tag: u16, body: &[u8]) -> Result<(), Full> {
-        put_parts(self, tag, &[body])
-    }
-    fn put_u32s(
-        &mut self,
-        tag: u16,
-        fill: impl FnOnce(&mut crate::records::U32s<'_>) -> Result<(), Full>,
-    ) -> Result<(), Full> {
-        crate::records::put_u32s_in(self, tag, fill)
-    }
-    fn put_pod<T: Pod>(&mut self, tag: u16, v: &T) -> Result<(), Full> {
-        put_parts(self, tag, &[v.as_bytes()])
-    }
-    fn put_pod_tail<T: Pod>(&mut self, tag: u16, v: &T, tail: &[u8]) -> Result<(), Full> {
-        put_parts(self, tag, &[v.as_bytes(), tail])
-    }
-    fn put_text(&mut self, tag: u16, s: &str) -> Result<(), Full> {
-        put_parts(self, tag, &[s.as_bytes()])
-    }
-    fn put_pair(&mut self, tag: u16, name: &str, value: &[u8]) -> Result<(), Full> {
-        put_pair_in(self, tag, name, value)
-    }
-    fn put_fact(&mut self, key: u32, value: u64) -> Result<(), Full> {
-        put_fact_in(self, key, value)
-    }
-    fn put_fact_text(&mut self, key: u32, value: &str) -> Result<(), Full> {
-        put_fact_text_in(self, key, value)
-    }
-    fn put_metric(&mut self, id: u32, op: u32, value: f64, labels: &[&str]) -> Result<(), Full> {
-        put_metric_in(self, id, op, value, labels)
-    }
-    fn put_nested(
-        &mut self,
-        tag: u16,
-        f: impl FnOnce(&mut Nested<'_>) -> Result<(), Full>,
-    ) -> Result<(), Full> {
-        put_nested_in(self, tag, f)
-    }
+    crate::records::raw_writer_methods!(self => self);
 }
 
 impl Drop for HostOut {
@@ -365,13 +310,16 @@ impl Drop for HostOut {
     }
 }
 
+/// Global byte cap across all shared free queues (`BufQueues`): 8 MiB. Blocks above 1 MiB
+/// (including 16 MiB class-3 blocks) are never retained in the shared queues.
+pub const SHARED_RETENTION_CAP: usize = 8 << 20;
+
 /// BufQueues sizing. `inflight` = the number of concurrently live async chains the queues keep allocation-free
 /// (default 1,024; boot sets it ≥ the connector's request concurrency limit).
 /// Each live chain holds at most 4 buffers (§10.1 ChainBufs; round 9: 2 until its first NEED), almost always class 0.
-/// Queue capacities: class 0 (4 KiB) = 4 × inflight; class 1 (64 KiB) = inflight / 4; class 2 (1 MiB) = 16;
-/// class 3 (16 MiB) = 2. Retained bytes are therefore bounded: at the default 16 MiB + 16 MiB + 16 MiB + 32 MiB
-/// = 80 MiB worst case, and only what was actually used (buffers are allocated lazily, on a miss); plus at most
-/// 1,344 KiB a thread in its magazines (`LOCAL_CAP`), trimmed when unused.
+/// Queue capacities: class 0 (4 KiB) = min(4 × inflight, 512); class 1 (64 KiB) = clamp(inflight / 4, 1, 64);
+/// class 2 (1 MiB) = 4; class 3 (16 MiB) is never retained. Total shared retention across all classes is hard-capped
+/// at [`SHARED_RETENTION_CAP`] (8 MiB), plus at most 1,344 KiB a thread in its magazines (`LOCAL_CAP`), trimmed when unused.
 #[derive(Clone, Copy, Debug)]
 pub struct BufQueueCaps {
     pub inflight: u32,
@@ -383,19 +331,20 @@ impl Default for BufQueueCaps {
 }
 
 /// The process-wide buffer queues: one bounded lock-free MPMC queue (`crossbeam_queue::ArrayQueue<OutBuf>`,
-/// AGREED 209: a crate, not ours) per size class, capacities from BufQueueCaps. acquire = a block of the class
-/// that fits (a miss allocates, zeroed over the whole capacity, round 23: warm-up, or more than `inflight` chains
-/// live; counted in [`BufQueues::misses`]);
+/// AGREED 209: a crate, not ours) per retained size class (4 KiB, 64 KiB, 1 MiB), bounded both per class and
+/// by total retained bytes ([`SHARED_RETENTION_CAP`]). acquire = a block of the class that fits (a miss
+/// allocates, zeroed over the whole capacity, round 23; counted in [`BufQueues::misses`]);
 /// release = zero the prefix, then back to the buffer's current class, or free the buffer when that queue
-/// is full (counted in [`BufQueues::drops`]). Buffers carry no thread affinity, so a chain that starts on
-/// worker A and ends on worker B returns its buffers to B. BUFQ-REST: each thread keeps a magazine of every
-/// class but the 16 MiB one in front of the global queues ([`Local`]; at most [`LOCAL_CAP`] blocks a class,
-/// 1,344 KiB a thread), already zeroed by the release, and moves blocks to and from the shared queues one
-/// [`BATCH`] at a time, so a crossing that starts and ends on one worker does no CAS on a shared line in steady
-/// state; every [`TRIM_EVERY`] takes and releases a thread frees what it held unused, and one idle block of
-/// the shared queue with it, so the store shrinks after a load goes away. Buffers above 16 MiB are never queued.
+/// is full or the byte cap is reached (counted in [`BufQueues::drops`]). 16 MiB blocks and larger are never queued.
+/// Buffers carry no thread affinity, so a chain that starts on worker A and ends on worker B returns its buffers to B.
+/// BUFQ-REST: each thread keeps a magazine of classes 0..=2 in front of the global queues ([`Local`]; at most
+/// [`LOCAL_CAP`] blocks a class, 1,344 KiB a thread), already zeroed by the release, and moves blocks to and from
+/// the shared queues one [`BATCH`] at a time; every [`TRIM_EVERY`] takes and releases a thread frees what it held
+/// unused, and one idle block of the shared queue with it, so the store shrinks after a load goes away.
 pub struct BufQueues {
-    queues: [ArrayQueue<OutBuf>; 4],
+    queues: [ArrayQueue<OutBuf>; 3],
+    retained_bytes: AtomicUsize,
+    max_retained_bytes: usize,
     misses: AtomicU64,
     drops: AtomicU64,
 }
@@ -446,14 +395,19 @@ impl BufQueues {
         let inflight = usize::try_from(caps.inflight).unwrap_or(usize::MAX).max(1);
         BufQueues {
             queues: [
-                ArrayQueue::new(inflight.saturating_mul(4)),
-                ArrayQueue::new((inflight / 4).max(1)),
-                ArrayQueue::new(16),
-                ArrayQueue::new(2),
+                ArrayQueue::new(inflight.saturating_mul(4).min(512)),
+                ArrayQueue::new((inflight / 4).clamp(1, 64)),
+                ArrayQueue::new(4),
             ],
+            retained_bytes: AtomicUsize::new(0),
+            max_retained_bytes: SHARED_RETENTION_CAP,
             misses: AtomicU64::new(0),
             drops: AtomicU64::new(0),
         }
+    }
+    /// Total bytes currently retained in the shared free queues (bounded by [`SHARED_RETENTION_CAP`]).
+    pub fn retained_bytes(&self) -> usize {
+        self.retained_bytes.load(Ordering::Relaxed)
     }
     pub fn global() -> &'static BufQueues {
         GLOBAL.get_or_init(|| {
@@ -568,19 +522,35 @@ impl BufQueues {
     fn pop_shared(&self, class: usize) -> Option<OutBuf> {
         #[cfg(test)]
         tests::count_shared(true);
-        self.queues.get(class).and_then(ArrayQueue::pop)
+        let buf = self.queues.get(class).and_then(ArrayQueue::pop)?;
+        self.retained_bytes.fetch_sub(buf.cap(), Ordering::Relaxed);
+        Some(buf)
     }
 
-    /// One push to the shared queue of the block's class (a CAS on a line every core shares); a full queue, or
-    /// a block of no class, frees it.
+    /// One push to the shared queue of the block's class (a CAS on a line every core shares); a full queue,
+    /// exceeding [`SHARED_RETENTION_CAP`], or an unretained block size (16 MiB and above) frees it.
     fn push_shared(&self, buf: OutBuf) {
-        let pushed = match class_of(buf.cap()).and_then(|class| self.queues.get(class)) {
-            Some(queue) => {
+        let cap = buf.cap();
+        let pushed = match class_of(cap).and_then(|class| self.queues.get(class)) {
+            Some(queue)
+                if self
+                    .retained_bytes
+                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                        cur.checked_add(cap)
+                            .filter(|&next| next <= self.max_retained_bytes)
+                    })
+                    .is_ok() =>
+            {
                 #[cfg(test)]
                 tests::count_shared(false);
-                queue.push(buf).is_ok()
+                if queue.push(buf).is_ok() {
+                    true
+                } else {
+                    self.retained_bytes.fetch_sub(cap, Ordering::Relaxed);
+                    false
+                }
             }
-            None => false,
+            _ => false,
         };
         if !pushed {
             self.drops.fetch_add(1, Ordering::Relaxed);
@@ -1466,6 +1436,43 @@ mod tests {
         assert!(!bufs.results.bytes().is_empty(), "on_need is idempotent");
         let empty = ChainBufs::default();
         assert!(!empty.req.is_held() && !empty.out[0].is_held());
+    }
+
+    #[test]
+    fn sixteen_mib_blocks_are_never_retained_and_shared_retention_is_byte_bounded() {
+        let pool = pool(1024);
+        let mut big = pool.acquire(64 << 20);
+        big.put_bytes(&vec![0x11u8; CLASSES[2] + 1])
+            .expect("grows to 16 MiB");
+        assert_eq!(big.capacity(), CLASSES[3]);
+        drop(big);
+        assert_eq!(
+            pool.retained_bytes(),
+            CLASSES[0],
+            "only the outgrown class-0 block is retained; 16 MiB blocks are never retained"
+        );
+        assert_eq!(pool.drops(), 1);
+
+        // Fill across class 2 (4 MiB), class 1 (4 MiB), and class 0 (2 MiB): total stays <= 8 MiB.
+        let mut held = Vec::new();
+        for _ in 0..6 {
+            held.push(pool.take(CLASSES[2], 64 << 20));
+        }
+        for _ in 0..80 {
+            held.push(pool.take(CLASSES[1], 64 << 20));
+        }
+        for _ in 0..600 {
+            held.push(pool.take(CLASSES[0], 64 << 20));
+        }
+        for buf in held {
+            pool.release(buf);
+        }
+        assert!(
+            pool.retained_bytes() <= SHARED_RETENTION_CAP,
+            "retained {} > cap {}",
+            pool.retained_bytes(),
+            SHARED_RETENTION_CAP
+        );
     }
 
     #[test]

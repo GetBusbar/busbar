@@ -156,6 +156,28 @@ pub(super) struct Compiled {
     pub(super) root: usize,
 }
 
+/// Compile one standalone ECMA-262 pattern under the same length, translated-size, DFA-size and
+/// nesting limits [`SchemaCheck`] enforces.
+pub(super) fn compile_pattern(source: &str) -> Result<Regex, &'static str> {
+    if source.len() > MAX_PATTERN_BYTES {
+        return Err("a pattern is too long");
+    }
+    let translated = ecma::translate(source)?;
+    if translated.len() > MAX_PATTERN_TEXT {
+        return Err("the patterns are too long together");
+    }
+    build_regex(&translated)
+}
+
+fn build_regex(translated: &str) -> Result<Regex, &'static str> {
+    regex::RegexBuilder::new(translated)
+        .size_limit(REGEX_SIZE_LIMIT)
+        .dfa_size_limit(REGEX_SIZE_LIMIT)
+        .nest_limit(REGEX_NEST_LIMIT)
+        .build()
+        .map_err(|_| "a pattern does not compile")
+}
+
 /// Compile `document` under `mode`. The refusal is a fixed reason (never schema text).
 pub(super) fn compile(document: &Value, mode: Mode) -> Result<Compiled, &'static str> {
     let mut compiler = Compiler {
@@ -256,15 +278,9 @@ impl<'d> Compiler<'d> {
         if self.pattern_text > MAX_PATTERN_TEXT {
             return Err("the patterns are too long together");
         }
-        let regex = regex::RegexBuilder::new(&translated)
-            .size_limit(REGEX_SIZE_LIMIT)
-            .dfa_size_limit(REGEX_SIZE_LIMIT)
-            .nest_limit(REGEX_NEST_LIMIT)
-            .build()
-            .map_err(|_| "a pattern does not compile")?;
         Ok(Pattern {
             source: source.to_owned(),
-            regex,
+            regex: build_regex(&translated)?,
         })
     }
 
