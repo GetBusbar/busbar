@@ -488,6 +488,12 @@ pub struct TransportBatch<'o> {
     pos: usize,
 }
 
+impl core::fmt::Debug for TransportBatch<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "TransportBatch {{ remaining: {} }}", self.len())
+    }
+}
+
 impl<'o> TransportBatch<'o> {
     pub const fn empty() -> Self {
         Self {

@@ -112,7 +112,6 @@ impl_one! {
     fn return_body_buf(mut buf: Vec<u8>) { if BODY_POOL.try_with(|c| c.borrow_mut().give(std::mem::take(&mut buf))).is_err() { clear_wiped(&mut buf); } }
     fn take_read_buf() -> WipedVec { WipedVec(READ_POOL.try_with(|c| c.borrow_mut().pop()).ok().flatten().unwrap_or_else(|| vec![0u8; UPSTREAM_READ])) }
     fn return_read_buf(mut buf: Vec<u8>, hwm: usize) { let end = hwm.min(buf.len()); wipe_bytes(&mut buf[..end]); if buf.len() == UPSTREAM_READ && buf.capacity() == UPSTREAM_READ { let _ = READ_POOL.try_with(|c| { let mut p = c.borrow_mut(); if p.len() < READ_POOL_MAX_BUFS { p.push(buf); } }); } }
-    fn wipe_req(r: &mut Request) { clear_wiped(&mut r.head); clear_wiped(&mut r.body); }
     fn shift_wiped(out: &mut Vec<u8>, off: usize) { if off >= out.len() { clear_wiped(out); } else if off > 0 { let rest = out.len() - off; out.copy_within(off.., 0); wipe_bytes(&mut out[rest..]); out.truncate(rest); } }
     fn release_worker_idle() { let _ = WORKER_LEASE.try_with(|c| c.borrow_mut().flush()); let _ = BODY_POOL.try_with(|c| c.borrow_mut().clear()); let _ = READ_POOL.try_with(|c| c.borrow_mut().clear()); }
     #[derive(Debug)] struct PeerBucket { bytes: AtomicUsize, conns: AtomicUsize }
@@ -210,8 +209,8 @@ impl_one! {
     impl Drop for WipedVec { fn drop(&mut self) { wipe_bytes(&mut self.0); } }
     impl From<Request> for WipedRequest { fn from(r: Request) -> Self { Self(r) } }
     impl std::ops::Deref for WipedRequest { type Target = Request; fn deref(&self) -> &Request { &self.0 } }
-    impl Drop for WipedRequest { fn drop(&mut self) { wipe_bytes(&mut self.0.head); wipe_bytes(&mut self.0.body); } }
-    impl Drop for Inbox { fn drop(&mut self) { for mut o in self.open.drain(..) { wipe_req(&mut o.req.0); } self.drain_done(); if let Some(mut s) = self.spare.take() { wipe_req(&mut s.0); } if let Some(PeerCounter::Bucket(b)) = self.peer_counter.take() { b.conns.fetch_sub(1, Ordering::AcqRel); } } }
+    impl WipedRequest { fn clear(&mut self) { clear_wiped(&mut self.0.head); if self.0.body.capacity() != 0 { return_body_buf(std::mem::take(&mut self.0.body)); } } }
+    impl Drop for WipedRequest { fn drop(&mut self) { self.clear(); } }
 }
 
 /// Where the engine writes one request's answer: the request's stream of the accepted connection.
@@ -829,20 +828,35 @@ struct OpenReq {
     received: usize,
 }
 
+// Only the connection owns a fallback slot. BodyCharge clones account for bytes alone.
+#[derive(Default)]
+struct InboxAccounting {
+    held: Rc<Cell<usize>>,
+    peer_counter: Option<PeerCounter>,
+}
+
+impl Drop for InboxAccounting {
+    fn drop(&mut self) {
+        self.held.set(0);
+        if let Some(PeerCounter::Bucket(b)) = &self.peer_counter {
+            b.conns.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
 /// The requests of one connection: those being read, and those read to their end, in order.
 /// Keeps one spare `Request` to recycle `head` and `body` allocations across keep-alive requests.
 #[derive(Default)]
 struct Inbox {
     open: Vec<OpenReq>,
     open_body_bytes: usize,
-    held_body_bytes: Rc<Cell<usize>>,
     done: VecDeque<WipedRequest>,
     resets: Vec<u64>,
     credits: Vec<(u64, u64)>,
     peer: Option<std::net::IpAddr>,
-    peer_counter: Option<PeerCounter>,
     peer_cert: Option<Arc<[u8]>>,
     spare: Option<WipedRequest>,
+    accounting: InboxAccounting,
     max_body: usize,
     budget: Option<&'static BodyBudget>,
     budget_reserve: usize,
@@ -879,11 +893,12 @@ impl Inbox {
 
     impl_one! {
         fn clear_head_due(&mut self, head_due: &mut Option<tokio::time::Instant>) { if std::mem::take(&mut self.saw_head) { *head_due = None; } }
-        fn release_held(&self, len: usize) { self.held_body_bytes.set(self.held_body_bytes.get().saturating_sub(len)); }
-        fn drain_done(&mut self) { for mut r in self.done.drain(..) { wipe_req(&mut r.0); } self.held_body_bytes.set(0); }
+        fn release_held(&self, len: usize) { self.accounting.held.set(self.accounting.held.get().saturating_sub(len)); }
+        fn drain_done(&mut self) { self.done.clear(); self.accounting.held.set(0); }
         fn take(&mut self, event: Event<'_>) { let mut now = None; self.take_inner(event, &mut now); }
+        #[cfg(test)]
         fn take_at(&mut self, event: Event<'_>, now: Instant) { let mut t = Some(now); self.take_inner(event, &mut t); }
-        fn recycle(&mut self, request: impl Into<WipedRequest>) { let mut r = request.into(); r.0.budget_charge.release(); return_body_buf(std::mem::take(&mut r.0.body)); clear_wiped(&mut r.0.head); if self.spare.is_none() && r.0.head.capacity() <= 8 * 1024 { (r.0.over, r.0.budget_exhausted) = (false, false); self.spare = Some(r); } }
+        fn recycle(&mut self, request: impl Into<WipedRequest>) { let mut r = request.into(); r.0.budget_charge.release(); r.clear(); if self.spare.is_none() && r.0.head.capacity() <= 8 * 1024 { (r.0.over, r.0.budget_exhausted) = (false, false); self.spare = Some(r); } }
     }
 
     fn next_body_deadline(&self, read_timeout: Duration) -> Option<tokio::time::Instant> {
@@ -951,24 +966,23 @@ impl Inbox {
                     }
                     self.open[at].received = self.open[at].received.saturating_add(bytes.len());
                     if !self.body_floor_ok(&self.open[at], t) {
-                        let mut dropped = self.open.swap_remove(at);
+                        let dropped = self.open.swap_remove(at);
                         self.open_body_bytes = self
                             .open_body_bytes
                             .saturating_sub(dropped.req.0.body.len());
-                        wipe_req(&mut dropped.req.0);
                         self.body_timed_out = true;
                         return;
                     }
                     if self.open[at].req.0.budget_exhausted {
                         return;
                     }
-                    if !bytes.is_empty() && self.peer_counter.is_none() {
-                        self.peer_counter = self.peer.map(peer_counter);
+                    if !bytes.is_empty() && self.accounting.peer_counter.is_none() {
+                        self.accounting.peer_counter = self.peer.map(peer_counter);
                     }
                     let open = &mut self.open[at];
                     let total_body = self
                         .open_body_bytes
-                        .saturating_add(self.held_body_bytes.get());
+                        .saturating_add(self.accounting.held.get());
                     let budget = self.budget.unwrap_or(&GLOBAL_BODY_BUDGET);
                     let over = open.req.0.over
                         || open.req.0.body.len().saturating_add(bytes.len()) > cap
@@ -978,7 +992,7 @@ impl Inbox {
                             budget,
                             self.budget_reserve,
                             bytes.len(),
-                            self.peer_counter.as_ref(),
+                            self.accounting.peer_counter.as_ref(),
                         )
                     {
                         if open.req.0.body.capacity() == 0
@@ -1007,27 +1021,26 @@ impl Inbox {
                     let open = self.open.swap_remove(at);
                     let len = open.req.0.body.len();
                     self.open_body_bytes = self.open_body_bytes.saturating_sub(len);
-                    self.held_body_bytes
-                        .set(self.held_body_bytes.get().saturating_add(len));
+                    self.accounting
+                        .held
+                        .set(self.accounting.held.get().saturating_add(len));
                     self.done.push_back(open.req);
                 }
             }
             Event::Reset(stream) => {
-                self.open.retain_mut(|r| {
+                self.open.retain(|r| {
                     if r.req.0.stream == stream {
                         self.open_body_bytes =
                             self.open_body_bytes.saturating_sub(r.req.0.body.len());
-                        wipe_req(&mut r.req.0);
                         false
                     } else {
                         true
                     }
                 });
-                let held = &self.held_body_bytes;
-                self.done.retain_mut(|r| {
+                let held = &self.accounting.held;
+                self.done.retain(|r| {
                     if r.0.stream == stream {
                         held.set(held.get().saturating_sub(r.0.body.len()));
-                        wipe_req(&mut r.0);
                         false
                     } else {
                         true
@@ -1193,9 +1206,9 @@ impl<S> Answer<'_, S> {
     }
 }
 
-/// Stamps security response headers onto `parts[0]` when `pieces` includes `E_HEAD`, calling `f` with the slice.
 impl_one! {
     fn call_stamped<T>(parts: &[&[u8]], stamped: &[u8], f: impl FnOnce(&[&[u8]]) -> T) -> T { if parts.len() <= 4 { let mut adj: [&[u8]; 4] = [&[]; 4]; adj[0] = stamped; adj[1..parts.len()].copy_from_slice(&parts[1..]); f(&adj[..parts.len()]) } else { let mut adj = Vec::with_capacity(parts.len()); adj.push(stamped); adj.extend_from_slice(&parts[1..]); f(&adj) } }
+    /// Stamps security response headers onto `parts[0]` when `pieces` includes `E_HEAD`, calling `f` with the slice.
     fn with_stamped_head<T>(security: &PreparedSecurity, tls: bool, pieces: u32, parts: &[&[u8]], f: impl FnOnce(&[&[u8]]) -> T) -> T {
         let Some(&head) = (pieces & t::E_HEAD != 0).then(|| parts.first()).flatten() else { return f(parts); };
         let (add_hsts, add_nosniff) = stamp_flags(head, tls && security.hsts_rec.is_some(), security.nosniff);
@@ -1846,13 +1859,11 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             let mut st = shared.borrow_mut();
             let tasks = active_tasks.borrow();
             for stream in inbox.resets.drain(..) {
-                inbox.done.retain_mut(|req| {
+                inbox.done.retain(|req| {
                     let drop_it = req.0.stream == stream;
                     if drop_it {
-                        let held = inbox.held_body_bytes.get().saturating_sub(req.0.body.len());
-                        inbox.held_body_bytes.set(held);
-                        clear_wiped(&mut req.0.head);
-                        clear_wiped(&mut req.0.body);
+                        let held = inbox.accounting.held.get().saturating_sub(req.0.body.len());
+                        inbox.accounting.held.set(held);
                     }
                     !drop_it
                 });
@@ -1877,7 +1888,7 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             return;
         }
         while active_tasks.borrow().len() < H2_MAX_CONCURRENT {
-            let Some(mut request) = inbox.done.pop_front() else {
+            let Some(request) = inbox.done.pop_front() else {
                 break;
             };
             let stream = request.0.stream;
@@ -1887,7 +1898,7 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
                 Rc::clone(&done_notify),
                 Arc::clone(&exchange),
                 Rc::clone(&shared),
-                Rc::clone(&inbox.held_body_bytes),
+                Rc::clone(&inbox.accounting.held),
             );
             let mut answer = H2Answer {
                 shared: Rc::clone(&shared),
@@ -1907,8 +1918,6 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             drop(tokio::task::spawn_local(async move {
                 let _g = guard;
                 ex.serve(&request.0, &mut answer).await;
-                clear_wiped(&mut request.0.head);
-                return_body_buf(std::mem::take(&mut request.0.body));
                 drop(request);
                 let _ = answer.flush().await;
             }));
