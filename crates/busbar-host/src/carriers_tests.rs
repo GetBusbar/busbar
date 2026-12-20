@@ -848,3 +848,331 @@ fn peer_fallback_bucket_enforces_exact_64mib_cap() {
     counter.release(4096);
     assert_eq!(slot.bytes.load(Ordering::Acquire), 0);
 }
+
+#[test]
+fn body_pool_reuses_wiped_buffers_bounds_retention_and_clears_on_worker_idle() {
+    let budget: &'static BodyBudget = Box::leak(Box::new(BodyBudget::new(BODY_BUDGET_BYTES)));
+    std::thread::spawn(move || {
+        let (active, drained) = (Rc::new(Cell::new(1usize)), Rc::new(Notify::new()));
+        let guard = ConnGuard { active, drained };
+        let mut inbox = Inbox {
+            budget: Some(budget),
+            budget_reserve: BODY_BUDGET_ADMIN_RESERVE,
+            ..Inbox::default()
+        };
+        let payload = vec![0x5Au8; 4096];
+        inbox.take(Event::Head {
+            stream: 1,
+            end: false,
+            head: Records::new(&[]),
+        });
+        inbox.take(Event::Body {
+            stream: 1,
+            flags: 0,
+            bytes: &payload,
+        });
+        inbox.take(Event::End(1));
+        let req1 = inbox.done.pop_front().expect("req1");
+        let ptr1 = req1.body.as_ptr().addr();
+        let cap1 = req1.body.capacity();
+        inbox.release_held(req1.body.len());
+        inbox.recycle(req1);
+
+        assert_eq!(
+            inbox.spare.as_ref().map_or(0, |r| r.body.capacity()),
+            0,
+            "idle spare Request retains zero body capacity"
+        );
+        let (pooled_count, pooled_bytes) = BODY_POOL.with(|c| {
+            let p = c.borrow();
+            (p.bufs.len(), p.bytes)
+        });
+        assert_eq!(pooled_count, 1);
+        assert_eq!(pooled_bytes, cap1);
+
+        // Next request on this worker reuses the wiped pooled allocation.
+        inbox.take(Event::Head {
+            stream: 2,
+            end: false,
+            head: Records::new(&[]),
+        });
+        inbox.take(Event::Body {
+            stream: 2,
+            flags: 0,
+            bytes: &payload,
+        });
+        inbox.take(Event::End(2));
+        let req2 = inbox.done.pop_front().expect("req2");
+        assert_eq!(
+            req2.body.as_ptr().addr(),
+            ptr1,
+            "worker body pool must reuse wiped buffer without reallocating"
+        );
+        inbox.release_held(req2.body.len());
+        inbox.recycle(req2);
+
+        // Oversized (> 16 KiB) body buffer is wiped and dropped rather than retained in the pool.
+        let big = vec![0xA5u8; BODY_POOL_BUF_MAX * 2];
+        return_body_buf(big);
+        assert_eq!(
+            BODY_POOL.with(|c| c.borrow().bufs.len()),
+            1,
+            "oversized body buffer must not be pooled"
+        );
+
+        // Worker going idle (last active connection closing) drains pool capacity to 0.
+        drop(guard);
+        let (idle_count, idle_bytes) = BODY_POOL.with(|c| {
+            let p = c.borrow();
+            (p.bufs.len(), p.bytes)
+        });
+        assert_eq!((idle_count, idle_bytes), (0, 0));
+    })
+    .join()
+    .expect("body pool test thread");
+}
+
+#[test]
+fn read_pool_trims_oversized_upstream_buffers_and_wipes_used_prefix() {
+    std::thread::spawn(|| {
+        let oversized = vec![0x77u8; 64 * 1024];
+        return_read_buf(oversized, 64 * 1024);
+        assert_eq!(
+            READ_POOL.with(|c| c.borrow().len()),
+            0,
+            "oversized 64 KiB upstream read buffer must be dropped, not pooled"
+        );
+
+        let mut std_buf = take_read_buf();
+        assert_eq!(std_buf.len(), UPSTREAM_READ);
+        std_buf[..128].fill(0xFE);
+        let addr = std_buf.as_ptr().addr();
+        return_read_buf(std::mem::take(&mut std_buf.0), 128);
+        assert_eq!(READ_POOL.with(|c| c.borrow().len()), 1);
+
+        let reused = take_read_buf();
+        assert_eq!(reused.as_ptr().addr(), addr, "reuses 8 KiB read buffer");
+        assert!(
+            reused.iter().all(|&b| b == 0),
+            "used prefix must be wiped before reuse"
+        );
+    })
+    .join()
+    .expect("read pool test thread");
+}
+
+#[test]
+fn upstream_cache_bounds_cap_and_empty_buckets_skips_put_probe_and_amortizes_sweep() {
+    struct Probe {
+        alive: bool,
+        checks: Arc<AtomicUsize>,
+    }
+    fn probe_live(p: &mut Probe) -> bool {
+        p.checks.fetch_add(1, Ordering::AcqRel);
+        p.alive
+    }
+
+    assert_eq!(CACHE_MAX, 1024);
+    assert_eq!(CACHE_EMPTY_MAX, 32);
+
+    let checks = Arc::new(AtomicUsize::new(0));
+    let mut cache = UpstreamCache::new(probe_live);
+    let key = (1, "api.test", 443, 0, crate::egress::Reach::Public);
+
+    // put() never invokes live/wire_open probe.
+    cache.put(
+        key,
+        Probe {
+            alive: true,
+            checks: Arc::clone(&checks),
+        },
+    );
+    assert_eq!(
+        checks.load(Ordering::Acquire),
+        0,
+        "put() must not run wire_open liveness probe"
+    );
+
+    // take() runs checkout liveness and retains the empty bucket.
+    assert!(cache.take(key).is_some());
+    assert_eq!(cache.total, 0);
+    assert_eq!(cache.empty_buckets, 1);
+    assert_eq!(cache.buckets.len(), 1);
+
+    // Rapid repeated put/take within < 1s amortizes sweep (no extra sweep probes).
+    let before = checks.load(Ordering::Acquire);
+    for _ in 0..8 {
+        cache.put(
+            key,
+            Probe {
+                alive: true,
+                checks: Arc::clone(&checks),
+            },
+        );
+        assert!(cache.take(key).is_some());
+    }
+    assert_eq!(
+        checks.load(Ordering::Acquire) - before,
+        8,
+        "only checkout liveness (1/take) runs within 1s sweep window"
+    );
+
+    // Empty buckets are bounded to CACHE_EMPTY_MAX across many distinct hosts.
+    for i in 0..(CACHE_EMPTY_MAX * 2) {
+        let host = format!("host-{i}.test");
+        let k = (1, host.as_str(), 443, 0, crate::egress::Reach::Public);
+        cache.put(
+            k,
+            Probe {
+                alive: true,
+                checks: Arc::clone(&checks),
+            },
+        );
+        assert!(cache.take(k).is_some());
+    }
+    assert!(
+        cache.empty_buckets <= CACHE_EMPTY_MAX,
+        "empty_buckets={} exceeded CACHE_EMPTY_MAX",
+        cache.empty_buckets
+    );
+
+    // Filling past CACHE_MAX evicts oldest non-empty socket cleanly even with empty buckets present.
+    for _ in 0..(CACHE_MAX + 5) {
+        cache.put(
+            key,
+            Probe {
+                alive: true,
+                checks: Arc::clone(&checks),
+            },
+        );
+    }
+    assert_eq!(cache.total, CACHE_MAX);
+}
+
+#[test]
+fn prepared_security_stamps_preserving_tls_hsts_precedence_and_large_head_fallback() {
+    use busbar_plugin_sdk::records::Writer as _;
+
+    let policy = SecurityHeaders {
+        hsts: Some(Arc::from("max-age=31536000; includeSubDomains")),
+        nosniff: true,
+    };
+    let prepared = PreparedSecurity::new(&policy);
+    let mut head = Reply::new();
+    head.put_pod(g::H_STATUS, &U32Rec { value: 200, _r: 0 })
+        .expect("status");
+
+    let extract = |raw: &[u8]| -> Vec<(String, Vec<u8>)> {
+        Records::new(raw)
+            .flatten()
+            .filter_map(|r| {
+                (r.tag == g::PAIR)
+                    .then(|| r.pair().ok().map(|(k, v)| (k.to_owned(), v.to_vec())))
+                    .flatten()
+            })
+            .collect()
+    };
+
+    // Cleartext: nosniff only, no HSTS.
+    with_stamped_head(
+        &prepared,
+        false,
+        t::E_HEAD | t::E_BODY | t::E_END,
+        &[head.as_bytes(), b"ok", &[]],
+        |parts| {
+            assert_eq!(parts.len(), 3);
+            assert_eq!(parts[1], b"ok");
+            assert_eq!(
+                extract(parts[0]),
+                vec![("x-content-type-options".to_owned(), b"nosniff".to_vec())]
+            );
+        },
+    );
+
+    // TLS: HSTS then nosniff, and re-stamping preserves existing header precedence.
+    let tls_stamped = with_stamped_head(&prepared, true, t::E_HEAD, &[head.as_bytes()], |parts| {
+        parts[0].to_vec()
+    });
+    assert_eq!(
+        extract(&tls_stamped),
+        vec![
+            (
+                "strict-transport-security".to_owned(),
+                b"max-age=31536000; includeSubDomains".to_vec()
+            ),
+            ("x-content-type-options".to_owned(), b"nosniff".to_vec()),
+        ]
+    );
+    with_stamped_head(&prepared, true, t::E_HEAD, &[&tls_stamped], |parts| {
+        assert_eq!(
+            parts[0].as_ptr(),
+            tls_stamped.as_ptr(),
+            "already-present headers must not be duplicated or copied"
+        );
+    });
+
+    // Large head (> 1024 B) exercises heap fallback cleanly.
+    let mut big = Reply::new();
+    big.put_pod(g::H_STATUS, &U32Rec { value: 200, _r: 0 })
+        .and_then(|()| big.put_pair(g::PAIR, "x-pad", &[b'p'; 1200]))
+        .expect("large head");
+    with_stamped_head(&prepared, true, t::E_HEAD, &[big.as_bytes()], |parts| {
+        let pairs = extract(parts[0]);
+        assert_eq!(pairs.len(), 3);
+        assert_eq!(pairs[1].0, "strict-transport-security");
+        assert_eq!(pairs[2].0, "x-content-type-options");
+    });
+}
+
+#[test]
+fn try_write_now_fast_path_preserves_pending_flush_under_timeout() {
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    struct PendingFlushOnce {
+        written: Vec<u8>,
+        flushes: usize,
+    }
+
+    impl AsyncWrite for PendingFlushOnce {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            self.written.extend_from_slice(buf);
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            self.flushes += 1;
+            if self.flushes == 1 {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    crate::rt::current_thread().expect("rt").block_on(async {
+        let mut sink = PendingFlushOnce {
+            written: Vec::new(),
+            flushes: 0,
+        };
+        let mut out = b"hello".to_vec();
+        write_batch(&mut sink, &mut out, Duration::from_secs(1))
+            .await
+            .expect("write_batch completes pending flush");
+        assert!(out.is_empty());
+        assert_eq!(sink.written, b"hello");
+        assert_eq!(
+            sink.flushes, 2,
+            "pending flush in try_write_now must complete via write_pending"
+        );
+    });
+}
