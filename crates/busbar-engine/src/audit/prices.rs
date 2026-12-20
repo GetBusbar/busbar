@@ -70,6 +70,10 @@ impl_one! {
     pub(super) fn parse_key(text: &str) -> Option<[u8; 20]> { unhex(text) }
 }
 
+impl Entry {
+    impl_one! { pub(super) fn flat_fee(&self) -> Option<u128> { Stored::parse(&self.sheet).and_then(|s| u128::try_from(s.fee).ok()) } }
+}
+
 fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
     let mut out = [0; N];
     if text.len() != 2 * N {
@@ -236,6 +240,9 @@ pub(super) fn stored_sheet(resolved: &[u8]) -> Option<Vec<u8>> {
     let doc = json::parse_value(resolved).ok()?;
     let mut stored = Stored::default();
     for (term, sheet) in doc.as_object()?.iter() {
+        if sheet.get("invalid_fees").and_then(json::Value::as_bool) == Some(true) {
+            return None;
+        }
         let mut lanes = Lanes::new();
         for (lane, units) in sheet
             .get("rate_card")
@@ -249,16 +256,19 @@ pub(super) fn stored_sheet(resolved: &[u8]) -> Option<Vec<u8>> {
                 .map(|(u, r)| Some((u.to_owned(), u128::from(r.as_u64()?))));
             lanes.insert(lane.to_owned(), rates.collect::<Option<_>>()?);
         }
-        let fee = |name: &str| {
-            sheet
-                .get("fees")
-                .and_then(|f| f.get(name))
-                .and_then(json::Value::as_i64)
-                .unwrap_or(0)
+        let has_fees = sheet.get("fees").is_some_and(|f| !f.is_null());
+        let fees = if let Some(f) = sheet.get("fees").filter(|f| !f.is_null()) {
+            let obj = f.as_object()?;
+            let fee = |name: &str| match obj.get(&name) {
+                None => Some(0i64),
+                Some(v) => v.as_i64().filter(|&n| n >= 0),
+            };
+            (fee("per_request")?, fee("per_session")?)
+        } else {
+            (0, 0)
         };
-        let fees = (fee("per_request"), fee("per_session"));
         let sheet = (!lanes.is_empty()).then_some(lanes);
-        let fees = (fees != (0, 0)).then_some(fees);
+        let fees = (fees != (0, 0) || (sheet.is_none() && has_fees)).then_some(fees);
         if sheet.is_some() || fees.is_some() {
             stored
                 .planes
@@ -269,7 +279,7 @@ pub(super) fn stored_sheet(resolved: &[u8]) -> Option<Vec<u8>> {
 }
 
 impl_one! {
-    fn decode_cards(stored: &[u8]) -> Option<BTreeMap<String, RateCard>> { let parsed = Stored::parse(stored)?; let mut cards = BTreeMap::new(); for (plane, (lanes, fees)) in parsed.planes { let lanes = lanes.unwrap_or_default().into_iter().map(|(l, u)| (l, u.into_iter().collect())).collect(); let (fee, session_fee) = fees.unwrap_or((0, 0)); cards.insert(plane, RateCard { lanes, fee_minor: u128::try_from(fee).ok()?, session_fee_minor: u128::try_from(session_fee).ok()? }); } Some(cards) }
+    fn decode_cards(stored: &[u8]) -> Option<BTreeMap<String, RateCard>> { let parsed = Stored::parse(stored)?; let mut cards = BTreeMap::new(); for (plane, (lanes, fees)) in parsed.planes { let lanes = lanes.unwrap_or_default().into_iter().map(|(l, u)| (l, u.into_iter().collect())).collect(); let (fee, session_fee) = fees.unwrap_or((0, 0)); cards.insert(plane, RateCard { lanes, fee_minor: u128::try_from(fee).ok()?, session_fee_minor: u128::try_from(session_fee).ok()?, invalid_fees: false }); } Some(cards) }
     #[cfg(test)]
     pub(super) fn sheet_of(stored: &[u8], plane: &str) -> Option<RateCard> { decode_cards(stored)?.remove(plane) }
 }
@@ -349,7 +359,8 @@ impl Book {
         fn reindex(&mut self) { self.by_id.clear(); self.amend_spans.clear(); for (i, e) in self.entries.iter().enumerate() { self.by_id.insert(e.id.clone(), i); } let mut evs: Vec<(u64, bool, usize)> = Vec::new(); for (i, e) in self.entries.iter().enumerate() { if !e.voided && e.amend() && e.until.is_none_or(|u| e.from < u) { evs.push((e.from, true, i)); if let Some(u) = e.until { evs.push((u, false, i)); } } } if evs.is_empty() { return; } evs.sort_unstable_by_key(|&(t, _, _)| t); let (mut active, mut heap, mut prev_t, mut prev_w, mut k) = (vec![false; self.entries.len()], BinaryHeap::new(), 0u64, None::<usize>, 0usize); while k < evs.len() { let t = evs[k].0; if let Some(w) = prev_w.filter(|_| t > prev_t) { if self.amend_spans.last().is_some_and(|l| l.1 == Some(prev_t) && l.2 == w) { if let Some(l) = self.amend_spans.last_mut() { l.1 = Some(t); } } else { self.amend_spans.push((prev_t, Some(t), w)); } } while k < evs.len() && evs[k].0 == t { let (_, on, ai) = evs[k]; active[ai] = on; if on { heap.push(ai); } k += 1; } while heap.peek().is_some_and(|&top| !active[top]) { heap.pop(); } prev_w = heap.peek().copied(); prev_t = t; } if let Some(w) = prev_w { if self.amend_spans.last().is_some_and(|l| l.1 == Some(prev_t) && l.2 == w) { if let Some(l) = self.amend_spans.last_mut() { l.1 = None; } } else { self.amend_spans.push((prev_t, None, w)); } } }
         pub(super) fn load(rows: &[(Vec<u8>, Vec<u8>)]) -> Result<Self, String> { let corrupt = || "corrupt rate-card history row".to_owned(); let (mut e_rows, mut s_rows, mut v_rows) = (Vec::new(), HashMap::<[u8; 20], &[u8]>::new(), Vec::new()); for (at, value) in rows { match at.first() { Some(&b'E') => { let key: [u8; 20] = at.get(1..).and_then(|k| k.try_into().ok()).ok_or_else(corrupt)?; e_rows.push((key, value.as_slice())); } Some(&b'S') => { let key: [u8; 20] = at.get(1..).and_then(|k| k.try_into().ok()).ok_or_else(corrupt)?; s_rows.insert(key, value.as_slice()); } Some(&b'V') => { let key: [u8; 20] = at.get(1..21).and_then(|k| k.try_into().ok()).ok_or_else(corrupt)?; v_rows.push((key, value.as_slice())); } _ => {} } } let mut book = Self::default(); let mut seen_e = std::collections::HashSet::with_capacity(e_rows.len()); for (key, value) in e_rows { let status = s_rows.get(&key).copied().ok_or_else(corrupt)?; seen_e.insert(key); if let Some(entry) = Entry::read(key, value, status)? { book.entries.push(entry); } } for (key, status) in s_rows { if !seen_e.contains(&key) { let state = json::parse_value(status).map_err(|_| corrupt())?; if state.get("phase").and_then(json::Value::as_str) == Some("active") { return Err(corrupt()); } } } book.entries.sort_by_key(|e| e.key); if let Some(winner) = book.entries.iter().position(Entry::opening) { book.entries.iter_mut().skip(winner + 1).filter(|e| e.opening()).for_each(|e| e.voided = true); } let key_idx: HashMap<[u8; 20], usize> = book.entries.iter().enumerate().map(|(i, e)| (e.key, i)).collect(); for (key, value) in v_rows { let rec = json::parse_value(value).map_err(|_| corrupt())?; let voided = rec.get("voided").and_then(json::Value::as_str).and_then(unhex::<20>); if voided != Some(key) { return Err(corrupt()); } let idx = *key_idx.get(&key).ok_or_else(corrupt)?; book.entries[idx].voided = true; } book.reindex(); Ok(book) }
         pub(super) fn has_version(&self, version: &str) -> bool { version.strip_prefix(VERSION_PREFIX).is_some_and(|w| self.by_id.contains_key(w)) }
-        pub(super) fn resolve_ref(&self, version: &str, wall: u64, plane: &str) -> Option<(Option<&RateCard>, [u8; 20])> { let wanted = version.strip_prefix(VERSION_PREFIX)?; let orig_i = *self.by_id.get(wanted)?; let original = self.entries.get(orig_i)?; let pos = self.amend_spans.partition_point(|&(from, _, _)| from <= wall); let chosen = pos.checked_sub(1).and_then(|k| self.amend_spans.get(k)).filter(|&&(_, until, ai)| until.is_none_or(|u| wall < u) && ai > orig_i).and_then(|&(_, _, ai)| self.entries.get(ai)).unwrap_or(original); Some((chosen.rate_sheet(plane), chosen.key)) }
+        pub(super) fn resolve_entry(&self, version: &str, wall: u64) -> Option<&Entry> { let wanted = version.strip_prefix(VERSION_PREFIX)?; let orig_i = *self.by_id.get(wanted)?; let original = self.entries.get(orig_i)?; let pos = self.amend_spans.partition_point(|&(from, _, _)| from <= wall); let chosen = pos.checked_sub(1).and_then(|k| self.amend_spans.get(k)).filter(|&&(_, until, ai)| until.is_none_or(|u| wall < u) && ai > orig_i).and_then(|&(_, _, ai)| self.entries.get(ai)).unwrap_or(original); Some(chosen) }
+        pub(super) fn resolve_ref(&self, version: &str, wall: u64, plane: &str) -> Option<(Option<&RateCard>, [u8; 20])> { self.resolve_entry(version, wall).map(|chosen| (chosen.rate_sheet(plane), chosen.key)) }
         pub(super) fn at_boundary(&self, as_of: [u8; 20]) -> Option<Self> { self.entries.iter().any(|e| e.key == as_of).then(|| { let mut b = Self { entries: self.entries.iter().filter(|e| e.key <= as_of).cloned().collect(), by_id: HashMap::new(), amend_spans: Vec::new(), generation: self.generation }; b.reindex(); b }) }
         fn head(&self) -> Option<[u8; 20]> { self.entries.last().map(|entry| entry.key) }
         fn sole(&self, from: u64, until: u64) -> Option<&Entry> { let base = self.at(from)?; let reaches = base.until.is_none_or(|end| until <= end); let outranked = self.entries.iter().any(|e| e.key > base.key && !e.voided && e.covers_any(from, until)); (reaches && !outranked).then_some(base) }

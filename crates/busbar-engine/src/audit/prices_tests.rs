@@ -76,6 +76,7 @@ fn the_stored_rate_card_is_rc1s_and_prices_back() {
             )],
             fee_minor: 1,
             session_fee_minor: 0,
+            invalid_fees: false,
         })
     );
     assert_eq!(sheet_of(&stored, "a2a"), None);

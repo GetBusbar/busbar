@@ -903,10 +903,8 @@ impl Node {
         /// An apply or reload: units sealed from now on are priced on the rate cards `settled` states for the planes in
         /// force (call after [`Node::swap`]); the sealed units and the counters are kept.
         pub fn remeter(&self, settled: &busbar_config::Settled) { self.apply_pricing(settled, "config"); }
-        fn apply_pricing(&self, settled: &busbar_config::Settled, who: &str) { let (cards, sums, attributes, things) = self.pricing(settled); self.ledger.recard(cards, sums, attributes); self.ledger.declare(things); self.ledger.set_expected(self.expected_units(settled)); let member_sets = self.servings.load().iter().flat_map(|s| s.snapshot.sets.iter().map(|set| (set.name.clone(), set.members.iter().filter_map(|&idx| s.snapshot.members.get(idx).map(|m| m.name.clone())).collect()))).collect(); self.ledger.set_member_sets(member_sets); self.ledger.rated(&self.resolved(settled), who); }
-        fn expected_units(&self, settled: &busbar_config::Settled) -> Vec<(String, u64)> { let mut out = Vec::new(); for serving in self.servings.load().iter() { out.extend(settled.expected_units(&serving.snapshot.term)); } out }
-        /// The rate cards `settled` resolves for the opened planes' root terms (C's canonical bytes).
-        fn resolved(&self, settled: &busbar_config::Settled) -> Vec<u8> { let servings = self.servings.load(); let terms: Vec<&str> = servings.iter().map(|serving| serving.snapshot.term.as_str()).collect(); settled.rate_card_bytes(&terms) }
+        fn apply_pricing(&self, settled: &busbar_config::Settled, who: &str) { let ((cards, sums, attributes, things), resolved) = self.pricing(settled); let expected = self.expected_units(settled); let set_members = self.servings.load().iter().flat_map(|s| { let inst = crate::audit::instance_of(&s.snapshot.term).to_owned(); s.snapshot.sets.iter().map(move |set| (inst.clone(), set.name.clone(), set.members.iter().filter_map(|&idx| s.snapshot.members.get(idx).map(|m| m.name.clone())).collect())) }).collect(); self.ledger.apply_pricing_snapshot(crate::audit::PricingUpdate { cards, sums, attributes, things, expected, set_members }, &resolved, who); }
+        fn expected_units(&self, settled: &busbar_config::Settled) -> Vec<(String, String, u64)> { let mut out = Vec::new(); for serving in self.servings.load().iter() { let inst = crate::audit::instance_of(&serving.snapshot.term); for (cls, n) in settled.expected_units(&serving.snapshot.term) { out.push((inst.to_owned(), cls, n)); } } out }
         /// The key table.
         pub fn keys(&self) -> &Keys { &self.keys }
         pub(crate) fn keys_arc(&self) -> Arc<Keys> { Arc::clone(&self.keys) }
@@ -1054,18 +1052,16 @@ impl Node {
         }));
     }
 
-    /// Each opened plane's rate card in `settled`, and the sums it declared (`D_LEDGER_SUM`), by its instance.
-    fn pricing(&self, settled: &busbar_config::Settled) -> Pricing {
+    /// Each opened plane's rate card in `settled`, and the sums it declared (`D_LEDGER_SUM`), by its instance,
+    /// together with the canonical bytes of those exact resolved cards for rate history.
+    fn pricing(&self, settled: &busbar_config::Settled) -> (Pricing, Vec<u8>) {
         use busbar_plugin_sdk::plane::{tag as pt, KeyDeclRec, FK_CORE_NAMED, FK_CORE_SERVED};
         let (mut cards, mut sums, mut attributes) = (Vec::new(), Vec::new(), Vec::new());
-        let mut things = Vec::new();
+        let (mut things, mut by_term) = (Vec::new(), Vec::new());
         for serving in self.servings.load().iter() {
             let term = serving.snapshot.term.as_str();
             let instance = crate::audit::instance_of(term);
-            cards.push((
-                instance.to_owned(),
-                settled.rate_card(term, serving.snapshot.legacy),
-            ));
+            let mut plane_things = Vec::new();
             for rec in serving.plane.describe().flatten() {
                 match rec.tag {
                     pt::D_FACT_KEY => {
@@ -1079,10 +1075,11 @@ impl Node {
                             }
                         }
                     }
-                    g::D_LEDGER => things.push((
-                        instance.to_owned(),
-                        String::from_utf8_lossy(rec.body).into_owned(),
-                    )),
+                    g::D_LEDGER => {
+                        let cls = String::from_utf8_lossy(rec.body).into_owned();
+                        plane_things.push(cls.clone());
+                        things.push((instance.to_owned(), cls));
+                    }
                     g::D_LEDGER_SUM => {
                         if let Ok(sum) = busbar_plugin_sdk::unit_sum::read(rec.body, &|_| true) {
                             sums.push(crate::audit::UnitSum {
@@ -1095,8 +1092,18 @@ impl Node {
                     _ => {}
                 }
             }
+            if settled.has_pricing(term, serving.snapshot.legacy) {
+                let decl_refs: Vec<&str> = plane_things.iter().map(String::as_str).collect();
+                let sheet =
+                    settled.rate_card_with_declared(term, serving.snapshot.legacy, &decl_refs);
+                by_term.push((term.to_owned(), sheet.clone()));
+                cards.push((instance.to_owned(), sheet));
+            }
         }
-        (cards, sums, attributes, things)
+        let refs: Vec<(&str, &busbar_config::RateCard)> =
+            by_term.iter().map(|(t, c)| (t.as_str(), c)).collect();
+        let resolved = busbar_config::Settled::serialize_rate_cards(&refs);
+        ((cards, sums, attributes, things), resolved)
     }
 
     /// The admin verb (ROUTE_ADMIN) a linked plane states for `method` on `path` (below the admin mount and below the

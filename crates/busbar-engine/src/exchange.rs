@@ -604,16 +604,9 @@ async fn exchange<'m, R: Respond>(
         return deny(serving, &req, &request.body, client);
     }
     if is_line && hold_slot.is_none() && meter.group.is_some() {
-        match meter.ledger.admit_with_slots(
-            meter.group,
-            client.unit.named.as_deref(),
-            route.money,
-            client.extra_plane_slots.1 + client.extra_plane_slots.2,
-        ) {
-            Ok(mut hold) => {
-                client.extra_plane_slots.1 += hold.take_plane_reserved();
-                *hold_slot = Some(hold);
-            }
+        let rc = route.charges.as_deref();
+        match admit_line_early(meter.ledger, (meter.group, route.money, rc), client) {
+            Ok(hold) => *hold_slot = Some(hold),
             Err(over) => return refuse_limit(serving, &req, &request.body, client, &over),
         }
     }
@@ -705,6 +698,19 @@ async fn exchange<'m, R: Respond>(
             .await?
         };
     }
+    if asks.detach.is_some() && hold_slot.is_none() && meter.group.is_some() {
+        let rc = route.charges.as_deref();
+        match admit_line_early(meter.ledger, (meter.group, route.money, rc), client) {
+            Ok(hold) => *hold_slot = Some(hold),
+            Err(over) => {
+                client.writes.clear();
+                asks.sess.signals.clear();
+                client.clear_pending_response();
+                refuse_exhausted((plane, &mut session, &mut buf, client), &over);
+                return Ok(());
+            }
+        }
+    }
     drain!();
     if let Some((rv_ex, offer)) = asks.rv_accept.take() {
         let admitted_member = asks.member.clone();
@@ -741,23 +747,15 @@ async fn exchange<'m, R: Respond>(
             }
             return deny(serving, &req, &request.body, client);
         }
-        if hold_slot.is_none() {
-            match meter.ledger.admit_with_slots(
-                meter.group,
-                client.unit.named.as_deref(),
-                route.money,
-                client.extra_plane_slots.1 + client.extra_plane_slots.2,
-            ) {
-                Ok(mut hold) => {
-                    client.extra_plane_slots.1 += hold.take_plane_reserved();
-                    *hold_slot = Some(hold);
-                }
-                Err(over) => {
-                    refuse_exhausted((plane, &mut session, &mut buf, client), &over);
-                    drop(session);
-                    return Ok(());
-                }
-            }
+        if let Err(over) = admit_rv(
+            (serving, meter.ledger, hold_slot),
+            (meter.group, route.money, route.charges.as_deref()),
+            client,
+            admitted_member.as_deref(),
+        ) {
+            refuse_exhausted((plane, &mut session, &mut buf, client), &over);
+            drop(session);
+            return Ok(());
         }
         #[cfg(not(feature = "dtls"))]
         {
@@ -853,7 +851,7 @@ async fn exchange<'m, R: Respond>(
                     admitted_member,
                     wake_at: asks.sess.wake_at.take(),
                     forward_pending: asks.forward,
-                    forward_member: asks.member.take(),
+                    forward_member: asks.forward.then(|| asks.member.take()).flatten(),
                     finish: asks.sess.finish,
                     standing: client
                         .standing
@@ -1219,33 +1217,50 @@ async fn drain_asks<'m, R: Respond>(
                             }) && grants.permits(term, &s.name)
                         });
                     let admitted = if !granted {
-                        Err("caller is not granted access to channel member".to_owned())
-                    } else if hold_slot.is_none() {
-                        meter
-                            .ledger
-                            .admit_with_slots(
-                                meter.group,
-                                client.unit.named.as_deref(),
-                                route.money,
-                                client.extra_plane_slots.1 + client.extra_plane_slots.2,
-                            )
-                            .map(|mut h| {
-                                client.extra_plane_slots.1 += h.take_plane_reserved();
-                                *hold_slot = Some(h);
-                            })
-                            .map_err(|over| over.text)
+                        Err((
+                            403,
+                            refused::R_DENIED,
+                            "caller is not granted access to channel member".to_owned(),
+                        ))
                     } else {
-                        Ok(())
+                        let scope = (
+                            meter.group,
+                            Some(client.unit.instance.as_str()),
+                            client.unit.named.as_deref(),
+                        );
+                        admit_or_top_up(
+                            (meter.ledger, hold_slot),
+                            scope,
+                            Some(&[m.name.as_str()]),
+                            Some(client.unit.arrived_ms),
+                            (route.money, route.charges.as_deref()),
+                            &mut client.extra_plane_slots,
+                        )
+                        .map_err(|over| {
+                            let (st, code, _) = over_refusal(&over);
+                            (st, code, over.text)
+                        })
                     };
                     match admitted {
-                        Ok(()) => attach_channel(serving, m, &[], client.subject, &ch).await,
+                        Ok(prev) => attach_channel(serving, m, &[], client.subject, &ch)
+                            .await
+                            .map(|att| (att, m))
+                            .map_err(|why| {
+                                restore_hold_floor(hold_slot, prev);
+                                (502, refused::R_NO_ROUTE, why)
+                            }),
                         Err(why) => Err(why),
                     }
                 }
-                None => Err("channel target member not found".to_owned()),
+                None => Err((
+                    502,
+                    refused::R_NO_ROUTE,
+                    "channel target member not found".to_owned(),
+                )),
             };
             match attached {
-                Ok(att) => {
+                Ok((att, m)) => {
+                    lock_hold_floor(hold_slot, &mut client.unit, (&m.name, &m.provider));
                     let bytes = att.attach_bytes()?;
                     let ex = att.exchange();
                     session_chans.push(att);
@@ -1253,8 +1268,8 @@ async fn drain_asks<'m, R: Respond>(
                         Plane::piece_on(session, buf, p::FROM_CORE, ex, p::P_CHANNEL, &bytes)?;
                     absorb(plane, Call::Piece(p::FROM_CORE), &answer, asks, client)?;
                 }
-                Err(why) => {
-                    let refusal = refusal_of((502, refused::R_NO_ROUTE, &why, None))?;
+                Err((status, code, why)) => {
+                    let refusal = refusal_of((status, code, &why, None))?;
                     let answer = Plane::piece_on(
                         session,
                         buf,
@@ -1376,9 +1391,7 @@ async fn run_forward<'m, R: Respond>(
             return Ok(true);
         }
         Some((name, walk)) => {
-            if let Walk::Set(_) = walk {
-                client.unit.named = Some(name.to_owned());
-            }
+            let next_named = matches!(walk, Walk::Set(_)).then_some(name);
             let mut refused_key = false;
             if let Walk::Set(Set {
                 caller: Some(caller),
@@ -1403,38 +1416,27 @@ async fn run_forward<'m, R: Respond>(
                     }
                 }
             }
-            let admitted = if refused_key {
-                None
-            } else if let Some(hold) = hold_slot.as_mut() {
-                if let Some(set) = client.unit.named.as_deref() {
-                    match hold.admit_member_set(meter.group, set, route.money) {
-                        Ok(()) => Some(Ok(None)),
-                        Err(over) => {
-                            if let Some(mut h) = hold_slot.take() {
-                                h.refund();
-                            }
-                            Some(Err(over))
-                        }
-                    }
-                } else {
-                    Some(Ok(None))
-                }
-            } else {
-                Some(
-                    meter
-                        .ledger
-                        .admit_with_slots(
-                            meter.group,
-                            client.unit.named.as_deref(),
-                            route.money,
-                            client.extra_plane_slots.1 + client.extra_plane_slots.2,
-                        )
-                        .map(Some),
-                )
-            };
+            let walk_candidates = walk_candidate_names(serving, walk, &asks.needs);
+            let arrived_ms = Some(client.unit.arrived_ms);
+            let inst = client.unit.instance.as_str();
+            let scope = (
+                meter.group,
+                Some(inst),
+                next_named.or(client.unit.named.as_deref()),
+            );
+            let defer = matches!(walk, Walk::Set(_));
+            let admitted = (!refused_key).then(|| {
+                let cands = walk_candidates.as_deref();
+                let opts = (arrived_ms, route.money, is_billed(client), defer);
+                let ch = route.charges.as_deref();
+                admit_walk_step(meter.ledger, hold_slot, scope, (cands, ch), opts, client)
+            });
             match admitted {
                 None => {}
                 Some(Ok(hold)) => {
+                    if let Some(set_name) = next_named {
+                        client.unit.named = Some(set_name.to_owned());
+                    }
                     if let Some(mut hold) = hold {
                         client.extra_plane_slots.1 += hold.take_plane_reserved();
                         *hold_slot = Some(hold);
@@ -1458,11 +1460,13 @@ async fn run_forward<'m, R: Respond>(
                         project_facts: &asks.project_facts,
                         project_fields: &asks.project_fields,
                         child_ctx: child_ctx.as_ref(),
+                        group: meter.group,
+                        money: route.money,
                     };
                     walk_members(
                         serving,
                         session,
-                        (walk, asks.sight, meter.ledger),
+                        (walk, asks.sight, meter.ledger, hold_slot),
                         initial_needs,
                         walk_in,
                         buf,
@@ -1470,7 +1474,9 @@ async fn run_forward<'m, R: Respond>(
                     )
                     .await?;
                 }
-                Some(Err(over)) => refuse_exhausted((plane, session, buf, client), &over),
+                Some(Err(over)) => {
+                    refuse_exhausted((plane, session, buf, client), &over);
+                }
             }
         }
     }
@@ -2136,6 +2142,7 @@ fn over_refusal(over: &crate::audit::Refused) -> (u16, u32, &'static str) {
     match over.metric {
         _ if over.stalled => (503, failed::F_UNAVAILABLE, "durability_unavailable"),
         _ if over.disabled => (403, refused::R_DENIED, "denied"),
+        _ if over.unpriced => (409, refused::R_CONFLICT, "unpriced_class"),
         busbar_config::Metric::Budget if over.unit_budget => (402, refused::R_BUDGET, "budget"),
         busbar_config::Metric::Budget => (429, refused::R_BUDGET, "budget"),
         _ => (429, refused::R_RATE_LIMITED, "rate_limited"),
@@ -2233,6 +2240,8 @@ struct WalkInput<'a> {
     project_facts: &'a [(u32, crate::hooks::ProjectFact)],
     project_fields: &'a [(String, String)],
     child_ctx: Option<&'a crate::hooks::ChildContext<'a>>,
+    group: Option<&'a str>,
+    money: bool,
 }
 
 /// Attempt metadata carried into `attempt` / `exchanges`.
@@ -2245,12 +2254,33 @@ struct AttemptMeta<'a> {
     req_body: &'a [u8],
 }
 
+impl_one! {
+    fn usable_set_members<'a>(serving: &'a Serving, set: &Set, needs: &[(String, u64)]) -> Vec<&'a str> { set.members.iter().copied().enumerate().filter(|&(pos, idx)| serving.lane_usable(idx) && !needs.iter().any(|(key, min)| set.capacities.get(pos).map_or(&[][..], Vec::as_slice).iter().find(|(k, _)| k == key).is_none_or(|(_, have)| *have < *min))).filter_map(|(_, idx)| serving.snapshot.members.get(idx).map(|m| m.name.as_str())).collect() }
+    fn walk_candidate_names<'a>(serving: &'a Serving, walk: Walk<'_>, needs: &[(String, u64)]) -> Option<Vec<&'a str>> { match walk { Walk::Member(idx) => serving.snapshot.members.get(idx).map(|m| vec![m.name.as_str()]), Walk::Set(set) => { let u = usable_set_members(serving, set, needs); if !u.is_empty() { Some(u) } else { set.fallback.as_deref().and_then(|fb| serving.snapshot.sets.iter().find(|s| s.name == fb)).map(|fb| usable_set_members(serving, fb, needs)).filter(|v| !v.is_empty()) } } } }
+    fn resolve_rv_candidates<'a>(serving: &'a Serving, target: Option<&'a str>) -> (Option<String>, Option<Vec<&'a str>>) { let Some(t) = target else { return (None, None); }; if let Some(set) = serving.snapshot.sets.iter().find(|s| s.name == t) { let m: Vec<&str> = set.members.first().copied().and_then(|idx| serving.snapshot.members.get(idx).map(|m| m.name.as_str())).into_iter().collect(); (Some(set.name.clone()), Some(m)) } else { (None, Some(vec![t])) } }
+    fn admit_or_top_up<'l>((ledger, hold_slot): (&'l Ledger, &mut Option<crate::audit::Hold<'l>>), scope: (Option<&str>, Option<&str>, Option<&str>), cands: Option<&[&str]>, arrived_ms: Option<u64>, (money, charges): (bool, Option<&[String]>), extra_slots: &mut ExtraPlaneSlots<'_>) -> Result<Option<u128>, crate::audit::Refused> { if let Some(hold) = hold_slot.as_mut() { cands.map_or(Ok(Some(0)), |c| hold.top_up_candidates(scope, c, arrived_ms, money).map(Some)) } else { ledger.admit_for_route(scope, cands, arrived_ms, (money, false), charges, extra_slots.1 + extra_slots.2).map(|mut h| { extra_slots.1 += h.take_plane_reserved(); *hold_slot = Some(h); None }) } }
+    fn admit_rv<'l, R: Respond>((serving, ledger, hold_slot): (&Serving, &'l Ledger, &mut Option<crate::audit::Hold<'l>>), (group, money, charges): (Option<&str>, bool, Option<&[String]>), client: &mut ToClient<'_, R>, target: Option<&str>) -> Result<(), crate::audit::Refused> { let (rv_set, rv_cands) = resolve_rv_candidates(serving, target); let eff = client.unit.named.as_deref().or(rv_set.as_deref()); let scope = (group, Some(client.unit.instance.as_str()), eff); let res = if let Some(hold) = hold_slot.as_mut() { if client.unit.named.is_none() && rv_set.is_some() { hold.admit_scoped_and_reprice(scope, rv_cands.as_deref(), Some(client.unit.arrived_ms), (money, false)) } else { rv_cands.as_deref().map_or(Ok(()), |c| hold.reprice_for_candidates(scope, c, Some(client.unit.arrived_ms), money)) } } else { ledger.admit_for_route(scope, rv_cands.as_deref(), Some(client.unit.arrived_ms), (money, false), charges, client.extra_plane_slots.1 + client.extra_plane_slots.2).map(|mut h| { client.extra_plane_slots.1 += h.take_plane_reserved(); *hold_slot = Some(h); }) }; if res.is_ok() { if let Some(set_name) = rv_set { client.unit.named = Some(set_name); } } res }
+    fn lock_hold_floor(h: &mut Option<crate::audit::Hold<'_>>, unit: &mut crate::audit::Unit, (m, p): (&str, &str)) { unit.attempts = unit.attempts.max(1); if unit.member.is_none() { unit.member = Some(m.to_owned()); unit.provider = Some(p.to_owned()); }; if let Some(h) = h.as_mut() { h.lock_floor(); } }
+    fn restore_hold_floor(h: &mut Option<crate::audit::Hold<'_>>, to: Option<u128>) { match to { Some(floor) => { if let Some(h) = h.as_mut() { h.restore_floor(floor); } } None => { if let Some(mut h) = h.take() { h.refund(); } } } }
+    fn admit_line_early<'l, R: Respond>(ledger: &'l Ledger, (group, money, charges): (Option<&str>, bool, Option<&[String]>), client: &mut ToClient<'_, R>) -> Result<crate::audit::Hold<'l>, crate::audit::Refused> { let scope = (group, Some(client.unit.instance.as_str()), client.unit.named.as_deref()); let mut h = admit_new_walk(ledger, scope, (None, charges), Some(client.unit.arrived_ms), (money, true), &client.extra_plane_slots)?; client.extra_plane_slots.1 += h.take_plane_reserved(); Ok(h) }
+    fn is_billed<R: Respond>(c: &ToClient<'_, R>) -> bool { c.began || c.unit.member.is_some() || c.unit.attempts > 0 }
+    fn admit_walk_step<'l, R: Respond>(ledger: &'l Ledger, hold_slot: &mut Option<crate::audit::Hold<'l>>, scope: (Option<&str>, Option<&str>, Option<&str>), (cands, charges): (Option<&[&str]>, Option<&[String]>), (arrived_ms, money, dispatched, defer): (Option<u64>, bool, bool, bool), client: &ToClient<'_, R>) -> Result<Option<crate::audit::Hold<'l>>, crate::audit::Refused> { if hold_slot.is_some() { admit_existing_walk(hold_slot, scope, cands, (arrived_ms, money, dispatched, defer)).map(|()| None) } else { admit_new_walk(ledger, scope, (cands, charges), arrived_ms, (money, defer), &client.extra_plane_slots).map(Some) } }
+    fn admit_existing_walk(hold_slot: &mut Option<crate::audit::Hold<'_>>, scope: (Option<&str>, Option<&str>, Option<&str>), cands: Option<&[&str]>, (arrived_ms, money, dispatched, defer): (Option<u64>, bool, bool, bool)) -> Result<(), crate::audit::Refused> { let Some(hold) = hold_slot.as_mut() else { return Ok(()); }; let locked = hold.is_locked(); let res = hold.admit_scoped_and_reprice(scope, cands, arrived_ms, (money, defer)); if res.is_err() && !locked && !dispatched { if let Some(mut h) = hold_slot.take() { h.refund(); } } res }
+    fn admit_new_walk<'l>(ledger: &'l Ledger, scope: (Option<&str>, Option<&str>, Option<&str>), (cands, charges): (Option<&[&str]>, Option<&[String]>), arrived_ms: Option<u64>, opts: (bool, bool), extra: &ExtraPlaneSlots<'_>) -> Result<crate::audit::Hold<'l>, crate::audit::Refused> { ledger.admit_for_route(scope, cands, arrived_ms, opts, charges, extra.1 + extra.2) }
+    fn reprice_step(hold_slot: &mut Option<crate::audit::Hold<'_>>, group: Option<&str>, unit: &crate::audit::Unit, (member, money, billed): (&str, bool, bool)) -> Result<(), crate::audit::Refused> { let Some(h) = hold_slot.as_mut() else { return Ok(()); }; let locked = h.is_locked(); let res = h.reprice_for_candidates((group, Some(unit.instance.as_str()), unit.named.as_deref()), &[member], Some(unit.arrived_ms), money); if res.is_err() && !locked && !billed { if let Some(mut h) = hold_slot.take() { h.refund(); } } res }
+}
+
 /// The members of `walk` in turn (a set's from its next turn), each within its lifetime budget, until one serves;
 /// when none may, or none did, the plane is told the walk is exhausted.
 async fn walk_members<R: Respond>(
     serving: &Serving,
     session: &mut SessionHandle,
-    (start_walk, sight, ledger): (Walk<'_>, bool, &Ledger),
+    (start_walk, sight, ledger, hold_slot): (
+        Walk<'_>,
+        bool,
+        &Ledger,
+        &mut Option<crate::audit::Hold<'_>>,
+    ),
     initial_needs: Vec<(String, u64)>,
     input: WalkInput<'_>,
     buf: &mut HostOut,
@@ -2264,6 +2294,8 @@ async fn walk_members<R: Respond>(
         project_facts,
         project_fields,
         child_ctx,
+        group,
+        money,
     } = input;
     let plane = &serving.plane;
     let mut last = (
@@ -2459,6 +2491,12 @@ async fn walk_members<R: Respond>(
             let Some(budget_guard) = serving.reserve_budget(at) else {
                 continue;
             };
+            let step_args = (member.name.as_str(), money, is_billed(client));
+            if let Err(over) = reprice_step(hold_slot, group, &client.unit, step_args) {
+                drop(budget_guard);
+                refuse_exhausted((plane, session, buf, client), &over);
+                return Ok(());
+            }
             any_eligible = true;
             n += 1;
             let attempt_no = u32::try_from(n).unwrap_or(u32::MAX);
@@ -3165,6 +3203,7 @@ async fn exchanges<R: Respond>(
                     break;
                 }
                 if client_upgraded {
+                    ch_ctx.defer_wake = true;
                     if client.ended {
                         up.close(t::CR_NORMAL).await;
                         break;
@@ -3233,6 +3272,8 @@ async fn exchanges<R: Respond>(
                             relay.ups.sess.wake_at = None;
                             let p = (p::FROM_CORE, p::P_TIMER);
                             let _ = relay.feed_from(plane, session, buf, client, p, &[])?;
+                            let ctx = (&mut *session, &mut *buf, member);
+                            settle_midstream(serving, ctx, client, &mut relay, &mut ch_ctx).await?;
                         }
                         Step::Client(Msg::Message { flags, mut bytes }) => {
                             let m = ex.method.as_deref().unwrap_or("POST");
@@ -3277,6 +3318,7 @@ async fn exchanges<R: Respond>(
                             )
                             .await;
                             if client.error.is_none() {
+                                ch_ctx.draining = true;
                                 let _ = apply_ups(
                                     serving,
                                     (&mut *session, &mut *buf, member),
@@ -3293,6 +3335,7 @@ async fn exchanges<R: Respond>(
                         }
                         Step::Client(Msg::Draining) => {
                             if client.error.is_none() {
+                                ch_ctx.draining = true;
                                 let _ = apply_ups(
                                     serving,
                                     (&mut *session, &mut *buf, member),
@@ -3429,6 +3472,7 @@ async fn exchanges<R: Respond>(
                     return Err(why);
                 }
                 if client_upgraded {
+                    ch_ctx.defer_wake = true;
                     if client.ended {
                         up.close(t::CR_NORMAL).await;
                         break;
@@ -3520,10 +3564,12 @@ struct ChanLoop {
     pending_chans: std::collections::VecDeque<ChannelAsk>,
     attachments: Vec<Attachment>,
     finished: bool,
+    draining: bool,
+    defer_wake: bool,
 }
 
 impl ChanLoop {
-    impl_one! { fn from_ups(ups: Ups) -> Self { Self { extra: ups.out.into(), pending_chans: ups.sess.channels.into(), attachments: Vec::new(), finished: ups.sess.finish, } } }
+    impl_one! { fn from_ups(ups: Ups) -> Self { Self { extra: ups.out.into(), pending_chans: ups.sess.channels.into(), attachments: Vec::new(), finished: ups.sess.finish, draining: false, defer_wake: false, } } }
 
     impl_one! { fn is_idle(&self) -> bool { !self.finished && self.extra.is_empty() && self.pending_chans.is_empty() && self.attachments.is_empty() } }
 }
@@ -3544,6 +3590,9 @@ async fn settle_midstream<R: Respond>(
             && relay.ups.sess.entitles.is_empty())
     {
         return Ok(());
+    }
+    if client.out.upgrade() || client.unit.status == 101 || relay.status == 101 {
+        ctx.defer_wake = true;
     }
     apply_ups(serving, state, client, &mut relay.ups, ctx).await
 }
@@ -3652,9 +3701,12 @@ async fn apply_ups<R: Respond>(
             || !client.committed.is_empty()
             || !ups.sess.lookups.is_empty()
             || !ups.sess.entitles.is_empty();
+        if ctx.draining {
+            ups.sess.wake_at = None;
+        }
         let mono = busbar_plugin_sdk::host_side::host_vt::vt::mono();
         let mut wake_now = ups.sess.wake_at.is_some_and(|at| at <= mono);
-        if !has_immediate && !wake_now && !client.ended && ctx.is_idle() {
+        if !has_immediate && !wake_now && !client.ended && !ctx.defer_wake && ctx.is_idle() {
             if let Some(at) = ups.sess.wake_at {
                 // Sleeps to the plane's deadline in steps of at most 30 s, each step re-checking what is left and
                 // writing what was framed (a caller gone fails it); a lost standing ends the wait.
@@ -5890,5 +5942,22 @@ mod tests {
         ctx.extra.clear();
         ctx.finished = true;
         assert!(!ctx.is_idle());
+    }
+
+    #[test]
+    fn over_refusal_maps_unpriced_to_409_unpriced_class() {
+        let over = crate::audit::Refused {
+            metric: busbar_config::Metric::Budget,
+            text: "cannot establish monetary budget spend".into(),
+            retry_s: None,
+            disabled: false,
+            stalled: false,
+            unit_budget: false,
+            unpriced: true,
+        };
+        assert_eq!(
+            over_refusal(&over),
+            (409, refused::R_CONFLICT, "unpriced_class")
+        );
     }
 }

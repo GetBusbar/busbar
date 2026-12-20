@@ -165,6 +165,7 @@ fn hydrated_money_is_priced_at_read() {
             lanes: vec![("chat".to_owned(), vec![("input".to_owned(), 2_000)])],
             fee_minor: 1,
             session_fee_minor: 0,
+            invalid_fees: false,
         },
     )];
     let input = cell(Counter::Unit("input".to_owned()));
@@ -248,6 +249,7 @@ fn a_fee_on_the_fee_lane_is_priced_at_the_cards_fee() {
             lanes: vec![("chat".to_owned(), vec![("input".to_owned(), 2_000)])],
             fee_minor: 1,
             session_fee_minor: 0,
+            invalid_fees: false,
         },
     )];
     let fee = Cell {
@@ -427,6 +429,7 @@ fn session_fees_write_separate_per_session_cells_and_price_at_session_fee_minor(
             lanes: vec![("chat".to_owned(), vec![("input".to_owned(), 0)])],
             fee_minor: 1,
             session_fee_minor: 25,
+            invalid_fees: false,
         },
     )];
     let meter_total: u128 = cells

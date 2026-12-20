@@ -15,14 +15,16 @@ pub struct RateCard {
     pub lanes: Vec<(String, Vec<(String, u128)>)>,
     pub fee_minor: u128,
     pub session_fee_minor: u128,
+    pub invalid_fees: bool,
 }
 
 impl RateCard {
-    /// The rates of `member`'s lane, when the rate card prices it.
+    /// The rates of `member`'s lane, when the rate card prices it (falling back to wildcard `*`).
     pub fn lane(&self, member: &str) -> Option<&[(String, u128)]> {
         self.lanes
             .iter()
             .find(|(name, _)| name == member)
+            .or_else(|| self.lanes.iter().find(|(name, _)| name == "*"))
             .map(|(_, rates)| rates.as_slice())
     }
 }
@@ -200,22 +202,33 @@ pub struct Group {
     pub limits: Vec<Limit>,
 }
 
-/// A rate as nano-units: an integer, a decimal or decimal text; `None` when negative or not a number.
-fn nanos(value: &Value) -> Option<u128> {
-    if let Some(n) = value.as_u64() {
-        return Some(u128::from(n) * 1000);
-    }
-    let f = value
-        .as_f64()
-        .or_else(|| value.as_str().and_then(|s| s.trim().parse::<f64>().ok()))?;
-    let rounded = (f * 1000.0).round();
-    (rounded.is_finite() && (0.0..u128::MAX as f64).contains(&rounded)).then_some(rounded as u128)
+impl_one! {
+    /// Exact decimal micro-unit rate as whole nano-units (`<= u64::MAX`); `None` when negative, malformed, oversized, imprecise bare float, or finer than 1 nano-unit.
+    pub(crate) fn nanos(value: &Value) -> Option<u64> { if let Some(n) = value.as_u64() { return n.checked_mul(1000); } let owned; let text = match value.as_str() { Some(s) => s.trim(), None => { owned = value.as_f64().filter(|f| f.is_finite() && *f >= 0.0 && *f < 1_000_000_000.0)?.to_string(); owned.as_str() } }; let (mantissa, exp) = match text.split_once(['e', 'E']) { Some((m, e)) => (m, e.parse::<i32>().ok()?), None => (text, 0) }; if mantissa.starts_with('-') { return None; } let (whole, frac) = mantissa.split_once('.').unwrap_or((mantissa, "")); if whole.is_empty() || !whole.bytes().chain(frac.bytes()).all(|b| b.is_ascii_digit()) { return None; } let joined = format!("{whole}{frac}"); let digits = joined.trim_start_matches('0'); if digits.is_empty() { return Some(0); } let shift = i64::from(exp) + 3 - i64::try_from(frac.len()).ok()?; let digits = if shift < 0 { let keep = digits.len().checked_sub(usize::try_from(-shift).ok()?)?; if !digits.get(keep..)?.bytes().all(|b| b == b'0') { return None; } digits.get(..keep)? } else { digits }; let mut v: u64 = if digits.is_empty() { 0 } else { digits.parse().ok()? }; for _ in 0..shift.max(0) { v = v.checked_mul(10)?; } Some(v) }
+    /// Non-negative minor-unit fee within the historical `i64` range (`0..=i64::MAX`).
+    pub(crate) fn valid_fee(value: &Value) -> Option<u64> { value.as_i64().and_then(|n| u64::try_from(n).ok()) }
+    /// Finite non-negative expected unit count rounded up to a whole `u64` for admission holds (exact for integers and decimal strings; rejects imprecise bare floats).
+    pub(crate) fn expected_count(value: &Value) -> Option<u64> { if let Some(n) = value.as_u64() { return Some(n); } else if let Some(text) = value.as_str().map(str::trim) { let (mantissa, exp) = match text.split_once(['e', 'E']) { Some((m, e)) => (m, e.parse::<i32>().ok()?), None => (text, 0) }; if mantissa.starts_with('-') { return None; } let (whole, frac) = mantissa.split_once('.').unwrap_or((mantissa, "")); if whole.is_empty() || !whole.bytes().chain(frac.bytes()).all(|b| b.is_ascii_digit()) { return None; } let joined = format!("{whole}{frac}"); let digits = joined.trim_start_matches('0'); if digits.is_empty() { return Some(0); } let shift = i64::from(exp) - i64::try_from(frac.len()).ok()?; if shift < 0 { let drop = usize::try_from(-shift).ok()?; if drop >= digits.len() { return Some(1); } let keep = digits.len() - drop; let int_part = digits.get(..keep)?.parse::<u64>().ok()?; return if digits.get(keep..)?.bytes().any(|b| b != b'0') { int_part.checked_add(1) } else { Some(int_part) }; } let mut v: u64 = digits.parse().ok()?; for _ in 0..shift { v = v.checked_mul(10)?; } return Some(v); } let f = value.as_f64().filter(|f| f.is_finite() && *f >= 0.0 && *f < 1_000_000_000.0)?; if f == 0.0 { return Some(0); } Some(f.ceil() as u64) }
 }
 
 impl Settled {
     /// The rate card and fees of the plane whose root term is `term` (reading legacy root `rate_card` when `legacy`).
     pub fn rate_card(&self, term: &str, legacy: bool) -> RateCard {
-        read_rate_card(&self.source.0, term, legacy)
+        self.rate_card_with_declared(term, legacy, &[])
+    }
+
+    /// Like [`Settled::rate_card`], freezing omitted `declared` plane classes at `0` for 1.5.5 legacy lanes while keeping invalid authored rates and omitted 1.6.0 classes unpriced.
+    pub fn rate_card_with_declared(&self, term: &str, legacy: bool, declared: &[&str]) -> RateCard {
+        read_rate_card(&self.source.0, term, legacy, declared)
+    }
+
+    /// Whether the plane `term` explicitly configures a `rate_card` or `fees` block (or legacy root pricing).
+    pub fn has_pricing(&self, term: &str, legacy: bool) -> bool {
+        let doc = self.document();
+        let block = doc.get(term);
+        block.and_then(|b| b.get("rate_card")).is_some()
+            || block.and_then(|b| b.get("fees")).is_some()
+            || (legacy && (doc.get("rate_card").is_some() || doc.get("per_request_fee").is_some()))
     }
 
     /// The per-call unit estimates (`expected_units: { <class>: <count> }`) of the plane whose root term is `term`.
@@ -225,7 +238,7 @@ impl Settled {
             .and_then(Value::as_mapping)
             .into_iter()
             .flatten()
-            .filter_map(|(k, v)| Some((k.as_str()?.to_owned(), v.as_u64()?)))
+            .filter_map(|(k, v)| Some((k.as_str()?.to_owned(), expected_count(v)?)))
             .collect()
     }
 
@@ -297,51 +310,28 @@ impl Priced {
     }
 }
 
-/// [`Settled::rate_card`] of the document `text`.
-fn read_rate_card(text: &str, term: &str, legacy: bool) -> RateCard {
-    let Ok(doc) = document(text) else {
-        return RateCard::default();
-    };
-    let (block, root) = (doc.get(term), legacy.then_some(&doc));
-    let rates = block
-        .and_then(|b| b.get("rate_card"))
-        .or_else(|| root.and_then(|d| d.get("rate_card")));
-    let mut rate_card = RateCard::default();
-    for (lane, entry) in rates.and_then(Value::as_mapping).into_iter().flatten() {
-        let Some(lane) = lane.as_str() else { continue };
-        let units = entry.get("units").unwrap_or(entry);
-        let mut rates: Vec<(String, u128)> = units
-            .pairs()
-            .iter()
-            .filter_map(|(c, r)| {
-                let c = c.as_str()?;
-                Some((c.strip_suffix("_utok").unwrap_or(c).to_owned(), nanos(r)?))
-            })
-            .collect();
-        if entry.get("units").is_none() {
-            lift_1_5_5(&mut rates);
-        }
-        rate_card.lanes.push((lane.to_owned(), rates));
-    }
-    let fees = block.and_then(|b| b.get("fees"));
-    let fee = fees
-        .and_then(|f| f.get("per_request"))
-        .or_else(|| root.and_then(|d| d.get("per_request_fee")));
-    rate_card.fee_minor = fee.and_then(Value::as_u64).map_or(0, u128::from);
-    rate_card.session_fee_minor = fees
-        .and_then(|f| f.get("per_session"))
-        .and_then(Value::as_u64)
-        .map_or(0, u128::from);
-    rate_card
+impl_one! {
+    /// [`Settled::rate_card_with_declared`] of the document `text`.
+    fn read_rate_card(text: &str, term: &str, legacy: bool, declared: &[&str]) -> RateCard { let Ok(doc) = document(text) else { return RateCard::default(); }; let (block, root) = (doc.get(term), legacy.then_some(&doc)); let rates = block.and_then(|b| b.get("rate_card")).or_else(|| root.and_then(|d| d.get("rate_card"))); let mut rate_card = RateCard::default(); for (lane, entry) in rates.and_then(Value::as_mapping).into_iter().flatten() { let Some(lane) = lane.as_str() else { continue }; let (units, is_legacy) = match entry.get("units") { Some(u) => { let clean = entry.as_mapping().is_some_and(|m| m.iter().all(|(k, _)| k.as_str() == Some("units"))); (clean.then_some(u), false) } None => { let ok_legacy = legacy && entry.as_mapping().is_some_and(|m| !m.is_empty() && m.iter().all(|(k, _)| k.as_str().and_then(|s| s.strip_suffix("_utok")).is_some_and(|base| !base.is_empty() && (declared.is_empty() || declared.contains(&base))))); (ok_legacy.then_some(entry), ok_legacy) } }; let Some(pairs) = units.and_then(Value::as_mapping) else { rate_card.lanes.push((lane.to_owned(), Vec::new())); continue; }; let mut authored = Vec::new(); let mut rates: Vec<(String, u128)> = pairs.iter().filter_map(|(c, r)| { let name = c.as_str().and_then(|s| if is_legacy { s.strip_suffix("_utok") } else { Some(s) })?; if authored.contains(&name) { return None; } authored.push(name); Some((name.to_owned(), u128::from(nanos(r)?))) }).collect(); if is_legacy { lift_1_5_5(&mut rates, &authored); for &class in declared { if !matches!(class, "per_request" | "per_session") && !authored.contains(&class) && !rates.iter().any(|(c, _)| c == class) { rates.push((class.to_owned(), 0)); } } } rate_card.lanes.push((lane.to_owned(), rates)); } let fees = block.and_then(|b| b.get("fees")); let fee = fees.and_then(|f| f.get("per_request")).or_else(|| root.and_then(|d| d.get("per_request_fee"))); let sess = fees.and_then(|f| f.get("per_session")); let mut bad_fee = fees.is_some_and(|f| f.as_mapping().is_none_or(|m| m.iter().any(|(k, _)| !matches!(k.as_str(), Some("per_request" | "per_session"))))); let mut take = |v: Option<&Value>| match v { None => 0, Some(v) => valid_fee(v).map_or_else(|| { bad_fee = true; 0 }, u128::from) }; rate_card.fee_minor = take(fee); rate_card.session_fee_minor = take(sess); rate_card.invalid_fees = bad_fee; rate_card }
 }
 
 /// A 1.5.5 lane (`<class>_utok` per token, no `units:`) as 1.5.5 billed it: every cache write it does not price at
-/// its input rate (`cache_write` and its TTL partitions).
-fn lift_1_5_5(rates: &mut Vec<(String, u128)>) {
+/// its input rate (`cache_write` and its TTL partitions), without overwriting explicitly authored invalid entries.
+fn lift_1_5_5(rates: &mut Vec<(String, u128)>, authored: &[&str]) {
     if let Some(input) = rates.iter().find(|(c, _)| c == "input").map(|(_, r)| *r) {
         for class in ["cache_write", "cache_write_30m", "cache_write_12h"] {
-            if !rates.iter().any(|(stated, _)| stated == class) {
+            if !authored.contains(&class) && !rates.iter().any(|(stated, _)| stated == class) {
                 rates.push((class.to_owned(), input));
+            }
+        }
+    } else if let Some(cw) = rates
+        .iter()
+        .find(|(c, _)| c == "cache_write")
+        .map(|(_, r)| *r)
+    {
+        for class in ["cache_write_30m", "cache_write_12h"] {
+            if !authored.contains(&class) && !rates.iter().any(|(stated, _)| stated == class) {
+                rates.push((class.to_owned(), cw));
             }
         }
     }
@@ -438,6 +428,7 @@ mod tests {
             "pools:\n  rate_card:\n    m: { units: { input: 2000, output: 0.5 } }\n  fees: { per_request: 1 }\n",
             "pools",
             true,
+            &[],
         );
         assert_eq!(
             card.lane("m"),

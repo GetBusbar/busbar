@@ -482,6 +482,8 @@ fn bad_unit(loc: &str, unit: &str, all_list: &str) -> String {
 }
 
 impl_one! {
+    fn check_plane_fees(doc: &Value, section: &str, declared: &crate::Priced, _all_list: &str, out: &mut Vec<String>) { let plane_list = declared.things.join(", "); let bad = |loc: &str, why: &str| coded(RATE_CARD_INVALID, format!("{loc} {why}")); if let Some(fees) = doc.get(section).and_then(|b| b.get("fees")) { if let Some(m) = fees.as_mapping() { for (mk, v) in m { match mk.as_str() { Some(k @ ("per_request" | "per_session")) => { if crate::money::valid_fee(v).is_none() { out.push(bad(&format!("{section}.fees.{k}"), "must be a non-negative integer within i64::MAX")); } } Some(other) => out.push(bad(&format!("{section}.fees.{other}"), "is not a recognized fee key (expected per_request or per_session)")), None => out.push(bad(&format!("{section}.fees"), "keys must be strings")), } } } else { out.push(bad(&format!("{section}.fees"), "must be a mapping")); } }; if declared.legacy && doc.get("per_request_fee").is_some_and(|v| crate::money::valid_fee(v).is_none()) { out.push(bad("per_request_fee", "must be a non-negative integer within i64::MAX")); }; if let Some(exp) = doc.get(section).and_then(|b| b.get("expected_units")) { if let Some(m) = exp.as_mapping() { for (ek, ev) in m { let Some(k) = ek.as_str() else { out.push(bad(&format!("{section}.expected_units"), "keys must be strings")); continue; }; let loc = format!("{section}.expected_units.{k}"); if !declared.things.iter().any(|t| t == k) { out.push(bad_unit(&loc, k, &plane_list)); }; if crate::money::expected_count(ev).is_none() { out.push(bad(&loc, "must be a finite non-negative number")); } } } else { out.push(bad(&format!("{section}.expected_units"), "must be a mapping")); } } }
+    fn check_lane_rates(section: &str, lane: &str, spec: &Value, declared: &crate::Priced, _all_list: &str, out: &mut Vec<String>) { let plane_list = declared.things.join(", "); let bad_rate = |loc: String| coded(RATE_CARD_INVALID, format!("{loc}: rate must be a non-negative exact nano-unit value (<= u64::MAX nanos)")); if let Some(u) = spec.get("units") { if let Some(m) = spec.as_mapping() { for (sk, _) in m { if sk.as_str() != Some("units") { let name = sk.as_str().unwrap_or("<non-string>"); out.push(coded(RATE_CARD_INVALID, format!("{section}.rate_card.{lane}.{name}: unexpected sibling key alongside `units`"))); } } }; let Some(units) = u.as_mapping() else { out.push(coded(RATE_CARD_INVALID, format!("{section}.rate_card.{lane}.units must be a mapping"))); return; }; let mut seen: Vec<&str> = Vec::new(); for (uk, rv) in units { let Some(unit) = uk.as_str() else { out.push(coded(RATE_CARD_INVALID, format!("{section}.rate_card.{lane}.units keys must be strings"))); continue; }; let loc = format!("{section}.rate_card.{lane}.units.{unit}"); if seen.contains(&unit) { out.push(coded(RATE_CARD_INVALID, format!("{loc}: duplicate unit `{unit}`"))); } else { seen.push(unit); }; if matches!(unit, "per_request" | "per_session") { out.push(coded(RATE_CARD_INVALID, format!("{loc}: `{unit}` is a fee key and must be configured under `{section}.fees`, not lane `units`"))); } else if !declared.things.iter().any(|t| t == unit) { out.push(bad_unit(&loc, unit, &plane_list)); }; if crate::money::nanos(rv).is_none() { out.push(bad_rate(loc)); } } } else if !declared.legacy { out.push(coded(RATE_CARD_INVALID, format!("{section}.rate_card.{lane} must define a `units` mapping"))); } else if let Some(pairs) = spec.as_mapping() { let mut seen: Vec<&str> = Vec::new(); for (uk, rv) in pairs { let Some(raw) = uk.as_str() else { out.push(coded(RATE_CARD_INVALID, format!("{section}.rate_card.{lane} keys must be strings"))); continue; }; let loc = format!("{section}.rate_card.{lane}.{raw}"); let Some(unit) = raw.strip_suffix("_utok").filter(|s| !s.is_empty()) else { out.push(coded(RATE_CARD_INVALID, format!("{loc}: legacy lane key must end in `_utok` or use `units:`"))); continue; }; if seen.contains(&unit) { out.push(coded(RATE_CARD_INVALID, format!("{loc}: duplicate unit `{unit}`"))); } else { seen.push(unit); }; if matches!(unit, "per_request" | "per_session") { out.push(coded(RATE_CARD_INVALID, format!("{loc}: `{unit}` is a fee key and must be configured under `{section}.fees`, not lane rates"))); } else if !declared.things.iter().any(|t| t == unit) { out.push(bad_unit(&loc, unit, &plane_list)); }; if crate::money::nanos(rv).is_none() { out.push(bad_rate(loc)); } } } else { out.push(coded(RATE_CARD_INVALID, format!("{section}.rate_card.{lane} must be a mapping"))); } }
     /// `set`'s `breaker:`, [`BREAKER`] for each field it does not write.
     fn breaker_of(set: &Value) -> Breaker { let trip = set.path("breaker", "trip").and_then(|t| t.u64_of("consecutive_n")); (trip.unwrap_or(BREAKER.0).max(1), set.at_u64("breaker", "base_cooldown_secs").unwrap_or(BREAKER.1).max(1), set.at_u64("breaker", "max_cooldown_secs").unwrap_or(BREAKER.2)) }
     /// `set`'s `failover:` budget, [`FAILOVER`] for each field it does not write.
@@ -1148,32 +1150,35 @@ impl Settled {
                 continue;
             };
             let section = plane.term.as_str();
+            check_plane_fees(&doc, section, declared, &all_list, &mut out);
             // The plane carrying 1.5.5's rate sheet also reads one still written at the document's root.
             let root = doc.get("rate_card").filter(|_| declared.legacy);
-            let rate_card = doc.get(section).and_then(|block| block.get("rate_card"));
-            let Some(rate_card) = rate_card.or(root).and_then(Value::as_mapping) else {
+            let Some(raw_rc) = doc
+                .get(section)
+                .and_then(|block| block.get("rate_card"))
+                .or(root)
+            else {
+                continue;
+            };
+            let Some(rate_card) = raw_rc.as_mapping() else {
+                out.push(coded(
+                    RATE_CARD_INVALID,
+                    format!("{section}.rate_card must be a mapping"),
+                ));
                 continue;
             };
             for (lane_k, spec) in rate_card {
                 let Some(lane) = lane_k.as_str() else {
+                    out.push(coded(
+                        RATE_CARD_INVALID,
+                        format!("{section}.rate_card lane keys must be strings"),
+                    ));
                     continue;
                 };
-                if let Some(units) = spec.map_of("units") {
-                    for (uk, _) in units {
-                        let Some(unit) = uk.as_str() else {
-                            continue;
-                        };
-                        let ok = declared.things.iter().any(|t| t == unit)
-                            || declared.sums.iter().any(|s| s == unit);
-                        if !ok {
-                            let loc = format!("{section}.rate_card.{lane}.units.{unit}");
-                            out.push(bad_unit(&loc, unit, &all_list));
-                        }
-                    }
-                }
+                check_lane_rates(section, lane, spec, declared, &all_list, &mut out);
             }
             let named: Vec<&str> = rate_card.iter().filter_map(|(l, _)| l.as_str()).collect();
-            if named.is_empty() || named.contains(&"*") {
+            if named.contains(&"*") {
                 continue;
             }
             let block = self.written(&doc, plane);

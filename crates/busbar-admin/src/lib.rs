@@ -3330,12 +3330,75 @@ pub(crate) mod tests {
             br#"{"listen":"127.0.0.1:9092"}"#,
         );
         assert_eq!(st, 200, "{after_s}");
-        assert!(
-            !rlock(&a.desired_source).contains("45"),
+        let desired_doc = yaml::from_str::<Value>(&rlock(&a.desired_source)).expect("desired yaml");
+        assert_eq!(
+            desired_doc
+                .get("limits")
+                .and_then(|l| l.u64_of("request_body_read_timeout_secs")),
+            Some(15),
             "cleared live overlay setting 45 must not resurrect into desired_source: {}",
             rlock(&a.desired_source)
         );
     }
+    }
+
+    #[test]
+    fn project_public_config_preserves_pools_models() {
+        let src = concat!(
+            "config_version: 1\n",
+            "pools:\n",
+            "  models:\n",
+            "    interpref-model:\n",
+            "      provider: interpref\n",
+        );
+        let doc = yaml::from_str::<Value>(src).expect("yaml");
+        let projected = control::project_public_config(&doc, None);
+        let provider = projected
+            .get("pools")
+            .and_then(|p| p.get("definitions"))
+            .and_then(|d| d.get("models"))
+            .and_then(|m| m.get("interpref-model"))
+            .and_then(|e| e.str_of("provider"));
+        assert_eq!(
+            provider,
+            Some("interpref"),
+            "pools.models must project member names and providers: {}",
+            control::to_json(&projected)
+        );
+    }
+
+    #[test]
+    fn project_public_config_omits_expected_units_from_pools() {
+        let src = concat!(
+            "config_version: 1\n",
+            "pools:\n",
+            "  expected_units:\n",
+            "    input: 100\n",
+            "  models:\n",
+            "    interpref-model:\n",
+            "      provider: interpref\n",
+        );
+        let doc = yaml::from_str::<Value>(src).expect("yaml");
+        let projected = control::project_public_config(&doc, None);
+        assert!(
+            projected
+                .get("pools")
+                .and_then(|p| p.get("definitions"))
+                .and_then(|d| d.get("expected_units"))
+                .is_none(),
+            "pools.expected_units must not project as a phantom pool definition: {}",
+            control::to_json(&projected)
+        );
+        assert!(
+            projected
+                .get("pools")
+                .and_then(|p| p.get("authored"))
+                .and_then(|a| a.get("definitions"))
+                .and_then(|d| d.get("expected_units"))
+                .is_none(),
+            "pools.expected_units must not project as a phantom authored pool: {}",
+            control::to_json(&projected)
+        );
     }
 }
 #[cfg(test)]
