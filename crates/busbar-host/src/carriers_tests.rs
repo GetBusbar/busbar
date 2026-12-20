@@ -392,7 +392,7 @@ fn input_buf_faults_on_two_consecutive_zero_taken_and_caps_at_1mib() {
     // Two consecutive TAKEN == 0 on non-empty input must fault.
     let mut input = InputBuf::default();
     feed_chunks(&mut input, b"partial", |_| Ok(0)).expect("first TAKEN 0 buffers");
-    assert_eq!(input.buf, b"partial");
+    assert_eq!(input.buf.as_slice(), b"partial");
     let err = feed_chunks(&mut input, b"more", |_| Ok(0))
         .expect_err("second consecutive TAKEN 0 must fault");
     assert!(
@@ -415,7 +415,7 @@ fn input_buf_faults_on_two_consecutive_zero_taken_and_caps_at_1mib() {
         }
     })
     .expect("progress resets zero_taken before next 0");
-    assert_eq!(ok.buf, b"cd");
+    assert_eq!(ok.buf.as_slice(), b"cd");
 
     // Exceeding INPUT_CAP (1 MiB) faults on staging and on initial tail.
     let mut capped = InputBuf::default();
