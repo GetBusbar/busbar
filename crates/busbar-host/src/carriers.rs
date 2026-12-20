@@ -14,7 +14,7 @@ use std::net::{SocketAddr, ToSocketAddrs as _};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use std::task::{Context, Poll};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -69,37 +69,28 @@ impl BodyBudget {
     impl_one! {
         /// Creates a new body buffer budget capped at `cap` bytes.
         #[must_use]
-        pub fn new(cap: usize) -> Self { Self { used: AtomicUsize::new(0), cap } }
+        pub const fn new(cap: usize) -> Self { Self { used: AtomicUsize::new(0), cap } }
         /// Bytes currently charged against this budget.
         #[must_use]
         pub fn used(&self) -> usize { self.used.load(Ordering::Acquire) }
-    }
-
-    /// Atomically reserves `bytes`, respecting `reserve` bytes held back for higher-priority listeners.
-    pub fn try_charge(&self, bytes: usize, reserve: usize) -> bool {
-        let limit = self.cap.saturating_sub(reserve);
-        bytes == 0
-            || self
-                .used
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| {
-                    c.checked_add(bytes).filter(|&n| n <= limit)
-                })
-                .is_ok()
-    }
-
-    impl_one! {
+        /// Atomically reserves `bytes`, respecting `reserve` bytes held back for higher-priority listeners.
+        pub fn try_charge(&self, bytes: usize, reserve: usize) -> bool { let limit = self.cap.saturating_sub(reserve); bytes == 0 || self.used.fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| c.checked_add(bytes).filter(|&n| n <= limit)).is_ok() }
         /// Releases `bytes` back to the budget without underflow.
-        pub fn release(&self, bytes: usize) { if bytes > 0 { let _ = self.used.fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| { Some(c.saturating_sub(bytes)) }); } }
+        pub fn release(&self, bytes: usize) { if bytes > 0 { let _ = self.used.fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| Some(c.saturating_sub(bytes))); } }
     }
 }
 
-static GLOBAL_BODY_BUDGET: LazyLock<Arc<BodyBudget>> =
-    LazyLock::new(|| Arc::new(BodyBudget::new(BODY_BUDGET_BYTES)));
+static GLOBAL_BODY_BUDGET: BodyBudget = BodyBudget::new(BODY_BUDGET_BYTES);
+/// Per-worker lease carved out of the non-admin body budget pool (1 MiB).
+const WORKER_LEASE_BYTES: usize = 1024 * 1024;
+const PEER_BODY_MAX: usize = 64 * 1024 * 1024;
+const PEER_TABLE_MAX: usize = 4096;
+const PEER_FALLBACK_SLOTS: usize = 1024;
 
 impl_one! {
     /// Returns the process-wide 256 MiB request body buffer budget.
     #[must_use]
-    pub fn global_body_budget() -> Arc<BodyBudget> { Arc::clone(&GLOBAL_BODY_BUDGET) }
+    pub fn global_body_budget() -> &'static BodyBudget { &GLOBAL_BODY_BUDGET }
     /// The workers the data plane runs: one per core.
     pub fn workers() -> usize { std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get) }
     fn alpn_str(raw: Option<&[u8]>, fallback: &str) -> String { raw.and_then(|p| std::str::from_utf8(p).ok()).unwrap_or(fallback).to_owned() }
@@ -108,73 +99,70 @@ impl_one! {
     pub fn request_shutdown() { SHUTDOWN_TRIGGER.notify_waiters(); }
     /// A connection the transport could not carry on: one line on stderr, rc1's log shape.
     fn warn(what: &str, why: &str) { eprintln!(" WARN busbar: connection {what} failed: {why}"); }
+    struct WorkerLease { budget: Option<&'static BodyBudget>, reserve: usize, avail: usize }
+    impl WorkerLease { fn flush(&mut self) { if let Some(b) = self.budget.take() { b.release(std::mem::take(&mut self.avail)); } } fn align(&mut self, b: &'static BodyBudget, r: usize) { if self.budget.is_some_and(|cur| !std::ptr::eq(cur, b) || self.reserve != r) { self.flush(); } } }
+    impl Drop for WorkerLease { fn drop(&mut self) { self.flush(); } }
+    fn release_worker_lease() { let _ = WORKER_LEASE.try_with(|c| c.borrow_mut().flush()); }
+    #[derive(Debug)] struct PeerBucket { bytes: AtomicUsize, conns: AtomicUsize }
+    #[derive(Clone, Debug)] enum PeerCounter { Exact(Arc<AtomicUsize>), Bucket(&'static PeerBucket) }
+    impl PeerCounter { fn counter(&self) -> &AtomicUsize { match self { Self::Exact(a) => a, Self::Bucket(b) => &b.bytes } } fn same(&self, other: &Self) -> bool { std::ptr::eq(self.counter(), other.counter()) } fn try_charge(&self, add: usize) -> bool { add == 0 || self.counter().fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| c.checked_add(add).filter(|&n| n <= PEER_BODY_MAX)).is_ok() } fn release(&self, sub: usize) { if sub > 0 { self.counter().fetch_sub(sub, Ordering::AcqRel); } } }
+    /// The source a peer address holds body bytes as: an IPv4 address, or an IPv6 address's /64.
+    fn peer_key(ip: std::net::IpAddr) -> u128 { match ip.to_canonical() { std::net::IpAddr::V4(v4) => u128::from(v4.to_bits()), std::net::IpAddr::V6(v6) => v6.to_bits() & !u128::from(u64::MAX) } }
+    fn peer_fallback(key: u128) -> &'static PeerBucket { let (s0, s1) = *PEER_SEED; let x = ((key as u64) ^ s0).wrapping_mul(0xbf58_476d_1ce4_e5b9) ^ (((key >> 64) as u64) ^ s1).wrapping_mul(0x94d0_49bb_1331_11eb).rotate_left(31); &PEER_FALLBACK[(((x ^ (x >> 30)).wrapping_mul(0x94d0_49bb_1331_11eb) >> 32) as usize) & (PEER_FALLBACK_SLOTS - 1)] }
+    static PEER_BODY: LazyLock<Mutex<BTreeMap<u128, Weak<AtomicUsize>>>> = LazyLock::new(Mutex::default);
+    static PEER_FALLBACK: [PeerBucket; PEER_FALLBACK_SLOTS] = [const { PeerBucket { bytes: AtomicUsize::new(0), conns: AtomicUsize::new(0) } }; PEER_FALLBACK_SLOTS];
+    static PEER_SEED: LazyLock<(u64, u64)> = LazyLock::new(|| (busbar_crypto::u64().unwrap_or(0x9e37_79b9_7f4a_7c15), busbar_crypto::u64().unwrap_or(0xbf58_476d_1ce4_e5b9)));
+    /// Charges `add` bytes using a 1 MiB per-worker lease carved from the non-admin pool; admin (`reserve == 0`) charges directly.
+    fn charge_budget(budget: &'static BodyBudget, reserve: usize, add: usize) -> bool {
+        if add == 0 { return true; }
+        if reserve == 0 || budget.cap.saturating_sub(reserve) < WORKER_LEASE_BYTES { return budget.try_charge(add, reserve); }
+        WORKER_LEASE.try_with(|cell| {
+            let mut l = cell.borrow_mut();
+            l.align(budget, reserve);
+            if add <= l.avail { l.avail -= add; return true; }
+            if add <= WORKER_LEASE_BYTES && budget.try_charge(WORKER_LEASE_BYTES - l.avail, reserve) { (l.budget, l.reserve, l.avail) = (Some(budget), reserve, WORKER_LEASE_BYTES - add); return true; }
+            let ok = budget.try_charge(add - l.avail, reserve);
+            if ok { l.avail = 0; }
+            ok
+        }).unwrap_or_else(|_| budget.try_charge(add, reserve))
+    }
+    /// Releases `bytes` back to the worker lease (up to 1 MiB) or directly to `budget` for admin / overflow.
+    fn release_budget(budget: &'static BodyBudget, reserve: usize, bytes: usize) {
+        if bytes == 0 { return; }
+        if reserve == 0 || budget.cap.saturating_sub(reserve) < WORKER_LEASE_BYTES { return budget.release(bytes); }
+        let excess = WORKER_LEASE.try_with(|cell| { let mut l = cell.borrow_mut(); if l.budget.is_some_and(|b| std::ptr::eq(b, budget)) && l.reserve == reserve { let keep = WORKER_LEASE_BYTES.saturating_sub(l.avail).min(bytes); l.avail += keep; bytes - keep } else { bytes } }).unwrap_or(bytes);
+        budget.release(excess);
+    }
+    /// Resolves a peer's shared atomic body counter once per connection (bounded table with seeded-hash fallback).
+    fn peer_counter(ip: std::net::IpAddr) -> PeerCounter {
+        let key = peer_key(ip); let slot = peer_fallback(key);
+        let mut held = PEER_BODY.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(arc) = held.get(&key).and_then(Weak::upgrade) { return PeerCounter::Exact(arc); }
+        if slot.conns.load(Ordering::Acquire) > 0 || slot.bytes.load(Ordering::Acquire) > 0 { slot.conns.fetch_add(1, Ordering::AcqRel); return PeerCounter::Bucket(slot); }
+        if held.len() >= PEER_TABLE_MAX { held.retain(|_, w| w.strong_count() > 0); if held.len() >= PEER_TABLE_MAX { slot.conns.fetch_add(1, Ordering::AcqRel); return PeerCounter::Bucket(slot); } }
+        let arc = Arc::new(AtomicUsize::new(0)); held.insert(key, Arc::downgrade(&arc)); PeerCounter::Exact(arc)
+    }
+}
+
+thread_local! {
+    static WORKER_LEASE: RefCell<WorkerLease> = RefCell::new(WorkerLease { budget: None, reserve: 0, avail: 0 });
 }
 
 /// RAII charge against a [`BodyBudget`], released automatically on drop, reset, drain, or recycle.
 #[derive(Debug, Default)]
 pub struct BodyCharge {
-    budget: Option<Arc<BodyBudget>>,
+    budget: Option<&'static BodyBudget>,
+    reserve: usize,
     bytes: usize,
     /// 87-dos H1: the source ([`peer_key`]) its bytes are also held against.
-    peer: Option<u128>,
-}
-
-/// 87-dos H1: the request body bytes one source (an IPv4 address, an IPv6 /64) holds buffered at once, before any
-/// credential is checked, so a few anonymous chunked POSTs never exhaust the shared body budget for every caller.
-const PEER_BODY_MAX: usize = 64 * 1024 * 1024;
-static PEER_BODY: LazyLock<Mutex<BTreeMap<u128, usize>>> = LazyLock::new(Mutex::default);
-
-/// Holds `add` more and `sub` fewer body bytes against source `key` (`None`: none held); `false`, holding nothing
-/// more, when `add` would take the source past [`PEER_BODY_MAX`].
-fn peer_hold(key: Option<u128>, add: usize, sub: usize) -> bool {
-    let Some(key) = key else { return true };
-    let mut held = PEER_BODY.lock().unwrap_or_else(PoisonError::into_inner);
-    let next = held.get(&key).map_or(0, |n| n.saturating_sub(sub));
-    let next = next.saturating_add(add);
-    if add > 0 && next > PEER_BODY_MAX {
-        return false;
-    }
-    let _ = if next == 0 {
-        held.remove(&key)
-    } else {
-        held.insert(key, next)
-    };
-    true
-}
-
-/// The source a peer address holds body bytes as: an IPv4 address, or an IPv6 address's /64.
-fn peer_key(ip: std::net::IpAddr) -> u128 {
-    match ip.to_canonical() {
-        std::net::IpAddr::V4(v4) => u128::from(v4.to_bits()),
-        std::net::IpAddr::V6(v6) => v6.to_bits() & !u128::from(u64::MAX),
-    }
+    peer: Option<PeerCounter>,
 }
 
 impl BodyCharge {
-    fn charge(
-        &mut self,
-        budget: &Arc<BodyBudget>,
-        reserve: usize,
-        add: usize,
-        peer: Option<std::net::IpAddr>,
-    ) -> bool {
-        let key = peer.map(peer_key);
-        if !peer_hold(key, add, 0) {
-            return false;
-        }
-        if !budget.try_charge(add, reserve) {
-            peer_hold(key, 0, add);
-            return false;
-        }
-        self.peer = key;
-        if self.budget.is_none() {
-            self.budget = Some(Arc::clone(budget));
-        }
-        self.bytes = self.bytes.saturating_add(add);
-        true
+    impl_one! {
+        fn charge(&mut self, budget: &'static BodyBudget, reserve: usize, add: usize, peer: Option<&PeerCounter>) -> bool { if add == 0 { return true; } if peer.is_some_and(|p| !p.try_charge(add)) { return false; } if !charge_budget(budget, reserve, add) { if let Some(p) = peer { p.release(add); } return false; } match peer { Some(p) => if self.peer.as_ref().is_none_or(|c| !c.same(p)) { self.peer = Some(p.clone()); }, None => self.peer = None } (self.budget, self.reserve) = (Some(budget), reserve); self.bytes = self.bytes.saturating_add(add); true }
+        fn release(&mut self) { let bytes = std::mem::take(&mut self.bytes); if bytes > 0 { if let Some(p) = &self.peer { p.release(bytes); } if let Some(b) = self.budget { release_budget(b, self.reserve, bytes); } } }
     }
-
-    impl_one! { fn release(&mut self) { let bytes = std::mem::take(&mut self.bytes); peer_hold(self.peer.take(), 0, bytes); if let Some(budget) = self.budget.take() { budget.release(bytes); } } }
 }
 
 impl Drop for BodyCharge {
@@ -209,6 +197,7 @@ impl_one! {
     impl From<Request> for WipedRequest { fn from(r: Request) -> Self { Self(r) } }
     impl std::ops::Deref for WipedRequest { type Target = Request; fn deref(&self) -> &Request { &self.0 } }
     impl Drop for WipedRequest { fn drop(&mut self) { wipe_bytes(&mut self.0.head); wipe_bytes(&mut self.0.body); } }
+    impl Drop for Inbox { fn drop(&mut self) { if let Some(PeerCounter::Bucket(b)) = self.peer_counter.take() { self.open.clear(); self.done.clear(); b.conns.fetch_sub(1, Ordering::AcqRel); } } }
 }
 
 /// Where the engine writes one request's answer: the request's stream of the accepted connection.
@@ -328,7 +317,7 @@ struct ConnLimits {
     max_body: usize,
     read_timeout: Duration,
     write_timeout: Duration,
-    body_budget: Arc<BodyBudget>,
+    body_budget: &'static BodyBudget,
     budget_reserve: usize,
 }
 
@@ -634,6 +623,7 @@ impl Drop for ConnGuard {
         let next = self.active.get().saturating_sub(1);
         self.active.set(next);
         if next == 0 {
+            release_worker_lease();
             self.drained.notify_waiters();
         }
     }
@@ -843,10 +833,11 @@ struct Inbox {
     resets: Vec<u64>,
     credits: Vec<(u64, u64)>,
     peer: Option<std::net::IpAddr>,
+    peer_counter: Option<PeerCounter>,
     peer_cert: Option<Arc<[u8]>>,
     spare: Option<WipedRequest>,
     max_body: usize,
-    budget: Option<Arc<BodyBudget>>,
+    budget: Option<&'static BodyBudget>,
     budget_reserve: usize,
     saw_head: bool,
     body_floor_grace: Option<Duration>,
@@ -956,15 +947,17 @@ impl Inbox {
                         self.body_timed_out = true;
                         return;
                     }
-                    let open = &mut self.open[at];
-                    if open.req.0.budget_exhausted {
+                    if self.open[at].req.0.budget_exhausted {
                         return;
                     }
+                    if !bytes.is_empty() && self.peer_counter.is_none() {
+                        self.peer_counter = self.peer.map(peer_counter);
+                    }
+                    let open = &mut self.open[at];
                     let total_body = self
                         .open_body_bytes
                         .saturating_add(self.held_body_bytes.get());
-                    let budget: &Arc<BodyBudget> =
-                        self.budget.as_ref().unwrap_or(&GLOBAL_BODY_BUDGET);
+                    let budget = self.budget.unwrap_or(&GLOBAL_BODY_BUDGET);
                     let over = open.req.0.over
                         || open.req.0.body.len().saturating_add(bytes.len()) > cap
                         || total_body.saturating_add(bytes.len()) > cap;
@@ -973,7 +966,7 @@ impl Inbox {
                             budget,
                             self.budget_reserve,
                             bytes.len(),
-                            open.req.0.peer,
+                            self.peer_counter.as_ref(),
                         )
                     {
                         append_wiped(&mut open.req.0.body, bytes);
@@ -1559,7 +1552,7 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             peer: Some(peer.ip()),
             peer_cert,
             max_body: limits.max_body,
-            budget: Some(Arc::clone(&limits.body_budget)),
+            budget: Some(limits.body_budget),
             budget_reserve: limits.budget_reserve,
             body_floor_grace: Some(BODY_FLOOR_GRACE.min(read_timeout)),
             ..Inbox::default()
