@@ -21,8 +21,6 @@ path = "src/main.rs"
 [dependencies]
 busbar-core = { path = "../busbar-core" }
 busbar-crypto = { path = "../busbar-crypto", default-features = false }
-# The zeroizing global allocator over jemalloc (System on MSVC); busbar-ffi holds its `unsafe`.
-busbar-ffi = { path = "../busbar-ffi", features = ["zero-alloc"] }
 busbar-host = { path = "../busbar-host" }
 busbar-migrate = { path = "../../tools/busbar-migrate" }
 

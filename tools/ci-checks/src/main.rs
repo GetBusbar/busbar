@@ -17,6 +17,9 @@
 //!   removes them and may only shrink (`no_serde_json.rs`).
 //! - `one-codec`: the ABI is defined once, in the sdk; core restates none of its numbers or record layouts
 //!   and builds no call head by hand (owner ruling "one alphabet, one codec", `one_codec.rs`).
+//! - `raw-global-alloc`: production engine binaries install raw `tikv_jemallocator::Jemalloc` on
+//!   non-MSVC and raw `std::alloc::System` on MSVC; wrapping global allocators (`Zeroizing<...>`)
+//!   and `impl GlobalAlloc` are banned in production engine crates (`raw_alloc.rs`).
 //! - `crypto-graph`: AWS-LC is the one crypto provider, reached only through the facade (229). In
 //!   the root workspace's feature-resolved graph (`cargo tree`: every feature, target and edge
 //!   kind), `ring`, `sha2`, `hmac`, `md-5`, `aes`, `cipher`, `ed25519-dalek` and `curve25519-dalek` are built only beneath
@@ -92,6 +95,7 @@ mod no_stubs;
 mod one_codec;
 mod openapi;
 mod ratchets;
+mod raw_alloc;
 mod record_op_source;
 mod spdx;
 mod test_libs;
@@ -99,7 +103,7 @@ mod uncompiled_tests;
 mod verdict;
 
 /// Checks over core's own tree: with no argument every one runs.
-const CHECKS: [&str; 24] = [
+const CHECKS: [&str; 25] = [
     "no-getrandom",
     "sdk-self-contained",
     "no-known-red",
@@ -124,6 +128,7 @@ const CHECKS: [&str; 24] = [
     "record-op-source",
     "no-uncompiled-tests",
     "one-codec",
+    "raw-global-alloc",
 ];
 /// Checks that take arguments (a plugin repo, files). Named first, the rest of the command line is theirs.
 const ARG_CHECKS: [&str; 20] = [
@@ -252,6 +257,7 @@ fn main() -> ExitCode {
             "record-op-source" => record_op_source::record_op_source(&root),
             "no-uncompiled-tests" => uncompiled_tests::no_uncompiled_tests(&root),
             "one-codec" => one_codec::one_codec(&root),
+            "raw-global-alloc" => raw_alloc::raw_global_alloc(&root),
             "fleet-manifest" => fleet::fleet_manifest(&root),
             "sdk-self-contained" => sdk_crate::sdk_self_contained(&root),
             "c-alias" => fleet::c_alias(&root, rest),

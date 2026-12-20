@@ -5,14 +5,12 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(target_env = "msvc")]
-use std::alloc::System as Backing;
 #[cfg(not(target_env = "msvc"))]
-use tikv_jemallocator::Jemalloc as Backing;
-
-/// Every freed block is zeroed before the backing allocator gets it back (busbar_ffi::zero_alloc).
 #[global_allocator]
-static GLOBAL: busbar_ffi::Zeroizing<Backing> = busbar_ffi::Zeroizing::new(Backing);
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+#[cfg(target_env = "msvc")]
+#[global_allocator]
+static GLOBAL: std::alloc::System = std::alloc::System;
 
 include!(concat!(env!("OUT_DIR"), "/linked.rs"));
 

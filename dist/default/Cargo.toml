@@ -27,8 +27,6 @@ busbar-engine = { path = "../../crates/busbar-engine" }
 busbar-migrate = { path = "../../tools/busbar-migrate" }
 busbar-plugin-sdk = { path = "../../crates/busbar-plugin-sdk", features = ["host"] }
 busbar-crypto = { path = "../../crates/busbar-crypto" }
-# The zeroizing global allocator main.rs installs over jemalloc (System on MSVC); busbar-ffi holds its `unsafe`.
-busbar-ffi = { path = "../../crates/busbar-ffi", features = ["zero-alloc"] }
 # The 15 linked plugins declared in [package.metadata.busbar.rc3] linked.
 busbar-store-memory = { workspace = true }
 busbar-secret-env = { workspace = true }
@@ -47,7 +45,7 @@ busbar-auth-header = { workspace = true }
 busbar-auth-sigv4 = { workspace = true }
 busbar-auth-oauth = { workspace = true }
 
-# Global allocator: jemalloc on EVERY target EXCEPT windows-msvc (System there), behind busbar-ffi's zeroizing wrapper.
+# Global allocator: jemalloc on EVERY target EXCEPT windows-msvc (System there).
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
 tikv-jemallocator = { workspace = true }
 

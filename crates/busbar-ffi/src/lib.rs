@@ -21,8 +21,6 @@
 //! - Feature `os`: core's operating-system calls that no safe crate covers (reserved; see the module).
 //! - Feature `test-support`: test code only (`test_watch`, the allocation watch plugin tests install as their global
 //!   allocator; `test_alloc`, the observing allocator core crates' test binaries install).
-//! - Feature `zero-alloc`: `zero_alloc`, the zeroizing global allocator a busbar binary installs over its backing
-//!   allocator (`Zeroizing`): every freed block is overwritten with zeros first.
 //!
 //! `unsafe_op_in_unsafe_fn`, `clippy::undocumented_unsafe_blocks` and `clippy::multiple_unsafe_ops_per_block`
 //! are denied here and never allowed below. No `build.rs`, no `include!`, no proc macro of this crate's own.
@@ -62,9 +60,6 @@ pub mod test_alloc;
 #[cfg(feature = "test-support")]
 pub mod test_watch;
 pub mod vt;
-/// The zeroizing global allocator a busbar binary installs (feature `zero-alloc`).
-#[cfg(feature = "zero-alloc")]
-pub mod zero_alloc;
 
 pub use header::{LinkedPlugin, Plugin, StampBytes, plugin};
 pub use raw::{
@@ -73,5 +68,3 @@ pub use raw::{
 };
 pub use slots::{ChainBox, ChainRef, Inst, OwnedSlot, Slots, pack, unpack};
 pub use vt::{Args, Call, CancelFn, ChainArgs, CloseFn, Entry, Kind, Slot, Table, kind};
-#[cfg(feature = "zero-alloc")]
-pub use zero_alloc::Zeroizing;

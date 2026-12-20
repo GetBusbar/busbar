@@ -388,7 +388,6 @@ dependencies = [
  "busbar-core",
  "busbar-crypto",
  "busbar-engine",
- "busbar-ffi",
  "busbar-hook-complexity",
  "busbar-hook-ranking",
  "busbar-host",
