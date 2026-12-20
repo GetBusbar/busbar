@@ -81,12 +81,12 @@ impl BodyBudget {
 }
 
 static GLOBAL_BODY_BUDGET: BodyBudget = BodyBudget::new(BODY_BUDGET_BYTES);
-/// Per-worker lease carved out of the non-admin body budget pool (1 MiB).
+/// Per-worker lease carved out of the non-admin body budget reserve (1 MiB).
 const WORKER_LEASE_BYTES: usize = 1024 * 1024;
-const BODY_POOL_BUF_MAX: usize = 16 * 1024;
-const BODY_POOL_MAX_BUFS: usize = 16;
-const BODY_POOL_MAX_BYTES: usize = 256 * 1024;
-const READ_POOL_MAX_BUFS: usize = 16;
+const BODY_STASH_BUF_MAX: usize = 16 * 1024;
+const BODY_STASH_MAX_BUFS: usize = 16;
+const BODY_STASH_MAX_BYTES: usize = 256 * 1024;
+const READ_STASH_MAX_BUFS: usize = 16;
 const PEER_BODY_MAX: usize = 64 * 1024 * 1024;
 const PEER_TABLE_MAX: usize = 4096;
 const PEER_FALLBACK_SLOTS: usize = 1024;
@@ -106,14 +106,14 @@ impl_one! {
     struct WorkerLease { budget: Option<&'static BodyBudget>, reserve: usize, avail: usize }
     impl WorkerLease { fn flush(&mut self) { if let Some(b) = self.budget.take() { b.release(std::mem::take(&mut self.avail)); } } fn align(&mut self, b: &'static BodyBudget, r: usize) { if self.budget.is_some_and(|cur| !std::ptr::eq(cur, b) || self.reserve != r) { self.flush(); } } }
     impl Drop for WorkerLease { fn drop(&mut self) { self.flush(); } }
-    struct BodyPool { bufs: Vec<Vec<u8>>, bytes: usize }
-    impl BodyPool { fn take(&mut self) -> Vec<u8> { self.bufs.pop().map_or_else(Vec::new, |b| { self.bytes = self.bytes.saturating_sub(b.capacity()); b }) } fn give(&mut self, mut buf: Vec<u8>) { clear_wiped(&mut buf); let cap = buf.capacity(); if cap > 0 && cap <= BODY_POOL_BUF_MAX && self.bufs.len() < BODY_POOL_MAX_BUFS && self.bytes.saturating_add(cap) <= BODY_POOL_MAX_BYTES { self.bytes += cap; self.bufs.push(buf); } } fn clear(&mut self) { self.bufs.clear(); self.bytes = 0; } }
-    fn take_body_buf() -> Vec<u8> { BODY_POOL.try_with(|c| c.borrow_mut().take()).unwrap_or_default() }
-    fn return_body_buf(mut buf: Vec<u8>) { if BODY_POOL.try_with(|c| c.borrow_mut().give(std::mem::take(&mut buf))).is_err() { clear_wiped(&mut buf); } }
-    fn take_read_buf() -> WipedVec { WipedVec(READ_POOL.try_with(|c| c.borrow_mut().pop()).ok().flatten().unwrap_or_else(|| vec![0u8; UPSTREAM_READ])) }
-    fn return_read_buf(mut buf: Vec<u8>, hwm: usize) { let end = hwm.min(buf.len()); wipe_bytes(&mut buf[..end]); if buf.len() == UPSTREAM_READ && buf.capacity() == UPSTREAM_READ { let _ = READ_POOL.try_with(|c| { let mut p = c.borrow_mut(); if p.len() < READ_POOL_MAX_BUFS { p.push(buf); } }); } }
+    struct BodyStash { bufs: Vec<Vec<u8>>, bytes: usize }
+    impl BodyStash { fn take(&mut self) -> Vec<u8> { self.bufs.pop().map_or_else(Vec::new, |b| { self.bytes = self.bytes.saturating_sub(b.capacity()); b }) } fn give(&mut self, mut buf: Vec<u8>) { clear_wiped(&mut buf); let cap = buf.capacity(); if cap > 0 && cap <= BODY_STASH_BUF_MAX && self.bufs.len() < BODY_STASH_MAX_BUFS && self.bytes.saturating_add(cap) <= BODY_STASH_MAX_BYTES { self.bytes += cap; self.bufs.push(buf); } } fn clear(&mut self) { self.bufs.clear(); self.bytes = 0; } }
+    fn take_body_buf() -> Vec<u8> { BODY_STASH.try_with(|c| c.borrow_mut().take()).unwrap_or_default() }
+    fn return_body_buf(mut buf: Vec<u8>) { if BODY_STASH.try_with(|c| c.borrow_mut().give(std::mem::take(&mut buf))).is_err() { clear_wiped(&mut buf); } }
+    fn take_read_buf() -> WipedVec { WipedVec(READ_STASH.try_with(|c| c.borrow_mut().pop()).ok().flatten().unwrap_or_else(|| vec![0u8; UPSTREAM_READ])) }
+    fn return_read_buf(mut buf: Vec<u8>, hwm: usize) { let end = hwm.min(buf.len()); wipe_bytes(&mut buf[..end]); if buf.len() == UPSTREAM_READ && buf.capacity() == UPSTREAM_READ { let _ = READ_STASH.try_with(|c| { let mut p = c.borrow_mut(); if p.len() < READ_STASH_MAX_BUFS { p.push(buf); } }); } }
     fn shift_wiped(out: &mut Vec<u8>, off: usize) { if off >= out.len() { clear_wiped(out); } else if off > 0 { let rest = out.len() - off; out.copy_within(off.., 0); wipe_bytes(&mut out[rest..]); out.truncate(rest); } }
-    fn release_worker_idle() { let _ = WORKER_LEASE.try_with(|c| c.borrow_mut().flush()); let _ = BODY_POOL.try_with(|c| c.borrow_mut().clear()); let _ = READ_POOL.try_with(|c| c.borrow_mut().clear()); }
+    fn release_worker_idle() { let _ = WORKER_LEASE.try_with(|c| c.borrow_mut().flush()); let _ = BODY_STASH.try_with(|c| c.borrow_mut().clear()); let _ = READ_STASH.try_with(|c| c.borrow_mut().clear()); }
     #[derive(Debug)] struct PeerBucket { bytes: AtomicUsize, conns: AtomicUsize }
     #[derive(Clone, Debug)] enum PeerCounter { Exact(Arc<AtomicUsize>), Bucket(&'static PeerBucket) }
     impl PeerCounter { fn counter(&self) -> &AtomicUsize { match self { Self::Exact(a) => a, Self::Bucket(b) => &b.bytes } } fn same(&self, other: &Self) -> bool { std::ptr::eq(self.counter(), other.counter()) } fn try_charge(&self, add: usize) -> bool { add == 0 || self.counter().fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| c.checked_add(add).filter(|&n| n <= PEER_BODY_MAX)).is_ok() } fn release(&self, sub: usize) { if sub > 0 { self.counter().fetch_sub(sub, Ordering::AcqRel); } } }
@@ -123,7 +123,7 @@ impl_one! {
     static PEER_BODY: LazyLock<Mutex<BTreeMap<u128, Weak<AtomicUsize>>>> = LazyLock::new(Mutex::default);
     static PEER_FALLBACK: [PeerBucket; PEER_FALLBACK_SLOTS] = [const { PeerBucket { bytes: AtomicUsize::new(0), conns: AtomicUsize::new(0) } }; PEER_FALLBACK_SLOTS];
     static PEER_SEED: LazyLock<(u64, u64)> = LazyLock::new(|| (busbar_crypto::u64().unwrap_or(0x9e37_79b9_7f4a_7c15), busbar_crypto::u64().unwrap_or(0xbf58_476d_1ce4_e5b9)));
-    /// Charges `add` bytes using a 1 MiB per-worker lease carved from the non-admin pool; admin (`reserve == 0`) charges directly.
+    /// Charges `add` bytes using a 1 MiB per-worker lease carved from the non-admin reserve; admin (`reserve == 0`) charges directly.
     fn charge_budget(budget: &'static BodyBudget, reserve: usize, add: usize) -> bool {
         if add == 0 { return true; }
         if reserve == 0 || budget.cap.saturating_sub(reserve) < WORKER_LEASE_BYTES { return budget.try_charge(add, reserve); }
@@ -157,8 +157,8 @@ impl_one! {
 
 thread_local! {
     static WORKER_LEASE: RefCell<WorkerLease> = const { RefCell::new(WorkerLease { budget: None, reserve: 0, avail: 0 }) };
-    static BODY_POOL: RefCell<BodyPool> = const { RefCell::new(BodyPool { bufs: Vec::new(), bytes: 0 }) };
-    static READ_POOL: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
+    static BODY_STASH: RefCell<BodyStash> = const { RefCell::new(BodyStash { bufs: Vec::new(), bytes: 0 }) };
+    static READ_STASH: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// RAII charge against a [`BodyBudget`], released automatically on drop, reset, drain, or recycle.
@@ -997,7 +997,7 @@ impl Inbox {
                     {
                         if open.req.0.body.capacity() == 0
                             && !bytes.is_empty()
-                            && bytes.len() <= BODY_POOL_BUF_MAX
+                            && bytes.len() <= BODY_STASH_BUF_MAX
                         {
                             open.req.0.body = take_body_buf();
                         }

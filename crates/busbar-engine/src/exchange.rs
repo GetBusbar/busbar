@@ -5073,7 +5073,7 @@ impl<R: Respond> ToClient<'_, R> {
         fn emit_gated_msgs(&mut self, msgs: &[(u32, Vec<u8>)], is_final: bool) -> Result<(), String> { self.flush_pending()?; for (flags, bytes) in msgs { self.send(t::E_BODY, *flags, &[bytes])?; } if is_final { (self.ended, self.pending_end) = (true, true); } Ok(()) }
         /// Emits a `STAGE_OUTPUT`-screened chunk while deferring `E_END` until atomic RunUsage admission succeeds.
         fn emit_gated(&mut self, body: &[u8], is_final: bool) -> Result<(), String> { if is_final && self.head.is_some() && self.pending_body.is_none() && self.trailers.is_none() && body.len() <= 64 * 1024 { if !body.is_empty() { self.pending_body = Some(BodyBuf::from_slice(body)); } (self.ended, self.pending_end) = (true, true); return Ok(()); } match (self.head.take(), !body.is_empty()) { (Some(h), true) => self.emit(t::E_HEAD | t::E_BODY, &[h.as_bytes(), body])?, (Some(h), false) => self.emit(t::E_HEAD, &[h.as_bytes()])?, (None, true) => self.emit(t::E_BODY, &[body])?, (None, false) => {} } if is_final { (self.ended, self.pending_end) = (true, true); } Ok(()) }
-        /// Whether a complete non-streaming response can skip mid-exchange flushing so `run()` coalesces
+        /// Whether a complete buffered response can skip mid-exchange flushing so `run()` coalesces
         /// `E_HEAD | [E_BODY |] E_END` into one `Session::emit` + one `write()` after settlement.
         fn can_defer_final_flush(&self) -> bool { self.pending_end && !self.began && self.error.is_none() && self.trailers.is_none() && self.unit.status != 101 }
     }

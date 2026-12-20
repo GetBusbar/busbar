@@ -12,7 +12,7 @@
 //!    `dist/default`) MUST NOT contain `impl GlobalAlloc`, wrapping allocators (`Zeroizing<...>`),
 //!    or `zero_alloc` outside test-only code (`tests/`, `benches/`, `#[cfg(test)]`, and
 //!    `busbar-ffi`'s `#[cfg(feature = "test-support")]`-gated `test_alloc` / `test_watch` modules).
-//!    Custom and probe allocators in `tests/`, `benches/`, and `tools/` are never banned.
+//!    Custom and probe allocators in `tests/`, `benches/`, and check binaries are never banned.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
