@@ -4,8 +4,9 @@
 use std::path::Path;
 
 use super::{
-    backend_only_reached, crypto_graph, no_getrandom, reached, recorded_exceptions, repo_root,
-    scan_source, seam_rng, seam_rng_reached, SEAM_ONLY,
+    aws_lc_outside_reached, backend_only_reached, bundle_deny_args, crypto_graph, no_getrandom,
+    reached, recorded_exceptions, repo_root, scan_source, seam_ring_in_workspace,
+    seam_ring_reached, seam_rng, seam_rng_in_workspace, seam_rng_reached, SEAM_ONLY,
 };
 
 /// The seam-only crates in a `cargo tree --prefix depth` listing, through crypto_graph's own `reached`
@@ -280,15 +281,15 @@ fn an_unrecorded_crate_fails_and_a_recorded_one_passes_and_is_listed() {
     );
 }
 
-/// One source: the real deny.toml records the WebRTC exceptions with their issues, and none for the
-/// postgres store, which hashes, MACs and draws randomness only through busbar-crypto
-/// (busbar-store-postgres#11: its own protocol codec, no postgres-protocol). `hmac` and `sha2` have no
-/// exception left, and `md-5` only the backend's Q9a legacy one.
+/// One source: the real deny.toml records no tracked crypto-seam exceptions anymore — neither for
+/// postgres (busbar-store-postgres#11: its own protocol codec, no postgres-protocol) nor for WebRTC
+/// (busbar-transport-webrtc#13: DTLS-SRTP goes through busbar-crypto). `hmac`, `sha2`, `aes`,
+/// `cipher` and `ring` are all banned outright, and `md-5` keeps only the backend's Q9a legacy one.
 #[test]
-fn the_real_deny_toml_records_the_webrtc_exceptions_and_none_for_postgres() {
+fn the_real_deny_toml_records_no_stale_crypto_exceptions() {
     let deny = std::fs::read_to_string(repo_root().join("deny.toml")).expect("deny.toml");
     let recorded = recorded_exceptions(&deny);
-    for name in ["hmac", "md-5", "sha2"] {
+    for name in ["hmac", "md-5", "sha2", "aes", "cipher", "ring"] {
         assert!(
             !recorded.contains_key(name),
             "{name}: {:?}",
@@ -296,20 +297,121 @@ fn the_real_deny_toml_records_the_webrtc_exceptions_and_none_for_postgres() {
         );
     }
     assert!(
+        recorded.is_empty(),
+        "unexpected tracked crypto-seam exceptions in deny.toml: {recorded:?}"
+    );
+    assert!(
         !deny.contains("postgres-protocol") && !deny.contains("rust-postgres"),
         "deny.toml still names the postgres-protocol fork"
     );
-    for name in ["ring", "aes"] {
-        assert!(
-            recorded[name]
-                .parents
-                .contains(&"busbar-transport-webrtc".to_string())
-                && recorded[name].issue == "busbar-transport-webrtc#13",
-            "{name}: {:?}",
-            recorded.get(name)
-        );
-    }
-    assert_eq!(recorded["cipher"].parents, ["aes"]);
+    assert!(
+        !deny.contains("tracked: busbar-transport-webrtc#13"),
+        "deny.toml still carries a stale busbar-transport-webrtc#13 tracked exception"
+    );
+}
+
+#[test]
+fn expanded_seam_only_crypto_crates_outside_the_seam_are_caught() {
+    const EXTRA: &str = "0busbar-default v1.6.0 (/r/dist/default)\n\
+                         1plugin-a v0.1.0\n2rsa v0.9.6\n2p256 v0.13.2\n\
+                         2aes-gcm v0.10.3\n2chacha20poly1305 v0.10.1\n\
+                         2hkdf v0.12.4\n2openssl v0.10.72\n";
+    assert_eq!(
+        seam_only_reached(EXTRA),
+        [
+            "rsa v0.9.6 is built outside busbar-crypto*: busbar-default -> plugin-a -> rsa",
+            "p256 v0.13.2 is built outside busbar-crypto*: busbar-default -> plugin-a -> p256",
+            "aes-gcm v0.10.3 is built outside busbar-crypto*: busbar-default -> plugin-a -> aes-gcm",
+            "chacha20poly1305 v0.10.1 is built outside busbar-crypto*: busbar-default -> plugin-a -> chacha20poly1305",
+            "hkdf v0.12.4 is built outside busbar-crypto*: busbar-default -> plugin-a -> hkdf",
+            "openssl v0.10.72 is built outside busbar-crypto*: busbar-default -> plugin-a -> openssl",
+        ]
+    );
+}
+
+#[test]
+fn aws_lc_outside_the_seam_is_allowed_only_under_tls_wrappers() {
+    const AWS_LC: &str = "0busbar-default v1.6.0 (/r/dist/default)\n\
+                          1reqwest v0.12.28\n2rustls v0.23.46\n3aws-lc-rs v1.19.0\n\
+                          3rustls-webpki v0.103.17\n4aws-lc-rs v1.19.0 (*)\n\
+                          1quinn v0.11.0\n2quinn-proto v0.11.0\n3aws-lc-rs v1.19.0 (*)\n\
+                          1busbar-auth-example v0.1.0\n2aws-lc-rs v1.19.0 (*)\n\
+                          1rogue-dep v0.2.0\n2aws-lc-rs v1.19.0 (*)\n";
+    assert_eq!(
+        aws_lc_outside_reached(AWS_LC),
+        [
+            "aws-lc-rs v1.19.0 is built outside busbar-crypto* (allowed TLS wrappers: rustls, rustls-webpki, quinn-proto): busbar-default -> busbar-auth-example -> aws-lc-rs",
+            "aws-lc-rs v1.19.0 is built outside busbar-crypto* (allowed TLS wrappers: rustls, rustls-webpki, quinn-proto): busbar-default -> rogue-dep -> aws-lc-rs",
+        ]
+    );
+    let clean = AWS_LC
+        .replace("1busbar-auth-example v0.1.0\n2aws-lc-rs v1.19.0 (*)\n", "")
+        .replace("1rogue-dep v0.2.0\n2aws-lc-rs v1.19.0 (*)\n", "");
+    assert!(aws_lc_outside_reached(&clean).is_empty());
+}
+
+#[test]
+fn ring_and_third_party_rng_inside_the_seam_are_caught_even_across_elided_subtrees() {
+    const DIRECT_SEAM: &str = "0busbar-crypto v1.6.0 (/r/crates/busbar-crypto)\n\
+                               1busbar-crypto-backend v1.6.0 (/r/crates/busbar-crypto-backend)\n\
+                               2rustls-webpki v0.103.17\n3ring v0.17.14\n";
+    assert_eq!(
+        seam_ring_reached(DIRECT_SEAM),
+        ["ring v0.17.14 is built beneath busbar-crypto*, where AWS-LC is the sole crypto provider: busbar-crypto -> busbar-crypto-backend -> rustls-webpki -> ring"]
+    );
+    assert!(seam_ring_reached(&DIRECT_SEAM.replace("3ring v0.17.14\n", "")).is_empty());
+
+    const WORKSPACE: &str = "0busbar-default v1.6.0 (/r/dist/default)\n\
+                             1busbar-engine v1.6.0\n\
+                             2dimpl v0.9.0\n3rand v0.9.5\n4rand_core v0.9.5\n\
+                             1opentelemetry_sdk v0.32.1\n2rand v0.9.5 (*)\n\
+                             1busbar-crypto v1.6.0 (/r/crates/busbar-crypto)\n\
+                             2busbar-crypto-backend v1.6.0 (/r/crates/busbar-crypto-backend)\n\
+                             3rustls-webpki v0.103.17\n4ring v0.17.14\n\
+                             2dimpl v0.9.0 (*)\n";
+    assert_eq!(
+        seam_ring_in_workspace(WORKSPACE),
+        ["ring v0.17.14 is built beneath busbar-crypto*, where AWS-LC is the sole crypto provider: busbar-crypto -> busbar-crypto-backend -> rustls-webpki -> ring"]
+    );
+    assert_eq!(
+        seam_rng_in_workspace(WORKSPACE),
+        [
+            "rand v0.9.5 is built beneath busbar-crypto*, a random source outside the backend's DRBG: busbar-crypto -> dimpl -> rand",
+            "rand_core v0.9.5 is built beneath busbar-crypto*, a random source outside the backend's DRBG: busbar-crypto -> dimpl -> rand -> rand_core",
+        ]
+    );
+    let clean = WORKSPACE
+        .replace("3rand v0.9.5\n4rand_core v0.9.5\n", "")
+        .replace("4ring v0.17.14\n", "");
+    assert!(seam_ring_in_workspace(&clean).is_empty());
+    assert!(seam_rng_in_workspace(&clean).is_empty());
+}
+
+#[test]
+fn bundle_deny_targets_dist_default_with_root_deny_toml() {
+    let root = Path::new("/repo");
+    let default_args = bundle_deny_args(root, &[]);
+    assert_eq!(
+        default_args,
+        [
+            std::ffi::OsString::from("deny"),
+            std::ffi::OsString::from("--manifest-path"),
+            root.join("dist/default/Cargo.toml").into_os_string(),
+            std::ffi::OsString::from("--locked"),
+            std::ffi::OsString::from("--all-features"),
+            std::ffi::OsString::from("--config"),
+            root.join("deny.toml").into_os_string(),
+            std::ffi::OsString::from("check"),
+            std::ffi::OsString::from("bans"),
+            std::ffi::OsString::from("licenses"),
+            std::ffi::OsString::from("sources"),
+        ]
+    );
+    let advisory_args = bundle_deny_args(root, &[String::from("advisories")]);
+    assert_eq!(
+        advisory_args.last().and_then(|s| s.to_str()),
+        Some("advisories")
+    );
 }
 
 /// The packages that may list `busbar-seal`, the crate whose two free functions mint every capability
@@ -478,8 +580,9 @@ fn a_dependency_is_found_by_key_table_and_rename_and_nowhere_else() {
 }
 
 /// DEPENDENCY HEALTH (owner, 7 Dec; CVE-2026-68510): the shipped graphs (the engine, the pack CLI, the
-/// plugin sdk; every feature and target, normal and build edges) build no jsonschema, fancy-regex or
-/// bit-set. Test code (dev-dependencies, the test harness, build-time tools) may keep them.
+/// plugin sdk, and `dist/default` `busbar-default`; every feature and target, normal and build edges)
+/// build no jsonschema, jsonschema-regex, fancy-regex or bit-set. Test code (dev-dependencies, the
+/// test harness, build-time tools) may keep them.
 #[test]
 fn the_shipped_graph_builds_no_jsonschema_fancy_regex_or_bit_set() {
     let findings = super::runtime_graph::runtime_graph(&repo_root())
@@ -495,6 +598,11 @@ fn a_shipped_path_to_fancy_regex_is_named() {
     assert_eq!(findings.len(), 3, "{findings:?}");
     assert!(findings[1]
         .contains("busbar -> busbar-kernel -> busbar-plugin-sdk -> jsonschema -> fancy-regex"));
+    let dist_tree = "0busbar-default v1.6.0\n1busbar-plane-tools v1.6.0\n2jsonschema v0.49.9\n3jsonschema-regex v0.49.9\n3fancy-regex v0.19.0\n4bit-set v0.8.0\n";
+    let dist_findings = super::runtime_graph::runtime_reached(dist_tree);
+    assert_eq!(dist_findings.len(), 4, "{dist_findings:?}");
+    assert!(dist_findings[2]
+        .contains("busbar-default -> busbar-plane-tools -> jsonschema -> fancy-regex"));
     assert!(super::runtime_graph::runtime_reached("0busbar v1.6.0\n1regex v1.12.3\n").is_empty());
 }
 
