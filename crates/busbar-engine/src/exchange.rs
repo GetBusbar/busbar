@@ -703,7 +703,8 @@ async fn exchange<'m, R: Respond>(
         match admit_line_early(meter.ledger, (meter.group, route.money, rc), client) {
             Ok(hold) => *hold_slot = Some(hold),
             Err(over) => {
-                (client.writes.clear(), asks.sess.signals.clear());
+                client.writes.clear();
+                asks.sess.signals.clear();
                 client.clear_pending_response();
                 refuse_exhausted((plane, &mut session, &mut buf, client), &over);
                 return Ok(());
