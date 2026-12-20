@@ -16,11 +16,14 @@ use busbar_plugin_sdk::export::{self as x, Proxy as ExportProxy};
 use busbar_plugin_sdk::ffi::{KindCode, Status};
 use busbar_plugin_sdk::hook::{self as h, Proxy as HookProxy};
 use busbar_plugin_sdk::host_side::{
-    answer::OwnedAnswer,
+    answer::{DeferredAnswer, OwnedAnswer},
     codec::{
         auth::{self as acodec, auth_req, decode_verify_ok, VerifyRead},
         export as xcodec, hook as hcodec, secret as scodec,
-        transport::{decode, decode_declares, Call, TransportOut},
+        transport::{
+            decode_batch, decode_declares, decode_unwalked_batch, Call, DecodeUnwalkedErr,
+            TransportOut,
+        },
     },
     driver::Instance,
     needs::Needs,
@@ -335,7 +338,7 @@ const SESSION_BUF_KEEP: usize = 4 * 1024;
 impl_one! {
     fn ensure_buf(buf: &mut HostOut) { if !buf.is_held() { *buf = BufQueues::global().acquire(OUT_MAX); } }
     fn trim_buf(buf: &mut HostOut) { if buf.capacity() > SESSION_BUF_KEEP { *buf = HostOut::default(); } }
-    fn finish_call<E: std::fmt::Debug>(res: Result<Answer<'_>, E>, op: &str, call: Call<'_>, wire: &mut Wire, out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let answer = res.map_err(|e| format!("{op}: {e:?}"))?; check_ok(op, answer.status)?; absorb(answer.records(), call, wire, out, on) }
+    fn finish_call<E: std::fmt::Debug>(res: Result<DeferredAnswer<'_>, E>, who: (&str, &Instance), call: Call<'_>, wire: &mut Wire, out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let answer = res.map_err(|e| format!("{}: {e:?}", who.0))?; absorb(who, answer, call, wire, out, on) }
 }
 
 impl Session {
@@ -355,12 +358,23 @@ impl Session {
         }
         let (handle, answer) = transport
             .proxy
-            .begin(&mut buf, &conn)
+            .begin_deferred(&mut buf, &conn)
             .map_err(|e| format!("begin: {e:?}"))?;
         let Some(handle) = handle else {
-            return Err(format!("begin answered status {}", answer.status.0));
+            let code = match answer {
+                DeferredAnswer::Walked(a) => a.status.0,
+                DeferredAnswer::Unwalked(_) => Status::OK.0,
+            };
+            return Err(format!("begin answered status {code}"));
         };
-        let flow = absorb(answer.records(), Call::Begin, &mut wire, out, on)?;
+        let flow = absorb(
+            ("begin", transport.proxy.instance().as_ref()),
+            answer,
+            Call::Begin,
+            &mut wire,
+            out,
+            on,
+        )?;
         trim_buf(&mut buf);
         let multiplex = flow.multiplex;
         Ok((
@@ -381,11 +395,11 @@ impl Session {
         /// Releases the session's held FFI output buffer back to `BufQueues` while idle.
         pub fn release_buf(&mut self) { self.buf = HostOut::default(); }
         /// Hands the session the bytes read so far that it has not taken (empty = the peer closed).
-        pub fn ingest(&mut self, bytes: &[u8], out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let input = u32::try_from(bytes.len()).map_err(|_| "input over 4 GiB".to_owned())?; ensure_buf(&mut self.buf); let res = finish_call(self.handle.ingest(&mut self.buf, bytes), "ingest", Call::Ingest { input }, &mut self.wire, out, on); trim_buf(&mut self.buf); let flow = res?; self.multiplex |= flow.multiplex; Ok(flow) }
+        pub fn ingest(&mut self, bytes: &[u8], out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let input = u32::try_from(bytes.len()).map_err(|_| "input over 4 GiB".to_owned())?; ensure_buf(&mut self.buf); let res = finish_call(self.handle.ingest_deferred(&mut self.buf, bytes), ("ingest", self.handle.instance().as_ref()), Call::Ingest { input }, &mut self.wire, out, on); trim_buf(&mut self.buf); let flow = res?; self.multiplex |= flow.multiplex; Ok(flow) }
         /// Releases HTTP/2 flow-control credit (`E_CONSUMED`) on a multiplexed session.
-        pub fn consumed(&mut self, stream: u64, credit: u64, out: &mut Vec<u8>) { if self.multiplex && credit > 0 { ensure_buf(&mut self.buf); let _ = finish_call(self.handle.emit(&mut self.buf, stream, t::E_CONSUMED, 0, credit, &[]), "emit", Call::Emit { piece: t::E_CONSUMED, stream, head: &[] }, &mut self.wire, out, &mut |_| {}); trim_buf(&mut self.buf); } }
+        pub fn consumed(&mut self, stream: u64, credit: u64, out: &mut Vec<u8>) { if self.multiplex && credit > 0 { ensure_buf(&mut self.buf); let _ = finish_call(self.handle.emit_deferred(&mut self.buf, stream, t::E_CONSUMED, 0, credit, &[]), ("emit", self.handle.instance().as_ref()), Call::Emit { piece: t::E_CONSUMED, stream, head: &[] }, &mut self.wire, out, &mut |_| {}); trim_buf(&mut self.buf); } }
         /// The WAKE_AT time passed: the session's `timer` (its answer is as `ingest`'s: parts, events, CLOSE).
-        pub fn timer(&mut self, out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { ensure_buf(&mut self.buf); let res = finish_call(self.handle.timer(&mut self.buf), "timer", Call::Timer, &mut self.wire, out, on); trim_buf(&mut self.buf); res }
+        pub fn timer(&mut self, out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { ensure_buf(&mut self.buf); let res = finish_call(self.handle.timer_deferred(&mut self.buf), ("timer", self.handle.instance().as_ref()), Call::Timer, &mut self.wire, out, on); trim_buf(&mut self.buf); res }
     }
 
     /// Sends `pieces` (a set of E_HEAD, E_BODY, E_TRAILERS, E_END, in that order, one entry of `parts` each) on
@@ -427,8 +441,8 @@ impl Session {
         };
         let res = finish_call(
             self.handle
-                .emit(&mut self.buf, stream, pieces, arg, 0, views),
-            "emit",
+                .emit_deferred(&mut self.buf, stream, pieces, arg, 0, views),
+            ("emit", self.handle.instance().as_ref()),
             call,
             &mut self.wire,
             out,
@@ -439,53 +453,77 @@ impl Session {
     }
 }
 
+thread_local! {
+    static NEXT_BODY_HAS_END: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct ResetBodyEnd(bool);
+impl Drop for ResetBodyEnd {
+    impl_one! { fn drop(&mut self) { NEXT_BODY_HAS_END.with(|c| c.set(self.0)); } }
+}
+
 impl_one! {
     pub(crate) fn wipe_bytes(s: &mut [u8]) { s.fill(0); zeroize::optimization_barrier(&*s); }
     pub(crate) fn clear_wiped(v: &mut Vec<u8>) { wipe_bytes(v); v.clear(); }
     pub(crate) fn append_wiped(v: &mut Vec<u8>, src: &[u8]) { if src.len() > v.capacity() - v.len() { let mut next = Vec::with_capacity(v.len().saturating_add(src.len()).max(v.capacity().saturating_mul(2))); next.extend_from_slice(v); wipe_bytes(v); *v = next; } v.extend_from_slice(src); }
+    /// Inside an `Event::Body` callback from [`Session::ingest`], true when the immediately following
+    /// item in the validated [`busbar_plugin_sdk::host_side::codec::transport::TransportBatch`] is
+    /// `Event::End` for the same stream.
+    #[must_use]
+    pub fn body_followed_by_end() -> bool { NEXT_BODY_HAS_END.with(std::cell::Cell::get) }
+    fn decode_deferred<'o>((op, inst): (&str, &Instance), answer: DeferredAnswer<'o>, call: Call<'_>, wire: &mut Wire) -> Result<busbar_plugin_sdk::host_side::codec::transport::TransportBatch<'o>, String> { match answer { DeferredAnswer::Walked(ans) => { check_ok(op, ans.status)?; decode_batch(ans.records(), call, wire).map_err(|bad| format!("the transport's answer is refused: {bad:?}")) } DeferredAnswer::Unwalked(unwalked) => decode_unwalked_batch(unwalked, call, wire).map_err(|err| match err { DecodeUnwalkedErr::Envelope(r) => format!("{op}: {:?}", inst.charge(r)), DecodeUnwalkedErr::Transport(b) => format!("the transport's answer is refused: {b:?}"), }), } }
 }
 
-/// Reads one answer (checked whole by the SDK's decoder and the session's `Wire` first): the bytes to write go to
+/// Reads one deferred answer in a single pass via `decode_unwalked_batch`: the bytes to write go to
 /// `out`, the stream events to `on`.
 fn absorb(
-    recs: Records<'_>,
+    who: (&str, &Instance),
+    answer: DeferredAnswer<'_>,
     call: Call<'_>,
     wire: &mut Wire,
     out: &mut Vec<u8>,
     on: &mut dyn FnMut(Event<'_>),
 ) -> Result<Flow, String> {
+    let mut batch = decode_deferred(who, answer, call, wire)?;
     let mut flow = Flow::default();
-    decode(recs, call, wire, &mut |item: TransportOut<'_>| match item {
-        TransportOut::Session { multiplex, .. } => flow.multiplex = multiplex,
-        TransportOut::WirePart { bytes, .. } => append_wiped(out, bytes),
-        TransportOut::WireEnd { how, .. } => flow.close |= how == t::END_SHUTDOWN,
-        TransportOut::Close { .. } => flow.close = true,
-        TransportOut::NoNewStreams => flow.no_new = true,
-        TransportOut::WakeAt(at) => flow.wake = Some(at),
-        TransportOut::Taken(n) => flow.taken = usize::try_from(n).unwrap_or(usize::MAX),
-        TransportOut::StreamHead {
-            stream,
-            end_stream: end,
-            head,
-        } => on(Event::Head { stream, end, head }),
-        TransportOut::StreamBody {
-            stream,
-            flags,
-            bytes,
-        } => on(Event::Body {
-            stream,
-            flags,
-            bytes,
-        }),
-        TransportOut::StreamTrailers { stream, pairs } => on(Event::Trailers { stream, pairs }),
-        TransportOut::StreamEnd(stream) => on(Event::End(stream)),
-        TransportOut::StreamReset { stream, .. } => on(Event::Reset(stream)),
-        TransportOut::StreamOpened(stream) => on(Event::Opened(stream)),
-        TransportOut::Upgrade { protocol } => on(Event::Upgrade(protocol)),
-        TransportOut::Leftover(bytes) => on(Event::Leftover(bytes)),
-        _ => {}
-    })
-    .map_err(|bad| format!("the transport's answer is refused: {bad:?}"))?;
+    while let Some(item) = batch.next() {
+        match item {
+            TransportOut::Session { multiplex, .. } => flow.multiplex = multiplex,
+            TransportOut::WirePart { bytes, .. } => append_wiped(out, bytes),
+            TransportOut::WireEnd { how, .. } => flow.close |= how == t::END_SHUTDOWN,
+            TransportOut::Close { .. } => flow.close = true,
+            TransportOut::NoNewStreams => flow.no_new = true,
+            TransportOut::WakeAt(at) => flow.wake = Some(at),
+            TransportOut::Taken(n) => flow.taken = usize::try_from(n).unwrap_or(usize::MAX),
+            TransportOut::StreamHead {
+                stream,
+                end_stream: end,
+                head,
+            } => on(Event::Head { stream, end, head }),
+            TransportOut::StreamBody {
+                stream,
+                flags,
+                bytes,
+            } => {
+                let next_end = flags == 0
+                    && !bytes.is_empty()
+                    && matches!(batch.peek(), Some(TransportOut::StreamEnd(s)) if *s == stream);
+                let _reset = ResetBodyEnd(NEXT_BODY_HAS_END.with(|c| c.replace(next_end)));
+                on(Event::Body {
+                    stream,
+                    flags,
+                    bytes,
+                });
+            }
+            TransportOut::StreamTrailers { stream, pairs } => on(Event::Trailers { stream, pairs }),
+            TransportOut::StreamEnd(stream) => on(Event::End(stream)),
+            TransportOut::StreamReset { stream, .. } => on(Event::Reset(stream)),
+            TransportOut::StreamOpened(stream) => on(Event::Opened(stream)),
+            TransportOut::Upgrade { protocol } => on(Event::Upgrade(protocol)),
+            TransportOut::Leftover(bytes) => on(Event::Leftover(bytes)),
+            _ => {}
+        }
+    }
     Ok(flow)
 }
 
