@@ -3,8 +3,8 @@
 
 //! The nightly ratchets (busbar-release pipeline/check/deep.yml `ratchets`), one command each:
 //!
-//! - `size --baseline <tsv> [--binary <elf>] [--out <dir>]`: the release binary's code size per crate
-//!   and per first-party function family, held to the committed baseline (`binary_size.rs`).
+//! - `size --binary <default> --lite-binary <lite> [--baseline <tsv>]`: release file limits and
+//!   default's per-crate and per-function-family comparison (`binary_size.rs`).
 //! - `fork-pins`: fork drift (`forks.rs`), and every fork row cites its upstream pull request, none
 //!   merged and released while the row stays (`upstream.rs`).
 //! - `fleet-compile`: every plugin the engine pins type-checks against this commit (`fleet_pins.rs`).

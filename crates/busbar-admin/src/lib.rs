@@ -17,6 +17,7 @@ mod control;
 mod groups;
 pub mod issuer;
 mod keys;
+mod openapi;
 mod planes;
 mod rates;
 mod reads;
@@ -53,8 +54,6 @@ pub use reads::{blocked_hosts, METADATA};
 
 use groups::Groups;
 
-/// The admin API document `GET /api/v1/admin/openapi.json` serves, byte for byte (rc1 embeds the same file).
-const OPENAPI: &str = include_str!("../../../dist/default/openapi.json");
 /// Where the admin API is mounted.
 const MOUNT: &str = "/api/v1/admin";
 /// rc1's `ADMIN_API_REVISION`.
@@ -180,7 +179,7 @@ struct OpSpec {
 static OPENAPI_OPS: std::sync::LazyLock<Vec<OpSpec>> = std::sync::LazyLock::new(|| {
     use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
     let mut ops = Vec::new();
-    let Ok(doc) = json::parse_value(OPENAPI.as_bytes()) else {
+    let Ok(doc) = json::parse_value(openapi::document().as_bytes()) else {
         return ops;
     };
     let Some(paths) = doc.get("paths").and_then(|v| v.as_object()) else {
@@ -980,7 +979,7 @@ impl Admin {
         let (m, r, q) = (method, route, query);
         let (k, g) = (self.node.keys(), &self.groups);
         match (m, r) {
-            ("GET" | "HEAD", "/openapi.json") => Answer::new(200, OPENAPI),
+            ("GET" | "HEAD", "/openapi.json") => Answer::new(200, openapi::OPENAPI.as_str()),
             ("GET" | "HEAD", "/info") => Answer::new(200, self.info()),
             ("GET" | "HEAD", "/config") => self.config_answer(),
             ("GET" | "HEAD", "/config/diff") => tagged(self.versions.diff(q)),

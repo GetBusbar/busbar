@@ -211,6 +211,7 @@ dependencies = [
  "busbar-errors",
  "busbar-host",
  "busbar-plugin-sdk",
+ "flate2",
  "http",
  "oauth-as",
  "serde",

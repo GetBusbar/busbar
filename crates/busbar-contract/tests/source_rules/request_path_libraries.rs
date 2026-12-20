@@ -168,23 +168,21 @@ fn core_matches_no_request_with_a_regular_expression() {
 
 #[test]
 fn the_runtime_client_decompresses_nothing() {
-    let users: BTreeSet<String> = normal_users(DECOMPRESSION)
-        .into_iter()
-        .map(|(krate, _)| krate)
-        .collect();
+    let pairs = normal_users(DECOMPRESSION);
     // Decompression is linked only to read signed plugin packages and the OpenAPI document the build
     // embeds; the crates on the request path link none.
     assert_eq!(
-        users,
+        pairs,
         BTreeSet::from([
-            "busbar-artifact-verifier".to_string(),
-            "plugin-loader".to_string(),
+            ("busbar-admin".to_string(), "flate2".to_string()),
+            ("busbar-artifact-verifier".to_string(), "flate2".to_string()),
+            ("plugin-loader".to_string(), "flate2".to_string()),
         ]),
         "a new decompression dependency must be judged against THREAT_MODEL.md T7"
     );
+    let users: BTreeSet<&str> = pairs.iter().map(|(krate, _)| krate.as_str()).collect();
     for request_path in [
         "busbar-core",
-        "busbar-admin",
         "busbar-config",
         "busbar-host",
         "busbar-engine",
@@ -200,7 +198,26 @@ fn the_runtime_client_decompresses_nothing() {
         &mut naming,
     );
     assert!(
-        naming.is_empty(),
-        "busbar-admin does not inflate request or admin payloads: {naming:?}"
+        !naming.is_empty(),
+        "busbar-admin still inflates the embedded OpenAPI document"
+    );
+    for file in &naming {
+        assert!(
+            file.ends_with("busbar-admin/src/openapi.rs"),
+            "{file} names flate2 outside the embedded OpenAPI module"
+        );
+    }
+    let openapi_src =
+        std::fs::read_to_string(walk::repo().join("crates/busbar-admin/src/openapi.rs"))
+            .expect("read busbar-admin/src/openapi.rs");
+    let code_calls: Vec<&str> = openapi_src
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("//") && line.contains("flate2::"))
+        .collect();
+    assert_eq!(
+        code_calls,
+        vec!["flate2::read::GzDecoder::new(OPENAPI_GZ)"],
+        "busbar-admin may only inflate the embedded OPENAPI_GZ asset"
     );
 }

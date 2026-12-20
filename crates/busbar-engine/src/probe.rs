@@ -27,45 +27,38 @@ const SIGHT_EVERY: Duration = Duration::from_secs(30);
 /// rc1's `UNVERIFIED_SWEEP`: how often the held-back Verify refusal counts are written.
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
 
-/// Starts the active-probe, trust-sighting and unverified-sweep loops across live generations.
-pub fn start(node: &Arc<Node>) -> Result<Option<Running>, Refusal> {
+/// Starts active probes, trust sightings, unverified sweeps and plane ticks across live generations.
+pub fn start(node: &Arc<Node>) -> Result<Running, Refusal> {
     let node = Arc::clone(node);
     carriers::background("busbar-probes", move || {
         let active = Arc::clone(&node);
         let sighted = Arc::clone(&node);
-        let tasks: Vec<Pin<Box<dyn Future<Output = ()>>>> = vec![
+        vec![
             Box::pin(async move { prober_loop(&active).await }),
             Box::pin(async move { sighter(&sighted).await }),
+            Box::pin(ticks(Arc::clone(&node))),
             Box::pin(async move { sweeper(&node).await }),
-        ];
-        tasks
+        ]
     })
-    .map(Some)
 }
 
 /// The plane ticks (`admin(ADMIN_TICK)`), off the data path: every `D_TICK_S` for each plane of the generation in force
 /// that states one, the PUSHes it answers queued on its serving's push hub.
-pub fn ticks(node: &Arc<Node>) -> Result<Running, Refusal> {
-    let node = Arc::clone(node);
-    carriers::background("busbar-ticks", move || {
-        let ticker = async move {
-            let mut last = BTreeMap::new();
-            loop {
-                carriers::sleep(Duration::from_secs(1)).await;
-                for serving in node.servings().iter().filter(|s| s.snapshot.tick_s > 0) {
-                    let at = last.entry(Arc::as_ptr(&serving.plane).addr());
-                    let at = at.or_insert_with(Instant::now);
-                    if at.elapsed().as_secs() >= serving.snapshot.tick_s {
-                        *at = Instant::now();
-                        if let Err(why) = serving.tick().await {
-                            crate::pipeline::warn(&format!("plane tick: {why}"));
-                        }
-                    }
+async fn ticks(node: Arc<Node>) {
+    let mut last = BTreeMap::new();
+    loop {
+        carriers::sleep(Duration::from_secs(1)).await;
+        for serving in node.servings().iter().filter(|s| s.snapshot.tick_s > 0) {
+            let at = last.entry(Arc::as_ptr(&serving.plane).addr());
+            let at = at.or_insert_with(Instant::now);
+            if at.elapsed().as_secs() >= serving.snapshot.tick_s {
+                *at = Instant::now();
+                if let Err(why) = serving.tick().await {
+                    crate::pipeline::warn(&format!("plane tick: {why}"));
                 }
             }
-        };
-        vec![Box::pin(ticker) as Pin<Box<dyn Future<Output = ()>>>]
-    })
+        }
+    }
 }
 
 /// Active-probe scheduler across the current `node.servings()` generation (tracks live config applies).
