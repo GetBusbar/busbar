@@ -509,7 +509,8 @@ busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postg
 # reserved-name sentences, D_METRIC_LABEL pool/lane words and the boot narration (D295). The instance name stays `llm`.
 # 4fbd141 (llm !318, on 6e4f6b1b): only a chat answer is walked by the chat answer grammar (no false
 # `data from openai` drop on image/transcription answers; e2e_xdialect check 4, !3428).
-busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "7dc2da9e4c218b9963552c79db2fc84de6a2a98b" }
+# 087298de (llm dev): byte-seam/perf hotpath improvements, stream_options.include_usage fix, and audit fixes.
+busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "ab724efa61ac1057ac6b4f3b8a493eadcbc704c8" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "d11168c3a599e9a03e26fa1e142be33494451d74" }
 busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "d11168c3a599e9a03e26fa1e142be33494451d74" }
@@ -762,7 +763,7 @@ syn = { version = "2", features = ["full", "visit", "parsing", "printing"] }
 tar = { version = "0.4", default-features = false }
 # Test-only (the root tests' counting allocator, UNSAFE-MIN §4.4): `StatsAlloc<Jemalloc>`; `nightly` only makes
 # `StatsAlloc::new` a `const fn`.
-tikv-jemallocator = "0.6"
+tikv-jemallocator = "0.8"
 stats_alloc = { version = "0.1.10", features = ["nightly"] }
 # No feature floor: each consumer needs a different slice of the runtime and tokio's default set is
 # empty, so the whole feature choice belongs to the member.
