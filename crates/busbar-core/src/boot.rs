@@ -94,7 +94,7 @@ impl_one! {
     fn section_invalid(term: &str, text: &str) -> String { Refusal::new(SECTION_INVALID, format!("`{term}:` {text}")).to_string() }
     fn settled_chains(images: &[Image], settled: &busbar_config::Settled) -> busbar_config::Chains { let ops = busbar_host::image::dir::operator_modules(images); let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect(); settled.chains_with_operators(&op_refs) }
     /// What each linked plane declares for its rate card (BUSBAR-3118).
-    fn priced(images: &[Image]) -> Vec<busbar_config::Priced> { images.iter().map(Image::declared).filter_map(|d| busbar_config::Priced::of(&d)).collect() }
+    fn priced(images: &[Image]) -> Vec<busbar_config::Priced> { images.iter().filter(|i| i.is_plane()).map(Image::declared).filter_map(|d| busbar_config::Priced::of(&d)).collect() }
     /// The plane's instance name (rc1's `instance_name`, its image's alias): the scope of its stored records and
     /// RECORD NEEDs, and how its open and CHECK name it.
     fn instance(plane: &busbar_config::Plane) -> &str { busbar_engine::audit::instance_of(&plane.term) }
@@ -249,7 +249,11 @@ fn servings(
         busbar_engine::hooks::HookRuntime::open(images, settled, opening, custody)
             .map_err(|refusal| refusal.to_string())?,
     );
-    let datagram = busbar_engine::rendezvous::open_datagram(images);
+    let datagram = opened
+        .iter()
+        .any(|(_, p)| p.has_media_routes())
+        .then(|| busbar_engine::rendezvous::open_datagram(images))
+        .flatten();
     let default_listen = carriers::supplier(images, "listen")
         .ok()
         .map(|i| i.alias.as_ref());
@@ -1016,21 +1020,29 @@ fn boot(
     for line in &said {
         log("WARN", line);
     }
-    let upgrade_transports: Vec<(String, Arc<Transport>)> = images
-        .iter()
-        .flat_map(|img| {
-            let words = Transport::upgrade_words(img);
-            let first = words.first()?;
-            let tr = Arc::new(Transport::open(img, first).ok()?);
-            Some(
-                words
-                    .into_iter()
-                    .map(move |w| (w, Arc::clone(&tr)))
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .flatten()
-        .collect();
+    let wants_upgrades = first
+        .as_ref()
+        .is_some_and(|(_, r)| r.as_ref().is_ok_and(|p| p.has_upgrade_routes()))
+        || held.iter().any(|(_, p)| p.has_upgrade_routes());
+    let upgrade_transports: Vec<(String, Arc<Transport>)> = if wants_upgrades {
+        images
+            .iter()
+            .flat_map(|img| {
+                let words = Transport::upgrade_words(img);
+                let first = words.first()?;
+                let tr = Arc::new(Transport::open(img, first).ok()?);
+                Some(
+                    words
+                        .into_iter()
+                        .map(move |w| (w, Arc::clone(&tr)))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .flatten()
+            .collect()
+    } else {
+        Vec::new()
+    };
     // One instance per supplying image, shared by every listener it serves and by the upstream dials.
     let mut opened: Vec<(std::borrow::Cow<'static, str>, Arc<Transport>)> = vec![client];
     let (mut listeners, mut admin_listeners) = (Vec::new(), Vec::new());
@@ -1222,7 +1234,17 @@ fn boot(
     // The images outlive boot: an apply or reload opens the next generation's planes from them.
     let images = Arc::new(images);
     // The health probers: one per member whose provider entry asks for active probing, off the data path.
-    let probers = busbar_engine::probe::start(&node)?;
+    let needs_probes = !admin_listeners.is_empty()
+        || node.servings().iter().any(|s| {
+            s.snapshot.tick_s > 0
+                || s.trust.has_entries()
+                || s.snapshot.members.iter().any(|m| m.probe.is_some())
+        });
+    let probers = if needs_probes {
+        Some(busbar_engine::probe::start(&node)?)
+    } else {
+        None
+    };
     // The audit notary: this boot's keys bound, the chain stamped every `audit.seal_every` ms, off the data path.
     let at_rest_key = settled
         .signing_key()
@@ -1307,14 +1329,31 @@ fn boot(
     // Verify source guards and staged digest BEFORE notary; keep transition fence & boot claim held through notary and commit (`H10`).
     if let Err(e) = verify_hop_guards(&hop_guards, &disk_boot_source) { cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(e.into()); }
     if !argv.config_only { if let Some(s) = store.as_ref() { if let Err(e) = busbar_admin::verify_boot_digest(s, &settled.source.0, &eff_prov, &root_for_verify) { cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(boot_fatal(e).into()); } } }
-    let notary = match busbar_engine::audit::Ledger::notarize(&node, settled.seal_every(), at_rest_key) {
-        Ok(n) => n,
-        Err(e) => { cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(e.into()); }
+    let ephemeral_store = store.is_none()
+        || busbar_host::image::dir::is_ephemeral_store(&images, &settled.store().0);
+    let headless_records = admin_listeners.is_empty() && ephemeral_store && !exports.has_any();
+    let skip_notary = headless_records
+        && !node.ledger().has_groups()
+        && !node.ledger().has_cards()
+        && staged_tx.is_none();
+    if headless_records {
+        node.ledger().set_records_discard(true);
+    }
+    if skip_notary {
+        node.ledger().set_audit_headless(true);
+    }
+    let notary = if skip_notary {
+        None
+    } else {
+        match busbar_engine::audit::Ledger::notarize(&node, settled.seal_every(), at_rest_key) {
+            Ok(n) => Some(n),
+            Err(e) => { cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(e.into()); }
+        }
     };
     let want_boot_dig = (!argv.config_only).then(|| busbar_admin::config_identity(&settled.source.0, &eff_prov, &root_for_verify));
     if let (Some(s), Some(tx)) = (store.as_ref(), staged_tx.as_ref()) {
         if let Err(e) = busbar_admin::commit_store_transition(s, tx, pending_dep_id, &pending_hw, pending_kf, want_boot_dig.as_deref()) {
-            notary.stop(); cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(boot_fatal(e).into());
+            if let Some(n) = notary { n.stop(); } cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(boot_fatal(e).into());
         }
     }
     if let (Some(s), Some(tok)) = (store.as_ref(), boot_claim.take()) { busbar_admin::release_boot_claim(s, &tok); }
@@ -1380,7 +1419,9 @@ fn boot(
         r.stop();
     }
     log("INFO", "shutdown drain: phase=money");
-    probers.stop();
+    if let Some(p) = probers {
+        p.stop();
+    }
     // The last pass of the destination_unverified sweep: every count held back is written.
     node.sweep_unverified(true);
     // The data plane drained: every line it linked is vouched for by the final page before the notary stops.
@@ -1391,7 +1432,9 @@ fn boot(
     node.ledger().set_audit_sink(None);
     node.ledger().set_exports(None);
     exports.drain();
-    notary.stop();
+    if let Some(n) = notary {
+        n.stop();
+    }
     log("INFO", "shutdown drain: phase=retire");
     log("INFO", "busbar stopped");
     Ok(exit_code)

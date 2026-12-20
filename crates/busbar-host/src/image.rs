@@ -292,6 +292,9 @@ pub struct Declared {
 impl Image {
     /// The image's [`Declared`] words (none when describe fails).
     pub fn declared(&self) -> Declared {
+        if !matches!(self.kind, KindCode::Plane | KindCode::Hook) {
+            return Declared::default();
+        }
         use busbar_plugin_sdk::host_side::answer::decode_ledger_decl;
         use busbar_plugin_sdk::plane::RouteAdmissionRec;
         use busbar_plugin_sdk::records::tag as g;

@@ -84,9 +84,10 @@ static GLOBAL_BODY_BUDGET: BodyBudget = BodyBudget::new(BODY_BUDGET_BYTES);
 /// Per-worker lease carved out of the non-admin body budget reserve (1 MiB).
 const WORKER_LEASE_BYTES: usize = 1024 * 1024;
 const BODY_STASH_BUF_MAX: usize = 16 * 1024;
-const BODY_STASH_MAX_BUFS: usize = 16;
-const BODY_STASH_MAX_BYTES: usize = 256 * 1024;
-const READ_STASH_MAX_BUFS: usize = 16;
+const BODY_STASH_MAX_BUFS: usize = 8;
+const BODY_STASH_MAX_BYTES: usize = 64 * 1024;
+const READ_STASH_MAX_BUFS: usize = 4;
+const WORKER_IDLE_REAP: Duration = Duration::from_secs(4);
 const PEER_BODY_MAX: usize = 64 * 1024 * 1024;
 const PEER_TABLE_MAX: usize = 4096;
 const PEER_FALLBACK_SLOTS: usize = 1024;
@@ -113,7 +114,8 @@ impl_one! {
     fn take_read_buf() -> WipedVec { WipedVec(READ_STASH.try_with(|c| c.borrow_mut().pop()).ok().flatten().unwrap_or_else(|| vec![0u8; UPSTREAM_READ])) }
     fn return_read_buf(mut buf: Vec<u8>, hwm: usize) { let end = hwm.min(buf.len()); wipe_bytes(&mut buf[..end]); if buf.len() == UPSTREAM_READ && buf.capacity() == UPSTREAM_READ { let _ = READ_STASH.try_with(|c| { let mut p = c.borrow_mut(); if p.len() < READ_STASH_MAX_BUFS { p.push(buf); } }); } }
     fn shift_wiped(out: &mut Vec<u8>, off: usize) { if off >= out.len() { clear_wiped(out); } else if off > 0 { let rest = out.len() - off; out.copy_within(off.., 0); wipe_bytes(&mut out[rest..]); out.truncate(rest); } }
-    fn release_worker_idle() { let _ = WORKER_LEASE.try_with(|c| c.borrow_mut().flush()); let _ = BODY_STASH.try_with(|c| c.borrow_mut().clear()); let _ = READ_STASH.try_with(|c| c.borrow_mut().clear()); }
+    fn note_worker_activity() { let _ = WORKER_ACTIVITY.try_with(|c| c.set(c.get().wrapping_add(1))); }
+    fn release_worker_idle() { let _ = WORKER_LEASE.try_with(|c| c.borrow_mut().flush()); let _ = BODY_STASH.try_with(|c| c.borrow_mut().clear()); let _ = READ_STASH.try_with(|c| c.borrow_mut().clear()); busbar_plugin_sdk::host_side::BufQueues::flush_local(); let _ = UPSTREAM_CACHE.try_with(|c| c.borrow_mut().evict_expired(Instant::now())); }
     #[derive(Debug)] struct PeerBucket { bytes: AtomicUsize, conns: AtomicUsize }
     #[derive(Clone, Debug)] enum PeerCounter { Exact(Arc<AtomicUsize>), Bucket(&'static PeerBucket) }
     impl PeerCounter { fn counter(&self) -> &AtomicUsize { match self { Self::Exact(a) => a, Self::Bucket(b) => &b.bytes } } fn same(&self, other: &Self) -> bool { std::ptr::eq(self.counter(), other.counter()) } fn try_charge(&self, add: usize) -> bool { add == 0 || self.counter().fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| c.checked_add(add).filter(|&n| n <= PEER_BODY_MAX)).is_ok() } fn release(&self, sub: usize) { if sub > 0 { self.counter().fetch_sub(sub, Ordering::AcqRel); } } }
@@ -159,6 +161,7 @@ thread_local! {
     static WORKER_LEASE: RefCell<WorkerLease> = const { RefCell::new(WorkerLease { budget: None, reserve: 0, avail: 0 }) };
     static BODY_STASH: RefCell<BodyStash> = const { RefCell::new(BodyStash { bufs: Vec::new(), bytes: 0 }) };
     static READ_STASH: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
+    static WORKER_ACTIVITY: Cell<u64> = const { Cell::new(0) };
 }
 
 /// RAII charge against a [`BodyBudget`], released automatically on drop, reset, drain, or recycle.
@@ -684,6 +687,18 @@ fn worker<E: Exchange>(
             );
             accept_handles.push(tokio::task::spawn_local(task));
         }
+        let idle_reaper = tokio::task::spawn_local({
+            let mut stop_rx = stopped.clone();
+            async move {
+                let mut last = WORKER_ACTIVITY.with(Cell::get);
+                let mut tick = tokio::time::interval(WORKER_IDLE_REAP);
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                tick.tick().await;
+                loop {
+                    tokio::select! { biased; _ = stop_rx.wait_for(|s| *s) => return, _ = tick.tick() => { let cur = WORKER_ACTIVITY.with(Cell::get); if cur == last { release_worker_idle(); } else { last = cur; } } }
+                }
+            }
+        });
         if let Some(tx) = ready.take() {
             let _ = tx.send(Ok(()));
         }
@@ -694,6 +709,8 @@ fn worker<E: Exchange>(
         }
         listeners_open.fetch_sub(1, std::sync::atomic::Ordering::Release);
         let _ = stopped.wait_for(|stop| *stop).await;
+        idle_reaper.abort();
+        let _ = idle_reaper.await;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         while active.get() > 0 {
             if tokio::time::timeout_at(deadline, drained.notified())
@@ -898,7 +915,7 @@ impl Inbox {
         fn take(&mut self, event: Event<'_>) { let mut now = None; self.take_inner(event, &mut now); }
         #[cfg(test)]
         fn take_at(&mut self, event: Event<'_>, now: Instant) { let mut t = Some(now); self.take_inner(event, &mut t); }
-        fn recycle(&mut self, request: impl Into<WipedRequest>) { let mut r = request.into(); r.0.budget_charge.release(); r.clear(); if self.spare.is_none() && r.0.head.capacity() <= 8 * 1024 { (r.0.over, r.0.budget_exhausted) = (false, false); self.spare = Some(r); } }
+        fn recycle(&mut self, request: impl Into<WipedRequest>) { note_worker_activity(); let mut r = request.into(); r.0.budget_charge.release(); r.clear(); if self.spare.is_none() && r.0.head.capacity() <= 8 * 1024 { (r.0.over, r.0.budget_exhausted) = (false, false); self.spare = Some(r); } }
     }
 
     fn next_body_deadline(&self, read_timeout: Duration) -> Option<tokio::time::Instant> {
@@ -2238,7 +2255,7 @@ const CACHE_MAX: usize = 1024;
 const CACHE_EMPTY_MAX: usize = 32;
 const CACHE_SWEEP_INTERVAL: Duration = Duration::from_secs(1);
 const CACHE_SWEEP_BUDGET: usize = 16;
-const CACHE_IDLE_TTL: Duration = Duration::from_secs(300);
+const CACHE_IDLE_TTL: Duration = Duration::from_secs(30);
 const UPSTREAM_READ: usize = 8 * 1024;
 
 type CacheKey = (usize, String, u16, u64, crate::egress::Reach);
@@ -2284,6 +2301,7 @@ impl<U> UpstreamCache<U> {
                 else if self.empty_buckets < CACHE_EMPTY_MAX { bucket.last_used = now; self.empty_buckets += 1; self.buckets.push_back((bucket, list)); }
             }
         }
+        fn evict_expired(&mut self, now: Instant) { let mut kept = VecDeque::new(); self.empty_buckets = 0; while let Some((mut bucket, mut list)) = self.buckets.pop_front() { let before = list.len(); list.retain_mut(|(up, since)| now.saturating_duration_since(*since) <= CACHE_IDLE_TTL && (self.live)(up)); self.total -= before - list.len(); if !list.is_empty() { if bucket.scan >= list.len() { bucket.scan = 0; } kept.push_back((bucket, list)); } else if now.saturating_duration_since(bucket.last_used) <= CACHE_IDLE_TTL && self.empty_buckets < CACHE_EMPTY_MAX { self.empty_buckets += 1; kept.push_back((bucket, list)); } } self.buckets = kept; }
         fn take(&mut self, key: CacheRef<'_>) -> Option<U> {
             let now = Instant::now();
             if self.last_sweep.is_none_or(|t| now.saturating_duration_since(t) >= CACHE_SWEEP_INTERVAL) { self.last_sweep = Some(now); self.sweep(now); }

@@ -1330,6 +1330,15 @@ impl_one! { fn key_matches(allowed: &[(String, bool)], key: &str) -> bool { allo
 /// Validates non-core provider keys (`providers.<name>`) against the owning plane's `D_PROVIDER_SCHEMA`.
 #[must_use]
 pub fn judge_providers(images: &[Image], settled: &Settled) -> Vec<String> {
+    let mut refusals = Vec::new();
+    if settled.upgraded
+        || !settled
+            .providers
+            .iter()
+            .any(|p| !p.extra.is_empty() && !p.protocol.is_empty())
+    {
+        return refusals;
+    }
     let mut style_keys: Vec<String> = vec!["command".into(), "resource".into()];
     for img in images
         .iter()
@@ -1358,10 +1367,6 @@ pub fn judge_providers(images: &[Image], settled: &Settled) -> Vec<String> {
                 }
             }
         }
-    }
-    let mut refusals = Vec::new();
-    if settled.upgraded {
-        return refusals;
     }
     for p in settled
         .providers

@@ -310,16 +310,16 @@ impl Drop for HostOut {
     }
 }
 
-/// Global byte cap across all shared free queues (`BufQueues`): 8 MiB. Blocks above 1 MiB
+/// Global byte cap across all shared free queues (`BufQueues`): 2 MiB. Blocks above 1 MiB
 /// (including 16 MiB class-3 blocks) are never retained in the shared queues.
-pub const SHARED_RETENTION_CAP: usize = 8 << 20;
+pub const SHARED_RETENTION_CAP: usize = 2 << 20;
 
 /// BufQueues sizing. `inflight` = the number of concurrently live async chains the queues keep allocation-free
 /// (default 1,024; boot sets it ≥ the connector's request concurrency limit).
 /// Each live chain holds at most 4 buffers (§10.1 ChainBufs; round 9: 2 until its first NEED), almost always class 0.
-/// Queue capacities: class 0 (4 KiB) = min(4 × inflight, 512); class 1 (64 KiB) = clamp(inflight / 4, 1, 64);
-/// class 2 (1 MiB) = 4; class 3 (16 MiB) is never retained. Total shared retention across all classes is hard-capped
-/// at [`SHARED_RETENTION_CAP`] (8 MiB), plus at most 1,344 KiB a thread in its magazines (`LOCAL_CAP`), trimmed when unused.
+/// Queue capacities: class 0 (4 KiB) = min(4 × inflight, 128); class 1 (64 KiB) = clamp(inflight / 4, 1, 16);
+/// class 2 (1 MiB) = 1; class 3 (16 MiB) is never retained. Total shared retention across all classes is hard-capped
+/// at [`SHARED_RETENTION_CAP`] (2 MiB), plus per-thread magazines (`LOCAL_CAP`), trimmed when unused and flushed on idle.
 #[derive(Clone, Copy, Debug)]
 pub struct BufQueueCaps {
     pub inflight: u32,
@@ -395,14 +395,42 @@ impl BufQueues {
         let inflight = usize::try_from(caps.inflight).unwrap_or(usize::MAX).max(1);
         BufQueues {
             queues: [
-                ArrayQueue::new(inflight.saturating_mul(4).min(512)),
-                ArrayQueue::new((inflight / 4).clamp(1, 64)),
-                ArrayQueue::new(4),
+                ArrayQueue::new(inflight.saturating_mul(4).min(128)),
+                ArrayQueue::new((inflight / 4).clamp(1, 16)),
+                ArrayQueue::new(1),
             ],
             retained_bytes: AtomicUsize::new(0),
             max_retained_bytes: SHARED_RETENTION_CAP,
             misses: AtomicU64::new(0),
             drops: AtomicU64::new(0),
+        }
+    }
+    /// Drops all blocks cached in this thread's magazines and sync buffers, and drains idle blocks
+    /// from the shared queues so an idle worker returns freed pages to the allocator.
+    pub fn flush_local() {
+        let _ = LOCAL.try_with(|cell| {
+            if let Ok(mut local) = cell.try_borrow_mut() {
+                for mag in &mut local.mags {
+                    while mag.pop().is_some() {}
+                    mag.low = 0;
+                }
+                local.ops = 0;
+            }
+        });
+        let _ = SYNC.try_with(|cell| {
+            if let Ok(mut sync) = cell.try_borrow_mut() {
+                if let Some(mut held) = sync.args.buf.take() {
+                    held.clear();
+                }
+                if let Some(mut held) = sync.out.buf.take() {
+                    held.clear();
+                }
+            }
+        });
+        if let Some(global) = GLOBAL.get() {
+            for class in 0..global.queues.len() {
+                while global.pop_shared(class).is_some() {}
+            }
         }
     }
     /// Total bytes currently retained in the shared free queues (bounded by [`SHARED_RETENTION_CAP`]).
@@ -559,18 +587,16 @@ impl BufQueues {
 }
 
 /// BUFQ-REST: how many blocks of each class one thread keeps in front of the global queues (its magazine):
-/// 16 x 4 KiB + 4 x 64 KiB + 1 x 1 MiB = 1,344 KiB a thread at most. A 16 MiB block is never kept per thread
-/// (a crossing that size copies at least 1 MiB, so its two CAS are noise, and 16 MiB pinned per thread is the
-/// retention XRAY-ROUND2 H6 names): class 3 always goes to the shared queue.
-const LOCAL_CAP: [usize; 4] = [16, 4, 1, 0];
+/// 8 x 4 KiB + 1 x 64 KiB + 1 x 1 MiB (only if a >64 KiB payload ran on this thread), flushed when idle.
+const LOCAL_CAP: [usize; 4] = [8, 1, 1, 0];
 
 /// How many blocks a thread moves to or from the shared queue of a class at once: half its magazine (at least
 /// one), so a thread that only takes, or only releases, goes to the shared queue once per batch (a run of
 /// back-to-back CAS on lines it then holds, not one transfer of the line per block).
-const BATCH: [usize; 4] = [8, 2, 1, 0];
+const BATCH: [usize; 4] = [4, 1, 1, 0];
 
 /// The largest of [`LOCAL_CAP`]: one magazine's storage.
-const MAG: usize = 16;
+const MAG: usize = 8;
 
 /// Every this many takes and releases on a thread, its magazines give back what they did not use (the
 /// shrink: [`Local::trim`]).
