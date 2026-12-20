@@ -144,14 +144,14 @@ and a complete Store backup until you have verified the upgrade.
 ### Where 1.6.0 is published
 
 - **Engine image:** `registry.getbusbar.com/busbar/engine:1.6.0` or the same image on Docker Hub.
-  Both carry one signed digest, so pin the digest if you mirror either. The final release ships the
-  same bytes as the candidate it was promoted from.
+  Both carry one signed digest, so pin the digest if you mirror either.
 - **Verify before you roll out:** the release evidence includes a signed SLSA Verification Summary
   Attestation (`SLSA_BUILD_LEVEL_2`). See [verify](verify.md).
-- **Standalone migrator (`busbar-migrate`):** shipped alongside the 1.6.0 release artifacts to
-  upgrade 1.5.5 configurations in place (`busbar-migrate <config.yaml>`) and roll back
-  (`busbar-migrate --restore <config.yaml>`) without linking migration code into the runtime
-  `busbar` binary.
+- **Standalone migrator (`busbar-migrate`):** download `busbar-migrate` for your platform from
+  [Downloads](https://getbusbar.com/download/#migrate) and verify the release files (see
+  [verify](verify.md)). It upgrades 1.5.5 configurations in place (`busbar-migrate <config.yaml>`)
+  and rolls back (`busbar-migrate --restore <config.yaml>`) without linking migration code into
+  the runtime `busbar` binary.
 
 ### Before you start
 
@@ -489,7 +489,7 @@ plugin that hands one back is refused as a configuration error naming the instan
 setting, never the value, and nothing is written. Settled changes that carry no resolved secret
 are written as before.
 
-When an instance lifts a literal credential out of its settings, the conversion boot encrypts
+When an instance lifts a literal credential out of its settings, `busbar-migrate` encrypts
 the value in a `.busbar-sealed` file beside the configuration.
 The file is created with mode `0600` on Unix. The converted settings refer to its absolute path.
 Keep the file at that path and mount the same external 32-byte recovery key on every restart.
