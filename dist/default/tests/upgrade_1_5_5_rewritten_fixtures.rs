@@ -3,9 +3,9 @@
 
 //! UPG-FIXTURE-CASES (audit P2-C3). Fixtures of this suite were rewritten from the 1.5.5 shape to
 //! the 1.6 shape after 1.6 refused them: the rewrite hid a refusal of a document an operator really
-//! holds. Each case below boots the ORIGINAL 1.5.5 document, as the fixture first stated it (no
-//! `config_version`), through the first boot's upgrade and serves from it. A refusal is a product
-//! fault, fixed in `busbar-migrate`, never in the fixture. (1.5.5 had no MCP plane, so no `mcp:` or
+//! holds. Start with the original unstamped document, migrate it with the standalone tool,
+//! then boot the gateway. Fix any failure to migrate in `busbar-migrate`, preserving the fixture.
+//! (1.5.5 had no MCP plane, so no `mcp:` or
 //! `tools:` document is a 1.5.5 one; those cases are gone.)
 //!
 //! | rewritten fixture | the case that boots its original |
@@ -103,7 +103,7 @@ fn a_1_5_5_boot_smoke_config_boots_migrated_and_serves_healthz() {
     let migrated = std::fs::read_to_string(&config).expect("config.yaml");
     assert!(
         migrated.contains("config_version"),
-        "the first boot stamped the migrated smoke document:\n{migrated}"
+        "the standalone migrator stamped the smoke document:\n{migrated}"
     );
     drop(node);
     let _ = std::fs::remove_dir_all(&dir);
@@ -146,16 +146,58 @@ fn an_unstamped_document_with_providers_flag_is_refused_and_left_untouched() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// ARC-5 first-boot migration and authenticated `--restore` directly through `/busbar`:
-/// an unstamped 1.5.5 config boots, writes `config_version: 1` and sealed `<config>.1.5.5`,
-/// answers `/healthz`, and `busbar --restore <config>` restores the original byte-for-byte.
+/// Standalone `busbar-migrate` migration and authenticated `--restore` rollback:
+/// booting `busbar` directly on an unstamped 1.5.5 config refuses with `BUSBAR-9007` naming
+/// `busbar-migrate` without modifying disk; `busbar --restore` refuses with `BUSBAR-9102` naming
+/// `busbar-migrate --restore`; standalone `busbar-migrate` stamps `config_version: 1` and seals
+/// `<config>.1.5.5`, after which `busbar` boots and answers `/healthz`; and standalone
+/// `busbar-migrate --restore` restores the original 1.5.5 config byte-for-byte.
 #[test]
-fn first_boot_migrates_unstamped_config_and_restore_rolls_it_back() {
+fn gateway_refuses_legacy_config_and_standalone_migrator_round_trips_it() {
     let dir = workdir("first-boot-restore");
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());
     let config = smoke_config_1_5_5(&dir, data, admin);
     let before = std::fs::read(&config).expect("config.yaml before boot");
     let key_file = common::boot::recovery_key();
+
+    let refused_boot = std::process::Command::new(common::boot::exe())
+        .arg("-c")
+        .arg(&config)
+        .env_remove("BUSBAR_PROVIDERS")
+        .env("BUSBAR_ADMIN_TOKEN_SHA256", SMOKE_TOKEN_SHA256)
+        .env("BUSBAR_MIGRATION_RECOVERY_KEY_FILE", &key_file)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run busbar on unstamped 1.5.5 config");
+    let boot_log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&refused_boot.stdout),
+        String::from_utf8_lossy(&refused_boot.stderr)
+    );
+    assert!(
+        !refused_boot.status.success(),
+        "unstamped boot must fail:\n{boot_log}"
+    );
+    assert!(
+        boot_log.contains("BUSBAR-9007") && boot_log.contains("busbar-migrate"),
+        "unstamped boot must refuse with BUSBAR-9007 naming busbar-migrate:\n{boot_log}"
+    );
+    assert_eq!(
+        std::fs::read(&config).expect("read config.yaml after refused boot"),
+        before,
+        "refused unstamped boot must not modify config.yaml"
+    );
+
+    common::boot::migrate(&config);
+    let migrated = std::fs::read_to_string(&config).expect("read migrated config.yaml");
+    assert!(
+        migrated.contains("config_version"),
+        "busbar-migrate must stamp config_version:\n{migrated}"
+    );
+    assert!(
+        dir.join("config.yaml.1.5.5").is_file(),
+        "busbar-migrate must keep sealed rollback copy"
+    );
 
     let log = dir.join("gateway.log");
     let out = std::fs::File::create(&log).expect("log file");
@@ -169,7 +211,7 @@ fn first_boot_migrates_unstamped_config_and_restore_rolls_it_back() {
         .stdout(out.try_clone().expect("log handle"))
         .stderr(out)
         .spawn()
-        .expect("spawn busbar on unstamped 1.5.5 config");
+        .expect("spawn busbar on migrated config");
     let mut node = common::chat_spend::Gateway {
         child,
         log,
@@ -177,39 +219,42 @@ fn first_boot_migrates_unstamped_config_and_restore_rolls_it_back() {
         admin,
     };
     node.ready()
-        .unwrap_or_else(|log| panic!("first boot must migrate unstamped 1.5.5 config:\n{log}"));
-    let migrated = std::fs::read_to_string(&config).expect("read migrated config.yaml");
-    assert!(
-        migrated.contains("config_version"),
-        "first boot must stamp config_version:\n{migrated}"
-    );
-    assert!(
-        dir.join("config.yaml.1.5.5").is_file(),
-        "first boot must keep sealed rollback copy"
-    );
+        .unwrap_or_else(|log| panic!("busbar must boot migrated 1.5.5 config:\n{log}"));
     drop(node);
 
-    let restored = std::process::Command::new(common::boot::exe())
+    let before_restore = std::fs::read(&config).expect("config.yaml before refused restore");
+    let refused_restore = std::process::Command::new(common::boot::exe())
         .arg("--restore")
         .arg(&config)
         .env("BUSBAR_MIGRATION_RECOVERY_KEY_FILE", &key_file)
         .stdin(std::process::Stdio::null())
         .output()
         .expect("run busbar --restore");
-    let restore_out = String::from_utf8_lossy(&restored.stdout);
-    let restore_err = String::from_utf8_lossy(&restored.stderr);
-    assert!(
-        restored.status.success(),
-        "busbar --restore must succeed: stdout={restore_out} stderr={restore_err}"
+    let restore_log = format!(
+        "{}{}",
+        String::from_utf8_lossy(&refused_restore.stdout),
+        String::from_utf8_lossy(&refused_restore.stderr)
     );
     assert!(
-        restore_out.contains("restored"),
-        "expected restored confirmation: {restore_out}"
+        !refused_restore.status.success(),
+        "busbar --restore must refuse and direct operator to busbar-migrate:\n{restore_log}"
     );
+    assert!(
+        restore_log.contains("BUSBAR-9102") && restore_log.contains("busbar-migrate --restore"),
+        "busbar --restore must name BUSBAR-9102 and busbar-migrate --restore:\n{restore_log}"
+    );
+
+    assert_eq!(
+        std::fs::read(&config).expect("config.yaml after refused restore"),
+        before_restore,
+        "refused restore must leave the migrated config intact"
+    );
+    common::boot::run_migrator(&config, &["--restore"], &[])
+        .unwrap_or_else(|e| panic!("busbar-migrate --restore must succeed: {e}"));
     assert_eq!(
         std::fs::read(&config).expect("read restored config.yaml"),
         before,
-        "busbar --restore must restore the original 1.5.5 config byte-for-byte"
+        "busbar-migrate --restore must restore the original 1.5.5 config byte-for-byte"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -38,7 +38,6 @@ fn write_and_migrate_1_5_5(
     dir: &Path,
     key_path: &Path,
 ) -> (Result<Vec<String>, String>, u16, u16, String) {
-    static SA_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());
     // A 1.5.5 document (no `config_version`): loopback listeners accepted in the clear, the
     // operator credential in the form 1.6 reads (`settings: {sha256}`; a `token:` is refused by
@@ -68,18 +67,8 @@ fn write_and_migrate_1_5_5(
         "mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:9\"\n  error_map: {}\n",
     )
     .unwrap();
-    let path = key_path.to_str().expect("a UTF-8 test path").to_owned();
-    let _guard = SA_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let _ = common::boot::recovery_key();
-    let prior = std::env::var_os("SA_PATH");
-    std::env::set_var("SA_PATH", &path);
-    let migrated = busbar_migrate::migrate_file(&config, false)
-        .map(|(_, report)| report)
-        .map_err(|e| e.to_string());
-    match prior {
-        Some(prev) => std::env::set_var("SA_PATH", prev),
-        None => std::env::remove_var("SA_PATH"),
-    }
+    let path = key_path.to_str().expect("a UTF-8 test path");
+    let migrated = common::boot::run_migrator(&config, &[], &[("SA_PATH", path)]);
     (migrated, data, admin, written)
 }
 

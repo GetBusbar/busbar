@@ -5,8 +5,8 @@
 //! never gated (R-SIZE/Δ2 voids the numbers); separation and anchors are gated.
 
 use crate::migrate_size::{
-    anchors_missing, bin_findings, counted_lines, dockerfile_findings, forbidden_deps,
-    gateway_bytes, gateway_prefixes, linked_crates, overlay_word_sites, parse_bloat,
+    bin_findings, counted_lines, dockerfile_findings, forbidden_deps, gateway_bytes,
+    gateway_prefixes, linked_anchors, linked_crates, overlay_word_sites, parse_bloat,
     separation_deps, BYTE_GATE, LINE_GATE,
 };
 use crate::repo_root;
@@ -89,23 +89,21 @@ fn the_line_count_skips_blank_and_comment_lines() {
     assert_eq!(counted_lines(&over), LINE_GATE + 1);
 }
 
-/// (3)/(3b) Each gateway anchor must be a symbol in `cargo bloat`: a stripped build or a renamed
-/// module finds none and each is named; `plan` does not match `planned`.
+/// Report each standalone function leaking into the gateway, without matching `planned`.
 #[test]
-fn a_missing_anchor_symbol_is_named_and_a_present_one_is_not() {
+fn standalone_anchors_are_forbidden_in_the_gateway() {
     let all = bloat(&[
         ("busbar_migrate::upgrade::plan", 10),
         ("busbar_migrate::stamp::write_back", 10),
     ]);
-    assert!(anchors_missing(&all).is_empty());
-    let renamed = bloat(&[("busbar_migrate::upgrade::planned", 10)]);
-    let missing = anchors_missing(&renamed);
-    assert_eq!(missing.len(), 2, "{missing:?}");
-    assert!(missing
+    let findings = linked_anchors(&all);
+    assert_eq!(findings.len(), 2, "{findings:?}");
+    assert!(findings
         .iter()
         .any(|m| m.contains("busbar_migrate::stamp::write_back")));
-    assert!(missing.iter().all(|m| m.contains("anchor not found")));
-    assert_eq!(anchors_missing(&[]).len(), 2);
+    let other = bloat(&[("busbar_migrate::upgrade::planned", 10)]);
+    assert!(linked_anchors(&other).is_empty());
+    assert!(linked_anchors(&[]).is_empty());
 }
 
 /// (3d) Linked plugins are counted from the manifest: the fixture row adds its `migrate::` prefix,

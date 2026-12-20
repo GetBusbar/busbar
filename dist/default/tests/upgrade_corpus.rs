@@ -3,12 +3,9 @@
 
 //! MIGRATION FRAMEWORK M6 (MG-4, money): the golden corpus on the real binary with the real plugins.
 //!
-//! The cases are crates/busbar-migrate/corpus/<release>/<case>/ (their layout is in that crate's
-//! tests/corpus.rs, which asserts the library's output against each golden). Here every case is
-//! judged by the shipped binary: `busbar --validate` plans the boot's upgrade in memory with the
-//! linked plugins' declarations and the boot's own strict parse, and must accept it writing
-//! nothing. The case that names its listeners and upstream through the launcher's environment
-//! (`serve_llm`) is booted: the first boot upgrades it in place and re-executes, the node serves one
+//! Each case under ci/upgrade-corpus is upgraded by the standalone CLI before the shipped
+//! gateway validates the stamped config without writing. The case that names its listeners
+//! and upstream through the launcher's environment (`serve_llm`) is booted: the node serves one
 //! request on its one configured plane, and the directory a crash left at each write point (the
 //! files written before the stamped document, the stamped document's temporary beside config.yaml,
 //! the kept original, the attempt's mark) boots to the same bytes and serves again.
@@ -191,26 +188,8 @@ mod corpus {
         Absent,
     }
 
-    /// Run standalone `busbar-migrate` with `env` temporarily set in process environment.
     fn migrate_with_env(config: &Path, env: &[(&str, &str)]) -> Result<(), String> {
-        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let _ = common::boot::recovery_key();
-        let saved: Vec<(&str, Option<std::ffi::OsString>)> =
-            env.iter().map(|(k, _)| (*k, std::env::var_os(k))).collect();
-        for (k, v) in env {
-            std::env::set_var(k, v);
-        }
-        let result = busbar_migrate::migrate_file(config, false)
-            .map(|_| ())
-            .map_err(|e| e.to_string());
-        for (k, prior) in saved {
-            match prior {
-                Some(v) => std::env::set_var(k, v),
-                None => std::env::remove_var(k),
-            }
-        }
-        result
+        common::boot::run_migrator(config, &[], env).map(|_| ())
     }
 
     /// `busbar --validate` on the case in a fresh directory; `Err` says it wrote to the directory.
@@ -251,7 +230,7 @@ mod corpus {
         let config_path = dir.join("config.yaml");
         if let Err(err) = migrate_with_env(&config_path, &mig_env) {
             let _ = std::fs::remove_dir_all(&dir);
-            return Err(format!("[error] {err}"));
+            return Err(err);
         }
         let before = files(&dir);
         let mut command = Command::new(common::boot::exe());
@@ -527,8 +506,7 @@ mod corpus {
         // The node is stopped: the operator's restore opens the sealed copy with the recovery key and puts the
         // original back byte-identical.
         let config = dir.join("config.yaml");
-        let _ = common::boot::recovery_key();
-        busbar_migrate::restore_file(&config).unwrap_or_else(|e| {
+        common::boot::run_migrator(&config, &["--restore"], &[]).unwrap_or_else(|e| {
             panic!("the sealed rollback copy opens with the deployment recovery key: {e}")
         });
         assert_eq!(
