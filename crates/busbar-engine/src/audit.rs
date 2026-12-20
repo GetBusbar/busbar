@@ -206,14 +206,18 @@ impl Unit {
     }
 }
 
-/// One sealed unit: its position, its fee count and its price (each class's cost and the total, in nano-units;
-/// `None` when the sheet does not price it).
-#[derive(Debug)]
+/// One sealed unit: its position, fee count, price (each class's cost and total, in nano-units; `None` when the
+/// sheet does not price it), arrival rate-card era key/wall, and admitted chain position and fingerprint.
+#[derive(Debug, Default)]
 struct Sealed {
     seq: u64,
     unit: Unit,
     fee_count: u32,
     costs: Option<(Vec<u128>, u128)>,
+    era_key: Option<[u8; 20]>,
+    era_wall: u64,
+    chain_seq: u64,
+    chain_hash: [u8; 32],
 }
 
 /// A sum a plane declared (`D_LEDGER_SUM`): a unit named for the count of some of its classes together.
@@ -261,7 +265,6 @@ type UsagePrices<'a> = (
     &'a [Attribute],
 );
 type Reconciliation = (Vec<String>, Vec<String>);
-type ArrivalPrice = (u32, Option<(Vec<u128>, u128)>, Option<String>);
 type UsageWindow = (u64, Option<[u8; 20]>);
 
 /// One plane-emitted audit row: outcome, action, resource, actor, unit id, plane instance, and logical append id.
@@ -295,7 +298,8 @@ impl_one! {
 
 const PLANE_ROWS_MAX: usize = 4096;
 impl_one! {
-    type IntakeItem = (Unit, u64, usize); type PlaneAudit = (Mutex<PlaneAuditQueue>, std::sync::Condvar, AtomicUsize);
+    type IntakeItem = (Unit, u64, usize); type PreparedUnit = (Unit, u64, u32, Option<(Vec<u128>, u128)>, Option<(u64, [u8; 20])>, Vec<(String, u64)>); type PlaneAudit = (Mutex<PlaneAuditQueue>, std::sync::Condvar, AtomicUsize);
+    #[derive(Debug, Default)] struct IntakeBufs { batch: Vec<IntakeItem>, prepared: Vec<PreparedUnit> }
     #[repr(align(128))] #[derive(Debug, Default)] struct IntakeShard(Mutex<Vec<IntakeItem>>);
     #[derive(Debug)] struct IntakeShards(Box<[IntakeShard]>);
     impl Default for IntakeShards { fn default() -> Self { Self((0..busbar_host::carriers::workers().max(1)).map(|_| IntakeShard::default()).collect()) } }
@@ -315,15 +319,6 @@ struct PlaneAuditQueue {
     drained_notify: Arc<tokio::sync::Notify>,
 }
 
-#[derive(Debug, Clone)]
-struct SealedMeta {
-    rate_ver: Option<String>,
-    era_ver: Option<String>,
-    era_wall: u64,
-    chain_seq: u64,
-    hash: String,
-}
-
 struct PlaneDrainGuard<'a> {
     queue: &'a PlaneAudit,
     rows: Vec<PlaneRow>,
@@ -339,8 +334,6 @@ impl Drop for PlaneDrainGuard<'_> {
 struct State {
     seq: u64,
     sealed: VecDeque<Arc<Sealed>>,
-    /// Immutable seal-time rate, era, and admitted chain metadata indexed by `sealed.seq`.
-    sealed_meta: BTreeMap<u64, SealedMeta>,
     /// Oldest day whose own-node rows were evicted from `live_meter` (`0` = none evicted yet).
     evicted_before_day: u64,
     /// True while a money commit affecting evicted historical days is in flight or unresolved (P2-H12).
@@ -456,8 +449,8 @@ pub struct Ledger {
     intake_len: AtomicUsize,
     /// True while a drain is committing an intake batch into `state`.
     intake_draining: AtomicBool,
-    /// Serializes `flush_intake` so readers wait for any in-flight batch commit.
-    intake_drain: Mutex<()>,
+    /// Serializes `flush_intake` and reuses drain/preparation buffers across seal ticks.
+    intake_drain: Mutex<IntakeBufs>,
     /// True while `busbar-notary` is running and draining `intake`.
     notary_live: AtomicBool,
     /// True when `rated` or `staged` has pending price-history work for `money_task`.
@@ -1083,14 +1076,14 @@ impl Ledger {
 
     impl_one! {
         fn record_admits(&self, f: &RecordFilters<'_>, sealed: &Sealed) -> bool { let unit = &sealed.unit; if f.to_ms.is_some_and(|to_ms| unit.arrived_ms >= to_ms) { return false; } f.exact.iter().all(|(name, want)| { let want = want.as_str(); if let Some(attr) = name.strip_prefix("attr.") { return unit.attributes.iter().any(|(n, v)| n == attr && v == want); } match *name { "key" => unit.key.as_deref() == Some(want), "group" => unit.group.as_deref() == Some(want), "provider" => unit.provider.as_deref() == Some(want), "outcome" => outcome(unit.end) == want, "target" => target(unit).as_deref() == Some(want), "reason" => record_reason(unit.end) == Some(want), "kind" => self.kind_for_instance(&unit.instance).as_deref() == Some(want), "unit" => format!("node_{:016x}.{:032x}.{}", self.node, self.boot_nonce, unit.request_id) == want, _ => unit.instance == want } }) }
-        pub fn records_from_scanned(&self, query: &str, from: u64, max: usize) -> Result<StreamPage, RecordErr> { let (_, _, f) = self.parse_records_query(query, false)?; self.flush_intake(); let (staged, book, state) = (lock(&self.staged), read(&self.prices), self.state()); if let Some(front) = state.sealed.front() { if from < front.seq { return Err(RecordErr::Expired { oldest: format!("rc1.{:016x}.{}", self.node, front.seq) }); } } let (mut last_scanned, mut out) = (from, Vec::new()); for sealed in state.sealed.iter().filter(|s| s.seq >= from) { if out.len() >= max { break; } let next = sealed.seq + 1; last_scanned = next; if self.record_admits(&f, sealed) { let mut text = String::new(); self.record(&mut text, sealed, state.sealed_meta.get(&sealed.seq), &book, &staged); out.push((next, format!("rc1.{:016x}.{next}", self.node), text)); } } Ok((last_scanned, out)) }
+        pub fn records_from_scanned(&self, query: &str, from: u64, max: usize) -> Result<StreamPage, RecordErr> { let (_, _, f) = self.parse_records_query(query, false)?; self.flush_intake(); let (staged, book, state) = (lock(&self.staged), read(&self.prices), self.state()); if let Some(front) = state.sealed.front() { if from < front.seq { return Err(RecordErr::Expired { oldest: format!("rc1.{:016x}.{}", self.node, front.seq) }); } } let (mut last_scanned, mut out) = (from, Vec::new()); for sealed in state.sealed.iter().filter(|s| s.seq >= from) { if out.len() >= max { break; } let next = sealed.seq + 1; last_scanned = next; if self.record_admits(&f, sealed) { let mut text = String::new(); self.record(&mut text, sealed, &book, &staged); out.push((next, format!("rc1.{:016x}.{next}", self.node), text)); } } Ok((last_scanned, out)) }
         pub(super) fn plane_rows_drained(&self) -> bool { self.flush_intake(); let q = lock(&self.plane_audit.0); q.queued.is_empty() && q.pending_intake_rows == 0 && q.active_drains == 0 && q.in_flight_rows == 0 && q.unpersisted_overflow == 0 }
     }
 
     impl_one! {
         fn intake_shard(&self) -> &Mutex<Vec<IntakeItem>> { static NEXT: AtomicUsize = AtomicUsize::new(0); thread_local! { static IDX: usize = NEXT.fetch_add(1, Ordering::Relaxed); } &self.intake.0[IDX.with(|&i| i) % self.intake.0.len()].0 }
-        /// Drains all per-worker intake shards into `state`, waiting for any in-flight drain.
-        pub(super) fn flush_intake(&self) { if self.intake_len.load(Ordering::Acquire) == 0 && !self.intake_draining.load(Ordering::Acquire) { return; } let _drain = lock(&self.intake_drain); self.intake_draining.store(true, Ordering::Release); let mut batch = Vec::with_capacity(self.intake_len.load(Ordering::Acquire).min(INTAKE_MAX)); for shard in &self.intake.0 { let mut q = lock(&shard.0); if !q.is_empty() { self.intake_len.fetch_sub(q.len(), Ordering::AcqRel); batch.append(&mut q); if q.capacity() > 256 { q.shrink_to(256); } } } if !batch.is_empty() { self.seal_batch(batch); } self.intake_draining.store(false, Ordering::Release); }
+        /// Drains all per-worker intake shards into `state`, reusing drain/preparation buffers across seal ticks.
+        pub(super) fn flush_intake(&self) { if self.intake_len.load(Ordering::Acquire) == 0 && !self.intake_draining.load(Ordering::Acquire) { return; } let mut bufs = lock(&self.intake_drain); self.intake_draining.store(true, Ordering::Release); bufs.batch.clear(); for shard in &self.intake.0 { let mut q = lock(&shard.0); if !q.is_empty() { self.intake_len.fetch_sub(q.len(), Ordering::AcqRel); bufs.batch.append(&mut q); if q.capacity() > 256 { q.shrink_to(256); } } } if !bufs.batch.is_empty() { self.seal_batch(&mut bufs); } if bufs.batch.capacity() > 512 { bufs.batch.shrink_to(256); } if bufs.prepared.capacity() > 512 { bufs.prepared.shrink_to(256); } self.intake_draining.store(false, Ordering::Release); }
     }
 
     /// The notary's drain: the queued units sealed, then one batch of plane audit rows journaled off the request path.
@@ -1102,6 +1095,9 @@ impl Ledger {
     pub(super) async fn drain_intake_step(&self) -> (bool, usize) {
         const PLANE_BATCH: usize = 256;
         self.flush_intake();
+        if self.plane_audit.2.load(Ordering::Acquire) == 0 {
+            return (true, 0);
+        }
         let rows = {
             let mut q = lock(&self.plane_audit.0);
             let take = q.queued.len().min(PLANE_BATCH);
@@ -1138,7 +1134,7 @@ impl Ledger {
 
     impl_one! {
         /// Sends the chain's tip line to the `STREAM_AUDIT` exporter, when one is attached.
-        fn export_tip(&self, chain: &chain::Chain) { let Some(sink) = self.audit_sink.load_full() else { return; }; if let Some(ev) = chain.event(chain.seq, self.boot_nonce.to_be_bytes()) { sink.send(ev); } }
+        fn export_tip(&self, chain: &chain::Chain) { let sink = self.audit_sink.load(); let Some(sink) = sink.as_deref() else { return; }; if let Some(ev) = chain.event(chain.seq, self.boot_nonce.to_be_bytes()) { sink.send(ev); } }
     }
 
     fn entry_at<'a>(
@@ -1160,14 +1156,15 @@ impl Ledger {
     }
 
     /// Prices, links, meters, and records a batch of ended units under a single `state` lock acquisition.
-    fn seal_batch(&self, batch: Vec<(Unit, u64, usize)>) {
-        let accounted_intake: usize = batch.iter().map(|(_, _, n)| *n).sum();
+    fn seal_batch(&self, bufs: &mut IntakeBufs) {
+        let accounted_intake: usize = bufs.batch.iter().map(|(_, _, n)| *n).sum();
         let snap = self.pricing_snap();
         let (tree, staged, prices_book) = (self.tree(), lock(&self.staged), read(&self.prices));
         let cards = &snap.cards;
         let declared = &snap.attributes;
-        let mut prepared = Vec::with_capacity(batch.len());
-        for (mut unit, linked_ms, _) in batch {
+        bufs.prepared.clear();
+        bufs.prepared.reserve(bufs.batch.len());
+        for (mut unit, linked_ms, _) in bufs.batch.drain(..) {
             for attribute in declared.iter().filter(|a| a.instance == unit.instance) {
                 let value = if attribute.served {
                     unit.member.as_ref()
@@ -1187,36 +1184,31 @@ impl Ledger {
             // Resolve ONE arrival-time entry across staged & committed; never fall back to current cards when
             // a selected historical entry explicitly lacks a sheet for this plane, and lock sealed request fees.
             let arrival_entry = Self::entry_at(&staged, &prices_book, price_ms);
-            let era = arrival_entry.map(|e| {
-                (
-                    e.from,
-                    format!("{}{}", prices::VERSION_PREFIX, prices::id(&e.key)),
+            let era = arrival_entry.map(|e| (e.from, e.key));
+            let (fee_count, costs) = seal_arrival_price(&mut unit, arrival_entry, cards);
+            let buckets = if unit.key.is_some() || unit.group.is_some() {
+                budget_buckets(
+                    &tree.groups,
+                    unit.group.as_deref(),
+                    unit.key.as_deref(),
+                    unit.named.as_deref(),
+                    unit.arrived_ms / 1000,
                 )
-            });
-            let (fee_count, costs, sealed_rate_ver) =
-                seal_arrival_price(&mut unit, arrival_entry, cards);
-            let buckets = budget_buckets(
-                &tree.groups,
-                unit.group.as_deref(),
-                unit.key.as_deref(),
-                unit.named.as_deref(),
-                unit.arrived_ms / 1000,
-            );
-            prepared.push((
-                unit,
-                linked_ms,
-                fee_count,
-                costs,
-                sealed_rate_ver,
-                era,
-                buckets,
-            ));
+            } else {
+                Vec::new()
+            };
+            bufs.prepared
+                .push((unit, linked_ms, fee_count, costs, era, buckets));
         }
         drop((prices_book, staged, tree, snap));
         // PERF-1-AUDIT C.2: a unit's plane-emitted audit evidence is queued before its sealed record, and journaled by
         // the notary ([`Ledger::drain_intake`]); with no notary running, here.
         let mut rows = Vec::new();
-        for (unit, ..) in prepared.iter().filter(|(u, ..)| !u.plane_audits.is_empty()) {
+        for (unit, ..) in bufs
+            .prepared
+            .iter()
+            .filter(|(u, ..)| !u.plane_audits.is_empty())
+        {
             let unit_id = format!(
                 "node_{:016x}.{:032x}.{}",
                 self.node, self.boot_nonce, unit.request_id
@@ -1286,19 +1278,31 @@ impl Ledger {
         let store = self.latch.live();
         let reg = crate::metrics::registry();
         let record_metrics = !reg.is_off();
-        let (hub, mut emitted) = (self.exports.load_full(), Vec::new());
+        let (hub, mut emitted) = (self.exports.load(), Vec::new());
         let mut state = self.state();
-        for (unit, chained_ms, fee_count, costs, sealed_rate_ver, era, buckets) in prepared {
+        for (unit, chained_ms, fee_count, costs, era, buckets) in bufs.prepared.drain(..) {
             let mut sealed = Sealed {
-                seq: 0,
                 unit,
                 fee_count,
                 costs,
+                ..Sealed::default()
             };
             let chain_link = state.chain.link_unit(&sealed, self.node, chained_ms);
-            let unit_day = (sealed.unit.arrived_ms / 1000) / DAY_S * DAY_S;
-            let (cells, uses) = (money::cells_of(&sealed), money::uses_of(&sealed, &buckets));
-            self.record_money_rows(&mut state, cells, uses, unit_day, &era, chained_ms, store);
+            if sealed.unit.key.is_some() || !buckets.is_empty() {
+                let unit_day = (sealed.unit.arrived_ms / 1000) / DAY_S * DAY_S;
+                let (cells, uses) = (money::cells_of(&sealed), money::uses_of(&sealed, &buckets));
+                if !cells.is_empty() || !uses.is_empty() {
+                    let era_str = era.map(|(from, key)| {
+                        (
+                            from,
+                            format!("{}{}", prices::VERSION_PREFIX, prices::id(&key)),
+                        )
+                    });
+                    self.record_money_rows(
+                        &mut state, cells, uses, unit_day, &era_str, chained_ms, store,
+                    );
+                }
+            }
             if record_metrics && sealed.unit.instance != ADMIN {
                 let outcome = match sealed.unit.end {
                     End::Completed => "ok",
@@ -1368,27 +1372,20 @@ impl Ledger {
                 self.export_tip(&state.chain);
                 state.seq += 1;
                 sealed.seq = state.seq;
-                let era_wall = if sealed.unit.arrived_ms != 0 {
+                sealed.era_key = era.map(|(_, key)| key);
+                sealed.era_wall = if sealed.unit.arrived_ms != 0 {
                     sealed.unit.arrived_ms
                 } else {
-                    era.as_ref().map_or(chained_ms, |(from, _)| *from)
+                    era.map_or(chained_ms, |(from, _)| from)
                 };
-                let meta = SealedMeta {
-                    rate_ver: sealed_rate_ver,
-                    era_ver: era.map(|(_, v)| v),
-                    era_wall,
-                    chain_seq,
-                    hash: body::hex(&chain_hash),
-                };
-                state.sealed_meta.insert(sealed.seq, meta.clone());
+                sealed.chain_seq = chain_seq;
+                sealed.chain_hash = chain_hash;
                 let sealed = Arc::new(sealed);
                 if hub.is_some() && sealed.unit.instance != ADMIN {
-                    emitted.push((Arc::clone(&sealed), meta));
+                    emitted.push(Arc::clone(&sealed));
                 }
                 if state.sealed.len() >= RECORDS_MAX {
-                    if let Some(evicted) = state.sealed.pop_front() {
-                        state.sealed_meta.remove(&evicted.seq);
-                    }
+                    state.sealed.pop_front();
                 }
                 state.sealed.push_back(sealed);
             }
@@ -1404,13 +1401,10 @@ impl Ledger {
             }
         }
         drop(state);
-        if !emitted.is_empty() {
+        if let Some(hub) = hub.as_deref().filter(|_| !emitted.is_empty()) {
             let (staged, book) = (lock(&self.staged), read(&self.prices));
             // Rendered off the ledger lock: the correlation id written first, then the record (its opening brace cut).
-            for (hub, (sealed, meta)) in emitted
-                .iter()
-                .filter_map(|s| hub.as_deref().map(|h| (h, s)))
-            {
+            for sealed in &emitted {
                 let mut line = String::with_capacity(832);
                 let _ = write!(
                     line,
@@ -1418,7 +1412,7 @@ impl Ledger {
                     sealed.unit.request_id
                 );
                 let at = line.len();
-                self.record(&mut line, sealed, Some(meta), &book, &staged);
+                self.record(&mut line, sealed, &book, &staged);
                 if line.as_bytes().get(at) == Some(&b'{') {
                     line.remove(at);
                     hub.emit_stream(busbar_plugin_sdk::export::STREAM_LOGS, line.into_bytes());
@@ -1432,10 +1426,11 @@ impl Ledger {
     }
 
     impl_one! {
+        fn seal_one(&self, unit: Unit, linked_ms: u64) { self.seal_batch(&mut IntakeBufs { batch: vec![(unit, linked_ms, 0)], prepared: Vec::new() }); }
         /// Audit (step 10): the unit is priced and sealed.
         pub fn seal(&self, unit: Unit) { self.seal_with_slots(unit, 0); }
         /// Audit (step 10) transferring `held_slots` pre-reserved plane-audit slots atomically into intake.
-        pub(crate) fn seal_with_slots(&self, unit: Unit, held_slots: usize) { let linked_ms = if unit.arrived_ms != 0 { unit.arrived_ms.saturating_add(unit.total_us / 1000) } else { now_ms() }; if !self.notary_live.load(Ordering::Acquire) { self.release_plane_slots(held_slots); self.seal_batch(vec![(unit, linked_ms, 0)]); return; } let needed = if self.journal_has_store() { unit.plane_audits.len() } else { 0 }; let accounted = if needed == 0 { self.release_plane_slots(held_slots); Some(0) } else if needed <= held_slots { self.release_plane_slots(held_slots - needed); lock(&self.plane_audit.0).pending_intake_rows += needed; Some(needed) } else if try_add_plane_slots(&self.plane_audit.2, needed - held_slots) { lock(&self.plane_audit.0).pending_intake_rows += needed; Some(needed) } else { self.release_plane_slots(held_slots); None }; let Some(accounted) = accounted else { self.seal_batch(vec![(unit, linked_ms, 0)]); return; }; let overflow = { let mut q = lock(self.intake_shard()); q.push((unit, linked_ms, accounted)); self.intake_len.fetch_add(1, Ordering::AcqRel) + 1 >= INTAKE_MAX }; if overflow { self.flush_intake(); } }
+        pub(crate) fn seal_with_slots(&self, unit: Unit, held_slots: usize) { let linked_ms = if unit.arrived_ms != 0 { unit.arrived_ms.saturating_add(unit.total_us / 1000) } else { now_ms() }; if !self.notary_live.load(Ordering::Acquire) { self.release_plane_slots(held_slots); self.seal_one(unit, linked_ms); return; } let needed = if self.journal_has_store() { unit.plane_audits.len() } else { 0 }; let accounted = if needed == 0 { self.release_plane_slots(held_slots); Some(0) } else if needed <= held_slots { self.release_plane_slots(held_slots - needed); lock(&self.plane_audit.0).pending_intake_rows += needed; Some(needed) } else if try_add_plane_slots(&self.plane_audit.2, needed - held_slots) { lock(&self.plane_audit.0).pending_intake_rows += needed; Some(needed) } else { self.release_plane_slots(held_slots); None }; let Some(accounted) = accounted else { self.seal_one(unit, linked_ms); return; }; let overflow = { let mut q = lock(self.intake_shard()); q.push((unit, linked_ms, accounted)); self.intake_len.fetch_add(1, Ordering::AcqRel) + 1 >= INTAKE_MAX }; if overflow { self.flush_intake(); } }
     }
 
     /// `GET /records?wait=<1..=30>`: waits up to `wait_secs` for a matching sealed record to appear.
@@ -1505,13 +1500,7 @@ impl Ledger {
                 if count > 0 {
                     items.push(',');
                 }
-                self.record(
-                    &mut items,
-                    sealed,
-                    state.sealed_meta.get(&sealed.seq),
-                    &book,
-                    &staged,
-                );
+                self.record(&mut items, sealed, &book, &staged);
                 count += 1;
             }
         }
@@ -1610,17 +1599,25 @@ impl Ledger {
         for (n, (class, micros)) in classes.into_iter().enumerate() {
             let _ = write!(
                 body,
-                r#"{}{}:"{}""#,
+                r#"{}{}:""#,
                 if n == 0 { "" } else { "," },
                 quote(class),
-                decimal(u128::from(micros), MICROS)
             );
+            write_decimal(&mut body, u128::from(micros), MICROS);
+            body.push('"');
         }
-        let spend = spend_total.map(|t| quote(&decimal(t, 1000)));
+        let _ = write!(body, r#"}},"fee_count":{fee_count}}},"spend_micros":"#);
+        match spend_total {
+            Some(t) => {
+                body.push('"');
+                write_decimal(&mut body, t, 1000);
+                body.push('"');
+            }
+            None => body.push_str("null"),
+        }
         let _ = write!(
             body,
-            r#"}},"fee_count":{fee_count}}},"spend_micros":{},"rate_card_version":{},"priced_by":{},"priced":{is_priced}"#,
-            spend.as_deref().unwrap_or("null"),
+            r#","rate_card_version":{},"priced_by":{},"priced":{is_priced}"#,
             opt(rate_ver),
             opt(priced_by),
         );
@@ -1628,7 +1625,7 @@ impl Ledger {
     }
 
     impl_one! {
-        fn record(&self, out: &mut String, sealed: &Sealed, meta: Option<&SealedMeta>, book: &prices::Book, staged: &[prices::Entry]) { let unit = &sealed.unit; let sealed_rate_ver = meta.and_then(|m| m.rate_ver.as_deref()); let (fee_count, spend_total, priced_by, is_priced) = if let Some((ver, wall)) = unit.money.then(|| meta.and_then(|m| m.era_ver.as_deref().map(|v| (v, m.era_wall)))).flatten() { match lookup_sheet(book, staged, ver, wall, &unit.instance) { SheetLookup::Sheet(sheet, key) => { let (_, costs) = price_with_sheet(Some(sheet), unit); (sealed.fee_count, costs.as_ref().map(|(_, t)| *t), costs.as_ref().map(|_| body::hex(&key)), costs.is_some()) } SheetLookup::UnpricedPlane(_) => (sealed.fee_count, None, None, false), SheetLookup::NoHistory => (sealed.fee_count, sealed.costs.as_ref().map(|(_, t)| *t), sealed_rate_ver.filter(|_| sealed.costs.is_some()).map(str::to_owned), sealed.costs.is_some()) } } else { (sealed.fee_count, sealed.costs.as_ref().map(|(_, t)| *t), sealed_rate_ver.filter(|_| sealed.costs.is_some()).map(str::to_owned), sealed.costs.is_some()) }; let chain_seq = meta.map_or(sealed.seq, |m| m.chain_seq); let body = self.record_body(sealed, chain_seq, fee_count, spend_total, sealed_rate_ver, priced_by.as_deref(), is_priced); let hash = meta.map_or_else(|| body::hex(&busbar_crypto::sha256(body.as_bytes())), |m| m.hash.clone()); let _ = write!(out, r#"{body},"hash":"{hash}"}}"#); }
+        fn record(&self, out: &mut String, sealed: &Sealed, book: &prices::Book, staged: &[prices::Entry]) { let unit = &sealed.unit; let era_key = unit.money.then_some(sealed.era_key).flatten(); let sealed_rate_ver = era_key.as_ref().map(|k| body::hex(k)); let fallback = || (sealed.fee_count, sealed.costs.as_ref().map(|(_, t)| *t), sealed_rate_ver.as_ref().filter(|_| sealed.costs.is_some()).cloned(), sealed.costs.is_some()); let (fee_count, spend_total, priced_by, is_priced) = if let Some(key) = era_key { let ver = format!("{}{}", prices::VERSION_PREFIX, prices::id(&key)); match lookup_sheet(book, staged, &ver, sealed.era_wall, &unit.instance) { SheetLookup::Sheet(sheet, key) => { let (_, costs) = price_with_sheet(Some(sheet), unit); (sealed.fee_count, costs.as_ref().map(|(_, t)| *t), costs.as_ref().map(|_| body::hex(&key)), costs.is_some()) } SheetLookup::UnpricedPlane(_) => (sealed.fee_count, None, None, false), SheetLookup::NoHistory => fallback() } } else { fallback() }; let body = self.record_body(sealed, sealed.chain_seq, fee_count, spend_total, sealed_rate_ver.as_deref(), priced_by.as_deref(), is_priced); let _ = write!(out, r#"{body},"hash":"{}"}}"#, body::hex(&sealed.chain_hash)); }
     }
 
     impl_one! {
@@ -1968,7 +1965,7 @@ fn lookup_sheet<'a>(
 }
 
 impl_one! {
-    fn seal_arrival_price(unit: &mut Unit, arrival_entry: Option<&prices::Entry>, cards: &[(String, RateCard)]) -> ArrivalPrice { if !unit.money { return (0, Some((vec![0; unit.classes.len()], 0)), None); } else if let Some(entry) = arrival_entry { let key_hex = body::hex(&entry.key); return match entry.rate_sheet(&unit.instance) { Some(sheet) => { let (req_fee, fc, cs) = price_with_req_sheet(Some(sheet), unit); unit.request_fees = Some(req_fee); (fc, cs, Some(key_hex)) } None => { let req_fee = unit.request_fees.unwrap_or(0); unit.request_fees = Some(req_fee); (req_fee.saturating_add(unit.session_fees), None, Some(key_hex)) } }; } let (req_fee, fc, cs) = price_with_req(cards, unit); unit.request_fees = Some(req_fee); (fc, cs, None) }
+    fn seal_arrival_price(unit: &mut Unit, arrival_entry: Option<&prices::Entry>, cards: &[(String, RateCard)]) -> (u32, Option<(Vec<u128>, u128)>) { if !unit.money { return (0, Some((vec![0; unit.classes.len()], 0))); } else if let Some(entry) = arrival_entry { return match entry.rate_sheet(&unit.instance) { Some(sheet) => { let (req_fee, fc, cs) = price_with_req_sheet(Some(sheet), unit); unit.request_fees = Some(req_fee); (fc, cs) } None => { let req_fee = unit.request_fees.unwrap_or(0); unit.request_fees = Some(req_fee); (req_fee.saturating_add(unit.session_fees), None) } }; } let (req_fee, fc, cs) = price_with_req(cards, unit); unit.request_fees = Some(req_fee); (fc, cs) }
     fn price_usage_cell(book: &prices::Book, full_book: Option<&prices::Book>, staged: &[prices::Entry], cards: &[(String, RateCard)], cell: &money::Cell, wall: u64, n: u128, max_key: &mut Option<[u8; 20]>) -> Result<(u128, u128), (&'static str, String)> { let (instance, member, _) = cell.member(); check_memberless(instance, member, &cell.counter, n)?; let bounded = full_book.is_some(); let mut bump = |k: [u8; 20]| *max_key = Some(max_key.map_or(k, |p| p.max(k))); let unpriced = |msg: String| if n > 0 && !matches!(cell.counter, money::Counter::Requests) { Err(("unpriced_class", msg)) } else { Ok((0, 0)) }; let known_beyond = full_book.is_some_and(|fb| fb.has_version(&cell.version) || cell.version.strip_prefix(prices::VERSION_PREFIX).is_some_and(|w| staged.iter().any(|e| e.id == w))); match lookup_sheet(book, if bounded { &[] } else { staged }, &cell.version, wall, instance) { SheetLookup::Sheet(sheet, k) => { bump(k); try_price_scaled(sheet, instance, member, &cell.counter, n, false) } SheetLookup::UnpricedPlane(k) => { bump(k); if bounded { unpriced(format!("historical rate card at as_of has no sheet for `{instance}`")) } else { Ok((0, 0)) } } SheetLookup::NoHistory if cell.version.starts_with(prices::VERSION_PREFIX) && !known_beyond => Err(("price_history_corrupt", format!("missing historical rate card `{}`", cell.version))), SheetLookup::NoHistory if bounded => match book.resolve_at_ref(wall, instance) { Some((Some(sheet), k)) => { bump(k); try_price_scaled(sheet, instance, member, &cell.counter, n, false) } Some((None, k)) => { bump(k); unpriced(format!("historical rate card at as_of has no sheet for `{instance}`")) } None => unpriced(format!("historical rate card at as_of has no entry for `{instance}`")) }, SheetLookup::NoHistory => try_price_cards_scaled(cards, instance, member, &cell.counter, n) } }
     fn price_with_req_sheet(sheet: Option<&RateCard>, unit: &Unit) -> (u32, u32, Option<(Vec<u128>, u128)>) { if !unit.money { return (0, 0, Some((vec![0; unit.classes.len()], 0))); } let req_fee = unit.request_fees.unwrap_or_else(|| u32::from((matches!(unit.end, End::Completed | End::CallerGone) || (matches!(unit.end, End::Refused(_)) && unit.attempts > 0)) && unit.status < 400 && sheet.is_some_and(|s| s.fee_minor > 0))); let sess_fee = unit.session_fees; let fee_count = req_fee.saturating_add(sess_fee); let fee = |n: u32, m: u128| u128::from(n).saturating_mul(m).saturating_mul(NANOS_PER_MINOR); let fee_total = sheet.map_or(0, |c| fee(req_fee, c.fee_minor).saturating_add(fee(sess_fee, c.session_fee_minor))); let Some(s) = sheet else { return (req_fee, fee_count, None); }; if s.invalid_fees { return (req_fee, fee_count, None); } let has_nonzero = unit.classes.iter().any(|(_, m)| *m > 0); let Some(lane) = unit.member.as_deref().and_then(|m| s.lane(m)) else { return (req_fee, fee_count, (!has_nonzero).then(|| (vec![0; unit.classes.len()], fee_total))); }; let (mut costs, mut total, mut rem) = (Vec::with_capacity(unit.classes.len()), fee_total, 0u128); for (c, m) in &unit.classes { if *m == 0 { costs.push(0); continue; } let Some(&(_, rate)) = lane.iter().find(|(k, _)| k == c) else { return (req_fee, fee_count, None); }; let n = u128::from(*m); let (q, rp) = ((n / MICROS).saturating_mul(rate), (n % MICROS).saturating_mul(rate)); let sc = (q.saturating_add(rp / MICROS), rp % MICROS); costs.push(sc.0); add_scaled(&mut total, &mut rem, sc); } (req_fee, fee_count, Some((costs, total))) }
     fn price_with_req(cards: &[(String, RateCard)], unit: &Unit) -> (u32, u32, Option<(Vec<u128>, u128)>) { let sheet = cards.iter().find(|(i, _)| *i == unit.instance).map(|(_, s)| s); price_with_req_sheet(sheet, unit) }
@@ -1989,7 +1986,7 @@ impl Tally {
     impl_one! {
         fn add_cell_scaled(&mut self, cell: &money::Cell, n: u128, cost: (u128, u128)) { add_scaled(&mut self.spend, &mut self.spend_rem, cost); match &cell.counter { money::Counter::Requests => self.requests = self.requests.saturating_add(u64::try_from(n).unwrap_or(u64::MAX)), money::Counter::Billable => {} money::Counter::Unit(_) if cell.member().1.is_empty() => {} money::Counter::Unit(class) => { let row = self.classes.entry(class.clone()).or_insert((0, 0, 0)); row.0 = row.0.saturating_add(n); add_scaled(&mut row.1, &mut row.2, cost); } } }
         fn write(&self, out: &mut String) { out.push('{'); self.write_members(out); out.push('}'); }
-        fn write_members(&self, out: &mut String) { let _ = write!(out, r#""requests":{},"spend_micros":{},"classes":{{"#, self.requests, self.spend / 1000); for (n, (class, (count, cost, _))) in self.classes.iter().enumerate() { let _ = write!(out, r#"{}{}:{{"count":{},"cost":{}}}"#, if n == 0 { "" } else { "," }, quote(class), decimal(*count, MICROS), cost / 1000); } out.push('}'); }
+        fn write_members(&self, out: &mut String) { let _ = write!(out, r#""requests":{},"spend_micros":{},"classes":{{"#, self.requests, self.spend / 1000); for (n, (class, (count, cost, _))) in self.classes.iter().enumerate() { let _ = write!(out, r#"{}{}:{{"count":"#, if n == 0 { "" } else { "," }, quote(class)); write_decimal(out, *count, MICROS); let _ = write!(out, r#","cost":{}}}"#, cost / 1000); } out.push('}'); }
         fn merge(&mut self, other: &Self) { self.requests = self.requests.saturating_add(other.requests); add_scaled(&mut self.spend, &mut self.spend_rem, (other.spend, other.spend_rem)); for (class, (count, cost, rem)) in &other.classes { let row = self.classes.entry(class.clone()).or_insert((0, 0, 0)); row.0 = row.0.saturating_add(*count); add_scaled(&mut row.1, &mut row.2, (*cost, *rem)); } }
     }
 }
@@ -2137,11 +2134,12 @@ fn units(out: &mut String, sums: &[UnitSum], count: impl Fn(&str) -> u128) {
         }
         let _ = write!(
             out,
-            r#"{}{{"unit":{},"count":{}}}"#,
+            r#"{}{{"unit":{},"count":"#,
             if out.ends_with('[') { "" } else { "," },
             quote(&sum.name),
-            decimal(count(&sum.name), MICROS)
         );
+        write_decimal(out, count(&sum.name), MICROS);
+        out.push('}');
     }
     out.push(']');
 }
@@ -2244,20 +2242,27 @@ impl_one! {
     fn delivery(unit: &Unit) -> (&'static str, Option<&'static str>) { match unit.end { End::CallerGone if unit.body_bytes > 0 => ("part", Some("caller_gone")), End::CallerGone => ("none", Some("caller_gone")), _ if unit.status == 0 => ("none", Some("transport_fault")), _ => ("whole", None) } }
 }
 
-/// `value / scale` as exact decimal text (`7`, `7.5`).
-fn decimal(value: u128, scale: u128) -> String {
+/// Formats `value / scale` as exact decimal text (`7`, `7.5`) directly into `out`.
+fn write_decimal(out: &mut String, value: u128, scale: u128) {
     let (whole, mut frac) = (value / scale, value % scale);
+    let _ = write!(out, "{whole}");
     if frac == 0 {
-        return whole.to_string();
+        return;
     }
-    let mut digits = String::new();
+    out.push('.');
     let mut unit = scale / 10;
     while frac > 0 && unit > 0 {
-        digits.push(char::from(b'0' + u8::try_from(frac / unit).unwrap_or(0)));
+        out.push(char::from(b'0' + u8::try_from(frac / unit).unwrap_or(0)));
         frac %= unit;
         unit /= 10;
     }
-    format!("{whole}.{digits}")
+}
+
+#[cfg(test)]
+fn decimal(value: u128, scale: u128) -> String {
+    let mut out = String::new();
+    write_decimal(&mut out, value, scale);
+    out
 }
 
 #[cfg(test)]
