@@ -254,7 +254,7 @@ fn list_plugins(argv: &Argv) -> (String, String, u8) {
     }
 }
 
-/// `--restore <config.yaml>`: direct operators to the standalone rollback tool.
+/// `--restore <config.yaml>`: direct operators to the standalone rollback command.
 fn restore_config(argv: &Argv) -> (String, String, u8) {
     let usage = |msg: &str| {
         let body = format!("[error] {}\n", Refusal::new(9102, msg));

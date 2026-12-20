@@ -9,7 +9,7 @@
 //!   crate (named by `dist/default`'s `[package.metadata.busbar.linked]`/`always-on` rows, no
 //!   literal here), no `busbar-yaml`/`serde_yaml`, no `postcard`, no `sha2`; no `[[bin]]
 //!   busbar-migrate` outside the standalone package and one binary in the `Dockerfile`;
-//!   the overlay words occur in no production source outside `tools/busbar-migrate`.
+//!   the overlay words occur in no production source outside the `busbar-migrate` crate.
 //! - **anchors**: keep each standalone anchor pinned in source (`migrate-anchors`). If
 //!   `MIGRATE_SIZE_BLOAT` supplies gateway symbols, none may contain those functions.
 //!
@@ -333,7 +333,7 @@ pub(crate) fn gateway_bytes(fns: &[(String, u64)], prefixes: &[String]) -> u64 {
         .sum()
 }
 
-/// A standalone migration function in the gateway means the tool was linked back in.
+/// A standalone migration function in the gateway means the migrator was linked back in.
 pub(crate) fn linked_anchors(fns: &[(String, u64)]) -> Vec<String> {
     super::migrate::ANCHORS
         .iter()
