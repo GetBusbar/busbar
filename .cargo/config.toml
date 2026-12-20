@@ -53,6 +53,8 @@ RUST_MIN_STACK = "8388608"
 # build-time `malloc_conf` (tikv-jemalloc-sys `--with-malloc-conf`), so the binary calls no `mallctl`
 # at run time (UNSAFE-MIN QJ (a)).
 JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "background_thread:true", force = true }
+AARCH64_APPLE_DARWIN_JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "", force = true }
+X86_64_APPLE_DARWIN_JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "", force = true }
 # Linux adds `thp:never` (SPEED-BOOT): every mapping the allocator makes is marked MADV_NOHUGEPAGE.
 # Each core's thread allocates at start, so each per-core arena holds a few partly used extents and
 # metadata blocks; on a host whose transparent huge pages are `always`, the kernel backed every
