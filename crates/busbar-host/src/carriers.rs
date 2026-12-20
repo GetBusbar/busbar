@@ -83,6 +83,10 @@ impl BodyBudget {
 static GLOBAL_BODY_BUDGET: BodyBudget = BodyBudget::new(BODY_BUDGET_BYTES);
 /// Per-worker lease carved out of the non-admin body budget pool (1 MiB).
 const WORKER_LEASE_BYTES: usize = 1024 * 1024;
+const BODY_POOL_BUF_MAX: usize = 16 * 1024;
+const BODY_POOL_MAX_BUFS: usize = 16;
+const BODY_POOL_MAX_BYTES: usize = 256 * 1024;
+const READ_POOL_MAX_BUFS: usize = 16;
 const PEER_BODY_MAX: usize = 64 * 1024 * 1024;
 const PEER_TABLE_MAX: usize = 4096;
 const PEER_FALLBACK_SLOTS: usize = 1024;
@@ -102,7 +106,15 @@ impl_one! {
     struct WorkerLease { budget: Option<&'static BodyBudget>, reserve: usize, avail: usize }
     impl WorkerLease { fn flush(&mut self) { if let Some(b) = self.budget.take() { b.release(std::mem::take(&mut self.avail)); } } fn align(&mut self, b: &'static BodyBudget, r: usize) { if self.budget.is_some_and(|cur| !std::ptr::eq(cur, b) || self.reserve != r) { self.flush(); } } }
     impl Drop for WorkerLease { fn drop(&mut self) { self.flush(); } }
-    fn release_worker_lease() { let _ = WORKER_LEASE.try_with(|c| c.borrow_mut().flush()); }
+    struct BodyPool { bufs: Vec<Vec<u8>>, bytes: usize }
+    impl BodyPool { fn take(&mut self) -> Vec<u8> { self.bufs.pop().map_or_else(Vec::new, |b| { self.bytes = self.bytes.saturating_sub(b.capacity()); b }) } fn give(&mut self, mut buf: Vec<u8>) { clear_wiped(&mut buf); let cap = buf.capacity(); if cap > 0 && cap <= BODY_POOL_BUF_MAX && self.bufs.len() < BODY_POOL_MAX_BUFS && self.bytes.saturating_add(cap) <= BODY_POOL_MAX_BYTES { self.bytes += cap; self.bufs.push(buf); } } fn clear(&mut self) { self.bufs.clear(); self.bytes = 0; } }
+    fn take_body_buf() -> Vec<u8> { BODY_POOL.try_with(|c| c.borrow_mut().take()).unwrap_or_default() }
+    fn return_body_buf(mut buf: Vec<u8>) { if BODY_POOL.try_with(|c| c.borrow_mut().give(std::mem::take(&mut buf))).is_err() { clear_wiped(&mut buf); } }
+    fn take_read_buf() -> WipedVec { WipedVec(READ_POOL.try_with(|c| c.borrow_mut().pop()).ok().flatten().unwrap_or_else(|| vec![0u8; UPSTREAM_READ])) }
+    fn return_read_buf(mut buf: Vec<u8>, hwm: usize) { let end = hwm.min(buf.len()); wipe_bytes(&mut buf[..end]); if buf.len() == UPSTREAM_READ && buf.capacity() == UPSTREAM_READ { let _ = READ_POOL.try_with(|c| { let mut p = c.borrow_mut(); if p.len() < READ_POOL_MAX_BUFS { p.push(buf); } }); } }
+    fn wipe_req(r: &mut Request) { clear_wiped(&mut r.head); clear_wiped(&mut r.body); }
+    fn shift_wiped(out: &mut Vec<u8>, off: usize) { if off >= out.len() { clear_wiped(out); } else if off > 0 { let rest = out.len() - off; out.copy_within(off.., 0); wipe_bytes(&mut out[rest..]); out.truncate(rest); } }
+    fn release_worker_idle() { let _ = WORKER_LEASE.try_with(|c| c.borrow_mut().flush()); let _ = BODY_POOL.try_with(|c| c.borrow_mut().clear()); let _ = READ_POOL.try_with(|c| c.borrow_mut().clear()); }
     #[derive(Debug)] struct PeerBucket { bytes: AtomicUsize, conns: AtomicUsize }
     #[derive(Clone, Debug)] enum PeerCounter { Exact(Arc<AtomicUsize>), Bucket(&'static PeerBucket) }
     impl PeerCounter { fn counter(&self) -> &AtomicUsize { match self { Self::Exact(a) => a, Self::Bucket(b) => &b.bytes } } fn same(&self, other: &Self) -> bool { std::ptr::eq(self.counter(), other.counter()) } fn try_charge(&self, add: usize) -> bool { add == 0 || self.counter().fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| c.checked_add(add).filter(|&n| n <= PEER_BODY_MAX)).is_ok() } fn release(&self, sub: usize) { if sub > 0 { self.counter().fetch_sub(sub, Ordering::AcqRel); } } }
@@ -145,7 +157,9 @@ impl_one! {
 }
 
 thread_local! {
-    static WORKER_LEASE: RefCell<WorkerLease> = RefCell::new(WorkerLease { budget: None, reserve: 0, avail: 0 });
+    static WORKER_LEASE: RefCell<WorkerLease> = const { RefCell::new(WorkerLease { budget: None, reserve: 0, avail: 0 }) };
+    static BODY_POOL: RefCell<BodyPool> = const { RefCell::new(BodyPool { bufs: Vec::new(), bytes: 0 }) };
+    static READ_POOL: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// RAII charge against a [`BodyBudget`], released automatically on drop, reset, drain, or recycle.
@@ -197,7 +211,7 @@ impl_one! {
     impl From<Request> for WipedRequest { fn from(r: Request) -> Self { Self(r) } }
     impl std::ops::Deref for WipedRequest { type Target = Request; fn deref(&self) -> &Request { &self.0 } }
     impl Drop for WipedRequest { fn drop(&mut self) { wipe_bytes(&mut self.0.head); wipe_bytes(&mut self.0.body); } }
-    impl Drop for Inbox { fn drop(&mut self) { if let Some(PeerCounter::Bucket(b)) = self.peer_counter.take() { self.open.clear(); self.done.clear(); b.conns.fetch_sub(1, Ordering::AcqRel); } } }
+    impl Drop for Inbox { fn drop(&mut self) { for mut o in self.open.drain(..) { wipe_req(&mut o.req.0); } self.drain_done(); if let Some(mut s) = self.spare.take() { wipe_req(&mut s.0); } if let Some(PeerCounter::Bucket(b)) = self.peer_counter.take() { b.conns.fetch_sub(1, Ordering::AcqRel); } } }
 }
 
 /// Where the engine writes one request's answer: the request's stream of the accepted connection.
@@ -273,41 +287,34 @@ impl Default for SecurityHeaders {
     impl_one! { fn default() -> Self { Self { hsts: Some(Arc::from("max-age=31536000")), nosniff: true, } } }
 }
 
-impl SecurityHeaders {
-    /// Stamps configured security headers onto one response head without replacing headers already set.
-    /// Skips `101 Switching Protocols`; sends `Strict-Transport-Security` only when `tls` is true.
-    pub fn stamp(&self, head: &[u8], tls: bool) -> Option<Vec<u8>> {
-        let want_hsts = tls && self.hsts.is_some();
-        if !want_hsts && !self.nosniff {
-            return None;
-        }
+impl_one! {
+    static NOSNIFF_REC: LazyLock<Box<[u8]>> = LazyLock::new(|| { let mut r = Reply::new(); let _ = r.put_pair(g::PAIR, "x-content-type-options", b"nosniff"); r.as_bytes().into() });
+    #[derive(Clone, Default)] struct PreparedSecurity { hsts_rec: Option<Arc<[u8]>>, nosniff: bool }
+    impl PreparedSecurity { fn new(policy: &SecurityHeaders) -> Self { Self { hsts_rec: policy.hsts.as_deref().map(|v| { let mut r = Reply::new(); let _ = r.put_pair(g::PAIR, "strict-transport-security", v.as_bytes()); Arc::<[u8]>::from(r.as_bytes()) }), nosniff: policy.nosniff } } }
+    fn stamp_flags(head: &[u8], want_hsts: bool, want_nosniff: bool) -> (bool, bool) {
+        if !want_hsts && !want_nosniff { return (false, false); }
         let (mut has_hsts, mut has_nosniff) = (false, false);
         for rec in Records::new(head).flatten() {
-            if rec.tag == g::H_STATUS && rec.pod::<U32Rec>().is_ok_and(|c| c.value == 101) {
-                return None;
-            }
-            if rec.tag == g::PAIR {
-                if let Ok((name, _)) = rec.pair() {
-                    has_hsts |= name.eq_ignore_ascii_case("strict-transport-security");
-                    has_nosniff |= name.eq_ignore_ascii_case("x-content-type-options");
-                }
-            }
+            if rec.tag == g::H_STATUS && rec.pod::<U32Rec>().is_ok_and(|c| c.value == 101) { return (false, false); }
+            if rec.tag == g::PAIR { if let Ok((name, _)) = rec.pair() { has_hsts |= name.eq_ignore_ascii_case("strict-transport-security"); has_nosniff |= name.eq_ignore_ascii_case("x-content-type-options"); } }
         }
-        let (add_hsts, add_nosniff) = (want_hsts && !has_hsts, self.nosniff && !has_nosniff);
-        if !add_hsts && !add_nosniff {
-            return None;
+        (want_hsts && !has_hsts, want_nosniff && !has_nosniff)
+    }
+}
+
+impl SecurityHeaders {
+    impl_one! {
+        /// Stamps configured security headers onto one response head without replacing headers already set.
+        /// Skips `101 Switching Protocols`; sends `Strict-Transport-Security` only when `tls` is true.
+        pub fn stamp(&self, head: &[u8], tls: bool) -> Option<Vec<u8>> {
+            let (add_hsts, add_nosniff) = stamp_flags(head, tls && self.hsts.is_some(), self.nosniff);
+            if !add_hsts && !add_nosniff { return None; }
+            let hsts = add_hsts.then_some(self.hsts.as_deref()).flatten().map(|v| { let mut r = Reply::new(); let _ = r.put_pair(g::PAIR, "strict-transport-security", v.as_bytes()); r });
+            let (hb, nb) = (hsts.as_ref().map_or(&[][..], Reply::as_bytes), if add_nosniff { &NOSNIFF_REC[..] } else { &[] });
+            let mut out = Vec::with_capacity(head.len() + hb.len() + nb.len());
+            out.extend_from_slice(head); out.extend_from_slice(hb); out.extend_from_slice(nb);
+            Some(out)
         }
-        let mut extra = Reply::new();
-        if let Some(hsts) = add_hsts.then_some(self.hsts.as_deref()).flatten() {
-            let _ = extra.put_pair(g::PAIR, "strict-transport-security", hsts.as_bytes());
-        }
-        if add_nosniff {
-            let _ = extra.put_pair(g::PAIR, "x-content-type-options", b"nosniff");
-        }
-        let mut out = Vec::with_capacity(head.len() + extra.len());
-        out.extend_from_slice(head);
-        out.extend_from_slice(extra.as_bytes());
-        Some(out)
     }
 }
 
@@ -480,7 +487,7 @@ pub fn serve<E: Exchange>(listeners: Vec<Listener>, exchange: Arc<E>) -> Result<
             upgrades: listener.upgrades,
             tls: listener.tls,
             gate: listener.gate,
-            security: listener.security,
+            security: PreparedSecurity::new(&listener.security),
             limits: listener.limits,
         };
         for (socket, share) in listener.sockets.into_iter().zip(shares.iter_mut()) {
@@ -623,7 +630,7 @@ impl Drop for ConnGuard {
         let next = self.active.get().saturating_sub(1);
         self.active.set(next);
         if next == 0 {
-            release_worker_lease();
+            release_worker_idle();
             self.drained.notify_waiters();
         }
     }
@@ -769,7 +776,7 @@ struct Door {
     upgrades: Upgrades,
     tls: Option<Tls>,
     gate: Arc<Gate>,
-    security: SecurityHeaders,
+    security: PreparedSecurity,
     limits: ConnLimits,
 }
 
@@ -873,8 +880,10 @@ impl Inbox {
     impl_one! {
         fn clear_head_due(&mut self, head_due: &mut Option<tokio::time::Instant>) { if std::mem::take(&mut self.saw_head) { *head_due = None; } }
         fn release_held(&self, len: usize) { self.held_body_bytes.set(self.held_body_bytes.get().saturating_sub(len)); }
-        fn take(&mut self, event: Event<'_>) { self.take_at(event, Instant::now()); }
-        fn recycle(&mut self, request: impl Into<WipedRequest>) { let mut r = request.into(); r.0.budget_charge.release(); wipe_bytes(&mut r.0.body); r.0.body = Vec::new(); if self.spare.is_none() && r.0.head.capacity() <= 8 * 1024 { clear_wiped(&mut r.0.head); (r.0.over, r.0.budget_exhausted) = (false, false); self.spare = Some(r); } }
+        fn drain_done(&mut self) { for mut r in self.done.drain(..) { wipe_req(&mut r.0); } self.held_body_bytes.set(0); }
+        fn take(&mut self, event: Event<'_>) { let mut now = None; self.take_inner(event, &mut now); }
+        fn take_at(&mut self, event: Event<'_>, now: Instant) { let mut t = Some(now); self.take_inner(event, &mut t); }
+        fn recycle(&mut self, request: impl Into<WipedRequest>) { let mut r = request.into(); r.0.budget_charge.release(); return_body_buf(std::mem::take(&mut r.0.body)); clear_wiped(&mut r.0.head); if self.spare.is_none() && r.0.head.capacity() <= 8 * 1024 { (r.0.over, r.0.budget_exhausted) = (false, false); self.spare = Some(r); } }
     }
 
     fn next_body_deadline(&self, read_timeout: Duration) -> Option<tokio::time::Instant> {
@@ -899,7 +908,7 @@ impl Inbox {
             .min()
     }
 
-    fn take_at(&mut self, event: Event<'_>, now: Instant) {
+    fn take_inner(&mut self, event: Event<'_>, now: &mut Option<Instant>) {
         match event {
             Event::Head { stream, end, head } => {
                 self.saw_head = true;
@@ -914,10 +923,11 @@ impl Inbox {
                 if end {
                     self.done.push_back(req);
                 } else {
+                    let t = *now.get_or_insert_with(Instant::now);
                     self.open.push(OpenReq {
                         req,
-                        started: now,
-                        last_body: now,
+                        started: t,
+                        last_body: t,
                         received: 0,
                     });
                 }
@@ -935,15 +945,17 @@ impl Inbox {
                 }
                 let (cap, _, _, _) = self.body_floor_params();
                 if let Some(at) = self.open.iter().position(|r| r.req.0.stream == stream) {
+                    let t = *now.get_or_insert_with(Instant::now);
                     if !bytes.is_empty() {
-                        self.open[at].last_body = now;
+                        self.open[at].last_body = t;
                     }
                     self.open[at].received = self.open[at].received.saturating_add(bytes.len());
-                    if !self.body_floor_ok(&self.open[at], now) {
-                        let dropped = self.open.swap_remove(at);
+                    if !self.body_floor_ok(&self.open[at], t) {
+                        let mut dropped = self.open.swap_remove(at);
                         self.open_body_bytes = self
                             .open_body_bytes
                             .saturating_sub(dropped.req.0.body.len());
+                        wipe_req(&mut dropped.req.0);
                         self.body_timed_out = true;
                         return;
                     }
@@ -969,14 +981,19 @@ impl Inbox {
                             self.peer_counter.as_ref(),
                         )
                     {
+                        if open.req.0.body.capacity() == 0
+                            && !bytes.is_empty()
+                            && bytes.len() <= BODY_POOL_BUF_MAX
+                        {
+                            open.req.0.body = take_body_buf();
+                        }
                         append_wiped(&mut open.req.0.body, bytes);
                         self.open_body_bytes = self.open_body_bytes.saturating_add(bytes.len());
                     } else {
                         self.open_body_bytes =
                             self.open_body_bytes.saturating_sub(open.req.0.body.len());
                         open.req.0.budget_charge.release();
-                        wipe_bytes(&mut open.req.0.body);
-                        open.req.0.body = Vec::new();
+                        return_body_buf(std::mem::take(&mut open.req.0.body));
                         if over {
                             open.req.0.over = true;
                         } else {
@@ -996,19 +1013,21 @@ impl Inbox {
                 }
             }
             Event::Reset(stream) => {
-                self.open.retain(|r| {
+                self.open.retain_mut(|r| {
                     if r.req.0.stream == stream {
                         self.open_body_bytes =
                             self.open_body_bytes.saturating_sub(r.req.0.body.len());
+                        wipe_req(&mut r.req.0);
                         false
                     } else {
                         true
                     }
                 });
                 let held = &self.held_body_bytes;
-                self.done.retain(|r| {
+                self.done.retain_mut(|r| {
                     if r.0.stream == stream {
                         held.set(held.get().saturating_sub(r.0.body.len()));
+                        wipe_req(&mut r.0);
                         false
                     } else {
                         true
@@ -1054,7 +1073,7 @@ struct Answer<'c, S> {
     local: &'c str,
     alpn: &'c str,
     tls: bool,
-    security: &'c SecurityHeaders,
+    security: &'c PreparedSecurity,
     stopped: &'c mut watch::Receiver<bool>,
     sleep: &'c mut Timer,
     upgraded: bool,
@@ -1175,23 +1194,21 @@ impl<S> Answer<'_, S> {
 }
 
 /// Stamps security response headers onto `parts[0]` when `pieces` includes `E_HEAD`, calling `f` with the slice.
-fn with_stamped_head<T>(
-    security: &SecurityHeaders,
-    tls: bool,
-    pieces: u32,
-    parts: &[&[u8]],
-    f: impl FnOnce(&[&[u8]]) -> T,
-) -> T {
-    let stamped = (pieces & t::E_HEAD != 0)
-        .then(|| parts.first().and_then(|h| security.stamp(h, tls)))
-        .flatten();
-    if let Some(head) = stamped.as_deref() {
-        let mut adjusted = Vec::with_capacity(parts.len());
-        adjusted.push(head);
-        adjusted.extend_from_slice(&parts[1..]);
-        f(&adjusted)
-    } else {
-        f(parts)
+impl_one! {
+    fn call_stamped<T>(parts: &[&[u8]], stamped: &[u8], f: impl FnOnce(&[&[u8]]) -> T) -> T { if parts.len() <= 4 { let mut adj: [&[u8]; 4] = [&[]; 4]; adj[0] = stamped; adj[1..parts.len()].copy_from_slice(&parts[1..]); f(&adj[..parts.len()]) } else { let mut adj = Vec::with_capacity(parts.len()); adj.push(stamped); adj.extend_from_slice(&parts[1..]); f(&adj) } }
+    fn with_stamped_head<T>(security: &PreparedSecurity, tls: bool, pieces: u32, parts: &[&[u8]], f: impl FnOnce(&[&[u8]]) -> T) -> T {
+        let Some(&head) = (pieces & t::E_HEAD != 0).then(|| parts.first()).flatten() else { return f(parts); };
+        let (add_hsts, add_nosniff) = stamp_flags(head, tls && security.hsts_rec.is_some(), security.nosniff);
+        if !add_hsts && !add_nosniff { return f(parts); }
+        let (hsts, nosniff) = (if add_hsts { security.hsts_rec.as_deref().unwrap_or_default() } else { &[] }, if add_nosniff { &NOSNIFF_REC[..] } else { &[] });
+        let total = head.len() + hsts.len() + nosniff.len();
+        if total <= 1024 {
+            let mut stack = [0u8; 1024]; let mid = head.len() + hsts.len();
+            stack[..head.len()].copy_from_slice(head); stack[head.len()..mid].copy_from_slice(hsts); stack[mid..total].copy_from_slice(nosniff);
+            let res = call_stamped(parts, &stack[..total], f); wipe_bytes(&mut stack[..total]); res
+        } else {
+            let mut buf = WipedVec(Vec::with_capacity(total)); buf.extend_from_slice(head); buf.extend_from_slice(hsts); buf.extend_from_slice(nosniff); call_stamped(parts, &buf, f)
+        }
     }
 }
 
@@ -1257,27 +1274,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Respond for Answer<'_, S> {
         Ok(())
     }
 
-    async fn flush(&mut self) -> Result<(), String> {
-        let Some(due) = self.write_timeout else {
-            return Err("client write failed".into());
-        };
-        if self.out.is_empty() && self.batch_started.is_none() {
-            return Ok(());
-        }
-        // A concurrent read may cancel a flush. Resuming it must not restart the clock.
-        let elapsed = self
-            .batch_started
-            .get_or_insert_with(Instant::now)
-            .elapsed();
-        let sent = write_batch(self.tcp, self.out, due.saturating_sub(elapsed)).await;
-        self.batch_started = None;
-        if sent.is_err() {
-            self.write_timeout = None;
-        }
-        sent
-    }
-
     impl_one! {
+        async fn flush(&mut self) -> Result<(), String> {
+            let Some(due) = self.write_timeout else { return Err("client write failed".into()); };
+            if self.out.is_empty() && self.batch_started.is_none() { return Ok(()); }
+            if self.batch_started.is_none() && !due.is_zero() { if let Some(sent) = try_write_now(self.tcp, self.out) { if sent.is_err() { self.write_timeout = None; } return sent; } }
+            // A concurrent read may cancel a flush. Resuming it must not restart the clock.
+            let left = due.saturating_sub(self.batch_started.get_or_insert_with(Instant::now).elapsed());
+            let sent = if left.is_zero() { Err("client write timed out".into()) } else { within(left, write_pending(self.tcp, self.out)).await.unwrap_or_else(|| Err("client write timed out".into())) };
+            self.batch_started = None; if sent.is_err() { self.write_timeout = None; } sent
+        }
         fn has_pending(&self) -> bool { !self.out.is_empty() }
         fn cut(&mut self) { self.close = true; }
         fn upgrade(&mut self) -> bool { self.upgraded }
@@ -1365,18 +1371,21 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Respond for Answer<'_, S> {
     }
 }
 
-/// The timer surrounds the entire drain, including TLS flush. A failed batch is never retried.
-async fn write_batch<S: AsyncWrite + Unpin + ?Sized>(
-    tcp: &mut S,
-    out: &mut Vec<u8>,
-    due: Duration,
-) -> Result<(), String> {
-    if due.is_zero() {
-        return Err("client write timed out".into());
+impl_one! {
+    /// Non-blocking write+flush fast path before arming a timeout or reading the clock.
+    fn try_write_now<S: AsyncWrite + Unpin + ?Sized>(tcp: &mut S, out: &mut Vec<u8>) -> Option<Result<(), String>> {
+        let (mut cx, mut off) = (Context::from_waker(std::task::Waker::noop()), 0usize);
+        let res = loop {
+            if off < out.len() { match Pin::new(&mut *tcp).poll_write(&mut cx, &out[off..]) { Poll::Ready(Ok(0)) => break Some(Err("write: zero bytes".into())), Poll::Ready(Ok(n)) => off += n, Poll::Ready(Err(e)) => break Some(Err(format!("write: {e}"))), Poll::Pending => break None } }
+            else if off > 0 { match Pin::new(&mut *tcp).poll_flush(&mut cx) { Poll::Ready(Ok(())) => break Some(Ok(())), Poll::Ready(Err(e)) => break Some(Err(format!("flush: {e}"))), Poll::Pending => break None } }
+            else { break Some(Ok(())); }
+        };
+        shift_wiped(out, off);
+        res
     }
-    within(due, write(tcp, out))
-        .await
-        .unwrap_or_else(|| Err("client write timed out".into()))
+    async fn write_pending<S: AsyncWrite + Unpin + ?Sized>(tcp: &mut S, out: &mut Vec<u8>) -> Result<(), String> { if out.is_empty() { tcp.flush().await.map_err(|e| format!("flush: {e}")) } else { write(tcp, out).await } }
+    /// The timer surrounds the entire drain, including TLS flush. A failed batch is never retried.
+    async fn write_batch<S: AsyncWrite + Unpin + ?Sized>(tcp: &mut S, out: &mut Vec<u8>, due: Duration) -> Result<(), String> { if due.is_zero() { return Err("client write timed out".into()); } if let Some(res) = try_write_now(tcp, out) { return res; } within(due, write_pending(tcp, out)).await.unwrap_or_else(|| Err("client write timed out".into())) }
 }
 
 async fn write<S: AsyncWrite + Unpin + ?Sized>(
@@ -1385,7 +1394,7 @@ async fn write<S: AsyncWrite + Unpin + ?Sized>(
 ) -> Result<(), String> {
     struct Cursor<'a>(&'a mut Vec<u8>, usize);
     impl Drop for Cursor<'_> {
-        impl_one! { fn drop(&mut self) { if self.1 >= self.0.len() { clear_wiped(self.0); } else if self.1 > 0 { let rest = self.0.len() - self.1; self.0.copy_within(self.1.., 0); wipe_bytes(&mut self.0[rest..]); self.0.truncate(rest); } } }
+        impl_one! { fn drop(&mut self) { shift_wiped(self.0, self.1); } }
     }
     let mut c = Cursor(out, 0);
     while c.1 < c.0.len() {
@@ -1521,7 +1530,7 @@ struct ServeConnMeta<'a> {
     local: &'a str,
     alpn: &'a str,
     is_tls: bool,
-    security: &'a SecurityHeaders,
+    security: &'a PreparedSecurity,
     limits: &'a ConnLimits,
     head_start: Instant,
 }
@@ -1607,6 +1616,9 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             };
             if answered && inbox.open.is_empty() && inbox.done.is_empty() {
                 inbox.saw_head = false;
+                if out.is_empty() && out.capacity() > 16 * 1024 {
+                    *out = Vec::with_capacity(2048);
+                }
                 head_due = Some(tokio::time::Instant::now() + read_timeout);
             }
             next
@@ -1677,7 +1689,9 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             if slice.is_empty() {
                 break;
             }
-            let flow = match session.ingest(slice, &mut out, &mut |e| inbox.take(e)) {
+            let mut now = None;
+            let flow = match session.ingest(slice, &mut out, &mut |e| inbox.take_inner(e, &mut now))
+            {
                 Ok(flow) => flow,
                 Err(e) => return warn("ingest", &e),
             };
@@ -1729,7 +1743,7 @@ struct H2Answer {
     shared: Rc<RefCell<H2Shared>>,
     stream: u64,
     tls: bool,
-    security: SecurityHeaders,
+    security: Rc<PreparedSecurity>,
     flush_notify: Rc<Notify>,
     flushed_notify: Rc<Notify>,
 }
@@ -1791,13 +1805,15 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
     (session, out, mut inbox, flow, initial): (Session, WipedVec, Inbox, Flow, Option<&[u8]>),
     (is_tls, security, limits, mut head_due): (
         bool,
-        SecurityHeaders,
+        PreparedSecurity,
         &ConnLimits,
         Option<tokio::time::Instant>,
     ),
     exchange: Arc<E>,
     mut stopped: watch::Receiver<bool>,
 ) {
+    let security = Rc::new(security);
+    let mut write_buf = WipedVec(Vec::with_capacity(2048));
     let (mut rd, mut wr) = tokio::io::split(tcp);
     let shared = Rc::new(RefCell::new(H2Shared {
         session,
@@ -1830,11 +1846,13 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             let mut st = shared.borrow_mut();
             let tasks = active_tasks.borrow();
             for stream in inbox.resets.drain(..) {
-                inbox.done.retain(|req| {
+                inbox.done.retain_mut(|req| {
                     let drop_it = req.0.stream == stream;
                     if drop_it {
                         let held = inbox.held_body_bytes.get().saturating_sub(req.0.body.len());
                         inbox.held_body_bytes.set(held);
+                        clear_wiped(&mut req.0.head);
+                        clear_wiped(&mut req.0.body);
                     }
                     !drop_it
                 });
@@ -1859,7 +1877,7 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             return;
         }
         while active_tasks.borrow().len() < H2_MAX_CONCURRENT {
-            let Some(request) = inbox.done.pop_front() else {
+            let Some(mut request) = inbox.done.pop_front() else {
                 break;
             };
             let stream = request.0.stream;
@@ -1875,7 +1893,7 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
                 shared: Rc::clone(&shared),
                 stream,
                 tls: is_tls,
-                security: security.clone(),
+                security: Rc::clone(&security),
                 flush_notify: Rc::clone(&flush_notify),
                 flushed_notify: Rc::clone(&flushed_notify),
             };
@@ -1889,17 +1907,20 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             drop(tokio::task::spawn_local(async move {
                 let _g = guard;
                 ex.serve(&request.0, &mut answer).await;
+                clear_wiped(&mut request.0.head);
+                return_body_buf(std::mem::take(&mut request.0.body));
                 drop(request);
                 let _ = answer.flush().await;
             }));
         }
     };
     let ingest = |inbox: &mut Inbox, input: &mut InputBuf, buf: &[u8]| -> Result<(), String> {
+        let mut now = None;
         feed_chunks(input, buf, |slice| {
             let st = &mut *shared.borrow_mut();
             let flow = st
                 .session
-                .ingest(slice, &mut st.out, &mut |e| inbox.take(e))?;
+                .ingest(slice, &mut st.out, &mut |e| inbox.take_inner(e, &mut now))?;
             st.drain_credits(inbox);
             st.note(flow);
             Ok(flow.taken)
@@ -1919,20 +1940,23 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
         }
         if !draining && *stopped.borrow() {
             draining = true;
-            inbox.done.clear();
-            inbox.held_body_bytes.set(0);
+            inbox.drain_done();
         }
         if !shared.borrow().out.is_empty() {
-            let (batch, mut bytes) = {
+            let batch = {
                 let st = &mut *shared.borrow_mut();
                 st.taken_gen = st.taken_gen.saturating_add(1);
-                (st.taken_gen, std::mem::take(&mut st.out))
+                std::mem::swap(&mut st.out, &mut write_buf);
+                st.taken_gen
             };
-            if write_batch(&mut wr, &mut bytes, limits.write_timeout)
+            if write_batch(&mut wr, &mut write_buf, limits.write_timeout)
                 .await
                 .is_err()
             {
                 break;
+            }
+            if write_buf.capacity() > 16 * 1024 {
+                write_buf = WipedVec(Vec::with_capacity(2048));
             }
             shared.borrow_mut().flushed_gen = batch;
             flushed_notify.notify_waiters();
@@ -1961,8 +1985,7 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             biased;
             _ = stopped.wait_for(|s| *s), if !draining => {
                 draining = true;
-                inbox.done.clear();
-                inbox.held_body_bytes.set(0);
+                inbox.drain_done();
             }
             () = flush_notify.notified() => {}
             () = done_notify.notified(), if wait_done => spawn_ready(&mut inbox, draining),
@@ -2018,7 +2041,7 @@ type ConnMeta<'a> = (
     &'a str,
     &'a str,
     bool,
-    &'a SecurityHeaders,
+    &'a PreparedSecurity,
     Duration,
 );
 
@@ -2128,20 +2151,31 @@ async fn read_or_wake<S: AsyncRead + Unpin + ?Sized>(
         (Some(w), Some(d)) if d <= w => (d, true),
         (Some(w), Some(_)) => (w, false),
     };
-    sleep.as_mut().reset(target);
-    tokio::select! {
-        biased;
-        () = sleep.as_mut() => if is_deadline { ReadStep::Deadline } else { ReadStep::Wake },
-        read = tcp.read(chunk) => ReadStep::Read(read),
+    loop {
+        let cur = sleep.deadline();
+        if sleep.is_elapsed()
+            || target < cur
+            || target.saturating_duration_since(cur) > Duration::from_millis(250)
+        {
+            sleep.as_mut().reset(target);
+        }
+        tokio::select! {
+            biased;
+            () = sleep.as_mut() => {
+                if sleep.deadline() < target {
+                    sleep.as_mut().reset(target);
+                    continue;
+                }
+                return if is_deadline { ReadStep::Deadline } else { ReadStep::Wake };
+            }
+            read = tcp.read(chunk) => return ReadStep::Read(read),
+        }
     }
 }
 
-/// The earlier of two optional deadlines / WAKE_AT times.
-fn sooner<T: Ord + Copy>(a: Option<T>, b: Option<T>) -> Option<T> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        _ => a.or(b),
-    }
+impl_one! {
+    /// The earlier of two optional deadlines / WAKE_AT times.
+    fn sooner<T: Ord + Copy>(a: Option<T>, b: Option<T>) -> Option<T> { match (a, b) { (Some(a), Some(b)) => Some(a.min(b)), _ => a.or(b) } }
 }
 
 /// The byte stream an upstream session rides: the dialled socket, or the TLS session over it.
@@ -2178,6 +2212,7 @@ pub struct Upstream {
     out: WipedVec,
     input: InputBuf,
     chunk: WipedVec,
+    chunk_hwm: usize,
     stream: u64,
     ended: bool,
     closed: bool,
@@ -2188,127 +2223,99 @@ pub struct Upstream {
     pending_events: Vec<UpEvent>,
 }
 
-/// Idle keep-alive limits per `(transport, host, port, tls, reach)` key on one worker (rc1 parity).
-const CACHE_PER_KEY: usize = 8192;
-const CACHE_MAX: usize = 8192;
+/// Idle keep-alive limits per `(transport, host, port, tls, reach)` key on one worker.
+const CACHE_PER_KEY: usize = 1024;
+const CACHE_MAX: usize = 1024;
+const CACHE_EMPTY_MAX: usize = 32;
+const CACHE_SWEEP_INTERVAL: Duration = Duration::from_secs(1);
+const CACHE_SWEEP_BUDGET: usize = 16;
 const CACHE_IDLE_TTL: Duration = Duration::from_secs(300);
 const UPSTREAM_READ: usize = 8 * 1024;
 
 type CacheKey = (usize, String, u16, u64, crate::egress::Reach);
 type CacheRef<'a> = (usize, &'a str, u16, u64, crate::egress::Reach);
 
-/// Rotate keys independently of use. Within a key, probe one successive idle socket
+/// Rotate keys independently of use. Within a key, probe successive idle sockets
 /// without disturbing the order in which live sockets are reused.
 struct Bucket {
     key: CacheKey,
     scan: usize,
+    last_used: Instant,
 }
 
 struct UpstreamCache<U = Upstream> {
     buckets: VecDeque<(Bucket, VecDeque<(U, Instant)>)>,
     total: usize,
+    empty_buckets: usize,
+    last_sweep: Option<Instant>,
     live: fn(&mut U) -> bool,
 }
 
 impl<U> UpstreamCache<U> {
-    fn sweep(&mut self, now: Instant) {
-        let Some((mut bucket, mut list)) = self.buckets.pop_front() else {
-            return;
-        };
-        if bucket.scan >= list.len() {
-            bucket.scan = 0;
-        }
-        if let Some((up, since)) = list.get_mut(bucket.scan) {
-            if now.duration_since(*since) > CACHE_IDLE_TTL || !(self.live)(up) {
-                list.remove(bucket.scan);
-                self.total -= 1;
-            } else {
-                bucket.scan += 1;
-            }
-        }
-        if !list.is_empty() {
-            self.buckets.push_back((bucket, list));
-        }
-    }
-
     impl_one! {
+        const fn new(live: fn(&mut U) -> bool) -> Self { Self { buckets: VecDeque::new(), total: 0, empty_buckets: 0, last_sweep: None, live } }
         fn find(&self, key: CacheRef<'_>) -> Option<usize> { self.buckets.iter().position(|(b, _)| { let (t, h, p, tid, r) = &b.key; (*t, h.as_str(), *p, *tid, *r) == key }) }
-    }
-
-    fn take(&mut self, key: CacheRef<'_>) -> Option<U> {
-        let now = Instant::now();
-        self.sweep(now);
-        let at = self.find(key)?;
-        let (_, list) = self.buckets.get_mut(at)?;
-        let mut found = None;
-        while let Some((mut up, since)) = list.pop_back() {
-            self.total -= 1;
-            if now.duration_since(since) <= CACHE_IDLE_TTL && (self.live)(&mut up) {
-                found = Some(up);
-                break;
-            }
-        }
-        if list.is_empty() {
-            self.buckets.remove(at);
-        }
-        found
-    }
-
-    fn put(&mut self, key: CacheRef<'_>, mut up: U) {
-        if !(self.live)(&mut up) {
-            return;
-        }
-        let now = Instant::now();
-        self.sweep(now);
-        if self.total >= CACHE_MAX {
-            let oldest = self
-                .buckets
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, (_, l))| l.front().map(|u| u.1));
-            if let Some((at, _)) = oldest {
-                let list = &mut self.buckets[at].1;
-                list.pop_front();
+        fn mark_empty(&mut self, at: usize, now: Instant) { if self.empty_buckets < CACHE_EMPTY_MAX { self.buckets[at].0.last_used = now; self.empty_buckets += 1; } else { self.buckets.remove(at); } }
+        fn sweep(&mut self, now: Instant) {
+            let (mut steps, mut probes) = (self.buckets.len().min(CACHE_SWEEP_BUDGET), CACHE_SWEEP_BUDGET);
+            while steps > 0 && probes > 0 {
+                let Some((mut bucket, mut list)) = self.buckets.pop_front() else { break; };
+                steps -= 1;
                 if list.is_empty() {
-                    self.buckets.remove(at);
+                    if now.saturating_duration_since(bucket.last_used) > CACHE_IDLE_TTL { self.empty_buckets = self.empty_buckets.saturating_sub(1); } else { self.buckets.push_back((bucket, list)); }
+                    continue;
                 }
-                self.total -= 1;
+                while probes > 0 && !list.is_empty() {
+                    probes -= 1;
+                    if bucket.scan >= list.len() { bucket.scan = 0; }
+                    let dead = list.get_mut(bucket.scan).is_some_and(|(up, since)| now.saturating_duration_since(*since) > CACHE_IDLE_TTL || !(self.live)(up));
+                    if dead { list.remove(bucket.scan); self.total -= 1; } else { bucket.scan += 1; break; }
+                }
+                if !list.is_empty() { self.buckets.push_back((bucket, list)); }
+                else if self.empty_buckets < CACHE_EMPTY_MAX { bucket.last_used = now; self.empty_buckets += 1; self.buckets.push_back((bucket, list)); }
             }
         }
-        if let Some(at) = self.find(key) {
-            let list = &mut self.buckets[at].1;
-            if list.len() >= CACHE_PER_KEY {
-                list.pop_front();
-                self.total -= 1;
-            }
-            list.push_back((up, now));
-        } else {
-            let key = (key.0, key.1.to_owned(), key.2, key.3, key.4);
-            self.buckets
-                .push_back((Bucket { key, scan: 0 }, VecDeque::from([(up, now)])));
+        fn take(&mut self, key: CacheRef<'_>) -> Option<U> {
+            let now = Instant::now();
+            if self.last_sweep.is_none_or(|t| now.saturating_duration_since(t) >= CACHE_SWEEP_INTERVAL) { self.last_sweep = Some(now); self.sweep(now); }
+            let at = self.find(key)?;
+            let (bucket, list) = self.buckets.get_mut(at)?;
+            if list.is_empty() { return None; }
+            let mut found = None;
+            while let Some((mut up, since)) = list.pop_back() { self.total -= 1; if now.duration_since(since) <= CACHE_IDLE_TTL && (self.live)(&mut up) { found = Some(up); break; } }
+            bucket.last_used = now;
+            let became_empty = list.is_empty();
+            if became_empty { self.mark_empty(at, now); }
+            found
         }
-        self.total += 1;
+        fn put(&mut self, key: CacheRef<'_>, up: U) {
+            let now = Instant::now();
+            if self.total >= CACHE_MAX {
+                if let Some(at) = self.buckets.iter().enumerate().filter_map(|(i, (_, l))| l.front().map(|u| (i, u.1))).min_by_key(|&(_, s)| s).map(|(i, _)| i) {
+                    if self.buckets[at].1.pop_front().is_some() { self.total -= 1; if self.buckets[at].1.is_empty() { self.mark_empty(at, now); } }
+                }
+            }
+            if let Some(at) = self.find(key) {
+                let (bucket, list) = &mut self.buckets[at];
+                let was_empty = list.is_empty();
+                if list.len() >= CACHE_PER_KEY && list.pop_front().is_some() { self.total -= 1; }
+                list.push_back((up, now)); bucket.last_used = now;
+                if was_empty { self.empty_buckets = self.empty_buckets.saturating_sub(1); }
+            } else {
+                let key = (key.0, key.1.to_owned(), key.2, key.3, key.4);
+                self.buckets.push_back((Bucket { key, scan: 0, last_used: now }, VecDeque::from([(up, now)])));
+            }
+            self.total += 1;
+        }
     }
 }
 
 thread_local! {
-    static UPSTREAM_CACHE: RefCell<UpstreamCache> = RefCell::new(UpstreamCache { buckets: VecDeque::new(), total: 0, live: Upstream::idle_alive });
+    static UPSTREAM_CACHE: RefCell<UpstreamCache> = const { RefCell::new(UpstreamCache::new(Upstream::idle_alive)) };
 }
 
-fn cache_ref<'a>(
-    t: &Transport,
-    h: &'a str,
-    p: u16,
-    tls: Option<&crate::tls::Client>,
-    r: crate::egress::Reach,
-) -> CacheRef<'a> {
-    (
-        std::ptr::from_ref(t) as usize,
-        h,
-        p,
-        tls.map_or(0, crate::tls::Client::id),
-        r,
-    )
+impl_one! {
+    fn cache_ref<'a>(t: &Transport, h: &'a str, p: u16, tls: Option<&crate::tls::Client>, r: crate::egress::Reach) -> CacheRef<'a> { (std::ptr::from_ref(t) as usize, h, p, tls.map_or(0, crate::tls::Client::id), r) }
 }
 
 /// Owned upstream session event for borrow-free `select!` in duplex relay loops.
@@ -2341,7 +2348,8 @@ impl Upstream {
 
     impl_one! {
         /// Returns a clean, reusable upstream connection to this worker's keep-alive cache under `reach`.
-        pub fn release_judged(self, t: &Transport, h: &str, p: u16, tls: Option<&crate::tls::Client>, r: crate::egress::Reach) { if self.reusable() { UPSTREAM_CACHE.with(|c| c.borrow_mut().put(cache_ref(t, h, p, tls, r), self)); } }
+        pub fn release_judged(mut self, t: &Transport, h: &str, p: u16, tls: Option<&crate::tls::Client>, r: crate::egress::Reach) { if self.reusable() { self.shrink_idle(); UPSTREAM_CACHE.with(|c| c.borrow_mut().put(cache_ref(t, h, p, tls, r), self)); } }
+        fn shrink_idle(&mut self) { return_read_buf(std::mem::take(&mut self.chunk.0), std::mem::take(&mut self.chunk_hwm)); self.session.release_buf(); if self.out.capacity() > 4096 { self.out = WipedVec::default(); } if self.pending_events.capacity() > 0 { self.pending_events = Vec::new(); } }
     }
 
     impl_one! {
@@ -2423,7 +2431,8 @@ impl Upstream {
             session,
             out,
             input: InputBuf::default(),
-            chunk: WipedVec(vec![0u8; UPSTREAM_READ]),
+            chunk: WipedVec::default(),
+            chunk_hwm: 0,
             stream: 0,
             ended: false,
             closed: flow.close || flow.no_new,
@@ -2541,6 +2550,9 @@ impl Upstream {
         &mut self,
         on: &mut F,
     ) -> Result<bool, String> {
+        if self.chunk.is_empty() {
+            self.chunk = take_read_buf();
+        }
         let read = read_or_wake(
             &mut self.tcp,
             &mut self.chunk,
@@ -2587,6 +2599,7 @@ impl Upstream {
             self.ended = ended;
             return Ok(false);
         }
+        self.chunk_hwm = self.chunk_hwm.max(n);
         let mut closed = false;
         let (session, out, wake) = (&mut self.session, &mut *self.out, &mut self.wake);
         feed_chunks(
@@ -2601,6 +2614,7 @@ impl Upstream {
         )?;
         if n == self.chunk.len() && self.chunk.len() < 64 * 1024 {
             self.chunk = WipedVec(vec![0u8; (self.chunk.len() * 2).min(64 * 1024)]);
+            self.chunk_hwm = 0;
         }
         if credits > 0 {
             self.session.consumed(stream, credits, &mut self.out);
@@ -2694,11 +2708,7 @@ mod tests {
 
     #[test]
     fn cache_activity_reclaims_idle_connections_on_other_hosts_below_capacity() {
-        let mut cache = UpstreamCache {
-            buckets: Default::default(),
-            total: 0,
-            live: |alive: &mut bool| *alive,
-        };
+        let mut cache = UpstreamCache::new(|alive: &mut bool| *alive);
         let cold = (1, "cold.test", 443, 0, crate::egress::Reach::Public);
         let hot = (1, "hot.test", 443, 0, crate::egress::Reach::Public);
         cache.put(cold, true);
@@ -2724,11 +2734,8 @@ mod tests {
 
     #[test]
     fn upstream_cache_evicts_a_peer_closed_idle_connection_and_returns_a_live_one() {
-        let mut cache: UpstreamCache<Box<dyn Wire>> = UpstreamCache {
-            buckets: VecDeque::new(),
-            total: 0,
-            live: |w: &mut Box<dyn Wire>| Upstream::wire_open(&mut **w),
-        };
+        let mut cache: UpstreamCache<Box<dyn Wire>> =
+            UpstreamCache::new(|w: &mut Box<dyn Wire>| Upstream::wire_open(&mut **w));
         let key = (1, "upstream.test", 443, 0, crate::egress::Reach::Public);
         let (alive, _alive_peer) = tokio::io::duplex(64);
         let (dying, dying_peer) = tokio::io::duplex(64);
@@ -2739,7 +2746,10 @@ mod tests {
         let (closed, closed_peer) = tokio::io::duplex(64);
         drop(closed_peer);
         cache.put(key, Box::new(closed));
-        assert_eq!(cache.total, 2, "put never pools a peer-closed connection");
+        assert_eq!(
+            cache.total, 3,
+            "put skips wire_open probe and defers liveness to checkout"
+        );
         let mut got = cache.take(key).expect("the live connection is returned");
         assert!(
             Upstream::wire_open(&mut *got),
@@ -2747,7 +2757,7 @@ mod tests {
         );
         assert_eq!(
             cache.total, 0,
-            "the peer-closed one (newest) was evicted, not returned"
+            "peer-closed sockets were evicted on checkout, not returned"
         );
         assert!(
             cache.take(key).is_none(),

@@ -329,6 +329,15 @@ impl<'a> Conn<'a> {
     }
 }
 
+/// Largest `HostOut` class kept across idle awaits on a live `Session` (4 KiB, class 0); larger blocks release back to `BufQueues`.
+const SESSION_BUF_KEEP: usize = 4 * 1024;
+
+impl_one! {
+    fn ensure_buf(buf: &mut HostOut) { if !buf.is_held() { *buf = BufQueues::global().acquire(OUT_MAX); } }
+    fn trim_buf(buf: &mut HostOut) { if buf.capacity() > SESSION_BUF_KEEP { *buf = HostOut::default(); } }
+    fn finish_call<E: std::fmt::Debug>(res: Result<Answer<'_>, E>, op: &str, call: Call<'_>, wire: &mut Wire, out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let answer = res.map_err(|e| format!("{op}: {e:?}"))?; check_ok(op, answer.status)?; absorb(answer.records(), call, wire, out, on) }
+}
+
 impl Session {
     /// `begin` for the connection `conn` describes. The bytes the session writes are appended to `out`.
     pub fn begin(
@@ -352,6 +361,7 @@ impl Session {
             return Err(format!("begin answered status {}", answer.status.0));
         };
         let flow = absorb(answer.records(), Call::Begin, &mut wire, out, on)?;
+        trim_buf(&mut buf);
         let multiplex = flow.multiplex;
         Ok((
             Self {
@@ -368,64 +378,14 @@ impl Session {
         /// Whether the session declared `S_MULTIPLEX` (carries multiplexed byte streams).
         #[must_use]
         pub fn multiplex(&self) -> bool { self.multiplex }
-    }
-
-    /// Hands the session the bytes read so far that it has not taken (empty = the peer closed).
-    pub fn ingest(
-        &mut self,
-        bytes: &[u8],
-        out: &mut Vec<u8>,
-        on: &mut dyn FnMut(Event<'_>),
-    ) -> Result<Flow, String> {
-        let input = u32::try_from(bytes.len()).map_err(|_| "input over 4 GiB".to_owned())?;
-        let answer = self
-            .handle
-            .ingest(&mut self.buf, bytes)
-            .map_err(|e| format!("ingest: {e:?}"))?;
-        check_ok("ingest", answer.status)?;
-        let flow = absorb(
-            answer.records(),
-            Call::Ingest { input },
-            &mut self.wire,
-            out,
-            on,
-        )?;
-        self.multiplex |= flow.multiplex;
-        Ok(flow)
-    }
-
-    /// Releases HTTP/2 flow-control credit (`E_CONSUMED`) on a multiplexed session.
-    pub fn consumed(&mut self, stream: u64, credit: u64, out: &mut Vec<u8>) {
-        if !self.multiplex || credit == 0 {
-            return;
-        }
-        if let Ok(a) = self
-            .handle
-            .emit(&mut self.buf, stream, t::E_CONSUMED, 0, credit, &[])
-        {
-            if a.status == Status::OK {
-                let c = Call::Emit {
-                    piece: t::E_CONSUMED,
-                    stream,
-                    head: &[],
-                };
-                let _ = absorb(a.records(), c, &mut self.wire, out, &mut |_| {});
-            }
-        }
-    }
-
-    /// The WAKE_AT time passed: the session's `timer` (its answer is as `ingest`'s: parts, events, CLOSE).
-    pub fn timer(
-        &mut self,
-        out: &mut Vec<u8>,
-        on: &mut dyn FnMut(Event<'_>),
-    ) -> Result<Flow, String> {
-        let answer = self
-            .handle
-            .timer(&mut self.buf)
-            .map_err(|e| format!("timer: {e:?}"))?;
-        check_ok("timer", answer.status)?;
-        absorb(answer.records(), Call::Timer, &mut self.wire, out, on)
+        /// Releases the session's held FFI output buffer back to `BufQueues` while idle.
+        pub fn release_buf(&mut self) { self.buf = HostOut::default(); }
+        /// Hands the session the bytes read so far that it has not taken (empty = the peer closed).
+        pub fn ingest(&mut self, bytes: &[u8], out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let input = u32::try_from(bytes.len()).map_err(|_| "input over 4 GiB".to_owned())?; ensure_buf(&mut self.buf); let res = finish_call(self.handle.ingest(&mut self.buf, bytes), "ingest", Call::Ingest { input }, &mut self.wire, out, on); trim_buf(&mut self.buf); let flow = res?; self.multiplex |= flow.multiplex; Ok(flow) }
+        /// Releases HTTP/2 flow-control credit (`E_CONSUMED`) on a multiplexed session.
+        pub fn consumed(&mut self, stream: u64, credit: u64, out: &mut Vec<u8>) { if self.multiplex && credit > 0 { ensure_buf(&mut self.buf); let _ = finish_call(self.handle.emit(&mut self.buf, stream, t::E_CONSUMED, 0, credit, &[]), "emit", Call::Emit { piece: t::E_CONSUMED, stream, head: &[] }, &mut self.wire, out, &mut |_| {}); trim_buf(&mut self.buf); } }
+        /// The WAKE_AT time passed: the session's `timer` (its answer is as `ingest`'s: parts, events, CLOSE).
+        pub fn timer(&mut self, out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { ensure_buf(&mut self.buf); let res = finish_call(self.handle.timer(&mut self.buf), "timer", Call::Timer, &mut self.wire, out, on); trim_buf(&mut self.buf); res }
     }
 
     /// Sends `pieces` (a set of E_HEAD, E_BODY, E_TRAILERS, E_END, in that order, one entry of `parts` each) on
@@ -459,17 +419,23 @@ impl Session {
         };
         self.wire
             .asked(stream, pieces, u64::try_from(body).unwrap_or(u64::MAX), &[]);
-        let answer = self
-            .handle
-            .emit(&mut self.buf, stream, pieces, arg, 0, views)
-            .map_err(|e| format!("emit: {e:?}"))?;
-        check_ok("emit", answer.status)?;
+        ensure_buf(&mut self.buf);
         let call = Call::Emit {
             piece: pieces,
             stream,
             head,
         };
-        absorb(answer.records(), call, &mut self.wire, out, on)
+        let res = finish_call(
+            self.handle
+                .emit(&mut self.buf, stream, pieces, arg, 0, views),
+            "emit",
+            call,
+            &mut self.wire,
+            out,
+            on,
+        );
+        trim_buf(&mut self.buf);
+        res
     }
 }
 
@@ -1216,7 +1182,9 @@ impl Secret {
         let resolves_offline = scodec::decode_resolves_offline(Records::new(&items))
             .map_err(|e| fail(&format!("invalid D_RESOLVES_OFFLINE: {e:?}")))?;
         if resolves_offline && !image.bundled {
-            return Err(fail("describe.resolves_offline: only compiled-in secret images may declare D_RESOLVES_OFFLINE"));
+            return Err(fail(
+                "describe.resolves_offline: only compiled-in secret images may declare D_RESOLVES_OFFLINE",
+            ));
         }
         let mut ref_schema: Option<Box<str>> = None;
         for rec in Records::new(&items) {
@@ -1725,6 +1693,25 @@ mod tests {
             .expect("fits");
         let (method, target) = method_and_target(Records::new(head.as_bytes()));
         assert_eq!((method, target), ("GET", "/healthz?x=1"));
+    }
+
+    #[test]
+    fn session_trim_buf_releases_oversized_host_out_and_reacquires_class0() {
+        let mut buf = BufQueues::global().acquire(OUT_MAX);
+        assert_eq!(buf.capacity(), SESSION_BUF_KEEP);
+        trim_buf(&mut buf);
+        assert!(buf.is_held(), "class-0 HostOut stays held across calls");
+        let big = vec![0xABu8; SESSION_BUF_KEEP * 2];
+        buf.put_bytes(&big).expect("HostOut grows to next class");
+        assert!(buf.capacity() > SESSION_BUF_KEEP);
+        trim_buf(&mut buf);
+        assert!(
+            !buf.is_held() && buf.capacity() == 0,
+            "oversized HostOut must release back to BufQueues when idle"
+        );
+        ensure_buf(&mut buf);
+        assert!(buf.is_held());
+        assert_eq!(buf.capacity(), SESSION_BUF_KEEP);
     }
 }
 
