@@ -70,9 +70,9 @@ fn put<'a>(scope: &'a Scope, schema: &'a str, key: &'a [u8], value: &'a [u8]) ->
 }
 
 /// The most records held; the oldest goes first.
-const RECORDS_MAX: usize = 2_048;
+const RECORDS_MAX: usize = 1_024;
 /// Maximum units queued on the request path before backpressure flushes the batch.
-const INTAKE_MAX: usize = 32_768;
+const INTAKE_MAX: usize = 4_096;
 /// rc1's `/records` page size, by default and at most.
 const LIMIT_DEFAULT: usize = 200;
 const LIMIT_MAX: usize = 1000;

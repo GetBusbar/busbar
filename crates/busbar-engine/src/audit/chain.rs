@@ -42,7 +42,7 @@ const DIGEST_V7: &str = "busbar.audit.digest.v7";
 const RECORD_SIGNED: &str = "busbar.audit.record.v1";
 const ED25519: &str = "ed25519";
 /// The most lines and stamps this node keeps; a line past it is cut, and the reads say so.
-const LINES_MAX: usize = 100_000;
+const LINES_MAX: usize = 1_024;
 /// rc1's `AUDIT_RING`: the newest lines a range read serves whole; older ones are read [`SCAN_POSITIONS`] at a
 /// time. Also rc1's `COVER_LINES`, the most lines a page's cover walks.
 const RING: u64 = 1024;
@@ -50,8 +50,8 @@ const RING: u64 = 1024;
 const SCAN_POSITIONS: u64 = 64;
 /// rc1's cut rule (SEALING-FIX §3.9): a cut moves the base by at least `CUT_BATCH` positions and always leaves the
 /// newest `RETAIN_TAIL`.
-const CUT_BATCH: u64 = 1024;
-const RETAIN_TAIL: u64 = 4096;
+const CUT_BATCH: u64 = 512;
+const RETAIN_TAIL: u64 = 1024;
 /// rc1's `BufferBudget`: the most records, and bytes of them, this node holds uncommitted.
 const HELD_MOST: (usize, usize) = (65_536, 64 * 1024 * 1024);
 /// How often the notary renews this node's writer lease (a third of its time to live).
