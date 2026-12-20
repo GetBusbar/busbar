@@ -17,10 +17,8 @@ macro_rules! impl_one {
 mod boot;
 pub mod cli;
 
-use std::path::Path;
 use std::process::ExitCode;
 
-use busbar_errors::Refusal;
 use busbar_host::Linked;
 
 /// What the build script knows: the build-provenance stamp and the distribution package.
@@ -75,44 +73,12 @@ pub(crate) fn self_test_passed() {
     }
 }
 
-pub type PlannedUpgrade = (String, Vec<String>, Vec<String>, String);
-pub type PlanUpgradeFn = fn(&Path, Option<&str>, bool) -> Result<Option<PlannedUpgrade>, Refusal>;
-
-/// Committed migration write-back result: `(committed_config, committed_catalog, committed_catalog_path)`.
-pub type CommittedMigration = (String, String, std::path::PathBuf);
-/// Returns `Ok(Some(CommittedMigration))` when an unstamped config was atomically stamped, or `Ok(None)` otherwise.
-pub type WriteBackFn = fn(&Path, bool, &str) -> Result<Option<CommittedMigration>, Refusal>;
-
-/// 1.5.5 -> 1.6.0 config migration hooks supplied by the `busbar` binary entrypoints.
-#[derive(Clone, Copy)]
-pub struct MigrationHooks {
-    pub plan: PlanUpgradeFn,
-    pub write_back: WriteBackFn,
-    pub restore: fn(&Path) -> Result<(), Refusal>,
-}
-
-#[cfg(test)]
-impl Default for MigrationHooks {
-    fn default() -> Self {
-        Self {
-            plan: |_, _, _| Ok(None),
-            write_back: |_, _, _| Ok(None),
-            restore: |p| {
-                Err(busbar_errors::Refusal::new(
-                    9102,
-                    format!("run `busbar-migrate --restore {}`", p.display()),
-                ))
-            },
-        }
-    }
-}
-
-/// The process: `args` without the program name, with 1.5.5 migration hooks supplied by the binary.
-pub fn main(linked: &[Linked], build: Build, args: &[String], hooks: MigrationHooks) -> ExitCode {
+/// Run the gateway with the linked images, build facts and arguments after the program name.
+pub fn main(linked: &[Linked], build: Build, args: &[String]) -> ExitCode {
     busbar_crypto::power_on::start(self_test_failed);
     busbar_host::crypto::install();
     busbar_engine::audit::register_plane_names(build.plane_names);
-    cli::run(linked, build, args, hooks)
+    cli::run(linked, build, args)
 }
 
 #[cfg(test)]

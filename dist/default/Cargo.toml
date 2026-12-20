@@ -24,7 +24,6 @@ path = "../../crates/busbar-core/src/main.rs"
 busbar-core = { path = "../../crates/busbar-core" }
 busbar-host = { path = "../../crates/busbar-host" }
 busbar-engine = { path = "../../crates/busbar-engine" }
-busbar-migrate = { path = "../../tools/busbar-migrate" }
 busbar-plugin-sdk = { path = "../../crates/busbar-plugin-sdk", features = ["host"] }
 busbar-crypto = { path = "../../crates/busbar-crypto" }
 # The 15 linked plugins declared in [package.metadata.busbar.rc3] linked.

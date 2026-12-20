@@ -15,16 +15,19 @@ format of the release before it, so 1.6.0 and a later 1.6.x both write `config_v
 a file stamped 1 needs nothing from either. Only a release that renames, moves or removes a key,
 changes a type, or changes a default raises the number. A new optional key does not.
 
-### One boot, one write
+### One migration run, one write
 
-Any config inside the window (below) reaches this release in one boot. The conversion runs one
-step per format, from the format the file has to the format this release writes. The steps run in
-memory. The boot then makes one write: the finished file, with the new `config_version` as its
-first key. The in-between formats are never written, so a file two formats behind is converted
-to the same bytes it would have reached by stepping through each release in turn.
+Any config inside the window (below) reaches this release in one `busbar-migrate` run. The
+conversion runs one step per format, from the format the file has to the format this release
+writes. The steps run in memory. `busbar-migrate` then makes one write: the finished file, with
+the new `config_version` as its first key. The in-between formats are never written, so a file
+two formats behind is converted to the same bytes it would have reached by stepping through each
+release in turn.
 
-If the boot stops before the write, the file on disk is still the one you had. If it stops after,
-the next boot finds the new stamp and has nothing to convert.
+If `busbar-migrate` stops before the write, the file on disk is still the one you had. Once
+stamped, `busbar` reads the config as written and has nothing to convert. Starting `busbar`
+directly on an unstamped 1.5.x config refuses with `BUSBAR-9007` and directs you to run
+`busbar-migrate` first.
 
 ### What is kept, and how to go back
 
@@ -53,14 +56,17 @@ Take the store backup before the first boot of the new release; see
 [backup set and order](operations.md#backup-set-and-order). An older release that finds a newer
 stamp refuses it (see the refusals below), and does not touch the file.
 
-### See the plan first
+### Validate after migration
 
-`busbar --config /path/to/config.yaml --validate` plans the upgrade of an older file and prints the
-change list, one line per change, each starting `migration:`. It writes nothing. It reads files
-only: it opens no store and dials nothing. A plan the upgrade would refuse is refused the same way,
-in the same words, so the run tells you before the real boot does.
+Run `busbar-migrate /path/to/config.yaml` first to stamp and convert a 1.5.5 config (it prints
+each change as a warning line), then run `busbar --config /path/to/config.yaml --validate` to
+verify the stamped config and plugin preflight without opening a store or dialing any network
+endpoint. Calling `busbar --validate` on an unstamped 1.5.x config refuses with `BUSBAR-9007`
+naming `busbar-migrate` and writes nothing.
 
 ```sh
+export BUSBAR_MIGRATION_RECOVERY_KEY_FILE=/run/secrets/busbar-migration-key
+busbar-migrate /deployment/config.yaml
 busbar --config /deployment/config.yaml --validate
 ```
 
@@ -92,11 +98,11 @@ The window's floor is raised only by a decision at a minor release, and the rele
 
 | What | Who converts it | When |
 |---|---|---|
-| The keys core owns in `config.yaml` | core, by the steps above | the one boot that finds an older `config_version` |
+| The keys core owns in `config.yaml` | `busbar-migrate`, by the steps above | when you run standalone `busbar-migrate` on an older `config_version` |
 | A section a plugin has taken over (an adopted root) | core moves it, by the plugin's own declaration of where it goes and what its old words mean | inside the same step |
-| A plugin's own settings block | the plugin, when it opens | every load path: the upgrade boot, a later boot, a reload and an admin install |
+| A plugin's own settings block | the plugin, when it opens | every load path: startup, reload and admin install |
 | A store's tables and data | the store plugin, when it opens | on every open, before core hands it records |
-| Core's own records (keys, ledger, usage, audit) | core, through the opened store | the upgrade boot, after the config plan and before the config write |
+| Core's own records (keys, ledger, usage, audit) | core, through the opened store | the first 1.6.0 boot after `busbar-migrate` stamps the config |
 
 A plugin converts itself even when the engine is not upgraded: install a newer plugin under an
 unchanged Busbar and it converts its own settings on its next open. Core then writes the plugin's
@@ -127,12 +133,13 @@ wildcard after an upgrade, and narrow it on purpose.
 **On an older version? [Upgrade to 1.5.5](#older-releases-to-155) first**, and run it once
 so its own data conversions finish.
 
-1.6.0 uses a new plugin ABI and Store-backed administrative configuration. Configuration
-migration runs on the first boot; there is no `--migrate-config` or `--migrate-overlay`
-command. Core migrates its own configuration and records. Each Store implementation owns its
-database schema and data migration during initialization; core does not convert a backend's
-physical schema. Keep the original files and a complete Store backup until you have verified
-the upgrade.
+1.6.0 uses a new plugin ABI and Store-backed administrative configuration. One-time 1.5.5 ->
+1.6.0 configuration migration and rollback are handled by the standalone `busbar-migrate` binary
+(`busbar-migrate <config.yaml>` and `busbar-migrate --restore <config.yaml>`). Starting `busbar`
+directly on an unstamped 1.5.x config refuses with `BUSBAR-9007` and directs you to run
+`busbar-migrate` first. Each Store implementation owns its database schema and data migration
+during initialization; core does not convert a backend's physical schema. Keep the original files
+and a complete Store backup until you have verified the upgrade.
 
 ### Where 1.6.0 is published
 
@@ -141,8 +148,10 @@ the upgrade.
   same bytes as the candidate it was promoted from.
 - **Verify before you roll out:** the release evidence includes a signed SLSA Verification Summary
   Attestation (`SLSA_BUILD_LEVEL_2`). See [verify](verify.md).
-- **The upgrade is the Engine's first boot.** The signed 1.6.0 Engine migrates a 1.5.5
-  configuration the first time it starts on it; there is no separate migration tool to download.
+- **Standalone migrator (`busbar-migrate`):** shipped alongside the 1.6.0 release artifacts to
+  upgrade 1.5.5 configurations in place (`busbar-migrate <config.yaml>`) and roll back
+  (`busbar-migrate --restore <config.yaml>`) without linking migration code into the runtime
+  `busbar` binary.
 
 ### Before you start
 
@@ -163,8 +172,8 @@ the upgrade.
   opened again as a filename.
 - Review [transport security](#transport-security) and [environment inputs](#environment-inputs).
   Preserve the working directory and mounts needed by the old deployment's relative paths.
-- Before the first migration, mount a file containing 32 raw random bytes outside the directories that hold `config.yaml`, the 1.5.5 overlay and the 1.5.5 providers catalog. When one of these files is a symbolic link, the directory of every link on the way to the real file and the directory of the real file are all protected. A key in or under a protected directory is refused by `busbar --validate` and by the upgrade before anything is sealed or written. `busbar --restore` and later 1.6.0 boots apply the same rule to `config.yaml` and the sealed copies, not to the catalog: your 1.5.5 catalog file stays where it was and may still hold a plaintext credential, so keep the key out of its directory too. If a protected file lies directly in a broad directory such as `/` or `/etc`, every key below it is refused: move the protected file to a directory of its own first. The upgrade replaces a linked `config.yaml` with a regular file and leaves the old target as it was, so keep the key out of that directory afterwards too. Set `BUSBAR_MIGRATION_RECOVERY_KEY_FILE` in the migrating process to its absolute path, for example `/run/secrets/busbar-migration-key`. Keep the key under separate custody from the configuration and backup.
-- Make the configuration directory writable for the first boot. Migration replaces files by
+- Before running `busbar-migrate`, mount a file containing 32 raw random bytes outside the configuration directory that holds `config.yaml` (and keep it out of the directories holding any 1.5.5 overlay and providers catalog as well). `busbar-migrate` refuses a recovery key located inside the canonical configuration directory before sealing or writing anything. `busbar-migrate --restore` applies the same check. Set `BUSBAR_MIGRATION_RECOVERY_KEY_FILE` in the migrating process to its absolute path, for example `/run/secrets/busbar-migration-key`. Keep the key under separate custody from the configuration and backup.
+- Make the configuration directory writable while running `busbar-migrate`. Migration replaces files by
   rename and keeps backups beside them. A read-only ConfigMap or a single-file mount cannot
   support that operation: migrate with the directory mounted writable, then restore the
   intended read-only mounting arrangement.
@@ -183,22 +192,24 @@ the upgrade.
    bootstrap, check or migration code requires authorization, put the selected archive's
    complete SHA-256 in the operator base `plugins.fetch` entry. A downloaded release index
    does not authorize execution; see [plugin security](plugins.md#how-plugins-are-secured).
-4. Start 1.6.0 with the deployment's config path, secret sources and working directory.
-   Do not add `--config-only` to bypass an old overlay that still needs folding.
+4. Run the standalone `busbar-migrate` binary against your 1.5.5 `config.yaml` (with
+   `BUSBAR_MIGRATION_RECOVERY_KEY_FILE` set). Starting `busbar` 1.6.0 directly on an
+   unstamped 1.5.x config refuses with `BUSBAR-9007` and directs you to run `busbar-migrate`
+   first. Do not add `--config-only` to bypass an old overlay that still needs folding.
    For an unstamped config, do not use `--providers`: set `providers_file:` in the document.
-5. Read the migration reports and refusals. The first boot plans configuration changes,
-   initializes the configured instances (each brings its own supported settings and data to
-   its current format), migrates core-owned records through the opened Store, writes the
-   accepted configuration and re-executes the executable onto the stamped files. It does not
-   serve application traffic before that handoff completes.
+5. Read the migration reports and refusals from `busbar-migrate`, then validate and start
+   1.6.0 onto the stamped configuration with the deployment's secret sources and working
+   directory.
 6. Check readiness, sign-in and administrative access, normal requests and failover,
    Store recovery, export delivery and usage figures. Review every migration warning,
    particularly the wildcard role bindings described below. Remove retired launch variables
    once their intended settings are represented in configuration.
 
-Use the installed executable with the deployment's actual paths and environment:
+Use the standalone migrator and installed executable with the deployment's actual paths and environment:
 
 ```sh
+export BUSBAR_MIGRATION_RECOVERY_KEY_FILE=/run/secrets/busbar-migration-key
+busbar-migrate /deployment/config.yaml
 busbar --config /deployment/config.yaml --validate
 busbar --config /deployment/config.yaml
 ```
@@ -261,9 +272,10 @@ path. For example, with the deployment mounted at `/etc/busbar`:
 
 ```sh
 export BUSBAR_MIGRATION_RECOVERY_KEY_FILE=/run/secrets/busbar-migration-key
-busbar --restore /etc/busbar/config.yaml
+busbar-migrate --restore /etc/busbar/config.yaml
 ```
 
+The gateway refuses `busbar --restore` with `BUSBAR-9102` and directs you to the standalone tool.
 A successful restore writes the exact original configuration bytes at the configured path.
 When the upgrade folded a mutable overlay, the same command authenticates its backup and
 restores the overlay to its original path. A missing or incorrect key prevents recovery from the envelope.
@@ -280,7 +292,7 @@ includes key revocations and trust demotions made under 1.6.0, which must be re-
 Keep the encrypted overlay backup at `<overlay>.1.5.5` and its authenticated index at
 `<config>.1.5.5.overlay-index`. The index records the original overlay location. Leave the
 `busbar-1.6-folded` guard and any `<overlay>.busbar-folding` file in place for
-`busbar --restore`. If restore reports conflicting files, stop all writers and recover
+`busbar-migrate --restore`. If restore reports conflicting files, stop all writers and recover
 the complete pre-upgrade snapshot before starting 1.5.5.
 
 A node refuses an amendment record whose class it does not know: the record, and everything
@@ -299,10 +311,10 @@ own, and a store holding any fleet cap record from a development build is refuse
 
 #### The old overlay moves into the Store
 
-1.5.5's file overlay held administrative changes. On the upgrade boot, its effective contents
-are folded into `config.yaml`; subsequent administrative changes use the configured Store.
-`config.overlay` is retired; `config.locked` remains the switch for an immutable deployment.
-See [overlay migration](#155-deployments-that-used-a-configuration-overlay).
+1.5.5's file overlay held administrative changes. During standalone `busbar-migrate`, its
+effective contents are folded into `config.yaml`; subsequent administrative changes use the
+configured Store. `config.overlay` is retired; `config.locked` remains the switch for an immutable
+deployment. See [overlay migration](#155-deployments-that-used-a-configuration-overlay).
 
 The upgrade selects the old overlay as 1.5.5 did: `config.overlay.file`, otherwise
 `BUSBAR_CONFIG_OVERLAY` when no selector was supplied, otherwise `busbar-overlay.json` beside
@@ -323,7 +335,7 @@ the key, matching the old reader's behavior. This does not relax validation of r
 current YAML or plugin settings. Invalid overlay JSON and unsupported overlay versions refuse
 the upgrade; review the report and retained original before accepting the fold.
 
-1.6.0 checks the overlay only on this one upgrade boot. A stamped boot does not read that old overlay file or its environment selector. The CLI option
+1.6.0 checks the overlay only during standalone `busbar-migrate`. A stamped boot does not read that old overlay file or its environment selector. The CLI option
 `--safe-mode` and `--ignore-overlay` are removed; each returns a usage error naming `--config-only`. After migration, `--config-only` boots
 from the base configuration alone and leaves the **Store** overlay untouched; boot without it
 to apply the stored configuration again.
@@ -362,9 +374,9 @@ The data worker count is chosen as in 1.5.5: `BUSBAR_WORKER_THREADS`, then `adva
 and the next source decides. With none of them, 1.6.0 runs one data worker per CPU core the process
 may use (its CPU affinity and container CPU limit).
 
-`BUSBAR_CONFIG_OVERLAY` is read only on the one-time upgrade boot, to select the old overlay file
-(see [the old overlay moves into the Store](#the-old-overlay-moves-into-the-store)); it has no
-serving equivalent and no `BUSBAR-3029` line.
+`BUSBAR_CONFIG_OVERLAY` is read only during standalone `busbar-migrate`, to select the old overlay
+file (see [the old overlay moves into the Store](#the-old-overlay-moves-into-the-store)); it has
+no serving equivalent and no `BUSBAR-3029` line.
 
 The 1.6.0 container no longer sets `BUSBAR_PROVIDERS`. Put `providers.yaml` beside the selected
 config or name it with `providers_file:`. `BUSBAR_CONFIG` and `-c`/`--config` still select the
@@ -461,11 +473,9 @@ sealed under the previous key.
 
 #### Conversion and canonical settings
 
-An unstamped configuration selects an explicit conversion boot. Each configured instance must
-return its settled current settings; core validates and combines those answers before writing
-the configuration. Temporary conversion planes are not published for serving. After core-record
-processing and successful configuration write-back, the process closes its temporary owners and
-re-executes onto the stamped files.
+An unstamped configuration is converted once by standalone `busbar-migrate <config.yaml>`, which
+seals the original `<config>.1.5.5` rollback copy and stamps `config_version: 1`. Booting `busbar`
+directly on an unstamped configuration refuses with `BUSBAR-9007` and writes nothing.
 
 A stamped configuration selects canonical opens. This is not a second opportunity to fold an
 old overlay or invent historical core settings. Supported settings normalization is validated
@@ -503,14 +513,12 @@ For encrypted transport with deliberately unverified certificates, the acceptanc
 
 One case is carried, because 1.5.5 did it with no setting: a deployed provider whose effective
 `base_url` (your `providers.<name>.base_url`, else the catalog entry 1.5.5 read) is `http://`, such
-as a local Ollama or vLLM. The upgrade writes
-`insecure_transport: { accept: plaintext, reason: "1.5.5 sent to its http:// providers in plaintext, carried by the 1.6.0 upgrade" }`
-on the block of each plane that dials it, prints one BUSBAR-3162 warning per provider, and the boot
-that completes the write records one `migrate.insecure_transport_accepted` audit row per provider
-with resource `plane:<plane>:provider:<name>:accept=plaintext`. The acceptance covers every
-plaintext dial of that plane: serve the provider over `https://` and remove it when you can. Nothing
-is written for an `https://` provider, into a providers catalog, or where you already wrote the
-plane's `insecure_transport`. A provider sent a credential (an `api_key` other than `none`) at a
+as a local Ollama or vLLM. `busbar-migrate` writes provider-level
+`insecure_transport: { accept: [plaintext], reason: "served without TLS by 1.5.5, carried by the 1.6.0 upgrade" }`
+where applicable, and subsequent boots record `config.insecure_transport_accepted` audit rows for
+the accepted plaintext settings. Serve the provider over `https://` and remove the acceptance when
+you can. Nothing is written for an `https://` provider, into a providers catalog, or where you
+already wrote `insecure_transport`. A provider sent a credential (an `api_key` other than `none`) at a
 host that is not loopback is not carried: 1.6.0 never sends a credential in clear off loopback
 (such a dial is refused, BUSBAR-5051), so the upgrade reports it (BUSBAR-3160) with the two fixes, `https://` or
 `api_key: none`. A plaintext provider that no installed plane declares it dials is also reported
@@ -544,9 +552,9 @@ listen_insecure_transport:
   reason: served without TLS by 1.5.5, carried by the 1.6.0 upgrade
 ```
 
-Each one is reported as a BUSBAR-3172 warning in the upgrade's log, and the boot that writes
-config.yaml records one `migrate.insecure_transport_accepted` audit row per listener, with resource
-`listener:<setting>:accept=plaintext`. Nothing is written for a listener with TLS (a 1.5.5 overlay
+Each one is reported as a BUSBAR-3172 warning by `busbar-migrate`, and subsequent boots record
+`config.insecure_transport_accepted` audit rows for the accepted plaintext listeners. Nothing is
+written for a listener with TLS (a 1.5.5 overlay
 `tls` folded by the upgrade included), one whose acceptance you wrote, or one bound only to
 loopback. The acceptance the upgrade writes keeps 1.5.5's exposure: replace it with TLS, or bind
 the listener to loopback, and remove the key. To accept the plaintext deliberately in your own
@@ -672,7 +680,7 @@ auth:
   admin_auth: [admin-tokens]
 ```
 
-The first 1.6.0 boot writes this digest in place of a 1.5.5 `token:` reference. A `token:` written
+`busbar-migrate` writes this digest in place of a 1.5.5 `token:` reference. A `token:` written
 on the definition in 1.6.0 is refused with the same replacement. `admin_auth: []` is refused at
 boot; delete it and give the operator credential its settings as above (the boot refusal shows how
 to compute the digest, for example `printf %s "$TOKEN" | openssl dgst -sha256 -r | cut -d' ' -f1`).
@@ -681,7 +689,7 @@ to compute the digest, for example `printf %s "$TOKEN" | openssl dgst -sha256 -r
 
 A 1.6.0 rate card entry prices every unit under `units: {<unit>: <rate>}` and has no other key:
 the four 1.5.5 per-token fields are not read, and an entry that still carries one is refused at
-boot, on reload and on every apply, naming the field and this upgrade. The first 1.6.0 boot
+boot, on reload and on every apply, naming the field and this upgrade. `busbar-migrate`
 converts a 1.5.5 card once, moving it into the llm plane's `pools.rate_card`, each field to the
 unit the plane declares for it, at the same figure:
 
@@ -929,7 +937,7 @@ budget is fixed at 20 seconds. `advanced.shutdown.deregister_delay` is not refus
 ### Providers
 
 The `providers:` library keeps its 1.5.5 format. No provider name changes, so keys, ledger rows and usage keep
-their `provider` value. What the first 1.6.0 boot writes from a 1.5.5 configuration:
+their `provider` value. What `busbar-migrate` writes from a 1.5.5 configuration:
 
 | 1.5.5 | 1.6.0 | Written by |
 |---|---|---|
@@ -999,7 +1007,7 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
 
 #### Authentication, keys and sign-in
 
-- **The admin token becomes a digest on the first boot.** The first 1.6.0 boot replaces the
+- **The admin token becomes a digest during `busbar-migrate`.** `busbar-migrate` replaces the
   1.5.5 admin token (an `identity-providers.<name>.token:` secret reference) with a one-way
   SHA-256 digest in `config.yaml`, written in the reference's place as
   `settings: {sha256: "<64 lower-case hex>"}`; see [operator credential](#operator-credential).
@@ -1333,22 +1341,24 @@ after the next `x.y.0`. 1.5.5 is the only supported source for this upgrade.
 
 ### 1.5.5 deployments that used a configuration overlay
 
-1.6.0 has no `--migrate-config` and no `--migrate-overlay`. The first boot of a 1.5.5
-`config.yaml` migrates it in place. Follow the stop, backup and artifact prerequisites in the
-[upgrade guide](#upgrade), including the additional full-stop requirements for
-[shared core record-format changes](#shared-datasets-with-a-changing-core-record-format).
+Run the standalone `busbar-migrate` binary against your 1.5.5 `config.yaml` to fold the old
+overlay and stamp `config_version: 1` in place. Follow the stop, backup and artifact
+prerequisites in the [upgrade guide](#upgrade), including the additional full-stop requirements
+for [shared core record-format changes](#shared-datasets-with-a-changing-core-record-format).
 
 ```sh
+export BUSBAR_MIGRATION_RECOVERY_KEY_FILE=/run/secrets/busbar-migration-key
+busbar-migrate /deployment/config.yaml
+busbar --config /deployment/config.yaml --validate
 busbar --config /deployment/config.yaml
 ```
 
 Keep the old secret sources and working directory available. Mount the configuration directory
-writable for migration's file replacements and sibling backups; a single-file mount does not
-support those replacements. Keep `BUSBAR_PROVIDERS`, if used by 1.5.5, through this first boot
-so migration captures the same catalog; do not pass `--providers` on an unstamped boot.
-`--validate` plans this conversion in memory and prints its report as `migration:` lines, but
-writes nothing. A later startup refusal can follow Store changes
-or created secret/catalog files, so it does not prove that returning to 1.5.5 is safe.
+writable for `busbar-migrate`'s file replacements and sibling backups; a single-file mount does
+not support those replacements. Keep `BUSBAR_PROVIDERS`, if used by 1.5.5, during
+`busbar-migrate` so migration captures the same catalog. Calling `busbar --validate` or starting
+`busbar` on an unstamped 1.5.x config refuses with `BUSBAR-9007` and directs you to run
+`busbar-migrate` first without writing anything.
 
 #### Selection and folding
 
@@ -1379,16 +1389,15 @@ settings that still need folding; it refuses an upgrade with such an overlay.
 
 #### Handoff and recovery
 
-The plan checks existing config and overlay backup conflicts before opening instances. The
-final write checks them again under its directory lock, so a new conflict or a later failure
-can still happen after Store conversion. Preserve the Store snapshot and every recovery file;
-an unchanged `config.yaml` is not evidence that no other write occurred.
+`busbar-migrate` checks existing config and overlay backup conflicts under its directory lock
+before writing. Preserve the Store snapshot and every recovery file until the upgrade is verified.
 
-After instance conversion, core-record processing and successful write-back, the accepted
-configuration carries `config_version: 1` and the process re-executes onto it. The encrypted rollback
-envelope at `<config>.1.5.5` retains the original configuration for explicit restore. A matching stamp skips the one-shot file migration;
-a newer unsupported stamp refuses startup. Do not add a stamp to bypass conversion: it does
-not establish that the Store has the current format.
+After `busbar-migrate` completes write-back, the accepted configuration carries `config_version: 1`
+and the encrypted rollback envelope at `<config>.1.5.5` retains the original configuration for
+explicit restore (`busbar-migrate --restore <config.yaml>`). Once stamped, `busbar` reads the
+configuration as written; a newer unsupported stamp refuses startup. Do not add a stamp by hand
+to bypass `busbar-migrate`: it does not establish that the configuration or Store has the current
+format.
 
 The upgrade seals the original overlay bytes at `<overlay>.1.5.5`. Its old path is guarded by a directory
 containing `busbar-1.6-folded`. Keep that guard while an old executable could still launch.
@@ -1417,8 +1426,8 @@ A 1.5.5 plugin does not load in 1.6.0: rebuild it against the 1.6.0 SDK, `busbar
 and dropped-in plugins use the same interface. An image whose versions do not agree with the engine
 is refused at admission, before its library is loaded or the plugin opens.
 
-Operators keep the normal startup migration path. Rebuilding a plugin is an author task; it
-does not introduce a separate operator migration tool.
+Operators run `busbar-migrate` for the 1.5.5 -> 1.6.0 config upgrade as usual. Rebuilding a
+plugin is an author task; it does not introduce any additional per-plugin migration tool.
 
 #### Contract versions
 
@@ -1748,7 +1757,7 @@ The `governance:` block dissolved; its contents moved to owning top-level keys:
 | `governance.budget_groups` | `groups:` (the generic limit tree, described below) |
 | `governance.rate_card` | top-level `rate_card:` |
 | `governance.price_per_request_cents` | top-level `per_request_fee:` |
-| `governance.price_per_1k_tokens_cents` / member `cost_per_mtok` | `rate_card:` is the only cost source (the first-boot migration synthesizes card entries) |
+| `governance.price_per_1k_tokens_cents` / member `cost_per_mtok` | `rate_card:` is the only cost source (`busbar-migrate` synthesizes card entries) |
 | `governance.store` / `governance.db_path` | `store: { module, settings }` |
 | `governance.admin_token` | the `admin-tokens` module's `token` secret reference |
 | `governance.rate_sweep_interval` / `usage_flush_interval_ms` | `advanced:` |
@@ -1819,7 +1828,7 @@ store:
   settings: { url: "postgres://user:pass@host/busbar" }
 ```
 
-> **Renamed in 1.5.3 (the only place these words still appear):** the first-party Redis-protocol store plugin is now **Valkey**. `store.module: redis` → `valkey`, artifact `busbar-store-redis-*.tar.gz` → `busbar-store-valkey-<ver>-<target>.tar.gz`, manifest name `busbar-store-redis` → `busbar-store-valkey`. the first-boot migration rewrites the module for you and boot loud-fails on the old spelling; install the renamed tarball, and leave your `settings.url` alone (`redis://` / `rediss://` is the driver's URL scheme, not a Busbar name). Any `plugins.min_versions` / pinned version floor keyed by the OLD name no longer applies. Re-pin it under the new name if you rely on it.
+> **Renamed in 1.5.3 (the only place these words still appear):** the first-party Redis-protocol store plugin is now **Valkey**. `store.module: redis` → `valkey`, artifact `busbar-store-redis-*.tar.gz` → `busbar-store-valkey-<ver>-<target>.tar.gz`, manifest name `busbar-store-redis` → `busbar-store-valkey`. `busbar-migrate` rewrites the module for you and boot loud-fails on the old spelling; install the renamed tarball, and leave your `settings.url` alone (`redis://` / `rediss://` is the driver's URL scheme, not a Busbar name). Any `plugins.min_versions` / pinned version floor keyed by the OLD name no longer applies. Re-pin it under the new name if you rely on it.
 
 See [Configuration → `store`](configuration.md#store) and [plugins.md](plugins.md).
 
@@ -1987,7 +1996,7 @@ Define once, reference many; the name is the instance, `module:` is which plugin
 carry config.
 
 Every change below is detected at boot: an un-migrated config **refuses to start**, naming the
-retired key AND its new home. the first-boot migration rewrites all of them.
+retired key AND its new home. `busbar-migrate` rewrites all of them.
 
 | Retired in 1.5.2 and earlier | 1.5.3 |
 |---|---|
