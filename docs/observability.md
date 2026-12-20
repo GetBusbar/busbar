@@ -10,7 +10,7 @@ Use `GET /livez` for Kubernetes liveness and startup probes, and `GET /readyz` f
 
 `/livez` returns `200 ok` whenever the process dispatches the request, regardless of upstream outages, spent budgets, store pressure or draining.
 
-`/readyz` returns `200 ok` only when the process is not stopping, every configured plane has opened, and at least one lane is usable when lanes exist. Configured governance must admit new work: a native journal is configured, its admission gate is open and its terminal custody backlog is below the cap. A configured native journal must also accept staging, with available store slots and journal custody capacity. Failure returns `503 not ready`. The checks read admission state without acquiring a grant or a half-open breaker probe. They report observed availability, not an instantaneous remote-store reachability guarantee. An engine with neither governance nor a native journal has no durability condition to satisfy.
+`/readyz` returns `200 ok` only when the process is not draining (`stopping` is false) and, when any serving plane has configured members, at least one member lane is usable (`within_budget`, breaker open/cooldown elapsed, and not marked `unhealthy` by an active probe). Otherwise it returns `503 not ready`. In the current engine (`Node::readiness_reasons` in `crates/busbar-engine/src/pipeline.rs`), `/readyz` checks only those two conditions; it does not perform separate plane-open checks or governance/journal durability checks. The checks read live state without acquiring a grant or consuming a recovery probe.
 
 ## /healthz
 
@@ -18,11 +18,11 @@ Use `GET /livez` for Kubernetes liveness and startup probes, and `GET /readyz` f
 GET /healthz
 ```
 
-No auth required. Judged from every plane's live routing seats alike (LLM pools, MCP tool servers, A2A agents). Returns `200 OK` (body: `ok`) if any member of any seat is one its breaker does not suppress. Returns `503 Service Unavailable` (body: `no usable lanes`) if every member is suppressed. A deployment where no seat walks a member (an admin-only engine) has nothing to count: it returns `200 OK` while every configured plane is open, and `503` (body: `plane '<key>' configured but not open`) naming the first configured plane that is not.
+No auth required. Uses the same `readiness_reasons` checks across all loaded planes' configured members. Returns `503 Service Unavailable` with body `draining` once shutdown begins, `503 Service Unavailable` with body `no usable lanes` when configured members exist and none is usable, and `200 OK` with body `ok` otherwise (including deployments with no configured members).
 
-This compatibility endpoint retains its existing status and explanatory bodies. Use `/livez` and `/readyz` for probes. Never use `/healthz` as a restart-triggering liveness check: downstream failure does not mean the process needs restarting. The check is side-effect-free: it never steals a HalfOpen recovery probe slot.
+This compatibility endpoint retains its status and explanatory bodies. Use `/livez` and `/readyz` for probes. Never use `/healthz` as a restart-triggering liveness check: downstream failure does not mean the process needs restarting. The check is side-effect-free.
 
-A `503 no usable lanes` from `/healthz` means every member is tripped/cooling, hard-down, or budget-exhausted. Check `/stats` for details.
+A `503 no usable lanes` from `/healthz` means every configured member is tripped/cooling, marked unhealthy by an active probe, or budget-exhausted. Check `/stats` for details.
 
 ## /stats
 
@@ -33,44 +33,33 @@ Authorization: Bearer <client-token-or-virtual-key>
 
 Requires auth (client token or virtual key). Returns a JSON topology snapshot, scoped to the calling key's `allowed_pools`: a key with a non-empty `allowed_pools` list sees only its permitted pools and the lanes reachable through them.
 
-The response is `{ "pools": {...}, "lanes": [...] }`. `pools` maps each visible pool name to the list of its members' model names; `lanes` is the array of per-lane records below.
+The response is `{ "lanes": [...], "pools": {...}, "plugins": [] }`. `pools` maps each visible pool name to the list of its members' model names; `lanes` is the array of per-lane records below; `plugins` is currently always an empty array (`[]`).
 
-Per-lane fields:
+Per-lane fields emitted by `/stats` (`Node::stats_json` in `crates/busbar-engine/src/pipeline.rs`):
 
 | Field | Meaning |
 |---|---|
 | `model` | Model name (as declared in `models:`). |
 | `provider` | Provider name. |
-| `max_concurrent` | Lane's concurrency cap. |
-| `inflight` | Currently executing requests. |
-| `free_slots` | `max_concurrent - inflight`. |
-| `available` | Free concurrency permits for a bounded lane, or the string `"unbounded"` when `max_concurrent` is omitted. |
-| `at_capacity` | `true` when a bounded lane is at its `max_concurrent` limit and is therefore shedding/spilling rather than queueing. |
-| `availability` | Unified availability from the shared `classify` taxonomy: `"available"` when the lane would admit a request, or the reason it can't, one of `"breaker_open"`, `"at_capacity"`, `"dead"`, `"budget_exhausted"`, `"probe_in_flight"`, or `"shedding"`. |
-| `recovery_hint_ms` | Honest lower bound (ms) on when an unavailable lane could next serve (`null` when available or the reason has no self-recovery, e.g. dead/budget). For `probe_in_flight` (another request holds the lane's half-open probe) it is `250`, a fixed lost-probe retry floor; for `at_capacity` with no drain estimate it is the 2000ms at-capacity floor. |
-| `breaker_state` | `"closed"`, `"half_open"`, or `"open"`. The independent breaker axis (can be `"open"` and `at_capacity: true` at the same time). |
+| `inflight` | Currently executing requests on the lane. |
+| `available` | Currently always the constant string `"unbounded"`. (`max_concurrent` and `free_slots` are not emitted in `/stats`.) |
+| `at_capacity` | Currently always the constant `false`. |
+| `availability` | One of `"available"`, `"breaker_open"`, or `"budget_exhausted"`. (`"at_capacity"`, `"dead"`, `"probe_in_flight"`, and `"shedding"` are not emitted by `/stats`.) |
+| `recovery_hint_ms` | Currently always `null` in `/stats`. (In the shared `classify` taxonomy specification: For `probe_in_flight` it is `250`, a fixed lost-probe retry floor; for `at_capacity` with no drain estimate it is the 2000ms at-capacity floor.) |
+| `breaker_state` | `"closed"`, `"half_open"`, or `"open"`. Reflects the lane's shared breaker and active-probe state. |
 | `ok` | Lifetime successful upstream responses. |
 | `err` | Lifetime recorded upstream failures. |
-| `client_fault` | Lifetime upstream answers that are not counted against the breaker: 4xx responses attributed to callers, and message sessions (WebSocket) the upstream itself closed with a close code other than 1000 or 1002, whoever caused the close. |
-| `usable` | `true` if the lane is Closed or HalfOpen in any cell. |
-| `dead` | `true` if permanently dead (restart to clear). An auth or billing hard-down recovers on a probe, so it never sets this. |
-| `dead_reason` | A served lane with a reported hard-down shows `"upstream hard-down"` while unusable. Lanes outside the serving breaker use the lane store's reason, which is empty by default. While a member is on its not-trusted hold (its key moved from its pin, its certificate does not name the host, or it chains to no root the destination trusts) and the lane is not hard-down, it shows `untrusted (<trigger>): <the handshake's words>` (the hold's own reason word, `untrusted`); the lane is not `usable` while the hold stands, and it clears when a re-dial after the hold's cooldown verifies. |
-| `cooldown_remaining_s` | Worst-case cooldown remaining across all cells (0 if Closed). |
-| `streak` | Current consecutive failure streak (worst across cells). |
+| `client_fault` | Currently always the constant `0`. |
+| `usable` | `true` when `availability` is `"available"`; `false` when `"breaker_open"` or `"budget_exhausted"`. |
+| `dead` | Currently always the constant `false`. |
+| `dead_reason` | Currently always the empty string `""`. |
+| `cooldown_remaining_s` | Remaining cooldown in seconds for the lane (0 when not cooling down). |
+| `streak` | Current consecutive failure streak for the lane. |
 | `budget` | Remaining `max_requests` lifetime budget (`-1` = unlimited). |
 
-`/stats` is the first tool to reach for when diagnosing a degraded pool. Check `cooldown_remaining_s` (non-zero means a cell is Open and the value shows when it will try to recover), `streak` (growing streak suggests repeated probe failures), `dead` (a permanently dead lane, cleared by a restart) and `dead_reason` (`"upstream hard-down"` for a served lane). Check the operator diagnostics to determine whether to fix the provider credential or fund the account. The next successful probe recovers the lane.
+`/stats` is the first tool to reach for when diagnosing a degraded pool. Check `availability`, `breaker_state`, `cooldown_remaining_s` (non-zero means the lane is Open and shows when it will next become eligible), `streak` (growing streak suggests repeated failures), and `budget`.
 
-`/stats` also carries `plugins`: one record per plugin instance whose breaker has moved since the instance opened, beside the lanes. A caller holding a key sees an empty list (plugin instances are the deployment's topology); a caller with no key sees every one.
-
-| Field | Meaning |
-|---|---|
-| `kind`, `instance` | The plugin kind and the configured instance name. |
-| `state` | `closed`, `probing` (one call may enter as the recovery probe), `open` (calls are refused until it recovers by itself) or `stopped` (integrity evidence; only a restart or a reload that opens the instance again clears it). |
-| `since` | Unix second of the last state change. |
-| `cooldown_until` | Unix second the cooldown ends (0 when none is armed). |
-| `ok`, `err` | Recoveries and faults the instance's breaker counted (a healthy call records nothing). |
-| `last_reason` | Why it last opened or stopped: `fault`, `hung` or `integrity` (empty when it never did). |
+`plugins` is always emitted as `[]` in `/stats` in the current engine.
 
 ## /metrics
 
@@ -320,25 +309,11 @@ These are the only fingerprinting headers. The deciding policy and the answering
 
 **The composition gate (not a runtime check).** Enabling `server_timing` installs an ADDITIONAL middleware layer on the router at boot (mirroring how `limits.max_inbound_concurrent: 0` removes the inbound-concurrency layer entirely rather than checking a flag inside it); when disabled, the layer performing the actual timing (a per-request allocation, a monotonic clock read, and a task-local scope) is never installed at all, so the default-off posture costs nothing per request. A model, MCP or A2A request is served by the data listener straight to its plane rather than through that router; there the same boot-time setting decides per request whether a measurement is started at all, so off still means no allocation, no clock read and no task-local scope. The upstream round trip is recorded by the plane driver's attempt loop, from each attempt's send to the upstream's latest piece before the response head goes out; on failover the answering attempt's round trip is the one subtracted.
 
-## Tracing (the hot-path level policy)
+## Tracing and console logging
 
-Every per-request span/event lives at the SAME level, set in exactly one place, so it is off by
-default and an operator can turn the whole request path on with one env var. The rule this section
-documents: **every `#[tracing::instrument]` must carry an explicit `level =` (a
-"rogue" instrument with no level silently defaults to INFO, which is always-on on the hot path) and
-that level is set in one spot, not re-picked ad hoc at each call site.**
+Logs are written to stderr, never stdout, so stdout stays free for a plane serving its protocol there (the core `--stdio` flag; see [mcp.md](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md)).
 
-**The one spot: `observability::HOTPATH_LEVEL`.** `crates/busbar-kernel/src/observability/mod.rs`
-defines:
-
-```rust
-pub const HOTPATH_LEVEL: tracing::Level = tracing::Level::DEBUG;
-```
-
-Every hot, per-request span references this constant (or, where the macro's parser requires a
-bare identifier rather than a path, imports it and writes `level = HOTPATH_LEVEL`). Raising or
-lowering hot-path verbosity for the whole request path is a one-line change to that constant, never
-a per-call-site literal. The request path's spans, with their names and fields:
+Note: the older `crates/busbar-kernel/src/observability/mod.rs` module and its `observability::HOTPATH_LEVEL` constant have been removed from the tree. Entry spans are declared by each plane via `D_HEAD_SPAN` and `D_ROUTE_SPAN` (`crates/busbar-engine/src/snapshot.rs`), and console log filtering is handled by `crates/busbar-core/src/boot.rs`.
 
 | Span | Fields | Opened by |
 |---|---|---|
@@ -347,31 +322,9 @@ a per-call-site literal. The request path's spans, with their names and fields:
 | `gemini_ingress` | none | an arrival read as Gemini: an `x-goog-api-key` field, a Gemini action verb in the path (`:generateContent` and the rest), or a path under `/v1/models/` or `/v1beta/models/` |
 | `bedrock_converse`, `bedrock_converse_stream` | none | an arrival read as Bedrock (a SigV4 `authorization` field, or a `/converse` path) whose path ends in `/converse` or `/converse-stream` |
 | `forward` | `pool`, `ingress`, `op`, `request_id` | every dispatched unit, once it is admitted, beneath its entry span where it has one |
-| `forward_once` | `lane` | each dispatch of an exhaustion terminal (a fallback pool's member, the least-bad bypass, a queued slot), beneath `forward` |
+| `forward_once` | `lane` | each dispatch of an exhaustion fallback, beneath `forward` |
 
-The entry is chosen by head fields first (`authorization` with SigV4, then
-`anthropic-version`, `anthropic-beta`, `x-goog-api-key`, `x-api-key`), then the path. A request read
-as Anthropic opens no entry span. An arrival whose credential is refused (`401`/`403`)
-opens no entry span either: as in 1.5.5, where the entry span was the handler's and
-authentication ran before it. The kernel names no dialect: each entry span's name and the
-request shape that opens it are data the plane states: its head rules as `D_HEAD_SPAN` (a head
-field, the first bytes of its value, the span it opens or none, and the routes it is read on, some of
-which keep their own span), read in order first, the first whose field the arrival carries deciding;
-then `D_ROUTE_SPAN`, one name per route, the route's pattern the shape. An entry span carries no field: a route's `{placeholder}` names are not the
-span's (a plane-stated field list is a later interface addition). The kernel builds one callsite per name when it binds the routes
-and opens the span around the arrival. `forward` and `forward_once` are the kernel's own. A field
-keeps the type tracing-opentelemetry 0.33 gave it: an `i64`, `bool` or `f64` field is typed, and a
-`u64` field (`lane`, `request_id`) is its text.
-
-`HOTPATH_LEVEL` is `DEBUG`, not the `tracing::Level::TRACE` variant, because it pairs with the
-OTHER half of the one-spot policy: the console filter (`observability::console_filter`) and the
-OTLP floor taken from it when the subscriber is installed. Logs are always written to stderr, never
-stdout, so stdout stays free for a plane serving its protocol there (the core `--stdio` flag, which serves the one configured plane line route; see [mcp.md](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md)). Stderr takes the log filter (default `info`, so hot-path spans are off). OTLP floors at
-`DEBUG` unconditionally, specifically so pointing an OTLP-exporting `kind: export` instance at a collector gets
-the request-path spans without ALSO having to set `log: debug` and flood stderr with every debug
-line in the process. Both stay off at the default `info` filter either way. Set
-`log: debug` (or `log: busbar=debug`) to see hot-path spans on the console, or configure an OTLP-exporting export instance
-to get them exported without touching the console at all.
+The entry span name and the request shape that opens it are data the plane declares: its head rules as `D_HEAD_SPAN` (checked in describe order first) and then `D_ROUTE_SPAN` (one name per route pattern). An arrival whose credential is refused (`401`/`403`) opens no entry span.
 
 **The log filter: `log:` and `--log`.** Busbar has one logging surface, in its own terms:
 
@@ -407,36 +360,7 @@ still holds; OTLP's level is the boot filter's most verbose level, floored at `D
 security notices (the open-relay banner, the inert-keys banner) are written at ERROR and
 unconditionally on stderr, so no filter masks them.
 
-**The per-request summary: `busbar::request`.** At `DEBUG`, every unit a plane drives emits one
-`request finished` event as it ends (health probes excepted): `request_id` (the `forward` span's),
-`unit_id`, `plane`, `ingress`, `op`, `requested` (the entry the request named), `pool` (after any
-budget downgrade), `key_id`, `governance` (`admitted`, `downgraded`, `no_key`, `not_admitted`,
-`refused`, `off`), `downgraded_to`, `route_policy`, `lane` and `provider` (the last attempt's),
-`attempts`, `tried` (every attempt as `lane(provider) status latency outcome[:failover reason]`),
-`walk` and `walk_detail` (how the walk ended), `credential` (`none-unchallenged` when a caller-mode
-member served a caller with no connection on the uncredentialed first contact, without a challenge, IF
-§12.12 C1), `outcome`, `step` and `reason` (a refusal's or
-failure's reason code), `status`, `streamed`, `cut`, `latency_ms`, `latency_us`. Fields are native
-values; unknown facts are omitted. It never carries a body, a header, a credential or a hook's
-message text. `log: info,busbar::request=debug` turns on the summary alone.
-
-Its cost is gated once per unit: below `DEBUG` the unit asks `observability::request::enabled()`
-(the `tracing` max-level comparison every disabled `debug!` makes) and carries `None`; nothing is
-allocated, timed or formatted. The request path also skips computing disabled span
-fields: the `forward` span's pool (a lock and an allocation), the `forward_once` span's lane (a
-lock) and each attempt's clock reads run only when those spans are enabled.
-**Event macros (`info!`/`warn!`/`error!`) are a documented convention, not lint-enforced.** In the
-hot modules (proxy/auth/governance/ingress) every `info!`/`warn!` fires only on an error, rejection,
-degraded, or boot/config condition, never on the per-request happy path. The convention: a `debug!`/`trace!`
-(hot level) event on the per-request happy path is fine and expected; reserve `info!`/`warn!`/
-`error!` for exactly the conditions above: a state an operator running at the default level should
-see. Whether a NEW event macro belongs at the hot level is a judgment call (does it fire on every
-successful request, or only on a rare/error path?) that a mechanical lint cannot make reliably
-without false positives, so it is enforced by review, not CI.
-
-**Enforcement: review.** Every `#[tracing::instrument]` (or bare `#[instrument]`) outside tests states its
-`level`. The `xtask` gate that used to fail the build on a level-less attribute was removed from this tree with
-the rest of the gate tooling, and no CI check holds the rule today ([what CI checks](ci.md)).
+**Per-request structured logs.** The current engine does not emit a `busbar::request` (`request finished`) debug log event to stderr. For per-request structured summaries (including correlation ID, pool, outcome, latency, and plane labels), configure a `kind: export` logs instance under `export:` or query unit records via `GET /api/v1/admin/records`.
 
 ---
 

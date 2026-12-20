@@ -1,6 +1,6 @@
 # Busbar diagnostics catalog
 
-Every operator-facing log line from busbar carries a stable `BUSBAR-NNNN` code in its `diag` field. Find the code below for what it means, whether it needs action, and what to do. This page is generated from the code — do not edit by hand.
+Coded diagnostics from busbar carry a stable `BUSBAR-NNNN` identifier (for example in startup/configuration refusals and admin error responses). Not every runtime stderr warning carries a `BUSBAR-NNNN` code or a structured `diag` field. Find a code below for what it means, whether it needs action, and what to do. Keep this page synchronized with `docs/diagnostics.json`.
 
 A plugin that declares its own error numbers writes them as `BUSBAR-<plugin>-NNNN` (for example `BUSBAR-acme-0042`), with the plugin's own name and never in the `diag` field. Those codes belong to the plugin, not to this catalog; core does not vouch for their text.
 
@@ -833,9 +833,9 @@ A member set has no members, a member written as a mapping names no entry (it wr
 - **Since:** 1.6.0
 - **Slug:** `config-member-set-failover-invalid`
 
-`failover.timeout_secs` is 0 (every request would 503 before its first attempt) or above 24 hours, or `failover.exclusions` names something that is not a member of the set (so it benches nothing).
+Reserved diagnostic for an invalid member set `failover:` block (`timeout_secs` out of range or unknown `exclusions`). Currently unemitted by `busbar-config`: `failover.max_hops` and `failover.timeout_secs` are clamped to a minimum of `1` at load, and `failover.exclusions` filters listed members without emitting a startup refusal.
 
-**What to do:** Set `failover.timeout_secs` between 1 and 86400 and list only the set's own members under `failover.exclusions`.
+**What to do:** Set `failover.timeout_secs` and `failover.max_hops` to positive integers and list only the set's own members under `failover.exclusions`.
 
 <a id="config-member-set-on-exhausted-invalid"></a>
 ### BUSBAR-3107 — A member set's on_exhausted block is invalid
@@ -844,9 +844,9 @@ A member set has no members, a member written as a mapping names no entry (it wr
 - **Since:** 1.6.0
 - **Slug:** `config-member-set-on-exhausted-invalid`
 
-`on_exhausted` names a fallback member set that does not exist or the set itself, or its `queue.max_ms` is 0 or longer than the set's whole failover budget. Such a setting never engages: the set 503s exactly as if it had no fallback.
+Reserved diagnostic for an invalid member set `on_exhausted` block. Currently unemitted by `busbar-config`: only `fallback_set` (or `fallback_pool`/`fallback`) is read at load; unsupported modes (`least_bad`, `queue`) or unknown fallback targets fall through to `reject` at runtime without emitting this code.
 
-**What to do:** Point the `on_exhausted` fallback at a different, defined member set, and keep `queue.max_ms` above 0 and at or below the failover budget (or raise `failover.timeout_secs`).
+**What to do:** Use `reject` or point `on_exhausted.fallback_set` at a different, defined member set.
 
 <a id="config-member-set-affinity-invalid"></a>
 ### BUSBAR-3108 — A member set's affinity header name is invalid
@@ -855,9 +855,9 @@ A member set has no members, a member written as a mapping names no entry (it wr
 - **Since:** 1.6.0
 - **Slug:** `config-member-set-affinity-invalid`
 
-`affinity.header_name` must be a valid, non-empty, ASCII HTTP field-name of at most 64 characters; anything else would silently disable session affinity.
+Reserved diagnostic for an invalid `affinity.header_name`. Currently unemitted by `busbar-config`: header-based affinity (`affinity.mode`, `affinity.header_name`) is not wired into `busbar-config` or `busbar-engine` (sticky selection is driven only by a plane's `W_STICKY` key).
 
-**What to do:** Set `affinity.header_name` to a plain header name such as `x-session-id`, or remove the affinity block.
+**What to do:** Do not rely on `affinity.header_name` validation or header extraction in this build; remove unused `affinity:` blocks or drive sticky routing via plane `W_STICKY` support.
 
 <a id="config-member-set-fallback-cycle"></a>
 ### BUSBAR-3109 — Member sets' on_exhausted fallbacks form a cycle
@@ -866,9 +866,9 @@ A member set has no members, a member written as a mapping names no entry (it wr
 - **Since:** 1.6.0
 - **Slug:** `config-member-set-fallback-cycle`
 
-Following the `on_exhausted` fallback from member set to member set leads back to a set already visited. The runtime loop guard would cut the ring on re-entry, so every set in it 503s instead of degrading.
+Reserved diagnostic for cyclic `on_exhausted` fallback chains. Currently unemitted by `busbar-config` at startup; cycles are instead broken at runtime by the walk's visited-set loop guard (up to 5 sets per request), which ends the walk with 503.
 
-**What to do:** Break the cycle the message prints: point one member set at a set outside the ring, or remove its `on_exhausted`.
+**What to do:** Ensure `on_exhausted.fallback_set` chains form an acyclic graph so requests do not hit the runtime loop guard and return 503.
 
 <a id="config-member-set-breaker-invalid"></a>
 ### BUSBAR-3110 — A member set's circuit-breaker settings are invalid
@@ -877,9 +877,9 @@ Following the `on_exhausted` fallback from member set to member set leads back t
 - **Since:** 1.6.0
 - **Slug:** `config-member-set-breaker-invalid`
 
-A `breaker:` value is out of range: a cooldown of 0 (which re-admits a tripped backend at once), `max_cooldown_secs` below `base_cooldown_secs`, a trip `min_requests`, `window_secs` or `consecutive_n` of 0, or an error-rate `threshold` outside (0.0, 1.0]. A plugin instance's `plugins.breakers.<instance>` block is judged by the same rules, merged over its kind's default, with `max_cooldown_secs` at most 3600; the block is also refused when it names no configured plugin instance, or a name configured under two kinds.
+Reserved diagnostic for out-of-range `breaker:` settings. Currently unemitted by `busbar-config`: `breaker.trip.consecutive_n` and `breaker.base_cooldown_secs` are clamped to a minimum of `1` at load (defaults: `3`, `15`, `120`), and sliding-window `error_rate` fields are not evaluated by the runtime breaker.
 
-**What to do:** Fix the field the message names under `<root term>.<set>.breaker:` or `plugins.breakers.<instance>:` (or name a configured instance); docs/circuit-breaker.md gives every default.
+**What to do:** Set `breaker.trip.consecutive_n`, `breaker.base_cooldown_secs`, and `breaker.max_cooldown_secs` to positive integers with `max_cooldown_secs >= base_cooldown_secs`; see docs/circuit-breaker.md.
 
 <a id="config-member-set-hooks-invalid"></a>
 ### BUSBAR-3111 — A member set's hook list is invalid
@@ -2740,9 +2740,9 @@ During a /metrics scrape, reading a group budget bucket's ledger from the store 
 - **Since:** 1.6.0
 - **Slug:** `plane-breaker-tripped`
 
-A plane target's circuit breaker (a member: an upstream target a plane routes to) transitioned Closed→Open because the upstream target is failing, so further dispatches to it in that member set fast-fail or fail over until the half-open probe recovers it. The line names the member set and the target, so the operator learns WHICH server is down. Emitted once per logical trip, not per failure.
+Reserved diagnostic for a plane target circuit-breaker trip. Currently unemitted by `busbar-engine`: lane breaker state is shared per lane (`LaneStats`) and updated atomically without logging this code when a lane opens after reaching `consecutive_n` failures.
 
-**What to do:** Investigate the named plane target's health (the upstream it fronts). Traffic to it fast-fails until the breaker's half-open probe finds it healthy again.
+**What to do:** Monitor `/stats` (`breaker_state`, `cooldown_remaining_s`, `streak`) and `busbar_lane_state` / `busbar_breaker_trips_total` metrics to detect and investigate failing upstream lanes.
 
 <a id="plane-breaker-hard-down"></a>
 ### BUSBAR-5039 — Plane breaker tripped hard-down (definitive auth/billing failure; sticky cooldown)
@@ -2751,9 +2751,9 @@ A plane target's circuit breaker (a member: an upstream target a plane routes to
 - **Since:** 1.6.0
 - **Slug:** `plane-breaker-hard-down`
 
-A plane target (a member: an upstream target a plane routes to) answered a DEFINITIVE failure (auth/billing) on busbar's own credential, so busbar trips its breaker hard-down in every member set: dispatches fast-fail for a sticky cooldown rather than keep retrying a target that will keep rejecting. Emitted once per logical hard-down (the target was Closed), naming the member set and target; a caller's own rejected credential never trips it.
+Reserved diagnostic for a hard-down auth/billing breaker trip. Currently unemitted by `busbar-engine`: `401` and `403` served responses leave the lane neutral (`leave_lane_neutral`) rather than arming a sticky hard-down cooldown, and breaker state is shared per lane rather than per member set.
 
-**What to do:** Fix the named target's credentials or billing/quota with its provider — a hard-down is a definitive rejection, not a transient blip. It recovers via the half-open probe once the underlying auth/billing fault is resolved.
+**What to do:** Check upstream responses and provider credentials/billing directly if callers receive `401` or `403` errors; this code is not emitted in the current engine.
 
 <a id="lane-hard-down-all-cells"></a>
 ### BUSBAR-5040 — Lane hard-down across all cells (sticky cooldown; recovers via half-open probe)
@@ -2762,9 +2762,9 @@ A plane target (a member: an upstream target a plane routes to) answered a DEFIN
 - **Since:** 1.6.0
 - **Slug:** `lane-hard-down-all-cells`
 
-A lane was recorded hard-down across ALL its per-member-set cells at once (the all-cells variant of BUSBAR-5026) — every member set's view of the lane is tripped Open with a sticky cooldown. The lane is RECOVERABLE via the half-open probe (it is not marked dead), so it re-admits once a probe succeeds.
+Reserved diagnostic for an all-cells hard-down trip. Currently unemitted by `busbar-engine`: lane breaker state is already shared per lane (`LaneStats`), and `401`/`403` served responses do not arm a sticky hard-down cooldown.
 
-**What to do:** Investigate the named upstream lane's health — a hard-down across all cells means a definitive lane-wide fault. Traffic fails over automatically; the lane recovers via the half-open probe once the upstream is healthy.
+**What to do:** Monitor `/stats` and `busbar_lane_state` / `busbar_breaker_trips_total` metrics to inspect lane health; this code is not emitted in the current engine.
 
 <a id="breaker-unexpected-state-classify"></a>
 ### BUSBAR-5041 — Unexpected breaker state on classify (fail-safe: deny admission) — RETIRED *(retired)*
@@ -4000,9 +4000,9 @@ The caller has used its per-minute budget of admin mutations. Reads are not limi
 - **Since:** 1.6.0
 - **Slug:** `admin-internal`
 
-An internal failure (a store or plugin error) stopped the call. The response never carries the cause, which may be sensitive; the server log carries it under its own code.
+An internal failure (a store or plugin error) stopped the admin call. Core admin 500 responses return a generic internal error message without the underlying cause; however, when a plane plugin fails an admin route with a non-503 5xx status (`crates/busbar-engine/src/pipeline.rs`), the `BUSBAR-8109` response includes the plugin's response text in `error.details.text`.
 
-**What to do:** Check the busbar log at the time of the call for the error line and its code, then retry once the cause is fixed.
+**What to do:** Check `error.details.text` (if present for a plane-handled admin route) and the busbar server log at the time of the call, then retry once the underlying fault is fixed.
 
 <a id="admin-unavailable"></a>
 ### BUSBAR-8110 — The admin call could not complete within its bound

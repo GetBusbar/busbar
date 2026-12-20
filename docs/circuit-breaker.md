@@ -16,7 +16,7 @@ Three terms underpin everything else.
 
 **Pool**: a named, weighted set of member lanes. Pools are optional; you can route to a model directly. A request routed to a pool is dispatched to one member at a time, with automatic failover if the chosen member is unhealthy or fails.
 
-**Breaker cell**: the circuit-breaker state (Closed / Open / HalfOpen, failure streak, cooldown, error window) for a specific (pool, lane) pair. A lane that is a member of three pools carries three independent breaker cells. One pool's transient failures cannot trip the same lane in another pool; a hard-down (bad key, exhausted account) is a fact about the shared upstream and trips all of them.
+**Breaker state**: the circuit-breaker runtime state (`Closed` / `Open` / `HalfOpen`, failure streak, cooldown deadline, trip count, and active-probe health verdict) is **shared per lane** (`LaneStats` per configured member lane). A lane that belongs to multiple pools shares one breaker state across every pool and direct route that uses it, while each pool supplies its own `breaker:` threshold and cooldown parameters (`consecutive_n`, `base_cooldown_secs`, `max_cooldown_secs`) when recording outcomes from walks through that pool.
 
 The split matters for operator decisions:
 
@@ -24,20 +24,19 @@ The split matters for operator decisions:
 |---|---|---|
 | Concurrency cap (`max_concurrent`) | Lane-global | Aggregated across every pool the lane belongs to. |
 | Lifetime budget (`max_requests`) | Lane-global | A budget-exhausted lane is unusable everywhere. |
-| Breaker FSM (Open/Closed/HalfOpen) | Per (pool, lane) | A lane tripped by transient failures in pool A remains eligible in pool B. A hard-down (auth/billing) trips every cell of the lane. |
-| SWRR weight tracking | Per pool | Each pool does its own smooth weighted round-robin. |
+| Breaker runtime state (Open/Closed/HalfOpen, streak, cooldown) | Shared per lane | A lane tripped in pool A is also skipped in pool B and on direct routes until its cooldown expires or a probe/request succeeds. |
+| Breaker thresholds (`breaker:` config) | Per pool | Each pool can supply its own `consecutive_n`, `base_cooldown_secs`, and `max_cooldown_secs` when recording failures on that lane (direct routes use the defaults `(3, 15, 120)`). |
+| Weighted selection turn state | Per pool | Each pool advances its own selection order independently. |
 
-Direct routes (`POST /<model>/v1/messages`) and the ad-hoc route (`POST /<provider>/<model>/v1/messages`) use a special lane-default breaker cell (pool name `""`), shared only among direct callers and `/stats`. An active health probe that succeeds recovers each of the lane’s cells whose suppression predates dispatch.
-
-A named pool's first cell inherits the lane-default state, deadline and failure streak, including a direct route's transient cooldown. A readiness read before creation projects that same state. If the default cell already has a probe in flight, the new cell starts Open and can win its own probe when the deadline permits.
+Direct routes (`POST /<model>/v1/messages`) and the ad-hoc route (`POST /<provider>/<model>/v1/messages`) share the same lane state (`LaneStats`) and `/stats` row as pools that include that lane, using the default breaker settings `(consecutive_n: 3, base_cooldown_secs: 15, max_cooldown_secs: 120)`. A succeeding active health probe clears the lane's failure streak, cooldown, and backoff state.
 
 ---
 
 ## What is per-pool vs lane-global
 
-As described above, the breaker FSM: state, streak, cooldown, error window, is stored per (pool, lane) in a `BreakerCell`. A lane can be Open in one pool and Closed in another simultaneously.
+Breaker runtime state (open/closed/half-open, failure streak, cooldown deadline, backoff counter, and active-probe `unhealthy` flag) is stored **per lane** in `LaneStats`, alongside the lane's lifetime budget (`max_requests`) and in-flight counter. When a lane trips, it is benched across every pool that references it.
 
-What is **not** per-pool: the lane's concurrency semaphore and its lifetime budget. Those govern the shared upstream service and apply across all pools the lane belongs to.
+What **is** per-pool: the pool's configured `breaker:` parameters (`consecutive_n`, `base_cooldown_secs`, `max_cooldown_secs`), its `failover:` budget (`max_hops`, `timeout_secs`, `exclusions`), its `on_exhausted` fallback set, and its member selection turn counter.
 
 ## Disposition pipeline: how failures are classified
 
@@ -50,7 +49,7 @@ Before the breaker records anything, every upstream outcome runs through a two-s
 | Disposition | What triggers it | What the breaker does |
 |---|---|---|
 | `TransientUpstream` | 5xx (including 529), 429, 408, a 3xx redirect (never followed), network error, timeout | Records a failure; drives trip evaluation. |
-| `HardDown` | 401, 403 (auth/billing); JSON codes mapped to `auth` or `billing` | Trips the lane immediately in **every** pool cell, regardless of window/streak, with a sticky cooldown (default 30 minutes, `limits.hard_down_cooldown_secs`). Not recorded when the attempt carried the caller's own credential (passthrough). |
+| `HardDown` / Auth (`401`, `403`) | `401`, `403` | In the live engine (`busbar-engine`), `401` and `403` served responses leave the lane neutral (`leave_lane_neutral`) rather than arming a 30-minute sticky hard-down cooldown. Caller-owned credentials (passthrough) never penalize the lane. |
 | `ClientFault` | 4xx other than 401/403/408/429 | Relayed verbatim; lane records nothing (the request was bad, not the upstream). |
 | `ContextLength` | Provider signals context-length exceeded. The built-in code detection applies on 400/413 only; an operator `error_map` mapping to `context_length` applies on any non-5xx status | No lane penalty; the refusing member is left out of the rest of this request and the walk continues with the next member (see [context-length failover](/docs/failover/#context-length-failover)). |
 
@@ -58,7 +57,7 @@ One important guard: a `context_length` mapping in `error_map` is **suppressed o
 
 ## Breaker state machine
 
-<svg viewBox="0 -76 720 416" role="img" aria-label="Breaker state machine: Closed trips to Open when the trip condition is met; Open moves to HalfOpen when the cooldown expires; HalfOpen returns to Closed if the recovery probe succeeds, or back to Open with an escalated cooldown if the probe fails. Two extra paths: a Closed self-loop where a sub-threshold failure arms a cooldown skip but leaves the cell Closed; and a direct hard-down entry that drives an auth or billing fault straight to Open immediately with a sticky cooldown (30 minutes by default), bypassing the trip condition." style="width:100%;height:auto;max-width:720px;font-family:ui-sans-serif,system-ui,sans-serif;">
+<svg viewBox="0 0 720 340" role="img" aria-label="Breaker state machine: Closed trips to Open when consecutive_n consecutive failures are reached; Open becomes HalfOpen when the cooldown expires; HalfOpen returns to Closed if the next attempt succeeds, or back to Open with a doubled cooldown if it fails." style="width:100%;height:auto;max-width:720px;font-family:ui-sans-serif,system-ui,sans-serif;">
   <defs>
     <marker id="brk-arw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" fill="#94a3b8"/>
@@ -70,7 +69,7 @@ One important guard: a `context_length` mapping in `error_map` is **suppressed o
       <path d="M0,0 L10,5 L0,10 z" fill="#f87171"/>
     </marker>
   </defs>
-  <rect x="0" y="-76" width="720" height="416" fill="#111a2e"/>
+  <rect x="0" y="0" width="720" height="340" fill="#111a2e"/>
   <!-- nodes -->
   <rect x="48" y="48" width="180" height="64" rx="12" fill="#16210b" stroke="#a3e635" stroke-opacity="0.5" stroke-width="2"/>
   <text x="138" y="80" text-anchor="middle" fill="#bef264" font-size="16" font-weight="700">Closed</text>
@@ -80,98 +79,70 @@ One important guard: a `context_length` mapping in `error_map` is **suppressed o
   <text x="582" y="99" text-anchor="middle" fill="#fca5a5" font-size="11">tripped, skipped</text>
   <rect x="270" y="236" width="180" height="64" rx="12" fill="#2a2410" stroke="#fbbf24" stroke-opacity="0.55" stroke-width="2"/>
   <text x="360" y="268" text-anchor="middle" fill="#fcd34d" font-size="16" font-weight="700">HalfOpen</text>
-  <text x="360" y="287" text-anchor="middle" fill="#fcd34d" font-size="11">one probe admitted</text>
+  <text x="360" y="287" text-anchor="middle" fill="#fcd34d" font-size="11">cooldown elapsed</text>
   <!-- Closed -> Open -->
   <line x1="228" y1="80" x2="486" y2="80" stroke="#94a3b8" stroke-width="2" marker-end="url(#brk-arw)"/>
-  <text paint-order="stroke" stroke="#111a2e" stroke-width="5" stroke-linejoin="round" x="357" y="70" text-anchor="middle" fill="#e6edf7" font-size="12" font-weight="600">trip condition met</text>
+  <text paint-order="stroke" stroke="#111a2e" stroke-width="5" stroke-linejoin="round" x="357" y="70" text-anchor="middle" fill="#e6edf7" font-size="12" font-weight="600">streak &gt;= consecutive_n</text>
   <!-- Open -> HalfOpen -->
   <path d="M540,112 Q470,160 452,236" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#brk-arw)"/>
   <text paint-order="stroke" stroke="#111a2e" stroke-width="5" stroke-linejoin="round" x="470" y="176" text-anchor="middle" fill="#e6edf7" font-size="12" font-weight="600">cooldown expires</text>
   <!-- HalfOpen -> Closed -->
   <path d="M270,258 Q168,202 150,116" fill="none" stroke="#a3e635" stroke-width="2" marker-end="url(#brk-ok)"/>
-  <text paint-order="stroke" stroke="#111a2e" stroke-width="5" stroke-linejoin="round" x="176" y="182" text-anchor="middle" fill="#bef264" font-size="12" font-weight="600">probe succeeds</text>
+  <text paint-order="stroke" stroke="#111a2e" stroke-width="5" stroke-linejoin="round" x="176" y="182" text-anchor="middle" fill="#bef264" font-size="12" font-weight="600">attempt succeeds</text>
   <!-- HalfOpen -> Open (fail) -->
   <path d="M452,272 Q642,236 582,116" fill="none" stroke="#f87171" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#brk-fail)"/>
-  <text paint-order="stroke" stroke="#111a2e" stroke-width="5" stroke-linejoin="round" x="632" y="204" text-anchor="middle" fill="#fca5a5" font-size="12" font-weight="600">probe fails</text>
-  <text paint-order="stroke" stroke="#111a2e" stroke-width="5" stroke-linejoin="round" x="632" y="220" text-anchor="middle" fill="#fca5a5" font-size="11">(escalated cooldown)</text>
-  <!-- Closed self-loop: a sub-threshold failure arms a cooldown skip but stays Closed -->
-  <path d="M118,48 C106,6 96,-14 138,-14 C180,-14 172,6 158,48" fill="none" stroke="#94a3b8" stroke-width="2" marker-end="url(#brk-arw)"/>
-  <text paint-order="stroke" stroke="#111a2e" stroke-width="5" stroke-linejoin="round" x="138" y="-52" text-anchor="middle" fill="#94a3b8" font-size="11" font-weight="600">sub-threshold failure</text>
-  <text paint-order="stroke" stroke="#111a2e" stroke-width="5" stroke-linejoin="round" x="138" y="-37" text-anchor="middle" fill="#94a3b8" font-size="11">cooldown skip, stays Closed</text>
-  <!-- Hard-down direct entry into Open: auth/billing trips immediately, bypassing the trip condition -->
-  <path d="M582,-14 L582,44" fill="none" stroke="#f87171" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#brk-fail)"/>
-  <text paint-order="stroke" stroke="#111a2e" stroke-width="5" stroke-linejoin="round" x="582" y="-52" text-anchor="middle" fill="#fca5a5" font-size="11" font-weight="600">hard-down (auth/billing)</text>
-  <text paint-order="stroke" stroke="#111a2e" stroke-width="5" stroke-linejoin="round" x="582" y="-37" text-anchor="middle" fill="#fca5a5" font-size="11">immediate, 30-min sticky</text>
+  <text paint-order="stroke" stroke="#111a2e" stroke-width="5" stroke-linejoin="round" x="632" y="204" text-anchor="middle" fill="#fca5a5" font-size="12" font-weight="600">attempt fails</text>
+  <text paint-order="stroke" stroke="#111a2e" stroke-width="5" stroke-linejoin="round" x="632" y="220" text-anchor="middle" fill="#fca5a5" font-size="11">(doubled cooldown)</text>
 </svg>
 
-**Closed**: the lane is healthy and receives traffic. Failures are recorded against the window/streak. A single failure that does not meet the trip condition arms a cooldown on the cell, computed by the backoff formula below (the lane is skipped in this pool until it expires), but the breaker stays Closed.
+**Closed**: the lane is healthy and receives traffic. Failures increment the lane's consecutive failure streak (`streak`) and error counter (`err`). Sub-threshold failures (`streak < consecutive_n`) do not arm a cooldown; the lane stays eligible until the streak reaches `consecutive_n`.
 
-**Open**: the lane is tripped and skipped during member selection until its cooldown expires. Requests to this pool during this period are either failed over to another member or handled by the pool's `on_exhausted` policy.
+**Open**: the lane is tripped and skipped during member selection until its cooldown expires (`now < cooldown_until_ms`). Requests during this period fail over to another member or fall through to the pool's `on_exhausted` handling.
 
-**HalfOpen**: when the cooldown expires, the next selection attempt transitions the cell to HalfOpen via a compare-and-swap. Exactly one request is admitted as the recovery probe (single-flight: no thundering herd). `/healthz`, `/stats`, and SWRR selection reads are side-effect-free: they never consume the probe slot. If the probe succeeds, the lane recovers to Closed (streak and error window cleared). If it fails, the lane returns to Open with an escalated cooldown.
+**HalfOpen**: when the cooldown expires (`now >= cooldown_until_ms`), the lane becomes eligible again for selection. `/healthz`, `/readyz`, and `/stats` reads are side-effect-free. If a subsequent attempt succeeds, the lane recovers to Closed (clearing `streak`, `cooldown_until_ms`, and the backoff counter). If it fails, a compare-and-swap on `cooldown_until_ms` returns the lane to Open with a doubled cooldown.
 
 ## Trip conditions
 
 Configure per pool with `breaker.trip`:
 
-**`error_rate`** (default): trips when the fraction of failures in the sliding `window_secs` reaches `threshold`, provided at least `min_requests` outcomes have accrued. Both numerator (errors) and denominator (total) come from the same window, so a burst of successes after a burst of failures can bring the rate below threshold before the window expires.
-
-```yaml
-breaker:
-  trip:
-    mode: error_rate
-    window_secs: 30
-    threshold: 0.5      # trip at 50% error rate
-    min_requests: 5     # never trip on fewer than 5 in-window outcomes
-```
-
-Each breaker cell retains counts for its most recent 1,024 seconds with at least one recorded
-outcome. All outcomes within each retained second contribute to the rate. A longer window
-can omit older outcomes once the cell has recorded traffic in more than 1,024 distinct seconds.
-
-**`consecutive`**: trips after `consecutive_n` consecutive failures, regardless of interspersed successes in the wider window. More aggressive; a good choice for a pool whose members are either fully up or fully down (batch APIs, fine-tuned models with narrow failure modes).
+The live engine evaluates **consecutive failures** (`consecutive_n`), defaulting to **3 consecutive failures** (`consecutive_n: 3`):
 
 ```yaml
 breaker:
   trip:
     mode: consecutive
-    consecutive_n: 3
+    consecutive_n: 3    # default: trip after 3 consecutive failures (floored at 1)
 ```
 
-Choose `error_rate` when you want the breaker to absorb a few errors without tripping (normal flakiness tolerance). Choose `consecutive` when a single sustained failure streak indicates the backend is down and you want fast failover with no "maybe it'll recover" window.
+When a pool omits `breaker:` or `breaker.trip.consecutive_n`, the default is `3` consecutive failures (`BREAKER = (3, 15, 120)` in `crates/busbar-config/src/planes.rs`). A value of `0` is floored to `1`.
+
+Note on `error_rate`: although legacy configuration schemas mention `trip.mode: error_rate` (`window_secs`, `threshold`, `min_requests`), the live engine breaker (`busbar-config::planes::breaker_of` and `busbar-engine::pipeline::LaneStats::record`) does not evaluate sliding-window error rates. Only `consecutive_n` controls when a lane trips.
 
 ## Cooldown and backoff
 
-Cooldown grows exponentially with the consecutive failure streak:
+When a failure causes `streak >= consecutive_n` while the lane is not already cooling down, the lane opens with deterministic exponential backoff based on the number of trips since the last successful recovery (`benched`, shift exponent capped at 20):
 
 ```
-target   = min(base_cooldown_secs × 2^streak, max_cooldown_secs)
-cooldown = clamp(target ± 10% jitter, max(target / 2, 1s), max_cooldown_secs)
+cooldown_secs = min(base_cooldown_secs * 2^trips_since_recovery, max(max_cooldown_secs, 1))
 ```
 
-Jitter is seeded by a hash of the current time, the cell's memory address, and the streak: so simultaneously tripped lanes desynchronize their recovery probes rather than flooding a recovering backend together.
+On the first trip after a healthy period (`trips_since_recovery == 0`), the cooldown is `base_cooldown_secs` (default `15` seconds). Each subsequent trip without an intervening success doubles the cooldown (`30`s, `60`s, `120`s) up to `max_cooldown_secs` (default `120` seconds). A successful request or active probe resets `streak`, `cooldown_until_ms`, and `trips_since_recovery` back to zero.
 
-The jitter band itself is floored at 1 second, so simultaneously tripped lanes always spread their recovery probes rather than collapsing onto the same instant. The cooldown value otherwise follows the formula above (with the default `base_cooldown_secs` of 15, the first cooldown is never near zero).
+Two important implementation details in the live engine:
 
-A server `Retry-After` header is honored as a **floor**. If the upstream says to wait 90 seconds but your `max_cooldown_secs` is 60, the lane stays Open for 90 seconds. The floor is capped at `limits.max_honored_retry_after_secs` (default 86400, 24 hours) so a malformed or hostile header cannot bench a lane indefinitely.
+- **No jitter**: the lane cooldown formula above is deterministic; no random jitter is added to `cooldown_until_ms`.
+- **No `Retry-After` floor on the breaker**: upstream `Retry-After` headers are not applied as a floor to the lane breaker's cooldown. (When an upstream `429` or `5xx` exhausts a walk with `503`, integer `Retry-After` delta-seconds from the upstream are clamped to `1..=300` seconds for the client-facing `Retry-After` response header only.)
 
-There is no configuration knob to disable `Retry-After` honoring; only its cap is configurable.
+Default cooldowns (when `breaker:` is omitted or fields are omitted): `base_cooldown_secs: 15`, `max_cooldown_secs: 120` (`base_cooldown_secs` is floored at `1`).
 
-Default cooldowns (no `breaker:` block, or block present with fields omitted): `base_cooldown_secs: 15`, `max_cooldown_secs: 120`.
+## Auth, billing, and transient faults
 
-## Hard-down vs transient
+**Transient** faults (5xx / timeout / rate-limit / network / 3xx redirect on gateway-owned credentials) increment the lane's `err` and `streak` counters. Once `streak >= consecutive_n`, the lane opens with the exponential cooldown above and self-recovers on a succeeding request after cooldown expiry or a succeeding active probe.
 
-**Transient** faults (5xx / timeout / rate-limit / overload / network) contribute to the trip window/streak. If the trip condition is met, the lane opens with an exponential cooldown. It will self-recover via the HalfOpen probe.
+**Auth and billing responses (`401`, `403`)**: in the live engine (`crates/busbar-engine/src/exchange.rs`), `401` and `403` responses on served attempts leave the lane **neutral** (`leave_lane_neutral`) rather than arming a 30-minute sticky hard-down cooldown. While `limits.hard_down_cooldown_secs` is still validated (`>= 1`) at config load, the lane breaker does not apply a separate sticky hard-down state.
 
-**Hard-down** faults (auth or billing, either by HTTP status 401/403 or by a matching `error_map` entry) trip the lane immediately in **every** pool cell it has: bypassing the window/streak entirely, with a **sticky cooldown** (default 30 minutes, 1800 s; set `limits.hard_down_cooldown_secs` to change it). The distinction in behavior:
-
-- An `auth` hard-down surfaces an auth error to the caller. If the caller presented their own key (passthrough), the walk ends at that member (the same key at the next member would be the same refusal), the caller gets `401` naming the carrier (BUSBAR-4073; the upstream's own answer is not relayed) and the breaker records nothing: one caller's bad key never benches a member every tenant shares. When Busbar's configured key is wrong, the caller instead gets a normalized ingress-native auth error (the status is remapped to the ingress protocol and the upstream body is suppressed), and the lane is benched in all of its cells.
-- A `billing` hard-down fails the request over to another pool member (or exhausts the pool). The error is not relayed: the caller sees a failover, not a billing error.
-- A `429` on an attempt that carried the caller's own key (passthrough) is read as that caller's own rate limit and the breaker records nothing, so one caller's exhausted quota never benches a member every tenant shares. Busbar cannot tell a key-level `429` from a provider-wide one, so the breaker of a member set whose members are all passthrough never backs off on `429`: every request still reaches the provider.
-
-A hard-down lane is still recoverable: a successful active health probe (or the organic half-open probe on cooldown expiry) brings it back automatically, no restart needed. Hard-down deliberately does **not** set the permanent `dead` flag (that would block recovery).
-
-After an auth or billing hard-down, `/stats` shows the lane with `usable: false`, `breaker_state: "open"`, `availability: "breaker_open"`, a non-zero `cooldown_remaining_s`, and `dead_reason: "upstream hard-down"`. The plane's diagnostic is reserved for operators. Fix the credential behind the provider's `api_key` reference for an auth fault or fund the account for a billing fault, and Busbar recovers on the next successful probe.
+- **Passthrough credentials**: a `401`, `403`, or `429` on an attempt carrying the caller's own credential (passthrough / BYOK) is treated as the caller's fault (`callers_fault`), so the breaker records nothing and one caller's bad key or exhausted quota never benches a shared lane.
+- **`/stats` reporting**: `/stats` always reports `dead: false` and `dead_reason: ""` for lanes (it does not report `"upstream hard-down"`). When a lane is tripped, `/stats` shows `usable: false`, `breaker_state: "open"`, `availability: "breaker_open"`, a non-zero `cooldown_remaining_s`, and the current `streak`.
 
 ## Not trusted is not an outage
 
@@ -242,15 +213,9 @@ host. If none of these changes was expected, treat the event as an interception.
 
 ## Circuit breaker configuration
 
-The breaker is configured per pool with a `breaker:` block: a trip condition (`trip.mode`
-`error_rate` or `consecutive`, with its threshold/window/streak knobs) and the cooldown bounds
-(`base_cooldown_secs`, `max_cooldown_secs`) that shape the exponential backoff described above.
-Every field is optional; omitting the block is equivalent to accepting all defaults, and there is
-no inheritance between pools. Each pool's breaker is independent.
+The breaker is configured per pool with a `breaker:` block: the consecutive failure trip threshold (`trip.consecutive_n`, default `3`) and the cooldown bounds (`base_cooldown_secs`, default `15`; `max_cooldown_secs`, default `120`) that shape the exponential backoff described above. Every field is optional; omitting the block uses all defaults, and there is no inheritance between pools. Each pool supplies its own `breaker:` settings when updating the lane's shared `LaneStats` state.
 
-The field-by-field reference (every `breaker` key with its type, default, and validation rule)
-lives in one place: **[Configuration → `breaker`](/docs/configuration/#breaker)**. This guide stays
-conceptual so the two never drift.
+The field-by-field reference (every `breaker` key with its type, default, and behavior) lives in one place: **[Configuration → `breaker`](/docs/configuration/#breaker)**. This guide stays conceptual so the two never drift.
 
 ---
 
@@ -266,9 +231,9 @@ In 1.6.0 the breaker covers the MCP client leg (both transports) and the A2A rel
 
 ### What is identical
 
-The Closed → Open → HalfOpen state machine, the two-stage disposition pipeline that decides whether an outcome was the upstream's fault or the caller's, the `error_rate` and `consecutive` trip modes, exponential cooldown with jitter, `Retry-After` honoured as a floor, hard-down's sticky cooldown, and single-flight half-open recovery. There is **one** breaker in the engine, keyed by `(pool, lane)`, and a tool server or an agent is a lane in a pool like any other. No second state machine was written for these planes and none should be.
+The Closed → Open → HalfOpen state machine, consecutive-failure tripping (`consecutive_n`, default `3`), deterministic exponential cooldown (`base_cooldown_secs`, default `15`; `max_cooldown_secs`, default `120`), and recovery on the next succeeding attempt or active probe. There is **one** lane breaker implementation in `busbar-engine` (`LaneStats`, shared per configured member lane), and a tool server or an agent is a lane like any other. No second state machine was written for these planes and none should be.
 
-**There is one place to configure a breaker, and it is the pool's own `breaker:` block** (`pools.<pool>.breaker:`, or `<section>.pools.<pool>.breaker:` for a `tools:` or `agents:` pool). There is no `breaker:` key on a `tools:` or `agents:` registration: those entries reject unknown keys, so a `breaker:` written there fails at boot naming the key. A pool of `tools:` or `agents:` entries takes the same `breaker:` block an LLM pool does — the same keys, the same defaults when it is absent, and the same boot-time refusals, in the same words — and it governs that pool's cells. An unpooled registration runs on the built-in defaults. The two process-wide limits, `limits.hard_down_cooldown_secs` and `limits.max_honored_retry_after_secs`, apply to every plane's cells, and a config apply that changes them reaches these cells when the new configuration goes live.
+**There is one place to configure a breaker, and it is the pool's own `breaker:` block** (`pools.<pool>.breaker:`, or `<section>.pools.<pool>.breaker:` for a `tools:` or `agents:` pool). There is no `breaker:` key on a `tools:` or `agents:` registration: those entries reject unknown keys, so a `breaker:` written there fails at boot naming the key. A pool of `tools:` or `agents:` entries takes the same `breaker:` block an LLM pool does (same keys and defaults when absent) and applies those thresholds when updating its members' lane breaker state. An unpooled registration runs on the built-in defaults `(3, 15, 120)`.
 
 ### Failover on MCP and A2A: the same server, deployed twice
 
@@ -296,7 +261,7 @@ agents:
       members: [planner-eu, planner-us]
 ```
 
-A section pool honours every member-set word a models pool does (`members:`, `weights:`, `tier:`, `attempt_timeout_ms:`, `failover:`, `on_exhausted:`, `affinity:`, `breaker:`, `upstream_credentials:`, `repeatable:`, `member_granted:`), read and judged by the same rules (BUSBAR-3105 to 3110); a pool of one member is a pool. Its `hooks:` list is refused (BUSBAR-3127), as is any key no member set knows. A member must be a registration of the same section, a registration may sit in at most one pool, and a pool's name may not collide with a registration id (they share the breaker keyspace). A plane pool written in the top-level `pools:` map is read as an LLM pool, so its members are refused as unknown models.
+A section pool accepts member-set fields (`members:`, `weights:`, `tier:`, `attempt_timeout_ms:`, `failover:`, `on_exhausted:`, `affinity:`, `breaker:`, `upstream_credentials:`, `repeatable:`, `member_granted:`), with member-list validation under BUSBAR-3105; a pool of one member is a pool. Its `hooks:` list is refused (BUSBAR-3127), as is any key no member set knows. A member must be a registration of the same section, a registration may sit in at most one pool, and a pool's name may not collide with a registration id (they share the breaker keyspace). A plane pool written in the top-level `pools:` map is read as an LLM pool, so its members are refused as unknown models.
 
 #### Interchangeability is CHECKED, not claimed
 
@@ -345,7 +310,7 @@ The two states are different claims and the spec gives us both. `failed` means w
 
 ### What the operator sees
 
-On all three planes a trip is an operator-facing signal that names the target and the cause the disposition pipeline attributed, and on MCP and A2A the caller is told too, in that plane's own vocabulary — the two sections above. A trip logs a warning naming the target's plane-qualified cell key (BUSBAR-5038; a hard-down is BUSBAR-5039), so a hard-down tool server costs milliseconds rather than a queue of slow calls whose first report comes from a user.
+On all three planes, lane breaker state is reflected in `/stats` and in the `busbar_lane_state` and `busbar_breaker_trips_total` metrics, and on MCP and A2A the caller receives the plane's refusal response described in the two sections above. Note that the current engine (`busbar-engine`) updates lane breaker counters atomically without emitting separate `BUSBAR-5038` or `BUSBAR-5039` warning log lines on each trip.
 
 Where the target is a member of a pool the operator declared, the refusal above is not what the caller gets: the walk selects the next verified member of that same pool and the call is served. A refusal is what remains when there is no such pool, or when every member of it is tripped.
 
@@ -367,21 +332,24 @@ The defaults per kind and the one block that changes them, `plugins.breakers.<in
 
 ## Active health probing
 
-By default, Busbar learns a lane is healthy or sick entirely from real traffic outcomes (passive health). Active probing adds a background task, configured per provider under `health:`, that sends periodic probe requests to check lanes independently of organic traffic. There are three modes:
+By default, Busbar learns a lane is healthy or sick entirely from real traffic outcomes (passive health). Active probing adds a background scheduler, configured per provider under `health:`, that sends periodic probe requests to check lanes independently of organic traffic.
+
+Only **`mode: active`** schedules background probes in the current engine:
 
 - **`none`** (default): no probing; pure passive health from organic traffic.
-- **`dead`**: re-probe only tripped or hard-down lanes, to recover a lane promptly once a backend restores without paying to probe healthy ones.
-- **`active`**: probe every lane, including healthy ones, so a silently-dark backend is tripped out before organic traffic hits it. Sends a tiny billable one-token request per interval.
+- **`active`**: probe every lane of the provider on a fixed interval (`interval_secs`, default `30`, floored at `1`), including healthy ones, so a silently-dark backend is marked unhealthy before organic traffic hits it. Sends a probe request per interval.
+- **`dead`**: currently unsupported as a separate scheduler mode; setting `mode: dead` behaves the same as `none` and schedules no probes.
 
-The field reference (`mode`, `interval_secs`, `timeout_secs`, their defaults and the 1-second floors) lives in **[Configuration → Health probing](/docs/configuration/#health-probing)**.
+The field reference (`mode`, `interval_secs`, and the fixed 5-second probe timeout) lives in **[Configuration → Health probing](/docs/configuration/#health-probing)**.
 
 Probe behavior:
 
-- A 2xx probe contributes one success sample to each lane and pool cell. It recovers a cell to Closed if the suppression predates dispatch. The lane’s lifetime `ok` counter counts served requests only.
-- A failed probe records a failure against the per-pool breaker configuration (using the same disposition pipeline as organic traffic). This can trip a healthy-but-sick lane in `active` mode.
-- A lane with no configured key is skipped (probing it would only produce 401s and thrash the breaker).
-- Each probing lane gets one background task, and its first tick is skipped, so no probe goes out before traffic has established health.
+- All active probes run on a shared background scheduler loop (`busbar-probes`), with each lane's first probe scheduled one `interval_secs` after startup or reload. Missed ticks are skipped rather than burst.
+- Each probe attempt uses a fixed 5-second timeout (`PROBE_TIMEOUT` in `crates/busbar-engine/src/probe.rs`); per-provider `timeout_secs` is not wired into the prober.
+- A succeeding probe clears the lane's `unhealthy` flag and recovers the lane (`recover()`, clearing `streak`, `cooldown_until_ms`, and the backoff counter). The lane's lifetime `ok` counter counts served requests only.
+- A failed probe sets the lane's `unhealthy` flag (removing it from selection in `lane_usable`) and increments `streak` until a subsequent active probe succeeds.
+- A provider with `api_key: none` (keyless) is skipped.
 
-Choosing a mode: `none` is fine for pools with multiple members, one member going down will be detected on the first organic hit and failed over. Use `dead` when you care about prompt recovery without paying for constant probes. Use `active` when you operate a pool with few members and need pre-emptive trip-out of a dark backend.
+Choosing a mode: `none` is fine for pools with multiple members where organic traffic detects outages and fails over. Use `active` when you need pre-emptive background probing to mark a dark backend unhealthy and recover it automatically without waiting for organic traffic.
 
 ---

@@ -8,7 +8,7 @@ This page is the **models plane's** failover. MCP and A2A failover pools live un
 
 ## The first-byte boundary
 
-<svg viewBox="0 0 760 200" role="img" aria-label="A timeline split at the first byte reaching the client: before it, Busbar can transparently reroute connect errors, timeouts, 429s, and 5xxs, bounded by a per-request failover budget (max_hops 3, timeout_secs, and a per-attempt attempt_timeout_ms cap); after it, no failover is possible because the client already holds tokens." style="width:100%;height:auto;max-width:760px;font-family:ui-sans-serif,system-ui,sans-serif;">
+<svg viewBox="0 0 760 200" role="img" aria-label="A timeline split at the first byte reaching the client: before it, Busbar can transparently reroute connect errors, timeouts, 429s, and 5xxs, bounded by a per-request failover budget (max_hops 3 and timeout_secs 120s); after it, no failover is possible because the client already holds tokens." style="width:100%;height:auto;max-width:760px;font-family:ui-sans-serif,system-ui,sans-serif;">
   <rect x="0" y="0" width="760" height="200" fill="#111a2e"/>
   <!-- divider marker -->
   <text x="420" y="24" text-anchor="middle" fill="#e6edf7" font-size="12" font-weight="700">first byte reaches client</text>
@@ -17,7 +17,7 @@ This page is the **models plane's** failover. MCP and A2A failover pools live un
   <rect x="56" y="46" width="360" height="72" rx="12" fill="#16210b" stroke="#a3e635" stroke-opacity="0.5" stroke-width="2"/>
   <text x="236" y="70" text-anchor="middle" fill="#bef264" font-size="15" font-weight="700">Failover window</text>
   <text x="236" y="89" text-anchor="middle" fill="#bef264" font-size="10.5">connect · timeout · 429 · 5xx  →  reroute</text>
-  <text x="236" y="108" text-anchor="middle" fill="#bef264" font-size="9" fill-opacity="0.85">bounded: max_hops 3 · timeout_secs 120s · attempt_timeout_ms cap</text>
+  <text x="236" y="108" text-anchor="middle" fill="#bef264" font-size="9" fill-opacity="0.85">bounded: max_hops 3 · timeout_secs 120s</text>
   <!-- red (after) -->
   <rect x="424" y="46" width="280" height="72" rx="12" fill="#2a1416" stroke="#f87171" stroke-opacity="0.55" stroke-width="2"/>
   <text x="564" y="76" text-anchor="middle" fill="#fca5a5" font-size="15" font-weight="700">No failover</text>
@@ -56,7 +56,9 @@ Already-tried lanes are accumulated in an `excluded` set across hops for the lif
 
 ## Catching hangs
 
-Some providers fail by hanging: they accept the connection and never return response headers. The per-request failover budget does not catch this well, because the hang quietly eats the whole budget on one member before any hop can happen. Busbar closes that gap with a per-attempt cap on time to response headers, configured as `attempt_timeout_ms`. When the cap expires, the attempt is recorded as a transient breaker failure and the request hops to the next member immediately. Set it on a model as that model's default, and override it per pool member: the same model can carry a 10s cap in a batch pool and a 50ms cap in a latency-critical one. The cap never cuts a stream that has started answering (it covers connect + headers only), and it is always floored by the request's remaining `failover.timeout_secs`. A streamed request's wait for headers is also bounded by the stream ceiling, which covers the whole streamed answer, headers included. Full semantics and examples in the [configuration reference](https://getbusbar.com/docs/configuration/#per-attempt-timeouts-attempt_timeout_ms).
+Some providers fail by hanging: they accept the connection and never return response headers. During a pool walk, pre-header waits are bounded by the pool's remaining `failover.timeout_secs` budget (`before_head` in `crates/busbar-engine/src/exchange.rs`) and the global upstream request timeout (`limits.upstream_request_timeout_secs`). Once response headers begin flowing to the client, the pre-header timeout no longer cancels the attempt.
+
+Note: although `attempt_timeout_ms` is accepted in member configuration for schema compatibility, per-model and per-member `attempt_timeout_ms` overrides are not currently enforced by the engine. Tune `failover.timeout_secs` on the pool (and `limits.upstream_request_timeout_secs`) to bound pre-header hangs. See the [configuration reference](https://getbusbar.com/docs/configuration/#per-attempt-timeouts-attempt_timeout_ms).
 
 ## Context-length failover
 
@@ -78,13 +80,13 @@ Context-length failover is suppressed on 5xx responses, even if the body mention
 
 ## Session affinity
 
-Pin a session to one member while it remains healthy: set `affinity.mode: session` on the pool and, optionally, `affinity.header_name` (the field reference for `mode` and `header_name` with their defaults is in **[Configuration → `affinity`](/docs/configuration/#affinity)**).
+Core's pool walk supports deterministic sticky member ordering (`order_sticky` in `crates/busbar-engine/src/pipeline.rs`): when a plane emits a non-empty `W_STICKY` key for the walk, Busbar hashes that key (FNV-1a) to select the starting member and rotates through the remaining members if the preferred member is unavailable (tripped, unhealthy, or budget-exhausted).
 
-When a request carries `x-session-id: <value>` (the default header), Busbar pins that session to a specific member. If the pinned member is unavailable (tripped, at-capacity, or excluded), affinity is ignored and normal SWRR selection runs, affinity is a preference, and an unhealthy member releases it. The client receives no signal that the pin was broken. `session` is the only supported `mode`; `header_name` defaults to `x-session-id`.
+Note: header-based affinity configuration (`affinity.mode` and `affinity.header_name`, such as `x-session-id`) is not currently wired into core's config loader or request path. Core does not extract a session header on its own; sticky ordering runs only when the plane supplies `W_STICKY` (see **[Configuration → `affinity`](/docs/configuration/#affinity)**).
 
 ## Pool exhaustion
 
-When all candidates are unavailable, tripped, excluded, or at-capacity, the pool is exhausted. The `on_exhausted` action decides what happens:
+When all candidates are unavailable, tripped, excluded, or budget-exhausted, the pool is exhausted. The `on_exhausted` setting decides whether to fall back to another pool or reject:
 
 ```yaml
 pools:
@@ -97,20 +99,20 @@ pools:
   overflow:
     members:
       - model: cheap-model
-    on_exhausted: least_bad    # degraded but not a hard error
+    on_exhausted: reject
 ```
 
-Four actions are available (the bare keywords are exactly `reject` and `least_bad`; no other spellings are accepted):
+Two exhaustion behaviors are supported in the current engine:
 
-- **`reject`** (default): return `503` with `Retry-After`. When a member is in breaker cooldown, `Retry-After` is the soonest genuine cooldown expiry; when exhaustion is pure saturation (every member at its `max_concurrent` limit, breakers closed), it is the at-capacity floor (2 seconds) rather than the misleading `1`.
-- **`least_bad`**: select the least-bad member (the one whose cooldown expires soonest that still has a free concurrency permit) and send the request anyway, even though its breaker is Open, with a loud degraded-service warning. A soonest member that is itself at capacity is skipped in favour of a servable sibling rather than returning a hard `503`.
-- **`{ fallback_set: <name> }`**: route to another named pool (1.5.5 spelled this key `fallback_pool`; the 1.6.0 upgrade moves it to `fallback_set`). Loop-guarded: cycles through the fallback chain are detected and broken.
-- **`{ queue: { max_ms: <ms> } }`**: wait a **bounded** time for a concurrency permit to free on an at-capacity member, then dispatch on the freed lane. The waiter acquires directly on the candidate lanes' own FIFO semaphores, so a freed permit wakes **exactly one** waiter (no lost wakeup, no thundering herd). The wait is bounded by `min(max_ms, remaining failover budget)` (it can never block past `failover.timeout_secs`), and the moment it wins a permit it **re-checks the breaker** on that lane (which may have tripped Open while queued); a lane whose breaker opened while waiting is dropped and the wait continues on the rest. On deadline, a closed semaphore, or no remaining candidates it falls through to `reject` (`503` + `Retry-After`). Queueing only helps **at-capacity** (saturation) exhaustion: if every excluded member is dead / budget-exhausted / breaker-open, nothing will free a slot, so the wait is skipped and it sheds immediately. `max_ms` is validated `> 0` and `<=` the resolved failover budget (`failover.timeout_secs × 1000`). Live park depth is exported as `busbar_member_set_queued{pool}`.
+- **`reject`** (default): return `503` with `Retry-After`. When no member is eligible to attempt (all members are tripped, unhealthy, budget-exhausted, or excluded), Busbar returns `503` with `Retry-After: 1`. When at least one member was attempted and the walk ends in a `503`, `Retry-After` carries the last upstream `Retry-After` delta-seconds clamped to `1..=300` (defaulting to `1` when absent).
+- **`{ fallback_set: <name> }`**: route to another named pool (upgraded configs using `fallback_pool` or `fallback` are also accepted). Loop-guarded at runtime: up to 5 pools are walked per request, and cycles back to a visited pool are stopped.
+
+Note: `least_bad` dispatch and `{ queue: { max_ms: <ms> } }` bounded waiting are not implemented in the current engine. Configuring `least_bad` or `queue` is treated as having no fallback set and falls through to `reject`.
 
 The full value reference lives in **[Configuration → `on_exhausted`](/docs/configuration/#on_exhausted)**.
 
-A `503` from pool exhaustion sets `Retry-After` so clients and upstream proxies know how long to back off. The `/metrics` counter `busbar_requests_total{outcome="exhausted"}` tracks these. A rising exhausted rate combined with a falling `busbar_upstream_attempts_total` for the pool's lanes indicates breakers are tripping faster than they recover, check `busbar_breaker_trips_total` and `/stats` for individual lane state.
+A `503` from pool exhaustion sets `Retry-After` so clients and upstream proxies know how long to back off. The `/metrics` counter `busbar_requests_total{outcome="exhausted"}` tracks these. A rising exhausted rate combined with a falling `busbar_upstream_attempts_total` for the pool's lanes indicates breakers are tripping faster than they recover; check `busbar_breaker_trips_total` and `/stats` for individual lane state.
 
-Multi-hop fallback chains, `primary → overflow → emergency`, work as long as they form a DAG (no cycles back to a visited pool). A self-referential or cyclic chain is rejected at config validation; a runtime loop is caught by the loop guard and results in a 503.
+Multi-hop fallback chains (`primary → overflow → emergency`, up to 5 pools deep) work as long as they do not loop back to a visited pool. Runtime loops are caught by the loop guard and result in a `503`.
 
 ---
