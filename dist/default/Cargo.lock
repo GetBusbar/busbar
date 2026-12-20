@@ -557,7 +557,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-models"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=ab724efa61ac1057ac6b4f3b8a493eadcbc704c8#ab724efa61ac1057ac6b4f3b8a493eadcbc704c8"
+source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=37540d2baadf44a5b6d9af67238b80637d97ac66#37540d2baadf44a5b6d9af67238b80637d97ac66"
 dependencies = [
  "agui-sdk",
  "base64 0.22.1",
@@ -594,14 +594,13 @@ dependencies = [
 [[package]]
 name = "busbar-plane-tools"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=d950cedd05c843d8f649bd4a7b73e7f4ddabce63#d950cedd05c843d8f649bd4a7b73e7f4ddabce63"
+source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=dd6fc2253b52fd4afbb4ee763d3673ffeff68eaa#dd6fc2253b52fd4afbb4ee763d3673ffeff68eaa"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-sdk",
  "foldhash 0.2.0",
  "httpdate",
  "indexmap",
- "jsonschema",
  "percent-encoding",
  "serde",
  "tracing",
@@ -656,6 +655,7 @@ dependencies = [
  "indexmap",
  "memchr",
  "percent-encoding",
+ "regex",
  "serde",
  "serde-saphyr",
  "serde_path_to_error",

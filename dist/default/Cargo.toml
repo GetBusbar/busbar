@@ -515,8 +515,8 @@ busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postg
 # reserved-name sentences, D_METRIC_LABEL pool/lane words and the boot narration (D295). The instance name stays `llm`.
 # 4fbd141 (llm !318, on 6e4f6b1b): only a chat answer is walked by the chat answer grammar (no false
 # `data from openai` drop on image/transcription answers; e2e_xdialect check 4, !3428).
-# 087298de (llm dev): byte-seam/perf hotpath improvements, stream_options.include_usage fix, and audit fixes.
-busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "ab724efa61ac1057ac6b4f3b8a493eadcbc704c8" }
+# 37540d2b (llm perf-3b): hot-path optimizations on top of 087298de (zero dep delta).
+busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "37540d2baadf44a5b6d9af67238b80637d97ac66" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "d11168c3a599e9a03e26fa1e142be33494451d74" }
 busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "d11168c3a599e9a03e26fa1e142be33494451d74" }
@@ -599,7 +599,8 @@ busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory"
 # by the github URL, which the [patch] below resolves to this tree's crates. The instance name stays `mcp`.
 # Pinned at 8a03a12 (tag engine-pin-8a03a12): 28e3f87 without 570f306/6d87cdf, the /*/env/* secret
 # declaration for a 1.5.x tools: shape that 1.5.5 never had (V155-TRUTH).
-busbar-plane-tools = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "d950cedd05c843d8f649bd4a7b73e7f4ddabce63" }
+# dd6fc225 (mcp perf-3b): replaces production jsonschema with busbar-plugin-sdk SchemaCheck (json-schema feature).
+busbar-plane-tools = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "dd6fc2253b52fd4afbb4ee763d3673ffeff68eaa" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 # 580aefa (integration head) refuses an unknown section member by name and renders the unverified 401 in the
