@@ -50,6 +50,89 @@ fn the_bytes_name_each_planes_card_and_fees_in_order() {
 }
 
 #[test]
+fn declared_classes_freeze_omitted_at_zero_but_keep_invalid_authored_unpriced() {
+    let yaml = concat!(
+        "config_version: 1\n",
+        "auth: {chain: [anonymous]}\n",
+        "pools:\n",
+        "  rate_card:\n",
+        "    m:\n",
+        "      units:\n",
+        "        input: -1\n",
+        "        output: \"-0.0001\"\n",
+        "        cached: \"0.0001\"\n",
+        "        valid: 2\n",
+        "    broken:\n",
+        "      units: invalid\n",
+        "    legacy_l:\n",
+        "      input_utok: 2\n",
+        "      cache_write_utok: -1\n",
+        "  fees: {per_session: -1}\n",
+    );
+    let settled = crate::load::read(yaml).expect("settles");
+    let decl = &[
+        "input",
+        "output",
+        "cached",
+        "valid",
+        "cache_write",
+        "search",
+    ];
+    let card = settled.rate_card_with_declared("pools", true, decl);
+    let lane = card.lane("m").expect("lane m");
+    assert!(lane.iter().all(|(c, _)| c != "input"), "{lane:?}");
+    assert!(lane.iter().all(|(c, _)| c != "output"), "{lane:?}");
+    assert!(lane.iter().all(|(c, _)| c != "cached"), "{lane:?}");
+    assert!(lane.iter().any(|(c, r)| c == "valid" && *r == 2_000));
+    assert!(
+        lane.iter().all(|(c, _)| c != "cache_write"),
+        "1.6.0 omitted class stays unpriced: {lane:?}"
+    );
+    let legacy_l = card.lane("legacy_l").expect("legacy_l");
+    assert!(
+        legacy_l.iter().all(|(c, _)| c != "cache_write"),
+        "invalid authored legacy class stays unpriced: {legacy_l:?}"
+    );
+    assert!(
+        legacy_l.iter().any(|(c, r)| c == "search" && *r == 0),
+        "1.5.5 legacy omitted declared class freezes at 0: {legacy_l:?}"
+    );
+    let broken = card.lane("broken").expect("broken lane");
+    assert!(
+        broken.is_empty(),
+        "malformed units stay unpriced: {broken:?}"
+    );
+    assert!(
+        card.invalid_fees,
+        "negative per_session fee must be invalid"
+    );
+    let plane = crate::planes::Plane {
+        term: "pools".into(),
+        members: Vec::new(),
+        ..Default::default()
+    };
+    let priced = crate::money::Priced {
+        term: "pools".into(),
+        things: decl.iter().map(|s| (*s).to_owned()).collect(),
+        legacy: true,
+        ..Default::default()
+    };
+    let errs = settled.judge_rate_cards(&[plane], &[priced]);
+    assert!(
+        errs.iter().any(|e| e.contains("per_session")),
+        "judge_rate_cards must reject invalid per_session fee: {errs:?}"
+    );
+    assert!(
+        errs.iter().any(|e| e.contains("units.input")),
+        "judge_rate_cards must reject invalid rate values: {errs:?}"
+    );
+    assert!(
+        errs.iter().any(|e| e.contains("broken.units")),
+        "judge_rate_cards must reject malformed units: {errs:?}"
+    );
+}
+
+#[test]
 fn fractional_expected_units_oversized_rates_oversized_fees_and_legacy_invalid_cache_write() {
     let yaml = concat!(
         "config_version: 1\n",
@@ -120,5 +203,127 @@ fn fractional_expected_units_oversized_rates_oversized_fees_and_legacy_invalid_c
     assert!(
         errs.iter().any(|e| e.contains("legacy_m.cache_write_utok")),
         "{errs:?}"
+    );
+}
+
+#[test]
+fn malformed_legacy_lanes_sum_names_utok_suffix_and_decimal_precision_boundaries() {
+    let yaml = concat!(
+        "config_version: 1\n",
+        "auth: {chain: [anonymous]}\n",
+        "pools:\n",
+        "  expected_units:\n",
+        "    tokens: 5\n",
+        "    input: \"10000000000000000.001\"\n",
+        "    output: 9000000000000.001\n",
+        "  fees:\n",
+        "    per_req: 5\n",
+        "  rate_card:\n",
+        "    typo_legacy:\n",
+        "      inpt_utok: 100\n",
+        "    mixed_lane:\n",
+        "      units: { input: 1 }\n",
+        "      output_utok: 2\n",
+        "    modern_utok:\n",
+        "      units:\n",
+        "        custom_utok: \"100000000000000.001\"\n",
+        "        input: 9000000000000.001\n",
+        "        tokens: 1\n",
+    );
+    let settled = crate::load::read(yaml).expect("settles");
+    let decl = &["input", "output", "custom_utok"];
+
+    // H3: misspelled legacy key must NOT zero-fill declared classes, nor may non-legacy planes lift _utok.
+    let card_legacy = settled.rate_card_with_declared("pools", true, decl);
+    assert!(
+        card_legacy
+            .lane("typo_legacy")
+            .is_some_and(|l| l.is_empty()),
+        "misspelled legacy lane must stay unpriced without zero-filling: {:?}",
+        card_legacy.lane("typo_legacy")
+    );
+    let card_non_legacy = settled.rate_card_with_declared("pools", false, decl);
+    assert!(
+        card_non_legacy
+            .lane("typo_legacy")
+            .is_some_and(|l| l.is_empty()),
+        "non-legacy plane must not lift flat _utok lane"
+    );
+
+    // L2 + M1: modern units preserve `_utok` verbatim and exact decimal string keeps nano precision,
+    // while imprecise bare float >= 9_007_199_254_740 is rejected.
+    let modern = card_legacy.lane("modern_utok").expect("modern_utok");
+    assert!(
+        modern
+            .iter()
+            .any(|(c, r)| c == "custom_utok" && *r == 100_000_000_000_000_001),
+        "modern custom_utok must not strip _utok and must preserve exact nanos: {modern:?}"
+    );
+    assert!(
+        modern.iter().all(|(c, _)| c != "input"),
+        "imprecise bare float rate must stay unpriced: {modern:?}"
+    );
+
+    // M1: exact decimal string in expected_units rounds up without f64 loss; imprecise bare float is rejected.
+    let exp = settled.expected_units("pools");
+    assert!(
+        exp.iter()
+            .any(|(c, n)| c == "input" && *n == 10_000_000_000_000_001),
+        "exact string expected_units must ceil without f64 loss: {exp:?}"
+    );
+    assert!(
+        exp.iter().all(|(c, _)| c != "output"),
+        "imprecise bare float expected_units must be rejected: {exp:?}"
+    );
+
+    // H3 + M1 + M6: validator rejects misspelled legacy key, declared sums in rate_card and expected_units, and imprecise bare floats.
+    let plane = crate::planes::Plane {
+        term: "pools".into(),
+        members: Vec::new(),
+        ..Default::default()
+    };
+    let priced = crate::money::Priced {
+        term: "pools".into(),
+        things: decl.iter().map(|s| (*s).to_owned()).collect(),
+        sums: vec!["tokens".into()],
+        legacy: true,
+        ..Default::default()
+    };
+    let errs = settled.judge_rate_cards(&[plane], &[priced]);
+    assert!(
+        errs.iter().any(|e| e.contains("typo_legacy.inpt_utok")),
+        "validator must reject unknown legacy class: {errs:?}"
+    );
+    assert!(
+        errs.iter().any(|e| e.contains("expected_units.tokens")),
+        "validator must reject declared sum in expected_units: {errs:?}"
+    );
+    assert!(
+        errs.iter().any(|e| e.contains("modern_utok.units.tokens")),
+        "validator must reject declared sum in rate_card: {errs:?}"
+    );
+    assert!(
+        errs.iter().any(|e| e.contains("modern_utok.units.input")),
+        "validator must reject imprecise bare float rate: {errs:?}"
+    );
+    assert!(
+        errs.iter().any(|e| e.contains("expected_units.output")),
+        "validator must reject imprecise bare float expected_units: {errs:?}"
+    );
+    assert!(
+        errs.iter().any(|e| e.contains("fees.per_req")),
+        "validator must reject unknown fee key: {errs:?}"
+    );
+    assert!(
+        errs.iter().any(|e| e.contains("mixed_lane.output_utok")),
+        "validator must reject sibling legacy key alongside units: {errs:?}"
+    );
+    assert!(
+        card_legacy.invalid_fees,
+        "unknown fee key must mark invalid_fees"
+    );
+    assert!(
+        card_legacy.lane("mixed_lane").is_some_and(|l| l.is_empty()),
+        "mixed modern/legacy lane must stay unpriced"
     );
 }
