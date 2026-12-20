@@ -36,8 +36,8 @@ impl_one! {
     /// An anchor's fingerprint: kept as raw 32 bytes until row encoding or presentation (`Text` for legacy `audit.v7` frames or non-32-byte-hex rows).
     #[derive(Clone, Debug)]
     pub(super) enum Hash { Digest([u8; 32]), Text(String) }
-    fn hex32(bytes: &[u8; 32]) -> [u8; 64] { const D: &[u8; 16] = b"0123456789abcdef"; let mut out = [0u8; 64]; for (dst, &b) in out.chunks_exact_mut(2).zip(bytes) { dst[0] = D[usize::from(b >> 4)]; dst[1] = D[usize::from(b & 0xf)]; } out }
-    fn parse_hex32(bytes: &[u8]) -> Option<[u8; 32]> { if bytes.len() != 64 { return None; } let nib = |b: u8| match b { b'0'..=b'9' => Some(b - b'0'), b'a'..=b'f' => Some(b - b'a' + 10), _ => None }; let mut out = [0u8; 32]; for (slot, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) { *slot = (nib(pair[0])? << 4) | nib(pair[1])?; } Some(out) }
+    fn hex32(bytes: &[u8; 32]) -> [u8; 64] { const D: &[u8; 16] = b"0123456789abcdef"; let mut out = [0u8; 64]; for (dst, &b) in out.as_chunks_mut::<2>().0.iter_mut().zip(bytes) { dst[0] = D[usize::from(b >> 4)]; dst[1] = D[usize::from(b & 0xf)]; } out }
+    fn parse_hex32(bytes: &[u8]) -> Option<[u8; 32]> { if bytes.len() != 64 { return None; } let nib = |b: u8| match b { b'0'..=b'9' => Some(b - b'0'), b'a'..=b'f' => Some(b - b'a' + 10), _ => None }; let mut out = [0u8; 32]; for (slot, pair) in out.iter_mut().zip(bytes.as_chunks::<2>().0) { *slot = (nib(pair[0])? << 4) | nib(pair[1])?; } Some(out) }
     /// One retained head (rc1's `SignedHead`): the line's chain seq, its fingerprint, its signature and key (a link line has none) and the wall clock it carried, in seconds.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub(super) struct Anchor { pub(super) seq: u64, pub(super) hash: Hash, pub(super) signature: Option<String>, pub(super) key_id: Option<String>, pub(super) wall: u64 }

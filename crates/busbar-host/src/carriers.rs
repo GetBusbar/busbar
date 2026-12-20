@@ -173,8 +173,8 @@ pub struct BodyCharge {
 
 impl BodyCharge {
     impl_one! {
-        fn charge(&mut self, budget: &'static BodyBudget, reserve: usize, add: usize, peer: Option<&PeerCounter>) -> bool { if add == 0 { return true; } if peer.is_some_and(|p| !p.try_charge(add)) { return false; } if !charge_budget(budget, reserve, add) { if let Some(p) = peer { p.release(add); } return false; } match peer { Some(p) => if self.peer.as_ref().is_none_or(|c| !c.same(p)) { self.peer = Some(p.clone()); }, None => self.peer = None } (self.budget, self.reserve) = (Some(budget), reserve); self.bytes = self.bytes.saturating_add(add); true }
-        fn release(&mut self) { let bytes = std::mem::take(&mut self.bytes); if bytes > 0 { if let Some(p) = &self.peer { p.release(bytes); } if let Some(b) = self.budget { release_budget(b, self.reserve, bytes); } } }
+        fn charge(&mut self, budget: &'static BodyBudget, reserve: usize, add: usize, peer: Option<&PeerCounter>) -> bool { if add == 0 { return true; }; if peer.is_some_and(|p| !p.try_charge(add)) { return false; }; if !charge_budget(budget, reserve, add) { if let Some(p) = peer { p.release(add); } return false; } match peer { Some(p) => if self.peer.as_ref().is_none_or(|c| !c.same(p)) { self.peer = Some(p.clone()); }, None => self.peer = None } (self.budget, self.reserve) = (Some(budget), reserve); self.bytes = self.bytes.saturating_add(add); true }
+        fn release(&mut self) { let bytes = std::mem::take(&mut self.bytes); if bytes > 0 { if let Some(p) = &self.peer { p.release(bytes); }; if let Some(b) = self.budget { release_budget(b, self.reserve, bytes); } } }
     }
 }
 
@@ -1398,7 +1398,7 @@ impl_one! {
     }
     async fn write_pending<S: AsyncWrite + Unpin + ?Sized>(tcp: &mut S, out: &mut Vec<u8>) -> Result<(), String> { if out.is_empty() { tcp.flush().await.map_err(|e| format!("flush: {e}")) } else { write(tcp, out).await } }
     /// The timer surrounds the entire drain, including TLS flush. A failed batch is never retried.
-    async fn write_batch<S: AsyncWrite + Unpin + ?Sized>(tcp: &mut S, out: &mut Vec<u8>, due: Duration) -> Result<(), String> { if due.is_zero() { return Err("client write timed out".into()); } if let Some(res) = try_write_now(tcp, out) { return res; } within(due, write_pending(tcp, out)).await.unwrap_or_else(|| Err("client write timed out".into())) }
+    async fn write_batch<S: AsyncWrite + Unpin + ?Sized>(tcp: &mut S, out: &mut Vec<u8>, due: Duration) -> Result<(), String> { if due.is_zero() { return Err("client write timed out".into()); }; if let Some(res) = try_write_now(tcp, out) { return res; } within(due, write_pending(tcp, out)).await.unwrap_or_else(|| Err("client write timed out".into())) }
 }
 
 async fn write<S: AsyncWrite + Unpin + ?Sized>(
@@ -2358,7 +2358,7 @@ impl Upstream {
     impl_one! {
         /// Returns a clean, reusable upstream connection to this worker's keep-alive cache under `reach`.
         pub fn release_judged(mut self, t: &Transport, h: &str, p: u16, tls: Option<&crate::tls::Client>, r: crate::egress::Reach) { if self.reusable() { self.shrink_idle(); UPSTREAM_CACHE.with(|c| c.borrow_mut().put(cache_ref(t, h, p, tls, r), self)); } }
-        fn shrink_idle(&mut self) { return_read_buf(std::mem::take(&mut self.chunk.0), std::mem::take(&mut self.chunk_hwm)); self.session.release_buf(); if self.out.capacity() > 4096 { self.out = WipedVec::default(); } if self.pending_events.capacity() > 0 { self.pending_events = Vec::new(); } }
+        fn shrink_idle(&mut self) { return_read_buf(std::mem::take(&mut self.chunk.0), std::mem::take(&mut self.chunk_hwm)); self.session.release_buf(); if self.out.capacity() > 4096 { self.out = WipedVec::default(); }; if self.pending_events.capacity() > 0 { self.pending_events = Vec::new(); } }
     }
 
     impl_one! {
