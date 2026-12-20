@@ -63,7 +63,7 @@ fn a_unit_line_reads_back_from_its_journal_body() {
             ..Unit::default()
         },
         fee_count: 1,
-        costs: None,
+        ..Sealed::default()
     };
     chain.link_unit(&sealed, 7, 1_000);
     let (class, wall, body) = chain.pending.back().expect("the line is journaled");
@@ -91,9 +91,7 @@ pub(in crate::audit) fn kept(id: &str) -> (Arc<Ledger>, crate::journal::fixture:
 fn link(ledger: &Ledger) {
     let sealed = Sealed {
         seq: 1,
-        unit: Unit::default(),
-        fee_count: 0,
-        costs: None,
+        ..Sealed::default()
     };
     let node = ledger.node;
     ledger.state().chain.link_unit(&sealed, node, 1_000);
@@ -404,7 +402,7 @@ fn fused_link_unit_matches_unit_content_and_publish_byte_for_byte() {
             seq,
             unit,
             fee_count: u32::try_from(idx % 3).unwrap_or(0),
-            costs: None,
+            ..Sealed::default()
         };
         // Golden reference: old unit_content + publish(&content, false) + header.
         let ref_content = unit_content(&sealed, node);
@@ -547,4 +545,44 @@ fn prune_live_use_evicts_expired_windows_and_audit_keys_page_includes_next_curso
         after_end.contains(r#""items":[]"#) && after_end.contains(r#""next_cursor":null"#),
         "{after_end}"
     );
+}
+
+#[test]
+fn typed_pending_heads_match_frame_fold_and_idle_tick_is_noop() {
+    let (ledger, _held) = kept("typed-heads-idle");
+    assert!(ledger.notary_idle());
+    let mut u = Unit {
+        key: Some("vk_1".into()),
+        status: 200,
+        arrived_ms: 1_700_000_000_000,
+        classes: vec![("input".into(), 12_500_000)],
+        ..Unit::default()
+    };
+    ledger.seal(u.clone());
+    assert!(!ledger.notary_idle());
+    let mut run = Vec::new();
+    let (rows_typed, next_typed) = ledger.state().chain.group_with_heads(ledger.node, &mut run);
+    let mut fold = super::super::heads::Fold::new(None);
+    fold.frames(ledger.node, run.iter().map(|(c, _, b)| (*c, b.as_ref())));
+    let (rows_parsed, _) = fold
+        .finish(ledger.node, None)
+        .expect("fold produces tip + initial sample");
+    assert_eq!(rows_typed.len(), rows_parsed.len());
+    for (a, b) in rows_typed.iter().zip(&rows_parsed) {
+        assert_eq!(
+            (a.namespace, &a.key, &a.expected, &a.value),
+            (b.namespace, &b.key, &b.expected, &b.value)
+        );
+    }
+    assert!(next_typed.is_some());
+    assert!(crate::journal::fixture::run(ledger.flush()));
+    // Mark stamped to simulate idle post-stamp state.
+    {
+        let mut s = ledger.state();
+        s.chain.stamped = s.chain.seq;
+    }
+    assert!(ledger.notary_idle());
+    u.request_id = 2;
+    ledger.seal(u);
+    assert!(!ledger.notary_idle());
 }

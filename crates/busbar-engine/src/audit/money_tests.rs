@@ -104,7 +104,7 @@ fn a_units_money_is_its_metering_cells() {
             ..Unit::default()
         },
         fee_count: 1,
-        costs: None,
+        ..Sealed::default()
     };
     // rc1: a plane fee is one `per_request` unit on the plane's fee lane, metered as `metering_columns` puts it.
     let fee = Cell {
@@ -234,7 +234,7 @@ fn a_units_budget_cells_are_its_requests_fee_and_classes_in_each_bucket() {
             ..Unit::default()
         },
         fee_count: 1,
-        costs: None,
+        ..Sealed::default()
     };
     let cell = |lane: &str, counter| Use {
         bucket: "g".to_owned(),
@@ -398,7 +398,7 @@ fn session_fees_write_separate_per_session_cells_and_price_at_session_fee_minor(
             ..Unit::default()
         },
         fee_count: 2,
-        costs: None,
+        ..Sealed::default()
     };
     let fee_cell = |unit: &str| Cell {
         lane: String::new(),
