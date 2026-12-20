@@ -13,6 +13,7 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::pin::{pin, Pin};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -176,7 +177,8 @@ pub(crate) async fn run_dyn(
     };
     let mut hold = None;
     let mut handed_off = false;
-    let served = exchange(
+    // Keep the exchange in this frame and await only its pinned reference.
+    let served = pin!(exchange(
         serving,
         route,
         request,
@@ -185,7 +187,7 @@ pub(crate) async fn run_dyn(
         meter,
         &mut client,
         (&mut hold, &mut handed_off, since),
-    )
+    ))
     .await;
     if handed_off {
         return;
@@ -2580,7 +2582,8 @@ async fn walk_members(
             );
             let outcome = match start_walk {
                 Walk::Set(_) if seconds != u64::MAX => {
-                    let res = before_head(left(), &answered, attempt).await;
+                    // Drop the attempt before synchronizing a cancelled responder operation.
+                    let res = before_head(left(), &answered, pin!(attempt)).await;
                     client.out.cancel_sync().await;
                     res
                 }
@@ -2830,9 +2833,8 @@ async fn flush_relay_ups(
 async fn before_head(
     left: Duration,
     answered: &Cell<bool>,
-    attempt: impl std::future::Future<Output = Result<Tried, String>>,
+    mut attempt: Pin<&mut impl std::future::Future<Output = Result<Tried, String>>>,
 ) -> Result<Tried, String> {
-    let mut attempt = std::pin::pin!(attempt);
     match tokio::time::timeout(left, attempt.as_mut()).await {
         Ok(done) => done,
         Err(_) if answered.get() => attempt.await,
@@ -5609,14 +5611,14 @@ mod tests {
             .block_on(async {
                 let answered = Cell::new(false);
                 let left = Duration::from_millis(5);
-                let stalled = before_head(left, &answered, std::future::pending()).await;
+                let stalled = before_head(left, &answered, pin!(std::future::pending())).await;
                 assert!(matches!(stalled, Ok(Tried::Failed { status: 503, .. })));
-                let live = before_head(left, &answered, async {
+                let stream = async {
                     answered.set(true);
                     tokio::time::sleep(left * 2).await;
                     Ok(Tried::Served { status: 200 })
-                })
-                .await;
+                };
+                let live = before_head(left, &answered, pin!(stream)).await;
                 assert!(matches!(live, Ok(Tried::Served { status: 200 })));
             });
     }

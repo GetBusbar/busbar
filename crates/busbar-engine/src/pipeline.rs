@@ -11,7 +11,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 use std::future::Future;
-use std::pin::Pin;
+use std::pin::{pin, Pin};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -1676,9 +1676,8 @@ impl Node {
                     return flush(out).await;
                 }
             }
-            return self
-                .answer_admitted(request, out, &snap, (method, target, path, has_trailer))
-                .await;
+            let head = (method, target, path, has_trailer);
+            return pin!(self.answer_admitted(request, out, &snap, head)).await;
         } else {
             answer_core(out, 503, UNAVAILABLE, &[("retry-after", b"1")]);
         }
@@ -2125,7 +2124,7 @@ impl Node {
                     line: None,
                     head_timeout: self.upstream_timeout_duration(),
                 };
-                crate::exchange::run_dyn(
+                pin!(crate::exchange::run_dyn(
                     serving,
                     route,
                     request,
@@ -2133,7 +2132,7 @@ impl Node {
                     caller,
                     meter,
                     out.reborrow(),
-                )
+                ))
                 .await;
             } else {
                 let allow = core_allowed(path)
