@@ -51,8 +51,8 @@ RUST_MIN_STACK = "8388608"
 
 # jemalloc's background purge thread is on from the first allocation, through the allocator's own
 # build-time `malloc_conf` (tikv-jemalloc-sys `--with-malloc-conf`), so the binary calls no `mallctl`
-# at run time (UNSAFE-MIN QJ (a)).
-JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "background_thread:true", force = true }
+# at run time (UNSAFE-MIN QJ (a)). Five arenas cover four benchmark workers plus one for control.
+JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "background_thread:true,narenas:5,dirty_decay_ms:1000,muzzy_decay_ms:1000", force = true }
 AARCH64_APPLE_DARWIN_JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "", force = true }
 X86_64_APPLE_DARWIN_JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "", force = true }
 # Linux adds `thp:never` (SPEED-BOOT): every mapping the allocator makes is marked MADV_NOHUGEPAGE.
@@ -63,10 +63,10 @@ X86_64_APPLE_DARWIN_JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "", force = true }
 # none anyway. Only Linux targets carry it: jemalloc has no THP control elsewhere and would print a
 # configuration error at every start. tikv-jemalloc-sys reads `<TARGET>_JEMALLOC_SYS_WITH_MALLOC_CONF`
 # before the plain name. Proof: busbar main.rs allocator_tests.
-X86_64_UNKNOWN_LINUX_GNU_JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "background_thread:true,thp:never", force = true }
-AARCH64_UNKNOWN_LINUX_GNU_JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "background_thread:true,thp:never", force = true }
-X86_64_UNKNOWN_LINUX_MUSL_JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "background_thread:true,thp:never", force = true }
-AARCH64_UNKNOWN_LINUX_MUSL_JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "background_thread:true,thp:never", force = true }
+X86_64_UNKNOWN_LINUX_GNU_JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "background_thread:true,narenas:5,dirty_decay_ms:1000,muzzy_decay_ms:1000,thp:never", force = true }
+AARCH64_UNKNOWN_LINUX_GNU_JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "background_thread:true,narenas:5,dirty_decay_ms:1000,muzzy_decay_ms:1000,thp:never", force = true }
+X86_64_UNKNOWN_LINUX_MUSL_JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "background_thread:true,narenas:5,dirty_decay_ms:1000,muzzy_decay_ms:1000,thp:never", force = true }
+AARCH64_UNKNOWN_LINUX_MUSL_JEMALLOC_SYS_WITH_MALLOC_CONF = { value = "background_thread:true,narenas:5,dirty_decay_ms:1000,muzzy_decay_ms:1000,thp:never", force = true }
 
 # Q24 wipe proofs (busbar-plugin-test `canary_scan`) read freed memory back, so the test processes keep
 # freed pages mapped: jemalloc's decay is off (UNSAFE-MIN §4.4). Not forced; a test run only.

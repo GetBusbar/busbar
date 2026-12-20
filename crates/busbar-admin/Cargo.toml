@@ -35,6 +35,10 @@ serde = { version = "1", features = ["derive"] }
 unicode-normalization = "0.1.25"
 # The registration budget is lent to the library's synchronous limiter for the one registration being answered.
 tokio = { version = "1", default-features = false, features = ["rt", "sync", "time", "net"] }
+flate2 = { workspace = true }
+
+[build-dependencies]
+flate2 = { workspace = true }
 
 [lints]
 workspace = true

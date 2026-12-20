@@ -1274,7 +1274,6 @@ fn boot_with(
     let images = Arc::new(images);
     // The health probers: one per member whose provider entry asks for active probing, off the data path.
     let probers = busbar_engine::probe::start(&node)?;
-    let ticks = busbar_engine::probe::ticks(&node)?;
     // The audit notary: this boot's keys bound, the chain stamped every `audit.seal_every` ms, off the data path.
     let at_rest_key = settled
         .signing_key()
@@ -1432,10 +1431,7 @@ fn boot_with(
         r.stop();
     }
     log("INFO", "shutdown drain: phase=money");
-    if let Some(probers) = probers {
-        probers.stop();
-    }
-    ticks.stop();
+    probers.stop();
     // The last pass of the destination_unverified sweep: every count held back is written.
     node.sweep_unverified(true);
     // The data plane drained: every line it linked is vouched for by the final page before the notary stops.

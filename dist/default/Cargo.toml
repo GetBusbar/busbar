@@ -70,9 +70,8 @@ crossing-witness = []
 linked = ["store-memory=busbar-store-memory", "secret-env=busbar-secret-env", "secret-file=busbar-secret-file", "transport-http=busbar-transport-http", "transport-webrtc=busbar-transport-webrtc", "plane-models-door=busbar-plane-models", "plane-decisions=busbar-plane-decisions", "plane-tools-door=busbar-plane-tools", "plane-streams=busbar-plane-streams", "plane-agents-door=busbar-plane-agents", "hooks-ranking=busbar-hook-ranking", "hooks-complexity=busbar-hook-complexity", "auth-admin-tokens=busbar-auth-admin-tokens", "auth-header=busbar-auth-header", "auth-sigv4=busbar-auth-sigv4", "auth-oauth=busbar-auth-oauth"]
 
 # THE ADMIN API DOCUMENT this distribution publishes: the OpenAPI document its admin listener serves at
-# `GET /api/v1/admin/openapi.json`, describing the planes linked here. The build script gzips it into the
-# binary and `main` installs it into the admin service before the admin listener serves; core alone
-# declares none and serves only its kind-level document. Path relative to this manifest.
+# `GET /api/v1/admin/openapi.json`, describing the planes linked here. The admin crate compresses
+# this document at build time for both binaries. Path relative to this manifest.
 [package.metadata.busbar.admin-openapi]
 document = "openapi.json"
 
@@ -955,3 +954,15 @@ strip = true         # strip symbols from the shipped binary (much smaller; set 
 # task, not abort the whole gateway. `panic = "abort"` would trade per-request isolation for a
 # little size — the wrong trade for a service in the request path.
 
+# The A2A and MCP repositories publish the agents and tools packages respectively.
+[profile.release.package.busbar-transport-webrtc]
+opt-level = "s"
+
+[profile.release.package.busbar-plane-agents]
+opt-level = "s"
+
+[profile.release.package.busbar-plane-tools]
+opt-level = "s"
+
+[profile.release.package.busbar-plane-decisions]
+opt-level = "s"

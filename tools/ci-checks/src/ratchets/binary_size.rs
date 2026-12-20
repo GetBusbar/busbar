@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE SIZE RATCHET (D11; pt2 LEAN-WEIGHT T1): per-crate and per-function-family code size of the
-//! RELEASE `busbar` of dist/default, the file users get, held to a committed baseline table.
-//! It replaces `ci/size/ratchet.sh` and `ci/size/size-table.pl` and carries their method and
-//! tolerances unchanged.
+//! The size ratchet checks whole-file limits on the lite and default release ELFs. The
+//! committed per-crate and per-function-family baseline describes default only.
 //!
-//! Usage: `size --baseline <tsv> [--binary <elf>] [--out <dir>]`. Without `--binary` the binary is
-//! built first, as the baseline's was (`cargo build --release --locked --manifest-path
-//! dist/default/Cargo.toml --bin busbar` with thin LTO and 16 codegen units, the dev release
-//! profile default-build published). The table is written to `<out>/size-table.tsv` (default
-//! `ci-reports/size`): when the growth is wanted, that file is the new baseline to commit.
+//! Use `size --binary <default> --lite-binary <lite> [--baseline <tsv>] [--out <dir>]` on the
+//! final artifacts. Without paths, `size --baseline <tsv>` builds both release manifests in
+//! separate directories. Attribution goes to size-table.tsv (default) and lite-size-table.tsv.
 //!
 //! The "g2" attribution, read from the stripped (fat- or thin-LTO) ELF itself, no symbols needed:
 //!
@@ -36,7 +32,8 @@ use std::process::{Command, Stdio};
 
 use crate::Outcome;
 
-const USAGE: &str = "usage: size --baseline <tsv> [--binary <release busbar ELF>] [--out <dir>]";
+const USAGE: &str =
+    "usage: size [--baseline <tsv>] [--binary <default ELF> --lite-binary <lite ELF>] [--out <dir>]";
 const HEADER: &str =
     "# busbar size table v1 (busbar-ci-checks size; g2 attribution of a stripped release ELF)";
 /// `.rela.dyn` entry size (Elf64_Rela).
@@ -1040,10 +1037,14 @@ fn disassemble(binary: &Path, walk: &mut Walk<'_>) -> Result<(), String> {
 }
 
 /// The size table of a release ELF, families keyed on the source tree at `src`.
-fn measure(binary: &Path, src: &Path) -> Result<String, String> {
+fn measure(binary: &Path, src: &Path, written: &Path) -> Result<(u64, Table), String> {
     let data = std::fs::read(binary).map_err(|error| format!("{}: {error}", binary.display()))?;
+    let bytes = data.len() as u64;
     let (arch, functions, locs, records) = {
         let elf = Elf::parse(&data).map_err(|error| format!("{}: {error}", binary.display()))?;
+        if !matches!(u16_at(&data, 0x10)?, 2 | 3) {
+            return Err(format!("{}: expected executable or PIE", binary.display()));
+        }
         let functions = elf
             .functions()
             .map_err(|error| format!("{}: {error}", binary.display()))?;
@@ -1066,20 +1067,23 @@ fn measure(binary: &Path, src: &Path) -> Result<String, String> {
         votes,
         callers,
     };
-    Ok(measured.table(src, keep))
+    let text = measured.table(src, keep);
+    std::fs::write(written, &text).map_err(|error| format!("{}: {error}", written.display()))?;
+    println!(
+        "size: {} ({bytes} bytes) -> {}",
+        binary.display(),
+        written.display()
+    );
+    Ok((bytes, parse_table(&text, &written.display().to_string())?))
 }
 
-/// Builds dist/default's release `busbar` as the baseline's was built and returns its path.
-fn build(root: &Path) -> Result<PathBuf, String> {
+/// Both manifests produce a file named `busbar`. Never overwrite one with the other.
+fn build(root: &Path, variant: &str, manifest: &str) -> Result<PathBuf, String> {
     let target_dir = std::env::var_os("CARGO_TARGET_DIR")
         .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .map_or_else(|| root.join("target"), |dir| root.join(dir));
+        .map_or_else(|| root.join("target"), |dir| root.join(dir))
+        .join(variant);
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    println!(
-        "size: building dist/default busbar (release, thin LTO, 16 codegen units) into {}",
-        target_dir.display()
-    );
     let status = Command::new(cargo)
         .current_dir(root)
         .args([
@@ -1087,40 +1091,53 @@ fn build(root: &Path) -> Result<PathBuf, String> {
             "--release",
             "--locked",
             "--manifest-path",
-            "dist/default/Cargo.toml",
+            manifest,
             "--bin",
             "busbar",
             "--target-dir",
         ])
         .arg(&target_dir)
-        .env("CARGO_PROFILE_RELEASE_LTO", "thin")
-        .env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16")
         .status()
         .map_err(|error| format!("cargo build: {error}"))?;
     if !status.success() {
-        return Err(format!(
-            "cargo build of dist/default busbar failed: {status}"
-        ));
+        return Err(format!("cargo build of {variant} busbar failed: {status}"));
     }
     Ok(target_dir.join("release").join("busbar"))
 }
 
+pub(crate) fn size_findings(lite: u64, default: u64) -> Vec<String> {
+    let mut findings = Vec::new();
+    for (name, bytes, mib) in [("lite", lite, 25), ("default", default, 40)] {
+        let limit = mib * 1024 * 1024;
+        if bytes > limit {
+            findings.push(format!(
+                "{name}: {bytes} bytes exceeds {mib} MiB ({limit} bytes)"
+            ));
+        }
+    }
+    findings
+}
+
 struct Args {
-    baseline: String,
-    binary: Option<String>,
+    baseline: Option<String>,
+    binaries: Option<(String, String)>,
     out: String,
 }
 
 fn parse_args(args: &[String]) -> Result<Args, String> {
-    let (mut baseline, mut binary, mut out) = (None, None, None);
+    let (mut baseline, mut binary, mut lite, mut out) = (None, None, None, None);
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         let slot = match arg.as_str() {
             "--baseline" => &mut baseline,
             "--binary" => &mut binary,
+            "--lite-binary" => &mut lite,
             "--out" => &mut out,
             _ => return Err(format!("unexpected argument `{arg}`; {USAGE}")),
         };
+        if slot.is_some() {
+            return Err(format!("duplicate {arg}; {USAGE}"));
+        }
         *slot = Some(
             iter.next()
                 .ok_or_else(|| format!("{arg} needs a value; {USAGE}"))?
@@ -1128,35 +1145,54 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         );
     }
     Ok(Args {
-        baseline: baseline.ok_or(USAGE)?,
-        binary,
+        binaries: match (binary, lite) {
+            (Some(default), Some(lite)) => Some((default, lite)),
+            (None, None) if baseline.is_some() => None,
+            _ => return Err(USAGE.to_owned()),
+        },
+        baseline,
         out: out.unwrap_or_else(|| "ci-reports/size".to_owned()),
     })
 }
 
-/// `size --baseline <tsv> [--binary <elf>] [--out <dir>]`.
+/// Compare the final file sizes independently of optional default-only attribution thresholds.
 pub(crate) fn run(root: &Path, args: &[String]) -> Outcome {
     let args = parse_args(args)?;
-    let tolerance = Tolerance::from_env()?;
-    let baseline_text = std::fs::read_to_string(root.join(&args.baseline))
-        .map_err(|error| format!("{}: {error}", args.baseline))?;
-    let base = parse_table(&baseline_text, &args.baseline)?;
-    let binary = match &args.binary {
-        Some(binary) => root.join(binary),
-        None => build(root)?,
+    let baseline = args
+        .baseline
+        .map(|path| {
+            let text = std::fs::read_to_string(root.join(&path))
+                .map_err(|error| format!("{path}: {error}"))?;
+            parse_table(&text, &path).map(|table| (path, table))
+        })
+        .transpose()?;
+    let (binary, lite) = match args.binaries {
+        Some((default, lite)) => (root.join(default), root.join(lite)),
+        None => (
+            build(root, "default", "dist/default/Cargo.toml")?,
+            build(root, "lite", "crates/busbar/Cargo.toml")?,
+        ),
     };
-    let table = measure(&binary, root)?;
-    let out = root.join(&args.out);
+    let canonical = |path: &Path| {
+        path.canonicalize()
+            .map_err(|e| format!("{}: {e}", path.display()))
+    };
+    if canonical(&binary)? == canonical(&lite)? {
+        return Err("size: --binary and --lite-binary must be distinct artifacts".to_owned());
+    }
+    let out = root.join(args.out);
     std::fs::create_dir_all(&out).map_err(|error| format!("{}: {error}", out.display()))?;
     let written = out.join("size-table.tsv");
-    std::fs::write(&written, &table).map_err(|error| format!("{}: {error}", written.display()))?;
-    println!(
-        "size: table of {} written to {}",
-        binary.display(),
-        written.display()
-    );
-    let current = parse_table(&table, "size-table.tsv")?;
-    let verdict = compare(&base, &current, tolerance)?;
+    let (default_bytes, current) = measure(&binary, root, &written)?;
+    let (lite_bytes, lite_table) = measure(&lite, root, &out.join("lite-size-table.tsv"))?;
+    if current.arch != lite_table.arch {
+        return Err("size: lite and default must target the same architecture".to_owned());
+    }
+    let mut findings = size_findings(lite_bytes, default_bytes);
+    let Some((baseline, base)) = baseline else {
+        return Ok(findings);
+    };
+    let verdict = compare(&base, &current, Tolerance::from_env()?)?;
     for line in &verdict.shrank {
         println!("{line}");
     }
@@ -1165,15 +1201,16 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Outcome {
             "size: {} row(s) grew: shrink the code or, if the growth is wanted, commit {} as {}",
             verdict.findings.len(),
             written.display(),
-            args.baseline
+            baseline
         );
-    } else if !verdict.shrank.is_empty() {
+    } else if findings.is_empty() && !verdict.shrank.is_empty() {
         println!(
             "size: green; {} row(s) shrank: commit {} as {} to lock the gain in",
             verdict.shrank.len(),
             written.display(),
-            args.baseline
+            baseline
         );
     }
-    Ok(verdict.findings)
+    findings.extend(verdict.findings);
+    Ok(findings)
 }
