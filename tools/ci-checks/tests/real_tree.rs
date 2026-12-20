@@ -466,3 +466,28 @@ fn llm_conformance_has_one_cors_pin_and_registry_alias() {
     assert_eq!(cors_aliases(pins, "products"), ["cors"]);
     assert_eq!(cors_aliases(registry, "plugins"), ["cors"]);
 }
+
+#[test]
+fn published_export_examples_name_concrete_modules() {
+    for page in [
+        include_str!("../../../docs/configuration.md"),
+        include_str!("../../../docs/observability.md"),
+    ] {
+        for line in page.lines() {
+            assert!(!line.contains("module: <export-"), "{line}");
+        }
+    }
+}
+
+#[test]
+fn plaintext_admin_tokens_are_only_in_historical_migration_examples() {
+    let page = include_str!("../../../docs/migration-1.6.md");
+    for (before, _) in page.match_indices("```yaml") {
+        let body = page[before..].split("```").nth(1).expect("YAML block");
+        if body.contains("module: admin-tokens, token:") {
+            assert!(page[..before]
+                .trim_end()
+                .ends_with("<!-- config-check: historical -->"));
+        }
+    }
+}
