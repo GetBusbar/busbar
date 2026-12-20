@@ -192,6 +192,27 @@ fn has_all(view: &Value, fields: &[&str], body: &str) {
 }
 
 #[test]
+fn compact_openapi_serves_the_exact_document_and_keeps_verb_lookup() {
+    use crate::openapi::OPENAPI_GZ;
+    assert!(OPENAPI_GZ.len() < 192 * 1024, "{} bytes", OPENAPI_GZ.len());
+    assert_eq!(&OPENAPI_GZ[..8], &[0x1f, 0x8b, 8, 0, 0, 0, 0, 0]);
+    let original = include_bytes!("../../../dist/default/openapi.json");
+    let admin = admin("");
+    let reader = who("op", "read-only", None);
+    assert!(crate::OPENAPI_OPS
+        .iter()
+        .any(|op| op.verb == "get_openapi_json"));
+    for method in ["GET", "HEAD"] {
+        let answer = call(&admin, &reader, method, "/openapi.json", &[], b"");
+        assert_eq!(answer.status, 200);
+        assert!(
+            answer.body.as_bytes() == original,
+            "{method} changed the document"
+        );
+    }
+}
+
+#[test]
 fn whoami_states_the_callers_sorted_verbs_and_its_rate() {
     let admin = admin("");
     let full = call(&admin, &who("op", "full", None), "GET", "/whoami", &[], b"");

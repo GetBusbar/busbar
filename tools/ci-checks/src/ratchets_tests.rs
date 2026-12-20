@@ -23,6 +23,33 @@ use super::forks::{
 
 // ---- size ------------------------------------------------------------------------------------------
 
+#[test]
+fn release_file_limits_are_inclusive_and_independent_of_text_tolerance() {
+    use super::binary_size::size_findings;
+    let lite = 25 * 1024 * 1024;
+    let default = 40 * 1024 * 1024;
+    assert!(size_findings(lite, default).is_empty());
+    let only_lite = size_findings(lite + 1, default);
+    assert_eq!(only_lite.len(), 1);
+    assert!(only_lite[0].contains("lite"));
+    let only_default = size_findings(lite, default + 1);
+    assert_eq!(only_default.len(), 1);
+    assert!(only_default[0].contains("default"));
+    assert_eq!(size_findings(lite + 1, default + 1).len(), 2);
+}
+
+#[test]
+fn a_prebuilt_size_check_requires_both_artifacts() {
+    for flag in ["--binary", "--lite-binary"] {
+        let args = ["--baseline", "base.tsv", flag, "busbar"].map(String::from);
+        let err = super::size(Path::new("."), &args).expect_err("missing partner");
+        assert!(
+            err.contains("--lite-binary") && err.contains("--binary"),
+            "{err}"
+        );
+    }
+}
+
 /// ci/size/fixtures/base.tsv: the table the old selftest compared.
 const BASE: &str = "# busbar size table v1\n# kind\tname\tbytes\tcopies\narch\taarch64\t0\t0\n\
 total\ttext\t1000000\t10\ncrate\tbb:busbar-kernel\t500000\t0\ncrate\tgit:sonic-rs\t300000\t0\n\
