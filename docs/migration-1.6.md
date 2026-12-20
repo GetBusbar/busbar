@@ -1673,6 +1673,9 @@ auth:
 bare name. (1.5.0 wrote it inline in `admin_auth:`; 1.5.3 retired the inline form. See
 [the 1.5.3 config grammar lock](#the-153-config-grammar-lock) below.)
 
+This 1.5.3 example uses a token reference. In 1.6, use the [operator credential digest](#operator-credential).
+
+<!-- config-check: historical -->
 ```yaml
 identity-providers:
   admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }
@@ -2038,6 +2041,9 @@ pools:
 
 **After (1.5.3):**
 
+This 1.5.3 example uses a token reference. In 1.6, use the [operator credential digest](#operator-credential).
+
+<!-- config-check: historical -->
 ```yaml
 admin_require_mtls: false          # INVERTED; omit it entirely to keep the safe default
 

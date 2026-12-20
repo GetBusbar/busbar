@@ -1744,8 +1744,8 @@ leaves collection inert.
 ```yaml
 store: { module: memory }
 export:
-  <instance-name>: { module: <export-plugin>, settings: { } }   # a `kind: export` plugin and its own settings
-  <second-name>:   { module: <export-plugin>, settings: { } }   # the SAME module may back several instances
+  app-log: { module: request-log-webhook, settings: { url: "https://logs.example.com/busbar" } }
+  siem:    { module: request-log-webhook, settings: { url: "https://siem.example.com/busbar" } }
 ```
 
 Each `module:` names a `kind: export` plugin (an admitted signed plugin, or one linked into the
@@ -2243,7 +2243,7 @@ pools:
 # gives it that plugin's own settings. Omit the block and collection is inert.
 # ---------------------------------------------------------------------------
 export:
-  <instance-name>: { module: <export-plugin>, settings: { } }
+  metrics: { module: prometheus, settings: {} }  # requires the Prometheus export plugin
 
 # ---------------------------------------------------------------------------
 # Response headers: the fingerprinting ones are opt-in, default OFF; the security

@@ -89,13 +89,14 @@ A gauge series that no write has touched for more than 24 hours, counted from th
 
 ### A Prometheus export instance
 
-An export instance of a `kind: export` module that serves Prometheus exposition takes over the admin-listener text forms of `/metrics` and `/metrics/hooks` (the admin chain still authenticates first):
+Install and enable the Prometheus export plugin to serve the text forms of `/metrics` and `/metrics/hooks` on the admin listener. The admin chain still authenticates first. This example allows core to keep serving metrics during a staged rollout. Remove `uninstalled` to require the plugin at startup.
 
 ```yaml
 export:
   metrics:                      # the INSTANCE NAME, yours to choose
-    module: <export-module>     # a kind: export module that serves Prometheus exposition
-    settings: {}                # the module's own settings; see the plugin's own documentation
+    module: prometheus
+    settings: {}
+    uninstalled: { accept: skip, reason: "Use core metrics until the Prometheus plugin is installed" }
 ```
 
 At most ONE such instance is allowed, since it owns the one well-known `/metrics` route. The module's settings (including the retention window that bounds how many seconds of observations it buffers, and the cap on per-key gauge series per scrape) are documented by the plugin itself. The behavior to rely on regardless of module: quantile lines cover only the retained window, `_sum` and `_count` are cumulative, memory is bounded by the window rather than by uptime, and when per-key gauge series (e.g. `busbar_key_spend_cents{key="…"}`) exceed the engine cap, only the first keys in store-returned order are emitted and a warning is logged. Selection occurs before usage reads to bound scrape-path database work; it is not a ranking by spend. Aggregate totals are never affected.
