@@ -15,7 +15,7 @@ Both files support `${VAR}` environment interpolation before YAML is parsed. A m
 
 > Looking for a one-page map of every key? See [Config at a glance](https://getbusbar.com/docs/config-at-a-glance/).
 >
-> All defaults below are sourced from the config structs in `crates/busbar-kernel/src/config/` and the runtime constants they feed. Where a serde field default differs from a runtime constant, both are noted.
+> All defaults below are sourced from the config parsers and validation rules in `crates/busbar-config/src/` and the runtime constants they feed. Where a config field default differs from a runtime constant, both are noted.
 
 ---
 
@@ -698,7 +698,7 @@ providers:
   gemini:
     api_key: { file: /run/secrets/gemini-key }
     health:
-      mode: dead
+      mode: active
       interval_secs: 60
   bedrock-us-east-1:
     api_key: { env: AWS_BEDROCK_CREDS }   # ACCESS:SECRET or ACCESS:SECRET:SESSION
@@ -706,22 +706,21 @@ providers:
 
 ### Health probing
 
-Health probing sends one minimal token request per interval per lane. It runs on a background task; probe outcomes run through the same disposition pipeline as organic traffic (2xx recovers the lane, transient failures increment the breaker, hard errors set the lane dead for 30 min).
+Active health probing sends periodic probe requests per lane on a shared background scheduler (`busbar-probes`). A succeeding probe marks the lane healthy and clears its failure streak and cooldown (`recover()`); a failed probe marks the lane unhealthy (skipping it in selection) and increments its failure streak until a subsequent probe succeeds.
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
-| `mode` | string | `none` | `none` (passive only, breaker updates on organic traffic), `dead` (re-probe only tripped lanes), `active` (probe all lanes at every interval). `active` sends one billable request per lane per interval. |
-| `interval_secs` | integer | `30` | Seconds between probes. A value below 1 is refused (BUSBAR-3123). |
-| `timeout_secs` | integer | `5` | Per-probe request timeout. A value below 1 is refused (BUSBAR-3123). |
+| `mode` | string | `none` | Only `active` schedules background probing (probes every lane of the provider on each interval). `none` disables probing (pure passive health from organic traffic). `dead` (dead-only re-probing) is not implemented and behaves the same as `none`. |
+| `interval_secs` | integer | `30` | Seconds between active probes. Values below `1` are clamped to `1`. |
+| `timeout_secs` | integer | `5` (fixed) | Not currently configurable per provider: the prober enforces a fixed 5-second timeout (`PROBE_TIMEOUT` in `crates/busbar-engine/src/probe.rs`). |
 
 ```yaml
 anthropic:
   protocol: anthropic
   base_url: https://api.anthropic.com
   health:
-    mode: dead
+    mode: active
     interval_secs: 30
-    timeout_secs: 5
 ```
 
 A provider declaring `api_key: none` (a keyless local upstream) is not probed regardless of the `health` block: the probe would go out unauthenticated, which says nothing about a lane that never authenticates.
@@ -1429,7 +1428,7 @@ pools:
 | `model` | string | **yes** | n/a | Name of a model in `models`. Must be a configured model; a missing model is a startup error. |
 | `weight` | integer | no | `1` | Relative selection share under smooth weighted round-robin (SWRR), computed over the currently healthy/usable members. Must be ≥ 1. `0` is a startup error. |
 | `context_max` | integer | no | none | This member's maximum context window (tokens), declared to the plane that owns it; core does not exclude members by it (see [context-length failover](#context-length-failover)). |
-| `attempt_timeout_ms` | integer | no | the model's value | Per-attempt time-to-response-headers cap for this member **in this pool**, overriding the model-level `attempt_timeout_ms`. Lets the same model carry different hang tolerances per pool (e.g. `10000` in a batch pool, `50` in a latency-critical one). Must be ≥ 1 when set (0 is a startup error). See [Per-attempt timeouts](#per-attempt-timeouts-attempt_timeout_ms). |
+| `attempt_timeout_ms` | integer | no | none | Accepted on member objects for schema compatibility, but per-member `attempt_timeout_ms` overrides are not currently enforced by the engine. Pre-header waits are bounded by the pool's remaining `failover.timeout_secs` budget and `limits.upstream_request_timeout_secs`. See [Per-attempt timeouts](#per-attempt-timeouts-attempt_timeout_ms). |
 | `reasoning` | bool | no | the model's value | Per-pool override of the model-level `reasoning` capability flag (member wins), so the same lane can allow thinking in a research pool and refuse it in a latency-critical one. See [Cross-protocol reasoning](#cross-protocol-reasoning-reasoning). |
 | `tier` | string | no | none | Operator-declared routing tier label (e.g. `"primary"`, `"overflow"`, `"large"`, `"small"`). Inert for plain weighted pools (no hooks). Exposed to gate hooks as the `tier` field on each candidate. See [Pool `hooks`](#pool-hooks-ordering-and-gates). |
 | `tags` | list<string> | no | `[]` | Free-form string labels (e.g. `["opus", "large-context"]`). The `restrict` gate verb intersects the candidate set against these tags (compliance pinning). Exposed to gate hooks for tag-based candidate selection. Inert for plain weighted pools. |
@@ -1446,7 +1445,7 @@ A pool spanning members that use different underlying protocols produces a start
 
 #### Per-attempt timeouts (`attempt_timeout_ms`)
 
-The per-attempt time-to-first-header cap is a generic member setting that a plane accepts in its block; see [models plane configuration](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/configuration.md#per-attempt-timeouts-attempt_timeout_ms) for the model plane's grammar. The cap is always floored by the request's remaining [`failover`](#failover) budget.
+`attempt_timeout_ms` is accepted in member configuration for schema compatibility, but per-model and per-member `attempt_timeout_ms` overrides are not currently enforced by `busbar-engine`. During a pool walk, pre-header waits are bounded by the pool's remaining [`failover.timeout_secs`](#failover) budget and `limits.upstream_request_timeout_secs`.
 
 ---
 
@@ -1569,9 +1568,9 @@ that reaches routing gets the route ID in `x-busbar-route-policy` and, if a memb
 
 #### `breaker`
 
-Circuit-breaker tuning for one target. On the models plane a target is a `(pool, lane)` cell, and the state is independent per pool: a lane open in pool A can be closed in pool B. Lane-global state (hard-down, lifetime budget, concurrency semaphore) is shared across all pools.
+Circuit-breaker tuning for a member set (pool). In the live engine (`crates/busbar-engine/src/pipeline.rs`), breaker runtime state (`LaneStats`: failure streak, cooldown deadline, trip count, and active-probe `unhealthy` flag) is **shared per lane** across every pool and direct route that uses that lane. Each pool supplies its own `breaker:` thresholds (`consecutive_n`, `base_cooldown_secs`, `max_cooldown_secs`) when recording attempt outcomes through that pool; direct routes use the built-in defaults `(3, 15, 120)`.
 
-**This block is accepted on a pool, and only on a pool.** On the models plane that is an entry of the top-level `pools:` map. MCP and A2A failover pools are NOT in the top-level `pools:` map: each plane's pools live under the reserved `pools` sub-key of that plane's own section (`tools.pools.<name>`, `agents.pools.<name>`), and the section a pool is written in is its plane. Such a pool takes `members:` (registration names from the same section; a member from another section, or one the section does not define, fails boot) and every other member-set word a models pool takes (`weights`, `tier`, `attempt_timeout_ms`, `failover`, `on_exhausted`, `affinity`, `upstream_credentials`, `repeatable`, `member_granted`), with the same `breaker:` block with the same keys, validation and defaults as below; its `hooks:` list is refused (BUSBAR-3127). A plane pool written in the top-level `pools:` is read as an LLM pool, so its members are refused as unknown models; `busbar-migrate` moves such pools under their section. A `breaker:` on a registration itself (`tools.<server>.breaker:`, `agents.<agent>.breaker:`) is not accepted: `tools:` and `agents:` entries reject unknown keys, so it fails at boot rather than running with the block ignored. The complete MCP and A2A grammar, with every boot refusal, is in [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md) and [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md). The fourth plane noun, `streams:` (live voice), is a singular section rather than a named-definition registry, so it has no pools and no `breaker:` block of its own; its complete grammar is in [voice.md](https://github.com/GetBusbar/busbar-plane-streaming/blob/main/docs/voice.md). The same is true of the `sampling_bounds` block of a `tools` registration, the per-upstream bounds on a server-initiated `sampling/createMessage` ask (`max_messages`, `max_prompt_bytes`, `max_stop_sequences`, `max_stop_sequence_bytes`, `temperature_min_milli`/`temperature_max_milli`, `max_input_response_bytes`): each defaults to a shipped ceiling and an ask past a bound is refused by name, never relayed; the full grammar is in [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md).
+**This block is accepted on a pool, and only on a pool.** On the models plane that is an entry of the top-level `pools:` map. MCP and A2A failover pools are NOT in the top-level `pools:` map: each plane's pools live under the reserved `pools` sub-key of that plane's own section (`tools.pools.<name>`, `agents.pools.<name>`), and the section a pool is written in is its plane. Such a pool takes `members:` (registration names from the same section; a member from another section, or one the section does not define, fails boot) and member-set settings (`weights`, `tier`, `attempt_timeout_ms`, `failover`, `on_exhausted`, `affinity`, `upstream_credentials`, `repeatable`, `member_granted`), with the same `breaker:` keys and defaults as below; its `hooks:` list is refused (BUSBAR-3127). A plane pool written in the top-level `pools:` is read as an LLM pool, so its members are refused as unknown models; `busbar-migrate` moves such pools under their section. A `breaker:` on a registration itself (`tools.<server>.breaker:`, `agents.<agent>.breaker:`) is not accepted: `tools:` and `agents:` entries reject unknown keys, so it fails at boot rather than running with the block ignored. The complete MCP and A2A grammar, with every boot refusal, is in [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md) and [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md). The fourth plane noun, `streams:` (live voice), is a singular section rather than a named-definition registry, so it has no pools and no `breaker:` block of its own; its complete grammar is in [voice.md](https://github.com/GetBusbar/busbar-plane-streaming/blob/main/docs/voice.md). The same is true of the `sampling_bounds` block of a `tools` registration, the per-upstream bounds on a server-initiated `sampling/createMessage` ask (`max_messages`, `max_prompt_bytes`, `max_stop_sequences`, `max_stop_sequence_bytes`, `temperature_min_milli`/`temperature_max_milli`, `max_input_response_bytes`): each defaults to a shipped ceiling and an ask past a bound is refused by name, never relayed; the full grammar is in [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md).
 
 ```yaml
 tools:
@@ -1594,40 +1593,35 @@ pools:
       - model: gpt-4o
     breaker:
       trip:
-        mode: error_rate
-        window_secs: 30
-        threshold: 0.5
-        min_requests: 5
+        mode: consecutive
+        consecutive_n: 3
       base_cooldown_secs: 15
       max_cooldown_secs: 120
 ```
 
-| Field | Type | Default | Validation | Notes |
+| Field | Type | Default | Effective behavior | Notes |
 |---|---|---|---|---|
-| `trip.mode` | string | `error_rate` | Must be `error_rate` or `consecutive` | **`error_rate`**: trips when `errors/total ≥ threshold` over `window_secs` seconds, with at least `min_requests` outcomes in the window. **`consecutive`**: trips after `consecutive_n` consecutive failures regardless of window. |
-| `trip.window_secs` | integer | `30` | Must be ≥ 1 | Sliding outcome window for `error_rate` mode. Outcomes older than `window_secs` are evicted. (`window_secs` is the ONLY spelling; `window_s` fails boot.) |
-| `trip.threshold` | float | `0.5` | Must be in `(0.0, 1.0]` | Error fraction threshold for `error_rate` mode. `0.5` means at least half of outcomes in the window must be errors to trip. |
-| `trip.min_requests` | integer | `5` | Must be ≥ 1 | `error_rate` mode: minimum outcomes required in the window before the threshold is evaluated. Prevents tripping on a single failure with no baseline. |
-| `trip.consecutive_n` | integer | `3` | Must be ≥ 1 | `consecutive` mode: number of consecutive failures that trip the breaker. (`consecutive_n` is the ONLY spelling; `n` fails boot.) |
-| `base_cooldown_secs` | integer | `15` | Must be ≥ 1 | Initial cooldown duration after a trip. Subsequent trips without a successful recovery double the cooldown (exponential backoff). |
-| `max_cooldown_secs` | integer | `120` | Must be ≥ `base_cooldown_secs` | Maximum cooldown regardless of backoff. |
+| `trip.consecutive_n` | integer | `3` | Floored at `1` if `0` is written | Number of consecutive failures required to trip the lane open (`BREAKER.0 = 3` in `crates/busbar-config/src/planes.rs`). |
+| `base_cooldown_secs` | integer | `15` | Floored at `1` if `0` is written | Initial cooldown duration in seconds on the first trip after a healthy period. Subsequent consecutive trips double this duration. |
+| `max_cooldown_secs` | integer | `120` | Floored at `1` at runtime | Maximum cooldown duration in seconds (`min(base * 2^trips_since_recovery, max(max_cooldown_secs, 1))`). |
+| `trip.mode`, `trip.window_secs`, `trip.threshold`, `trip.min_requests` | legacy | not evaluated | Ignored by the runtime breaker | Sliding-window `error_rate` tripping is not evaluated by `busbar-engine`; the engine always trips on `consecutive_n` consecutive failures. |
 
-**Cooldown details.** Cooldown is exponential: `base * 2^streak`, clamped to `max_cooldown_secs`, with ±10% random jitter (seeded from time, cell address, and streak) to decorrelate simultaneous failures. A provider `Retry-After` header is always honored as a **floor** on the computed cooldown (no config knob; always enabled), hard-capped at 24 hours to prevent overflow.
+**Cooldown details.** When `streak >= consecutive_n` and no cooldown is active, cooldown is deterministic exponential backoff: `min(base_cooldown_secs * 2^trips_since_recovery, max(max_cooldown_secs, 1))` (shift capped at 20). The lane breaker applies no random jitter and does not apply upstream `Retry-After` headers as a breaker cooldown floor (upstream `Retry-After` is only clamped to `1..=300` seconds on client-facing `503` responses).
 
-**Recovery.** When a cooldown expires the breaker transitions to HalfOpen. Exactly one request becomes the recovery probe (via a single CAS); `/healthz` and SWRR selection reads never steal the probe. If the probe succeeds, the breaker closes; if it fails, the cooldown doubles and the cycle repeats.
+**Recovery.** When `cooldown_until_ms` elapses, the lane becomes eligible for selection again. `/healthz`, `/readyz`, and `/stats` reads are side-effect-free. A succeeding attempt or active health probe resets `streak`, `cooldown_until_ms`, and `trips_since_recovery` to `0`; a failing attempt re-arms the cooldown via compare-and-swap at the next doubled duration.
 
 **Disposition by error class:**
 
 | Class | Breaker effect | Lane penalty |
 |---|---|---|
-| `rate_limit`, `overloaded`, `server_error`, `timeout`, `network` | Transient: increments error counter / streak, may trip | Yes |
-| `auth`, `billing` | Hard-down, 30-minute sticky cooldown (`HARD_DOWN_COOLDOWN_SECS = 1800`); recovers only via successful health probe | Yes (hard) |
-| `client_error` | Client fault, relayed verbatim | None |
+| `rate_limit` (gateway credential), `overloaded`, `server_error`, `timeout`, `network`, `3xx` redirect | Transient: increments `err` and `streak`, trips once `streak >= consecutive_n` | Yes |
+| `401`, `403` (auth/billing) | Treated neutrally on served responses (`leave_lane_neutral`); no 30-minute sticky hard-down cooldown is armed by `LaneStats` | None |
+| `429` / `401` / `403` on caller-owned credential (passthrough), other `4xx` client errors | Caller fault (`callers_fault`), leaves lane neutral | None |
 | `context_length` | Context failover: the refusing member is left out of this request and the walk continues | None |
 
-A `context_length` classification is suppressed on any 5xx response, it cannot mask an upstream outage.
+A `context_length` classification is suppressed on any 5xx response, so it cannot mask an upstream outage.
 
-**Omitting the `breaker` block** uses all defaults above. The defaults match ADR-0002.
+**Omitting the `breaker` block** uses the built-in defaults `(consecutive_n: 3, base_cooldown_secs: 15, max_cooldown_secs: 120)`.
 
 **A plugin instance is configured elsewhere.** Each plugin instance has a breaker cell of its own, tuned under [`plugins.breakers`](#pluginsbreakers), not here.
 
@@ -1668,7 +1662,7 @@ pools:
 
 #### `on_exhausted`
 
-What to do when every member of the pool is tripped, dead, or concurrency-exhausted.
+What to do when every member of the pool is tripped, unhealthy, budget-exhausted, or excluded.
 
 ```yaml
 pools:
@@ -1682,45 +1676,27 @@ pools:
     members:
       - model: claude-sonnet-4-5
       - model: gpt-4o-mini
-    on_exhausted: least_bad
+    on_exhausted: reject
 ```
 
-A keyword stays bare; a reference is structured (the `on_X` convention):
+Supported values in `busbar-config` (`crates/busbar-config/src/planes.rs`) and `busbar-engine` (`crates/busbar-engine/src/exchange.rs`):
 
 | Value | Behavior |
 |---|---|
-| `reject` | Return `503 Service Unavailable` with a `Retry-After` header ([how it is computed](failover.md#pool-exhaustion)). This is the default when `on_exhausted` is omitted. No alias spellings. |
-| `least_bad` | Route to the member whose cooldown expires soonest **that still has a free concurrency permit**, even though it is Open. A soonest member that is itself at capacity is skipped in favour of a servable sibling (rather than a hard 503); only when no admissible member has a free permit does it fall through to `reject`. The request is likely to fail, but degraded service is preferred over a hard 503. This is logged as a degraded dispatch. No alias spellings. |
-| `{ fallback_set: <name> }` | Route the request to another named pool (the key is `fallback_set` on every plane; 1.5.5's `fallback_pool` is moved to it by the migrator) and run its full selection logic. Cycles (`primary` to `overflow` back to `primary`) and self-references are detected at startup and are errors. |
-| `{ queue: { max_ms: <ms> } }` | Wait up to `max_ms` (never past the failover budget) for a permit on an at-capacity member, then dispatch; otherwise fall through to `reject`. It only helps saturation, never a dead or tripped pool. The waiting rules are in [pool exhaustion](failover.md#pool-exhaustion). `max_ms` is a required inner key. No alias spellings. Live park depth: `busbar_member_set_queued{pool}`. |
+| `reject` | Return `503 Service Unavailable` with a `Retry-After` header (`1` when no member is eligible, or the last upstream integer `Retry-After` clamped to `1..=300` when attempts ran). This is the default when `on_exhausted` is omitted. |
+| `{ fallback_set: <name> }` | Route the request to another named pool (upgraded configs using `fallback_pool` or `fallback` are also accepted) and continue the walk under the same hop and wall-clock failover budget. Runtime loop detection stops cycles (up to 5 sets per walk). |
 
-`reject` and `least_bad` are matched as exact bare strings with no alias spellings (a typo or any other spelling is an unknown-keyword boot error). `fallback_set` and `queue` are structured mappings with no alias spellings either, and take exactly one of `fallback_set` / `queue` (both present is an error). **Unknown keywords or a malformed structure are a fatal startup error** (not a runtime 503).
-
-`queue.max_ms` is validated at `--validate`/boot: it must be `> 0` (a `0` wait never queues: that is just `reject` with extra machinery) and `<=` the resolved failover budget (`failover.timeout_secs × 1000`, else the global default `120000` ms). A `max_ms` larger than the whole failover budget is clamped to it at runtime and would never reach its ceiling, so it is rejected at boot with an actionable message rather than shipped as a silent dead-letter. Exactly `max_ms == budget` is accepted (only a value strictly greater is rejected).
+Note: `least_bad` and `{ queue: { max_ms: <ms> } }` are not implemented in the current engine. `busbar-config` only reads `fallback_set` (or `fallback_<noun>` / `fallback`) from `on_exhausted`; writing `least_bad`, `queue`, or another non-fallback value leaves no fallback set configured and falls through to `reject` at runtime.
 
 ---
 
 #### `affinity`
 
-Pin a session to one pool member while that member remains healthy. Useful to keep provider-side prompt caches warm or to maintain conversational state.
+Core's pool walk supports deterministic sticky member selection (`order_sticky` in `crates/busbar-engine/src/pipeline.rs`): when a plane emits a non-empty `W_STICKY` key for a walk, Busbar hashes that key (FNV-1a) to pick the starting member and rotates through the remaining members if the starting member is unavailable.
 
-```yaml
-pools:
-  smart:
-    members:
-      - model: claude-sonnet-4-5
-      - model: gpt-4o
-    affinity:
-      mode: session
-      header_name: x-session-id
-```
+Header-based affinity configuration (`affinity.mode` and `affinity.header_name`, such as `x-session-id`) is **not currently wired** into `busbar-config` or `busbar-engine`. Core does not extract an HTTP header on its own to drive session affinity; sticky ordering runs only when the plane provides `W_STICKY`.
 
-| Field | Type | Default | Notes |
-|---|---|---|---|
-| `mode` | string | `session` | `session` is the only supported value. Any other value is a startup error. |
-| `header_name` | string | `x-session-id` | Request header whose value identifies the session. |
-
-Affinity is a **preference, not a hard pin**. If the sticky member is tripped, dead, or at capacity, Busbar falls back to normal SWRR selection without failing the request.
+Affinity is a **preference, not a hard pin**. If the hashed starting member is tripped, unhealthy, or budget-exhausted, Busbar rotates to the next usable member in the pool without failing the request.
 
 ---
 
