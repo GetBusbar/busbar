@@ -5939,8 +5939,9 @@ mod tests {
         client.take(PlaneOut::End);
         assert!(client.can_defer_final_flush());
         assert!(!client.began);
-        assert!(cap.emits.is_empty());
+        assert!(client.out.emits.is_empty());
         client.emit_pending_end().expect("coalesced emit");
+        drop(client);
         assert_eq!(cap.emits.len(), 1);
         assert_eq!(cap.emits[0].0, t::E_HEAD | t::E_BODY | t::E_END);
         assert_eq!(cap.emits[0].1[1], b"{\"ok\":true}");
@@ -5952,6 +5953,7 @@ mod tests {
         c2.take(PlaneOut::End);
         assert!(c2.can_defer_final_flush());
         c2.emit_pending_end().expect("head+end emit");
+        drop(c2);
         assert_eq!(cap2.emits.len(), 1);
         assert_eq!(cap2.emits[0].0, t::E_HEAD | t::E_END);
 
@@ -5962,6 +5964,7 @@ mod tests {
         c3.take(PlaneOut::Body(b"data: 1\n\n"));
         assert!(!c3.can_defer_final_flush());
         c3.record_flush();
+        drop(c3);
         assert_eq!(cap3.emits.len(), 1);
         assert_eq!(cap3.emits[0].0, t::E_HEAD | t::E_BODY);
 
@@ -5975,6 +5978,7 @@ mod tests {
         c4.take(PlaneOut::End);
         assert!(!c4.can_defer_final_flush());
         c4.emit_pending_end().expect("trailers+end emit");
+        drop(c4);
         assert_eq!(cap4.emits.len(), 2);
         assert_eq!(cap4.emits[0].0, t::E_HEAD | t::E_BODY);
         assert_eq!(cap4.emits[1].0, t::E_TRAILERS | t::E_END);
@@ -5988,6 +5992,7 @@ mod tests {
         assert!(c5.can_defer_final_flush());
         c5.clear_pending_response();
         assert!(!c5.began);
+        drop(c5);
         assert!(cap5.emits.is_empty());
     }
 
