@@ -1056,7 +1056,8 @@ pub mod api {
                         w.append(part);
                     }
                 }
-                Arg::Bytes(bytes) => w.append(bytes),
+                // NEED bypasses the tag-aware writer. Mark payloads for wiping on mailbox reset.
+                Arg::Bytes(bytes) => w.append_secret(bytes),
                 Arg::Alpn(ids) => {
                     for (i, id) in ids.iter().enumerate() {
                         if i > 0 {
@@ -1137,7 +1138,7 @@ pub mod api {
         };
         w.append(head.as_bytes());
         for part in parts {
-            w.append(part);
+            w.append_secret(part);
         }
         w.append(&ZEROS[..pad(len)]);
     }
