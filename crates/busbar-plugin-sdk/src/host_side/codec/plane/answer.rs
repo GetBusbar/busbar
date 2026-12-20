@@ -91,8 +91,10 @@ pub struct Seen {
     pub render: u8,
     pub demux: bool,
     pub resource_echo: bool,
-    /// UP_OPEN was stated (at most once, in the `upstream` answer).
+    /// UP_OPEN was stated (at most once, in the `upstream` answer on exchange 0).
     pub open_body: bool,
+    /// Current upstream exchange selected by UP_NEW (defaults to 0).
+    pub up_exchange: u32,
     /// OUTPUT stated (once per answer, with its client records or the to-client END).
     pub output: bool,
     /// OUTPUT_UNREAD stated (once per answer, with its client records).
@@ -387,7 +389,7 @@ pub fn walk<'o>(
         return Err(misplaced(t::OUTPUT_UNREAD));
     }
     // F_ASK_PENDING (plane revision 4) says the answer's client output is an ask: with none it says nothing.
-    if s.ask_pending_set && !s.client {
+    if s.ask_pending && !s.client {
         return Err(misplaced(g::FACT));
     }
     if call == Call::Render && s.render != 4 {
@@ -460,8 +462,12 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
         g::H_METHOD | g::H_PATH | t::UP_SCOPE => s.head && (upstream || flow),
         g::PAIR => upstream || flow,
         t::UP_BODY | t::UP_MSG | t::UP_END | t::UP_NEW | t::EX_MSG | t::UP_CUT => upstream || flow,
-        // The open body is stated once, in the `upstream` answer (the kernel checks its exchange and session).
-        t::UP_OPEN => call == Call::Upstream && !core::mem::replace(&mut s.open_body, true),
+        // The open body is stated once, in the `upstream` answer on exchange 0 (the kernel checks its session).
+        t::UP_OPEN => {
+            call == Call::Upstream
+                && s.up_exchange == 0
+                && !core::mem::replace(&mut s.open_body, true)
+        }
         g::CONVERSATION | t::PROJECT_FIELD | t::CONTENT => call == Call::Request,
         // OUTPUT-GATE: every client-delivery path can state what its gates must screen:
         // local request answers, command replies, carrier deliveries and duplex pieces.
@@ -499,9 +505,11 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
             }
         }
         t::UP_NEW => {
+            let up_new = rec.pod::<p::UpNew>().map_err(fault)?;
             s.head = true;
             s.up = true;
-            s.protocol_slot = rec.pod::<p::UpNew>().map_err(fault)?.carrier == p::CARRIER_DEFAULT;
+            s.up_exchange = up_new.exchange;
+            s.protocol_slot = up_new.carrier == p::CARRIER_DEFAULT;
         }
         t::UP_CARRIER => {
             s.up = true;
@@ -542,7 +550,9 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
             if decline != (call == Call::Upstream) {
                 return bad;
             }
-            s.decline |= decline;
+            if decline && core::mem::replace(&mut s.decline, true) {
+                return bad;
+            }
             s.continues_walk |= matches!(a.verdict, p::ATT_RETRY | p::ATT_HARD);
             s.no_client |= matches!(a.verdict, p::ATT_RETRY | p::ATT_HARD | p::ATT_DECLINE);
         }

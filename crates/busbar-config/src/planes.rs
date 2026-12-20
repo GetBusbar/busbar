@@ -1200,15 +1200,21 @@ impl Settled {
         // A key the parser does not read itself becomes a unit limit, which only a ledgered unit can trip.
         for (gk, group) in doc.map_of("groups").into_iter().flatten() {
             let gname = gk.as_str().unwrap_or("");
-            let loc = format!("groups.{gname}.limits");
             let unit = |word: &str| all_units.iter().any(|u| u == word);
-            for entry in group.seq_of("limits").into_iter().flatten() {
-                let of = entry.str_of("of");
-                let of = of.filter(|of| !matches!(*of, "usd" | "cost" | "requests") && !unit(of));
-                let keys = entry.pairs().iter().filter_map(|(k, _)| k.as_str());
-                let keys = keys.filter(|k| !crate::money::limit_word(k) && !unit(k));
-                let bad = of.into_iter().chain(keys);
-                out.extend(bad.map(|k| bad_unit(&loc, k, &all_list)));
+            let child = group.get("child_default").and_then(|c| c.seq_of("limits"));
+            for (path, entries) in [
+                ("limits", group.seq_of("limits")),
+                ("child_default.limits", child),
+            ] {
+                let loc = format!("groups.{gname}.{path}");
+                for entry in entries.into_iter().flatten() {
+                    let of = entry.str_of("of");
+                    let of = of.filter(|o| !matches!(*o, "usd" | "cost" | "requests") && !unit(o));
+                    let keys = entry.pairs().iter().filter_map(|(k, _)| k.as_str());
+                    let keys = keys.filter(|k| !crate::money::limit_word(k) && !unit(k));
+                    let bad = of.into_iter().chain(keys);
+                    out.extend(bad.map(|k| bad_unit(&loc, k, &all_list)));
+                }
             }
         }
         out

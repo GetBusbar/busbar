@@ -657,6 +657,12 @@ fn library(
     config: Option<&Value>,
     catalog: &Value,
 ) -> Result<(Vec<Provider>, Vec<String>), Refusal> {
+    if !catalog.is_null() && catalog.as_mapping().is_none() {
+        return Err(refuse("providers.yaml must be a mapping".into()));
+    }
+    if config.is_some_and(|v| !v.is_null() && v.as_mapping().is_none()) {
+        return Err(refuse("config.yaml: `providers` must be a mapping".into()));
+    }
     let mut out: Vec<Provider> = Vec::new();
     let mut refusals: Vec<String> = Vec::new();
     let has_catalog = catalog.as_mapping().is_some_and(|m| !m.is_empty());
