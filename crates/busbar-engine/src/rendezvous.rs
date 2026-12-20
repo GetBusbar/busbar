@@ -1275,6 +1275,12 @@ pub(crate) struct HeldCall {
     pub _permits: AssociationPermits,
 }
 
+impl_one! {
+    fn reprice_held((serving, ledger, hold): (&HeldServing, &Arc<Ledger>, &mut Option<OwnedHold>), group: Option<&str>, unit: &Unit, (set, idx, member): (Option<&str>, usize, &str)) -> bool { if let Some(acc) = unit.named.as_deref() { if set.is_some_and(|s| s != acc) || !serving.snapshot.sets.iter().any(|s| s.name == acc && s.members.contains(&idx)) { return true; } } else if set.is_some() { return true; }; let scope = (group, Some(unit.instance.as_str()), unit.named.as_deref()); let c = [member]; if let Some(h) = hold.as_mut() { h.reprice_for_candidates(scope, &c, Some(unit.arrived_ms), unit.money).is_err() } else if group.is_some() { ledger.admit_with_candidates(scope, Some(c.as_slice()), Some(unit.arrived_ms), unit.money, 1).map(|h| *hold = Some(h.into_owned(Arc::clone(ledger)))).is_err() } else { false } }
+    fn end_held_budget(plane: &Plane, turn: &mut HeldTurn, (session, unit, ledger): (&mut PlaneSession, &mut Unit, &Ledger), reason: u32) { if !plane.describe().flatten().any(|r| r.tag == p::tag::D_ENDING) { return; } let mut raw = [0u8; 16]; raw[..4].copy_from_slice(&reason.to_le_bytes()); let mut buf = Plane::buffer(); if let Ok(ans) = Plane::piece(session, &mut buf, p::FROM_CORE, p::P_ENDING, &raw) { if let Err(why) = turn.absorb(plane, PlaneCall::Piece(p::FROM_CORE), &ans, unit) { eprintln!(" WARN busbar: held media ending absorb error: {why}"); ledger.record_plane_audit_overflow(1); } } }
+    fn finalize_held_end(unit: &mut Unit, hold: &mut Option<OwnedHold>, (close_reason, dispatched): (&str, bool)) { if unit.end == End::Completed && close_reason == "error" { unit.end = End::Failed; } else if matches!(close_reason, "budget" | "denied") { unit.end = End::Refused(if close_reason == "budget" { "budget" } else { "denied" }); if !dispatched && unit.classes.is_empty() && unit.session_fees == 0 && unit.request_fees.unwrap_or(0) == 0 { if let Some(h) = hold.as_mut() { h.refund(); } } else { unit.attempts = unit.attempts.max(1); } } }
+}
+
 async fn recv_opt_leg(
     leg: &mut Option<DatagramLeg>,
     buf: &mut [u8],
@@ -1392,12 +1398,6 @@ async fn drive_held_call(mut call: HeldCall) {
     turn.ledger = Some(Arc::clone(&call.ledger));
     (turn.plane_unused, turn.plane_slots) =
         call.hold.as_mut().map_or((0, 0), |h| h.take_plane_slots());
-    let end_budget = {
-        let mut b = [0u8; 16];
-        b[..4].copy_from_slice(&p::END_BUDGET_EXHAUSTED.to_le_bytes());
-        b
-    };
-
     'call: loop {
         // 1. Check budget cut before continuing.
         if call.ledger.budget_dried(call.group.as_deref(), &call.unit) {
@@ -1406,21 +1406,8 @@ async fn drive_held_call(mut call: HeldCall) {
             if let Some(p_leg) = provider_leg.as_mut() {
                 p_leg.close(t::CR_REVOKED).await;
             }
-            let mut buf = Plane::buffer();
-            if let Ok(ans) = Plane::piece(
-                &mut call.session,
-                &mut buf,
-                p::FROM_CORE,
-                p::P_ENDING,
-                &end_budget,
-            ) {
-                if let Err(why) =
-                    turn.absorb(plane, PlaneCall::Piece(p::FROM_CORE), &ans, &mut call.unit)
-                {
-                    eprintln!(" WARN busbar: held media ending absorb error: {why}");
-                    call.ledger.record_plane_audit_overflow(1);
-                }
-            }
+            let end_ctx = (&mut call.session, &mut call.unit, call.ledger.as_ref());
+            end_held_budget(plane, &mut turn, end_ctx, p::END_BUDGET_EXHAUSTED);
             break;
         }
 
@@ -1463,6 +1450,13 @@ async fn drive_held_call(mut call: HeldCall) {
         if forward_pending && !forwarded {
             forward_pending = false;
             forwarded = true;
+            if forward_member.as_deref() != call.admitted_member.as_deref() {
+                close_reason = "denied";
+                call.caller_leg.close(t::CR_REVOKED).await;
+                let end_ctx = (&mut call.session, &mut call.unit, call.ledger.as_ref());
+                end_held_budget(plane, &mut turn, end_ctx, p::END_REVOKED);
+                break;
+            }
             let wanted = forward_member
                 .take()
                 .or_else(|| call.admitted_member.clone())
@@ -1477,13 +1471,13 @@ async fn drive_held_call(mut call: HeldCall) {
                 wanted
                     .as_deref()
                     .and_then(|name| match serving.snapshot.walk(name)? {
-                        Walk::Member(idx) => Some((idx, name.to_owned(), false)),
+                        Walk::Member(idx) => Some((idx, name.to_owned(), false, false)),
                         Walk::Set(set) => {
                             let idx = set.members.first().copied()?;
-                            Some((idx, set.name.clone(), set.caller.is_some()))
+                            Some((idx, set.name.clone(), set.caller.is_some(), true))
                         }
                     });
-            if let Some((idx, walk_name, is_byok)) = resolved {
+            if let Some((idx, walk_name, is_byok, is_set)) = resolved {
                 let m = &serving.snapshot.members[idx];
                 let permitted =
                     call.grants.permits(term, &walk_name) || call.grants.permits(term, &m.name);
@@ -1493,17 +1487,16 @@ async fn drive_held_call(mut call: HeldCall) {
                     close_reason = "denied";
                     break;
                 }
-                if call.ledger.budget_dried(call.group.as_deref(), &call.unit) {
+                let target = (is_set.then_some(walk_name.as_str()), idx, m.name.as_str());
+                let g = call.group.as_deref();
+                let ctx = (serving, &call.ledger, &mut call.hold);
+                if reprice_held(ctx, g, &call.unit, target)
+                    || call.ledger.budget_dried(g, &call.unit)
+                {
                     close_reason = "budget";
                     call.caller_leg.close(t::CR_REVOKED).await;
-                    let mut buf = Plane::buffer();
-                    let _ = Plane::piece(
-                        &mut call.session,
-                        &mut buf,
-                        p::FROM_CORE,
-                        p::P_ENDING,
-                        &end_budget,
-                    );
+                    let end_ctx = (&mut call.session, &mut call.unit, call.ledger.as_ref());
+                    end_held_budget(plane, &mut turn, end_ctx, p::END_BUDGET_EXHAUSTED);
                     break;
                 }
                 active_member = Some(idx);
@@ -1750,9 +1743,8 @@ async fn drive_held_call(mut call: HeldCall) {
             .retain(|(class, _)| allowed.iter().any(|name| name == class));
     }
     call.unit.total_us = u64::try_from(call.since.elapsed().as_micros()).unwrap_or(u64::MAX);
-    if call.unit.end == End::Completed && close_reason == "error" {
-        call.unit.end = End::Failed;
-    }
+    let end_state = (close_reason, active_member.is_some());
+    finalize_held_end(&mut call.unit, &mut call.hold, end_state);
     call.ledger.seal_with_slots(
         call.unit,
         std::mem::take(&mut turn.plane_unused)

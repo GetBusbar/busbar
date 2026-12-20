@@ -28,7 +28,7 @@ pub const PROBE_INTERVAL_SECS: u64 = 30;
 /// `PLANE_CORE_KEYS`: its hooks, credentials, usage policy and work, its rate card and fees, its transport exception
 /// and its per-route keys, all core's).
 pub(crate) const CORE_WORDS: &str =
-    "hooks upstream_credentials usage_observations work rate_card fees insecure_transport routes";
+    "hooks upstream_credentials usage_observations work rate_card fees expected_units insecure_transport routes";
 
 /// Where an upstream credential comes from.
 #[derive(Clone, PartialEq, Eq)]
