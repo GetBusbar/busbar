@@ -223,30 +223,10 @@ impl Image {
         pub fn is_plane(&self) -> bool { self.kind == KindCode::Plane }
         /// Core and kind contract numbers from this image's stamp.
         pub fn contract(&self) -> Option<(u32, u32, u64, u32, u32, u64)> { let s = Stamp::ref_from_bytes(&self.admitted.stamp().0[..]).ok()?; Some((s.core_abi, s.core_minor, s.core_layout, s.kind_abi, s.kind_minor, s.layout)) }
-    }
-
-    /// The image's describe answer (cold): the bytes it wrote, or the status it returned.
-    /// Every entry runs under the SDK entry guard (`guard_fixed`), which marks this slot as the running entry:
-    /// host services (random, crypto, log) answer only inside one.
-    /// The image's describe answer, cached once as a compact slice (drops the 256 KiB scratch buffer).
-    pub fn describe_cached(&self) -> Result<&[u8], Status> {
-        self.describe_cache
-            .get_or_init(|| {
-                let mut buf = vec![0u8; OUT_MAX];
-                guard_fixed(self.slot, ENTRY_DESCRIBE, &mut buf, |lease| {
-                    match self.admitted.describe(&HOST, lease) {
-                        Status::OK => Ok(lease.with_answer(|b| Box::<[u8]>::from(b))),
-                        other => Err(other),
-                    }
-                })
-                .unwrap_or(Err(Status::FAULT))
-            })
-            .as_deref()
-            .map_err(|&status| status)
-    }
-
-    pub fn describe(&self) -> Result<Vec<u8>, Status> {
-        self.describe_cached().map(<[u8]>::to_vec)
+        /// The image's describe answer, cached once as a compact slice (drops the 256 KiB scratch buffer).
+        pub fn describe_cached(&self) -> Result<&[u8], Status> { self.describe_cache.get_or_init(|| { let mut buf = vec![0u8; OUT_MAX]; guard_fixed(self.slot, ENTRY_DESCRIBE, &mut buf, |lease| match self.admitted.describe(&HOST, lease) { Status::OK => Ok(lease.with_answer(|b| Box::<[u8]>::from(b))), other => Err(other) }).unwrap_or(Err(Status::FAULT)) }).as_deref().map_err(|&status| status) }
+        /// The image's describe answer as an owned byte vector.
+        pub fn describe(&self) -> Result<Vec<u8>, Status> { self.describe_cached().map(<[u8]>::to_vec) }
     }
 
     /// Opens an instance of kind `K` with `config` (the plugin's JSON settings) and drops it again: the whole
