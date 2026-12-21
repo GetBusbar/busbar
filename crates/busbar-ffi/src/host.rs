@@ -709,7 +709,7 @@ fn grown_cap(want: usize, had: usize) -> usize {
         })
 }
 
-/// Hooks connecting `grow` to a process-wide zeroed buffer pool.
+/// Hooks connecting `grow` to a process-wide zeroed buffer cache.
 #[derive(Clone, Copy)]
 pub struct BlockRecycler {
     pub take: fn(usize) -> Option<Vec<u8>>,

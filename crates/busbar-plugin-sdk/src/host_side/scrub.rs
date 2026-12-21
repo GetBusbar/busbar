@@ -450,7 +450,7 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a == b
 }
 
-/// Streaming SHA-256 hook installed once by core via [`set_digest`].
+/// Incremental SHA-256 hook installed once by core via [`set_digest`].
 pub type Sha256Feed = fn(feed: &mut dyn FnMut(&mut dyn FnMut(&[u8]))) -> [u8; 32];
 
 static DIGEST: std::sync::OnceLock<Sha256Feed> = std::sync::OnceLock::new();

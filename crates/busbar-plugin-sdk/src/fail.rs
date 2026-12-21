@@ -344,7 +344,7 @@ pub mod fact {
     pub const PJ_MEMBER: u32 = 0x10;
     /// Request projection: total screenable text chars.
     pub const PJ_TOTAL_CHARS: u32 = 0x11;
-    /// Request projection: `1` if client requested streaming.
+    /// Request projection: `1` if client requested a chunked reply.
     pub const PJ_STREAM: u32 = 0x15;
     /// Permanently retired projection keys; never reused or forwarded by core.
     pub const RETIRED_VALUES: &[(&str, u32)] = &[

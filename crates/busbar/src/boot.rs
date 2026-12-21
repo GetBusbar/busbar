@@ -1394,6 +1394,7 @@ fn boot(
     argv: &Argv,
     preopened: Option<Arc<busbar_engine::store::CoreStore>>,
 ) -> Result<u8, Refused> {
+    crate::self_test_passed();
     // Run boot preparation on a short-lived thread so its stack HWM, jemalloc tcache,
     // buffer magazines, and boot-only locals are reclaimed before the main thread blocks in serve().
     let prepared: Result<Prepared, Refused> = std::thread::scope(|s| {

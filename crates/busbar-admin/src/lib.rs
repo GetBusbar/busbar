@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Admin HTTP listener and built-in OAuth 2.1 token issuer.
+//! Admin HTTP listener and built-in token issuer.
 //!
 //! [`Admin`] serves process probes and `/api/v1/admin` routes gated by `auth.admin_auth`
 //! (operator auth plugin or key with an admin grant).

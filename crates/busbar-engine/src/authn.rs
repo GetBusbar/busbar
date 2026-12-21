@@ -1774,7 +1774,7 @@ impl Keys {
         }
     }
 
-    /// Async delegate revocation offloading the store CAS write to Tokio's blocking pool.
+    /// Async delegate revocation offloading the store CAS write to Tokio's blocking threads.
     pub async fn revoke_delegate_async(
         self: &Arc<Self>,
         caller: &Principal,

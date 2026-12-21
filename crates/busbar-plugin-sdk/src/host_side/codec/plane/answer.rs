@@ -21,7 +21,7 @@ use crate::records::{FactRec, FactTextRec, Rec, RecErr, Records, U32Rec, tag as 
 /// The bits a MSG / EX_MSG / UP_MSG flags word may state.
 pub const MSG_BITS: u32 = p::MSG_TEXT | p::MSG_BINARY | p::MSG_FIN;
 
-/// Host observer hooks invoked during a plane answer walk (counters/diagnostics only, never decisions).
+/// Host observer hooks invoked during a plane answer walk (counters/diagnostics only, never verdicts).
 pub trait Notes {
     fn walked(&mut self);
     fn over_cap(

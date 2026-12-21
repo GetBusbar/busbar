@@ -165,7 +165,7 @@ crate::kind! {
             pub check: u32,
             pub _r: u32,
         }
-        /// Core-written entitlement answer (`granted` = 1 or 0).
+        /// Core-written grant answer (`granted` = 1 or 0).
         pub struct EntitleAns {
             pub check: u32,
             pub granted: u32,
@@ -676,7 +676,7 @@ crate::kind! {
             FB_TRIP_ONLY: u64 = 1 << 5;
             RESOURCE_INVENTORY: u32 = 1;
             RESOURCE_SELECT: u32 = 2;
-            /// Forward want: client requested a streaming response.
+            /// Forward want: client requested a chunked reply.
             W_STREAM: u32 = 0x101;
             /// Retired want/fact/constant numbers kept to prevent accidental reuse.
             RETIRED_VALUES: &[(&str, u32)] = &[

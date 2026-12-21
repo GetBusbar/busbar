@@ -36,7 +36,7 @@ use busbar_ports::codec::store::{self as codec, CommitVerdict, ScanOutcome};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Runs blocking-file store calls on tokio's blocking pool (bounded by `limits.max_inflight`).
+/// Runs blocking-file store calls on tokio's blocking threads (bounded by `limits.max_inflight`).
 #[derive(Clone)]
 pub(crate) struct StoreLane {
     rt: tokio::runtime::Handle,

@@ -196,7 +196,7 @@ pub(crate) async fn operation(
     Some(Answer::unknown(format!("operation `{key}` not found")))
 }
 
-/// Dispatches trust routes for `actor`; decisions require `full` admin scope.
+/// Dispatches trust routes for `actor`; rulings require `full` admin scope.
 pub(crate) async fn route(
     node: &Node,
     (actor, full): (&str, bool),

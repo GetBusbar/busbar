@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Request execution on a plane route: grant checks, `render(RENDER_CATALOG)`, plane session asks (`LOOKUP`,
-//! `STORE`, `ENTITLE`, `TRUST`), member failover walks, upstream streaming, and unit sealing.
+//! `STORE`, `ENTITLE`, `TRUST`), member failover walks, upstream chunked relays, and unit sealing.
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};

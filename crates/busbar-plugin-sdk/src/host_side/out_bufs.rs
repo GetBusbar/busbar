@@ -341,7 +341,7 @@ impl BufQueues {
     }
     pub fn global() -> &'static BufQueues {
         GLOBAL.get_or_init(|| {
-            // Wire `busbar-ffi`'s `grow` to recycle blocks through this pool (installed once).
+            // Wire `busbar-ffi`'s `grow` to recycle blocks through this slab (installed once).
             crate::ffi::host::recycle_blocks(crate::ffi::host::BlockRecycler {
                 take: grow_take,
                 give: grow_give,

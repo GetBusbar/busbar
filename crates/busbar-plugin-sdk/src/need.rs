@@ -141,7 +141,7 @@ pub mod need_flag {
     /// Plaintext connect followed by in-band `STARTTLS` with matching SNI, ALPN, `trust`, and `secret`.
     pub const TLS_INBAND: u32 = 3;
     // Bits 0x10 and 0x200 are permanently retired and rejected as INVALID.
-    /// Signals clean protocol state on `CLOSE` so the host may pool the connection for reuse.
+    /// Signals clean protocol state on `CLOSE` so the host may cache the connection for reuse.
     pub const REUSABLE: u32 = 0x100;
     pub const REC_GET: u32 = 1;
     pub const REC_PUT: u32 = 2;

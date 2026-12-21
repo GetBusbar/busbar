@@ -768,7 +768,7 @@ pub fn block_for(max_out: usize, bytes: usize) -> HostOut {
     out
 }
 
-/// Updates the size hint `last` only when `now` falls in a different buffer-pool class than `seen`.
+/// Updates the size hint `last` only when `now` falls in a different buffer-slab class than `seen`.
 pub fn note_size(last: &AtomicUsize, seen: usize, now: usize) {
     if class_index(now) != class_index(seen) {
         last.store(now, Ordering::Relaxed);
