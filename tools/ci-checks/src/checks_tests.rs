@@ -631,14 +631,14 @@ generic_fp = "0123456789abcdef"
 [dependencies]
 zerocopy = { version = "0.8", features = ["derive"] }
 zeroize = "1"
-sonic-rs = { version = "0.5", optional = true }
+serde_json = { version = "1", optional = true }
 sdk-macros = { path = "macros" }
 
 [dev-dependencies]
 proptest = "1"
 
 [features]
-json = ["dep:sonic-rs"]
+json = ["dep:serde_json"]
 "#;
 
 /// SDK_MANIFEST with `row` under `table`: under its own header when the manifest carries that table already (TOML

@@ -50,7 +50,7 @@
 use crate::common;
 
 use base64::Engine as _;
-use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+use busbar_contract::json;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -509,7 +509,7 @@ fn assert_handle(at: &str, doc: &json::Value, pointer: &str, raw: &str) {
     let handle = node
         .as_object()
         .filter(|map| map.len() == 1)
-        .and_then(|map| map.get(&"$secret"))
+        .and_then(|map| map.get("$secret"))
         .and_then(json::Value::as_u64);
     assert!(
         handle.is_some_and(|n| (1..=65_535).contains(&n)),

@@ -44,7 +44,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::ThreadId;
 use std::time::Duration;
 
-use busbar_contract::json::{self as facade, JsonValueTrait, Value};
+use busbar_contract::json::{self as facade, Value};
 use busbar_plugin_sdk::fail::refused::R_CONFIG;
 use busbar_plugin_sdk::fail::{fact, Fail};
 use busbar_plugin_sdk::host::{Host, HostExt};
@@ -136,10 +136,8 @@ pub fn counts(id: &str) -> Counts {
 
 /// A JSON non-negative integer, typed or kept as its lexeme.
 pub fn number(v: &Value) -> Option<u64> {
-    v.as_u64().or_else(|| {
-        v.as_raw_number()
-            .and_then(|n| n.as_str().parse::<u64>().ok())
-    })
+    v.as_u64()
+        .or_else(|| v.as_number().and_then(|n| n.as_str().parse::<u64>().ok()))
 }
 
 /// A planned REFUSED or FAILED answer.

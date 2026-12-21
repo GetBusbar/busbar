@@ -19,7 +19,7 @@
 
 use crate::e2e_support;
 
-use busbar_contract::json::{self, json, JsonValueTrait};
+use busbar_contract::json::{self, json};
 use e2e_support::{chat_answer, llm, post_json, Scripted, BODY_CAP};
 
 /// The registry keys of the planes the default binary links that mount a path of their own (the

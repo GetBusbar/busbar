@@ -18,7 +18,7 @@ use crate::e2e_support;
 
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{self, JsonValueTrait as _, Value};
+use busbar_contract::json::{self, Value};
 use e2e_support::{chat_answer, post_json, send, Deployment, Node, Scripted, WAIT};
 
 /// The priced model: the lane the card names.

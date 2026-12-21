@@ -4,8 +4,7 @@
 // shared by several test binaries; each uses a subset
 #![allow(dead_code)]
 
-use busbar_contract::json::JsonContainerTrait as _;
-use busbar_contract::json::{self, JsonValueTrait};
+use busbar_contract::json;
 use std::path::{Path, PathBuf};
 
 const PLANE_PREFIX: &str = "busbar-plane-";

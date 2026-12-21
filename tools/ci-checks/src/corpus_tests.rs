@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait, Value};
+use busbar_contract::json::{self, Value};
 
 use crate::repo_root;
 

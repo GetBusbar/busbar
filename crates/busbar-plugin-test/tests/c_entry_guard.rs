@@ -16,7 +16,7 @@
 fn grow_to_16_mib_and_the_arena_is_zero_when_the_open_step_returns() {
     use std::sync::Arc;
 
-    use busbar_contract::json::{self as facade, JsonValueTrait};
+    use busbar_contract::json as facade;
     use busbar_plugin_loader::host_fns::HOST;
     use busbar_plugin_loader::instance::Ceilings;
     use busbar_plugin_test::suites::harness::no_refs;
@@ -121,7 +121,7 @@ fn own_process(name: &str, arm: impl FnOnce()) {
 }
 
 fn describe_open_and_close_arm() {
-    use busbar_contract::json::{self as facade, JsonValueTrait};
+    use busbar_contract::json as facade;
     use busbar_plugin_sdk::host::level;
     use busbar_plugin_sdk::types::KindCode;
     use busbar_plugin_test::fake_needs::FakeNeeds;

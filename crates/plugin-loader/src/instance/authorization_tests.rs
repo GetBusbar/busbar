@@ -21,22 +21,22 @@ use crate::instance::{Ceilings, ImagesBuilder, InstanceSpec, OpenError, OpenPurp
 const SCHEMA: &str = r#"{"type":"object","properties":{"state":{},"settle":{},"authorization_endpoint":{},"url":{}}}"#;
 
 fn settle(config: &[u8]) -> Option<String> {
-    use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+    use busbar_contract::json;
     let doc = json::parse_value(config).ok()?;
     let key = "settle";
     doc.as_object()
-        .and_then(|map| map.get(&key))
+        .and_then(|map| map.get(key))
         .and_then(|text| text.as_str().map(str::to_owned))
 }
 
 fn stated(config: &[u8]) -> Vec<String> {
-    use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+    use busbar_contract::json;
     let Ok(doc) = json::parse_value(config) else {
         return Vec::new();
     };
     let key = "state";
     doc.as_object()
-        .and_then(|map| map.get(&key))
+        .and_then(|map| map.get(key))
         .and_then(|list| list.as_array())
         .map(|items| {
             items

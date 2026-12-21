@@ -7,7 +7,6 @@
 //! answers a fixed text body for either scope, so the engine's route mounting, recorder grant, one-instance rule and
 //! route-table lifecycle are proved without naming any product sink. It has no push stream and no state.
 
-use busbar_contract::json::JsonValueTrait as _;
 use busbar_plugin_sdk::export::{tag, M_RENDER, SCOPE_HOOKS, SCOPE_METRICS, STREAM_METRICS};
 use busbar_plugin_sdk::fail::refused::R_CONFIG;
 use busbar_plugin_sdk::fail::Fail;

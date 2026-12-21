@@ -19,7 +19,7 @@ use crate::e2e_support;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use busbar_contract::json::{self, JsonValueTrait as _};
+use busbar_contract::json;
 use e2e_support::{bearer, send, Deployment, Node, Reply, ADMIN_TOKEN};
 
 /// The remedy every refusal states.

@@ -34,7 +34,7 @@ use std::net::TcpStream;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::Value;
 use common::chat_spend::{Gateway, ADMIN_TOKEN};
 use e2e_support::{bearer, chat_answer, send, Reply, Scripted, CHAT, WAIT};
 

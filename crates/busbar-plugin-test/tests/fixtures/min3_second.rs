@@ -35,7 +35,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::ThreadId;
 
-use busbar_contract::json::{self as facade, JsonValueTrait};
+use busbar_contract::json as facade;
 use busbar_plugin_loader::admit::admit_header;
 use busbar_plugin_loader::host_fns::HOST;
 use busbar_plugin_loader::instance::{Ceilings, InstanceSpec, Registry};

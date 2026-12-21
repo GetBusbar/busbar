@@ -460,10 +460,7 @@ fn billed(admin: u16, id: &str, requests: u64) {
         status == 200
             && busbar_contract::json::parse_value(usage.as_bytes())
                 .ok()
-                .and_then(|usage| {
-                    use busbar_contract::json::JsonValueTrait as _;
-                    usage["requests"].as_u64()
-                })
+                .and_then(|usage| usage["requests"].as_u64())
                 .is_some_and(|filed| filed >= requests)
     });
     assert!(ok, "the key {id} was never billed {requests} request(s)");

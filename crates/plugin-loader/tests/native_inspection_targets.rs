@@ -6,8 +6,6 @@
 
 use std::path::PathBuf;
 
-use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
-
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::visit::Visit;

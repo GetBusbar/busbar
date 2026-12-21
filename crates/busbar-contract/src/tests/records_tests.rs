@@ -4,7 +4,6 @@
 //! Tests for `crates/busbar-contract/src/records.rs` — the money-path durable record shapes.
 
 use super::*;
-use crate::json::JsonValueTrait as _;
 use crate::test_units::{
     RESERVED_UNITS, UNIT_CACHE_READ, UNIT_CACHE_WRITE, UNIT_INPUT, UNIT_OUTPUT,
 };

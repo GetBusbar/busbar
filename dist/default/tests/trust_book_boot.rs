@@ -21,7 +21,7 @@ use crate::e2e_support;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use busbar_contract::crypto::ed25519::SigningKey;
-use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, Value};
 use e2e_support::{bearer, send, Deployment, Node, Reply, Scripted};
 
 /// The registered agent pinned to the operator's root.

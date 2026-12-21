@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Resolve an external consumer: workspace feature unification must not hide a loader/YAML edge.
-use busbar_plugin_sdk::json::{self as json, JsonContainerTrait, JsonValueTrait};
+use busbar_plugin_sdk::json;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -61,15 +61,6 @@ fn consumer_graph(host: bool, all_features: bool) {
         .split('"')
         .next()
         .unwrap();
-    let workspace = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
-    let patches = workspace
-        .split("\n[patch.crates-io]\n")
-        .nth(1)
-        .unwrap()
-        .lines()
-        .filter(|line| line.starts_with("sonic-rs ="))
-        .collect::<Vec<_>>()
-        .join("\n");
     // This fixture checks topology with the same selected backend source tree. The separate
     // backend_pin test and published-consumer lock prove the immutable source recipe.
     let host_dependency = if host {
@@ -79,7 +70,7 @@ fn consumer_graph(host: bool, all_features: bool) {
         String::new()
     };
     let manifest = format!(
-        "[package]\nname = \"artifact-graph-witness\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n\n[dependencies]\nbusbar-artifact-verifier = {{ path = {}, default-features = false }}\n{host_dependency}\n\n[patch.{}]\nbusbar-crypto-backend = {{ path = {} }}\n\n[patch.crates-io]\n{patches}\n",
+        "[package]\nname = \"artifact-graph-witness\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n\n[dependencies]\nbusbar-artifact-verifier = {{ path = {}, default-features = false }}\n{host_dependency}\n\n[patch.{}]\nbusbar-crypto-backend = {{ path = {} }}\n",
         quoted(owner.to_str().unwrap()), quoted(url), quoted(root.join("crates/busbar-crypto-backend").to_str().unwrap())
     );
     let manifest_path = scratch.0.join("Cargo.toml");
@@ -140,7 +131,7 @@ fn consumer_graph(host: bool, all_features: bool) {
         "unsafe-libyaml",
         "serde_yaml",
         "serde_yaml_ng",
-        "serde_json",
+        "sonic-rs",
     ] {
         assert!(
             !packages
@@ -176,7 +167,9 @@ fn consumer_graph(host: bool, all_features: bool) {
                 let enabled = node["features"].as_array().unwrap();
                 for (feature, _) in declared["features"].as_object().unwrap().iter() {
                     assert!(
-                        enabled.iter().any(|value| value.as_str() == Some(feature)),
+                        enabled
+                            .iter()
+                            .any(|value| value.as_str() == Some(feature.as_str())),
                         "all-features consumer omitted verifier feature {feature}"
                     );
                 }

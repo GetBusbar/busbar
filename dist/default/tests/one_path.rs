@@ -44,7 +44,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, Value};
 use e2e_support::{
     bearer, chat_answer, realtime_entries, send, Reply, Scripted, ADMISSION_STATUSES,
     REALTIME_PROTOCOL,
@@ -751,7 +751,7 @@ fn ping_schema() -> Value {
 
 fn canonical(value: &Value) -> String {
     if let Some(map) = value.as_object() {
-        let mut members: Vec<(&str, &Value)> = map.iter().collect();
+        let mut members: Vec<(&str, &Value)> = map.iter().map(|(k, v)| (k.as_str(), v)).collect();
         members.sort_by(|a, b| a.0.cmp(b.0));
         let body: Vec<String> = members
             .into_iter()
@@ -1245,10 +1245,10 @@ fn admit_audit_same_row_every_plane() {
             let usage = &record["usage"];
             let shaped = usage.as_object().is_some_and(|m| {
                 m.len() == 2
-                    && m.get(&"classes")
+                    && m.get("classes")
                         .and_then(Value::as_object)
                         .is_some_and(|classes| classes.iter().all(|(_, count)| decimal(count)))
-                    && m.get(&"fee_count").is_some_and(Value::is_u64)
+                    && m.get("fee_count").is_some_and(Value::is_u64)
             });
             if !shaped {
                 failures.push(format!(

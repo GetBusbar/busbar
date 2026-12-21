@@ -7,7 +7,6 @@
 //! Explicit creation of a real durable namespace for subprocess protocol fixtures.
 //! A Memory Store cannot carry a cold CLI baseline into the later stdio process.
 
-use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::{self, JsonValueTrait};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};

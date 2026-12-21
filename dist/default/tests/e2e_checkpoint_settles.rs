@@ -33,8 +33,6 @@ use crate::e2e_support;
 
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::JsonValueTrait as _;
-
 use e2e_support::{
     bearer, chat_answer, closed_port, post_json, send, Deployment, Key, Node, Scripted,
     ADMIN_TOKEN, WAIT,

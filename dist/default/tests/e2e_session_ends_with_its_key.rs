@@ -31,7 +31,7 @@ use std::sync::{mpsc as std_mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use busbar_contract::json::{json, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, Value};
 use busbar_engine::tokens::Signer as DelegateKeyset;
 use e2e_support::{
     bearer, post_json, realtime, realtime_section, send, Deployment, Key, Node, CHAT, WAIT,

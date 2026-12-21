@@ -20,7 +20,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use busbar_contract::json::{self, JsonValueTrait as _};
+use busbar_contract::json;
 use busbar_contract::yaml::prelude::{Value, ValueExt as _};
 
 const USER: &str = "alice";

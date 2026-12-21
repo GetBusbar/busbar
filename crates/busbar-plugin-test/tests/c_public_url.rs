@@ -24,7 +24,7 @@ const OPERATOR: &[u8] = br#"{"label":"kept","endpoint":{"other":1}}"#;
 
 /// The checks both fixtures share: the configuration as text, parsed, and the operator's own nodes kept.
 fn operator_config(config: &ChainBytes) -> Result<(String, busbar_contract::json::Value), Fail> {
-    use busbar_contract::json::{self, JsonValueTrait};
+    use busbar_contract::json;
     let text = String::from_utf8(config.to_vec()).map_err(|_| Fail::refused(refused::R_CONFIG))?;
     let value = json::parse_value(text.as_bytes()).map_err(|_| Fail::refused(refused::R_CONFIG))?;
     let kept = value.get("label").and_then(|n| n.as_str()) == Some("kept")
@@ -123,7 +123,7 @@ mod declared {
     plane_fixture!(
         "fixture-public-url-declared",
         |config| {
-            use busbar_contract::json::{self, JsonValueTrait};
+            use busbar_contract::json;
             let (text, value) = operator_config(&config)?;
             let at = json::pointer(&value, "/endpoint/base").and_then(|n| n.as_str());
             if at != Some(URL) {
@@ -152,7 +152,7 @@ mod undeclared {
     plane_fixture!(
         "fixture-public-url-undeclared",
         |config| {
-            use busbar_contract::json::{self, JsonContainerTrait};
+            use busbar_contract::json;
             let (text, value) = operator_config(&config)?;
             // Exactly the operator's two nodes, and exactly the one node under `endpoint`.
             let top = value.as_object().map(|o| o.len());
@@ -209,7 +209,7 @@ fn public_url_at_its_declared_path_only() {
 /// "other"` settles another URL on the same host at that position instead.
 mod echo {
     use super::*;
-    use busbar_contract::json::{self, JsonValueTrait};
+    use busbar_contract::json;
     use busbar_plugin_sdk::plane::{PlaneReq, Target};
     use busbar_plugin_sdk::plugin::Describe;
     use busbar_plugin_sdk::records::{settled, Writer};

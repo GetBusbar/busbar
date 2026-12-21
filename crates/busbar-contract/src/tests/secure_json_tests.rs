@@ -58,11 +58,11 @@ fn the_tree_refuses_what_the_facade_refuses() {
 
 #[test]
 fn a_key_that_spells_the_number_token_is_an_object_member() {
-    let t = tree(r#"{"$sonic_rs::private::JsonNumber":"7"}"#);
+    let t = tree(r#"{"$serde_json::private::Number":"7"}"#);
     assert_eq!(t.view().kind(), Kind::Object);
     assert_eq!(
         t.view()
-            .get("$sonic_rs::private::JsonNumber")
+            .get("$serde_json::private::Number")
             .and_then(View::as_text)
             .map(SecretText::expose),
         Some("7")

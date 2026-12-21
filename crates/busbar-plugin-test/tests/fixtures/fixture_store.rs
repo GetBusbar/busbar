@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{self as facade, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{self as facade, Value};
 use busbar_plugin_sdk::fail::{failed, refused, Fail};
 use busbar_plugin_sdk::host::{Digest, Hash, Host, HostExt};
 use busbar_plugin_sdk::kinds::store::plumbing::{
@@ -107,10 +107,8 @@ fn io(_: std::io::Error) -> Fail {
 
 /// A JSON non-negative integer, typed or kept as its lexeme.
 fn number(v: &Value) -> Option<u64> {
-    v.as_u64().or_else(|| {
-        v.as_raw_number()
-            .and_then(|n| n.as_str().parse::<u64>().ok())
-    })
+    v.as_u64()
+        .or_else(|| v.as_number().and_then(|n| n.as_str().parse::<u64>().ok()))
 }
 
 /// Reads the settings bag; anything but the documented object is refused R_CONFIG.

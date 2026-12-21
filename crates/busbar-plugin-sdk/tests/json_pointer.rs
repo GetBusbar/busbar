@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use busbar_plugin_sdk::json::{JsonValueTrait, json, pointer, pointer_mut};
+use busbar_plugin_sdk::json::{json, pointer, pointer_mut};
 
 #[test]
 fn pointer_decodes_each_escape_once() {

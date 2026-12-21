@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use busbar_contract::json::{self, json, JsonContainerTrait as _, JsonValueTrait, Value};
+use busbar_contract::json::{self, json, Value};
 
 const PROTOCOL: &str = "2026-07-28";
 const DOOR: &str = "/mcp";
@@ -48,7 +48,7 @@ fn published(tool: &str) -> String {
 
 fn canonical(value: &Value) -> String {
     if let Some(map) = value.as_object() {
-        let mut members: Vec<(&str, &Value)> = map.iter().collect();
+        let mut members: Vec<(&str, &Value)> = map.iter().map(|(k, v)| (k.as_str(), v)).collect();
         members.sort_by(|a, b| a.0.cmp(b.0));
         let body: Vec<String> = members
             .into_iter()

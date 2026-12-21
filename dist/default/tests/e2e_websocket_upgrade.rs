@@ -21,7 +21,7 @@ use crate::e2e_support;
 use std::sync::Arc;
 use std::time::Duration;
 
-use busbar_contract::json::{json, JsonValueTrait as _};
+use busbar_contract::json::json;
 use e2e_support::{
     bearer, chat_answer, delivery, post_json, realtime, realtime_section, Deployment, Key, Node,
     Scripted, CHAT, WAIT, WS_TRANSPORT_IMAGE,

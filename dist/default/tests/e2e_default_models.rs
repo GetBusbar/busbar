@@ -28,7 +28,7 @@ use crate::e2e_support;
 
 use std::time::Instant;
 
-use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, Value};
 use e2e_support::{post_json, Deployment, Node, Scripted, WAIT};
 
 /// The moderation model, and the pool over it the default names.

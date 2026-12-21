@@ -37,7 +37,7 @@
 use crate::common;
 use crate::e2e_support;
 
-use busbar_contract::json::{json, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, Value};
 use busbar_plugin_loader::sign::{seal_test_artifact, Manifest, FIRST_PARTY_PUBLISHER};
 use common::plugins;
 use common::upstream::{Answer, Responder};
@@ -650,7 +650,6 @@ fn drop_in(dir: &Path, name: &str, archive: &[u8]) {
 /// The `plugins:` block over `dir/plugins`: on, every archive pinned by its exact SHA-256 (so no
 /// pin is what refuses an archive here), and the `min_versions` floors given.
 fn plugins_block(dir: &Path, floors: &[(&str, &str)]) -> String {
-    use busbar_contract::json::JsonValueMutTrait as _;
     let mut doc = plugins::trusted_config_document(&dir.join("plugins"));
     let min_versions: std::collections::BTreeMap<&str, &str> = floors.iter().copied().collect();
     doc.as_object_mut()

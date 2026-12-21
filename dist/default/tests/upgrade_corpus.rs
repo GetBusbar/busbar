@@ -20,7 +20,7 @@ mod corpus {
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
-    use busbar_contract::json::{self, JsonValueTrait as _};
+    use busbar_contract::json;
     use busbar_contract::yaml::{self, Value, ValueExt as _};
 
     use super::common;

@@ -121,6 +121,6 @@ impl Serialize for BadDisplay {
 #[test]
 fn formatting_only_failure_is_an_error_instead_of_a_panic() {
     let error = json::to_writer(std::io::sink(), &BadDisplay).expect_err("formatting failure");
-    assert_eq!(error.classify(), json::Category::TypeUnmatched);
+    assert_eq!(error.classify(), json::Category::Data);
     assert_eq!(error.to_string(), "error while formatting JSON value");
 }

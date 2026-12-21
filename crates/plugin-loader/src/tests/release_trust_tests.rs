@@ -4,7 +4,7 @@
 use super::*;
 use crate::sign::{parse_release_keys, sha256_hex, FirstPartyKey};
 use busbar_contract::crypto::ecdsa_p256;
-use busbar_contract::json::{self, JsonValueMutTrait};
+use busbar_contract::json;
 
 pub(crate) enum TestSigner {
     P256(ecdsa_p256::KeyPair),
@@ -756,7 +756,7 @@ fn canonical_json_bytes_are_pinned_before_the_crate_swap() {
 fn canonical_json_refuses_keys_whose_byte_order_differs_from_python() {
     for key in ["a b", "a!", "a\"", " ", "!"] {
         let mut map = json::Map::new();
-        map.insert(key, json::json!(1));
+        map.insert(key.to_owned(), json::json!(1));
         let err = wire::canonical(&json::Value::from(map))
             .expect_err("a key outside the canonical key set is refused");
         assert!(err.contains("key"), "{key:?}: {err}");

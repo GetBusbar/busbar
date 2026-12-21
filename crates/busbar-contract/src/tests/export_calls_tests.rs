@@ -25,7 +25,6 @@ fn recorder_requirements_refuse_unknown_and_missing_fields() {
 #[test]
 fn a_marked_public_setting_states_the_recorder_field() {
     use crate::export_calls::{recorder_marks, RecorderRequirements, RECORDER_SETTING};
-    use crate::json::JsonContainerTrait as _;
     let schema = crate::json::json!({"properties": {
         "buffer_seconds": {"type": "integer", "x-busbar-public": true, RECORDER_SETTING: "retention_seconds"},
         "key_gauge_limit": {"type": "integer", "x-busbar-public": true, RECORDER_SETTING: "key_gauge_limit"},

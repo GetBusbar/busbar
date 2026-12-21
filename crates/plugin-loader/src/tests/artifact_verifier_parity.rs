@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use busbar_artifact_verifier as isolated;
-use busbar_contract::json::{self, JsonValueTrait};
+use busbar_contract::json;
 use isolated::verification::{Operation, Phase, Unavailable, VerificationError, Verifier};
 use std::cell::Cell;
 

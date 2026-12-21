@@ -5,7 +5,7 @@
 //! armv8.0 baseline (the one the arm64 image packages) and a separate `-armv8.1` row on `+lse`; the
 //! `-armv8.0` row of the old default-is-lse layout is gone.
 
-use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
+use busbar_contract::json;
 
 use crate::repo_root;
 

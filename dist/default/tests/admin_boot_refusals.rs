@@ -32,7 +32,6 @@ mod boot;
 #[path = "common/llm_card.rs"]
 mod llm_card;
 
-use busbar_contract::json::JsonValueTrait as _;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};

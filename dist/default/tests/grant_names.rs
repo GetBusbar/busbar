@@ -21,7 +21,7 @@
 
 use crate::e2e_support;
 
-use busbar_contract::json::{json, JsonContainerTrait as _, Value};
+use busbar_contract::json::{json, Value};
 use e2e_support::{Deployment, Node, Reply};
 
 /// The root term of every plane this distribution links: its one grant is `allowed_<term>`.

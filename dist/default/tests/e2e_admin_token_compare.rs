@@ -24,7 +24,6 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-use busbar_contract::json::JsonValueTrait as _;
 use e2e_support::{bearer, Deployment, Node, Reply, ADMIN_TOKEN};
 
 /// `GET /api/v1/admin/whoami` with this bearer on its own connection; `None` when the node closed

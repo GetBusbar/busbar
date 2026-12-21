@@ -73,7 +73,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, Value};
 use e2e_support::{
     chat_answer, post_json, Deployment, Node, Scripted, WAIT, WEBREQUEST_HOOK_IMAGE,
 };
@@ -223,7 +223,7 @@ fn mint(node: &Node, name: &str, pools: &[&str]) -> e2e_support::Key {
 mod verifier {
     use std::collections::BTreeMap;
 
-    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _, Value};
+    use busbar_contract::json::Value;
 
     /// The link line's recipe name (`docs/audit-link-v1.md`).
     pub const LINK_V1: &str = "busbar.audit.link.v1";

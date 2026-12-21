@@ -31,7 +31,7 @@ use crate::realtime_calls;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, Value};
 use e2e_support::{wait_until, Caller, Deployment, Node, WAIT};
 use realtime_calls::{
     call, calls_deployment, connect, mint_ticket_as, mint_ticket_for, mint_ticket_with, Provider,

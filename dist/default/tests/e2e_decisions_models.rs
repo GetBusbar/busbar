@@ -19,7 +19,7 @@
 use crate::common;
 use crate::e2e_support;
 
-use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, JsonValueTrait as _, Value};
 use e2e_support::{bearer, chat_answer, send, Deployment, Node, Reply, Scripted};
 
 /// The LLM pool and the model it routes.

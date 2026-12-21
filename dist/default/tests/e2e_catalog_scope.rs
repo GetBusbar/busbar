@@ -23,7 +23,7 @@
 use crate::common;
 use crate::e2e_support;
 
-use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, Value};
 use e2e_support::{bearer, chat_answer, post_json, send, Deployment, Key, Node, Reply, Scripted};
 
 /// The pool the scoped key is granted and the model only it routes.

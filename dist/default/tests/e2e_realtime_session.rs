@@ -18,7 +18,7 @@ use crate::e2e_support;
 
 use std::time::Duration;
 
-use busbar_contract::json::{self, json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{self, json, Value};
 use e2e_support::{
     bearer, realtime, realtime_section, Deployment, Key, Node, WAIT, WS_TRANSPORT_IMAGE,
 };

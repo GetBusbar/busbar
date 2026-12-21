@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use busbar_contract::json::{self, JsonValueTrait};
+use busbar_contract::json;
 use busbar_contract::yaml;
 use serde::de::{self, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -80,21 +80,21 @@ struct Settings {
     settings: json::Map,
 }
 
-/// A YAML key spelled like sonic's number token is an ordinary key: its value stays the string.
+/// A YAML key spelled like `serde_json`'s number token is an ordinary key: its value stays the string.
 #[test]
 fn yaml_settings_map_keeps_token_spelled_key() {
     let parsed: Settings =
-        yaml::from_str("settings:\n  '$sonic_rs::private::JsonNumber': 'abc'\n  n: 27\n")
+        yaml::from_str("settings:\n  '$serde_json::private::Number': 'abc'\n  n: 27\n")
             .expect("settings map from YAML");
     assert_eq!(
         parsed
             .settings
-            .get(&"$sonic_rs::private::JsonNumber")
+            .get("$serde_json::private::Number")
             .and_then(|value| value.as_str()),
         Some("abc")
     );
     assert_eq!(
-        parsed.settings.get(&"n").and_then(|value| value.as_u64()),
+        parsed.settings.get("n").and_then(|value| value.as_u64()),
         Some(27)
     );
 }
@@ -227,7 +227,7 @@ fn serde_diagnostics_share_an_input_free_reason() {
         <json::Error as serde::de::Error>::custom("test decoder detail"),
         <json::Error as serde::ser::Error>::custom("test encoder detail"),
     ] {
-        assert_eq!(error.classify(), json::Category::TypeUnmatched);
+        assert_eq!(error.classify(), json::Category::Data);
         assert_eq!(
             error.message(),
             "JSON value does not match the expected type"
@@ -470,7 +470,7 @@ fn built_objects_write_in_key_order() {
     for key in [
         "zulu", "mike", "alpha", "yankee", "bravo", "xray", "charlie",
     ] {
-        map.insert(key, json::Value::from(key));
+        map.insert(key.to_owned(), json::Value::from(key));
     }
     assert_eq!(
         json::to_string(&json::Value::from(map)).expect("written"),

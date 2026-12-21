@@ -15,7 +15,7 @@
 
 use std::time::Duration;
 
-use busbar_contract::json::{self as facade, JsonValueTrait, Value};
+use busbar_contract::json::{self as facade, Value};
 use busbar_plugin_sdk::fail::refused::R_CONFIG;
 use busbar_plugin_sdk::fail::Fail;
 use busbar_plugin_sdk::host::Host;

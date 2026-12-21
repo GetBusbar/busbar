@@ -3,7 +3,6 @@
 
 use super::*;
 use busbar_contract::json;
-use busbar_contract::json::JsonValueMutTrait as _;
 
 fn test_key(seed: u8) -> SigningKey {
     SigningKey::from_bytes(&[seed; 32])
@@ -770,7 +769,7 @@ fn unknown_manifest_field_fails_parse() {
     let mut v = json::to_value(&m).unwrap();
     v.as_object_mut()
         .unwrap()
-        .insert("surprise", json::json!(true));
+        .insert("surprise".to_owned(), json::json!(true));
     assert!(json::from_value::<Manifest>(&v).is_err());
 }
 

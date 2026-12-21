@@ -22,7 +22,6 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use busbar_contract::json::JsonValueTrait as _;
 use busbar_contract::yaml::prelude::{MappingExt as _, Value, ValueExt as _};
 
 /// The card's per-token prices, in micro-units.

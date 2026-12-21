@@ -4,7 +4,7 @@
 //! The billed-count read. The cases are a plane's (`codec/tests/usage_count_tests.rs`), moved
 
 use super::read_count_u64;
-use crate::json::{JsonValueTrait as _, json};
+use crate::json::json;
 
 #[test]
 fn a_float_spelled_integer_is_the_integer() {

@@ -9,7 +9,6 @@ use crate::common;
 use std::path::PathBuf;
 
 use base64::Engine as _;
-use busbar_contract::json::JsonValueTrait as _;
 use common::chat_spend::{self, http, Gateway};
 
 const REQUEST: &str = r#"{"scopes":{"entry":["read"]},"ttl_secs":300}"#;

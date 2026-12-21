@@ -16,7 +16,7 @@ use busbar_plugin_test::FakeNeeds;
 
 mod paths_fixture {
     use super::*;
-    use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
+    use busbar_contract::json;
     use busbar_plugin_sdk::plugin::Describe;
 
     /// Opens only when the node at `ca_cert_pem` is a trust handle (`{"$trust": n}`) and the node at `url` is the
@@ -30,7 +30,7 @@ mod paths_fixture {
             let trust = value
                 .get("ca_cert_pem")
                 .and_then(|n| n.as_object())
-                .is_some_and(|n| n.get(&"$trust").is_some());
+                .is_some_and(|n| n.get("$trust").is_some());
             if !trust {
                 return Err(Fail::refused_because(
                     refused::R_CONFIG,
@@ -67,7 +67,7 @@ mod paths_fixture {
 
 mod plane_fixture {
     use super::*;
-    use busbar_contract::json::{self, JsonValueMutTrait, JsonValueTrait};
+    use busbar_contract::json;
     use busbar_plugin_sdk::plane::{PlaneReq, Target};
     use busbar_plugin_sdk::plugin::Describe;
     use busbar_plugin_sdk::types::Bytes;
@@ -101,8 +101,8 @@ mod plane_fixture {
             let map = echo
                 .as_object_mut()
                 .ok_or_else(|| Fail::refused(refused::R_CONFIG))?;
-            map.insert("seen", names);
-            map.insert("seen_exchanges", exchanges);
+            map.insert("seen".to_owned(), names);
+            map.insert("seen_exchanges".to_owned(), exchanges);
             Ok(Self(
                 json::to_vec(&echo).map_err(|_| Fail::refused(refused::R_CONFIG))?,
             ))

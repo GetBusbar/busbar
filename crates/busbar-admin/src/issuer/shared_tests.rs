@@ -414,7 +414,6 @@ fn sealed_oauth_store_hashes_keys_and_encrypts_all_cells() {
             .expect("bucket opens with exact schema + cell id AAD");
         let bucket_json: busbar_plugin_sdk::json::Value =
             busbar_plugin_sdk::json::parse_value(plain.as_slice()).expect("bucket json");
-        use busbar_plugin_sdk::json::JsonValueTrait as _;
         let body_obj = bucket_json.get("b").expect("cell body");
         let tokens_map = body_obj.get("tokens").expect("tokens map");
         let refresh_map = body_obj.get("refresh").expect("refresh map");
@@ -1146,7 +1145,7 @@ fn a_bound_bearer_is_refused_and_every_other_head_goes_on_untouched() {
 fn durable_groups_and_generation_survive_restart() {
     use std::sync::Arc;
 
-    use busbar_plugin_sdk::json::{self, JsonValueTrait as _};
+    use busbar_plugin_sdk::json;
 
     let (store, _held) = fixture::store("h3-h4-groups-gen-restart");
     let settled = busbar_config::load::read(concat!(

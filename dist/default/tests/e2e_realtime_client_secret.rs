@@ -23,7 +23,7 @@
 
 use crate::e2e_support;
 
-use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, Value};
 use e2e_support::{
     bearer, post_json, realtime_mint_answer, send, streams_section, Deployment, Node, Reply,
     Scripted, PROVIDER_SECRET, REALTIME_PROTOCOL,

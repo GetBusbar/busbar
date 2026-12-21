@@ -18,7 +18,7 @@
 
 use crate::e2e_support;
 
-use busbar_contract::json::{json, JsonValueTrait as _};
+use busbar_contract::json::json;
 use e2e_support::{Deployment, Node, Reply};
 
 /// The node never panicked: an admin write that cannot be published is refused, not a crash.

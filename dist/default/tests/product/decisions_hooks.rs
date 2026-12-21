@@ -23,7 +23,7 @@ mod decisions_hooks {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+    use busbar_contract::json::{json, Value};
 
     use crate::common;
     use crate::e2e_support::{post_json, Deployment, Node, Reply, WEBREQUEST_HOOK_IMAGE};

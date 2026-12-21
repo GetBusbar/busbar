@@ -4,7 +4,7 @@
 //! OpenAPI schema checks for `KeyView` and `HookView`.
 
 use busbar_engine::Keys;
-use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_plugin_sdk::json::{self, Value};
 use busbar_plugin_sdk::yaml;
 
 use crate::control::hook_item_json;

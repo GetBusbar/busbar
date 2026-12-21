@@ -40,15 +40,15 @@ fn the_helpers_dependencies_stay_behind_their_features() {
             .unwrap_or_else(|| panic!("feature {name}"))
     };
     assert_eq!(feature("default"), "default = []");
-    for dep in ["hyper", "sonic-rs", "serde"] {
+    for dep in ["hyper", "serde_json", "serde"] {
         assert!(
             !feature("host").contains(&format!("dep:{dep}")),
             "{dep} is not in host"
         );
     }
     assert!(feature("memio").contains("dep:hyper"));
-    assert!(feature("json").contains("dep:sonic-rs"));
-    for dep in ["hyper", "sonic-rs", "serde"] {
+    assert!(feature("json").contains("dep:serde_json"));
+    for dep in ["hyper", "serde_json", "serde"] {
         let line = section("dependencies")
             .into_iter()
             .find(|l| l.starts_with(&format!("{dep} =")))

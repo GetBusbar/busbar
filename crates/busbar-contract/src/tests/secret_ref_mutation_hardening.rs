@@ -3,7 +3,6 @@
 
 //! Mutation-hardening additions for `busbar_contract::secret_ref` (the former `busbar-secret-ref`
 
-use crate::json::JsonContainerTrait as _;
 use crate::kinds::SecretRef;
 
 /// Source settings may contain credentials even when they look like descriptors.
