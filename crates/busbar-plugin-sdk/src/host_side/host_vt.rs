@@ -244,10 +244,45 @@ fn now_ns() -> u64 {
         })
 }
 
+static MONO_EPOCH: OnceLock<Instant> = OnceLock::new();
+
+std::thread_local! {
+    static WORKER_MONO_NS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+/// Process-wide monotonic anchor backing [`vt::mono`] and `WAKE_AT`.
+#[inline]
+pub fn mono_epoch() -> Instant {
+    *MONO_EPOCH.get_or_init(Instant::now)
+}
+
 /// Monotonic nanoseconds since the process's first reading: the one clock WAKE_AT is stated in.
+#[inline]
 pub(crate) fn mono_ns() -> u64 {
-    static EPOCH: OnceLock<Instant> = OnceLock::new();
-    u64::try_from(EPOCH.get_or_init(Instant::now).elapsed().as_nanos()).unwrap_or(u64::MAX)
+    u64::try_from(mono_epoch().elapsed().as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// Refreshes this worker thread's cached monotonic timestamp from `Instant::now()`.
+#[inline]
+pub fn refresh_mono_ns() -> u64 {
+    let ns = mono_ns();
+    WORKER_MONO_NS.with(|c| c.set(ns));
+    ns
+}
+
+/// Updates this worker thread's cached monotonic timestamp from an already-read `Instant`.
+#[inline]
+pub fn set_mono_instant(now: Instant) -> u64 {
+    let ns =
+        u64::try_from(now.saturating_duration_since(mono_epoch()).as_nanos()).unwrap_or(u64::MAX);
+    WORKER_MONO_NS.with(|c| c.set(ns));
+    ns
+}
+
+/// Clears this worker thread's cached monotonic timestamp so subsequent calls read live time.
+#[inline]
+pub fn clear_mono_cache() {
+    WORKER_MONO_NS.with(|c| c.set(0));
 }
 
 // Published once via `OnceLock` so all 16 bytes are observed atomically (never torn across words).
@@ -322,11 +357,13 @@ pub mod vt {
         }
     }
 
+    #[inline]
     pub fn mono() -> u64 {
         if entry::deny_service() {
             0
         } else {
-            contain(0, mono_ns)
+            let cached = WORKER_MONO_NS.with(core::cell::Cell::get);
+            if cached != 0 { cached } else { mono_ns() }
         }
     }
 
@@ -1315,5 +1352,22 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn mono_cache_respects_pure_and_deny_service_guards() {
+        clear_mono_cache();
+        let live = refresh_mono_ns();
+        assert_eq!(vt::mono(), live);
+        {
+            let _pure = entry::Pure::enter();
+            assert_eq!(
+                vt::mono(),
+                0,
+                "cached mono_ns must still return 0 inside pure entry"
+            );
+        }
+        clear_mono_cache();
+        assert!(vt::mono() >= live);
     }
 }

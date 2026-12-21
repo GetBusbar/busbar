@@ -15,6 +15,7 @@ std::thread_local! {
     static PURE: Cell<bool> = const { Cell::new(false) };
     static PURE_VIOLATION: Cell<bool> = const { Cell::new(false) };
     static MIGRATION: RefCell<Option<Arc<StoreMigrationAdmission>>> = const { RefCell::new(None) };
+    static MIGRATION_ACTIVE: Cell<bool> = const { Cell::new(false) };
 }
 
 pub(crate) fn pure() -> bool {
@@ -88,31 +89,55 @@ impl Drop for Pure {
 #[must_use]
 pub struct MigrationScope {
     previous: Option<Arc<StoreMigrationAdmission>>,
+    restore: bool,
     _thread: core::marker::PhantomData<std::rc::Rc<()>>,
 }
 
 impl MigrationScope {
+    #[inline]
     pub fn deny() -> Self {
         Self::set(None)
     }
 
+    #[inline]
     pub(crate) fn set(admission: Option<Arc<StoreMigrationAdmission>>) -> Self {
+        if admission.is_none() && !MIGRATION_ACTIVE.with(Cell::get) {
+            return Self {
+                previous: None,
+                restore: false,
+                _thread: core::marker::PhantomData,
+            };
+        }
+        let active = admission.is_some();
+        let previous = MIGRATION.with(|scope| scope.replace(admission));
+        MIGRATION_ACTIVE.with(|flag| flag.set(active));
         Self {
-            previous: MIGRATION.with(|scope| scope.replace(admission)),
+            previous,
+            restore: true,
             _thread: core::marker::PhantomData,
         }
     }
 }
 
 impl Drop for MigrationScope {
+    #[inline]
     fn drop(&mut self) {
+        if !self.restore {
+            return;
+        }
         let previous = self.previous.take();
+        let active = previous.is_some();
         let _ = MIGRATION.try_with(|scope| scope.replace(previous));
+        let _ = MIGRATION_ACTIVE.try_with(|flag| flag.set(active));
     }
 }
 
 pub(crate) fn migration_admitted(count: u64) -> bool {
-    if deny_service() || crate::ffi::host::teardown_active() || owner().is_none() {
+    if deny_service()
+        || crate::ffi::host::teardown_active()
+        || owner().is_none()
+        || !MIGRATION_ACTIVE.try_with(Cell::get).unwrap_or(false)
+    {
         return false;
     }
     MIGRATION
@@ -239,6 +264,28 @@ mod migration_tests {
             assert!(pure.violated());
         }
         assert!(HOST.migrate_admit(9).is_ok());
+    }
+
+    #[test]
+    fn migration_scope_none_fast_path_preserves_nested_deny_and_unwind_restore() {
+        // When no outer permit is active, set(None) still denies migration without panicking.
+        {
+            let _owner = Owning::set(11);
+            let _none = MigrationScope::set(None);
+            assert!(HOST.migrate_admit(0).is_err());
+        }
+        // When an outer permit IS active, nested set(None) MUST deny and restore on unwind.
+        let permit = Arc::new(StoreMigrationAdmission::new(true));
+        let _owner = Owning::set(11);
+        let _outer = MigrationScope::set(Some(permit));
+        assert!(HOST.migrate_admit(1).is_ok());
+        let unwound = std::panic::catch_unwind(|| {
+            let _deny = MigrationScope::set(None);
+            assert!(HOST.migrate_admit(2).is_err());
+            panic!("nested deny unwind");
+        });
+        assert!(unwound.is_err());
+        assert!(HOST.migrate_admit(2).is_ok());
     }
 }
 
