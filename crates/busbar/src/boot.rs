@@ -874,7 +874,6 @@ fn prepare(
     if !settled.refusals.is_empty() {
         return Err(Refused::Config(settled.refusals));
     }
-    crate::self_test_passed();
     let mut images = crate::admit_all(built_in)?;
     said_at_start(&settled, &images);
     // An explicitly empty data chain names no verifier: refused at load, as rc1 refuses it.
@@ -1395,8 +1394,7 @@ fn boot(
     preopened: Option<Arc<busbar_engine::store::CoreStore>>,
 ) -> Result<u8, Refused> {
     crate::self_test_passed();
-    // Run boot preparation on a short-lived thread so its stack HWM, jemalloc tcache,
-    // buffer magazines, and boot-only locals are reclaimed before the main thread blocks in serve().
+    // Run boot preparation on a short-lived thread so boot-only stack/tcache memory reclaims before serve().
     let prepared: Result<Prepared, Refused> = std::thread::scope(|s| {
         let handle = std::thread::Builder::new()
             .name("busbar-boot".into())
