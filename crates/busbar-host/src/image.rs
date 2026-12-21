@@ -295,7 +295,7 @@ impl Image {
         let Ok(items) = self.describe_cached() else {
             return out;
         };
-        for rec in Records::new(&items).flatten() {
+        for rec in Records::new(items).flatten() {
             match (self.kind, rec.tag) {
                 (KindCode::Plane, pt::D_ROOT_TERM) => out.term = rec.text().ok().map(str::to_owned),
                 (KindCode::Plane, pt::D_PUBLIC_URL_PATH) => {
