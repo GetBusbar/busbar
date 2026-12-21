@@ -502,8 +502,6 @@ default-members = ["."]
 unsafe_code = "forbid"
 
 [workspace.dependencies]
-busbar-store-sqlite = { git = "https://github.com/GetBusbar/busbar-store-sqlite", rev = "0868d8c0ba6990af046c9a2faea49d989492ba8c" }
-busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postgres", rev = "c1a7b41abf76bfb34670f8cf44ae63dc7cb0882b" }
 # Published MIN-3 LLM implementation, linked through its PLUGIN header. 8ca02fb (line/all) states its root term
 # `pools`, its legacy classes (D_LEGACY_CLASS), adopted roots and its member and group paths (NEEDS 780).
 # d158580 (card/T33-S1) states the section it requires, `providers` (D_REQUIRES_SECTION).
