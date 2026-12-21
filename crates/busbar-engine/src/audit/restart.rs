@@ -1,18 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Restart sealing (rc1's SEALING-FIX §3.6: `restart.rs`, `restart_seal.rs`, `predecessor.rs`, `predecessor_seal.rs`,
-//! `boot_identity.rs` and `node_identity.rs`).
+//! Node registration, writer leases, and dead-predecessor journal sealing (`busbar.node.v1` in `busbar.boot`).
 //!
-//! Every process is a fresh node, so a crashed process's unstamped tail lies in a journal no later process writes.
-//! At its bind a process registers its node on this host (rc1's `busbar.node.v1` rows in the `busbar.boot` host
-//! records), with its writer's lease and the claim of its stable node identity; a claim a live incarnation holds
-//! refuses the boot. The notary then seals each predecessor: every node registered on this host that is dead (its
-//! lease expired, or it stopped) and has no seal row is fenced (the fence mark commits against the lease it read),
-//! its journal is walked back to its last valid stamp ([`walk`]), and one outcome is written once, by a
-//! compare-and-set that needs the seal row absent: clean (nothing to seal), an `after_restart` page over a crash
-//! leftover of this host, or a break notice, both signed by the deployment (Bootstrap) key. A node of another host,
-//! a live sibling, or anything on a host with no name is never sealed.
+//! Dead predecessors on this host are fenced against their observed lease, walked back to the last valid stamp,
+//! and CAS-sealed once as clean, `after_restart` page, or deployment-signed break notice. Foreign hosts and live
+//! siblings are never sealed.
 
 use std::sync::{Arc, Mutex};
 
@@ -26,20 +19,17 @@ use crate::store::{CoreStore, Outcome, Scope};
 
 const INSTANCE: &str = "busbar.boot";
 const SCHEMA: &str = "busbar.node.v1";
-/// A writer's lease lasts this long past its last renewal.
 pub(super) const LEASE_TTL_MS: u64 = 9_000;
-/// The shortest tail span the walk accepts, and how many pages one may span (`SPAN = max(100 × every, 1 s)`).
 const MIN_SPAN_MS: u64 = 1_000;
 const SPAN_PAGES: u64 = 100;
 const ED25519: &str = "ed25519";
-/// The stable identity's file in the node's data directory (`BUSBAR_DATA_DIR`), and its magic.
 const IDENTITY_FILE: &str = "node-identity";
 const IDENTITY_MAGIC: &[u8; 8] = b"BBNID001";
 const ASSIGNMENT_MAGIC: &[u8; 8] = b"BBNODE01";
 const FENCE_MAGIC: &[u8; 8] = b"BBFENCE1";
 const SEAL_MAGIC: &[u8; 8] = b"BBSEAL01";
 
-/// A node's assignment (rc1's `Assignment`, `BBNODE01 ‖ id ‖ writer epoch ‖ writer`, BE): which writer runs it.
+// `BBNODE01 ‖ id ‖ writer_epoch ‖ writer` (BE).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Assignment {
     pub(super) id: u64,
@@ -63,15 +53,13 @@ impl Assignment {
 
 impl_one! {
     fn be8(bytes: &[u8], at: usize) -> Option<u64> { Some(u64::from_be_bytes(bytes.get(at..at + 8)?.try_into().ok()?)) }
-    /// A lease row (rc1's `LeaseRow`, `holder ‖ expires_ms` BE): who holds it, until when.
+    // `holder ‖ expires_ms` (BE).
     pub(super) fn lease(holder: [u8; 16], expires_ms: u64) -> Vec<u8> { [holder.as_slice(), &expires_ms.to_be_bytes()].concat() }
     pub(super) fn lease_expiry(bytes: &[u8]) -> Option<u64> { (bytes.len() == 24).then(|| be8(bytes, 16)).flatten() }
-    /// A node's one seal row (rc1's `SealRow`): `BBSEAL01 ‖ sealer (BE) ‖ 0 ‖ through (BE)` when clean, `‖ 1 ‖` the
-    /// signed `audit.stamp.v1` body, or `‖ 2 ‖` the signed `audit.break.v1` body.
+    // `BBSEAL01 ‖ sealer (BE) ‖ tag (0=clean, 1=stamp, 2=break) ‖ payload`.
     pub(super) fn seal_row(sealer: u64, tag: u8, rest: &[u8]) -> Vec<u8> { [SEAL_MAGIC.as_slice(), &sealer.to_be_bytes(), &[tag], rest].concat() }
     fn checksummed(body: &[u8]) -> Vec<u8> { let check = busbar_crypto::sha256(body); [body, check.get(..8).unwrap_or_default()].concat() }
     pub(super) fn identity_bytes(id: [u8; 16]) -> Vec<u8> { checksummed(&[IDENTITY_MAGIC.as_slice(), &id].concat()) }
-    /// A row as read, copied out of its custody (node rows hold no secret).
     fn plain(row: Option<&Option<SecureVec>>) -> Option<Vec<u8>> { row.and_then(Option::as_ref).map(|row| row.as_slice().to_vec()) }
 }
 
@@ -90,8 +78,7 @@ pub(super) fn parse_fence(bytes: &[u8]) -> Option<(u64, Vec<u64>)> {
     sane.then_some((be8(bytes, 8)?, sealed))
 }
 
-/// The stable identity kept in a data directory's file (rc1's `node_identity`): `BBNID001 ‖ 16 random bytes ‖` the
-/// first 8 bytes of SHA-256 over both; read as `nid_` + hex. `None`: the bytes are not one.
+// `BBNID001 ‖ 16 random bytes ‖ sha256[..8]`, decoded as `nid_<hex>`.
 pub(super) fn parse_identity(bytes: &[u8]) -> Option<String> {
     let id: [u8; 16] = bytes.get(8..24)?.try_into().ok()?;
     let check = busbar_crypto::sha256(bytes.get(..24)?);
@@ -100,16 +87,13 @@ pub(super) fn parse_identity(bytes: &[u8]) -> Option<String> {
         .then(|| format!("nid_{}", super::body::hex(&id)))
 }
 
-/// A named identity's file (rc1's `named_bytes`): the magic, the id's length and text, then its check.
 const NAMED_MAGIC: &[u8; 8] = b"BBNID002";
 
-/// The operator's `node.id` as its kept file holds it.
 fn named_bytes(id: &str) -> Vec<u8> {
     let length = u8::try_from(id.len()).unwrap_or(u8::MAX);
     checksummed(&[NAMED_MAGIC.as_slice(), &[length], id.as_bytes()].concat())
 }
 
-/// A kept identity: a minted one (`nid_<32 hex>`) or a named one (the operator's `node.id`, judged again).
 fn parse_kept(bytes: &[u8]) -> Option<String> {
     if bytes.get(..8) != Some(NAMED_MAGIC.as_slice()) {
         return parse_identity(bytes);
@@ -124,7 +108,6 @@ fn parse_kept(bytes: &[u8]) -> Option<String> {
     .then(|| id.to_owned())
 }
 
-/// rc1's refusal of a kept identity that does not read (BUSBAR-1049).
 fn unreadable(path: &std::path::Path, why: &str) -> String {
     busbar_errors::Refusal::new(
         1049,
@@ -136,10 +119,7 @@ fn unreadable(path: &std::path::Path, why: &str) -> String {
     .to_string()
 }
 
-/// This node's stable identity, decided as rc1's `at_boot_as`: with a data directory (`BUSBAR_DATA_DIR`), the one kept
-/// there (written at the first boot: the operator's `node.id`, else a minted one), and a configured `node.id` other
-/// than the kept one refuses the boot (BUSBAR-1059); without one, the configured `node.id`, else one minted for this
-/// boot. A kept file that does not read refuses the boot, never replaced.
+// Resolves stable identity from `BUSBAR_DATA_DIR` (refusing corrupt files or conflicting `node.id`).
 fn stable_identity(configured: Option<&str>) -> Result<String, String> {
     let minted =
         || busbar_crypto::random::<16>().map_err(|_| "no entropy for the node identity".to_owned());
@@ -197,7 +177,6 @@ fn writer_key(epoch: u64, writer: [u8; 16]) -> Vec<u8> {
     )
 }
 
-/// This process's registration: its node, its writer's lease row as last written, and the lease's holder.
 #[derive(Debug)]
 pub(super) struct Registry {
     store: Arc<CoreStore>,
@@ -210,9 +189,7 @@ pub(super) struct Registry {
 }
 
 impl Registry {
-    /// Registers node `node` on `host` (rc1's `take_node`): its reservation, birth, host row, writer lease, and the
-    /// claim of this node's stable identity, in one commit. A claim held by an incarnation that can still write
-    /// refuses the boot (NODE_IDENTITY_FORKED).
+    // Atomically registers node, birth, host row, writer lease, and identity claim; refuses live duplicate claims.
     pub(super) async fn register(
         store: &Arc<CoreStore>,
         node: u64,
@@ -372,7 +349,6 @@ impl Registry {
         Ok(out)
     }
 
-    /// Fences and seals one predecessor (rc1's steps 1 to 4).
     async fn seal_one(&self, node: Assignment, deployment: &LocalSigner) -> Result<(), String> {
         let id = node.id.to_be_bytes();
         let (sealed_key, fence_key) = (
@@ -403,7 +379,7 @@ impl Registry {
             // A running sibling.
             return Ok(());
         }
-        // Step 1, the fence: the mark commits against the lease as read, so a sibling that renewed refuses it.
+        // Fence commits against the observed lease so a live sibling that renewed rejects it.
         let mark = match mark {
             Some(mark) => mark,
             None => {
@@ -421,7 +397,6 @@ impl Registry {
             }
         };
         let (expiry, mut listed) = parse_fence(&mark).ok_or("its fence mark does not read")?;
-        // Steps 2 and 3, the walk and the one outcome.
         let journal = Journal::open(Arc::clone(&self.store), node.id).await?;
         let frames = journal.frames().await?;
         let key_cx = deployment.public_key();
@@ -480,7 +455,7 @@ impl Registry {
                 return Err("AUDIT_RECIPE_UNSUPPORTED: its chain uses a recipe or algorithm this build cannot compute".to_owned())
             }
         };
-        // Step 4, write once: the seal row absent, the mark exactly as read, which gains this node.
+        // Write-once CAS: requires seal row absent and fence mark unchanged.
         if let Err(at) = listed.binary_search(&node.id) {
             listed.insert(at, node.id);
         }
@@ -500,7 +475,6 @@ impl Registry {
     }
 }
 
-/// Whether the incarnation `holder` can still write: no clean stop, and its writer lease unexpired at `now`.
 async fn live(
     store: &CoreStore,
     scope: &Scope,
@@ -522,7 +496,6 @@ async fn live(
             .is_some_and(|e| e > now))
 }
 
-/// Where a chain stops being vouched for (rc1's `BreakAt`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct BreakAt {
     pub(super) last_good: u64,
@@ -532,7 +505,6 @@ pub(super) struct BreakAt {
     pub(super) reason: &'static str,
 }
 
-/// A crash leftover the walk found (rc1's `WalkOutcome::Clean`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct CleanTail {
     pub(super) from: u64,
@@ -542,23 +514,15 @@ pub(super) struct CleanTail {
     pub(super) down_from_ms: u64,
 }
 
-/// What the walk found (rc1's `WalkOutcome`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Walked {
-    /// Every line is vouched for: nothing to sign (T, 0 for none).
     Nothing { through: u64 },
-    /// A crash leftover of this host after a live or after-restart page: sign one `after_restart` page.
     Clean(CleanTail),
-    /// The anchor is a page of another host: nothing is written.
     Foreign(String),
-    /// The chain is not vouched for after `last_good`.
     Break(BreakAt),
-    /// A recipe or algorithm this build cannot compute: nothing is written.
     Unsupported,
 }
 
-/// One chain line of the walked journal: its journal position, chain position, links, date and node, whether it
-/// recomputes, and, for a certificate line, the key it certifies and whether the deployment key signed it.
 struct Line {
     at: u64,
     seq: u64,
@@ -576,7 +540,6 @@ enum Item {
     Undecodable(u64),
 }
 
-/// A journaled line's header and the key a certificate line certifies; `Err`: a recipe this build cannot compute.
 fn item(frame: &Frame, bootstrap: &PublicKey) -> Result<Option<Item>, ()> {
     let at = frame.node_seq;
     let mut r = Reader::new(&frame.body);
@@ -686,7 +649,6 @@ pub(super) fn walk(frames: &[Frame], node: u64, host: &str, bootstrap: &PublicKe
     if failed || (stamped && anchor.is_none()) {
         return broken(m, first_after.at, "stamp");
     }
-    // Step 2: walk M+1…T in journal order; the first failing record is the break.
     let mut expected = m.saturating_add(1);
     for item in items.get(start..).unwrap_or_default() {
         let line = match item {
@@ -711,7 +673,6 @@ pub(super) fn walk(frames: &[Frame], node: u64, host: &str, bootstrap: &PublicKe
     if tail.seq <= m {
         return Walked::Nothing { through: tail.seq };
     }
-    // Step 3: the anchor is a genuine page of this node on this host, and the tail crash-sized.
     let Some((_, _, stamp)) = anchor else {
         return broken(m, first_after.at, "unanchored");
     };
@@ -736,9 +697,7 @@ pub(super) fn walk(frames: &[Frame], node: u64, host: &str, bootstrap: &PublicKe
     })
 }
 
-/// Whether the stamp at item `i` (journal position `at`) is signed as its kind requires: a `key_cert = 0` page by
-/// the deployment key; a certified live or final page by the key its certificate line (at `key_cert`, before it,
-/// signed by the deployment key) certifies, with no later certificate line, final or after-restart page between.
+// Verifies stamp signature under deployment key (`key_cert == 0`) or certified notary key with no intervening rotation/seal.
 fn genuine(
     items: &[Item],
     i: usize,

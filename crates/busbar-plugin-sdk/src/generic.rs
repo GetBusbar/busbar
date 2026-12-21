@@ -1,21 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The generic part of the ABI (rc.2 HANDSHAKE, owner ruling "a plugin is generic + kind"): the one loading
-//! conversation every plugin of every kind speaks identically, before any kind call.
-//!
-//! 1. **who**: the stamp (`stamp::Stamp`: name, kind, version, fingerprints) and the header's `former_names`.
-//! 2. **what**: the `describe` entry: D_METHODS, D_FACTS, D_SCHEMA, D_METRIC, D_ERRORS, D_FORMATS, the
-//!    settings positions (D_SECRET_PATH, D_TRUST_PATH, D_REF_PATH, D_ENDPOINT_PATH), then the kind's items.
-//! 3. **settings**: the `open` entry with `OPEN_DRY_RUN` (`check`, and `narrate` with `OPEN_NARRATE`): blob 0
-//!    is the whole bound settings subtree, which the plugin alone interprets.
-//! 4. **lifecycle**: start (`open`: INSTANCE, then CONFIG / CORE_CFG*), health (`health`: one HEALTH),
-//!    drain (`drain`: DrainHead, OK), stop (`close`).
-//! 5. then the kind's calls (the kind table).
-//!
-//! The records and header entries are declared in the core contract blocks (`records`, busbar-ffi `header`);
-//! this module holds the generic part's codec both sides use: core reads a HEALTH answer here, the plugin side
-//! writes it through `plugin::health`. Core-private and not ABI: opening the file, trust, policy.
+//! Generic ABI handshake and lifecycle codec shared by every plugin kind:
+//! `describe`, dry-run/narrate `open`, `health`, `drain`, `close`, and kind `START_FACTS` lookup.
 
 pub use crate::records::{
     DrainHead, HEALTH_DEGRADED, HEALTH_DOWN, HEALTH_OK, HEALTH_REASON_MAX, HealthRec,
@@ -23,17 +10,14 @@ pub use crate::records::{
 use crate::records::{RecErr, Records, tag};
 use crate::types::KindCode;
 
-/// A `health` answer as core reads it.
+/// Validated `health` answer (`HEALTH_OK`, `HEALTH_DEGRADED`, or `HEALTH_DOWN`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HealthAnswer<'a> {
-    /// HEALTH_OK, HEALTH_DEGRADED or HEALTH_DOWN.
     pub state: u32,
-    /// The plugin's fixed reason text (empty for HEALTH_OK by default).
     pub reason: &'a str,
 }
 
-/// Reads a `health` answer: exactly one record, HEALTH, whose HealthRec has a known state and `_r` 0 and whose
-/// tail is UTF-8 of at most HEALTH_REASON_MAX bytes. Anything else is the `RecErr` it breaks.
+/// Decodes a `health` answer: one `HEALTH` record with valid state, `_r == 0`, and UTF-8 reason <= `HEALTH_REASON_MAX`.
 pub fn decode_health(answer: &[u8]) -> Result<HealthAnswer<'_>, RecErr> {
     let mut recs = Records::new(answer);
     let rec = recs.next().ok_or(RecErr::Truncated)??;
@@ -57,10 +41,7 @@ pub fn decode_health(answer: &[u8]) -> Result<HealthAnswer<'_>, RecErr> {
     })
 }
 
-/// The kind records an `open` answer may carry after the generic INSTANCE, CONFIG and CORE_CFG* part: the kind's
-/// own START_FACTS, declared in its kind part (export: its AUDIT_HEAD run then a last CUSTODY; auth: its
-/// AUTHORIZATION_ENDPOINT; every other kind none). This is the one place the generic part reads them; it names no
-/// kind tag.
+/// Kind-specific `START_FACTS` tags allowed after generic `INSTANCE`/`CONFIG`/`CORE_CFG*` in an `open` answer.
 pub fn start_facts(kind: KindCode) -> &'static [u16] {
     match kind {
         KindCode::Export => crate::export::START_FACTS,

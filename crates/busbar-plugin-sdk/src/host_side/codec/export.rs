@@ -1,17 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The host's half of the export kind's records (see [`super`]; IF §8.8, round 33 §49).
-//!
-//! Wire notes the IF leaves to this file:
-//! - A `deliver` request is one generic `TEXT` record per line, in line order, the body exactly the line (no
-//!   newline), so a line's record index is the `i` of the stable per-line key `(delivery, i)`.
-//! - A `render` snapshot is one `M_FAMILY` record per family: `FamilyRec` then nested `M_NAME`, `M_HELP` and
-//!   `M_SAMPLE*`; each `M_SAMPLE` is `SampleRec` then nested `M_LABEL*` (pair shape).
-//! - Every grammar violation in an answer or a describe is a `RecErr` the adapter turns into FAULT `BadRecords`:
-//!   `Size` for a record that does not belong where it stands (or a value out of range), `Truncated` for a missing
-//!   required record, `Unknown` for a tag this position does not know. Generic `METRIC` records ride any answer
-//!   and are skipped here (`decode_metrics` reads them).
+//! Host-side export request encoders, describe decoders, and answer decoders.
 
 use crate::host_side::answer::Answer;
 use crate::kinds::export::export::{
@@ -37,9 +27,7 @@ pub struct SampleIn<'a> {
     pub labels: &'a [(&'a str, &'a str)],
 }
 
-/// Row 21. A position on one node's audit chain (`node` = the 128-bit stable node identity, W2): `hash` = the
-/// hash of the line at `position` (position 0 with an
-/// all-zero hash = nothing held).
+/// Position on one node's audit chain (`position == 0` with zero hash means nothing held).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AuditMark {
     pub node: [u8; 16],
@@ -47,17 +35,14 @@ pub struct AuditMark {
     pub hash: [u8; 32],
 }
 
-/// Row 21. The largest audit batch an image takes (D_AUDIT): `max_bytes` over the line bodies, `max_lines` lines.
+/// Maximum audit batch byte and line limits declared by `D_AUDIT`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AuditBounds {
     pub max_bytes: u64,
     pub max_lines: u32,
 }
 
-/// Row 21. One per-node batch the flusher built (the chain finished in core): positions `first..=last`, one line
-/// each, in order, each the `/audit/range` envelope line; `prev_hash` links it to `first - 1`, `last_hash` is the
-/// hash of the last line (the stamp), the batch's one commitment. The caller keeps it until [`AuditAnswer::Durable`]
-/// or [`AuditAnswer::Append`] is made durable, and a retry hands the same value (the same bytes).
+/// Contiguous per-node audit batch (`first..=last`) committed by `prev_hash` and `last_hash`.
 #[derive(Clone, Copy)]
 pub struct AuditBatch<'a> {
     pub node: [u8; 16],
@@ -68,7 +53,7 @@ pub struct AuditBatch<'a> {
     pub lines: &'a [&'a [u8]],
 }
 
-/// W6: counts and positions only; never a line body (subjects, key ids) nor the node or a hash.
+// Debug logs counts and positions only, never line bodies, node ids, or hashes.
 impl core::fmt::Debug for AuditBatch<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("AuditBatch")
@@ -222,9 +207,7 @@ fn delivered<'o>(mut recs: Records<'o>, confirm: bool) -> Result<Delivered<'o>, 
     Ok((accepted, append, seen))
 }
 
-/// Round 7: ACK, or APPEND then ACK (§8.5). Borrowed tail; the adapter copies only a non-empty tail.
-/// Round 33: plus the optional CUSTODY after ACK. CUSTODY after APPEND, CUSTODY_NONE or a level above INDEXED,
-/// a second CUSTODY, or `recheck_s > 0` when `confirm` (the image declared M_CONFIRM) is false: RecErr.
+/// Decodes a `deliver` OK answer (`APPEND?`, `ACK`, optional `CUSTODY` after `ACK` only).
 pub fn decode_delivered<'o>(a: &Answer<'o>, confirm: bool) -> Result<Delivered<'o>, RecErr> {
     delivered(a.records(), confirm)
 }
@@ -249,19 +232,15 @@ fn confirmed(recs: Records<'_>) -> Result<CustodyRec, RecErr> {
     found.ok_or(RecErr::Truncated)
 }
 
-/// IF §8.5: a bytes-free confirm answers exactly one CUSTODY, including NONE.
+/// Decodes a `confirm` OK answer (exactly one `CUSTODY`, including `CUSTODY_NONE`).
 pub fn decode_confirmed(a: &Answer<'_>) -> Result<CustodyRec, RecErr> {
     confirmed(a.records())
 }
 
-/// The most deliveries an export instance may hold pending custody (DES-EXPORT-1.6 r3 #236). Bookkeeping only:
-/// bytes are bounded by the content budget. A describe above it refuses the instance at admit; core never clamps.
+/// Upper bound on `D_DELIVERY::pending_capacity` (higher values are rejected at admit, never clamped).
 pub const PENDING_CAPACITY_MAX: u64 = 4096;
 
-/// Round 33: D_DELIVERY's `pending_capacity` (None when absent), with §8.5's describe rules checked in the
-/// same pass as D_STREAMS and FB_SPAN_RECORDS: M_CONFIRM ⇔ D_DELIVERY, STREAM_CONTENT declared, no D_DEST_PATH,
-/// `1..=PENDING_CAPACITY_MAX` (refused above it, never clamped: #236), at most one. In 1.6.0 L7 calls it for the
-/// validation only; the value is kept from 1.6.x.
+/// Decodes `D_DELIVERY::pending_capacity` and validates `M_CONFIRM`/`STREAM_CONTENT`/`D_DEST_PATH` invariants.
 pub fn decode_delivery(describe: Records<'_>, methods: u64) -> Result<Option<u64>, RecErr> {
     let mut capacity = None;
     let mut content = false;
@@ -317,12 +296,10 @@ fn ceiling(mut recs: Records<'_>) -> Result<Option<u32>, RecErr> {
     Ok(level)
 }
 
-/// Round 33: an export `open` answer's last CUSTODY (the ceiling): level 1..=3, `recheck_s` 0, at most one.
+/// Decodes an optional trailing `CUSTODY` ceiling (`1..=3`, `recheck_s == 0`) from an export `open` answer.
 pub fn decode_ceiling(a: &Answer<'_>) -> Result<Option<u32>, RecErr> {
     ceiling(a.records())
 }
-
-// ---- Row 21: the acknowledged audit stream (designer 2 14:00 (a)-(h), Q5 14:18) ----
 
 fn mark_rec(mark: &AuditMark) -> AuditMarkRec {
     AuditMarkRec {
@@ -381,24 +358,20 @@ pub fn decode_audit_batch(recs: Records<'_>) -> Result<(AuditBatchRec, Vec<&[u8]
     Ok((head, lines))
 }
 
-/// The OK answer to an audit batch, as written: one outcome, never two.
+/// Decoded `STREAM_AUDIT` `deliver` answer.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AuditReply<'o> {
-    /// AUDIT_ACK.
     Ack(AuditMark),
-    /// APPEND{dest} (tail as stated: it must be empty) then AUDIT_ACK.
     Append {
         dest: u32,
         tail: &'o [u8],
         ack: AuditMark,
     },
-    /// AUDIT_GAP: the head the sink holds.
     Gap(AuditMark),
-    /// AUDIT_NOT_DURABLE.
     NotDurable,
 }
 
-/// W6: positions and counts only; never a tail's bytes, the node or a hash.
+// Debug logs positions and lengths only, never tails, node ids, or hashes.
 impl core::fmt::Debug for AuditReply<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
@@ -475,15 +448,12 @@ fn audit_reply(recs: Records<'_>) -> Result<AuditReply<'_>, RecErr> {
     }
 }
 
-/// Row 21: the OK answer of a `deliver` on STREAM_AUDIT: exactly one of AUDIT_ACK, APPEND then AUDIT_ACK,
-/// AUDIT_GAP or AUDIT_NOT_DURABLE (empty body). A second outcome, APPEND before anything but AUDIT_ACK, the
-/// plain ACK or CUSTODY, or no outcome: `RecErr`. Whether the ACK repeats the batch is the adapter's check.
+/// Decodes a `STREAM_AUDIT` `deliver` OK answer (`AUDIT_ACK`, `APPEND`+`AUDIT_ACK`, `AUDIT_GAP`, or `AUDIT_NOT_DURABLE`).
 pub fn decode_audit_reply<'o>(a: &Answer<'o>) -> Result<AuditReply<'o>, RecErr> {
     audit_reply(a.records())
 }
 
-/// Row 21: D_AUDIT's bounds (None when absent): at most one, only with M_DELIVER, `_r` 0, `max_bytes` > 0,
-/// `max_lines` >= 2 (a batch is at least one line and its stamp).
+/// Decodes `D_AUDIT` bounds (requires `M_DELIVER`, `max_bytes > 0`, `max_lines >= 2`).
 pub fn decode_audit_bounds(
     describe: Records<'_>,
     methods: u64,
@@ -512,8 +482,7 @@ pub fn decode_audit_bounds(
     Ok(bounds)
 }
 
-/// Row 21: the heads an exporter states in its open answer, AUDIT_HEAD each (`Open::settled`, before the optional
-/// last CUSTODY).
+/// Encodes `AUDIT_HEAD` records for an export `open` answer.
 pub fn encode_audit_heads(w: &mut impl Writer, heads: &[AuditMark]) -> Result<(), Full> {
     for head in heads {
         w.put_pod(tag::AUDIT_HEAD, &mark_rec(head))?;
@@ -546,27 +515,20 @@ fn audit_heads(recs: Records<'_>, declared: bool) -> Result<Vec<AuditMark>, RecE
     Ok(heads)
 }
 
-/// Row 21: an export `open` answer's AUDIT_HEAD run: only from an image that stated D_AUDIT (`declared`), at most
-/// AUDIT_HEADS_MAX, one per node, position >= 1, nothing between them but the last CUSTODY after them.
+/// Decodes `AUDIT_HEAD` records from an export `open` answer (allowed only when `D_AUDIT` was declared).
 pub fn decode_audit_heads(a: &Answer<'_>, declared: bool) -> Result<Vec<AuditMark>, RecErr> {
     audit_heads(a.records(), declared)
 }
 
-/// What the export describe states in its own items (§8.5), each item judged alone: D_STREAMS (at most one, valid
-/// body), D_SCOPE*, D_SCOPES_PATH (at most one, only with M_RENDER), D_ONE_INSTANCE (at most one, a non-empty
-/// body) and D_RECORDER (at most one). What the items mean together is core's.
+/// Per-item export describe metadata (`D_STREAMS`, `D_SCOPE*`, `D_SCOPES_PATH`, `D_RECORDER`).
 pub struct DescribeItems {
-    /// D_STREAMS: one bit per declared STREAM_* id (`1 << id`), None when the image declared none.
     pub streams: Option<u32>,
-    /// D_SCOPE: the scope id and the path it is served at.
     pub scopes: Vec<(u32, Box<str>)>,
-    /// D_SCOPES_PATH was stated.
     pub scopes_path: bool,
     pub recorder: Option<RecorderRec>,
 }
 
-/// D_STREAMS: one ascending `u8` STREAM_* id per byte, each below STREAM_COUNT and none retired
-/// (F10: RETIRED_STREAMS, 1.5.5's content ids 7 and 8). Anything else is `Size`.
+/// Validates strictly ascending non-retired `STREAM_*` IDs in `D_STREAMS`.
 fn streams_mask(body: &[u8]) -> Result<u32, RecErr> {
     if body.is_empty() || body.len() > STREAM_COUNT as usize {
         return Err(RecErr::Size);
@@ -647,10 +609,7 @@ pub fn decode_describe_items(describe: Records<'_>, methods: u64) -> Result<Desc
     })
 }
 
-/// Row 21 (W5): whether the largest batch D_AUDIT states fits the instance's request buffer (`max_out`) framed:
-/// the AUDIT_BATCH record, then per line its record head, the body and at most `ALIGN - 1` padding bytes, so at
-/// most `record_size(AuditBatchRec) + max_lines * (record_size(1) - 1) + max_bytes`. A bound that cannot fit
-/// would fail every batch for ever (and stall line-creating traffic), so it is refused at open.
+/// Checks whether the worst-case framed `D_AUDIT` batch fits within `max_out`.
 pub fn audit_fits(bounds: AuditBounds, max_out: usize) -> bool {
     let (Some(head), Some(one)) = (
         record_size(core::mem::size_of::<AuditBatchRec>()),

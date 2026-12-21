@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Validation against one frozen plane declaration (moved here from busbar-ports `codec::fallback_usage` with the
-//! answer walk that judges under it; one codec). No routing, mutable accounting or settlement.
+//! Frozen plane declaration view used by the answer walker to validate plane outputs.
 
 use crate::records::RecErr;
 
@@ -29,8 +28,7 @@ pub struct Declaration<'a> {
     /// Who answers under this declaration, for the host's diagnostics only: the configured instance name
     /// and its count of projection-cap refusals (the rate limit of their WARN). `None`: nobody is named.
     who: Option<(&'a str, &'a core::sync::atomic::AtomicU64)>,
-    /// The ADDED plane items the answering image may state (INTERFACE-MOVE row 24 C, `Admitted::additions`):
-    /// assembled once at admission from the revision its stamp states. Default: this engine's own revision.
+    /// Added plane items admitted for the answering image's stamped revision.
     additions: Additions,
 }
 
@@ -48,9 +46,8 @@ impl<'a> Declaration<'a> {
         }
     }
 
-    /// The declaration of an image whose usage facts are `facts` and whose declared classes are `classes`. REVIEW M9:
-    /// the retired attempt facts are refused at describe (`describe.attempt_usage`, `describe.prepared_estimates`),
-    /// so nothing is left to judge here; the `Result` is kept for the callers that treat a declaration as checked.
+    /// Creates a declaration from usage `facts` and declared `classes`.
+    /// Returns `Result` for caller compatibility; retired attempt facts are already rejected at describe.
     pub fn new(facts: u64, classes: &'a [UsageClass]) -> Result<Self, RecErr> {
         Ok(Self {
             facts,
@@ -64,8 +61,7 @@ impl<'a> Declaration<'a> {
         })
     }
 
-    /// The same declaration with the plane's hook projection items (1.6 growth): the PROJECT_FIELD names it
-    /// declared (D_PROJECT_KEY*) and its CONTENT type (D_CONTENT_TYPE).
+    /// Attaches declared `D_PROJECT_KEY*` names and `D_CONTENT_TYPE`.
     #[must_use]
     pub const fn with_projection(
         self,
@@ -98,8 +94,7 @@ impl<'a> Declaration<'a> {
         self.who
     }
 
-    /// The same declaration with the capacity names the plane declared (D_WANT_KEY*, 1.6 growth): the only
-    /// names its W_NEEDS may state.
+    /// Attaches declared `D_WANT_KEY*` capacity names allowed in `W_NEEDS`.
     #[must_use]
     pub const fn with_wants(self, want_keys: &'a [Box<str>]) -> Self {
         Self { want_keys, ..self }
@@ -130,8 +125,7 @@ impl<'a> Declaration<'a> {
             .position(|declared| &**declared == key)
     }
 
-    /// The same declaration with the type of the output document the plane declared (D_OUTPUT_CONTENT_TYPE,
-    /// OUTPUT-GATE): the only type its OUTPUT may carry.
+    /// Attaches declared `D_OUTPUT_CONTENT_TYPE` allowed in `OUTPUT`.
     #[must_use]
     pub const fn with_output(self, output_content_type: Option<&'a str>) -> Self {
         Self {

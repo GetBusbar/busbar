@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The store kind (RC3-DESIGN §1.1 `kinds.rs`, the store's typed calls): the configured `store:` image opened as the
-//! node's one store instance, its `info` read once, and its `read`, `scan`, `commit` and `clock` driven through the
-//! SDK's `Driver` and judged by the SDK's own store codec. Only a store whose describe states `FB_ATOMIC_COMMIT` is
-//! opened (rc1's BUSBAR-3180), and its `info` durability must agree with its describe (`FB_EPHEMERAL`). A store
-//! that does blocking file I/O (`F_BLOCKING_FILE`) runs every call on the store lane (`spawn_blocking`).
+//! Store plugin host: opens a `FB_ATOMIC_COMMIT` store and drives `read`, `scan`, `commit`, and `clock`.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,32 +21,26 @@ use crate::egress::Accept;
 use crate::image::{Image, OUT_MAX, PLUGIN_REFUSED};
 use crate::needs::{Bound, Host, Opening};
 
-/// One store call's deadline.
 const CALL_DEADLINE: Duration = Duration::from_secs(30);
 
-/// Why a store call has no answer: the store failed it (unevaluated or unknown: a commit is resolved by readback),
-/// or its answer is not one the codec admits.
+/// Error returned when a store call fails or produces a malformed answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
-    /// FAILED, a transport error, a deadline or a fault: whether a commit applied is unknown.
+    /// Transport error, deadline, fault, or `FAILED`: commit outcome is unknown and requires readback.
     Unknown(String),
-    /// REFUSED: the store judged the request and applied nothing.
+    /// `REFUSED`: store rejected the operation without mutating state.
     Refused(u32),
-    /// The answer is malformed.
     Corrupt,
 }
 
-/// The node's store instance.
+/// Opened store plugin instance.
 pub struct Store {
     proxy: s::Proxy,
     info: Info,
-    /// The store's `max_out`: the largest request it accepts.
     max_out: usize,
-    /// Bound NEED answers for network stores; `None` falls back to `Host`.
     bound: Option<Bound>,
-    /// Migrated/settled settings JSON emitted by `OPEN` (`tag::CONFIG`), if any.
     settled_config: Option<Vec<u8>>,
-    /// F_BLOCKING_FILE: its calls run on the store lane (`spawn_blocking`).
+    // `F_BLOCKING_FILE` stores execute on `spawn_blocking` to avoid stalling tokio workers.
     blocking: bool,
 }
 
@@ -61,7 +51,7 @@ impl std::fmt::Debug for Store {
 macro_rules! store_call {
     ($self:expr, $op:ident, $req:expr) => {
         match &$self.bound {
-            // F_BLOCKING_FILE: the call runs on a blocking-worker thread (the store lane), never a tokio worker.
+            // F_BLOCKING_FILE stores run on a dedicated spawn_blocking thread with a fresh Proxy::bind, never a tokio worker.
             _ if $self.blocking => {
                 let (inst, req, rt) = (Arc::clone($self.proxy.instance()), $req, tokio::runtime::Handle::current());
                 let lane = move || s::Proxy::bind(Arc::clone(&inst)).map(|proxy| rt.block_on(async { proxy.$op(&mut Driver::new(&Host, caller_of(&inst)), req).await }));
@@ -80,7 +70,6 @@ macro_rules! store_call {
     };
 }
 
-/// The root caller of one store call on `inst`.
 fn caller_of(inst: &busbar_plugin_sdk::host_side::driver::Instance) -> Caller<'_> {
     Caller {
         plugin: &inst.identity,
@@ -99,14 +88,13 @@ fn caller_of(inst: &busbar_plugin_sdk::host_side::driver::Instance) -> Caller<'_
 
 impl Store {
     impl_one! {
-        /// `--validate`'s open of `image` as the store (rc1's DRY_RUN check): its CHECK alone.
+        /// Runs the dry-run `CHECK` phase for a store image.
         pub fn check(image: &Image, settings: &[u8], accept: Accept) -> Result<Vec<String>, Refusal> { image.check::<s::Marker>("store", settings, accept) }
-        /// Opens `image` as the store instance `store` with `settings` (the `store:` section's settings, JSON) and reads
-        /// its facts; its declared endpoints are judged under `accept` (`store.insecure_transport`).
+        /// Opens `image` as the node's store instance and reads its `Info`.
         pub fn open(image: &Image, settings: &[u8], accept: Accept) -> Result<Arc<Self>, Refusal> { Self::open_with(image, settings, None, accept, false) }
     }
 
-    /// Like [`Store::open`], answering NEEDs through `opening` and wiring `StoreMigrationAdmission`.
+    /// Opens `image` with optional `opening` NEED answers and migration admission policy.
     pub fn open_with(
         image: &Image,
         settings: &[u8],
@@ -160,18 +148,15 @@ impl Store {
     }
 
     impl_one! {
-        /// The facts `info` answered at open.
         pub fn info(&self) -> &Info { &self.info }
-        /// Migrated/settled settings JSON emitted by the store plugin during `open`, if any.
+        /// Migrated/settled settings JSON emitted during `open`, if any.
         #[must_use]
         pub fn settled_config(&self) -> Option<&[u8]> { self.settled_config.as_deref() }
-        /// The largest request the store accepts.
         pub fn max_out(&self) -> usize { self.max_out }
     }
 
     impl_one! { fn caller(&self) -> Caller<'_> { caller_of(self.proxy.instance()) } }
 
-    /// A request buffer, `encode` written into it.
     fn request(
         &self,
         encode: impl FnOnce(&mut HostOut) -> Result<(), busbar_plugin_sdk::records::Full>,
@@ -182,7 +167,6 @@ impl Store {
         Ok(req)
     }
 
-    /// An OK answer, else why not.
     fn judged(
         answer: Result<OwnedAnswer, busbar_plugin_sdk::fail::CallError>,
     ) -> Result<OwnedAnswer, Failure> {
@@ -203,7 +187,7 @@ impl Store {
         })
     }
 
-    /// One coherent read of `addresses` (namespace, key): each value or `None`, in order.
+    /// Coherent multi-key read returning values in request order.
     pub async fn read(
         &self,
         addresses: &[([u8; 16], &[u8])],
@@ -217,14 +201,14 @@ impl Store {
         codec::decode_read(&owned.answer(), addresses.len()).map_err(|_| Failure::Corrupt)
     }
 
-    /// One ordered page of a namespace.
+    /// Ordered range scan over a namespace.
     pub async fn scan(&self, request: &ScanRequest<'_>) -> Result<ScanOut, Failure> {
         let req = self.request(|w| codec::encode_scan(w, request))?;
         let owned = store_call!(self, scan, req);
         codec::decode_scan(&owned.answer(), request).map_err(|_| Failure::Corrupt)
     }
 
-    /// One atomic commit: the candidate's head, its predicates and its mutations (no fences, no result bytes).
+    /// Atomic conditional commit of `predicates` and `mutations`.
     pub async fn commit(
         &self,
         head: &CandidateHead,
@@ -245,7 +229,7 @@ impl Store {
         codec::decode_commit_verdict(&owned.answer()).map_err(|_| Failure::Corrupt)
     }
 
-    /// The store's authoritative UTC.
+    /// Reads the store's authoritative UTC clock.
     pub async fn clock(&self) -> Result<Observed, Failure> {
         let dataset = self.info.dataset;
         let mut req = BufQueues::global().acquire(self.max_out);

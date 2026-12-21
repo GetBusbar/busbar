@@ -1,14 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! rc3: the admin listener and the built-in token issuer (budget 5,000). RC3-DESIGN §1.1 lists its modules; each arrives with the milestone that proves it (§4.1).
+//! Admin HTTP listener and built-in OAuth 2.1 token issuer.
 //!
-//! [`Admin`] is the admin listener's [`Exchange`]: the process probes as the data listener answers them, then
-//! every `/api/v1/admin` call passes the admin chain (`auth.admin_auth`, walked by the engine's authenticate
-//! step: an operator auth plugin, or a key holding an admin grant; anything else is rc1's 401
-//! envelope with its `Bearer` challenge) and is served from the route table, or told rc1's 404 envelope. Any
-//! other path is the core 404. A refusal is rc1's envelope: the catalog code beside the error object, its reason
-//! and message.
+//! [`Admin`] serves process probes and `/api/v1/admin` routes gated by `auth.admin_auth`
+//! (operator auth plugin or key with an admin grant).
 
 #![forbid(unsafe_code)]
 
@@ -54,20 +50,15 @@ pub use reads::{blocked_hosts, METADATA};
 
 use groups::Groups;
 
-/// Where the admin API is mounted.
 const MOUNT: &str = "/api/v1/admin";
-/// rc1's `ADMIN_API_REVISION`.
 const API_REVISION: u32 = 1;
-/// The challenge of the admin listener's 401.
 const CHALLENGE: &[u8] = b"Bearer";
-/// rc1's deployment id before a Store names one: the config ETag's first half.
+/// Fallback deployment id used in config ETags before a Store assigns one.
 const NO_DEPLOYMENT: &str = "dep_00000000000000000000000000000000";
 
 const JSON: &[u8] = b"application/json";
 const TEXT: &[u8] = b"text/plain; charset=utf-8";
 
-/// One answer of the admin API: its status and body, or a refusal's reason and message (the envelope is written
-/// with the request id), and the config ETag it states.
 #[derive(Debug, Default)]
 pub(crate) struct Answer {
     status: u16,
@@ -75,9 +66,7 @@ pub(crate) struct Answer {
     refusal: Option<Box<(&'static str, String)>>,
     etag: Option<Box<str>>,
     config_version: Option<u64>,
-    /// A long-lived event stream served in place of a body.
     stream: Option<Box<streams::Feed>>,
-    /// Fields the answer states beside its own (a trust ruling's effect, a replay's mark).
     fields: Vec<(&'static str, String)>,
 }
 
@@ -152,20 +141,16 @@ pub(crate) fn chain_verifiers(chain: &Chain) -> Vec<Verifier> {
         .collect()
 }
 
-/// Who the admin chain says the caller is.
+/// Authenticated admin caller identity and authorization grants.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Who {
-    /// `key:<id>` for a key, else the subject the plugin named (`admin` for the operator token).
     principal: String,
-    /// `operator`, `key` or `identity_provider`.
     kind: &'static str,
-    /// The key id, or the provider's name.
     id: String,
-    /// `full` or `read-only`.
     scope: String,
-    /// Verb allow-list when restricted (`admin.verbs`); `None` allows all verbs of `scope`.
+    /// Restricted verb allow-list (`admin.verbs`); `None` allows all verbs of `scope`.
     verbs: Option<Vec<String>>,
-    /// Asserted roles for identity-provider principals (sorted, deduplicated; `H24`).
+    /// Sorted, deduplicated roles asserted for identity-provider principals.
     roles: Vec<String>,
 }
 
@@ -286,8 +271,6 @@ impl Who {
         }
     }
 
-    /// `GET /whoami`: the principal, its credential, its scope, every verb of the API document it may call (sorted)
-    /// (the route states its `rate`).
     fn view(&self, req_im: bool) -> String {
         let (id, prov) = match self.kind {
             "key" => (quote(&self.id), "null".to_owned()),
@@ -312,8 +295,7 @@ impl Who {
     }
 }
 
-/// An auth plugin instance the admin chain was opened with: its chain name, the instance, and whether it is the
-/// operator credential. `PUT /admin-auth` composes a new chain from these and the built-in `keys`.
+/// Opened auth plugin verifier available for `PUT /admin-auth` chain composition.
 #[derive(Debug)]
 struct Verifier {
     name: String,
@@ -321,7 +303,6 @@ struct Verifier {
     operator: bool,
 }
 
-/// One opened instance `GET /kinds/{kind}/instances` lists: its kind, id, and the image it runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Instance {
     kind: &'static str,
@@ -330,8 +311,7 @@ struct Instance {
     version: String,
 }
 
-/// One admitted plugin entry for `GET /plugins` (every image; a compiled-in one has no `file`) and `GET /info`
-/// (`build.plugins_loaded`: the dropped-in ones).
+/// Admitted plugin entry for `GET /plugins` and `GET /info` (`build.plugins_loaded`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LoadedPlugin {
     pub(crate) file: String,
@@ -355,31 +335,23 @@ impl LoadedPlugin {
     }
 
     busbar_engine::impl_one! {
-        /// A dropped-in plugin's row (`/info` `build.plugins_loaded`); none for a compiled-in image.
         fn dropped_in(&self) -> Option<String> { (!self.file.is_empty()).then(|| self.json()) }
-        /// The row's `,"fips":{..}` member, when a FIPS backend classified the image (none off one).
         fn fips(&self) -> String { busbar_host::image::fips_of(&self.name).map_or_else(String::new, |(s, why)| format!(r#","fips":{{"status":{},"compliant":{},"notice":{}}}"#, quote(s), s == "fips_verified", opt_quote(why.as_deref()))) }
-        /// `/info`'s `non_fips_plugin_loaded` warning for a loaded plugin a FIPS backend does not verify (BUSBAR-6022).
         fn fips_warning(&self, since_ms: u64) -> Option<String> { let (s, why) = busbar_host::image::fips_of(&self.name).filter(|t| t.0 != "fips_verified")?; let text = format!("Engine is running in FIPS mode; plugin '{}' ({}) is {s}: {}", self.name, self.version, why.as_deref().unwrap_or("not verified as FIPS-compliant")); Some(format!(r#"{{"code":"non_fips_plugin_loaded","message":{},"since_ms":{since_ms}}}"#, quote(&text))) }
     }
 }
 
 busbar_engine::impl_one! {
-    /// The `core/process` instance (ADMIN-API-1.6 §10.1, E-17): `state.crypto` and the state schema naming its
-    /// members.
+    /// Renders the `core/process` instance view with `state.crypto` and its state schema.
     fn process_json() -> String { format!(r#"{{"id":"process","name":"process","kind":"core","state":{{"crypto":{}}},"state_schema":{{"type":"object","required":["crypto"],"properties":{{"crypto":{{"type":"object","required":["backend","module","api","validated_mode","validation"],"properties":{{"backend":{{"type":"string"}},"module":{{"type":"string"}},"api":{{"type":"integer"}},"validated_mode":{{"type":"boolean"}},"validation":{{"type":["string","null"]}}}}}}}}}},"views":[]}}"#, crypto_json()) }
-    /// The linked crypto backend as `/info.crypto` and `core/process` `state.crypto` state it, from the one
-    /// computation (CRYPTO-SEAM §2.4, ADMIN-API-1.6 §10.1): its `NAME`, `module_version()`, contract `API` and
-    /// validation (`validated_mode` only from `VALIDATION.is_some()`).
+    /// Renders the linked crypto backend status shared by `/info.crypto` and `core/process`.
     fn crypto_json() -> String { format!(r#"{{"backend":{},"module":{},"api":{},"validated_mode":{},"validation":{}}}"#, quote(busbar_crypto::BACKEND), quote(busbar_crypto::module_version()), busbar_crypto::API, busbar_crypto::VALIDATED_MODE, opt_quote(busbar_crypto::VALIDATION)) }
 }
 
-/// An apply's or reload's next generation, judged, opened and compiled as boot does: the plane servings, or every
-/// refusal.
+/// Callback compiling the next generation for config apply/reload.
 pub type Rebuild =
     dyn Fn(&Settled) -> Result<(Vec<Serving>, Chain, Chain), Vec<String>> + Send + Sync;
 
-/// The core's [`Rebuild`], when this node can publish a changed configuration.
 struct Rebuilder(Box<Rebuild>);
 
 impl std::fmt::Debug for Rebuilder {
@@ -432,78 +404,52 @@ impl Live {
     }
 }
 
-/// The admin listener's side of a request.
+/// Admin listener HTTP handler and runtime configuration state.
 #[derive(Debug)]
 pub struct Admin {
     node: Arc<Node>,
-    /// The admin chain in force (`auth.admin_auth`, opened; `PUT /admin-auth` replaces it).
     chain: RwLock<Arc<Chain>>,
-    /// Serializes `admin_auth` overlay persistence + live chain swap across `PUT /admin-auth` and root clear.
+    /// Serializes `admin_auth` overlay persistence and live chain swaps across `PUT /admin-auth` and root clear.
     admin_auth_lock: tokio::sync::Mutex<()>,
     /// Serializes `If-Match` precondition checks with `PATCH`/`DELETE` `/keys/{id}` mutations.
     key_write_lock: std::sync::Mutex<()>,
-    /// Serializes all `Live` snapshot publications, generation monotonicity, and local version-history records (M4).
+    /// Serializes `Live` snapshot publications, generation monotonicity, and version-history records.
     publish_lock: std::sync::Mutex<()>,
-    /// The admin chain booted from config.yaml (restored by `DELETE /overlay/root`, updated by `/config/reload`).
     boot_chain: RwLock<Arc<Chain>>,
-    /// The initial config.yaml source text (restored by `DELETE /overlay/{root,hooks}`).
     boot_source: RwLock<String>,
     boot_providers: RwLock<String>,
-    /// The provider catalog text currently serving (from overlay or disk).
     live_providers: RwLock<String>,
-    /// Every auth plugin instance the live admin chain holds (refreshed on apply/reload).
     verifiers: RwLock<Vec<Verifier>>,
-    /// The groups, and the configuration generation.
     groups: Groups,
-    /// Per-process in-memory config version counter (starts at 0 on boot, +1 per publication).
     config_version: AtomicU64,
-    /// The configuration in force, published atomically as one immutable snapshot with its generation and version.
     live: RwLock<Arc<Live>>,
-    /// Desired config source text including persisted restart-scoped settings overrides (`PUT /config/settings`).
     desired_source: RwLock<String>,
     providers_path: RwLock<PathBuf>,
     overlay_remerged: AtomicBool,
-    /// How an apply or reload builds the next generation (none: a changed configuration is refused).
     rebuild: Option<Rebuilder>,
-    /// Side-effect-free dry-run validator matching boot's full resolved validation pipeline (M26).
     validator: Option<Validator>,
-    /// The files `POST /config/reload` reads: the config path and the `--providers` override.
     files: Option<(PathBuf, Option<String>)>,
     instances: Vec<Instance>,
-    /// Every linked plane kind the admin discovery lists.
     planes: Vec<planes::PlaneKind>,
     release: &'static str,
     config_only: bool,
-    /// Whether `config.locked: true` was configured: refuses config-mutating admin calls (400).
     locked: bool,
-    /// Live runtime hooks registry (`POST/GET/PUT/PATCH/DELETE /hooks...`).
     hooks_store: RwLock<Vec<(String, Value)>>,
     started_at_ms: u64,
     incarnation: Option<String>,
     node_id: Option<String>,
-    /// Linked/admitted auth module names (`keys` + linked auth plugins).
     auth_modules: Vec<String>,
-    /// Linked/admitted hook plugin names (`InfoView.build.hook_plugins`).
     pub(crate) hook_plugins: Vec<String>,
-    /// Dynamically loaded plugins (`InfoView.build.plugins_loaded` and `GET /plugins`).
     pub(crate) loaded_plugins: Vec<LoadedPlugin>,
-    /// The grant fields a key may state: `allowed_<root term>` of each linked plane, the term as it declares it.
-    /// The configuration history (`GET /config/versions`, `POST /config/rollback`).
     versions: versions::Versions,
     grants: Vec<String>,
-    /// The issued credential kinds the linked auth plugins declare, and the shape each is drawn in (a mint's
-    /// `issue`).
     shapes: Vec<(
         String,
         busbar_plugin_sdk::host_side::codec::auth::IssuedShape,
     )>,
-    /// The issuer, whose consent page the operator answers here.
     issuer: Option<Arc<issuer::Issuer>>,
-    /// Mounted `KindCode::Export` pull scopes (`/metrics`, `/metrics/hooks`).
     exports: Option<Arc<busbar_engine::export::ExportHub>>,
-    /// Retired operator auth header from `[package.metadata.busbar.operator-auth] retired_header`.
     retired_header: Option<&'static str>,
-    /// rc1's admin mutation budget, per principal and class.
     budget: budget::Budget,
     next_id: AtomicU64,
     boot_reg: std::sync::Mutex<groups::BootRegistration>,
@@ -514,7 +460,7 @@ pub struct Admin {
     persisted_overlay_raw: RwLock<Option<Vec<u8>>>,
 }
 
-/// Boot-time authoritative context resolved before advancing durable config generation (H1, H3, M23, M27).
+/// Authoritative boot-time overlay context resolved before advancing durable config generation.
 pub struct BootOverlayContext {
     pub disk_boot_source: String,
     pub disk_boot_providers: Option<String>,
@@ -542,8 +488,7 @@ impl Admin {
     }
 
     busbar_engine::impl_one! {
-    /// Boot constructor taking resolved overlay context so effective providers, validated root settings,
-    /// and CAS boot guards are bound before advancing durable config generation (H1, H3, M23).
+    /// Boot constructor binding resolved overlay context and CAS boot guards before advancing generation.
     pub fn try_new_boot(node: Arc<Node>, chain: Chain, settled: &Settled, release: &'static str, config_only: bool, boot_ctx: Option<BootOverlayContext>) -> Result<Self, String> {
         let (started_at_ms, verifiers, incarnation) = (now_ms(), chain_verifiers(&chain), busbar_crypto::random::<16>().ok().map(|b| hex(&b)));
         let parsed = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null);
@@ -592,7 +537,7 @@ impl Admin {
     }
     }
 
-    /// Preserves disk config source (`locked` from disk, never an overlay), live overlay catalog, and authored root settings (M19).
+    /// Preserves disk config source (`locked` comes from disk, never an overlay), live overlay catalog, and authored root settings.
     #[must_use]
     pub fn with_boot_source(
         mut self,
@@ -721,7 +666,7 @@ impl Admin {
         self
     }
 
-    /// Registers boot's side-effect-free resolved validator for `POST /config/validate` dry-run checks (M26).
+    /// Registers boot's side-effect-free validator for `POST /config/validate` dry-run checks.
     #[must_use]
     pub fn validating(
         mut self,
@@ -737,7 +682,7 @@ impl Admin {
     }
 
     busbar_engine::impl_one! {
-        /// Returns and clears the transient boot claim token + staged Store bytes captured during `try_new_boot` (`H1`/`H10`).
+        /// Returns and clears the transient boot claim token and staged Store bytes captured during `try_new_boot`.
         pub fn take_boot_registration(&self) -> groups::BootRegistration { std::mem::take(&mut *lock_of(&self.boot_reg)) }
         pub(crate) fn next_version(&self) -> u64 { self.config_version.fetch_add(1, Ordering::AcqRel).saturating_add(1) }
         pub(crate) fn refresh_live_views(&self, next: &mut Live) { let (bs, bp, ds, lp, pp) = (rlock(&self.boot_source).clone(), rlock(&self.boot_providers).clone(), rlock(&self.desired_source).clone(), rlock(&self.live_providers).clone(), rlock(&self.providers_path).clone()); let live_admin: Vec<Value> = control::chain_names(&self.chain()).into_iter().map(Value::Text).collect(); let mut changed_eff = false; if !live_admin.is_empty() { let cur_aa = next.effective_public.get("auth").and_then(|a| a.get("admin_auth")); let want_aa = Value::Array(live_admin); if !cur_aa.is_some_and(|v| yaml::same_tree(v, &want_aa)) { if let Some(root) = next.effective_public.as_mapping_mut() { let auth = root.entry_or_insert_with("auth", || Value::Map(Vec::new())); if !auth.is_mapping() { *auth = Value::Map(Vec::new()); } let am_opt = auth.as_mapping_mut(); if let Some(am) = am_opt { am.insert_key(Value::Text("admin_auth".into()), want_aa); } } changed_eff = true; } } let rebuild_cfg = changed_eff || !self.planes.is_empty(); if rebuild_cfg { next.digest = hex(&busbar_crypto::sha256(control::to_json(&next.effective_public).as_bytes())); if let Ok(s) = busbar_config::load::read_with(&next.source.0, &lp, pp) { next.configured = configured_for(&s, &next.effective_public, &self.planes); } } let base_doc = yaml::from_str::<Value>(&bs).unwrap_or(Value::Map(Vec::new())); let des_doc = yaml::from_str::<Value>(if ds.is_empty() { &next.source.0 } else { &ds }).unwrap_or(Value::Map(Vec::new())); let mut base_pub = control::project_public_config(&base_doc, None); if !bp.trim().is_empty() { if let Some(m) = base_pub.as_mapping_mut() { m.insert_key(Value::Text("provider_catalog".into()), Value::Map(vec![(Value::Text("public".into()), control::project_catalog_public(&bp))])); } } next.base_public = base_pub; next.overlay_public = control::diff_public_overlay(&base_doc, &des_doc, &bp, &lp); let (d_st, p_st, t_ov, b_dg, p_raw) = (rlock(&self.doc_stages).clone(), rlock(&self.prov_stages).clone(), rlock(&self.typed_overrides).clone(), rlock(&self.overlay_base_digest).clone(), rlock(&self.persisted_overlay_raw).clone()); let rev_bytes = match p_raw { Some(raw) => raw, None => control::desired_rev_bytes(&ds, &lp, &next.root_settings_json, &d_st, &p_st, &t_ov, &b_dg) }; next.desired_revision = format!("sha256:{}", hex(&busbar_crypto::sha256(&rev_bytes))); let has_ov_meta = !d_st.is_empty() || !p_st.is_empty() || t_ov.as_mapping().is_some_and(|m| !m.is_empty()); let has_diff = (!ds.is_empty() && !bs.is_empty() && !yaml::same_tree(&des_doc, &base_doc)) || !control::same_catalog(&lp, &bp) || has_ov_meta; next.desired_status = if self.locked || self.node.store().is_none() { "disabled" } else if next.root_settings_json.as_str() != "{}" || has_diff { "loaded" } else { "absent" }; }
@@ -750,9 +695,9 @@ impl Admin {
         fn chain(&self) -> Arc<Chain> { Arc::clone(&rlock(&self.chain)) }
         fn who_req(&self, request: &Request) -> Option<Who> { self.who_with(Records::new(&request.head), &request.peer.map(|ip| ip.to_string()).unwrap_or_default(), request.tls_peer_cert.as_deref().unwrap_or(&[])) }
         fn who_req_no_replay(&self, request: &Request) -> Option<Who> { let outcome = self.chain().authenticate_for_recheck(Records::new(&request.head), &[], &request.peer.map(|ip| ip.to_string()).unwrap_or_default(), request.tls_peer_cert.as_deref().unwrap_or(&[]), self.node.keys(), None); Who::of(outcome, self.node.keys(), &self.live()) }
-        /// Revalidates a queued administrative write under the serialization lock against live policy, chain, keys, identity, normalized roles, and verbs (`H24`).
+        /// Revalidates a queued admin write under the serialization lock against live chain, keys, identity, roles, and verbs.
         pub(crate) fn revalidate_write(&self, request: &Request, who: &Who, method: &str, route: &str) -> Result<Who, Answer> { let Some(fresh) = self.who_req_no_replay(request) else { return Err(Answer::refuse(403, "forbidden", "admin credential no longer valid for write admission")); }; let (mut r1, mut r2) = (who.roles.clone(), fresh.roles.clone()); r1.sort(); r1.dedup(); r2.sort(); r2.dedup(); if fresh.principal != who.principal || fresh.kind != who.kind || fresh.id != who.id || r1 != r2 { return Err(Answer::refuse(403, "forbidden", "admin identity or roles changed before write admission")); } else if let Some(refused) = self.denied(&fresh, method, route) { return Err(refused); } Ok(fresh) }
-        /// Extracts Scheme-4 audit attribution metadata from request headers and computes canonical `op_{digest}` when `Idempotency-Key` is present (`M37`).
+        /// Extracts audit attribution headers and computes canonical `op_{digest}` when `Idempotency-Key` is present.
         pub(crate) fn request_audit_meta(method: &str, target: &str, body: &[u8], head: Records<'_>) -> (Option<String>, Option<String>, Option<String>, Option<bool>) { let uncond = Some(header(head, "if-match").is_some_and(|v| v.trim() == "*")); let crid = header(head, "x-request-id").filter(|s| !s.is_empty() && s.len() <= 128).map(str::to_owned); let trace = header(head, "traceparent").and_then(|s| s.split('-').nth(1)).filter(|t| t.len() == 32 && t.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_owned); let op = header(head, "idempotency-key").filter(|s| !s.is_empty() && s.len() <= 128).map(|_| format!("op_{}", hex(&trust::request_digest(method, target, body)))); (crid, trace, op, uncond) }
     }
 
@@ -760,8 +705,7 @@ impl Admin {
         let outcome =
             self.chain()
                 .authenticate_for(head, &[], peer, tls_peer_cert, self.node.keys(), None);
-        // An identity's replay claim (its verdict's REPLAY) is won once, as rc1's admin door claims it: a replayed
-        // admin request is no caller. The admin chain's claims are kept apart from the data chain's.
+        // Claim one-time replay nonces under an admin-only namespace separate from the data chain.
         if let Outcome::Verified(Principal::Identity {
             provider,
             replay: Some((key, ttl)),
@@ -799,7 +743,7 @@ impl Admin {
         if who.permits(method, route) {
             return None;
         }
-        // rc1: a refusal keeps one rejected row a window per caller (a key route's names the key action).
+        // Throttle forbidden-action audit rows to one per window per caller.
         let c = budget::Class::Forbidden;
         if self.budget.check(&who.principal, c, now_secs())
             == (budget::Check::Denied { first: true })
@@ -1051,7 +995,7 @@ impl Admin {
                     }
                 }
                 if is_group_write {
-                    // M12 + H7 + H24: serialize group writes with config writes and revalidate authorization inside the lock.
+                    // Serialize group writes with config writes and revalidate authorization under the lock.
                     let _serial = self.admin_auth_lock.lock().await;
                     let fresh_w;
                     let who = if reauth { fresh_w = match self.revalidate_write(request, who, m, r) { Ok(w) => w, Err(refused) => return refused }; &fresh_w } else { who };
@@ -1175,7 +1119,7 @@ impl Exchange for Admin {
             .as_deref()
             .filter(|_| path == issuer::CONSENT_PATH || path == issuer::OPERATOR_DEVICE_PATH)
         {
-            // The issuer's consent/device routes perform durable effects (including GET session/form/PAR writes) and always hold the shared admission guard (`H24`).
+            // Consent/device routes perform durable writes (including GET session/form/PAR) and hold the shared write lock.
             match self.who_req(request) {
                 Some(who) if who.scope == "full" && who.permits(method, path) => {
                     let _s = self.admin_auth_lock.lock().await;
@@ -1631,8 +1575,7 @@ fn render_builtin_metrics(
     }
 }
 
-/// The envelope of a refused answer: its own body when it wrote one and named no reason, else rc1's envelope for its
-/// status with its reason and message (each status's own when it named none).
+/// Formats a refused response envelope unless the answer already carries an explicit body with no reason.
 fn refusal(answer: &Answer, id: &str) -> String {
     let stale = matches!(answer.refusal.as_deref(), Some(("stale_if_match", _)));
     let row = match answer.status {
@@ -1723,7 +1666,6 @@ busbar_engine::impl_one! {
     pub(crate) fn parse_page_query(query: &str, prefix: &str, default_limit: usize, allowed: &[&str]) -> Result<(usize, Option<String>), Answer> { let (mut limit, mut cursor, mut seen) = (None, None, Vec::new()); for part in query.split('&').filter(|p| !p.is_empty()) { let Some((k, v)) = part.split_once('=') else { return Err(Answer::bad("invalid_query_value", "malformed query parameter")); }; match k { "limit" => { if limit.is_some() || v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) { return Err(Answer::bad("invalid_query_value", "invalid `limit`")); } limit = Some(v.parse::<usize>().unwrap_or(1000).clamp(1, 1000)); } "cursor" => { if cursor.is_some() { return Err(Answer::bad("invalid_query_value", "duplicate `cursor`")); } let bad = || Answer::bad("malformed_cursor", "invalid pagination cursor"); let (head, raw) = v.split_once("..").filter(|(h, _)| h.starts_with("k1.")).ok_or_else(bad)?; let bytes = busbar_plugin_sdk::codec::hex_decode(raw.as_bytes()).ok_or_else(bad)?; let decoded = String::from_utf8(bytes.as_slice().to_vec()).map_err(|_| bad())?; if format!("{head}..") != prefix { return Err(Answer::bad("cursor_mismatch", "cursor does not match this list or filter set")); } cursor = Some(decoded); } _ if allowed.contains(&k) => { if k != "label" && seen.contains(&k) { return Err(Answer::bad("invalid_query_value", format!("duplicate query parameter `{k}`"))); } seen.push(k); } _ => return Err(Answer::bad("invalid_query_value", format!("unknown query parameter `{k}`"))), } } Ok((limit.unwrap_or(default_limit), cursor)) }
 }
 
-/// The wall clock in unix milliseconds (every admin timestamp reads it).
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1762,7 +1704,6 @@ pub(crate) fn check_etag(
     Ok(())
 }
 
-/// [`now_ms`] in whole seconds.
 fn now_secs() -> u64 {
     #[cfg(test)]
     if let Some(fixed) = TEST_NOW_SECS.with(std::cell::Cell::get) {
@@ -2267,7 +2208,7 @@ pub(crate) mod tests {
             "malformed Idempotency-Key must be rejected"
         );
 
-        // R3-02: DELETE /overlay/root must refuse with 409 lockout_self if restoring boot_chain would drop caller's full scope.
+        // DELETE /overlay/root must refuse with 409 lockout_self if restoring boot_chain would drop caller's full scope.
         let locked_admin = admin;
         *wlock(&locked_admin.boot_chain) = Arc::new(Chain(vec![]));
         let mut h = Reply::new();
@@ -2299,7 +2240,7 @@ pub(crate) mod tests {
             "live chain must stay intact on lockout refusal"
         );
 
-        // R4-04: definite 500 (no signing key) releases Idempotency-Key so retry succeeds once configured.
+        // Definite 500 (no signing key) releases Idempotency-Key so retry succeeds once configured.
         let (r5_store, _r5_held) =
             crate::issuer::shared_tests::fixture::store("mint-idemp-r5-nosign");
         let r5_node = Arc::new(
@@ -2323,7 +2264,7 @@ pub(crate) mod tests {
             "definite 500 must release Idempotency-Key reservation"
         );
 
-        // R4-05: clearing an already-empty /overlay/root is a true no-op (changed:false, version/ETag unchanged).
+        // Clearing an already-empty /overlay/root is a no-op (changed:false, version/ETag unchanged).
         let gen_before = r5_admin.groups.generation();
         let etag_before = r5_admin.etag();
         let noop = rt
@@ -3071,7 +3012,7 @@ pub(crate) mod tests {
         let a1 = make_admin(&store);
         let (_, tok1) = mint(&a1, Some("full"));
 
-        // M4: process-local config_version starts at 0 even when durable config_generation >= 1.
+        // Process-local config_version starts at 0 even when durable config_generation >= 1.
         let (st, cfg1) = test_call(&a1, &rt, &tok1, "GET", "/api/v1/admin/config", b"");
         assert_eq!(st, 200, "{cfg1}");
         let doc1 = json::parse_value(cfg1.as_bytes()).expect("cfg1 json");
@@ -3091,7 +3032,7 @@ pub(crate) mod tests {
         assert_eq!(st, 201, "{cr}");
         let gen_cr = a1.live().generation.to_string();
 
-        // H1: replacing base config removing `parent-g` must fail closed with 409 invalid_tree.
+        // Replacing base config removing `parent-g` must fail closed with 409 invalid_tree.
         let orphan_base = "config_version: 1\nproviders: {}\nauth: {chain: [anonymous]}\ngroups: {}\n";
         let err = rt
             .block_on(a1.groups.publish_with_overlay(Some(orphan_base), None, false, &[], &[], &[], None, None))
@@ -3099,7 +3040,7 @@ pub(crate) mod tests {
         assert_eq!(err.status, 409, "{err:?}");
         assert_eq!(err.refusal.as_ref().map(|r| r.0), Some("invalid_tree"));
 
-        // M5: PUT /config/settings persists restart-scoped `listen` and reports reload_to_apply.
+        // PUT /config/settings persists restart-scoped `listen` and reports reload_to_apply.
         let (st, put_b) = test_call(
             &a1,
             &rt,
@@ -3114,7 +3055,7 @@ pub(crate) mod tests {
         assert_eq!(st, 200, "{get_cfg}");
         assert!(get_cfg.contains(r#""reload_to_apply":["listen"]"#), "{get_cfg}");
 
-        // M11 + M12 + M17: parse exact audit rows proving rejected group write and applied write's config_generation.
+        // Verify audit rows record rejected group writes and applied writes' config_generation.
         let who = Who { principal: "key:op".into(), kind: "key", id: "op".into(), scope: "full".into(), verbs: None, roles: Vec::new() };
         let stale_req = request(&[("Authorization", &bearer(&tok1)), ("If-Match", "\"bogus\"")], br#"{"name":"x","config":{}}"#);
         let stale_ans = rt.block_on(a1.route_async(&who, "POST", "/groups", &stale_req));
@@ -3140,7 +3081,7 @@ pub(crate) mod tests {
             "M11 applied group.create must carry exact committed config_generation {gen_cr}: {audit_page}"
         );
 
-        // M4 + M5 + M17 + M19 across restart: reload persisted overlay through production `Admin::try_new_boot` + `BootOverlayContext`.
+        // Reload persisted overlay across restart through `Admin::try_new_boot` + `BootOverlayContext`.
         let loaded = control::load_persisted_config_overlay_raw(&store, base_yaml).expect("persisted overlay raw");
         let (overlaid_src, overlaid_prov, overlaid_root) = loaded.overlay.expect("some overlay");
         assert!(overlaid_src.contains("127.0.0.1:9090"), "{overlaid_src}");
@@ -3186,7 +3127,7 @@ pub(crate) mod tests {
         *wlock(&a.hooks_store) = vec![("h1".into(), Value::Map(Vec::new())), ("h2".into(), Value::Map(Vec::new()))];
         let (_, tok) = mint(&a, Some("full"));
 
-        // M7 + M17: /plugins, /hooks, /kinds/store/instances paginate with distinct, strictly ordered identities.
+        // Paginate /plugins, /hooks, /kinds/store/instances with distinct, strictly ordered identities.
         for (path, next_base, key_field, expected_ids) in [
             ("/api/v1/admin/plugins?type=hook&limit=1", "/api/v1/admin/plugins?type=hook&limit=1&cursor=", "name", ["p-a", "p-b"]),
             ("/api/v1/admin/hooks?limit=1", "/api/v1/admin/hooks?limit=1&cursor=", "name", ["h1", "h2"]),
@@ -3213,7 +3154,7 @@ pub(crate) mod tests {
         assert_eq!(st, 200, "{ak}");
         assert!(ak.contains(r#""next_cursor":null"#), "{ak}");
 
-        // L2 + L3: key rotation view reflects real generation/rotated_at/count; revoke clears enabled.
+        // Key rotation reflects real generation/rotated_at/count; revoke clears enabled.
         let (kid, _) = mint(&a, None);
         let (st, rot) = test_call(&a, &rt, &tok, "POST", &format!("/api/v1/admin/keys/{kid}/rotate"), b"{}");
         assert_eq!(st, 200, "{rot}");
@@ -3224,7 +3165,7 @@ pub(crate) mod tests {
         assert_eq!(st, 200, "{got_rev}");
         assert!(got_rev.contains(r#""enabled":false"#), "{got_rev}");
 
-        // L4: active key renders its real name in /usage and `name: null` after deletion.
+        // Active key renders its name in /usage and `name: null` after deletion.
         let (del_id, _) = mint(&a, None);
         a.node.ledger().seal(busbar_engine::audit::Unit {
             arrived_ms: now_ms(),

@@ -1,25 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! What an upstream's answer MEANS, in one table: the status class a plane reads off the
+//! Normalized upstream status classes and failure dispositions.
 
 macro_rules! dispositions {
     ($($(#[$doc:meta])* $name:ident => $label:literal,)*) => {
-        /// Where a classified upstream failure sends the request next.
-        ///
-        /// Closed and exhaustive on purpose: a new disposition breaks the build at every reader
-        /// rather than falling through some default arm on the request path.
+        /// Routing disposition for a classified upstream failure.
+        /// Exhaustive by design so new variants force updates at every reader.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum Disposition {
             $($(#[$doc])* $name,)*
         }
 
         impl Disposition {
-            /// Every disposition, in declaration order.
             pub const ALL: &'static [Disposition] = &[$(Disposition::$name,)*];
 
-            /// The metric label a failure with this disposition is recorded under. A dashboard
-            /// dimension, so it is reworded only with the dashboards that read it.
+            /// Metric label for this disposition (stable dashboard dimension).
             #[must_use]
             pub const fn label(self) -> &'static str {
                 match self {
@@ -31,33 +27,28 @@ macro_rules! dispositions {
 }
 
 dispositions! {
-    /// The caller's own bad input. The destination is not penalised and the answer is relayed.
+    /// Caller's bad input; destination is not penalized and response is relayed.
     ClientFault => "client_fault",
-    /// A transient upstream failure: cooldown and error counter; the request fails over.
+    /// Transient upstream failure; triggers cooldown/error count and failover.
     TransientUpstream => "transient_upstream",
-    /// A definitive signal about the shared destination — a rejected key, an exhausted account.
+    /// Definitive destination failure (e.g. rejected key or exhausted account).
     HardDown => "hard_down",
-    /// The request is too large for this destination's window. The destination is healthy; the
-    /// request fails over and nothing is recorded against it.
+    /// Request exceeds destination's context window; fail over without penalizing destination.
     ContextLength => "context_length",
 }
 
 macro_rules! status_classes {
     ($($(#[$doc:meta])* $name:ident => $token:literal, $disposition:ident,)*) => {
-        /// A plane-normalised reading of what an upstream answered.
-        ///
-        /// Nine classes, and no vendor's vocabulary among them: a plane reduces its own error
-        /// shape to one of these, and renders one of these back in its own words.
+        /// Vendor-neutral classification of an upstream error response.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum StatusClass {
             $($(#[$doc])* $name,)*
         }
 
         impl StatusClass {
-            /// Every class, in declaration order.
             pub const ALL: &'static [StatusClass] = &[$(StatusClass::$name,)*];
 
-            /// The class as an operator spells it in configuration.
+            /// Config token spelling of this class.
             #[must_use]
             pub const fn token(self) -> &'static str {
                 match self {
@@ -65,7 +56,7 @@ macro_rules! status_classes {
                 }
             }
 
-            /// The class an operator's spelling names, or `None` for a spelling that names none.
+            /// Parse a config token into a `StatusClass`.
             #[must_use]
             pub fn parse(token: &str) -> Option<StatusClass> {
                 match token {
@@ -74,7 +65,7 @@ macro_rules! status_classes {
                 }
             }
 
-            /// The disposition this class carries.
+            /// Disposition implied by this status class.
             #[must_use]
             pub const fn disposition(self) -> Disposition {
                 match self {
@@ -86,24 +77,22 @@ macro_rules! status_classes {
 }
 
 status_classes! {
-    /// Rate limit / slow down — transient, may recover after the upstream's own wait.
+    /// Rate limit / throttle (transient; may recover after upstream backoff).
     RateLimit => "rate_limit", TransientUpstream,
-    /// Overloaded server — transient.
+    /// Overloaded server (transient).
     Overloaded => "overloaded", TransientUpstream,
-    /// Server error (5xx) — transient.
+    /// Server error 5xx (transient).
     ServerError => "server_error", TransientUpstream,
-    /// Request timeout — transient.
+    /// Request timeout (transient).
     Timeout => "timeout", TransientUpstream,
-    /// Network failure — transient.
+    /// Network failure (transient).
     Network => "network", TransientUpstream,
-    /// Authentication failure (401/403) — the destination's key is bad.
+    /// Authentication failure 401/403 (destination key rejected).
     Auth => "auth", HardDown,
-    /// Billing / insufficient balance — the destination's account is exhausted.
+    /// Billing / insufficient balance (destination account exhausted).
     Billing => "billing", HardDown,
-    /// Client error (4xx other than 401/403) — the caller's fault; the destination is not
-    /// penalised.
+    /// Client error 4xx other than 401/403 (caller fault; destination not penalized).
     ClientError => "client_error", ClientFault,
-    /// Request exceeds this destination's window — the destination is healthy; fail over
-    /// without penalising it.
+    /// Request exceeds destination window (destination healthy; fail over without penalty).
     ContextLength => "context_length", ContextLength,
 }

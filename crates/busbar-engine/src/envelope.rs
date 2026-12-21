@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The refusals core decides before the caller is verified (rc1's admission rows 2 and 2a: the one 401, the
-//! verifier's 503), in the route's wire format where its plane declares it renders every refusal there
-//! (D_REFUSAL_ENVELOPE). The plane is lent the route, its method and its path alone (no header field, no query, no
-//! identity, no request id) and a rejected credential is handed over as an absent one, so every unverified caller of
-//! the route is given the same bytes. The status, the challenge and every field core fixes stay core's; the body and
-//! its content type are the plane's. A route with no envelope, no route at all, or a rendering core cannot use gets
-//! core's own answer.
+//! Pre-verification refusal envelopes (`D_REFUSAL_ENVELOPE`) for 401 and 503 responses.
+//!
+//! Planes receive only route, method, and path (no headers, query, identity, or request id), and rejected
+//! credentials collapse to absent so unverified callers see uniform bytes. Core retains status and framing headers.
 
 use busbar_host::carriers::Respond;
 use busbar_host::kinds::Plane;
@@ -22,25 +19,20 @@ use busbar_plugin_sdk::types::{Bytes, Slice, Str};
 use crate::pipeline::{answer_core, whole, Serving};
 use crate::snapshot::Route;
 
-/// The record a plane renders for each refusal decided before verification, by core's status: rc1's row 2 (a
-/// rejected credential recorded as an absent one, R_AUTH_REQUIRED) and row 2a (R_POLICY, rc1's UNAVAILABLE code).
 const ROWS: [(u16, u32, &str); 2] = [
     (401, refused::R_AUTH_REQUIRED, "authentication required"),
     (503, refused::R_POLICY, "service temporarily unavailable"),
 ];
 
-/// The fields core writes itself, whatever the plane states.
 const CORE_FIELDS: [&str; 3] = ["content-length", "transfer-encoding", "www-authenticate"];
 
-/// A plane's rendering: its status, head fields and body.
 struct Rendered {
     status: u16,
     fields: Vec<(String, Vec<u8>)>,
     body: Vec<u8>,
 }
 
-/// Core's answer `status`/`body` (with `extra` fields) to a caller not verified, on the route `matched` names, when
-/// one does: in its plane's wire format where the plane declares D_REFUSAL_ENVELOPE for it.
+/// Renders a pre-verification refusal in the route's `D_REFUSAL_ENVELOPE` format, falling back to core's answer.
 pub(crate) fn refuse<R: Respond>(
     matched: Option<(&Serving, &Route)>,
     (method, path): (&str, &str),
@@ -72,9 +64,6 @@ pub(crate) fn refuse<R: Respond>(
     whole(out, rendered.status, kind, text, &fields);
 }
 
-/// The plane's `render(RENDER_REFUSAL)` of core's row for `status`, lent the route, its method and its path alone;
-/// `None` when it renders nothing core can use (anything but RESPOND, its fields, body pieces and the end, or no
-/// body).
 fn render(
     serving: &Serving,
     route: &Route,

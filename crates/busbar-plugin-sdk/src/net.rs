@@ -1,23 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE URL AND HOST READER — one reader, for every caller that judges where a URL points.
+//! URL, host, IP/CIDR, and key-pin parsing and SSRF/internal-network classification.
 
 use std::borrow::Cow;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
-/// PLUGIN-URL-CREDENTIAL: the one core text for a plugin-declared network destination that holds userinfo or an
-/// '@' after its authority would end. It names the rule and never the destination.
+/// Refusal message for plugin-declared network destinations containing userinfo or `@`.
 pub const DEST_USERINFO_REFUSED: &str = "a declared network destination holds userinfo or an '@': a plugin \
      must hand core a destination with no userinfo (a credential is never part of a destination; a literal '@' \
      in a path is written %40)";
 
-/// PLUGIN-URL-CREDENTIAL: whether a plugin-declared network destination (a FETCH URL or an OPEN `host:port`)
-/// holds userinfo, or an '@' after its authority would end, which one reader takes as userinfo and another as
-/// path. Any '@' at all: userinfo is never admitted and a literal '@' elsewhere is written `%40`. A `unix:` path
-/// names no authority and is not judged here.
+/// Returns true if a non-`unix:` network destination contains `@` (userinfo or ambiguous authority separator).
 pub fn dest_holds_userinfo(dest: &str) -> bool {
     !dest.starts_with("unix:") && dest.contains('@')
 }
@@ -73,7 +69,6 @@ pub fn canonical_network_authority(raw: &str, default_port: Option<u16>) -> Opti
     Some(canonical.into_boxed_str())
 }
 
-/// THE ADDRESS VALUE TYPES A PLUGIN NAMES, through the contract and never through `std::net`.
 pub use std::net::{
     AddrParseError, IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6,
 };
@@ -109,7 +104,7 @@ pub fn ipv4_is_internal(v4: &Ipv4Addr) -> bool {
         || o[0] >= 240
 }
 
-/// TRUE for an IPv6 literal no busbar guard may connect to.
+/// Returns true for any IPv6 address excluded by the connection guard.
 pub fn ipv6_is_internal(v6: &Ipv6Addr) -> bool {
     if v6.is_loopback() {
         return true;
@@ -124,7 +119,7 @@ pub fn ipv6_is_internal(v6: &Ipv6Addr) -> bool {
         || is_site_local_v6(v6)
 }
 
-/// TRUE for an address that is a CLOUD-METADATA endpoint.
+/// Returns true if `addr` is a cloud metadata endpoint.
 pub fn ip_is_cloud_metadata(addr: &IpAddr) -> bool {
     const NON_LINK_LOCAL_V4: &[Ipv4Addr] = &[
         Ipv4Addr::new(100, 100, 100, 200),
@@ -147,7 +142,7 @@ pub fn ip_is_cloud_metadata(addr: &IpAddr) -> bool {
     }
 }
 
-/// TRUE for any address a busbar guard must refuse to connect to without an opt-in.
+/// Returns true for any IP address the connection guard refuses without an explicit opt-in.
 pub fn ip_is_internal(addr: &IpAddr) -> bool {
     match addr {
         IpAddr::V4(v4) => ipv4_is_internal(v4),
@@ -346,10 +341,8 @@ pub fn host_ip(host: &str) -> Option<IpAddr> {
         .or_else(|| expand_alternate_ipv4(literal).map(IpAddr::V4))
 }
 
-/// THE GRANT READING OF LOOPBACK (INTERFACE-MOVE row 26, designer 2A R2a): an address that IS loopback, for every
-/// site where loopback GRANTS (plaintext, a credential in clear, the http authorization pin, the listener
-/// exemption): 127.0.0.0/8, `::1` and an IPv4-mapped loopback (`::ffff:127.x.y.z`). Not an IPv4-compatible
-/// `::127.x.y.z` (the OS may route it off-host), nothing link-local or private.
+/// Strict loopback check for privilege-granting sites: `127.0.0.0/8`, `::1`, and IPv4-mapped `::ffff:127.x.y.z`.
+/// Excludes deprecated IPv4-compatible `::127.x.y.z` (which an OS may route off-host).
 #[must_use]
 pub fn ip_is_loopback(ip: IpAddr) -> bool {
     match ip {
@@ -360,7 +353,6 @@ pub fn ip_is_loopback(ip: IpAddr) -> bool {
     }
 }
 
-/// The written host bare: brackets and one trailing dot removed.
 fn bare_host(host: &str) -> &str {
     let bare = host
         .strip_prefix('[')
@@ -369,9 +361,8 @@ fn bare_host(host: &str) -> &str {
     bare.strip_suffix('.').unwrap_or(bare)
 }
 
-/// THE GRANT READING OF A WRITTEN HOST (designer 2A R2a): an IP literal (any spelling [`host_ip`] reads) that
-/// [`ip_is_loopback`], or exactly the name `localhost` (without case; brackets and one trailing dot allowed). A
-/// name under it (`x.localhost`) is not: DNS may answer it anywhere. Allocates nothing.
+/// Strict loopback check for privilege-granting sites: a loopback IP literal ([`ip_is_loopback`])
+/// or exact `localhost` (excludes `*.localhost` since DNS may resolve subdomains externally).
 #[must_use]
 pub fn host_is_loopback(host: &str) -> bool {
     let name = bare_host(host);
@@ -381,17 +372,15 @@ pub fn host_is_loopback(host: &str) -> bool {
     }
 }
 
-/// THE DENY READING OF LOOPBACK (designer 2A R2a): an address that MAY reach loopback, for the sites where
-/// loopback REFUSES (the egress guard): the grant set ([`ip_is_loopback`]) plus an IPv4-compatible `::127.x.y.z`
-/// (1.5.5's guard read it so). Never a reason to grant anything.
+/// Broad loopback check for deny/egress-guard sites: [`ip_is_loopback`] plus IPv4-compatible `::127.x.y.z`.
+/// Never use to grant privileges.
 #[must_use]
 pub fn ip_may_be_loopback(ip: IpAddr) -> bool {
     ip_is_loopback(ip)
         || matches!(ip, IpAddr::V6(v6) if v6.to_ipv4().is_some_and(|v4| v4.is_loopback()))
 }
 
-/// THE DENY READING OF A WRITTEN HOST (designer 2A R2a): an IP literal [`ip_may_be_loopback`], `localhost`, or any
-/// name under it (`*.localhost`, RFC 6761 §6.3). For the egress guard's refusals only. Allocates nothing.
+/// Broad loopback check for deny/egress-guard sites: [`ip_may_be_loopback`], `localhost`, or `*.localhost` (RFC 6761 §6.3).
 #[must_use]
 pub fn host_may_be_loopback(host: &str) -> bool {
     const UNDER: &str = ".localhost";
@@ -483,17 +472,14 @@ fn percent_decode_host(host: &str) -> Cow<'_, str> {
     String::from_utf8(percent_decoded_bytes(host)).map_or(Cow::Borrowed(host), Cow::Owned)
 }
 
-/// RFC 3986 unreserved bytes (ALPHA, DIGIT, `-`, `.`, `_`, `~`) stay; every other byte is written as
-/// upper-case `%XX`. The one set every URI-component encoder here uses (DEPENDENCY-LADDER C6).
+/// RFC 3986 unreserved bytes (`ALPHA`, `DIGIT`, `-`, `.`, `_`, `~`) kept unescaped during URI encoding.
 pub const UNRESERVED_KEPT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'.')
     .remove(b'_')
     .remove(b'~');
 
-/// `s` with every `%XX` escape decoded by percent-encoding; a `%` not followed by two hex digits
-/// stays. The bytes land in one buffer of `s`'s length that never regrows, so decoded credential
-/// bytes leave no stray copy behind.
+/// Percent-decode `s` into a single pre-sized buffer so decoded credential bytes never trigger reallocation copies.
 #[must_use]
 pub fn percent_decoded_bytes(s: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(s.len());
@@ -741,7 +727,7 @@ pub fn judged_host(host: &str) -> Result<String, UrlRefusal> {
     }
 }
 
-/// READ A URL OF ANY SCHEME, by its family's rules (see [`UrlFamily`]).
+/// Parse a URL of any scheme according to its [`UrlFamily`] rules.
 pub fn parse_url(url: &str) -> Result<UrlParts, UrlRefusal> {
     parse_url_raw(url).map(|(parts, _)| parts)
 }
@@ -854,7 +840,7 @@ fn ends_in_a_number(host: &str) -> bool {
     (!last.is_empty() && last.bytes().all(|b| b.is_ascii_digit())) || ipv4_number(last).is_some()
 }
 
-/// `url`'s IPv4 number parser (WHATWG): `0x` hex, a leading-`0` octal, or decimal; `Some(None)`
+// WHATWG IPv4 number parser: `0x` hex, leading-`0` octal, or decimal; `Some(None)` on overflow.
 fn ipv4_number(mut part: &str) -> Option<Option<u32>> {
     if part.is_empty() {
         return None;
@@ -933,7 +919,7 @@ pub fn target_host(target: &str) -> Option<String> {
     })
 }
 
-/// A URL's AUTHORITY, split where the dialling stack splits it, borrowed from the string.
+/// Borrowed URL authority split along dial-stack boundaries.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Authority<'a> {
     /// The scheme as written, or `None` for a schemeless authority.
@@ -1044,9 +1030,7 @@ fn split_authority<'a>(scheme: Option<&'a str>, rest: &'a str, web: bool) -> Aut
     }
 }
 
-/// AN IP NETWORK as an operator writes one in a list (`192.0.2.0/8`, `fd00::/8`, or a bare address,
-/// which is host-length). THE ONE CIDR READER: the destination guard's `advanced.allow_destinations`
-/// and the client-address reader's `advanced.trusted_proxies` both parse and match through it.
+/// IP network (`IP/prefix` or bare host address) for allowlists and trusted-proxy matching.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IpNet {
     addr: IpAddr,
@@ -1152,19 +1136,19 @@ fn prefix_eq(net: &[u8], addr: &[u8], len: u8) -> bool {
         && (rest == 0 || (net[whole] ^ addr[whole]) & (0xff_u8 << (8 - rest)) == 0)
 }
 
-/// The tag a SHA-256 digest is shown under: `sha256/` (moved from busbar-contract `digest`, which re-exports it).
+/// Prefix tag for canonical SHA-256 digests (`sha256/`).
 pub const SHA256_TAG: &str = "sha256/";
 
-/// A SHA-256 `digest`, tagged: `sha256/<standard base64, padded>`. The ONE place a tagged digest is
+/// Format a 32-byte SHA-256 digest as `sha256/<standard padded base64>`.
 #[must_use]
 pub fn tagged(digest: &[u8; 32]) -> String {
     format!("{SHA256_TAG}{}", STANDARD.encode(digest))
 }
 
-/// THE TAG of a key pin's canonical spelling: `sha256/<standard base64>`, the spelling an operator
+/// Prefix tag for canonical SPKI key pins (`sha256/`).
 pub const KEY_PIN_TAG: &str = SHA256_TAG;
 
-/// A written key pin that names no SHA-256 digest: why, never the value itself.
+/// Error for a malformed SHA-256 key pin (never echoes the input value).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BadKeyPin(pub &'static str);
 
@@ -1181,7 +1165,7 @@ impl std::fmt::Display for BadKeyPin {
 
 impl std::error::Error for BadKeyPin {}
 
-/// THE ONE READER OF A WRITTEN KEY PIN, to its canonical spelling (busbar-contract `key_pin`), surrounding
+/// Normalize a written key pin (`sha256/<base64>` or bare 32-byte base64) to canonical `sha256/<base64>`.
 pub fn canonical_key_pin(written: &str) -> Result<String, BadKeyPin> {
     use base64::Engine as _;
     let decode = |encoded: &str| -> Option<[u8; 32]> {

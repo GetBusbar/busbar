@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-// FROZEN 1.5.5 CUSTOMER & STANDARD WIRE TEXT (BOUNDARY-DESIGN-GROUPS G10):
-// Pure `const NAME: &str = "...";` table (zero logic, shape-checked by `core-boundary`
-// `FROZEN_TEXT_HOME`). Changing a value is a customer-visible wire change, never a cleanup.
+// Frozen customer-visible wire text table (zero logic, shape-checked by `core-boundary` `FROZEN_TEXT_HOME`).
+// Changing any value is a customer-visible wire break.
 
 pub const HEADER_API_KEY: &str = "x-api-key";
 pub const HEADER_GOOG_API_KEY: &str = "x-goog-api-key";

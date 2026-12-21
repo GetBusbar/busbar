@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The issuer's state in the core store, as rc1 keeps it: the host-private scope `oauth-as`, each kind under
-//! `\u{1}oauth_as\u{1}<kind>`, an authoritative record under `<kind>.atomic.v1`. Today: the deployment's generated
-//! signing key (kind `key`, id `signing`), its value the at-rest envelope (`v1:aead:...`, rc1's credential seal
-//! under the key derived from `auth.signing_key`, associated data `oauth-as`, `signing`, `issuer-signing-key`) of
-//! the PKCS#8 DER in standard base64. Two nodes minting at once keep one: the loser reads the winner's.
+//! Persistent issuer signing key in `CoreStore` under host-private scope `oauth-as`.
+//!
+//! Sealed at rest (`v1:aead:...`) using the key derived from `auth.signing_key`. Concurrent
+//! mints race via CAS so one key wins and losing nodes load the winner's key.
 
 use std::future::Future;
 use std::pin::pin;
@@ -17,16 +16,13 @@ use busbar_plugin_sdk::codec;
 
 use super::sign::Es256Key;
 
-/// The issuer's scope (rc1 `Carried::over`).
 const INSTANCE: &str = "oauth-as";
-/// rc1's authoritative schema of kind `key`.
 const KEY_SCHEMA: &str = "\u{1}oauth_as\u{1}key.atomic.v1";
 const KEY_ID: &[u8] = b"signing";
-/// rc1's `signing_key_meta`: id, key id, kind, public id.
+/// Associated data fields `(id, key_id, kind, public_id)` for signing-key AEAD sealing.
 const META: [&str; 4] = ["oauth-as", "signing", "issuer-signing-key", ""];
 
-/// `future`'s answer when it has one at once: boot has no runtime yet, and the linked stores answer without waiting.
-/// One that would wait is the store unavailable (fail closed).
+/// Polls `future` once synchronously; boot has no async runtime yet, so a pending store fails closed.
 fn now<T>(future: impl Future<Output = T>) -> Option<T> {
     match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(value) => Some(value),
@@ -38,7 +34,7 @@ fn unavailable(what: &str) -> String {
     format!("oauth_as store: {what}")
 }
 
-/// The kept key opened from its row: `Ok(None)` for no live row (absent, or retired: `-` and a 32-byte nonce).
+/// Opens a persisted signing-key row; returns `Ok(None)` if absent or retired (`-` + 32-byte nonce).
 fn opened(row: &[u8], sealer: &Sealer) -> Result<Option<Vec<u8>>, String> {
     if let Some((b'-', nonce)) = row.split_first() {
         return if nonce.len() == 32 {
@@ -61,7 +57,7 @@ fn opened(row: &[u8], sealer: &Sealer) -> Result<Option<Vec<u8>>, String> {
                 .to_owned(),
         );
     }
-    // Written in the clear by an earlier build (rc1's `stored_key`): read once; the caller seals it where it lies.
+    // Legacy unsealed base64 row: read once so the caller seals it in place.
     let der = codec::base64_decode(text.as_bytes()).ok_or_else(undecodable)?;
     Ok(Some(der.to_vec()))
 }
@@ -86,7 +82,7 @@ fn commit_key(
         .map_err(|e| unavailable(&format!("{e:?}")))
 }
 
-/// The deployment's signing key (PKCS#8 DER): the kept one, else one generated now and kept.
+/// Loads the deployment's PKCS#8 DER signing key, generating and persisting one if absent.
 pub(super) fn signing_key(store: &CoreStore, sealer: &Sealer) -> Result<Vec<u8>, String> {
     let scope = Scope::host_private(INSTANCE).map_err(|e| unavailable(&format!("{e:?}")))?;
     let read = || -> Result<Option<Vec<u8>>, String> {

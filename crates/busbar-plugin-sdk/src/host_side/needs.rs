@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Decoded Need values, the Need result writer and the `Needs` trait core implements (IF §10.3; W1-H1). The
-//! NeedRec decode table that produces these values is the driver's (`driver.rs`, IF §10.3 "owner H1, driver.rs").
+//! Decoded Need inputs, `NeedOut` result writer, and the host-side `Needs` trait.
 
 use zerocopy::{FromZeros, IntoBytes};
 
@@ -28,18 +27,16 @@ pub enum TlsMode<'a> {
         trust: u32,
         cert: u32,
     },
-    /// OPEN(TLS_INBAND): plaintext connect; the connection-reuse lookup uses the post-STARTTLS reuse key (§6.1).
+    /// Plaintext connect upgraded via `STARTTLS`; pool lookup uses the post-STARTTLS key.
     Inband {
         sni: &'a str,
         alpn: &'a str,
         trust: u32,
         cert: Option<u32>,
     },
-    // Round 29 (AGREED 133): round 28's `Unverified` arm is deleted; every TlsMode is verified.
 }
 
-/// `egress` (round 28; promised since r7) = the class the plugin STATED, NeedRec.flags bits 16..=19, 0..=4
-/// (`egress::*`). The connector never uses it as the verdict: it computes `guard::judged_class(egress, configured)`.
+/// Decoded `OPEN` Need (`egress` is the plugin-stated class evaluated by core's egress guard).
 #[derive(Clone, Copy, Debug)]
 pub struct OpenNeed<'a> {
     pub dest: &'a str,
@@ -47,8 +44,6 @@ pub struct OpenNeed<'a> {
     pub egress: u32,
 }
 
-// W0-ABI: the IF derives `Debug` on FetchNeed, RecordNeed and DirNeed, but `Records<'a>` (§3.1) derives only
-// `Clone, Copy`; `Debug` is left off these three until records.rs gives `Records` a `Debug` impl.
 #[derive(Clone, Copy)]
 pub struct FetchNeed<'a> {
     pub method: &'a str,
@@ -59,11 +54,7 @@ pub struct FetchNeed<'a> {
     pub trust: u32,
     pub cert: Option<u32>,
     pub egress: u32,
-    /// Core 3.0, `vocab::net1::FETCH_STATUS_ONLY`: the plugin judges the answer by its status alone. The
-    /// step answers `a` = the status and data1 = the headers, and data0 (the body) EMPTY: it stops at the
-    /// response head and reads no body. Everything before the answer is a full FETCH's, unchanged: the
-    /// same admission, egress class, judge, proxy, trust, certificate and deadline. `max_body` is 0: a
-    /// status-only FETCH that states a limit is INVALID at decode.
+    /// When true (`FETCH_STATUS_ONLY`), stops at response headers and returns empty `data0` (`max_body == 0`).
     pub status_only: bool,
 }
 
@@ -74,19 +65,13 @@ pub enum RecordNeed<'a> {
     Claim(&'a [u8], &'a [u8], u64),
     Del(&'a [u8]),
     List(&'a [u8], u32),
-    /// The nested REC_PRED*/REC_PUT*/REC_DEL* records, validated by the driver (≤ commit::MAX_OPS).
     Commit(Records<'a>),
-    /// REC_GET | REC_SEALED (H-OUTBOUND-AUTHZ N1): `Get` of a value core sealed at rest; the handler opens it.
     GetSealed(&'a [u8]),
-    /// REC_PUT | REC_SEALED: `Put`, the handler seals the value at rest.
     PutSealed(&'a [u8], &'a [u8], u64),
-    /// REC_CLAIM | REC_SEALED: `Claim`, the handler seals the value at rest.
     ClaimSealed(&'a [u8], &'a [u8], u64),
 }
 
-/// Round 29: a decoded DIRECTORY Need (§6.1), validated by the driver (op, kind and flag ranges, the op's arg set,
-/// caps; anything else INVALID before the handler). `kind` = `dir::SUBJECT | GROUP | MEMBER`. Index and member lists
-/// stay borrowed nested records (PAIR*, DM_*) the handler walks; nothing is copied.
+/// Decoded `DIRECTORY` Need (`kind`: `dir::SUBJECT | GROUP | MEMBER`).
 #[derive(Clone, Copy)]
 pub enum DirNeed<'a> {
     Get {
@@ -145,24 +130,15 @@ pub enum NeedErr {
     Invalid,
 }
 
-/// Where a handler writes its result: straight into the chain's `ChainBufs::results`, so no intermediate Vec
-/// exists and everything is zeroed on release (I11). The driver frames it as one NEED_RES record.
-///
-/// W1-H1: the driver opens the record (head and a zero `NeedResRec`) before the handler runs and closes it
-/// after (`finish`): the head's length, the result's status, `a`/`b` and the two data lengths, zero padding to
-/// 8. A non-OK result keeps no data (the plugin reads nothing but the status, §6.1). `cap` bounds data0 plus
-/// data1 plus the record's padding, so the record always closes inside the room the driver reserved for it.
+/// Writes a `NEED_RES` record directly into the chain's pooled results buffer (zeroed on release or error).
 pub struct NeedOut<'r> {
     out: &'r mut HostOut,
-    /// Where the record starts in `out`.
     start: usize,
-    /// Data bytes (both parts, padding included) this op may write.
     cap: usize,
     op: u32,
     a: u64,
     b: u64,
     lens: [u32; 2],
-    /// Writing data1 (switching is one-way).
     second: bool,
 }
 
@@ -332,10 +308,8 @@ impl NeedOut<'_> {
     pub fn pair1(&mut self, name: &str, value: &[u8]) -> Result<(), NeedErr> {
         self.pair(1, name.as_bytes(), value)
     }
-    /// Zero-copy read target: up to `max` writable bytes at the end of data0; then `commit0(n)`.
-    ///
-    /// W1-H1: empty once data1 has started, and clipped to the op's cap; every byte handed out is zeroed on
-    /// release whether or not it is committed.
+    /// Zero-copy read target: up to `max` writable bytes at the end of data0; follow with `commit0(n)`.
+    /// Returns empty once data1 has started; all handed-out bytes are zeroed on release even if uncommitted.
     pub fn spare0(&mut self, max: usize) -> &mut [u8] {
         if self.second {
             return &mut [];
@@ -356,24 +330,20 @@ impl NeedOut<'_> {
     }
 }
 
-/// Core's I/O, custody and records, as seen by the step driver. Every method enforces cx.deadline itself.
-/// No method retries (§12.3). Not dyn: `Driver`/`Registry` are generic over `N: Needs` (the binary picks
-/// HostNeeds, the test crate FakeNeeds), so no Need step is boxed (I5).
+/// Host I/O, custody, and record backend driven by [`crate::host_side::driver::Driver`].
+///
+/// Methods enforce `cx.deadline` and never retry. Kept non-dyn so Need futures are never boxed.
 pub trait Needs: Send + Sync + 'static {
-    /// Host-only final instance retirement after its leased root work drains. No wire ABI entry.
+    /// Host-only final instance retirement after leased work drains.
     fn retire(&self, _instance: u64) {}
-    /// a = conn id, b = open_flag bits, data0 = negotiated ALPN, data1 = the pooled-conn id
-    /// (round 19: `res.put1(&id.to_le_bytes())`, exactly `open_flag::POOLED_ID_LEN` bytes, §6.1).
+    /// `a` = conn id, `b` = `open_flag`, `data0` = ALPN, `data1` = u64 LE pooled-conn id (`POOLED_ID_LEN` bytes).
     fn open(
         &self,
         cx: &Caller<'_>,
         n: OpenNeed<'_>,
         res: &mut NeedOut<'_>,
     ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send;
-    /// b = open_flag bits, data0 = negotiated ALPN, data1 = the far end's channel binding (RFC 5929
-    /// section 4.1 `tls-server-end-point`: its leaf certificate hashed with the certificate's
-    /// signature hash, SHA-256 for MD5, SHA-1 and SHA-256; 32, 48 or 64 bytes). Additive: a plugin
-    /// reading only data0 is unaffected.
+    /// `b` = `open_flag`, `data0` = ALPN, `data1` = RFC 5929 `tls-server-end-point` channel binding.
     fn starttls(
         &self,
         cx: &Caller<'_>,
@@ -381,7 +351,7 @@ pub trait Needs: Send + Sync + 'static {
         tls: TlsMode<'_>,
         res: &mut NeedOut<'_>,
     ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send;
-    /// a = bytes written.
+    /// `a` = bytes written.
     fn write(
         &self,
         cx: &Caller<'_>,
@@ -389,7 +359,7 @@ pub trait Needs: Send + Sync + 'static {
         bytes: &[u8],
         res: &mut NeedOut<'_>,
     ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send;
-    /// data0 = at least 1 byte, a = bytes read; or EOF: a = 0, b = 1.
+    /// `data0` = bytes read (`a` = count); EOF sets `a = 0, b = 1`.
     fn read(
         &self,
         cx: &Caller<'_>,
@@ -403,40 +373,35 @@ pub trait Needs: Send + Sync + 'static {
         c: ConnId,
         reusable: bool,
     ) -> impl core::future::Future<Output = ()> + Send;
-    /// a = HTTP status, data0 = body, data1 = PAIR* headers.
+    /// `a` = HTTP status, `data0` = body, `data1` = `PAIR*` headers.
     fn fetch(
         &self,
         cx: &Caller<'_>,
         n: FetchNeed<'_>,
         res: &mut NeedOut<'_>,
     ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send;
-    /// handle = the NeedRec.secret value, resolved in cx.instance's binding table only. data0 = value.
+    /// Resolves `handle` in `cx.instance`'s binding table into `data0`.
     fn secret(
         &self,
         cx: &Caller<'_>,
         handle: u32,
         res: &mut NeedOut<'_>,
     ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send;
-    /// a = 1 if found / won. data0 = value (GET) or PAIR* (LIST). COMMIT: a = outcome, b = failed index.
+    /// `a` = 1 if found/won; `data0` = value (`GET`) or `PAIR*` (`LIST`); `COMMIT`: `a` = outcome, `b` = failed index.
     fn record(
         &self,
         cx: &Caller<'_>,
         n: RecordNeed<'_>,
         res: &mut NeedOut<'_>,
     ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send;
-    /// Round 29: a = `code | index << 32`, b = version or count, data0 per `dir`, data1 = `DirFacts` (16 bytes).
-    /// The kernel directory of (cx.plugin, cx.name) only (§12.29). Denied: no `provisioning:` block.
+    /// Kernel directory op scoped to `(cx.plugin, cx.name)` (`data1` = 16-byte `DirFacts`).
     fn directory(
         &self,
         cx: &Caller<'_>,
         n: DirNeed<'_>,
         res: &mut NeedOut<'_>,
     ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send;
-    /// DESIGN-REFINE section 23 (`op::CHILD`): the one child request cx.instance's configuration grants, run
-    /// with `payload` as its body on the grant's plane, route and member alone, billed to the parent unit's
-    /// caller, at most once per parent unit (a second ask answers the first result). a = the child route's
-    /// status, data0 = the answer body. A host that serves no grant answers DENIED, the status for "no grant on
-    /// this instance": the request never leaves core.
+    /// Runs the single child request granted to `cx.instance` (at most once per parent unit; default `Denied`).
     fn child(
         &self,
         cx: &Caller<'_>,
@@ -446,9 +411,7 @@ pub trait Needs: Send + Sync + 'static {
         let _ = (cx, payload, res);
         core::future::ready(Err(NeedErr::Denied))
     }
-    /// The chain ended (OK, REFUSED, FAILED, FAULT, Steps, Deadline) or was cancelled: close (non-reusable) every
-    /// conn it still holds and drop its rows. Sync, never fails. Round 16: the `ChainGuard` calls it exactly once
-    /// per chain that made at least one NEED, whatever ended it, and never for a chain that made none (§10.5).
+    /// Closes remaining chain connections non-reusably; called exactly once iff the chain issued at least one Need.
     fn release(&self, cx: &Caller<'_>);
 }
 

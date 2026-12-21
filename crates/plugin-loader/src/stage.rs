@@ -8,14 +8,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 
-// THE ONE LOAD (LINT-RULES R23). Every dynamic library this process loads is opened here, by
-// `dlopen_on_worker`, and libloading is busbar-plugin-loader's alone (cargo-deny). Signed images
-// arrive through `load_library_from_bytes` under the native load guard; the standalone path loads
-// are refused once that guard is installed.
-
-/// A libloading error as the loader reported it. libloading's `Display` for `DlOpen`/`DlSym` is
-/// only the label ("dlopen failed"); the `dlerror` text (e.g. "version `GLIBC_2.38' not found") is
-/// the error's `source`, so the whole chain is joined, then made safe by [`loader_reason`].
+/// Join libloading's error chain (since `Display` omits `dlerror` in `source`) and sanitize for logs.
 pub(crate) fn loader_error(e: &(dyn std::error::Error + 'static)) -> String {
     let mut text = e.to_string();
     let mut next = e.source();
@@ -27,13 +20,13 @@ pub(crate) fn loader_error(e: &(dyn std::error::Error + 'static)) -> String {
     loader_reason(&text)
 }
 
-/// The most characters of a dynamic loader's reason a refusal carries.
+/// Maximum characters of a dynamic loader reason included in a refusal.
 const LOADER_REASON_CHARS: usize = 512;
 
-/// A dynamic loader's error text (`dlerror`, e.g. "version `GLIBC_2.38' not found"), made safe to
-/// log: every control character, line separator and bidirectional control is escaped so it is one
-/// line (the text embeds the library's path, which an operator-placed file name can craft), and it
-/// is cut to [`LOADER_REASON_CHARS`] characters with an ellipsis.
+/// Sanitize `dlerror` text for single-line logging: escape control, line-separator, and
+/// bidirectional control characters (the text may embed an operator-placed library path)
+/// and truncate to [`LOADER_REASON_CHARS`] characters with an ellipsis.
+/// Returns the sanitized single-line reason.
 pub(crate) fn loader_reason(text: &str) -> String {
     let mut out = String::new();
     for (count, c) in text.chars().enumerate() {
@@ -59,21 +52,13 @@ pub(crate) fn loader_reason(text: &str) -> String {
     out
 }
 
-/// Why admit step 8 opened no image.
 #[cfg(any(unix, windows))]
 pub(crate) enum Unopened {
-    /// The verified bytes could not be staged unchanged, or the native load guard refused them.
     Stage(String),
-    /// busbar-ffi refused the image: dlopen failed, or a step-9 header check failed (the library, if one was
-    /// loaded, has already been dropped on the permanent worker).
     Image(busbar_plugin_sdk::ffi::image::ImageError),
-    /// The image's initializer or `busbar_plugin()` panicked on the worker.
     Panicked,
 }
 
-/// Admit steps 8-9 (IF §11.1): `busbar_ffi::loader::Opened::open` (dlopen, `busbar_plugin()`, the H4 bounds
-/// check of the header, the stamp, the kind table and `former_names`) on the permanent ffi worker, the only
-/// thread that runs an image's code before admission.
 #[cfg(any(unix, windows))]
 fn open_on_worker(
     path: &std::ffi::OsStr,
@@ -88,12 +73,11 @@ fn open_on_worker(
     }
 }
 
-/// Exit b (IF §11.1, I13): a refused image's library is dropped on the permanent ffi worker.
+/// Unload a refused image on a permanent FFI worker so finalizers never run on a retiring thread.
 #[cfg(any(unix, windows))]
 pub(crate) fn close_on_worker(opened: busbar_ffi::loader::Opened) {
     #[cfg(test)]
     crate::UNLOADS_ON_WORKER.with(|n| n.set(n.get() + 1));
-    // The thread `dlclose` (and with it the image's finalizers) ran on, when that thread is a permanent worker.
     let closed_on = crate::ffi_thread::on_plugin_thread(move || {
         crate::ffi_thread::debug_assert_permanent("dlclose");
         opened.close();
@@ -105,9 +89,8 @@ pub(crate) fn close_on_worker(opened: busbar_ffi::loader::Opened) {
     let _ = closed_on;
 }
 
-/// Admit step 8 (IF §11.1): stage the verified bytes under the native load guard (a sealed memfd on Linux, else
-/// the pinned private temp file, re-verified at its name around the open) and open them through busbar-ffi on
-/// the permanent worker. The returned `Staged` is held with the image for the life of the process (I13).
+/// Stage verified bytes (sealed memfd on Linux, pinned private temp file elsewhere) and open via
+/// `busbar-ffi` on a permanent worker. Returned `Staged` stays alive for process lifetime.
 #[cfg(any(unix, windows))]
 pub(crate) fn open_image(
     bytes: &[u8],
@@ -147,10 +130,7 @@ pub(crate) fn open_image(
     open_staged_file(bytes, &mut |_| {})
 }
 
-/// The pinned private temp file (where no sealed memfd can be used): stage the verified bytes, re-verify them at
-/// their name before the open and again after it, and unload the image if the file changed while it loaded.
-/// `before_verify` runs between staging and the first check (open_image passes nothing; the staging tests tamper
-/// with the file there).
+/// Stage into a pinned private temp file, verify before and after `dlopen`, and unload if tampered.
 #[cfg(any(unix, windows))]
 fn open_staged_file(
     bytes: &[u8],
@@ -234,7 +214,6 @@ fn parent_is_trusted(parent: &std::path::Path) -> Result<std::fs::Metadata, Stri
     Ok(meta)
 }
 
-/// A directory builder that creates owner-only (0700) directories on unix.
 #[cfg(unix)]
 fn private_dir_builder() -> std::fs::DirBuilder {
     let mut builder = std::fs::DirBuilder::new();
@@ -242,7 +221,6 @@ fn private_dir_builder() -> std::fs::DirBuilder {
     builder
 }
 
-/// Windows has no mode bits; the directory inherits its parent's ACL.
 #[cfg(windows)]
 fn private_dir_builder() -> std::fs::DirBuilder {
     std::fs::DirBuilder::new()
@@ -292,9 +270,7 @@ pub(crate) enum Staged {
 
 #[cfg(any(unix, windows))]
 impl Staged {
-    /// Whether the dynamic loader still maps the image staged here, probed by its staged name on a permanent worker
-    /// (RTLD_NOLOAD on unix, the loaded-module lookup on Windows; DES-443 r3 §4): asked after `close_on_worker`,
-    /// true means the image pinned itself.
+    /// Probe whether the loader still maps this image (`RTLD_NOLOAD` / `GetModuleHandleExW`).
     pub(crate) fn still_loaded(&self) -> bool {
         match self {
             #[cfg(target_os = "linux")]
@@ -443,9 +419,7 @@ const FILE_SHARE_READ: u32 = 0x0000_0001;
 #[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
-/// Windows: created new (an existing name, a reparse point included, is refused), opened exclusively while the
-/// verified bytes are written; `pin_staged` then holds it read-only with read sharing alone, so while the pin is
-/// held nothing can open it to write, rename or delete it, and the loader maps the bytes verified at the name.
+/// Create exclusively on Windows (`share_mode(0)`); `pin_staged` reopens read-only with `FILE_SHARE_READ`.
 #[cfg(windows)]
 fn create_staged(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt as _;
@@ -541,8 +515,6 @@ fn verify_pinned(pin: &std::fs::File, path: &std::path::Path, bytes: &[u8]) -> R
     Ok(())
 }
 
-/// Windows has no owner, mode or link count to check: the pinned handle and the file reopened at its name (not
-/// following a reparse point) are both regular files holding exactly the verified bytes.
 #[cfg(windows)]
 fn verify_pinned(pin: &std::fs::File, path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     use std::os::windows::fs::OpenOptionsExt as _;
@@ -570,11 +542,7 @@ fn verify_pinned(pin: &std::fs::File, path: &std::path::Path, bytes: &[u8]) -> R
 
 #[cfg(test)]
 std::thread_local! {
-    /// TEST WITNESS: the libraries the calling thread staged through [`load_library_from_bytes`]
-    /// (the staging is entered on the loading thread; only the `dlopen` runs on a worker).
     pub(crate) static STAGED_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    /// TEST WITNESS: for the calling thread's last [`close_on_worker`], the permanent worker its `dlclose` ran
-    /// on (`Some(None)`: not a permanent worker, or the close panicked).
     pub(crate) static CLOSED_ON: std::cell::Cell<Option<Option<std::thread::ThreadId>>> =
         const { std::cell::Cell::new(None) };
 }
@@ -588,16 +556,11 @@ pub fn install_native_load_guard(guard: NativeLoadGuard) -> Result<(), &'static 
         .map_err(|_| "a native load guard is already installed")
 }
 
-/// A memfd holding exactly `bytes`, sealed against every later write, grow and shrink.
+/// Create a memfd containing `bytes` and seal it against further writes, resize, or sealing.
 #[cfg(target_os = "linux")]
 pub(crate) fn sealed_memfd(bytes: &[u8]) -> Result<std::os::fd::OwnedFd, String> {
     use rustix::fs::{MemfdFlags, SealFlags};
-    // rustix issues memfd_create as the syscall itself (its linux_raw backend) or, on its libc
-    // backend, through the wrapper looked up at run time with the syscall as fallback; never as a
-    // link-time symbol: some cross sysroots (the aarch64-unknown-linux-gnu
-    // toolchain of `taiki-e/upload-rust-binary-action`) omit the `memfd_create` stub glibc has
-    // offered since 2.27, while the syscall exists on any Linux 3.17+ kernel. The name is a
-    // debugging label (no user input).
+    // Use rustix syscall path rather than linking glibc's `memfd_create` stub (absent on older cross sysroots).
     let fd = rustix::fs::memfd_create(
         c"busbar-plugin",
         MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
@@ -605,16 +568,13 @@ pub(crate) fn sealed_memfd(bytes: &[u8]) -> Result<std::os::fd::OwnedFd, String>
     .map_err(|e| format!("memfd_create failed: {}", std::io::Error::from(e)))?;
     {
         let mut f = std::fs::File::from(fd.try_clone().map_err(|e| format!("memfd dup: {e}"))?);
-        // The dup shares the file offset: rewind it, so a reader of the returned fd (admit's
-        // `verify`, which reads the image once from its fd) starts at the first byte, not at EOF.
+        // Rewind shared file offset so subsequent `verify` reads from byte 0.
         f.write_all(bytes)
             .and_then(|()| f.flush())
             .and_then(|()| std::io::Seek::rewind(&mut f))
             .map_err(|e| format!("memfd write: {e}"))?;
     }
-    // SEAL before the map: from here the memfd's content can never change again, through this fd,
-    // a `/proc/<pid>/fd/N` reopen, or anything else. The bytes `dlopen` maps are the verified
-    // bytes, and so is every page of a MAP_PRIVATE mapping not yet copied-on-write.
+    // Seal before mapping so `/proc/self/fd/N` cannot be modified before or during `dlopen`.
     rustix::fs::fcntl_add_seals(
         &fd,
         SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL,
@@ -642,12 +602,8 @@ fn retire_memfd(fd: std::os::fd::OwnedFd) {
     }
 }
 
-/// Whether the dynamic loader maps a library at `name`, asked on a permanent worker without loading anything:
-/// RTLD_NOLOAD on unix, the already-loaded module lookup (GetModuleHandleExW) on Windows. A found handle is
-/// released at once, which only drops the reference the probe took. A panicked probe reads as still loaded.
 #[cfg(any(unix, windows))]
 fn name_still_loaded(name: &str) -> bool {
-    // The probe itself is busbar-ffi's (the one unsafe crate): RTLD_NOLOAD is an unsafe call by libloading's rule.
     let probe = crate::ffi_thread::on_plugin_thread(|| busbar_ffi::loader::name_still_loaded(name));
     probe.unwrap_or(true)
 }
@@ -655,18 +611,14 @@ fn name_still_loaded(name: &str) -> bool {
 fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
-        // Beyond the platform's pid range: names no process.
         let Ok(raw) = i32::try_from(pid) else {
             return false;
         };
-        // 0 names no single process (the probe would ask about this process's own group): never
-        // read as a dead owner.
+        // Never pass pid 0 (signals our own process group); treat as alive.
         let Some(pid) = rustix::process::Pid::from_raw(raw) else {
             return true;
         };
-        // Signal 0 checks only; nothing is delivered. The sweep deletes on "dead", so only "no
-        // such process" is dead: EPERM (a process this one may not signal) and any other answer
-        // keep the directory.
+        // Only ESRCH proves the process is dead; treat EPERM and other errors as alive.
         !matches!(
             rustix::process::test_kill_process(pid),
             Err(rustix::io::Errno::SRCH)

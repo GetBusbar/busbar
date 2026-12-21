@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The `plugins:` block and the module words a document names that a dropped-in plugin may have to supply
-//! (`store.module`, `auth.chain`, `identity-providers`, the `hooks:` registry), read into the plugins directory's
-//! own value (busbar-host `image::dir`), which judges them.
+//! Parses `plugins:` policy and referenced module names into `busbar_host::image::dir::Plugins`.
 
 use crate::load::refuse;
 use busbar_errors::Refusal;

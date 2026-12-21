@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE PLANE ADAPTER: `typed::plane::Plane` on the rc.2 plane kind (`kinds::plane`, abi 1). It alone knows the plane
-//! wire: the PlaneReq and Target call views, the piece arguments, the record tags and pods every answer is made of,
-//! the answer records core writes back and the describe items. The views re-wrap core's memory (pointer copies);
-//! the sink's methods write straight into the host's answer buffer, one record each, as the hand-written plugins
-//! did, so the bytes are identical. Swapping the plane wire means rewriting this file; no plugin source changes.
+//! Typed plane adapter (`typed::plane::Plane`) over `kinds::plane` wire records.
 
 use super::plane::Plane;
 use super::{Ctx, Fail};

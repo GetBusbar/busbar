@@ -28,18 +28,17 @@ pub fn decode_marker(bytes: &[u8]) -> Result<Vec<String>, String> {
         .map(str::to_owned)
         .collect())
 }
-/// rc1's at-rest key derivation labels.
 const LABEL: &[u8] = b"busbar credential-at-rest v1";
 const KID_LABEL: &[u8] = b"busbar credential-at-rest kid v1";
 
-/// The at-rest key and its id derived from the external recovery key (rc1's `CredentialKek::derive`).
+/// AES-256-GCM at-rest sealer and key id derived from the external recovery key.
 pub struct Sealer {
     kid: String,
     key: busbar_crypto::Aes256Gcm,
 }
 
 impl Sealer {
-    /// rc1's `lifted::keys`: an exact 32-byte key from outside config.yaml's directory.
+    /// Loads an exact 32-byte external recovery key from outside `config`'s directory.
     pub fn load(config: &Path, external: &Path) -> Result<Self, Refusal> {
         let refused = |error: std::io::Error| {
             io_refusal(config, "cannot read the external recovery key for", &error)
@@ -50,7 +49,7 @@ impl Sealer {
         if key.starts_with(&dir) || !meta.file_type().is_file() || meta.len() != 32 {
             return Err(refused(ErrorKind::InvalidData.into()));
         }
-        // The opened handle is judged too (rc1: a regular file of exactly 32 bytes), not only the path.
+        // Re-check the opened file handle (regular file, exact 32 bytes) to guard against path swap races.
         let mut file = File::open(&key).map_err(refused)?;
         let opened = file.metadata().map_err(refused)?;
         if !opened.is_file() || opened.len() != 32 {
@@ -61,8 +60,7 @@ impl Sealer {
         Self::of_material(&raw).map_err(|e| fatal(format!("CONFIG: {e}")))
     }
 
-    /// rc1's `CredentialKek::derive` over `material`: the AES-256-GCM key (HKDF-SHA256, no salt, info [`LABEL`]) and
-    /// its id (the first 8 bytes, hex, of SHA-256 of the HKDF under [`KID_LABEL`]).
+    /// Derives the AES-256-GCM key and 8-byte hex key id from `material` via HKDF-SHA256.
     pub fn of_material(material: &[u8]) -> Result<Self, String> {
         let expand = |label: &[u8]| {
             let mut out = SecureVec::zeroed(32);
@@ -80,7 +78,6 @@ impl Sealer {
         })
     }
 
-    /// rc1's credential associated data: each of (id, key id, kind, public id) as its length (u64 BE) and bytes.
     fn credential_aad(meta: [&str; 4]) -> Vec<u8> {
         let mut aad = Vec::new();
         for part in meta {
@@ -94,7 +91,7 @@ impl Sealer {
         &self.kid
     }
 
-    /// rc1's `KeyCustody::seal`: `v1:aead:<kid>:<nonce>:<ciphertext and tag>` of `plain` under `meta`.
+    /// Seals `plain` under `meta` as `v1:aead:<kid>:<nonce>:<ciphertext+tag>`.
     pub fn seal_credential(&self, meta: [&str; 4], plain: &[u8]) -> Result<String, String> {
         let mut buf = SecureVec::from(plain.to_vec());
         let (nonce, tag) = self
@@ -106,7 +103,7 @@ impl Sealer {
         Ok(format!("{AEAD}{}:{n}:{b}", self.kid))
     }
 
-    /// The plaintext of an envelope [`Self::seal_credential`] wrote under this key and `meta`; `None` otherwise.
+    /// Opens an envelope produced by [`Self::seal_credential`] under this key and `meta`.
     pub fn open_credential(
         &self,
         meta: [&str; 4],

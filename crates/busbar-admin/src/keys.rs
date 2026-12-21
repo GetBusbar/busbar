@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The key routes (rc1's `/api/v1/admin/keys` family) over the engine's key table: mint (`POST /keys`, the token
-//! shown once), list, read, and revoke (`POST /keys/{id}/revoke`). A key's view is rc1's `key_meta` members this
-//! core holds; the members it does not hold yet are `null`. A mint naming a `group` binds the key to it; naming a
-//! `parent` too auto-provisions the group as a leaf under that parent ([`Groups::plan_mint`]).
+//! Admin key management routes (`/keys`, `/keys/{id}`, revoke, rotate) over the engine key table.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -19,10 +16,8 @@ use busbar_plugin_sdk::yaml::prelude::*;
 use crate::groups::Groups;
 use crate::{hex, quote, Answer};
 
-/// The admin scopes a key's admin grant may hold.
 const SCOPES: [&str; 2] = ["full", "read-only"];
 
-/// The answer to `method` on `route` (below the mount) when it is a key route.
 #[cfg(test)]
 fn route(keys: &Keys, groups: &Groups, method: &str, route: &str, body: &[u8]) -> Option<Answer> {
     route_query(keys, groups, method, route, "", body, None)
@@ -37,7 +32,7 @@ busbar_engine::impl_one! {
     pub(crate) fn is_indeterminate(answer: &Answer) -> bool { answer.refusal.as_deref().is_some_and(|(r, _)| *r == "store_indeterminate") }
 }
 
-/// Computes the raw hex ETag digest over a key's mutable metadata fields (`DE-E13`), shared by HTTP `ETag` and body `etag`.
+/// Computes the hex ETag digest over a key's mutable metadata fields, shared by HTTP `ETag` and body `etag`.
 fn key_etag_raw(key: &Key) -> String {
     let mut raw = String::new();
     let _ = write!(
@@ -65,7 +60,7 @@ busbar_engine::impl_one! {
     pub(crate) fn check_key_if_match(keys: &Keys, id: &str, if_match: Option<&str>, require_if_match: bool) -> Result<(), Answer> { crate::check_etag(if_match, require_if_match, "key", || keys.get(id).map(|k| key_etag(&k))) }
 }
 
-/// Honors `Idempotency-Key` on `POST /keys` and `POST /keys/{id}/rotate` (docs/admin-api.md).
+/// Honors `Idempotency-Key` on `POST /keys` and `POST /keys/{id}/rotate`.
 pub(crate) async fn with_idempotency(
     store: Option<&Arc<CoreStore>>,
     groups: &Groups,
@@ -138,7 +133,6 @@ busbar_engine::impl_one! {
     fn finish_pin(pin: Option<crate::groups::GroupPin<'_>>, keys: &Keys, commit: bool) -> Result<Option<u64>, Answer> { match pin { Some(p) if commit => { p.commit(); Ok(None) } Some(p) => p.rollback(keys), None => Ok(None) } }
 }
 
-/// The answer to `method` on `route` (below the mount) with raw URL `query` when it is a key route.
 pub(crate) fn route_query(
     keys: &Keys,
     groups: &Groups,
@@ -190,10 +184,6 @@ pub(crate) fn route_query(
     }
 }
 
-/// `POST /keys`: the body names the key (`name`) and states its grants (`admin: {scope}`, `group`, each
-/// `allowed_<term>` list); `parent` names the group a new `group` is provisioned under. 201 with the key's view, its
-/// token and whether the mint provisioned its group; 400 for a body that is not a JSON object or names an admin scope
-/// there is none of; the group refusals of [`Groups::acquire_for_mint`].
 #[cfg(test)]
 fn mint(keys: &Keys, groups: &Groups, body: &[u8]) -> Answer {
     mint_issuing(keys, groups, body, &[], ("full", None))
@@ -210,8 +200,7 @@ fn mint_issuing(
     mint_issuing_audited(keys, groups, body, shapes, caller, None, None)
 }
 
-/// [`mint`], an `issue: [<kind>]` judged against the issued kinds the linked auth plugins declare (`shapes`): at most
-/// one, a declared one, its credential drawn in the declared shape and shown once beside the token.
+/// Handles `POST /keys`, validating grants, optional group provisioning, and issued auth-plugin credentials.
 pub(crate) fn mint_issuing_audited(
     keys: &Keys,
     groups: &Groups,
@@ -413,10 +402,7 @@ fn store_err(op: &str, why: &str) -> Answer {
     }
 }
 
-/// `PATCH /keys/{id}`: the body changes what it states of `enabled`, `group` (an existing group, or `null`),
-/// `expires_at` (Unix seconds, or `null`) and each `allowed_<term>` list (`labels` is accepted and kept by no
-/// member). 200 with the key's view; 400 for a body that is no JSON object, a member of the wrong type, an unknown
-/// group or any other member, and nothing changes; 404 for no such key.
+/// Handles `PATCH /keys/{id}` for `enabled`, `group`, `expires_at`, `labels`, and `allowed_<term>` grants.
 fn patch(
     keys: &Keys,
     groups: &Groups,
@@ -510,7 +496,7 @@ busbar_engine::impl_one! {
     fn past() -> Answer { Answer::refuse(400, "key_expiry_fields", "expires_at is in the past") }
 }
 
-/// A duration as rc1 writes one (`3600s`, `30m`, `24h`, `7d`), in seconds; `None` for anything else or zero.
+/// Parses a positive duration string (`3600s`, `30m`, `24h`, `7d`) into seconds.
 fn lifetime(span: &str) -> Option<u64> {
     let unit = match span.as_bytes().last()? {
         b's' => 1,
@@ -618,7 +604,6 @@ fn state(key: &Key) -> &'static str {
     }
 }
 
-/// One key's view; a mint's adds the token, once.
 fn view(key: &Key, token: Option<&str>) -> String {
     let secs = |value: Option<u64>| value.map_or_else(|| "null".to_owned(), |at| at.to_string());
     let mut out = String::with_capacity(512);
@@ -1019,7 +1004,7 @@ mod issue_tests {
         );
         assert_eq!(conflict.status, 409);
 
-        // Opus L7 + Blitz P1: body `etag` must match the HTTP `ETag` / `If-Match` value.
+        // Body `etag` must match the HTTP `ETag` / `If-Match` value.
         let key = keys.list().into_iter().next().expect("minted key");
         let body = view(&key, None);
         let expected_hdr = key_etag(&key);
@@ -1029,8 +1014,7 @@ mod issue_tests {
             "body etag must match HTTP ETag {expected_hdr}: {body}"
         );
 
-        // Codex H1 + M6: explicit `admin.verbs: []` stays deny-all (never wildcard None),
-        // and `enabled`/`labels` mutations advance key_etag.
+        // Explicit `admin.verbs: []` stays deny-all (never wildcard None), and `enabled`/`labels` advance `key_etag`.
         let empty_v = mint_issuing_audited(
             &keys,
             &groups,

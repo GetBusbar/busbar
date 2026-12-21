@@ -1,18 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The host entry guard's thread state (IF §10.7, I10; W1-H0).
+//! Host entry guard thread-local state: `OWNER`, `Pure` selector enforcement, and `StoreMigrationAdmission`.
 //!
-//! Round 24: `OWNER` is a host-side `const`-initialised `thread_local!` `Cell<u32>` (`u32::MAX` = none): the
-//! slot of the entry running on this thread, saved and set by every guard and restored at its exit and on
-//! unwind, whatever the watch claim state. `Host::log` attributes every line by it (§10.7 `set_log_sink`), and
-//! `watch::current_slot()` reads it, so a line from a live entry is attributed and scrubbed even on an
-//! unwatched thread. Outside an entry it is none and the sink drops the line.
-//!
-//! `guard` itself (with `EntryOwner`, `DEPTH`, ACTIVE, the watch word and the outermost-exit arena reset) wraps
-//! the buffer queues' raw out buffer, the watch words and `Instance` (W1-H1, which the WBS orders after this task) and
-//! lands with them. Rounds 7-9's `cold`, `cold_detached`, `cold_step`, `ColdStep`/`ColdPhase`/`ImageTail`,
-//! `OwnedEntryOwner` and `set_cold_hop` stay deleted (§16.92): every entry is inline under the guard.
+//! `OWNER` tracks the slot running on this thread (restored on exit and unwind) so `Host::log` and
+//! `watch::current_slot()` attribute and scrub log lines even on unwatched threads.
 
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -151,7 +143,7 @@ pub(crate) fn owner() -> Option<u32> {
     }
 }
 
-/// Runs `f` as if an entry of `slot` were running on this thread (the guard itself is W1-H1's); restores on exit.
+/// Runs `f` with `slot` installed as the thread's active entry owner, restoring on exit.
 #[cfg(test)]
 pub(crate) fn within<R>(slot: u32, f: impl FnOnce() -> R) -> R {
     let saved = OWNER.with(|owner| owner.replace(slot));
@@ -176,10 +168,8 @@ impl Drop for Owning {
     }
 }
 
-/// The host entry guard (IF §10.7, I10): runs `call` inline on this thread as the entry `entry` of `slot`, with
-/// `out` lent to the plugin for it, inside the watchdog word of the slot and with `OWNER` set so every log line
-/// is attributed and scrubbed. Every driver step takes this path; the loader's cold entries (describe) call it
-/// directly. None: busbar-ffi's ACTIVE stack is full, a host fault (no sink, no quarantine).
+/// Runs `call` inline as `entry` of `slot` with `out` lent, watchdog armed, and `OWNER` set for log scrubbing.
+/// Returns `None` if the active entry stack is full (a host fault, not a plugin fault).
 pub fn guard<R>(
     slot: u32,
     entry: u8,

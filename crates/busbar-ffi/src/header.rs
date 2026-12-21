@@ -1,24 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plugin header, `LinkedPlugin`, `plugin()` and the one exported macro, `export!` (IF §7.1, §7.7;
-//! core 2.0, interface revision C.3).
-//!
-//! `unsafe` here: `export!`'s `#[unsafe(no_mangle)]`, the only `unsafe` token in
-//! any busbar-ffi macro body (E4).
+//! Plugin ABI header, `LinkedPlugin`, `plugin()`, and the `export!` macro.
 
 use crate::raw::{Shared, Str};
 use crate::shim::{self, Image};
 use crate::vt::{CancelFn, CloseFn, Entry, Kind, Table};
 
-/// The stamp's size (IF §7.4).
 pub const STAMP_SIZE: usize = 272;
-/// The byte offset of `Stamp::kind` (IF §7.4), little-endian.
 pub const STAMP_KIND_AT: usize = 24;
-/// The most entries a kind table may hold: one method mask (interface revision D.2).
+/// Maximum entries a kind vtable may hold (one method mask).
 pub const ENTRIES_MAX: usize = 56;
 
-/// The five header entries, in header order: describe, open, resume, cancel, close.
+/// Header entries in order: describe, open, resume, cancel, close.
 #[cfg(feature = "host")]
 pub(crate) type Entries = (
     Option<Entry>,
@@ -27,21 +21,17 @@ pub(crate) type Entries = (
     Option<CancelFn>,
     Option<CloseFn>,
 );
-/// The two lifecycle entries of the generic part (rc.2 HANDSHAKE), in header order: health, drain.
+/// Generic lifecycle entries in order: health, drain.
 #[cfg(feature = "host")]
 pub type Lifecycle = (Option<Entry>, Option<Entry>);
 
 mechanism! {
-/// The stamp's bytes (IF §7.4: 272 bytes, align 8); busbar-plugin-sdk's `Stamp` is the typed view.
+/// Raw 272-byte, 8-byte-aligned plugin stamp; `busbar-plugin-sdk::Stamp` provides the typed view.
 #[repr(C, align(8))]
 #[derive(Clone, Copy)]
 pub struct StampBytes(pub [u8; 272]);
 
-/// The only thing `busbar_plugin` returns. Identical for every kind. All pointers point into the image.
-/// It begins with its own size in bytes (read by prefix: header fields are only ever appended) and the
-/// number of entries its table holds (a method added later is one more entry; the host calls only the
-/// entries an image has). Fields are private: a Rust image builds it only through `plugin()`, which ties
-/// every entry and the table to one image type.
+/// C-layout header returned by `busbar_plugin`. Prefix-versioned by `size` (fields are only ever appended).
 #[repr(C)]
 pub struct Plugin {
     size: u32,
@@ -54,68 +44,45 @@ pub struct Plugin {
     cancel: Option<CancelFn>,
     close: Option<CloseFn>,
     former_names: Str<'static>,
-    /// The generic lifecycle (rc.2 HANDSHAKE): the instance's health. `inst` = the instance, the call empty;
-    /// the answer is exactly one HEALTH record. Sync, no Need, no I/O.
+    /// Sync health check returning one `HEALTH` record (no `Need`, no I/O).
     health: Option<Entry>,
-    /// The generic lifecycle: stop starting new work of the instance's own. `inst` = the instance, head =
-    /// DrainHead (deadline_ms: u64); the answer is OK with no records. Idempotent; `close` follows.
+    /// Idempotent drain notification (`DrainHead { deadline_ms }`); `close` follows.
     drain: Option<Entry>,
 }
 
 pub const OPEN_DRY_RUN: u32 = 1;
-/// D295, beside `OPEN_DRY_RUN` and only with it: the sessionless pre-open `narrate` call. The request is a CONFIG
-/// record (the bag) then one PAIR per lane (lane name, its base URL without userinfo); the answer is BOOT_LINE
-/// records. Sent only to an image whose D_FORMATS states FMT_NARRATES.
+/// Sessionless pre-open `narrate` flag (used alongside `OPEN_DRY_RUN` when `FMT_NARRATES` is declared).
 pub const OPEN_NARRATE: u32 = 2;
-/// The one exported symbol, emitted by `export!` only.
 pub const SYMBOL: &[u8] = b"busbar_plugin\0";
 }
 
-/// The type of the one exported symbol, `busbar_plugin` (IF §7.1). UNSAFE-MIN r3.1: `export!` emits it as a
-/// safe `extern "C" fn` (it only returns the address of a `'static` header), so the pointer type is safe too.
+/// Signature of the exported `busbar_plugin` symbol.
 pub type EntryFn = extern "C" fn() -> *const Plugin;
 
-/// Byte offsets of `Plugin`'s private fields, for busbar-plugin-sdk's C-HEADER static asserts (IF §7.8).
+// Private field offsets for C header static assertions.
 pub const PLUGIN_SIZE_AT: usize = core::mem::offset_of!(Plugin, size);
-/// Byte offset of `Plugin::entries`.
 pub const PLUGIN_ENTRIES_AT: usize = core::mem::offset_of!(Plugin, entries);
-/// Byte offset of `Plugin::stamp`.
 pub const PLUGIN_STAMP_AT: usize = core::mem::offset_of!(Plugin, stamp);
-/// Byte offset of `Plugin::table`.
 pub const PLUGIN_TABLE_AT: usize = core::mem::offset_of!(Plugin, table);
-/// Byte offset of `Plugin::describe`.
 pub const PLUGIN_DESCRIBE_AT: usize = core::mem::offset_of!(Plugin, describe);
-/// Byte offset of `Plugin::open`.
 pub const PLUGIN_OPEN_AT: usize = core::mem::offset_of!(Plugin, open);
-/// Byte offset of `Plugin::resume`.
 pub const PLUGIN_RESUME_AT: usize = core::mem::offset_of!(Plugin, resume);
-/// Byte offset of `Plugin::cancel`.
 pub const PLUGIN_CANCEL_AT: usize = core::mem::offset_of!(Plugin, cancel);
-/// Byte offset of `Plugin::close`.
 pub const PLUGIN_CLOSE_AT: usize = core::mem::offset_of!(Plugin, close);
-/// Byte offset of `Plugin::former_names`.
 pub const PLUGIN_FORMER_NAMES_AT: usize = core::mem::offset_of!(Plugin, former_names);
-/// Byte offset of `Plugin::health` (rc.2 HANDSHAKE, appended after `former_names`).
 pub const PLUGIN_HEALTH_AT: usize = core::mem::offset_of!(Plugin, health);
-/// Byte offset of `Plugin::drain`.
 pub const PLUGIN_DRAIN_AT: usize = core::mem::offset_of!(Plugin, drain);
 
-// `Plugin` is `Sync` structurally: its two raw pointers are `Shared`, pointing at immutable statics of the
-// image (`STAMP`, the kind table) that live as long as the image, which is never unloaded once admitted
-// (I13); fn pointers are `Sync`; it has no interior mutability and no `&mut` API.
+// `Plugin` is `Sync` structurally: pointers target immutable image statics that remain mapped once admitted.
 
-/// A compiled-in or exported plugin header built by `plugin()`. `Admitted::linked` takes only this, never
-/// a bare `&'static Plugin` (A1).
+/// Validated plugin header constructed via `plugin()`.
 #[repr(transparent)]
 pub struct LinkedPlugin(Plugin);
 
 impl LinkedPlugin {
-    /// The header, as `busbar_plugin` returns it.
     pub const fn as_ptr(&self) -> *const Plugin {
         &self.0
     }
-    /// The header of a `'static` image, for a caller that holds a `&'static Plugin` API (the SDK suites' frozen
-    /// signatures, IF §14). Safe and additive: it only reads the field `as_ptr` already exposes.
     pub const fn plugin(&'static self) -> &'static Plugin {
         &self.0
     }
@@ -125,8 +92,6 @@ impl LinkedPlugin {
     }
 }
 
-/// `&LinkedPlugin` coerces to `&Plugin` (and `&'static` stays `&'static` for statics), so the SDK suites' frozen
-/// `&'static Plugin` signatures (IF §14) take `plugin!`'s static directly. Safe: it only reads the field.
 impl core::ops::Deref for LinkedPlugin {
     type Target = Plugin;
     fn deref(&self) -> &Plugin {
@@ -134,7 +99,6 @@ impl core::ops::Deref for LinkedPlugin {
     }
 }
 
-/// The kind a stamp names.
 pub const fn stamp_kind(stamp: &StampBytes) -> u32 {
     let b = &stamp.0;
     u32::from_le_bytes([
@@ -145,8 +109,7 @@ pub const fn stamp_kind(stamp: &StampBytes) -> u32 {
     ])
 }
 
-/// Build image `M`'s header for kind `K`: the header entries are `M`'s shims, the table is `M`'s `N`
-/// entries, and the stamp must name `K` (a mismatch is a compile error in the `static`).
+/// Builds image `M`'s header for kind `K`, verifying at compile time that `stamp` matches `K`.
 pub const fn plugin<M: Image, K: Kind, const N: usize>(
     table: &'static Table<M, N>,
     stamp: &'static StampBytes,
@@ -179,7 +142,7 @@ pub const fn plugin<M: Image, K: Kind, const N: usize>(
 }
 
 impl Plugin {
-    /// The first null header entry, named (admit refuses it, step 9).
+    /// Returns the name of the first null header entry, if any.
     pub fn null_field(&self) -> Option<&'static str> {
         [
             ("stamp", self.stamp.get().is_null()),
@@ -195,11 +158,10 @@ impl Plugin {
         .into_iter()
         .find_map(|(name, null)| null.then_some(name))
     }
-    /// The header's size in bytes, as the image stated it (the host reads no field past it).
+    /// Header size in bytes declared by the image (host never reads past this prefix).
     pub const fn size(&self) -> u32 {
         self.size
     }
-    /// The number of table entries the image stated.
     pub const fn entry_count(&self) -> u32 {
         self.entries
     }
@@ -231,11 +193,7 @@ impl Plugin {
     }
 }
 
-/// Emits the one exported symbol of a dropped-in plugin: `busbar_plugin`, returning `$p`'s header.
-/// `$p` must be a `LinkedPlugin` (`crate::plugin(..)`); `$p` and `$crate` sit only in the safe body.
-/// The plugin image emits this export exactly once and reserves the `busbar_plugin` symbol for this
-/// signature. `$p` names its static header; the header, stamp and kind table remain live while the
-/// image is mapped. The loader borrows them while opened and retains the mapping after admission.
+/// Exports the `busbar_plugin` C entry symbol returning `$p`'s static header.
 ///
 /// ```text
 /// busbar_plugin_sdk::export!(my_logic_crate::PLUGIN);
@@ -244,9 +202,8 @@ impl Plugin {
 macro_rules! export {
     ($p:path) => {
         const _: () = {
-            // SAFETY: this is the image's reserved plugin entry symbol with the loader's exact C
-            // signature. One export per image prevents symbol ambiguity; LinkedPlugin ties the
-            // returned static header to its image's table and shims. The caller never frees it.
+            // SAFETY: reserved plugin entry symbol matching the loader's C signature; LinkedPlugin
+            // binds the static header to its image's table and shims, and the host never frees it.
             #[unsafe(no_mangle)]
             pub extern "C" fn busbar_plugin() -> *const $crate::Plugin {
                 $crate::LinkedPlugin::as_ptr(&$p)
@@ -255,7 +212,6 @@ macro_rules! export {
     };
 }
 
-/// busbar-ffi instantiates `export!` once itself (UNSAFE-MIN §4.2), over a one-entry fixture image.
 #[cfg(all(test, not(loom)))]
 mod fixture {
     use super::*;

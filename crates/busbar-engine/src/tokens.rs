@@ -1,20 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Core's signed credentials, in rc1's wire forms (its `governance::signing` and `governance::delegate_token`):
+//! Signed Ed25519 credentials: stored-key tokens (`bbk_`) and stateless delegated tokens (`bbd_`).
 //!
-//! - a stored key's token: `bbk_` + base64url(JSON `{"sub","exp","kid","g"}`) + `.` + base64url(Ed25519 signature),
-//!   signed by the `auth.signing_key` secret itself under kid `k1`. `g` is the key row's generation: a rotation
-//!   stamps a new one, so every earlier token stops verifying at once.
-//! - a delegated token: `bbd_` + the same shape over rc1's delegate claims, signed by the Ed25519 key of
-//!   `sha256("busbar/delegate/v1" || secret)` under kid `d` + the first 16 hex of the public key's SHA-256. It names
-//!   its root key (`sub`, `g`) and narrows it (`sc`); it is never a row. Its id (`j`, `dt_...`) states its expiry and
-//!   carries two MAC tags under `sha256("busbar/delegate-id/v1" || secret)`: the root it was minted for, and its
-//!   minter (rc1's revoke-by-id proof).
-//!
-//! The current secret signs; the `auth.signing_keys_verify_only` secrets (a rotation in progress) only verify.
-//! Every check fails closed: a token is believed only after its signature verifies, and only then are its claims
-//! judged (expiry, audience, format). Which check refused is never told to the caller.
+//! Signature verification always runs before claim checks; verification failures never reveal which check failed.
+//! `auth.signing_key` signs and verifies; `auth.signing_keys_verify_only` only verifies during rotation.
 
 use std::fmt::Write as _;
 
@@ -24,33 +14,28 @@ use busbar_errors::quote_into;
 use busbar_plugin_sdk::codec::{base64url_decode, hex_lower, push_base64url};
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
-/// Why a delegate mint signed nothing: the token would be longer than rc1 hands out, or no signer answered.
 pub const TOO_LARGE: &str = "delegated token too large";
 pub const UNSIGNED: &str = "delegate signer unavailable";
-/// A stored key's token prefix, and a delegated token's.
 pub const KEY_PREFIX: &str = "bbk_";
 pub const DELEGATE_PREFIX: &str = "bbd_";
-/// rc1's one stored-key signing kid.
 const KID: &str = "k1";
-/// The delegate signing key's and token id MAC key's derivation labels, and the claims version this build reads.
 const DELEGATE_LABEL: &[u8] = b"busbar/delegate/v1";
 const DELEGATE_ID_LABEL: &[u8] = b"busbar/delegate-id/v1";
 const ENGINE_IDENTITY_LABEL: &[u8] = b"busbar/engine-identity/v1";
 const DELEGATE_VERSION: u64 = 1;
-/// The largest delegated token verified (refused before any decode), the most ancestors it names, and its id's
-/// prefix and layout: expiry (8) and random (12), then the root tag (10) and the lineage tag (10).
+// Verified before decode; token id layout: exp (8) ‖ random (12) ‖ root_tag (10) ‖ lineage_tag (10).
 const DELEGATE_MAX: usize = 4096;
 const DELEGATE_CHAIN_MAX: usize = 2;
 const DELEGATE_ID_PREFIX: &str = "dt_";
 const ID_BODY: usize = 20;
 const ID_TAG: usize = 10;
 const DELEGATE_ID_LEN: usize = ID_BODY + 2 * ID_TAG;
-/// The claims a delegated token may carry: any other refuses it (rc1 decodes them `deny_unknown_fields`).
+// Unknown claims fail closed.
 const DELEGATE_CLAIMS: [&str; 12] = [
     "v", "sub", "g", "j", "ch", "sc", "a", "iat", "exp", "c", "kid", "via",
 ];
 
-/// What a verified stored-key token names: its key, the generation it was minted against and its expiry.
+/// Verified claims from a stored-key (`bbk_`) token.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyClaims {
     pub sub: String,
@@ -59,20 +44,16 @@ pub struct KeyClaims {
     pub audience: Option<String>,
 }
 
-/// What a verified delegated token names: its root key, the root's generation at mint, per grant kind the names it
-/// narrows the root to (never `*`), its expiry, and its own id and its ancestors' (any revoked revokes it).
+/// Verified claims from a delegated (`bbd_`) token (`ids` starts with `j`, followed by ancestors).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Delegate {
     pub sub: String,
     pub g: Option<String>,
     pub scopes: Vec<(String, Vec<String>)>,
-    /// The token's own expiry (Unix seconds).
     pub exp: u64,
-    /// `j`, then each ancestor's `j`.
     pub ids: Vec<String>,
 }
 
-/// One secret's verifying keys: the stored-key key, the delegate key under its kid, and the token id MAC key.
 struct Keyset {
     verifying: VerifyingKey,
     delegate: VerifyingKey,
@@ -80,18 +61,13 @@ struct Keyset {
     id_mac: HmacSha256Key,
 }
 
-/// The signing keys of the `auth.signing_key` secret, and the verifying keys of it and each verify-only secret.
+/// Signing and verification key material derived from `auth.signing_key` and `auth.signing_keys_verify_only`.
 pub struct Signer {
     key: SigningKey,
-    /// The current secret's delegate signing key: the only one that mints a delegated token.
     delegate_key: SigningKey,
-    /// The Ed25519 engine identity key derived from `auth.signing_key` (`busbar/engine-identity/v1`).
     identity_key: SigningKey,
-    /// The current secret's first, then each verify-only secret's.
     sets: Vec<Keyset>,
-    /// At-rest AES-256-GCM sealers derived from the current and verify-only secrets.
     sealers: Vec<crate::atrest::Sealer>,
-    /// HMAC-SHA256 cursor keys derived from the current and verify-only secrets.
     cursor_keys: Vec<[u8; 32]>,
 }
 
@@ -102,7 +78,6 @@ impl std::fmt::Debug for Signer {
 }
 
 impl_one! {
-    /// `sha256(label || secret)`, a seed derived under its own label.
     fn seed(label: &[u8], secret: &[u8; 32]) -> [u8; 32] { busbar_crypto::sha256_parts(&[label, secret.as_slice()]) }
     fn wipe(bytes: &mut [u8]) { bytes.fill(0); let _ = std::hint::black_box(&bytes); }
 }
@@ -152,7 +127,7 @@ impl Keyset {
 }
 
 impl Signer {
-    /// The keys of the current secret, and the verify-only secrets (one equal to another adds nothing).
+    /// Builds a signer from the active 32-byte secret and deduplicated verify-only secrets.
     pub fn of_secrets(current: &[u8; 32], verify_only: &[[u8; 32]]) -> Result<Self, String> {
         let refused = |e: busbar_crypto::Error| format!("the signing key does not load: {e:?}");
         let key = SigningKey::from_seed(current).map_err(refused)?;
@@ -194,18 +169,13 @@ impl Signer {
     }
 
     impl_one! {
-        /// The at-rest AES-256-GCM sealers derived from `auth.signing_key` (current first, then verify-only).
         pub(crate) fn sealers(&self) -> &[crate::atrest::Sealer] { &self.sealers }
         /// HMAC-SHA256 keys for authenticating `/audit` `k2.audit` pagination cursors.
         pub fn cursor_keys(&self) -> &[[u8; 32]] { &self.cursor_keys }
-        /// The keys of one secret alone.
         pub fn of_secret(secret: &[u8; 32]) -> Result<Self, String> { Self::of_secrets(secret, &[]) }
     }
 
-    /// The keys of `auth.signing_key` and `auth.signing_keys_verify_only` as the configuration names them (rc1's
-    /// `resolve_signing_keys`): each read from the environment or the file, as the 32 raw bytes or 64 hex
-    /// characters. A reference that does not resolve (a secret module this core does not serve included) refuses.
-    /// Every copy of a secret read here is wiped before this returns.
+    /// Resolves `auth.signing_key` and `auth.signing_keys_verify_only`, wiping temporary secret buffers before return.
     pub fn from_keys(
         current: &busbar_config::Key,
         verify_only: &[busbar_config::Key],
@@ -236,8 +206,7 @@ impl Signer {
         signer
     }
 
-    /// The signer `settled` configures (`auth.signing_key`, `auth.signing_keys_verify_only`): none when it names no
-    /// signing key; refused when one does not resolve.
+    /// Resolves the configured [`Signer`], or `Ok(None)` when `auth.signing_key` is unset.
     pub fn configured(settled: &busbar_config::Settled) -> Result<Option<Self>, String> {
         settled
             .signing_key()
@@ -245,7 +214,7 @@ impl Signer {
             .transpose()
     }
 
-    /// A stored key's token for the key `sub`, expiring at `exp`, minted against generation `g`.
+    /// Mints a stored-key (`bbk_`) token for `sub` with expiry `exp` and generation `g`.
     pub fn mint(&self, sub: &str, exp: u64, g: &str) -> String {
         self.mint_for(sub, exp, g, None)
     }
@@ -296,10 +265,7 @@ impl Signer {
         Some((claims, exp <= now))
     }
 
-    /// The claims of a delegated token one of this signer's delegate keys signed, judged as rc1 judges them:
-    /// version, the kid of the key that verified it, format (scopes named and never `*`, at most two ancestors none
-    /// of which expires first, an id stating the token's own expiry), no spend ceiling on it or any ancestor (rc1
-    /// admits none until a ceiling is enforced, A2-CEILING), unexpired and issued by `now`, and no audience.
+    /// Verifies a delegated (`bbd_`) token: signature, kid, format, non-wildcard scopes, chain depth <= 2, no spend ceiling, and timestamps.
     pub fn delegate(&self, token: &str, now: u64) -> Option<Delegate> {
         if token.len() > DELEGATE_MAX {
             return None;
@@ -352,10 +318,7 @@ impl Signer {
         })
     }
 
-    /// rc1's delegate mint over checked claims: a fresh token id for root `sub` (minted by the last of `ch`, or the
-    /// stored key itself), MACed under the current secret, and the token over rc1's claims in their order (`v`,
-    /// `sub`, `g`, `j`, `ch`, `sc`, `iat`, `exp`, `kid`), signed by the current delegate key. Its id and token;
-    /// refused [`TOO_LARGE`] when the token is longer than rc1 hands out, [`UNSIGNED`] when no random source answers.
+    /// Mints a MAC-tagged delegated token (`bbd_`) under the active delegate key.
     pub fn mint_delegate(
         &self,
         sub: &str,
@@ -439,11 +402,9 @@ impl Signer {
     }
 
     impl_one! {
-        /// Whether `id` is a token id one of these secrets made for root `sub`, by any minter in its tree (rc1's
-        /// `token_id_belongs_to`: what a stored key's revoke runs). The tag is compared in constant time.
+        /// Constant-time check that token `id` was MACed for root `sub` (any minter in its tree).
         pub fn id_belongs_to(&self, id: &str, sub: &str) -> bool { self.id_tagged(id, sub, None, false) }
-        /// Whether `id` is a token id one of these secrets made for root `sub` and minted by `minter` (a delegate's `j`;
-        /// `None` = the stored key itself): rc1's `token_id_minted_by`, what a delegate's revoke runs.
+        /// Constant-time check that token `id` was MACed for root `sub` and `minter` (`None` = root key).
         pub fn id_minted_by(&self, id: &str, sub: &str, minter: Option<&str>) -> bool { self.id_tagged(id, sub, minter, true) }
     }
 
@@ -482,11 +443,7 @@ fn parse_secret_bytes(bytes: &[u8]) -> Option<[u8; 32]> {
         .and_then(|v| v.as_slice().try_into().ok())
 }
 
-/// Resolves and decodes `auth.signing_key` into a wiping 32-byte [`busbar_plugin_sdk::secure::SecureVec`]
-/// for at-rest keyset sealing (rc1's `keyset_seal`), handling `env`, `file`, and `module` sources.
-///
-/// # Errors
-/// Returns an error string when the configured key cannot resolve or is not a valid 32-byte / 64-hex secret.
+/// Resolves `auth.signing_key` (`env`, `file`, or `module`) into a wiping 32-byte buffer for at-rest sealing.
 pub fn at_rest_signing_key(
     key: &busbar_config::Key,
     custody: &crate::secrets::SecretCustody,
@@ -503,16 +460,13 @@ pub fn at_rest_signing_key(
     Ok(out)
 }
 
-/// The 32-byte secret `key` resolves to (raw, or 64 hex digits), or rc1's refusal naming `field`.
-///
-/// # Errors
-/// Returns an error string when `key` is unset/unreadable or not 32 raw bytes / 64 hex digits.
+/// Resolves a 32-byte secret (raw or 64 hex chars) from `env` or `file`.
 pub fn secret_of(key: &busbar_config::Key, field: &str) -> Result<[u8; 32], String> {
     use busbar_config::Key;
     let read = match key {
         Key::Env(name) => std::env::var_os(name).map(std::ffi::OsString::into_encoded_bytes),
         Key::File(path) => std::fs::read(path).ok(),
-        // An inline value is refused at load (rc1's inline-literal rule); a secret module form is resolved by custody.
+        // Inline literals are refused; module references are resolved through SecretCustody.
         Key::Module { .. } | Key::Text(_) | Key::None => None,
     };
     let Some(mut bytes) = read.filter(|bytes| !bytes.trim_ascii().is_empty()) else {
@@ -575,7 +529,7 @@ fn scopes(sc: &Value) -> Option<Vec<(String, Vec<String>)>> {
     (!out.is_empty()).then_some(out)
 }
 
-/// base64url as rc1 reads a token segment: strict, no padding (a padded segment is refused).
+// Strict unpadded base64url; padded segments fail closed.
 fn strict(segment: &str) -> Option<busbar_plugin_sdk::secure::SecureVec> {
     if segment.contains('=') {
         return None;
@@ -585,8 +539,7 @@ fn strict(segment: &str) -> Option<busbar_plugin_sdk::secure::SecureVec> {
 
 #[cfg(test)]
 pub(crate) mod testing {
-    //! rc1's delegate mint, re-written for the tests from its `delegate_token` (an oracle independent of the
-    //! verifier above).
+    //! Independent test oracle for delegated token minting.
     use super::{push_base64url, seed, DELEGATE_ID_LABEL, DELEGATE_LABEL};
     use busbar_crypto::ed25519::SigningKey;
     use busbar_crypto::HmacSha256Key;

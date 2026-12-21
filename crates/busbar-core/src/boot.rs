@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Serve mode (RC3-DESIGN §1.1 `boot.rs`): load the config, admit the linked images, open the transport each
-//! configured listener slot names and the linked planes (each with its block), compile the snapshot, bind the
-//! listeners, serve until SIGTERM or SIGINT, then stop. `--validate` runs the load, the planes' block rules and
-//! CHECKs (rc1 opens nothing there), and the snapshot's member resolution, and prints rc1's report. The log stream
-//! is stderr, as rc1's: stdout stays free for a plane that serves its protocol there.
+//! Serve and `--validate` boot orchestration; logs go to stderr so stdout stays free for planes.
 
 use std::sync::Arc;
 
@@ -17,13 +13,10 @@ use busbar_host::{Image, Linked};
 
 use crate::cli::Argv;
 
-/// The listener slot the admin API is served on.
 const ADMIN_SLOT: &str = "admin_listen";
-/// rc1's `--config-only` warning (BUSBAR-8012), word for word.
 const OVERLAY_IGNORED: &str = "CONFIG ONLY: config overlay NOT merged \u{2014} running on base config.yaml/providers.yaml alone \
      (the Store overlay is untouched; boot without --config-only to re-apply it) diag=BUSBAR-8012";
 
-/// The log clock as rc1 stamps it: UTC, microseconds, `2026-12-06T18:31:08.974757Z`.
 fn stamp() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -79,12 +72,9 @@ fn retired_notices() {
     }
 }
 
-/// rc1's BOOT_FATAL_ERROR and CLI_VALIDATE_CONFIG_INVALID.
 const BOOT_FATAL: u16 = 9007;
 const VALIDATE_INVALID: u16 = 3015;
-/// rc1's CLI_VALIDATE_PLUGIN_PREFLIGHT_FAILED.
 const PLUGIN_PREFLIGHT: u16 = 6009;
-/// rc1's CONFIG_SECTION_INVALID: a plane refused its block.
 const SECTION_INVALID: u16 = 3129;
 
 impl_one! {
@@ -103,7 +93,7 @@ impl_one! {
     fn listed(code: u16, items: &[String]) -> String { let mut out = format!("[error] {}", Refusal::new(code, "config validation failed")); for item in items { out.push_str("\n  - "); out.push_str(item); } out }
     /// The transport acceptance an identity provider's block states (`identity-providers.<name>.insecure_transport`).
     fn provider_accept(settled: &busbar_config::Settled) -> impl Fn(&str) -> u8 + '_ { move |name| settled.accept(&["identity-providers", name]) }
-    /// Verifies every Store-transition source hop still holds its observed overlay and generation (`H10`).
+    /// Verifies every Store-transition source hop still holds its observed overlay and generation.
     fn verify_hop_guards(hops: &[HopGuard], disk_boot_source: &str) -> Result<(), Refusal> { for (hs, exp_c, exp_g) in hops { let cur = busbar_admin::load_persisted_config_overlay_raw(hs, disk_boot_source).map_err(boot_fatal)?; if cur.cfg_raw != *exp_c || cur.gen_raw != *exp_g { return Err(boot_fatal("bootstrap store overlay changed concurrently during store transition; retry")); } } Ok(()) }
 }
 
@@ -534,7 +524,7 @@ pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
 }
 
 impl_one! {
-/// Runs every side-effect-free subsystem check shared by `busbar --check` and `POST /config/validate` (`M26`).
+/// Runs side-effect-free subsystem checks shared by `busbar --check` and `POST /config/validate`.
 fn check_subsystems(images: &[Image], planes: &[(&Image, busbar_config::Plane)], settled: &busbar_config::Settled) -> (Vec<String>, Vec<String>) {
     let (mut refusals, mut reach, mut transports) = (Vec::new(), Vec::new(), Vec::<&str>::new());
     let mut checked = |done: Result<Vec<String>, Refusal>| match done { Ok(l) => reach.extend(l), Err(r) => refusals.push(r.to_string()) };
@@ -621,9 +611,9 @@ fn validate_inner(built_in: &[Linked], argv: &Argv) -> Result<(), Refused> {
     Ok(())
 }
 
-/// A8, the engine side of D8 (busbar-engine-fips FIPS-EVIDENCE §4, rc1 !3464): `--validate`'s line naming every
-/// crypto algorithm `backend` refuses, by the names its refusals carry, in `alg::ALL` order. A backend that refuses
-/// none (the software backend) states no line; `EXTERNAL_PLUGINS` is no algorithm, so it is never named here.
+/// Formats the `--validate` line listing crypto algorithms refused by `backend` in `alg::ALL` order.
+/// Returns `None` when the backend accepts every algorithm; `EXTERNAL_PLUGINS` is excluded because
+/// it is a plugin policy flag rather than an algorithm.
 fn crypto_line(backend: &str, supports: impl Fn(&str) -> bool) -> Option<String> {
     let refused = busbar_crypto::alg::ALL.iter().filter(|a| !supports(a));
     let names = refused.copied().collect::<Vec<_>>().join(", ");
@@ -928,8 +918,8 @@ fn prepare(
             load_into(&mut images, &pin, &settled.plugins)?;
         }
     }
-    // Open initial Store and resolve any multi-hop Store transitions BEFORE reading plugin floors,
-    // loading remaining plugins, publishing deployment identity, or running boot-fence/high-water checks (H10).
+    // Open initial Store and resolve any multi-hop Store transitions before reading plugin floors,
+    // loading remaining plugins, publishing deployment identity, or running boot-fence checks.
     let (mut client, mut store, mut opening, mut holds) = busbar_engine::store::opening_with(&images, &settled, preopened.take())?;
     let mut disk_boot_source = settled.source.0.clone();
     let (mut live_overlay_providers, mut live_overlay_root) = (None::<String>, None::<String>);
@@ -1205,7 +1195,7 @@ fn prepare(
                 .admin("egress.dial_refused", &resource, "rejected", "system");
         }
     }));
-    // Verify external disk stability before store settings write-back (H1 + H18 + H21 + H22 + H37 + H38).
+    // Verify external disk stability before store settings write-back.
     if (!booted_from_overlay || !overlay_supplied_prov) && !argv.config_only && config_path.is_file() {
         let unchanged = busbar_config::load_as(&config_path, argv.providers.as_deref(), false).is_ok_and(|re| (booted_from_overlay || re.source.0 == disk_boot_source) && re.providers_source.0 == settled.providers_source.0);
         if !unchanged { return Err(boot_fatal("config.yaml or providers.yaml changed on disk during boot; retry").into()); }
@@ -1266,7 +1256,7 @@ fn prepare(
         .map(|k| busbar_engine::tokens::at_rest_signing_key(&k, &custody))
         .transpose()
         .map_err(boot_fatal)?;
-    // Re-verify all Store transition source revisions (H10) and disk config stability (H1) before advancing boot generation.
+    // Re-verify Store transition source revisions and disk config stability before advancing boot generation.
     verify_hop_guards(&hop_guards, &disk_boot_source)?;
     if (!booted_from_overlay || !overlay_supplied_prov) && !argv.config_only && config_path.is_file() {
         let re = busbar_config::load_as(&config_path, argv.providers.as_deref(), false).map_err(|r| boot_fatal(format!("config.yaml changed during boot: {r}")))?;
@@ -1301,7 +1291,7 @@ fn prepare(
                 let mut errs = cand.refusals.clone();
                 errs.extend(cand.unset.iter().map(|u| format!("config.yaml: unset environment variable: {u}")));
                 let linked_only = &val_images[..linked_count];
-                // Dry-run validation never opens candidate native plugins (`H43`) and shares boot's pre-dlopen manifest/signature/pin/floor checks (`M26`).
+                // Dry-run validation never opens candidate native plugins and shares boot's pre-dlopen checks.
                 let preflight_ok = match busbar_host::image::dir::preflight(&cand.plugins, linked_only) { Ok(_) => true, Err(why) => { errs.push(why); false } };
                 if preflight_ok && cand.plugins.enabled {
                     let floors = match val_store.as_ref() { Some(s) => match read_plugin_floors(s) { Ok(f) => Some(f), Err(why) => { errs.push(why); None } }, None => Some(busbar_host::image::dir::LoadFloors::default()) };
@@ -1341,7 +1331,7 @@ fn prepare(
     let (mut boot_claim, staged_bytes) = boot_reg;
     if let Some(ref mut tx) = staged_tx { tx.record_staged(staged_bytes); }
     let admin = match admin_res { Ok(a) => a, Err(e) => { cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(e.into()); } };
-    // Verify source guards and staged digest BEFORE notary; keep transition fence & boot claim held through notary and commit (`H10`).
+    // Verify source guards and staged digest before notary; keep transition fence and boot claim held through commit.
     if let Err(e) = verify_hop_guards(&hop_guards, &disk_boot_source) { cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(e.into()); }
     if !argv.config_only { if let Some(s) = store.as_ref() { if let Err(e) = busbar_admin::verify_boot_digest(s, &settled.source.0, &eff_prov, &root_for_verify) { cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(boot_fatal(e).into()); } } }
     let ephemeral_store = store.is_none()
@@ -1543,8 +1533,7 @@ where
 }
 
 impl_one! {
-/// Publishes the process-wide 16-byte deployment identity into the plugin host vtable once at boot.
-/// When `persist` is `false` (Store transition boot), defers creating a new ID in Store until `commit_store_transition` (`H10`).
+/// Publishes the process-wide 16-byte deployment identity once at boot (deferred during Store transitions).
 fn publish_deployment_id(store: Option<&Arc<busbar_engine::store::CoreStore>>, persist: bool) -> Result<Option<[u8; 16]>, Refusal> {
     static ONCE: std::sync::Once = std::sync::Once::new();
     let (bytes, pending) = match store {

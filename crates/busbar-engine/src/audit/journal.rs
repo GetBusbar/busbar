@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The admin audit chain (rc1's `admin` chain): one row per admin write, accepted or refused, each hashed over the
-//! one before it, read by `GET /audit` in rc1's `AuditEntry` and `AuditPageView` shapes. Held in memory for the
-//! process's life (the memory store's lifetime), oldest first.
+//! Hash-chained admin audit log served by `GET /audit` (`AuditEntry` / `AuditPageView`), oldest first.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
@@ -15,18 +13,14 @@ use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _
 use super::{lock, now_ms, quote, Ledger};
 use crate::store::{self as st, CoreStore};
 
-/// The most rows held; the oldest goes first.
 const ROWS_MAX: usize = 100_000;
-/// rc1's list page size, by default and at most.
 const LIMIT_DEFAULT: usize = 200;
 const LIMIT_MAX: usize = 1000;
 const CURSOR_MAX: usize = 11 * 1024;
 const CURSOR_KEYS_MAX: usize = 16;
-/// The hash the first row chains from.
 #[cfg(test)]
 const GENESIS: &str = "";
 
-/// One row: its position, and its `AuditEntry` text without the closing brace (the hash names the text).
 #[derive(Clone, Debug)]
 struct Row {
     seq: u64,
@@ -52,8 +46,7 @@ struct AuditFilter {
 }
 
 impl Row {
-    // Whether the filters admit the row: `action` names its action or its family (`key` admits `key.create`),
-    // plus `resource`, `chain`, `severity`, `kind`, and `instance`.
+    // `action` matches exact name or dot-separated family prefix (e.g. `key` matches `key.create`).
     impl_one! {
         fn admitted(&self, f: &AuditFilter) -> bool { let family = f.actions.as_ref().is_none_or(|wants| wants.iter().any(|want| self.action == *want || self.action.strip_prefix(want.as_str()).is_some_and(|rest| rest.starts_with('.')))); family && f.resource.as_deref().is_none_or(|want| self.resource == want) && f.chain.as_deref().is_none_or(|want| self.chain == want) && f.severity.as_deref().is_none_or(|want| self.severity == want) && f.kind.as_deref().is_none_or(|want| self.kind == want) && f.instance.as_deref().is_none_or(|want| self.instance == want) }
     }
@@ -279,7 +272,7 @@ impl_one! {
     fn fold_resync_row(expected_chain: &str, state: &mut (VecDeque<Row>, u64, String), last_known: u64, kb: &[u8], vb: &[u8]) -> Result<(), String> { let seq = <[u8; 8]>::try_from(kb).map(u64::from_be_bytes).map_err(|_| format!("corrupt audit journal key length {}", kb.len()))?; if seq <= last_known { return Ok(()); } let exp_prev = (!(state.0.is_empty() && state.1 == 0 && last_known == 0 && seq > 1)).then_some(state.2.as_str()); let (row, hash) = parse_stored_row_opt(expected_chain, kb, vb, exp_prev)?; if row.seq <= state.1 { return Err(format!("corrupt audit journal: seq {}", row.seq)); } push_row(state, row, hash); Ok(()) }
     fn random_cursor_key() -> Result<[u8; 32], (&'static str, String)> { busbar_crypto::random::<32>().map_err(|_| ("store_unavailable", "CSPRNG unavailable for audit cursor key".to_owned())) }
     fn discover_boot_roster(store: &Arc<CoreStore>) -> Result<(BTreeSet<String>, BTreeSet<String>, usize), String> { let store = Arc::clone(store); block_on(move || async move { let now = store.now().await.map_err(|e| format!("store clock: {e:?}"))?.saturating_mul(1000); let init = (BTreeSet::new(), BTreeMap::new(), BTreeMap::new(), BTreeSet::new()); let (all, claims, leases, stops) = st::host_scan_fold(&store, BOOT_NODE_INSTANCE, BOOT_NODE_SCHEMA, init, |(all, claims, leases, stops), kb, vb| { if let Some(rest) = kb.strip_prefix(b"claim:") { if let Ok(s) = std::str::from_utf8(rest) { if !s.is_empty() { all.insert(s.to_owned()); if let Some(a) = super::restart::Assignment::parse(vb) { claims.insert(s.to_owned(), (a.id, a.epoch, a.writer)); } } } } else if kb.starts_with(b"stable:") { if let Ok(s) = std::str::from_utf8(vb) { if !s.is_empty() { all.insert(s.to_owned()); } } } else if let Some(rest) = kb.strip_prefix(b"stop:") { if let Ok(id) = <[u8; 8]>::try_from(rest).map(u64::from_be_bytes) { stops.insert(id); } } else if let Some(rest) = kb.strip_prefix(b"writer:") { if rest.len() == 24 { if let (Ok(ep), Ok(wr)) = (<[u8; 8]>::try_from(&rest[..8]).map(u64::from_be_bytes), <[u8; 16]>::try_from(&rest[8..24])) { if let Some(exp) = super::restart::lease_expiry(vb) { leases.insert((ep, wr), exp); } } } } Ok(()) }).await?; let (mut active, mut live) = (BTreeSet::new(), 0usize); for (ch, (id, ep, wr)) in claims { if !stops.contains(&id) { if let Some(&exp) = leases.get(&(ep, wr)) { active.insert(ch); if exp > now { live += 1; } } } } Ok((all, active, live)) }) }
-    /// Returns whether any live node currently holds an unexpired boot lease in `store` (`H1`/`H14`).
+    /// Returns whether any live node holds an unexpired boot lease in `store`.
     pub fn has_live_peers_sync(store: &Arc<CoreStore>) -> Result<bool, String> { discover_boot_roster(store).map(|(_, _, live)| live > 0) }
     fn register_chain_sync(store: &Arc<CoreStore>, chain: &str) -> Result<(), String> { match st::host_cas_batch_sync(store, &[(AUDIT_STORE_INSTANCE, AUDIT_CHAINS_SCHEMA, chain.as_bytes(), None, b"1")]) { Ok(true) => Ok(()), Ok(false) => if st::host_get_sync(store, AUDIT_STORE_INSTANCE, AUDIT_CHAINS_SCHEMA, chain.as_bytes())?.is_some() { Ok(()) } else { Err(format!("failed to confirm audit chain `{chain}` registration")) }, Err(why) => if matches!(st::host_get_sync(store, AUDIT_STORE_INSTANCE, AUDIT_CHAINS_SCHEMA, chain.as_bytes()), Ok(Some(_))) { Ok(()) } else { Err(format!("failed to register audit chain `{chain}`: {why}")) } } }
 }
@@ -429,7 +422,7 @@ fn json_str<'a>(d: &'a json::Value, k: &str) -> Option<&'a str> {
 }
 
 impl_one! {
-    /// Rejects duplicate keys anywhere in an already-parsed RFC 8259 JSON document.
+    // Rejects duplicate keys anywhere in an already-parsed RFC 8259 JSON document.
     fn check_no_dup_keys(src: &[u8]) -> Result<(), String> { let mut stack: Vec<Option<std::collections::HashSet<String>>> = Vec::new(); let (mut i, mut expect_key) = (0, false); while let Some(&b) = src.get(i) { i += 1; match b { b'{' => { stack.push(Some(std::collections::HashSet::new())); expect_key = true; } b'[' => { stack.push(None); expect_key = false; } b'}' | b']' => { stack.pop(); expect_key = false; } b',' => expect_key = matches!(stack.last(), Some(Some(_))), b':' => expect_key = false, b'"' => { let start = i - 1; while let Some(&c) = src.get(i) { i += 1; if c == b'\\' { i += 1; } else if c == b'"' { break; } } if expect_key { let key = json::parse_value(&src[start..i.min(src.len())]).ok().and_then(|v| v.as_str().map(str::to_owned)).ok_or("invalid JSON key")?; if stack.last_mut().and_then(Option::as_mut).is_some_and(|s| !s.insert(key)) { return Err("duplicate JSON key".into()); } expect_key = false; } } _ => {} } } Ok(()) }
     fn verify_row_body(body: &str, expected_seq: u64, expected_prev: Option<&str>, expected_meta: Option<(&str, &str, &str)>) -> Result<(String, u64, String, String, String), String> { const KNOWN_FIELDS: &str = "chain seq ts at_ms action resource outcome principal prev_hash scheme config_generation sections_changed request_id client_request_id idempotency_key operation_id trace_id on_behalf_of before_digest after_digest kind instance severity message unconditional data hash"; let full = format!("{body}}}"); let d = json::parse_value(full.as_bytes()).map_err(|e| format!("body: {e}"))?; check_no_dup_keys(full.as_bytes())?; if d.as_object().is_none_or(|o| !o.iter().all(|(k, _)| KNOWN_FIELDS.split(' ').any(|w| w == k))) { return Err("unknown audit field".into()); } let u64_of = |k| d.get(k).and_then(json::Value::as_u64).ok_or_else(|| format!("missing {k}")); let req_s = |k| json_str(&d, k).ok_or_else(|| format!("missing {k}")); let opt_s = |k| match d.get(k) { None => Ok(None), Some(v) if v.is_null() => Ok(None), Some(v) => v.as_str().map(Some).ok_or_else(|| format!("invalid {k}")) }; let scheme = d.get("scheme").map_or(Ok(1), |v| v.as_u64().ok_or("invalid scheme"))?; let (seq, ts) = (u64_of("seq")?, u64_of("ts")?); let (ch, prev, act, res, out, actor, hash) = (req_s("chain")?, req_s("prev_hash")?, req_s("action")?, req_s("resource")?, req_s("outcome")?, req_s("principal")?, req_s("hash")?); let anchor_bad = expected_prev.is_none() && (seq <= 1 || prev.len() != 64 || !prev.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))); if seq != expected_seq || expected_prev.is_some_and(|p| prev != p) || anchor_bad || expected_meta.is_some_and(|m| (ch, act, res) != m) || hash.len() != 64 || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) { return Err("integrity check failed".into()); } let sections: Vec<&str> = match d.get("sections_changed") { None => Vec::new(), Some(v) if v.is_null() && scheme < 3 => Vec::new(), Some(v) => v.as_array().ok_or("invalid sections_changed")?.iter().map(|e| e.as_str().ok_or("invalid sections_changed")).collect::<Result<Vec<_>, _>>()? }; let mut data_canon = String::new(); match d.get("data") { Some(v) => canonical_val(v, &mut data_canon)?, None if scheme < 3 => data_canon.push_str("{}"), None => return Err("missing data".into()) } let at_ms = match d.get("at_ms") { None if scheme < 4 => ts.saturating_mul(1000), Some(v) if v.is_null() && scheme < 4 => ts.saturating_mul(1000), Some(v) => v.as_u64().ok_or("invalid at_ms")?, None => return Err("missing at_ms".into()) }; let str_or = |k, def| match d.get(k) { None if scheme < 3 => Ok(def), Some(v) => v.as_str().ok_or_else(|| format!("invalid {k}")), None => Err(format!("missing {k}")) }; let unconditional = match d.get("unconditional") { None => false, Some(v) if v.is_null() => false, Some(v) => v.as_bool().ok_or("invalid unconditional")? }; let (kind, instance, severity) = (opt_s("kind")?, opt_s("instance")?, str_or("severity", "info")?); let seal = SealFields { prev, seq, ts, at_ms, core: [act, res, out, actor], opts: [opt_s("config_generation")?, opt_s("request_id")?, opt_s("idempotency_key")?, kind, instance], sections: &sections, severity, message: str_or("message", "")?, data_canon: &data_canon, s4_opts: [opt_s("client_request_id")?, opt_s("trace_id")?, opt_s("operation_id")?, opt_s("on_behalf_of")?, opt_s("before_digest")?, opt_s("after_digest")?], unconditional }; let legacy_ok = scheme == 1 && body.strip_suffix(&format!(r#","hash":"{hash}""#)).is_some_and(|prefix| sha256_hex(prefix.as_bytes()) == hash); if !legacy_ok && seal_hash(scheme, &seal)? != hash { return Err("hash mismatch".into()); } Ok((hash.to_owned(), at_ms, severity.to_owned(), kind.unwrap_or("").to_owned(), instance.unwrap_or("").to_owned())) }
     fn parse_stored_row_opt(expected_chain: &str, key_bytes: &[u8], val_bytes: &[u8], expected_prev: Option<&str>) -> Result<(Row, String), String> { let seq = u64::from_be_bytes(<[u8; 8]>::try_from(key_bytes).map_err(|_| format!("corrupt audit journal key length {}", key_bytes.len()))?); let err = |why: &str| format!("corrupt audit journal row {seq}: {why}"); let doc = json::parse_value(val_bytes).map_err(|e| err(&format!("JSON: {e}")))?; check_no_dup_keys(val_bytes).map_err(|why| err(&why))?; let (Some(ch), Some(act), Some(res), Some(body)) = (json_str(&doc, "chain"), json_str(&doc, "action"), json_str(&doc, "resource"), json_str(&doc, "text")) else { return Err(err("missing fields")); }; if ch != expected_chain { return Err(err("chain mismatch")); } let (hash, at_ms, severity, kind, instance) = verify_row_body(body, seq, expected_prev, Some((ch, act, res))).map_err(|why| err(&why))?; Ok((Row { seq, at_ms, hash: hash.clone(), chain: ch.into(), action: act.into(), resource: res.into(), severity, kind, instance, text: body.into() }, hash)) }
@@ -464,8 +457,7 @@ impl PreparedAudit<'_> {
     }
 }
 
-/// Runs a journal Store round trip to completion from sync code, on a scoped thread with its own runtime (as
-/// `store::run_sync` does), so the sync and async paths share one implementation.
+// Runs a Store round trip from sync code on a scoped thread with its own runtime.
 fn block_on<T: Send, F: std::future::Future<Output = Result<T, String>>>(
     task: impl FnOnce() -> F + Send,
 ) -> Result<T, String> {
@@ -764,7 +756,7 @@ mod tests {
                 .1,
             ht
         );
-        // R4-02 / R5-02 / R6-03: tampering data, message, typed fields, unknown keys, or duplicate keys must fail closed.
+        // Tampering data, message, typed fields, unknown keys, or duplicate keys must fail closed.
         for bad_text in [
             rt.text.replace(r#""a":1"#, r#""a":9"#),
             rt.text
@@ -800,7 +792,7 @@ mod tests {
                 "tampered data/message/dup-key must fail closed"
             );
         }
-        // R6-02: try_admin_typed rejects non-object JSON data, while pre-upgrade non-object data still verifies on replay.
+        // try_admin_typed rejects non-object JSON data; pre-upgrade non-object data still verifies on replay.
         let ledger = Ledger::new(Vec::new(), Vec::new());
         assert!(ledger
             .try_admin_typed(&AdminRow {
@@ -825,7 +817,7 @@ mod tests {
                 .1,
             arr_hash
         );
-        // R6-03: duplicate key in outer stored envelope must also fail closed.
+        // Duplicate key in outer stored envelope must fail closed.
         let dup_outer = String::from_utf8(vt.clone()).expect("utf8").replacen(
             r#""action":"#,
             r#""action":"forged","action":"#,
@@ -834,7 +826,7 @@ mod tests {
         assert!(
             parse_stored_row("admin", &3u64.to_be_bytes(), dup_outer.as_bytes(), &ph2).is_err()
         );
-        // R7-01: depth-128 data (129 with row envelope) is rejected on write; depth-127 succeeds and replays.
+        // Depth-128 data (129 with row envelope) is rejected on write; depth-127 succeeds and replays.
         let deep = |n: usize| format!(r#"{{"a":{}{}}}"#, "[".repeat(n), "]".repeat(n));
         assert!(ledger
             .try_admin_typed(&AdminRow {
@@ -866,7 +858,7 @@ mod tests {
                 .1,
             d_hash
         );
-        // R4-01: legacy Round-3 scheme-1 JSON-prefix row must replay cleanly, and fail closed if tampered.
+        // Legacy scheme-1 JSON-prefix row replays cleanly and fails closed if tampered.
         let legacy_pre = r#"{"chain":"admin","seq":1,"ts":1,"at_ms":1000,"action":"key.create","resource":"key:1","outcome":"applied","principal":"admin","prev_hash":"","scheme":1,"config_generation":null,"sections_changed":[],"request_id":null,"client_request_id":null,"idempotency_key":null,"operation_id":null,"trace_id":null,"kind":null,"instance":null,"severity":"info","message":"","unconditional":null,"data":{}"#;
         let legacy_hash = sha256_hex(legacy_pre.as_bytes());
         let legacy_row = Row {
@@ -1107,30 +1099,27 @@ mod tests {
     impl_one! {
     #[test]
     fn config_generation_seals_in_audit_row_and_retired_summary_detects_single_chain_loss() {
-        // M11: applied config rows include decimal string config_generation covered by scheme-4 hash.
+        // Applied config rows include decimal string config_generation covered by scheme-4 hash.
         let spec = AdminRow { action: "config.apply", resource: "/config/apply", outcome: "applied", actor: "op", config_generation: Some(42), ..AdminRow::default() }; let (row, hash) = build_row("admin".into(), 1, GENESIS, &spec, 5_000); assert!(row.text.contains(r#""config_generation":"42""#), "{}", row.text); let (got, _, _, _, _) = verify_row_body(&row.text, 1, Some(GENESIS), Some(("admin", "config.apply", "/config/apply"))) .expect("config_generation row verifies"); assert_eq!(got, hash); let tampered = row.text.replace(r#""config_generation":"42""#, r#""config_generation":"43""#);
         assert!(verify_row_body(&tampered, 1, Some(GENESIS), None).is_err(), "tampering config_generation must fail seal");
-        // M13 + M17: bounded fixed-size retired summary + end-to-end disappearance walk sets missing=true and replays surviving retired chain.
+        // Bounded retired summary + disappearance walk sets missing=true and replays surviving retired chain.
         let (store, _held) = crate::journal::fixture::store("m13-retired-loss"); let ledger = Ledger::default(); ledger.set_cursor_keys(Some(&[[9u8; 32]])); ledger.attach_journal_store(Arc::clone(&store)).expect("attach"); for ch in ["ret-a", "ret-b"] { let (r, _) = build_row(ch.into(), 1, GENESIS, &spec, 1_000); let vb = encode_stored_row(&r).expect("enc"); let sch = format!("{AUDIT_STORE_SCHEMA}.{ch}"); assert!( st::host_cas_batch_sync(&store, &[ (AUDIT_STORE_INSTANCE, &sch, &1u64.to_be_bytes(), None, &vb), (AUDIT_STORE_INSTANCE, AUDIT_CHAINS_SCHEMA, ch.as_bytes(), None, b"1"), ]).expect("seed retired"), "retired chain seed CAS must apply"
             ); } let p1 = ledger.audit("order=asc&limit=10").expect("walk 1"); let cur1 = json::parse_value(p1.as_bytes()).expect("p1").get("next_cursor").and_then(|v| v.as_str()).map(str::to_owned).expect("cur1"); assert!(parse_retired_summary("legacy-bad").is_none(), "malformed retired summary must fail closed");
-        // Remove ret-b's row from Store and resume walk with cur1.
         let sch_b = format!("{AUDIT_STORE_SCHEMA}.ret-b"); crate::journal::fixture::run(async { let sc = st::Scope::host_private(AUDIT_STORE_INSTANCE).expect("sc"); let out = store.commit(&[st::Op::Delete { scope: &sc, schema: &sch_b, key: &1u64.to_be_bytes() }]).await.expect("del"); assert_eq!(out, st::Outcome::Applied, "delete of ret-b row must apply"); }); let p2 = ledger.audit(&format!("order=asc&limit=10&cursor={cur1}")).expect("walk 2"); let d2 = json::parse_value(p2.as_bytes()).expect("d2"); assert_eq!(d2.get("missing").and_then(|v| v.as_bool()), Some(true), "losing 1 of 2 retired chains must set missing=true: {p2}");
         assert_eq!(d2.get("late").and_then(|v| v.as_bool()), Some(true), "surviving retired chain must be flagged late: {p2}"); let items2 = d2.get("items").and_then(|v| v.as_array()).expect("items2"); assert!(items2.iter().any(|r| r.get("chain").and_then(|v| v.as_str()) == Some("ret-a")), "items must replay ret-a: {p2}"); let cur2 = d2.get("next_cursor").and_then(|v| v.as_str()).expect("cur2"); let p3 = ledger.audit(&format!("order=asc&limit=10&cursor={cur2}")).expect("walk 3"); let d3 = json::parse_value(p3.as_bytes()).expect("d3");
         assert_eq!(d3.get("missing").and_then(|v| v.as_bool()), Some(false), "continuation after retired replay must settle: {p3}"); assert_eq!(d3.get("items").and_then(|v| v.as_array()).map(|a| a.len()), Some(0), "no duplicate replay after completion: {p3}"); }
     #[test]
     fn retained_prefix_removal_rescan_anchors_first_surviving_row_and_expires_old_cursor() { let (store, _held) = crate::journal::fixture::store("m28-prefix-prune"); let ledger = Ledger::default(); ledger.set_chain_name("pruned"); ledger.set_cursor_keys(Some(&[[11u8; 32]])); let spec = AdminRow { action: "key.create", resource: "key:k", outcome: "applied", actor: "admin", ..AdminRow::default() }; let (r1, h1) = build_row("pruned".into(), 1, GENESIS, &spec, 1_000); let (r2, h2) = build_row("pruned".into(), 2, &h1, &spec, 2_000); let (r3, _) = build_row("pruned".into(), 3, &h2, &spec, 3_000); let sch = format!("{AUDIT_STORE_SCHEMA}.pruned");
         for r in [&r1, &r2, &r3] { let vb = encode_stored_row(r).expect("enc"); assert!(st::host_cas_batch_sync(&store, &[(AUDIT_STORE_INSTANCE, &sch, &r.seq.to_be_bytes(), None, &vb)]).expect("seed")); } ledger.attach_journal_store(Arc::clone(&store)).expect("attach full");
-        // Issue a real ordinary ascending cursor after seq 1 (M32).
         let p1 = ledger.audit_checked("chain=pruned&order=asc&limit=1").expect("page 1"); let cur_at_1 = json::parse_value(p1.as_bytes()).expect("p1 json").get("next_cursor").and_then(|v| v.as_str()).map(str::to_owned).expect("cur_at_1");
-        // Prune seq 1 and seq 2 so retained front advances to seq 3 (> 1 + 1).
         crate::journal::fixture::run(async { let sc = st::Scope::host_private(AUDIT_STORE_INSTANCE).expect("sc"); let out = store.commit(&[ st::Op::Delete { scope: &sc, schema: &sch, key: &1u64.to_be_bytes() }, st::Op::Delete { scope: &sc, schema: &sch, key: &2u64.to_be_bytes() }, ]).await.expect("prune"); assert_eq!(out, st::Outcome::Applied); }); let ledger2 = Ledger::default(); ledger2.set_chain_name("pruned"); ledger2.set_cursor_keys(Some(&[[11u8; 32]])); ledger2.attach_journal_store(Arc::clone(&store)).expect("rescan with pruned prefix must anchor on seq 3");
-        // Ordinary cursor at seq 1 must return cursor_expired with a real k2.audit restart cursor (M29 + M32).
+        // Ordinary cursor at seq 1 must return cursor_expired with a k2.audit restart cursor.
         let (code, restart_cur) = ledger2.audit_checked(&format!("chain=pruned&order=asc&limit=10&cursor={cur_at_1}")).expect_err("must expire"); assert_eq!(code, "cursor_expired"); assert!(restart_cur.starts_with("k2.audit."), "expected k2 cursor, got {restart_cur}"); let resumed = ledger2.audit_checked(&format!("chain=pruned&order=asc&limit=10&cursor={restart_cur}")).expect("resume from oldest_available"); let rdoc = json::parse_value(resumed.as_bytes()).expect("rjson"); let ritems = rdoc.get("items").and_then(|v| v.as_array()).expect("ritems"); assert_eq!(ritems.len(), 1, "{resumed}");
         assert_eq!(ritems[0].get("seq").and_then(|v| v.as_u64()), Some(3)); }
     #[test]
     fn retired_loss_detects_deletion_even_when_bloom_filter_is_saturated() { let (store, _held) = crate::journal::fixture::store("m13-saturated-bloom"); let ledger = Ledger::default(); ledger.set_cursor_keys(Some(&[[13u8; 32]])); ledger.attach_journal_store(Arc::clone(&store)).expect("attach"); let spec = AdminRow { action: "key.create", resource: "key:r", outcome: "applied", actor: "op", ..AdminRow::default() }; for i in 0..300u32 { let ch = format!("ret-{i:03}"); let (r, _) = build_row(ch.clone(), 1, GENESIS, &spec, 1_000); let vb = encode_stored_row(&r).expect("enc"); let sch = format!("{AUDIT_STORE_SCHEMA}.{ch}");
             assert!(st::host_cas_batch_sync(&store, &[ (AUDIT_STORE_INSTANCE, &sch, &1u64.to_be_bytes(), None, &vb), (AUDIT_STORE_INSTANCE, AUDIT_CHAINS_SCHEMA, ch.as_bytes(), None, b"1"), ]).expect("seed")); } let p1 = ledger.audit_checked("order=asc&limit=500").expect("walk 1"); let cur1 = json::parse_value(p1.as_bytes()).expect("p1").get("next_cursor").and_then(|v| v.as_str()).map(str::to_owned).expect("cur1");
-        // M46: Delete 1 of 300 retired chains AND add 2 new retired chains behind the cursor simultaneously (300 -> 301 chains).
+        // Delete 1 of 300 retired chains and add 2 behind the cursor simultaneously (300 -> 301).
         let sch0 = format!("{AUDIT_STORE_SCHEMA}.ret-000"); crate::journal::fixture::run(async { let sc = st::Scope::host_private(AUDIT_STORE_INSTANCE).expect("sc"); assert_eq!(store.commit(&[st::Op::Delete { scope: &sc, schema: &sch0, key: &1u64.to_be_bytes() }]).await.expect("del"), st::Outcome::Applied); }); for extra in ["ret-add-a", "ret-add-b"] { let (r, _) = build_row(extra.to_owned(), 1, GENESIS, &spec, 900); let vb = encode_stored_row(&r).expect("enc"); let sch = format!("{AUDIT_STORE_SCHEMA}.{extra}"); assert!(st::host_cas_batch_sync(&store, &[ (AUDIT_STORE_INSTANCE, &sch, &1u64.to_be_bytes(), None, &vb),
                 (AUDIT_STORE_INSTANCE, AUDIT_CHAINS_SCHEMA, extra.as_bytes(), None, b"1"), ]).expect("seed extra")); } let p2 = ledger.audit_checked(&format!("order=asc&limit=10&cursor={cur1}")).expect("walk 2"); let d2 = json::parse_value(p2.as_bytes()).expect("d2"); assert_eq!(d2.get("missing").and_then(|v| v.as_bool()), Some(true), "mixed delete+add behind cursor must set missing=true: {p2}"); }
     #[test]

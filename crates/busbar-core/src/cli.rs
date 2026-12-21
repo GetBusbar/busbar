@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The command line (RC3-DESIGN §1.1 `cli.rs`): rc1's grammar, its refusal texts and its exit codes, read in one
-//! pass. The commands that answer from the command line alone run here; the ones that need the configuration,
-//! the plugins or the Store are refused until the milestone that loads them.
+//! Command-line argument parsing, standalone subcommands, and exit codes.
 
 use std::{fmt::Write as _, io::Write as _, process::ExitCode};
 
@@ -26,36 +24,26 @@ const TRANSITION: [&str; 4] = [
 ];
 const ACTIONS: &str =
     "inspect prepare check apply verify initialize-fresh initialize-fresh-and-serve reauthorize";
-/// Flags 1.6 removed in favour of `--config-only`, refused wherever they stand.
+/// Flags removed in favor of `--config-only`.
 const REMOVED: [&str; 2] = ["--safe-mode", "--ignore-overlay"];
-/// `--help` between its `busbar <release>` line and the source repository.
 const HELP: &str = include_str!("cli/help.txt");
-/// What `--generate-signing-key` says on stderr after the key.
 const SIGNING_KEY_GUIDE: &str = include_str!("cli/signing-key.txt");
 
-/// The command line. Every option takes its own value, so a value spelled like a flag is never read as one.
+/// Parsed CLI options; every flag consumes its own value so flag-shaped values are not misparsed.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Argv {
-    /// `-c`/`--config <path>`.
     pub config: Option<String>,
-    /// `--providers <path>`.
     pub providers: Option<String>,
-    /// `--config-only`: boot from the config file alone.
     pub config_only: bool,
-    /// `--stdio`: serve the one plane line route on stdin/stdout.
     pub stdio: bool,
-    /// `--log <filter>`: this run's console log filter.
     pub log: Option<String>,
-    /// The principal-transition values, in `TRANSITION` order.
     pub transition: [Option<String>; 4],
-    /// Every other argument, in order: the first one is the command.
     pub words: Vec<String>,
-    /// The first malformed option; nothing runs past it.
     pub refusal: Option<&'static str>,
 }
 
 impl Argv {
-    /// Reads `args` (without the program name) as rc1 reads them.
+    /// Parses CLI `args` (excluding the program name).
     pub fn parse(args: &[String]) -> Self {
         let mut argv = Self::default();
         let mut rest = args.iter();
@@ -149,7 +137,6 @@ impl Argv {
         }
     }
 
-    /// A principal transition's flags fit together (rc1 runs it once the Store is open).
     fn transition(&self) -> Result<(), &'static str> {
         let [input, action, attestation, bootstrap] = &self.transition;
         if self.config_only || self.stdio || !self.words.is_empty() {
@@ -175,7 +162,6 @@ impl Argv {
     }
 }
 
-/// `busbar --help`, byte for byte as rc1 renders it.
 pub(crate) fn help() -> String {
     let release = busbar_artifact_metadata::release::RELEASE;
     let source = env!("CARGO_PKG_REPOSITORY");
@@ -244,7 +230,6 @@ fn list_plugins(argv: &Argv) -> (String, String, u8) {
     let listed = busbar_config::load(&path, argv.providers.as_deref())
         .map_err(|refusal| refusal.to_string())
         .and_then(|settled| {
-            // rc1's CLI_LIST_PLUGINS_TRUST_INVALID.
             busbar_host::image::dir::inventory(&settled.plugins)
                 .map_err(|why| Refusal::new(6010, why).to_string())
         });

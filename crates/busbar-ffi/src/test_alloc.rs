@@ -1,26 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Test code only (feature `test-support`): an observing global allocator for core crates' test binaries
-//! (busbar-contract's allocation and payload probes, busbar-core-connector's allocation counts and wipe proofs).
-//! A `#[global_allocator]` is an `unsafe impl GlobalAlloc`, which no safe API offers; here it is written once over
-//! `System`, and each crate observes through the safe [`Observer`] hooks.
-//!
-//! Soundness kept here, not by the observers:
-//! - every call is forwarded to `System` unchanged (or, for a reallocation the observer asks to see, as the
-//!   allocate/copy/free `GlobalAlloc::realloc` documents);
-//! - no hook can unwind out of the allocator (a global allocator must not unwind): a panicking hook aborts;
-//! - a freed block's bytes are never read as Rust values (they may hold uninitialised bytes): the operating system
-//!   copies them out (`/proc/self/mem` on Linux, `mach_vm_read_overwrite` on macOS), as a debugger would.
-//!
-//! `unsafe` here: `GlobalAlloc` for `Observing` and its four fns, their forwarding calls to `System`, the
-//! realloc's new layout, copy and free, and (macOS) the kernel copy's declaration, task port and call.
+//! Test-only observing global allocator over `System` (`feature = "test-support"`).
+//! Inspects freed bytes via OS memory copies (`/proc/self/mem` or `mach_vm_read_overwrite`) to avoid UB on uninitialized memory.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::marker::PhantomData;
 
-/// A prefix of an allocation a test watches: its start address and length, nothing else (no pointer). A [`Freeing`]
-/// block copies it out through the operating system only when the block starts at that address and holds it.
+/// Address and byte length of an allocation prefix watched for zeroization on free.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Watched {
     address: usize,
@@ -28,33 +15,28 @@ pub struct Watched {
 }
 
 impl Watched {
-    /// The prefix `bytes` covers: `bytes` must start at the allocation's base for a [`Freeing`] block to read it.
     pub fn of(bytes: &[u8]) -> Watched {
         Watched::at(bytes.as_ptr().addr(), bytes.len())
     }
 
-    /// The `len` bytes at `address` (an allocation's base, its spare capacity included).
     pub fn at(address: usize, len: usize) -> Watched {
         Watched { address, len }
     }
 
-    /// The start address.
     pub fn address(&self) -> usize {
         self.address
     }
 
-    /// The length in bytes.
     pub fn len(&self) -> usize {
         self.len
     }
 
-    /// Whether the prefix is empty.
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 }
 
-/// A block about to be freed (or left by a reallocation the observer asked to see), still live for the hook.
+/// Live allocation about to be freed (or replaced during a watched `realloc`).
 pub struct Freeing<'a> {
     pointer: *const u8,
     layout: Layout,
@@ -63,24 +45,19 @@ pub struct Freeing<'a> {
 }
 
 impl Freeing<'_> {
-    /// The block's start address.
     pub fn address(&self) -> usize {
         self.pointer.addr()
     }
 
-    /// The block's layout.
     pub fn layout(&self) -> Layout {
         self.layout
     }
 
-    /// Whether the block is the old block of a reallocation (its bytes were copied into the new one first).
     pub fn reallocated(&self) -> bool {
         self.reallocated
     }
 
-    /// Whether every byte of `watched` is zero, when `watched` starts this block and fits in it and the operating
-    /// system can copy the bytes out (Linux, macOS); None otherwise. The block is live for the hook, so its pages
-    /// are mapped; the copy never reads it as Rust values.
+    /// Returns whether every byte in `watched` is zero via OS memory copy, or `None` if unsupported/mismatched.
     pub fn watched_is_zero(&self, watched: Watched) -> Option<bool> {
         if watched.address != self.address() || watched.len > self.layout.size() {
             return None;
@@ -99,12 +76,10 @@ impl Freeing<'_> {
     }
 }
 
-/// Copies `out.len()` bytes of this process's memory at `address` into `out` through the operating system, as a
-/// debugger reads another process: the bytes are never read as Rust values, so uninitialised ones are no hazard.
 #[cfg(target_os = "linux")]
 static MEMORY: std::sync::OnceLock<Option<std::fs::File>> = std::sync::OnceLock::new();
 
-/// Opens what [`os_copy`] reads through, so the first copy inside an allocator hook allocates nothing.
+/// Pre-opens `/proc/self/mem` on Linux so allocator hooks do not allocate on first read.
 pub(crate) fn prepare_os_copy() {
     #[cfg(target_os = "linux")]
     MEMORY.get_or_init(|| std::fs::File::open("/proc/self/mem").ok());
@@ -113,7 +88,6 @@ pub(crate) fn prepare_os_copy() {
 #[cfg(target_os = "linux")]
 pub(crate) fn os_copy(address: usize, out: &mut [u8]) -> std::io::Result<()> {
     use std::os::unix::fs::FileExt;
-    // Opened once per process (its own allocation happens the first time only, or in `prepare_os_copy`).
     let memory = MEMORY
         .get_or_init(|| std::fs::File::open("/proc/self/mem").ok())
         .as_ref()
@@ -121,12 +95,9 @@ pub(crate) fn os_copy(address: usize, out: &mut [u8]) -> std::io::Result<()> {
     memory.read_exact_at(out, address as u64)
 }
 
-/// Copies `out.len()` bytes of this process's memory at `address` into `out` through the kernel
-/// (`mach_vm_read_overwrite` on this task): the bytes are never read as Rust values.
 #[cfg(target_os = "macos")]
 pub(crate) fn os_copy(address: usize, out: &mut [u8]) -> std::io::Result<()> {
-    // SAFETY: the declarations are the Mach VM API as <mach/mach_vm.h> and <mach/mach_init.h> state them
-    // (vm_map_t and mach_port_t are 32-bit ports; addresses and sizes are 64-bit; kern_return_t is an int).
+    // SAFETY: declarations match macOS `<mach/mach_vm.h>` and `<mach/mach_init.h>`.
     unsafe extern "C" {
         #[link_name = "mach_task_self_"]
         static MACH_TASK_SELF: u32;
@@ -138,13 +109,10 @@ pub(crate) fn os_copy(address: usize, out: &mut [u8]) -> std::io::Result<()> {
             outsize: *mut u64,
         ) -> i32;
     }
-    // SAFETY: `mach_task_self_` is the process's own task port, set by the runtime before `main` and never written
-    // again; reading the u32 races with nothing.
+    // SAFETY: `mach_task_self_` is initialized by the runtime before `main` and never mutated.
     let task = unsafe { MACH_TASK_SELF };
     let mut copied = 0u64;
-    // SAFETY: the kernel writes at most `out.len()` bytes into `out`, which is live, exclusively borrowed and that
-    // long; it reads the source through this task's page tables, failing (not faulting) on an unmapped address, and
-    // never as a Rust read; `copied` is a writable output.
+    // SAFETY: kernel writes at most `out.len()` bytes into `out` and faults safely on unmapped source pages.
     let status = unsafe {
         mach_vm_read_overwrite(
             task,
@@ -161,42 +129,33 @@ pub(crate) fn os_copy(address: usize, out: &mut [u8]) -> std::io::Result<()> {
     }
 }
 
-/// No operating-system copy here: watched prefixes read as unknown.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn os_copy(_address: usize, _out: &mut [u8]) -> std::io::Result<()> {
     Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
 }
 
-/// What a test binary observes of every allocation. Every hook is safe and may allocate (a nested allocation goes
-/// through the hooks again; an observer that must not count it guards itself). A hook that panics aborts the
-/// process: an allocator must not unwind.
+/// Safe allocation observation callbacks; panicking inside a hook aborts the process.
 pub trait Observer: Sync {
-    /// After `layout` was allocated at `address` (a null failure is not reported; a reallocation is reported by
-    /// [`Observer::reallocated`] alone).
     fn allocated(&self, address: usize, layout: Layout) {
         let _ = (address, layout);
     }
 
-    /// Before `block` is freed (also the old block of a reallocation [`Observer::sees_reallocation`] asked for).
     fn freeing(&self, block: &Freeing<'_>) {
         let _ = block;
     }
 
-    /// Whether a reallocation of the block at `address` must go through allocate/copy/free, so that
-    /// [`Observer::freeing`] sees the old block before it is released.
+    /// Return true to force allocate/copy/free on `realloc` so `freeing` can inspect the old block.
     fn sees_reallocation(&self, address: usize) -> bool {
         let _ = address;
         false
     }
 
-    /// After the block at `old` (of `layout`) was reallocated to `new` with `new_size` bytes (`new` is 0 when the
-    /// reallocation failed, which leaves `old` live).
     fn reallocated(&self, old: usize, new: usize, layout: Layout, new_size: usize) {
         let _ = (old, new, layout, new_size);
     }
 }
 
-/// Aborts the process if dropped while unwinding: a hook's panic never leaves the allocator.
+// Aborts on drop if unwinding so panics never cross the `GlobalAlloc` boundary.
 struct NoUnwind;
 
 impl Drop for NoUnwind {
@@ -213,18 +172,16 @@ fn hook(run: impl FnOnce()) {
     std::mem::forget(guard);
 }
 
-/// The observing allocator: `System`, with `O`'s hooks around every call.
+/// `GlobalAlloc` wrapper forwarding to `System` while invoking `Observer` hooks.
 pub struct Observing<O> {
     observer: O,
 }
 
 impl<O: Observer> Observing<O> {
-    /// The allocator over `observer` (a `#[global_allocator]` static).
     pub const fn new(observer: O) -> Self {
         Observing { observer }
     }
 
-    /// The observer.
     pub fn observer(&self) -> &O {
         &self.observer
     }
@@ -240,13 +197,11 @@ impl<O: Observer> Observing<O> {
     }
 }
 
-// SAFETY: every operation forwards its arguments to `System` under the caller's own `GlobalAlloc` contract; the
-// only change is a reallocation the observer asks to see, done as `GlobalAlloc::realloc` documents its default
-// (allocate the new layout, copy the smaller size, free the old block), which keeps every guarantee. Hooks cannot
-// unwind (`hook`), and they read a block only through `Freeing`, before it is freed.
+// SAFETY: forwards to `System` under the caller's `GlobalAlloc` contract (or performs allocate/copy/free
+// on watched `realloc`); hooks abort on unwind and inspect freed blocks only before deallocation.
 unsafe impl<O: Observer> GlobalAlloc for Observing<O> {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: forwarded verbatim under the caller's allocator contract.
+        // SAFETY: forwarded verbatim under the caller's `GlobalAlloc` contract.
         let pointer = unsafe { System.alloc(layout) };
         if !pointer.is_null() {
             hook(|| self.observer.allocated(pointer.addr(), layout));
@@ -255,7 +210,7 @@ unsafe impl<O: Observer> GlobalAlloc for Observing<O> {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: forwarded verbatim under the caller's allocator contract.
+        // SAFETY: forwarded verbatim under the caller's `GlobalAlloc` contract.
         let pointer = unsafe { System.alloc_zeroed(layout) };
         if !pointer.is_null() {
             hook(|| self.observer.allocated(pointer.addr(), layout));
@@ -265,7 +220,7 @@ unsafe impl<O: Observer> GlobalAlloc for Observing<O> {
 
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
         self.freeing(pointer, layout, false);
-        // SAFETY: forwarded verbatim under the caller's allocator contract.
+        // SAFETY: forwarded verbatim under the caller's `GlobalAlloc` contract.
         unsafe { System.dealloc(pointer, layout) };
     }
 
@@ -273,22 +228,20 @@ unsafe impl<O: Observer> GlobalAlloc for Observing<O> {
         let mut seen = false;
         hook(|| seen = self.observer.sees_reallocation(pointer.addr()));
         let new = if seen {
-            // SAFETY: the realloc contract guarantees `new_size`, rounded up to `layout.align()`, does not overflow
-            // isize and is nonzero, so this is a valid layout.
+            // SAFETY: `GlobalAlloc::realloc` guarantees `new_size` is nonzero and fits `isize` when aligned.
             let new_layout = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
-            // SAFETY: a valid, nonzero layout.
+            // SAFETY: `new_layout` is valid and nonzero.
             let new = unsafe { System.alloc(new_layout) };
             if !new.is_null() {
-                // SAFETY: the old block is live with `layout.size()` bytes and the new one has `new_size`; they are
-                // distinct allocations, so copying the smaller size stays inside both and does not overlap.
+                // SAFETY: `pointer` and `new` are distinct live allocations of at least `min(size, new_size)` bytes.
                 unsafe { std::ptr::copy_nonoverlapping(pointer, new, layout.size().min(new_size)) };
                 self.freeing(pointer, layout, true);
-                // SAFETY: the old block was allocated by `System` with `layout`, and is freed exactly once, here.
+                // SAFETY: `pointer` was allocated by `System` with `layout` and is freed once here.
                 unsafe { System.dealloc(pointer, layout) };
             }
             new
         } else {
-            // SAFETY: forwarded verbatim under the caller's allocator contract.
+            // SAFETY: forwarded verbatim under the caller's `GlobalAlloc` contract.
             unsafe { System.realloc(pointer, layout, new_size) }
         };
         hook(|| {
@@ -306,7 +259,6 @@ mod tests {
 
     use super::{Freeing, Observer, Observing, Watched};
 
-    /// Records what the hooks saw, for the one block under test.
     #[derive(Default)]
     struct Seen {
         watched: Mutex<Option<Watched>>,
@@ -331,23 +283,20 @@ mod tests {
         }
     }
 
-    /// The four calls forward to `System`; a watched block reads zero only when wiped; a seen reallocation copies
-    /// the bytes and shows the old block; a prefix that does not start the block is never read.
     #[test]
     fn the_observing_allocator_forwards_and_reads_only_watched_prefixes() {
         let alloc = Observing::new(Seen::default());
         let layout = Layout::from_size_align(64, 8).unwrap();
-        // SAFETY: (test) a valid nonzero layout; the block is used and freed with that layout below.
+        // SAFETY: valid nonzero layout, freed with the same layout below.
         let block = unsafe { alloc.alloc(layout) };
         assert!(!block.is_null());
-        // SAFETY: (test) the block holds 64 writable bytes.
+        // SAFETY: `block` holds 64 writable bytes.
         unsafe { block.write_bytes(7, 64) };
-        // SAFETY: (test) 64 initialised bytes of the live block.
+        // SAFETY: first 16 bytes were initialized above.
         let bytes = unsafe { std::slice::from_raw_parts(block, 16) };
         *alloc.observer().watched.lock().unwrap() = Some(Watched::of(bytes));
-        // A seen reallocation: allocate, copy, show the old block, free it.
         *alloc.observer().sees.lock().unwrap() = true;
-        // SAFETY: (test) the block was allocated here with `layout`; 128 is a valid new size.
+        // SAFETY: `block` was allocated with `layout`; 128 is a valid new size.
         let grown = unsafe { alloc.realloc(block, layout, 128) };
         assert!(!grown.is_null());
         assert_eq!(
@@ -356,25 +305,23 @@ mod tests {
             "the old block still held 7s"
         );
         assert_eq!(*alloc.observer().copies.lock().unwrap(), 1);
-        // SAFETY: (test) the copied prefix of the new block.
+        // SAFETY: first 64 bytes were copied from `block`.
         let copied = unsafe { std::slice::from_raw_parts(grown, 64) };
         assert_eq!(copied, &[7; 64][..]);
-        // A wiped block reads zero.
-        // SAFETY: (test) the new block holds 128 writable bytes.
+        // SAFETY: `grown` holds 128 writable bytes.
         unsafe { grown.write_bytes(0, 128) };
-        // SAFETY: (test) 16 initialised bytes of the live block.
+        // SAFETY: first 16 bytes were initialized above.
         *alloc.observer().watched.lock().unwrap() = Some(Watched::of(unsafe {
             std::slice::from_raw_parts(grown, 16)
         }));
         let grown_layout = Layout::from_size_align(128, 8).unwrap();
-        // SAFETY: (test) allocated by this allocator with `grown_layout`.
+        // SAFETY: `grown` was allocated with `grown_layout`.
         unsafe { alloc.dealloc(grown, grown_layout) };
         assert_eq!(*alloc.observer().zero.lock().unwrap(), Some(true));
-        // A zeroed allocation forwards too.
-        // SAFETY: (test) a valid nonzero layout, freed below with it.
+        // SAFETY: valid nonzero layout, freed below.
         let zeroed = unsafe { alloc.alloc_zeroed(layout) };
         assert!(!zeroed.is_null());
-        // SAFETY: (test) allocated by this allocator with `layout`.
+        // SAFETY: `zeroed` was allocated with `layout`.
         unsafe { alloc.dealloc(zeroed, layout) };
     }
 }

@@ -1,39 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plane instance names the top-level configuration recognizer reads (WP1-GAP-plane-sections
-//! r3, adopted; condition B3).
-//!
-//! A plane instance is named by its alias, else its identity (r34 §12.23 rule 1); that name is the
-//! instance's identity. Its top-level section is written under the key core's `section_key` gives
-//! (the root term the plane states, DESIGN-REFINE G2). A key that is neither a core section nor
-//! such a key is refused by core's rule R. Recognition reads only identities, aliases and the
-//! described root terms, so it runs no plugin code.
+//! Plane instance-name and top-level config section-key resolution from admitted metadata (no plugin code run).
 
 use std::collections::BTreeMap;
 
-/// The admitted planes' instance names, each with the identity that answers to it, and their
-/// sections' top-level keys.
+/// Admitted plane instance names and their top-level config section keys.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlaneSections {
     by_name: BTreeMap<String, String>,
-    /// Section key -> instance name.
+    // Section key -> instance name.
     by_key: BTreeMap<String, String>,
 }
 
 impl PlaneSections {
-    /// The identity of the plane instance named `name`.
     #[must_use]
     pub fn identity_of_section(&self, name: &str) -> Option<&str> {
         self.by_name.get(name).map(String::as_str)
     }
 
-    /// Every plane instance name, in order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.by_name.keys().map(String::as_str)
     }
 
-    /// Every section key with the instance name it is the section of, in key order.
     pub fn section_keys(&self) -> impl Iterator<Item = (&str, &str)> {
         self.by_key
             .iter()
@@ -41,34 +30,25 @@ impl PlaneSections {
     }
 }
 
-/// Why the admitted planes' instance names cannot be recognized.
+/// Refusal returned when admitted plane instance names or section keys conflict.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstanceNameRefusal {
-    /// Two plane images answer to one instance name.
+    /// Two plane images resolve to the same instance name.
     Shared {
-        /// The instance name.
         name: String,
-        /// The first image's identity.
         first: String,
-        /// The second image's identity.
         second: String,
     },
-    /// Two plane images take one section key (two planes stating one root term).
+    /// Two plane images claim the same top-level config section key.
     SharedKey {
-        /// The section key.
         key: String,
-        /// The first image's identity.
         first: String,
-        /// The second image's identity.
         second: String,
     },
-    /// A plane's instance name is a core section's key (B3). `field` is the word compared.
+    /// A plane's alias or identity collides with a core config section key.
     CoreKey {
-        /// `alias` or `identity`.
         field: &'static str,
-        /// The instance name.
         word: String,
-        /// The plane's identity.
         identity: String,
     },
 }
@@ -103,13 +83,10 @@ impl core::fmt::Display for InstanceNameRefusal {
     }
 }
 
-/// The instance names and section keys of the admitted planes `(identity, alias, root term)`,
-/// refusing a shared name, a name `is_core_key` says is a core section's (B3), and a section key
-/// two planes take. `is_core_key` is core's own typed key list; `section_key` is core's rule for a
-/// section's key from the plane's root term and instance name.
+/// Builds plane instance-name and section-key maps, rejecting duplicate names, duplicate keys, or core key collisions.
 ///
 /// # Errors
-/// The first refusal, in input order.
+/// Returns the first conflict encountered in input order.
 pub fn plane_sections<'a>(
     planes: impl IntoIterator<Item = (&'a str, &'a str, Option<&'a str>)>,
     is_core_key: impl Fn(&str) -> bool,

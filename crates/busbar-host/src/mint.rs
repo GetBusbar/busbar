@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Upstream credentials minted at a token endpoint (rc1's `auth_bindings` and `custody::CredCache`): a provider
-//! entry whose `auth:` style mints a bearer token is served through the implicit
-//! instance `auth.<provider>-outbound` of the auth image declaring that style (D_OUTBOUND_STYLE), opened with
-//! `{"style", "credential": {"$secret": 1}, "settings"}`: the credential reaches the plugin only through the SECRET
-//! NEED ([`crate::needs::Bound`]), never in its config, and is masked in what it says. Core alone holds the minted
-//! lines (until the issuer's stated lifetime, less the refresh-ahead margin, at most a day), single-flights the mint,
-//! keeps a failure window, and says a failed mint as rc1's BUSBAR-8026 once per source per minute.
+//! Outbound credential minting, single-flight caching, per-request signing, and caller grants.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -22,66 +16,47 @@ use crate::kinds::{Auth, Transport};
 use crate::needs::{Bound, Opening, CREDENTIAL};
 use crate::tls::Outbound;
 
-/// Core's refresh-ahead margin (rc1 `auth.outbound.refresh_ahead_s` default), sent as F_MIN_VALID_S.
 const REFRESH_AHEAD: Duration = Duration::from_secs(300);
-/// The least time between two mint starts (rc1 `min_mint_interval_s`): a failed mint is not retried sooner.
 const MIN_INTERVAL: Duration = Duration::from_secs(5);
-/// A mint's own deadline (rc1 `mint_deadline_s`).
 const MINT_DEADLINE: Duration = Duration::from_secs(30);
-/// The longest a minted value is held, whatever its issuer stated (rc1 `max_hold_s`).
 const MAX_HOLD: Duration = Duration::from_secs(86_400);
-/// One BUSBAR-8026 line per source per this window; the rest are counted into the next.
 const REPORT_WINDOW: Duration = Duration::from_secs(60);
 
-/// What one provider entry's binding is opened with.
+/// Parameters used to open a provider outbound auth binding.
 #[derive(Default)]
 pub struct Spec<'a> {
     pub provider: &'a str,
     pub style: &'a str,
-    /// The entry's credential (`api_key`), when it states one.
     pub credential: Option<SecureVec>,
     pub token_url: Option<&'a str>,
     pub scope: Option<&'a str>,
-    /// Core's plugin records its RECORD NEEDs reach (`None`: DENIED).
     pub records: Option<Arc<dyn crate::needs::Records>>,
-    /// The plane's settings for a protocol's own binding (one JSON object), handed on opaque in place of
-    /// `token_url` and `scope`.
+    /// Opaque protocol-specific settings JSON passed in place of `token_url`/`scope`.
     pub settings: Option<&'a str>,
-    /// The binding's instance name under `auth:` (rc1's `<p>-<d>-outbound` for a protocol's own binding); `None`:
-    /// `<p>-outbound`, a catalog style's.
+    /// Override instance name under `auth:` (defaults to `<provider>-outbound`).
     pub name: Option<&'a str>,
-    /// An operator-authored instance's module word (rc1's `ProviderAuth::Instance`: `auth:` names an
-    /// `identity-providers` entry) and its own settings, opened as written in place of core's config.
+    /// Operator-authored `identity-providers` module word and config, opened verbatim.
     pub module: Option<&'a str>,
     pub config: Option<&'a str>,
-    /// The provider's own transport acceptance (`providers.<p>.insecure_transport`): its binding's declared endpoints
-    /// are judged by it (rc1).
     pub accept: crate::egress::Accept,
     pub private_reach: Vec<String>,
 }
 
 type Fresh = (Instant, Vec<(Box<str>, SecureVec)>);
 
-/// One minting binding.
+/// Outbound auth binding supporting cached token minting, request signing, and caller grants.
 pub struct Minter {
     auth: Arc<Auth>,
     bound: Bound,
-    /// `auth.<provider>-outbound`.
     name: Box<str>,
-    /// The minted lines and until when they hold, read without the mint's lock (a fresh credential never waits).
+    // Lock-free cache read on the hot path; `held` serializes concurrent refreshes.
     fresh: arc_swap::ArcSwapOption<Fresh>,
-    /// One mint at a time.
     held: tokio::sync::Mutex<Held>,
     report: Mutex<(Option<Instant>, u64)>,
-    /// The style binds its credential to one request (STYLE_PER_REQUEST: a request-signing scheme): nothing is
-    /// held, each request is signed ([`Minter::sign_for`]); and whether it signs over the body's SHA-256
-    /// (FB_NEEDS_BODY_HASH).
     per_request: bool,
     framed: bool,
     body_hash: bool,
-    /// The style presents a per-caller connection grant (`STYLE_CALLER`).
     caller: bool,
-    /// A caller style that connects after the member's challenge (`STYLE_CHALLENGE`, IF §12.12 C1-C6).
     challenge: bool,
 }
 
@@ -91,14 +66,12 @@ impl std::fmt::Debug for Minter {
 
 #[derive(Default)]
 struct Held {
-    /// The last mint's start, and its refusal code while it failed.
     last: Option<(Instant, Option<u32>)>,
     failures: u64,
 }
 
 impl Minter {
-    /// Opens `spec`'s binding on the linked auth image declaring its style; a refusal names `auth.<p>-outbound`. A
-    /// refused private-reach check of it is audited through `audit`'s sink (boot's [`Opening`]).
+    /// Opens an outbound auth binding on the image matching `spec`.
     pub fn open(
         images: &[Image],
         spec: Spec<'_>,
@@ -120,7 +93,6 @@ impl Minter {
         };
         let image = owner(images, &name, spec.style, spec.module)
             .map_err(|why| Refusal::new(PLUGIN_REFUSED, why))?;
-        // An operator-authored instance opens with its own settings, as written; core's implicit one with core's.
         let config = spec.config.map_or_else(
             || {
                 implicit_config(
@@ -133,8 +105,6 @@ impl Minter {
             },
             str::to_owned,
         );
-        // Its open and its mints answer their NEEDs alike: the credential, core's records, and the FETCHes rc1 admits
-        // for the endpoints its CHECK froze.
         let mut opening = Opening::new(transport, outbound, spec.records)
             .holding(spec.credential)
             .reaching(spec.private_reach);
@@ -181,9 +151,7 @@ impl Minter {
         })
     }
 
-    /// The credential lines of one attempt of `upstream` (member `member` of plane `plane`, `target` its method and
-    /// URL): the held ones while they hold, else one mint (at most one at a time, never sooner than
-    /// [`MIN_INTERVAL`] after the last); `Err` with the refusal's code when there are none.
+    /// Returns cached credential headers or single-flights a mint (rate-limited by `MIN_INTERVAL`).
     pub async fn lines(
         &self,
         target: (&str, &str),
@@ -191,7 +159,6 @@ impl Minter {
         member: &str,
         upstream: &str,
     ) -> Result<Vec<(Box<str>, SecureVec)>, u32> {
-        // A request-signing or caller-connection style holds no shared cached credential.
         if self.per_request || self.caller {
             return Ok(Vec::new());
         }
@@ -207,7 +174,7 @@ impl Minter {
         }
         let mut held = self.held.lock().await;
         let now = Instant::now();
-        // Another request may have minted while this one waited.
+        // Re-check after acquiring the mutex in case another task just refreshed.
         if let Some(lines) = fresh(now) {
             return Ok(lines);
         }
@@ -263,8 +230,7 @@ impl Minter {
         pub fn facts(&self) -> u64 { self.auth.facts() }
     }
 
-    /// Presents a caller's stored connection grant (`O_CALLER_GRANT`) for one upstream request; `forced` asks a
-    /// refresh whatever the grant's lifetime (`min_valid_s = u32::MAX`, IF §12.12 C2).
+    /// Presents a caller's stored connection grant (`O_CALLER_GRANT`); `forced` requests refresh regardless of TTL.
     pub async fn present_grant(
         &self,
         target: (&str, &str),
@@ -356,8 +322,7 @@ impl Minter {
             .await
     }
 
-    /// rc1's BUSBAR-8026 for a failed mint: said once per [`REPORT_WINDOW`] for this source, the rest counted into
-    /// the next line. Names no credential and no plugin text.
+    // Rate-limits BUSBAR-8026 logs to once per REPORT_WINDOW per source without printing secrets or plugin text.
     fn refused(&self, code: u32, failures: u64, (plane, member, upstream): (&str, &str, &str)) {
         let mut report = self.report.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
@@ -377,9 +342,7 @@ impl Minter {
     }
 }
 
-/// The ONE linked auth image a binding opens on (rc1's `outbound_owner`, or an authored instance's module): for
-/// `module`, the image answering that module word; else the image declaring outbound style `style`. None or several
-/// refuse in rc1's words, naming `auth.<name>`. Pure: `--validate` judges it as boot does.
+/// Resolves the unique auth image owning `module` or outbound `style`.
 pub fn owner<'i>(
     images: &'i [Image],
     name: &str,
@@ -412,9 +375,9 @@ pub fn owner<'i>(
     }
 }
 
-/// The config core's implicit binding opens with (rc1's `ImplicitInstance::config_json`): its style, its credential
-/// (when it carries one, the `$secret` handle every open and check binds; [`resolved_config`] puts the value), and its settings (the plane's stated ones, else the entry's
-/// `token_url` and `scope`).
+/// Builds the JSON config for an implicit outbound auth binding:
+/// its `style`, optional `$secret` handle (`CREDENTIAL`),
+/// and either protocol `settings` or `token_url` / `scope`.
 pub fn implicit_config(
     style: &str,
     credential: bool,
@@ -438,10 +401,7 @@ pub fn implicit_config(
     format!("{{\"style\":{style}{credential},\"settings\":{settings}}}")
 }
 
-/// `config` (an implicit binding's, its credential the `$secret` handle) with the handle replaced by the resolved
-/// `value` as a JSON string, escaped as rc1's `secure::push_json_string` escapes it (rc1's `Secrets::Resolved`, for
-/// the credential judgement), written straight into a buffer
-/// wiped on drop, never a plain `String`. `None` when `config` holds no handle or `value` is not UTF-8.
+/// Substitutes the `$secret` handle in `config` with JSON-escaped `value` inside a zeroizing `SecureVec`.
 pub fn resolved_config(config: &str, value: &[u8]) -> Option<busbar_plugin_sdk::secure::SecureVec> {
     let handle = format!("{{\"$secret\":{CREDENTIAL}}}");
     let at = config.find(&handle)?;
@@ -477,8 +437,7 @@ pub fn resolved_config(config: &str, value: &[u8]) -> Option<busbar_plugin_sdk::
     Some(out)
 }
 
-/// Whether `image` is an auth image whose describe states the text item `tag` (D_OUTBOUND_STYLE, D_JUDGE_CREDENTIAL)
-/// as `word`.
+/// Returns true if `image` is an auth image declaring text describe item `tag == word`.
 pub fn declares(image: &Image, tag: u16, word: &str) -> bool {
     image.kind == KindCode::Auth
         && image.describe().is_ok_and(|items| {

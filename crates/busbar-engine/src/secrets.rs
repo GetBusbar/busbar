@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Secret custody (Stage-2 Subsystem 2c): manages opened `KindCode::Secret` plugin instances,
-//! zeroizing TTL-bounded secret cache, `D_SUGAR` role uniqueness, and cycle-guarded resolution.
+//! Secret custody: opened `KindCode::Secret` instances, zeroizing TTL cache, `D_SUGAR` role uniqueness,
+//! and cycle-guarded resolution.
 
 use std::{
     collections::HashMap,
@@ -342,7 +342,7 @@ impl SecretCustody {
         }
     }
 
-    /// Fixed core class text for a secret refusal code (SA-14: never relays plugin refusal text).
+    /// Fixed core class text for a secret refusal code (never relays plugin refusal text).
     pub fn class_text(code: u16) -> &'static str {
         match u32::from(code) {
             refused::R_NOT_FOUND => "not found (the source cannot resolve it)",
@@ -375,12 +375,8 @@ impl SecretCustody {
         self.resolve_key_coded_sync(key).map_err(|(_, msg)| msg)
     }
 
-    /// Resolves every `D_REF_PATH` (plain JSON string), `D_SECRET_PATH` (opaque `{"$secret": n}` handle,
-    /// 1-based), and `D_TRUST_PATH` (opaque `{"$trust": n}` handle, 1-based) declared by `image` in
-    /// `config_json`, returning the rewritten JSON, held secret slots, and bound trust-anchor handles.
-    ///
-    /// # Errors
-    /// Returns a [`Refusal`] when a secret or trust reference fails resolution, is undeclared, or uses a reserved handle.
+    /// Resolves `D_REF_PATH`, `D_SECRET_PATH` (`{"$secret": n}`), and `D_TRUST_PATH` (`{"$trust": n}`)
+    /// entries declared by `image` in `config_json`.
     pub fn bind_config(&self, image: &Image, config_json: &str) -> Result<BoundConfig, Refusal> {
         bind_config_with(image, config_json, |key, _| {
             self.resolve_key_sync(key)
@@ -400,12 +396,7 @@ impl SecretCustody {
         }
     }
 
-    /// `--validate` dry-run equivalent of [`Self::bind_config`]: rewrites `D_SECRET_PATH` and `D_TRUST_PATH`
-    /// references to opaque handles, validates resolved `D_TRUST_PATH` PEM anchors, and resolves offline
-    /// `env`/`file` `D_REF_PATH` references so plugin `CHECK` validates the same JSON shape `OPEN` receives.
-    ///
-    /// # Errors
-    /// Returns a [`Refusal`] on undeclared secret references, reserved handles, invalid trust anchors, or non-UTF-8 `D_REF_PATH` values.
+    /// `--validate` dry-run equivalent of [`Self::bind_config`] so plugin `CHECK` sees the same JSON shape as `OPEN`.
     pub fn bind_check(image: &Image, config_json: &str) -> Result<String, Refusal> {
         let (out, _, _) = bind_config_with(image, config_json, |key, is_secret| {
             Ok(if is_secret {
@@ -417,11 +408,7 @@ impl SecretCustody {
         Ok(out)
     }
 
-    /// Binds `D_REF_PATH`, `D_SECRET_PATH`, and `D_TRUST_PATH` entries in a plane's config bag and attaches
-    /// held secrets and trust anchors to `opening`.
-    ///
-    /// # Errors
-    /// Returns an error string when config binding refuses the plane's bag.
+    /// Binds `D_REF_PATH`, `D_SECRET_PATH`, and `D_TRUST_PATH` entries in a plane's config bag onto `opening`.
     pub fn bind_plane(
         &self,
         image: &Image,

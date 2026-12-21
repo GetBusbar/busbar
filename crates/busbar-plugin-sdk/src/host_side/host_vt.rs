@@ -1,22 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The bodies of the process-wide `Host` vtable (IF §5, §5.2, §10.7; W1-H0): the per-thread scratch arena,
-//! `contain`, the `random`/`crypto` entries over core's injected crypto bodies ([`HostCrypto`]: core builds its table with [`host`]), the fault counters, the deployment id
-//! and the log sink.
+//! Process-wide `Host` vtable implementation (panic containment, per-thread zeroing crypto arena, fault counters, deployment ID, and log sink).
 //!
-//! Safe Rust only (owner, 2026-11-15: no `unsafe`). The raw side is busbar-ffi's (UNSAFE-MIN r3.1): `Host`,
-//! `HostFns`, `Ctx`, `CryptoRet` and the `Arena` that lends an output are its types, so every entry of
-//! the table [`host`] builds is a safe `extern "C" fn` over a body here, and nothing in this file needs `unsafe`.
-//!
-//! `random` and `crypto` write their output into a scratch buffer that is zeroed on every path, then lend it
-//! from this thread's `crate::ffi::host::Arena` (append-only, valid until the outermost entry returns).
-//! Outside an entry (`entry::owner()` is none) there is no arena span that could be reclaimed, so both
-//! answer `CryptoRet::empty(ctx, RNG)`; a full arena answers `empty(ctx, LIMIT)`. `grow` is
-//! `crate::ffi::host::grow` on the entry's own `&mut RawOut` (W1-H1's buffer queues feed the `OutLease` it matches).
-//! The outermost entry guard (W1-H1) calls [`reset_arena`] once at its exit, never while a `Host::scoped`
-//! call is live: it zeroes everything lent in that entry (I11). `migrate_admit` is K9's seam, valid only in
-//! a store's open chain, whose operation-owned admission is scoped by the entry guard.
+//! `reset_arena` must only run at the outermost entry exit so no lent `RawLent` escapes its entry and all lent bytes are wiped.
 
 use core::cell::RefCell;
 use core::panic::AssertUnwindSafe;
@@ -34,21 +21,16 @@ use crate::ffi::{CryptoReq, CryptoRet, Ctx, DeploymentId, Host, HostFns, RawOut,
 use crate::host::{alg, crypto_status as status};
 use crate::host_side::entry;
 
-/// Round 20: host-side fault counters, `[SELF_TEST, HOST_PANIC, LOG_UNATTRIBUTED]` (indices 0, 1 and, round 24, 2:
-/// a log line the sink got with no slot, §10.7 `set_log_sink`), written only on the failure paths (one Relaxed
-/// `fetch_add`), read by the registry's watchdog thread every tick (§5.2, I10).
+/// Host-side fault counters `[SELF_TEST, HOST_PANIC, LOG_UNATTRIBUTED]`, polled by the watchdog.
 pub static HOST_FAULTS: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
-/// The `HOST_FAULTS` index core's [`HostCrypto`] moves on a failed self-test.
+/// `HOST_FAULTS` index incremented on a crypto self-test failure.
 pub const SELF_TEST: usize = 0;
 const HOST_PANIC: usize = 1;
 
-/// The scratch arena's fixed size: 1 MiB + 64 for the whole outermost entry (r4 H3).
 const ARENA_CAP: usize = (1 << 20) + 64;
-/// The most bytes one `random` call answers.
 const RANDOM_MAX: usize = 65_536;
 
-/// Round 20 (I10): runs `body`, and answers `fallback` if it panics. A caught panic bumps
-/// `HOST_FAULTS[HOST_PANIC]` and nothing else: no log call, no allocation here (the payload is dropped).
+// Contain panics across FFI callbacks; never allocate or log in the catch path.
 fn contain<R>(fallback: R, body: impl FnOnce() -> R) -> R {
     let run = AssertUnwindSafe(|| {
         #[cfg(any(test, feature = "conformance"))]
@@ -124,10 +106,7 @@ pub mod conformance {
     }
 }
 
-/// This thread's crypto arena (r4 H3): busbar-ffi's append-only `Arena`, allocated once at its cap on the thread's
-/// first output (`vec![0; ..]` is `alloc_zeroed`, so pages never written are never committed) and never grown, so
-/// no realloc can free a block holding an earlier output. [`reset_arena`] zeroes what an entry lent, and the
-/// thread's exit zeroes it before the free (I11).
+// Fixed-capacity append-only thread arena; never grows (no realloc of live outputs) and wipes on reset/drop.
 struct ThreadArena(Arena);
 
 impl Drop for ThreadArena {
@@ -138,15 +117,11 @@ impl Drop for ThreadArena {
 
 std::thread_local! {
     static ARENA: RefCell<ThreadArena> = RefCell::new(ThreadArena(Arena::new(ARENA_CAP)));
-    /// Set before the arena lends anything; cleared by the reset that zeroes it. An entry that lent nothing
-    /// (every transport, plane and auth call that asks no `random`/`crypto`) skips the reset (IF §0 I5, §10.7).
     static ARENA_LENT: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
-/// The outermost entry guard's exit: zero everything lent in the entry and start the arena over (I11).
-/// Contract (W1-H1): call it only at the outermost exit of this thread's entries, never while a `Host::scoped`
-/// call is live, since every `RawLent` handed out in the entry ends here. Untouched since the last reset: nothing
-/// to zero, and the arena is not even reached.
+/// Wipe and reset this thread's crypto arena at the outermost entry exit.
+/// Must never be called while a `Host::scoped` call is still live on this thread.
 pub fn reset_arena() {
     if !ARENA_LENT
         .try_with(|lent| lent.replace(false))
@@ -210,23 +185,15 @@ pub struct Req<'a> {
     pub aad: &'a [u8],
 }
 
-/// Core's crypto bodies (IF §5.2), the one part of the `Host` table that is core's and not the codec's: core
-/// implements it over its crypto facade and builds its process-wide table with [`host`]. Every body runs inside
-/// `contain` and, for `crypto` and `random`, only inside an entry; a failure is a `crypto_status`
-/// (`host::crypto_status`), never a panic. A self-test failure is RNG and moves `HOST_FAULTS[SELF_TEST]`.
+/// Host crypto backend invoked through the `Host` vtable (runs inside `contain`; never panics).
 pub trait HostCrypto: 'static {
-    /// One crypto operation, exactly one call of the facade per request (§5.2 table): an alg or key form the
-    /// contract does not list for it is INVALID before any call.
+    /// Executes one crypto operation; unknown algs or key forms return `crypto_status::INVALID`.
     fn crypto(r: &Req<'_>) -> CryptoOut;
-    /// Fills `out` (1..=65,536 bytes, checked here) with random bytes, or answers a `crypto_status`.
+    /// Fills `out` (1..=65,536 bytes) with cryptographic random bytes.
     fn random(out: &mut [u8]) -> Result<(), u32>;
-    /// HMAC-SHA-256 over `parts`, in order, without joining them (`core_service::HMAC_PARTS`), or a
-    /// `crypto_status`.
+    /// Computes HMAC-SHA-256 over `parts` in order without concatenating them.
     fn hmac_sha256_parts(key: &[u8], parts: &[&[u8]]) -> Result<[u8; 32], u32>;
-    /// rc.2 HOSTDIGEST: a fresh incremental digest of `digest` (an `alg::SHA*` number) for a plugin's digest
-    /// stream ([`crate::host_side::digest_streams`] keeps it, per instance), or a `crypto_status`: INVALID for a
-    /// number the contract does not stream (MD5, anything not a digest), UNAVAILABLE when the backend has no
-    /// incremental form of it.
+    /// Starts an incremental digest stream for `digest` (`alg::SHA*`), returning `INVALID` or `UNAVAILABLE` if unsupported.
     fn digest_stream(digest: u32) -> Result<Box<dyn StreamDigest>, u32>;
 }
 
@@ -260,8 +227,7 @@ impl CryptoOut {
     }
 }
 
-/// `len` (1..=65,536) random bytes from core's `random` (round 21: the backend's error through the facade's
-/// `map`, so a failed self-test is counted and audited like every other crypto call).
+/// Fills `len` (1..=65,536) random bytes through `C::random`.
 fn random_body<C: HostCrypto>(len: usize) -> CryptoOut {
     if len == 0 || len > RANDOM_MAX {
         return CryptoOut::status(status::INVALID);
@@ -284,19 +250,10 @@ pub(crate) fn mono_ns() -> u64 {
     u64::try_from(EPOCH.get_or_init(Instant::now).elapsed().as_nanos()).unwrap_or(u64::MAX)
 }
 
-/// Round 29: the deployment id, published once with all 16 bytes.
+// Published once via `OnceLock` so all 16 bytes are observed atomically (never torn across words).
 static DEPLOYMENT: OnceLock<DeploymentId> = OnceLock::new();
 
-/// Round 28: the deployment id `Host::deployment` answers. **Round 29: held as one
-/// `static DEPLOYMENT: OnceLock<DeploymentId>`** (round 28's two `AtomicU64` with two Relaxed loads could be read
-/// torn by a step-2a/2b instance on another thread: one word set, the other still 0, which `deployment_id()` would
-/// have returned as `Some` of a half-written id). `set_deployment` is `DEPLOYMENT.set(DeploymentId(id))` (release
-/// publication of all 16 bytes at once); `deployment`'s body is `*DEPLOYMENT.get().unwrap_or(&DeploymentId([0; 16]))`
-/// under `contain` (one Acquire load, no lock on the read path, no allocation). An all-zero `id` is refused by a
-/// debug assert and not stored. Called once by L2's `BootPlan` right after step 2b, with the id the kernel's boot
-/// identity read or wrote (boot_identity.rs keep-once pattern, `busbar.deployment.v1`/`id`; K-side, ADMIN-API-1.6
-/// AR-01), before the step-2a/2b re-check and before any step-2c instance is migrated or opened (§11.2); a second
-/// call with a different id panics in debug and is ignored in release (the row is keep-once).
+/// Publish the process-wide 16-byte deployment ID once (all-zero IDs are ignored; keep-once).
 pub fn set_deployment(id: [u8; 16]) {
     debug_assert!(
         id != [0; 16],
@@ -316,55 +273,28 @@ fn deployment_body() -> DeploymentId {
     DEPLOYMENT.get().copied().unwrap_or(DeploymentId([0; 16]))
 }
 
-/// The installed log sink (`set_log_sink`, once).
 type LogSink = fn(slot: Option<u32>, level: u32, error: u32, msg: &str);
 static SINK: OnceLock<LogSink> = OnceLock::new();
 
-/// Where `Host::log` lines go. The registry installs it once (`Registry::new`; a later call is ignored): it maps the slot from
-/// `watch::current_slot()` to the **slot record** (round 8: never to an `Instance`; the record holds kind,
-/// configured name and `Arc<Scrub>` and lives from slot allocation until its lease is released after close or
-/// after the last cancel of an Image-owned chain), runs `record.scrub.text(msg)` (§12.16; round 17: 2 RMWs on the
-/// thread's own arc-swap debt slot per line, I5's fourth stated exception, and never a free) and emits the scrubbed
-/// line attributed to (`kind`, `instance` = configured name) — operator vocabulary only, never the stamp name
-/// except inside a core-written code (round 34, I2's exception: `plugin_diag` and the joined text that starts
-/// with it), so the line can go to STREAM_LOGS exporters unchanged (I2, round 6). **Round 34
-/// (PLUGIN-ERROR-CODES):** the sink gets `log`'s `error` as the raw `u32` and resolves it through the slot
-/// record's `ErrorBook` (§11.2 `ErrorBook::resolve`): 0 = no code; above 9999 (checked as a `u32`, before any
-/// narrowing, so 65,607 never becomes 71) or not in the book = not declared (no code, one WARN per slot via the
-/// record's latch); a refused book = no code, no WARN; else the code. The emitted line carries `kind`,
-/// `instance`, `plugin_diag` (only when there is a code) and `text`: a plain `&str` field, never `message` and never
-/// `%`/`?`, holding the scrubbed line, or with a code the joined `"{code}: {text}"` written into a fixed stack buffer
-/// (≤ 76 + 2 + 512 bytes, no allocation); §12.16 states the quoting rule. A describe-time line renders no code and
-/// no WARN (the book does not exist yet). No rate cap: GetBusbar/busbar #241. An Image-owned entry (describe, migrate, open)
-/// attributes to the instance-to-be's configured name (describe: `kind` only). Before installation, or outside an
-/// entry, lines are dropped. **Round 24, normative:** the sink gets `None` only outside an entry (every guard sets
-/// `OWNER`, watched or not); a `None` line, or a slot whose record is already gone, is dropped and counted
-/// (`HOST_FAULTS[LOG_UNATTRIBUTED]`, metric `plugin_host_fault_total{fault="log_unattributed"}`), **never emitted
-/// unscrubbed** (I14). Round 20: the sink runs inside `log`'s `contain`; a panicking sink drops that line
-/// and counts one `HOST_PANIC`, never an abort.
+/// Install the process-wide plugin log sink once.
+/// Unattributed lines (`slot == None` or stale slot) must be dropped and counted, never emitted unscrubbed.
 pub fn set_log_sink(sink: fn(slot: Option<u32>, level: u32, error: u32, msg: &str)) {
     let _ = SINK.set(sink);
 }
 
-/// `log`'s body: the line, its level and its raw `error` (round 34: unchanged, never narrowed) go to the sink
-/// with the slot of the entry running on this thread.
 fn log_body(level: u32, error: u32, msg: &str) {
     if let Some(sink) = SINK.get() {
         sink(entry::owner(), level, error, msg);
     }
 }
 
-/// The most verbose log level enabled (0 = off), answered by `Host::log_level`. The registry raises it with
-/// [`set_log_level`] when it installs the sink; until then the plugins format nothing.
 static LOG_LEVEL: AtomicU32 = AtomicU32::new(0);
 
-/// Sets the level `Host::log_level` answers.
+/// Set the active verbosity threshold returned by `Host::log_level`.
 pub fn set_log_level(level: u32) {
     LOG_LEVEL.store(level, Relaxed);
 }
 
-/// Lends `out` from this thread's arena as `ctx`'s entry brand. A non-OK answer, and one that does not fit after
-/// the entry's earlier outputs (LIMIT: written nowhere, earlier outputs intact), carry an EMPTY output.
 fn lend<'e>(ctx: Ctx<'e>, out: &CryptoOut) -> CryptoRet<'e> {
     if out.status != status::OK {
         return CryptoRet::empty(ctx, out.status);
@@ -380,11 +310,7 @@ fn lend<'e>(ctx: Ctx<'e>, out: &CryptoOut) -> CryptoRet<'e> {
     }
 }
 
-/// The bodies of `Host`'s fields, in safe Rust, each inside `contain` (I10): `crypto` and `random` answer RNG with
-/// an empty output (round 24: the safe layer's `Err(Rng)`, FAILED, never REFUSED), `now`/`mono` 0, `deployment`
-/// all zero, `grow` false, and `log` drops the line. Outside an entry (no `entry::owner()`) `random` and `crypto`
-/// answer the same empty RNG: there is no outermost exit to reclaim an arena span. The `extern "C"` entries
-/// [`HOST`] points at wrap these one to one.
+/// Panic-contained safe Rust implementations backing the `HostFns` FFI trampolines.
 pub mod vt {
     use super::*;
 
@@ -440,7 +366,7 @@ pub mod vt {
         })
     }
 
-    /// Round 34: `error` reaches the sink as the raw `u32` it arrived as.
+    /// Passes the raw `u32` error code straight through to the installed log sink.
     pub fn log(level: u32, error: u32, msg: &str) {
         if !entry::deny_service() {
             contain((), || log_body(level, error, msg));
@@ -455,7 +381,7 @@ pub mod vt {
         }
     }
 
-    /// Grows this thread's ACTIVE out buffer by `need` (I10, §10.1); false on any refusal or a caught panic.
+    /// Grows this thread's active output buffer by `need`; returns false on refusal or caught panic.
     pub fn grow(raw: &mut RawOut, need: usize) -> bool {
         contain(false, || ffi_host::grow(raw, need))
     }
@@ -485,7 +411,7 @@ extern "C" fn host_crypto<'e, C: HostCrypto>(ctx: Ctx<'e>, req: &CryptoReq<'_>) 
     vt::crypto::<C>(ctx, req)
 }
 
-/// The plugin guarantees UTF-8 (IF §2) but core does not take its word: an invalid line is logged lossily.
+// Do not trust plugin UTF-8 claims across FFI; log invalid bytes lossily.
 extern "C" fn host_log(_ctx: Ctx<'_>, level: u32, error: u32, msg: Str<'_>) {
     vt::log(level, error, &String::from_utf8_lossy(msg.bytes().get()));
 }
@@ -502,16 +428,7 @@ extern "C" fn host_deployment(_ctx: Ctx<'_>) -> DeploymentId {
     vt::deployment()
 }
 
-/// HMAC over parts (`core_service::HMAC_PARTS`, interface revision E.1): `call`'s first blob is the key,
-/// every further blob one part of the message, in order. Each part is read where the plugin lent it and
-/// fed to the backend's incremental HMAC: no part is copied, and nothing here allocates (the views and
-/// the tag live on this frame; the tag goes straight into the plugin's answer block and is wiped here).
-///
-/// The answer is a `crypto_status` and, only when it is OK, the tag. A request this cannot read (a head
-/// shorter than the alg, no key blob, a block with no room for a status) is the entry's FAULT with
-/// nothing written. Like `crypto`, it answers RNG outside an entry and under a pure selection (where the
-/// attempt is also recorded). SHA-256 is the one hash core's facade MACs parts with; the other HMACs are
-/// UNAVAILABLE, never served over a joined copy.
+// Zero-allocation incremental HMAC-SHA-256 over borrowed message parts; tag is written into `out` and wiped locally.
 fn hmac_parts_body<C: HostCrypto>(
     call: &crate::ffi::Call<'_>,
     out: &mut RawOut,
@@ -577,11 +494,6 @@ fn hmac_parts_body<C: HostCrypto>(
     }
 }
 
-/// The one entry for every kind's own host services (core 2.0). The host states which ids it serves; an
-/// unknown id is FAULT. Store service 1 is the store-open recoverable gate: head = the count (`u64`), no
-/// answer records, OK or REFUSED. Core service 1 (`core_service::HMAC_PARTS`) is the HMAC over parts.
-/// Plane services 1 and 2 (`plane::SVC_HOLD_BODY`, `SVC_RELEASE_BODY`, SR5c) hold and give back a lent request body
-/// (`host_side::lend`).
 extern "C" fn host_service<C: HostCrypto>(
     _ctx: Ctx<'_>,
     id: u64,
@@ -779,9 +691,6 @@ pub(crate) static HOST: Host = host::<TestCrypto>();
 
 #[cfg(test)]
 mod tests {
-    //! The H0 arms of C-CRYPTO-SELFTEST, C-RANDOM, C-PANIC-HOST, C-DEPLOYMENT-ID (e) and the C-HEADER arena
-    //! arm (IF §5, §5.2, §10.7, §14), over the bodies `HOST` points at.
-
     use super::*;
     use crate::ffi::Bytes;
     use crate::host::key_form;
@@ -837,9 +746,7 @@ mod tests {
         std::thread::spawn(f).join().expect("test thread")
     }
 
-    /// I11 / W1-H1: every top-level entry's crypto output is lent until that entry returns, and the outermost
-    /// exit starts the arena over. A long-lived thread that serves many separate entries never runs the arena
-    /// out: here, more full-size outputs than the arena holds, one per top-level entry, all answer OK.
+    /// Verifies that resetting the thread-local crypto arena on outermost exit prevents exhaustion across entries.
     #[test]
     fn many_top_level_entries_on_one_thread_never_exhaust_the_arena() {
         fresh(|| {

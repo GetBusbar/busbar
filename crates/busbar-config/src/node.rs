@@ -1,27 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The top-level `node:` section (rc1's `NodeCfg`): the operator's name for this node, `node.id`, its stable identity.
-//! Restart to apply. Judged where the document is read, so `--validate` and boot refuse the same values.
+//! Top-level `node:` section validation (`node.id`).
 
 use busbar_errors::Refusal;
 use busbar_plugin_sdk::yaml::prelude::*;
 
 use crate::Settled;
 
-/// rc1's NODE_ID_INVALID.
 const NODE_ID_INVALID: u16 = 1058;
-/// The longest `node.id`.
 pub const MAX_LEN: usize = 63;
-/// The spellings of generated identities (an incarnation, a minted stable identity): an operator `node.id` never
-/// takes one.
+// Reserved prefixes for auto-generated node identities.
 const GENERATED_PREFIXES: [&str; 2] = ["node_", "nid_"];
 
-/// rc1's `check_operator_id`: 1 to [`MAX_LEN`] characters of `[a-z0-9-]`, alphanumeric first and last, with no
-/// generated prefix. The refusal is coded BUSBAR-1058.
-///
-/// # Errors
-/// The refusal line.
+/// Validates an operator `node.id`: 1..=[`MAX_LEN`] chars of `[a-z0-9-]`, alphanumeric ends, no generated prefix.
 pub fn check_id(id: &str) -> Result<(), String> {
     let refuse = |text: String| Refusal::new(NODE_ID_INVALID, text).to_string();
     if let Some(prefix) = GENERATED_PREFIXES.iter().find(|p| id.starts_with(**p)) {
@@ -45,8 +37,6 @@ pub fn check_id(id: &str) -> Result<(), String> {
     )))
 }
 
-/// `node.id` as rc1's reader takes it into a string: a scalar is its text (a plain YAML 1.2 scalar reads as a string
-/// for a string field); a collection is serde's type refusal, named as serde names it.
 fn text(value: &Value) -> Result<String, &'static str> {
     match value {
         Value::Text(text) => Ok(text.clone()),

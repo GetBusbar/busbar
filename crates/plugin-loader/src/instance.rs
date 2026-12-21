@@ -1,16 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The MIN-3 registry: admitted plugins, the instance and slot tables, error books, boot plan (IF §11.2, round 31
-//! §47, round 34 §50, round 35 §51). W1-L2. The 1.5 `PluginRegistry` stays in `registry.rs`.
-//!
-//! Landed here: `Registry::new` over the moved `ConfigBinder` (R7b), the admitted-image table and its add-time
-//! checks (NameConflict over identities and `former_names`, D_ERRORS into an `ErrorBook`, the §10.6 clamp row),
-//! `take_settled`, `ephemeral_stores`, `described`, the `SlotTable`/`SlotLease` slot records (safe Rust: an
-//! `ArcSwapOption` holds the record and the lease holds its table, so no `UnsafeCell` and no `unsafe impl`), the
-//! ENDPOINT decode and the check-time transport verdict (BUSBAR-3160/3163, R7a `check_endpoints`). The entries
-//! themselves run through `entry::guard` (describe) and the driver (every open step takes the same guard); the
-//! chains are in `chains.rs`, the kind ports built over them are the `open_<kind>` methods here.
+//! Native plugin registry: admitted images, instance/slot tables, error books, and boot planning.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::collections::HashMap;
@@ -53,8 +44,7 @@ use busbar_ports::store::StoreHandle;
 use busbar_ports::transport::TransportPort;
 use busbar_ports::PluginCode;
 
-/// The real native auth instance's settled limits and method table, retained at open, and (INTERFACE-MOVE row 26)
-/// the origins its browser login may be sent to for the generation.
+/// Settled limits, method table, and pinned browser-login redirect origins for an auth instance.
 pub struct AuthOpening {
     pub port: Arc<dyn AuthPort>,
     pub limits: InstanceLimits,
@@ -62,7 +52,7 @@ pub struct AuthOpening {
     pub authorization: authorization::AuthorizationOrigins,
 }
 
-/// Admission and description, before any binder, Needs or instance exists (HOST M3a).
+/// Builder for admitting and describing images before binding or opening instances.
 pub struct ImagesBuilder {
     host: &'static Host,
     slots: Arc<SlotTable>,
@@ -94,8 +84,7 @@ impl ImagesBuilder {
             issued: Vec::new(),
         }
     }
-    /// The admitted image that already answers to `word` (its identity or a `former_names` word), and who vouched
-    /// for it: the other claimant a `NameConflict` refusal's word names.
+    /// Returns `(identity, signer)` for the admitted image already claiming `word`.
     pub fn claimant(&self, word: &str) -> Option<(&str, &crate::admit::Signer)> {
         self.entries
             .iter()
@@ -112,10 +101,6 @@ impl ImagesBuilder {
             issued: self.issued,
         }
     }
-    /// `add` after its describe ran: every check that reads only the decoded describe. NameConflict first (the
-    /// identity and each `former_names` word against every admitted identity and word), then D_ERRORS into the
-    /// image's `ErrorBook` (a bad list admits the image with `ErrorBook::Refused`, never a refusal), then the
-    /// §10.6 ceiling row (a clamp is logged once here; a CeilingRec naming no entry is DescribeInvalid).
     pub(crate) fn admit_described(
         &mut self,
         identity: &str,
@@ -133,9 +118,7 @@ impl ImagesBuilder {
         ) {
             return Err(refusal);
         }
-        // D_RESOLVES_OFFLINE lets core resolve this image's references at --validate and config time, earlier
-        // than any dropped-in code may touch secret material: only an image compiled into the signed shipped
-        // binary may state it.
+        // Only compiled-in images may resolve references offline before dropped-in code may touch secrets.
         if described.resolves_offline() && !signer.may_resolve_offline() {
             tracing::warn!(
                 plugin = identity,
@@ -150,8 +133,7 @@ impl ImagesBuilder {
                 link: None,
             });
         }
-        // E01-C4 (NEEDS ARCH-E01 385 b): an unqualified 1.5.5 lane belongs to the ONE plane that declares any
-        // D_LEGACY_CLASS, so a second plane image declaring one is refused here, where every admitted image is seen.
+        // At most one plane image may declare `D_LEGACY_CLASS` for unqualified legacy lanes.
         let legacy = |d: &Described| {
             d.kind == KindCode::Plane
                 && d.items
@@ -181,8 +163,6 @@ impl ImagesBuilder {
             .collect();
         let errors: &'static ErrorBook =
             match decode_errors(&bodies, || crate::scan::error_identity(stamp_name)) {
-                // The variants with no data are constants: only a declared book is leaked (bounded per declaring
-                // image, as `ErrorBook` states), never one per admission of an image that declares none.
                 Some(ErrorBook::None) => &ErrorBook::None,
                 Some(book) => Box::leak(Box::new(book)),
                 None => &ErrorBook::Refused,
@@ -229,19 +209,8 @@ impl ImagesBuilder {
         Ok(())
     }
 
-    /// Round 6: also runs the plugin's describe once (cold, `EntryOwner::Image`, round 14: its own leased watchdog
-    /// slot with the fixed describe row, refused `DescribeInvalid` "describe.ceiling" if the watchdog marked it; round 10:
-    /// inline under `entry::guard` on the calling thread) and keeps the `Described`; a secret plugin's D_SUGAR items are decoded here
-    /// (`secret::decode_sugars`) so `sugars()` is complete before any config is bound. Round 9: refuses
-    /// `NameConflict` (§4.3) when the plugin's identity or a `former_names` word (§7.1) equals an already-admitted
-    /// plugin's identity or word; the generic `module:` match resolves identity, then words.
-    /// **Round 34 (PLUGIN-ERROR-CODES §2.2-§2.4):** in the same describe pass it decodes D_ERRORS and builds the
-    /// image's `ErrorBook` (below), on both load paths. A bad declaration (more than one D_ERRORS item; a
-    /// body empty, odd or over 512 bytes; a number 0 or above 9999; numbers not strictly ascending; an identity that cannot
-    /// form a code) admits the image with `ErrorBook::Refused` (never a `Refusal`, never DescribeInvalid; a store or gate
-    /// hook still serves, boot continues): the image runs without error codes. The check runs before any allocation. A
-    /// malformed describe frame stays DescribeInvalid. An image without D_ERRORS gets `ErrorBook::None` and no identity
-    /// check.
+    /// Describe an admitted image once, enforce name/ceiling/statement checks, and register its error book.
+    /// Malformed `D_ERRORS` admits the image with `ErrorBook::Refused` rather than failing boot.
     pub fn admit(&mut self, admitted: Admitted) -> Result<(), Refusal> {
         let identity = admitted.identity().to_owned();
         let (header, kind) = (admitted.plugin(), admitted.kind());
@@ -250,8 +219,7 @@ impl ImagesBuilder {
             describe_with(&self.slots, self.ceilings.max_out, &identity, kind, |out| {
                 header.describe(host, out)
             })?;
-        // A signed native statement states this image's own describe, byte for byte, or the image
-        // is not the one its manifest describes to every reader that does not open it.
+        // Verify the signed manifest Statement matches the image's own describe bytes.
         if let Some(stated) = admitted.statement() {
             let own =
                 crate::native_statement::render(&admitted.stamp, &described).map_err(|why| {
@@ -287,8 +255,6 @@ impl ImagesBuilder {
         )?;
         if let Some(entry) = self.entries.last_mut() {
             if let Some(sha256) = admitted.sha256() {
-                // The positions a native image declares are its describe's: the registry row of these
-                // bytes answers them (`PluginRows::secret_slots`, `reference_slots`).
                 crate::cold::rows::record_declared(sha256, &entry.described);
             }
             entry.header = Some(header);
@@ -326,16 +292,12 @@ impl Images {
             issued: self.issued.clone(),
         }
     }
-    /// Round 6: every admitted secret plugin's declared shorthands, in admission order. The kernel feeds them to
-    /// `busbar_contract::secret_ref::Sugars::declare` (which refuses core words, duplicate words and duplicate
-    /// roles) and hands the resulting `Sugars` to the binder (§12.7) and to its own config-section parsing.
+    /// Declared secret shorthands across all admitted secret plugins in admission order.
     pub fn sugars(&self) -> &[SugarDecl] {
         &self.sugars
     }
 
-    /// Round 11: per admitted auth image, its identity and its D_OUTBOUND_STYLE words (decoded at `add`), in
-    /// admission order. Read only to build the STYLES frame the helper's `config::resolve_styles` consumes
-    /// (round 13, §12.10 item 3, §12.18).
+    /// Declared outbound styles per admitted auth image in admission order.
     pub fn outbound_styles(&self) -> Vec<(&str, Vec<&str>)> {
         self.texts(
             KindCode::Auth,
@@ -343,9 +305,7 @@ impl Images {
         )
     }
 
-    /// 1.6 growth (E01, D_STYLE_SCHEMA): the JSON Schema of one outbound style's binding settings, as the admitted
-    /// auth image `identity` declared it (checked at `add`); `None` when it declared none or the pair is unknown.
-    /// Core forwards a binding's settings keys from this schema, never from a style table of its own.
+    /// JSON Schema for an auth image's outbound style binding settings, if declared.
     pub fn style_schema(&self, identity: &str, style: &str) -> Option<&str> {
         let entry = self
             .entries
@@ -360,9 +320,7 @@ impl Images {
             .find_map(|(word, schema)| (word == style).then_some(schema))
     }
 
-    /// Round 22: the D_STYLE_FLAGS mask (`auth::STYLE_*`) an admitted auth image declared for one of its styles
-    /// (decoded at `add`; 0 when it declared none or the pair is unknown). Read only by K6 when it resolves a
-    /// binding's credential mode and O_SCOPE (§12.18 "credential mode").
+    /// `D_STYLE_FLAGS` bitmask declared by an auth image for `style`, or 0 if absent.
     pub fn style_flags(&self, identity: &str, style: &str) -> u64 {
         let Some(entry) = self
             .entries
@@ -385,9 +343,7 @@ impl Images {
             & challenge_known(entry)
     }
 
-    /// Round 12: the identities of admitted **first-party** (`Signer::first_party`) store images whose describe
-    /// facts carry `store::FB_EPHEMERAL`, in admission order. Read only by K9's absent-store rule (§12.10 item 1;
-    /// MIGRATE-ON-BOOT r15 §3 1d); an image busbar does not vouch for is never listed, however it arrived.
+    /// Identities of admitted first-party store images declaring `store::FB_EPHEMERAL`.
     pub fn ephemeral_stores(&self) -> Vec<&str> {
         self.entries
             .iter()
@@ -400,8 +356,7 @@ impl Images {
             .collect()
     }
 
-    /// Round 12: per issued-credential kind any admitted auth image declares (D_ISSUED_KIND), the shape its
-    /// D_ISSUED_SHAPE item states (§8.3), decoded at `add`. Read only by issued credentials (§12.8).
+    /// Declared `(issued_kind, IssuedShape)` pairs across admitted auth images.
     pub fn issued_shapes(&self) -> Vec<(&str /* issued kind */, IssuedShape)> {
         self.issued
             .iter()
@@ -409,7 +364,6 @@ impl Images {
             .collect()
     }
 
-    /// The image entry the generic `module:` match resolves: identity first, then `former_names` words.
     pub(crate) fn resolve_module(
         &self,
         module: &str,
@@ -426,15 +380,13 @@ impl Images {
         Some((&hit.identity, hit.errors, &hit.ceilings))
     }
 
-    /// The canonical identity of the admitted image the operator's `module` word names (identity, then a
-    /// `former_names` word), or None when no admitted image answers to it.
+    /// Resolve a configured `module` name (identity or `former_names`) to its canonical identity.
     pub fn identity_of(&self, module: &str) -> Option<String> {
         self.resolve_module(module)
             .map(|(identity, _, _)| identity.to_owned())
     }
 
-    /// Who vouched for the admitted image with this verified identity (the admin view's publisher, verdict and
-    /// proof; DES-NATIVE-FIRST-PARTY r3 §2.5). None for an unknown identity.
+    /// Signer provenance for `identity`, if admitted.
     pub fn signer(&self, identity: &str) -> Option<&crate::admit::Signer> {
         self.entries
             .iter()
@@ -442,29 +394,25 @@ impl Images {
             .map(|e| &e.signer)
     }
 
-    /// Whether the image with this identity is compiled into this build. False for an unknown identity.
+    /// Returns `true` if `identity` is compiled into this binary (false if unknown).
     pub fn linked(&self, identity: &str) -> bool {
         self.signer(identity)
             .is_some_and(crate::admit::Signer::compiled_in)
     }
 
-    /// Whether the image with this identity is linked or verified against an embedded release key. False for
-    /// an unknown identity (fail closed, PRD-5).
+    /// Returns `true` if `identity` is compiled in or verified against an embedded release key (fail closed).
     pub fn first_party(&self, identity: &str) -> bool {
         self.signer(identity)
             .is_some_and(crate::admit::Signer::first_party)
     }
 
-    /// Whether the image with this identity is linked or carries any verified `Trusted` verdict; never
-    /// `Allowed`. False for an unknown identity.
+    /// Returns `true` if `identity` is compiled in or verified `Trusted` (never `Allowed`).
     pub fn trusted(&self, identity: &str) -> bool {
         self.signer(identity)
             .is_some_and(crate::admit::Signer::trusted)
     }
 
-    /// Whether a value the image with this identity produces may name operator reach (R1 point 3): the
-    /// capability of the signer its admission stored ([`crate::admit::Signer::may_name_operator_reach`]),
-    /// read in this one place. False for an unknown identity.
+    /// Returns `true` if `identity`'s signer may supply operator-trusted private-reach endpoints.
     pub fn may_name_operator_reach(&self, identity: &str) -> bool {
         self.entries
             .iter()
@@ -504,48 +452,30 @@ pub struct Registry {
     pub(crate) binder: Arc<dyn ConfigBinder>,
     pub(crate) ceilings: Ceilings,
     pub(crate) slots: Arc<SlotTable>,
-    /// Admitted images in admission order (identity unique, `former_names` words unique across all of them).
     pub(crate) images: Images,
-    /// Runtime instance ids (never 0, never reused).
     pub(crate) ids: Arc<crate::process::InstanceIds>,
-    /// The config each open instance was last opened with, by (kind, configured name), for `reconfigure`.
     applied: Mutex<HashMap<(KindCode, Box<str>), Applied>>,
-    /// Round 31: each instance's settled answer from its last `open`, by configured name, until taken once.
     settled: Mutex<HashMap<Box<str>, Settled>>,
-    /// LEGACY-KEYFILE-MARKER r2 section 3: the marked D_SECRET_PATH pointers of an instance's next converting open.
     legacy: Mutex<HashMap<Box<str>, Vec<Box<str>>>>,
-    /// PLUGIN-FAULT-POLICY v3, N3 point 3: this generation's own breaker source ([`Self::set_breaker_cfgs`]): every lease
-    /// this registry reserves takes its cell from it, so a candidate's cells never reach the process's installed
-    /// source ([`SlotTable::set_breaker_cfgs`]) before it is published.
+    /// Per-generation breaker config source; isolates candidate leases until published.
     breaker_cfgs: OnceLock<BreakerCfgs>,
-    /// SDK rc.2: core's ledger channel, the one every ledger door this registry makes sends its rows down
-    /// ([`Self::with_ledger`]); `None`: a host with no core ledger, whose rows reach no sink.
     ledger: Option<busbar_ports::ledger::LedgerTx>,
 }
 
-/// One admitted image as `add` left it: the verified identity, its `former_names` words, whether it is
-/// compiled in, the describe facts, its leaked error book and the §10.6 ceiling row every slot of it gets.
 #[derive(Clone)]
 pub(crate) struct ImageEntry {
     pub(crate) identity: Arc<str>,
     former_names: Vec<Box<str>>,
-    /// Who vouched for this image in its admission (DES-NATIVE-FIRST-PARTY r3 §2.3): `linked`, `first_party`
-    /// and `trusted` are all read from it, so they cannot disagree.
     signer: crate::admit::Signer,
     pub(crate) described: Described,
     pub(crate) errors: &'static ErrorBook,
     pub(crate) ceilings: [u32; 64],
-    /// The header and image `add` admitted (None only for an entry a unit test built by hand).
     pub(crate) header: Option<busbar_plugin_sdk::ffi::image::Admitted>,
     pub(crate) image: Option<Arc<Image>>,
-    /// The ADDED items of its kind the image may state and receive (`Admitted::additions`, row 24 C), set by
-    /// `admit` from its stamp's revision. An entry built without an admission (a unit test) states none.
     pub(crate) additions: busbar_plugin_sdk::versions::Additions,
 }
 
-/// The D_STYLE_FLAGS bits an auth image may state by its revision (row 24 C): STYLE_CHALLENGE (auth revision 2,
-/// H-OUTBOUND-AUTHZ) from an image built below it is a bit that image cannot know, so it reads as not stated and the
-/// binding keeps today's behaviour (connect before any dial); every other bit is BASE.
+/// Mask `STYLE_CHALLENGE` out for auth images compiled below auth revision 2.
 fn challenge_known(entry: &ImageEntry) -> u64 {
     if entry.additions.revision() >= busbar_plugin_sdk::auth::STYLE_CHALLENGE_SINCE {
         u64::MAX
@@ -554,11 +484,10 @@ fn challenge_known(entry: &ImageEntry) -> u64 {
     }
 }
 
-/// The factory of the kernel seal the store adapter installs (one seal per `StoreAdapter::new`).
+/// Factory producing a kernel seal for each opened store adapter.
 pub type StoreSeal =
     Arc<dyn Fn() -> Box<dyn busbar_contract::plugin::KernelSeal + Send + Sync> + Send + Sync>;
 
-/// What `reconfigure` merges a push into: the config an instance was opened with and the last applied version.
 #[derive(Clone)]
 struct Applied {
     refs: Arc<dyn RefSource>,
@@ -605,12 +534,7 @@ impl PreparedInstance {
     }
 }
 
-/// `config_json` is the operator's config for this instance as core holds it (secret references with their
-/// `module`, PEM CAs inline). The registry never passes it to the plugin: the binder rewrites it first.
-/// identity = which admitted plugin (verified stamp name); name = the operator's instance name (the config
-/// key, e.g. `planes.main`, `auth.outbound`), stable across restart, reconfigure and replicas, unique
-/// per kind; every durable core state for the instance is keyed by (identity, name) (§10.3).
-/// Trusted host intent, never inferred from plugin data or represented as an ABI flag.
+/// Host-determined purpose of an instance open (never inferred from plugin data).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenPurpose {
     Canonical,
@@ -624,29 +548,18 @@ pub struct InstanceSpec<'a> {
     pub identity: &'a str,
     pub name: &'a str,
     pub config_json: &'a [u8],
-    /// Round 8: parsed by the kernel from `limits` beside `module` (§12.22); `config_json` never contains it.
     pub limits: InstanceLimits,
-    /// Round 14: core's top-level `public_url` (None = unset), the same value for every instance. The registry
-    /// writes it only at a D_PUBLIC_URL_PATH a plane image declared (§12.7 core values); every other kind ignores it.
+    /// Top-level `public_url`, injected only at a plane's `D_PUBLIC_URL_PATH`.
     pub public_url: Option<&'a str>,
-    /// This plane instance's configured registrations whose resolved outbound binding uses the caller's
-    /// connection, sorted by name. The registry writes the names only at its D_CALLER_UPSTREAMS_PATH.
+    /// Sorted caller-mode upstream names injected at a plane's `D_CALLER_UPSTREAMS_PATH`.
     pub caller_upstreams: &'a [Box<str>],
-    /// This plane's sorted, resolved own-mode scoped token-exchange registrations.
+    /// Sorted own-mode scoped token-exchange upstream names.
     pub token_exchange_upstreams: &'a [Box<str>],
-    /// 1.6 growth: the auth facts core's configuration binds to this plane instance's routes
-    /// (`busbar_kernel::auth::route_auth_facts`). Written only at a D_ROUTE_AUTH_PATH a plane image declared;
-    /// None for every other kind and for an open that states none.
+    /// Route auth facts injected at a plane's `D_ROUTE_AUTH_PATH`.
     pub route_auth: Option<&'a json::Value>,
-    /// SDK rc.2 (money ruling): the operator's expectation per request of each ledger thing this plane instance
-    /// declares (`<plane>.expected_units`), what core fills a hook's `CostTermRec.expected_units` and a budget
-    /// reserve with. Never written into the plugin's settings. None for every other kind and for a plane block
-    /// that writes none.
+    /// Per-request expected ledger units (`<plane>.expected_units`); never written into plugin settings.
     pub expected_units: Option<&'a std::collections::BTreeMap<String, f64>>,
-    /// H-OUTBOUND-AUTHZ §3.10: the instance's core-owned `private_reach`, parsed by the kernel from the key beside
-    /// `module` (the instance-scoped analogue of a registration's `allow_private`); `config_json` never
-    /// contains it. Empty (the default): no lift. Each entry must be a FETCH or OPEN origin the instance
-    /// declares at `check` ([`judge_private_reach`]); the binder then lifts exactly those origins.
+    /// Core-owned `private_reach` origins; validated against declared CHECK endpoints before binding.
     pub private_reach: &'a [busbar_ports::binder::ReachOrigin],
 }
 
@@ -654,9 +567,7 @@ pub struct InstanceSpec<'a> {
 pub struct Ceilings {
     pub max_out: usize,
     pub max_out_store: usize,
-    /// A plane's output ceiling: core's inbound body cap (`limits.request_body_max_bytes`), so a plane can
-    /// answer with any body core accepted (v1.5.5). The registry takes the configured value
-    /// ([`Registry::with_plane_max_out`]).
+    /// Plane output ceiling matching `limits.request_body_max_bytes`.
     pub max_out_plane: usize,
     pub sync_ceiling_us: u32,
     pub poll_ceiling_us: u32,
@@ -665,8 +576,6 @@ pub struct Ceilings {
 }
 
 impl Ceilings {
-    /// The IF's defaults (§10.5, §10.6, §11.2): `max_out` 1 MiB (a store's 16 MiB, a plane's the unconfigured
-    /// request body cap, 32 MiB), a sync method 50 ms, one poll 2 s, the cold entries 5 s, 10,000 driver steps.
     pub const DEFAULT: Ceilings = Ceilings {
         max_out: 1 << 20,
         max_out_store: 16 << 20,
@@ -679,8 +588,6 @@ impl Ceilings {
 }
 
 impl Registry {
-    /// Round 35 (R7b): `ConfigBinder` is the loader's own trait (`crate::binder`), so `new` names it here.
-    /// Images are already described; construction cannot admit or mutate an image.
     pub fn new(
         images: Images,
         binder: Arc<dyn ConfigBinder>,
@@ -716,9 +623,7 @@ impl Registry {
         self
     }
 
-    /// This registry's own breaker source: every lease it reserves from here on builds its cell from `cfgs`, and
-    /// the process's installed source is left as it is (a candidate's cells come into force with it). Set once:
-    /// false, and nothing changed, when already set.
+    /// Set this registry's per-generation breaker config source (set once; returns `false` if already set).
     pub fn set_breaker_cfgs(&self, cfgs: BreakerCfgs) -> bool {
         self.breaker_cfgs.set(cfgs).is_ok()
     }
@@ -744,7 +649,7 @@ impl Registry {
             &entry.ceilings,
             self.breaker_cfgs.get(),
         );
-        // PLUGIN-FAULT-POLICY v3: the image owns the lease until its open builds the instance (`SlotLease::adopt`).
+        // Lease stays image-owned until `SlotLease::adopt` hands it to the opened instance.
         lease.own_by_image();
         Ok(PreparedInstance {
             owner: Arc::clone(&self.reservation_owner),
@@ -755,13 +660,11 @@ impl Registry {
         })
     }
 
-    /// The scrub set of the instance that owns watchdog slot `slot` (its slot record, §10.6): what custody
-    /// registers every value it hands that instance in (§12.2 step 5). None: the slot is not live.
+    /// Scrub set for the instance currently leasing `slot`, if live.
     pub fn scrub_of(&self, slot: u32) -> Option<Arc<Scrub>> {
         self.slots.scrub_of(slot)
     }
 
-    /// M3: whether the image `module` names states `FMT_CHECK_SETTLES` in its D_FORMATS.
     fn check_settles(&self, module: &str) -> bool {
         self.images
             .entries
@@ -771,8 +674,6 @@ impl Registry {
             .is_some_and(|f| f.flags & busbar_plugin_sdk::records::FMT_CHECK_SETTLES != 0)
     }
 
-    /// D295: whether the image `module` names states `FMT_NARRATES` in its D_FORMATS (core calls `narrate` on no
-    /// other image and refuses BOOT_LINE records from one).
     pub(crate) fn narrates(&self, module: &str) -> bool {
         self.images
             .entries
@@ -782,7 +683,6 @@ impl Registry {
             .is_some_and(|f| f.flags & busbar_plugin_sdk::records::FMT_NARRATES != 0)
     }
 
-    /// The image entry the generic `module:` match resolves: identity first, then `former_names` words.
     pub(crate) fn resolve_module(
         &self,
         module: &str,
@@ -790,7 +690,6 @@ impl Registry {
         self.images.resolve_module(module)
     }
 
-    /// Round 31: an `open_<kind>` keeps its decoded settled answer for the caller's write-back.
     pub(crate) fn keep_settled(&self, name: &str, settled: Settled) {
         self.settled
             .lock()
@@ -798,8 +697,6 @@ impl Registry {
             .insert(Box::from(name), settled);
     }
 
-    /// The check-time half of `check_endpoints`, after the DRY_RUN chain answered: decode the ENDPOINT records
-    /// and judge them against the instance's `accept` (BUSBAR-3160/3163; §48, TRANSPORT-SECURITY-POLICY §3-§4).
     pub(crate) fn judge_check_answer(
         &self,
         s: &InstanceSpec<'_>,
@@ -817,70 +714,40 @@ impl Registry {
         }
         judge_endpoints(s.name, module, s.limits.accept, &declared)?;
         judge_private_reach(s.name, module, s.private_reach, &declared)?;
-        // OPERATOR-INFRASTRUCTURE R1 (a private-reach endpoint must be named by the settings the operator wrote)
-        // needs the bind's reference resolution: the caller runs `judge_operator_reach` next, before the freeze.
         Ok(declared)
     }
 
-    /// Round 6: every admitted secret plugin's declared shorthands, in admission order. The kernel feeds them to
-    /// `busbar_contract::secret_ref::Sugars::declare` (which refuses core words, duplicate words and duplicate
-    /// roles) and hands the resulting `Sugars` to the binder (§12.7) and to its own config-section parsing.
+    /// Declared secret shorthands across all admitted secret plugins in admission order.
     pub fn sugars(&self) -> &[SugarDecl] {
         &self.images.sugars
     }
 
-    /// Round 11: per admitted auth image, its identity and its D_OUTBOUND_STYLE words (decoded at `add`), in
-    /// admission order. Read only to build the STYLES frame the helper's `config::resolve_styles` consumes
-    /// (round 13, §12.10 item 3, §12.18).
+    /// Declared outbound styles per admitted auth image in admission order.
     pub fn outbound_styles(&self) -> Vec<(&str, Vec<&str>)> {
         self.images.outbound_styles()
     }
 
-    /// 1.6 growth (E01, D_STYLE_SCHEMA): see [`Images::style_schema`].
     pub fn style_schema(&self, identity: &str, style: &str) -> Option<&str> {
         self.images.style_schema(identity, style)
     }
 
-    /// Round 22: the D_STYLE_FLAGS mask (`auth::STYLE_*`) an admitted auth image declared for one of its styles
-    /// (decoded at `add`; 0 when it declared none or the pair is unknown). Read only by K6 when it resolves a
-    /// binding's credential mode and O_SCOPE (§12.18 "credential mode").
+    /// `D_STYLE_FLAGS` bitmask declared by an auth image for `style`, or 0 if absent.
     pub fn style_flags(&self, identity: &str, style: &str) -> u64 {
         self.images.style_flags(identity, style)
     }
 
-    /// Round 12: the identities of admitted **first-party** (`Signer::first_party`) store images whose describe
-    /// facts carry `store::FB_EPHEMERAL`, in admission order. Read only by K9's absent-store rule (§12.10 item 1;
-    /// MIGRATE-ON-BOOT r15 §3 1d); an image busbar does not vouch for is never listed, however it arrived.
+    /// Identities of admitted first-party store images declaring `store::FB_EPHEMERAL`.
     pub fn ephemeral_stores(&self) -> Vec<&str> {
         self.images.ephemeral_stores()
     }
 
-    /// Round 12: per issued-credential kind any admitted auth image declares (D_ISSUED_KIND), the shape its
-    /// D_ISSUED_SHAPE item states (§8.3), decoded at `add`. Read only by issued credentials (§12.8).
+    /// Declared `(issued_kind, IssuedShape)` pairs across admitted auth images.
     pub fn issued_shapes(&self) -> Vec<(&str /* issued kind */, IssuedShape)> {
         self.images.issued_shapes()
     }
 
-    /// Allocate the instance id and watchdog slot (the slot record carries (kind, configured name, a fresh
-    /// `Arc<Scrub>`) from this moment, so log attribution and custody's scrub registration work in open chains.
-    /// Round 8: the record stays in the registry's slot table for its whole life and is owned through a
-    /// `SlotLease`; the lease moves Image chain → Instance and is released only after the last entry that can log
-    /// under that slot has returned (round 10: after the inline close in `Drop for Instance`, or after the inline
-    /// cancel in a dropped Image chain's guard, §10.4, §10.5), so a slot is never reused while a close or cancel
-    /// of its previous owner is still running); describe; check against the kind (CapUnknown/DescribeInvalid);
-    /// `binder.bind(id, config, D_SECRET_PATH*, D_TRUST_PATH*, D_DEST_PATH*, D_REF_PATH*)` then (round 13)
-    /// `binder.resolve_refs(id, bound)` (§12.7); then (round 14) write `s.public_url` at each D_PUBLIC_URL_PATH
-    /// and (round 22) `s.caller_upstreams` at each D_CALLER_UPSTREAMS_PATH (§12.7 core values; refuse CONFIG if the operator's bag already held that position); open (driving NEEDs:
-    /// the plugin's own `open`/`check` validates the settings against its D_SCHEMA; core carries no JSON Schema
-    /// validator); wrap the result in the kind's port. Any failure after bind calls
-    /// `binder.unbind(id)`. Reconfigure = open new, swap, drop old (R6); dropping the old instance unbinds it.
-    /// Round 10: describe, migrate and open (every step of their chains), check and close run inline under
-    /// `entry::guard` on the thread that drives them, exactly like request ops (I10, §10.7). No dropped-in image
-    /// is ever dlclosed (I13), so no entry needs TLS sampling or a permanent worker: origin/dev ffi_thread.rs's
-    /// stated hazard (a thread that armed a plugin TLS key exiting after the unmap) is closed by residency, not
-    /// by routing, for every entry alike. `ffi_thread` keeps only `dlopen` and `name_still_loaded` (§11.1).
-    /// The store adapter is the kernel's existing `PersistenceBackend` (busbar-contract persistence.rs:534),
-    /// implemented directly over the proxy. There is no other store port.
+    /// Bind config, open a store plugin instance, and wrap it in a `StoreHandle`.
+    /// Any failure after bind unbinds the instance id.
     pub fn open_store<N: Needs>(
         &self,
         s: &InstanceSpec<'_>,
@@ -939,8 +806,6 @@ impl Registry {
             } else {
                 build()?
             };
-            // PLUGIN-FAULT-POLICY v3: a store is probed by the core flusher's background clock call, never by a
-            // request.
             if let Some((slot, epoch, prober)) = adapter.prober() {
                 self.slots.register_store_prober(slot, epoch, prober);
             }
@@ -1039,7 +904,6 @@ impl Registry {
                 .await?;
             let metrics = metric_sink(KindCode::Auth, spec.name, &opened.described.metrics)?;
             let ledger = self.ledger_door(KindCode::Auth, spec.name, &opened.described);
-            // INTERFACE-MOVE row 26: the stated authorization endpoint, judged and pinned once, here.
             let authorization =
                 self.pin_authorization(&spec, &opened.described, &opened.answer.answer())?;
             let proxy =
@@ -1229,13 +1093,11 @@ impl Registry {
             .map_err(|e| {
                 OpenError::Unknown(format!("{}: the plane's describe: {}", spec.name, e.0))
             })?;
-            // SDK rc.2: the operator's expectations of the plane's ledger things (the plane states none).
             if let Some(expected) = spec.expected_units {
                 describe.usage_classes =
                     busbar_ports::plane::with_expected(&describe.usage_classes, expected)
                         .map_err(|why| OpenError::Unknown(format!("{}.{why}", spec.name)))?;
             }
-            // The ADDED plane items this image may state, from its admission (row 24 C).
             let additions = self
                 .entry_of(spec.identity)
                 .map_or(busbar_plugin_sdk::versions::Additions::NONE, |entry| {
@@ -1332,20 +1194,17 @@ impl Registry {
         })
     }
 
-    /// DRY_RUN open (`--validate`, admin config check). Async because it drives an open chain whose NEEDs await
-    /// (round 10: its steps run inline, §10.5); `--validate` awaits it on its own runtime.
+    /// Run a dry-run `check` open (`--validate` / admin config check).
     pub fn check(&self, s: &InstanceSpec<'_>) -> BoxFut<'_, Result<(), OpenError>> {
         let endpoints = self.check_endpoints(s);
         Box::pin(async move { endpoints.await.map(drop) })
     }
 
-    /// Round 35 (R7a): the same DRY_RUN chain as `check`, returning the decoded ENDPOINT records (≤ 16, in answer
-    /// order) after the same validation and `transport_verdict` refusals. `check` is this call mapped to `()`.
+    /// Run a dry-run `check` open and return validated declared `ENDPOINT` records.
     pub fn check_endpoints(
         &self,
         s: &InstanceSpec<'_>,
     ) -> BoxFut<'_, Result<Vec<DeclaredEndpoint>, OpenError>> {
-        // `--validate` opens no secret source: a private-reach host only a secret reference names is judged at open.
         self.check_endpoints_as(
             s,
             &(Arc::new(chains::DeniedRefs) as Arc<dyn RefSource>),
@@ -1371,8 +1230,7 @@ impl Registry {
         let owned = OwnedSpec::new(s);
         Box::pin(async move {
             let spec = owned.spec();
-            // Ruling 3 (M17, BUSBAR-3180): a store image that does not declare `FB_ATOMIC_COMMIT` is refused from
-            // its describe facts here, before its dry run, so `--validate` refuses what the open would.
+            // Refuse stores without `FB_ATOMIC_COMMIT` before dry-run so `--validate` matches `open`.
             if let Some(e) = self
                 .entry_of(spec.identity)
                 .filter(|e| e.described.kind == KindCode::Store)
@@ -1402,10 +1260,7 @@ impl Registry {
         })
     }
 
-    /// D295: the sessionless pre-open `narrate` call on the plane `s` names: its bag bound as `check` binds it,
-    /// with `lanes` (each lane's name and the base URL core holds for it; userinfo is stripped here, so the plane
-    /// never sees it). Returns the boot lines in the order the plane wrote them. An image whose D_FORMATS does not
-    /// state `FMT_NARRATES` is not called and narrates nothing.
+    /// Run pre-open `narrate` for a plane declaring `FMT_NARRATES` (stripping URL userinfo first).
     pub fn narrate<'a>(
         &'a self,
         s: &InstanceSpec<'_>,
@@ -1431,8 +1286,7 @@ impl Registry {
         })
     }
 
-    /// 1.6 growth (`auth::tag::D_JUDGE_CREDENTIAL`): whether the admitted auth image `identity` states that its
-    /// `check` judges `style`'s credential at config time.
+    /// Returns `true` if `identity` declares `D_JUDGE_CREDENTIAL` for `style`.
     pub fn judges_credential(&self, identity: &str, style: &str) -> bool {
         self.images.entries.iter().any(|e| {
             e.described.kind == KindCode::Auth
@@ -1443,12 +1297,8 @@ impl Registry {
         })
     }
 
-    /// 1.6 growth, the pure config-time credential judgement (`--validate`): when the auth image `s.identity`
-    /// names states D_JUDGE_CREDENTIAL for `style`, one DRY_RUN `check` over `s`'s bag with every D_SECRET_PATH
-    /// node resolved through `refs` (bound as a D_REF_PATH node: the value as a JSON string, scrubbed from any
-    /// text the image answers). `Ok(true)`: the image judged and accepted it; `Ok(false)`: it states no such
-    /// item and was not called; `Err`: its refusal (`OpenError::Config` carries its text). Core reads nothing of
-    /// the credential; no instance is built and the check makes no Need.
+    /// Run config-time credential validation when `s.identity` declares `D_JUDGE_CREDENTIAL` for `style`.
+    /// Returns `Ok(false)` if undeclared, `Ok(true)` if accepted, or `Err` on refusal.
     pub fn judge_credential(
         &self,
         s: &InstanceSpec<'_>,
@@ -1474,19 +1324,7 @@ impl Registry {
         })
     }
 
-    /// Round 31 (owner ruling, §47): there is no `Registry::migrate`. The boot caller walks `BootPlan` (below) —
-    /// 2a, 2b, 2c — calling `open_<kind>` for each step before the next step starts, identically for every plugin
-    /// (257b: no plugin name, branch or table anywhere on this path), so every secret instance a store's open asks
-    /// for through SECRET is already open. Every `open_<kind>` (boot, reload, admin install) binds the bag with
-    /// `binder.bind_any` on an unstamped boot and `binder.bind` otherwise (§7.2, §12.7), decodes the optional
-    /// CONFIG + CORE_CFG* after INSTANCE with `settled::decode_settled` (no schema validation: the plugin's
-    /// answer is final), maps it and every CORE_CFG value back through core's reference map with
-    /// `binder.unbind_refs`, and keeps the owned `Settled` for its caller's write-back (§7.2: step 5, step 5W, the
-    /// reload path or the admin config store).
-    /// REFUSED => `OpenError::Refused` naming the instance index and its configured module, with the plugin's
-    /// scrubbed text (or core's own `migrate_admit` text, §5); what that means at boot, reload and admin install
-    /// is §7.2's "Refusal" rule, and a reload or admin install refused R_CONFLICT LIVE_WRITER is §7.2's "Live
-    /// instances" rule.
+    /// Take the settled config emitted by the last `open_<kind>` for `name` (in operator form).
     pub fn take_settled(&self, name: &str) -> Option<Settled> {
         self.settled
             .lock()
@@ -1494,10 +1332,8 @@ impl Registry {
             .remove(name)
     }
 
-    /// LEGACY-KEYFILE-MARKER r2 §3: the D_SECRET_PATH pointers of instance `name` whose slot carries its 1.5.5
-    /// value, from the migration plan's side table (`busbar_migrate::Plan::legacy_marks`). The instance's next
-    /// open takes them and must be converting: core checks each against the image's D_SECRET_PATH items, writes
-    /// `"$migrated": {"legacy": [..]}` into the bound bag it hands `open`, and strips it from the settled answer.
+    /// Record legacy `D_SECRET_PATH` pointers to pass as `"$migrated": {"legacy": [...]}` on the
+    /// next converting open of `name`.
     pub fn mark_legacy(&self, name: &str, pointers: &[&str]) {
         self.legacy
             .lock()
@@ -1508,7 +1344,6 @@ impl Registry {
             );
     }
 
-    /// The marks [`Registry::mark_legacy`] left for instance `name`, once.
     pub(crate) fn take_legacy(&self, name: &str) -> Vec<Box<str>> {
         self.legacy
             .lock()
@@ -1517,15 +1352,8 @@ impl Registry {
             .unwrap_or_default()
     }
 
-    /// Round 6, boot only: the r6 §3 step 2 order, computed generically. `instances[i]` is configured instance i
-    /// with its kind; `deps` = the kernel's existing edges, `appbuild::bootstrap_dependency_names` (appbuild.rs:770),
-    /// fed with every SecretRef the binder finds in the store's bag at **any** position (`bind_any` semantics,
-    /// because a 1.x bag's older positions are undeclared on an unstamped boot) and in core's own sections that the store
-    /// boot needs (the admin credential, signing key), each resolved to a configured secret instance through
-    /// `Sugars`. 2a = those secret instances, then transitively the secret instances their own bags reference
-    /// (depth ≤ 4; a cycle refuses CONFIG naming the instance indices), dependencies first; 2b = the store;
-    /// 2c = every remaining instance kind by kind (secret, auth, hook, export, plane, transport), config order
-    /// within a kind. Reads only kinds, configured names and SecretRefs: no plugin name (§15.8).
+    /// Compute phased boot order: 2a store-dependency secrets (depth <= 4, cycle-checked),
+    /// 2b store, 2c remaining instances by kind in config order.
     pub fn boot_plan(
         &self,
         instances: &[(KindCode, InstanceSpec<'_>)],
@@ -1534,12 +1362,7 @@ impl Registry {
         self.boot_plan_with_core(instances, sugars, &[])
     }
 
-    /// `boot_plan` fed, as §11.2 says, with core's own sections the store boot needs (the admin credential, signing key,
-    /// at-rest keys): `core_modules` is the `module` each of those references names (a configured secret
-    /// instance's exact name, already bound under the read grammar). Each opens
-    /// in 2a after the store's own, dependencies first; a missing instance refuses before the walk.
-    /// Core is not an instance, so the frozen
-    /// `boot_plan` signature has no place for them: this is its fed form and `boot_plan` is the `&[]` case.
+    /// Like [`Self::boot_plan`], also scheduling `core_modules` secret instances in phase 2a.
     pub fn boot_plan_with_core(
         &self,
         instances: &[(KindCode, InstanceSpec<'_>)],
@@ -1574,11 +1397,8 @@ impl Registry {
             .position(|(kind, spec)| *kind == KindCode::Secret && spec.name == module)
     }
 
-    /// A pushed desired state (today's hook/plane `configure`): merge `patch` (a JSON object) into the stored
-    /// config of instance `name` (absent fields keep their values), `check` it (a refusal is the NACK and
-    /// nothing changes), then open the new instance and return it for the caller to swap in (R6). `version`
-    /// ordering: a push older than the last applied one is acknowledged and not applied. Core-owned; no plugin
-    /// has a configure method.
+    /// Merge a desired-state JSON `patch` into `name`'s last applied config, `check` it, and open a
+    /// replacement instance (ignoring pushes older than the last applied `version`).
     pub fn reconfigure(
         &self,
         kind: KindCode,
@@ -1637,7 +1457,6 @@ impl Registry {
         })
     }
 
-    /// The image entry the generic `module:` match resolves (identity first, then `former_names` words).
     pub(crate) fn entry_of(&self, module: &str) -> Option<&ImageEntry> {
         self.images
             .entries
@@ -1651,14 +1470,12 @@ impl Registry {
             })
     }
 
-    /// The canonical identity of the admitted image the operator's `module` word names (identity, then a
-    /// `former_names` word), or None when no admitted image answers to it.
+    /// Resolve a configured `module` name (identity or `former_names`) to its canonical identity.
     pub fn identity_of(&self, module: &str) -> Option<String> {
         self.resolve_module(module)
             .map(|(identity, _, _)| identity.to_owned())
     }
 
-    /// Records the config an instance opened with, for `reconfigure` (the last applied version is kept).
     pub(crate) fn remember<N: Needs>(
         &self,
         s: &InstanceSpec<'_>,
@@ -1689,10 +1506,6 @@ impl Registry {
         );
     }
 
-    /// The configured secret instances `instances[at]`'s bag references at any position (`bind_any`: a 1.x bag's
-    /// older positions are undeclared on an unstamped boot), by index. Reads only kinds, configured names and
-    /// SecretRefs (no plugin name, §15.8). A module the registry does not know has no dependencies here: its
-    /// own open refuses it.
     fn secret_deps(
         &self,
         at: usize,
@@ -1766,22 +1579,15 @@ impl Registry {
     }
 }
 
-/// What core writes at one [`CORE_WRITTEN`] position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CoreValue {
-    /// The pull scopes core's metric producers declare (`producer_scopes`, a fact of the binary).
     ProducerScopes,
-    /// Core's top-level `public_url`.
     PublicUrl,
-    /// The auth facts core's configuration binds to the instance's routes.
     RouteAuth,
 }
 
-/// PUBLIC-URL-ECHO-PERSISTED (F1): THE positions core writes into an instance's bag with a value of its own
-/// before every open, as (the kind that declares it, its describe tag, what a refusal calls it, the value).
-/// [`Described::write_core_values`] writes them and [`Described::restore_core_values`] takes them back out of a
-/// settled answer; both walk this list and no other, so a position added to the write is restored by the same
-/// edit. The caller-mode upstream facts (D_CALLER_UPSTREAMS_PATH) keep their own write and restore.
+/// Core-injected bag positions written before `open` and stripped/restored from settled output.
+/// Both `write_core_values` and `restore_core_values` iterate this single list.
 pub(crate) const CORE_WRITTEN: [(KindCode, u16, &str, CoreValue); 3] = [
     (
         KindCode::Export,
@@ -1811,13 +1617,10 @@ pub struct Described {
     pub items: Vec<(u16, Vec<u8>)>,
     pub schema: Option<Box<str>>,
     pub metrics: Vec<MetricInfo>,
-    /// INTERFACE-MOVE row 17: the D_ENDPOINT_PATH positions of `items`, decoded and judged once at admission
-    /// (`decode_described`) and kept; read through [`Described::endpoint_paths`].
     pub endpoint_paths: Box<[busbar_ports::codec::endpoint_paths::EndpointPath]>,
 }
 
 impl Described {
-    /// Whether this secret image states D_RESOLVES_OFFLINE (validated at describe: one empty item).
     pub fn resolves_offline(&self) -> bool {
         self.kind == KindCode::Secret
             && self
@@ -1826,22 +1629,15 @@ impl Described {
                 .any(|(t, _)| *t == busbar_plugin_sdk::secret::tag::D_RESOLVES_OFFLINE)
     }
 
-    /// MIGRATE-INTERFACE M3: the image's D_FORMATS as it wrote it (`None` when the describe has none). Kept for the
-    /// report and `--list-plugins`; core never judges a bag by it.
     pub fn formats(&self) -> Option<busbar_plugin_sdk::records::FormatsRec> {
         let (t, body) = self.items.iter().find(|(t, _)| *t == tag::D_FORMATS)?;
         busbar_plugin_sdk::records::Rec { tag: *t, body }.pod().ok()
     }
 
-    /// INTERFACE-MOVE row 17 (row 13 folded in): the image's D_ENDPOINT_PATH positions in describe order, each with
-    /// its purpose (`fetch` | `browser-redirect`), as admission decoded and judged them once (`decode_described`);
-    /// never decoded again. Read at check time only. A browser login reads its `browser-redirect` ones.
     pub fn endpoint_paths(&self) -> &[busbar_ports::codec::endpoint_paths::EndpointPath] {
         &self.endpoint_paths
     }
 
-    /// SDK rc.2: the ledger things this image declared (its D_LEDGER items, judged once by `decode_described`), in
-    /// describe order: the only things its LEDGER rows may name.
     pub fn ledger_things(&self) -> std::sync::Arc<[Box<str>]> {
         self.items
             .iter()
@@ -1863,40 +1659,28 @@ impl Described {
         })
     }
 
-    /// Where this image's registration-walk members sit in its block: its D_UPSTREAM_PATH pointers,
-    /// unless they are provider-backed catalog members ([`Self::member_paths`]: a plane stating
-    /// protocol words AND the provider schema the catalog judges them by, ROOT-TERM-CUT G4). A plane that
-    /// states protocol words without a provider schema keeps its inline entries
-    /// as registrations, so core strips its own keys (url, tls, allow_private, auth) from each
-    /// before the plane reads it, as from an unnamed library entry (LINE-INLINE-CORE-KEYS).
+    /// Registration-walk `D_UPSTREAM_PATH` pointers (empty when `member_paths` handles provider-backed members).
     pub fn registration_paths(&self) -> impl Iterator<Item = &str> {
         let walks_registrations = !self.walks_provider_members();
         self.paths(busbar_plugin_sdk::plane::tag::D_UPSTREAM_PATH)
             .filter(move |_| walks_registrations)
     }
 
-    /// Where a plane that states protocol words and a provider schema keeps its provider-backed members
-    /// (its D_UPSTREAM_PATH pointers), for the provider catalog; none for any other image
-    /// (ROOT-TERM-CUT G4).
+    /// Provider-backed catalog member paths for planes declaring both protocol words and provider schema.
     pub fn member_paths(&self) -> impl Iterator<Item = &str> {
         let walks_members = self.walks_provider_members();
         self.paths(busbar_plugin_sdk::plane::tag::D_UPSTREAM_PATH)
             .filter(move |_| walks_members)
     }
 
-    /// The catalog reads this plane's members: it states protocol words (D_PROVIDER_PROTOCOL) and the provider
-    /// schema (D_PROVIDER_SCHEMA) the catalog judges a member's plane-owned keys by.
     fn walks_provider_members(&self) -> bool {
         use busbar_plugin_sdk::plane::tag::{D_PROVIDER_PROTOCOL, D_PROVIDER_SCHEMA};
         self.paths(D_PROVIDER_PROTOCOL).next().is_some()
             && self.paths(D_PROVIDER_SCHEMA).next().is_some()
     }
 
-    /// The values core hands an instance in its bag (§12.7 core values): every `CORE_WRITTEN` position the
-    /// image declares (an export's pull scopes at D_SCOPES_PATH; a plane's `public_url` at D_PUBLIC_URL_PATH and,
-    /// 1.6 growth, its route auth facts at D_ROUTE_AUTH_PATH) and a plane's caller-mode upstream names at each
-    /// D_CALLER_UPSTREAMS_PATH. The same writes for the open and for a comparison against what the instance
-    /// settled. A position the operator's config already holds is accepted only when it holds the identical value.
+    /// Inject core-owned values (`CORE_WRITTEN` and `D_CALLER_UPSTREAMS_PATH`) into the bound bag.
+    /// Rejects conflicting operator values already present at those paths.
     pub fn write_core_values(
         &self,
         v: &mut SecureJson,
@@ -1910,7 +1694,6 @@ impl Described {
             let Some(core) = core else {
                 continue;
             };
-            // F4: the operator's own differing public_url there is a second answer to one fact.
             if value == CoreValue::PublicUrl
                 && v.pointer(p)
                     .is_some_and(|held| !held.is_null() && !held.same_value(&core))
@@ -1930,9 +1713,6 @@ impl Described {
         Ok(())
     }
 
-    /// Each [`CORE_WRITTEN`] position this image declares (its own kind's, in list order) as (pointer, what a
-    /// refusal calls it, which value, the value core writes there this open); the value is `None` where core
-    /// has none to write (no top-level `public_url`, no route auth facts).
     pub(crate) fn core_written(
         &self,
         public_url: Option<&str>,
@@ -1953,16 +1733,8 @@ impl Described {
             .collect()
     }
 
-    /// PUBLIC-URL-ECHO-PERSISTED (F1): a core-written position is core's value, not the instance's bag. At every
-    /// [`CORE_WRITTEN`] position the image declares, the settled answer may hold nothing, null or what the open
-    /// held there (core's value, else the operator's own); another value refuses CONFIG naming the pointer, never
-    /// the value. Then the position is put back to what the operator's bag held there (the key removed where he
-    /// wrote none), as `restore_upstream_facts` does for D_CALLER_UPSTREAMS_PATH, so the write-back never carries
-    /// a copy of core's value. A position whose parent the answer does not hold is left as answered: core's value
-    /// cannot be in it (nothing of core's is written back), and the operator's own value there, if any, is gone by
-    /// the instance's own conversion of its bag, which its schema and check judge like any other key it dropped.
-    /// (`restore_upstream_facts` refuses that case instead; this restore needs no refusal to keep core's value
-    /// out.) Whether `settled` changed.
+    /// Strip core-written positions from a settled answer and restore the operator's original values,
+    /// refusing if the plugin mutated a core-written position to a different value.
     pub(crate) fn restore_core_values(
         &self,
         settled: &mut SecureJson,
@@ -1978,14 +1750,12 @@ impl Described {
                 continue;
             };
             let answer = parent.view().get(&key);
-            // The value the open held there: core's, else the operator's own.
             let held = |answer: SecureJsonView<'_>| match (&core, original) {
                 (Some(core), _) => answer.same_value(core),
                 (None, Some(original)) => answer.same(original),
                 (None, None) => false,
             };
             if !answer.is_none_or(|answer| answer.is_null() || held(answer)) {
-                // N1: with no core value there, the value the open held is the operator's own.
                 return Err(chains::plan_error(match core {
                     Some(_) => format!("{name}: open CONFIG changed core's {what} at {pointer}"),
                     None => format!("{name}: open CONFIG changed the value at {pointer}"),
@@ -2030,7 +1800,6 @@ impl Described {
     }
 }
 
-/// The D_SCOPES_PATH value: `[{"scope": n, "path": "/.."}, ..]`, one per producer-declared pull scope.
 fn producer_scopes() -> json::Value {
     let scopes = busbar_ports::export::PRODUCER_SCOPES
         .iter()
@@ -2044,7 +1813,7 @@ fn producer_scopes() -> json::Value {
     json::Value::from(scopes)
 }
 
-/// Indices into the `instances` slice given to `boot_plan`, in execution order, with the r6 phase of each.
+/// Instance indices in phased boot execution order.
 pub struct BootPlan {
     pub steps: Vec<(u32 /* instance index */, BootPhase)>,
 }
@@ -2056,21 +1825,11 @@ pub enum BootPhase {
     Rest,         /* 2c */
 }
 
-// Round 29, the deployment point between 2b and 2c (L2, `registry.rs` +2; §5 `deployment`, §16.187). After the
-// last `Store` step and before the first `Rest` step, the boot walk calls `host_vt::set_deployment(id)` with the
-// id the kernel read or wrote (K-side, boot_identity.rs keep-once), then `Registry::check` once for every
-// `StoreSecrets` and `Store` instance, in plan order, with the same `InstanceSpec`. Any `Err` refuses the boot
-// exactly as a step-2c `open` refusal does (`OpenError::Refused` naming the instance index and module, the plugin's
-// scrubbed text). Those instances keep running; nothing is re-opened. A plugin that binds to the install identity
-// therefore sees `deployment_id()` None in its 2a/2b `check`/`open` and Some in this re-check, always before 2c.
-
-/// Round 31: one instance's settled settings from its `open`, in operator form (secret references restored).
-/// `core_cfg` fragments are filed by `config::file_core_cfg` into core's own sections (§12.10); `config_json`
-/// replaces the bag. Taken once by the write-back (`take_settled`); core stores no version with it.
+/// Settled settings returned by an instance's `open` in operator form (secret references restored).
 pub struct Settled {
     pub config_json: busbar_contract::secure::SecureVec,
     pub core_cfg: Vec<CoreCfg>,
-    /// False when a converting open answered no CONFIG (#432): `config_json` is then the bag as bound, unchanged.
+    /// `false` when a converting open emitted no `CONFIG` record (`config_json` is unchanged).
     pub answered: bool,
 }
 
@@ -2090,13 +1849,7 @@ pub struct MetricInfo {
     pub label_keys: Vec<Box<str>>,
 }
 
-/// Round 8: one watchdog slot's record. The log sink and the watchdog map a slot to its `SlotCell`, never to an
-/// Instance. Written only by `SlotTable::alloc`, under the table's cold mutex, while the slot is free (no lease,
-/// so no entry runs under it and no log line can map to it); read without a lock by the log sink only for the slot
-/// of a running entry (whose lease is held, so the record cannot change), and by `hung` under the mutex.
-/// Round 34: `errors` = the owning image's book (set at `alloc`, so migrate/open render codes as an instance does);
-/// `undeclared_warned` = the per-slot latch of the undeclared WARN, touched only on that path (a Relaxed load and,
-/// only when false, a Relaxed store; no RMW, I5; two racing threads may print the WARN twice, which is harmless).
+/// Per-slot attribution and scrub metadata written under the cold mutex while free and read lock-free while leased.
 pub struct SlotRecord {
     pub kind: KindCode,
     pub name: Arc<str>,
@@ -2105,27 +1858,19 @@ pub struct SlotRecord {
     pub undeclared_warned: AtomicBool,
 }
 
-/// Round 34 (PLUGIN-ERROR-CODES §2.5). One per admitted image, built in `Registry::add`, leaked once (images are
-/// never unloaded, I13, so `'static` is exact and the leak is bounded: ≤ 512 bytes of numbers + one ≤ 64-byte
-/// identity copy per declaring image).
+/// Per-image declared error code table (leaked once per declaring image since images stay resident).
 pub enum ErrorBook {
-    /// D_ERRORS accepted. `identity` passed `scan::error_identity` (re-checked here with a `debug_assert` and the
-    /// same function, so no unchecked identity reaches a rendered code); `numbers` strictly ascending.
     Declared {
         identity: &'static str,
         numbers: &'static [u16],
     },
-    /// D_ERRORS present and bad (§11.2 `add`): text renders with no code and no undeclared WARN.
+    /// Malformed `D_ERRORS`: suppress both rendered codes and undeclared-number warnings.
     Refused,
-    /// No D_ERRORS.
     None,
 }
 
 impl ErrorBook {
-    /// The one rule for ERROR records and `log` numbers: 0 → None; n > 9999 (as `u32`) → not declared; `Declared`
-    /// and `numbers.binary_search(&(n as u16))` hits → Some(code); `Declared` miss or `None` → not declared (None,
-    /// and the first time per slot one WARN BUSBAR-6xxx "plugin error number not declared" `{number}`, attributed;
-    /// no audit row, never FAULT); `Refused` → None, no WARN.
+    /// Resolve a plugin-reported error number; sets `latch` on the first undeclared number per slot.
     pub fn resolve(&self, n: u32, latch: &AtomicBool) -> Option<PluginCode> {
         match self {
             ErrorBook::Refused => None,
@@ -2150,10 +1895,7 @@ impl ErrorBook {
         }
     }
 
-    /// The host's lookup of a number it raises itself (the disk lane's faults, IF 12.21): `Declared` and
-    /// `numbers.binary_search(&n)` hits, with 0 < n ≤ 9999 → Some(code); everything else → None. Unlike `resolve`
-    /// it touches no latch and writes no undeclared WARN: a number the image did not declare is not a plugin
-    /// mistake here, and the caller still reports its fault without a code.
+    /// Lookup for host-raised error numbers without touching the undeclared-warning latch.
     pub fn declared(&self, n: u16) -> Option<PluginCode> {
         match self {
             ErrorBook::Declared { identity, numbers }
@@ -2169,9 +1911,6 @@ impl ErrorBook {
     }
 }
 
-/// PLUGIN-ERROR-CODES §2.4: decode the image's D_ERRORS bodies into its book. `None` is a refused list: the image
-/// is admitted without codes. Every check runs before any allocation. `identity` is `scan::error_identity` over
-/// the stamp name, called only when the list itself was good.
 fn decode_errors<'a>(
     bodies: &[&[u8]],
     identity: impl FnOnce() -> Result<&'a str, crate::scan::IdentityFault>,
@@ -2199,8 +1938,6 @@ fn decode_errors<'a>(
     })
 }
 
-/// Round 9: `add`'s NameConflict. The identity and each `former_names` word of the newcomer against every
-/// admitted identity and word (and the newcomer's own identity against its words).
 fn name_conflict<'a, W: Iterator<Item = &'a str>>(
     admitted: impl Iterator<Item = (&'a str, W)>,
     identity: &str,
@@ -2235,22 +1972,14 @@ fn name_conflict<'a, W: Iterator<Item = &'a str>>(
     None
 }
 
-/// One ENDPOINT record a plugin's CHECK answer declared (§3, round 32), decoded and bounds-checked.
+/// Validated `ENDPOINT` record declared by a plugin's `CHECK` answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeclaredEndpoint {
-    /// The need op the plugin will use: `op::OPEN` or `op::FETCH`.
     pub op: u32,
-    /// The `NeedRec.flags` encoding: TLS bits 0..=3 and the egress class in bits 16..=19.
     pub flags: u32,
-    /// The destination the plugin declared, at most `ENDPOINT_DEST_MAX` bytes of UTF-8.
     pub dest: Box<str>,
 }
 
-/// §3: the ENDPOINT records of a CHECK answer, in answer order. More than 16, a dest over 2,048 bytes or not
-/// UTF-8, an op other than OPEN/FETCH, an egress above `LOOPBACK_ALLOWED`, the retired 0x200 or any other
-/// stray flag bit is INVALID, which refuses CONFIG naming the instance.
-/// MIGRATE-INTERFACE M3: CONFIG and CORE_CFG records in a check answer are accepted only from an image whose
-/// D_FORMATS states `FMT_CHECK_SETTLES`; from any other they are refused (R_CONFIG).
 pub(crate) fn refuse_unstated_settles(answer: &[u8], name: &str) -> Result<(), OpenError> {
     let refuse = |text: String| OpenError::Config {
         code: refused::R_CONFIG,
@@ -2267,8 +1996,6 @@ pub(crate) fn refuse_unstated_settles(answer: &[u8], name: &str) -> Result<(), O
     }
 }
 
-/// D295: BOOT_LINE records are accepted only from an image whose D_FORMATS states `FMT_NARRATES`; from any other
-/// they are refused (R_CONFIG).
 pub(crate) fn refuse_unstated_narration(answer: &[u8], name: &str) -> Result<(), OpenError> {
     match busbar_plugin_sdk::host_side::codec::check::holds_any(answer, &[tag::BOOT_LINE]) {
         Err(_) => Err(boot_line_refusal(format!(
@@ -2289,29 +2016,23 @@ fn boot_line_refusal(text: String) -> OpenError {
     }
 }
 
-/// D295: where core shows one boot line a plane narrated.
+/// Output destination for a plane's boot narration line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BootLineKind {
-    /// A line core writes to stderr at boot.
     Stderr,
-    /// An info event core logs at boot.
     Info,
 }
 
-/// D295: one boot line of a `narrate` answer, decoded and checked.
+/// Decoded `BOOT_LINE` record from a plane's `narrate` answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BootLine {
     pub kind: BootLineKind,
     pub text: Box<str>,
 }
 
-/// D295: the BOOT_LINE records of a `narrate` answer, in answer order. Any other record, a kind other than
-/// BOOT_LINE_STDERR or BOOT_LINE_INFO, a nonzero `_r` or a line that is not UTF-8 refuses CONFIG naming the
-/// instance.
 pub(crate) fn decode_boot_lines(answer: &[u8], name: &str) -> Result<Vec<BootLine>, OpenError> {
     let invalid = |why: &str| boot_line_refusal(format!("{name}: narrate {why}"));
     let mut lines = Vec::new();
-    // The records are read by the sdk (`read_boot_lines`); core words the refusal.
     busbar_plugin_sdk::host_side::codec::check::read_boot_lines(answer, &mut |line| {
         lines.push(BootLine {
             kind: if line.stderr {
@@ -2326,8 +2047,7 @@ pub(crate) fn decode_boot_lines(answer: &[u8], name: &str) -> Result<Vec<BootLin
     Ok(lines)
 }
 
-/// D295: `url` as core shows it to a plane: any `userinfo@` in its authority dropped, as the two pieces either
-/// side of it (written back to back, never joined into a fresh string).
+/// Split `url` around any `userinfo@` segment so callers can omit credentials without allocating.
 pub(crate) fn without_userinfo(url: &str) -> (&str, &str) {
     let authority_at = url.find("://").map_or(0, |at| at + 3);
     let authority_len = url[authority_at..]
@@ -2346,9 +2066,8 @@ fn decode_endpoints(answer: &[u8], name: &str) -> Result<Vec<DeclaredEndpoint>, 
         error: None,
     };
     let mut out = Vec::new();
-    // The records are read by the sdk (`read_endpoints`); core refuses a destination holding userinfo.
     busbar_plugin_sdk::host_side::codec::check::read_endpoints(answer, &mut |endpoint| {
-        // PLUGIN-URL-CREDENTIAL: refused here, before any judgement that prints the destination.
+        // Reject URLs containing credentials before any diagnostic can echo the destination.
         if busbar_contract::net::dest_holds_userinfo(endpoint.dest) {
             return Err(busbar_contract::net::DEST_USERINFO_REFUSED);
         }
@@ -2363,8 +2082,6 @@ fn decode_endpoints(answer: &[u8], name: &str) -> Result<Vec<DeclaredEndpoint>, 
     Ok(out)
 }
 
-/// The host a declared dest names, for the printed `verify: pin` match: a FETCH URL's authority, `host:port` without
-/// its port, `[v6]:port` as `[v6]`; a `unix:` path is returned whole.
 fn dest_host(dest: &str) -> &str {
     let rest = ["https://", "http://"]
         .iter()
@@ -2391,9 +2108,6 @@ fn dest_host(dest: &str) -> &str {
     }
 }
 
-/// BUSBAR-3160 (TRANSPORT-SECURITY-POLICY §6, "the exact boot refusal"): the frame core prints for a declared
-/// endpoint that would be dialled without TLS, with the one line that accepts it. `<config path>` is not known
-/// here, so the line is placed "in the `<instance>` block of your configuration".
 fn plaintext_refusal(name: &str, module: &str, dest: &str) -> String {
     let class = if dest
         .get(..5)
@@ -2423,8 +2137,6 @@ fn plaintext_refusal(name: &str, module: &str, dest: &str) -> String {
     )
 }
 
-/// BUSBAR-3160/3161/3163: judge every declared endpoint with `transport_verdict`, then refuse an acceptance none
-/// of the declared endpoints needs (only when at least one was declared; with none the acceptance is kept).
 fn judge_endpoints(
     name: &str,
     module: &str,
@@ -2438,8 +2150,7 @@ fn judge_endpoints(
     };
     let (mut plain, mut waived) = (false, false);
     for ep in declared {
-        // KA-F34 (security): a declared endpoint on a cloud metadata host is refused at open, for every plugin
-        // alike, as the connector's endpoint check refuses it at dial; no setting admits one.
+        // Refuse cloud metadata hosts unconditionally at open, matching dial-time checks.
         if let Some(host) = busbar_contract::net::target_host(&ep.dest) {
             if busbar_contract::net::host_is_cloud_metadata(&host)
                 || busbar_contract::net::host_is_link_local_v6(&host)
@@ -2472,10 +2183,7 @@ fn judge_endpoints(
     Ok(())
 }
 
-/// H-OUTBOUND-AUTHZ §3.10: every `private_reach` entry of the instance must be the origin of a FETCH or OPEN endpoint
-/// it declares at `check` (its exact authority and secure flag, as the dial locates it), else the configuration
-/// is refused (BUSBAR-3166) naming the instance, its module and the entry, before any open. An entry is the
-/// operator's own word, so it is printed; a declared destination is not.
+/// Verify every `private_reach` entry matches a declared CHECK endpoint origin (`BUSBAR-3166`).
 pub(crate) fn judge_private_reach(
     name: &str,
     module: &str,
@@ -2507,13 +2215,8 @@ pub(crate) fn judge_private_reach(
     }
 }
 
-/// Round 14: one slot's state word and §10.6 ceiling row are `busbar_plugin_sdk`'s `SlotCell` (the abi crate
-/// owns the type because the host-side `Instance` reaches it). The registry's table keeps one `Arc<SlotCell>` per
-/// leased slot and hands the same `Arc` to the lease and then to the `Instance`, so the watchdog's quarantine and
-/// the instance's `is_live` read one word.
 pub use busbar_plugin_sdk::host_side::driver::SlotCell;
 
-/// PLUGIN-FAULT-POLICY v3: each instance's one breaker cell, mirrored into its slot's state word.
 mod breaker;
 #[cfg(test)]
 use breaker::integrity;
@@ -2527,18 +2230,12 @@ const FAN: usize = 512;
 /// Slot indices stay below the watch word's 24-bit field.
 const SLOTS_MAX: u32 = 1 << 24;
 
-/// One slot of the table: the cell, the record and the breaker of its current lease (all `None` while the slot
-/// is free), and the last epoch used, so the next lease of the slot always has a later one. Written only by
-/// `alloc` and `release`, under the table's cold mutex; the breaker's cell moves only under that mutex too.
 struct SlotEntry {
     cell: ArcSwapOption<SlotCell>,
     record: ArcSwapOption<SlotRecord>,
     breaker: ArcSwapOption<breaker::PluginBreaker>,
     epoch: AtomicU32,
-    /// The lease is still the image's (describe, check, open): no instance exists, so a hang of its entry is the
-    /// registry's to decide when the entry returns, and the watchdog never closes it. Set by
-    /// [`SlotLease::own_by_image`], cleared by [`SlotLease::adopt`] and by every new lease; read and written under
-    /// the cold mutex only.
+    /// `true` while leased for image-level describe/check/open before `SlotLease::adopt`. Cold mutex only.
     image: AtomicBool,
 }
 
@@ -2557,30 +2254,21 @@ impl SlotEntry {
 type Page = Box<[SlotEntry; PAGE]>;
 type Mid = Box<[OnceLock<Page>; FAN]>;
 
-/// Round 14: the registry's slot table. Entries live in pages of 64, allocated under the cold mutex when the free
-/// list is empty, never moved or freed; slot indices stay < 2^24 (the watch word's field).
+/// Paged table of watchdog/breaker slots (indices `< 2^24`, pages of 64 never moved or freed).
 pub struct SlotTable {
     dir: Box<[OnceLock<Mid>; FAN]>,
-    /// Free slot indices and the next never-used index.
     cold: Mutex<(Vec<u32>, u32)>,
-    /// Entries the watchdog found past their hard limit (each opened its instance, or found it open): what the
-    /// core watch reads.
     hung: std::sync::atomic::AtomicU64,
-    /// The open instances the watchdog tends (their stuck calls). Locked only while `cold` is held.
+    /// Locked only while `cold` is held.
     tended: Mutex<Vec<breaker::Tended>>,
-    /// Where a new lease's breaker configuration comes from ([`SlotTable::set_breaker_cfgs`]).
     breaker_cfgs: Mutex<Option<breaker::BreakerCfgs>>,
-    /// Each store instance's background probe, by (slot, epoch). Locked only while `cold` is held.
+    /// Locked only while `cold` is held.
     store_probers: Mutex<Vec<(u32, u32, breaker::StoreProber)>>,
-    /// Per kind (`KindCode::ALL` order): the latest Unix second a cooldown of its open or probing instances ends (0 =
-    /// none open), written under `cold` at every transition and release, read with one load and no lock when a
-    /// refusal states its `Retry-After` ([`SlotTable::open_cooldown`]).
+    /// Per-kind cooldown watermark in Unix seconds (`0` = closed); updated under `cold`, read lock-free.
     open_until: [std::sync::atomic::AtomicU64; KindCode::ALL.len()],
-    /// Per kind (`KindCode::ALL` order): how many of its leased instances are STOPPED, written with `open_until`, read
-    /// with one load and no lock where a refusal decides it states no wait ([`SlotTable::kind_stopped`], designer
-    /// 2A-sec-B K2).
+    /// Per-kind count of integrity-stopped instances; updated under `cold`, read lock-free.
     stopped: [std::sync::atomic::AtomicU32; KindCode::ALL.len()],
-    /// The leased slots' scrub sets. Written only while `cold` is held.
+    /// Written only while `cold` is held.
     scrubs: ScrubInventory,
 }
 
@@ -2591,12 +2279,10 @@ impl Default for SlotTable {
 }
 
 impl SlotTable {
-    /// The scrub set of the instance leasing this process slot.
     pub fn scrub_of(&self, slot: u32) -> Option<Arc<Scrub>> {
         self.record(slot).map(|record| Arc::clone(&record.scrub))
     }
 
-    /// The scrub sets of every leased slot.
     pub(crate) fn scrubs(&self) -> &ScrubInventory {
         &self.scrubs
     }
@@ -2615,7 +2301,6 @@ impl SlotTable {
         }
     }
 
-    /// How many entries the watchdog has found hung since start (one Relaxed load).
     pub fn hung_total(&self) -> u64 {
         self.hung.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -2627,21 +2312,15 @@ impl SlotTable {
         page.get(slot % PAGE)
     }
 
-    /// The record of a slot that is leased now (the log sink's attribution for a running entry).
     pub(crate) fn record(&self, slot: u32) -> Option<Arc<SlotRecord>> {
         self.entry(slot)?.record.load_full()
     }
 
-    /// Cold: under the mutex, pops a free slot, writes its record and its ceiling row (`ceilings` = the §10.6 row
-    /// for this image, kind and store fact; describe's slot gets the fixed describe row, every index 5 s), gives
-    /// it a later epoch and a LIVE cell, and returns the lease. Every entry (describe included: round 14 withdraws
-    /// the inert slot 0) runs under a leased slot.
+    /// Allocate a slot with a fresh epoch and `LIVE` cell under the cold mutex.
     pub fn alloc(self: &Arc<Self>, rec: SlotRecord, ceilings: &[u32; 64]) -> SlotLease {
         self.alloc_with(rec, ceilings, None)
     }
 
-    /// [`Self::alloc`], the lease's breaker built from `own` when the leasing registry carries its generation's own
-    /// source ([`Registry::set_breaker_cfgs`]), else from the installed one ([`Self::set_breaker_cfgs`]).
     pub fn alloc_with(
         self: &Arc<Self>,
         rec: SlotRecord,
@@ -2685,7 +2364,7 @@ impl SlotTable {
         }
     }
 
-    /// `watch::scan`'s `ceiling` (§10.6): `ceilings_us[entry]` (Relaxed) and `epoch` (Acquire). No lock.
+    /// Lock-free `(ceiling_us, epoch)` view for `watch::scan`.
     pub fn watch_view(&self, slot: u32, entry: u8) -> (u32, u32) {
         match self.entry(slot).and_then(|e| e.cell.load_full()) {
             Some(cell) => {
@@ -2699,20 +2378,7 @@ impl SlotTable {
         }
     }
 
-    /// `watch::scan`'s `report` (the watchdog reports a method entry at its hard limit, `watchdog::hard_limit_us`; a
-    /// call that passes its soft ceiling and returns is never reported), cold: takes the mutex (so the slot cannot
-    /// be released or re-allocated meanwhile). PLUGIN-FAULT-POLICY v3: a hang is not a statistic, so if the cell's
-    /// epoch is still `epoch` and the instance is LIVE or PROBE its breaker is forced open (a recovery probe that
-    /// hung reopens it one rung up the cooldown ladder), the state word moves to OPEN, and the move is logged
-    /// `plugin_hung` with the record's (kind, configured name), entry and busy_ms, and reported as one health
-    /// transition (open, cause hung). Either way the stuck call is tended: when the last stuck call of an instance a
-    /// hang opened returns, the watchdog's next tick closes it at once. A released or stopped slot is left alone.
-    /// Never reaches an Instance: the owner observes the state word itself. Instance owner: `is_live()` turns
-    /// false, so the ports answer `CallError::Quarantined` (the kind's answer while open). Image owner: the registry
-    /// checks `lease.is_live()` when the describe, migrate or open entry returns: describe → `Registry::add` refuses
-    /// `Refusal { code: DescribeInvalid, field: "describe.ceiling" }`; migrate → `OpenError::Call(Quarantined)`
-    /// (MIGRATION_REFUSED, nothing written); open → if INSTANCE was answered the Instance is built in that poll as
-    /// always (so its Drop closes it) and dropped at once, and `open_<kind>` returns `OpenError::Call(Quarantined)`.
+    /// Watchdog hard-limit callback: opens the slot's breaker and records the stuck call for tending.
     pub fn hung(
         &self,
         slot: u32,
@@ -2748,13 +2414,10 @@ impl SlotTable {
             watch_word = holder.word,
             "plugin_hung: a plugin entry passed its watchdog hard limit on the named thread; the instance is open"
         );
-        // An image-owned slot's hang is not tended (the registry decides it when the entry returns).
         let word = (!e.image.load(Ordering::Relaxed)).then_some(holder.word);
         self.hang_locked(slot, epoch, word, &cell, &rec, &breaker);
     }
 
-    /// The FAULT path (`driver::set_fault_sink`): the instance that holds `slot` now broke the interface contract
-    /// in one call. Cold. An image-owned fault (describe, migrate, open) is only logged: there is no instance yet.
     pub(crate) fn fault(
         &self,
         slot: u32,
@@ -2764,8 +2427,6 @@ impl SlotTable {
         self.fault_judged(slot, image_owned, reason, false);
     }
 
-    /// [`Self::fault`]; `refused`: a judge refused an answer the call gate let through ([`SlotTable::refused`]), the
-    /// verdict on that answer (designer 2A-sec-B M1).
     fn fault_judged(
         &self,
         slot: u32,
@@ -2788,8 +2449,6 @@ impl SlotTable {
         let Some(breaker) = e.breaker.load_full().filter(|_| !image_owned) else {
             return;
         };
-        // PLUGIN-FAULT-POLICY v3: refuse the call, not the plugin. Integrity evidence stops the instance; a
-        // malformed answer or a panic counts on its breaker, and only the fault that trips it opens the instance.
         let epoch = cell.epoch();
         self.before_fault_locked(epoch, &cell, &rec, &breaker, refused, unix_now());
         self.fault_locked(slot, epoch, reason, &cell, &rec, &breaker);
@@ -2806,8 +2465,7 @@ impl SlotTable {
         self.scrubs.remove(slot);
         e.record.store(None);
         e.breaker.store(None);
-        // rc.2 HOSTDIGEST: every digest stream the instance left open is wiped before the slot can be leased
-        // again (the last entry that could run under it has returned).
+        // Wipe any open host digest streams before this slot index can be reused.
         busbar_plugin_sdk::host_side::digest_streams::close_slot(slot);
         cold.0.push(slot);
         if let Some(kind) = kind {
@@ -2816,8 +2474,7 @@ impl SlotTable {
     }
 }
 
-/// One leased slot: its cell (shared with the `Instance` built over it) and record. The slot returns to the
-/// table when the last entry that can log under it has returned (round 8).
+/// RAII lease on a [`SlotTable`] slot; returns the slot on drop after all entries have exited.
 pub struct SlotLease {
     slot: u32,
     epoch: u32,
@@ -2851,18 +2508,14 @@ impl SlotLease {
         &self.record
     }
 
-    /// The slot's cell; `InstanceParts::cell` takes a clone of this `Arc`.
     pub fn cell(&self) -> &Arc<SlotCell> {
         &self.cell
     }
 
-    /// Whether the slot serves: LIVE, or FAULTED (a fault streak below the trip count; PLUGIN-FAULT-POLICY v3).
     pub fn is_live(&self) -> bool {
         self.armed && self.cell.serving(self.epoch)
     }
 
-    /// The image owns this lease until an instance is built over it ([`SlotLease::adopt`]): a hang of one of its
-    /// entries is decided by the registry's check when the entry returns, never closed by the watchdog. Cold.
     pub(crate) fn own_by_image(&self) {
         let _cold = self
             .table
@@ -2876,9 +2529,8 @@ impl SlotLease {
         }
     }
 
-    /// The image's open hands the lease to its instance: from now on a hang is the instance's (its returning
-    /// call closes it). Decided once under the table's mutex, so no hang falls between: answers whether the slot
-    /// is live at the hand-over (an image-owned hang left it open, and the open is refused). Cold.
+    /// Transfer ownership from image-open to the live instance under the cold mutex.
+    /// Returns `false` if an image-owned hang already opened the slot.
     pub(crate) fn adopt(&self) -> bool {
         let _cold = self
             .table
@@ -2893,7 +2545,7 @@ impl SlotLease {
         self.is_live()
     }
 
-    /// Hands the lease to its next owner (Image chain → Instance); this one no longer releases the slot.
+    /// Transfer ownership of this lease without releasing the slot.
     pub fn take(&mut self) -> SlotLease {
         let lease = SlotLease {
             slot: self.slot,
@@ -2923,12 +2575,10 @@ pub enum OpenedPort {
     Transport(Arc<dyn TransportPort>),
 }
 
-/// An opened hook: its port and the limits the instance settled at open.
 type HookOpened = Result<(Arc<dyn HookPort>, InstanceLimits), OpenError>;
 
-/// Round 34: the three plugin-answer variants carry the resolved ERROR number (`ErrorBook::resolve`; None for a
-/// core-made refusal). Its `Display` writes core's own words and the code only; the plugin text is a separate
-/// field, never interpolated into a message (§12.16).
+/// Error returned while opening or checking a plugin instance.
+/// `Display` emits only core text and resolved codes; scrubbed plugin text is kept separate.
 #[derive(Debug)]
 pub enum OpenError {
     Refused {
@@ -2953,8 +2603,6 @@ pub enum OpenError {
 mod l2_tests {
     use super::*;
 
-    /// The 2a walk from secret `from` of a store, through the shared `chains::plan_order` (secret `i` of
-    /// `deps` is instance `i + 1`; instance 0 is the store; core's own sections name no root).
     fn walk(deps: &[Vec<usize>], from: usize) -> Result<Vec<u32>, OpenError> {
         let mut kinds = vec![KindCode::Store];
         kinds.extend(deps.iter().map(|_| KindCode::Secret));
@@ -3061,8 +2709,6 @@ mod l2_tests {
         assert_eq!(table.alloc(rec(), &row).slot(), slot);
     }
 
-    /// LIM-SLOTS_MAX: the slot table leases indices below 2^24, the watch word's field: index 16,777,215 is
-    /// leased, the next lease is refused (the table is exhausted).
     #[test]
     fn slots_max_admits_n_and_refuses_n_plus_one() {
         assert_eq!(SLOTS_MAX, 16_777_216);
@@ -3092,8 +2738,6 @@ mod l2_tests {
     }
 }
 
-/// What `add` decodes from the kind's own describe items (validated: a bad item is `DescribeInvalid`), kept only
-/// once the image is admitted.
 pub(crate) struct KindItems {
     sugars: Vec<SugarDecl>,
     issued: Vec<(Box<str>, IssuedShape)>,
@@ -3139,7 +2783,6 @@ fn decode_kind_items(
         KindCode::Plane => {
             crate::adapters::plane::decode_describe(describe, described.methods, described.facts)
                 .map_err(|e| {
-                // J3: a retired describe word is the retired-word refusal (BUSBAR-7115), coded at admission.
                 if crate::adapters::plane::retired_describe(e) {
                     let diag = busbar_contract::diagnostic::PLANE_RETIRED_WORD;
                     busbar_contract::diag_warn!(
@@ -3170,30 +2813,19 @@ fn decode_kind_items(
     Ok(out)
 }
 
-/// The slot table the process-wide sinks read: the first registry's (a process has one; a second registry, which
-/// only tests build, shares the sinks and is not attributed).
 static ACTIVE: OnceLock<Arc<SlotTable>> = OnceLock::new();
 
-/// A plugin instance's health state as its `plugin.health` row names it: a closed word set, one row per state
-/// change of the instance's breaker (PLUGIN-FAULT-POLICY v3).
+/// Breaker health state emitted in `plugin.health` audit rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HealthState {
-    /// The breaker opened (a hang, consecutive faults, or a failed recovery probe): its callers are answered
-    /// `Quarantined` (each kind's answer while open) until it recovers by itself.
     Open,
-    /// The cooldown passed: one recovery probe may enter.
     Probing,
-    /// The breaker closed: a probe succeeded or the stuck call returned.
     Closed,
-    /// Integrity evidence latched the instance stopped: refused until a new lease of a verified image (a restart,
-    /// or a reload that opens it again); the operator's reopen never clears it.
     Stopped,
-    /// The operator reopened an open instance (the rest of its cooldown skipped).
     Reopened,
 }
 
 impl HealthState {
-    /// The word the row carries in `data.state`.
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
@@ -3206,23 +2838,15 @@ impl HealthState {
     }
 }
 
-/// Why an instance's health state changed, as its `plugin.health` row names it: a closed word set,
-/// core's own words (nothing the plugin said).
+/// Core-authored cause emitted in `plugin.health` audit rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HealthCause {
-    /// Malformed answers or panics in a row (the FAULT path, instance-owned).
     Fault,
-    /// An entry passed its watchdog hard limit.
     Hung,
-    /// Integrity evidence: an answer outside its buffer, a forged or stale token.
     Integrity,
-    /// The cooldown passed.
     Cooldown,
-    /// A recovery probe's outcome.
     Probe,
-    /// The stuck call that opened the instance returned.
     Returned,
-    /// An operator's verb.
     Operator,
 }
 
@@ -3237,7 +2861,6 @@ impl HealthCause {
         HealthCause::Operator,
     ];
 
-    /// The word the row carries in `data.cause`.
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
@@ -3251,7 +2874,6 @@ impl HealthCause {
         }
     }
 
-    /// A non-zero code for the breaker's last-cause cell.
     pub(crate) fn code(self) -> u8 {
         Self::ALL
             .iter()
@@ -3259,54 +2881,36 @@ impl HealthCause {
             .map_or(0, |at| at as u8 + 1)
     }
 
-    /// The cause of a [`HealthCause::code`]; None for 0 (no transition yet).
     pub(crate) fn of_code(code: u8) -> Option<HealthCause> {
         Self::ALL.get(usize::from(code).checked_sub(1)?).copied()
     }
 }
 
-/// Where a plugin instance's health change is audited: `sink(kind, instance, state, cause)`, with
-/// `kind` the manifest word and `instance` the configured name. The root installs it before the
-/// process's plugin resources exist (it writes the `plugin.health` engine row; this crate cannot
-/// name the kernel's audit).
+/// Audit sink for plugin breaker state changes: `(kind, instance, state, cause)`.
 pub type HealthSink = fn(&'static str, &str, HealthState, HealthCause);
 
-/// The installed [`HealthSink`]. A second installation is ignored; before installation a
-/// transition is only logged. Called on the FAULT and watchdog paths only (once per state change,
-/// never on a healthy call); the sink queues the row in memory and makes no store call.
 static HEALTH_SINK: OnceLock<HealthSink> = OnceLock::new();
 
-/// Install the process's plugin health sink: where a state change of a live plugin instance is
-/// audited. A second call is ignored.
+/// Install the process-wide plugin health sink (set once; later calls are ignored).
 pub fn set_health_sink(sink: HealthSink) {
     let _ = HEALTH_SINK.set(sink);
 }
 
-/// OWNER (rc.2, the one generic load step: settings > validate > load or fail): where a plugin's refusal to load
-/// is logged and audited: `sink(kind, instance, code, reason)`, with `kind` the manifest word, `instance` the
-/// configured name, `code` the plugin's FAIL code and `reason` the plugin's own text, scrubbed and cut as every
-/// plugin text (`scrub::fail_text`). The root installs it (it writes the log line and the engine audit row as
-/// [`declined_message`]); this crate cannot name the kernel's audit.
+/// Audit sink for plugin load refusals: `(kind, instance, fail_code, scrubbed_reason)`.
 pub type DeclineSink = fn(&'static str, &str, u32, &str);
 
-/// The installed [`DeclineSink`]. A second installation is ignored. Called once per declined load (cold).
 static DECLINE_SINK: OnceLock<DeclineSink> = OnceLock::new();
 
-/// Install the process's decline sink: where a plugin that declined to load is logged and audited. A second call
-/// is ignored.
+/// Install the process-wide decline sink (set once; later calls are ignored).
 pub fn set_decline_sink(sink: DeclineSink) {
     let _ = DECLINE_SINK.set(sink);
 }
 
-/// The words a declined load is logged and audited with: `plugin declined to load: <the plugin's reason>`.
 #[must_use]
 pub fn declined_message(reason: &str) -> String {
     format!("plugin declined to load: {reason}")
 }
 
-/// A refusal of the generic load step as the open's error: when the plugin itself refused (its FAIL at `check` or
-/// `open`, `OpenError::Config` / `OpenError::Failed` built from its answer), the decline is reported once to the
-/// installed sink with the plugin's code and reason. The error is returned unchanged: the instance is not loaded.
 pub(crate) fn declined(kind: KindCode, instance: &str, error: OpenError) -> OpenError {
     if let (
         Some(sink),
@@ -3318,39 +2922,28 @@ pub(crate) fn declined(kind: KindCode, instance: &str, error: OpenError) -> Open
     error
 }
 
-/// The call gate's report of a recovery probe it let in (`call::Probe`, holding the probe generation `won` it won),
-/// settled on the process's slot table. Cold: only a call that won a probe reaches it.
 pub(crate) fn settle_probe(slot: u32, epoch: u32, won: u64, probed: Probed) {
     if let Some(table) = ACTIVE.get() {
         table.settle_probe_won(slot, epoch, won, probed);
     }
 }
 
-/// The probe generation a call that just won the recovery probe of the instance leasing `slot` holds
-/// ([`SlotTable::probe_won`], designer 2A-sec-B M3). Cold: only a call that won a probe reaches it.
 pub(crate) fn probe_won(slot: u32) -> u64 {
     ACTIVE.get().map_or(0, |table| table.probe_won(slot))
 }
 
-/// The call gate's report that a call it let through on its cold side (a FAULTED instance's call, `streak`, or the
-/// recovery probe) returned an answer, before that answer's judge has decided ([`SlotTable::answered`]). Cold: only
-/// a call that took the gate's cold side reaches it.
 pub(crate) fn answered(slot: u32, epoch: u32, streak: bool) {
     if let Some(table) = ACTIVE.get() {
         table.answered(slot, epoch, streak);
     }
 }
 
-/// Whether an instance of `kind` of this process is STOPPED ([`SlotTable::kind_stopped`], designer 2A-sec-B K2): the
-/// root installs it as the admin door's reading of a stopped auth provider. Cold: read only where a refusal is built.
+/// Returns `true` if any leased instance of `kind` is latched `STOPPED`.
 pub fn kind_stopped(kind: KindCode) -> bool {
     ACTIVE.get().is_some_and(|table| table.kind_stopped(kind))
 }
 
-/// The core flusher's tick (`advanced.usage_flush_interval_ms`): start the background `clock` probe of every
-/// open store instance whose cooldown has passed, each as its own task on the current runtime, so the flusher
-/// never waits on a store that may not answer (the probe call's own deadline bounds it). A store is never
-/// probed by a request. Nothing due, or no runtime: returns at once.
+/// Spawn background `clock` recovery probes for open stores whose cooldown has elapsed.
 pub fn probe_open_stores() {
     let (Some(table), Ok(runtime)) = (ACTIVE.get(), tokio::runtime::Handle::try_current()) else {
         return;
@@ -3370,9 +2963,7 @@ fn report_health(kind: KindCode, instance: &str, state: HealthState, cause: Heal
     }
 }
 
-/// Once per process: the watch table, the entry fault sink (`driver::set_fault_sink`: quarantine the slot's
-/// instance when the entry was an instance's, audit either way) and the log sink (`host_vt::set_log_sink`: every
-/// plugin line attributed by the entry's slot and scrubbed with that slot's set, I14).
+/// Install process-wide watch, fault, and scrubbed log sinks once.
 pub(crate) fn install_sinks(slots: &Arc<SlotTable>) -> Result<(), String> {
     if let Err(candidate) = ACTIVE.set(Arc::clone(slots)) {
         return if ACTIVE
@@ -3432,16 +3023,12 @@ fn log_sink(slot: Option<u32>, level: u32, error: u32, msg: &str) {
     }
 }
 
-/// The proxy of a kind refused an instance of another kind: a registry bug, never a plugin's.
 fn not_this_kind() -> OpenError {
     OpenError::Call(CallError::Fault(
         busbar_plugin_sdk::fail::FaultReason::BadInstance,
     ))
 }
 
-/// The metrics an opened instance's METRIC observations go to (IF §12.17, DES-NATIVE-HOOKS-PARITY §B.2(5)): the
-/// process recorder core made, asked with the instance's admitted D_METRIC declarations under its configured
-/// name. `None` when core made no recorder. A hook consults this sink only on an answer with metrics. A recorder that refuses declarations admission accepted fails the open.
 fn metric_sink(
     kind: KindCode,
     name: &str,
@@ -3475,7 +3062,6 @@ fn metric_sink(
         })
 }
 
-/// Every `{"$secret": n}` handle in a bound config.
 fn secret_handles(v: SecureJsonView<'_>, out: &mut Vec<u32>) {
     match v.kind() {
         JsonKind::Object => {
@@ -3490,11 +3076,6 @@ fn secret_handles(v: SecureJsonView<'_>, out: &mut Vec<u32>) {
     }
 }
 
-/// C-NEED-DECODE `bad_endpoint_records_are_invalid` (TRANSPORT-SECURITY-POLICY §8 test 10, IF §3 round 32; moved
-/// here from busbar-plugin-test `c_need_decode`, whose case index points at this module): a CHECK answer's
-/// ENDPOINT records decode in answer order; more than 16, a dest over 2,048 bytes or not UTF-8, an op other than
-/// OPEN/FETCH, an egress class above LOOPBACK_ALLOWED, the retired bit 0x200 or any other stray bit is INVALID,
-/// which refuses CONFIG naming the instance.
 #[cfg(test)]
 mod endpoint_decode_tests {
     use super::*;
@@ -3517,7 +3098,6 @@ mod endpoint_decode_tests {
         out
     }
 
-    /// The CONFIG refusal's text for `endpoints`; anything else fails the test.
     fn invalid(endpoints: &[(u32, u32, &[u8])]) -> String {
         match decode_endpoints(answer(endpoints).as_bytes(), NAME) {
             Err(OpenError::Config { code, text, .. }) => {
@@ -3566,7 +3146,6 @@ mod endpoint_decode_tests {
             "in answer order, as declared"
         );
 
-        // Sixteen is the bound; the seventeenth is INVALID.
         let sixteen = [(op::OPEN, db, &b"h:1"[..]); 16];
         assert_eq!(
             decode_endpoints(answer(&sixteen).as_bytes(), NAME)
@@ -3577,7 +3156,6 @@ mod endpoint_decode_tests {
         let seventeen = [(op::OPEN, db, &b"h:1"[..]); 17];
         assert!(invalid(&seventeen).contains("more than 16"));
 
-        // 2,048 dest bytes is the bound; one more is INVALID, and so is a dest that is not UTF-8.
         let longest = [b'a'; 2_048];
         assert_eq!(
             decode_endpoints(answer(&[(op::OPEN, db, &longest[..])]).as_bytes(), NAME)
@@ -3589,7 +3167,6 @@ mod endpoint_decode_tests {
         assert!(invalid(&[(op::OPEN, db, &over[..])]).contains("dest over 2,048 bytes"));
         assert!(invalid(&[(op::OPEN, db, &b"\xff\xfe:1"[..])]).contains("dest not UTF-8"));
 
-        // An op other than OPEN or FETCH.
         for unknown in [0, 2, 0xFF, u32::MAX] {
             assert!(
                 invalid(&[(unknown, db, &b"h:1"[..])]).contains("(op)"),
@@ -3597,7 +3174,6 @@ mod endpoint_decode_tests {
             );
         }
 
-        // An egress class above LOOPBACK_ALLOWED, the retired 0x200 and any other stray bit.
         for class in egress::LOOPBACK_ALLOWED + 1..=15 {
             let bad = flags(need_flag::TLS_REQUIRED, class);
             assert!(
@@ -3622,9 +3198,7 @@ mod transport_endpoint_tests;
 #[path = "tests/error_book_declared_tests.rs"]
 mod error_book_declared_tests;
 
-/// Native metadata readers for the composition root (LIFECYCLE-A-PLAN WP1).
 mod facts;
-/// The recognizer's plane instance names and the `--stdio` judgement (WP1-GAP r3).
 pub mod plane_sections;
 pub use facts::PublicSettings;
 
@@ -3661,8 +3235,7 @@ mod route_auth_tests;
 #[cfg(test)]
 mod core_written_tests;
 
-/// OPERATOR-INFRASTRUCTURE R1: private-reach CHECK endpoints against the values the operator wrote at the image's
-/// declared `fetch` endpoint positions (INTERFACE-MOVE row 17), its audit sink and the `--validate` notes.
+/// Private-reach CHECK endpoint authorization, audit sink, and `--validate` notes.
 pub mod operator_hosts;
 
 #[cfg(test)]
@@ -3677,8 +3250,7 @@ mod image_hang_tests;
 #[cfg(test)]
 mod streak_tests;
 
-/// INTERFACE-MOVE row 26: the authorization endpoint an auth plugin states at open, judged and pinned as the
-/// generation's browser-login origin; its `--validate` notes and the per-generation change the root audits.
+/// Auth instance browser-login origin pinning, `--validate` notes, and generation diffs.
 pub mod authorization;
 
 #[cfg(test)]
@@ -3687,10 +3259,7 @@ mod authorization_tests;
 #[cfg(test)]
 mod declined_tests;
 
-/// The one describe sequence (DES-443 r3 §3.3), for an admitted image (`ImagesBuilder::admit`) and an opened one
-/// under inspection alike: a slot leased on the describe row, the crossing `cross` inside `entry::guard`, the
-/// ceiling liveness check, the answer parse and `decode_described` (D_SCHEMA held to core's validator) and the
-/// kind items. `cross` is the only difference: `Admitted::describe` or `Opened::describe`.
+/// Shared describe path for admission and inspection; `cross` invokes `Admitted::describe` or `Opened::describe`.
 pub(crate) fn describe_with(
     slots: &Arc<SlotTable>,
     max_out: usize,
@@ -3711,7 +3280,6 @@ pub(crate) fn describe_with(
         },
         &crate::watchdog::describe_row(),
     );
-    // The describe entry is the image's: its hang is `describe.ceiling`, never closed by the watchdog.
     lease.own_by_image();
     let mut buf = BufQueues::global().acquire(max_out);
     let status = entry::guard(lease.slot(), ENTRY_DESCRIBE, &mut buf, cross).ok_or_else(|| {
@@ -3751,8 +3319,6 @@ pub(crate) fn describe_with(
     Ok((described, kind_items))
 }
 
-/// The checks `admit_described` applies after describe that read only the decoded describe, for an inspection
-/// (DES-443 r3 §3.3): the §10.6 ceiling row. NameConflict is not an inspection's concern (no configuration is admitted).
 #[cfg(any(unix, windows))]
 pub(crate) fn inspect_checks(identity: &str, described: &Described) -> Result<(), Refusal> {
     let declared: Vec<(u64, u64)> = described
@@ -3779,9 +3345,6 @@ pub(crate) fn inspect_checks(identity: &str, described: &Described) -> Result<()
 }
 
 impl Registry {
-    /// SDK rc.2: the instance's ledger door, made at open from its describe (its D_LEDGER things) over this
-    /// registry's ledger channel ([`Self::with_ledger`]); `None` when the image declared none, so a LEDGER row
-    /// it states is a FAULT (an undeclared thing).
     fn ledger_door(
         &self,
         kind: KindCode,

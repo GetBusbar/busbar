@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The seven typed faces over the one crossing place: one function per method of each kind. A face builds
-//! no call of its own: it hands its arguments to the sdk's packer of the method (`<kind>::pack::<method>`,
-//! the host half the `kind!` declaration generates, the reciprocal of the plugin's generated reader) and the
-//! call that packer builds to one of `call`'s five. The table index is the sdk's (`<kind>::slot`). One
-//! alphabet, one codec: the loader restates no head record, no text or blob position, no slot number.
+//! Typed ABI call proxies for each of the seven plugin kinds, delegating packing to the SDK.
 
 pub mod auth;
 pub mod export;
@@ -15,17 +11,16 @@ pub mod secret;
 pub mod store;
 pub mod transport;
 
-/// The shared body of every kind's `Proxy`: the bound instance, `bind` and `instance`.
 macro_rules! proxy {
     ($Marker:ident) => {
-        /// This kind's typed face over one live instance.
+        /// Typed call proxy bound to a live plugin instance of this kind.
         #[derive(Clone)]
         pub struct Proxy {
             to: $crate::call::Bound<busbar_plugin_sdk::ffi::kind::$Marker>,
         }
 
         impl Proxy {
-            /// None when `inst` is an instance of another kind.
+            /// Binds `inst` to this kind's proxy, returning `None` if the instance has a different kind.
             pub fn bind(
                 inst: std::sync::Arc<busbar_plugin_sdk::host_side::driver::Instance>,
             ) -> Option<Self> {
@@ -44,9 +39,6 @@ macro_rules! proxy {
 }
 pub(crate) use proxy;
 
-/// The faces' table indexes are the sdk's slots, and every row of the crossing witness's method table
-/// (`call::layout`) is the call the sdk's packer builds (converted from the hand head-record and
-/// face-against-packer tests: the heads and positions are the sdk's now, so the table is held to the sdk).
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -57,7 +49,6 @@ mod tests {
         auth as a, export as x, hook as h, plane as p, secret as s, store as st, transport as t,
     };
 
-    /// A live session's token (bit 63 set).
     const SESSION: u64 = (1 << 63) | 7;
 
     #[test]
@@ -120,8 +111,6 @@ mod tests {
         );
     }
 
-    /// The method bit of a kind's D_METHODS is `1 << slot`: the index the watchdog names an entry by is
-    /// the index the crossing place calls.
     #[test]
     fn a_method_bit_is_one_shifted_by_its_slot() {
         assert_eq!(1u64 << auth::SERVE, a::M_SERVE);
@@ -133,7 +122,6 @@ mod tests {
         assert_eq!(1u64 << transport::OFFER, t::M_OFFER);
     }
 
-    /// The loader's own table of the 36 methods, and the watchdog, name every slot as the contract does.
     #[test]
     fn the_method_table_names_each_slot_as_the_contract_does() {
         for (kind, names) in [
@@ -154,8 +142,6 @@ mod tests {
         }
     }
 
-    /// The sdk's packer crossed exactly once, with the call `kind`'s row `slot` states (head bytes, texts,
-    /// blobs, and a session exactly when the method runs on one). Answers the call's pair mask.
     fn crosses_as_its_row(
         kind: KindCode,
         slot: u8,

@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Client ID metadata documents (rc1's `cimd`): a client may name itself by the `https` URL of a JSON document
-//! describing it. The first request naming such a client fetches the document (core's own FETCH: the open web only,
-//! never a private address, through the operator's proxy, at most 5 KiB, never a redirect), judges it as rc1 does
-//! (its `client_id` is the URL, it is public, its redirects are safe, its scope is within `default_grant`, its name
-//! does not read as the deployment) and keeps the client for five minutes before it is fetched again. A document
-//! that does not fetch or does not judge leaves the client unknown: the library refuses it.
+//! Client ID metadata documents (CIMD): fetches, validates, and caches HTTPS JSON client descriptors.
+//!
+//! Fetches use public egress only (no private addresses, no redirects, 5 KiB max) and cache valid
+//! clients for 5 minutes; fetch or validation failures leave the client unknown.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -28,14 +26,14 @@ const MAX_CONCURRENT_FETCHES: usize = 16;
 const MAX_FETCHES_PER_SITE: usize = 2;
 const MAX_CLIENT_ID_URL_BYTES: usize = 2048;
 
-/// The documents fetched (URL: until when the client stands) and the fetches in flight (by host).
+/// Cached metadata documents (URL -> expiry) and in-flight fetch counts by host.
 #[derive(Default)]
 pub(super) struct Documents {
     held: Mutex<HashMap<String, Instant>>,
     flying: Mutex<HashMap<String, usize>>,
 }
 
-/// One fetch's places, freed when it ends.
+/// RAII guard releasing an in-flight fetch slot on drop.
 struct Flight<'d> {
     flying: &'d Mutex<HashMap<String, usize>>,
     site: String,
@@ -54,13 +52,12 @@ impl Drop for Flight<'_> {
 }
 
 impl Documents {
-    /// Whether `url`'s client stands (fetched and judged within [`DOCUMENT_TTL`]).
     fn stands(&self, url: &str) -> bool {
         let held = crate::lock_of(&self.held);
         held.get(url).is_some_and(|until| *until > Instant::now())
     }
 
-    /// A place for one fetch from `site`, within the totals; `None` when they are spent.
+    /// Reserves an in-flight fetch slot for `site`; returns `None` when global or per-host caps are reached.
     fn fly(&self, site: &str) -> Option<Flight<'_>> {
         let mut flying = crate::lock_of(&self.flying);
         let total: usize = flying.values().sum();
@@ -75,7 +72,6 @@ impl Documents {
         })
     }
 
-    /// `url`'s client stands for [`DOCUMENT_TTL`] when `commit` is true; `false` when the held set is full.
     fn hold(&self, url: &str, commit: bool) -> bool {
         let now = Instant::now();
         let mut held = crate::lock_of(&self.held);
@@ -92,9 +88,8 @@ impl Documents {
     }
 }
 
-/// Whether `client_id` names a metadata document (rc1's `is_cimd_client_id`): an `https` URL of visible ASCII, no
-/// fragment, query, userinfo, percent-escape or dot segment, a path, and a host that is not a number unless an IPv4
-/// address.
+/// Returns whether `client_id` is a valid CIMD `https` URL (visible ASCII, path required,
+/// no query/fragment/userinfo/percent-escapes/dot-segments, non-numeric host unless IPv4).
 pub(super) fn is_document_url(client_id: &str) -> bool {
     if client_id.len() > MAX_CLIENT_ID_URL_BYTES
         || !client_id.bytes().all(|b| (0x21..=0x7e).contains(&b))
@@ -151,7 +146,6 @@ fn is_absolute_uri(value: &str) -> bool {
             .all(|b| b != b'#' && (0x21..=0x7e).contains(&b))
 }
 
-/// The client a fetched document describes, judged in rc1's words.
 fn materialize(url: &str, body: &[u8], ceiling: &ScopeSet) -> Result<Client, String> {
     use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _, Value};
     let doc = json::parse_value(body).map_err(|e| format!("not JSON: {e}"))?;
@@ -269,8 +263,7 @@ fn materialize(url: &str, body: &[u8], ceiling: &ScopeSet) -> Result<Client, Str
     })
 }
 
-/// Makes `url`'s client known to `server` when it names a metadata document that is not standing: fetched over
-/// `egress` within [`FETCH_TIMEOUT`], judged, then kept. Says why it did not, at debug only (`debug`).
+/// Fetches, validates, and registers a CIMD client if `url` is a document URL not currently cached.
 pub(super) async fn resolve(
     documents: &Documents,
     egress: Option<&(Arc<Transport>, Arc<Outbound>)>,

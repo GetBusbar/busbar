@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The listeners and the upstream dials (RC3-DESIGN §1.1 `carriers.rs`, §1.5): thread-per-core. Each worker is one
-//! thread with its own current-thread runtime and its own `SO_REUSEPORT` socket per listener; a connection lives
-//! on the worker that accepted it, and every plugin call (`begin`, `ingest`, `emit`, the plane's calls) runs
-//! inline on it: no thread hop around a plugin entry. The engine answers each request through [`Exchange`]; an
-//! upstream exchange rides an [`Upstream`] (one client session of the same transport). The transport frames.
+//! Thread-per-core listeners (`SO_REUSEPORT`) and upstream client connections over transport plugins.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -36,26 +32,19 @@ use crate::kinds::{
     ROLE_SERVER,
 };
 
-/// rc1's BOOT_FATAL_ERROR: a listener that cannot be bound or served stops the boot.
 const BOOT_FATAL: u16 = 9007;
-/// The bytes one read takes from a connection.
 const READ: usize = 16 * 1024;
-/// The accept backlog of each socket.
 const BACKLOG: i32 = 1024;
-/// rc1's request body cap (`limits.request_body_max_bytes` default, 32 MiB): a longer body is not kept and its
-/// request is answered 413 by the engine.
+/// Default per-request body cap (`limits.request_body_max_bytes`, 32 MiB); larger bodies return 413.
 pub const BODY_MAX: usize = 32 * 1024 * 1024;
-/// Default first-header, HTTP/2 idle, and inter-piece request-read timeout (`limits.request_body_read_timeout_secs`).
+/// Default request/idle read timeout (`limits.request_body_read_timeout_secs`).
 pub const READ_TIMEOUT_DEFAULT: Duration = Duration::from_secs(30);
-/// Process-wide request body buffer budget (256 MiB, `docs/configuration.md`).
+/// Process-wide request body buffer budget (256 MiB).
 pub const BODY_BUDGET_BYTES: usize = 256 * 1024 * 1024;
-/// Portion of [`BODY_BUDGET_BYTES`] reserved for the dedicated operator listener (32 MiB).
+/// Portion of [`BODY_BUDGET_BYTES`] reserved for the operator listener (32 MiB).
 pub const BODY_BUDGET_ADMIN_RESERVE: usize = 32 * 1024 * 1024;
-/// Minimum sustained request-body read throughput after [`BODY_FLOOR_GRACE`] (1 KiB/s).
 const BODY_FLOOR_BPS: usize = 1024;
-/// Grace period before enforcing [`BODY_FLOOR_BPS`] on an open request body (10 s).
 const BODY_FLOOR_GRACE: Duration = Duration::from_secs(10);
-/// Hard cap on unconsumed transport input buffered across reads (1 MiB).
 const INPUT_CAP: usize = 1024 * 1024;
 
 /// Process-wide (or test-injected) atomic byte budget shared across buffered request bodies.
@@ -67,15 +56,12 @@ pub struct BodyBudget {
 
 impl BodyBudget {
     impl_one! {
-        /// Creates a new body buffer budget capped at `cap` bytes.
         #[must_use]
         pub const fn new(cap: usize) -> Self { Self { used: AtomicUsize::new(0), cap } }
-        /// Bytes currently charged against this budget.
         #[must_use]
         pub fn used(&self) -> usize { self.used.load(Ordering::Acquire) }
         /// Atomically reserves `bytes`, respecting `reserve` bytes held back for higher-priority listeners.
         pub fn try_charge(&self, bytes: usize, reserve: usize) -> bool { let limit = self.cap.saturating_sub(reserve); bytes == 0 || self.used.fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| c.checked_add(bytes).filter(|&n| n <= limit)).is_ok() }
-        /// Releases `bytes` back to the budget without underflow.
         pub fn release(&self, bytes: usize) { if bytes > 0 { let _ = self.used.fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| Some(c.saturating_sub(bytes))); } }
     }
 }
@@ -100,9 +86,7 @@ impl_one! {
     pub fn workers() -> usize { std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get) }
     fn alpn_str(raw: Option<&[u8]>, fallback: &str) -> String { raw.and_then(|p| std::str::from_utf8(p).ok()).unwrap_or(fallback).to_owned() }
     fn new_timer() -> Timer { Box::pin(tokio::time::sleep(Duration::ZERO)) }
-    /// Triggers graceful process shutdown from in-process control paths (such as `POST /api/v1/admin/restart`).
     pub fn request_shutdown() { SHUTDOWN_TRIGGER.notify_waiters(); }
-    /// A connection the transport could not carry on: one line on stderr, rc1's log shape.
     fn warn(what: &str, why: &str) { eprintln!(" WARN busbar: connection {what} failed: {why}"); }
     struct WorkerLease { budget: Option<&'static BodyBudget>, reserve: usize, avail: usize }
     impl WorkerLease { fn flush(&mut self) { if let Some(b) = self.budget.take() { b.release(std::mem::take(&mut self.avail)); } } fn align(&mut self, b: &'static BodyBudget, r: usize) { if self.budget.is_some_and(|cur| !std::ptr::eq(cur, b) || self.reserve != r) { self.flush(); } } }
@@ -172,7 +156,7 @@ pub struct BodyCharge {
     budget: Option<&'static BodyBudget>,
     reserve: usize,
     bytes: usize,
-    /// 87-dos H1: the source ([`peer_key`]) its bytes are also held against.
+    // Per-source body key (IPv4 address or IPv6 /64) for per-source budget isolation.
     peer: Option<PeerCounter>,
 }
 
@@ -453,7 +437,7 @@ pub struct Running {
 }
 
 impl Running {
-    /// Phase 1 of shutdown: closes all listening sockets and waits for accept loops to exit.
+    /// Stops accepting new connections and waits for accept loops to exit.
     pub fn stop_accepting(&mut self) {
         if let Some(accept_stop) = self.accept_stop.take() {
             let _ = accept_stop.send(true);
@@ -798,7 +782,6 @@ struct Door {
     limits: ConnLimits,
 }
 
-/// rc1's accept-error backoff: 5 ms doubling to 250 ms.
 const BACKOFF_FIRST: Duration = Duration::from_millis(5);
 const BACKOFF_CAP: Duration = Duration::from_millis(250);
 
@@ -2217,7 +2200,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Wire for T {}
 pub enum DialError {
     /// It could not be reached: resolved, connected, its TLS handshake finished or its session begun.
     Unreachable(String),
-    /// Its certificate is not one the destination's configured trust accepts (rc1's `R_NOT_TRUSTED`).
+    /// Certificate rejected by configured trust policy.
     Untrusted(String),
 }
 
@@ -2404,7 +2387,7 @@ impl Upstream {
         reach: crate::egress::Reach,
         proto: Option<&str>,
     ) -> Result<Self, DialError> {
-        // 96-chaos H2: a silent upstream (dropped SYN, stalled handshake) never takes the request's whole budget.
+        // Bound dial + TLS handshake so a blackholed upstream cannot exhaust the full request timeout.
         let dial = async {
             let socket = crate::needs::judged_dial(host, port, reach).await?;
             Self::over(transport, host, socket, tls, proto).await

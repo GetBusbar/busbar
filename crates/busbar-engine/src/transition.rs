@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Principal-namespace transition CLI workflows (`--principal-transition`) and
-//! `release-engine` contract pin enforcement (`pins/*.pin`, matching `rc1` `RELEASE_KIND=rc|final`).
+//! `release-engine` contract pin enforcement (`pins/*.pin`, `RELEASE_KIND=rc|final`).
 
 use busbar_config::load::DocExt as _;
 use std::sync::Arc;
@@ -75,8 +75,7 @@ const fn is_bound_release() -> bool {
     }
 }
 
-/// Compile-time release-engine contract pin check (matching `rc1` `plugin-loader/src/released.rs`):
-/// bound only on `RELEASE_KIND=rc|final` builds; dev builds compile every feature cleanly.
+// Enforced at compile time only for `RELEASE_KIND=rc|final` builds; dev builds skip pin binding.
 #[cfg(feature = "release-engine")]
 const _: () = {
     use busbar_plugin_sdk::{fp, stamp, types::KindCode, versions};

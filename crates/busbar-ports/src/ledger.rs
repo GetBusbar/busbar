@@ -1,32 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The generic ledger's posting context (SDK rc.2 money ruling): every kind's LEDGER rows, kept per request
-//! and handed to core's poster once, at the request's end.
+//! Per-request ledger collection and bounded audit channel for plugin `LEDGER` rows.
 //!
-//! A LEDGER row is `{thing, total_micros}`: the request's total so far of a thing the stating image declared
-//! (D_LEDGER). Core keeps the LATEST total per (request, kind, instance, thing): a later row replaces an earlier
-//! one (a lower total lowers the bill), the same row twice changes nothing (idempotent), and the kept totals are
-//! posted once, when the request ends ([`RequestLedger::take`]).
-//!
-//! Which request a row belongs to is the call's own context ([`crate::CallCx::ledger`], a [`LedgerKey`]): the
-//! kernel names the unit of work a call is made for at each kind's call site; a call made for no request (an
-//! export delivery, a background tick, a boot check) carries [`LedgerKey::NONE`]. The kernel opens a request's
-//! ledger when it registers the unit ([`open`]) and holds it for the unit's life; a row for a key no open ledger
-//! holds is handed to core as an unattributed row (never silently dropped).
-//!
-//! Core's side of every row (its audit, an unattributed row, an unread mark, the rows of a request no one
-//! posted) travels down core's ledger channel ([`channel`]). The composition root makes the channel before any
-//! instance opens; every ledger door ([`InstanceLedger`]) and every open ledger ([`OpenLedger`]) holds its
-//! sending end ([`LedgerTx`]), and the kernel drains the receiving end into its [`LedgerSink`] from the moment
-//! its governor exists ([`LedgerRx::drain`]). A row stated before then (a store call at boot) waits in the
-//! channel and is delivered, in order, when the drain starts.
-//!
-//! Every row, attributed or not, is handed to the sink's audit first ([`LedgerSink::audited`]).
-//!
-//! The channel holds at most [`BACKLOG`] deliveries, so no plugin grows core's memory without limit. An
-//! answer whose rows find no room is refused whole ([`LedgerFull`]: its call faults and nothing of it is kept);
-//! the rows of a dropped request that find no room are logged as an error, never dropped silently.
+//! Each open request retains the latest `{thing, total_micros}` per `(stater, thing)` and posts
+//! once on completion via [`RequestLedger::take`]. Every row is audited first via [`LedgerSink`];
+//! channel overflow refuses the entire answer ([`LedgerFull`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
@@ -34,22 +13,18 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use busbar_plugin_sdk::types::KindCode;
 use tokio::sync::mpsc;
 
-/// The request a call is made for, as its ledger knows it: the unit number the kernel registered for it.
-/// [`Self::NONE`]: the call is made for no request.
+/// Request unit identifier for ledger attribution (`0` = [`Self::NONE`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct LedgerKey(u64);
 
 impl LedgerKey {
-    /// No request: a row stated in this call's answer is unattributed.
     pub const NONE: Self = Self(0);
 
-    /// The ledger of unit `unit` (0 is [`Self::NONE`]).
     #[must_use]
     pub const fn unit(unit: u64) -> Self {
         Self(unit)
     }
 
-    /// The unit number, 0 for [`Self::NONE`].
     #[must_use]
     pub const fn get(self) -> u64 {
         self.0
@@ -61,7 +36,7 @@ impl LedgerKey {
     }
 }
 
-/// Who stated a row: the instance's kind and configured name.
+/// Plugin instance identity that stated a ledger row.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Stater {
     pub kind: KindCode,
@@ -80,7 +55,7 @@ impl PartialOrd for Stater {
     }
 }
 
-/// One request's kept rows: the latest total per (stater, thing).
+/// Per-request ledger keeping the latest total per `(stater, thing)`.
 #[derive(Debug, Default)]
 pub struct RequestLedger {
     rows: Mutex<BTreeMap<(Stater, Box<str>), u64>>,
@@ -88,15 +63,12 @@ pub struct RequestLedger {
 
 impl RequestLedger {
     fn keep(&self, stater: &Stater, thing: &str, total_micros: u64) {
-        // The latest total replaces the earlier one (a lower total lowers it; the same total changes nothing).
         self.rows
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert((stater.clone(), thing.into()), total_micros);
     }
 
-    /// Move every row of `earlier` here. A row this ledger already keeps for the same (stater, thing) is
-    /// newer and stays.
     fn adopt(&self, earlier: &Self) {
         let rows =
             std::mem::take(&mut *earlier.rows.lock().unwrap_or_else(PoisonError::into_inner));
@@ -106,8 +78,7 @@ impl RequestLedger {
         }
     }
 
-    /// The kept rows, taken once: grouped by stater, each thing's latest total. A second take is empty, so the
-    /// request is posted once whatever ends it.
+    /// Drains kept rows once, grouped by stater; subsequent calls return empty.
     #[must_use]
     pub fn take(&self) -> BTreeMap<Stater, BTreeMap<String, u64>> {
         let rows = std::mem::take(&mut *self.rows.lock().unwrap_or_else(PoisonError::into_inner));
@@ -119,28 +90,19 @@ impl RequestLedger {
     }
 }
 
-/// Core's side of the ledger: what the kernel drains its ledger channel into ([`LedgerRx::drain`]).
+/// Kernel sink receiving ordered ledger audit, unattributed, unread, and unposted events.
 pub trait LedgerSink: Send + Sync {
-    /// Every row as it is stated, before it is kept: the audit record of the row.
     fn audited(&self, key: LedgerKey, stater: &Stater, thing: &str, total_micros: u64);
-    /// A row no open request holds (the call named no request, or its request already ended): it cannot be
-    /// posted to an account. The sink records it (coded and counted); it is never billed.
     fn unattributed(&self, key: LedgerKey, stater: &Stater, thing: &str, total_micros: u64);
-    /// An answer said its ledger could not be read (LEDGER_UNREAD, `ledger::LU_*`): recorded (coded).
     fn unread(&self, key: LedgerKey, stater: &Stater, reason: u8);
-    /// A request ended with rows no one posted (it opened no billable unit): recorded, never billed.
     fn unposted(&self, key: LedgerKey, rows: BTreeMap<Stater, BTreeMap<String, u64>>);
 }
 
-/// The most deliveries core's ledger channel holds before a row is refused: one row of one answer, one
-/// unread mark or one dropped request's rows each take one. Rows wait here only while no drain runs (at
-/// boot, before the governor exists) or while the drain is behind.
+/// Bounded capacity of core's ledger channel before answers fail with [`LedgerFull`].
 pub const BACKLOG: usize = 65_536;
 
-/// One delivery to core's sink, handed over in the order it was sent.
 #[derive(Debug)]
 enum Delivery {
-    /// A stated row: audited, then, when `unattributed`, handed on as a row no open request holds.
     Stated {
         key: LedgerKey,
         stater: Stater,
@@ -184,35 +146,29 @@ impl Delivery {
     }
 }
 
-/// The sending end of core's ledger channel: held by every ledger door and open ledger, cloned from the one
-/// the composition root made.
+/// Sender handle for core's ledger channel.
 #[derive(Clone, Debug)]
 pub struct LedgerTx(mpsc::Sender<Delivery>);
 
-/// The receiving end of core's ledger channel: drained by the kernel into its sink.
+/// Receiver handle drained by the kernel into its [`LedgerSink`].
 #[derive(Debug)]
 pub struct LedgerRx(mpsc::Receiver<Delivery>);
 
-/// Core's ledger channel had no room for every delivery of one answer: the answer is refused whole (its call
-/// faults) and nothing of it is kept.
+/// Returned when the ledger channel lacks capacity for an entire answer (all-or-nothing refusal).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LedgerFull;
 
-/// Core's ledger channel, holding at most [`BACKLOG`] deliveries.
 #[must_use]
 pub fn channel() -> (LedgerTx, LedgerRx) {
     bounded(BACKLOG)
 }
 
-/// A ledger channel holding at most `backlog` deliveries (at least one).
 #[must_use]
 pub fn bounded(backlog: usize) -> (LedgerTx, LedgerRx) {
     let (tx, rx) = mpsc::channel(backlog.max(1));
     (LedgerTx(tx), LedgerRx(rx))
 }
 
-/// Room for a fixed number of deliveries, taken all at once before any is sent. Empty when there is no
-/// channel or its receiving end is gone (core's ledger has stopped): deliveries then go nowhere.
 struct Room<'a>(Option<mpsc::PermitIterator<'a, Delivery>>);
 
 impl LedgerTx {
@@ -237,16 +193,14 @@ impl Room<'_> {
 }
 
 impl LedgerRx {
-    /// Deliver every delivery sent so far to `sink`, in the order it was sent, without waiting for more.
+    /// Delivers all currently queued items to `sink` in FIFO order without awaiting.
     pub fn deliver_ready(&mut self, sink: &dyn LedgerSink) {
         while let Ok(delivery) = self.0.try_recv() {
             delivery.deliver(sink);
         }
     }
 
-    /// Deliver every delivery to `sink` in the order it was sent, waiting for the next, until every sending end
-    /// has dropped. The kernel runs this from the moment its governor exists, so what was sent before then is
-    /// delivered first.
+    /// Continuously drains deliveries to `sink` in FIFO order until all senders drop.
     pub async fn drain(mut self, sink: impl LedgerSink) {
         while let Some(delivery) = self.0.recv().await {
             delivery.deliver(&sink);
@@ -254,14 +208,12 @@ impl LedgerRx {
     }
 }
 
-/// The open requests by unit number, held weakly: a request's ledger lives as long as the unit holds it.
 fn open_ledgers() -> &'static Mutex<HashMap<u64, Weak<OpenLedger>>> {
     static OPEN: OnceLock<Mutex<HashMap<u64, Weak<OpenLedger>>>> = OnceLock::new();
     OPEN.get_or_init(Mutex::default)
 }
 
-/// A request's ledger as its unit holds it: its rows, and on drop the hand-off of any row no one posted
-/// down the ledger channel its opener gave it.
+/// Open request ledger; forwards any unposted rows to `core` on drop.
 #[derive(Debug)]
 pub struct OpenLedger {
     key: LedgerKey,
@@ -324,9 +276,7 @@ impl Drop for OpenLedger {
     }
 }
 
-/// Open the ledger of unit `unit` (the kernel, when it registers the unit), handing what no one posts down
-/// `core`. A later open of the same number replaces the earlier one for new rows; the earlier holder keeps its
-/// own rows. `None` for unit 0.
+/// Opens a ledger for `unit` (`None` for unit 0).
 #[must_use]
 pub fn open(unit: u64, core: Option<LedgerTx>) -> Option<Arc<OpenLedger>> {
     if unit == 0 {
@@ -341,14 +291,10 @@ pub fn open(unit: u64, core: Option<LedgerTx>) -> Option<Arc<OpenLedger>> {
     Some(ledger)
 }
 
-/// The key space of preparing ledgers: the top bit, which no registered unit number reaches.
+// High-bit namespace reserved for preparing ledgers so keys never collide with registered units.
 const PREPARING: u64 = 1 << 63;
 
-/// Open a request's PREPARING ledger, before its unit is registered: the ledger of the calls made while
-/// the request is verified (an auth instance's credential check). Its key is passed in those calls'
-/// context; the unit adopts its rows when it opens ([`adopt`]), so they post on the request's own account.
-/// Rows no unit adopts are handed down `core` as unposted when it drops (recorded, never billed to a
-/// principal).
+/// Opens a pre-unit preparing ledger for auth/setup calls; call [`adopt`] once the unit opens.
 #[must_use]
 pub fn preparing(core: Option<LedgerTx>) -> Arc<OpenLedger> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -363,9 +309,7 @@ pub fn preparing(core: Option<LedgerTx>) -> Arc<OpenLedger> {
     ledger
 }
 
-/// The unit `unit` opened for the request `preparing` was kept for: every row stated while the request was
-/// prepared moves to the unit's ledger (a row the unit already keeps for the same thing is newer and stays).
-/// `false`: no ledger of `unit` is open, and the rows stay where they are.
+/// Moves rows from `preparing` into the open ledger of `unit` (keeping newer unit rows).
 pub fn adopt(preparing: &OpenLedger, unit: u64) -> bool {
     let Some(ledger) = held(unit) else {
         return false;
@@ -374,10 +318,7 @@ pub fn adopt(preparing: &OpenLedger, unit: u64) -> bool {
     true
 }
 
-/// Audit the rows a kind posts on its own path (the plane, whose session rows its own walk keeps and its unit
-/// bills): handed down `core` to the sink's audit exactly as every other kind's rows are
-/// ([`LedgerSink::audited`]). All or nothing: `Err` when the channel has no room for every row, and none is
-/// sent.
+/// Audits `rows` all-or-nothing on `core`; returns `Err(LedgerFull)` without sending if full.
 pub fn audit<'a>(
     core: Option<&LedgerTx>,
     key: LedgerKey,
@@ -400,7 +341,7 @@ pub fn audit<'a>(
     Ok(())
 }
 
-/// The open ledger of unit `unit`, if one is open: what the request's money takes at its end to post the rows.
+/// Returns the currently open ledger for `unit`, if any.
 #[must_use]
 pub fn held(unit: u64) -> Option<Arc<OpenLedger>> {
     if unit == 0 {
@@ -413,8 +354,7 @@ pub fn held(unit: u64) -> Option<Arc<OpenLedger>> {
         .and_then(Weak::upgrade)
 }
 
-/// One instance's ledger door, made at open from its describe: what it may state (its D_LEDGER things), and
-/// the ledger channel its rows reach core by (`None`: a host with no core ledger, whose rows reach no sink).
+/// Per-instance ledger gate validating `D_LEDGER` declarations and reserving channel capacity.
 #[derive(Clone, Debug)]
 pub struct InstanceLedger {
     stater: Stater,
@@ -422,7 +362,7 @@ pub struct InstanceLedger {
     core: Option<LedgerTx>,
 }
 
-/// A row an instance may not state: a thing its image did not declare (D_LEDGER).
+/// Row referenced a `thing` not declared in the image's `D_LEDGER`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Undeclared;
 
@@ -449,14 +389,12 @@ impl InstanceLedger {
         &self.stater
     }
 
-    /// Whether the image declared `thing`.
     #[must_use]
     pub fn declares(&self, thing: &str) -> bool {
         self.things.iter().any(|declared| **declared == *thing)
     }
 
-    /// Check every row of one answer first (all or nothing): `Err` when any names a thing the image did not
-    /// declare, and nothing is kept.
+    /// Validates all `rows` against declared `D_LEDGER` names (all-or-nothing).
     pub fn check<'a>(&self, rows: impl IntoIterator<Item = &'a str>) -> Result<(), Undeclared> {
         rows.into_iter()
             .all(|thing| self.declares(thing))
@@ -464,9 +402,7 @@ impl InstanceLedger {
             .ok_or(Undeclared)
     }
 
-    /// Room on core's ledger channel for one answer: `rows` rows and, when `unread`, its unread mark, taken
-    /// before any of it is kept. `Err` when the channel cannot take all of it: nothing is kept and the answer
-    /// is refused.
+    /// Reserves channel slots up front for an entire answer before recording any row.
     pub fn stating(&self, rows: usize, unread: bool) -> Result<Stating<'_>, LedgerFull> {
         let room = match &self.core {
             Some(core) => core.room(rows.saturating_add(usize::from(unread)))?,
@@ -475,29 +411,24 @@ impl InstanceLedger {
         Ok(Stating { door: self, room })
     }
 
-    /// Keep one row of a call made for `key` (already checked), as one answer of its own ([`Stating::keep`]).
     pub fn keep(&self, key: LedgerKey, thing: &str, total_micros: u64) -> Result<(), LedgerFull> {
         self.stating(1, false)?.keep(key, thing, total_micros);
         Ok(())
     }
 
-    /// The answer of a call made for `key` said its ledger could not be read (`ledger::LU_*`), as one answer
-    /// of its own ([`Stating::unread`]).
     pub fn unread(&self, key: LedgerKey, reason: u8) -> Result<(), LedgerFull> {
         self.stating(0, true)?.unread(key, reason);
         Ok(())
     }
 }
 
-/// One answer's rows on their way in, with core's room for them already taken ([`InstanceLedger::stating`]).
+/// Reserved ledger delivery batch returned by [`InstanceLedger::stating`].
 pub struct Stating<'a> {
     door: &'a InstanceLedger,
     room: Room<'a>,
 }
 
 impl Stating<'_> {
-    /// Keep one row of a call made for `key` (already checked): sent to core's audit, then kept as the
-    /// request's latest total of the thing, or handed on as unattributed when no open request holds `key`.
     pub fn keep(&mut self, key: LedgerKey, thing: &str, total_micros: u64) {
         let held = (!key.is_none())
             .then(|| {
@@ -520,7 +451,6 @@ impl Stating<'_> {
         }
     }
 
-    /// The answer of a call made for `key` said its ledger could not be read (`ledger::LU_*`).
     pub fn unread(&mut self, key: LedgerKey, reason: u8) {
         self.room.send(Delivery::Unread {
             key,
@@ -542,8 +472,6 @@ mod tests {
         InstanceLedger::new(kind, "one", things(), None)
     }
 
-    /// SDK rc.2 (owner): the latest total per (request, thing) wins, a lower total lowers it, the same
-    /// row twice changes nothing, and the request's rows are taken once.
     #[test]
     fn the_latest_total_per_request_and_thing_is_kept_and_taken_once() {
         let ledger = open(u64::MAX - 7, None).expect("a unit");

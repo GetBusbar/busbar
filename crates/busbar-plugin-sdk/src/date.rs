@@ -1,14 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Calendar maths over the host's clock (S5): the host hands a plugin `now_s` (Unix seconds) and nothing
-//! else, so the proleptic-Gregorian date, the wire stamps a plugin writes (AWS `x-amz-date`, RFC 3339,
-//! the HTTP IMF-fixdate) and the ones it reads (`Retry-After`, HTTP-date in its three RFC 9110 forms) live
-//! here once instead of in every plugin. Pure arithmetic: no clock read, no dependency, no record.
+//! Proleptic-Gregorian calendar math and wire date formatters/parsers (AWS `x-amz-date`, RFC 3339, RFC 9110 HTTP-date).
 //!
-//! The day maths is Howard Hinnant's public-domain `days_from_civil` / `civil_from_days`. The parsers keep
-//! the exact accept sets of the plugin code they replace, so a plugin that moves to them keeps its
-//! behaviour byte for byte.
+//! Uses Howard Hinnant's public-domain `days_from_civil` / `civil_from_days` algorithm.
 
 use std::fmt::Write as _;
 
@@ -150,10 +145,7 @@ fn fixed_digits(text: &str, width: usize) -> Option<u32> {
     }
 }
 
-// --- AWS `x-amz-date` (ISO 8601 basic, UTC) ---
-
-/// Append the AWS `x-amz-date` of `secs`: `YYYYMMDD'T'HHMMSS'Z'`. A year past 9999 widens (as
-/// `{year:04}` does).
+/// Appends `secs` formatted as AWS `x-amz-date` (`YYYYMMDD'T'HHMMSS'Z'`, UTC).
 pub fn push_amz_date(out: &mut String, secs: u64) {
     let t = DateTime::from_unix(i64::try_from(secs).unwrap_or(i64::MAX));
     let _ = write!(
@@ -203,9 +195,7 @@ pub fn parse_amz_date(text: &str) -> Option<u64> {
     u64::try_from(t.unix()).ok()
 }
 
-// --- RFC 3339 (UTC) ---
-
-/// Append `secs` as RFC 3339 UTC: `YYYY-MM-DD'T'HH:MM:SS'Z'`.
+/// Appends `secs` as RFC 3339 UTC (`YYYY-MM-DD'T'HH:MM:SS'Z'`).
 pub fn push_rfc3339(out: &mut String, secs: i64) {
     let t = DateTime::from_unix(secs);
     let _ = write!(
@@ -300,9 +290,7 @@ pub fn parse_rfc3339(text: &str) -> Option<(i64, u32)> {
     Some((t.unix() - offset, nanos))
 }
 
-// --- HTTP-date (RFC 9110 section 5.6.7) ---
-
-/// Append `secs` as an IMF-fixdate: `Sun, 06 Nov 1994 08:49:37 GMT`.
+/// Appends `secs` as an RFC 9110 section 5.6.7 IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`).
 pub fn push_imf_fixdate(out: &mut String, secs: u64) {
     let secs = i64::try_from(secs).unwrap_or(i64::MAX);
     let t = DateTime::from_unix(secs);

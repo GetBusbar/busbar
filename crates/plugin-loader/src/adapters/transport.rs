@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The transport adapter: `TransportPort` over the transport kind's `Proxy` (IF §11.3, §8.7, §8.8).
+//! Transport adapter implementing `TransportPort` over a native transport plugin `Proxy`.
 //!
-//! Every method is one sync proxy call on the thread's `syncout`, decoded straight into `TransportOut` items
-//! while the answer buffer is live (no copy). An answer is checked whole before the sink sees any item, so a
-//! malformed answer reaches the sink with nothing: the adapter quarantines the instance and returns FAULT
-//! (`BadRecords`, or `UnknownTag` for a tag outside the transport table). The adapter only decodes; the
-//! per-call answer shapes (STREAM_FULL only from `emit`, E_CLOSE's WRITE*/SEND_TO* then CLOSE?) are the
-//! connector session task's checks (§11.3), with one exception the IF gives the adapter: UPGRADE is taken only
-//! as the whole answer to `emit(E_HEAD)` whose head is H_STATUS(101) (§8.7, §12.27 step 3).
+//! Answers are validated whole before any `TransportOut` item is delivered to the sink; `UPGRADE`
+//! is accepted only as the sole answer to `emit(E_HEAD)` carrying `H_STATUS(101)`.
 
 use std::sync::atomic::AtomicBool;
 
@@ -41,37 +36,25 @@ use busbar_ports::transport::{
 use busbar_ports::PluginCode;
 use busbar_ports::PortError;
 
-/// The clock reading of a session call. The transport port's session methods carry none today (only
-/// `begin` does, in its connection record), so none is handed in; when the port gains the reading it
-/// replaces this constant at each call below and nothing else changes.
 const NOW: Mono = Mono::NONE;
 
-/// The port over one instance's proxy. `offer` ran once per declared side right after INSTANCE (`open`); its
-/// answers are cached here for the instance's life (a different offer is a reconfigure, so a new instance).
+/// [`TransportPort`] implementation over a native transport plugin proxy; caches `offer` per side.
 pub struct TransportAdapter {
     proxy: Proxy,
     metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
-    /// SDK rc.2: the instance's ledger door (its D_LEDGER things); `None` = it declared none. A transport
-    /// carries connections, never one request: its rows are unattributed (`LedgerKey::NONE`).
     ledger: Option<std::sync::Arc<busbar_ports::ledger::InstanceLedger>>,
-    /// The image's error book (§11.2), for the ERROR number of a REFUSED or FAILED answer.
     errors: &'static ErrorBook,
-    /// The undeclared-number WARN latch `ErrorBook::resolve` takes.
     warned: AtomicBool,
     max_out: usize,
     facts: u64,
-    /// The image's D_PROTOCOL names (the UPGRADE targets it serves), from describe.
     protocols: Box<[Box<str>]>,
     listener_slots: Box<[Box<str>]>,
-    /// 1.6 growth: the image's declared schemes, upgrade words, message framing and owned head fields.
     declares: busbar_ports::transport::TransportDeclares,
     offers: Offers,
 }
 
 impl TransportAdapter {
-    /// Builds the port right after INSTANCE: one `offer` call for each side the instance declares (FB_SERVER →
-    /// ROLE_SERVER, FB_CLIENT → ROLE_CLIENT), before any `begin` (§8.7 `offer`). A refused, failed or malformed
-    /// offer fails the open; a datagram-only instance makes no call.
+    /// Query `offer` for each declared role (`FB_SERVER`/`FB_CLIENT`) and construct the adapter.
     pub fn open(
         proxy: Proxy,
         errors: &'static ErrorBook,
@@ -121,7 +104,6 @@ impl TransportAdapter {
         }
     }
 
-    /// 1.6 growth: the declarations `codec::transport::decode_declares` judged at open.
     #[must_use]
     pub fn with_declares(mut self, declares: busbar_ports::transport::TransportDeclares) -> Self {
         self.declares = declares;
@@ -132,7 +114,6 @@ impl TransportAdapter {
         &self.proxy
     }
 
-    /// One `offer(role)` call, decoded by A11's `decode_offer`.
     fn offer(&self, role: u32) -> Result<Offer, PortError> {
         sync_out(self.max_out, |out| {
             let a = self
@@ -147,8 +128,6 @@ impl TransportAdapter {
         })
     }
 
-    /// One session call: the proxy method `f` answers into the thread's `out`, then the answer is judged
-    /// by the session's validator and decoded.
     fn call(
         &self,
         s: &mut TransportSession,
@@ -176,8 +155,6 @@ impl TransportAdapter {
         super::accepted(a, self.sinks(), ())
     }
 
-    /// A REFUSED or FAILED answer as the port's error. Until W1-L2 lands the one shared builder (§11.3, no
-    /// frozen signature yet), this is the transport's copy of it, with the same inputs.
     fn refusal(&self, a: &Answer<'_>) -> PortError {
         let error = self.errors.resolve(a.fail_error(), &self.warned);
         shown(
@@ -190,8 +167,6 @@ impl TransportAdapter {
         )
     }
 
-    /// The plugin broke the answer grammar: charge the instance on its one fault path (its breaker counts the
-    /// fault and writes the health row of any transition) and answer FAULT.
     fn fault(&self, bad: Bad) -> PortError {
         if let Bad::Wire(breach) = bad {
             let inst = self.proxy.instance();
@@ -263,10 +238,7 @@ impl TransportPort for TransportAdapter {
             let Some(mut handle) = handle else {
                 return Err(self.fault(Bad::Token));
             };
-            // On a bad answer the handle drops here, which cancels the session (§10.4).
-            // A session begun on an upgraded connection serves the upgraded exchange as stream 1: it
-            // is open from `begin`, before any record (the adopting transport writes the 101 as a
-            // part on it in this very answer).
+            // Upgraded connections start with stream 1 already open for the adopting 101 response.
             if info.flags & t::CONN_UPGRADED != 0 {
                 handle.wire.adopt(1);
             }
@@ -281,15 +253,12 @@ impl TransportPort for TransportAdapter {
         bytes: &[u8],
         sink: &mut dyn FnMut(TransportOut<'_>),
     ) -> Result<(), PortError> {
-        // The input's length is what the answer's one TAKEN is judged against (row 18).
         let input = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
         self.call(s, Call::Ingest { input }, sink, |s, out| {
             session_calls::ingest(s, out, NOW, bytes)
         })
     }
 
-    /// Every piece, E_REFUSE and E_CLOSE included, goes to the framer as handed (§8.7); the answer's shape for
-    /// E_CLOSE and STREAM_FULL's stream are the connector's checks.
     fn emit(
         &self,
         s: &mut TransportSession,
@@ -365,10 +334,7 @@ impl TransportPort for TransportAdapter {
         })
     }
 
-    /// The argument is one record (R6b): EVENT_PATH and EVENT_KEYING through the §8.8 encoders, EV_RENDEZVOUS
-    /// one generic TEXT. It is written into a `Reply`, which zeroes its bytes on growth and drop (I11: the
-    /// keying material). `impl Writer for HostOut` is on dev; moving this onto the thread's `args` buffer is a later
-    /// optimisation, not a correctness gap.
+    /// Encodes event into a `Reply` so keying material is zeroed on growth and drop.
     fn event(
         &self,
         s: &mut TransportSession,
@@ -382,8 +348,6 @@ impl TransportPort for TransportAdapter {
     }
 }
 
-/// The engine built an `emit` whose pieces and parts disagree, or a head it cannot read: the engine's
-/// own fault, refused before any call (the plugin is not charged).
 fn emit_misuse() -> PortError {
     PortError::Failed {
         code: busbar_plugin_sdk::fail::failed::F_LIMIT,
@@ -394,7 +358,6 @@ fn emit_misuse() -> PortError {
     }
 }
 
-/// Core's own encode hit the record cap: a limit, not the plugin's fault.
 fn too_big() -> PortError {
     PortError::Failed {
         code: F_LIMIT,
@@ -405,9 +368,7 @@ fn too_big() -> PortError {
     }
 }
 
-/// The EV_* code and its one-record argument.
 fn event_arg(ev: &TransportEvent<'_>) -> Result<(u32, Reply), busbar_plugin_sdk::records::Full> {
-    /// Record head, the 8-byte pod and the padding to the next multiple of 8.
     const ROOM: usize = 8 + 8 + 7;
     match *ev {
         TransportEvent::Path { path, flags, addr } => {
@@ -432,7 +393,6 @@ fn event_arg(ev: &TransportEvent<'_>) -> Result<(u32, Reply), busbar_plugin_sdk:
     }
 }
 
-/// The roles `offer` is asked for, from the instance's FB_* facts, in that order.
 fn declared_roles(facts: u64) -> impl Iterator<Item = u32> {
     [(FB_SERVER, ROLE_SERVER), (FB_CLIENT, ROLE_CLIENT)]
         .into_iter()
@@ -440,7 +400,6 @@ fn declared_roles(facts: u64) -> impl Iterator<Item = u32> {
         .map(|(_, role)| role)
 }
 
-/// The cached `offer` answers. A side the instance does not declare stays empty.
 struct Offers {
     server: Offer,
     client: Offer,
@@ -486,8 +445,6 @@ impl Offers {
     }
 }
 
-/// The port's borrowed connection as the kind's view. `head` is carried as handed: CONN_UPGRADED's upgrade
-/// request + H_STATUS(101) + the plane's PAIR*, and (round 27) CONN_DIAL's resolved opening (§8.7).
 fn conn_info<'a>(c: &ConnIn<'a>) -> ConnInfo<'a> {
     ConnInfo {
         role: c.role,
@@ -504,8 +461,7 @@ fn conn_info<'a>(c: &ConnIn<'a>) -> ConnInfo<'a> {
     }
 }
 
-/// A REFUSED or FAILED answer's parts as the port's error: the plugin text scrubbed, then cut (§12.16
-/// `fail_text`), the FAILED-only facts, and the resolved ERROR code.
+/// Translate a `REFUSED` or `FAILED` transport answer into a scrubbed [`PortError`].
 pub fn shown(
     status: Status,
     fail: Option<(u32, &str)>,
@@ -656,7 +612,6 @@ mod tests {
         );
     }
 
-    /// R6b: EV_PATH and EV_KEYING arguments are one record from the §8.8 encoders; EV_RENDEZVOUS one TEXT.
     #[test]
     fn an_event_argument_is_one_record() {
         let one = |ev: TransportEvent<'_>| {

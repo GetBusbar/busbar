@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Hook runtime (Stage-2 Subsystem 2b): executes `KindCode::Hook` plugins at
-//! `POINT_ROUTE` (ordering/scoring/gates), `STAGE_SEND` (pre-send gates & taps),
-//! `STAGE_OUTPUT` (response gates & taps), and `POINT_NOTIFY` (post-exchange taps).
+//! Hook runtime: executes `KindCode::Hook` plugins at `POINT_ROUTE`, `STAGE_SEND`, `STAGE_OUTPUT`, and `POINT_NOTIFY`.
 
 use std::{
     collections::HashMap,
@@ -221,10 +219,7 @@ impl HookRuntime {
         refusals
     }
 
-    /// Opens linked `D_WORD` routing hooks plus every operator-configured `hooks.<name>`.
-    ///
-    /// # Errors
-    /// Returns a [`Refusal`] when a configured hook image is missing, fails secret binding, or refuses to open.
+    /// Opens linked `D_WORD` routing hooks and all configured `hooks.<name>` instances.
     pub fn open(
         images: &[Image],
         settled: &Settled,
@@ -363,10 +358,7 @@ impl HookRuntime {
         pub fn max_output_overlap(&self, attached: &[&str]) -> usize { self.output_gates.iter().filter(|b| is_active(b, attached)).map(|h| h.output_overlap_bytes).max().unwrap_or(0) }
     }
 
-    /// Point 1 (`POINT_ROUTE`): invokes matching `D_WORD` strategy hook and any attached route gates.
-    ///
-    /// # Errors
-    /// Returns [`HookReject`] if a route gate vetoes the request or fails closed.
+    /// Invokes matching `D_WORD` strategy hooks and attached `POINT_ROUTE` gates (fail-closed on veto/error).
     pub async fn rank_route(
         &self,
         (strategy, attached): (Option<&str>, &[&str]),
@@ -524,11 +516,7 @@ impl HookRuntime {
         Ok(())
     }
 
-    /// Point 2 (`POINT_REWRITE`): runs attached `rw` hooks that declare `POINT_REWRITE` over the plane's
-    /// projected content/conversation document and returns the rewritten bytes when any hook rewrote it.
-    ///
-    /// # Errors
-    /// Returns [`HookReject`] if a rewrite gate vetoes the request or fails closed.
+    /// Runs attached `rw` `POINT_REWRITE` hooks over the projected content document, returning rewritten bytes if changed.
     pub async fn rewrite_request(
         &self,
         (attached, group): (&[&str], Option<&str>),
@@ -646,11 +634,7 @@ impl HookRuntime {
         }
     }
 
-    /// Point 2 (`STAGE_SEND`): inline send gates (fail-closed by default, `GRANT_RO` rewrite refusal)
-    /// and fire-and-forget send taps. Returns `true` if `body` was rewritten.
-    ///
-    /// # Errors
-    /// Returns [`HookReject`] if a send gate vetoes the request, attempts an unauthorized rewrite, or fails closed.
+    /// Runs inline `STAGE_SEND` gates (fail-closed; `GRANT_RO` refuses rewrites) and send taps; returns whether `body` changed.
     pub async fn gate_send(
         &self,
         (attached, group): (&[&str], Option<&str>),
@@ -703,10 +687,7 @@ impl HookRuntime {
         Ok(rewritten)
     }
 
-    /// Point 3 (`STAGE_OUTPUT`): screens response chunk/window with optional `PRIOR_TAIL`.
-    ///
-    /// # Errors
-    /// Returns [`HookReject`] if an output gate vetoes the response, attempts an unauthorized rewrite, or fails closed.
+    /// Screens a `STAGE_OUTPUT` response chunk/window with optional `PRIOR_TAIL` (fail-closed).
     pub async fn gate_output(
         &self,
         (attached, group): (&[&str], Option<&str>),
@@ -756,7 +737,7 @@ impl HookRuntime {
         Ok(())
     }
 
-    /// Point 4 (`POINT_NOTIFY`): fire-and-forget post-exchange summary tap.
+    /// Dispatches fire-and-forget `POINT_NOTIFY` post-exchange summary taps.
     pub fn notify_exchange(
         &self,
         (attached, group): (&[&str], Option<&str>),
@@ -998,13 +979,10 @@ mod route_order_tests {
     fn later_route_gate_maps_order_through_original_candidate_indices() {
         let orig = vec![10, 20, 30];
         let mut eligible = orig.clone();
-        // Gate 1 reverses order: [30, 20, 10]
         apply_order(&mut eligible, &orig, &[2, 1, 0]);
         assert_eq!(eligible, vec![30, 20, 10]);
-        // Gate 2 sees original candidate list [10, 20, 30] and prefers index 1 (20) then index 0 (10)
         apply_order(&mut eligible, &orig, &[1, 0]);
         assert_eq!(eligible, vec![20, 10, 30]);
-        // Restrict removes 10, leaving [20, 30]; gate 3 asking for [0, 2] must not restore 10
         eligible.retain(|&m| m != 10);
         apply_order(&mut eligible, &orig, &[0, 2]);
         assert_eq!(eligible, vec![30, 20]);

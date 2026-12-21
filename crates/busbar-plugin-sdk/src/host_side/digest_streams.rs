@@ -1,20 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! rc.2 HOSTDIGEST: the host's side of a plugin's digest streams (`alg::DIGEST_START` .. `alg::DIGEST_ABORT`,
-//! the plugin's `host::HashStream`). Safe Rust only.
+//! Host-side incremental digest streams (`alg::DIGEST_START`..=`alg::DIGEST_ABORT`) over `HostCrypto`.
 //!
-//! A stream is one running digest of core's crypto backend ([`HostCrypto::digest_stream`], the same backend
-//! the one-shot digests use), kept here for the instance whose entry started it: the table is keyed by that
-//! entry's slot, so a handle is looked up only among its own instance's streams and any other instance's
-//! use of it is INVALID. One instance holds at most `digest_stream::MAX_OPEN` streams. A stream's state is
-//! wiped (dropped) when it is finished or aborted, and core wipes every stream a slot still holds when it
-//! releases the slot ([`close_slot`]): a slot is released only after the last entry that can run under it
-//! has returned, so no stream outlives its instance or reaches the next lease of the slot. Handles are never
-//! reused: a stale one is INVALID, never another stream.
-//!
-//! Hashing runs under the stream's own lock, never the table's, so two instances' streams never wait on
-//! each other's bytes.
+//! Streams are scoped to their owning instance slot (capped at `MAX_OPEN` per slot) with monotonic
+//! non-reusable handles, wiped on finish/abort/slot release, and hashed under a per-stream lock.
 
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::collections::HashMap;

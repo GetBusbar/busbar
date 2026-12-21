@@ -1,17 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The audit chain (docs/audit-link-v1.md, rc1's audit book): every sealed unit links one line
-//! (`busbar.audit.link.v1`) whose fingerprint is SHA-256 over its length-framed fields and the one before it; the
-//! notary vouches for a whole page of lines at once with an Ed25519 page stamp over the newest line's fingerprint,
-//! signed off the request path. Custody is rc1's on a memory store: the deployment (Bootstrap) key is minted from
-//! the backend's CSPRNG at boot and lives for the process (the memory store's lifetime); it signs only the
-//! certificate line (`notary_key`) that delegates this boot's fresh notary key, and the notary key signs the live
-//! and final pages. Neither seed leaves the crypto backend: both keys are `busbar_crypto::DelegatedSigner`s,
-//! approved by the linked backend before they sign. Every journal row (a line, the certificate, a stamp) takes the
-//! next journal position (`node_seq`), so a stamp's `key_cert` names its certificate and is read after it. The
-//! admin API reads the chain in rc1's `expose.rs` shapes: `GET /audit/keys`, `/audit/head` and `/audit/range`
-//! (rc1's `audit_page.rs`: the ring, its retention, the cover and the evidence of each page).
+//! Hash-chained audit log (`busbar.audit.link.v1`), delegated Ed25519 page stamping, and `/audit/{keys,head,range}` reads.
+//!
+//! The deployment key signs only the per-boot `notary_key` certificate; the notary key signs live and final page
+//! stamps off the request path. Both are `busbar_crypto::DelegatedSigner`s approved by the backend before signing.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt::Write as _;
@@ -30,37 +23,22 @@ use crate::pipeline::{warn, Node};
 
 use super::body::{self, hex, Preimage, Reader, StampBody, Writer};
 
-/// The link line's recipe.
 pub(super) const LINK_V1: &str = "busbar.audit.link.v1";
-/// The certificate line's record domain, and what a certificate's signature is over.
 const NOTARY_RECORD: &str = "busbar.audit.notary_delegation.record.v1";
 const NOTARY_SIGNED: &str = "busbar.audit.notary_delegation.v1";
-/// What a page stamp's signature is over.
 const STAMP_SIGNED: &str = "busbar.audit.stamp.v1";
-/// The head and key-set reads' envelope (rc1's `DIGEST_RECIPE_V7`, `SIGNATURE_DOMAIN`, `SIGNATURE_ALGORITHM`).
 const DIGEST_V7: &str = "busbar.audit.digest.v7";
 const RECORD_SIGNED: &str = "busbar.audit.record.v1";
 const ED25519: &str = "ed25519";
-/// The most lines and stamps this node keeps; a line past it is cut, and the reads say so.
 const LINES_MAX: usize = 1_024;
-/// rc1's `AUDIT_RING`: the newest lines a range read serves whole; older ones are read [`SCAN_POSITIONS`] at a
-/// time. Also rc1's `COVER_LINES`, the most lines a page's cover walks.
 const RING: u64 = 1024;
-/// rc1's `SCAN_POSITIONS`.
 const SCAN_POSITIONS: u64 = 64;
-/// rc1's cut rule (SEALING-FIX §3.9): a cut moves the base by at least `CUT_BATCH` positions and always leaves the
-/// newest `RETAIN_TAIL`.
 const CUT_BATCH: u64 = 512;
 const RETAIN_TAIL: u64 = 1024;
-/// rc1's `BufferBudget`: the most records, and bytes of them, this node holds uncommitted.
 const HELD_MOST: (usize, usize) = (65_536, 64 * 1024 * 1024);
-/// How often the notary renews this node's writer lease (a third of its time to live).
 const RENEW_EVERY: Duration = Duration::from_millis(super::restart::LEASE_TTL_MS / 3);
-/// rc1's BOOT_FATAL_ERROR.
 const BOOT_FATAL: u16 = 9007;
 
-/// One linked line: its position, its journal position, its fingerprint, its arrival in seconds (the head's `wall`)
-/// and its published text (rc1's record JSON, computed lazily from `body` for unit lines on admin read).
 #[derive(Debug)]
 pub(super) struct Line {
     seq: u64,
@@ -68,7 +46,6 @@ pub(super) struct Line {
     hash: [u8; 32],
     wall: u64,
     text: Option<Arc<str>>,
-    /// Its journal body (empty until linked): what `/verify` and lazy `/audit/range` render its published text from.
     body: Arc<[u8]>,
 }
 
@@ -76,8 +53,6 @@ impl Line {
     impl_one! { fn rendered_text(&self) -> Arc<str> { self.text.as_ref().map_or_else(|| line_from_body(&self.body, self.at).and_then(|l| l.text).unwrap_or_else(|| Arc::from("")), Arc::clone) } }
 }
 
-/// One page stamp: its journal position, the lines it vouches for, its kind, when it was signed, its signature and
-/// its published text. Its signed preimage is rebuilt from these and the notary's fields ([`Notary::preimage`]).
 #[derive(Clone, Debug)]
 struct Stamp {
     at: u64,
@@ -103,13 +78,10 @@ impl Stamp {
 }
 
 impl_one! {
-    /// Typed head metadata paired with a pending journal frame so `confirm()` folds heads without reparsing frames.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum PendingHead { None, Known(super::heads::Head), Raw }
 }
 
-/// The chain: its lines and stamps, its tip, the newest line a stamp vouches for, the journal position counter,
-/// the newest position retention cut (`0`: none), and whether the final page is stamped.
 #[derive(Debug, Default)]
 pub(super) struct Chain {
     lines: VecDeque<Line>,
@@ -117,39 +89,28 @@ pub(super) struct Chain {
     pub(super) seq: u64,
     head: [u8; 32],
     stamped: u64,
-    /// Journal position (`node_seq`) of the newest stamped line; independent of `lines` ring eviction.
+    // Journal position (`node_seq`) of newest stamped line; independent of `lines` ring eviction.
     stamped_at: u64,
     rows: u64,
     base: u64,
     sealed: bool,
-    /// The journal frames linked and stamped but not yet committed, in journal order (rc1's staged runs).
     pub(super) pending: VecDeque<(Class, u64, Arc<[u8]>)>,
-    /// Typed head metadata aligned 1:1 with `pending` (`Raw` for externally staged Transaction frames).
+    // Aligned 1:1 with `pending` so `confirm()` folds audit heads without reparsing frames.
     pending_heads: VecDeque<PendingHead>,
-    /// What `pending` weighs on the medium, kept as it goes.
     pending_bytes: usize,
-    /// The pending positions committed with the next one: a staged run is never split.
+    // Pending positions committed together with their successor so staged runs are never split.
     joined: BTreeSet<u64>,
-    /// The most frames, and bytes of them, one commit carries ([`Journal::limits`]; zero without a journal).
     limits: (usize, usize),
-    /// Whether the node's journal keeps the lines and stamps: the rings then hold only the newest [`RING`], the rest are
-    /// read from the journal.
     durable: bool,
-    /// Whether the journal is refusing lines for a full pending queue (one warning an episode).
     dropping: bool,
-    /// Every stamp's journal position and the lines it vouches for (`at`, `from`, `to`), held or not, in order.
     spans: VecDeque<(u64, u64, u64)>,
-    /// The journal position a cut deleted through (`0`: none).
     journal_base: u64,
-    /// The retained audit heads' current tip (`busbar.audit.heads.v1`), once the bind read it.
     heads: Option<super::heads::Current>,
-    /// Reused per-unit framing buffers (`link_unit` writes and hashes in one pass, no per-unit `Vec` allocs).
     scratch: Writer,
     frame: Writer,
     text_buf: String,
 }
 
-/// The certificate line, kept outside the chain's retention: every stamp it certifies names it.
 #[derive(Debug)]
 pub(super) struct Cert {
     at: u64,
@@ -159,15 +120,12 @@ pub(super) struct Cert {
     text: Arc<str>,
 }
 
-/// This boot's keys: the deployment (Bootstrap) key, the notary key it certified, the certificate, the stamp
-/// cadence (`audit.seal_every`, ms) and this host's identity (rc1's `host_identity`).
 pub(super) struct Notary {
     deployment: LocalSigner,
     notary: DelegatedSigner,
     cert: Cert,
     every_ms: u64,
     host: String,
-    /// This node's registration on its host, when it has a store.
     registry: Option<super::restart::Registry>,
 }
 
@@ -183,8 +141,6 @@ impl std::fmt::Debug for Notary {
 }
 
 impl Notary {
-    /// `stamp` of node `node` as rc1 journals, signs and publishes it: the notary's key, its certificate's journal
-    /// position, this host, the cadence and the crypto backend.
     fn stamp_body(&self, node: u64, stamp: &Stamp) -> StampBody {
         StampBody {
             node,
@@ -207,13 +163,10 @@ impl Notary {
     }
 
     impl_one! {
-        /// What `stamp` of node `node` is signed over (docs/audit-link-v1.md, "Page stamp"; rc1's `Stamp::preimage`).
         fn preimage(&self, node: u64, stamp: &Stamp) -> Vec<u8> { self.stamp_body(node, stamp).preimage() }
     }
 }
 
-/// rc1's `host_identity`: `HOSTNAME`, `COMPUTERNAME`, the kernel's or `/etc/hostname`'s name (macOS: `hostname`);
-/// may be empty.
 fn host_identity() -> String {
     let clean = |s: String| {
         let s = s.trim().to_owned();
@@ -239,20 +192,14 @@ fn host_identity() -> String {
 }
 
 impl_one! {
-    /// A 32-byte link as published: 64 lower-case hex digits, the empty text for 32 zero bytes.
     fn link_text(link: &[u8; 32]) -> String { if *link == [0; 32] { String::new() } else { hex(link) } }
 }
 
 impl_one! {
-    /// A byte length as the u64 a frame states.
     fn length(bytes: &[u8]) -> [u8; 8] { u64::try_from(bytes.len()).unwrap_or(u64::MAX).to_be_bytes() }
-    /// Whether a journaled link or certificate body at journal position `at` recomputes to the fingerprint it states.
     pub(super) fn recomputes(body: &[u8], at: u64) -> bool { line_from_body(body, at).is_some() }
 }
 
-/// A signature preimage: the domain, a NUL, then each field framed by its big-endian u64 length.
-/// What the certificate is signed over: node, seq, prev_hash, key_id, sig_alg, public_key (rc1's
-/// `NotaryKeyCertificate::preimage`).
 pub(super) fn cert_preimage(
     node: u64,
     seq: u64,
@@ -270,10 +217,7 @@ pub(super) fn cert_preimage(
     p.0
 }
 
-/// A line being framed: its fingerprint, field by field (each framed by its big-endian u64 length), and optionally
-/// its published JSON (rc1's record JSON: every field as a JSON string, numbers as canonical decimal text, each
-/// group's elements under its array after its count). Hot-path linking passes `with_json = false` to skip JSON
-/// formatting; admin reads and `/verify` pass `true`.
+// Hot-path linking sets `with_json = false` to skip JSON formatting; admin reads and `/verify` pass `true`.
 struct Framer {
     hash: busbar_crypto::Sha256,
     json: Option<String>,
@@ -298,8 +242,6 @@ impl Framer {
         fn number(&mut self, name: &str, value: u64) { self.frame(&value.to_be_bytes()); if let Some(json) = &mut self.json { if json.len() > 1 { json.push(','); } let _ = write!(json, r#"{}:"{value}""#, quote(name)); } }
     }
 
-    /// The link (positions 76 to 78), absorbed last, then the seal members rc1 prints after the fields: the line's
-    /// fingerprint, no signature and no key (a link line is vouched for by its page), and its recipe.
     fn link(mut self, linked_ms: u64, seq: u64, prev: &[u8; 32], wall: u64) -> Line {
         self.number("linked_ms", linked_ms);
         self.number("seq", seq);
@@ -326,7 +268,6 @@ impl Framer {
 }
 
 impl Chain {
-    /// The held line at `seq` as an [`crate::export::AuditEvent`] (`prev_hash`: its held predecessor's, else zero).
     pub(super) fn event(&self, seq: u64, node: [u8; 16]) -> Option<crate::export::AuditEvent> {
         let (line, prev) = (
             self.line(seq)?,
@@ -342,15 +283,12 @@ impl Chain {
     }
 
     impl_one! {
-        /// The next journal position.
         fn row(&mut self) -> u64 { self.rows += 1; self.rows }
-        /// The first held stamp whose `to` is at or after `seq` (stamps are contiguous, in order).
         fn stamp_at(&self, seq: u64) -> usize { self.spans.partition_point(|(_, _, to)| *to < seq) }
     }
 
     impl_one! { fn retained(&self) -> usize { if self.durable { RING as usize } else { LINES_MAX } } }
 
-    /// Appends `line` as the tip; the oldest line past the retention is cut.
     pub(super) fn push(&mut self, line: Line) {
         self.seq = line.seq;
         self.head = line.hash;
@@ -366,13 +304,10 @@ impl Chain {
     }
 
     impl_one! {
-        /// The held line at position `seq`.
         fn line(&self, seq: u64) -> Option<&Line> { let first = self.lines.front()?.seq; let at = usize::try_from(seq.checked_sub(first)?).ok()?; self.lines.get(at) }
     }
 
-    /// Links the line of the sealed unit `sealed` of node `node`, at `linked_ms`: encodes the journaled content
-    /// (`audit.link_line.v1`) and frames the fingerprint in one pass with reused buffers, matching `publish` byte
-    /// for byte. The frame waits in [`Chain::pending`] for the group commit. `None`: the journal refused it (full).
+    // Encodes `audit.link_line.v1` and hashes the fingerprint in one pass with reused buffers, matching `publish`.
     pub(super) fn link_unit(
         &mut self,
         sealed: &Sealed,
@@ -522,17 +457,12 @@ impl Chain {
     }
 
     impl_one! {
-        /// Queues one Transaction frame (rc1 journals every audit row as one, at its date's seconds), taking the next journal position, bounded by [`HELD_MOST`] so an extended store outage cannot OOM the process.
+        // Bounded by `HELD_MOST` so a prolonged store outage cannot OOM the process.
         fn journal(&mut self, body: Arc<[u8]>, at_ms: u64, head: PendingHead) -> u64 { let add = body.len() + HEADER; while !self.durable && !self.pending.is_empty() && self.full(1, add) { self.unqueue(); } if self.durable && self.full(1, add) { crate::metrics::count("busbar_audit_pending_dropped_total", &[], 1); if !std::mem::replace(&mut self.dropping, true) { warn("audit: the uncommitted journal is full; audit lines are dropped until it commits"); } return 0; } self.dropping = false; self.pending_bytes += add; self.pending.push_back((Class::Transaction, at_ms / 1000, body)); self.pending_heads.push_back(head); self.row() }
-        /// Whether `frames` more pending frames weighing `bytes` would be over [`HELD_MOST`].
         fn full(&self, frames: usize, bytes: usize) -> bool { self.pending.len() + frames > HELD_MOST.0 || self.pending_bytes.saturating_add(bytes) > HELD_MOST.1 }
-        /// Drops the oldest pending frame (committed, or shed).
         fn unqueue(&mut self) { if let Some((_, _, body)) = self.pending.pop_front() { self.pending_bytes = self.pending_bytes.saturating_sub(body.len() + HEADER); self.pending_heads.pop_front(); } }
-        /// Queues `run` (class, wall seconds, body) in order, to be committed whole (rc1's `stage`): the journal position of its last frame. `None`: refused, nothing queued.
         pub(super) fn stage(&mut self, run: Vec<(Class, u64, Vec<u8>)>) -> Option<u64> { let (frames, bytes) = (run.len(), bytes_of(&run)); if frames == 0 || self.sealed || frames > self.limits.0 || bytes > self.limits.1 || self.full(frames, bytes) { return None; } let last = self.rows + u64::try_from(frames).ok()?; self.joined.extend(self.rows + 1..last); self.rows = last; self.pending_bytes += bytes; for (c, w, b) in run { self.pending.push_back((c, w, Arc::from(b))); self.pending_heads.push_back(if c == Class::Transaction { PendingHead::Raw } else { PendingHead::None }); } Some(last) }
-        /// The number of pending frames the next commit carries (rc1's `take_group`): whole runs, within the store's limits.
         fn group_len(&self) -> usize { let (mut bytes, mut whole) = (0, 0); let first = self.rows.saturating_sub(self.pending.len() as u64) + 1; for ((n, (_, _, body)), at) in self.pending.iter().enumerate().zip(first..) { bytes += body.len() + HEADER; if n > 0 && (n >= self.limits.0 || bytes > self.limits.1) { break; }; if !self.joined.contains(&at) { whole = n + 1; } } whole }
-        /// Fills `run` with the next commit's frames and folds their audit heads without reparsing typed frames.
         fn group_with_heads(&self, node: u64, run: &mut Vec<(Class, u64, Arc<[u8]>)>) -> (Vec<crate::journal::Row>, Option<super::heads::Current>) { let whole = self.group_len(); run.clear(); run.reserve(whole); let mut fold = super::heads::Fold::new(self.heads.as_ref()); for (i, entry) in self.pending.iter().take(whole).enumerate() { match self.pending_heads.get(i).copied().unwrap_or(PendingHead::Raw) { PendingHead::None => {} PendingHead::Known(head) => fold.record_head(node, head), PendingHead::Raw => { if entry.0 == Class::Transaction { if let Some((_, head)) = super::heads::head_of(&entry.2).filter(|(of, _)| *of == node) { fold.record(head); } } } } run.push(entry.clone()); } fold.finish(node, self.heads.as_ref()).map_or((Vec::new(), None), |(rows, next)| (rows, Some(next))) }
     }
 
@@ -545,8 +475,6 @@ impl Chain {
             .collect()
     }
 
-    /// Links the certificate line by which `deployment` delegates `notary` on node `node`, at `linked_ms` (rc1's
-    /// `notary_key` line: a chain position and a journal position).
     pub(super) fn link_cert(
         &mut self,
         deployment: &LocalSigner,
@@ -577,7 +505,6 @@ impl Chain {
             signed_by,
             &signature,
         );
-        // rc1's `notary_key_body`: the certificate row, journaled at its chain and journal positions.
         let mut w = Writer::default();
         w.text(body::CERT_TAG)
             .text(LINK_V1)
@@ -622,7 +549,6 @@ impl Chain {
     }
 }
 
-/// What `frames` weigh on the medium.
 fn bytes_of<'a, B: AsRef<[u8]> + 'a>(
     frames: impl IntoIterator<Item = &'a (Class, u64, B)>,
 ) -> usize {
@@ -632,8 +558,6 @@ fn bytes_of<'a, B: AsRef<[u8]> + 'a>(
         .sum()
 }
 
-/// One range page's plan: the pinned snapshot and journal end, where the walk is, the retention cut and the ring, and
-/// the records read so far (`journal`: the page is scanned from the journal after the lock).
 #[derive(Debug, Default)]
 struct Plan {
     to: u64,
@@ -653,7 +577,6 @@ struct Plan {
     gaps: Vec<(u64, u64)>,
 }
 
-/// One range read's copy of the chain, taken under the ledger's lock and formatted outside it.
 struct Page {
     plan: Plan,
     cover: Vec<Arc<str>>,
@@ -668,15 +591,7 @@ impl_one! {
 }
 
 impl Ledger {
-    /// Binds this boot's audit keys and starts the notary (rc1's `keyset::bind_split`, then its notary). The
-    /// deployment key is the one the node's store keeps ([`super::keyset::deployment`]; minted for this process
-    /// when the node has no store); a fresh notary key is certified under it on the chain. Both are approved by the
-    /// backend; any failure refuses boot. The notary then stamps the newest lines every `every_ms` (rc1's
-    /// `audit.seal_every`) off the request path until the node stops. `at_rest_key`: `auth.signing_key` bytes
-    /// used to seal and open the deployment keyset row at rest.
-    ///
-    /// # Errors
-    /// Returns a [`Refusal`] when keyset binding, backend approval, or notary startup fails.
+    /// Binds deployment/notary keys and starts the background notary and money tasks.
     pub fn notarize(
         node: &Arc<Node>,
         every_ms: u64,
@@ -696,7 +611,7 @@ impl Ledger {
         *lock(&node.ledger().drained) = Some(finished);
         let node = Arc::clone(node);
         let running = carriers::background("busbar-notary", move || {
-            // rc1: money is decoupled from audit: its own task commits it, and a slow audit flush never stalls it.
+            // Money runs on its own task so slow audit flushes never stall billing commits.
             let money = money_task(Arc::clone(&node), every_ms, opened, drained.clone());
             let task = async move {
                 let bind = bind(&node, every_ms, at_rest_key.as_deref()).await;
@@ -727,7 +642,7 @@ impl Ledger {
                         ledger.registry_step(false).await;
                     }
                 }
-                // RH8 + P2-H7: drain ALL queued plane audit rows while progress continues; fail shutdown if evidence remains.
+                // Drain all queued plane audit rows while progress continues; fail shutdown if evidence remains.
                 let mut last_progress = std::time::Instant::now();
                 let max_deadline = last_progress + Duration::from_secs(60);
                 while !node.ledger().plane_rows_drained()
@@ -789,11 +704,8 @@ impl Ledger {
     }
 
     impl_one! {
-        /// Stamps the lines linked since the last stamp as one `live` page. Off the request path: the notary's thread
-        /// and the admin reads call it.
         pub(super) fn stamp(&self) { let _ = self.seal_page("live"); }
-        /// The final page (rc1's notary at shutdown): every line linked since the last stamp, as one `final` page,
-        /// after which the notary key signs nothing. Called once, after the data plane drained.
+        // Signs the one-shot `final` page after data-plane drain; no further stamps are signed after it.
         fn stamp_final(&self) -> bool { self.seal_page("final") }
     }
 
@@ -801,8 +713,6 @@ impl Ledger {
         fn notary_idle(&self) -> bool { if self.intake_len.load(Ordering::Acquire) != 0 || self.intake_draining.load(Ordering::Acquire) || self.plane_audit.2.load(Ordering::Acquire) != 0 { return false; } let chain = &self.state().chain; (chain.sealed || chain.seq <= chain.stamped) && chain.pending.is_empty() }
     }
 
-    /// Commits the frames linked and stamped up to now to the node's journal ([`Ledger::confirm`]). A commit that fails
-    /// is logged and its frames kept, ahead of any newer, for the next. Without a journal the frames are dropped.
     async fn flush(&self) -> bool {
         if self.wal.get().is_none() {
             let chain = &mut self.state().chain;
@@ -828,9 +738,7 @@ impl Ledger {
         true
     }
 
-    /// Returns once the journal holds position `at` (rc1's `confirm`): the pending frames are committed in order, a
-    /// group a commit (rc1's group commit), by one driver at a time. A frame leaves [`Chain::pending`] only once its
-    /// commit answered, so a caller dropped at its deadline loses none. `Err`: the first failure, its frames kept.
+    // Group-commits pending frames through `at` under a single driver; frames stay queued until commit answers so caller timeouts lose none.
     pub(super) async fn confirm(&self, at: u64) -> Result<(), String> {
         let journal = self.wal.get().ok_or("this node keeps no journal")?;
         if journal.sequence() >= at {
@@ -868,9 +776,7 @@ impl Ledger {
         Ok(())
     }
 
-    /// On an Ephemeral store, cuts the journal below the newest stamped line, leaving the newest [`RETAIN_TAIL`]
-    /// positions (rc1's notary cut): the base takes the audit tail there, and the lines below it are named cut.
-    /// Returns `true` when nothing remains to cut or delete.
+    // On Ephemeral stores, trims journal positions below the newest stamped line while keeping `RETAIN_TAIL`.
     async fn cut(&self) -> bool {
         let Some(journal) = self.wal.get().filter(|journal| journal.ephemeral()) else {
             return true;
@@ -945,7 +851,6 @@ impl Ledger {
         }
     }
 
-    /// Seals this host's dead predecessors (rc1's predecessor sealer), each finding logged.
     async fn seal_predecessors(&self) {
         let Some(registry) = self
             .notary
@@ -959,7 +864,6 @@ impl Ledger {
         }
     }
 
-    /// Renews this node's writer lease or writes its clean-stop row (`stop == true`).
     async fn registry_step(&self, stop: bool) {
         if let Some(reg) = self.notary.get().and_then(|keys| keys.registry.as_ref()) {
             let res = if stop {
@@ -973,9 +877,7 @@ impl Ledger {
         }
     }
 
-    /// rc1's readers' read of the store: the day's metering and the current budget windows of every other node, and the
-    /// frozen shared base, replacing what the last read found. Also refreshes shared rate-card history (RM15) and
-    /// retains unexpired local budget windows across config removals/reactivations (RH14).
+    // Refreshes sibling nodes' metering/budget totals, shared rate-card history, and unexpired local budget windows.
     async fn cold_read(&self, store: &crate::store::CoreStore) -> Result<(), String> {
         let now = now_ms() / 1000;
         let windows = self.budget_windows(now);
@@ -1011,8 +913,6 @@ impl Ledger {
         Ok(())
     }
 
-    /// One money tick (rc1's money flusher): the cells sealed since the last are handed to the writer, which marks the
-    /// latch with how long they are unsaved; a committed batch clears it.
     pub(super) async fn money_tick(
         &self,
         writer: &mut super::money::Writer<'_>,
@@ -1111,8 +1011,6 @@ impl Ledger {
         pub fn drain_journal(&self) -> Result<(), String> { self.flush_intake(); self.finishing.store(true, Ordering::Release); let finished = lock(&self.drained).take(); let mut first_err: Option<String> = None; let deadline = std::time::Instant::now() + Duration::from_secs(65); if let Some(finished) = finished { for _ in 0..2 { let left = deadline.saturating_duration_since(std::time::Instant::now()); match finished.recv_timeout(left) { Ok(Ok(())) => {} Ok(Err(why)) => { first_err.get_or_insert(why); } Err(_) => { let msg = "the audit notary or the money writer did not finish within shutdown deadline".to_owned(); warn(&msg); first_err.get_or_insert(msg); break; } } } } let jres = self.journal.drain_pending(deadline); if let Err(why) = jres { first_err.get_or_insert(why); } match first_err { Some(err) => Err(err), None if !self.plane_rows_drained() => Err("plane audit rows remained unpersisted at shutdown".to_owned()), None => Ok(()) } }
     }
 
-    /// Signs one page of `kind` over the lines linked since the last stamp; nothing when none are new, the final
-    /// page is stamped, or no key is bound. A signature the backend refuses is logged and no page is written.
     fn seal_page(&self, kind: &'static str) -> bool {
         self.flush_intake();
         let Some(keys) = self.notary.get() else {
@@ -1154,7 +1052,6 @@ impl Ledger {
         let journaled = body.encode();
         let mut state = self.state();
         let chain = &mut state.chain;
-        // rc1 journals the stamp (`audit.stamp.v1`) at its signing date's seconds; it takes the next position.
         let at = chain.journal(Arc::from(journaled), stamp.stamped_ms, PendingHead::None);
         if at == 0 {
             return false;
@@ -1175,12 +1072,12 @@ impl Ledger {
     }
 
     impl_one! {
-        /// `GET /audit/keys` (rc1's `expose::keys_body`): paginated deployment verifying keys.
+        /// Paginated `GET /audit/keys` response for deployment verifying keys.
         pub fn audit_keys_page(&self, limit: usize, after: Option<&str>) -> String { let mut all: Vec<(String, String)> = self.notary.get().map(|keys| { let p = keys.deployment.public_key(); (p.key_id.to_string(), format!(r#"{{"key_id":{},"algorithm":"{ED25519}","public_key":"{}"}}"#, quote(&p.key_id), hex(&p.bytes))) }).into_iter().collect(); all.sort_by(|a, b| a.0.cmp(&b.0)); let mut page: Vec<_> = all.into_iter().filter(|(id, _)| after.is_none_or(|a| id.as_str() > a)).take(limit.saturating_add(1)).collect(); let more = page.len() > limit; if more { page.truncate(limit); } let next = page.last().filter(|_| more).map(|(id, _)| format!(r#""k1.audit-keys..{}""#, hex(id.as_bytes()))); let items: Vec<&str> = page.iter().map(|(_, j)| j.as_str()).collect(); format!(r#"{{"recipe":"{DIGEST_V7}","signature_domain":"{RECORD_SIGNED}","algorithm":"{ED25519}","items":[{}],"next_cursor":{}}}"#, items.join(","), next.as_deref().unwrap_or("null")) }
         pub fn audit_keys(&self) -> String { self.audit_keys_page(200, None) }
     }
 
-    /// `GET /audit/head` (rc1's `expose::head_body`): the chain's tip and the next position.
+    /// Renders `GET /audit/head`: the chain tip and next sequence position.
     pub fn audit_head(&self) -> String {
         self.stamp();
         let tip = {
@@ -1207,11 +1104,7 @@ impl Ledger {
         out
     }
 
-    /// `GET /audit/range?from=&to=[&cursor=]` (rc1's `audit_page.rs`): the lines `from..=to` up to the snapshot the
-    /// first page pins; those in the ring served whole, older ones [`SCAN_POSITIONS`] a page; a cut below the
-    /// retained base, and every position the walk did not find, named in `gaps`; each page's stamps (overlapping it,
-    /// and the covering stamp of its last line as `anchor`), the lines up to that stamp as `cover` (at most
-    /// [`RING`]) and the certificate each stamp names. `Err`: the query is refused (rc1's reason, its message).
+    /// Serves `GET /audit/range?from=&to=[&cursor=]` with gaps, covering stamps, anchor, cover lines, and certificates.
     pub async fn audit_range(&self, query: &str) -> Result<String, (&'static str, &'static str)> {
         const BAD: (&str, &str) = ("invalid_query_value", "invalid `from` or `to`");
         const CURSOR: (&str, &str) = ("malformed_cursor", "invalid pagination cursor");
@@ -1244,8 +1137,6 @@ impl Ledger {
         Ok(self.range_json(from, to, &page))
     }
 
-    /// The page's stamps no longer held, read back from the journal at their positions (rc1's `Evidence`), and its
-    /// anchor among them. A stamp that does not read makes the page incomplete.
     async fn evidence(&self, page: &mut Page) {
         let missing = std::mem::take(&mut page.missing);
         if let (Some(journal), false) = (self.wal.get(), missing.is_empty()) {
@@ -1287,9 +1178,6 @@ impl Ledger {
             .cloned();
     }
 
-    /// One range page's plan (rc1's `prepare_audit_page`), taken under the lock: the snapshot, where the walk
-    /// starts, the retention cut, and whether the page is read from the ring or scanned from the journal. `None`:
-    /// the cursor is not this read's.
     fn plan(&self, from: u64, to: u64, cursor: Option<&str>) -> Option<Plan> {
         let state = self.state();
         let chain = &state.chain;
@@ -1334,7 +1222,6 @@ impl Ledger {
                 }
             }
         };
-        // rc1's `retention`: the positions cut below the retained base are named, and the walk starts above it.
         if chain.base > 0 {
             let lost_end = chain.base.min(to);
             if plan.next_audit <= lost_end {
@@ -1378,9 +1265,6 @@ impl Ledger {
         Some(plan)
     }
 
-    /// rc1's journal scan: the lines journaled at the next [`SCAN_POSITIONS`] positions whose chain position lies in
-    /// the walk, each read back from its body (a position that does not read, or a line that does not recompute,
-    /// makes the page incomplete).
     async fn scan(&self, plan: &mut Plan) {
         let Some(journal) = self.wal.get() else {
             return;
@@ -1419,9 +1303,6 @@ impl Ledger {
             .map_or(plan.next_audit.saturating_sub(1), |(seq, _)| *seq);
     }
 
-    /// The page from its plan and records (rc1's `finish`), taken under the lock: a position the walk did not find
-    /// is a gap, and the page's evidence is every stamp overlapping its lines, the covering stamp of its last line as
-    /// its anchor, and the lines from there to that stamp as its cover.
     fn page(&self, mut plan: Plan) -> Option<Page> {
         let state = self.state();
         let chain = &state.chain;
@@ -1478,7 +1359,6 @@ impl Ledger {
         })
     }
 
-    /// A range page as rc1's range read prints it, member for member.
     fn range_json(&self, from: u64, to: u64, page: &Page) -> String {
         let p = &page.plan;
         let keys = self.notary.get();
@@ -1551,15 +1431,9 @@ impl Ledger {
         out
     }
 
-    /// The chain half of `GET /verify`, as a third party checks the three reads: each held line, re-framed from its
-    /// published text by the field table, re-hashes to its fingerprint and links to the one before it; the
-    /// certificate verifies under the deployment key; each stamp, its preimage rebuilt from its fields, verifies
-    /// under the notary key, names its last line's fingerprint and follows the one before it without a gap. A cut
-    /// below the retained base and a tail no stamp vouches for are reported. One finding per fault.
+    // Verifies held lines, delegation certificate, and page stamps for `GET /verify` without holding the lock across walks.
     pub(super) fn verify_chain(&self, findings: &mut Vec<String>) {
         self.stamp();
-        // Each line and stamp is copied out under the lock one at a time and judged outside it: a verification never
-        // holds the request path's lock across the walk.
         let (first, last, base, stamped, count) = {
             let c = &self.state().chain;
             (
@@ -1646,13 +1520,10 @@ impl Ledger {
     }
 }
 
-/// The published texts, comma-joined (a JSON array's body).
 fn join<'a>(items: impl Iterator<Item = &'a str>) -> String {
     items.collect::<Vec<_>>().join(",")
 }
 
-/// How a unit ended, in rc1's frozen spellings: its outcome, the step that ended it (rc1's `step_tag`) and its
-/// finish class.
 fn ended(end: End) -> (&'static str, Option<&'static str>, &'static str) {
     match end {
         End::Completed => ("Completed", None, "Complete"),
@@ -1678,8 +1549,7 @@ fn ended(end: End) -> (&'static str, Option<&'static str>, &'static str) {
     }
 }
 
-/// A unit's line content as rc1 journals it after the line's fixed header (`journal_body` from the subject on, the
-/// unit facts and the delivery tail). Kept in tests as the golden reference for one-pass [`Chain::link_unit`].
+// Golden reference encoder for one-pass `Chain::link_unit` tests.
 #[cfg(test)]
 fn unit_content(sealed: &Sealed, node: u64) -> Vec<u8> {
     let unit = &sealed.unit;
@@ -1751,7 +1621,6 @@ fn unit_content(sealed: &Sealed, node: u64) -> Vec<u8> {
     w.finish()
 }
 
-/// rc1's `QuantitySourceTag` of a journaled source.
 fn source_tag(r: &mut Reader<'_>) -> Option<String> {
     Some(match r.num()? {
         0 => "Count".to_owned(),
@@ -1771,8 +1640,6 @@ fn source_tag(r: &mut Reader<'_>) -> Option<String> {
     })
 }
 
-/// A count group: its count framed and published, then each element's members in turn (`one` reads one element's
-/// members into the framer's hash and the element's JSON).
 fn group(
     f: &mut Framer,
     r: &mut Reader<'_>,
@@ -1804,9 +1671,6 @@ impl_one! {
     fn member_num_end(f: &mut Framer, name: &str, value: u64) { f.frame(&value.to_be_bytes()); if let Some(json) = &mut f.json { let _ = write!(json, r#",{}:"{value}"}}"#, quote(name)); } }
 }
 
-/// A link line's content (rc1's journal body from the subject on) published as the line rc1's range read prints:
-/// every field of docs/audit-link-v1.md framed into the fingerprint in position order, and the line's arrival
-/// seconds. `None`: the content does not decode whole.
 fn publish(content: &[u8], with_json: bool) -> Option<(Framer, u64)> {
     let mut r = Reader::new(content);
     let mut f = Framer::new(with_json);
@@ -1892,9 +1756,6 @@ fn publish(content: &[u8], with_json: bool) -> Option<(Framer, u64)> {
     r.done().then_some((f, wall))
 }
 
-/// The tails after `attempts_total` (rc1's `write_unit_facts`): a body that goes on frames its records tail first,
-/// published only when it keeps a user or a label; then the delivery, minted-via and delegate tails, each published
-/// when present.
 fn tails(f: &mut Framer, r: &mut Reader<'_>) -> Option<()> {
     if r.done() {
         return Some(());
@@ -1955,8 +1816,6 @@ fn tails(f: &mut Framer, r: &mut Reader<'_>) -> Option<()> {
     Some(())
 }
 
-/// The certificate line as published (rc1's `expose::notary_key_json`) and its fingerprint (rc1's
-/// `recompute_fingerprint`), at journal position `at`.
 fn cert_published(
     at: u64,
     node: u64,
@@ -2003,9 +1862,6 @@ fn cert_published(
     (hash, text)
 }
 
-/// The chain line a journaled audit body keeps, read at journal position `at`: a unit's line (re-published from its
-/// content, its fingerprint required to be the one the body states) or a certificate line; `None` for any other
-/// body (a stamp, a break) or one that does not decode or recompute.
 fn line_from_body(body: &[u8], at: u64) -> Option<Line> {
     let mut r = Reader::new(body);
     let tag = r.text()?;
@@ -2050,9 +1906,6 @@ fn line_from_body(body: &[u8], at: u64) -> Option<Line> {
     (line.hash == hash).then_some(line)
 }
 
-/// Whether held line `line` is what the chain published at position `seq` after line `prev`: its published text is,
-/// byte for byte, the text its journaled content renders (rc1's verifier recomputes the published fields) with the
-/// fingerprint it states, at its own position, linked to the line before it.
 fn reverify(line: &Line, seq: u64, prev: Option<(u64, [u8; 32])>) -> Result<(), String> {
     let rendered = line_from_body(&line.body, line.at)
         .filter(|rendered| {
@@ -2081,10 +1934,7 @@ fn reverify(line: &Line, seq: u64, prev: Option<(u64, [u8; 32])>) -> Result<(), 
     }
 }
 
-/// THE MONEY TASK (rc1's money flusher, its own task beside the notary): before the node serves, every node's
-/// committed money is read (rc1's hydrate) and this node's watermark taken (the fresh-node take), answered on `opened`;
-/// then each tick commits the money sealed since the last. After the drain it commits what the drain sealed (a held
-/// batch first, a bounded number of ticks) and answers `drained`. A node with no store keeps no money.
+// Hydrates committed money, claims this node's watermark, flushes ticks, and drains remaining money at shutdown.
 async fn money_task(
     node: Arc<Node>,
     every_ms: u64,
@@ -2158,7 +2008,7 @@ async fn money_task(
                 ));
             }
         }
-        // rc1's hourly retention sweep of the frozen shared usage windows past the horizon.
+        // Hourly retention sweep of legacy shared usage windows past the horizon.
         if swept.is_none_or(|at| at.elapsed() >= Duration::from_secs(3600)) {
             swept = Some(std::time::Instant::now());
             if let Err(why) = super::money::prune_shared(&store, now_ms() / 1000).await {
@@ -2225,8 +2075,6 @@ async fn money_task(
     let _ = drained.send(money_res);
 }
 
-/// Binds `node`'s audit keys (rc1's `bind_split`): the deployment key its store keeps, a fresh notary key, both
-/// approved, the certificate linked, the keys set once.
 async fn bind(node: &Node, every_ms: u64, at_rest_key: Option<&[u8]>) -> Result<(), Refusal> {
     let refuse = |why: String| Refusal::new(BOOT_FATAL, format!("the audit notary: {why}"));
     let deployment = match node.store() {
@@ -2239,9 +2087,8 @@ async fn bind(node: &Node, every_ms: u64, at_rest_key: Option<&[u8]>) -> Result<
     approve_signer(&notary).map_err(|e| refuse(e.to_string()))?;
     let ledger = node.ledger();
     let (host, mut registry) = (host_identity(), None);
-    // rc1's Bootstrap verdict: the node's journal names this keyset, or the bind is refused (KeysetMissing).
     if let Some(store) = node.store() {
-        // The node registers on its host first: a stable identity a live incarnation holds refuses the boot.
+        // Register on host first so a forked stable identity held by a live incarnation refuses boot.
         registry = Some(
             super::restart::Registry::register(store, ledger.node, &host, node.node_id())
                 .await

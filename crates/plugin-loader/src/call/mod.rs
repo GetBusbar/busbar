@@ -1,27 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The one place a table entry is invoked (DESIGN-interface-revision C.3, G.1 item 7).
+//! Single plugin table invocation choke point across all five boundary shims:
+//! [`plain`], [`opens`], [`on`], [`ends`], and [`chain`].
 //!
-//! Every method of every kind crosses through one of the five functions here, one per shim of the
-//! boundary crate: [`plain`], [`opens`], [`on`], [`ends`], [`chain`] (and the fixed-storage twin of the
-//! hot session call). Each does the same five things, in this order, and nothing else does any of them:
-//!
-//! 1. refuse a quarantined instance without a call;
-//! 2. enter the entry guard (owner for log attribution, the watchdog word, the arena reset) on the
-//!    caller's answer block;
-//! 3. show the recorder what is about to cross;
-//! 4. invoke the table entry by its index;
-//! 5. validate the terminal answer with the one validator of the answer envelope, charging the instance
-//!    for a break. The `_as` twins with [`Envelope::Deferred`] judge the status here and leave an OK
-//!    answer's per-record check to the plane adapter's one walk, which charges a break the same way
-//!    (PERF-ANSWER-ONE-WALK).
-//!
-//! The call record itself is never built here: every face builds it with the sdk's packer of its method
-//! (`<kind>::pack::<method>`, the one host-side call encoder; one alphabet, one codec) and hands it to one of
-//! the five. `kinds` holds the seven typed faces (one function per method); `record` is the recorder;
-//! `layout` is the crossing witness's method table; `ffi` is the bolt onto the boundary crate and the
-//! host half.
+//! Every crossing checks quarantine/probe gating, enters the watchdog/arena guard, notifies the
+//! crossing recorder, invokes the table entry, and validates the answer envelope.
 
 pub mod ffi;
 pub mod kinds;
@@ -39,8 +23,7 @@ use busbar_plugin_sdk::types::{Bytes, Pair, Status};
 
 pub use ffi::{Call, Kind, Live, LiveSession};
 
-/// The operation's one clock reading, in monotonic nanoseconds, handed to the plugin in `Call::mono_ns`.
-/// `NONE` (0) says no reading was handed in; the plugin then has none for this call.
+/// Monotonic nanosecond clock reading passed in `Call::mono_ns` (`NONE` = 0 means omitted).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Mono(pub u64);
 
@@ -48,8 +31,7 @@ impl Mono {
     pub const NONE: Mono = Mono(0);
 }
 
-/// One live instance of kind `K` as the adapters hold it: the host's instance record (slot, limits,
-/// declared methods and facts, scrub set) and the boundary crate's live instance behind it.
+/// Live plugin instance bound to a specific [`Kind`].
 pub struct Bound<K: Kind> {
     live: Arc<Live<K>>,
     inst: Arc<Instance>,
@@ -65,7 +47,6 @@ impl<K: Kind> Clone for Bound<K> {
 }
 
 impl<K: Kind> Bound<K> {
-    /// None when `inst` is an instance of another kind.
     pub fn bind(inst: Arc<Instance>) -> Option<Bound<K>> {
         let live = ffi::live::<K>(&inst)?;
         Some(Bound { live, inst })
@@ -73,14 +54,12 @@ impl<K: Kind> Bound<K> {
     pub fn instance(&self) -> &Arc<Instance> {
         &self.inst
     }
-    /// Whether the image declared table entry `method` (its D_METHODS bit).
     pub fn declares(&self, method: u8) -> bool {
         self.inst.methods & (1u64 << method) != 0
     }
 }
 
-/// A live session and the instance it runs on (defined beside the ports, which name it). `Send`, not
-/// `Sync`: every call takes `&mut`, so one entry per token runs at a time; dropping it cancels the token.
+/// Live plugin session (`Send`, `!Sync`); dropping cancels the plugin token.
 pub use busbar_ports::KindSession as Sess;
 
 fn host_fault() -> CallError {
@@ -89,11 +68,8 @@ fn host_fault() -> CallError {
     CallError::Fault(FaultReason::BadInstance)
 }
 
-/// How a shim judges the answer envelope (step 5): [`Eager`] walks and judges the whole answer now
-/// (`Answer::parse`), as every kind's calls do; [`Envelope`] lets the plane adapter choose, per call, to defer an OK
-/// answer's records to its one walk.
+/// Strategy for validating a shim's answer envelope ([`Eager`] or [`Envelope`]).
 pub trait Judge: Copy {
-    /// What the shim answers.
     type Out<'o>;
     fn judge<'o>(self, status: Status, bytes: &'o [u8]) -> Result<Self::Out<'o>, FaultReason>;
     fn judge_opener<'o>(
@@ -103,7 +79,7 @@ pub trait Judge: Copy {
     ) -> Result<Self::Out<'o>, FaultReason>;
 }
 
-/// The whole envelope, judged now: an `Answer`.
+/// Eagerly validates the full answer envelope via `Answer::parse`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Eager;
 
@@ -117,14 +93,11 @@ impl Judge for Eager {
     }
 }
 
-/// The plane adapter's choice of envelope: a `DeferredAnswer` either way.
+/// Per-call envelope validation mode for plane adapter calls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Envelope {
-    /// Walk and judge the whole answer now (`Answer::parse`): `DeferredAnswer::Walked`.
     Whole,
-    /// Judge the status (and a REFUSED/FAILED answer whole) now and leave an OK answer's records to the kind
-    /// decoder's one walk (`Answer::deferred`: an `Unwalked`, PERF-ANSWER-ONE-WALK). That walk charges the
-    /// instance for an envelope refusal exactly as this layer would have: only the plane adapter.
+    /// Validate status eagerly; defer OK record validation to the plane adapter's single walk.
     Deferred,
 }
 
@@ -149,17 +122,13 @@ impl Judge for Envelope {
     }
 }
 
-/// PLUGIN-FAULT-POLICY v3: the gate's cold side. A call that found its instance not LIVE enters if the instance
-/// serves with a fault streak (FAULTED: an answer then clears the streak, designer 2A B1), or if it wins the
-/// instance's recovery probe (one CAS on the state word, no lock); every other call is refused `Quarantined`. The won probe reports what its call came to when it is settled, or, if the call is dropped
-/// first (a cancelled future), that it ended with no verdict, so the probe is never left out.
+/// Cold-path call gate: admits `FAULTED` streak calls or claims a single-flight recovery probe
+/// via atomic CAS, settling with `NoVerdict` on drop if cancelled.
 struct Probe {
     slot: u32,
     epoch: u32,
-    /// The probe generation this call won (designer 2A-sec-B M3): its outcome settles that probe and no later one.
     won: u64,
     settled: bool,
-    /// The call entered a FAULTED instance, not a recovery probe: only its answer is reported.
     streak: bool,
 }
 
@@ -184,11 +153,6 @@ impl Probe {
         }
     }
 
-    /// The call returned `result`. An answer (whatever its status) goes back to its judge, the kind's decode or
-    /// walk, and is reported to the slot table as answered, not yet served: a judge that refuses it charges the
-    /// instance ([`Instance::charge`], the verdict on that answer), and only an answer no judge refused clears a
-    /// streak or closes the instance (designer 2A-sec-B M1). A FAULT of the call itself was charged on the FAULT
-    /// path; anything else is no verdict.
     #[cold]
     fn settle<T>(mut self, result: Result<T, CallError>) -> Result<T, CallError> {
         self.settled = true;
@@ -197,7 +161,6 @@ impl Probe {
             return result;
         }
         if self.streak {
-            // A FAULT was already charged on the fault path; any other error leaves the streak as it is.
             return result;
         }
         let probed = match &result {
@@ -223,7 +186,7 @@ impl Drop for Probe {
     }
 }
 
-/// Shim 1: a plain call. The answer borrows `buf`.
+/// Plain synchronous call; returned answer borrows `buf`.
 pub fn plain<'o, K: Kind>(
     to: &Bound<K>,
     method: u8,
@@ -234,7 +197,6 @@ pub fn plain<'o, K: Kind>(
     plain_as(to, method, call, list, buf, Eager)
 }
 
-/// `plain`, its envelope judged as `envelope` says.
 pub fn plain_as<'o, K: Kind, J: Judge>(
     to: &Bound<K>,
     method: u8,
@@ -270,8 +232,7 @@ fn plain_entered<'o, K: Kind, J: Judge>(
         .map_err(|reason| inst.fault(reason))
 }
 
-/// Shim 2: a call that opens a session. The session exists if and only if the answer is OK with a
-/// leading session TOKEN; REFUSED and FAILED are `(None, answer)`.
+/// Session-opening synchronous call; returns `Some(Sess)` only on `OK` with a leading `TOKEN`.
 pub fn opens<'o, K: Kind>(
     to: &Bound<K>,
     method: u8,
@@ -282,8 +243,6 @@ pub fn opens<'o, K: Kind>(
     opens_as(to, method, call, list, buf, Eager)
 }
 
-/// `opens`, its envelope judged as `envelope` says. A deferred answer the decoder later refuses drops the
-/// session it carries there, as `opens` drops it here.
 pub fn opens_as<'o, K: Kind, J: Judge>(
     to: &Bound<K>,
     method: u8,
@@ -327,7 +286,7 @@ fn opens_entered<'o, K: Kind, J: Judge>(
     }
 }
 
-/// Shim 3: a call on a live session.
+/// Synchronous call on a live session.
 pub fn on<'o, K: Kind>(
     s: &mut Sess<K>,
     method: u8,
@@ -338,7 +297,6 @@ pub fn on<'o, K: Kind>(
     on_as(s, method, call, list, buf, Eager)
 }
 
-/// `on`, its envelope judged as `envelope` says.
 pub fn on_as<'o, K: Kind, J: Judge>(
     s: &mut Sess<K>,
     method: u8,
@@ -376,9 +334,7 @@ fn on_entered<'o, K: Kind, J: Judge>(
         .map_err(|reason| inst.fault(reason))
 }
 
-/// Shim 3 on caller-owned fixed storage: exactly one call, no shared buffer, no growth, no replay. The caller has
-/// already admitted and charged the input and the whole output backing. Answers the validated answer
-/// and the bytes written.
+/// Synchronous session call into caller-owned fixed storage (no shared buffer, no growth, no replay).
 pub fn on_fixed<'o, K: Kind>(
     s: &mut Sess<K>,
     method: u8,
@@ -420,8 +376,7 @@ fn on_fixed_entered<'o, K: Kind>(
         .map_err(|reason| inst.fault(reason))
 }
 
-/// Shim 4: the call that ends a session. It consumes the handle: the plugin removes the session
-/// whatever it answers, so nothing is cancelled afterwards.
+/// Session-ending synchronous call; consumes `s` without cancelling on drop.
 pub fn ends<'o, K: Kind>(
     s: Sess<K>,
     method: u8,
@@ -431,7 +386,6 @@ pub fn ends<'o, K: Kind>(
     ends_as(s, method, call, buf, Eager)
 }
 
-/// `ends`, its envelope judged as `envelope` says.
 pub fn ends_as<'o, K: Kind, J: Judge>(
     s: Sess<K>,
     method: u8,
@@ -468,11 +422,7 @@ fn ends_entered<'o, K: Kind, J: Judge>(
         .map_err(|reason| inst.fault(reason))
 }
 
-/// Shim 5: an async method, to its terminal answer. `req` holds the method's one byte argument (`blobs[0]`),
-/// already encoded; it is lent as it stands and kept by the chain until the token retires. `lends` false: the
-/// method takes no bytes and `req` is only the chain's working block. `pack` is the sdk's packer of the method
-/// (`<kind>::pack::<method>`): given the operation's clock reading and the lent argument (empty when `lends` is
-/// false) it builds the one call and hands it to the crossing. The answer is owned.
+/// Async method chain returning the terminal owned answer.
 pub async fn chain<'a, K: Kind, N: Needs, P>(
     to: &'a Bound<K>,
     drv: &'a mut Driver<'a, N>,
@@ -494,7 +444,6 @@ where
     chain_entered(to, drv, method, at, req, lends, pack).await
 }
 
-/// Shim 5 past the gate: the caller holds the instance's probe (a background probe, or [`chain`]'s own).
 pub(crate) async fn chain_entered<'a, K: Kind, N: Needs, P>(
     to: &'a Bound<K>,
     drv: &'a mut Driver<'a, N>,
@@ -544,8 +493,7 @@ where
     Ok(owned)
 }
 
-/// The operation's one clock reading, as the port call carries it. Every adapter takes its `Mono` from
-/// here, so the reading is made once by the caller of the port and never by an adapter or a plugin.
+/// Extract the operation's monotonic clock reading from `cx`.
 pub fn at(cx: &busbar_ports::CallCx) -> Mono {
     Mono(cx.mono_ns)
 }

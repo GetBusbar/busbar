@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The hook adapter: `HookPort` over the hook kind's `Proxy` (IF §11.3, §8.4).
-//!
-//! A hook is sync (`on`) or async (`on_io`), as its describe declared (`M_ON` / `M_ON_IO`). Core's view is
-//! encoded once per call with the §8.8 `encode_view` into a pooled buffer; the answer is decoded straight into
-//! `HookAnswer`. A REFUSED or FAILED answer becomes a `PortError` whose text went through `scrub::fail_text`
-//! (scrub, then cut: I14, C-SCRUB-CUT); a hook `MESSAGE` is operator text and takes the same path.
+//! Hook adapter implementing `HookPort` over a native hook plugin `Proxy` (`on` or `on_io`).
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -32,28 +27,19 @@ use busbar_ports::metric::InstanceMetrics;
 use busbar_ports::PluginCode;
 use busbar_ports::{CallCx, PortError};
 
-/// The hook port over one instance's proxy.
+/// [`HookPort`] implementation over a native hook plugin proxy.
 pub struct HookAdapter<N: Needs> {
     proxy: Proxy,
     needs: Arc<N>,
-    /// D_POINTS, decoded at describe.
     points: u32,
-    /// The image's `ErrorBook` (§11.2), for the ERROR number of a REFUSED or FAILED answer.
     errors: &'static ErrorBook,
-    /// The undeclared-number WARN latch (once per instance, Relaxed, no RMW).
     latch: AtomicBool,
-    /// The image declared `M_ON_IO` (exactly one of `on` / `on_io` is declared).
     io: bool,
-    /// Where the METRIC records of an OK answer go (core's recorder, by the instance's configured name); `None`
-    /// when core made no recorder.
     metrics: Option<Arc<InstanceMetrics>>,
-    /// SDK rc.2: the instance's ledger door (its D_LEDGER things); `None` = it declared none.
     ledger: Option<std::sync::Arc<busbar_ports::ledger::InstanceLedger>>,
 }
 
 impl<N: Needs> HookAdapter<N> {
-    /// Built by `Registry::open_hook` after INSTANCE: `points` is the describe's D_POINTS mask and `errors` the
-    /// owning image's book.
     pub fn new(proxy: Proxy, needs: Arc<N>, points: u32, errors: &'static ErrorBook) -> Self {
         let io = proxy.instance().methods & M_ON_IO != 0;
         Self {
@@ -68,7 +54,7 @@ impl<N: Needs> HookAdapter<N> {
         }
     }
 
-    /// Records the METRIC observations of every OK answer into `metrics` (§12.17).
+    /// Records `METRIC` observations from every accepted OK answer into `metrics`.
     #[must_use]
     pub fn recording(mut self, metrics: Option<Arc<InstanceMetrics>>) -> Self {
         self.metrics = metrics;
@@ -87,7 +73,6 @@ impl<N: Needs> HookAdapter<N> {
         &self.proxy
     }
 
-    /// The call's `Caller`, borrowed from the instance (no refcount RMW). `chain` is 0: `Driver::new` mints it.
     fn caller<'a>(&'a self, cx: &CallCx) -> Caller<'a> {
         let inst = self.proxy.instance();
         Caller {
@@ -105,7 +90,6 @@ impl<N: Needs> HookAdapter<N> {
         }
     }
 
-    /// An answer as the port's value. REFUSED and FAILED are `PortError`s; any other status is a contract break.
     fn finish(
         &self,
         answer: &Answer<'_>,
@@ -116,7 +100,6 @@ impl<N: Needs> HookAdapter<N> {
         if status == Status::OK {
             let out = decode_ok(answer, &inst.scrub, self.metrics.as_deref())
                 .map_err(|e| PortError::Call(CallError::Fault(e)))?;
-            // SDK rc.2: the hook's LEDGER rows, kept on the request the call was made for.
             super::record_ledger(answer, self.ledger.as_deref(), key)
                 .map_err(|e| PortError::Call(CallError::Fault(e)))?;
             return Ok(out);
@@ -162,13 +145,10 @@ impl<N: Needs> HookPort for HookAdapter<N> {
 
     fn on<'a>(&'a self, cx: CallCx, point: u32, view: &'a HookView<'a>) -> HookCall<'a> {
         let inst = self.proxy.instance();
-        // LIVE, or PROBE: the call gate lets the one probe in (PLUGIN-FAULT-POLICY v3).
         if !inst.may_enter() {
             return HookCall::Done(Err(PortError::Call(CallError::Quarantined)));
         }
         if !self.io {
-            // Sync: no box, no hop. The view goes into the thread's args buffer, the answer is decoded before
-            // the buffers are reset.
             let r = sync_bufs(inst.max_out, |args, out| {
                 encode_view(args, view).map_err(|_| view_too_big())?;
                 let answer = self
@@ -195,7 +175,6 @@ impl<N: Needs> HookPort for HookAdapter<N> {
     }
 }
 
-/// Core built a view the request buffer cannot hold: core's own limit, not the plugin's text.
 fn view_too_big() -> PortError {
     PortError::Failed {
         code: failed::F_LIMIT,
@@ -206,7 +185,6 @@ fn view_too_big() -> PortError {
     }
 }
 
-/// A malformed answer is a plugin contract break (FAULT), reported with the record error's reason.
 fn fault(e: RecErr) -> FaultReason {
     match e {
         RecErr::Unknown(t) => FaultReason::UnknownTag(t),
@@ -214,9 +192,7 @@ fn fault(e: RecErr) -> FaultReason {
     }
 }
 
-/// Hands the METRIC records of an OK answer to `sink`, through the one generic decoder (§12.17): all or nothing,
-/// so a malformed METRIC (the plugin broke the §3 shape) is a FAULT and records nothing. The label values are
-/// borrowed from the answer into a fixed array: no allocation per observation.
+/// Record all `METRIC` observations from an OK answer into `sink` (all-or-nothing, zero-alloc labels).
 pub fn record_metrics(answer: &Answer<'_>, sink: &InstanceMetrics) -> Result<(), FaultReason> {
     decode_metrics(answer, &mut |m| sink.record_wire(m))
 }
@@ -258,15 +234,13 @@ fn decode_fields(recs: Records<'_>, scrub: &Scrub) -> Result<(HookAnswer, bool),
         reject_status: read.reject_status,
         order: read.order,
         restrict: read.restrict,
-        // Operator text from the plugin: scrub first, cut after (I14).
         message: read.message.map(|m| fail_text(scrub, m).as_ref().into()),
         rewrite: read.rewrite,
     };
     Ok((out, has_metrics))
 }
 
-/// A REFUSED or FAILED answer as a `PortError`. The text is scrubbed whole, then cut (I14). The facts are the
-/// FAILED answer's own; a REFUSED answer never carries any.
+/// Translate a `REFUSED` or `FAILED` hook answer into a scrubbed [`PortError`].
 pub fn port_error(
     scrub: &Scrub,
     failed_answer: bool,
@@ -316,8 +290,6 @@ mod tests {
         .unwrap();
     }
 
-    /// HOOK-NATIVE-STATUS (#456): an OK answer's METRIC records reach the instance's metrics, label values in
-    /// order; a malformed METRIC records nothing and is a FAULT.
     #[test]
     fn an_answers_metric_records_reach_the_sink() {
         use busbar_plugin_sdk::records::metric::{MX_ADD, MX_COUNTER, MX_OBSERVE, MX_SUMMARY};
@@ -484,9 +456,6 @@ mod tests {
         assert!(decode_answer(Records::new(r.as_bytes()), &Scrub::new()).is_err());
     }
 
-    /// Aikido 1074606968: a REWRITE verdict states a rewrite, so one without its REWRITE body is a
-    /// malformed answer (a FAULT, so the hook's fallbacks and then its `on_error` decide), never an
-    /// answer the stage reads as "nothing to rewrite" and goes on with the original content.
     #[test]
     fn a_rewrite_verdict_without_its_body_is_a_record_error() {
         let mut r = Reply::new();

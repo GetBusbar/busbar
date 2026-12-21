@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Typed calls per kind over the SDK's host side (RC3-DESIGN §1.1 `kinds.rs`). The transport kind's one session
-//! type serves both roles: a listener's server session and the one client session upstream exchanges ride. The
-//! SDK's `transport::Proxy` and `SessionHandle` make the calls, its `codec::transport::decode` reads every answer,
-//! and its `wire::Wire` judges the output rules (L1 to L7, L9); this module turns what they give into bytes for
-//! the socket and [`Event`]s for the engine. The plane kind's proxy is bound here; its answers are decoded by
-//! the engine through the SDK's `codec::plane` walk. The auth kind's one call here is `verify`, read by the SDK's
-//! `codec::auth` decoder into a [`Verdict`]. Core never parses HTTP: the transport frames.
+//! Typed host wrappers for Transport, Plane, Auth, Secret, Hook, and Export plugins over the SDK ABI.
 
 use std::sync::Arc;
 
@@ -90,17 +84,13 @@ fn make_caller<'a>(
     }
 }
 
-// A caller with an empty call stack ([`make_caller`] at `CallStack::default()`).
 impl_one! { fn root_caller(inst: &Instance, kind: KindCode, deadline: std::time::Instant) -> Caller<'_> { make_caller(inst, kind, deadline, CallStack::default()) } }
 
-/// An opened transport instance: what a listener's sessions and the upstream dials begin on.
+/// Opened transport plugin instance used for listener sessions and upstream dials.
 pub struct Transport {
     proxy: Proxy,
-    /// `offer(ROLE_CLIENT)`'s default lines: added to an upstream head that lacks them.
     defaults: Vec<(Box<str>, Box<[u8]>)>,
-    /// First ALPN protocol id offered on `ROLE_CLIENT`, if any.
     alpn: Option<Box<str>>,
-    /// Whether this transport declared `D_MESSAGES` (framed message stream rather than HTTP body).
     messages: bool,
 }
 
@@ -134,9 +124,8 @@ impl_proxy_debug!(tuple Secret, Hook, Export);
 
 impl Transport {
     impl_one! {
-        /// `--validate`'s open of `image` as the transport named `name` (rc1's DRY_RUN check): its CHECK alone.
+        /// Runs dry-run `CHECK` for transport `image`.
         pub fn check(image: &Image, name: &str) -> Result<Vec<String>, Refusal> { image.check::<t::Marker>(name, b"{}", Accept::default()) }
-        /// Whether this transport declared `D_MESSAGES` (framed message stream).
         #[must_use]
         pub fn messages(&self) -> bool { self.messages }
         fn describe_bytes(image: &Image) -> Option<Vec<u8>> { (image.kind == KindCode::Transport).then(|| image.describe().ok()).flatten() }
@@ -566,28 +555,19 @@ impl Plane {
     }
 
     impl_one! {
-        /// `--validate`'s open of `image` as the plane instance `name` (rc1's DRY_RUN check): its CHECK alone, every NEED
-        /// denied; `Ok` holds rc1's private-reach lines.
+        /// Runs dry-run `CHECK` for plane `image`.
         pub fn check(image: &Image, name: &str, settings: &[u8], accept: Accept) -> Result<Vec<String>, Refusal> { image.check::<p::Marker>(name, settings, accept) }
-        /// The image's describe items (routes, provider schema, protocol auth).
         pub fn describe(&self) -> Records<'_> { Records::new(&self.describe) }
-        /// The ADDED plane items the image's revision may state (its answers are judged under them).
         pub fn additions(&self) -> Additions { self.additions }
-        /// Capacity names declared via `D_WANT_KEY` (valid keys for `W_NEEDS`).
         pub fn want_keys(&self) -> &[Box<str>] { &self.want_keys }
-        /// Hook projection field names declared via `D_PROJECT_KEY`.
         #[must_use]
         pub fn project_keys(&self) -> &[Box<str>] { &self.project_keys }
-        /// Projected content document type declared via `D_CONTENT_TYPE`.
         #[must_use]
         pub fn content_type(&self) -> Option<&str> { self.content_type.as_deref() }
-        /// Output document type declared via `D_OUTPUT_CONTENT_TYPE`.
         #[must_use]
         pub fn output_content_type(&self) -> Option<&str> { self.output_content_type.as_deref() }
-        /// Label facts declared via `D_FACT_KEY` with `FK_LABEL`: `(key, name)`.
         #[must_use]
         pub fn label_facts(&self) -> &[(u32, Box<str>)] { &self.label_facts }
-        /// A buffer for one plane call's answer.
         pub fn buffer() -> HostOut { BufQueues::global().acquire(OUT_MAX) }
     }
 }
@@ -752,47 +732,30 @@ fn route_method_bit(method: &str) -> u32 {
         .unwrap_or(0)
 }
 
-/// An opened auth instance: the SDK's proxy over it. `verify` is the one call this core makes.
+/// Opened auth plugin instance (`verify`, `refresh`, `outbound`, `login`, `frame`).
 pub struct Auth {
     proxy: a::Proxy,
-    /// The core-issued credential kind its image declares (D_ISSUED_KIND) and the shape core mints it in
-    /// (D_ISSUED_SHAPE), when it declares one.
     issued: Option<(Box<str>, acodec::IssuedShape)>,
-    /// The operator grants the instance its issued kind (`identity-providers.<name>.issued_kinds`): only then does
-    /// core look a credential up for it, and an identity it verifies names a credential core issued.
     granted: bool,
-    /// Whether its credential covers the request body (FB_NEEDS_BODY).
     needs_body: bool,
-    /// The most body bytes its credential covers, when it states D_BODY_MAX: it is
-    /// lent a body of at most that size (or any bounded body when absent), and an empty one otherwise.
     body_max: Option<u64>,
-    /// Declared fact bits (`FB_*`) from the image's manifest/describe.
     facts: u64,
-    /// The endpoints its CHECK froze (what an outbound binding's FETCHes may reach).
     frozen: Box<[Endpoint]>,
-    /// Route method bits on which this auth image may answer `RSP_STATUS` (`D_RESPONDER`), if it is a responder.
     responder: Option<u32>,
-    /// The header names of its D_CARRIERs (CF_HEADER): withheld from every plane and upstream.
     carriers: Vec<String>,
-    /// When core last ran its `refresh` (epoch seconds; the KEYS_STALE rate limit).
+    /// Epoch seconds of last `refresh` call (rate-limits `KEYS_STALE` refreshes).
     pub refreshed_at: std::sync::atomic::AtomicU64,
 }
 
 impl Auth {
     impl_one! {
-        /// `--validate`'s DRY_RUN check of `image` as the outbound binding `name` with `config` (rc1's
-        /// `check_endpoints_with_refs`, and with the credential resolved its `judge_credential`): the CHECK alone, every
-        /// NEED and host service denied, nothing opened. `secrets` are the resolved values bound into `config`, masked
-        /// out of the plugin's text. The refusal is rc1's `OpenError`, displayed as its `OpenText`.
+        /// Runs dry-run `CHECK` for an outbound auth binding, scrubbing `secrets` from refusal text.
         pub fn check(image: &Image, name: &str, config: &[u8], secrets: &[&[u8]], accept: Accept) -> Result<(), Declined> { image.dry_run::<a::Marker>(name, config, secrets, accept) }
-        /// `--validate`'s open and close of `image` as the outbound binding `name` with `config` (rc1's
-        /// `open_auth_reserved` over the bootstrap NEEDs): the CHECK, then the open over `opening`, closed at once.
+        /// Runs `CHECK` and a probe `open` + `close` for an outbound auth binding.
         pub fn probe(image: &Image, name: &str, config: &[u8], opening: &Opening, secrets: &[&[u8]], accept: Accept) -> Result<(), Declined> { image.probe::<a::Marker>(name, config, opening, secrets, accept) }
-        /// Opens `image` as the auth instance `name` with `settings` (its JSON settings bag), its NEEDs answered over
-        /// `opening`.
+        /// Opens `image` as auth instance `name`.
         pub fn open(image: &Image, name: &str, settings: &[u8], opening: Option<&Opening>, accept: Accept) -> Result<Arc<Self>, Refusal> { Self::open_granted(image, name, settings, &[], opening, accept) }
-        /// `--validate`'s open of `image` as a chain's identity provider `name` (rc1's DRY_RUN check): its CHECK alone,
-        /// R1 deferring what only a secret reference may name; rc1's private-reach lines.
+        /// Runs dry-run `CHECK` for an identity-provider auth instance (`--validate`).
         pub fn validate(image: &Image, name: &str, settings: &[u8], accept: Accept) -> Result<Vec<String>, Refusal> { image.check::<a::Marker>(name, settings, accept) }
     }
 

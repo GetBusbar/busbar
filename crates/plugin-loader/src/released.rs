@@ -1,23 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The released lines (RELEASE-ENGINE; designer 2B-console 15:51, designer 2A-move 15:55): what an engine built
-//! for release (`release-engine`) admits. Each contract's lock file `pins/<contract>.pin` at the repository root
-//! (`core` and the seven kind words) is compiled in here, once, at build: this module is its one form, and
-//! admission (`admit::checked`) reads the contracts only through `core()` and `kind()`.
+//! Released contract version pins compiled in from `pins/<contract>.pin`.
 //!
-//! A pin line is `<first>.<second> 0x<16 lower-case hex digits>`: a released version and the wire fingerprint a
-//! stamp of that version carries. Lines are in ascending version order and are only ever appended
-//! (`scripts/release/released-pins.sh` writes them from `crates/busbar-plugin-sdk/abi.frozen`, never a typed value). A new released
-//! line is the owner's act: `pins/` is on the `abi-frozen` guarded list (MOVE-Z), so every change there, an
-//! appended line too, carries an `Owner-Ruling` trailer (designer 2A-move 19:54 B3). A malformed pin file, or
-//! one with the 0x0 placeholder fingerprint, fails the build. An empty pin file is no released line yet
-//! (designer 2B-console 22:03 P1): it builds, and an rc or final build of it is refused below.
+//! Each pin line is `<first>.<second> 0x<16 lower-case hex digits>` in ascending version order.
+//! Malformed pins or `0x0` placeholder fingerprints fail the build at compile time.
 
 use busbar_plugin_sdk::types::KindCode;
 use busbar_plugin_sdk::versions::{contract_of, Contract, Line, Version, CORE_CONTRACT};
 
-/// `pins/<word>.pin`, compiled in.
 macro_rules! pin {
     ($word:literal) => {
         include_str!(concat!(
@@ -29,7 +20,6 @@ macro_rules! pin {
     };
 }
 
-/// One contract's released lines, parsed at build: `const NAME: &[Line]`.
 macro_rules! released {
     ($name:ident, $word:literal) => {
         pub const $name: &[Line] = {
@@ -49,7 +39,7 @@ released!(EXPORT, "export");
 released!(PLANE, "plane");
 released!(TRANSPORT, "transport");
 
-/// `kind`'s released lines.
+/// Returns the compiled-in released lines for `kind`.
 pub const fn of(kind: KindCode) -> &'static [Line] {
     match kind {
         KindCode::Store => STORE,
@@ -62,7 +52,7 @@ pub const fn of(kind: KindCode) -> &'static [Line] {
     }
 }
 
-/// The core contract as this engine admits it: what the source speaks, with its released lines.
+/// Returns the core contract paired with its compiled-in released lines.
 pub const fn core() -> Contract {
     Contract {
         released: CORE,
@@ -70,7 +60,7 @@ pub const fn core() -> Contract {
     }
 }
 
-/// `kind`'s contract with fingerprint `wire` as this engine admits it, with its released lines.
+/// Returns `kind`'s contract paired with its compiled-in released lines.
 pub const fn kind(kind: KindCode, wire: u64) -> Contract {
     Contract {
         released: of(kind),
@@ -78,8 +68,7 @@ pub const fn kind(kind: KindCode, wire: u64) -> Contract {
     }
 }
 
-/// Whether `contract`'s own version, with its own fingerprint, is one of its released lines: what an engine
-/// built for release must hold of every contract it speaks, or it would refuse its own plugins.
+/// Returns true if `contract`'s current version and wire fingerprint appear in its released pins.
 pub const fn speaks_a_released_line(contract: &Contract) -> bool {
     let mut i = 0;
     while i < contract.released.len() {
@@ -95,10 +84,7 @@ pub const fn speaks_a_released_line(contract: &Contract) -> bool {
     false
 }
 
-/// Whether a `release-engine` build of release kind `kind` must speak a released line of every contract
-/// (designer 2B-console 19:41 B1, 22:03 P2): an `rc` or a `final`. `kind` is busbar-release admit's one
-/// decision, `RELEASE_KIND` (`qa`, `main`, `nightly`, `rc` or `final`, written to admit.env, the dotenv every
-/// release job needs; unset outside a release pipeline), as the build saw it.
+// Release-engine builds for `rc` or `final` must speak a pinned line for every contract.
 const fn binds(kind: Option<&str>) -> bool {
     match kind {
         Some(kind) => same(kind.as_bytes(), b"rc") || same(kind.as_bytes(), b"final"),
@@ -106,7 +92,6 @@ const fn binds(kind: Option<&str>) -> bool {
     }
 }
 
-/// Byte equality in const context.
 const fn same(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -121,10 +106,7 @@ const fn same(a: &[u8], b: &[u8]) -> bool {
     true
 }
 
-/// An engine built for release on an rc or a final tag that speaks an unreleased contract is refused at build:
-/// it would refuse every plugin built for it (the pins commit runs `scripts/release/released-pins.sh`). Only an
-/// rc or final build is bound ([`binds`]): dev compiles every feature, and at the next interface change dev
-/// speaks a version no release has yet.
+// Fail `release-engine` rc/final builds at compile time if any contract speaks an unpinned version.
 const _: () = {
     if cfg!(feature = "release-engine") && binds(option_env!("RELEASE_KIND")) {
         assert!(
@@ -151,7 +133,6 @@ const _: () = {
     }
 };
 
-/// How many lines a pin file has (every line ends in a newline; an empty file has none).
 const fn count(text: &str) -> usize {
     let bytes = text.as_bytes();
     assert!(
@@ -169,7 +150,6 @@ const fn count(text: &str) -> usize {
     n
 }
 
-/// A decimal number of `bytes` from `at` up to `end` (exclusive of `end`); the number and where `end` stood.
 const fn decimal(bytes: &[u8], mut at: usize, end: u8) -> (u32, usize) {
     let start = at;
     let mut value: u32 = 0;
@@ -196,7 +176,6 @@ const fn decimal(bytes: &[u8], mut at: usize, end: u8) -> (u32, usize) {
     (value, at)
 }
 
-/// The lines of a pin file, checked: the stated form, ascending versions.
 const fn parse<const N: usize>(text: &str) -> [Line; N] {
     let bytes = text.as_bytes();
     let mut out = [Line {

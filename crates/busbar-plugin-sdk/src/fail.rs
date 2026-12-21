@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Errors: the plugin-side `Fail`, its codes and fact keys, and the host-side `CallError` (IF §4.1, §4.2).
+//! Plugin-side `Fail` error type, refusal/failure/fact codes, and host-side `CallError`.
 
 use std::borrow::Cow;
 use std::fmt::{self, Write as _};
@@ -11,24 +11,11 @@ use crate::need::need::NeedErr;
 use crate::records::{Full, RecErr};
 use crate::types::Status;
 
-/// The only error a kind method or `Open` returns. REFUSED = a domain verdict, FAILED = the backend failed.
-/// The text is shown to operators and audited, never to another kind or a client (I2): core scrubs it (I14,
-/// §12.16) and renders client-facing refusals from generic codes with its own text (§12.15). The plugin
-/// writes plain text and does no masking. **Round 15 (I14):** the shim cuts it only to `FAIL_TEXT_WIRE_MAX`
-/// (3,072 bytes, at a char boundary), which always fits the first 4 KiB buffer; it never cuts to the 512 bytes
-/// core shows, because a cut before the scrub can split a secret so that no whole needle matches. Core scrubs
-/// the whole received text, masks a trailing partial needle, and only then cuts to 512 (§12.16
-/// `scrub::fail_text`, C-SCRUB-CUT). A plugin passes upstream error text whole; it never slices it itself.
-/// **Round 21 (185):** a FAILED Fail may carry the backend's own facts, never a decision: `FACT_RETRY_AFTER_S`
-/// (the backend's Retry-After, as it said it) and `FACT_BACKEND_STATUS` (its status number). The shim writes
-/// them as FACT records after the FAIL record (§6.4 step 2); core reads them into `PortError::Failed` and decides
-/// what they mean (§11.3, §12.3, §8.3 login outage). Unlike everything else a failing method wrote, they are not
-/// zeroed: they are two numbers the plugin chose to state, never a credential.
-/// **Round 34 (PLUGIN-ERROR-CODES):** a Fail may carry one of the plugin's declared error numbers (D_ERRORS,
-/// `Describe::errors`). The shim writes it as one ERROR record directly after FAIL, before any FACT, when it is
-/// not 0. It is display only, so REFUSED may carry it and `code` keeps its meaning. Core renders it as
-/// `BUSBAR-<identity>-NNNN` in its own `plugin_diag` field beside the text (§11.2, §12.16); an undeclared number
-/// renders no code and is never FAULT.
+/// Error returned by kind methods and `Open` (`REFUSED` for domain verdicts, `FAILED` for backend errors).
+///
+/// The shim truncates detail text only to `FAIL_TEXT_WIRE_MAX` so core can scrub the full string
+/// before truncating for display. `FAILED` errors may attach up to two `FAIL_FACT_KEYS` facts;
+/// either status may attach a display-only declared error number from `D_ERRORS`.
 #[derive(Debug, Clone)]
 pub struct Fail {
     status: Status,
@@ -38,7 +25,6 @@ pub struct Fail {
     error: u16,
 }
 impl Fail {
-    /// The one constructor every other one goes through (IF §1, the fail.rs row).
     const fn of(status: Status, code: u32, text: Cow<'static, str>) -> Self {
         Fail {
             status,
@@ -54,8 +40,7 @@ impl Fail {
     pub fn refused_because(code: u32, text: impl Into<Cow<'static, str>>) -> Self {
         Self::of(Status::REFUSED, code, text.into())
     }
-    /// Format immediately into the final diagnostic owner. Ordinary String growth is allowed;
-    /// formatting errors panic like format!, rather than returning a partial diagnostic.
+    /// Formats a refusal diagnostic directly into a `String` (panics on `fmt::Error` like `format!`).
     pub fn refused_format(code: u32, args: fmt::Arguments<'_>) -> Self {
         let mut text = String::new();
         text.write_fmt(args)
@@ -68,13 +53,11 @@ impl Fail {
     pub fn failed_because(code: u32, text: impl Into<Cow<'static, str>>) -> Self {
         Self::of(Status::FAILED, code, text.into())
     }
-    /// REFUSED R_UNSUPPORTED: a method this plugin does not implement (the kind trait's default body).
+    /// Returns `REFUSED` with `R_UNSUPPORTED`.
     pub const fn unsupported() -> Self {
         Self::refused(refused::R_UNSUPPORTED)
     }
-    /// Round 21. Sets one fact (`key` in `FAIL_FACT_KEYS`; setting it again replaces the value). A key outside
-    /// `FAIL_FACT_KEYS`, or a REFUSED Fail, ignores the call: REFUSED is a verdict and carries no facts.
-    /// `Fail::failed_because(F_UNAVAILABLE, text).with_fact(fact::FACT_RETRY_AFTER_S, 30)`.
+    /// Attaches a `FAIL_FACT_KEYS` fact to a `FAILED` error (ignored for `REFUSED` or unknown keys).
     pub fn with_fact(mut self, key: u32, value: u64) -> Self {
         if self.status == Status::FAILED
             && let Some(slot) = FAIL_FACT_KEYS.iter().position(|&known| known == key)
@@ -83,20 +66,18 @@ impl Fail {
         }
         self
     }
-    /// The set facts, in `FAIL_FACT_KEYS` order (what the shim writes).
+    /// Iterates attached facts in `FAIL_FACT_KEYS` order.
     pub fn facts(&self) -> impl Iterator<Item = (u32, u64)> + '_ {
         FAIL_FACT_KEYS
             .into_iter()
             .zip(self.facts)
             .filter_map(|(key, value)| value.map(|value| (key, value)))
     }
-    /// Round 34. The plugin's declared error number (0 clears), on REFUSED or FAILED. Display only.
-    /// `Fail::failed_because(F_UPSTREAM, text).with_error(7071)`.
+    /// Sets a display-only declared plugin error number (`0` clears).
     pub fn with_error(mut self, number: u16) -> Self {
         self.error = number;
         self
     }
-    /// Round 34. The number `with_error` set, 0 = none (what the shim writes as ERROR).
     pub fn error(&self) -> u16 {
         self.error
     }
@@ -110,7 +91,7 @@ impl Fail {
         &self.text
     }
 }
-/// Round 21: the only facts a FAILED answer carries after its FAIL record, in this order.
+/// Fact keys allowed after a `FAILED` `FAIL` record, in wire order.
 pub const FAIL_FACT_KEYS: [u32; 2] = [fact::FACT_RETRY_AFTER_S, fact::FACT_BACKEND_STATUS];
 impl From<Full> for Fail {
     fn from(_: Full) -> Self {
@@ -122,7 +103,6 @@ impl From<RecErr> for Fail {
         Fail::refused(refused::R_INVALID)
     }
 }
-/// The §6.3 mapping. The texts are fixed strings.
 impl From<NeedErr> for Fail {
     fn from(e: NeedErr) -> Self {
         let (status, code, text) = match e {
@@ -160,13 +140,9 @@ impl From<NeedErr> for Fail {
         Self::of(status, code, Cow::Borrowed(text))
     }
 }
-/// Round 23: Rng (status RNG: the DRBG failed or the backend's self-test failed, §5.2) is a backend failure,
-/// so FAILED F_UNAVAILABLE, which core may retry or reroute (§12.3) and renders 502 (§12.15); only Unavailable
-/// (the backend refuses the alg) is the REFUSED R_UNSUPPORTED verdict.
 impl From<CryptoErr> for Fail {
     fn from(e: CryptoErr) -> Self {
-        // FU3 (B30): `check` judges a configuration, never a credential, so a crypto Err there is the module
-        // failing, not a verdict on a setting: FAILED, whatever the status (`Limit` keeps its own code).
+        // Inside `check`, crypto errors reflect module failures rather than credential verdicts.
         if IN_CHECK.get() {
             return match e {
                 CryptoErr::Limit => Fail::failed(failed::F_LIMIT),
@@ -186,13 +162,11 @@ impl From<CryptoErr> for Fail {
 }
 
 std::thread_local! {
-    /// True while the shim runs the plugin's `check` on this thread (FU3). A `const` `Cell<bool>` has no destructor
-    /// (I13: abi's plugin-side thread-locals have none).
+    /// True while running `check` on this thread (`const` `Cell<bool>` has no TLS destructor).
     static IN_CHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Runs `f` (the plugin's `check`) with `From<CryptoErr> for Fail` in its FU3 mode, restoring the flag even if `f`
-/// unwinds (the shim's `catch_unwind` sits outside).
+/// Runs `f` with `IN_CHECK` set, restoring it on unwind.
 pub(crate) fn in_check<R>(f: impl FnOnce() -> R) -> R {
     struct Restore(bool);
     impl Drop for Restore {
@@ -204,23 +178,11 @@ pub(crate) fn in_check<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// Round 15: the most FAIL detail bytes the shim writes (C: `BB_FAIL_TEXT_WIRE_MAX`). Not the display length:
-/// core shows at most `scrub::FAIL_TEXT_SHOWN` (512) bytes, cut after the scrub (§12.16).
+/// Maximum `FAIL` detail bytes written on the wire (core scrubs first, then truncates to `FAIL_TEXT_SHOWN`).
 pub const FAIL_TEXT_WIRE_MAX: usize = 3_072;
 
-/// The parser's words for a settings refusal (#448): `text` without its trailing ` at line {line} column
-/// {column}` and whatever the parser appended after it (sonic-rs's input fragment, `\n\n\t…`), and without the
-/// value serde quotes from the bag. `line == 0` means the error has no position, and nothing is cut for it.
-/// The cut is at the first such position that ends the text or is followed by `\n\n\t`; with none, nothing is
-/// cut. Then serde's value-bearing forms keep their type words and drop the value (SETTINGS-VALUE-ECHO), so a
-/// credential typed into a wrong-typed field never reaches the refusal or the log:
-/// `invalid type: string "sk-…", expected u16` becomes `invalid type: string, expected u16`, `invalid value:
-/// integer `7`, …` becomes `invalid value: integer, …`, and `unknown variant `sk-…`, expected …` becomes
-/// `unknown variant, expected …`. Value-free kinds (`map`, `sequence`, `null`, …) stay verbatim; an
-/// unrecognised `Unexpected` (free text a `Deserialize` impl chose) is dropped whole. A form behind an authored
-/// `<path>: ` prefix is rendered the same, with its prefix kept. Borrowed (a prefix of `text`) unless a value
-/// was dropped. The ABI has no JSON parser, so the caller passes the parser's own text and position:
-/// `format!("settings: {}", fail::settings_words(&e.to_string(), e.line(), e.column()))`.
+/// Strips trailing parser position/snippet context and serde-quoted input values from a settings error
+/// so mistyped credentials are never echoed into refusals or logs.
 #[must_use]
 pub fn settings_words(text: &str, line: usize, column: usize) -> Cow<'_, str> {
     let words = settings_position_cut(text, line, column);
@@ -335,117 +297,89 @@ fn settings_value_form(segment: &str) -> Option<String> {
     })
 }
 
-/// REFUSED codes 1..=0xFF are generic; 0x100.. are kind codes (declared in the kind's `consts {}`).
+/// Generic `REFUSED` codes (`1..=0xFF`; kind-specific codes start at `0x100`).
 pub mod refused {
-    pub const R_UNSUPPORTED: u32 = 1; // method or feature not offered by this plugin
-    pub const R_INVALID: u32 = 2; // input malformed
-    pub const R_NOT_FOUND: u32 = 3; // the named thing does not exist
-    pub const R_DENIED: u32 = 4; // the backend refused this principal or request
-    pub const R_CONFIG: u32 = 5; // the config is invalid (open, check)
-    pub const R_CONFLICT: u32 = 6; // the backend reports a conflicting state
-    // 7..=16: core-owned refusal vocabulary. Core writes these (with its own text) into the REFUSAL a plane
-    // renders (§12.15); a plugin may also return them where they are true of its own domain.
-    pub const R_AUTH_REQUIRED: u32 = 7; // no credential, or one no auth instance recognised
-    pub const R_BAD_CREDENTIAL: u32 = 8; // a credential was presented and is invalid
-    pub const R_EXPIRED: u32 = 9; // the credential or ticket has expired
-    pub const R_RATE_LIMITED: u32 = 10; // core's rate or quota policy said no
-    pub const R_BUDGET: u32 = 11; // core's spend budget said no
-    pub const R_NO_ROUTE: u32 = 12; // no candidate upstream is available
-    pub const R_POLICY: u32 = 13; // a policy decision (a hook verdict, an entitlement) refused it
-    pub const R_CONNECT_REQUIRED: u32 = 14; // caller-mode binding (STYLE_CALLER) with no caller connection held (§12.12)
-    pub const R_REPLAYED: u32 = 15; // a signed request was already seen (REPLAY claim lost, §8.3)
-    pub const R_NOT_TRUSTED: u32 = 16; // the trust book refuses the counterparty or item (§12.14)
-    /// `open`/`check` (round 31): the data or bag is a version this plugin does not convert (unknown, NEWER than
-    /// it knows, or older than the supported source). Core fails that instance with the plugin's scrubbed text.
+    pub const R_UNSUPPORTED: u32 = 1;
+    pub const R_INVALID: u32 = 2;
+    pub const R_NOT_FOUND: u32 = 3;
+    pub const R_DENIED: u32 = 4;
+    pub const R_CONFIG: u32 = 5;
+    pub const R_CONFLICT: u32 = 6;
+    pub const R_AUTH_REQUIRED: u32 = 7;
+    pub const R_BAD_CREDENTIAL: u32 = 8;
+    pub const R_EXPIRED: u32 = 9;
+    pub const R_RATE_LIMITED: u32 = 10;
+    pub const R_BUDGET: u32 = 11;
+    pub const R_NO_ROUTE: u32 = 12;
+    pub const R_POLICY: u32 = 13;
+    pub const R_CONNECT_REQUIRED: u32 = 14;
+    pub const R_REPLAYED: u32 = 15;
+    pub const R_NOT_TRUSTED: u32 = 16;
+    /// Unsupported data or settings version during `open`/`check`.
     pub const R_VERSION: u32 = 17;
 }
-/// FAILED codes. These are facts. Core alone decides whether to retry, reroute or give up (§12.3).
+/// Generic `FAILED` codes (factual backend failures; core decides retry/reroute policy).
 pub mod failed {
-    pub const F_UNAVAILABLE: u32 = 1; // the backend is unreachable or down
-    pub const F_TIMEOUT: u32 = 2; // the backend did not answer in time (Need TIMEOUT)
-    pub const F_PROTOCOL: u32 = 3; // the backend spoke something this plugin cannot parse
-    pub const F_INTERNAL: u32 = 4; // plugin bug or invariant broken, short of a panic
-    pub const F_LIMIT: u32 = 5; // over max_out, a Need limit or a backend size limit
-    pub const F_BUSY: u32 = 6; // the backend reports overload or lock contention
-    pub const F_UPSTREAM: u32 = 7; // the backend answered with an error status (`with_fact(FACT_BACKEND_STATUS, n)` states it, r21)
+    pub const F_UNAVAILABLE: u32 = 1;
+    pub const F_TIMEOUT: u32 = 2;
+    pub const F_PROTOCOL: u32 = 3;
+    pub const F_INTERNAL: u32 = 4;
+    pub const F_LIMIT: u32 = 5;
+    pub const F_BUSY: u32 = 6;
+    pub const F_UPSTREAM: u32 = 7;
 }
-/// Generic fact keys 1..=0xFF; kind keys are 0x100.. . Kind keys never leave their kind: core forwards only
-/// generic keys from one kind's answer into another kind's input (I2), so kind ranges may overlap freely.
+/// Generic fact keys (`1..=0xFF`; kind-specific keys start at `0x100` and stay within their kind).
 pub mod fact {
-    /// The backend asked for a delay, in seconds as it said it (a fact, never a decision). Round 21: carried by a
-    /// FAILED answer after FAIL (`Fail::with_fact`) into `PortError::Failed.retry_after_s`.
+    /// Backend-reported retry delay in seconds.
     pub const FACT_RETRY_AFTER_S: u32 = 1;
-    /// The backend's own status number (HTTP, SQLSTATE class, ...). Round 21: likewise, into `backend_status`.
+    /// Backend status number (HTTP status, SQLSTATE class, etc.).
     pub const FACT_BACKEND_STATUS: u32 = 2;
-    /// Core-written into an upstream P_HEAD (§8.6): 1 = the peer's key matched the operator's SPKI pin for that
-    /// configured upstream (absent = no pin configured). Core refuses a mismatched peer before any byte is sent.
+    /// Core-written in upstream `P_HEAD`: `1` when peer matched configured SPKI pin.
     pub const FACT_TLS_PIN: u32 = 3;
-    /// Core-written into an upstream P_HEAD: 1 = core offered the configured client identity (mTLS) to the peer.
+    /// Core-written in upstream `P_HEAD`: `1` when core presented mTLS client identity.
     pub const FACT_TLS_CLIENT_ID: u32 = 4;
-    /// Core-written into a P_EXHAUSTED piece after its REFUSAL (§12.3): no attempt of the walk sent a request,
-    /// and this is why the last did not, one of [`super::unsent`]. Absent = an attempt left. A plane tells a
-    /// hop that never left from one that left and failed over; it never states this fact itself.
+    /// Core-written in `P_EXHAUSTED` when no attempt sent bytes (`super::unsent` value).
     pub const FACT_UNSENT: u32 = 5;
-    /// Request projection (plane `request` answer when RQ_PROJECT is set; copied by core, unchanged, into the
-    /// hook view). Text keys are FACT_TEXT, the rest FACT, each id at most once per answer (a second is a plane
-    /// fault). Replaces the plane-local hook view (exchange/project.rs).
-    pub const PJ_MEMBER: u32 = 0x10; // text: the member the client asked for
-    pub const PJ_TOTAL_CHARS: u32 = 0x11; // screenable text chars of the whole request (a size, never a unit count)
-    // 0x12, 0x13 and 0x14 were a conversation request's shape (turn count, declared-definition count, system text chars):
-    // no kind vocabulary. A plane that has such a count states it as its own projection field (PROJECT_FIELD).
-    pub const PJ_STREAM: u32 = 0x15; // 1 = client asked for a stream
-    /// Projection keys this contract once named and never will again: 0x16 was the client output cap; 0x12, 0x13
-    /// and 0x14 a conversation request's turn count, declared-definition count and system text chars. A plane states
-    /// any of them under its own name (`PROJECT_FIELD`). Never reused; core copies none of them.
+    /// Request projection (`RQ_PROJECT`): requested member name (`FACT_TEXT`).
+    pub const PJ_MEMBER: u32 = 0x10;
+    /// Request projection: total screenable text chars.
+    pub const PJ_TOTAL_CHARS: u32 = 0x11;
+    /// Request projection: `1` if client requested streaming.
+    pub const PJ_STREAM: u32 = 0x15;
+    /// Permanently retired projection keys; never reused or forwarded by core.
     pub const RETIRED_VALUES: &[(&str, u32)] = &[
         ("PJ_MAX_TOKENS", 0x16),
         ("PJ_MESSAGE_COUNT", 0x12),
         ("PJ_TOOL_COUNT", 0x13),
         ("PJ_SYSTEM_CHARS", 0x14),
     ];
-    pub const PJ_END_USER: u32 = 0x17; // text: end user as the protocol family spells it
-    /// 1 = the content document the plane lends (CONTENT or CONVERSATION) carries the whole request content,
-    /// nothing cut or left unread; 0 = it does not. Lent only beside the content.
+    /// Request projection: protocol-defined end user (`FACT_TEXT`).
+    pub const PJ_END_USER: u32 = 0x17;
+    /// `1` when lent content/conversation represents the complete request content; `0` otherwise.
     pub const PJ_TEXT_COMPLETE: u32 = 0x18;
 }
 
-/// The values of [`fact::FACT_UNSENT`]: the pre-byte class that kept the last attempt of a walk that sent
-/// nothing from sending its request. The numbers are the wire refusal codes of the same classes
-/// (append-only, never reused).
+/// Values of [`fact::FACT_UNSENT`] explaining why no attempt sent bytes (append-only wire codes).
 pub mod unsent {
-    /// The attempt had no member in hand when its request was to go out.
     pub const UN_NO_ATTEMPT: u32 = 46;
-    /// The member has no route on this node.
     pub const UN_NO_ROUTE: u32 = 47;
-    /// The request named a need its member has no binding for.
     pub const UN_NEED_UNBOUND: u32 = 48;
-    /// The request's target is not a path.
     pub const UN_TARGET_NOT_PATH: u32 = 49;
-    /// A field of the request is named by no RFC 9110 token.
     pub const UN_FIELD_NAME: u32 = 50;
-    /// The dispatch could not be recorded before the dial.
     pub const UN_UNRECORDED: u32 = 51;
-    /// The member's credential could not be presented.
     pub const UN_AUTH_FAILED: u32 = 52;
-    /// The connection table refused to open the attempt.
     pub const UN_OPEN_REFUSED: u32 = 53;
 }
 
-/// What a proxy call returns instead of an answer. REFUSED and FAILED are answers, not CallErrors.
+/// Host-side invocation error (`REFUSED` and `FAILED` are normal answers, not `CallError`s).
 #[cfg(feature = "host")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallError {
-    /// The plugin panicked or broke the contract. The instance is closed and reopened with backoff, audited `plugin_fault`.
     Fault(FaultReason),
-    /// The chain passed its deadline. The driver cancelled it.
     Deadline,
-    /// The caller dropped the future. `cancel` ran before the arguments were freed (r4 H5).
     Cancelled,
-    /// The watchdog quarantined the instance (a sync call passed its ceiling). No new calls.
     Quarantined,
-    /// The chain passed core's step cap (default 10,000).
     Steps,
-    /// The method is not in the instance's declared D_METHODS.
     NotDeclared,
 }
 #[cfg(feature = "host")]
@@ -462,10 +396,9 @@ pub enum FaultReason {
     NeedNotAllowed(u32),
     StaleHandle,
     BadInstance,
-    /// A token from the wrong space (chain vs session, bit 63) or with a stale generation.
+    /// Token from the wrong space (chain vs session, bit 63) or stale generation.
     BadToken,
-    /// A once rule the host found a session answer to break (a second or late FORWARD, an item out of place, a
-    /// USAGE it may not keep; §8.6): charged by the host, not found by the adapter's decode.
+    /// Host-detected session once-rule violation (e.g. duplicate/late `FORWARD`).
     OnceRule,
 }
 

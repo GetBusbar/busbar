@@ -1,19 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The launch variables 1.5.5 read and 1.6.0 retired (BUSBAR-3029). An old launcher is converted, never refused:
-//! boot and `--validate` say one line for each one set ([`notices`]), before reading the configuration, and the
-//! start goes on. The table is data (`retired_env.txt`), so the names stay spelled in one table.
+//! Retired launch environment variables (`retired_env.txt`) and migration notice generation.
 
-/// The table: `name|empty is unset|carry|line` rows.
+// Table format: `name|empty_is_unset|carry|line`.
 const TABLE: &str = include_str!("retired_env.txt");
 
-/// What 1.6 says of a worker variable that is set but not a positive integer (not read, as 1.5.5 did not).
 const WORKER_COUNT_NOT_READ: &str =
     "does not read it: it is not a positive integer, so the next source in the order 1.5.5 used chooses the \
      data-plane worker count; set `advanced.worker_threads` in config.yaml, then remove it from the launcher";
 
-/// One row of the table.
 struct Retired {
     name: &'static str,
     empty_is_unset: bool,
@@ -36,7 +32,6 @@ fn table() -> impl Iterator<Item = Retired> {
         })
 }
 
-/// The value of `row`'s variable when it counts as set.
 fn set(row: &Retired) -> Option<std::ffi::OsString> {
     std::env::var_os(row.name).filter(|v| !(row.empty_is_unset && v.is_empty()))
 }

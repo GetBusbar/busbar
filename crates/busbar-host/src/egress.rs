@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Where an instance may dial (RC3-DESIGN §1.1 `egress.rs`), as rc1 decides it. An instance's CHECK (its DRY_RUN
-//! `open`) declares the endpoints it will reach; each is frozen in rc1's canonical form. A FETCH states its egress
-//! class: one in a private-reach class (operator infrastructure, loopback allowed) is admitted only to a frozen
-//! endpoint, and such an endpoint is admitted at CHECK only when a value the operator wrote at one of the image's
-//! D_ENDPOINT_PATH positions of purpose `fetch` names its host and port (rc1's OPERATOR-INFRASTRUCTURE R1). Every
-//! other class reaches public addresses only: rc3's config states no `private_reach`, so nothing lifts it.
+//! Egress endpoint freezing, operator-infrastructure reach enforcement, and FETCH/OPEN admission.
 
 use busbar_plugin_sdk::host_side::codec::check::{holds_any, SETTLED_TAGS};
 use busbar_plugin_sdk::host_side::{transport_verdict, Verdict};
@@ -17,13 +12,11 @@ use busbar_plugin_sdk::plugin::{ENDPOINTS_MAX, ENDPOINT_DEST_MAX};
 use busbar_plugin_sdk::records::{endpoint_purpose, tag, EndpointPathRec, FormatsRec, Records};
 use busbar_plugin_sdk::records::{FMT_CHECK_SETTLES, FMT_NARRATES};
 
-/// The operator's transport acceptance of an instance (`insecure_transport.accept`): empty is verified TLS only.
 pub use busbar_plugin_sdk::host_side::Accept;
 
-/// rc1's code of a private-reach refusal (CONFIG_PRIVATE_REACH_UNNAMED).
+/// Refusal code when a private-reach endpoint is not named in operator config.
 pub const PRIVATE_REACH_CODE: u16 = 3164;
 
-/// Whether a `unix:` socket path is malformed (not absolute, too short/long, NUL, dot segments, or `//`).
 pub(crate) fn bad_unix_path(path: &str) -> bool {
     !path.starts_with('/')
         || path.len() < 2
@@ -36,8 +29,7 @@ pub(crate) fn bad_unix_path(path: &str) -> bool {
         || path.ends_with("/..")
 }
 
-/// One endpoint as rc1 freezes it: the op, the `NeedRec.flags` (TLS bits and the egress class) and the canonical
-/// destination (`scheme://host:port` for a FETCH, `host:port` or a `unix:` path for an OPEN).
+/// Canonical frozen endpoint declared during `CHECK` (`scheme://host:port`, `host:port`, or `unix:` path).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endpoint {
     pub op: u32,
@@ -46,8 +38,7 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
-    /// rc1's `NetworkEndpoint::new`: `None` for a destination the freeze refuses (userinfo, a stray flag, a class
-    /// past `LOOPBACK_ALLOWED`, a scheme its TLS mode does not match, an authority the guard cannot read).
+    /// Parses and canonicalizes a declared endpoint, returning `None` if malformed or disallowed.
     pub fn of(op_: u32, flags: u32, dest: &str) -> Option<Self> {
         let known = need_flag::TLS_MASK | need_flag::EGRESS_MASK;
         let tls = flags & need_flag::TLS_MASK;
@@ -98,18 +89,15 @@ impl Endpoint {
         })
     }
 
-    // The egress class the plugin stated.
     impl_one! { pub fn class(&self) -> u32 { self.flags >> need_flag::EGRESS_SHIFT } }
 }
 
-/// How far a dial may reach, by the class it is judged under.
+/// Address reachability tier permitted for an outbound dial.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reach {
-    /// Public addresses only (rc1's default, provider and open-web classes).
     Public,
-    /// Public addresses and loopback (rc1's loopback-allowed class).
     Loopback,
-    /// Any address but a metadata one (rc1's operator-infrastructure class, and core's own configured dials).
+    /// Any non-metadata address (operator-infrastructure and core-configured dials).
     Private,
 }
 
@@ -162,12 +150,10 @@ pub fn private_reach_covers(lifts: &[String], dest: &str) -> bool {
         })
 }
 
-// What a FETCH of `url` in egress class `class` may reach for an instance whose CHECK froze `frozen` with no
-// explicit `private_reach` lift: `OPERATOR_INFRASTRUCTURE` is refused without explicit consent.
+/// Evaluates allowed [`Reach`] for a FETCH without plaintext or `private_reach` lifts.
 impl_one! { pub fn admitted(frozen: &[Endpoint], url: &str, class: u32) -> Option<Reach> { admitted_with_consent(frozen, url, class, false, &[]) } }
 
-/// Like [`admitted`], allowing plaintext `http://` endpoints when `plaintext` is true and checking explicit
-/// instance `private_reach` consent (`OPERATOR_INFRASTRUCTURE` requires consent; other classes may be lifted).
+/// Evaluates allowed [`Reach`] for a FETCH with optional plaintext acceptance and `private_reach` consent.
 pub fn admitted_with_consent(
     frozen: &[Endpoint],
     url: &str,
@@ -210,9 +196,6 @@ pub fn admitted_with_consent(
     }
 }
 
-/// What a CHECK answer is judged with (rc1's `InstanceSpec` and the image's describe): the instance, its module,
-/// the operator's transport acceptance and bag, the image's describe answer, and whether R1 defers what only a
-/// secret reference may name (`--validate`).
 pub(crate) struct Check<'a> {
     pub name: &'a str,
     pub module: &'a str,
@@ -222,10 +205,7 @@ pub(crate) struct Check<'a> {
     pub defer: bool,
 }
 
-/// A CHECK answer judged as rc1 judges it, in its order (`judge_check_answer`, R1, the freeze): its ENDPOINTs
-/// decoded, settled records and boot lines refused from an image whose D_FORMATS does not state them, every
-/// endpoint judged against the transport acceptance (BUSBAR-3132/3160/3163), R1 (BUSBAR-3164), then the endpoints
-/// frozen. The frozen endpoints and `--validate`'s private-reach lines, or the instance's refusal text.
+/// Validates a `CHECK` answer's endpoints against transport acceptance and operator-reach policy, returning frozen endpoints.
 pub(crate) fn judged(
     answer: &[u8],
     c: &Check<'_>,
@@ -295,7 +275,6 @@ pub(crate) fn judged(
     Ok((out.into_boxed_slice(), lines))
 }
 
-/// The image's D_FORMATS flags (0 when it states none).
 fn formats(describe: &[u8]) -> u32 {
     Records::new(describe)
         .flatten()
@@ -304,9 +283,7 @@ fn formats(describe: &[u8]) -> u32 {
         .map_or(0, |formats| formats.flags)
 }
 
-/// rc1's `judge_endpoints`: a declared endpoint on a cloud-metadata host is refused (BUSBAR-3132); each is judged by
-/// the transport verdict under `accept` (BUSBAR-3160 for one dialled without TLS that is not accepted); and an
-/// acceptance none of the declared endpoints needs is refused (BUSBAR-3163), when at least one is declared.
+/// Enforces cloud-metadata denial and `insecure_transport.accept` parity over declared endpoints.
 pub(crate) fn transported(
     name: &str,
     module: &str,
@@ -348,8 +325,6 @@ pub(crate) fn transported(
     Ok(())
 }
 
-/// BUSBAR-3160, rc1's frame for a declared endpoint that would be dialled without TLS, with the one line that
-/// accepts it.
 fn plaintext_refusal(name: &str, module: &str, dest: &str) -> String {
     let names = |prefix: &str| {
         dest.get(..prefix.len())
@@ -377,8 +352,6 @@ fn plaintext_refusal(name: &str, module: &str, dest: &str) -> String {
     )
 }
 
-/// The host a declared dest names (rc1's `dest_host`): a URL's authority without its port, `host:port` without its
-/// port, `[v6]:port` as `[v6]`; a `unix:` path whole.
 fn dest_host(dest: &str) -> &str {
     let rest = ["https://", "http://"]
         .iter()
@@ -406,7 +379,6 @@ fn dest_host(dest: &str) -> &str {
     }
 }
 
-/// A host as R1 compares it: an address, or a name lower-cased with one trailing dot removed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Host {
     Ip(IpAddr),
@@ -423,7 +395,6 @@ impl Host {
     }
 }
 
-/// The image's describe positions R1 reads: its `fetch` endpoint paths and its secret and reference paths.
 struct Positions {
     fetch: Vec<Vec<String>>,
     secret_paths: Vec<Vec<String>>,
@@ -454,11 +425,8 @@ impl Positions {
     }
 }
 
-/// OPERATOR-INFRASTRUCTURE R1 at CHECK (rc1's `judge_operator_reach`): every frozen endpoint in a private-reach class
-/// must be named, host and port, by a value the operator wrote at one of the image's `fetch` positions. `config` is
-/// the operator's bag, `describe` the image's describe answer, `module` its name. A plain string at a secret or
-/// reference position counts by its value read in canonical form only; `defer` (`--validate`, which resolves no
-/// reference) leaves an endpoint only such a value may name to the open. `Ok` holds `--validate`'s reach lines.
+/// Verifies every private-reach frozen endpoint is named (host + port) in an operator-configured `fetch` position.
+/// When `defer` is true (`--validate`), unresolved secret/reference positions are deferred to `open`.
 pub(crate) fn operator_reach(
     name: &str,
     module: &str,
@@ -525,9 +493,8 @@ pub(crate) fn operator_reach(
             break;
         }
         let listed = match node.as_str() {
-            // A value the bind resolved at a reference position: read in canonical form only.
+            // Resolved reference positions only accept canonical host forms (no decoding/IDNA).
             Some(text) if !defer => authority_of(text, canonical_host).unwrap_or_default(),
-            // `--validate` resolves no reference; rc3's open holds none it could resolve for the comparison.
             _ if defer => {
                 deferred.push(at);
                 continue;
@@ -569,7 +536,6 @@ pub(crate) fn operator_reach(
     Ok(lines)
 }
 
-/// rc1's refusal: the instance, its module and (a value naming a host with no port) the setting; never a host.
 fn refusal(name: &str, module: &str, portless: Option<&str>) -> String {
     let code = PRIVATE_REACH_CODE;
     match portless {
@@ -588,8 +554,7 @@ fn refusal(name: &str, module: &str, portless: Option<&str>) -> String {
     }
 }
 
-/// Every concrete position under `node` the rest of `pattern` names (`*` = any member or element), as its RFC 6901
-/// pointer, in document order; a position reached twice is kept once.
+/// Collects RFC 6901 JSON pointers matching `pattern` (`*` wildcard) under `node` in document order.
 fn walk<'v>(
     node: &'v Value,
     pattern: &[String],
@@ -622,7 +587,6 @@ fn walk<'v>(
     }
 }
 
-/// The RFC 6901 pointer of the concrete position `at`.
 fn pointer_of(at: &[String]) -> String {
     let mut out = String::new();
     for token in at {
@@ -632,12 +596,10 @@ fn pointer_of(at: &[String]) -> String {
     out
 }
 
-// A concrete pointer's tokens (one this module wrote: it always reads).
 impl_one! {
     fn pointer_tokens_of(pointer: &str) -> Vec<String> { tokens(pointer).unwrap_or_default() }
 }
 
-/// The unescaped tokens of a describe pointer; `None` when it is not a JSON Pointer, or is `""` (the whole bag).
 fn tokens(pointer: &str) -> Option<Vec<String>> {
     let rest = pointer.strip_prefix('/')?;
     rest.split('/')
@@ -660,12 +622,10 @@ fn tokens(pointer: &str) -> Option<Vec<String>> {
         .collect()
 }
 
-// Whether the pointer `pattern` (`*` = any token) names the concrete position `at`.
 impl_one! {
     fn names(pattern: &[String], at: &[String]) -> bool { pattern.len() == at.len() && pattern.iter().zip(at).all(|(p, a)| p == "*" || p == a) }
 }
 
-/// The host and port a frozen endpoint dials, as frozen; `None` for a `unix:` path.
 fn declared_authority(e: &Endpoint) -> Option<(Host, u16)> {
     if e.dest.starts_with("unix:") {
         return None;
@@ -683,9 +643,7 @@ fn declared_authority(e: &Endpoint) -> Option<(Host, u16)> {
     }
 }
 
-/// What one value at a `fetch` position names (rc1's `authority_of`): an IP literal or a bare host names its host
-/// with no port; a URL its host at its explicit port, else its web scheme's default; a `host:port` that port. A URL
-/// whose authority lists hosts with commas names each; one that is not a `host[:port]` makes the value name nothing.
+/// Parses host/port authorities from a config value (bare host, `host:port`, URL, or comma-separated authority list).
 pub(crate) fn authority_of(
     raw: &str,
     read: fn(&str) -> Option<Host>,
@@ -726,7 +684,6 @@ pub(crate) fn authority_of(
     }
 }
 
-/// The port a URL of a web scheme states when it writes none; any other scheme states none.
 fn default_port(scheme: &str) -> Option<u16> {
     const DEFAULTS: &[(&str, u16)] = &[("http", 80), ("https", 443), ("ws", 80), ("wss", 443)];
     DEFAULTS
@@ -735,7 +692,6 @@ fn default_port(scheme: &str) -> Option<u16> {
         .map(|(_, port)| *port)
 }
 
-/// `host`, `host:port`, `[v6]` or `[v6]:port`, the host read by `read`; a port is 1-65535 in decimal digits.
 fn host_port(text: &str, read: impl Fn(&str) -> Option<Host>) -> Option<(Host, Option<u16>)> {
     let (host, port) = if let Some(inner) = text.strip_prefix('[') {
         let (literal, rest) = inner.split_once(']')?;
@@ -763,8 +719,6 @@ fn host_port(text: &str, read: impl Fn(&str) -> Option<Host>) -> Option<(Host, O
     Some((host, port))
 }
 
-/// A plain setting's host, normalised as the freeze normalises a dest (case, IDNA, percent-encoding, one trailing
-/// dot).
 pub(crate) fn host_of(host: &str) -> Option<Host> {
     if host.is_empty()
         || host
@@ -780,8 +734,7 @@ pub(crate) fn host_of(host: &str) -> Option<Host> {
     (!name.is_empty()).then(|| Host::Name(name.to_ascii_lowercase()))
 }
 
-/// A resolved value's host, only in canonical form: an IP literal, or ASCII letters, digits, `-` and `.`, one
-/// trailing dot removed. Nothing is decoded or mapped.
+// Accepts only canonical IP literals or ASCII hostnames (no decoding or IDNA mapping).
 fn canonical_host(host: &str) -> Option<Host> {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Some(Host::Ip(ip));

@@ -1,14 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Windows containment of a trusted helper process (busbar-core-connector's `child_job`): a kill-on-close Job that
-//! holds the suspended helper before its primary thread is resumed, the helper's private directory under a
-//! protected owner-only DACL, and the native system directory. std has no Job objects, no thread snapshot, no
-//! descriptor-from-SDDL and no `GetSystemDirectoryW`; windows-sys exposes them only as raw calls, so they live here.
-//!
-//! `unsafe` here: taking ownership of a fresh kernel handle, the SDDL conversion, the directory creation and the
-//! descriptor's free, the system-directory read, the Job's creation and limit, the assignment, the thread snapshot
-//! walk and its last-error read, the thread open, its owner check and resume, and the Job's termination.
+//! Windows Job-object process containment, SDDL directory creation, and `GetSystemDirectoryW`.
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 
@@ -36,26 +29,19 @@ use windows_sys::Win32::{
     },
 };
 
-/// Why a Job step failed (content-free; the connector maps each to its own error).
+/// Failure category for Windows Job containment operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobError {
-    /// The Job could not be made or configured, or the process could not enter it.
     Containment,
-    /// The suspended process had no unique, validated primary thread, or it could not be resumed.
     PrimaryThread,
-    /// The Job could not terminate its processes.
     Cleanup,
 }
 
-/// The sole owner of a fresh kernel handle, refusing the call's failure values.
 fn owned(handle: HANDLE) -> Option<OwnedHandle> {
     if handle.is_null() || handle == INVALID_HANDLE_VALUE {
         return None;
     }
-    // SAFETY: `owned` is called only on the fresh return of CreateJobObjectW, CreateToolhelp32Snapshot or
-    // OpenThread, whose failure values (NULL, INVALID_HANDLE_VALUE) are refused above. So `handle` is an open
-    // kernel handle this process owns that no other Rust value owns or closes; the OwnedHandle becomes its only
-    // owner and closes it once.
+    // SAFETY: `handle` is a fresh, uniquely owned kernel handle with NULL/INVALID_HANDLE_VALUE excluded.
     Some(unsafe { OwnedHandle::from_raw_handle(handle) })
 }
 
@@ -63,9 +49,7 @@ fn raw(handle: &OwnedHandle) -> HANDLE {
     handle.as_raw_handle()
 }
 
-/// Creates the directory `path` with the security descriptor `sddl` (an SDDL text). Both are NUL-ended UTF-16;
-/// a `path` with an interior NUL, or either text without its final NUL, is refused before any call. False: the
-/// directory was not created.
+/// Creates directory `path` using security descriptor `sddl` (both NUL-terminated UTF-16).
 pub fn create_private_directory(path: &[u16], sddl: &[u16]) -> bool {
     let ended = |text: &[u16]| {
         text.split_last()
@@ -75,8 +59,7 @@ pub fn create_private_directory(path: &[u16], sddl: &[u16]) -> bool {
         return false;
     }
     let mut descriptor = std::ptr::null_mut();
-    // SAFETY: `sddl` is a NUL-ended UTF-16 text (checked above) that lives for the call; `&mut descriptor` is a
-    // valid out-pointer for the allocated descriptor; the optional size out-pointer may be null.
+    // SAFETY: `sddl` is NUL-terminated UTF-16 and `&mut descriptor` is a valid out-pointer.
     let converted = unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
             sddl.as_ptr(),
@@ -93,29 +76,23 @@ pub fn create_private_directory(path: &[u16], sddl: &[u16]) -> bool {
         lpSecurityDescriptor: descriptor,
         bInheritHandle: 0,
     };
-    // SAFETY: `path` is a NUL-ended UTF-16 path with no interior NUL (checked above) that lives for the call;
-    // `attributes` is a fully initialised SECURITY_ATTRIBUTES with its exact `nLength`, and its descriptor is the
-    // one the conversion above returned, not yet freed.
+    // SAFETY: `path` is NUL-terminated UTF-16 and `attributes` holds the live descriptor from above.
     let created = unsafe { CreateDirectoryW(path.as_ptr(), &attributes) };
-    // SAFETY: `descriptor` was allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW, whose documented
-    // release is LocalFree; it is freed exactly once, here, and neither it nor `attributes` is used afterwards.
+    // SAFETY: `descriptor` was allocated by `ConvertStringSecurityDescriptorToSecurityDescriptorW` and freed once.
     unsafe {
         LocalFree(descriptor);
     }
     created != 0
 }
 
-/// Writes the native system directory into `buffer` and answers its length in UTF-16 units (0: failed; at least
-/// `buffer.len()`: it does not fit).
+/// Writes the Windows system directory into `buffer` and returns its UTF-16 length.
 pub fn system_directory(buffer: &mut [u16]) -> usize {
     let len = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
-    // SAFETY: `buffer` is a live, exclusively borrowed `[u16]` of at least `len` units, so the pointer is writable
-    // for the size the call is given, and it writes no more.
+    // SAFETY: `buffer` is writable for at least `len` UTF-16 units.
     (unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), len) }) as usize
 }
 
-/// A kill-on-close Job: closing its one handle (on drop, or when this process ends by any means) kills every
-/// process it holds.
+/// Kill-on-close Windows Job object; dropping the handle terminates all assigned processes.
 pub struct Job {
     handle: OwnedHandle,
 }
@@ -127,17 +104,14 @@ impl std::fmt::Debug for Job {
 }
 
 impl Job {
-    /// A new, unnamed Job with default security whose processes die when its handle closes.
+    /// Creates an unnamed Job object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
     pub fn kill_on_close() -> Result<Job, JobError> {
-        // SAFETY: both arguments are optional and null here (default security, unnamed Job); the returned handle,
-        // or its NULL failure, goes straight to `owned`.
+        // SAFETY: null security attributes and name request default unnamed Job creation.
         let handle = owned(unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) })
             .ok_or(JobError::Containment)?;
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        // SAFETY: `handle` is the open Job handle just created (full access); the info pointer is `&limits`, a
-        // live, initialised JOBOBJECT_EXTENDED_LIMIT_INFORMATION matching the JobObjectExtendedLimitInformation
-        // class, and the length passed is its exact size.
+        // SAFETY: `handle` is an open Job handle and `&limits` matches `JobObjectExtendedLimitInformation`.
         let configured = unsafe {
             SetInformationJobObject(
                 raw(&handle),
@@ -152,18 +126,13 @@ impl Job {
         Ok(Job { handle })
     }
 
-    /// Assigns the suspended process `process` (id `pid`) to this Job, then resumes its one primary thread, which
-    /// must carry exactly the suspension CREATE_SUSPENDED installed. `process` is the caller's own handle of a
-    /// child it holds across the call; any other value only makes a call fail (a Win32 handle is a table index,
-    /// never dereferenced by this process).
+    /// Assigns a `CREATE_SUSPENDED` process to this Job and resumes its unique primary thread.
     pub fn contain(&self, process: RawHandle, pid: u32) -> Result<(), JobError> {
-        // SAFETY: the Job handle is owned by `self` and open for the call; `process` is a plain handle value the
-        // kernel validates (a stale or foreign value fails the call); no pointers.
+        // SAFETY: `self.handle` is an open Job handle; Win32 validates `process` as a handle table index.
         if unsafe { AssignProcessToJobObject(raw(&self.handle), process) } == 0 {
             return Err(JobError::Containment);
         }
-        // SAFETY: plain flags, no pointers; the returned handle, or its INVALID_HANDLE_VALUE failure, goes straight
-        // to `owned`.
+        // SAFETY: plain snapshot flags; return value is checked by `owned`.
         let snapshot = owned(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) })
             .ok_or(JobError::PrimaryThread)?;
         let mut entry = THREADENTRY32 {
@@ -171,24 +140,21 @@ impl Job {
             ..THREADENTRY32::default()
         };
         let mut found = None;
-        // SAFETY: `snapshot` is the open thread snapshot owned above; `&mut entry` points at a live THREADENTRY32
-        // whose `dwSize` is its exact size, as the call requires.
+        // SAFETY: `snapshot` is open and `entry.dwSize` matches `sizeof(THREADENTRY32)`.
         let mut present = unsafe { Thread32First(raw(&snapshot), &mut entry) };
         while present != 0 {
             if entry.th32OwnerProcessID == pid && found.replace(entry.th32ThreadID).is_some() {
                 return Err(JobError::PrimaryThread);
             }
-            // SAFETY: as for Thread32First: the same open snapshot and the same live, sized `entry`.
+            // SAFETY: same open snapshot and initialized `entry`.
             present = unsafe { Thread32Next(raw(&snapshot), &mut entry) };
         }
-        // SAFETY: GetLastError has no preconditions; it reads this thread's last-error value, which the
-        // Thread32First/Next call that ended the loop set.
+        // SAFETY: `GetLastError` reads this thread's last error with no preconditions.
         if unsafe { GetLastError() } != ERROR_NO_MORE_FILES {
             return Err(JobError::PrimaryThread);
         }
         let id = found.ok_or(JobError::PrimaryThread)?;
-        // SAFETY: plain access flags, no inheritance and a thread id; no pointers. The returned handle, or its NULL
-        // failure, goes straight to `owned`.
+        // SAFETY: plain flags and thread ID; return value is checked by `owned`.
         let thread = owned(unsafe {
             OpenThread(
                 THREAD_SUSPEND_RESUME | THREAD_QUERY_LIMITED_INFORMATION,
@@ -197,24 +163,21 @@ impl Job {
             )
         })
         .ok_or(JobError::PrimaryThread)?;
-        // SAFETY: `thread` is the open handle just owned, opened with THREAD_QUERY_LIMITED_INFORMATION, the access
-        // this call requires; no pointers.
+        // SAFETY: `thread` was opened with `THREAD_QUERY_LIMITED_INFORMATION`.
         if unsafe { GetProcessIdOfThread(raw(&thread)) } != pid {
             return Err(JobError::PrimaryThread);
         }
-        // Exactly the suspension installed by CREATE_SUSPENDED must remain.
-        // SAFETY: `thread` is the open handle owned above, opened with THREAD_SUSPEND_RESUME, the access this call
-        // requires, and checked to belong to `pid`; no pointers.
+        // Require suspend count == 1 (exactly the suspension installed by CREATE_SUSPENDED).
+        // SAFETY: `thread` belongs to `pid` and was opened with `THREAD_SUSPEND_RESUME`.
         if unsafe { ResumeThread(raw(&thread)) } != 1 {
             return Err(JobError::PrimaryThread);
         }
         Ok(())
     }
 
-    /// Terminates every process in the Job.
+    /// Terminates all processes in this Job.
     pub fn stop(&self) -> Result<(), JobError> {
-        // SAFETY: `self.handle` is the open Job handle this value owns (full access from CreateJobObjectW, which
-        // includes JOB_OBJECT_TERMINATE); no pointers.
+        // SAFETY: `self.handle` is an open Job handle with full access.
         if unsafe { TerminateJobObject(raw(&self.handle), 1) } == 0 {
             Err(JobError::Cleanup)
         } else {
@@ -225,8 +188,6 @@ impl Job {
 
 #[cfg(test)]
 mod tests {
-    /// A Job is made and stopped (empty); a foreign handle value is refused; texts without their final NUL make
-    /// no directory; the system directory reads absolute; a private directory is made once.
     #[test]
     fn jobs_directories_and_the_system_directory() {
         let job = super::Job::kill_on_close().expect("job");

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The secret port (IF §11.3) and `SugarDecl` (IF §11.2, defined with the ports per §8.8).
+//! Host-side secret port and `SugarDecl` descriptor.
 
 use std::sync::Arc;
 
@@ -10,8 +10,6 @@ use busbar_plugin_sdk::host_side::caller::BoxFut;
 
 use crate::{CallCx, PortError};
 
-// The IF types `value` as `zeroize::Zeroizing<Vec<u8>>`; the workspace bans `Zeroizing` crate-wide
-// (clippy-crate-wide/clippy.toml, owner 2026-11-14), so the stub uses its named replacement `SecureVec`.
 pub struct SecretAnswer {
     pub value: SecureVec,
     pub lease_s: Option<u64>,
@@ -25,8 +23,7 @@ pub trait SecretPort: Send + Sync + 'static {
     ) -> BoxFut<'a, Result<SecretAnswer, PortError>>;
 }
 
-/// One D_SUGAR item (§8.2), tagged with the declaring plugin's verified identity (core-internal; never shown to
-/// any plugin).
+/// Core-internal `D_SUGAR` entry tagged with its declaring plugin's verified identity.
 #[derive(Clone)]
 pub struct SugarDecl {
     pub identity: Arc<str>,

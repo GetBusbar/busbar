@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The auth port (IF §11.3) and `IssuedShape` (IF §12.8: it lives in plugin-loader and the kernel re-exports
-//! it). `Identity` keeps the verified answer as record bytes and reads them lazily.
+//! Host-side auth port and `Identity` record-backed view.
 
 use std::sync::Arc;
 
@@ -22,14 +21,7 @@ pub use busbar_plugin_sdk::host_side::codec::auth::{
     OutboundAnswer, Responded, ServeIn, ServeOut, UpstreamIn,
 };
 
-// W0-ABI: the IF types the secret bytes of `LoginAnswer` and `OutboundAnswer` as `zeroize::Zeroizing<Vec<u8>>`;
-// the workspace bans `Zeroizing` crate-wide (clippy-crate-wide/clippy.toml, owner 2026-11-14), so the stub uses
-// its named replacement `busbar_contract::secure::SecureVec`.
-
-/// The verified answer, kept as its record bytes: two allocations per uncached verify (the record block, sized
-/// by the answer and wiped on drop, and the Arc that shares it; C-ALLOC counts them), none on a
-/// verdict-cache hit (this is the cache value; round 23: the kernel `VerdictCache`, §12.28, rules 1-6). `identity_records()` is passed unchanged as
-/// `PlaneIn::identity` and into hook views (generic ID_* tags, so no re-encode).
+/// Verified identity backed by its raw record bytes in a wiped `SecureVec`.
 #[derive(Clone)]
 pub struct Identity {
     recs: Arc<SecureVec>,
@@ -37,9 +29,7 @@ pub struct Identity {
     cache_s: Option<u32>,
     expires_at_s: Option<u64>,
     replay: Option<(Arc<SecureVec>, u64)>,
-    /// VF_BOUND: the instance stated the credential sender-constrained with its proof verified.
     bound: bool,
-    /// VF_LIVE_UNTIL: seconds since the epoch until which the verdict stands.
     live_until_s: Option<u64>,
 }
 
@@ -53,13 +43,11 @@ impl core::fmt::Debug for Identity {
 }
 
 impl Identity {
-    /// The contiguous ID_SUBJECT, ID_GROUP*, ID_CLAIM* prefix (the adapter validates it is first and contiguous).
+    /// Contiguous `ID_SUBJECT`, `ID_GROUP*`, `ID_CLAIM*` prefix validated at decode.
     pub fn identity_records(&self) -> &[u8] {
-        // `id_len` is the length of the prefix the decoder wrote, so it is always inside `recs`.
         self.recs.get(..self.id_len as usize).unwrap_or_default()
     }
 
-    /// Lazy typed accessors over the same bytes (policy, audit). No allocation.
     pub fn subject(&self) -> &str {
         codec::identity_subject(self.identity_records())
     }
@@ -76,7 +64,7 @@ impl Identity {
         codec::answer_strip(self.recs.get(self.id_len as usize..).unwrap_or_default())
     }
 
-    /// None when the answer carried REPLAY (never verdict-cached), else F_CACHE_S.
+    /// Returns `None` when the answer carried `REPLAY` (never verdict-cached), else `F_CACHE_S`.
     pub fn cache_s(&self) -> Option<u32> {
         if self.replay.is_some() {
             return None;
@@ -88,47 +76,40 @@ impl Identity {
         self.expires_at_s
     }
 
-    /// VF_AUDIENCE: the opaque audience the verifying instance stated the credential is bound to (`None` = bound
-    /// to none). Read lazily from the kept FACT_TEXT frame; core compares it as text, never parses it.
+    /// Opaque `VF_AUDIENCE` binding, if stated.
     pub fn audience(&self) -> Option<&str> {
         codec::answer_audience(self.recs.get(self.id_len as usize..).unwrap_or_default())
     }
 
-    /// VF_BOUND: the instance stated the credential sender-constrained and its proof verified.
+    /// Whether the credential was verified as sender-constrained (`VF_BOUND`).
     pub fn bound(&self) -> bool {
         self.bound
     }
 
-    /// VF_LIVE_UNTIL: the instant (seconds since the epoch) until which the verdict stands; `None` = no limit
-    /// stated. The verdict cache never serves this identity at or past it.
+    /// Epoch seconds until which the verdict stands (`VF_LIVE_UNTIL`); cache never serves past this.
     pub fn live_until_s(&self) -> Option<u64> {
         self.live_until_s
     }
 
-    /// The raw REPLAY claim (key, ttl_s); kernel policy runs before its atomic claim.
+    /// Raw `REPLAY` claim `(key, ttl_s)`.
     pub fn replay(&self) -> Option<(&[u8], u64)> {
         self.replay.as_ref().map(|(key, ttl_s)| (&key[..], *ttl_s))
     }
 
-    /// Built by core for a verified ticket (§12.11): ID_SUBJECT = the ticket subject, ID_CLAIM `scope`. The two
-    /// records are written once, into the buffer they live in, sized exactly.
+    /// Builds an identity for a core-verified ticket (`ID_SUBJECT` + `scope` claim).
     pub fn from_ticket(subject: &str, scope: &str) -> Identity {
         Self::written(codec::ticket_identity_size(subject, scope), |w| {
             codec::write_ticket_identity(w, subject, scope)
         })
     }
 
-    /// Built by core for a principal it verified outside the auth chain (a key, the chain's principal, a carrier's,
-    /// recovery work): one ID_SUBJECT record, written once into the buffer it lives in. Called once per request
-    /// that is served as that principal; shared by count from there.
+    /// Builds a subject-only identity for a core-verified principal.
     pub fn of_subject(subject: &str) -> Identity {
         Self::written(16 + subject.len(), |w| {
             codec::write_subject_identity(w, subject)
         })
     }
 
-    /// An identity whose records `write` puts into `room` zeroed bytes (the image interface's `Fixed` writer:
-    /// nothing grows, nothing is copied); the unwritten rest is wiped and dropped.
     fn written(room: usize, write: impl FnOnce(&mut Fixed<'_>) -> Result<(), Full>) -> Identity {
         let mut recs = SecureVec::zeroed(room);
         let mut w = Fixed::new(&mut recs[..]);
@@ -148,8 +129,7 @@ impl Identity {
     }
 }
 
-/// What one OK verify / verify_io answer said (§8.3): an identity (with or without a REPLAY claim the adapter
-/// still has to win), or ISSUED_WANTED with the credential id core is asked to look up.
+/// Decoded `OK` payload from `verify` / `verify_io`.
 #[derive(Debug)]
 pub enum VerifyOk {
     Identity(Identity),
@@ -170,9 +150,7 @@ impl From<VerifiedIdentity> for Identity {
     }
 }
 
-/// Decodes an OK verify / verify_io answer (§8.3): the sdk reader's answer, with the identity kept as core's
-/// `Identity` (see `busbar_plugin_sdk::host_side::codec::auth::decode_verify_ok` for the grammar). Every other
-/// shape is RecErr, which the adapter turns into a FAULT (BadRecords / UnknownTag).
+/// Decodes an `OK` `verify` / `verify_io` answer; malformed records map to adapter faults.
 pub fn decode_verify_ok(records: Records<'_>) -> Result<VerifyOk, RecErr> {
     Ok(match codec::decode_verify_ok(records)? {
         VerifyRead::Identity(id) => VerifyOk::Identity(Identity::from(id)),
@@ -180,22 +158,21 @@ pub fn decode_verify_ok(records: Records<'_>) -> Result<VerifyOk, RecErr> {
     })
 }
 
-/// Decodes the identity of an OK login answer (ID_* and ordinary METRIC records; no STRIP, FACT or REPLAY, §8.3).
+/// Decodes an `OK` login identity (`ID_*` and ordinary metrics only; no `STRIP`, `FACT`, or `REPLAY`).
 pub fn decode_login_identity(records: Records<'_>) -> Result<Identity, RecErr> {
     codec::decode_login_identity(records).map(Identity::from)
 }
 
-/// Decodes the OK verify answer of a responder image (A4 design 3): see
-/// `busbar_plugin_sdk::host_side::codec::auth::decode_respond_ok`.
+/// Decodes an `OK` verify answer from a `D_RESPONDER` image.
 pub fn decode_respond_ok(records: Records<'_>, status_allowed: bool) -> Result<Responded, RecErr> {
     codec::decode_respond_ok(records, status_allowed)
 }
 
-/// The raw answer of exactly one plugin verify invocation. Host policy decides subsequent steps.
+/// Raw outcome of a single plugin `verify` invocation; host policy decides subsequent steps.
 #[derive(Clone, Debug)]
 pub enum VerifyAnswer {
     Identity(Identity),
-    /// A4: a responder image's OK answer (only ever from an image that states D_RESPONDER).
+    /// Responder image answer (`D_RESPONDER`).
     Responded(Responded),
     NotMine,
     Refused {
@@ -206,7 +183,7 @@ pub enum VerifyAnswer {
     KeysStale,
 }
 
-/// Sync verification returns inline; verify_io drives exactly one plugin invocation.
+/// Sync verification returns inline; `Io` drives one async `verify_io` invocation.
 pub enum Verify<'a> {
     Done(Result<VerifyAnswer, PortError>),
     Io(BoxFut<'a, Result<VerifyAnswer, PortError>>),
@@ -218,37 +195,29 @@ pub enum LoginAnswer {
         state: SecureVec,
     },
     Identity(Identity),
-    /// COMPLETE of a caller connection (L_CONNECT): the grant blob core keeps (§12.12).
+    /// Completed caller-connection grant blob (`L_CONNECT`).
     Grant(SecureVec),
 }
 
 pub trait AuthPort: Send + Sync + 'static {
     fn facts(&self) -> u64;
     fn cred_headers(&self) -> &[Box<str>];
-    /// 1.6 growth (E01): D_CHALLENGE, the `WWW-Authenticate` text core sends on a 401 for a route this instance is
-    /// bound to (`{public_url}` and `{mount}` are substituted by core at mount). `None` = the image states none.
+    /// Declared `WWW-Authenticate` challenge template (`D_CHALLENGE`), if any.
     fn challenge(&self) -> Option<&str> {
         None
     }
-    /// 1.6 growth (E01): D_CARRIER*, the credential carriers this instance reads. Empty = the image states none
-    /// (`cred_headers` lists the field names of these carriers; there is no other source).
+    /// Declared credential carriers (`D_CARRIER*`).
     fn carriers(&self) -> &[DeclaredCarrier] {
         &[]
     }
-    /// 1.6 growth (A4): D_RESPONDER, the method bits (route vocabulary) on which this responder image may answer
-    /// RSP_STATUS. `Some` marks the instance a responder: it runs before every verifier, never identifies and is
-    /// never verdict-cached; its OK verify answer is `VerifyAnswer::Responded`. `None` = a verifier.
+    /// Method bitmask for a `D_RESPONDER` image (runs before verifiers, never cached); `None` for verifiers.
     fn responder(&self) -> Option<u32> {
         None
     }
-    /// D_BODY_MAX, if declared: the most body bytes this image's credential covers (auth 3.0; only
-    /// an image that declares FB_NEEDS_BODY may state one). `None` = the image states no bound: it
-    /// verifies no route whose body must be read before its caller is judged, so a signed route
-    /// it would judge is left unmounted. A port that does not answer states none.
+    /// Declared `D_BODY_MAX` limit for `FB_NEEDS_BODY` images; `None` fails closed on signed-body routes.
     fn body_max(&self) -> Option<u64> {
         None
     }
-    /// D_ISSUED_KIND, if declared.
     fn issued_kind(&self) -> Option<&str>;
     fn verify<'a>(&'a self, cx: CallCx, req: &AuthIn<'_>, issued: Option<&[u8]>) -> Verify<'a>;
     fn login<'a>(
@@ -262,16 +231,13 @@ pub trait AuthPort: Send + Sync + 'static {
         req: &'a UpstreamIn<'a>,
     ) -> BoxFut<'a, Result<OutboundAnswer, PortError>>;
     fn refresh<'a>(&'a self, cx: CallCx) -> BoxFut<'a, Result<Option<u32>, PortError>>;
-    /// Round 29 (FB_PROVISION only; otherwise `Err(Refused { code: R_UNSUPPORTED, .. })` without a call). `req` is the request
-    /// K8 routed from `/provision/<instance>/*` after its own client check (§12.29); headers already stripped.
+    /// Handles `/provision/<instance>/*` for `FB_PROVISION` images; otherwise refuses without a call.
     fn serve<'a>(
         &'a self,
         cx: CallCx,
         req: &'a ServeIn<'a>,
     ) -> BoxFut<'a, Result<ServeOut, PortError>>;
-    /// 1.6 growth (A1, `M_FRAME`, a STYLE_FRAME binding only): wrap one message of a held stream. A port that
-    /// does not declare the method answers `NotDeclared` without a call. A malformed answer (an unknown tag, a
-    /// missing or out-of-bounds FR_OUT or FR_CHAIN_NEXT) is a FAULT (`codec::auth::decode_frame`).
+    /// Wraps one message of a held stream for `STYLE_FRAME` bindings (`M_FRAME`).
     fn frame<'a>(
         &'a self,
         cx: CallCx,
@@ -442,7 +408,6 @@ mod tests {
 
     #[test]
     fn the_verdict_facts_of_a_verify_answer_are_accepted_and_read() {
-        // E01 (NEEDS ARCH-E02 309): a plugin stating VF_AUDIENCE / VF_BOUND / VF_LIVE_UNTIL is not a FAULT.
         let mut w = Reply::new();
         w.put_text(tag::ID_SUBJECT, "ada").unwrap();
         w.put_text(t::STRIP, "authorization").unwrap();

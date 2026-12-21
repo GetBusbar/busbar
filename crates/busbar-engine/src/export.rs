@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Export hub (Stage-2 Subsystem 2a): hosts opened `KindCode::Export` instances for
-//! pull `/metrics` rendering (with first-party gate), `STREAM_AUDIT` acknowledged shipping,
-//! bounded telemetry stream fan-out, and core's rotating host disk lane (`AppendRec`).
+//! Export hub: pull `/metrics` scopes, `STREAM_AUDIT` acknowledged shipping, bounded telemetry fan-out,
+//! and the rotating host disk lane (`AppendRec`).
 
 use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
@@ -89,7 +88,6 @@ fn record_drop(instance: &str, reason: &str, count: u64, episode: Option<&Atomic
 
 impl_one! {
     fn find_dest(dest: u32, destinations: &[ExportDest]) -> Option<&ExportDest> { destinations.get(usize::try_from(dest).ok()?.checked_sub(1)?) }
-    /// Whether `ev` continues `buf`'s run (an empty one takes any position).
     fn continues((buf, _): &AuditBuf, ev: &AuditEvent) -> bool { buf.last().is_none_or(|l| l.seq.checked_add(1) == Some(ev.seq)) }
     fn export_err(name: &str, text: &str) -> Refusal { Refusal::new(EXPORT_INVALID, format!("export.{name}: {text}")) }
     fn dup_scope(name: &str, path: &str) -> Refusal { let msg = format!("duplicate scrape path `{path}` already mounted"); export_err(name, &msg) }
@@ -394,10 +392,9 @@ async fn flush_stream_batch(
     batch.clear();
 }
 
-/// Reads a held chain line back by position, for a gap's resend ([`ExportHub::replay_audit`]).
+/// Callback reading a retained audit chain line by sequence for gap replay ([`ExportHub::replay_audit`]).
 pub type AuditReplay = Box<dyn Fn(u64) -> Option<AuditEvent> + Send + Sync>;
 
-/// One audit shipper: its exporter, destinations, held-line reader, and batch bounds (lines, bytes).
 struct AuditLane {
     export: Arc<Export>,
     dests: Vec<ExportDest>,
@@ -447,8 +444,6 @@ fn spawn_audit_worker(
     })
 }
 
-/// The held lines after the exporter's head `held` and before `first`, one bounded batch of them (empty: the line
-/// after `held` is no longer held).
 fn gap_fill(
     read: Option<&AuditReplay>,
     (lines, bytes): (usize, usize),
@@ -470,9 +465,7 @@ fn gap_fill(
     fill
 }
 
-/// Ships `buf`. A gap the exporter answers is filled first, from the held lines after its head (a bounded batch at a
-/// time), and `buf` shipped again; a head whose next line is no longer held, or one a fill did not move, loses
-/// `buf` (counted `gap`).
+// Fills any exporter-reported AUDIT_GAP from retained lines before resending `buf`; unrecoverable gaps drop `buf`.
 async fn ship_audit(lane: &AuditLane, buf: &mut AuditBuf, shutdown: &mut watch::Receiver<bool>) {
     let mut filled = None;
     while let Some(held) = ship_audit_batch(&lane.export, &lane.dests, buf, shutdown).await {
@@ -490,8 +483,7 @@ async fn ship_audit(lane: &AuditLane, buf: &mut AuditBuf, shutdown: &mut watch::
     }
 }
 
-/// Ships one batch until it is durable or given up; `Some(head)`: the exporter holds only up to `head` (AUDIT_GAP),
-/// `buf` kept for a resend after the gap is filled.
+// Returns `Some(head)` on AUDIT_GAP while preserving `buf` for resend after gap fill.
 async fn ship_audit_batch(
     export: &Export,
     destinations: &[ExportDest],
@@ -619,11 +611,7 @@ impl ExportHub {
         refusals
     }
 
-    /// Opens all configured `export.<name>` instances, mounts pull scopes (with first-party `/metrics` gate),
-    /// and starts bounded push/audit shippers.
-    ///
-    /// # Errors
-    /// Returns a [`Refusal`] when an exporter image is missing, fails secret binding, or refuses to open.
+    /// Opens configured `export.<name>` instances, mounts pull scopes, and starts background shippers.
     pub fn open(
         images: &[Image],
         settled: &Settled,
@@ -884,12 +872,10 @@ mod tests {
         assert!((dropped_count("siem_qfull_test", "queue_full") - 3.0).abs() < f64::EPSILON);
         assert!(sink.dropping.load(Ordering::Relaxed));
 
-        // Draining and succeeding clears the episode flag.
         assert_eq!(rx.try_recv().expect("buffered").seq, 1);
         sink.send(ev(5));
         assert!(!sink.dropping.load(Ordering::Relaxed));
 
-        // Dropping the receiver counts `stopped`.
         drop(rx);
         sink.send(ev(6));
         assert!((dropped_count("siem_qfull_test", "stopped") - 1.0).abs() < f64::EPSILON);

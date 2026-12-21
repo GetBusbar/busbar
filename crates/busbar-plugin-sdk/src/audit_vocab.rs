@@ -1,45 +1,45 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE AUDIT VOCABULARY — the stable tokens every chained record's `outcome` and `reason` fields may
+//! Stable audit vocabulary tokens for chained record `outcome` and `reason` fields.
 
-/// Admin stream: the mutation COMMITTED.
+/// Admin stream: the mutation committed.
 pub const OUTCOME_APPLIED: &str = "applied";
-/// Admin stream: validation or conflict, and NOTHING changed.
+/// Admin stream: rejected due to validation or conflict; nothing changed.
 pub const OUTCOME_REJECTED: &str = "rejected";
-/// Cross-protocol egress: the request STILL FORWARDED, but a caller control with no native target
+/// Cross-protocol egress: forwarded, but a caller control had no native target.
 pub const OUTCOME_DEGRADED: &str = "degraded";
-/// Call stream: THE CALL WENT OUT. It may still carry a `reason` — see [`REASON_UPSTREAM_FAILED`].
+/// Call stream: call was dispatched upstream (may still carry a `reason`, e.g. [`REASON_UPSTREAM_FAILED`]).
 pub const OUTCOME_DISPATCHED: &str = "dispatched";
-/// Call stream: the call did NOT go out.
+/// Call stream: call was not dispatched.
 pub const OUTCOME_REFUSED: &str = "refused";
 
-/// The caller holds no grant for this capability. Lands at ADMISSION, before any upstream is
+/// Caller holds no grant for this capability (refused at admission).
 pub const REASON_NOT_GRANTED: &str = "not_granted";
 
-/// The caller was entitled and the EGRESS CREDENTIAL gate refused: no registration, no lease, or a
+/// Caller was entitled, but the egress credential gate refused (no registration, lease, or credential).
 pub const REASON_EGRESS_DENIED: &str = "egress_denied";
 
-/// The call WENT OUT and the upstream then failed. It rides [`OUTCOME_DISPATCHED`], not
+/// Call was dispatched and the upstream failed (paired with [`OUTCOME_DISPATCHED`]).
 pub const REASON_UPSTREAM_FAILED: &str = "upstream_failed";
 
-/// The request was answered with an unsatisfied caller-ask round. `refused`, not a third outcome:
+/// Request answered with an unsatisfied caller-ask round (paired with [`OUTCOME_REFUSED`]).
 pub const REASON_CALLER_ASK_PENDING: &str = "caller_ask_pending";
 
-/// The request was answered with a TASK rather than a result. Also `refused`, for the same reason:
+/// Request answered with a task rather than a result (paired with [`OUTCOME_REFUSED`]).
 pub const REASON_TASK_CREATED: &str = "task_created";
 
-/// The request's parameters were missing or malformed. RECORDED rather than dropped: the caller is
+/// Request parameters were missing or malformed.
 pub const REASON_MALFORMED: &str = "malformed_params";
 
-/// The PRINCIPAL is no longer live: deleted, disabled, or past its expiry. Distinct from
+/// Principal is no longer live (deleted, disabled, or expired).
 pub const REASON_IDENTITY_NOT_LIVE: &str = "identity_not_live";
 
-/// The REGISTRATION serves nothing: pending, quarantined, suspended or in error. A statement about
+/// Registration is not serving (pending, quarantined, suspended, or errored).
 pub const REASON_NOT_SERVING: &str = "not_serving";
 
-/// THE RUG-PULL. The registration serves, and the capability being asked for is offered at a
+/// Registration serves, but the requested capability drifted from its pinned artifact.
 pub const REASON_ARTIFACT_DRIFTED: &str = "artifact_drifted";
 
-/// THE LIFECYCLE RACE. The registry moved between admission and dispatch, so the request is refused
+/// Registry generation advanced between admission and dispatch.
 pub const REASON_GENERATION_MOVED: &str = "generation_moved";

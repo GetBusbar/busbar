@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The export port (IF §11.3, round 33 §49); `adapters::export::ExportAdapter` is its one implementation.
+//! Host-side export port.
 
 use busbar_plugin_sdk::host_side::caller::BoxFut;
 
@@ -16,16 +16,14 @@ pub struct ScopeInfo {
     pub path: Box<str>,
 }
 
-/// A pull scope a metric producer declares: the id core hands `render` and the path core serves it at.
+/// Pull-metric scope exposed by core's metric producers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PullScope {
     pub scope: u32,
     pub path: &'static str,
 }
 
-/// The pull scopes core's metric producers declare, in scope order: the recorder's general registry and the
-/// families the configured hooks report (IF §12.17). An export image stating D_SCOPES_PATH is handed exactly
-/// these at open and serves them; it names no scope of its own.
+/// Pull scopes declared by core's metric producers, passed to `D_SCOPES_PATH` exporters at open.
 pub const PRODUCER_SCOPES: &[PullScope] = &[
     PullScope {
         scope: busbar_plugin_sdk::export::SCOPE_METRICS,
@@ -42,10 +40,7 @@ pub struct RecorderNeeds {
     pub key_gauge_limit: u64,
 }
 
-/// Round 7. `Acked` = ACK only. `Append` = APPEND then ACK: `dest` is the instance-local handle (checked
-/// against the instance's bindings by the adapter: out of range => FAULT BadRecords), `bytes` None = the batch.
-/// Round 33: `Acked.custody` = the CUSTODY answered for the prefix (absent = ACCEPTED, `recheck_s` 0). `Append`
-/// carries none: a file sink's custody is ACCEPTED, decided by core (§8.5).
+/// Delivery custody level and recheck interval reported for `Delivered::Acked`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Custody {
     pub level: u32,
@@ -65,60 +60,51 @@ pub enum Delivered {
     },
 }
 
-/// Row 21. What the exporter answered for one audit batch. Only `Durable` (and `Append` once core's disk lane has
-/// synced it) frees the batch; every other answer, and every `Err` of [`ExportPort::audit`], leaves it with the
-/// caller: never dropped, never diverted. It resends the same bytes, except after [`AuditError::Unsendable`]
-/// (core built it wrong: rebuilt or split, the same lines and positions, never reissued).
+/// Exporter outcome for one audit batch. Only `Durable` (or `Append` after disk sync) frees
+/// the batch; every other outcome or error leaves it with the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuditAnswer {
-    /// AUDIT_ACK repeating (node, last, last_hash): the sink holds the batch durably.
+    /// Batch persisted durably by the sink.
     Durable,
-    /// APPEND{dest} then a matching AUDIT_ACK (a file sink): core appends the lines verbatim to the bound
-    /// destination and syncs file and directory; durable only once that returns.
+    /// File sink: core appends verbatim to `dest` and fsyncs file and directory before marking durable.
     Append { dest: u32 },
-    /// AUDIT_GAP: the batch does not continue what the sink holds; this is its head.
+    /// Batch does not continue the sink's current head.
     Gap(AuditMark),
-    /// Not durable now; the batch stays with the caller.
+    /// Not durable now; batch stays with the caller.
     NotDurable(NotDurable),
 }
 
-/// Row 21. Why an audit batch is not durable. No plugin text: only the code (bounded) reaches a record.
+/// Reason an audit batch is not durable (bounded codes only, no plugin text).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotDurable {
-    /// The sink answered AUDIT_NOT_DURABLE.
+    /// Sink answered `AUDIT_NOT_DURABLE`.
     Stated,
-    /// A REFUSED status, its code.
+    /// Sink refused with `code`.
     Refused { code: u32 },
-    /// A FAILED status, its code and its retry hint.
+    /// Sink failed with `code` and optional retry hint.
     Failed {
         code: u32,
         retry_after_s: Option<u64>,
     },
 }
 
-/// Row 21 (W8). Why [`ExportPort::audit`] has no answer for a batch.
+/// Failure from [`ExportPort::audit`]; callers resend identical bytes only when [`Self::resend`] is true.
 #[derive(Debug)]
 pub enum AuditError {
-    /// Core built the batch wrong; nothing was sent. Never resent as it is: the caller rebuilds or splits it.
+    /// Core constructed an invalid batch; nothing was sent and it must be rebuilt or split.
     Unsendable(Unsendable),
-    /// The call did not answer (the instance failed, faulted or is gone): not durable, the caller keeps the batch
-    /// and resends the same bytes.
+    /// Transport/instance failure; batch is not durable and may be resent unchanged.
     Port(PortError),
 }
 
-/// Row 21 (W8). How core built an audit batch wrong.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unsendable {
-    /// The positions are not `first >= 1`, contiguous and one per line.
     NotContiguous,
-    /// More lines or line bytes than the exporter's D_AUDIT bounds.
     PastBounds,
-    /// The framed batch does not fit the instance's request buffer.
     TooBig,
 }
 
 impl AuditError {
-    /// Whether the caller may resend the same bytes.
     pub fn resend(&self) -> bool {
         matches!(self, AuditError::Port(_))
     }
@@ -126,17 +112,10 @@ impl AuditError {
 
 pub trait ExportPort: Send + Sync + 'static {
     fn streams(&self) -> u32;
-    /// D_SCOPE items: core mounts each path on its own listener and serves `render(scope)` there. Round 12: a
-    /// path another instance already claims on the same listener refuses the config at load (§12.26).
     fn scopes(&self) -> &[ScopeInfo];
-    /// D_RECORDER, clamped by core; the kernel's recorder keeps at least this for this instance.
     fn recorder(&self) -> Option<RecorderNeeds>;
-    /// Round 29: the image declared FB_SPAN_RECORDS (§8.5). K8's traces pump adds the `span` member only for these.
     fn span_records(&self) -> bool;
-    /// Round 7: returns what the plugin answered; for `Append` the kernel's export pump then calls
-    /// `DiskSink::append` (§12.21) with the instance's bound destination and either `bytes` or, when None, the
-    /// batch it delivered (no copy). Round 33: `delivery` and `attempt` are the pump's (minted and counted per
-    /// §8.5), passed through unchanged.
+    /// Delivers `lines` to the exporter; `Delivered::Append` delegates disk write to `DiskSink::append`.
     fn deliver<'a>(
         &'a self,
         cx: CallCx,
@@ -145,38 +124,29 @@ pub trait ExportPort: Send + Sync + 'static {
         attempt: u32,
         lines: &'a [&'a [u8]],
     ) -> BoxFut<'a, Result<Delivered, PortError>>;
-    /// Round 33: the custody ceiling the instance stated in its `open` answer (§8.5), None if it stated none.
-    /// Read by K8C's admin instance view in 1.6.0 and by the 1.6.x config-load check.
     fn custody_ceiling(&self) -> Option<u32>;
-    /// Pending custody capacity declared in D_DELIVERY; None means no confirm method.
+    /// Pending custody capacity declared in `D_DELIVERY`; `None` means no confirm method.
     fn pending_capacity(&self) -> Option<u64>;
-    /// The instance's plugin-declared code for a number core raises on its behalf (the disk lane's faults,
-    /// IF 12.21); None when the image did not declare that number (core then reports the fault without a code).
     fn declared_code(&self, _number: u16) -> Option<crate::PluginCode> {
         None
     }
-    /// Re-check custody without resending bytes. NONE asks core to reoffer the held prefix.
+    /// Re-checks custody without resending bytes; `NONE` asks core to reoffer the held prefix.
     fn confirm(&self, cx: CallCx, delivery: u64) -> BoxFut<'_, Result<Custody, PortError>>;
-    /// Writes CONTENT_TYPE and BODY through `sink` while the answer buffer is live (no copy into a Vec).
+    /// Writes `CONTENT_TYPE` and `BODY` directly from the live answer buffer into `sink`.
     fn render(
         &self,
         scope: u32,
         snapshot: &[FamilyIn<'_>],
         sink: &mut dyn FnMut(&str, &[u8]),
     ) -> Result<(), PortError>;
-    /// Row 21: Some = the image stated D_AUDIT (it carries the audit stream and may be named in `audit.to`), with
-    /// its batch bounds. None = it can never hold the audit record.
+    /// `D_AUDIT` batch bounds if the exporter can carry the audit stream; `None` otherwise.
     fn audit_bounds(&self) -> Option<AuditBounds> {
         None
     }
-    /// Row 21: the heads the instance stated at open (AUDIT_HEAD), one per node, in the order stated.
     fn audit_heads(&self) -> &[AuditMark] {
         &[]
     }
-    /// Row 21: hand one audit batch (one in flight per node: the caller sends the node's next batch only after
-    /// this one is durable). W8: `Err` is not durable either, and says what the caller does: `Port` = keep the
-    /// batch and resend the same bytes; `Unsendable` = core built it wrong, nothing was sent, rebuild or split it
-    /// (never resend it as it is: it would fail the same way for ever). [`AuditError::resend`] tells them apart.
+    /// Delivers one audit batch (one in flight per node); see [`AuditError::resend`] on error.
     fn audit<'a>(
         &'a self,
         cx: CallCx,

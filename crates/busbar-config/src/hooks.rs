@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Hook configuration parsing (Stage-2 Subsystem 2b): top-level `hooks:` registry and per-plane attachments.
+//! Hook configuration parsing: top-level `hooks:` registry and per-plane attachments.
 
 use crate::load::{settings_of, DocExt as _, Settled};
 use busbar_plugin_sdk::yaml::prelude::*;
@@ -107,20 +107,15 @@ fn parse_child_dispatch(v: &Value) -> Option<HookChildDispatch> {
     })
 }
 
-/// The keys a `hooks.<name>` definition takes.
 const HOOK_KEYS: &str = "module plugin settings kind mode tap phase phases stage stages prompt grant content \
     user on_error on_empty timeout_ms priority signals output_window_bytes output_overlap_bytes expose_message \
     global groups private_reach insecure_transport child_dispatch";
-/// The keys naming a hook's stages: one of them, never several.
 const STAGE_KEYS: [&str; 4] = ["stages", "stage", "phase", "phases"];
-/// The stage words a hook's `phase` may name.
 const STAGES: &str =
     "route request routing candidate send pre_send output response notify tap post";
 
 impl_one! {
-    /// A stage word's stage: the one decoder validation and [`parse_stages`] share.
     fn stage_of(word: &str) -> Option<HookStage> { match word { "route" | "request" | "routing" | "candidate" => Some(HookStage::Route), "send" | "pre_send" => Some(HookStage::Send), "output" => Some(HookStage::Output), "response" | "notify" | "tap" | "post" => Some(HookStage::Notify), _ => None } }
-    /// The words of a hook's stage key (a sequence, or one word).
     fn stage_words(def: &Value) -> Vec<&Value> { STAGE_KEYS.into_iter().find_map(|k| def.get(k)).map_or_else(Vec::new, |l| l.as_sequence().map_or_else(|| vec![l], |s| s.iter().collect())) }
 }
 

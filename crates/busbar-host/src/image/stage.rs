@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Dynamic plugin staging and `dlopen` admission (Stage-2 Subsystem 3a, `#![forbid(unsafe_code)]`):
-//! runs every `dlopen`/`dlclose` on one permanent `busbar-ffi-worker` thread (preventing TLS-destructor
-//! SIGSEGV), prefers a sealed Linux `memfd` with a pinned `0700` temp-file fallback + TOCTOU re-hash,
-//! verifies the stamp + manifest + null fields + ABI contract (`judge`), and leaks admitted images (I13).
+//! Dynamic plugin staging and `dlopen` admission on a permanent FFI worker thread
+//! (sealed Linux `memfd` or `0700` temp file with TOCTOU re-hash; admitted libraries stay mapped).
 
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
@@ -220,8 +218,7 @@ fn open_staged_file(bytes: &[u8]) -> Result<(Opened, Staged), String> {
     Ok((opened, Box::new((file, path))))
 }
 
-/// Stages verified `bytes`, opens via `Opened::open` on the permanent worker, verifies stamp + manifest +
-/// null fields + ABI contract (`judge`), and leaks on `Ok` via `Opened::admit()` (or `close_on_worker` on `Err`).
+/// Stages verified `bytes`, opens on the permanent FFI worker, validates stamp/manifest/ABI, and admits or closes.
 pub(crate) fn open_and_admit(
     bytes: &[u8],
     manifest: &Manifest,

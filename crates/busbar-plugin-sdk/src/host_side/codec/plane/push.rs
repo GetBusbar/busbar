@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The readers of a plane's PUSH records (IF §8.6, PUSH-CORE, DATA-PUSH-HELD-TARGET): an addressed push's
-//! method, address, headers and body; a held push's reference and body; a PUSH_TARGET set; the PUSH_TRUST handle.
-//! Moved here from the kernel's push code (one codec): core keeps its targets, keys, trust and delivery.
+//! Host-side decoders for plane `PUSH`, `PUSH_TARGET`, and `PUSH_TRUST` records.
 
 use crate::plane;
 use crate::records::{Rec, Records, Reply, U32Rec, Writer, tag as g};

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The host's half of the hook kind's records (see [`super`]): the describe reader (D_POINTS, D_WORD), the view
-//! writer (IF §8.8) and the verdict reader (IF §8.4).
+//! Host-side hook record codecs: describe (`D_POINTS`, `D_WORD`), view encoding, and verdict decoding.
 
 use crate::kinds::hook::hook::{
     self as abi, B_HAS_SPEND, BudgetRec, COST_UNPRICED, CostTermRec, Points, VERB_REJECT,
@@ -22,41 +21,31 @@ pub enum ViewFact<'o> {
     Text(&'o str),
 }
 
-/// What core puts in a hook view (encoded once per decision point by [`encode_view`], §8.8). `F` is the
-/// caller's own fact value (anything that converts into a [`ViewFact`]).
-/// Round 17: K8 puts S_STAGE (FACT, `abi::hook::STAGE_*`) in `signals` for every stage tap (from today's
-/// `HookStage::{Candidate, Routing, Response}`, kernel config/hooks.rs:190-195) and, on a routing tap, the
-/// attempt's member as S_STAGE_MEMBER (FACT_TEXT);
-/// neither on a request-stage call. No field is added: they ride `signals`.
+/// Hook input view encoded once per decision point by [`encode_view`].
+/// Stage taps carry `S_STAGE` (and `S_STAGE_MEMBER` on routing taps) in `signals`.
 pub struct HookView<'a, F = ViewFact<'a>> {
     pub signals: &'a [(u32, F)],
-    /// The request projection's fields (P_FIELD*, pair shape), name → value, in this order; a number
-    /// is written as its decimal text. Only what the call is granted.
+    /// Granted projection fields (`P_FIELD`, name -> value in order; numbers formatted as decimal).
     pub fields: &'a [(&'a str, F)],
     pub candidates: &'a [CandidateIn<'a>],
-    /// Round 6: the budget buckets that apply to this request (BUDGET*).
+    /// Applicable budget buckets (`BUDGET`).
     pub budgets: &'a [BudgetIn<'a>],
-    /// The plane's protocol-neutral conversation (`crate::vocab::conversation1`), handed
-    /// to the hook as CONTENT with FACT_TEXT(S_CONTENT_TYPE) = [`CONVERSATION_TYPE`].
+    /// Protocol-neutral conversation (`crate::vocab::conversation1`), sent as `CONTENT`.
     pub conversation: Option<&'a [u8]>,
-    /// The type of the content document in `conversation`: the plane's declared D_CONTENT_TYPE when it
-    /// stated CONTENT; `None` = the plane's CONVERSATION ([`CONVERSATION_TYPE`]).
+    /// Declared `D_CONTENT_TYPE` for `conversation`; `None` defaults to [`CONVERSATION_TYPE`].
     pub content_type: Option<&'a str>,
     pub body: Option<&'a [u8]>,
     pub identity: Option<&'a [u8]>,
 }
 
-/// `rec.flags` carries the C_HAS_* bits; K8 sets a bit exactly when today's projection would include the field.
+/// Candidate input for a hook view; `rec.flags` carries the `C_HAS_*` presence bits.
 pub struct CandidateIn<'a> {
     pub rec: abi::CandidateRec,
-    /// The member.s name, written as C_MEMBER.
     pub member: &'a str,
     pub provider: &'a str,
     pub tier: Option<&'a str>,
     pub tags: &'a [&'a str],
-    /// The capacities the member states (name, amount), in name order, written as C_TAG_PAIR
-    /// `capacity.<name>` = the amount's decimal text. Core reads no name: each is the plane's want key
-    /// or the operator's tag (PT2b F5: no context window or price rides the record).
+    /// Member capacities (name, amount) in name order, encoded as `C_TAG_PAIR` `capacity.<name>`.
     pub capacity: &'a [(&'a str, u64)],
     pub cost_terms: &'a [CostTermIn<'a>],
 }
@@ -70,16 +59,14 @@ pub struct BudgetIn<'a> {
     pub window_start_s: u64,
 }
 
-/// Built by K8 per candidate from the member's rate card and the request's expected units (EXPECT, else the
-/// D_USAGE_CLASS default); price None = unpriced (COST_UNPRICED).
+/// Per-candidate cost term; `price_per_unit: None` encodes `COST_UNPRICED`.
 pub struct CostTermIn<'a> {
     pub class: &'a str,
     pub price_per_unit: Option<f64>,
     pub expected_units: f64,
 }
 
-/// The verdict and hook-specific records of an OK answer as the bytes state them. The message is the plugin's
-/// text as sent (core scrubs and cuts it).
+/// Decoded `VERDICT` and hook-specific records from an OK answer; `message` is raw plugin text.
 pub struct HookVerdict<'a> {
     pub verb: u32,
     pub reject_status: Option<u16>,
@@ -103,7 +90,7 @@ fn word_ok(w: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
 }
 
-/// Round 12: every D_WORD item of one describe answer (validated: word grammar, at most 8, POINT_ROUTE declared).
+/// Decodes and validates all `D_WORD` items (at most `MAX_WORDS`, valid grammar, requires `POINT_ROUTE`).
 pub fn decode_words(describe: Records<'_>) -> Result<Vec<Box<str>>, RecErr> {
     let mut words: Vec<Box<str>> = Vec::new();
     let mut route = false;
@@ -130,8 +117,7 @@ pub fn decode_words(describe: Records<'_>) -> Result<Vec<Box<str>>, RecErr> {
     Ok(words)
 }
 
-/// The content type of the conversation a view carries (`crate::vocab::conversation1`):
-/// the word a hook selects the CONTENT document by (S_CONTENT_TYPE).
+/// Default `S_CONTENT_TYPE` for conversation payloads (`crate::vocab::conversation1`).
 pub const CONVERSATION_TYPE: &str = "conversation1";
 
 /// A number's decimal text, written into `buf`.
@@ -197,9 +183,7 @@ pub fn encode_view<'a, F: Copy + Into<ViewFact<'a>>>(
     Ok(())
 }
 
-/// Hook revision 2 (guardrails E2): the view record PRIOR_TAIL, the last `output_overlap_bytes` already released
-/// (output) or sent (send) in the unit. Core writes it right after [`encode_view`], on a send or output call only,
-/// and only to an image at hook revision 2 or later (`Additions::knows(PRIOR_TAIL)`); an empty tail is not written.
+/// Encodes `PRIOR_TAIL` (send/output overlap tail) for hook revision >= 2; skips empty tails.
 pub fn encode_prior_tail(w: &mut impl Writer, tail: &[u8]) -> Result<(), Full> {
     if tail.is_empty() {
         return Ok(());
@@ -207,19 +191,16 @@ pub fn encode_prior_tail(w: &mut impl Writer, tail: &[u8]) -> Result<(), Full> {
     w.put(tag::PRIOR_TAIL, tail)
 }
 
-/// Why an instance cannot back a send or output hook definition (guardrails E2, DESIGN v12 §7a O8), judged at bind.
+/// Bind-time rejection reason for a send or output hook definition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendOutputBind {
-    /// The image is built below hook revision 2 (`hook::STAGE_SEND_SINCE`): it knows no send stage, no
-    /// revision-2 fact and no PRIOR_TAIL.
+    /// Image hook revision is below `hook::STAGE_SEND_SINCE`.
     Revision { image: u32 },
-    /// The image does not declare the point its role needs in D_POINTS: POINT_ROUTE for a gate, POINT_NOTIFY for a
-    /// tap.
+    /// Image `D_POINTS` mask omits the required point (`POINT_ROUTE` for gates, `POINT_NOTIFY` for taps).
     Points { needs: u32 },
 }
 
-/// The bind check for a send or output definition: `points` is the instance's D_POINTS mask (as the loader
-/// decoded it at describe), `image_revision` the image's stamped hook revision, `tap` the definition's kind.
+/// Validates that an instance's `D_POINTS` mask and hook revision support a send/output gate or tap.
 pub fn bind_send_output(points: u32, image_revision: u32, tap: bool) -> Result<(), SendOutputBind> {
     if image_revision < abi::STAGE_SEND_SINCE {
         return Err(SendOutputBind::Revision {
@@ -301,11 +282,8 @@ fn budget(w: &mut impl Writer, b: &BudgetIn<'_>) -> Result<(), Full> {
     })
 }
 
-/// The verdict and hook-specific records of an OK answer (IF §8.4), and whether the answer carries any METRIC
-/// record (the generic decoder reads those). The first record is the VERDICT; ORDER, RESTRICT, MESSAGE and
-/// REWRITE follow, at most one of each but RESTRICT; anything else is `Unknown`. A REWRITE verdict states a
-/// rewrite: without its body the answer is malformed (`Truncated`, so a FAULT, so the hook's fallbacks and then
-/// its `on_error` decide), never "nothing to rewrite" (Aikido 1074606968).
+/// Decodes the `VERDICT` and hook-specific records of an OK answer, returning `(verdict, has_metrics)`.
+/// A `VERB_REWRITE` without a `REWRITE` record fails closed with `RecErr::Truncated`.
 pub fn decode_verdict(recs: Records<'_>) -> Result<(HookVerdict<'_>, bool), RecErr> {
     let mut has_metrics = false;
     let mut recs = recs;

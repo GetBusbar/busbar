@@ -13,7 +13,7 @@ fn bad() -> Refusal {
     )
 }
 
-/// The decoded tokens of RFC 6901 pointer `text` (`""` = no token); `None` when it is not one.
+// Decodes an RFC 6901 JSON Pointer into unescaped tokens (`""` -> empty vec).
 pub(crate) fn tokens(text: &str) -> Option<Vec<String>> {
     if text.is_empty() {
         return Some(Vec::new());
@@ -45,7 +45,6 @@ fn overlaps(a: &[String], b: &[String]) -> bool {
     a.iter().zip(b).all(|(a, b)| a == b || a == "*" || b == "*")
 }
 
-/// The tags `kind` declares (its `tags {}` block).
 fn kind_tags(kind: KindCode) -> &'static [u16] {
     use busbar_plugin_sdk as a;
     match kind {
@@ -60,8 +59,6 @@ fn kind_tags(kind: KindCode) -> &'static [u16] {
 }
 
 pub(crate) fn validate(kind: KindCode, items: &[(u16, Vec<u8>)]) -> Result<(), Refusal> {
-    // Core 3.0 retired the generic path numbers (0x004D was the generic D_UPSTREAM_PATH): a retired number
-    // is a fault for ever, so a describe carrying one is refused, never kept unjudged in `items`.
     if let Some((t, _)) = items.iter().find(|(t, _)| tag::RETIRED.contains(t)) {
         return Err(Refusal::new(
             RefusalCode::DescribeInvalid,
@@ -70,9 +67,8 @@ pub(crate) fn validate(kind: KindCode, items: &[(u16, Vec<u8>)]) -> Result<(), R
             "the kind's own describe item (plane D_UPSTREAM_PATH 0x4002)",
         ));
     }
-    // Describe numbers 0x4000..=0x4FFF are each kind's own (kind.rs): 0x4002 is the plane's D_UPSTREAM_PATH but
-    // the export kind's D_ONE_INSTANCE. Only a kind that does not declare the number itself is judged as stating
-    // a registration map (and refused below, a non-plane may not).
+    // Kind-scoped tags (0x4000..=0x4FFF) can share numbers across kinds (e.g., 0x4002 is plane D_UPSTREAM_PATH
+    // and export D_ONE_INSTANCE); skip validation when another kind legitimately declares the same tag.
     let up = busbar_plugin_sdk::plane::tag::D_UPSTREAM_PATH;
     let own_number = kind != KindCode::Plane && kind_tags(kind).contains(&up);
     let mut upstreams: Vec<Vec<String>> = Vec::new();
@@ -133,7 +129,6 @@ mod tests {
     use busbar_plugin_sdk::records::{tag, MaskRec, Records, Reply, Writer};
     use busbar_plugin_sdk::types::KindCode;
 
-    /// The plane's own registration-map item (plane 1.0); the generic 0x004D is retired.
     const UP: u16 = busbar_plugin_sdk::plane::tag::D_UPSTREAM_PATH;
 
     #[test]
@@ -148,7 +143,6 @@ mod tests {
                 "{retired:#x}"
             );
         }
-        // The old generic registration map pointing at a secret position is refused, not served.
         assert!(decode(
             KindCode::Plane,
             &[
@@ -197,7 +191,6 @@ mod tests {
             assert!(decode(KindCode::Plane, &[(UP, path)]).is_err(), "{path}");
         }
         assert!(decode(KindCode::Store, &[(UP, "/*")]).is_err());
-        // 0x4002 is the export kind's own D_ONE_INSTANCE, never a registration map stated by an export.
         assert!(decode(KindCode::Export, &[(UP, "one instance only")]).is_ok());
         assert!(decode(
             KindCode::Plane,

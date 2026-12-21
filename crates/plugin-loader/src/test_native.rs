@@ -1,22 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE TEST SIGNER AND ADMISSION FOR MIN-3 IMAGES: a fixed test key that only [`test_trust`] trusts, the manifest
-//! a pack would sign for an image, and the dropped-in image admitted through the loader's own `admit`, with no
-//! `unsafe`. Moved out of `test_host.rs` (which re-exports these names until it is deleted).
+//! Safe test-signing and admission helpers for native plugin images.
 #![forbid(unsafe_code)]
 
-/// The publisher every test-signed MIN-3 manifest names; only [`test_trust`] trusts it.
+/// Publisher name for test-signed manifests; trusted only by [`test_trust`].
 pub const TEST_PUBLISHER: &str = "busbar-test";
 
-/// The test signing key (a fixed seed: never a release key, trusted by nothing but [`test_trust`]).
+/// Fixed test signing key (never trusted outside [`test_trust`]).
 #[must_use]
 pub fn test_key() -> crate::sign::SigningKey {
     crate::sign::SigningKey::from_bytes(&[0x5a; 32])
 }
 
-/// A `plugins.trust` that trusts [`TEST_PUBLISHER`]'s [`test_key`] only for `expected_scope`
-/// (no opt-in flag). The scope must come from the fixture's expectation, not the manifest under test.
+/// Returns a `TrustConfig` trusting [`test_key`] under [`TEST_PUBLISHER`] only for `expected_scope`.
 #[must_use]
 pub fn test_trust(expected_scope: &str) -> crate::admit::TrustConfig {
     let mut trust = crate::sign::TrustPolicy::default();
@@ -33,11 +30,10 @@ pub fn test_trust(expected_scope: &str) -> crate::admit::TrustConfig {
     trust
 }
 
-/// The manifest a pack would sign for `bytes`: name, version, kind and ABI read from the image's own stamp,
-/// `former_names` as the header states them, signed by [`test_key`] under [`TEST_PUBLISHER`].
+/// Builds and signs a test manifest from `bytes`'s embedded stamp and `former_names`.
 ///
 /// # Errors
-/// The image's stamp scan refusal (no stamp, more than one, or a malformed one).
+/// Returns a stamp scan refusal if `bytes` lacks a single valid stamp.
 pub fn test_manifest(
     bytes: &[u8],
     former_names: &[&str],
@@ -46,7 +42,6 @@ pub fn test_manifest(
     let kind = busbar_plugin_sdk::types::KindCode::from_raw(stamp.kind)
         .map_or("", crate::admit::kind_word);
     let name = crate::scan::text(&stamp.name).to_string();
-    // A native manifest's former names hold its alias exactly once: the alias is the header's word.
     let alias = former_names
         .first()
         .map_or_else(|| name.clone(), |word| (*word).to_string());
@@ -63,7 +58,7 @@ pub fn test_manifest(
     Ok(test_sign(manifest, bytes))
 }
 
-/// `manifest` re-signed by [`test_key`] over `bytes` (its `sha256` set to theirs).
+/// Signs `manifest` over `bytes` with [`test_key`].
 #[must_use]
 pub fn test_sign(
     manifest: crate::admit::SignedManifest,
@@ -72,15 +67,10 @@ pub fn test_sign(
     crate::sign::sign(&test_key(), manifest, bytes)
 }
 
-/// A dropped-in MIN-3 image: `bytes` written to a private file, opened read-only, unlinked, and admitted from
-/// that descriptor through the loader's `admit` under [`test_trust`] for the explicit expected plugin
-/// scope (every step production runs).
+/// Writes `bytes` to an unlinked scratch file and admits it through [`crate::admit::admit`] under [`test_trust`].
 ///
 /// # Errors
-/// The loader's refusal.
-///
-/// # Panics
-/// When the scratch file cannot be written or opened.
+/// Returns the loader admission refusal.
 #[cfg(unix)]
 pub fn admit_bytes(
     bytes: &[u8],
@@ -111,12 +101,10 @@ pub fn admit_bytes(
     )
 }
 
-/// A dropped-in MIN-3 image on Windows, admitted through the loader's `admit_bytes` (the boot's own path: the
-/// bytes verified, then staged in the pinned private temp file and loaded) under [`test_trust`] for the explicit
-/// expected plugin scope.
+/// Admits `bytes` on Windows through [`crate::admit::admit_bytes`] under [`test_trust`].
 ///
 /// # Errors
-/// The loader's refusal.
+/// Returns the loader admission refusal.
 #[cfg(windows)]
 pub fn admit_bytes(
     bytes: &[u8],

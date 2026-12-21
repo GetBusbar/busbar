@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Feature `json` (DESIGN-REFINE R7): the one strict JSON-document check a plugin needs, over core's own
-//! foreign-document reader (`crate::json::parse_foreign`: UTF-8, no trailing bytes, the depth bound), with
-//! duplicate object keys refused as well. Nothing else of the JSON facade is exposed.
+//! Strict JSON document validator (`feature = "json"`): valid UTF-8, single document, bounded depth, no duplicate object keys.
 
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 

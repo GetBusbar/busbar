@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The operator's trust verbs (rc1's `GET /trust`, `POST /trust/approve|revoke` and `member_approve`): the trust
-//! keys of every linked plane's book (`<instance>/<counterparty>[/<item>]`), and the operator's decision about one,
-//! made against the digest the operator reviewed. Deciding is core's and only core's: the trust book is never a
-//! plane's to write.
+//! Operator trust routes (`GET /trust`, `POST /trust/approve|revoke`, `POST /{term}/{name}/approve`)
+//! and shared durable idempotency coordination across admin mutations.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -22,19 +20,14 @@ use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 use crate::{header, opt_quote as opt, quote, Answer};
 
-/// The field a trust ruling's answer states whether it was applied (`applied`, `not_applied`).
 const EFFECT: &str = "x-busbar-trust-effect";
-/// The field of an answer replayed for a repeated `Idempotency-Key`.
 const REPLAYED: &str = "idempotent-replayed";
-/// How long an applied ruling's answer is replayed for its `Idempotency-Key` (rc1's `IDEMPOTENCY_TTL_SECS`).
 const REPLAY_SECS: u64 = 600;
-/// rc1's list page sizes (`LIST_LIMIT_DEFAULT`, `LIST_LIMIT_MAX`) and the longest cursor a URL carries.
 const LIMIT_DEFAULT: usize = 200;
 const LIMIT_MAX: usize = 1000;
 const URL_CURSOR_MAX: usize = 2048;
-/// The longest cursor the `X-Busbar-Cursor` header carries (rc1's `HEADER_CURSOR_MAX`).
+/// Maximum cursor size accepted in the `X-Busbar-Cursor` header.
 const HEADER_CURSOR_MAX: usize = 11 * 1024 + 512;
-/// The operation a `GET /trust` cursor is bound to.
 const LIST_OP: &str = "trust";
 
 type LegFin = (&'static str, [u8; 32], Vec<u8>, Vec<u8>);
@@ -45,7 +38,7 @@ enum PendingOp {
     Release(Vec<u8>, Option<LegRel>),
 }
 
-/// One applied ruling's answer, replayed for its `Idempotency-Key`: when, the bytes the key bound, the answer.
+/// Cached response entry for a tracked `Idempotency-Key`.
 #[derive(Clone)]
 pub(crate) struct Held {
     pub(crate) received_at: u64,
@@ -145,9 +138,9 @@ async fn confirm_release(s: &std::sync::Arc<busbar_engine::store::CoreStore>, in
 }
 
 busbar_engine::impl_one! {
-    /// Length-delimited SHA-256 over exact HTTP method, original request target (including query), and body (M10).
+    /// Length-delimited SHA-256 over HTTP method, raw request target (including query), and body.
     pub(crate) fn request_digest(method: &str, target: &str, body: &[u8]) -> [u8; 32] { let mut buf = Vec::with_capacity(24 + method.len() + target.len() + body.len()); for p in [method.as_bytes(), target.as_bytes(), body] { buf.extend_from_slice(&(p.len() as u64).to_be_bytes()); buf.extend_from_slice(p); } busbar_crypto::sha256(&buf) }
-    /// Store key for an idempotency claim, keyed strictly by `(principal, key)` (M10).
+    /// Store key for an idempotency claim, keyed by `(principal, key)`.
     pub(crate) fn idemp_store_key(actor: &str, key: &str) -> [u8; 32] { let mut buf = Vec::with_capacity(16 + actor.len() + key.len()); for p in [actor.as_bytes(), key.as_bytes()] { buf.extend_from_slice(&(p.len() as u64).to_be_bytes()); buf.extend_from_slice(p); } busbar_crypto::sha256(&buf) }
     fn render_local_op(key: &str, actor: &str, now: u64, h: &Held) -> Option<String> { if h.status > 1 && h.pending_op.is_none() && now.saturating_sub(h.at) >= REPLAY_SECS { return None; } let (state, done, cg, resp) = if h.pending_op.is_some() || h.status <= 1 { ("in_flight", None, None, "null") } else { ("applied", Some((h.status.to_string(), h.at.to_string())), h.config_generation, if h.response_visible && !h.body.is_empty() { h.body.as_str() } else { "null" }) }; let (status, at) = done.unwrap_or_else(|| ("null".into(), "null".into())); Some(op_view_json(key, actor, state, &crate::hex(&h.digest), &status, h.received_at, &at, cg, resp)) }
     fn render_stored_op(key: &str, actor: &str, now: u64, raw: &[u8]) -> Option<String> { let c = decode_stored_claim(raw)?; if claim_expired(&c, now, REPLAY_SECS) { return None; } let state = if c.state == "applied" { "applied" } else { "in_flight" }; let status = c.status.map_or_else(|| "null".into(), |v| v.to_string()); let at = c.completed_at.map_or_else(|| "null".into(), |v| v.to_string()); let resp = c.answer.as_ref().map(|a| a.body.as_ref()).filter(|b| !b.is_empty()).unwrap_or("null"); Some(op_view_json(key, actor, state, &c.digest, &status, c.received_at, &at, c.config_generation, resp)) }
@@ -157,8 +150,8 @@ busbar_engine::impl_one! {
 /// The replay window: by `(principal, Idempotency-Key)`. Held across a decision, so one key decides once.
 static REPLAYS: Mutex<BTreeMap<(String, String), Held>> = Mutex::new(BTreeMap::new());
 
-/// `GET /operations/{key}` (`OperationView`): the caller's own idempotent operation under `key`, read from local
-/// replay windows or durable Store on cache miss; a `principal` naming another is refused `403 foreign_principal` (RM9).
+/// `GET /operations/{key}`: reads caller's idempotent operation from local replay cache or Store;
+/// refuses another principal with `403 foreign_principal`.
 pub(crate) async fn operation(
     node: &Node,
     actor: &str,
@@ -203,8 +196,7 @@ pub(crate) async fn operation(
     Some(Answer::unknown(format!("operation `{key}` not found")))
 }
 
-/// The answer to `method` on `route` (with `request`) when it is a trust verb, decided for the admin principal
-/// `actor` (`full`: of full admin scope; a read-only caller is refused every decision).
+/// Dispatches trust routes for `actor`; decisions require `full` admin scope.
 pub(crate) async fn route(
     node: &Node,
     (actor, full): (&str, bool),
@@ -245,7 +237,7 @@ pub(crate) struct IdempCfg<'a> {
     pub(crate) replay_secs: u64,
     pub(crate) replayed_msg: &'a str,
     pub(crate) persist_response: bool,
-    /// Pre-upgrade legacy `(schema, store_key, digest_hex)` checked on `idemp.v1` miss (P3-H9).
+    /// Pre-upgrade legacy `(schema, store_key, digest_hex)` checked on `idemp.v1` miss.
     pub(crate) legacy: Option<(&'static str, [u8; 32], String)>,
 }
 
@@ -461,9 +453,7 @@ pub(crate) async fn idemp_guard(
 }
 }
 
-/// rc1's `replayable`: with no `Idempotency-Key` the ruling runs; a key seen within the window with the same
-/// method/target/body answers what the first ruling answered (`idempotent-replayed: true`), with other bytes
-/// `idempotency_mismatch`, and while the first is still deciding `idempotency_in_flight`.
+/// Runs `decide` under `Idempotency-Key` replay protection when the header is present.
 pub(crate) async fn replayable(
     by: &By<'_>,
     verb: &str,
@@ -471,7 +461,7 @@ pub(crate) async fn replayable(
     decide: impl std::future::Future<Output = (Answer, bool)>,
     replayed: fn(&By<'_>, &str, &Held),
 ) -> Answer {
-    // RM7: validate raw header bytes before UTF-8 conversion so non-UTF-8 keys are rejected, never silently dropped.
+    // Validate raw header bytes before UTF-8 conversion so non-UTF-8 keys are rejected, not ignored.
     let Some(raw) = by.raw_operation else {
         return decide.await.0;
     };
@@ -514,7 +504,6 @@ pub(crate) async fn replayable(
     answer
 }
 
-/// Who decides: the node whose ledger keeps the rows, the admin principal, and the request's `Idempotency-Key`.
 pub(crate) struct By<'a> {
     pub(crate) node: &'a Node,
     pub(crate) actor: &'a str,
@@ -540,7 +529,6 @@ busbar_engine::impl_one! {
     fn audited_as(approve: bool) -> (&'static str, &'static str) { if approve { ("trust_approve", "/api/v1/admin/trust/approve") } else { ("trust_revoke", "/api/v1/admin/trust/revoke") } }
 }
 
-/// One typed trust row (rc1's `trust_audit_row`: kind `core`, instance `trust`, the request's `Idempotency-Key`).
 fn trust_row(by: &By<'_>, approve: bool, outcome: &str, data: &str) {
     let (action, resource) = audited_as(approve);
     by.node.ledger().admin_typed(&AdminRow {
@@ -556,8 +544,6 @@ fn trust_row(by: &By<'_>, approve: bool, outcome: &str, data: &str) {
     });
 }
 
-/// rc1's `trust_replay_audit`: a replayed answer writes its own typed row (`replayed: true`), the outcome read from the
-/// kept answer's status, the key from its body.
 fn replayed(by: &By<'_>, verb: &str, first: &Held) {
     let outcome = match first.status {
         200..=299 => "applied",
@@ -579,9 +565,7 @@ fn replayed(by: &By<'_>, verb: &str, first: &Held) {
     trust_row(by, approve, outcome, &data);
 }
 
-/// The typed audit row of one decision the book was asked to make (rc1's `audit_decision`: `trust_approve` or
-/// `trust_revoke` on its verb's path, `applied` or `rejected` with its reason, the key, what was reviewed and what it
-/// is approved at now), and the admin unit an applied one seals; the answer stating its effect.
+/// Audits a trust decision and seals an admin unit when applied.
 fn decided(
     by: &By<'_>,
     ruling: Ruling,
@@ -628,12 +612,10 @@ fn decided(
     }
 }
 
-/// A refusal's closed reason word (rc1's `TrustRefused::reason`).
 fn reason_of(why: Undecided) -> &'static str {
     refusal_of(why).1
 }
 
-/// The `(term, member)` of a `/{term}/{name}/approve` path whose term a linked plane declares.
 fn member_of<'r>(servings: &[Serving], route: &'r str) -> Option<(&'r str, &'r str)> {
     let mut segments = route.strip_prefix('/')?.split('/');
     let (Some(term), Some(member), Some("approve"), None) = (
@@ -648,7 +630,6 @@ fn member_of<'r>(servings: &[Serving], route: &'r str) -> Option<(&'r str, &'r s
     (declared && !member.is_empty()).then_some((term, member))
 }
 
-/// One key row as `TrustKeyRow`.
 fn row_json(out: &mut String, instance: &str, row: &KeyRow) {
     let opt = |v: Option<&str>| v.map_or_else(|| "null".to_owned(), quote);
     let key = match &row.item {
@@ -668,9 +649,7 @@ fn row_json(out: &mut String, instance: &str, row: &KeyRow) {
     );
 }
 
-/// `GET /trust` (rc1's `trust_list_body`): one keyset page of every key, ordered by instance, counterparty and item
-/// (each counterparty before its items), `limit` rows (default 200, at most 1,000) after the key `cursor` names
-/// (`k1.trust..<hex sort key>`), and the cursor of the next page while one follows.
+/// `GET /trust`: keyset-paginated list of trust keys ordered by instance, counterparty, and item.
 fn list(servings: &[Serving], query: &str, in_header: Option<&str>) -> Answer {
     let invalid = |reason: &'static str, why: &str| Answer::refuse(400, reason, why);
     let (mut limit, mut cursor) = (LIMIT_DEFAULT, None);
@@ -757,13 +736,11 @@ fn list(servings: &[Serving], query: &str, in_header: Option<&str>) -> Answer {
     Answer::new(200, out)
 }
 
-/// A refused decision, in rc1's reason and words.
 fn undecided(key: &str, why: Undecided) -> Answer {
     let (status, reason, text) = refusal_of(why);
     Answer::refuse(status, reason, text.replace("{key}", key))
 }
 
-/// rc1's refusal of an undecided key (`TrustRefused`): its status, reason word and message (`{key}`: the key).
 fn refusal_of(why: Undecided) -> (u16, &'static str, &'static str) {
     match why {
         Undecided::Unknown => (404, "unknown_resource", "trust key `{key}` not found"),
@@ -775,8 +752,7 @@ fn refusal_of(why: Undecided) -> (u16, &'static str, &'static str) {
     }
 }
 
-/// `POST /trust/approve|revoke`: the closed body `{key, expected_digest}` (null: a key never sighted), decided by
-/// the book of the instance the key names. A body refused before the book is asked writes no audit row.
+/// `POST /trust/approve|revoke`: validates `{key, expected_digest}` and applies the ruling.
 async fn decide(by: &By<'_>, servings: &[Serving], ruling: Ruling, body: &[u8]) -> (Answer, bool) {
     let refused = |answer: Answer| (answer.with(EFFECT, "not_applied"), false);
     let malformed = |message: String| refused(Answer::refuse(400, "malformed_body", message));
@@ -840,9 +816,7 @@ async fn decide(by: &By<'_>, servings: &[Serving], ruling: Ruling, body: &[u8]) 
     }
 }
 
-/// `POST /{term}/{name}/approve` (rc1's `member_approve`): the operator approves the one item a plane sighted at
-/// member `{name}` of the plane whose root term is `{term}`, at the fingerprint the operator reviewed, through the
-/// same decision as `POST /trust/approve`.
+/// `POST /{term}/{name}/approve`: approves the sighted trust item for plane member `{name}`.
 async fn approve(by: &By<'_>, servings: &[Serving], route: &str, body: &[u8]) -> (Answer, bool) {
     let refused = |answer: Answer| (answer.with(EFFECT, "not_applied"), false);
     let Some((term, member, serving)) = member_of(servings, route).and_then(|(t, m)| {
@@ -896,7 +870,6 @@ async fn approve(by: &By<'_>, servings: &[Serving], route: &str, body: &[u8]) ->
     }
 }
 
-/// The fingerprint a body carries: `{"fingerprint": "<64 lowercase hex>"}` and nothing else (rc1's texts).
 fn fingerprint_of(body: &[u8]) -> Result<String, String> {
     let doc = closed(body, "{fingerprint}", &["fingerprint"])?;
     let fingerprint = doc
@@ -910,7 +883,7 @@ fn fingerprint_of(body: &[u8]) -> Result<String, String> {
     Ok(fingerprint.to_owned())
 }
 
-/// A closed body (rc1's): one JSON object of the `allowed` members, `shape` naming its form in each refusal.
+/// Parses a closed JSON object containing only `allowed` keys.
 fn closed(body: &[u8], shape: &str, allowed: &[&str]) -> Result<Value, String> {
     let doc = std::str::from_utf8(body)
         .ok()

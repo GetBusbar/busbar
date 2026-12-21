@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Instances (RC3-DESIGN §1.1 `instance.rs`): an admitted image's describe facts, its CHECK and its `open`, each run
-//! as an Image-owned chain through the SDK's own `Driver`. The result is the SDK's host-side `Instance`, the one
-//! value the SDK's kind proxies bind to, and the endpoints its CHECK froze ([`crate::egress`]).
+//! Plugin instance lifecycle: describe facts, dry-run `CHECK`, and `open` chain execution.
 
 use std::cell::Cell;
 use std::future::Future;
@@ -31,23 +29,19 @@ use crate::egress::{judged, Accept, Check, Endpoint};
 use crate::image::{Image, HOST, OUT_MAX, PLUGIN_REFUSED};
 use crate::needs::{Host, Opening};
 
-/// How long an `open` chain may run.
 const OPEN_DEADLINE: Duration = Duration::from_secs(30);
 
-/// The epoch of every instance's slot cell (each instance has a cell of its own).
 const EPOCH: u32 = 1;
 
-/// Result of opening an instance together with its frozen endpoints and optional settled `tag::CONFIG` bag.
+/// Opened instance, its frozen CHECK endpoints, and optional settled `tag::CONFIG` bag.
 pub type Opened = (Arc<Instance>, Box<[Endpoint]>, Option<Vec<u8>>);
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 impl Image {
-    // The image's D_METHODS and D_FACTS masks (0 for one it does not state, or when describe fails).
     impl_one! { pub fn masks(&self) -> (u64, u64) { self.describe().map_or((0, 0), |items| masks(&items)) } }
 
-    /// The listener slots (`listen`, `admin_listen`) this image serves as their transport (D_LISTENER_SLOT,
-    /// judged by the SDK); empty for any other kind or a declaration the SDK refuses.
+    /// Listener slots (`listen`, `admin_listen`) declared by a transport image via `D_LISTENER_SLOT`.
     pub fn listener_slots(&self) -> Box<[Box<str>]> {
         if self.kind != KindCode::Transport {
             return Box::default();
@@ -62,14 +56,7 @@ impl Image {
         decode_listener_slots(facts, recs).unwrap_or_default()
     }
 
-    /// Opens a serving instance of kind `K` named `name` with `config` (the plugin's JSON settings), as rc1 opens one:
-    /// its CHECK first (a DRY_RUN `open`, every NEED and host service denied), the endpoints it declares frozen and
-    /// judged by OPERATOR-INFRASTRUCTURE R1, then the `open` chain itself, its NEEDs answered within its kind's row
-    /// (`NeedRow::of(kind, true)`) over `opening` (`None`, and a transport's or store's, which ask for nothing
-    /// here: DENIED). The chains run to their end on a runtime of their own: on this thread when it has none
-    /// (boot), else on a dedicated opener thread (a reload, from the control runtime), so a reload opens as boot
-    /// does. `accept` is the operator's transport acceptance its declared endpoints are judged by. The instance, and
-    /// the endpoints its CHECK froze.
+    /// Runs `CHECK` (dry-run, all NEEDs/host services denied), validates endpoints, then opens a serving instance.
     pub fn open<K: Kind>(
         &self,
         name: &str,
@@ -110,9 +97,7 @@ impl Image {
             .unwrap_or_else(|| Err(self.refused(name, "its open did not finish".into())))
     }
 
-    /// `--validate`'s open (rc1's DRY_RUN `check`): the CHECK chain alone, every NEED and host service denied, and
-    /// R1 over the endpoints it declares, a setting only a secret reference may name left to the open. `Ok` holds
-    /// rc1's private-reach lines.
+    /// Runs dry-run `CHECK` only (for `--validate`), deferring secret-reference reach checks to `open`.
     pub fn check<K: Kind>(
         &self,
         name: &str,
@@ -128,12 +113,7 @@ impl Image {
         .unwrap_or_else(|| Err(self.refused(name, "its check did not finish".into())))
     }
 
-    /// rc1's DRY_RUN `check` with its declined answer kept as rc1's `OpenError` (`check_endpoints_with_refs` and
-    /// `judge_credential`): the CHECK chain alone, every NEED and host service denied, then R1 over its frozen
-    /// endpoints with an unresolved reference refused. A REFUSED or FAILED answer is the plugin's code, its FAIL text
-    /// through `scrub::fail_text` over `secrets` (the resolved values bound into `config`, masked), and its ERROR
-    /// number resolved through the image's D_ERRORS book; core's own refusal is rc1's `plan_error` (R_CONFIG).
-    /// Its declared endpoints are judged under `accept` ([`judged`]).
+    /// Runs dry-run `CHECK` with unresolved references refused, returning structured [`Declined`] errors with `secrets` scrubbed.
     pub fn dry_run<K: Kind>(
         &self,
         name: &str,
@@ -148,10 +128,7 @@ impl Image {
         })
     }
 
-    /// rc1's `--validate` open of an outbound binding (`open_auth_reserved` over the bootstrap NEEDs) and its close:
-    /// the CHECK and R1 as [`Image::dry_run`], then the `open` chain with its NEEDs answered over `opening` (the
-    /// credential it holds, the client transport's FETCHes), the live instance closed at once. Its refusal is rc1's
-    /// `OpenError` as [`Image::dry_run`] reads it; a chain that fails is rc1's call error.
+    /// Runs `CHECK` and a full `open` over `opening`, then immediately closes the instance.
     pub fn probe<K: Kind>(
         &self,
         name: &str,
@@ -171,14 +148,11 @@ impl Image {
             let Some(live) = instance else {
                 return Err(self.declined(&answer.answer(), secrets));
             };
-            // Close runs as an entry too.
             guard_fixed(self.slot, ENTRY_CLOSE, &mut [], |_| drop(live));
             Ok(())
         })
     }
 
-    /// The CHECK chain and R1 (rc1's `dry_run` then `judge_check_answer` and `judge_operator_reach`): its frozen
-    /// endpoints, or rc1's `OpenError` for its refusal.
     async fn dry_checked<K: Kind>(
         &self,
         name: &str,
@@ -194,7 +168,7 @@ impl Image {
             .chain::<K, _>(name, config, &Host, true, 0, None)
             .await
             .map_err(|why| {
-                // rc1: a CHECK that asked a host service is a plan error; any other chain failure its call error.
+                // A CHECK that invoked a forbidden host service surfaces as a config/plan error.
                 if why.starts_with(&asked) {
                     planned(why)
                 } else {
@@ -221,8 +195,6 @@ impl Image {
         Ok(frozen)
     }
 
-    /// rc1's `port_error` then `open_error` over a declined answer: REFUSED is `Config`, FAILED is `Failed`, any
-    /// other status (or one with no FAIL) the call's fault.
     fn declined(
         &self,
         said: &busbar_plugin_sdk::host_side::answer::Answer<'_>,
@@ -246,9 +218,7 @@ impl Image {
         }
     }
 
-    /// rc1's `ErrorBook::resolve`: the image's D_ERRORS book (one item, its numbers u16 LE strictly ascending in
-    /// 1..=9999, the stamp name `^[a-z][a-z0-9-]{0,63}$` not ending in `-`) names `n` as `BUSBAR-<name>-<nnnn>`;
-    /// 0, an undeclared number, no book or a bad one, none.
+    // Resolves `n` against the image's `D_ERRORS` book into `BUSBAR-<name>-<nnnn>`.
     fn plugin_code(&self, n: u32) -> Option<String> {
         if n == 0 || n > 9999 {
             return None;
@@ -288,7 +258,6 @@ impl Image {
             .then(|| format!("BUSBAR-{identity}-{number:04}"))
     }
 
-    /// The refusal of `name`'s open, in the plugin's or core's words.
     fn refused(&self, name: &str, why: String) -> Refusal {
         Refusal::new(
             PLUGIN_REFUSED,
@@ -296,7 +265,6 @@ impl Image {
         )
     }
 
-    /// `work` run to its end on a current-thread runtime of its own, built here.
     fn on_runtime<T>(
         &self,
         name: &str,
@@ -307,7 +275,6 @@ impl Image {
         runtime.block_on(work)
     }
 
-    /// [`Image::open`] on this thread: its CHECK, R1, then its `open` chain.
     fn opened<K: Kind>(
         &self,
         name: &str,
@@ -392,9 +359,6 @@ impl Image {
         })
     }
 
-    /// The CHECK chain (rc1's DRY_RUN `open`): OK and no live instance, its answer judged as rc1 judges it
-    /// ([`judged`]). `opening` is `None` at `--validate` (R1 defers what only a secret reference may name), else
-    /// an open's answers, whose audit a BUSBAR-3164 refusal reaches.
     async fn checked<K: Kind>(
         &self,
         name: &str,
@@ -434,8 +398,6 @@ impl Image {
         })
     }
 
-    /// One `open` chain through the SDK's `Driver`, owned by the image and run under its slot; `check` runs it as
-    /// rc1's config-only CHECK: OPEN_DRY_RUN, no NEED (`NeedRow::EMPTY`), no host service.
     async fn chain<K: Kind, N: Needs>(
         &self,
         name: &str,
@@ -501,23 +463,19 @@ impl Image {
     }
 }
 
-/// A DRY_RUN check's refusal as rc1's `OpenError`, displayed as rc1's `OpenText`: `config <code> (<plugin code>):
-/// <text>` for a REFUSED answer, `failed <code> (<plugin code>): <text>` for a FAILED one, else core's words.
+/// Structured refusal from a dry-run `CHECK` or probe.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Declined {
-    /// REFUSED: the plugin refused its own settings.
     Config {
         code: u32,
         text: String,
         error: Option<String>,
     },
-    /// FAILED.
     Failed {
         code: u32,
         text: String,
         error: Option<String>,
     },
-    /// Core's own refusal of the check (a fault, R1, no runtime).
     Other(String),
 }
 
@@ -542,8 +500,6 @@ impl std::fmt::Display for Declined {
     }
 }
 
-/// The future `work` builds, run to its end on a current-thread runtime of its own, off any current runtime (as
-/// [`Image::open`] runs its chains).
 fn on_own_runtime<T: Send, F: Future<Output = Result<T, Declined>>>(
     work: impl FnOnce() -> F + Send,
 ) -> Result<T, Declined> {
@@ -555,7 +511,6 @@ fn on_own_runtime<T: Send, F: Future<Output = Result<T, Declined>>>(
     .unwrap_or_else(|| Err(Declined::Other("its check did not finish".into())))
 }
 
-/// rc1's `plan_error`: core's own refusal of a check or an open, as the config's (R_CONFIG, no plugin code).
 fn planned(text: String) -> Declined {
     Declined::Config {
         code: busbar_plugin_sdk::fail::refused::R_CONFIG,
@@ -564,7 +519,6 @@ fn planned(text: String) -> Declined {
     }
 }
 
-/// A chain's refusal in the plugin's own words (its FAIL text), else by the status.
 fn said(answer: &busbar_plugin_sdk::host_side::OwnedAnswer) -> String {
     let answer = answer.answer();
     match answer.fail() {
@@ -573,9 +527,7 @@ fn said(answer: &busbar_plugin_sdk::host_side::OwnedAnswer) -> String {
     }
 }
 
-/// `work` run where no runtime is current: here when this thread has none (boot), else on a dedicated opener
-/// thread (a reload, called from the control runtime, whose thread is not blocked on its own I/O). `None` when
-/// the opener thread could not start or did not finish.
+// Runs `work` outside any active tokio runtime (inline at boot, or on a helper thread during reload).
 fn off_runtime<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> {
     if tokio::runtime::Handle::try_current().is_err() {
         return Some(work());
@@ -592,7 +544,6 @@ fn off_runtime<T: Send>(work: impl FnOnce() -> T + Send) -> Option<T> {
 }
 
 thread_local! {
-    /// Whether the CHECK running on this thread asked a host service.
     static ASKED: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -622,12 +573,11 @@ extern "C" fn level(_: Ctx<'_>) -> u32 {
     0
 }
 
-/// Growing the entry's own answer block is the host's buffer, not a service (rc1's PLUG-OPEN-4K).
+// Buffer growth and deployment ID reads are host mechanics, not blocked host services during CHECK.
 extern "C" fn grow(_: Ctx<'_>, raw: &mut RawOut, need: usize) -> bool {
     busbar_plugin_sdk::host_side::host_vt::vt::grow(raw, need)
 }
 
-/// The deployment id is a read of process state, not a service.
 extern "C" fn deployment(_: Ctx<'_>) -> DeploymentId {
     busbar_plugin_sdk::host_side::host_vt::vt::deployment()
 }
@@ -637,7 +587,7 @@ extern "C" fn service(_: Ctx<'_>, _: u64, _: &Call<'_>, _: &mut RawOut) -> Statu
     Status::REFUSED
 }
 
-/// rc1's config-only CHECK host: no clock, random, crypto, log or kind service; every attempt remembered.
+// Config-only CHECK host vtable: denies clock, random, crypto, log, and kind services while flagging attempts.
 static CHECK_HOST: FfiHost = FfiHost::new(
     0,
     HostFns {
@@ -653,14 +603,12 @@ static CHECK_HOST: FfiHost = FfiHost::new(
     },
 );
 
-/// `body` run against the CHECK host: its result, and whether it asked a host service.
 fn checking<T>(body: impl FnOnce(&'static FfiHost) -> T) -> (T, bool) {
     ASKED.set(false);
     let result = body(&CHECK_HOST);
     (result, ASKED.replace(false))
 }
 
-/// The D_METHODS and D_FACTS masks of describe items.
 pub(crate) fn masks(items: &[u8]) -> (u64, u64) {
     let mut masks = (0, 0);
     for rec in Records::new(items).flatten() {

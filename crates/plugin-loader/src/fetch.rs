@@ -41,29 +41,23 @@ fn printable_url(url: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(shown)
 }
 
-/// A fully-resolved fetch: the URL to GET, an optional lowercase-hex sha256 pin (cache key +
-/// verify-before-write gate), and the target filename inside `plugins.dir`. Produced by the engine's
-/// `PluginsCfg::fetch_specs()` (git-host/url/env → this).
+/// Resolved plugin fetch specification: URL, optional sha256 pin, and target filename in `dir`.
 #[derive(Clone, PartialEq)]
 pub struct FetchSpec {
-    /// Absolute URL of the signed tarball.
     pub url: String,
-    /// Lowercase-hex sha256 integrity pin, if the operator set one.
     pub sha256: Option<String>,
-    /// Target filename inside `dir` (never a path — the loader joins it onto `dir`).
+    /// Single filename component joined onto `dir` (never a path).
     pub filename: String,
 }
 
-/// The per-spec result of [`fetch_plugins`].
+/// Per-spec result of [`fetch_plugins`].
 #[derive(Clone, PartialEq)]
 pub enum FetchOutcome {
-    /// The pinned file was already present and hashed to the pin — no network.
+    /// Already present locally and matched the sha256 pin (no network call).
     Cached { filename: String },
-    /// Downloaded, verified against the pin (if any), and atomically written.
+    /// Downloaded, verified, and atomically written.
     Fetched { filename: String },
-    /// A non-fatal (reload) miss/mismatch: recorded and logged, the node keeps serving what it has.
-    /// `url`, and the URL inside `error`, are the printable URL (no userinfo, no query): this
-    /// outcome exists to be logged.
+    /// Non-fatal reload failure; `url` and any URL inside `error` have credentials/queries redacted.
     Warned { url: String, error: String },
 }
 
@@ -111,8 +105,7 @@ pub fn fetch_plugins(
 
         let target = dir.join(&spec.filename);
 
-        // An installed file the pin rejects: remembered so a failed refetch still tells the
-        // operator the pin refused the installed bytes (digests are public).
+        // Preserve pin-mismatch context in case the fallback download also fails.
         let mut rejected_installed: Option<String> = None;
         if let Some(pin) = &spec.sha256 {
             if let Ok(existing) = std::fs::read(&target) {

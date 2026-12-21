@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE AUTH ADAPTER: `typed::auth::Auth` on the rc.2 auth kind (`kinds::auth`, abi 3). It alone knows the auth
-//! vocabulary on the wire: the AuthReq view and the Q_* / L_* / O_* / FR_* request records a call arrives in, the
-//! ID_* / STRIP / FACT / REPLAY / ISSUED_WANTED / RSP_* / REDIRECT / STATE / GRANT / SET_* / FR_* / SV_* records an
-//! answer is, the M_* and FB_* masks and the D_* describe items. Swapping the auth wire means rewriting this file;
-//! no plugin source changes.
+//! Typed auth adapter (`typed::auth::Auth`) over `kinds::auth` wire records.
 //!
-//! Fail-closed: a verify or login answer that admits is written only by `Verdict::allow` / `Login::allow`, which
-//! refuse an empty subject, and the `Answer` a verify must return is minted only by finishing one of the sinks.
-//! `Answer` is invariant in its lifetime and has no public constructor, so no other call's answer can stand in.
+//! Fail-closed: `Verdict::allow` / `Login::allow` reject empty subjects, and `Answer` is lifetime-invariant
+//! with no public constructor so only a completed sink can mint it.
 
 use core::marker::PhantomData;
 

@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE EXPORT ADAPTER: `typed::export::Export` on the rc.2 export kind (`kinds::export`, abi 3). It alone knows the
-//! export vocabulary on the wire: the batch as one TEXT record per line, the snapshot's M_FAMILY / M_NAME / M_HELP /
-//! M_SAMPLE / M_LABEL records, the ACK, APPEND, CUSTODY, CONTENT_TYPE and BODY records an answer is, and the
-//! D_STREAMS, D_DEST_PATH, D_RECORDER, D_SCOPE and D_DELIVERY describe items. Every read is a borrowed walk over
-//! core's bytes; every write goes straight into the answer. Swapping the export wire means rewriting this file; no
-//! plugin source changes.
+//! Typed export adapter (`typed::export::Export`) over `kinds::export` wire records.
 
 use super::export::{Confirmed, Delivery, Export};
 use super::{Ctx, Fail, Settled};
@@ -392,8 +387,7 @@ impl ExportSettled for Settled<'_, '_> {
     }
 }
 
-/// `Open::describe` of a typed sink, in the rc.2 sinks' order: the methods and the span-record fact, then the schema
-/// and the plugin's own items (its streams, scopes and paths among them, where it writes them).
+/// `Open::describe` for a typed export sink: methods, span-record fact, schema, and plugin items.
 pub fn describe<T: Export>(d: &mut Describe<'_>) {
     let mut methods = 0;
     if T::DELIVERS {

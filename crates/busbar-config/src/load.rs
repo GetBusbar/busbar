@@ -1,32 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Loading (RC3-DESIGN §1.1 `load.rs`): the config file and its provider catalog to a [`Settled`] value. The YAML
-//! is read by the SDK's one reader (`busbar_plugin_sdk::yaml`, pinned to 1.5.5's meaning). It settles the
-//! listeners, the provider library (config `providers:` over the catalog file), and the semantic rules pass.
+//! Config file and provider catalog loading, `${VAR}` interpolation, and settlement into [`Settled`].
 
 use std::path::{Path, PathBuf};
 
 use busbar_errors::Refusal;
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
-/// The variable naming the config file when `-c` does not.
 pub const ENV: &str = "BUSBAR_CONFIG";
-/// The config file when neither `-c` nor [`ENV`] names one.
 pub const DEFAULT_PATH: &str = "/etc/busbar/config.yaml";
-/// The data listener when `listen` is not stated.
 pub const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
-/// The admin listener when `admin_listen` is not stated (rc1 default).
 pub const DEFAULT_ADMIN_LISTEN: &str = "127.0.0.1:8081";
-/// The provider catalog beside the config file when `providers_file:` names none.
 pub const PROVIDERS_FILE: &str = "providers.yaml";
-/// rc1's BOOT_FATAL_ERROR.
 const BOOT_FATAL: u16 = 9007;
-/// rc1's `health.default_probe_interval_secs`.
 pub const PROBE_INTERVAL_SECS: u64 = 30;
-/// The words core lifts off a plane's block before the plane sees it (rc1's `PLANE_SECTION_CORE_WORDS` and
-/// `PLANE_CORE_KEYS`: its hooks, credentials, usage policy and work, its rate card and fees, its transport exception
-/// and its per-route keys, all core's).
+// Top-level keys stripped from a plane block before handing settings to the plane plugin.
 pub(crate) const CORE_WORDS: &str =
     "hooks upstream_credentials usage_observations work rate_card fees expected_units insecure_transport routes";
 
@@ -206,25 +195,17 @@ pub struct Provider {
     pub api_key: Option<Key>,
     pub style: Option<String>,
     pub token_url: Option<String>,
-    /// The `scope` its minting style asks its token endpoint for.
     pub scope: Option<String>,
     pub accepts_plaintext: bool,
-    /// Its `insecure_transport.accept` as the transport judge reads it (`busbar_plugin_sdk::host_side::Accept` bits:
-    /// 1 plaintext, 2 unverified TLS); 0 when it states none. Its outbound binding is judged by it (rc1).
+    /// `Accept` bitmask (`1` = plaintext, `2` = unverified TLS) from `insecure_transport.accept`.
     pub accept: u8,
-    /// rc1's refusal of a malformed `insecure_transport` on the entry (BUSBAR-3163), when it is one.
     pub acceptance_refused: Option<String>,
-    /// The active health probe's interval in seconds, when the entry's `health:` block states `mode: active` (rc1's
-    /// `health.interval_secs`, at least one, default [`PROBE_INTERVAL_SECS`]); `none` and `dead` probe nothing here.
+    /// Active health probe interval in seconds when `health.mode: active`.
     pub probe_secs: Option<u64>,
-    /// The entry's own `tls:` block (`trust`, `pin_spki`), on top of the outbound store.
     pub tls: Option<busbar_host::tls::Trust>,
-    /// Whether this provider's dials may reach private/loopback addresses: true when the operator wrote `base_url`
-    /// in config.yaml (or set `allow_private: true`); false when `base_url` came from the catalog alone.
+    /// True only when explicitly authorized (`allow_private: true`) to reach private/loopback addresses.
     pub private_reach: bool,
-    /// Explicit `private_reach` endpoint list for this provider's outbound credential binding (`token_url`).
     pub token_private_reach: Vec<String>,
-    /// Non-core provider keys (e.g. plane-owned `error_map`), each serialized as canonical JSON text.
     pub extra: std::collections::BTreeMap<String, String>,
 }
 
@@ -249,43 +230,26 @@ impl std::fmt::Debug for Provider {
     }
 }
 
-/// What boot and the engine read from a loaded config.
+/// Parsed and validated configuration state consumed by boot and the engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settled {
-    /// `listen`: the data listener.
     pub listen: String,
-    /// `admin_listen`: the admin listener, when stated.
     pub admin_listen: Option<String>,
-    /// The provider catalog file read.
     pub providers_path: PathBuf,
     pub providers_source: Source,
-    /// The provider library, in catalog order.
     pub providers: Vec<Provider>,
-    /// The `${VAR}` names the config text interpolates that are unset here (`--validate` notes them; boot
-    /// refuses the first).
+    /// `${VAR}` names referenced in config text that were unset during interpolation.
     pub unset: Vec<String>,
-    /// What rc1's semantic pass refuses in this document, one line each ([`crate::rules`]).
     pub refusals: Vec<String>,
-    /// What the 1.5.5 upgrade says of an unstamped document, one line each.
     pub migration: Vec<String>,
-    /// Whether the document is unstamped (1.5.5): it was read as the upgrade plans it ([`crate::upgrade`]).
     pub upgraded: bool,
-    /// The `plugins:` block and the module words a dropped-in plugin may supply.
     pub plugins: busbar_host::image::dir::Plugins,
-    /// `outbound.tls`: the store every outbound TLS dial is verified against.
     pub outbound: busbar_host::tls::Outbound,
-    /// `telemetry.response_headers.server_timing`: every answer states busbar's own time.
     pub server_timing: bool,
-    /// `telemetry.response_headers.route_policy`: served calls state `x-busbar-route-policy` and `x-busbar-route-target`.
     pub route_headers: bool,
-    /// `telemetry.response_headers.strict_transport_security` & `content_type_options`: security headers policy.
     pub security_headers: busbar_host::carriers::SecurityHeaders,
-    /// The interpolated config text: the plane-owned blocks are read from it once the planes have declared
-    /// their terms (`planes.rs`).
     pub source: Source,
-    /// The listeners' `tls:` blocks, read once ([`crate::launch`]).
     pub tls: Vec<(&'static str, Result<crate::launch::TlsRefs, String>)>,
-    /// The pre-migration config source read from disk (empty unless upgraded in memory).
     pub read: Source,
 }
 
@@ -337,7 +301,7 @@ impl Settled {
         pub fn max_inbound(&self) -> Option<usize> { usize::try_from(self.document().at_u64("limits", "max_inbound_concurrent")?).ok() }
         /// `limits.request_body_max_bytes`: the data listener's request body size cap, when stated.
         pub fn max_request_body(&self) -> Option<usize> { usize::try_from(self.document().at_u64("limits", "request_body_max_bytes")?).ok() }
-        /// Judges `groups.*.limits` member-set scopes and their legacy alias against `known_sets` (`H15`/`M26`).
+        /// Validates `groups.*.limits` member-set scopes against `known_sets`.
         pub fn judge_group_sets(&self, known_sets: &[&str]) -> Vec<String> { let mut out = Vec::new(); crate::money::judge_group_sets(&self.document(), known_sets, &mut out); out }
     }
 
@@ -456,11 +420,9 @@ pub fn load_as(
 }
 
 impl_one! {
-    /// Like [`load_as`], also returning the canonical interpolated provider catalog text (M6/H3).
+    /// Like [`load_as`], also returning the canonical interpolated provider catalog text.
     pub fn load_as_with_catalog(path: &Path, providers: Option<&str>, _config_only: bool) -> Result<(Settled, String), Refusal> { let raw = read_file(path)?; let (text, unset) = interpolate(&raw)?; let doc = document(&text)?; if doc.get("config_version").is_none() { let p = path.display(); return Err(Refusal::new(BOOT_FATAL, format!("CONFIG: {p} is an unstamped 1.5.x config (missing `config_version: 1`); run `busbar-migrate {p}` first"))); } let (catalog, catalog_path) = resolve_catalog(path, &doc, providers)?; let settled = settle(&doc, text, unset, &catalog, catalog_path)?; let prov = settled.providers_source.0.clone(); Ok((settled, prov)) }
-    /// Whether top-level section `key` is structurally equal in YAML/JSON documents `a` and `b`.
     pub fn same_section(a: &str, b: &str, key: &str) -> bool { let get = |s: &str| document(s).ok().and_then(|d| d.get(key).cloned()).unwrap_or(Value::Null); yaml::same_tree(&get(a), &get(b)) }
-    /// Whether YAML/JSON documents `a` and `b` are structurally equal across all sections (`H22`).
     pub fn same_tree(a: &str, b: &str) -> bool { match (document(a), document(b)) { (Ok(va), Ok(vb)) => yaml::same_tree(&va, &vb), _ => false } }
 }
 
@@ -539,13 +501,11 @@ pub fn read_with(text: &str, catalog: &str, providers_path: PathBuf) -> Result<S
 }
 
 impl_one! {
-    /// `text` under rc1 code `code`, as the operator reads it (`BUSBAR-nnnn: <text>. See …`).
     pub(crate) fn coded(code: u16, text: String) -> String { Refusal::new(code, text).to_string() }
     pub(crate) fn refuse(why: String) -> Refusal { Refusal::new(BOOT_FATAL, format!("config.yaml: {why}")) }
 }
 
-/// rc1's `${VAR}` interpolation of the config text, as `--validate` reads it: an unset variable is replaced by
-/// its own name and recorded (first seen, once each); a value that could inject YAML structure is refused.
+/// Interpolates `${VAR}` placeholders, recording unset names and refusing values that could inject YAML structure.
 pub fn interpolate(text: &str) -> Result<(String, Vec<String>), Refusal> {
     let mut out = String::with_capacity(text.len());
     let mut unset: Vec<String> = Vec::new();

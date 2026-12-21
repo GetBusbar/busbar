@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Plane push targets (`PUSH_TARGET` set/delete) and outbound webhook delivery (`I_PUSH` held & addressed).
+//! Plane push targets (`PUSH_TARGET`) and outbound webhook delivery (`I_PUSH`).
 //!
-//! Core owns every target's destination guard (`https://` only, no userinfo, public reach at set time AND
-//! again at every delivery attempt), holds credentials opaque to planes, answers `PUSH_TARGET` and held
-//! `I_PUSH` intents in `P_PUSH`, and delivers asynchronously through `busbar_host::needs::fetch` (honoring
-//! `HTTPS_PROXY`, `NO_PROXY`, and `outbound.tls` per-destination trust).
+//! Core enforces the destination guard (`https://` only, no userinfo, public reach at registration and every
+//! delivery), keeps credentials opaque to planes, and delivers via `busbar_host::needs::fetch`.
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
@@ -25,26 +23,18 @@ use busbar_plugin_sdk::plane as p;
 use busbar_plugin_sdk::records::{Records, Reply, Writer as _};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-/// Maximum lifetime of a held push target (7 days).
 const MAX_TARGET_TTL_S: u64 = 7 * 86_400;
-/// Maximum lifetime of a queued push delivery (1 hour).
 const MAX_PUSH_TTL_S: u64 = 3_600;
-/// Maximum headers carried by a held push target.
 const HEADERS_MAX: usize = 32;
-/// Maximum framed header bytes carried by a held push target.
 const HEADER_BYTES_MAX: usize = 8 * 1024;
-/// Maximum task reference length in bytes.
 const TASK_MAX: usize = 128;
-/// Bounds on webhook payloads, live targets and deliveries across all instances.
 const BODY_MAX: usize = 64 * 1024;
 const TARGETS_MAX: (usize, usize) = (64, 4096);
 const PER_MINUTE: usize = 60;
 static IN_FLIGHT: Semaphore = Semaphore::const_new(256);
 const ATTEMPT_MAX: Duration = Duration::from_secs(30);
-/// Maximum delivery attempts ("Delivery": 1 initial + 2 retries, 250ms then 500ms).
 const RETRY_DELAYS_MS: [u64; 3] = [0, 250, 500];
 
-/// One push-related intent collected from a plane answer.
 pub(crate) enum PushAsk {
     SetTarget {
         check: u32,
@@ -65,7 +55,6 @@ pub(crate) enum PushAsk {
     },
 }
 
-/// One `JUDGE` destination-guard ask stated by a plane (`P_JUDGED`).
 pub(crate) struct JudgeAsk {
     pub(crate) check: u32,
     pub(crate) flags: u32,
@@ -232,7 +221,6 @@ impl std::fmt::Debug for PushHub {
 
 impl PushHub {
     impl_one! {
-        /// Creates a push hub backed by `transport` and `outbound` TLS trust.
         pub fn new(transport: Arc<Transport>, outbound: Arc<Outbound>) -> Self { Self { targets: Mutex::default(), transport, outbound, } }
     }
 

@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The configuration history (rc1's version log): every generation a configuration mutation publishes is recorded
-//! with its time, principal and summary (the boot's as version 0, `system`, `boot`), the newest 100 retained.
-//! `GET /config/versions` lists them newest first, `GET /config/versions/{v}` reads one, and `POST
-//! /config/rollback` restores a retained version's hook surface as a NEW version. This core keeps no hook registry
-//! of its own yet, so every version's hook surface is the empty one and a rollback republishes the configuration in
-//! force.
+//! Retained configuration version history (`GET /config/versions`, `GET /config/diff`, `POST /config/rollback`).
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -15,10 +10,8 @@ use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 use crate::{object, quote, Admin, Answer, Who};
 
-/// rc1's retention: the newest versions kept.
 const MAX_VERSIONS: usize = 100;
 
-/// One recorded version: its number, unix seconds, principal, summary, and captured hook surface.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Version {
     version: u64,
@@ -30,7 +23,6 @@ pub(crate) struct Version {
 }
 
 impl Version {
-    /// The version as JSON, `tail` (more members) after its own.
     fn json(&self, tail: &str) -> String {
         format!(
             r#"{{"version":{},"ts":{},"principal":{},"summary":{}{tail}}}"#,
@@ -42,7 +34,7 @@ impl Version {
     }
 }
 
-/// The retained versions, oldest first.
+/// Retained configuration versions, oldest first (capped at [`MAX_VERSIONS`]).
 #[derive(Debug, Default)]
 pub(crate) struct Versions(Mutex<VecDeque<Version>>);
 
@@ -275,8 +267,7 @@ impl Admin {
     }
 }
 
-/// rc1's version summary of a group write: `group.<verb> group:<name>` (create, replace, patch, delete; a create
-/// names its group in the body).
+/// Formats the version summary for a group write (`group.<verb> group:<name>`).
 pub(crate) fn group_write(method: &str, route: &str, body: &[u8]) -> Option<String> {
     let (verb, name) = match (method, route.strip_prefix("/groups")?) {
         ("POST", "") => ("create", object(body)?.get("name")?.as_str()?.to_owned()),

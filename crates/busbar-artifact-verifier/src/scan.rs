@@ -1,37 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The stamp scan, moved from the abi (IF §7.4, §11.1), and the error-code identity grammar (round 34, §50).
+//! Binary stamp scanner and `D_ERRORS` plugin identity validation.
 //!
-//! `stamp` finds exactly one stamp in an image's bytes and validates every field before anything uses it (r10
-//! §2.3.1 step 3 with [`STAMP_FORMAT`], [`STAMP_SIZE`] bytes, flags `STAMP_FLAGS_KNOWN` only). The bytes are untrusted
-//! and later printed, so a failure names the byte offset inside the stamp and the rule, never the bytes.
+//! Errors report only byte offsets and violated rules, never raw untrusted bytes.
 
 use busbar_plugin_sdk::stamp::{Stamp, STAMP_FLAGS_KNOWN, STAMP_LOCAL_BUILD, STAMP_MAGIC};
 use busbar_plugin_sdk::versions::EngineVersion;
 
 use crate::refusal::{Refusal, RefusalCode};
 
-/// The stamp's size (IF §7.4): the size of busbar-plugin-sdk's `stamp::Stamp`, the one layout (no second copy).
 pub const STAMP_SIZE: usize = core::mem::size_of::<busbar_plugin_sdk::stamp::Stamp>();
-/// The stamp format this busbar reads: busbar-plugin-sdk's `stamp::STAMP_FORMAT`, the one a stamp is
-/// written with (no second copy kept here).
 pub const STAMP_FORMAT: u32 = busbar_plugin_sdk::stamp::STAMP_FORMAT;
 
-/// Why `stamp` found no usable stamp (r10 step 3). W1-L1: the IF names this type and never defines it; it is the
-/// three stamp refusals with what each prints.
+/// Failure returned when scanning or validating a binary plugin stamp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StampScanErr {
-    /// No stamp magic in the image.
     Missing,
-    /// More than one stamp magic (universal binaries are not supported).
     Ambiguous { count: u32 },
-    /// The one stamp breaks a field rule: `byte` is the offset inside the stamp, `rule` the rule.
     Malformed { byte: u32, rule: &'static str },
 }
 
 impl StampScanErr {
-    /// The refusal code this scan error is.
     pub fn code(self) -> RefusalCode {
         match self {
             StampScanErr::Missing => RefusalCode::StampMissing,
@@ -40,7 +30,7 @@ impl StampScanErr {
         }
     }
 
-    /// The refusal (no name: the stamp's own name is not trusted until it passes).
+    /// Builds a [`Refusal`] without echoing untrusted stamp fields.
     pub fn refusal(self) -> Refusal {
         match self {
             StampScanErr::Missing => Refusal::new(self.code(), "stamp", "", "one stamp"),
@@ -54,8 +44,7 @@ impl StampScanErr {
     }
 }
 
-// `scan` (find exactly one stamp in image bytes and validate every field, r10 step 3); its only callers are
-// admit and pack (IF §7.4).
+/// Scans `image` for a single plugin stamp and validates all fields.
 pub fn stamp(image: &[u8]) -> Result<Stamp, StampScanErr> {
     let mut first = None;
     let mut count: u32 = 0;
@@ -81,8 +70,7 @@ pub fn stamp(image: &[u8]) -> Result<Stamp, StampScanErr> {
     check(&one)
 }
 
-/// Step 3 on one stamp's bytes: every field rule, in offset order. A compiled-in image's stamp is checked here too
-/// (`admit_linked`), since nothing else has read it.
+/// Validates every field of a raw 272-byte stamp in offset order.
 pub fn check(bytes: &[u8; STAMP_SIZE]) -> Result<Stamp, StampScanErr> {
     let stamp = decode(bytes);
     if stamp.magic != STAMP_MAGIC {
@@ -154,7 +142,6 @@ pub fn text(field: &[u8]) -> &str {
     core::str::from_utf8(&field[..end]).unwrap_or("")
 }
 
-/// The typed view of 272 little-endian stamp bytes (IF §7.4 offsets).
 fn decode(b: &[u8; STAMP_SIZE]) -> Stamp {
     fn array<const N: usize>(b: &[u8], at: usize) -> [u8; N] {
         let mut out = [0u8; N];
@@ -215,7 +202,6 @@ fn padded<'a>(field: &'a [u8], at: u32, rule: &'static str) -> Result<&'a str, S
     Ok(text)
 }
 
-/// r10 `valid_semver` plus the step-3 charset `[0-9A-Za-z.+-]` (at most the field's 32 bytes).
 fn valid_version(version: &str) -> bool {
     !version.is_empty()
         && version
@@ -224,13 +210,8 @@ fn valid_version(version: &str) -> bool {
         && crate::sign::valid_semver(version)
 }
 
-/// Round 34 (PLUGIN-ERROR-CODES §2.2; `scan.rs`, L1). The identity grammar for an image that declares D_ERRORS:
-/// the stamp `name` bytes before the first NUL match `^[a-z][a-z0-9-]{0,63}$` and do not end in `-` (so ≤ 64
-/// bytes). On a compiled-in image no name rule has run before this (`admit_linked` has no manifest, and the
-/// stamp may come from a `CARGO_PKG_NAME` holding `_`), so `Registry::add` calls it on both load paths. The fault
-/// names the position or length only, never a byte: `BadChar { byte }` → "bad character at byte N", `Length
-/// { len }` → "length L > 64" (also `Empty`, `TrailingDash`). Admission is unchanged: no new `RefusalCode`; an
-/// image without D_ERRORS is never checked (a digit-led or `_` name stays valid; it simply has no codes).
+/// Validates a stamp `name` for images declaring `D_ERRORS` (`^[a-z][a-z0-9-]{0,63}$`, no trailing `-`).
+/// Faults report only byte offset or length, never raw bytes.
 pub fn error_identity(name: &[u8; 64]) -> Result<&str, IdentityFault> {
     let len = name.iter().position(|&b| b == 0).unwrap_or(name.len());
     let text = &name[..len];
@@ -265,7 +246,6 @@ pub enum IdentityFault {
 }
 
 impl core::fmt::Display for IdentityFault {
-    /// The position or length only, never the byte (PLUGIN-ERROR-CODES §2.2).
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             IdentityFault::Empty => f.write_str("empty"),

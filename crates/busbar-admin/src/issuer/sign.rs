@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The issuer's crypto over busbar-crypto, as rc1 wires `oauth-as`: the provider (no backend of the library's own,
-//! decision 228), the ES256 signing key and the ES256 and PS256 verifiers.
+//! `oauth-as` crypto provider backed by `busbar-crypto` (ES256 signing; ES256 and PS256 verification).
 
 use busbar_crypto::{ecdsa_p256, rsa};
 use busbar_plugin_sdk::codec;
 use oauth_as::crypto::{CryptoError, CryptoProvider};
 use oauth_as::jwt::{EcCurve, Jwk, JwsAlg, JwsSignature, JwsSigner, JwsVerifier, SignerError};
 
-/// `oauth-as`'s crypto, every primitive the facade's.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Facade;
 
@@ -27,14 +25,13 @@ impl CryptoProvider for Facade {
     }
 }
 
-/// The issuer's ES256 key and its public JWK.
 pub(crate) struct Es256Key {
     pair: ecdsa_p256::KeyPair,
     jwk: Jwk,
 }
 
 impl Es256Key {
-    /// The key a PKCS#8 P-256 document holds, published under `kid`; rc1's words when it is not one.
+    /// Loads a PKCS#8 P-256 key published under `kid`.
     pub(crate) fn from_pkcs8_der(kid: &str, der: &[u8]) -> Result<Self, String> {
         let pair = ecdsa_p256::from_pkcs8(der).map_err(|e| {
             format!("the authorization server's signing key is not a PKCS#8 P-256 private key: {e}")
@@ -77,7 +74,6 @@ impl JwsSigner for Es256Key {
     busbar_engine::impl_one! { fn public_jwk(&self) -> Jwk { self.jwk.clone() } }
 }
 
-/// ES256 (P-256, fixed-width `r || s`) over the facade.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Es256Verifier;
 
@@ -109,7 +105,6 @@ impl JwsVerifier for Es256Verifier {
     }
 }
 
-/// PS256 (RSASSA-PSS SHA-256) over the facade.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Ps256Verifier;
 

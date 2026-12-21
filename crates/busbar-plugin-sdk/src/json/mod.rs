@@ -1,41 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE JSON SEAM (DEP-3, ARC-6): sonic-rs behind one facade.
+//! JSON facade over `sonic-rs` (`forbid(unsafe_code)`).
 //!
-//! The dynamic tree is [`Value`] (`sonic_rs::Value`, re-exported; there is no general tree of our own). The one
-//! exception is a custody tree, not a general one: `busbar_contract::secure::SecureJson` holds an operator's or a
-//! plugin's settings bag with all its text in one wiping buffer (a sonic tree keeps a padded copy of its input and
-//! a bump arena no one can wipe). It reads through this facade's [`from_slice_borrowed_native`] and writes only
-//! into custody; it is not a second codec (no `Serialize`/`Deserialize`, no conversion to a sonic tree).
-//! The exact tree retains number lexemes. Typed fields and binary64 readers convert them to the
-//! requested numeric representation.
-//!
-//! - [`parse`] / [`parse_str`]: one document into `T`, bounded by [`MAX_JSON_DEPTH`];
-//! - [`parse_value`]: the tree, the last of duplicate object keys kept (as serde's maps keep it);
-//! - [`parse_typed`]: the tree as a typed field reads it (`u64`, else `i64`, else finite `f64`);
-//! - [`from_value`]: a tree into `T`, through its text;
-//! - [`to_vec`] / [`to_string`]: sonic's writer, raw numbers verbatim ([`to_vec_pretty`],
-//!   [`to_string_pretty`] indented, [`to_writer`] streamed into any `io::Write`);
-//! - [`to_value`]: the tree of a serializable value; [`number_text`]: a number's lexeme.
-//!
-//! A built or edited object keeps its members in key order (the workspace turns on sonic's
-//! `sort_keys`), so it is written in the same order whatever order it was built in. That covers
-//! [`json!`], [`Map`], [`to_value`] and the trees of [`parse_value`] and [`parse_typed`] (their
-//! duplicate-key pass edits every object); a `Value` read by [`parse`] keeps the document's order
-//! until it is edited.
-//!
-//! [`parse_foreign`] is the one door through which a **third-party** type (one whose
-//! `Deserialize` we do not own) is filled: it reads numbers in binary64, so such a type sees
-//! `u64`/`i64`/`f64` and never sonic's exact-number token map. `Body` (feature `axum`) is built on it
-//! and on [`to_vec`]: axum answers without our source naming another JSON library. `SchemaCheck`
-//! (feature `json-schema`) is in-house over [`parse_typed`]: a closed subset of JSON Schema.
-//!
-//! [`Error`] reports an input-free reason and the parser position, with one exception: an unknown
-//! key (a typed read's `deny_unknown_fields`) is named, with its document path, escaped and bounded
-//! (``limits.hook_content_max_bytes: unknown field `hook_content_max_bytes`, expected ...``),
-//! as the YAML reader names it (RULING NO-SERDE-JSON-LEFTOVERS (b)).
-//!
+//! - [`parse`] / [`parse_str`]: depth-bounded ([`MAX_JSON_DEPTH`]) deserialization into `T`.
+//! - [`parse_value`] / [`parse_typed`]: dynamic [`Value`] tree (last duplicate key wins; `parse_typed` narrows to `u64`/`i64`/finite `f64`).
+//! - [`parse_foreign`]: binary64 deserialization for third-party `Deserialize` types that do not understand exact-number tokens.
+//! - [`Error`] emits input-free diagnostics except for escaped, length-bounded unknown-field paths.
 
 #![forbid(unsafe_code)]
 
@@ -62,12 +33,7 @@ pub use sonic_rs::{
 /// [`exceeds_max_depth`]: exceeds_max_depth
 pub use sonic_rs::Deserializer;
 
-/// The borrowed reader, for text that must not be copied out of its owner's custody (secret
-/// JSON, DES-SECURE-JSON-DECODE): [`from_slice_borrowed`] reads one document into `T`, every string
-/// and key borrowed from the input or from a caller-owned decode arena at least as long as the
-/// input, numbers handed as [`NUMBER_TOKEN`] maps (tell one with [`is_number_token`]) and raw tokens
-/// as [`BorrowedRaw`]. A refusal is a [`BorrowedError`]: a fixed reason and a position, never input.
-/// It applies no depth guard: check [`exceeds_max_depth`] first.
+/// Borrowed zero-copy reader for secret-custody JSON (caller-owned decode arena; check [`exceeds_max_depth`] first).
 pub use sonic_rs::{
     BorrowedError, BorrowedRaw, NUMBER_TOKEN, from_slice_borrowed, from_slice_borrowed_native,
     is_number_token,

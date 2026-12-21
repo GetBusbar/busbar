@@ -1,29 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plugin stamp: struct, flags, `build_id_of`, `target_now` (IF §7.4), and the const builder `plugin!`
-//! writes it with. Every field rule of r10 §2.3.1 step 3 that the builder can know is checked while the
-//! static is evaluated, so a bad name, version, crypto word, build id or engine range is a compile error,
-//! never a stamp the loader refuses at run time.
+//! Compile-time plugin stamp structure, flags, target spelling, and const builder for `plugin!`.
 
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 use crate::types::{KindCode, Str};
 
-// The stamp is the generic part's "who", identical for every kind, so it is a core contract block
-// (its section in `include/busbar/generic.h` is hashed by `fp::GENERIC_FP`): a field, a flag or the format moving moves the generic fingerprint.
+// Core contract block hashed by `fp::GENERIC_FP`.
 mechanism! {
-/// The core (generic) contract's first number: 1.5.5's `TRANSPORT_VERSION` (1) plus one. A release moves a first number
-/// at most once, however many changes it carries (the owner's ABI-VERSION rule; `tests/abi_1_5_5_freeze.rs`
-/// checks every number here against 1.5.5's, read from `tests/fixtures/abi-1.5.5.tsv`). Re-exported by `versions`.
+/// Core contract major version.
 pub const CORE: u32 = 2;
-/// The core contract's second number (see `versions` for the rule every second number follows). 1 = core 2.1:
-/// the RECORD flag `need_flag::REC_SEALED` (PM ABI ruling, 2 Dec). 2 = core 2.2: the host algorithms
-/// `alg::PBKDF2_HMAC_SHA512`, `alg::AES_CBC_ENCRYPT` and `alg::AES_CBC_DECRYPT` (owner, rc1 stage 2). 2.0 stays a
-/// released line (`pins/core.pin`) and 2.1 a line this source still stamps, so both keep loading; the generic
-/// section only gained lines (`tests/abi_1_6_0_growth.rs`).
+/// Core contract minor version spoken by this source.
 pub const CORE_MINOR: u32 = 2;
-/// An engine version as the stamp carries it (`engine_min`, `engine_max`).
+/// Engine version range bound embedded in [`Stamp`].
 #[repr(C)]
 #[derive(
     Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, FromBytes, IntoBytes, Immutable, KnownLayout,
@@ -34,9 +24,6 @@ pub struct EngineVersion {
     pub patch: u16,
     pub _reserved: u16,
 }
-/// The stamp's engine range is a statement a plugin author makes about a known bad engine. Its default is
-/// "any": these two bounds. (Before core 2.0 the default was the engine's own minor line, which refused a
-/// plugin built for 1.6 on 1.7 even when no contract had changed.)
 pub const ENGINE_ANY_MIN: EngineVersion = EngineVersion {
     major: 0,
     minor: 0,
@@ -49,39 +36,37 @@ pub const ENGINE_ANY_MAX: EngineVersion = EngineVersion {
     patch: u16::MAX,
     _reserved: 0,
 };
-#[repr(C)] // 272 bytes, align 8, little-endian (round 28: was 320)
+#[repr(C)]
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct Stamp {
-    pub magic: [u8; 16],           //   0  b"BUSBAR\0PLUGSTAMP"
-    pub format: u32,               //  16  1 (STAMP_FORMAT; scan refuses the dev formats 2 and 3)
-    pub size: u32,                 //  20  272
-    pub kind: u32,                 //  24  KindCode
-    pub kind_abi: u32,             //  28  the kind contract's first number (versions::<KIND>)
-    pub core_abi: u32,             //  32  the core contract's first number (versions::CORE)
-    pub flags: u32,                //  36  STAMP_*
-    pub layout: u64, //  40  the kind contract's wire fingerprint at kind_abi.kind_minor (<kind>::FP)
-    pub core_layout: u64, //  48  the core contract's wire fingerprint at core_abi.core_minor (GENERIC_FP)
-    pub kind_minor: u32,  //  56  the kind contract's second number
-    pub core_minor: u32,  //  60  the core contract's second number
-    pub kind_revision: u32, //  64  the kind interface revision the image was built against (<kind>::REVISION, row 24)
-    pub _reserved2: [u8; 4], //  68  0 (the rest of format 2's duplicate "semantic" word, returned to reserve)
+    pub magic: [u8; 16],           //   0: b"BUSBAR\0PLUGSTAMP"
+    pub format: u32,               //  16: STAMP_FORMAT (1)
+    pub size: u32,                 //  20: 272
+    pub kind: u32,                 //  24: KindCode
+    pub kind_abi: u32,             //  28: kind major version
+    pub core_abi: u32,             //  32: core major version
+    pub flags: u32,                //  36: STAMP_*
+    pub layout: u64,               //  40: kind wire fingerprint (<kind>::FP)
+    pub core_layout: u64,          //  48: core wire fingerprint
+    pub kind_minor: u32,           //  56: kind minor version
+    pub core_minor: u32,           //  60: core minor version
+    pub kind_revision: u32,        //  64: kind interface revision
+    pub _reserved2: [u8; 4],       //  68: 0
     pub engine_min: EngineVersion, //  72
     pub engine_max: EngineVersion, //  80
-    pub name: [u8; 64], //  88  plugin identity (CARGO_PKG_NAME of the logic crate | name: arm | BUSBAR_PLUGIN_NAME)
-    pub version: [u8; 32], // 152  CARGO_PKG_VERSION of the logic crate
-    pub target: [u8; 32], // 184  <arch>-<os>-<env>
-    pub build_id: [u8; 32], // 216  BUSBAR_BUILD_ID (64 hex) or zero with STAMP_LOCAL_BUILD
-    pub crypto: [u8; 8], // 248  "host" (Rust plugins), "external" (C header), or a backend name (out_of_process only)
-    pub _reserved: [u8; 16], // 256  0
+    pub name: [u8; 64],            //  88: plugin identity
+    pub version: [u8; 32],         // 152: plugin SemVer
+    pub target: [u8; 32],          // 184: <arch>-<os>-<env>
+    pub build_id: [u8; 32],        // 216: 64-hex BUSBAR_BUILD_ID or zero with STAMP_LOCAL_BUILD
+    pub crypto: [u8; 8],           // 248: "host", "external", or out_of_process backend name
+    pub _reserved: [u8; 16],       // 256: 0
 }
 
-// The typed view of busbar-ffi's `StampBytes` (what `Plugin::stamp` points at): same size and alignment.
 const _: () = assert!(
     core::mem::size_of::<Stamp>() == crate::ffi::header::STAMP_SIZE
         && core::mem::size_of::<Stamp>() == core::mem::size_of::<crate::ffi::StampBytes>()
         && core::mem::align_of::<Stamp>() == core::mem::align_of::<crate::ffi::StampBytes>()
 );
-// Row 24: `kind_revision` sits in the first half of the old reserve word; nothing else moved.
 const _: () = assert!(
     core::mem::offset_of!(Stamp, kind_revision) == 64
         && core::mem::offset_of!(Stamp, _reserved2) == 68
@@ -89,43 +74,30 @@ const _: () = assert!(
 );
 pub const STAMP_MAGIC: [u8; 16] = *b"BUSBAR\0PLUGSTAMP";
 pub const STAMP_LOCAL_BUILD: u32 = 1;
-// Round 28: bits 2 and 4 are retired, never reused; a stamp setting
-// either is StampMalformed (unknown flag). AGREED 289 stays a distribution rule (§16.183), not a stamp bit.
-/// New (r4 §3.1): runs only in busbar-plugin-host, network denied (rung 3).
+// Bits 2 and 4 are permanently retired.
+/// Runs only in `busbar-plugin-host` with network denied.
 pub const STAMP_OUT_OF_PROCESS: u32 = 8;
 pub const STAMP_FLAGS_KNOWN: u32 = 9;
-/// The stamp format this source writes and its loader accepts (interface revision C.4): per contract a
-/// first number, a second number and the wire fingerprint of exactly that version; no duplicate words. 1.6.0 ships it
-/// as format 1 (RULE VERSIONS-ARE-155-PLUS-ONE: 1.5.5 had no stamp; the dev builds wrote 2 and 3, which are refused).
 pub const STAMP_FORMAT: u32 = 1;
 }
 
-// Core 2.2 stamping follows use (MAIN, rc1 stage 2). These are not contract items (outside the `mechanism!` block, so
-// no line of the generic section): they choose which core line an image names. Only a plugin built with the
-// sdk feature `core-2-2`, the one way to reach `HostExt::pbkdf2_sha512_into`, `aes_cbc_encrypt_into` and
-// `aes_cbc_decrypt_into`, stamps core 2.2 and needs an Engine that speaks it; every other plugin stamps core 2.1,
-// exactly as before, and keeps loading on a 2.1 Engine.
-
-/// Core 2.1's second number: the line a plugin that uses no core 2.2 item stamps.
+/// Core 2.1 minor number stamped when feature `core-2-2` is disabled.
 pub const CORE_2_1_MINOR: u32 = 1;
-/// Core 2.1's generic fingerprint: `include/busbar/generic.h` less core 2.2's lines (its three `ALG_*` lines, with
-/// `BBC_GENERIC_CORE_MINOR` back at 1), pinned on `abi.pin`'s and `abi.frozen`'s `generic.minor 1` line
-/// (`tests/abi_1_6_0_growth.rs` derives it from the section).
+/// Generic fingerprint for core 2.1 (without core 2.2 algorithm entries).
 pub const CORE_2_1_FP: u64 = 0xf437_a64c_212d_7a55;
-/// The core second number `plugin!` stamps: [`CORE_MINOR`] (2.2) with the feature `core-2-2`, else 2.1.
+/// Core minor version stamped by `plugin!` (`2` with `core-2-2`, else `1`).
 pub const STAMP_CORE_MINOR: u32 = if cfg!(feature = "core-2-2") {
     CORE_MINOR
 } else {
     CORE_2_1_MINOR
 };
-/// The core fingerprint `plugin!` stamps beside [`STAMP_CORE_MINOR`]: exactly that line's.
+/// Core fingerprint stamped alongside [`STAMP_CORE_MINOR`].
 pub const STAMP_CORE_FP: u64 = if cfg!(feature = "core-2-2") {
     crate::fp::GENERIC_FP
 } else {
     CORE_2_1_FP
 };
 const fn build_id_of(hex: Option<&str>) -> ([u8; 32], u32) {
-    // const-panics on bad hex (r10)
     let Some(hex) = hex else {
         return ([0; 32], STAMP_LOCAL_BUILD);
     };
@@ -203,8 +175,6 @@ pub const fn target_now() -> [u8; 32] {
     put(&mut target, at, env.as_bytes());
     target
 }
-// `scan` (find exactly one stamp in image bytes and validate every field, r10 step 3) lives in the loader's
-// `scan.rs` (L1), its only callers being admit and pack: `pub fn stamp(image: &[u8]) -> Result<Stamp, StampScanErr>`.
 
 /// What `plugin!` states for one image; `emit` turns it into the 272 stamp bytes.
 #[doc(hidden)]
@@ -227,14 +197,10 @@ pub struct Spec<'a> {
     pub crypto: &'a str,
 }
 
-/// The stamp `spec` states, every field checked (a const panic is a compile error in `plugin!`'s static).
+/// Evaluates a validated 272-byte stamp at compile time.
 ///
-/// `#[inline]` keeps the stamp's magic in exactly one place in an image: the stamp itself. `plugin!` only
-/// evaluates `emit` at compile time, but a plain `pub fn` is also code-generated in this crate, with
-/// `STAMP_MAGIC` as a 16-byte constant of its own. A linker that keeps whole merged constant sections (GNU ld,
-/// the aarch64-linux default) then leaves that second magic in every image, and admission's scan refuses the
-/// image as carrying two stamps. An `#[inline]` function is generated only in a crate that calls it at run time,
-/// and no image does.
+/// `#[inline]` prevents codegen of a duplicate `STAMP_MAGIC` constant in the SDK rlib, which
+/// linkers like GNU ld would retain in plugin binaries and trip the loader's single-stamp scan.
 #[doc(hidden)]
 #[inline]
 pub const fn emit(spec: &Spec<'_>) -> crate::ffi::StampBytes {
@@ -297,8 +263,7 @@ pub const fn emit(spec: &Spec<'_>) -> crate::ffi::StampBytes {
     crate::ffi::StampBytes(b)
 }
 
-/// The stamp name by precedence (r10 §2.3.2): the `name:` arm, else `BUSBAR_PLUGIN_NAME`, else the logic
-/// crate's `CARGO_PKG_NAME`.
+/// Resolves stamp name by precedence: explicit `name:` arm, `BUSBAR_PLUGIN_NAME`, or `CARGO_PKG_NAME`.
 #[doc(hidden)]
 pub const fn pick_name<'a>(
     arm: Option<&'a str>,
@@ -311,15 +276,13 @@ pub const fn pick_name<'a>(
     }
 }
 
-/// The stamp version (RC1-VERSION-STRINGS): the logic crate's `CARGO_PKG_VERSION`, or the release version it was
-/// built for (`BUSBAR_RELEASE_VERSION`, the tag's version, which must be that crate version or a pre-release of it):
-/// a plugin built from v1.6.0-rc.1 states 1.6.0-rc.1, and its pack's manifest (read from the stamp) says the same.
+/// Resolves stamp version from `CARGO_PKG_VERSION` and optional `BUSBAR_RELEASE_VERSION`.
 #[doc(hidden)]
 pub const fn pick_version<'a>(package: &'a str, stamp: Option<&'a str>) -> &'a str {
     crate::versions::release(package, stamp)
 }
 
-/// The header's `former_names` (round 11): comma-separated stamp names, each `valid_name`; none = empty.
+/// Validates comma-separated `former_names` entries for the plugin header.
 #[doc(hidden)]
 pub const fn former_names(names: Option<&'static str>) -> Str<'static> {
     let Some(names) = names else {
@@ -340,7 +303,7 @@ pub const fn former_names(names: Option<&'static str>) -> Str<'static> {
     Str::new(names)
 }
 
-/// r10 `valid_name`: `[a-z0-9-]`, 1..=64 bytes, no leading or trailing `-`.
+/// `[a-z0-9-]`, 1..=64 bytes, no leading or trailing `-`.
 const fn valid_name(name: &str) -> bool {
     let b = name.as_bytes();
     valid_name_bytes(b, 0, b.len())
@@ -360,8 +323,7 @@ const fn valid_name_bytes(b: &[u8], start: usize, end: usize) -> bool {
     true
 }
 
-/// r10 `valid_semver` plus the step-3 charset: `x.y.z` decimal, then nothing or a `-`/`+` suffix, every
-/// byte in `[0-9A-Za-z.+-]`, at most 32 bytes.
+/// SemVer `x.y.z` with optional `-`/`+` suffix, `[0-9A-Za-z.+-]`, at most 32 bytes.
 const fn valid_version(version: &str) -> bool {
     let b = version.as_bytes();
     if b.is_empty() || b.len() > 32 {
@@ -504,13 +466,8 @@ const fn put_engine(dst: &mut [u8], at: usize, v: EngineVersion) {
 mod tests {
     use super::*;
 
-    /// Stamping follows use (MAIN, rc1 stage 2): an image stamps core 2.2 (the source's own line, GENERIC_FP) only
-    /// when built with the feature `core-2-2`, the one way to reach the core 2.2 host algorithms; every other image
-    /// stamps core 2.1 at the 2.1 fingerprint, so it loads on a core 2.1 Engine. `sdk-standalone` runs this both
-    /// ways (`--no-default-features` and `--all-features`).
     #[test]
     fn an_image_stamps_core_2_2_only_when_it_can_call_a_core_2_2_algorithm() {
-        // Core 2.1: second number 1 at its generic fingerprint (`CORE_2_1_MINOR`, `CORE_2_1_FP`).
         const AT_2_1: (u32, u64) = (1, 0xf437_a64c_212d_7a55);
         assert_eq!((CORE, CORE_MINOR), (2, 2), "the source speaks core 2.2");
         assert_ne!(AT_2_1.1, crate::fp::GENERIC_FP);
@@ -541,7 +498,6 @@ mod tests {
         }
     }
 
-    /// IF §7.4: every field at its frozen offset, little-endian, and the typed view reads them back.
     #[test]
     fn the_stamp_is_272_bytes_with_every_field_at_its_offset() {
         let bytes = emit(&spec("busbar-secret-env", false, "host")).0;
@@ -611,7 +567,6 @@ mod tests {
         assert_eq!(stamp.flags & !STAMP_FLAGS_KNOWN, 0);
     }
 
-    /// Round 28: only bits 1 and 8 exist; out_of_process sets 8 and names its backend.
     #[test]
     fn out_of_process_sets_its_flag_and_crypto_name() {
         let stamp = Stamp::read_from_bytes(&emit(&spec("rtc", true, "ring")).0[..]).expect("stamp");
@@ -645,8 +600,6 @@ mod tests {
         assert!(text.starts_with(std::env::consts::ARCH), "{text}");
     }
 
-    /// RC1-VERSION-STRINGS: a plugin built from v1.6.0-rc.1 (crate 1.6.0, `BUSBAR_RELEASE_VERSION` 1.6.0-rc.1)
-    /// states 1.6.0-rc.1 to core, and its pack's manifest (read from this stamp) says the same; unstamped, 1.6.0.
     #[test]
     fn a_plugin_built_from_the_rc_tag_states_the_rc() {
         assert_eq!(pick_version("1.6.0", Some("1.6.0-rc.1")), "1.6.0-rc.1");

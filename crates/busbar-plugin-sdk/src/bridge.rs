@@ -1,28 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plugin-side bridge (IF §6.2-§6.4): one chain's inbox and step counter, the `CURRENT` the Need futures
-//! bind to, the one poll every async adapter makes, and the answer writers every shim shares (FAIL, ERROR and
-//! FACTs; TOKEN). W1-A3.
-//!
-//! busbar-ffi owns the raw half (UNSAFE-MIN r3.1): the entries, the slot table, the chain box, the `ChainId`
-//! that `ChainBytes` checks and the poll with its own `CURRENT` restore. This module is the safe half the
-//! `kind!`/`plugin!` adapters call from `shim::Image::poll`, `parked` and `opened`:
-//!
-//! - **Inbox.** Each chain's state (`ChainBox`'s `X`) is an [`Inbox`]: its check value (`ChainKey`: the
-//!   starting thread's ordinal and that thread's own chain counter, never reused while the image is mapped,
-//!   IF §6.2), its step counter (0 at the first poll, +1 per resume, §6.4 step 4), this step's results, and
-//!   the NEED records the step is writing.
-//! - **CURRENT.** For one poll the inbox's mail is moved into a `const`-initialised thread-local whose type has
-//!   no destructor (I13; the const asserts below), by [`CurrentGuard`] alone: it puts back exactly what it found
-//!   on return and on unwind (IF §6.2, rounds 12-13), so a nested entry into the same image leaves the outer
-//!   poll's CURRENT intact and a panicking poll leaves no CURRENT naming the dead chain. Two thread-local
-//!   accesses at set, one at restore; no RMW, no allocation (I5).
-//! - **Need futures** (`need.rs`) write their NEED records into the mail and later read their result from it,
-//!   after checking it is the chain and the step they wrote at.
-//! - **Answers.** Ready(Ok) copies the reply; Ready(Err) zeroes what was written and writes exactly one FAIL,
-//!   then one ERROR when the Fail carries a declared number (round 34), then its FACTs (round 21); Pending with
-//!   1..=64 NEEDs writes them; Pending with none is FAULT `AwaitedForeign`.
+//! Plugin-side async chain inbox, `CURRENT` mail guard, poll driver, and shared answer writers.
 
 use core::cell::{Cell, RefCell};
 use core::mem::ManuallyDrop;
@@ -42,11 +21,10 @@ use crate::types::{Status, Token};
 #[doc(hidden)]
 pub use crate::ffi::shim::Step;
 
-/// The most NEEDs one step may hold (IF §6.1 rules); more is FAULT.
+/// Maximum `NEED` records permitted in a single poll step.
 pub const MAX_NEEDS: u32 = 64;
 
-/// The check value a Need future binds to (IF §6.2 `ChainId`'s thread and serial): unique for every chain the
-/// image starts, whatever the slot table does.
+/// Monotonic per-chain identity (`thread` ordinal + per-thread `serial`) bound by Need futures.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ChainKey {
     pub(crate) thread: u32,
@@ -64,17 +42,14 @@ impl Eq for ChainKey {}
 static NEXT_THREAD: AtomicU32 = AtomicU32::new(1);
 
 std::thread_local! {
-    /// This thread's ordinal, 0 until its first chain.
     static THREAD: Cell<u32> = const { Cell::new(0) };
-    /// This thread's chain counter (plain load and store, no RMW).
     static SERIAL: Cell<u64> = const { Cell::new(0) };
-    /// The polling chain's mail, `None` outside a poll. `ManuallyDrop`: no TLS destructor is ever armed
-    /// (I13); it is `None` whenever no poll runs, because `CurrentGuard` always takes its mail back.
+    // `ManuallyDrop` keeps TLS destructor-free; `CurrentGuard` always restores the prior value on exit/unwind.
     static CURRENT: ManuallyDrop<RefCell<Option<Mail>>> =
         const { ManuallyDrop::new(RefCell::new(None)) };
 }
 
-// IF §6.2: abi's plugin-side thread-locals hold only types with no drop glue.
+// Plugin-side TLS slots must carry no drop glue.
 const _: () = assert!(!core::mem::needs_drop::<Cell<u32>>());
 const _: () = assert!(!core::mem::needs_drop::<Cell<u64>>());
 const _: () = assert!(!core::mem::needs_drop::<ManuallyDrop<RefCell<Option<Mail>>>>());
@@ -116,15 +91,13 @@ pub(crate) struct Mail {
     pub(crate) count: u32,
 }
 
-/// One chain's state between polls (`ChainBox`'s `X`; IF §6.4 steps 1 and 4). Built by the async start and
-/// `open` adapters on the starting thread.
+/// Per-chain state persisted between polls inside `ChainBox`.
 #[doc(hidden)]
 pub struct Inbox {
     mail: Option<Mail>,
 }
 
 impl Inbox {
-    /// A new chain's inbox: a fresh key, step 0.
     pub fn new() -> Inbox {
         Inbox {
             mail: Some(Mail {
@@ -144,8 +117,7 @@ impl Default for Inbox {
     }
 }
 
-/// Sets CURRENT to one chain's mail for one poll; `restore` (or `Drop`, on unwind) puts back exactly the value
-/// it replaced (IF §6.2: the only writer of CURRENT; never a blanket clear). `!Send`: a local of `poll`.
+/// Scoped `CURRENT` swap guard; restores the exact previous `Mail` on return or unwind (`!Send`).
 struct CurrentGuard {
     prev: Option<Option<Mail>>,
     _ns: core::marker::PhantomData<*const ()>,
@@ -192,8 +164,7 @@ impl Answer for Reply {
     }
 }
 
-/// One poll of a chain (IF §6.4 steps 1-4): `results` is the resume's records (None on the first poll). The
-/// adapter's `shim::Image::poll` is this call.
+/// Advances a chain by one poll (`results` is `None` on the initial poll).
 pub fn poll<A: Answer>(
     mut chain: crate::ffi::ChainRef<'_, Result<A, Fail>, Inbox>,
     results: Option<ChainBytes>,
@@ -238,7 +209,7 @@ fn fail_step(out: &mut crate::ffi::Out<'_>, fail: &Fail) -> Step {
     }
 }
 
-/// After `Step::Need`: the chain's TOKEN record (bit 63 clear), then NEED (§6.4 step 3).
+/// Writes a `TOKEN` record after `Step::Need` and returns `Status::NEED`.
 pub fn parked(token: Token, out: &mut crate::ffi::Out<'_>) -> Status {
     match put_parts(out, tag::TOKEN, &[TokenRec { token }.as_bytes()]) {
         Ok(()) => Status::NEED,
@@ -246,11 +217,10 @@ pub fn parked(token: Token, out: &mut crate::ffi::Out<'_>) -> Status {
     }
 }
 
-/// The bytes a session opener's leading TOKEN record takes (RecHead 8 + TokenRec 8; §6.4 step 7).
+/// Reserved prefix size for a session opener's leading `TOKEN` record (`RecHead` + `TokenRec`).
 pub const TOKEN_ROOM: usize = 16;
 
-/// Before a session opener's call: the room for its leading TOKEN at offset 0 (§6.4 step 7); the plugin's
-/// records start at offset 16.
+/// Reserves offset `0..TOKEN_ROOM` for a session opener's leading `TOKEN` record.
 pub fn reserve_token(out: &mut crate::ffi::Out<'_>) -> Result<(), Full> {
     if out.append(&[0; TOKEN_ROOM]) {
         Ok(())
@@ -259,8 +229,7 @@ pub fn reserve_token(out: &mut crate::ffi::Out<'_>) -> Result<(), Full> {
     }
 }
 
-/// After a session opener's `Ok` and the insert: the session TOKEN (bit 63 set) as the answer's first record,
-/// in the room `reserve_token` made; OK.
+/// Patches the session `TOKEN` record into the reserved prefix at offset 0.
 pub fn opened(token: Token, out: &mut crate::ffi::Out<'_>) -> Status {
     let head = RecHead {
         tag: tag::TOKEN,
@@ -277,8 +246,7 @@ pub fn opened(token: Token, out: &mut crate::ffi::Out<'_>) -> Status {
     }
 }
 
-/// A sync method's answer (§6.4 step 2, "the same rule holds for every sync method"): OK as written, or the
-/// written bytes zeroed and exactly the Fail's records.
+/// Finalizes a sync method call (`Ok` keeps written records; `Err` zeroes them and writes `Fail`).
 pub fn answer_sync(out: &mut crate::ffi::Out<'_>, result: Result<(), Fail>) -> Status {
     match result {
         Ok(()) => Status::OK,
@@ -286,10 +254,7 @@ pub fn answer_sync(out: &mut crate::ffi::Out<'_>, result: Result<(), Fail>) -> S
     }
 }
 
-/// Zeroes `[0, out.len)`, sets `len = 0`, then writes exactly one FAIL record (detail cut to
-/// `FAIL_TEXT_WIRE_MAX` at a char boundary), one ERROR record when `fail.error() != 0` (round 34), and one FACT
-/// record per `fail.facts()` item (round 21). FAIL ≤ 3,096 + ERROR 16 + two FACTs 48 always fit the first 4 KiB
-/// buffer. Returns the Fail's status (REFUSED or FAILED).
+/// Zeroes `out`, then writes `FAIL` (truncated to `FAIL_TEXT_WIRE_MAX`), optional `ERROR`, and `FACT`s.
 pub(crate) fn write_fail<W: RawWrite + ?Sized>(out: &mut W, fail: &Fail) -> Result<Status, Full> {
     out.truncate(0);
     let text = fail.text();
@@ -346,8 +311,6 @@ mod tests {
     use crate::fail::{fact, failed, refused};
     use crate::records::Records;
 
-    /// C-ERROR-RECORDS shim arm (round 34), on the shared writer: FAIL, then ERROR only when the number is set,
-    /// then the facts; the text cut at a char boundary; what was written before is gone.
     #[test]
     fn write_fail_writes_fail_error_then_facts() {
         let mut out = Reply::new();
@@ -414,8 +377,6 @@ mod tests {
         assert_ne!(a.thread, c.thread);
     }
 
-    /// C-STALE-PANIC, the restore half: the guard puts back exactly what it found, on return and on unwind,
-    /// so a nested poll leaves the outer mail in place and a panicking poll leaves none behind.
     #[test]
     fn the_current_guard_restores_on_return_and_on_unwind() {
         let Some(mut outer_mail) = Inbox::new().mail.take() else {

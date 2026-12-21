@@ -1,18 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The export adapter: `ExportPort` over the export kind's `Proxy` (IF §11.3, §8.5, round 33 §49, round 34 §50).
-//!
-//! `deliver` encodes one `TEXT` record per line straight into the chain's request buffer, runs the proxy's one
-//! step loop and decodes the answer into [`Delivered`] (no intermediate vocabulary). `render` is sync. The
-//! describe rules (D_STREAMS, D_SCOPE, D_RECORDER, FB_SPAN_RECORDS, D_DELIVERY) are checked once by
-//! [`decode_describe`]; the `open` ceiling by [`ExportAdapter::open`].
-//!
-//! Gaps against frozen-but-unlanded neighbours, each to be closed by its owner (see the W1-L7 handoff):
-//! - L2 owns the shared `PortError`/`OpenError` builder; until it lands, [`ExportAdapter::failed`] builds the
-//!   export kind's `PortError` from the answer by the same rule (scrub then cut, facts, `ErrorBook::resolve`).
-//! - L2's `open_export` calls [`decode_describe`] on the image's describe and [`ExportAdapter::open`] on the
-//!   open answer; the instance's destination count comes from its bound D_DEST_PATH items.
+//! Export adapter implementing `ExportPort` over a native export plugin `Proxy`.
 
 use core::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -49,8 +38,7 @@ use busbar_ports::export::{
 };
 use busbar_ports::{CallCx, PortError};
 
-// Round 28/29/33, F10: the eight live STREAM_* numbers are pinned to core's `ExportStream` (the enum's one home is
-// `busbar_contract::export_stream`), so a renumbering on either side is a compile error here.
+// Pin live ABI `STREAM_*` numbers to `ExportStream` so renumbering fails at compile time.
 const _: () = {
     assert!(STREAM_METRICS == ExportStream::Metrics as u32);
     assert!(STREAM_LOGS == ExportStream::Logs as u32);
@@ -64,26 +52,19 @@ const _: () = {
     assert!(ExportStream::ALL.len() + RETIRED_STREAMS.len() == STREAM_COUNT as usize);
 };
 
-/// What one export image's describe stated (§8.5), decoded and validated once at open.
+/// Export-specific metadata decoded and validated from a plugin's describe answer.
 pub struct Described {
-    /// One bit per declared STREAM_* id (`1 << id`), 0 when the image declared none.
+    /// Bitmask of declared `STREAM_*` ids (`1 << id`).
     pub streams: u32,
     pub scopes: Vec<ScopeInfo>,
     pub recorder: Option<RecorderNeeds>,
-    /// FB_SPAN_RECORDS (round 29).
     pub span_records: bool,
-    /// The image declared M_CONFIRM (round 33).
     pub confirm: bool,
-    /// The declared bound retained for the core custody scheduler.
     pub pending_capacity: Option<u64>,
-    /// Row 21: D_AUDIT, the image carries the audit stream with these bounds; None = it never holds the record.
     pub audit: Option<AuditBounds>,
 }
 
-/// The export describe (§8.5): D_STREAMS (at most one, valid body), D_SCOPE*, D_RECORDER (at most one),
-/// FB_SPAN_RECORDS only with STREAM_TRACES declared, and round 33's D_DELIVERY rules (`decode_delivery`, validation
-/// only in 1.6.0), and row 21's D_AUDIT (`decode_audit_bounds`). Every violation is a `RecErr` the registry turns
-/// into DescribeInvalid.
+/// Decode and validate export-specific describe items.
 pub fn decode_describe(
     describe: Records<'_>,
     methods: u64,
@@ -133,10 +114,7 @@ pub fn decode_describe(
     })
 }
 
-/// A decoded `deliver` answer as the port's value. No CUSTODY reads ACCEPTED with no recheck (round 33). An
-/// APPEND's `dest` is the instance-local handle: 0 or past `dest_count` bindings it is FAULT BadRecords. APPEND
-/// carries no custody (a file sink's is ACCEPTED, decided by core, §8.5). The handle is the `{"$dest": n}` the binder
-/// wrote, numbered from 1 (core resolves it with `ConfigBinder::dest(instance, handle)`): 0 is never one.
+/// Convert a decoded `deliver` answer into [`Delivered`], bounds-checking any `APPEND` handle (`1..=dest_count`).
 pub fn delivered_from(
     accepted: u64,
     append: Option<(u32, &[u8])>,
@@ -170,13 +148,8 @@ pub fn delivered_from(
     }
 }
 
-/// Row 21: a decoded audit answer judged against the batch it answers (designer 2 (b)-(d)). An AUDIT_ACK must
-/// repeat exactly (node, last, last_hash): anything else is a fault of the instance, never durable. APPEND (a file
-/// sink) names a bound destination (1..=`dest_count`) with an empty tail (the lines stored verbatim, opaque) and
-/// is durable only after core's synced append. AUDIT_GAP names the batch's node and a head strictly behind the
-/// one the batch continues (W3: position < first - 1; position 0 only with the all-zero hash); a head equal to
-/// (last, last_hash) is the acknowledgement (c); any other head (at the predecessor, at or ahead of `first`) is
-/// a fault, so a plugin can never make core skip positions.
+/// Validate an audit `deliver` answer against `batch`: `AUDIT_ACK` must match `(node, last, last_hash)`,
+/// and `AUDIT_GAP` must point strictly behind `batch`'s predecessor (preventing position skips).
 pub fn audit_answer(
     batch: &AuditBatch<'_>,
     reply: AuditReply<'_>,
@@ -196,12 +169,10 @@ pub fn audit_answer(
             if head.node != batch.node {
                 return Err(RecErr::Size);
             }
-            // (c): the sink already holds the batch whole.
             if head == expected {
                 return Ok(AuditAnswer::Durable);
             }
-            // W3: valid only strictly behind the predecessor (never at or ahead of what core sent: that would make
-            // core continue after a head the plugin chose); position 0 only with the all-zero hash.
+            // Require gap strictly behind predecessor so a plugin cannot force core to skip positions.
             let Some(predecessor) = batch.continues() else {
                 return Err(RecErr::Size);
             };
@@ -215,10 +186,8 @@ pub fn audit_answer(
     }
 }
 
-/// Row 21 (W4, ruling 15:06 (1)): the heads an instance stated at open, as core takes them. A file sink (the APPEND
-/// form: the instance has a bound D_DEST_PATH destination, `dest_count` > 0) never states one: core reads that
-/// sink's head from the file itself (the last complete batch whose stamp verifies), so a stated head there is a
-/// fault of the instance, never a trusted head. A remote sink states the head it holds.
+/// Validate open-time `AUDIT_HEAD` records; file sinks (`dest_count > 0`) must not state heads
+/// because core reads the head directly from the file.
 pub fn trusted_audit_heads(
     heads: Vec<AuditMark>,
     dest_count: u32,
@@ -229,9 +198,7 @@ pub fn trusted_audit_heads(
     Ok(heads)
 }
 
-/// Row 21 (W8): whether core built `batch` so it can be sent under `bounds`. A batch core built wrong is
-/// [`AuditError::Unsendable`], never a port failure: nothing is sent and the caller must rebuild or split it,
-/// never resend it as it is (which would fail the same way for ever).
+/// Verify `batch` satisfies `bounds` before sending; returns [`AuditError::Unsendable`] if not.
 pub fn audit_sendable(batch: &AuditBatch<'_>, bounds: AuditBounds) -> Result<(), AuditError> {
     if batch.continues().is_none() {
         return Err(AuditError::Unsendable(Unsendable::NotContiguous));
@@ -247,8 +214,6 @@ fn bad_records(e: RecErr) -> PortError {
     PortError::Call(CallError::Fault(FaultReason::BadRecords(e)))
 }
 
-/// A batch or snapshot that does not fit the request buffer is core's own doing: a FAILED with core's words, no
-/// plugin text and no facts.
 fn too_big() -> PortError {
     PortError::Failed {
         code: F_LIMIT,
@@ -259,14 +224,13 @@ fn too_big() -> PortError {
     }
 }
 
-/// Core's own words for a content-path failure: the plugin's text never enters an engine record there (§8.5).
+/// Fixed message for content-path failures so untrusted plugin text never enters engine records.
 const CONTENT_FAILED: &str = "the content sink reported a failure";
 
-/// The export port over one instance's proxy.
+/// [`ExportPort`] implementation over a native export plugin proxy.
 pub struct ExportAdapter<N: Needs> {
     proxy: Proxy,
     metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
-    /// SDK rc.2: the instance's ledger door (its D_LEDGER things); `None` = it declared none.
     ledger: Option<std::sync::Arc<busbar_ports::ledger::InstanceLedger>>,
     needs: Arc<N>,
     errors: &'static ErrorBook,
@@ -274,15 +238,11 @@ pub struct ExportAdapter<N: Needs> {
     described: Described,
     dest_count: u32,
     ceiling: Option<u32>,
-    /// Row 21: the heads the instance stated at open (AUDIT_HEAD), empty when it states none.
     heads: Vec<AuditMark>,
 }
 
 impl<N: Needs> ExportAdapter<N> {
-    /// Built by `open_export` after the image's describe was decoded and the `open` chain answered `opened`.
-    /// Round 33: the optional last CUSTODY of the open answer is the instance's ceiling; a malformed one is FAULT
-    /// BadRecords and the open fails. `dest_count` = the instance's bound D_DEST_PATH destinations; `errors` = the
-    /// owning image's book (§11.2).
+    /// Construct an [`ExportAdapter`] from decoded describe metadata and the `open` answer.
     pub fn open(
         proxy: Proxy,
         needs: Arc<N>,
@@ -296,7 +256,6 @@ impl<N: Needs> ExportAdapter<N> {
         let heads = decode_audit_heads(opened, described.audit.is_some())
             .and_then(|heads| trusted_audit_heads(heads, dest_count))
             .map_err(|e| CallError::Fault(FaultReason::BadRecords(e)))?;
-        // W5: D_AUDIT's bounds must fit the instance's request buffer, else no batch could ever be sent.
         if let Some(bounds) = described.audit {
             if !audit_fits(bounds, proxy.instance().max_out) {
                 return Err(CallError::Fault(FaultReason::BadRecords(RecErr::Size)));
@@ -343,9 +302,7 @@ impl<N: Needs> ExportAdapter<N> {
         &self.proxy
     }
 
-    /// The `PortError` of a REFUSED or FAILED answer. `content` = the answer is for STREAM_CONTENT `deliver` or a
-    /// `confirm`: core keeps only the code and the facts, its own fixed text, and `error: None` (an ERROR record
-    /// there is accepted and dropped, never FAULT; round 34, T13).
+    /// Build `PortError` from a `REFUSED`/`FAILED` answer; content-stream errors drop plugin text.
     fn failed(&self, a: &Answer<'_>, content: bool) -> PortError {
         let (code, raw) = a.fail().unwrap_or((0, ""));
         let (text, error): (Box<str>, _) = if content {
@@ -459,7 +416,6 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
             let Some(bounds) = self.described.audit else {
                 return Err(AuditError::Port(PortError::Call(CallError::NotDeclared)));
             };
-            // W8: a batch core built wrong is its own error; nothing is sent.
             audit_sendable(batch, bounds)?;
             let count = u32::try_from(batch.lines.len()).unwrap_or(u32::MAX);
             let inst = self.proxy.instance();
@@ -480,8 +436,6 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
                 limits: inst.limits,
             };
             let mut drv = Driver::new(&*self.needs, caller);
-            // `delivery` and `attempt` are 0 on STREAM_AUDIT: the batch is named by (node, first) and a retry is the
-            // same bytes.
             let owned = self
                 .proxy
                 .deliver(

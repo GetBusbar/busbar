@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Core's IAM Provisioning Directory (IF §12.29) behind DIRECTORY NEEDs, plus CA-5 `HoldSet`.
+//! IAM Provisioning Directory behind `DIRECTORY` needs and lock-free `HoldSet`.
 //!
 //! Each provisioned identity provider owns a host-private partition (`busbar.dir.v1`) keyed by
 //! `S‖id` (subject), `G‖id` (group), `I‖kind‖name_len‖name‖value` (unique index),
@@ -39,7 +39,7 @@ impl Default for ProvisioningPolicy {
     impl_one! { fn default() -> Self { Self { max_subjects: DEFAULT_MAX_SUBJECTS, max_groups: DEFAULT_MAX_GROUPS, guard_max_deprovisions: 0, guard_window_s: 3600 } } }
 }
 
-/// Lock-free hot-path CA-5 hold set: 1 Acquire atomic load when empty.
+/// Lock-free hot-path hold set: single Acquire atomic load when empty.
 #[derive(Debug, Default)]
 pub struct HoldSet {
     len: AtomicU32,

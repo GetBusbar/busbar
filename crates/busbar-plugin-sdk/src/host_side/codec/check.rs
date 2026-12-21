@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The host's half of the generic check and narrate answers (§3 round 32, MIGRATE-INTERFACE M3, D295): the
-//! ENDPOINT records a CHECK declares, whether an answer holds settled records or boot lines, and the BOOT_LINE
-//! records of a `narrate` answer. Moved here from plugin-loader's instance code (one codec); core words the
-//! refusal (its instance name, its code) around the reason these answer.
+//! Host-side decoders for generic `check` (`ENDPOINT`, settled tags) and `narrate` (`BOOT_LINE`) answers.
 
 use crate::need::{egress, need_flag, op};
 use crate::plugin::{ENDPOINT_DEST_MAX, ENDPOINTS_MAX};

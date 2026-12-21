@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The host's half of the store kind's records (see [`super`]): the request records core sends (read, scan,
-//! candidate, clock) and the answer readers (read, scan, commit, clock, info). Every request is a records buffer in
-//! the layout of `kinds::store::store`; every answer is read from the records of an OK `Answer`. What a reader
-//! returns is plain: core maps it onto the persistence types and decides what it means.
+//! Host-side store record codecs: request encoders (`read`, `scan`, `commit`, `clock`) and answer decoders (`read`, `scan`, `commit`, `clock`, `info`).
 
 use zeroize::Zeroize;
 
@@ -202,8 +199,7 @@ fn mutation(w: &mut impl Writer, m: &Mutation<'_>) -> Result<(), Full> {
     keyed(w, wire::tag::MUTATION, &head, key, value)
 }
 
-/// Round 30: a `commit` request: CAND_HEAD (the slot and seq), the FENCE records, the PREDICATE records, the
-/// MUTATION records, then the RESULT.
+/// Encodes a `commit` request: `CAND_HEAD`, `FENCE*`, `PREDICATE*`, `MUTATION*`, then `RESULT`.
 pub fn encode_candidate<'a>(
     w: &mut impl Writer,
     head: &CandidateHead,
@@ -232,9 +228,7 @@ pub fn encode_candidate<'a>(
     w.put(wire::tag::RESULT, result)
 }
 
-/// The `clock` request: the dataset's 16 bytes, as they are (ABI-MIN3-INTERFACE §8.8 "Authoritative UTC for
-/// `dataset` (16 bytes). Answer: CLOCK."). CLOCK is the answer's record only; a request in a CLOCK record is
-/// refused by every MIN-3 store ("a dataset is 16 bytes").
+/// Encodes a `clock` request: raw 16-byte dataset ID (not wrapped in a `CLOCK` record).
 pub fn encode_dataset(w: &mut HostOut, dataset: &[u8; 16]) -> Result<(), Full> {
     w.put_bytes(dataset)
 }
@@ -344,7 +338,7 @@ pub fn decode_clock(a: &Answer<'_>) -> Result<Observed, RecErr> {
     clock(a.records())
 }
 
-/// Round 6: the `info` answer (exactly one INFO); an unknown DUR_* is RecErr::Size.
+/// Decodes an `info` answer (one `INFO` record; unknown durability fails with `RecErr::Size`).
 pub fn decode_info(a: &Answer<'_>) -> Result<Info, RecErr> {
     info(a.records())
 }
@@ -543,9 +537,7 @@ pub fn info(mut recs: Records<'_>) -> Result<Info, RecErr> {
 #[path = "store_tests.rs"]
 mod tests;
 
-/// A COMMIT Need's ops (IF §6.3), in order, handed to `f`: no REC_CALLER (a Need is never caller-scoped), a REC_DEL
-/// `_r` of 0, predicates only before the first write, at least one op. `f` may refuse (its slots are full); any
-/// refusal is `Err`, the host's NeedErr::Invalid. Answers how many ops were handed over.
+/// Decodes a `COMMIT` Need's ops in order: predicates before writes, no `REC_CALLER`, at least one op.
 pub fn read_need_commit<'o>(
     recs: Records<'o>,
     f: &mut dyn FnMut(super::plane::walk::CommitOpRead<'o>) -> Result<(), ()>,

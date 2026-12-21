@@ -29,9 +29,7 @@ pub fn kind_word(kind: KindCode) -> &'static str {
     }
 }
 
-/// The ONE abi_version this binary loads for `kind` (LINT-RULES R21: exact match, never a range
-/// or a set); `None` for a kind it does not know. The number is busbar-plugin-sdk's
-/// `versions::abi_of`, the same one a native stamp must carry (`sign::validate_native_manifest`).
+/// Returns the exact ABI version this binary loads for `kind`, or `None` if unknown.
 pub fn supported_abi(kind: &str) -> Option<u32> {
     (1..=7)
         .filter_map(KindCode::from_raw)
@@ -59,8 +57,6 @@ mod abi_tests {
         assert_eq!(supported_abi("mechanism"), None);
     }
 
-    /// The old store number is 1.5.5's: 1.6.0 speaks each kind at its 1.5.5 number plus one (ABI-VERSION),
-    /// so store moved 2 -> 3 and an artifact still stamped 2 is refused (exact match, LINT-RULES R21).
     #[test]
     fn an_artifact_stamped_with_the_1_5_5_store_number_2_is_refused() {
         let old_number = 2;
@@ -126,9 +122,6 @@ mod abi_tests {
         b
     }
 
-    /// ABI-MECH: the mechanism a Statement rendering is stamped with is busbar-plugin-sdk's
-    /// `versions::CORE` (the number `crates/busbar-plugin-sdk/abi.pin` pins and the loader admits a native stamp at), and
-    /// only that exact number reads back: the previous generation and the next are refused.
     #[test]
     fn a_statement_stamped_with_another_mechanism_is_refused_and_core_is_admitted() {
         use busbar_plugin_sdk::versions::CORE;

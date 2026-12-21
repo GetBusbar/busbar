@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! One exchange on a plane route (RC3-DESIGN §1.6 steps 5 to 9): Approve's kind half (a caller holding no grant
-//! of the plane, or naming none of its walks, is refused 403 before the plane is asked anything), a member listing
-//! (`render(RENDER_CATALOG)` over the names the caller is granted), Verify (the plane session's `request`, its
-//! answer decoded by the SDK's `codec::plane` walk, its ENTITLE asks answered by the same grant), Approve's item
-//! half (the walk the plane's W_MEMBER names), Route (the walk's members in turn, each within its lifetime budget:
-//! the plane's `upstream` exchange 0, the dial and the client transport session) and the response (every upstream
-//! piece through the plane, its client records out through the listener's transport as they come). Admit holds a
-//! walked unit to its key's group limits before any dial; every exchange ends sealed (Audit, [`crate::audit`]): its
-//! status, delivery and the usage the plane's LEDGER rows state.
+//! Request execution on a plane route: grant checks, `render(RENDER_CATALOG)`, plane session asks (`LOOKUP`,
+//! `STORE`, `ENTITLE`, `TRUST`), member failover walks, upstream streaming, and unit sealing.
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -43,8 +36,7 @@ use crate::pipeline::{answer_core, warn, Serving, BAD_GATEWAY};
 use crate::push::{JudgeAsk, PushAsk};
 use crate::snapshot::{Member, Route, Set, Walk};
 
-/// The header fields a plane never sees (rc1 withholds them from every plane request): the credential carriers the
-/// chain reads a key from, the retired admin header, and the cookie.
+// Credential and cookie headers withheld from every plane request.
 const WITHHELD: [&str; 6] = [
     "authorization",
     "proxy-authorization",
@@ -53,17 +45,15 @@ const WITHHELD: [&str; 6] = [
     fct::HEADER_GOOG_API_KEY,
     fct::HEADER_RETIRED_ADMIN,
 ];
-/// The hop-by-hop fields core drops from an upstream head before the plane reads it (rc1's `HOP_BY_HOP`).
+// Hop-by-hop headers stripped from upstream responses before handing to planes.
 const HOP_BY_HOP: &str = "connection keep-alive proxy-connection te trailer transfer-encoding upgrade proxy-authenticate proxy-authorization";
-/// rc1's refusal of a walk the caller is not granted (admission row 10), its challenge (RFC 6750 §3.1, owner
-/// rule 42), and core's own answer when the plane cannot render it.
+// 403 grant refusal text and RFC 6750 §3.1 `insufficient_scope` challenge.
 const DENIED: &str = "Your API key does not have permission to access this resource.";
 const CHALLENGE_SCOPE: &[u8] = b"Bearer error=\"insufficient_scope\"";
 const DENIED_BODY: &str = r#"{"error":{"code":"forbidden","message":"Your API key does not have permission to access this resource."}}"#;
 const MEDIA_NEEDS_CALLER: &str = "a media session needs a verified caller";
 const MEDIA_NEEDS_CALLER_BODY: &str =
     r#"{"error":{"code":"forbidden","message":"a media session needs a verified caller"}}"#;
-/// rc1's refusal of a walk no member of which may serve (R_NO_ROUTE's row), with its Retry-After.
 const NO_UPSTREAM: &str = "no upstream is available for this request";
 const CONNECT_REQUIRED: &str = "upstream connection required";
 const CHALLENGES_DENIED: &str = "too many upstream re-authorizations; try again later";
@@ -588,11 +578,8 @@ async fn exchange<'m>(
     let is_line = route.flags & p::ROUTE_LINE != 0;
     let catalog = route.flags & p::ROUTE_CATALOG != 0;
     let walked = route.scope & p::SCOPE_WALK != 0;
-    // Approve's kind half, before the plane is asked anything (rc1's `holds_scope`, one rule for every route,
-    // listings included): a caller holding no grant of the plane is refused; on a walked route, so is one whose
-    // list names nothing the plane's walks hold. On a line route, session admission already verified the caller's
-    // binding and each call is judged per-call through ENTITLE so discovery/listing and JSON-RPC error envelopes work.
-    // A caller holding only the caller-credential grant reaches the plane's passthrough sets alone (rc1's own kind).
+    // Approve kind-level grant before invoking the plane; line routes defer per-call checks to ENTITLE.
+    // Callers with only `allow_caller_credential` reach passthrough sets alone.
     let route_kind = snapshot.kind(route.id).unwrap_or(term);
     let byok =
         grants.holds(crate::grants::CALLER) && snapshot.sets.iter().any(|set| set.caller.is_some());
@@ -690,9 +677,7 @@ async fn exchange<'m>(
             client.section_route_screened = true;
         }
     }
-    // What the plane asked of core, answered in rc1's order (a STORE or DELETE not applied, the LOOKUP hits, the
-    // ENTITLE answers by the one grant judgement), each answer's asks in turn, until it asks no more.
-    // The STOREs and DELETEs already stated are applied first: one not applied is an ask of its own.
+    // Apply queued STORE/DELETE writes first, then answer LOOKUP/ENTITLE/trust asks until none remain.
     let mut session_chans: Vec<Attachment> = Vec::new();
     let ctx = (serving, route, grants, meter);
     macro_rules! drain {
@@ -1072,7 +1057,7 @@ fn admit_run_usage_with(works: &crate::pipeline::WorkBook, client: &mut ToClient
     }
     Ok(())
 }
-/// Admits staged `RunUsage` before clearing non-billing writes when `served` failed after disconnect accounting (`H2`).
+// Admits staged `RunUsage` before clearing non-billing writes when `served` failed after disconnect accounting.
 fn finish_client_runs(works: &crate::pipeline::WorkBook, ok: bool, client: &mut ToClient<'_>) {
     let _ = admit_run_usage_with(works, client);
     if !ok {
@@ -1580,8 +1565,7 @@ pub(crate) async fn append_core_pieces(
     Ok(())
 }
 
-/// The FROM_CORE pieces that answer `asks` (and the records `client` could not write), in rc1's order: one
-/// P_STORE_FAILED per key, then one P_LOOKUP with every LOOKUP's hits, then one P_ENTITLE.
+// Encodes `FROM_CORE` pieces in order: `P_STORE_FAILED`, `P_LOOKUP`, `P_ENTITLE`, trust, tickets, credentials, works, pushes.
 async fn answers(
     serving: &Serving,
     route: &Route,
@@ -2134,10 +2118,7 @@ fn render_refusal(
     Ok(())
 }
 
-/// The walk is refused for want of a grant (403, rc1's admission row 10): the plane renders it in its own protocol
-/// (`render(RENDER_REFUSAL)`, the request body lent after the REFUSAL), with core's `insufficient_scope` challenge;
-/// core's own answer when the plane renders nothing.
-/// IF 12.13: a media session (`RENDEZVOUS(RV_ACCEPT)`) requires a verified caller identity and any admitted member grant.
+// A media session (`RENDEZVOUS(RV_ACCEPT)`) requires a verified caller identity and an admitted member grant.
 fn rv_accept_allowed(
     subject: Option<&str>,
     principal: Option<&crate::authn::Principal>,
@@ -2545,13 +2526,11 @@ async fn walk_members(
             let attempt_no = u32::try_from(n).unwrap_or(u32::MAX);
             set_unit_member(serving, at, member, &mut client.unit);
             client.unit.attempts = attempt_no;
-            // Verify (rc1's `verify_step`): a counterparty of the trust book is dialled only once the operator approved
-            // routing to it, but for the operator's own sighting fetch (W_SIGHT), which fetches only what is approved from.
+            // Verify trust-book counterparties before dialing (sighting fetches are operator-only and bypass this gate).
             let held = serving.trust.holds(&member.upstream);
             let verdict = serving.trust.destination(&member.upstream);
             if held && !sight && verdict != p::DISTRUST_NONE {
                 warn(&format!("destination_unverified: {}", member.upstream));
-                // rc1's durable row (`unverified_row`), one per (plane, destination, why) per window.
                 let plane = instance_of(&serving.snapshot.term);
                 if let Some(resource) =
                     serving
@@ -2641,7 +2620,7 @@ async fn walk_members(
                     retry_after_s,
                     challenge,
                 }) => {
-                    // IF §12.12: every challenged binding settles; C4: a caller-mode binding's failure never benches.
+                    // Settle challenged caller bindings; caller-mode failures never bench the member.
                     let caller = client.conn_caller();
                     let settled =
                         settle_challenge(serving, member, caller.as_deref(), challenge).await;
@@ -2655,7 +2634,7 @@ async fn walk_members(
                         return Ok(());
                     }
                     hops += 1;
-                    // C3 denies the walk; C4: the first minted challenge URL is where an unserved walk sends the caller.
+                    // Re-auth cap denies the walk; otherwise preserve the first minted connect URL for exhaustion.
                     match settled {
                         Some(Settled::Denied) => denied = true,
                         Some(Settled::Connect(url)) if !matches!(connect, Some(Some(_))) => {
@@ -2730,7 +2709,6 @@ async fn walk_members(
 }
 
 impl_one! {
-    /// The word a DISTRUST_* verdict is audited under (rc1's `Unverified::word`).
     fn distrust_word(verdict: u32) -> &'static str { match verdict { p::DISTRUST_UNSIGHTED => "unsighted", p::DISTRUST_QUARANTINED => "quarantined", p::DISTRUST_NOT_APPROVED => "not_approved", p::DISTRUST_CHANGED => "changed", p::DISTRUST_UNKNOWN_ITEM => "unknown_item", _ => "unknown", } }
     /// Whether `status` faults the request, not the member: a 4xx but a credential's or a limit's (401, 403, 429), which is
     /// the caller's only on its own credential (`own`), and a timeout (408), which never is.
@@ -2759,7 +2737,6 @@ enum Tried {
         needs: Vec<(String, u64)>,
         /// Optional `Retry-After` delta-seconds observed on a transient upstream refusal.
         retry_after_s: Option<u32>,
-        /// The member's FC_AUTH refusal (IF §12.12 C1-C6): see [`Challenge`].
         challenge: Option<Challenge>,
     },
 }
@@ -2874,8 +2851,7 @@ async fn exchanges(
     let plane = &serving.plane;
     let cred_unavail =
         |code, own| Tried::fail(503, code, "native outbound credential unavailable", own);
-    // A credential minted at a token endpoint is minted (or the held one taken) before anything is dialled; with
-    // none, no request and no credential reach the upstream (rc1's 503 and its BUSBAR-8026 line, said by the binding).
+    // Resolve minted credentials before dialing so uncredentialed requests never leave the gateway.
     let minted = match minted(serving, member).await {
         Ok(lines) => lines,
         Err(code) => return Ok(cred_unavail(code, false)),
@@ -3117,16 +3093,14 @@ async fn exchanges(
             serving.dial_transport(ex.protocol.as_deref(), &member.scheme);
         let mut relay = Relay::new(ex.id, first.then_some(since), (serving, &member.upstream))
             .repeatable(repeatable);
-        // A sighting fetch is plain HTTP request and reply (rc1's `sighting_fetch`): a later exchange the plane frames or
-        // carries messages on is refused, never dialled.
+        // Sighting fetches are plain HTTP request/reply only; framed follow-up exchanges are refused.
         if flags & p::TGT_SIGHT != 0 && !first && ex.framed {
             let why = "a sighting fetch is one plain HTTP request and reply";
             relay.fail(plane, session, buf, client, why)?;
             ch_ctx.extra.extend(relay.ups.out.drain(..));
             continue;
         }
-        // Plaintext egress requires explicit acceptance for every host (loopback included); with a credential
-        // in the clear it is permitted ONLY on loopback (BUSBAR-3146).
+        // Plaintext egress requires explicit acceptance; cleartext credentials are allowed only on loopback.
         if matches!(member.scheme.as_str(), "http" | "ws") || member.tls.is_none() {
             if let Some((status, text)) = member.plaintext_refusal(in_clear) {
                 if serving.should_audit_plaintext_refused(member, crate::trust::now_ms()) {
@@ -3206,7 +3180,7 @@ async fn exchanges(
                     }
                 },
                 Err(DialError::Untrusted(why)) => {
-                    // rc1's Verify refusal: the far end is not the one the operator configured, and no request byte went.
+                    // Peer identity verification failed before any request byte was sent.
                     warn(&format!("member {} was not trusted: {why}", member.name));
                     let text = "the counterparty is not trusted";
                     if first {
@@ -3544,8 +3518,7 @@ async fn exchanges(
                     if let (Some(why), Some(st)) = (cut, standing.as_ref()) {
                         return Ok(revoked(st, why, client, cur_status(&relay)));
                     }
-                    // 89-billing H2: a caller gone mid-stream is told to the plane, which meters what the far end
-                    // already spent (its estimate where the final usage never came) before the exchange ends.
+                    // Notify the plane on mid-stream caller disconnect so it can meter partial upstream spend.
                     if flushed.is_err() {
                         let p = (p::FROM_CORE, p::P_CLIENT_GONE);
                         if relay.feed_from(plane, session, buf, client, p, &[]).is_ok()
@@ -4133,7 +4106,7 @@ fn head_of<'t, D: Iterator<Item = (&'t str, &'t [u8])>>(
         } else {
             has_field(head.as_bytes(), name)
         };
-        // No credential default rides an uncredentialed exchange (IF §12.12 C1's bare first contact).
+        // No credential defaults ride an uncredentialed `OUTBOUND_NONE` exchange.
         let bare = ex.outbound == p::OUTBOUND_NONE && is_withheld(name, carriers);
         if !present && !bare {
             full |= head.put_pair(g::PAIR, name, value).is_err();
@@ -4149,18 +4122,14 @@ fn head_of<'t, D: Iterator<Item = (&'t str, &'t [u8])>>(
     Ok(head)
 }
 
-/// One health probe of `member` (rc1's `probe_member`): the plane's `probe`, the request(s) or channel it states,
-/// every piece of the reply fed back to the plane, then `end`. A probe has no client: what the plane renders
-/// is dropped. A probe the plane declines, or whose dial or send fails, ends there.
+// Runs one active health probe or trust sighting on `member` (no client output).
 pub(crate) async fn probe(serving: &Serving, member: &Member) -> Result<bool, String> {
     let plane = &serving.plane;
-    // A minting member is probed with its credential, or not at all: never dialled without it.
     let minted = minted(serving, member)
         .await
         .map_err(|code| format!("the member's credential was not minted (error_kind={code})"))?;
     let mut buf = Plane::buffer();
-    // A counterparty of the trust book is probed as a sighting (TGT_SIGHT), which Verify lets through (rc1's
-    // `verify_step`): the probe fetches only what the operator approves from.
+    // Trust-book counterparties are probed with TGT_SIGHT so Verify allows sighting fetches.
     let mut target = target_of(member);
     if serving.trust.holds(&member.upstream) {
         target.flags = p::TGT_SIGHT;
@@ -4285,7 +4254,6 @@ pub(crate) async fn probe(serving: &Serving, member: &Member) -> Result<bool, St
     }
     drop(ch_ctx);
     let answer = Plane::end(session, &mut buf)?;
-    // A sighting is stated at the `end` (rc1's `sight_member`), and kept in the store before the probe is done.
     let mut asked = crate::trust::Asked::default();
     let mut probe_ok: Option<bool> = None;
     walk(plane, Call::End, &answer, &mut |item| {
@@ -4402,9 +4370,7 @@ impl<'a> Relay<'a> {
                     .find(|rec| rec.tag == g::H_STATUS)
                     .and_then(|rec| rec.pod::<U32Rec>().ok())
                     .map_or(0, |status| status.value);
-                // Upstream redirects (3xx) are never followed and never relayed as an answer (C31);
-                // transient upstream faults (408, 429, 5xx) on repeatable walks fail over before the plane
-                // (rc1 native_dial.rs / far_end.rs).
+                // Never follow or relay 3xx redirects; transient faults (408/429/5xx) fail over on repeatable walks.
                 let is_redirect = (300..400).contains(&self.status);
                 let is_transient = self.exchange == 0
                     && !client.began
@@ -4761,8 +4727,6 @@ impl_one! {
     }
 }
 
-/// The client side of an exchange: the plane's client records (RESPOND, PAIR*, BODY*, TRAILERS, END) out through
-/// the listener's transport session, a head held until its first body or end, as rc1 sends them.
 struct ToClient<'o> {
     out: crate::pipeline::DynOut<'o>,
     head: Option<HeadBuf>,
@@ -4928,8 +4892,6 @@ impl ToClient<'_> {
     }
 
     impl_one! {
-        /// The caller scope the session's records are kept under (rc1 `Resolver::subject`): a verified caller's
-        /// subject scope, or the anonymous caller's HANDLE-bound one.
         fn caller(&self) -> Option<[u8; 32]> { match (self.subject, self.handle) { (Some(subject), _) => Some(crate::store::subject_scope(subject)), (None, Some(Ok(scope))) => Some(scope), (None, _) => None, } }
     }
 
@@ -5063,7 +5025,7 @@ impl ToClient<'_> {
                 self.writes.push(Write::Delete(flags, key.to_vec()));
                 Ok(())
             }
-            // HANDLE: the anonymous caller's scope; a second, different one leaves the session with none (rc1).
+            // Conflicting second HANDLE strips anonymous caller scope for the session.
             PlaneOut::Handle(handle) => {
                 if self.subject.is_none() {
                     let scope = crate::store::handle_scope(handle.as_bytes());
@@ -5311,7 +5273,6 @@ async fn end_upgraded(
 enum CallerGrant {
     /// The lines an attempt carries and the stored grant they present (`None`: none).
     Lines(Vec<(Box<str>, SecureVec)>, Option<Presented>),
-    /// IF §12.12 C1: the uncredentialed first contact of a caller with no grant.
     Bare,
     Connect(Option<String>),
     Failed(u32),
@@ -5340,27 +5301,17 @@ async fn check_grant_op<F: FnMut() -> Fut, Fut: std::future::Future<Output = boo
     false
 }
 
-/// What a member's challenge settled for its caller binding (IF §12.12, rc1's `Challenged` less `Ignored`).
 enum Settled {
-    /// C1, C2: the caller is sent to connect with the challenge: the `RF_CONNECT_URL` (`None`: none was minted).
     Connect(Option<String>),
-    /// The member's failure stands, never benching it (C4): C2 refreshed the grant (forced), a concurrent refresh or
-    /// callback replaced it, the binding is not STYLE_CHALLENGE (C6), or the store did not answer.
     Stands,
-    /// C3: the caller's challenged re-authorizations for this scope set are at their cap: R_DENIED.
     Denied,
 }
 
-/// The caller's stored grant an attempt presented: its SHA-256 and the method and URL it was presented for.
 type Presented = ([u8; 32], String, String);
 
-/// A member's 401 or 403 FC_AUTH refusal: its `Bearer` challenge (F_MEMBER_REFUSAL, empty when its plane stated none),
-/// whether it was a 401, and the stored grant the attempt presented (`None`: none).
 type Challenge = (String, bool, Option<Presented>);
 
-/// IF §12.12 (rc1's `challenged`): a member's FC_AUTH refusal settled for its caller binding, which never benches the
-/// member (C4); `None` for a failure with no challenge or a binding that is not caller-mode (STYLE_CALLER), which the
-/// walk reads as before (a timeout or refused connection is the member's own fault).
+// Settles a member's FC_AUTH refusal for a STYLE_CALLER binding without benching the member.
 async fn settle_challenge(
     serving: &Serving,
     member: &Member,
@@ -5373,7 +5324,6 @@ async fn settle_challenge(
     Some(settled.unwrap_or(Settled::Stands))
 }
 
-/// C1-C3, C6 for a caller-mode binding; `None`: the member's failure stands.
 async fn settle_caller(
     serving: &Serving,
     member: &Member,
@@ -5384,7 +5334,7 @@ async fn settle_caller(
     let (c, sub) = serving.connections.as_ref().zip(subject)?;
     let (plugin, inst) = (serving.plugin_name(), serving.instance_name());
     let ids = (plugin, inst, sub, &*member.name);
-    // C2: a 401 is never the 403 step-up, whatever its `error` says.
+    // A 401 always triggers grant drop/refresh rather than 403 step-up regardless of `error` param.
     let drop = crate::connections::challenged(&text, presented.is_some())?
         || (unauthorized && presented.is_some());
     let challenged = (!text.is_empty()).then_some(text.as_str());
@@ -5392,7 +5342,7 @@ async fn settle_caller(
         return Some(Settled::Denied);
     }
     if let Some((digest, method, url)) = presented.filter(|_| drop) {
-        // C2 acts only on the grant the member refused; one a concurrent refresh or callback stored stands.
+        // Act only on the grant that was actually refused; concurrent refreshes or callbacks stand.
         let grant = c.read_grant(plugin, inst, sub, ids.3).await??;
         if busbar_crypto::sha256(&grant) != digest {
             return None;
@@ -5492,8 +5442,7 @@ async fn resolve_caller_grant(
                 Err(code) => return CallerGrant::Failed(code),
             }
         }
-        // IF §12.12 C1: a STYLE_CHALLENGE member is dialled uncredentialed; its challenge sends the caller to connect.
-        // Only a store that answered that the caller holds no grant makes the contact bare.
+        // Dial STYLE_CHALLENGE members uncredentialed on confirmed missing grant so their challenge drives connect.
         if minter.challenge() && unread {
             return CallerGrant::Failed(busbar_plugin_sdk::fail::failed::F_UNAVAILABLE);
         }

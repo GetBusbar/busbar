@@ -1,27 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The store kind: the `Store` trait and the `store` module (IF §8, §10.4), one `kind!` block (W1-A4b).
+//! Store plugin kind (`Store` trait, `store` module, wire records, plumbing helpers, and host proxy).
 
 crate::kind! {
-    /// A store is a database driver. It runs the backend protocol and reports facts. Core owns candidates,
-    /// retries, readback and the R0 import of its own records (MIGRATE-ON-BOOT r6 §6). Round 30: the commit is
-    /// STORE-TRANSACTIONS §2.5 M1 with G1 and G2 (§2.4 N1-N13), which origin/dev f6e2cf05d7 already carries
-    /// (contract abi/store/v4.rs:443-458, persistence.rs `Decision` with Fenced/Stale, `commit(candidate, key:
-    /// CommitKey)` :625; §16.146). The store converts its own physical format in `open` (§7.2, round 31), with its own driver.
+    /// Database driver running backend reads, scans, and atomic commits; core owns candidates, retries, and R0 import.
     pub trait Store: kind = 1, abi = 3 {
         views {
         }
         pods {
-        /// Bounds are UTC seconds since the Unix epoch. TIME_NOT_BEFORE enables the inclusive lower
-        /// bound. TIME_BEFORE enables the exclusive upper bound. Zero flags leave both bounds open.
+        /// UTC Unix-second bounds (`TIME_NOT_BEFORE` inclusive, `TIME_BEFORE` exclusive; 0 leaves unbounded).
         pub struct TimeGuard {
             pub flags: u32,
             pub _r: u32,
             pub not_before: u64,
             pub before: u64,
         }
-        /// Exact replay identity (unchanged from v4.rs AttemptId).
+        /// Replay identity for a commit candidate.
         pub struct AttemptId {
             pub dataset: [u8; 16],
             pub writer: [u8; 16],
@@ -33,7 +28,7 @@ crate::kind! {
             pub dataset: [u8; 16],
             pub guard: TimeGuard,
         }
-        /// Tail = key bytes.
+        /// Namespace + key tail.
         pub struct AddressRec {
             pub namespace: [u8; 16],
         }
@@ -45,7 +40,7 @@ crate::kind! {
             pub generation: u64,
             pub max_bytes: u64,
         }
-        /// Round 30 (N1): slot < MAX_SLOTS with seq ≥ 1, or SLOT_SELF_FENCED with seq 0; anything else Refused.
+        /// Commit header (`slot < MAX_SLOTS` with `seq >= 1`, or `SLOT_SELF_FENCED` with `seq == 0`).
         pub struct CandHead {
             pub id: AttemptId,
             pub codec: u32,
@@ -53,27 +48,25 @@ crate::kind! {
             pub seq: u64,
             pub guard: TimeGuard,
         }
-        /// Tail = key (key_len) then expected bytes.
+        /// Fence/predicate header (tail = key then optional expected bytes).
         pub struct PredicateRec {
             pub namespace: [u8; 16],
             pub tag: u32,
             pub key_len: u32,
         }
-        /// Tail = key (key_len) then value bytes.
+        /// Mutation header (tail = key then optional value bytes).
         pub struct MutationRec {
             pub namespace: [u8; 16],
             pub tag: u32,
             pub key_len: u32,
             pub exact_length: u64,
         }
-        /// Read result. observed_at is the authority’s UTC observation in Unix seconds.
         pub struct ReadDone {
             pub code: u32,
             pub _r: u32,
             pub observed_at: u64,
             pub authority: [u8; 16],
         }
-        /// Tail = value bytes; one per requested address, in request order.
         pub struct ValueRec {
             pub found: u32,
             pub _r: u32,
@@ -83,35 +76,26 @@ crate::kind! {
             pub continuation: u32,
             pub generation: u64,
         }
-        /// Tail = key (key_len) then value.
         pub struct RowRec {
             pub key_len: u32,
             pub _r: u32,
         }
-        /// Commit result. observed_at is the authority’s UTC observation in Unix seconds.
         pub struct Committed {
             pub code: u32,
             pub _r: u32,
             pub observed_at: u64,
             pub authority: [u8; 16],
         }
-        /// Clock observation. observed_at is UTC seconds since the Unix epoch.
         pub struct ClockRec {
             pub observed_at: u64,
             pub authority: [u8; 16],
         }
-        /// One R0 cell (MIGRATE-ON-BOOT r6 §4; replaces contract `legacy_row.rs` Cell, byte-identical to
-        /// the `cells` module of the store SDK). kind = CELL_*; INT: tail = i64 LE; REAL: tail = f64 bits LE; TEXT/BLOB:
-        /// tail = bytes; NULL: no tail. An R0 value is CELL records in the fixed column order of its table.
+        /// Legacy R0 import cell (`CELL_*`; tail = LE `i64`/`f64`/bytes, empty for `NULL`).
         pub struct CellRec {
             pub kind: u32,
             pub _r: u32,
         }
-        /// The opened backend's facts (busbar-contract persistence.rs BackendInfo, field for field):
-        /// dataset = persistent identity of the selected dataset; atomic_domain = the one native atomicity
-        /// domain covering every namespace of it; clock_authority = the authority every time-bearing op
-        /// reports (READ_DONE/COMMITTED/CLOCK `authority` must equal it); physical_version = the store's own
-        /// physical format after `migrate`; durability = DUR_*. 56 bytes, no padding.
+        /// Opened backend identity, clock authority, physical format version, and durability (`DUR_*`).
         pub struct InfoRec {
             pub dataset: [u8; 16],
             pub atomic_domain: [u8; 16],
@@ -121,20 +105,16 @@ crate::kind! {
         }
         }
         tags {
-            /// read request: one READ_HEAD then ADDRESS*.
             READ_HEAD = 0x0100;
             ADDRESS = 0x0101;
-            /// scan request: SCAN_HEAD, SCAN_PREFIX, SCAN_AFTER (only with SCAN_AFTER flag).
             SCAN_HEAD = 0x0102;
             SCAN_PREFIX = 0x0103;
             SCAN_AFTER = 0x0104;
-            /// commit candidate: CAND_HEAD, FENCE*, PREDICATE*, MUTATION*, RESULT. FENCE is a PredicateRec body (N9).
             CAND_HEAD = 0x0105;
             PREDICATE = 0x0106;
             MUTATION = 0x0107;
             RESULT = 0x0108;
             FENCE = 0x0109;
-            /// answers.
             READ_DONE = 0x0110;
             VALUE = 0x0111;
             SCAN_DONE = 0x0112;
@@ -142,53 +122,20 @@ crate::kind! {
             NEXT = 0x0114;
             COMMITTED = 0x0115;
             CLOCK = 0x0116;
-            /// `info` answer: exactly one INFO (InfoRec).
             INFO = 0x0117;
-            /// R0 cell (CellRec + tail), written by the store's own `migrate` into IMPORT_NS values and read by
-            /// core's R0 step through the ordinary `scan`. 0x0120..=0x0122 and 0x0124..=0x0127 are retired
-            /// (round 4's `native` vocabulary, deleted in round 5).
+            /// R0 migration cell (`CellRec` + tail) stored under `IMPORT_NS`.
             CELL = 0x0123;
         }
         consts {
             REQUIRED: u64 = 0b11111;
-        /// rc.2 HANDSHAKE (generic + kind): the store-open recoverable gate is the store kind's own host service,
-        /// store service 1 (`service_id(Store, 1)`, was the host table's `migrate_admit`). Head: the recoverable
-        /// count, `u64`. Answer: no records; OK admits, REFUSED does not. Reached through `HostExt::migrate_admit`.
+            /// Host service ID for `HostExt::migrate_admit` (head = `u64` recoverable count).
             SERVICE_MIGRATE_ADMIT: u64 = 0x0001_0000_0001;
-        /// Round 11, describe fact bit (D_FACTS): this store does blocking local-file I/O (fsync, file locks,
-        /// a database busy-timeout sleeps) inside its polls and never NEEDs. Core makes every entry of such an
-        /// instance on its store lane (a blocking-worker thread, never a tokio worker) under the store-lane
-        /// ceilings (§10.6, §11.3), and refuses any NEED from it (FAULT NeedNotAllowed, §6.1).
+            /// Store performs blocking local-file I/O; core runs it on blocking threads and rejects Needs.
             F_BLOCKING_FILE: u64 = 0b1;
-        /// Round 12, describe fact bit (D_FACTS; MIGRATE-ON-BOOT r15 item (f)): what this store holds is lost
-        /// when the process ends (today's `MARK_EPHEMERAL` / linked `ephemeral`). Static: core reads it at
-        /// `Registry::add`, before any instance opens, for its kind-generic absent-store rule (§12.10 item 1).
-        /// An instance's `info` must answer DUR_EPHEMERAL exactly when this bit is set; a mismatch refuses
-        /// the open (`OpenError::Config { code: R_INVALID, text }`, core text "the store's `info` durability
-        /// disagrees with its describe facts") before any read or write.
+            /// Store state is process-ephemeral (must match `info().durability == DUR_EPHEMERAL`).
             FB_EPHEMERAL: u64 = 0b10;
-        /// 1.6 growth (designer ruling 3, the money cold path), describe fact bit (D_FACTS): one `commit` of this
-        /// store applies the slot row, every FENCE, the guard, every PREDICATE and every MUTATION together, or none
-        /// of them, on any error, timeout, cancellation or loss of the connection. Every FENCE, the guard and every
-        /// PREDICATE are judged before the first MUTATION is written, and an answer that applies nothing (FENCED,
-        /// STALE, OPID_CONFLICT, CONDITION_CONFLICT, TIME_GUARD_FAILED, CAPACITY_REFUSED, a REFUSED or FAILED status)
-        /// leaves no MUTATION written: at most an evaluated verdict's own slot row, written with that verdict.
-        /// That slot row is the writer's (slot, seq) record of the evaluated CONDITION_CONFLICT or TIME_GUARD_FAILED
-        /// verdict, never visible to `read` or `scan` as data: a replay of the same candidate at that (slot, seq)
-        /// answers the recorded verdict, and a different body there is OPID_CONFLICT. A FENCED answer writes not
-        /// even its slot row. Static: core reads the bit from the describe. A store that does not declare it
-        /// is refused at `check` (`--validate`) and at `open` (`OpenError::Config { code: R_CONFIG, text }`,
-        /// BUSBAR-3180) before any read or write.
-        /// Row 12b, the commit bound (no item of its own): the largest encoded `commit` a store instance accepts is
-        /// its describe `max_out` (D_MAX_OUT, clamped by core), which core reads as
-        /// `PersistenceBackend::max_commit_bytes` and sizes every commit it builds under; INFO (InfoRec) carries no
-        /// second bound. A store that accepts less than it declares is a store defect, caught when it refuses (a
-        /// journal group: BUSBAR-1019), never modelled by another field. The floor is 256 KiB (`MIN_COMMIT_BOUND`):
-        /// a store declaring a smaller bound is refused at boot, by name, when its journal opens
-        /// (`CommitBoundTooSmall`).
+            /// Required atomic-commit guarantee: slot row, fences, guard, predicates, and mutations commit all-or-nothing (refused at `check`/`open` if absent: `BUSBAR-3180`).
             FB_ATOMIC_COMMIT: u64 = 0b100;
-        /// InfoRec.durability (persistence.rs Durability): state lost with the process / acknowledged on
-        /// authoritative local storage / acknowledged by a durable quorum (async replicas are not a quorum).
             DUR_EPHEMERAL: u32 = 1;
             DUR_LOCAL: u32 = 2;
             DUR_QUORUM: u32 = 3;
@@ -211,8 +158,6 @@ crate::kind! {
             COMMIT_APPLIED: u32 = 1;
             COMMIT_CONDITION_CONFLICT: u32 = 2;
             COMMIT_TIME_GUARD_FAILED: u32 = 3;
-        /// Round 30 (N2-N4, f6e2cf05d7 v4.rs:443-458 byte for byte): 5 = FENCED: a fence failed; this send applied
-        /// nothing. 6 = STALE: the slot already evaluated a later sequence; this send applied nothing and never will.
             COMMIT_OPID_CONFLICT: u32 = 4;
             COMMIT_FENCED: u32 = 5;
             COMMIT_STALE: u32 = 6;
@@ -225,23 +170,13 @@ crate::kind! {
             CELL_REAL: u32 = 2;
             CELL_TEXT: u32 = 3;
             CELL_BLOB: u32 = 4;
-        /// The R0 import namespace (MIGRATE-ON-BOOT r6 §4): written only by this store's own `migrate`, with its
-        /// own driver, into a namespace verified empty first; core reserves it in FST admission and drains it.
-        /// Key = R0 table tag (u8) ‖ PK cells; value = CELL* in the table's fixed column order.
+            /// Reserved R0 import namespace written during migration and drained by core.
             IMPORT_NS: [u8; 16] = *b"busbar.import.r0";
-        /// Slot records (G1): key writer16 ‖ slot u32 BE; the only mutation is DeleteRange{writer16, 20}, the store's per-writer delete.
+            /// Reserved per-writer slot namespace (only `DeleteRange{writer16, exact_length=20}` permitted).
             SLOT_NS: [u8; 16] = *b"busbar.slot.v1\0\0";
-        /// Generation records (G2: never a mutation; a condition's key is a 16-byte namespace N and locks N).
+            /// Reserved namespace-generation lock namespace (never mutated; 16-byte namespace key only).
             GENERATION_NS: [u8; 16] = *b"busbar.scan.v1\0\0";
-        /// R0 table tags. SUMMARY (one row): physical from-version; per tag 1..=LAST (LAST = R0_ROW; R0_HEAD
-        /// rows are not counted) `source_rows`, `emitted`, `consumed` (0; core-maintained); `headless_cells`;
-        /// source digest. KEY / CREDENTIAL / METERING: the
-        /// local-database v1.0.6 column order of `keys` / `credentials` / `usage_metering`. REVISION: store revision
-        /// (i64). DENY: sub, reason, created_at. USAGE: one cell per 1.5.5 bucket key: flags (bit 0 =
-        /// R0_HEADLESS), bucket key cells, window_start, requests, billable_requests, then per lane: lane,
-        /// requests, billable_requests, tokens_input, tokens_output, tokens_cache_read, tokens_cache_write.
-        /// AUDIT: seq, ts, action, resource, outcome, principal, prev_hash, hash. Counts stay in 1.5.5 whole
-        /// units; a u64 above i64::MAX is refused BOUNDS.
+            /// R0 import table tags (`R0_ROW` and `R0_HEAD` carry self-describing legacy tables).
             R0_SUMMARY: u8 = 0;
             R0_KEY: u8 = 1;
             R0_CREDENTIAL: u8 = 2;
@@ -251,17 +186,7 @@ crate::kind! {
             R0_METERING: u8 = 6;
             R0_AUDIT: u8 = 7;
             R0_HEADLESS: u32 = 1;
-        /// 1.6 growth: a generic legacy row. Key = [8] ‖ TEXT table id ‖ PK cells. Value: first CELL = TEXT table
-        /// id (the store's own legacy table name), then the row's cells in source column order, named by the
-        /// table's R0_HEAD; core's migrate reads them by name and gives them meaning through the declared legacy
-        /// map, never through a column order or a table name of its own.
             R0_ROW: u8 = 8;
-        /// 1.6 growth: the head of one legacy table, before its R0_ROWs. Key = [9] ‖ TEXT table id. Value cells, in
-        /// order: TEXT table id; INT role (the R0 tag the table's records held in 1.5.5: 1, 5 or 6); INT pk_cells (how
-        /// many key cells follow the table id in each R0_ROW key); then one TEXT per column, the 1.5.5 reference name,
-        /// in the exact order of the R0_ROW value cells. An R0_ROW key is [8] ‖ TEXT table id ‖ PK cells. A row with no
-        /// head, a head with a duplicate name or an unknown role, or a row whose cell count differs from its head is
-        /// refused BOUNDS and nothing is imported. SUMMARY counts per tag 1..=8; heads are not counted.
             R0_HEAD: u8 = 9;
             M_READ: u64 = 1 << 0;
             M_SCAN: u64 = 1 << 1;
@@ -269,53 +194,35 @@ crate::kind! {
             M_CLOCK: u64 = 1 << 3;
             M_INFO: u64 = 1 << 4;
         }
-        /// Coherent multi-address read at one serialization point. Answer: READ_DONE, then one VALUE per ADDRESS
-        /// in order (none if READ_TIME_GUARD_FAILED).
+        /// Coherent multi-address read (`READ_DONE` + one `VALUE` per `ADDRESS`, or none on time-guard failure).
         async fn read(&self, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail>;
-        /// One ordered namespace page. Answer: SCAN_DONE, ROW* (≤ max_rows, ≤ max_bytes), NEXT if SCAN_CONTINUE.
+        /// Ordered namespace scan page (`SCAN_DONE`, `ROW*`, optional `NEXT`).
         async fn scan(&self, h: &'static Host, req: ChainBytes) -> Result<Reply, Fail>;
-        /// One atomic native transaction: STORE-TRANSACTIONS §2.5 M1 (slot record, FENCEs, guard, predicates,
-        /// mutations). Answer: COMMITTED (code COMMIT_APPLIED..=COMMIT_CAPACITY_REFUSED), with no RESULT (N5). Evaluated
-        /// verdicts are answers (OK + COMMITTED). FAILED means unevaluated or unknown; core resolves it by readback.
-        /// G1: a DeleteRange on SLOT_NS deletes the writer's slot records. G2: the SDK decode FAULTs any other
-        /// SLOT_NS mutation, any GENERATION_NS mutation, and any condition on GENERATION_NS whose key is not 16 bytes.
+        /// Atomic commit (`COMMITTED` verdict; `FAILED` means unevaluated/unknown for core readback).
         async fn commit(&self, h: &'static Host, cand: ChainBytes) -> Result<Reply, Fail>;
-        /// Authoritative UTC for `dataset` (16 bytes). Answer: CLOCK.
+        /// Authoritative UTC clock observation for `dataset` (`CLOCK`).
         async fn clock(&self, h: &'static Host, dataset: ChainBytes) -> Result<Reply, Fail>;
-        /// Cold, pure: the facts of the backend this instance opened. Called by the store adapter exactly once,
-        /// right after `open` returns INSTANCE and before any other method; the answer is cached for the
-        /// instance's life (`PersistenceBackend::info`). Answer: exactly one INFO. An instance whose facts
-        /// change (a different dataset after failover) is a new instance: core reopens it.
-        /// E.9: keep, implemented by every store image (the method has no default body, so each of
-        /// store plugin states it). The candidate head (CAND_HEAD,
-        /// `CandHead`) is kept too: it is the first record of every `commit` request, written and read
-        /// through this module's helpers, which is why a word search of the images does not find it.
+        /// Pure backend metadata snapshot (`INFO`), called once after `open` and cached for the instance lifetime.
         sync fn info(&self, h: &Host, out: &mut Out<'_>) -> Result<(), Fail>;
 
         extras {
-            /// rc.2 HANDSHAKE (generic + kind): the store kind's host service, beside the generic `host::HostExt`
-            /// (which names no kind's service). A store writes `use busbar_plugin_sdk::store::HostExt as _;` and
-            /// calls `h.migrate_admit(n)` on its `Host` as before.
+            /// Store-specific `Host` service extension.
             pub trait HostExt {
-                /// Round 31: the raw `migrate_admit`, a call of `SERVICE_MIGRATE_ADMIT`. Ok(()) on OK. REFUSED (and
-                /// a host without the service) → Err(`Fail::refused(R_CONFIG)`), which the store returns unchanged
-                /// from `open` before its first data, DDL or marker write; core substitutes its own text.
+                /// Gate migration recovery via `SERVICE_MIGRATE_ADMIT`; maps refusal to `Fail::refused(R_CONFIG)`.
                 fn migrate_admit(&self, recoverable: u64) -> Result<(), crate::fail::Fail>;
             }
 
-            /// The host side of the store kind: a typed face over busbar-ffi's `Instance` (IF §10.4).
-            /// `live` points into the plugin image and is valid because `inst` holds the image (I13).
+            /// Host-side typed proxy for a store plugin instance.
             #[cfg(feature = "host")]
             pub struct Proxy {
-                /// Declared first so it drops first: `inst`'s `Drop` then holds the last `Arc` of the live instance
-                /// and runs `close` under the entry guard as this instance's slot (C-CLOSE-LOG, 632805ee11).
+                // Drop order invariant: drop `live` first so `inst` drops the final `Arc` under the close entry guard.
                 live: std::sync::Arc<crate::ffi::host::Instance<Marker>>,
                 inst: std::sync::Arc<crate::host_side::driver::Instance>,
             }
 
             #[cfg(feature = "host")]
             impl Proxy {
-                /// Bind. Done by the loader only, after admit; None when `inst` is not a store instance.
+                /// Bind to a store instance; returns `None` if `inst` is another kind.
                 pub fn bind(inst: std::sync::Arc<crate::host_side::driver::Instance>) -> Option<Self> {
                     let live = inst.live::<Marker>()?;
                     Some(Proxy { inst, live })
@@ -411,7 +318,6 @@ crate::kind! {
     }
 }
 
-/// The store kind's host service on the plugin's `Host` (`store::HostExt`), written beside the `kind!` block.
 impl store::HostExt for crate::host::Host {
     fn migrate_admit(&self, recoverable: u64) -> Result<(), crate::fail::Fail> {
         let head = recoverable.to_le_bytes();
@@ -427,11 +333,7 @@ impl store::HostExt for crate::host::Host {
     }
 }
 
-/// Plugin-side typed helpers every store shares (STORE-TRANSACTIONS Decision 299 §2.4 "SDK plumbing", r39 "MIN-3
-/// home"; W1-A5). They sit outside the `kind!` block, so they are not FP-hashed: `Verdict`, `SlotRow` with its
-/// packed codec and replay mapping, `holds`, `prelude_order`, the commit decode with its G2 `match` and the
-/// `CommitHead` carrier, and the receipt-era refusal. A store depends on busbar-plugin-sdk only, so nothing here
-/// names busbar-contract: the replay mapping yields the wire `Committed` record, not a `Decision`.
+/// Shared plugin-side store transaction plumbing (outside `kind!`, not FP-hashed).
 pub mod plumbing {
     /// Whether exact native-encoded parts exceed an admitted deterministic bound.
     /// No default limit or allocation policy is inferred. Overflow exceeds every
@@ -540,13 +442,8 @@ pub mod plumbing {
         Ok((key_len, total))
     }
 
-    /// Copies row bytes one at a time, never through `memcpy`. A libc `memcpy` stages the bytes it
-    /// moves in caller-saved vector registers and leaves them there (aarch64 glibc: a 65..=128-byte
-    /// copy leaves bytes 32..64 in q4/q5); the next code that saves those registers writes them onto a
-    /// stack nobody wipes. A writer that panics does exactly that: the first unwind in a process makes
-    /// the unwinder resolve its lazily bound symbols, and the aarch64 glibc resolver
-    /// (`_dl_runtime_resolve`) saves q0..q7 on the stack. `black_box` keeps the compiler from turning
-    /// this loop back into a `memcpy` or a vector loop, so at most one byte is ever in a register.
+    // Copy byte-by-byte with `black_box` to avoid libc `memcpy`/SIMD staging secrets in caller-saved
+    // vector registers (e.g. aarch64 glibc `_dl_runtime_resolve` spilling q0..q7 onto unwiped stack on unwind).
     fn fill(into: &mut [u8], from: &[u8]) {
         for (to, byte) in into.iter_mut().zip(from) {
             *to = std::hint::black_box(*byte);

@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Linked images: a plugin compiled into the binary is its `PLUGIN` header (a `LinkedPlugin`: the `#[repr(C)]`
-//! header and its 272-byte stamp). Admission reads the stamp through the SDK's own `Stamp` type and judges it
-//! against the SDK's own contract constants, so rc3 restates no layout and keeps no version table: the frozen
-//! ABI is the only source of every number checked here (RC3-DESIGN §1.3).
+//! Plugin image admission, stamp verification, FIPS tier tracking, and describe extraction.
 
 use std::{borrow::Cow, collections::BTreeMap, sync::Mutex, sync::PoisonError};
 
@@ -24,40 +21,31 @@ pub mod dir;
 pub mod fetch;
 pub(crate) mod stage;
 
-/// The one process-wide host table: the SDK's host side over rc3's crypto bodies.
+/// Process-wide host callback table backed by [`crate::crypto::Core`].
 pub static HOST: Host = busbar_plugin_sdk::host_side::host::<crate::crypto::Core>();
 
-/// The largest answer one entry may write (the engine's `OUT_MAX`, IF §10.1).
+/// Maximum answer buffer size for a single plugin entry call.
 pub const OUT_MAX: usize = 256 * 1024;
 
-/// rc1's refusal code for a plugin image the host does not admit. M2 takes it from the generated catalog.
 pub(crate) const PLUGIN_REFUSED: u16 = 9007;
 
-/// A FIPS backend's tier for one admitted image: `fips_verified`, `known_non_fips` or `unverified`, and the
-/// operator notice of a tier that is not verified.
+/// FIPS admission tier (`fips_verified`, `known_non_fips`, or `unverified`) and optional operator notice.
 pub type FipsTier = (&'static str, Option<String>);
-/// The tier of every linked image under a FIPS backend: busbar's own build, verified with the binary.
 const VERIFIED: FipsTier = ("fips_verified", None);
 
-/// Every admitted image's FIPS tier by plugin name, recorded only under a FIPS backend: `GET /plugins` `.fips`, the
-/// `/info` `non_fips_plugin_loaded` warnings and the `plugin.fips.non_compliant` audit rows read it.
 static FIPS: Mutex<BTreeMap<String, FipsTier>> = Mutex::new(BTreeMap::new());
 
 impl_one! {
-    /// Records `name`'s FIPS tier as its image is admitted (none: the backend is not a FIPS one).
     pub fn note_fips(name: &str, tier: Option<FipsTier>) { if let Some(t) = tier { FIPS.lock().unwrap_or_else(PoisonError::into_inner).insert(name.to_owned(), t); } }
-    /// `name`'s FIPS tier, when a FIPS backend classified its image.
     pub fn fips_of(name: &str) -> Option<FipsTier> { FIPS.lock().unwrap_or_else(PoisonError::into_inner).get(name).cloned() }
-    /// Every admitted image a FIPS backend does not verify: its plugin name and tier word.
+    /// Returns `(plugin_name, tier)` for admitted images not verified by the active FIPS backend.
     pub fn non_fips() -> Vec<(String, &'static str)> { FIPS.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|(_, t)| t.0 != VERIFIED.0).map(|(n, t)| (n.clone(), t.0)).collect() }
 }
 
-/// A compiled-in plugin as the dist manifest names it.
+/// Compiled-in plugin entry pairing its manifest alias with its static header.
 #[derive(Clone, Copy)]
 pub struct Linked {
-    /// The manifest's row name (`store-memory`).
     pub alias: &'static str,
-    /// The image's header.
     pub plugin: &'static LinkedPlugin,
 }
 
@@ -69,36 +57,24 @@ impl std::fmt::Debug for Linked {
     }
 }
 
-/// An admitted image: its header passed every stamp check.
+/// Admitted plugin image whose header and stamp passed contract verification.
 #[derive(Debug)]
 pub struct Image {
-    /// The manifest's row name or short alias.
     pub alias: Cow<'static, str>,
-    /// The stamp's plugin name.
     pub name: String,
-    /// The stamp's plugin version.
     pub version: String,
-    /// The kind the stamp names.
     pub kind: KindCode,
-    /// The kind revision its stamp states (the ADDED items it may state).
     pub revision: u32,
-    /// The host slot its entries run under (log attribution, the watchdog word, host services).
     pub slot: u32,
-    /// Comma-separated `former_names` declared in the plugin header (round 11).
     pub former_names: Vec<String>,
-    /// True when compiled into the shipped binary; false when dynamically loaded via `dlopen`.
     pub bundled: bool,
-    /// True for linked images and Busbar-signed first-party artifacts.
     pub first_party: bool,
-    /// True for linked images and publisher-trusted (first- or third-party) artifacts.
     pub trusted: bool,
-    /// Release-keys document version carried by a first-party release seal, when present.
     pub keys_version: Option<u64>,
     pub(crate) admitted: Admitted,
     pub(crate) describe_cache: std::sync::OnceLock<Result<Box<[u8]>, Status>>,
 }
 
-// A NUL-padded stamp text field.
 impl_one! { pub(crate) fn text(field: &[u8]) -> String { let end = field.iter().position(|b| *b == 0).unwrap_or(field.len()); String::from_utf8_lossy(&field[..end]).into_owned() } }
 
 pub(crate) fn parse_former_names(raw: &str) -> Vec<String> {
@@ -109,9 +85,6 @@ pub(crate) fn parse_former_names(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// Judges a stamp against this build's contract: magic, format and size; known flags; the core contract (first
-/// number, second number, fingerprint); the kind contract (first number, second number, fingerprint, revision
-/// range); the target; and the crypto word.
 pub(crate) fn judge(s: &Stamp) -> Result<KindCode, &'static str> {
     if s.magic != stamp::STAMP_MAGIC
         || s.format != stamp::STAMP_FORMAT
@@ -146,7 +119,7 @@ pub(crate) fn judge(s: &Stamp) -> Result<KindCode, &'static str> {
     Ok(kind)
 }
 
-/// Admits a linked image as host slot `slot`: the null-field check, then the stamp judgment.
+/// Admits a compiled-in plugin at host `slot` after validating its header and stamp.
 pub fn admit(linked: Linked, slot: u32) -> Result<Image, Refusal> {
     let refuse = |why: String| {
         let said = format!("plugin `{}` was refused: {why}", linked.alias);
@@ -219,18 +192,15 @@ impl Image {
     }
 
     impl_one! {
-        /// Whether the image is a plane.
         pub fn is_plane(&self) -> bool { self.kind == KindCode::Plane }
-        /// Core and kind contract numbers from this image's stamp.
+        /// Returns `(core_abi, core_minor, core_layout, kind_abi, kind_minor, layout)` from the stamp.
         pub fn contract(&self) -> Option<(u32, u32, u64, u32, u32, u64)> { let s = Stamp::ref_from_bytes(&self.admitted.stamp().0[..]).ok()?; Some((s.core_abi, s.core_minor, s.core_layout, s.kind_abi, s.kind_minor, s.layout)) }
-        /// The image's describe answer, cached once as a compact slice (drops the 256 KiB scratch buffer).
+        /// Cached raw `describe` payload for this image.
         pub fn describe_cached(&self) -> Result<&[u8], Status> { self.describe_cache.get_or_init(|| { let mut buf = vec![0u8; OUT_MAX]; guard_fixed(self.slot, ENTRY_DESCRIBE, &mut buf, |lease| match self.admitted.describe(&HOST, lease) { Status::OK => Ok(lease.with_answer(|b| Box::<[u8]>::from(b))), other => Err(other) }).unwrap_or(Err(Status::FAULT)) }).as_deref().map_err(|&status| status) }
-        /// The image's describe answer as an owned byte vector.
         pub fn describe(&self) -> Result<Vec<u8>, Status> { self.describe_cached().map(<[u8]>::to_vec) }
     }
 
-    /// Opens an instance of kind `K` with `config` (the plugin's JSON settings) and drops it again: the whole
-    /// open/close life cycle through the ABI. `Ok` when the image opened and closed cleanly.
+    /// Runs a synchronous `open` and immediate `close` against `config` (fails if `open` yields a NEED chain).
     pub fn open_close<K: Kind>(&self, config: &[u8]) -> Result<(), Status> {
         if self.kind != K::CODE {
             return Err(Status::FAULT);
@@ -242,20 +212,16 @@ impl Image {
         .ok_or(Status::FAULT)?;
         match answer {
             OpenAnswer::Done(Status::OK, Some(instance)) => {
-                // Close runs as an entry too.
                 guard_fixed(self.slot, ENTRY_CLOSE, &mut [], |_| drop(instance))
                     .ok_or(Status::FAULT)
             }
             OpenAnswer::Done(status, _) => Err(status),
-            // A NEED during open is M3's (host::needs); a linked store opens without one.
             OpenAnswer::Chain(_) => Err(Status::FAULT),
         }
     }
 }
 
-/// What an image's describe declares for the configuration: a plane's root term, the provider `protocol` words it
-/// serves and where its members sit in its block (D_ROOT_TERM, D_PROVIDER_PROTOCOL, D_UPSTREAM_PATH); a hook's
-/// strategy words (D_WORD). Core keeps no list of its own: these are what config judges against.
+/// Configuration-facing terms extracted from a plane or hook image's `describe` records.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Declared {
     pub term: Option<String>,
@@ -263,26 +229,18 @@ pub struct Declared {
     pub members: Vec<String>,
     pub groups: Vec<String>,
     pub words: Vec<String>,
-    /// Whether the plane states a D_PROVIDER_SCHEMA: the provider catalog serves its members.
     pub catalog: bool,
-    /// Its ledger things (D_LEDGER), in declared order: the classes its rate card prices.
     pub things: Vec<String>,
-    /// Its ledger sum names (D_LEDGER_SUM), in declared order.
     pub sums: Vec<String>,
-    /// Whether the plane carries 1.5.5's rate sheet (it states a D_LEGACY_CLASS).
     pub legacy: bool,
-    /// Its metric words (D_METRIC_LABEL): `(slot, word)`, as `noun.member`.
     pub labels: Vec<(String, String)>,
-    /// The walk kinds its route admissions name (D_ROUTE_ADMISSION), each once, in declared order.
     pub kinds: Vec<String>,
-    /// The JSON pointer where core injects top-level `public_url` before check/open (`D_PUBLIC_URL_PATH`).
     pub public_url_path: Option<String>,
-    /// Legacy root keys this plane adopts into its block (`D_ADOPTS_ROOT` `AR_FROM`).
     pub adopts: Vec<String>,
 }
 
 impl Image {
-    /// The image's [`Declared`] words (none when describe fails).
+    /// Extracts [`Declared`] metadata from this image's `describe` output.
     pub fn declared(&self) -> Declared {
         if !matches!(self.kind, KindCode::Plane | KindCode::Hook) {
             return Declared::default();
@@ -362,8 +320,6 @@ impl Image {
 
 #[cfg(test)]
 mod fips_tier_tests {
-    /// The tier a FIPS backend states for an admitted image reads back by name; nothing is noted off a FIPS
-    /// backend; only the tiers that are not verified are listed for the `plugin.fips.non_compliant` rows.
     #[test]
     fn a_noted_fips_tier_reads_back_and_only_unverified_ones_are_non_fips() {
         let why = Some("not attested".to_owned());

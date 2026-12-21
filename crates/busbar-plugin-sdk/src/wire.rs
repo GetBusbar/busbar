@@ -1,16 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The one validator of the transport output grammar (transport 1.0; interface revision C.2 rule 2, F3).
+//! Transport output grammar validator (`WirePart`, `WireSealed`, `WireEnd`, rules L1..=L7 and L9).
 //!
-//! The engine's transport adapter and the conformance suite judge every answer of a transport session with
-//! this one state machine, so they cannot disagree on the grammar. It checks rules L1 to L7 and L9 of
-//! `transport::WirePart`, `WireSealed` and `WireEnd`; L8 (not ending early) cannot be checked without
-//! knowing the protocol and is proven per transport by its suite.
-//!
-//! One `Wire` per session. The engine tells it what it asked for (`asked`), then feeds it each answer's
-//! records in order (`record`). It holds one small entry per open stream and allocates only when a stream
-//! opens; a part costs a lookup among the session's open streams and no heap call.
+//! Shared by the engine's transport adapter and conformance tests; holds one entry per open stream
+//! and validates records in order via `asked` + `record`.
 
 use zerocopy::FromBytes;
 

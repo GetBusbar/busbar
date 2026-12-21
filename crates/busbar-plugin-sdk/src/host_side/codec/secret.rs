@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The host's half of the secret kind's records (see [`super`]): the `resolve` request writer, the describe
-//! readers (D_SUGAR, D_RESOLVES_OFFLINE) and the OK answer reader (IF §8.2, §8.8).
+//! Host-side secret record codecs: `resolve` request, describe (`D_SUGAR`, `D_RESOLVES_OFFLINE`), and OK answer.
 
 use zerocopy::FromBytes as _;
 
@@ -10,13 +9,12 @@ use crate::records::{FactRec, Full, RecErr, Records, Writer, tag};
 use crate::secret;
 use crate::secure::SecureVec;
 
-/// At most this many D_SUGAR items per plugin (IF §8.2).
+/// Maximum `D_SUGAR` items per plugin.
 pub const SUGARS_MAX: usize = 4;
-/// A shorthand word is `[a-z][a-z0-9_-]{0,31}` (IF §8.2).
+/// Maximum shorthand word length in bytes (`[a-z][a-z0-9_-]{0,31}`).
 pub const WORD_MAX: usize = 32;
 
-/// One D_SUGAR item as the describe bytes state it. The declaring plugin's identity is not in the bytes; core
-/// tags it with the verified stamp name.
+/// One `D_SUGAR` item from describe; core associates it with the verified stamp name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SugarItem {
     pub role: u32,
@@ -33,16 +31,12 @@ pub struct SecretValue {
     pub lease_s: Option<u64>,
 }
 
-/// The `resolve` request: the reference's `settings` object, verbatim, as the one CONFIG record (IF §8.2).
+/// Encodes the `resolve` request's `settings` JSON as a `CONFIG` record.
 pub fn encode_reference(w: &mut impl Writer, settings_json: &[u8]) -> Result<(), Full> {
     w.put(tag::CONFIG, settings_json)
 }
 
-/// Round 6: every D_SUGAR item of one describe answer (validated: word grammar, four TEXT, known role).
-///
-/// Every other describe item is skipped. Errors: more than four items, a short or odd body, an unknown role or a
-/// bad word or a wrong TEXT count is `Size`; an unknown flag bit is `Reserved`; a non-TEXT record in the tail is
-/// `Unknown(tag)`; bad UTF-8 is `Utf8`.
+/// Decodes and validates all `D_SUGAR` items from a describe answer (at most `SUGARS_MAX`, valid role/flags/word, four `TEXT` items).
 pub fn decode_sugars(describe: Records<'_>) -> Result<Vec<SugarItem>, RecErr> {
     let mut out = Vec::new();
     for rec in describe {
@@ -119,8 +113,7 @@ fn word_ok(word: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
 }
 
-/// The OK answer of `resolve`: exactly one VALUE and at most one FACT(F_LEASE_S) (IF §8.2). Anything else is a
-/// contract break (`Unknown` for a foreign tag, `Size` for a missing or repeated record or another fact).
+/// Decodes a `resolve` OK answer: one `VALUE` and optional `FACT(F_LEASE_S)`.
 pub fn answer_value(recs: Records<'_>) -> Result<SecretValue, RecErr> {
     let mut value = None;
     let mut lease_s = None;

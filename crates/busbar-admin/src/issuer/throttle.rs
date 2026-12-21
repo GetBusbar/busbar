@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The issuer's throttle (rc1's `serve::Throttle`, #359 SEC-L7): the library's fixed-window limiter for every
-//! attempt but a registration, and the node's registration budget per source, so one anonymous caller spending its
-//! share cannot close registration for every other one. A source is the peer's IPv4 address or IPv6 /48; a request
-//! a proxy forwards (there is no trusted proxy to believe) and one with no peer share one budget. A refused
-//! registration spends nothing.
+//! Per-source registration rate limiting and fixed-window issuer throttling.
+//!
+//! Sources are keyed by peer IPv4 or IPv6 `/48`; forwarded or peerless requests share one
+//! unattributed bucket so no anonymous caller can exhaust global registration capacity.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -15,14 +14,11 @@ use std::time::Instant;
 
 use oauth_as::{Attempt, AttemptOutcome, FixedWindowRateLimiter, RateLimitDecision, RateLimiter};
 
-/// Registrations a window admits from one source: a real client registers once per install.
 const PER_SOURCE: u64 = 10;
-/// Registrations a window admits from the callers busbar cannot tell apart: the library's own default.
 const UNATTRIBUTED: u64 = oauth_as::rate_limit::DEFAULT_CLIENT_REGISTRATION_CAPACITY;
-/// The sources one window tracks; a new one is refused once this many are, until the window turns.
+/// Max distinct sources tracked per window before new sources are rejected until window rollover.
 const SOURCES: usize = 4096;
 
-/// Who a registration is charged to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Source {
     Unattributed,
@@ -31,7 +27,6 @@ pub(super) enum Source {
 }
 
 impl Source {
-    /// The source of a request from `peer`; `forwarded` when it carries a proxy's forwarding fields.
     pub(super) fn of(peer: Option<IpAddr>, forwarded: bool) -> Self {
         match peer.filter(|_| !forwarded) {
             Some(IpAddr::V4(v4)) => Self::V4(v4.octets()),
@@ -54,7 +49,6 @@ impl Source {
     }
 }
 
-/// The node's registration budget, one across the issuer's life.
 #[derive(Default)]
 pub(super) struct Registrations {
     state: Mutex<Window>,
@@ -108,7 +102,6 @@ impl Registrations {
     }
 }
 
-/// The limiter the server asks.
 pub(super) struct Throttle {
     pub(super) limiter: FixedWindowRateLimiter,
     pub(super) registrations: Arc<Registrations>,
@@ -125,7 +118,6 @@ tokio::task_local! {
     static REGISTERING: Answering;
 }
 
-/// One registration being answered: its source, and whether it holds an in-flight place (freed when it ends).
 struct Answering {
     budget: Arc<Registrations>,
     source: Source,
@@ -136,7 +128,7 @@ impl Drop for Answering {
     busbar_engine::impl_one! { fn drop(&mut self) { if self.held.get() { self.budget.release(self.source); } } }
 }
 
-/// `answer` run as one registration from `source`, charged to `budget`.
+/// Runs `answer` under task-local registration attribution charged to `budget`.
 pub(super) async fn registering<F: std::future::Future>(
     budget: &Arc<Registrations>,
     source: Source,

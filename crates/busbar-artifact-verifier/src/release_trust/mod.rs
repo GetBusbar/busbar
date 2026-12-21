@@ -28,12 +28,11 @@ fn clock_secs(at: std::time::SystemTime) -> Result<u64, &'static str> {
         .map_err(|_| "the system clock is before the Unix epoch; correct the clock to check release freshness")
 }
 
-/// A public key a root or a release signer holds.
+/// Public key held by a release root or delegated signer.
 #[derive(Clone, PartialEq, Eq)]
 pub enum ReleaseKey {
-    /// An ed25519 public key.
     Ed25519(crate::sign::VerifyingKey),
-    /// An ECDSA P-256 public key: its 65-byte uncompressed SEC1 point (`04 || x || y`).
+    /// 65-byte uncompressed SEC1 P-256 point (`04 || x || y`).
     P256([u8; 65]),
 }
 
@@ -82,65 +81,46 @@ impl PartialEq<crate::sign::VerifyingKey> for ReleaseKey {
     }
 }
 
-/// A keys-document role: the signer key ids and how many must sign.
+/// Signer key ids and threshold for a release role.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Role {
     pub keyids: Vec<String>,
     pub threshold: u64,
 }
 
-/// A keys document, decoded.
+/// Decoded release keys document.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KeysDoc {
-    /// Only ever increases; a verifier refuses one below the highest it has accepted.
     pub version: u64,
-    /// Unix seconds; refused at or after.
     pub expires: u64,
-    /// Every signer key, by key id ([`wire::key_id`]).
     pub keys: BTreeMap<String, ReleaseKey>,
-    /// Each product role's signers and threshold.
     pub roles: BTreeMap<String, Role>,
-    /// Signer key ids that no longer count toward any threshold.
     pub revoked_keyids: BTreeSet<String>,
-    /// Artefact digests (canonical-manifest or library sha256) that never load, with why.
     pub revoked_digests: BTreeMap<String, String>,
 }
 
-/// One artefact a release manifest lists.
+/// Single release manifest target entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     pub name: String,
     pub version: String,
     pub target: String,
-    /// sha256 of the plugin's canonical manifest bytes.
     pub sha256: String,
-    /// Length of those bytes.
     pub length: u64,
-    /// What the release attests for this artefact (the `attest` object of its `custom`): the
-    /// crypto backend it was built and checked against and the gates that ran for it. Absent: no
-    /// attestation.
     pub attest: Option<Attest>,
 }
 
-/// A release signer's statement of what was checked for one artefact. It is threshold-signed in
-/// the release manifest with the rest of the target entry, never stated by the plugin itself.
+/// Threshold-signed release attestation naming the crypto backend and verified CI gates.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Attest {
-    /// The crypto backend the artefact was built and checked against, in
-    /// `busbar_crypto::BACKEND` spelling (`software`, `fips`).
     pub backend: String,
-    /// Gate name to the commit of the gate's own source that ran it (40 lowercase hex).
     pub gates: BTreeMap<String, String>,
 }
 
-/// The gates a release must attest for a first-party plugin to load on a crypto backend that
-/// admits no external plugin (a FIPS build): `crypto-graph` (the backend is the only crypto in
-/// the graph) and `fips-verify` (each shipped object links the validated module alone and boots
-/// in FIPS mode).
+/// Required attested gates for loading a first-party plugin under a FIPS backend.
 pub const FIPS_GATES: [&str; 2] = ["crypto-graph", "fips-verify"];
 
-/// The FIPS admission rule over a matched target's attestation: it names `backend` (the linked
-/// backend) and every one of [`FIPS_GATES`]. `Err` says what is missing.
+/// Verifies `attest` matches `backend` and includes all [`FIPS_GATES`].
 pub fn fips_attested(attest: Option<&Attest>, backend: &str) -> Result<(), String> {
     let Some(attest) = attest else {
         return Err("its release manifest attests no gates for it".to_string());

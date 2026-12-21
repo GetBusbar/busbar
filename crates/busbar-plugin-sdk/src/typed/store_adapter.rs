@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE STORE ADAPTER: `typed::store::Store` on the rc.2 store kind (`kinds::store`, abi 3). It alone knows the store
-//! vocabulary on the wire: the READ_HEAD/ADDRESS, SCAN_HEAD/PREFIX/AFTER and CAND_HEAD.. request records, the raw
-//! 16-byte clock dataset, the READ_DONE/VALUE, SCAN_DONE/ROW/NEXT, COMMITTED, CLOCK and INFO answers, the store
-//! describe items and the store host service. Swapping the store wire means rewriting this file; no plugin source
-//! changes.
+//! Typed `Store` trait adapter over the wire `store` kind (ABI 3).
 
 use super::Fail;
 use super::adapter::Ctx;
@@ -415,10 +411,7 @@ pub fn migrate_admit(cx: Ctx<'_>, recoverable: u64) -> Result<(), Fail> {
     }
 }
 
-// ---- the legacy entries a typed store's image exports (`typed_plugin!(Store, T)`) ----
-
-/// `Open::describe` of a typed store, the whole order: the method set if stated, the facts, the schema, then the
-/// plugin's own items.
+/// Emits `Open::describe` items for a typed `Store` implementation.
 pub fn describe<T: Store>(d: &mut Describe<'_>) {
     if T::STATES_METHODS {
         d.methods(wire::ALL);

@@ -1,23 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Approve (RC3-DESIGN §1.6 step 6): the one judgement of a caller's grant, identical for every plane (rc1's
-//! `plane_grants::grant`). KEY ACCESS IS DENY BY DEFAULT: a principal reaches only what its grant names. Per plane,
-//! `allowed_<root term>` (the term exactly as the plane declares it): a list is those names, `["*"]` every name the
-//! plane serves, `[]` or absent none. `*` beside other names grants nothing of that plane. Across a principal's roles
-//! the union is per plane. An admin key carries no data-plane grant.
+//! Deny-by-default caller grant evaluation across planes (`allowed_<term>`).
+//!
+//! `["*"]` grants every name on a plane; `*` mixed with other entries grants nothing. Admin keys hold no
+//! data-plane grants.
 
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
-/// The name that grants every name of its plane, when it is the plane's only one.
+/// Wildcard granting every name on a plane when it is the sole entry.
 pub const ALL: &str = "*";
-/// The prefix of every grant field.
 const FIELD: &str = "allowed_";
-/// The grant term `allow_caller_credential` is held under: the member sets whose callers may bring their own upstream
-/// key. No plane's root term can be it (a root term is `[a-z][a-z0-9_]`), so no plane grant reaches it.
+/// Reserved term for `allow_caller_credential`; hyphen prevents collision with plane root terms (`[a-z][a-z0-9_]`).
 pub const CALLER: &str = "caller-credential";
 
-/// One principal's grant: per plane root term, the names its list holds.
+/// Per-plane allowlists for a principal.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Grants(Vec<(String, Vec<String>)>);
 
@@ -28,7 +25,7 @@ enum Reach {
 }
 
 impl Grants {
-    /// The grant `fields` state (`allowed_<term>` and its names; any other field grants nothing).
+    /// Builds grants from `(field, names)` pairs (`allowed_<term>` or `allow_caller_credential`).
     pub fn stated<'f>(fields: impl IntoIterator<Item = (&'f str, Vec<String>)>) -> Self {
         let mut out = Vec::new();
         for (field, names) in fields {
@@ -41,14 +38,13 @@ impl Grants {
         Self(out)
     }
 
-    /// A minted key's grant: each field with its list as JSON text.
+    /// Parses grants from a minted key's JSON-encoded field values.
     pub fn of_key(fields: &[(String, String)]) -> Self {
         let pairs = fields.iter().map(|(f, l)| (f.as_str(), names(l)));
         Self::stated(pairs)
     }
 
-    /// The union of `roles`, per plane: each plane reaches what any role reaches of it (`*` from one role stands
-    /// alone). A role whose list of a plane is malformed adds nothing for it.
+    /// Per-plane union across roles; malformed role entries contribute nothing.
     pub fn union(roles: impl IntoIterator<Item = Self>) -> Self {
         let mut out: Vec<(String, Vec<String>)> = Vec::new();
         for role in roles {
@@ -80,13 +76,11 @@ impl Grants {
         Self(out)
     }
 
-    /// Per plane root term, the names its list holds.
     pub fn listed(&self) -> &[(String, Vec<String>)] {
         &self.0
     }
 
-    /// The grant as a key's fields: each plane's `allowed_<term>` and its names as a JSON list (what a self-serve
-    /// key minted from it holds).
+    /// Serializes grants as JSON-encoded `(field, value)` pairs for minted keys.
     pub fn fields(&self) -> Vec<(String, String)> {
         self.0
             .iter()
@@ -124,14 +118,13 @@ impl Grants {
     }
 
     impl_one! {
-        /// Whether the grant reaches `name` of the plane whose root term is `term`.
+        /// Returns whether `term` permits `name`.
         pub fn permits(&self, term: &str, name: &str) -> bool { !term.is_empty() && !name.is_empty() && self.reaches_any(term, |n| n == name) }
-        /// Whether the grant reaches any name of the plane `term` at all (judged before the plane is asked).
+        /// Returns whether any grant exists for `term`.
         pub fn holds(&self, term: &str) -> bool { !term.is_empty() && !matches!(self.reach(term), Reach::None) }
     }
 
-    /// Whether the grant names some name `held` holds (`["*"]` reaches every one): a list naming none of a plane's
-    /// names reaches nothing there, whatever the request asks for.
+    /// Returns whether any granted name on `term` satisfies `held` (`["*"]` matches unconditionally).
     pub fn reaches_any(&self, term: &str, held: impl Fn(&str) -> bool) -> bool {
         match self.reach(term) {
             Reach::All => true,
@@ -141,7 +134,7 @@ impl Grants {
     }
 }
 
-/// The names of one JSON list of strings (any non-string element rejects the list).
+// Any non-string element rejects the entire list so malformed input cannot widen grants.
 fn names(list: &str) -> Vec<String> {
     yaml::from_str::<Value>(list)
         .ok()

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The money reads (rc1's `GET /usage`, `/records`, `/audit`, `/keys/{id}/usage` and `/groups/{name}/usage`): the node's ledger
-//! ([`busbar_engine::audit::Ledger`]) in rc1's shapes.
+//! Usage, record, and audit read routes over [`busbar_engine::audit::Ledger`].
 
 use busbar_engine::audit::RecordErr;
 use busbar_engine::Node;

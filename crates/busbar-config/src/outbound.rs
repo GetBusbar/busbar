@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The outbound trust a deployment states, read into busbar-host's `tls` values: rc1's `outbound.tls` store
-//! (`roots`, `trust_anchors`, `destinations`) and a provider entry's own `tls:` block (`trust`, `pin_spki`). Also
-//! `telemetry.response_headers.server_timing` (1.5.x's `advanced.response_headers`), the one response header core
-//! adds on request.
+//! Parsing of `outbound.tls`, per-provider `tls:`, and `telemetry.response_headers`.
 
 use crate::load::{refuse, DocExt as _};
 use std::sync::Arc;
@@ -93,7 +90,6 @@ fn client_identity(at: &str, value: Option<&Value>) -> Result<Option<Wiped>, Ref
     Ok(Some(Wiped::new(source(at, v)?)))
 }
 
-/// `outbound.tls`: rc1's defaults when absent (the bundled roots, no destination).
 pub(crate) fn read(doc: &Value) -> Result<Outbound, Refusal> {
     let mut out = Outbound::default();
     let Some(outbound) = doc.get("outbound") else {
@@ -196,16 +192,11 @@ pub(crate) fn provider(name: &str, entry: &Value) -> Result<Option<Trust>, Refus
 }
 
 impl_one! {
-    /// Whether `Server-Timing` is on: `telemetry.response_headers.server_timing` (or its 1.5.x home under
-    /// `advanced:`); off by default, as rc1's.
     pub(crate) fn server_timing(doc: &Value) -> bool { response_header(doc, "server_timing") }
-    /// Whether `x-busbar-route-policy` / `x-busbar-route-target` are on: `telemetry.response_headers.route_policy`
-    /// (or its 1.5.x home under `advanced:`); off by default, as rc1's.
     pub(crate) fn route_policy(doc: &Value) -> bool { response_header(doc, "route_policy") }
 }
 
-/// `telemetry.response_headers.strict_transport_security` and `content_type_options` (with 1.5.x fallback
-/// under `advanced.response_headers`). Defaults match rc1: HSTS `max-age=31536000` over TLS, `nosniff` on.
+/// Parses `telemetry.response_headers` HSTS and `nosniff` settings (default: HSTS 1 year over TLS, `nosniff` on).
 pub(crate) fn security_headers(doc: &Value) -> Result<SecurityHeaders, Refusal> {
     let Some(rh) = ["telemetry", "advanced"]
         .iter()

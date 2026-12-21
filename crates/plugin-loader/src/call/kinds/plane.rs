@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Plane: eleven methods. `request` and `probe` open a session; `upstream`, `piece`, `rewrite` and
-//! `channel` run on one; `end` ends it; `render`, `demux` and `select_resources` are plain; `admin` is
-//! async. Every call is the sdk's (`plane::pack`, `plane::slot`).
+//! Plane kind ABI call wrappers.
 
 use busbar_plugin_sdk::fail::{CallError, FaultReason};
 use busbar_plugin_sdk::host_side::answer::{Answer, OwnedAnswer};
@@ -31,11 +29,10 @@ pub const CHANNEL: u8 = slot::channel as u8;
 
 super::proxy!(Plane);
 
-/// One live plane session (a request or a probe).
+/// Live plane session handle (request or probe).
 pub type SessionHandle = Sess<busbar_plugin_sdk::ffi::kind::Plane>;
 
 impl Proxy {
-    /// Opens the request's session. `blobs[3]` = `body`.
     pub fn request<'o>(
         &self,
         buf: &'o mut HostOut,
@@ -46,7 +43,6 @@ impl Proxy {
         self.request_as(buf, at, req, body, Eager)
     }
 
-    /// `request`, its envelope judged as `envelope` says (the plane adapter defers it to its one walk).
     pub fn request_as<'o, J: Judge>(
         &self,
         buf: &'o mut HostOut,
@@ -61,7 +57,6 @@ impl Proxy {
         })
     }
 
-    /// `blobs[3]` = `arg`.
     pub fn render<'o>(
         &self,
         buf: &'o mut HostOut,
@@ -73,7 +68,6 @@ impl Proxy {
         self.render_as(buf, at, req, what, arg, Eager)
     }
 
-    /// `render`, its envelope judged as `envelope` says.
     pub fn render_as<'o, J: Judge>(
         &self,
         buf: &'o mut HostOut,
@@ -89,7 +83,6 @@ impl Proxy {
         })
     }
 
-    /// `blobs[0]` = `arg`.
     pub fn admin<'a, N: Needs>(
         &'a self,
         drv: &'a mut Driver<'a, N>,
@@ -108,7 +101,6 @@ impl Proxy {
         )
     }
 
-    /// Opens a probe's session, its envelope judged as `envelope` says.
     pub fn probe_as<'o, J: Judge>(
         &self,
         buf: &'o mut HostOut,
@@ -122,7 +114,6 @@ impl Proxy {
         })
     }
 
-    /// `blobs[3]` = `body`.
     pub fn select_resources<'o>(
         &self,
         buf: &'o mut HostOut,
@@ -131,8 +122,7 @@ impl Proxy {
         req: &PlaneReq<'_>,
         body: &[u8],
     ) -> Result<Answer<'o>, CallError> {
-        // Resource selection is pure: no host service authority, and a plugin that asks for one is
-        // faulted even if it ignores the denial and answers.
+        // Pure call: fault the plugin if it attempts any host service call, even if it ignores denial.
         let pure = Pure::enter();
         let headers = req.headers.get();
         let answer = pack::select_resources(at.0, mode, req, Bytes::new(body), |call| {
@@ -146,7 +136,6 @@ impl Proxy {
         Ok(answer)
     }
 
-    /// texts: key. blobs: message. The envelope is judged as `envelope` says.
     pub fn demux_as<'o, J: Judge>(
         &self,
         buf: &'o mut HostOut,
@@ -161,9 +150,6 @@ impl Proxy {
     }
 }
 
-// The calls on a live plane session. Free functions: the session type is the ports crate's, so this
-// crate cannot add methods to it.
-
 pub fn upstream<'o>(
     s: &mut SessionHandle,
     buf: &'o mut HostOut,
@@ -173,7 +159,6 @@ pub fn upstream<'o>(
     upstream_as(s, buf, at, target, Eager)
 }
 
-/// `upstream`, its envelope judged as `envelope` says.
 pub fn upstream_as<'o, J: Judge>(
     s: &mut SessionHandle,
     buf: &'o mut HostOut,
@@ -193,8 +178,7 @@ pub fn channel<'o>(
     at: Mono,
     target: &Target<'_>,
 ) -> Result<Answer<'o>, CallError> {
-    // Selected-channel preparation is pure: no host service authority, and a plugin that asks for
-    // one is faulted even if it ignores the denial and answers.
+    // Pure call: fault the plugin if it attempts any host service call, even if it ignores denial.
     let pure = Pure::enter();
     let params = target.params.get();
     let answer = pack::channel(at.0, target, |call| call::on(s, CHANNEL, call, params, buf))?;
@@ -204,7 +188,6 @@ pub fn channel<'o>(
     Ok(answer)
 }
 
-/// `blobs[0]` = `bytes`; the envelope is judged as `envelope` says.
 pub fn piece_as<'o, J: Judge>(
     s: &mut SessionHandle,
     buf: &'o mut HostOut,
@@ -220,7 +203,6 @@ pub fn piece_as<'o, J: Judge>(
     })
 }
 
-/// `piece` on caller-owned fixed storage: one call, no shared buffer, no growth.
 pub fn piece_fixed<'o>(
     s: &mut SessionHandle,
     buf: &'o mut [u8],
@@ -235,7 +217,6 @@ pub fn piece_fixed<'o>(
     })
 }
 
-/// Ends the session (the handle is spent whatever the answer); the envelope is judged as `envelope` says.
 pub fn end_as<'o, J: Judge>(
     s: SessionHandle,
     buf: &'o mut HostOut,
@@ -245,7 +226,6 @@ pub fn end_as<'o, J: Judge>(
     pack::end(at.0, |call| call::ends_as(s, END, call, buf, envelope))
 }
 
-/// `blobs[0]` = `conversation`; the envelope is judged as `envelope` says.
 pub fn rewrite_as<'o, J: Judge>(
     s: &mut SessionHandle,
     buf: &'o mut HostOut,

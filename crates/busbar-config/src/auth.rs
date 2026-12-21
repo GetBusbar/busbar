@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The `auth:` block as the authenticate step reads it (RC3-DESIGN §1.6 step 4): the data chain (`auth.chain`) and
-//! the admin chain (`auth.admin_auth`), each member the built-in `anonymous` or `keys`, or an identity provider
-//! whose module an auth plugin answers; and rc1's rules over `auth.role_bindings`' plane grants and over a `keys` chain
-//! no admin credential can mint for.
+//! Parsing and validation of `auth:` chains (`auth.chain`, `auth.admin_auth`), role bindings, and minting policy.
 
 use crate::load::DocExt as _;
 use busbar_errors::Refusal;
@@ -13,14 +10,10 @@ use busbar_plugin_sdk::yaml::prelude::*;
 use crate::load::{document, json, Settled};
 use crate::Plane;
 
-/// rc1's CONFIG_ROLE_BINDING_INVALID.
 const ROLE_BINDING_INVALID: u16 = 3114;
-/// The prefix of a plane grant field: `allowed_<root term>`.
 const GRANT: &str = "allowed_";
-/// rc1's caller-credential grant: the member sets whose callers may bring their own upstream key
-/// (`upstream_credentials: passthrough`).
+/// Role-binding grant allowing callers to supply their own upstream key (`upstream_credentials: passthrough`).
 pub const CALLER_GRANT: &str = "allow_caller_credential";
-/// rc1's CONFIG_AUTH_CHAIN_INVALID.
 const CHAIN_INVALID: u16 = 3115;
 
 /// Guarded encoded JSON settings bytes for an identity provider: redacted in `Debug` and wiped on drop.
@@ -219,9 +212,7 @@ impl Settled {
         })
     }
 
-    /// rc1's rule over a data chain naming `keys`: some admin credential can mint a key. An admin chain position is
-    /// one when it is the operator credential with settings, or another provider with `max_admin_scope: full`; a 1.5
-    /// operator `token` is one too. Else one coded refusal.
+    /// Checks that a data chain containing `keys` has an admin path capable of minting virtual keys.
     pub fn judge_mint_path(&self, operator_modules: &[&str]) -> Vec<String> {
         let doc = self.document();
         let written: Option<Vec<&str>> = doc
@@ -359,8 +350,7 @@ impl Settled {
         out
     }
 
-    /// rc1's role binding rule over plane grants: every `role_bindings.<module>.<role>.allowed_<term>` names the root
-    /// term of a loaded plane (`planes`). One coded line per field that names none.
+    /// Validates that every `role_bindings.<module>.<role>.allowed_<term>` field names a loaded plane term.
     pub fn judge_bindings(&self, planes: &[Plane]) -> Vec<String> {
         let doc = self.document();
         let bindings = doc.at_map("auth", "role_bindings");
@@ -464,25 +454,16 @@ fn reference(value: &Value, out: &mut String) {
     }
 }
 
-/// What the self-serve (`POST /auth/token`) and delegated (`POST /auth/delegate`) mints read of the document: rc1's
-/// `auth.policy` (`self_mint`, the block `max_ttl`, `delegated_mint`), `auth.key_ttl`, each chain member's team (the
-/// `group` of its first role binding that names one) and `public_url`.
+/// Self-serve (`POST /auth/token`) and delegated (`POST /auth/delegate`) minting policy settings.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Minting {
-    /// `auth.policy.self_mint` (absent: allowed).
     pub self_mint: Option<bool>,
-    /// `auth.policy.max_ttl`, seconds.
     pub max_ttl_secs: Option<u64>,
-    /// `auth.key_ttl`, seconds: a self-serve key's lifetime.
     pub key_ttl_secs: Option<u64>,
-    /// `auth.policy.delegated_mint`, when it is `enabled` and its durations read (else nothing may delegate).
     pub delegated: Option<Delegated>,
-    /// Each role binding's team (its `group`), when it names one: member, role, group. A self-serve key's personal
-    /// group is provisioned under the first team its granting bindings name.
+    /// Role binding `(member, role, group)` tuples used to place personal groups under their team.
     pub teams: Vec<(String, String, String)>,
-    /// `auth.policy.binding_modes`: the binding modes any mint may ask for, when it caps them.
     pub binding_modes: Option<Vec<String>>,
-    /// `auth.policy.mint_ceilings`: per role, its ceiling.
     pub ceilings: Vec<(String, Ceiling)>,
     pub public_url: Option<String>,
 }
@@ -505,8 +486,7 @@ impl std::fmt::Debug for Minting {
     }
 }
 
-/// One role's mint ceiling (`auth.policy.mint_ceilings.<role>`, rc1's `RoleCeiling`): the longest ttl, the binding
-/// modes and, per plane grant field (`allowed_<term>`), the names a mint by that role may ask for.
+/// Per-role mint ceiling (`auth.policy.mint_ceilings.<role>`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Ceiling {
     pub max_ttl_secs: Option<u64>,
@@ -514,7 +494,7 @@ pub struct Ceiling {
     pub grants: Vec<(String, Vec<String>)>,
 }
 
-/// `auth.policy.delegated_mint`, resolved (rc1's `DelegatedMintPolicy`).
+/// Resolved `auth.policy.delegated_mint` settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Delegated {
     /// `principals`: who may delegate (listed by id, in a listed group, or carrying every listed label).
@@ -569,8 +549,7 @@ impl Settled {
         out
     }
 
-    /// The operator-authored auth instance `identity-providers.<name>` (its module word and resolved settings), when
-    /// the document authors one: what a provider entry's `auth:` naming it binds to (rc1's `ProviderAuth::Instance`).
+    /// Returns the authored `identity-providers.<name>` entry, if defined.
     pub fn identity_provider(&self, name: &str) -> Option<Member> {
         let doc = document(&self.source.0).ok()?;
         let providers = doc.get("identity-providers");
@@ -672,8 +651,7 @@ impl Settled {
     }
 }
 
-/// rc1's load-time rules on `auth.key_ttl`, `auth.policy.max_ttl` and `auth.policy.delegated_mint`: a duration that
-/// does not read, or is out of its range, and a delegation depth outside 1 to 3 are refused, never read as unset.
+/// Validates `auth.key_ttl`, `auth.policy.max_ttl`, and `auth.policy.delegated_mint` ranges.
 pub(crate) fn judge_durations(doc: &Value, out: &mut Vec<String>) {
     const YEARS: u64 = 10 * 365 * 86_400;
     let at = |path: &str| path.split('.').try_fold(doc, |v, k| v.get(k));
@@ -698,7 +676,6 @@ pub(crate) fn judge_durations(doc: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// `delegated_mint` when `enabled` and its durations read: rc1's defaults (depth 1, 10 mints a minute).
 fn delegated(block: &Value) -> Option<Delegated> {
     if block.bool_of("enabled") != Some(true) {
         return None;

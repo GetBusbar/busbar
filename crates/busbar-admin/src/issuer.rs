@@ -1,18 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The OAuth 2.1 issuer (RC3-DESIGN §1.1 `issuer/*`): rc1's `issuer:` block judged in rc1's words, and the issuer
-//! built over `oauth-as` exactly as rc1 builds it, answering its public paths on the data listener before
-//! Authenticate (the engine's [`Door`]).
+//! Built-in OAuth 2.1 authorization server over `oauth-as`.
 //!
-//! ALWAYS BUILT, AWAKE ONLY WHEN IT CAN BE (rc1). It serves only while its three preconditions hold: an identity
-//! (`public_url`), a store to keep clients, codes and tokens, and a route that admits core-issued credentials (a
-//! route audience, `<term>.routes.<id>.audience`, of a served route). Missing any of them it is dormant: its paths
-//! answer exactly as no route, no key is generated, and one boot line names what is missing.
-//!
-//! It serves the RFC 8414 metadata, the key set, `/authorize` (with the operator's consent page on the admin
-//! listener, `consent`), `/token`, `/register` (rc1's open registration, `policy`) and `/revoke`. The device
-//! and PAR endpoints answer as no route until their approval pages land.
+//! Serves only when `public_url`, a backing store, and at least one route with an audience are
+//! configured; otherwise remains dormant without generating a signing key. Serves RFC 8414
+//! metadata, JWKS, `/authorize` (with consent on the admin listener), `/token`, `/register`,
+//! `/revoke`, device authorization, and PAR (under FAPI 2.0).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -55,16 +49,14 @@ use sign::{Es256Key, Es256Verifier, Facade, Ps256Verifier};
 type Server = AuthorizationServer<shared::Kept, SystemClock>;
 type Service = oauth_as::http::AuthorizationService<shared::Kept, SystemClock>;
 
-/// RFC 8414 section 3: the metadata document of an issuer with no path.
+/// RFC 8414 section 3 metadata document path.
 pub const METADATA_PATH: &str = "/.well-known/oauth-authorization-server";
-/// The issuer's public keys (RFC 8414 `jwks_uri`).
+/// RFC 8414 `jwks_uri` path.
 pub const JWKS_PATH: &str = "/jwks";
-/// The RFC 8628 device verification page, on the admin listener.
+/// RFC 8628 device verification page path on the admin listener.
 pub const OPERATOR_DEVICE_PATH: &str = "/oauth/device";
-/// The plain posture's metadata content type (rc1's).
 const METADATA_KIND: &[u8] = b"application/json;charset=UTF-8";
 
-/// The `issuer:` block's fields, in rc1's `OauthAsCfg` order.
 const FIELDS: [&str; 8] = [
     "issuer",
     "signing_key",
@@ -79,20 +71,16 @@ const DEFAULT_ACCESS_TTL: u64 = 600;
 const MAX_ACCESS_TTL: u64 = 24 * 60 * 60;
 const DEFAULT_REFRESH_TTL: u64 = 30 * 24 * 60 * 60;
 const MAX_REFRESH_TTL: u64 = 365 * 24 * 60 * 60;
-/// Why a generation with every precondition but a protected resource serves nothing (rc1's words).
 const NO_RESOURCE: &str =
     "no route admits core-issued credentials, so no token it issued would be admitted";
-/// How often the store's lapsed records are swept (rc1's `sweep_on_clock`).
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
-/// rc1's `AsBuildError::NoCustody`.
 const NO_CUSTODY: &str = "core holds no at-rest key (it is derived from auth.signing_key) to seal \
      issuer credentials and tokens at rest, and issuer state is never kept in the store in the clear. \
      Set auth.signing_key (a secret reference).";
 
-/// The settings an `issuer:` block states (rc1's `OauthAsCfg`), judged.
 #[derive(Default)]
 struct Settings {
-    /// The 1.6-dev spelling of the identity: it must name `public_url`.
+    /// Legacy alias for `public_url`; must match `public_url` when set.
     issuer: Option<String>,
     signing_key: Option<Key>,
     key_id: String,
@@ -103,14 +91,13 @@ struct Settings {
     clients: Vec<policy::Provisioned>,
 }
 
-/// rc1's `is_scope_token`: RFC 6749 §3.3, printable ASCII but space, `"` and `\`.
+/// RFC 6749 s3.3 scope token: printable ASCII excluding space, `"`, and `\`.
 fn is_scope_token(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
             .all(|b| b == 0x21 || (0x23..=0x5B).contains(&b) || (0x5D..=0x7E).contains(&b))
 }
 
-/// A lifetime field: its default when absent, else 1..=`max` seconds (rc1's `TtlOutOfRange` words).
 fn ttl(block: &Value, field: &str, default: u64, max: u64) -> Result<Duration, String> {
     let Some(value) = block.get(field).filter(|v| !v.is_null()) else {
         return Ok(Duration::from_secs(default));
@@ -126,7 +113,6 @@ fn ttl(block: &Value, field: &str, default: u64, max: u64) -> Result<Duration, S
     }
 }
 
-/// The settings `block` states: every default when there is none.
 fn settings(block: Option<&Value>) -> Result<Settings, String> {
     let mut out = Settings {
         key_id: "busbar-as-1".to_owned(),
@@ -200,8 +186,7 @@ fn settings(block: Option<&Value>) -> Result<Settings, String> {
     Ok(out)
 }
 
-/// What `--validate` and boot refuse in the document's `issuer:` block (rc1's seam `check`), before any
-/// precondition is known.
+/// Validates the `issuer:` config block for `--validate` and boot before runtime preconditions are checked.
 pub fn judge(settled: &Settled) -> Vec<String> {
     let doc = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null);
     let block = doc.get("issuer");
@@ -227,35 +212,28 @@ pub fn judge(settled: &Settled) -> Vec<String> {
     refusals
 }
 
-// One line on stderr in rc1's `LEVEL target: message` shape.
 busbar_engine::impl_one! { fn say(level: &str, line: &str) { eprintln!("{level:>5} busbar: core issuer: {line}"); } }
 
-/// The issuer of a deployment whose preconditions hold.
+/// Active OAuth 2.1 authorization server instance.
 pub struct Issuer {
-    /// Its identity (`public_url`), the origin of every issuer path.
     origin: String,
-    /// The admin listener's origin, where the consent page lives (`None`: no flow that needs it is served).
+    /// Admin listener origin hosting consent pages (`None` disables interactive flows).
     admin_origin: Option<String>,
     consent_url: Option<String>,
     server: Arc<Server>,
     service: Service,
-    /// The plain posture's RFC 8414 document (`None` under FAPI 2.0: the library serves its own).
+    /// Plain-posture RFC 8414 metadata (`None` under FAPI 2.0, where `oauth-as` serves its own).
     metadata: Option<String>,
     sessions: Arc<consent::Sessions>,
-    /// `issuer.clients`, kept in the store before the first request is answered.
     provisioned: Vec<oauth_as::client::Client>,
     seeded: AtomicBool,
-    /// The node's registration budget, per source.
     registrations: Arc<throttle::Registrations>,
-    /// What a self-registered or self-identified client may ask for (`default_grant`).
     ceiling: oauth_as::scope::ScopeSet,
-    /// The client metadata documents fetched, and the client transport and outbound store they are fetched over.
     documents: cimd::Documents,
     egress: Option<(
         Arc<busbar_host::kinds::Transport>,
         Arc<busbar_host::tls::Outbound>,
     )>,
-    /// The deployment logs at debug: a document that was not taken says why.
     debug: bool,
 }
 
@@ -263,8 +241,7 @@ impl std::fmt::Debug for Issuer {
     busbar_engine::impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Issuer") } }
 }
 
-/// The route audiences of `node`'s served routes, as the document binds them (`<term>.routes.<id>.audience`), in
-/// plane and document order, each once.
+/// Collects unique route audiences from served routes in plane and document order.
 fn resources(doc: &Value, node: &Node) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let servings = node.servings();
@@ -291,7 +268,7 @@ fn resources(doc: &Value, node: &Node) -> Vec<String> {
     out
 }
 
-/// The admin listener's origin, where the operator approval pages live: known only for a loopback `admin_listen`.
+/// Returns the admin listener origin for loopback `admin_listen` addresses.
 fn admin_origin(doc: &Value, settled: &Settled) -> Option<String> {
     let addr: std::net::SocketAddr = settled.admin_listen.as_deref()?.parse().ok()?;
     let scheme = if doc.get("admin_tls").is_some_and(|t| !t.is_null()) {
@@ -304,8 +281,7 @@ fn admin_origin(doc: &Value, settled: &Settled) -> Option<String> {
         .then(|| format!("{scheme}://{addr}"))
 }
 
-/// The issuer `settled` configures over `node`'s routes: `Ok(None)` when it is dormant (said once), a refusal when
-/// a written block cannot be served as it stands.
+/// Builds the issuer for `settled` over `node`; returns `Ok(None)` when dormant.
 pub fn build(settled: &Settled, node: &Node) -> Result<Option<Arc<Issuer>>, String> {
     let doc = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null);
     let block = doc.get("issuer");
@@ -411,7 +387,6 @@ pub fn build(settled: &Settled, node: &Node) -> Result<Option<Arc<Issuer>>, Stri
 }
 
 impl Issuer {
-    /// rc1's `build_carrying`: the server, its service and its plain metadata, over `resources`.
     fn over(
         issuer: &str,
         cfg: &Settings,
@@ -524,8 +499,7 @@ impl Issuer {
         })
     }
 
-    /// One request through the library's service, as a whole answer. A caller's own consent fields are dropped;
-    /// `browser` (its consent session and T) is lent to the hooks in their place.
+    /// Dispatches a request through `oauth-as`, stripping caller consent headers and injecting `browser`.
     async fn through(
         &self,
         method: &str,
@@ -623,9 +597,8 @@ fn json_opened(status: u16, body: &str) -> Opened {
     }
 }
 
-/// rc1's `plain_metadata`: the server's RFC 8414 document with `client_secret_jwt`, the DPoP members and, unless a
-/// provisioned client authenticates that way, `private_key_jwt` and its signing algorithms removed (HS256 never
-/// listed).
+/// Builds plain-posture RFC 8414 metadata, stripping `client_secret_jwt`, DPoP fields,
+/// and `private_key_jwt` (unless static provisioned clients use it).
 fn plain_metadata(server: &Server, provisioned: bool) -> Result<String, String> {
     let mut meta = server.metadata();
     meta.token_endpoint_auth_methods_supported.retain(|m| {
@@ -644,7 +617,7 @@ fn plain_metadata(server: &Server, provisioned: bool) -> Result<String, String> 
     busbar_plugin_sdk::json::to_string(&meta).map_err(|e| format!("the issuer's metadata: {e}"))
 }
 
-/// The issuer's public paths on the data listener (including RFC 8628 device authorization and RFC 9126 PAR).
+/// Public issuer paths on the data listener (including RFC 8628 device authorization and RFC 9126 PAR).
 const PATHS: [&str; 8] = [
     METADATA_PATH,
     JWKS_PATH,
@@ -699,19 +672,15 @@ impl Door for Issuer {
     }
 }
 
-// rc1's answer on an issuer path nothing serves.
 busbar_engine::impl_one! { pub fn not_found() -> Opened { json_opened(404, r#"{"error":"not_found"}"#) } }
 
-/// rc1's `sweep_on_clock`: the store's lapsed records (and a registered client idle for a day) swept every
-/// [`SWEEP_EVERY`], off the request path, on a thread of its own that ends with the server's last holder (a reload's
-/// new generation sweeps with its own). A sweep that fails is said once until one succeeds.
+/// Spawns a background thread sweeping expired store records every [`SWEEP_EVERY`] until `server` is dropped.
 fn sweep_on_clock(server: &Arc<Server>) {
     use oauth_as::store::Storage as _;
     let server = Arc::downgrade(server);
     let started = std::thread::Builder::new()
         .name("busbar-issuer-sweep".into())
         .spawn(move || {
-            // Every driver the build has (timers, and I/O where it is compiled in), as the server's own runtime.
             let Ok(runtime) = busbar_host::rt::current_thread() else {
                 return;
             };
@@ -721,7 +690,7 @@ fn sweep_on_clock(server: &Arc<Server>) {
                 let Some(server) = server.upgrade() else {
                     return;
                 };
-                // Lapses are judged on the store's clock, as rc1 judges them.
+                // Judge expiry against the store's clock for cross-node consistency.
                 let store = server.store();
                 let swept = runtime.block_on(Box::pin(async {
                     let now = store.clock().await?;

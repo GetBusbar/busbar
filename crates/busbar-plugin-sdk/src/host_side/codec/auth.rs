@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The host's half of the auth kind's records (see [`super`]): every request writer (verify_io, login, outbound,
-//! serve, frame), the verify view (`AuthReq`) and every reader of what an auth image answers or describes
-//! (IF §8.3, §8.8). Core keeps the verdicts and policy it makes of what these read.
+//! Host-side auth request encoders, describe decoders, and answer decoders.
 
 use std::ops::ControlFlow;
 
@@ -15,8 +13,7 @@ use crate::records::{
 use crate::secure::SecureVec;
 use crate::types::{Bytes, Pair, Slice, Str};
 
-/// authority = h2/h3 `:authority`, else the h1 `Host` value (AuthReq.authority, Q_AUTHORITY); core fills it from
-/// the request it parsed, once per request, alongside `headers`.
+/// Request context passed to auth `verify` / `verify_io` (`authority` is `:authority` or `Host`).
 pub struct AuthIn<'a> {
     pub method: &'a str,
     pub path: &'a str,
@@ -30,9 +27,7 @@ pub struct AuthIn<'a> {
 }
 
 pub enum LoginIn<'a> {
-    /// `nonce` is core-minted (L_NONCE), bound to the login's sealed state row and passed on BEGIN and COMPLETE.
-    /// Core mints no protocol proof: a plugin that needs PKCE mints it itself (host `random` and digest) and keeps
-    /// the verifier in its own STATE, which core seals.
+    /// `nonce` is core-minted and bound to the sealed login state; plugins store any PKCE verifier inside `STATE`.
     Begin {
         return_to: &'a str,
         redirect_uri: &'a str,
@@ -40,11 +35,9 @@ pub enum LoginIn<'a> {
         nonce: &'a str,
         connect: Option<&'a str>,
         scope: Option<&'a str>,
-        /// Auth revision 2 (L_CHALLENGE, a STYLE_CHALLENGE connect login only): the member's `Bearer` challenge
-        /// the caller's connect URL was minted with (§12.12 C5).
+        /// Member `Bearer` challenge for `STYLE_CHALLENGE` connect logins (`L_CHALLENGE`).
         challenge: Option<&'a str>,
-        /// Auth revision 2 (L_PRIOR_GRANT, a STYLE_CHALLENGE connect login only): the caller's stored grant
-        /// (the O_CALLER_GRANT bytes, opaque to core), when core holds one.
+        /// Stored caller grant bytes for `STYLE_CHALLENGE` connect logins (`L_PRIOR_GRANT`).
         prior_grant: Option<&'a [u8]>,
     },
     Complete {
@@ -60,19 +53,15 @@ pub enum LoginIn<'a> {
     },
 }
 
-/// Head lines read where they live, handed out in order (an outbound binding's head, §13 round 22).
+/// Zero-copy header-line stream for outbound credential binding.
 pub trait Lines: Sync {
-    /// Hands each line to `line` in order and stops at the first `Break`, which it answers.
     fn each(&self, line: &mut dyn FnMut(Pair<'_>) -> ControlFlow<()>) -> ControlFlow<()>;
 }
 
-/// The head an outbound binding is lent: lines already laid out as pairs, or lines read in place (core's
-/// upstream head: the plane's lines, then the transport's defaults), so no list of pairs is built for it.
+/// Outbound request headers provided either as a pair slice or streamed in place.
 #[derive(Clone, Copy)]
 pub enum Head<'a> {
-    /// Lines already laid out as pairs.
     Pairs(&'a [Pair<'a>]),
-    /// Lines read where they live.
     Lent(&'a dyn Lines),
 }
 
@@ -102,11 +91,7 @@ impl Lines for Head<'_> {
     }
 }
 
-/// caller_cred = the inbound credential header(s) core verified for this request, set only when the route
-/// enables passthrough and the outbound plugin declared FB_PASSTHROUGH (encoded as O_CALLER_CRED*).
-/// scope = the plane's UP_SCOPE for this exchange (O_SCOPE), round 22: Some only for a STYLE_SCOPE binding.
-/// caller_grant = the verified caller's stored grant for this upstream when the binding is caller-mode
-/// (`UpstreamAuth.caller`, STYLE_CALLER) and core holds one (O_CALLER_GRANT).
+/// Outbound credential-binding request inputs (`framed` controls `CHAIN_SEED` decoding only).
 pub struct UpstreamIn<'a> {
     pub method: &'a str,
     pub url: &'a str,
@@ -115,10 +100,7 @@ pub struct UpstreamIn<'a> {
     pub caller_cred: &'a [Pair<'a>],
     pub scope: Option<&'a str>,
     pub caller_grant: Option<&'a [u8]>,
-    /// core's refresh-ahead margin in seconds (`CredPolicy.refresh_ahead_s`), written as FACT(F_MIN_VALID_S).
     pub min_valid_s: u32,
-    /// 1.6 growth (A1): the binding's style declared STYLE_FRAME, so its answer must carry CHAIN_SEED (and any
-    /// other style's answer must not). Read by the answer decoder only; nothing is written for it.
     pub framed: bool,
 }
 
@@ -127,13 +109,10 @@ pub struct OutboundAnswer {
     pub query: Vec<(Box<str>, SecureVec)>,
     pub cache_s: u32,
     pub grant_update: Option<SecureVec>,
-    /// 1.6 growth (A1): CHAIN_SEED, present exactly when the binding's style is STYLE_FRAME (1..=1024 bytes).
     pub chain_seed: Option<SecureVec>,
 }
 
-/// 1.6 growth (A1), one `frame` call (auth `M_FRAME`): wrap one message of a held stream. `chain` = the current
-/// state (CHAIN_SEED, then each [`FrameOut::chain_next`]), `payload` = the message (possibly empty), `last` = the
-/// orderly end (FRAME_LAST; the payload is then empty), `now_s` = core's clock reading for this operation.
+/// Inputs for one `M_FRAME` call wrapping a held-stream message.
 pub struct FrameIn<'a> {
     pub chain: &'a [u8],
     pub payload: &'a [u8],
@@ -141,38 +120,30 @@ pub struct FrameIn<'a> {
     pub now_s: u64,
 }
 
-/// 1.6 growth (A1), a `frame` OK answer: `out` = FR_OUT (the wrapped message, at most the payload length +
-/// 4 KiB), `chain_next` = FR_CHAIN_NEXT (1..=1024 bytes). Core replaces the attempt's state only on OK.
+/// Decoded `M_FRAME` output (`out`: `FR_OUT`, `chain_next`: `FR_CHAIN_NEXT`).
 pub struct FrameOut {
     pub out: Vec<u8>,
     pub chain_next: SecureVec,
 }
 
-/// 1.6 growth (E01, D_CARRIER `place`): where a declared credential carrier is presented.
+/// Credential carrier location declared by `D_CARRIER`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CarrierPlace {
-    /// CF_HEADER: a request header.
     Header,
-    /// CF_QUERY: a query parameter.
     Query,
-    /// CF_COOKIE: a cookie.
     Cookie,
 }
 
-/// 1.6 growth (E01, D_CARRIER): one credential carrier an auth image declares it reads. Core strips every declared
-/// carrier of every admitted instance from upstream requests and hands the presented ones to verify.
+/// Credential carrier declared by an auth image (`D_CARRIER`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeclaredCarrier {
     pub place: CarrierPlace,
-    /// DC_FIELD: the lowercase field name.
     pub field: Box<str>,
-    /// DC_SCHEME: the scheme word a header value starts with (`None` = the whole value is the credential).
     pub scheme: Option<Box<str>>,
-    /// CF_PROOF: a proof field presented beside a credential (e.g. a sender-constraint proof), not a credential.
     pub proof: bool,
 }
 
-/// Round 29. `path` = the path below the mount; `client` = the matched `provisioning.clients` name.
+/// Provisioning `serve` request (`path` relative to mount, `client` from `provisioning.clients`).
 pub struct ServeIn<'a> {
     pub method: &'a str,
     pub path: &'a str,
@@ -188,9 +159,7 @@ pub struct ServeOut {
     pub body: Vec<u8>,
 }
 
-/// Round 12: the shape core mints for one issued kind, from that kind's declaring auth plugin's D_ISSUED_SHAPE
-/// (§8.3), via `Registry::issued_shapes` (§11.2). Field-for-field today's busbar-contract `IssuedShape`
-/// (auth_calls.rs:285-306), which it replaces; it lives in plugin-loader and the kernel re-exports it.
+/// Minting parameters declared via `D_ISSUED_SHAPE`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IssuedShape {
     pub id_prefix: Box<str>,
@@ -200,7 +169,7 @@ pub struct IssuedShape {
     pub secret_alphabet: Box<str>,
 }
 
-/// The verify view of a port request (§8.3 AuthReq): the record the sync `verify` call is handed.
+/// Builds the borrowed `AuthReq` view for sync `verify`.
 pub fn auth_req<'r>(req: &'r AuthIn<'r>, issued: &'r [u8], flags: u32) -> AuthReq<'r> {
     AuthReq {
         flags,
@@ -218,17 +187,14 @@ pub fn auth_req<'r>(req: &'r AuthIn<'r>, issued: &'r [u8], flags: u32) -> AuthRe
     }
 }
 
-/// The longest id prefix a shape may carry, the id length ceiling and the secret length range (IF §8.3).
 pub const PREFIX_MAX: usize = 16;
 pub const ID_LEN_MAX: usize = 128;
 const SECRET_LEN: core::ops::RangeInclusive<usize> = 16..=256;
 
-/// ASCII graphic: 0x21..=0x7E.
 fn graphic(s: &str) -> bool {
     s.bytes().all(|b| b.is_ascii_graphic())
 }
 
-/// 2..=94 distinct ASCII graphic characters.
 fn alphabet(s: &str) -> bool {
     let mut seen = [false; 128];
     for b in s.bytes() {
@@ -239,10 +205,7 @@ fn alphabet(s: &str) -> bool {
     (2..=94).contains(&s.len())
 }
 
-/// Round 12: D_ISSUED_KIND with its D_ISSUED_SHAPE (validated as §8.3 says), or None when neither is declared.
-/// Either one without the other, a second of either, a shape whose tail is not exactly three TEXT records, a
-/// prefix that is not ASCII graphic or is over 16 bytes, an alphabet that is not 2..=94 distinct ASCII graphic
-/// characters, an `id_len` outside (prefix length, 128] or a `secret_len` outside 16..=256 is RecErr.
+/// Decodes and validates a `D_ISSUED_KIND` / `D_ISSUED_SHAPE` pair from describe records.
 pub fn decode_issued_shape(
     describe: Records<'_>,
 ) -> Result<Option<(Box<str>, IssuedShape)>, RecErr> {
@@ -304,8 +267,7 @@ pub fn decode_issued_shape(
     }
 }
 
-/// verify_io: Q_METHOD, Q_PATH, Q_QUERY, Q_AUTHORITY, PAIR* (headers), Q_PEER, Q_TLS_CERT, Q_BODY, Q_ISSUED?
-/// (only after a lookup), then FACT(F_NOW_S): `AuthReq`'s fields in order (D-AUTH-VERIFY-IO).
+/// Encodes a `verify_io` request record sequence.
 pub fn encode_verify_io(
     w: &mut impl Writer,
     r: &AuthIn<'_>,
@@ -327,12 +289,7 @@ pub fn encode_verify_io(
     w.put_fact(abi::F_NOW_S, r.now_s)
 }
 
-/// login. BEGIN: L_RETURN_TO, L_REDIRECT_URI, L_STATE_KEY, L_NONCE, L_CONNECT?, L_SCOPE?, L_CHALLENGE?,
-/// L_PRIOR_GRANT? (auth revision 2: core states the last two only to a STYLE_CHALLENGE style, which an image
-/// below revision 2 cannot declare).
-/// COMPLETE: L_CALLBACK_QUERY, L_STATE, L_REDIRECT_URI, L_NONCE, L_CONNECT?. Core sends no PKCE value: a plugin
-/// that needs one mints its own and keeps it in its sealed STATE.
-/// CREDENTIAL: L_USERNAME, L_PASSWORD.
+/// Encodes a `login` (`BEGIN`, `COMPLETE`, or `CREDENTIAL`) request.
 pub fn encode_login(w: &mut impl Writer, l: &LoginIn<'_>) -> Result<(), Full> {
     match *l {
         LoginIn::Begin {
@@ -386,8 +343,7 @@ pub fn encode_login(w: &mut impl Writer, l: &LoginIn<'_>) -> Result<(), Full> {
     }
 }
 
-/// outbound: O_METHOD, O_URL, PAIR* (headers), O_BODY_SHA256?, O_CALLER_CRED*, O_SCOPE?, O_CALLER_GRANT?.
-/// Round 23 (R3): ends with FACT(F_MIN_VALID_S) = `u.min_valid_s`, on every call.
+/// Encodes an `outbound` request ending with `FACT(F_MIN_VALID_S)`.
 pub fn encode_outbound(w: &mut impl Writer, u: &UpstreamIn<'_>) -> Result<(), Full> {
     w.put_text(t::O_METHOD, u.method)?;
     w.put_text(t::O_URL, u.url)?;
@@ -419,7 +375,7 @@ pub fn encode_outbound(w: &mut impl Writer, u: &UpstreamIn<'_>) -> Result<(), Fu
     w.put_fact(abi::F_MIN_VALID_S, u64::from(u.min_valid_s))
 }
 
-/// Round 29, `serve`: Q_METHOD, Q_PATH, Q_QUERY, PAIR* (headers), Q_BODY, Q_CLIENT.
+/// Encodes a provisioning `serve` request.
 pub fn encode_serve(w: &mut impl Writer, s: &ServeIn<'_>) -> Result<(), Full> {
     w.put_text(t::Q_METHOD, s.method)?;
     w.put_text(t::Q_PATH, s.path)?;
@@ -431,12 +387,12 @@ pub fn encode_serve(w: &mut impl Writer, s: &ServeIn<'_>) -> Result<(), Full> {
     w.put_text(t::Q_CLIENT, s.client)
 }
 
-/// 1.6 growth (A1): the bounds of a chain state (CHAIN_SEED, FR_CHAIN, FR_CHAIN_NEXT), in bytes.
+/// Valid byte-length range for `CHAIN_SEED`, `FR_CHAIN`, and `FR_CHAIN_NEXT`.
 pub const CHAIN_STATE: core::ops::RangeInclusive<usize> = 1..=1024;
-/// 1.6 growth (A1): FR_OUT is at most the payload length plus this many bytes (the style's wrapping).
+/// Maximum byte overhead `FR_OUT` may add to the input payload length.
 pub const FRAME_OVERHEAD_MAX: usize = 4096;
 
-/// A chain state (CHAIN_SEED or FR_CHAIN_NEXT) within [`CHAIN_STATE`]; anything else is a malformed answer.
+/// Validates and copies a chain state within [`CHAIN_STATE`].
 pub fn chain_state(body: &[u8]) -> Result<SecureVec, RecErr> {
     if !CHAIN_STATE.contains(&body.len()) {
         return Err(RecErr::Size);
@@ -444,7 +400,7 @@ pub fn chain_state(body: &[u8]) -> Result<SecureVec, RecErr> {
     Ok(SecureVec::from(body))
 }
 
-/// 1.6 growth (A1), `frame`: FR_HEAD (FrameRec, FRAME_LAST?), FR_CHAIN, FR_PAYLOAD, FACT(F_NOW_S).
+/// Encodes an `M_FRAME` request.
 pub fn encode_frame(w: &mut impl Writer, f: &FrameIn<'_>) -> Result<(), Full> {
     let flags = if f.last { abi::FRAME_LAST } else { 0 };
     w.put_pod(t::FR_HEAD, &FrameRec { flags, _r: 0 })?;
@@ -453,9 +409,7 @@ pub fn encode_frame(w: &mut impl Writer, f: &FrameIn<'_>) -> Result<(), Full> {
     w.put_fact(abi::F_NOW_S, f.now_s)
 }
 
-/// 1.6 growth (A1), a `frame` OK answer for a payload of `payload_len` bytes: FR_OUT (at most `payload_len` +
-/// [`FRAME_OVERHEAD_MAX`]) and FR_CHAIN_NEXT (within [`CHAIN_STATE`]), each exactly once, METRIC* beside them.
-/// Any other tag, a repeat or a missing one is a malformed answer (FAULT, §3).
+/// Decodes an `M_FRAME` OK answer (`FR_OUT` and `FR_CHAIN_NEXT`, each once).
 pub fn decode_frame(records: Records<'_>, payload_len: usize) -> Result<FrameOut, RecErr> {
     let mut out: Option<Vec<u8>> = None;
     let mut next: Option<SecureVec> = None;
@@ -479,14 +433,11 @@ pub fn decode_frame(records: Records<'_>, payload_len: usize) -> Result<FrameOut
     }
 }
 
-/// Round 29, a `serve` OK answer: SV_STATUS (200..=599), SV_HEADER*, SV_BODY?.
+/// Decodes a `serve` OK answer (`SV_STATUS` 200..=599, `SV_HEADER*`, `SV_BODY?`).
 pub fn decode_serve(a: &Answer<'_>) -> Result<ServeOut, RecErr> {
     decode_serve_records(a.records())
 }
 
-/// [`decode_serve`] over the answer's records. METRIC records (generic, decoded once by `decode_metrics`) are
-/// skipped; any other record, a record out of order, a second SV_STATUS or SV_BODY, or a status outside
-/// 200..=599 is RecErr; no SV_STATUS is `Truncated`.
 fn decode_serve_records(records: Records<'_>) -> Result<ServeOut, RecErr> {
     let mut status: Option<u16> = None;
     let mut headers = Vec::new();
@@ -522,15 +473,11 @@ fn decode_serve_records(records: Records<'_>) -> Result<ServeOut, RecErr> {
     })
 }
 
-/// INTERFACE-MOVE row 26: the AUTHORIZATION_ENDPOINT statement of an auth `open` answer, or None when the plugin
-/// stated none. At most one, and the answer's last record (after INSTANCE and any CONFIG / CORE_CFG*, which the
-/// settled decoder reads up to it); its text UTF-8. A second statement, one any record follows, or one that is
-/// not text is RecErr, which the loader turns into a FAULT. What the URL may be is core's (the loader's) to judge.
+/// Decodes an optional trailing `AUTHORIZATION_ENDPOINT` record from an auth `open` answer.
 pub fn decode_authorization_statement<'o>(a: &Answer<'o>) -> Result<Option<&'o str>, RecErr> {
     authorization_statement(a.records())
 }
 
-/// [`decode_authorization_statement`] over the answer's records.
 fn authorization_statement(records: Records<'_>) -> Result<Option<&str>, RecErr> {
     let mut found: Option<&str> = None;
     for rec in records {
@@ -854,8 +801,7 @@ pub fn decode_respond_ok(
     Ok(Responded { status, frames })
 }
 
-/// 1.6.0 (D9): an auth describe stating a retired number (the old request-header item among them: an auth
-/// instance states D_CARRIER only) is refused, never read as what it once meant.
+/// Rejects any retired auth describe tag.
 pub fn refuse_retired(describe: Records<'_>) -> Result<(), RecErr> {
     for rec in describe {
         let rec = rec?;
@@ -866,9 +812,7 @@ pub fn refuse_retired(describe: Records<'_>) -> Result<(), RecErr> {
     Ok(())
 }
 
-/// D_CHALLENGE? (1.6 growth, E01): the `WWW-Authenticate` text the image states for a 401 on a route its instance
-/// is bound to. At most one, and only text `challenge_ok` accepts (1..=256 bytes, brace words `{public_url}` and
-/// `{mount}` only): anything else is a describe the loader refuses.
+/// Decodes an optional `D_CHALLENGE` `WWW-Authenticate` template validated with `challenge_ok`.
 pub fn decode_challenge(describe: Records<'_>) -> Result<Option<Box<str>>, RecErr> {
     let mut stated: Option<Box<str>> = None;
     for rec in describe {
@@ -885,10 +829,7 @@ pub fn decode_challenge(describe: Records<'_>) -> Result<Option<Box<str>>, RecEr
     Ok(stated)
 }
 
-/// D_RESPONDER? (1.6 growth, A4): the method bits (route vocabulary) on which this responder image may answer
-/// RSP_STATUS. At most one item, a non-zero mask of known method bits, and a responder states
-/// and no D_CARRIER (it never sees a credential and core strips nothing for it): anything else is a describe the
-/// loader refuses. `method_any` is the mask of every known method bit (core's route vocabulary).
+/// Decodes an optional `D_RESPONDER` method mask (mutually exclusive with `D_CARRIER`).
 pub fn decode_responder(describe: Records<'_>, method_any: u32) -> Result<Option<u32>, RecErr> {
     let mut stated: Option<u32> = None;
     let mut reads_credentials = false;
@@ -913,12 +854,9 @@ pub fn decode_responder(describe: Records<'_>, method_any: u32) -> Result<Option
     Ok(stated)
 }
 
-/// The most D_CARRIER items one image states (busbar-plugin-sdk auth `D_CARRIER`: at most 16).
 pub const MAX_CARRIERS: usize = 16;
 
-/// D_CARRIER* (1.6 growth, E01): CarrierRec { place CF_HEADER | CF_QUERY | CF_COOKIE, flags CF_PROOF? } + nested
-/// DC_FIELD (lowercase `[a-z0-9_-]{1,128}`, exactly one, first) and DC_SCHEME? (`[A-Za-z0-9._-]{1,32}`). At most
-/// 16, one per (place, field). Any other shape is a describe the loader refuses.
+/// Decodes up to `MAX_CARRIERS` unique `D_CARRIER` entries from describe records.
 pub fn decode_carriers(describe: Records<'_>) -> Result<Box<[DeclaredCarrier]>, RecErr> {
     let mut out: Vec<DeclaredCarrier> = Vec::new();
     for rec in describe {
@@ -940,13 +878,7 @@ pub fn decode_carriers(describe: Records<'_>) -> Result<Box<[DeclaredCarrier]>, 
     Ok(out.into())
 }
 
-/// THE AUTH KIND'S CARRIER GRAMMAR, one function: a `CarrierRec` head and the nested records after it,
-/// DC_FIELD (lowercase `[a-z0-9_-]{1,128}`, exactly one, first) and DC_SCHEME? (`[A-Za-z0-9._-]{1,32}`), and
-/// nothing else. Read for an auth image's D_CARRIER and, after its protocol word, for a plane's
-/// D_PROTOCOL_CALLER_CARRIER alike.
-///
-/// # Errors
-/// Any other shape.
+/// Decodes one `CarrierRec` plus nested `DC_FIELD` and optional `DC_SCHEME`.
 pub fn decode_carrier(
     head: &abi::CarrierRec,
     inner: &mut Records<'_>,
@@ -993,10 +925,7 @@ pub fn decode_carrier(
     })
 }
 
-/// D_BODY_MAX (auth 3.0): the most body bytes the image's credential covers. At most one, a Pod
-/// `U64Rec`, and only from an image whose facts hold FB_NEEDS_BODY: a bound stated by an image that
-/// is never handed the body, or stated twice, is a describe the loader refuses (the instance does
-/// not open). `None` = the image states no bound.
+/// Decodes an optional `D_BODY_MAX` limit (allowed only when `FB_NEEDS_BODY` is set).
 pub fn decode_body_max(describe: Records<'_>, facts: u64) -> Result<Option<u64>, RecErr> {
     let mut stated: Option<u64> = None;
     for rec in describe {
@@ -1064,9 +993,7 @@ pub fn decode_login(step: u32, connect: bool, records: Records<'_>) -> Result<Lo
     decode_login_identity(records).map(LoginRead::Identity)
 }
 
-/// An outbound OK answer (§8.3): SET_HEADER*, SET_QUERY* (pair shape), GRANT_UPDATE?, FACT(F_CACHE_S)? (absent
-/// = 0, already expired, §12.2 rule 5). 1.6 growth (A1): CHAIN_SEED (1..=1024 bytes) exactly once when `framed`
-/// (the binding's style declared STYLE_FRAME), and never otherwise.
+/// Decodes an `outbound` OK answer (`CHAIN_SEED` is required iff `framed` is true).
 pub fn decode_outbound(records: Records<'_>, framed: bool) -> Result<OutboundAnswer, RecErr> {
     let mut out = OutboundAnswer {
         headers: Vec::new(),

@@ -35,33 +35,20 @@ use crate::audit::{End, Ledger, OwnedHold, Unit, UsageClasses};
 use crate::grants::Grants;
 use crate::snapshot::{Member, Route, Snapshot, Walk};
 
-/// Per-call transport output buffer size (matches `busbar_host::image::OUT_MAX`).
 const OUT_MAX: usize = 256 * 1024;
-/// Maximum live paths per datagram session (SDK `PATH_TARGET` cap).
 const MAX_PATHS: usize = 64;
-/// Maximum early DTLS datagrams buffered before the transport asks `SECURE`.
 const MAX_EARLY_DTLS: usize = 8;
-/// Secured sends held until the DTLS handshake connects, at most (count, bytes); past it one is dropped and counted.
 const MAX_PENDING_APP: (usize, usize) = (64, 64 * 1024);
-/// Deadline for a held call that has answered `201` without stating `FORWARD` or `FINISH` (SDK §12.13).
 const UNFORWARDED_DEADLINE: Duration = Duration::from_secs(15);
-/// Upper bound on one held media session's lifetime (300 s, `docs/configuration.md`).
 pub(crate) const MAX_SESSION_LIFE: Duration = Duration::from_secs(300);
-/// Process-wide maximum concurrent datagram associations (`docs/configuration.md`).
 pub(crate) const MAX_DATAGRAM_ASSOCIATIONS_GLOBAL: usize = 1024;
-/// Per-door maximum concurrent datagram associations (`docs/configuration.md`).
 pub(crate) const MAX_DATAGRAM_ASSOCIATIONS_PER_DOOR: usize = 64;
-/// Bound-path silence timeout ending a datagram session (30 s, transport ABI contract).
 pub(crate) const BOUND_SILENCE_TIMEOUT: Duration = Duration::from_secs(30);
-/// Anti-amplification multiplier on unverified paths (at most 3x received bytes).
+// Anti-amplification and rate bounds on unverified paths.
 const UNPROVEN_AMPLIFICATION_FACTOR: u64 = 3;
-/// Initial plain-send allowance for an admitted `PATH_TARGET` before the far address answers.
 const UNPROVEN_TARGET_GRANT: u64 = 1_200;
-/// Maximum plain datagram size to an unverified path.
 const UNPROVEN_MAX_DATAGRAM: usize = 600;
-/// Maximum plain datagrams per rolling second to one unverified path.
 const UNPROVEN_PER_SECOND: usize = 20;
-/// Periodic budget-cut checkpoint interval on a held call.
 const BUDGET_TICK: Duration = Duration::from_millis(200);
 
 static GLOBAL_DATAGRAM_SEMAPHORE: LazyLock<Arc<tokio::sync::Semaphore>> = LazyLock::new(|| {
@@ -1399,7 +1386,6 @@ async fn drive_held_call(mut call: HeldCall) {
     (turn.plane_unused, turn.plane_slots) =
         call.hold.as_mut().map_or((0, 0), |h| h.take_plane_slots());
     'call: loop {
-        // 1. Check budget cut before continuing.
         if call.ledger.budget_dried(call.group.as_deref(), &call.unit) {
             close_reason = "budget";
             call.caller_leg.close(t::CR_REVOKED).await;
@@ -1411,7 +1397,6 @@ async fn drive_held_call(mut call: HeldCall) {
             break;
         }
 
-        // 2. Drain any pending turn outputs (RV_REMOTE, EX_MSG, HTTP/DATAGRAM UP_NEW, stores/lookups/entitles).
         let mut drain_state = DrainState {
             caller_leg: &mut call.caller_leg,
             provider_leg: &mut provider_leg,
@@ -1446,7 +1431,6 @@ async fn drive_held_call(mut call: HeldCall) {
             break;
         }
 
-        // 3. Deferred FORWARD -> Plane::upstream.
         if forward_pending && !forwarded {
             forward_pending = false;
             forwarded = true;
@@ -1527,7 +1511,6 @@ async fn drive_held_call(mut call: HeldCall) {
             }
         }
 
-        // 4. Open dialled provider datagram leg once caller leg's opening has settled (or explicit head given).
         if let Some((dial_ex, explicit_head, member_idx)) = pending_dial.as_ref() {
             let head_opt = explicit_head
                 .clone()
@@ -1576,7 +1559,6 @@ async fn drive_held_call(mut call: HeldCall) {
             }
         }
 
-        // 5. Wait for next UDP packet or timer.
         let now = Instant::now();
         if now >= life_end {
             close_reason = "deadline";
@@ -1638,7 +1620,6 @@ async fn drive_held_call(mut call: HeldCall) {
             }
         }
 
-        // Plane timer wake.
         if let Some(wake) = wake_at {
             if vt::mono() >= wake {
                 wake_at = None;
@@ -1657,7 +1638,6 @@ async fn drive_held_call(mut call: HeldCall) {
             }
         }
 
-        // Deliver leg events to plane session.
         for ev in leg_events {
             if matches!(ev, LegEvent::Closed) {
                 close_reason = "client_gone";
@@ -1794,7 +1774,6 @@ async fn drain_turn(
             *st.finish = true;
         }
 
-        // Apply stores / deletes / commits in exact answer order.
         let (mut store_failed, mut committed) = (Vec::new(), Vec::new());
         for w in turn.writes.drain(..) {
             match w {
@@ -1822,7 +1801,6 @@ async fn drain_turn(
             serving.signals.signal(flags, &key, subject);
         }
 
-        // RV_REMOTE -> provider leg.
         let mut leg_events = Vec::new();
         for (ex, desc) in turn.rv_remotes.drain(..) {
             if let Some(p_leg) = st.provider_leg.as_mut() {
@@ -1832,7 +1810,6 @@ async fn drain_turn(
             }
         }
 
-        // EX_MSG -> caller or provider leg.
         for (ex, stream, flags, bytes) in turn.ex_msgs.drain(..) {
             if ex == st.caller_leg.exchange {
                 st.caller_leg
@@ -1847,7 +1824,6 @@ async fn drain_turn(
             }
         }
 
-        // UP_CARRIER / UP_NEW exchanges.
         let ups: Vec<HeldUp> = std::mem::take(&mut turn.ups);
         for up in ups {
             if up.carrier == p::CARRIER_DATAGRAM {
@@ -1872,7 +1848,6 @@ async fn drain_turn(
             }
         }
 
-        // Answer any FROM_CORE pieces (P_STORE_FAILED, P_LOOKUP, P_COMMITTED, P_ENTITLE).
         let mut pieces: Vec<(u32, Vec<u8>)> = store_failed
             .into_iter()
             .map(|k| (p::P_STORE_FAILED, k))
@@ -1991,9 +1966,7 @@ async fn dial_http_up(
         head.put_pair(g::PAIR, name, val)
             .map_err(|_| put_err.to_owned())?;
     }
-    // Honor OUTBOUND_NONE: when the plane carries its own credential (e.g. sealed provider secret),
-    // never add or overwrite with the deployment's own key.
-    // Enforce BUSBAR-3146: never send a credential in cleartext over http://, ws://, or non-TLS without acceptance.
+    // Honor OUTBOUND_NONE and refuse sending credentials in cleartext over http://, ws://, or non-TLS without acceptance.
     let attaches_cred = up.outbound != p::OUTBOUND_NONE && !has_auth && member.credential.is_some();
     if let Some((status, text)) = member.plaintext_refusal(attaches_cred || has_auth) {
         return emit_up_err(plane, session, up.id, status, text, turn, unit);
@@ -2388,9 +2361,7 @@ mod dtls_migration_tests {
     use super::{bind_path, dtls_owner, dtls_self_signed, DtlsState, PathState};
     use std::net::SocketAddr;
 
-    /// RFC 8842 §6 (the datagram transport's !141 `chromium/close` run, `pairChanges: 2`): a DTLS record arriving on a
-    /// second verified path is driven through the bound path's association instead of being held as early DTLS,
-    /// and `Action::PathBind` to that path carries the association with it.
+    /// RFC 8842 §6: a DTLS record on a second verified path joins the bound association and rebind carries it.
     #[test]
     fn dtls_on_a_second_verified_path_joins_the_bound_association_and_a_rebind_carries_it() {
         let cert = dtls_self_signed().expect("a DTLS certificate");

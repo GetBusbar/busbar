@@ -1,16 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Host-owned output buffers and the process-wide buffer queues (IF §10.1; W1-H1).
+//! Host-owned zero-initialized output buffers and per-thread/global free queues.
 //!
-//! UNSAFE-MIN r3.1 (owner-approved, later than the IF): an entry's out buffer reaches the plugin only as a
-//! busbar-ffi `OutLease`, which owns a `Vec<u8>` for the entry and does `grow` itself. So an `OutBuf` is backed
-//! by a `Vec<u8>` allocated zeroed over its whole length (`vec![0u8; cap]` is `alloc_zeroed`), where the IF wrote
-//! `Vec<u64>`: the records reader copies every Pod out (`read_from_prefix`), so no reader relies on the 8-byte
-//! alignment, and a `Vec<u64>` cannot be handed to busbar-ffi without a copy. `HostOut::lend` moves the buffer
-//! into the lease for one entry and takes it back after (`OutLease::into_buf`), applying the plugin-stated length
-//! through the H1/H2 clamp. The buffer's length is its capacity (`own_cap`, host state); nothing here calls
-//! `with_capacity`, `reserve`, `set_len` or `MaybeUninit` (C-ZEROIZE-FRESH).
+//! Every `OutBuf` is allocated zeroed (`vec![0u8; cap]`, never `with_capacity`/`reserve`/`set_len`/`MaybeUninit`)
+//! and wipes `[0, min(high_water, own_cap))` on reset, growth, and drop so credentials never leak across calls.
 
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -21,58 +15,28 @@ use crossbeam_queue::ArrayQueue;
 
 use crate::records::{Full, RawWrite, Writer};
 
-/// The four class sizes (§10.1): 4 KiB, 64 KiB, 1 MiB, 16 MiB. One definition: busbar-ffi's, whose `grow` grows to
-/// them (HOT-3 B).
 pub(crate) use crate::ffi::host::CLASSES;
 
-/// The class whose size is exactly `cap`, if any.
 fn class_of(cap: usize) -> Option<usize> {
     CLASSES.iter().position(|&size| size == cap)
 }
 
-/// Zeroes `bytes` using the shared safe block wipe (`fill(0)` + `zeroize::optimization_barrier`).
 fn wipe(bytes: &mut [u8]) {
     crate::secure::wipe(bytes);
 }
 
-/// Host-owned, 8-aligned. `max_out` from describe, clamped. Tracks a high-water mark of bytes written since the
-/// last reset: by the host directly, and by the plugin as the host learns it (`out.len` on every return,
-/// `len + need` on every `grow`). **Round 13 (r4 H1/H2), the mark is the host's, never the plugin's:** every
-/// update is `high_water = min(own_cap, max(high_water, min(v, own_cap)))`, where `own_cap` is this buffer's
-/// capacity from host state (never `out.cap`) and `v` is the plugin-stated value: `out.len` on return, or
-/// `len.checked_add(need)` on `grow` (an overflow is treated as `own_cap`). A `grow` refused over max_out, or one
-/// whose `checked_add` overflowed, still applies that update (so `high_water ≤ own_cap`) and changes nothing
-/// else. Every zeroing below covers `[0, min(high_water, own_cap))` and nothing past it, so no plugin-written
-/// value can make the host write outside its own allocation. abi's plugin-side Writer only appends, and on `Err` the shim zeroes what it
-/// wrote before `len = 0` (§6.4 step 2), so `[high_water, cap)` holds no byte written since the last zeroing
-/// (round 6: the capacity is never counted as exposed, so zeroing stays O(bytes written)). Implements `Writer` (so the §8.8 encoders write into it). Capacity is always one of
-/// the four class sizes (4 KiB, 64 KiB, 1 MiB, 16 MiB) or, above 16 MiB (store only, ≤ max_out), exact.
-/// **Growth** (Host::grow, a Writer write past capacity, NeedOut appends): take a buffer of the smallest class
-/// that fits `len + need` from the queues (or allocate one), copy `[0, min(len, own_cap))`, zero the old buffer over
-/// `[0, high_water)`, release the old buffer to its own class queue, carry `high_water = min(len, own_cap)` over.
-/// Never `Vec::reserve`/`realloc` (I11). Over max_out: no growth, `grow` returns false.
-/// **Round 23 (binding r4 H2, ABI-DECISION.md:215 "zero-initialized on growth, so no uninitialised byte is ever
-/// read"), normative: every OutBuf allocation is zeroed over its whole capacity** (`vec![0u64; cap / 8]`, which
-/// is `alloc_zeroed`: fresh pages from the OS cost no write), on a queue miss, on growth into a class whose queue
-/// is empty, and for the exact-size store buffers above 16 MiB. `Vec::with_capacity` (or `set_len`, or
-/// `MaybeUninit` storage) exposed as `cap` is forbidden: the host parses `[0, min(out.len, own_cap))` with
-/// `out.len` set by the plugin, and only `[0, high_water)` is ever re-zeroed, so the claims below that
-/// `[high_water, cap)` holds no byte written since the last zeroing and that no stale byte can be parsed hold
-/// only because every block starts all zero and every reuse re-zeroes what was written. A plugin that answers
-/// `len = cap` without writing makes the host read zeros, never old heap (another request's credential) and never
-/// uninitialised memory (UB). C-ZEROIZE-FRESH (§14).
+/// Host-owned zero-initialized output buffer tracking host capacity and written high-water mark.
+///
+/// Growth allocates or pops a larger zeroed class block, copies written bytes, and wipes/releases the old block
+/// (never reallocates in place). Every plugin-reported length is clamped to host-owned `buf.len()`.
 pub struct OutBuf {
-    /// The block; its length is its capacity (`own_cap`) and every byte of it was initialised to zero.
     buf: Vec<u8>,
-    /// Bytes written (host) or stated (plugin, clamped to `own_cap`).
     len: usize,
-    /// The furthest byte written or exposed since the last zeroing, never past `own_cap`.
     high_water: usize,
     max_out: usize,
 }
 
 impl OutBuf {
-    /// A fresh block of `cap` bytes, all zero.
     fn zeroed(cap: usize, max_out: usize) -> OutBuf {
         OutBuf {
             buf: vec![0u8; cap],
@@ -86,13 +50,11 @@ impl OutBuf {
         self.buf.len()
     }
 
-    /// `high_water = min(own_cap, max(high_water, min(v, own_cap)))` (round 13).
     fn raise(&mut self, v: usize) {
         let cap = self.cap();
         self.high_water = self.high_water.max(v.min(cap)).min(cap);
     }
 
-    /// Zeroes `[0, min(max(len, high_water), own_cap))` and empties the buffer.
     fn clear(&mut self) {
         let end = self.len.max(self.high_water).min(self.cap());
         if let Some(touched) = self.buf.get_mut(..end) {
@@ -103,21 +65,13 @@ impl OutBuf {
     }
 }
 
-/// A queued OutBuf. Drop zeroes `[0, high_water)` (I11: credentials pass through every kind's buffers — WRITE
-/// args, FETCH headers, SET_HEADER, STATE, STORE values; O(bytes written)) and releases it to the queue of
-/// **its current class** (a buffer that grew is in the larger class's queue, never the class it started in),
-/// from whatever thread drops it. A buffer never exposes bytes past its own capacity (the host reads
-/// `min(out.len, own_cap)`, r4 H2; `own_cap` from host state), so neither stale bytes nor memory past the block
-/// can be parsed. Every HostOut handed to an
-/// entry has ≥ 4 KiB capacity, so a FAIL record always fits (§3.2).
+/// Pooled [`OutBuf`] handle. Drop wipes `[0, high_water)` and returns the block to its current size class.
 #[derive(Default)]
 pub struct HostOut {
     buf: Option<OutBuf>,
-    /// The queues it returns to (`BufQueues::global()` when none: a handle built by `Default` holds no buffer).
     queues: Option<&'static BufQueues>,
 }
 impl HostOut {
-    /// The empty handle, usable in a `const` thread-local.
     pub(crate) const fn empty() -> HostOut {
         HostOut {
             buf: None,
@@ -131,15 +85,12 @@ impl HostOut {
             None => &[],
         }
     }
-    // zeroes [0, high_water), len = 0
     pub fn reset(&mut self) {
         if let Some(held) = &mut self.buf {
             held.clear();
         }
     }
-    /// The block and the bytes written, out of the handle (empty after): a chain's request, lent to busbar-ffi
-    /// until the chain's token retires (`proxy::staged`). Anything exposed past the written bytes is zeroed here,
-    /// so the block holds data only in `[0, len)`, which busbar-ffi zeroes before it hands the block to `give_back`.
+    // Extract the backing block for an async chain, wiping any exposed bytes past `len`.
     pub(crate) fn take_block(&mut self) -> Option<(Vec<u8>, usize)> {
         let mut held = self.buf.take()?;
         let len = held.len.min(held.cap());
@@ -149,49 +100,35 @@ impl HostOut {
         }
         Some((core::mem::take(&mut held.buf), len))
     }
-    /// Appends `bytes` as they are, no record head: a request argument the interface states as plain bytes (a
-    /// store `clock`'s 16-byte dataset, ABI-MIN3-INTERFACE §8.8). Full: nothing changed.
+    /// Append raw bytes without a record header; leaves buffer unchanged on `Full`.
     pub fn put_bytes(&mut self, bytes: &[u8]) -> Result<(), Full> {
         self.room(bytes.len())?;
         self.append(bytes);
         Ok(())
     }
-    /// Round 9: false for the empty handle (`HostOut::default()`: no buffer, Drop does nothing, no queue op).
     pub fn is_held(&self) -> bool {
         self.buf.is_some()
     }
-    /// The buffer's own capacity (host state, `own_cap`); 0 for the empty handle.
     pub fn capacity(&self) -> usize {
         self.buf.as_ref().map_or(0, OutBuf::cap)
     }
-    /// The whole block, `[0, own_cap)`: a host-side view for the zeroing checks (C-ZEROIZE*). Never handed to
-    /// a plugin and never parsed: answers are read through `bytes()`.
+    /// Full backing slice `[0, capacity)` for zeroing verification only (use [`Self::bytes`] for answers).
     pub fn whole(&self) -> &[u8] {
         self.buf
             .as_ref()
             .map_or(&[][..], |held| held.buf.as_slice())
     }
 
-    /// Sets the growth cap (describe's `max_out`, clamped by core) for the next use.
     pub(crate) fn set_max_out(&mut self, max_out: usize) {
         if let Some(held) = &mut self.buf {
             held.max_out = max_out;
         }
     }
 
-    /// Lends the buffer to one entry as busbar-ffi's `OutLease` (which grows it within `max_out`), runs `call`,
-    /// and takes the buffer back with the plugin-stated length clamped to the buffer's own capacity (r4 H2;
-    /// round 13's mark update). The block is lent as it is (`OutLease::clean`): a held block is all zero,
-    /// because it was allocated zeroed and every use was wiped over its mark when it was reset or released, so
-    /// the lease does not zero it a second time. The mark is the length the plugin stated (and what `grow`
-    /// exposed): the host relies on the plugin writing only within it, which the SDK's `Out` always does; what
-    /// the host guarantees and what it relies on are set out on `OutLease::clean`. None: the handle is empty, or the thread's ACTIVE
-    /// stack is full (busbar-ffi `DEPTH`); the handle is then empty and the block freed (it holds only zeros).
-    /// If `call` unwinds, the lease's Drop zeroes the buffer and the handle stays empty.
+    // Lend the clean zeroed block via `OutLease::clean` for one plugin call, clamping the returned length to host cap.
     pub(crate) fn lend<R>(&mut self, call: impl FnOnce(&mut OutLease) -> R) -> Option<R> {
         let mut held = self.buf.take()?;
         if held.len != 0 || held.high_water != 0 {
-            // Host writes not yet reset (a request staged in this buffer): zero them before the plugin sees it.
             held.clear();
         }
         let block = core::mem::take(&mut held.buf);
@@ -210,10 +147,7 @@ impl HostOut {
         self.queues.unwrap_or_else(BufQueues::global)
     }
 
-    /// Up to `n` writable bytes after the written ones (grown like any write, within max_out), counted as
-    /// exposed (the mark covers them) so a handler that writes into them and commits less still has every
-    /// byte it wrote zeroed. Every `n` goes through `room` (max_out first); without room for all of it, the
-    /// window is what is left of min(cap, max_out). None: the handle is empty.
+    // Expose up to `n` writable bytes within `max_out`, advancing `high_water` so uncommitted writes are still wiped.
     pub(crate) fn spare(&mut self, n: usize) -> Option<&mut [u8]> {
         let n = match self.room(n) {
             Ok(()) => n,
@@ -226,7 +160,6 @@ impl HostOut {
         held.raise(end);
         held.buf.get_mut(held.len..end)
     }
-    /// Counts `n` bytes of the last `spare` as written.
     pub(crate) fn commit(&mut self, n: usize) {
         if let Some(held) = self.buf.as_mut() {
             held.len = (held.len + n).min(held.high_water);
@@ -238,11 +171,7 @@ impl RawWrite for HostOut {
     fn written(&self) -> usize {
         self.buf.as_ref().map_or(0, |held| held.len)
     }
-    /// Growth (§10.1): the smallest class that fits `len + need` (or an exact zeroed block above 16 MiB), the
-    /// written bytes copied over, the old block zeroed over what was written and released to its own class.
-    /// Never `reserve`/`realloc` (I11). Over max_out: Full, nothing changed, whatever the block holds (max_out is
-    /// checked first: a block grown to a class larger than max_out gives no room past it). An empty handle has no
-    /// room.
+    // Grow via a fresh zeroed class block (never `reserve`/`realloc`) and wipe/release the old block.
     fn room(&mut self, need: usize) -> Result<(), Full> {
         let queues = self.queues();
         let held = self.buf.as_mut().ok_or(Full)?;
@@ -295,9 +224,6 @@ impl RawWrite for HostOut {
     }
 }
 
-/// Every write goes through records.rs's own sink helpers, in place: a whole record (`put_parts`), or a nested
-/// record opened, filled and back-patched in this buffer (`put_nested_in`, `put_metric_in`), with no scratch
-/// allocation on the §8.8 encoder path. A nested write that runs out of room is truncated, which zeroes it.
 impl Writer for HostOut {
     crate::records::raw_writer_methods!(self => self);
 }
@@ -310,16 +236,10 @@ impl Drop for HostOut {
     }
 }
 
-/// Global byte cap across all shared free queues (`BufQueues`): 1 MiB. Blocks above 1 MiB
-/// (including 16 MiB class-3 blocks) are never retained in the shared queues.
+/// Global byte cap across all shared free queues (1 MiB; 16 MiB blocks are never retained).
 pub const SHARED_RETENTION_CAP: usize = 1 << 20;
 
-/// BufQueues sizing. `inflight` = the number of concurrently live async chains the queues keep allocation-free
-/// (default 1,024; boot sets it ≥ the connector's request concurrency limit).
-/// Each live chain holds at most 4 buffers (§10.1 ChainBufs; round 9: 2 until its first NEED), almost always class 0.
-/// Queue capacities: class 0 (4 KiB) = min(4 × inflight, 128); class 1 (64 KiB) = clamp(inflight / 4, 1, 16);
-/// class 2 (1 MiB) = 1; class 3 (16 MiB) is never retained. Total shared retention across all classes is hard-capped
-/// at [`SHARED_RETENTION_CAP`] (2 MiB), plus per-thread magazines (`LOCAL_CAP`), trimmed when unused and flushed on idle.
+/// Sizing parameters for [`BufQueues`].
 #[derive(Clone, Copy, Debug)]
 pub struct BufQueueCaps {
     pub inflight: u32,
@@ -330,17 +250,8 @@ impl Default for BufQueueCaps {
     }
 }
 
-/// The process-wide buffer queues: one bounded lock-free MPMC queue (`crossbeam_queue::ArrayQueue<OutBuf>`,
-/// AGREED 209: a crate, not ours) per retained size class (4 KiB, 64 KiB, 1 MiB), bounded both per class and
-/// by total retained bytes ([`SHARED_RETENTION_CAP`]). acquire = a block of the class that fits (a miss
-/// allocates, zeroed over the whole capacity, round 23; counted in [`BufQueues::misses`]);
-/// release = zero the prefix, then back to the buffer's current class, or free the buffer when that queue
-/// is full or the byte cap is reached (counted in [`BufQueues::drops`]). 16 MiB blocks and larger are never queued.
-/// Buffers carry no thread affinity, so a chain that starts on worker A and ends on worker B returns its buffers to B.
-/// BUFQ-REST: each thread keeps a magazine of classes 0..=2 in front of the global queues ([`Local`]; at most
-/// [`LOCAL_CAP`] blocks a class, 1,344 KiB a thread), already zeroed by the release, and moves blocks to and from
-/// the shared queues one [`BATCH`] at a time; every [`TRIM_EVERY`] takes and releases a thread frees what it held
-/// unused, and one idle block of the shared queue with it, so the store shrinks after a load goes away.
+/// Process-wide bounded MPMC free queues (4 KiB, 64 KiB, 1 MiB) fronted by per-thread magazines.
+/// All retained blocks are zeroed before release and capped by [`SHARED_RETENTION_CAP`].
 pub struct BufQueues {
     queues: [ArrayQueue<OutBuf>; 3],
     retained_bytes: AtomicUsize,
@@ -351,16 +262,12 @@ pub struct BufQueues {
 
 static GLOBAL: OnceLock<BufQueues> = OnceLock::new();
 
-/// HOT-3 B, busbar-ffi `grow`'s take: a block of exactly the class `size` from the global queues (this thread's
-/// magazine first; a miss allocates it zeroed and is counted), all zero. None for a size that is no class.
 fn grow_take(size: usize) -> Option<Vec<u8>> {
     class_of(size)?;
     let mut buf = BufQueues::global().take(size, 0);
     Some(core::mem::take(&mut buf.buf))
 }
 
-/// HOT-3 B, busbar-ffi `grow`'s give: the block it outgrew, which it wiped whole, back to the global queues (a
-/// block of no class, or one whose queue is full, is freed and counted in `drops`).
 fn grow_give(block: Vec<u8>) {
     BufQueues::global().release(OutBuf {
         buf: block,
@@ -370,21 +277,16 @@ fn grow_give(block: Vec<u8>) {
     });
 }
 
-/// C-CANCEL-OPEN (IF §14 round 8: queues instrumented to record acquire and release): one block leaving or coming
-/// back to the queues, as the process's [`observe_bufs`] observer sees it, on the thread that moved it.
+/// Buffer lifecycle event delivered to the process-wide conformance observer ([`observe_bufs`]).
 #[derive(Clone, Copy, Debug)]
 pub enum BufEvent<'a> {
-    /// A block left the queues for an acquire or a growth (popped, or allocated zeroed on a miss): its address.
     Taken { block: usize },
-    /// A block came back: its address and its whole bytes, after the release zeroed what it exposed and before it
-    /// is pushed to its queue or freed.
     Released { block: usize, bytes: &'a [u8] },
 }
 
 static OBSERVER: OnceLock<for<'a> fn(BufEvent<'a>)> = OnceLock::new();
 
-/// Installs the process's one buffer observer (a conformance probe: production installs none, and every take and
-/// release then costs one load). The first call wins; later ones are ignored.
+/// Install a one-shot process-wide buffer observer (conformance probe only).
 pub fn observe_bufs(observer: for<'a> fn(BufEvent<'a>)) {
     let _ = OBSERVER.set(observer);
 }
@@ -439,7 +341,7 @@ impl BufQueues {
     }
     pub fn global() -> &'static BufQueues {
         GLOBAL.get_or_init(|| {
-            // HOT-3 B: busbar-ffi's `grow` takes and returns its blocks here (installed once, with the queues).
+            // Wire `busbar-ffi`'s `grow` to recycle blocks through this pool (installed once).
             crate::ffi::host::recycle_blocks(crate::ffi::host::BlockRecycler {
                 take: grow_take,
                 give: grow_give,
@@ -586,23 +488,12 @@ impl BufQueues {
     }
 }
 
-/// BUFQ-REST: how many blocks of each class one thread keeps in front of the global queues (its magazine):
-/// 8 x 4 KiB + 1 x 64 KiB + 1 x 1 MiB (only if a >64 KiB payload ran on this thread), flushed when idle.
+// Per-thread magazine capacities (classes 0..=2; class 3 is never retained) and refill/spill batch sizes.
 const LOCAL_CAP: [usize; 4] = [8, 1, 1, 0];
-
-/// How many blocks a thread moves to or from the shared queue of a class at once: half its magazine (at least
-/// one), so a thread that only takes, or only releases, goes to the shared queue once per batch (a run of
-/// back-to-back CAS on lines it then holds, not one transfer of the line per block).
 const BATCH: [usize; 4] = [4, 1, 1, 0];
-
-/// The largest of [`LOCAL_CAP`]: one magazine's storage.
 const MAG: usize = 8;
-
-/// Every this many takes and releases on a thread, its magazines give back what they did not use (the
-/// shrink: [`Local::trim`]).
 const TRIM_EVERY: u32 = 1024;
 
-/// One class's blocks on one thread: a stack of all-zero blocks, and the fewest it held since the last trim.
 struct Mag {
     blocks: [Option<OutBuf>; MAG],
     len: usize,
@@ -624,7 +515,6 @@ impl Mag {
         Some(buf)
     }
 
-    /// Keeps `buf` under `cap` (≤ [`MAG`]); `Some(buf)` back when there is no room.
     fn push(&mut self, buf: OutBuf, cap: usize) -> Option<OutBuf> {
         if self.len >= cap {
             return Some(buf);
@@ -640,16 +530,7 @@ impl Mag {
     }
 }
 
-/// HOT-1 #9, BUFQ-REST: one thread's magazines of the global queues, one per class, so a crossing that starts
-/// and ends on one worker takes and returns its blocks with no CAS on a line every core shares. A magazine that
-/// is empty refills one [`BATCH`] from the shared queue; one that is full spills one [`BATCH`] to it; each holds
-/// at most [`LOCAL_CAP`] blocks. **Shrink:** every [`TRIM_EVERY`] takes and releases on the thread, each class
-/// frees half of the blocks it never used since the last trim (its low-water mark), and, when it had any, frees
-/// one idle block of the shared queue too, so neither the thread's blocks nor the shared queue's outlive a load
-/// that went away. **Wipes:** a magazine holds only blocks that came through [`BufQueues::release`], which zeroed
-/// what they exposed before they got here: a block here is all zero exactly as one in the shared queue is, and
-/// no wipe moves (the zeroing stays at `release`, `HostOut::reset`, `HostOut`'s Drop and busbar-ffi before
-/// `give_back`); a trim frees all-zero blocks. At thread exit every block goes back to the shared queue.
+// Per-thread cache of zeroed blocks avoiding shared-queue CAS on steady-state same-thread calls; trims unused blocks periodically.
 struct Local {
     mags: [Mag; 4],
     ops: u32,
@@ -820,9 +701,7 @@ fn reachable() -> bool {
     SYNC.try_with(|_| ()).is_ok()
 }
 
-/// `sync_bufs` for a sync call with no records argument (transport session methods, plane steps, auth `verify`):
-/// only the thread's answer buffer is lent, in place, and settled, under the same rules (nested, or the thread
-/// exiting: a fresh queued buffer).
+/// Borrow this thread's reusable sync answer buffer (falling back to a fresh pooled buffer if nested/exiting).
 pub fn sync_out<R>(max_out: usize, f: impl FnOnce(&mut HostOut) -> R) -> R {
     if !reachable() {
         return f(&mut BufQueues::global().acquire(max_out));
@@ -836,24 +715,11 @@ pub fn sync_out<R>(max_out: usize, f: impl FnOnce(&mut HostOut) -> R) -> R {
     })
 }
 
-/// Sync calls: each thread keeps two HostOuts in a thread-local for its sync entries (a sync call never
-/// crosses a thread, I5): `args` for a records argument core encodes (hook view, render arg, transport event)
-/// and `out` for the answer. Taken from `BufQueues::global()` once; no queue op per sync call. A thread-local buffer
-/// that grew past class 0 for a large answer is zeroed and released to the store after the call (`settle`), so no
-/// sync buffer keeps a large block; the next call takes a class-0 block from the queues.
-/// **Per-call zeroing (round 6, I11):** when `f` returns (so every `Answer` borrowing `out` is gone, which the
-/// borrow checker enforces), both buffers are `reset()`: zero `[0, min(max(len, high_water), own_cap))` and `len = 0`, where
-/// `high_water` is the furthest byte this call wrote or exposed through `grow` (reset to 0 by `reset`). That is
-/// O(bytes the call touched), never the 4 KiB capacity: a no-op `verify` answer zeroes about 100 bytes, inside
-/// the 22 ns gate. A failed call's discarded bytes were already zeroed plugin-side (§6.4 step 2), so a credential
-/// a sync method wrote never outlives its call in either case. The thread-local holder's destructor zeroes and
-/// releases both on thread exit. Nested sync entries on one thread (C-NESTED) take fresh buffers from the queues
-/// instead (zeroed on Drop as usual).
+/// Borrow this thread's reusable sync `args` and `out` buffers; both are wiped on return/unwind and grown blocks released.
 pub fn sync_bufs<R>(
     max_out: usize,
     f: impl FnOnce(&mut HostOut /* args */, &mut HostOut /* out */) -> R,
 ) -> R {
-    // Nested, or the thread is exiting: fresh buffers, zeroed and released on drop.
     if !reachable() {
         return f(
             &mut BufQueues::global().acquire(max_out),
@@ -873,12 +739,7 @@ pub fn sync_bufs<R>(
     })
 }
 
-/// The buffers one async chain owns, all from `BufQueues::global()`: `req` (the §8.8 request records), `out` (two,
-/// ping-pong) and `results` (NEED_RES). **Round 9: at most 4, lazily.** `acquire` pops `req` and `out[0]` only
-/// (2 queue ops); `out[1]` and `results` stay empty handles until the driver's first NEED calls `on_need`, which
-/// pops both (2 more). A never-NEED chain therefore does 2 pops at start and 2 pushes at drop. Empty handles drop
-/// as no-ops, so every Drop order of §10.5 is unchanged.
-// Default: four empty handles.
+/// Buffers owned by one async chain (`req` and `out[0]` acquired up front; `out[1]` and `results` lazily on first Need).
 #[derive(Default)]
 pub struct ChainBufs {
     pub req: HostOut,
@@ -939,10 +800,7 @@ mod tests {
         SHARED.with(core::cell::Cell::get)
     }
 
-    /// HOT-1 #9: a chain done on its first poll (`req` and `out[0]` taken, the answer written, both dropped)
-    /// takes and returns its blocks on its own thread: after the thread's first chain, no pop and no push on the
-    /// process-wide queues, whose head and tail lines every core shares. Every block it is handed is still all
-    /// zero (the release zeroed what the last chain wrote).
+    /// A first-poll chain reuses its thread-local magazine with zero shared-queue CAS ops and zeroed blocks.
     #[test]
     fn a_chain_done_on_its_first_poll_takes_no_block_from_the_shared_queues() {
         const CHAINS: u64 = 64;
@@ -998,10 +856,7 @@ mod tests {
         });
     }
 
-    /// BUFQ-REST: after one warm-up round, a thread's crossings of classes 0, 1 and 2 take and return every block
-    /// through its own magazines: no pop and no push on the process-wide queues (each one a CAS on a line every
-    /// core shares). Class 3 (16 MiB) is never kept per thread. Run on a fresh thread so its magazines and its
-    /// counters are this test's alone.
+    /// Steady-state crossings of classes 0..=2 stay in thread-local magazines with zero shared-queue CAS ops.
     #[test]
     fn steady_crossings_of_every_class_do_no_cas_on_the_shared_queues() {
         const ROUNDS: u64 = 32;
@@ -1023,8 +878,7 @@ mod tests {
         );
     }
 
-    /// HOT-3 B: busbar-ffi's `grow` takes its block from this thread's magazine and gives the outgrown one back
-    /// to it: a block given back is the next one taken (no allocation), all zero; a size of no class is refused.
+    /// `grow` recycles class-sized blocks through the thread-local magazine, always returning zeroed storage.
     #[test]
     fn a_grow_takes_and_gives_its_blocks_through_the_pool() {
         std::thread::spawn(|| {
@@ -1048,8 +902,7 @@ mod tests {
         .expect("the thread ran");
     }
 
-    /// BUFQ-REST (XRAY-ROUND2 H6): a thread gives back the blocks it holds and never uses. After a burst leaves
-    /// 16 class-0 blocks in front of the queues, a thread that then needs one block at a time keeps at most one.
+    /// After a burst, idle blocks in a thread's magazine decay back to the shared queues.
     #[test]
     fn a_thread_returns_blocks_it_does_not_use() {
         let held = std::thread::spawn(|| {

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The money words core reads from the document (RC3-DESIGN design-M4): a plane block's `rate_card` and `fees`
-//! (lifted off the block before the plane opens; 1.5.5's root `rate_card` and `per_request_fee` for the legacy
-//! plane), and the `groups:` limits Admit holds a key's group and its ancestors to.
+//! Rate cards, per-request/session fees, and group rate/budget/concurrency limit parsing.
 
 use crate::load::{document, DocExt as _, Settled};
 use busbar_plugin_sdk::yaml::prelude::*;
@@ -145,7 +143,7 @@ impl Limit {
         self.unit.as_deref().unwrap_or_else(|| self.metric.word())
     }
 
-    /// A limit from rc1's explicit `LimitView` text (`{"metric", "amount", "per", ...}`, as the admin API states it).
+    /// Parses a limit from admin API JSON (`{"metric", "amount", "per", ...}`).
     pub fn of_view(view: &str) -> Option<Self> {
         let v = document(view).ok()?;
         let mut lim = limit_for(
@@ -247,7 +245,7 @@ impl Settled {
         parse_limit_groups(&self.source.0)
     }
 
-    /// `audit.seal_every`: the notary's stamp cadence in milliseconds, 1 to 1000 (rc1's default, 1).
+    /// `audit.seal_every`: notary stamp cadence in milliseconds (1..=1000, default 1).
     pub fn seal_every(&self) -> u64 {
         self.document()
             .at_u64("audit", "seal_every")
@@ -274,9 +272,7 @@ pub struct Priced {
 }
 
 impl Priced {
-    /// A plane image's [`Priced`] (none for an image that is no plane): rc1's `stated_words` (the `noun.member`
-    /// slot, else the member label and its plural with `s`, else core's `member`/`members`) and its subject noun
-    /// (its first walk kind, else its root term).
+    /// Extracts [`Priced`] rate-card metadata from a plane image's [`Declared`] fields.
     pub fn of(declared: &busbar_host::image::Declared) -> Option<Self> {
         let term = declared.term.clone()?;
         let stated = |s: &str| {

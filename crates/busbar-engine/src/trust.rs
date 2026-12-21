@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The trust book (rc1's `trust::book` and `plane_book`, IF §12.14): what one plane instance's counterparties (the
-//! registrations of a plane the provider catalog does not serve) were seen at and what the operator approved. A
-//! plane states what it saw (SIGHT) and asks whether something may serve (TRUST_SERVES), how a counterparty stands
-//! (TRUST_STATE) or whether a document is signed by the counterparty's root (TRUST_VERIFY); the operator approves
-//! a sighted item (`POST /{term}/{name}/approve`). Core reads every word as opaque text beyond equality. The
-//! operator's approvals live in this process (a reload starts from the configured approvals).
+//! Per-plane counterparty trust book (`SIGHT`, `TRUST_SERVES`, `TRUST_STATE`, `TRUST_VERIFY`) and durable
+//! operator rulings/quarantines (`busbar.trust.v1`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,48 +24,30 @@ use busbar_plugin_sdk::plane::{
 };
 use busbar_plugin_sdk::records::Reply;
 
-/// The most distinct items one counterparty holds sightings for (rc1's `MAX_SUBJECT_ITEMS`).
 const MAX_ITEMS: usize = 4096;
-/// The longest item name, and the longest `named` text of a TRUST_VERIFY answer (rc1's `MAX_NAMED`).
 const MAX_NAMED: usize = 128;
-/// The most signatures one TRUST_VERIFY weighs.
 const MAX_SIGNATURES: usize = 8;
-/// The one JWS algorithm a root verifies.
 const ALGORITHM: &str = "EdDSA";
 
-/// One counterparty's state (rc1's `Subject`).
 #[derive(Clone, Debug, Default)]
 struct Party {
-    /// Bumped by every decision and kept demotion or quarantine: a kept row read before it changed is not replayed
-    /// over it (rc1's `decision_epoch`).
+    // Bumped on every decision/demotion/quarantine so older store reads never replay over newer local state.
     epoch: u64,
-    /// The declaration it was admitted under (its `trust:` approval): a ruling outlives a generation only over the
-    /// same one.
     declared: Approval,
-    /// The catalogue hash sightings are judged against: the declared fingerprint, or the one the operator approved.
     pinned: Option<String>,
-    /// The pin is a declared fingerprint the operator has not approved yet.
     pending: bool,
-    /// The catalogue hash the last sighting reported.
     last_seen: Option<String>,
     quarantined: bool,
-    /// The operator revoked the counterparty: nothing at it is trusted until it is approved again.
     revoked: bool,
-    /// A sighting has matched the pin since it was set.
     confirmed: bool,
-    /// The operator's item rulings: `Some(digest)` approved at it, `None` revoked.
     granted: BTreeMap<String, Option<String>>,
-    /// Each item's last sighting.
     items: BTreeMap<String, String>,
-    /// The items demoted by drift: refused until the operator decides them again.
     demoted: BTreeSet<String>,
-    /// rc1's re-verify `Ledger`: when its catalogue was last sighted and last drifted, and how many drifts were seen.
     last_checked_ms: Option<u64>,
     last_drift_ms: Option<u64>,
     drift_observations: u64,
 }
 
-/// What `declared` approves `item` at.
 fn configured<'a>(declared: &'a Approval, item: &str) -> Option<&'a str> {
     let mut items = declared.items.iter();
     items.find(|(n, _)| n == item).map(|(_, d)| d.as_str())
@@ -83,7 +61,6 @@ impl Party {
         fn unapproved(&self) -> bool { self.pinned.is_none() || self.revoked || self.pending }
     }
 
-    /// The counterparty's state word (rc1's `KeyState`, as `GET /trust` names it).
     fn state(&self) -> &'static str {
         if self.quarantined {
             let drifted = self.last_seen.is_some() && self.last_seen != self.pinned;
@@ -98,7 +75,6 @@ impl Party {
         }
     }
 
-    /// One item's state word.
     fn item_state(&self, item: &str) -> &'static str {
         let approved = self.approval(item);
         let seen = self.items.get(item).map(String::as_str);
@@ -121,7 +97,6 @@ impl Party {
         }
     }
 
-    /// The key row of the counterparty (`item`: `None`) or of one item there, as `GET /trust` lists it.
     fn row(&self, party: &str, item: Option<&str>) -> KeyRow {
         let (state, approved, seen) = match item {
             None => (self.state(), self.pinned.clone(), self.last_seen.clone()),
@@ -152,8 +127,7 @@ impl_one! {
 /// One item of a TRUST_STATE answer: its name, verdict, approved and sighted digests.
 pub type ItemState = (String, u32, Option<[u8; 32]>, Option<[u8; 32]>);
 
-/// One trust key as `GET /trust` lists it (rc1's `TrustKeyRow`): the counterparty, the item (`None` for the
-/// counterparty's own row), its state word, what it is approved at and what it was last sighted at.
+/// One trust key row returned by `GET /trust`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyRow {
     pub counterparty: String,
@@ -163,7 +137,7 @@ pub struct KeyRow {
     pub seen: Option<String>,
 }
 
-/// One counterparty's trust facts (rc1's `CounterpartyFacts`, the `core/trust` `subjects` view).
+/// Counterparty trust facts for the `core/trust` view.
 #[derive(Clone, Debug)]
 pub struct Subject {
     pub row: KeyRow,
@@ -188,39 +162,28 @@ pub enum Ruling {
 /// What the operator reviewed before deciding: the key's `seen` digest, or that it was never sighted (`None`).
 pub type Reviewed<'a> = Option<&'a str>;
 
-/// Why an operator's decision was not made (rc1's `TrustRefused`: its reason word, then its message).
+/// Reasons an operator trust ruling cannot be applied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Undecided {
-    /// No such key.
     Unknown,
-    /// The key names more than one row, or the member more than one sighted item.
     Ambiguous,
-    /// Nothing was ever sighted for the key to be approved at.
     NothingSighted,
-    /// What the operator reviewed is not what the key is at now.
     Stale,
-    /// No store keeps the book's rulings on this node.
     Unavailable,
-    /// The store did not apply the write: nothing was decided.
     Unkept,
 }
 
-/// One plane instance's trust book.
+/// Per-plane trust book holding counterparty sightings, approvals, and quarantines.
 #[derive(Debug, Default)]
 pub struct TrustBook {
-    /// The plane instance label its kept rows are written under.
     label: String,
     parties: Mutex<BTreeMap<String, Party>>,
-    /// Fast-path guard: avoids locking `parties` when the book tracks no counterparties.
+    // Fast-path guard avoiding `parties` lock when no counterparties are tracked.
     has_parties: AtomicBool,
-    /// The node's store, which keeps the rulings and quarantines (none: nothing is decided).
     store: OnceLock<Arc<CoreStore>>,
-    /// What the book's own sightings owe the store (a quarantine kept or cleared, an item's demotion): each key and
-    /// its row (`None`: delete).
     owed: Mutex<Vec<(Vec<u8>, Option<String>)>>,
-    /// Fast-path guard: avoids locking `owed` in `flush()` when no sightings owe writes.
+    // Fast-path guard avoiding `owed` lock in `flush()` when nothing is queued.
     has_owed: AtomicBool,
-    /// The latch of the Verify refusals written to the audit chain.
     unverified: Mutex<Unverified>,
 }
 
@@ -242,13 +205,9 @@ impl TrustBook {
         crate::lock_of(&self.parties)
     }
 
-    /// Re-admits the counterparties a new generation declares, under the book's one lock (rc1's A2T-RELOAD: one book
-    /// for every generation, so a decision made while a generation is built, or by a request still on the one before,
-    /// is never lost). A counterparty declared under the same pin (its root key and fingerprint) keeps everything: its
-    /// rulings, demotions, quarantine and sightings. One whose pin changed starts afresh but for a revocation, which
-    /// only the operator lifts. One no longer declared is gone.
-    /// The generation's kept rows are replayed under the same lock ([`TrustBook::replay`], rc1's admission before
-    /// publication): no request ever reads the re-admitted book without the rows read for it.
+    /// Re-admits a new generation's counterparties and replays kept store rows atomically under one lock.
+    ///
+    /// Unchanged pins retain all rulings/sightings; changed pins reset everything except operator revocations.
     pub fn readmit_kept(
         &self,
         parties: &[(String, Approval)],
@@ -272,7 +231,7 @@ impl TrustBook {
             };
             let party = match held.remove(name) {
                 Some(mut old) if old.pinned_as(approval) => {
-                    // rc1: a configuration approving a demoted item at another digest is the operator deciding it.
+                    // Config approving a demoted item at a new digest counts as an operator decision.
                     let (was, granted) = (&old.declared, &old.granted);
                     old.demoted.retain(|item| {
                         granted.contains_key(item)
@@ -353,7 +312,7 @@ impl TrustBook {
                 .filter(|at| *at != seen && !s.demoted.contains(*item))
                 .map(str::to_owned);
             if let Some(at) = moved {
-                // rc1's kernel demotion: kept as a ruling row the item's next decision replaces.
+                // Persist drift demotion as a ruling row until the next operator decision replaces it.
                 audit("trust_drift", party, item);
                 let fact = Fact {
                     party: party.to_owned(),
@@ -382,7 +341,7 @@ impl TrustBook {
         pub fn due(&self, party: &str, now_ms: u64) -> bool { self.lock().get(party).is_some_and(|s| s.due(now_ms)) }
     }
 
-    /// Every counterparty's trust facts, in name order (rc1's `counterparties`).
+    /// Returns all counterparties' trust facts in name order.
     pub fn subjects(&self) -> Vec<Subject> {
         let parties = self.lock();
         let subject = |(name, s): (&String, &Party)| Subject {
@@ -437,8 +396,7 @@ impl TrustBook {
         }
     }
 
-    /// Core's Verify of a routed destination (rc1's `verify_destination`): DISTRUST_NONE when the operator approved
-    /// routing to `party` at all (its catalogue, or an item there).
+    /// Verifies routing to `party`: `DISTRUST_NONE` when its catalogue or any item is approved.
     pub fn destination(&self, party: &str) -> u32 {
         if !self.has_parties.load(Ordering::Acquire) {
             return DISTRUST_UNKNOWN;
@@ -484,7 +442,7 @@ impl TrustBook {
         (Self::judge(s, None, None), catalog, items)
     }
 
-    /// Every trust key (rc1's `rows`): each counterparty's own row, then its items', in name order.
+    /// Returns all trust key rows (counterparty rows followed by item rows) in name order.
     pub fn rows(&self) -> Vec<KeyRow> {
         let parties = self.lock();
         let mut out = Vec::new();
@@ -518,10 +476,7 @@ impl TrustBook {
         }
     }
 
-    /// The operator's decision about one key (rc1's `rule` then `apply`): approve it at what it was last sighted at,
-    /// or revoke it. `reviewed` must be its current sighting (an approval) or its sighting or approval (a
-    /// revocation), so a key that moved since it was reviewed is never decided unseen. The key's row after.
-    /// rc1's `rule`: the decision about one key, judged against what the operator reviewed, not yet applied.
+    /// Validates an operator ruling against `reviewed` without applying it.
     pub fn plan(
         &self,
         party: &str,
@@ -571,8 +526,7 @@ impl TrustBook {
         })
     }
 
-    /// rc1's `apply`: a decided fact into the book, unless its counterparty's declaration changed since; the key's row
-    /// after.
+    /// Applies a validated [`Fact`] unless the counterparty's declaration changed since planning.
     pub fn apply(&self, fact: &Fact) -> Result<KeyRow, Undecided> {
         let mut parties = self.lock();
         let s = parties.get_mut(&fact.party).ok_or(Undecided::Unknown)?;
@@ -601,10 +555,7 @@ impl TrustBook {
         Ok(s.row(&fact.party, fact.item.as_deref()))
     }
 
-    /// The operator's decision kept durably, then applied (rc1's `CoreTrustBook::decide`): ruled against what was
-    /// reviewed, written to the store as rc1's `RulingRow` (an approval of the counterparty clearing its kept
-    /// quarantine in the same commit), applied only once the store applied it. No store, or a write the store did not
-    /// apply, decides nothing.
+    /// Persists an operator trust ruling to the store (clearing any quarantine on approval), then applies it locally.
     pub async fn decide(
         &self,
         (party, item): (&str, Option<&str>),
@@ -645,7 +596,7 @@ impl TrustBook {
         }
     }
 
-    /// The one item sighted at `party` (rc1's `member_approve` key lookup): its name.
+    /// Returns the sole sighted item at `party`, or `Undecided::Ambiguous` / `Undecided::NothingSighted`.
     pub fn sighted_item(&self, party: &str) -> Result<String, Undecided> {
         let parties = self.lock();
         let s = parties.get(party).ok_or(Undecided::Unknown)?;
@@ -657,8 +608,7 @@ impl TrustBook {
         Ok(item.clone())
     }
 
-    /// TRUST_VERIFY (rc1's `signed::verify`): `signatures` (a JSON array of `{protected, signature}`; empty = none)
-    /// over `payload`, under `party`'s root. The SIGNED_* verdict and the name a refusal names.
+    /// Verifies `signatures` (JWS array) over `payload` under `party`'s Ed25519 root key (`TRUST_VERIFY`).
     pub fn verify(&self, party: &str, payload: &[u8], signatures: &[u8]) -> (u32, String) {
         let root = self.lock().get(party).and_then(|s| s.declared.root.clone());
         let Some(key) = root.as_deref().and_then(root_key) else {
@@ -685,9 +635,8 @@ impl TrustBook {
     }
 }
 
-/// An Ed25519 SubjectPublicKeyInfo in standard base64, as a key; `None` for anything else.
+// Decodes a base64 Ed25519 SPKI (RFC 8410 header + 32-byte point).
 fn root_key(spki: &str) -> Option<busbar_crypto::ed25519::VerifyingKey> {
-    // rc1's `signed::root_key`: the RFC 8410 head, then 32 key bytes that are a point on the curve.
     let der = codec::base64_decode(spki.trim().as_bytes())?;
     let tail = der.as_slice().strip_prefix(&ED25519_SPKI_HEAD[..])?;
     let raw: [u8; 32] = tail.try_into().ok()?;
@@ -700,9 +649,7 @@ const ED25519_SPKI_HEAD: [u8; 12] = [
     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
 ];
 
-/// rc1's rule for a sighting fetch (W_SIGHT, `port_egress`): it is the operator's own act, so a caller's request stating
-/// it reaches no member (`Err`: refused not trusted); an operator's reaches only the one member its W_UPSTREAM pins
-/// (`pinned`), else it is refused. `Ok(Some)`: the member a sighting walks; `Ok(None)`: no sighting.
+// Sighting fetches are operator-only and must target a single pinned upstream; caller requests fail closed.
 pub(crate) fn sighting(
     operator: bool,
     sight: bool,
@@ -715,13 +662,11 @@ pub(crate) fn sighting(
     }
 }
 
-/// The text of `value`'s member `name`.
 fn member<'v>(value: &'v json::Value, name: &str) -> Option<&'v str> {
     value.get(name).and_then(|v| v.as_str())
 }
 
-/// rc1's `signed::verify`: the signatures document (a JSON array of `{protected, signature}`) over `payload` under
-/// `root`, each header JSON naming `EdDSA` and no `crit`.
+// Verifies JWS `{protected, signature}` array over `payload` under `root` (`alg: EdDSA`, no `crit`).
 fn verified(
     root: &busbar_crypto::ed25519::VerifyingKey,
     payload: &[u8],
@@ -862,10 +807,7 @@ impl Asked {
         Ok(())
     }
 
-    /// Applies the held sightings to `book`, then answers the held asks: the P_TRUST piece (TRUST_ANS* in intent
-    /// order), when any was asked.
-    /// A sighting is recorded only for `member`, the configured upstream the answer was read from (rc1's
-    /// `port_upstream`): one naming another party, or stated with no member in hand, is not recorded.
+    // Applies sightings (restricted to the actual fetched `member` upstream) and encodes `P_TRUST` answers in order.
     pub(crate) fn answer(
         &mut self,
         book: &TrustBook,
@@ -940,19 +882,13 @@ impl Asked {
     }
 }
 
-/// The host-private scope and schema the book's rulings and quarantines are kept under (rc1's `DemotionRecord`).
 const SCOPE: &str = "trust";
 const SCHEMA: &str = "busbar.trust.v1";
-/// rc1's `DEMOTION_SEP`: between a quarantine row's instance and counterparty.
 const SEP: char = '\u{1f}';
-/// How long one Verify refusal latch holds back its repeats (rc1's `UNVERIFIED_WINDOW_SECS`).
 const UNVERIFIED_SECS: u64 = 60;
-/// The most latches held; past it a refusal is not written (counted nowhere, as rc1's full gate).
 const LATCHES_MAX: usize = 4096;
 
-/// One decision about a key, ruled and not yet applied (rc1's `RulingRow`'s facts): the counterparty, the item, what
-/// it is approved at (`None`: revoked), whether it is the kernel's demotion of that approval, and the declaration it
-/// was ruled under.
+/// Planned or persisted trust ruling for a counterparty or item (`approved == None` means revoked).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fact {
     pub party: String,
@@ -962,7 +898,7 @@ pub struct Fact {
     pub declared: Approval,
 }
 
-/// Who decided (rc1's `DecidedBy`).
+/// Origin of a trust ruling (operator or kernel drift demotion).
 #[derive(Clone, Copy, Debug)]
 pub enum Decider<'a> {
     Principal(&'a str),
@@ -976,25 +912,22 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 impl_one! {
-    /// `text` as a JSON string.
     fn string(text: &str) -> String { json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned()) }
     fn opt(text: Option<&str>) -> String { text.map_or_else(|| "null".to_owned(), string) }
 }
 
-/// rc1's kept ruling key: `R` ‖ framed(instance, counterparty[, item]).
+// `R` ‖ framed(instance, counterparty[, item]).
 pub(crate) fn ruling_key(instance: &str, party: &str, item: Option<&str>) -> Vec<u8> {
     let words = [Some(instance), Some(party), item].into_iter().flatten();
     let parts: Vec<&[u8]> = words.map(str::as_bytes).collect();
     crate::store::framed(b'R', &parts).unwrap_or_default()
 }
 
-/// rc1's kept quarantine key: `D` ‖ instance US counterparty.
+// `D` ‖ instance ‖ US ‖ counterparty.
 pub(crate) fn quarantine_key(instance: &str, party: &str) -> Vec<u8> {
     format!("D{instance}{SEP}{party}").into_bytes()
 }
 
-/// The declaration a ruling is made under (rc1's `DeclaredPin`, from `approval_entry`), as JSON: the root, or a
-/// catalogue fingerprint alone, or `null`.
 fn declared_json(approval: &Approval) -> String {
     match (&approval.root, &approval.fingerprint) {
         (Some(key), fingerprint) => format!(
@@ -1011,7 +944,6 @@ fn declared_json(approval: &Approval) -> String {
     }
 }
 
-/// rc1's `RulingRow` JSON of `fact`, decided by `decider` at `at` (UNIX seconds).
 pub(crate) fn ruling_json(
     instance: &str,
     fact: &Fact,
@@ -1039,7 +971,6 @@ pub(crate) fn ruling_json(
     row
 }
 
-/// rc1's `DemotionRow` JSON of a kept quarantine (its historical `server` member: instance US counterparty).
 pub(crate) fn quarantine_json(instance: &str, party: &str, at: u64) -> String {
     format!(
         r#"{{"server":{},"reason":"quarantined","recorded_at":{at}}}"#,
@@ -1047,9 +978,7 @@ pub(crate) fn quarantine_json(instance: &str, party: &str, at: u64) -> String {
     )
 }
 
-/// The latch of the Verify refusals written to the audit chain (rc1's `unverified_into`): the first refusal of a
-/// (plane, destination, why) in its window is one row; the others are held back and counted, carried by the next row
-/// (`;suppressed=<n>`).
+// Coalesces repeated Verify refusals per `(plane, destination, why)` within `UNVERIFIED_SECS` (`;suppressed=<n>`).
 #[derive(Debug, Default)]
 pub(crate) struct Unverified {
     latches: BTreeMap<String, (u64, u64)>,
@@ -1110,9 +1039,7 @@ impl TrustBook {
             .collect()
     }
 
-    /// Replays the kept rows `rows` (each its key and JSON) read since `read_at` (rc1's `admit_read_since` and
-    /// `replay_decision`): this instance's quarantines, and its rulings made under the declaration the counterparty is
-    /// admitted with, never over a decision made after the rows were read.
+    /// Replays store rows read at `read_at` without overwriting counterparties decided since that epoch.
     pub fn replay(&self, rows: &[(Vec<u8>, Vec<u8>)], read_at: &BTreeMap<String, u64>) {
         Self::replay_into(&self.label, &mut self.lock(), rows, read_at);
     }
@@ -1187,15 +1114,11 @@ impl TrustBook {
         }
     }
 
-    /// The latched Verify refusals whose window has passed (every one, at the drain) with repeats held back: one row
-    /// resource each, carrying its count (rc1's once-a-minute sweep and its last pass).
     pub(crate) fn sweep(&self, drain: bool) -> Vec<String> {
         crate::lock_of(&self.unverified).owed(crate::authn::now_s(), drain)
     }
 }
 
-/// Whether the kept row `value` is the one its `key` names (rc1's snapshot: a ruling or a quarantine, its key made of
-/// its own names).
 fn identified(key: &[u8], value: &[u8]) -> bool {
     let Ok(row) = json::parse_value(value) else {
         return false;
@@ -1210,8 +1133,7 @@ fn identified(key: &[u8], value: &[u8]) -> bool {
     named.as_deref() == Some(key)
 }
 
-/// Every row the store keeps for the trust books (rc1's `DemotionRecord::snapshot`): each key and its JSON. A row that
-/// is not its key's refuses the read: nothing is served on trust it cannot read.
+/// Reads all stored trust rows; fails closed if any row does not match its key.
 pub async fn kept_rows(store: &CoreStore) -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
     let scope = Scope::host_private(SCOPE).map_err(|e| format!("{e:?}"))?;
     let mut rows = Vec::new();
@@ -1236,8 +1158,7 @@ pub async fn kept_rows(store: &CoreStore) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Str
 }
 
 impl TrustBook {
-    /// Writes what the book's own sightings owe the store (rc1 keeps a sighting's quarantine and demotion before
-    /// answering it); a write the store did not apply is owed again, and said.
+    /// Flushes queued sighting quarantines and demotions to the store, re-queuing on write failure.
     pub async fn flush(&self) {
         if !self.has_owed.load(Ordering::Acquire) {
             return;

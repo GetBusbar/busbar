@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The contract's method table as data, and the check of one crossing against it.
-//!
-//! One row per method of every kind: its table slot, how it is called, the bytes of its head, how many
-//! texts and how many blobs it carries. Every call is built by the sdk's packer (`call::kinds`); this module
-//! lets the crossing recorder hold every real call to its row, so a call that is not the method's (a
-//! session where none belongs, the wrong slot) is named at the crossing (kind, method, which part, what was
-//! sent, what the table says) and not found later as a plugin's fault on a call it could not read.
+//! Contract method-table metadata and crossing shape validation for the crossing recorder.
 
 use busbar_plugin_sdk::types::KindCode;
 
@@ -18,26 +12,21 @@ use busbar_plugin_sdk::{
 use KindCode::{Auth, Export, Hook, Plane, Secret, Store, Transport};
 use Role::{Ends, OnSession};
 
-/// How a method is called: the sdk's own (`call::Role`).
 pub use busbar_plugin_sdk::call::Role;
 
-/// One row of the method table.
+/// Expected wire shape for one kind method table slot.
 #[derive(Clone, Copy, Debug)]
 pub struct Method {
     pub kind: KindCode,
     pub slot: u8,
     pub name: &'static str,
     pub role: Role,
-    /// The bytes of the method's head.
     pub head: usize,
     pub texts: usize,
-    /// The fewest and the most blobs the method carries (equal for every method but `emit`, whose
-    /// blobs are one per byte-carrying piece in the call).
     pub blobs: (usize, usize),
 }
 
-/// The 36 methods, in the contract's order: every row is the sdk's (`<kind>::METHODS`, `<kind>::shapes()`, built
-/// from the method signatures `pack` writes by), nothing restated here.
+/// Returns all 36 contract methods derived from the SDK method tables.
 pub fn table() -> &'static [Method] {
     static TABLE: std::sync::OnceLock<Vec<Method>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
@@ -67,24 +56,21 @@ pub fn table() -> &'static [Method] {
     })
 }
 
-/// The row of `kind`'s table slot `slot`.
+/// Looks up the method table row for `(kind, slot)`.
 pub fn method(kind: KindCode, slot: u8) -> Option<&'static Method> {
     table()
         .iter()
         .find(|method| method.kind == kind && method.slot == slot)
 }
 
-/// The session bit of a token.
 const SESSION: u64 = 1 << 63;
 
-/// Why a crossing is not the call its row states.
+/// Mismatch between an observed crossing and its method table row.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Drift {
     pub kind: KindCode,
     pub slot: u8,
-    /// The method's name, or `unknown` for a slot with no row.
     pub name: &'static str,
-    /// Which part differs and how.
     pub what: String,
 }
 
@@ -101,8 +87,7 @@ impl core::fmt::Display for Drift {
     }
 }
 
-/// Hold one crossing to its row: the slot exists, the session is present exactly when the role has
-/// one, the head is the stated bytes, the texts and blobs are the stated counts.
+/// Validates a crossing's slot, session bit, head length, text count, and blob count against the method table.
 pub fn check(kind: KindCode, slot: u8, seen: &Seen<'_>) -> Result<(), Drift> {
     let drift = |name: &'static str, what: String| Drift {
         kind,
@@ -168,7 +153,6 @@ mod tests {
     use crate::call::{kinds, Call};
     use busbar_plugin_sdk::types::{Bytes, Slice};
 
-    /// A live session's token (bit 63 set).
     const SESSION: u64 = 1 << 63;
 
     #[test]
@@ -197,8 +181,6 @@ mod tests {
         );
     }
 
-    /// The sdk's `piece` passes its row; a call that is not the row's is named by the part that differs
-    /// (the drifted calls are built by hand here on purpose: no face can build one any more).
     #[test]
     fn a_call_that_matches_its_row_passes_and_each_drift_is_named() {
         let body = Bytes::new(b"body");

@@ -1,59 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The ONE durable-write choke point. Every durable file publish in busbar goes through here:
-//! `temp → write → flush → fsync(file) → rename → fsync(parent)`, with RAII tmp cleanup on EVERY
-//! error path. It is also the home of directory durability — the parent fsync that makes a
-//! created, renamed or removed entry survive a power loss. The log's own segment files and
-//! quarantine copies keep a copy of the same rule in `busbar-kernel-wal`'s backend, which takes no
-//! edge onto this crate. There is no other durable-write path: the `A-persistence`
-//! row of the `structure-lint` gate (`xtask/src/gates/structure_lint/choke_points.rs`) refuses a
-//! hand-rolled `fs::rename(` publish, a hand-rolled `sync_all`/`sync_data`, or an
-//! `fs::create_dir_all(` anywhere outside the files that row ledgers, so a call site that tries to
-//! re-hand-roll the dance fails CI instead of merging — the atomic-write bug class is made
-//! structurally unrepresentable rather than "fixed at N sites".
-//!
-//! The primitive's contract makes it impossible to call it and skip a step: a caller supplies bytes
-//! and gets back "durable or `Err`". The sequence is a straight line inside one private function,
-//! each fallible step gated by `?`, and the temp cleanup is a `Drop` guard (not a `return` an author
-//! must remember), so:
-//!   * a failed write NEVER leaves a stale temp (the "cleaned only on rename failure" class),
-//!   * a RELATIVE path's parent-dir fsync is NEVER skipped (an empty parent resolves to `"."`
-//!     unconditionally),
-//!   * every temp is created `O_EXCL` after pre-removing a stale one of its own name, so a link
-//!     planted at the predictable temp name is never written through, and the 0600-at-open mode
-//!     survives via `DurableOpts` with no bespoke code at the call-site.
+//! Durable atomic file publish (`temp -> write -> flush -> fsync(file) -> rename -> fsync(parent)`)
+//! and directory durability choke point, enforced by `structure-lint` (`A-persistence`).
+//! Temps are created `O_EXCL` after unlinking stale names and cleaned up by an RAII guard on error.
 
 use std::io;
 use std::path::Path;
 
-// The config documents' durable replacement runs at startup and config conversion only, never per
-// request: it lives in `off_path::durable_documents` (LINT-BOUNDARY.md L5d-2).
 pub(crate) use crate::off_path::durable_documents as documents;
 
 pub use documents::{
     inspect_document, recover_document, replace_document, DocumentInspection, DocumentReplace,
 };
 
-/// Options a FEW call-sites need beyond the default. `Default` = the overlay/state posture (the
-/// common case): OS/umask-default mode.
+/// Options for [`write_with`].
 #[derive(Clone, Copy, Default)]
 pub struct DurableOpts {
-    /// Unix file mode for the temp (and therefore the published) file. `None` = OS/umask default.
-    /// The signing key sets `Some(0o600)` so the plaintext key is never briefly world-readable
-    /// (mode set AT OPEN, never via a later `chmod` TOCTOU window). Only ever READ under
-    /// `#[cfg(unix)]` below, but call sites (main.rs, config/overlay.rs) construct this struct
-    /// unconditionally on every platform, so the field itself can't be `#[cfg(unix)]`-gated away.
-    ///
-    /// **ON WINDOWS THIS FIELD IS A NO-OP, and that is a security property that does not carry.**
-    /// There are no mode bits, so the `#[cfg(unix)]` block below never runs and the published file
-    /// gets whatever ACL it inherits from its parent directory. The caller that matters is
-    /// `config/overlay.rs`, whose overlay can hold operator credential material verbatim (a
-    /// `scheme://user:pass@host/db` in `store.settings.url`); on unix that file is 0600, on
-    /// Windows its confidentiality is exactly the confidentiality of the directory holding
-    /// `config.yaml` and nothing here narrows it. An operator deploying on Windows who needs the
-    /// unix guarantee must set the ACL on that directory themselves. Stated here rather than left
-    /// implicit because "we write it 0600" reads as a cross-platform claim and is not one.
+    /// Unix file mode set at open (no `chmod` TOCTOU window). `None` uses OS/umask default.
+    /// No-op on Windows: confidentiality there inherits the parent directory ACL.
     pub mode: Option<u32>,
 }
 
@@ -79,8 +44,7 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
     crate::durable::hooks::parent_fsync(dir)?;
     #[cfg(unix)]
     {
-        // Internal: `dir` holds an entry this process just created, renamed or removed; it is the
-        // caller's own path, never request, plugin or archive input.
+        // Caller-owned parent directory, never untrusted input.
         busbar_contract::confined_path::TrustedPath::internal(dir)
             .open_dir()?
             .sync_all()
@@ -105,28 +69,22 @@ pub fn remove(path: &Path) -> io::Result<()> {
     sync_holding_dir(path)
 }
 
-/// Create `path` and each missing ancestor, outermost first, syncing each new directory's holder.
-/// A path that already exists as anything other than a directory is refused (`AlreadyExists`, as
-/// `std::fs::create_dir_all` answers), never reported as the directory the caller asked for.
+/// Create `path` and missing ancestors, syncing each new directory's parent.
 pub fn create_dir_all(path: &Path) -> io::Result<()> {
     if path.as_os_str().is_empty() {
         return Ok(());
     }
-    // One look at the path: `is_dir` then `exists` were two, and a racer creating the
-    // directory between them read as "exists and is not a directory".
+    // Single stat avoids a TOCTOU race between `is_dir` and `exists`.
     match std::fs::metadata(path) {
         Ok(found) if found.is_dir() => return Ok(()),
         Ok(_) => return Err(crate::cold::durable::not_a_directory(path)),
         Err(_) => {}
     }
-    // Only a missing ancestor is created; an existing one that is not a directory is left to
-    // `create_dir`, whose own error (`NotADirectory`) names the real failure.
     if let Some(parent) = path.parent().filter(|parent| !parent.exists()) {
         create_dir_all(parent)?;
     }
     match std::fs::create_dir(path) {
         Ok(()) => sync_holding_dir(path),
-        // A racing creator made it first; only its directory counts as created.
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             Err(crate::cold::durable::not_a_directory(path))
@@ -148,7 +106,6 @@ pub fn write_with(path: &Path, bytes: &[u8], opts: DurableOpts) -> io::Result<()
             "durable::write: path has no file name",
         )
     })?;
-    // `.<name>.<pid>-<seq>.tmp`, written straight into the one name buffer.
     let mut tmp_name = std::ffi::OsString::with_capacity(file_name.len() + 32);
     tmp_name.push(".");
     tmp_name.push(file_name);
@@ -186,10 +143,7 @@ pub fn write_with(path: &Path, bytes: &[u8], opts: DurableOpts) -> io::Result<()
     {
         let mut open_opts = std::fs::OpenOptions::new();
         open_opts.write(true);
-        // Never adopt a pre-existing temp: pre-remove a stale one of our own name (a leftover from a
-        // crashed run must not wedge a retry; unlinking a planted link removes the link, never its
-        // target), then create exclusively (`O_CREAT | O_EXCL`), so the write never lands through a
-        // link or hard link planted at the predictable temp name.
+        // Unlink any stale temp or planted symlink before `O_CREAT | O_EXCL` so we never follow a link.
         let _ = std::fs::remove_file(&tmp);
         open_opts.create_new(true);
         #[cfg(unix)]

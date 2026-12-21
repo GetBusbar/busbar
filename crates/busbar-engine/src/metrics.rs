@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The process's metric registry (rc1's `snapshot`): counters, gauges and distributions recorded by name and
-//! labels from any thread ([`count`], [`Registry::total`], [`Registry::set`], [`Registry::observe`]), read as
-//! families in rc1's order (counters, gauges, distributions, each by name, then labels). A hit allocates nothing; a series is made on its first
-//! recording. Help texts are the catalogue's (`metrics/catalogue.tsv`: name, type, labels, help), in the fallback
-//! plane's words. A label whose key is empty (a slot the plane states no word for) is left out.
+//! Process metric registry: counters, gauges, and rolling DDSketch distributions.
+//!
+//! Series are allocated on first recording; help text comes from `metrics/catalogue.tsv`. Labels with empty keys
+//! are omitted.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher as _, Hash as _, Hasher as _, RandomState};
@@ -17,21 +16,16 @@ use busbar_plugin_sdk::export::{FAMILY_COUNTER, FAMILY_GAUGE, FAMILY_SUMMARY, SA
 use busbar_plugin_sdk::export::{SAMPLE_QUANTILE, SAMPLE_SUM, SAMPLE_VALUE};
 use sketches_ddsketch::{Config, DDSketch};
 
-/// Every host family: `name`, `type`, its label keys (`{set}` and `{member}` the plane's words) and its help.
 pub(crate) const CATALOGUE: &str = include_str!("metrics/catalogue.tsv");
-/// The quantiles a distribution states.
 const QUANTILES: [f64; 7] = [0.0, 0.5, 0.9, 0.95, 0.99, 0.999, 1.0];
-/// The spans a distribution's retention is kept in.
 const SPANS: u32 = 3;
-/// `telemetry.retention_seconds`' default.
 const RETENTION_SECS: u64 = 300;
-/// How long a gauge nothing sets is still served.
 const GAUGE_IDLE_SECS: u64 = 24 * 60 * 60;
 
-/// A series' labels, in emission order.
+/// Ordered `(key, value)` label slice.
 pub type Labels<'l> = &'l [(&'l str, &'l str)];
 
-/// One family of a scrape: `kind` is the SDK's FAMILY_* (0: untyped).
+/// Metric family snapshot (`kind` is an SDK `FAMILY_*` constant; `0` is untyped).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Family {
     pub name: String,
@@ -40,7 +34,7 @@ pub struct Family {
     pub samples: Vec<Sample>,
 }
 
-/// One sample: `role` is the SDK's SAMPLE_*, `bound` its quantile (NaN for any other role).
+/// Metric sample (`role` is an SDK `SAMPLE_*` constant; `bound` is the quantile or `NaN`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sample {
     pub role: u32,
@@ -49,7 +43,6 @@ pub struct Sample {
     pub labels: Vec<(String, String)>,
 }
 
-/// A distribution: its spans' sketches (newest first, each with its start), and the count and sum of every sample.
 #[derive(Default)]
 struct Rolling {
     spans: Vec<(Instant, DDSketch)>,
@@ -81,12 +74,11 @@ impl Rolling {
         }
     }
 
-    /// The samples of the window ending `now`, in one sketch.
     fn window(&self, now: Instant, width: Duration) -> DDSketch {
         let mut all = sketch();
         for (start, span) in &self.spans {
             if now.saturating_duration_since(*start) < width * SPANS {
-                // Every sketch has the same parameters, the one thing a merge refuses.
+                // Merge only fails on mismatched DDSketch configs; all spans share `sketch()`.
                 let _ = all.merge(span);
             }
         }
@@ -98,14 +90,12 @@ struct Series {
     kind: u32,
     name: &'static str,
     labels: Vec<(String, String)>,
-    /// A counter's count, or a gauge's f64 bits.
+    // Counter value, or f64 bits for gauges.
     value: AtomicU64,
-    /// When a gauge was last set, in seconds since the registry began.
     set_at: AtomicU64,
     rolling: Mutex<Rolling>,
 }
 
-/// A label set as recorded: the pairs whose key is stated.
 fn stated<'l>(labels: Labels<'l>) -> impl Iterator<Item = (&'l str, &'l str)> {
     labels.iter().copied().filter(|(key, _)| !key.is_empty())
 }
@@ -157,15 +147,13 @@ impl SeriesHandle {
     }
 }
 
-/// Every series, by the hash of its kind, name and labels.
 type Table = HashMap<u64, Vec<Arc<Series>>>;
 
-/// A metric registry; the process has one ([`registry`]).
+/// Thread-safe metric registry (process singleton via [`registry`]).
 pub struct Registry {
     hasher: RandomState,
     table: RwLock<Table>,
     began: Instant,
-    /// A distribution's span, in milliseconds.
     width_ms: AtomicU64,
     off: AtomicBool,
 }
@@ -222,7 +210,7 @@ impl Registry {
         pub fn default_families(&self) -> Vec<Family> { self.families((crate::frozen_customer_text::METRIC_LABEL_GROUP, crate::frozen_customer_text::METRIC_LABEL_MEMBER)) }
     }
 
-    /// Every family, in rc1's order, its help in the words `(set, member)`. A gauge idle for a day is dropped.
+    /// Snapshots all active families ordered by `(kind, name, labels)`, pruning gauges idle past 24h.
     pub fn families(&self, words: (&str, &str)) -> Vec<Family> {
         let (now, width) = (Instant::now(), self.width());
         let idle = now.saturating_duration_since(self.began).as_secs();
@@ -257,23 +245,22 @@ impl Registry {
     }
 }
 
-// The catalogue's help for `name` in the plane's words (empty for a family it does not list).
 impl_one! {
     fn help(name: &str, (set, member): (&str, &str)) -> String { CATALOGUE.lines().map(|r| r.splitn(4, '\t')).find_map(|mut r| (r.next() == Some(name)).then(|| r.nth(2)).flatten()).map_or_else(String::new, |h| h.replace("{set}", set).replace("{member}", member)) }
 }
 
-/// The process's registry.
+/// Returns the process-wide metric registry.
 pub fn registry() -> &'static Registry {
     static PROCESS: LazyLock<Registry> = LazyLock::new(|| {
         let registry = Registry::default();
-        // 1.5.5 served this series from boot.
+        // Pre-register so scrapes always expose this counter from boot.
         registry.count("busbar_billing_truncated_total", &[], 0);
         registry
     });
     &PROCESS
 }
 
-/// Adds `by` to the counter `name`.
+/// Increments counter `name` by `by`.
 pub fn count(name: &'static str, labels: Labels<'_>, by: u64) {
     registry().count(name, labels, by);
 }

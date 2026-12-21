@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The one NEED driver (RC3-DESIGN §1.1 `needs.rs`): what core does when a plugin chain parks on a NEED (dial,
-//! TLS, read, write, fetch, secret, record, directory). The SDK's `Driver` runs the step loop and decodes every
-//! NEED; this is only the host's answer to each. The request path raises none: the plane's `request`, `upstream`,
-//! `piece` and `end` are sync calls, and core dials the upstream itself through `judged_dial`. A CHECK gets
-//! [`Host`] (every NEED DENIED); an `open` chain and an outbound auth binding's chains get [`Bound`] ([`Opening`]):
-//! its one credential (SECRET), its RECORDs and its FETCHes, over the shared client transport session; every other
-//! NEED is DENIED.
+//! Host NEED handlers (`Host` for deny-all CHECK, `Bound`/`Opening` for live instances) and SSRF-guarded dialing.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -190,9 +184,7 @@ fn refused_name(host: &str, reach: Reach) -> Option<&'static str> {
     }
 }
 
-/// The addresses `host:port` may be dialled at under `reach`, as rc1's guard judges them: the name before
-/// resolution ([`refused_name`]), then every resolved address ([`refused_address`]), one refused refusing the
-/// destination.
+// Validates hostname before DNS resolution and rejects the destination if any resolved IP is disallowed under `reach`.
 async fn judged(host: &str, port: u16, reach: Reach) -> Result<Vec<SocketAddr>, String> {
     let refused = |why: &str| Err(format!("egress to {host} is refused: {why}"));
     if let Some(why) = refused_name(host, reach) {
@@ -241,8 +233,7 @@ pub(crate) async fn judged_dial(host: &str, port: u16, reach: Reach) -> Result<T
     Err(why)
 }
 
-/// 96-chaos H1: a blackholed peer is noticed within about a minute, not Linux's ~15 retransmit minutes: keepalive
-/// probes after 30 s idle, every 10 s, 3 unanswered ending it, and (Linux) `TCP_USER_TIMEOUT` 30 s on unacked writes.
+// Detect blackholed peers within ~60s (keepalive 30s idle / 10s interval x3, plus Linux TCP_USER_TIMEOUT 30s).
 fn keepalive(tcp: &TcpStream) {
     let (sock, s) = (socket2::SockRef::from(tcp), Duration::from_secs);
     let probes = socket2::TcpKeepalive::new().with_time(s(30));
@@ -251,47 +242,27 @@ fn keepalive(tcp: &TcpStream) {
     let _ = sock.set_tcp_user_timeout(Some(s(30)));
 }
 
-/// The SECRET handle of a bound instance's one credential (its config's `{"$secret": 1}`).
+/// Default SECRET handle for a bound instance's primary credential (`{"$secret": 1}`).
 pub const CREDENTIAL: u32 = 1;
-/// The default body cap for a FETCH answer when `max_body == 0` (1 MiB).
 const FETCH_BODY_MAX: u64 = 1 << 20;
-/// Hard ceiling for an explicit `max_body` (128 MiB, matching `plugins.fetch` tarball cap).
 const FETCH_BODY_CAP: u64 = 128 << 20;
-/// A FETCH's own deadline, within the chain's.
 const FETCH_DEADLINE: Duration = Duration::from_secs(30);
 
-/// The NEED answers of one instance's chains (its `open`, and an outbound binding's `auth.<provider>-outbound` mints):
-/// its one credential (SECRET [`CREDENTIAL`], to that instance only; wiped when the binding drops), its RECORDs, and
-/// the FETCHes it makes over the shared client transport session: `https` only, the name and every address judged
-/// by the guard every dial asks, a private address only as rc1 admits it (a private-reach class to an endpoint its
-/// CHECK froze;
-/// [`crate::egress`]), verified against the outbound store's trust for the host, within the chain's deadline.
-/// Everything else is DENIED.
+/// Per-instance NEED handler answering scoped `SECRET`, `RECORD`, `DIRECTORY`, `FETCH`, and connection NEEDs.
 pub struct Bound {
     transport: Arc<Transport>,
     outbound: Arc<Outbound>,
-    /// The instance name it answers; any other caller is DENIED.
     name: Box<str>,
     secrets: Vec<SecureVec>,
-    /// The endpoints its CHECK froze: a private-reach FETCH or OPEN reaches only these.
     frozen: Box<[Endpoint]>,
-    /// Core's plugin records its RECORD NEEDs reach (`None`: no store is open; DENIED).
     records: Option<Arc<dyn Records>>,
-    /// Core's IAM provisioning directory for DIRECTORY NEEDs (`None`: DENIED).
     directory: Option<Arc<dyn Directory>>,
-    /// The operator's transport acceptance for this binding (empty: verified TLS only).
     accept: Accept,
-    /// Shared active-connection table and idle reuse cache for OPEN / STARTTLS / WRITE / READ / CLOSE.
     conns: Arc<conn::ConnCache>,
-    /// Operator trust-anchor handles (`{"$trust": n}`) bound for this instance.
     trust_handles: Arc<HashMap<u32, Trust>>,
-    /// Operator client-certificate handles (`{"$cert": n}`) bound for this instance.
     cert_handles: Arc<HashMap<u32, SecureVec>>,
-    /// Operator-approved Unix socket paths bound for this instance.
     unix_paths: Arc<[Box<str>]>,
-    /// Operator-configured `private_reach` consent list for this instance.
     private_reach: Arc<[String]>,
-    /// Where a refused private-address dial (`egress.dial_refused`) is audited.
     dial_audit: Arc<std::sync::OnceLock<DialAudit>>,
     dial_audited: Audited,
 }
@@ -322,7 +293,7 @@ impl Bound {
     }
 }
 
-/// Core's IAM Provisioning Directory (IF §12.29) behind DIRECTORY NEEDs; implemented by `busbar-engine::directory`.
+/// Host IAM provisioning directory backend for `DIRECTORY` NEEDs.
 pub trait Directory: Send + Sync {
     fn apply<'a, 'b>(
         &'a self,
@@ -334,7 +305,7 @@ pub trait Directory: Send + Sync {
 
 type NeedRes = Result<(), NeedErr>;
 
-/// Core's hook child-dispatch handler (`op::CHILD`, DESIGN-REFINE §23); implemented by `busbar-engine::hooks`.
+/// Hook child-dispatch handler for `op::CHILD` NEEDs.
 pub trait ChildDispatch: Send + Sync {
     fn dispatch<'a>(&'a self, cx: &'a Caller<'_>, payload: &'a [u8]) -> Answer<'a, (u16, Vec<u8>)>;
 }
@@ -387,8 +358,7 @@ impl Needs for WithChild {
 pub type Answer<'a, T> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, NeedErr>> + Send + 'a>>;
 
-/// Core's plugin records (IF §12.5) as a chain's RECORD NEEDs reach them: the records of the plugin stamped `plugin`,
-/// instance `name`, its own scope (rc1's plugin records over the store; the engine supplies them).
+/// Scoped key-value store interface backing plugin `RECORD` NEEDs.
 pub trait Records: Send + Sync {
     /// The live record at `key`; `sealed` reads a sealed one (a plain read of a sealed record, or the reverse, is
     /// INVALID).
@@ -629,23 +599,18 @@ pub struct Fetch<'f> {
     pub max_body: u64,
     /// Stop at the answer's head.
     pub status_only: bool,
-    /// How far the destination may reach (rc1's class it is judged under).
     pub reach: Reach,
-    /// Whether plaintext `http://` is accepted for this fetch (under `insecure_transport: { accept: plaintext }`).
     pub plaintext: bool,
 }
 
-/// A FETCH's answer: its status, its fields (names lowercase) and its body, wiped on drop.
+/// Decoded FETCH response (headers lowercased; body wiped on drop).
 pub struct Fetched {
     pub status: u16,
     pub fields: Vec<(String, SecureVec)>,
     pub body: SecureVec,
 }
 
-/// One FETCH over the shared client transport session: `https` only; the destination judged by name and every
-/// address (a private one only where its reach admits it), reached directly or through the operator's
-// `HTTPS_PROXY` (its `NO_PROXY` exemptions), TLS end to end with the destination under the outbound store's
-/// trust for its host.
+/// Executes an SSRF-guarded HTTPS (or explicitly permitted plaintext) request via `transport` and optional `HTTPS_PROXY`.
 pub async fn fetch(
     transport: &Transport,
     outbound: &Outbound,
@@ -775,8 +740,6 @@ impl Bound {
             .transpose()?;
         let plaintext = self.accept.0 & Accept::PLAINTEXT != 0;
         let (_, host, _, _, _) = parse_fetch_url(n.url, plaintext).ok_or(NeedErr::Denied)?;
-        // rc1's admission: the class the plugin states, a private-reach one to a frozen endpoint only;
-        // `outbound.block_private_addresses: false` admits private/loopback destinations for plugin egress.
         let reach = effective_reach(
             admitted_with_consent(
                 &self.frozen,
@@ -951,7 +914,6 @@ impl Needs for Bound {
                 None
             }
             RecordNeed::List(prefix, limit) => {
-                // rc1's `max_list`.
                 let hits = records.list(plugin, name, prefix, limit.min(1_000)).await?;
                 for (key, value) in &hits {
                     res.pair0(key, value)?;
@@ -980,15 +942,9 @@ impl Needs for Bound {
     }
 }
 
-/// When each instance last had a refused private-reach check audited (rc1's per-instance window).
 type Audited = Arc<std::sync::Mutex<Vec<(Box<str>, Instant)>>>;
 
-/// What an `open` chain's NEEDs are answered with (rc1 answers them as any chain's): the client transport its
-/// FETCHes ride, the outbound store's trust, core's plugin records, and the instance's one credential when it holds
-/// one. Boot opens them before any auth instance or plane and hands them to each open ([`Image::open`]); an apply
-/// or reload hands on the same ones.
-///
-/// [`Image::open`]: crate::Image::open
+/// Shared NEED environment passed into plugin `open` chains and cloned into per-instance [`Bound`] handlers.
 #[derive(Clone)]
 pub struct Opening {
     transport: Arc<Transport>,
@@ -999,24 +955,17 @@ pub struct Opening {
     pub(crate) secrets: Vec<SecureVec>,
     pub(crate) trust_handles: HashMap<u32, Trust>,
     pub(crate) private_reach: Vec<String>,
-    /// Where a refused private-reach check (BUSBAR-3164) is audited, once the node holds a ledger, and when each
-    /// instance last was (rc1's per-instance window).
     audit: Arc<std::sync::OnceLock<ReachAudit>>,
     audited: Audited,
-    /// Where a refused private-address dial (`egress.dial_refused`) is audited.
     dial_audit: Arc<std::sync::OnceLock<DialAudit>>,
     dial_audited: Audited,
 }
 
-/// The audit of a refused private-reach check: (instance, module), both as configured.
 pub type ReachAudit = Box<dyn Fn(&str, &str) + Send + Sync>;
 
-/// The audit of a refused egress dial (`egress.dial_refused`): (host, reason).
 pub type DialAudit = Box<dyn Fn(&str, &str) + Send + Sync>;
 
-/// How often one instance's private-reach refusal reaches the audit (rc1's `AUDIT_WINDOW`).
 const AUDIT_WINDOW: Duration = Duration::from_secs(60);
-/// The most instances the audit window remembers; past it the oldest are forgotten (rc1's `AUDIT_REMEMBERED`).
 const AUDIT_REMEMBERED: usize = 4096;
 
 impl Opening {
@@ -1065,7 +1014,7 @@ impl Opening {
         self
     }
 
-    /// rc1's point 7: the refusal of `instance` (module `module`) audited, the first in [`AUDIT_WINDOW`] only.
+    // Rate-limits private-reach refusal audit records to once per AUDIT_WINDOW per instance.
     pub(crate) fn reach_refused(&self, instance: &str, module: &str) {
         if let Some(audit) = self.audit.get() {
             if audit_due(&self.audited, instance) {

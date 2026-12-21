@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The host's half of the transport kind's records (see [`super`]): the `offer` answer, the describe items, the
-//! one-record `emit`/`event` arguments core writes, and the whole answer grammar of a session call (`decode`).
+//! Host-side transport describe decoders, `offer` decoder, event encoders, and session answer codec.
 
 use std::collections::VecDeque;
 
@@ -52,12 +51,8 @@ pub fn decode_listener_slots<'a>(
     Ok(slots.into())
 }
 
-/// 1.6 growth (E01, DESIGN-REFINE R9): decode and judge the D_SCHEME, D_UPGRADE_WORD, D_MESSAGES,
-/// D_OWNED_HEAD and D_IDLE items. Refused (DescribeInvalid at the caller): a port of 0, a scheme outside
-/// `[a-z][a-z0-9+.-]{0,31}` or stated twice, unknown SCH_* flags, more than 8 schemes, more than 4 upgrade
-/// words, a word stated twice or not a 1..=64-byte HTTP token, more than one D_MESSAGES or one with a body, more than 16
-/// owned fields, a field stated twice or not lowercase `[a-z0-9-]{1,128}`, more than one D_IDLE or one with
-/// a body.
+/// Decodes and validates transport describe items (`D_SCHEME`, `D_UPGRADE_WORD`, `D_MESSAGES`,
+/// `D_OWNED_HEAD`, `D_IDLE`, `D_FLUSH`, `D_PACED`).
 pub fn decode_declares<'a>(
     items: impl IntoIterator<Item = (u16, &'a [u8])>,
 ) -> Result<TransportDeclares, RecErr> {
@@ -158,14 +153,7 @@ pub fn encode_keying(
     w.put_pod_tail(tag::EVENT_KEYING, &KeyingRec { path, profile }, material)
 }
 
-/// Round 9: the `offer` answer (ALPN*, each 1..=255 bytes, at most 8). Round 22: then, for ROLE_CLIENT only,
-/// PAIR* (at most 8, names lowercase token characters, values without CR/LF) as `defaults`; anything else,
-/// or PAIR for ROLE_SERVER, BadRecords.
-///
-/// W1-A11: every grammar breach (role, tag, order, count, length, charset) is `RecErr::Size`, never
-/// `RecErr::Unknown`, because §8.7 makes any other tag BadRecords, not UnknownTag. Text that is not UTF-8 is
-/// `RecErr::Utf8`, and a framing error is returned as the reader gave it. A METRIC record (allowed in any OK
-/// answer, §3) is passed over; `decode_metrics` reads it.
+/// Decodes an `offer` answer (`ALPN*` up to `OFFER_MAX`, followed by `PAIR*` defaults for `ROLE_CLIENT` only).
 pub fn decode_offer(a: &Answer<'_>, role: u32) -> Result<Offer, RecErr> {
     offer_from(a.records(), role)
 }
@@ -175,7 +163,6 @@ pub struct Offer {
     pub defaults: Box<[(Box<str>, Box<str>)]>,
 }
 
-/// `decode_offer` over the answer's records (the seam the tests drive, since only W1-H1 builds an `Answer`).
 fn offer_from(recs: Records<'_>, role: u32) -> Result<Offer, RecErr> {
     if role != ROLE_SERVER && role != ROLE_CLIENT {
         return Err(RecErr::Size);
@@ -218,7 +205,7 @@ fn is_default_name(name: &str) -> bool {
         })
 }
 
-/// 1.6 growth (E01, DESIGN-REFINE R9): one URL scheme a transport declared (D_SCHEME).
+/// URL scheme declared via `D_SCHEME`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeclaredScheme {
     pub scheme: Box<str>,
@@ -227,21 +214,15 @@ pub struct DeclaredScheme {
     pub datagram: bool,
 }
 
-/// 1.6 growth: what one transport image declares about its wire, decoded and judged once at open
-/// (`codec::transport::decode_declares`): its schemes, upgrade words, whether it frames messages, the head
-/// fields it owns on upgrade, and whether it takes the idle notice. Core builds its scheme and carrier tables
-/// from these, never from literals.
+/// Transport wire capabilities decoded once at open from describe records.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TransportDeclares {
     pub schemes: Box<[DeclaredScheme]>,
     pub upgrade_words: Box<[Box<str>]>,
     pub messages: bool,
     pub owned_head: Box<[Box<str>]>,
-    /// The image stated D_IDLE: core may send it `emit(0, E_IDLE)`.
     pub idle: bool,
-    /// The image stated D_FLUSH: core may send it `emit(stream, E_FLUSH)`; to any other it makes no flush call.
     pub flush: bool,
-    /// The image stated D_PACED: core may send it E_PACED beside E_BODY; to any other the body goes without it.
     pub paced: bool,
 }
 
@@ -319,8 +300,7 @@ pub enum TransportOut<'o> {
         secured: bool,
         bytes: &'o [u8],
     },
-    /// SECURE: run DTLS on `path` and accept only a far end whose certificate digest under `alg` (FP_*) is
-    /// `peer_fingerprint` (§8.7); the connector enforces it before EV_KEYING.
+    /// DTLS handshake request pinning `peer_fingerprint` under `alg` (`FP_*`).
     Secure {
         path: u32,
         role: u32,
@@ -328,23 +308,17 @@ pub enum TransportOut<'o> {
         peer_fingerprint: &'o [u8],
     },
     Rendezvous(&'o str),
-    /// PATH_TARGET (D-MEDIA-GENERIC-PATH): one far address (`ip:port`) the session wants to reach; the connector
-    /// judges it with the egress guard before a path id exists or any byte is sent (EV_PATH NEW or DENIED).
+    /// Candidate peer `ip:port` checked against egress policy before creating a path.
     PathTarget(&'o str),
-    /// PATH_PROVEN (D-MEDIA-GENERIC-PATH): the session's own reachability proof passed on `path`; the connector
-    /// accepts it only when it has itself heard a datagram from that path's address on the session's port since
-    /// the path was made (EV_PATH VERIFIED), else PATH_REJECTED.
+    /// Reachability proof on `path` accepted only after core received a datagram from that address.
     PathProven {
         path: u32,
     },
-    /// PATH_BIND (from = None) / PATH_REBIND (from = Some(old)).
     PathBind {
         path: u32,
         from: Option<u32>,
     },
-    /// TAKEN (interface move row 18): the bytes of the `ingest` input the session consumed (0 for a
-    /// `timer`). The adapter judged that the answer states it exactly once and within the input; what
-    /// the session left is the connector's to keep or to close on.
+    /// Input bytes consumed by `ingest` (`0` for `timer`).
     Taken(u32),
 }
 
@@ -386,7 +360,7 @@ pub fn sealed_lengths(head: &[u8], f: impl FnOnce(&[u32])) -> Result<(), RecErr>
 #[derive(Clone, Copy)]
 pub enum Call<'a> {
     Begin,
-    /// `input` = the bytes handed in: the most the answer's TAKEN may state (row 18).
+    /// `input`: maximum byte count the answer's `TAKEN` record may report.
     Ingest {
         input: u32,
     },
@@ -419,8 +393,7 @@ impl Call<'_> {
         matches!(self, Call::Emit { piece, stream: 0, .. } if piece & E_HEAD != 0)
     }
 
-    /// UPGRADE answers only `emit(E_HEAD)` whose head is H_STATUS(101) (§8.7 UPGRADE, round 13); whether the
-    /// stream is a ROUTE_UPGRADE stream is core's to know (§12.27).
+    /// `UPGRADE` is valid only in response to `emit(E_HEAD)` carrying `H_STATUS(101)`.
     fn upgrades(self) -> bool {
         match self {
             Call::Emit { piece, head, .. } => {
@@ -673,10 +646,9 @@ fn walk<'o>(
     let mut seen = false;
     let mut upgraded = false;
     let mut after_upgrade = false;
-    // `begin` stated its SESSION; a STREAM_BUSY must be the answer's only record.
+    // `begin` stated `SESSION`; `STREAM_BUSY` must be alone; `ingest`/`timer` require one `TAKEN`.
     let mut stated = false;
     let mut alone = false;
-    // Row 18: the one TAKEN of an `ingest` or `timer` answer, read in this same walk (no other pass).
     let mut taken = false;
     for rec in recs {
         let rec = rec?;
@@ -684,7 +656,6 @@ fn walk<'o>(
             crate::host_side::answer::decode_metric(rec.body)?;
             continue;
         }
-        // SDK rc.2: the generic ledger rides any answer; `decode_ledger` reads it (`adapters::record_answer`).
         if matches!(rec.tag, generic::LEDGER | generic::LEDGER_UNREAD) {
             continue;
         }
@@ -879,8 +850,7 @@ fn walk<'o>(
                     from: Some(p.from),
                 }
             }
-            // Row 18: the bytes of the input the session consumed; exactly one, in an `ingest` or
-            // `timer` answer only, never more than the input.
+            // Bytes of input consumed; required once on `ingest`/`timer` and bounded by `input`.
             tag::TAKEN => {
                 let n = rec.pod::<U32Rec>()?;
                 reserved(n._r)?;

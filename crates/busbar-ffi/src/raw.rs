@@ -1,82 +1,65 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The C-layout values both sides of the boundary share (UNSAFE-MIN §2.2, §2.3; IF §2, §5, §6.2).
-//!
-//! `unsafe` here: the three non-empty view reads, the `Out` write view, the `RawLent` read, the view
-//! argument read, the `ChainBytes` read and `Send`/`Sync` for `Shared` (the one impl pair the views and the
-//! `Plugin` header derive theirs from).
+//! Shared C-layout FFI value types (`Bytes`, `Str`, `Slice`, `RawOut`, `Host`, `ChainBytes`, `HeldBytes`).
 
 use core::cell::Cell;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
 
 mechanism! {
-/// Borrowed bytes. Valid for `'a` only. `{ptr, 0}` with any `ptr` (null, dangling or misaligned) is the
-/// empty value, from either side and from C: `get` tests `len == 0` first and never reads `ptr` then.
-/// Fields are private: a Rust producer builds one only from a `&'a [u8]`.
+/// Borrowed byte slice (`{ptr, 0}` with any `ptr` is valid empty; `get` checks `len == 0` first).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Bytes<'a> { ptr: Shared<u8>, len: usize, _l: PhantomData<&'a [u8]> }
 
-/// Borrowed UTF-8. The producer guarantees UTF-8 (every Rust producer builds it from `&str`); `get` does
-/// not re-validate, and core re-validates every `Str` it turns into a core string.
+/// Borrowed UTF-8 string view (producer guarantees UTF-8; core re-validates on conversion).
 #[repr(transparent)]
 #[derive(Clone, Copy)]
 pub struct Str<'a>(Bytes<'a>);
 
-/// Borrowed array of `T: View`, under the same empty rule.
+/// Borrowed slice of `T: View` under the same empty-slice rule as [`Bytes`].
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Slice<'a, T: View> { ptr: Shared<T>, len: usize, _l: PhantomData<&'a [T]> }
 
-/// A name/value pair (headers, query params, claims).
+/// Name/value pair (headers, query parameters, claims).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Pair<'a> { pub name: Str<'a>, pub value: Bytes<'a> }
 
-/// The answer block (core 2.0). It is the caller's: any storage of at least `RawOut::MIN` bytes, not
-/// pre-filled; `grow` (on demand, through the host) rewrites `ptr`/`cap` through the `&mut RawOut` it is
-/// handed. The callee writes only `[len, cap)` and states what it wrote in `len`; the caller reads only
-/// `[0, len)`. No `Default`, no `Clone`, private fields.
+/// Caller-owned answer buffer (`cap >= RawOut::MIN`); callee writes `[len, cap)` and updates `len`.
 #[repr(C)]
 pub struct RawOut { ptr: *mut u8, len: usize, cap: usize }
 
-/// The one return value of every raw entry.
+/// Status code returned by every ABI entry.
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Status(pub u32);
 
-/// Shim-minted handle for a chain or a session: bit 63 = session, bits 32..=62 = slot generation (never 0),
-/// bits 0..=31 = slot index (IF §2).
+/// Generation-tagged handle: bit 63 = session flag, bits 32..=62 = generation (non-zero), bits 0..=31 = index.
 pub type Token = u64;
-/// Bit 63 of a session token.
 pub const TOKEN_SESSION: u64 = 1 << 63;
 
-/// The seven kinds.
 #[repr(u32)]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum KindCode { Store = 1, Secret = 2, Auth = 3, Hook = 4, Export = 5, Plane = 6, Transport = 7 }
 
-/// The host's context word, branded with the entry lifetime `'e` (`uintptr_t` in C). The host never
-/// dereferences it; it is data the host gave itself in `Host`.
+/// Opaque host context word branded with entry lifetime `'e`.
 #[repr(transparent)]
 #[derive(Clone, Copy)]
 pub struct Ctx<'e> { word: usize, _e: PhantomData<&'e EntryScope<'e>> }
 
-/// Host-lent bytes in the thread's crypto arena, valid until the outermost entry returns: branded with
-/// `'e`, so they cannot leave the `Host::scoped` call that received them.
+/// Host-lent slice in the thread's crypto arena, branded to `'e` so it cannot escape `Host::scoped`.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RawLent<'e> { ptr: *const u8, len: usize, _e: PhantomData<&'e [u8]> }
 
-/// The answer of `random` and `crypto`: a `crypto_status` and the output; on every non-OK status `out`
-/// is EMPTY.
+/// Return value for `random` and `crypto`; `out` is empty on non-OK status.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct CryptoRet<'e> { pub status: u32, pub _r: u32, pub out: RawLent<'e> }
 
-/// One crypto operation (IF §5).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct CryptoReq<'a> {
@@ -84,50 +67,32 @@ pub struct CryptoReq<'a> {
     pub key: Bytes<'a>, pub data: Bytes<'a>, pub aux: Bytes<'a>, pub aad: Bytes<'a>,
 }
 
-/// A deployment id by value (16 bytes, align 1; `bb_deployment_id` in C).
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct DeploymentId(pub [u8; 16]);
 
-/// The host table's nine entries (IF §5; core 2.0: the ninth is `service`), as safe higher-ranked fn pointers; every one is nullable in
-/// C, and a `None` reads as the entry's panic fallback.
+/// Host callback table (nullable function pointers; `None` falls back to default/error behavior).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct HostFns {
-    /// UTC nanoseconds since the Unix epoch.
     pub now: Option<for<'e> extern "C" fn(Ctx<'e>) -> u64>,
-    /// Monotonic nanoseconds, the WAKE_AT clock.
     pub mono: Option<for<'e> extern "C" fn(Ctx<'e>) -> u64>,
-    /// `len` random bytes in the thread's crypto arena.
     pub random: Option<for<'e> extern "C" fn(Ctx<'e>, usize) -> CryptoRet<'e>>,
-    /// One crypto operation, output in the thread's crypto arena.
     pub crypto: Option<for<'e, 'a> extern "C" fn(Ctx<'e>, &CryptoReq<'a>) -> CryptoRet<'e>>,
-    /// One log line: level, a declared error number (0 = none), the text.
     pub log: Option<for<'e, 'a> extern "C" fn(Ctx<'e>, u32, u32, Str<'a>)>,
-    /// The most verbose level enabled (0 = off).
     pub log_level: Option<for<'e> extern "C" fn(Ctx<'e>) -> u32>,
-    /// Grow this thread's ACTIVE out buffer by `need`; writes `ptr`/`cap` through the `&mut RawOut`.
     pub grow: Option<for<'e, 'o> extern "C" fn(Ctx<'e>, &'o mut RawOut, usize) -> bool>,
-    /// The 16-byte install identity, all zero until known.
     pub deployment: Option<for<'e> extern "C" fn(Ctx<'e>) -> DeploymentId>,
-    /// A kind's own host service (core 2.0): `id` is allotted by that kind's contract (kind code in the
-    /// high 32 bits, the kind's service number in the low 32), so a kind gains a service without a new
-    /// table entry. The answer is records in the caller-owned `out`; an unknown id is FAULT.
+    /// Kind-specific host service: `id = (kind_code << 32) | service_num`; unknown IDs return FAULT.
     pub service: Option<for<'e, 'a, 'o> extern "C" fn(Ctx<'e>, u64, &'a crate::vt::Call<'a>, &'o mut RawOut) -> Status>,
 }
 
-/// The host table (`bb_host`). One process-wide static; plugins get `&'static Host`. It begins with its own
-/// size in bytes and its number of entries (core 2.0): entries are only ever appended, and an image reads
-/// the prefix it was built for (an image newer than its host is never loaded). It holds only numbers and
-/// safe fn pointers, so it is `Sync` without an `unsafe impl`.
+/// Prefix-versioned host callback table passed to plugins as `&'static Host`.
 #[repr(C)]
 pub struct Host { size: u32, count: u32, ctx: usize, fns: HostFns }
 }
 
-/// A read-only, non-owning pointer inside a lifetime-branded view (`Bytes<'a>`, `Slice<'a, T>`, the
-/// `Plugin` header's two image pointers). The one place the pointer-carrying views get `Send`/`Sync`, so
-/// `Bytes`, `Str`, `Slice`, `Pair` and `Plugin` derive them structurally. `repr(transparent)`: the layout
-/// is that of `*const T`.
+/// Read-only, non-owning pointer providing structural `Send`/`Sync` for ABI views and headers.
 #[repr(transparent)]
 pub struct Shared<T>(*const T);
 
@@ -147,35 +112,26 @@ impl<T> Shared<T> {
     }
 }
 
-// SAFETY: a `Shared<T>` is only ever a pointer to memory that is immutable for the view's lifetime and is
-// only read through a shared `&[T]`, so it is semantically `&'a T`, which is `Send` and `Sync` exactly
-// when `T: Sync`.
+// SAFETY: `Shared<T>` targets memory immutable for its view's lifetime and read only through `&[T]`.
 unsafe impl<T: Sync> Send for Shared<T> {}
-// SAFETY: as above; sharing the pointer shares only reads of `T`.
+// SAFETY: same as `Send`; sharing exposes only shared reads of `T`.
 unsafe impl<T: Sync> Sync for Shared<T> {}
 
-/// The brand behind `Ctx<'e>` and `RawLent<'e>`. It has no constructor: the only `'e` that exists is
-/// the fresh one `Host::scoped` hands its closure.
+/// Invariant lifetime brand minted solely by `Host::scoped`.
 pub struct EntryScope<'e>(PhantomData<*mut &'e ()>);
 
-/// Seals `View`: busbar-ffi implements them for its own types only.
 pub(crate) mod seal {
     pub trait Sealed {}
 }
 
-/// Byte offset of `RawOut::ptr` (a private field), for busbar-plugin-sdk's C-HEADER static asserts (IF §7.8).
+// Private field offsets for C header static assertions.
 pub const RAW_OUT_PTR_AT: usize = core::mem::offset_of!(RawOut, ptr);
-/// Byte offset of `RawOut::len`.
 pub const RAW_OUT_LEN_AT: usize = core::mem::offset_of!(RawOut, len);
-/// Byte offset of `RawOut::cap`.
 pub const RAW_OUT_CAP_AT: usize = core::mem::offset_of!(RawOut, cap);
-/// Byte offset of `Host::ctx` (a private field), for busbar-plugin-sdk's C-HEADER static asserts (IF §7.8).
 pub const HOST_CTX_AT: usize = core::mem::offset_of!(Host, ctx);
-/// Byte offset of `Host::fns` (a private field); each `bb_host` entry sits at this plus its `HostFns` offset.
 pub const HOST_FNS_AT: usize = core::mem::offset_of!(Host, fns);
 
-/// Types allowed inside an input view: `Copy`, C layout, only pointer, length and `View` fields.
-/// Sealed: busbar-ffi implements it for the view types it defines (here and in `vt`).
+/// Sealed marker trait for C-layout types permitted inside [`Slice`].
 pub trait View: Copy + seal::Sealed {}
 
 impl seal::Sealed for Bytes<'_> {}
@@ -204,19 +160,16 @@ impl<'a> Bytes<'a> {
             _l: PhantomData,
         }
     }
-    /// The slice. `len == 0` returns `&[]` and never reads `ptr`.
+    /// Returns the borrowed slice (`len == 0` returns `&[]` without touching `ptr`).
     pub fn get(self) -> &'a [u8] {
         if self.len == 0 {
             return &[];
         }
-        // SAFETY: a non-empty `Bytes<'a>` is built only by `new` from a `&'a [u8]` (or by the trusted
-        // foreign caller under the same contract), so `ptr` is valid for `len` bytes for `'a`. SR5c: the
-        // one other builder is `HeldBytes::get`, whose `'a` is its own borrow of a value the host retains
-        // (an OK HOLD of exactly that address and length) until the value drops and RELEASEs it.
+        // SAFETY: non-empty `Bytes<'a>` originates from `&'a [u8]`, a valid ABI caller, or a live
+        // `HeldBytes` borrow retained by the host until drop.
         unsafe { core::slice::from_raw_parts(self.ptr.get(), self.len) }
     }
-    /// A pair list as one blob of a call: the borrowed array itself (its length is `32 * n`). The read
-    /// side is `Args::pairs`, which reads it only when the call marks it (`Call::pairs_at`).
+    /// Reinterprets a `Pair` slice as a call blob (mark with `Call::pairs_at` before passing).
     pub const fn of_pairs(pairs: &'a [Pair<'a>]) -> Bytes<'a> {
         Bytes {
             ptr: Shared::new(pairs.as_ptr().cast()),
@@ -224,11 +177,8 @@ impl<'a> Bytes<'a> {
             _l: PhantomData,
         }
     }
-    /// This blob as the pair array it was built from. None: not a whole number of pairs, or misaligned.
-    ///
     /// # Safety
-    /// The blob is empty or was built by `of_pairs` from a `&'a [Pair<'a>]` (or by the trusted foreign
-    /// caller under the same contract: an aligned array of pairs valid for `'a`, every name UTF-8).
+    /// Must be empty or originate from `of_pairs` (or an aligned, valid `&'a [Pair<'a>]` with UTF-8 names).
     pub(crate) unsafe fn as_pairs(self) -> Option<Slice<'a, Pair<'a>>> {
         let each = size_of::<Pair<'static>>();
         if self.len == 0 {
@@ -249,11 +199,9 @@ impl<'a> Bytes<'a> {
             _l: PhantomData,
         })
     }
-    /// The address, never dereferenced: `Call::pairs_at` compares it with a pair list's.
     pub(crate) fn addr(self) -> usize {
         self.ptr.get().addr()
     }
-    /// The address and length, for the loader's image bounds check (never dereferenced).
     #[cfg(feature = "host")]
     pub fn span(self) -> (usize, usize) {
         (self.ptr.get().addr(), self.len)
@@ -271,14 +219,11 @@ impl<'a> Str<'a> {
     pub const fn new(s: &'a str) -> Self {
         Str(Bytes::new(s.as_bytes()))
     }
-    /// The text. `len == 0` returns `""` without reading `ptr`.
     pub fn get(self) -> &'a str {
         let bytes = self.0.get();
-        // SAFETY: a `Str` is built only by `new` from a `&'a str` (or by the trusted foreign caller, which
-        // guarantees UTF-8, IF §2), so the bytes are UTF-8.
+        // SAFETY: `Str` is constructed only from `&'a str` or a contract-conforming UTF-8 caller.
         unsafe { core::str::from_utf8_unchecked(bytes) }
     }
-    /// The bytes, for a reader that checks UTF-8 itself (the loader's names view).
     pub const fn bytes(self) -> Bytes<'a> {
         self.0
     }
@@ -303,14 +248,11 @@ impl<'a, T: View> Slice<'a, T> {
             _l: PhantomData,
         }
     }
-    /// `len == 0` returns `&[]` without reading `ptr`.
     pub fn get(self) -> &'a [T] {
         if self.len == 0 {
             return &[];
         }
-        // SAFETY: a non-empty `Slice<'a, T>` is built only by `new` from a `&'a [T]` (or by the trusted
-        // foreign caller), so `ptr` is aligned and valid for `len` values of `T` for `'a`; `T: View` is
-        // `Copy` with no invalid bit patterns a producer could have written.
+        // SAFETY: non-empty `Slice<'a, T>` points to `len` aligned, valid `T: View` values for `'a`.
         unsafe { core::slice::from_raw_parts(self.ptr.get(), self.len) }
     }
     pub const fn len(self) -> usize {
@@ -322,15 +264,10 @@ impl<'a, T: View> Slice<'a, T> {
 }
 
 impl Status {
-    /// Answer records are in Out.
     pub const OK: Status = Status(0);
-    /// A domain verdict: one FAIL record (REFUSED) is in Out.
     pub const REFUSED: Status = Status(1);
-    /// The backend failed: one FAIL record (FAILED) is in Out.
     pub const FAILED: Status = Status(2);
-    /// A step: NEED records and exactly one TOKEN record are in Out.
     pub const NEED: Status = Status(3);
-    /// A panic was caught or the contract was broken. Any value above 4 is FAULT too.
     pub const FAULT: Status = Status(4);
 }
 
@@ -356,7 +293,6 @@ impl KindCode {
             _ => None,
         }
     }
-    /// The manifest word.
     pub const fn word(self) -> &'static str {
         match self {
             KindCode::Store => "store",
@@ -371,11 +307,8 @@ impl KindCode {
 }
 
 impl RawOut {
-    /// The smallest answer block a caller may hand: the largest fixed answer (a failure with its error
-    /// number and two facts). Anything larger is reached through `grow`.
+    /// Minimum caller answer buffer size (fits a fixed failure record); larger outputs use `grow`.
     pub const MIN: usize = 80;
-    /// A channel over caller storage `buf` (any content: it is not read), nothing written yet. The
-    /// channel must not outlive `buf`, which the caller leaves untouched while an entry holds the channel.
     pub fn over(buf: &mut [u8]) -> RawOut {
         RawOut {
             ptr: buf.as_mut_ptr(),
@@ -383,7 +316,6 @@ impl RawOut {
             cap: buf.len(),
         }
     }
-    /// Host side: point the channel at a new buffer, keeping `len` (the grow path).
     #[cfg(feature = "host")]
     pub(crate) fn repoint(&mut self, buf: &mut [u8]) {
         self.ptr = buf.as_mut_ptr();
@@ -398,42 +330,35 @@ impl RawOut {
     pub fn cap(&self) -> usize {
         self.cap
     }
-    /// Host side: the address the ACTIVE stack matches `grow` against (identity, never dereferenced).
     #[cfg(feature = "host")]
     pub(crate) fn identity(&self) -> usize {
         core::ptr::from_ref(self).addr()
     }
 }
 
-/// The plugin side's one write view over the host buffer (IF §3.2 `Out`'s sink). It never exposes the
-/// `&mut RawOut`; growth goes through `Host::grow`, after which `ptr`/`cap` are re-read.
+/// Plugin-side write handle over a host [`RawOut`] buffer; grows via `HostFns::grow`.
 pub struct Out<'call> {
     raw: &'call mut RawOut,
     host: &'static Host,
 }
 
 impl<'call> Out<'call> {
-    /// Minted by the shims only.
     pub(crate) fn new(raw: &'call mut RawOut, host: &'static Host) -> Self {
         Out { raw, host }
     }
-    /// The host this entry runs under.
     pub fn host(&self) -> &'static Host {
         self.host
     }
-    /// The same channel for a shorter borrow (safe: it only reborrows `&mut RawOut`). The shims hand the
-    /// adapters `&mut Out`; the sdk's `records::Out` wraps one of these per call (W1-A4).
     pub fn reborrow(&mut self) -> Out<'_> {
         Out {
             raw: &mut *self.raw,
             host: self.host,
         }
     }
-    /// Bytes written so far.
     pub fn written(&self) -> usize {
         self.raw.len
     }
-    /// Ensure room for `need` more bytes, growing through the host. False: no room (Full).
+    /// Ensures room for `need` additional bytes via `HostFns::grow`; returns false if capacity is exhausted.
     pub fn room(&mut self, need: usize) -> bool {
         if self.raw.cap.saturating_sub(self.raw.len) >= need {
             return true;
@@ -445,7 +370,7 @@ impl<'call> Out<'call> {
         let raw = &mut *self.raw;
         host.scoped(|ctx| grow(ctx, raw, need)) && self.raw.cap.saturating_sub(self.raw.len) >= need
     }
-    /// Append `bytes` (growing first). False: Full, nothing written.
+    /// Appends `bytes`, growing if needed; returns false without writing if capacity is exhausted.
     pub fn append(&mut self, bytes: &[u8]) -> bool {
         if !self.room(bytes.len()) {
             return false;
@@ -454,11 +379,8 @@ impl<'call> Out<'call> {
             return true;
         }
         let at = self.raw.len;
-        // SAFETY: `room` just proved `cap - len >= bytes.len()`, and a `RawOut` is built only over caller
-        // storage of `cap` bytes that the caller keeps alive and does not touch while the entry runs
-        // (`grow` repoints it only to another such block), so `[len, len + n)` is inside it and `ptr` is
-        // non-null; `bytes` is a separate borrow. The spare part is written, never read: it need not be
-        // initialised (core 2.0: the answer block is not pre-filled).
+        // SAFETY: `room` ensured `cap - len >= bytes.len()` in caller-owned writable storage;
+        // `bytes` is a distinct borrow and the spare region is write-only.
         unsafe {
             core::ptr::copy_nonoverlapping(
                 bytes.as_ptr(),
@@ -469,7 +391,7 @@ impl<'call> Out<'call> {
         self.raw.len = at + bytes.len();
         true
     }
-    /// Overwrite already-written bytes at `at`. False: outside what was written.
+    /// Overwrites already-written bytes starting at `at`.
     pub fn patch(&mut self, at: usize, bytes: &[u8]) -> bool {
         let Some(end) = at.checked_add(bytes.len()) else {
             return false;
@@ -485,7 +407,7 @@ impl<'call> Out<'call> {
             None => false,
         }
     }
-    /// Cut back to `len`, zeroing what is cut (I11).
+    /// Truncates to `len`, zeroing the discarded tail so sensitive output is not left in the buffer.
     pub fn truncate(&mut self, len: usize) {
         let old = self.raw.len;
         if len >= old {
@@ -497,21 +419,17 @@ impl<'call> Out<'call> {
         }
         self.raw.len = len;
     }
-    /// What was written, `[0, len)`: the only part of the block ever read here.
     fn view(&mut self) -> &mut [u8] {
         if self.raw.len == 0 || self.raw.ptr.is_null() || self.raw.len > self.raw.cap {
             return &mut [];
         }
-        // SAFETY: a `RawOut` is built only over caller storage of `cap` bytes that the caller keeps alive
-        // and does not touch while the entry runs, and `grow` repoints it only to another such block with
-        // `[0, len)` copied. `[0, len)` was written through this channel (`append`), so it is initialised.
-        // `&mut self` holds the channel exclusively, and the view lives only for this call.
+        // SAFETY: `[0, len)` was initialized by `append` (and preserved across `grow`) inside
+        // exclusively borrowed caller storage that outlives `&mut self`.
         unsafe { core::slice::from_raw_parts_mut(self.raw.ptr, self.raw.len) }
     }
 }
 
 impl<'e> Ctx<'e> {
-    /// The host's context word (host side).
     pub fn word(self) -> usize {
         self.word
     }
@@ -523,7 +441,6 @@ impl<'e> RawLent<'e> {
         len: 0,
         _e: PhantomData,
     };
-    /// Host side: lend `ptr..ptr+len`, which the caller keeps valid and unchanged for `'e`.
     #[cfg(feature = "host")]
     pub(crate) fn lent(ptr: *const u8, len: usize, _ctx: Ctx<'e>) -> RawLent<'e> {
         RawLent {
@@ -532,15 +449,12 @@ impl<'e> RawLent<'e> {
             _e: PhantomData,
         }
     }
-    /// The lent bytes. EMPTY reads `&[]` without reading `ptr`.
     pub fn get(self) -> &'e [u8] {
         if self.len == 0 {
             return &[];
         }
-        // SAFETY: a non-empty `RawLent<'e>` is made only by the host's `Arena::lend`, which appends into
-        // an arena allocated once at its cap and reset only when the outermost entry exits; `'e` is the
-        // fresh brand of one `Host::scoped` call, which runs inside that entry, so the bytes are valid
-        // and unchanged for `'e`.
+        // SAFETY: `Arena::lend` appends into a fixed-cap arena reset only after the outermost entry
+        // exits, and `'e` is scoped to one `Host::scoped` call inside that entry.
         unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
     }
     pub fn len(self) -> usize {
@@ -552,7 +466,6 @@ impl<'e> RawLent<'e> {
 }
 
 impl<'e> CryptoRet<'e> {
-    /// A status with no output (every non-OK answer).
     pub fn empty(_ctx: Ctx<'e>, status: u32) -> CryptoRet<'e> {
         CryptoRet {
             status,
@@ -562,15 +475,12 @@ impl<'e> CryptoRet<'e> {
     }
 }
 
-/// The number of entries in this build's host table.
 const HOST_ENTRIES: u32 = 9;
 
 impl Host {
-    /// The table's size in bytes as its builder stated it.
     pub const fn size(&self) -> u32 {
         self.size
     }
-    /// The number of entries its builder stated.
     pub const fn count(&self) -> u32 {
         self.count
     }
@@ -582,12 +492,10 @@ impl Host {
             fns,
         }
     }
-    /// The nine entries, for the sdk safe API.
     pub const fn fns(&self) -> &HostFns {
         &self.fns
     }
-    /// Run `f` with this host's context under a fresh entry brand: nothing `f` receives from the host
-    /// (`CryptoRet<'e>`, `RawLent<'e>`) can outlive the call.
+    /// Runs `f` with a freshly branded `Ctx<'e>` so lent host outputs cannot escape the call.
     pub fn scoped<R>(&self, f: impl for<'e> FnOnce(Ctx<'e>) -> R) -> R {
         f(Ctx {
             word: self.ctx,
@@ -596,8 +504,7 @@ impl Host {
     }
 }
 
-/// The never-reused check value of chain-scoped bytes (IF §6.2): instance serial, the starting thread's
-/// ordinal, that thread's chain counter. Minted only inside busbar-ffi and never handed out.
+/// Unique, non-reusable identity tagging chain-scoped byte handles.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ChainId {
     inst: u64,
@@ -613,8 +520,6 @@ std::thread_local! {
 }
 
 impl ChainId {
-    /// A fresh id for a chain of instance `inst` (0 = the image's open slab). None: this image has run
-    /// out of thread ordinals (FAULT `Exhausted`).
     pub(crate) fn mint(inst: u64) -> Option<ChainId> {
         let mut thread = THREAD.get();
         if thread == 0 {
@@ -634,8 +539,7 @@ impl ChainId {
     }
 }
 
-/// Sets `CURRENT` for one poll and restores the previous value on return and on unwind (IF §6.2, the
-/// one restore).
+/// RAII guard setting `CURRENT` for a chain poll and restoring it on exit or unwind.
 pub(crate) struct CurrentGuard {
     prev: Option<ChainId>,
 }
@@ -648,9 +552,7 @@ impl CurrentGuard {
 }
 impl Drop for CurrentGuard {
     fn drop(&mut self) {
-        // C-STALE-PANIC's negative control (IF §14, round 13): the test-only build
-        // `--cfg busbar_abi_test_bare_current` leaves the bare store of `enter` in place (no restore), and
-        // busbar-plugin-test's case must then fail (CI job `ffi`). No shipped build sets this cfg.
+        // Negative-control cfg used by ABI tests to verify stale-handle detection.
         #[cfg(not(busbar_abi_test_bare_current))]
         CURRENT.set(self.prev);
         #[cfg(busbar_abi_test_bare_current)]
@@ -658,9 +560,7 @@ impl Drop for CurrentGuard {
     }
 }
 
-/// An async argument (IF §6.2). Valid only while its own chain is being polled on this thread: the host
-/// keeps every argument and result buffer of a chain until its token retires, and `CURRENT` names a
-/// chain only during that chain's polls. `!Sync`, `Send`.
+/// Chain-scoped byte handle (`Send`, `!Sync`); readable only while its owning chain is being polled.
 pub struct ChainBytes {
     ptr: Shared<u8>,
     len: usize,
@@ -668,13 +568,7 @@ pub struct ChainBytes {
     _ns: PhantomData<Cell<()>>,
 }
 
-// `Send` comes from `Shared<u8>`: the bytes are host memory the host keeps alive for the whole chain and
-// never mutates, and
-// every read is gated on `CURRENT == id`, which holds only on a thread that is polling this chain, so
-// moving the handle to another thread (the future migrating between resumes) cannot make a read unsound.
-
 impl ChainBytes {
-    /// A blob of an async call or a resume's results, as chain `id` keeps it (the shims only).
     pub(crate) fn of(bytes: Bytes<'_>, id: &ChainId) -> ChainBytes {
         ChainBytes {
             ptr: bytes.ptr,
@@ -683,7 +577,7 @@ impl ChainBytes {
             _ns: PhantomData,
         }
     }
-    /// Checks `CURRENT == self.id`, then calls `f`. Any other thread or chain: panic (FAULT StaleHandle).
+    /// Accesses the bytes if this chain is currently being polled on this thread; panics otherwise.
     pub fn with<R>(&self, f: impl for<'a> FnOnce(&'a [u8]) -> R) -> R {
         if CURRENT.get() != Some(self.id) {
             panic!("busbar-ffi: a ChainBytes read outside its own chain (StaleHandle)");
@@ -691,10 +585,8 @@ impl ChainBytes {
         if self.len == 0 {
             return f(&[]);
         }
-        // SAFETY: `ChainBytes` is made only by `ChainBytes::of` inside busbar-ffi's shims, from a host
-        // argument or result buffer that the host keeps alive and unchanged until this chain's token
-        // retires; `CURRENT == id` proves this chain is being polled on this thread now, so it is alive.
-        // The slice is higher-ranked in `f` and cannot escape the call.
+        // SAFETY: host retains chain argument/result buffers immutably until token retirement, and
+        // `CURRENT == Some(self.id)` proves this chain is active on this thread right now.
         f(unsafe { core::slice::from_raw_parts(self.ptr.get(), self.len) })
     }
     pub fn len(&self) -> usize {
@@ -703,28 +595,17 @@ impl ChainBytes {
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
-    /// Checked copy: the way to keep bytes across an `.await` or past the chain.
     pub fn to_vec(&self) -> Vec<u8> {
         self.with(<[u8]>::to_vec)
     }
 }
 
-/// Plane host service 1, HOLD (SR5c; `plane::SVC_HOLD_BODY`, `service_id(Plane, 1)`): retain the memory of one
-/// lent call blob past the call. blobs: `[0]`
-/// = the blob, exactly as the host lent it (the same address and length). head and texts: none. OK
-/// answers one `u64` handle (little-endian, 8 bytes) and promises that `blob` stays valid and unchanged
-/// until a RELEASE of that handle; REFUSED (the host lends no such memory now) and FAULT answer nothing
-/// and promise nothing. Plugins reach it only through [`HeldBytes::hold`].
+/// Plane host service ID for retaining a lent call blob past the call (`HOLD`).
 pub const SERVICE_HOLD: u64 = ((KindCode::Plane as u64) << 32) | 1;
-/// Plane host service 2, RELEASE (SR5c; `plane::SVC_RELEASE_BODY`): end one HOLD. head: the handle (`u64`). blobs: `[0]` = the held
-/// blob (address and length as held). OK, or FAULT for a handle the host does not hold for that blob.
+/// Plane host service ID for releasing a held call blob (`RELEASE`).
 pub const SERVICE_RELEASE: u64 = ((KindCode::Plane as u64) << 32) | 2;
 
-/// Host memory the host retains for this value (SR5c, the plane's lent request body): the bytes of one
-/// lent call blob, kept past its call with no copy, given back to the host (RELEASE) on drop. Made only by
-/// [`HeldBytes::hold`], from the host's own OK answer to HOLD for that exact blob, so it never outlives
-/// the host's promise. `Send` and `Sync`: the bytes are immutable host memory and RELEASE is callable from
-/// any thread.
+/// Zero-copy handle to host-retained immutable memory, released back to the host on drop.
 pub struct HeldBytes {
     ptr: Shared<u8>,
     len: usize,
@@ -733,8 +614,7 @@ pub struct HeldBytes {
 }
 
 impl HeldBytes {
-    /// Ask `host` to retain `blob` (HOLD). None: an empty blob, a host without the service, or a host
-    /// that does not lend that memory now (it answered other than OK with one handle): copy instead.
+    /// Requests the host to retain `blob` past the current call; returns `None` if unsupported or refused.
     pub fn hold(host: &'static Host, blob: Bytes<'_>) -> Option<HeldBytes> {
         if blob.len == 0 {
             return None;
@@ -756,7 +636,6 @@ impl HeldBytes {
             host,
         })
     }
-    /// The held bytes, for as long as this value lives.
     pub fn get(&self) -> &[u8] {
         Bytes {
             ptr: self.ptr,
@@ -811,8 +690,6 @@ impl Drop for HeldBytes {
 mod tests {
     use super::*;
 
-    /// C-NULL-EMPTY (c), the Rust arm: `{NULL, 0}`, `{dangling, 0}` and `{misaligned, 0}` read empty and
-    /// never touch the pointer (Miri runs this).
     #[test]
     fn an_empty_view_reads_empty_whatever_its_pointer() {
         let bytes = [
@@ -851,8 +728,6 @@ mod tests {
         assert!(RawLent::EMPTY.get().is_empty());
     }
 
-    /// C-SEND-SYNC: the borrowed views cross threads like `&[u8]`/`&[T]` (the kernel holds `&[Pair]`
-    /// across an await in a `Send` future). Compile-time only.
     #[test]
     fn the_views_are_send_and_sync() {
         fn send_sync<T: Send + Sync>() {}
@@ -922,7 +797,6 @@ mod tests {
         },
     );
 
-    /// `Out` writes, patches and zeroes in place, and re-reads `ptr`/`cap` after a grow (A5, under Miri).
     #[test]
     fn out_writes_in_place_and_follows_a_grow() {
         let mut first = vec![0u8; 4];

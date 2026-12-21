@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Store: `read`, `scan`, `commit`, `clock` (async, one blob each) and `info` (plain, no arguments). Every
-//! call is the sdk's (`store::pack`, `store::slot`).
+//! Store kind ABI call wrappers.
 
 use busbar_plugin_sdk::fail::CallError;
 use busbar_plugin_sdk::host_side::answer::{Answer, OwnedAnswer};
@@ -22,7 +21,6 @@ pub const INFO: u8 = slot::info as u8;
 super::proxy!(Store);
 
 impl Proxy {
-    /// `blobs[0]` = `req`.
     pub fn read<'a, N: Needs>(
         &'a self,
         drv: &'a mut Driver<'a, N>,
@@ -34,7 +32,6 @@ impl Proxy {
         })
     }
 
-    /// `blobs[0]` = `req`.
     pub fn scan<'a, N: Needs>(
         &'a self,
         drv: &'a mut Driver<'a, N>,
@@ -46,7 +43,6 @@ impl Proxy {
         })
     }
 
-    /// `blobs[0]` = `cand`.
     pub fn commit<'a, N: Needs>(
         &'a self,
         drv: &'a mut Driver<'a, N>,
@@ -64,7 +60,6 @@ impl Proxy {
         )
     }
 
-    /// `blobs[0]` = `dataset`.
     pub fn clock<'a, N: Needs>(
         &'a self,
         drv: &'a mut Driver<'a, N>,
@@ -82,9 +77,7 @@ impl Proxy {
         )
     }
 
-    /// `clock` as the store's background recovery probe (PLUGIN-FAULT-POLICY v3): the caller (the core
-    /// flusher's tick) already holds the open instance's single-flight probe, so the call passes the gate that
-    /// refuses every request while the instance is open.
+    // Runs `clock` on an already-entered single-flight recovery probe, bypassing the open-breaker gate.
     pub(crate) fn clock_probe<'a, N: Needs>(
         &'a self,
         drv: &'a mut Driver<'a, N>,
@@ -101,7 +94,6 @@ impl Proxy {
         )
     }
 
-    /// No arguments.
     pub fn info<'o>(&self, buf: &'o mut HostOut) -> Result<Answer<'o>, CallError> {
         pack::info(Mono::NONE.0, |call| {
             call::plain(&self.to, INFO, call, &[], buf)

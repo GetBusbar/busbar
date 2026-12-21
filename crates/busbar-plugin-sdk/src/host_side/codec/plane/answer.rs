@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plane answer walk (IF §8.6, PERF-ANSWER-ONE-WALK): every record of an answer judged in one walk, placed by
-//! the call that answered, read into a [`PlaneOut`] (the generic LEDGER rows among them), and handed on only once
-//! the whole answer passed. Moved here from plugin-loader's plane adapter (one codec): the host reads the plane's
-//! answer with the same code the sdk states it with. What is core's own (its metrics, its WARNs, its walk tally)
-//! reaches the walk only through [`Notes`].
+//! Single-pass plane answer validator and decoder into [`PlaneOut`].
 
 use super::describe::run_lifetime_ok;
 use super::out::{FactRef, PlaneOut};
@@ -25,11 +21,9 @@ use crate::records::{FactRec, FactTextRec, Rec, RecErr, Records, U32Rec, tag as 
 /// The bits a MSG / EX_MSG / UP_MSG flags word may state.
 pub const MSG_BITS: u32 = p::MSG_TEXT | p::MSG_BINARY | p::MSG_FIN;
 
-/// What the host notes while it walks a plane answer: its own counters and diagnostics, never a decision.
+/// Host observer hooks invoked during a plane answer walk (counters/diagnostics only, never decisions).
 pub trait Notes {
-    /// One walk of an answer began (PERF-ANSWER-ONE-WALK: at most two per answer).
     fn walked(&mut self);
-    /// A record passed a projection cap (`part`); `over`: it was past the size cap, not stated again.
     fn over_cap(
         &mut self,
         declaration: Declaration<'_>,
@@ -39,7 +33,7 @@ pub trait Notes {
     );
 }
 
-/// No notes: a walk nobody counts (tests, offline checks).
+/// No-op [`Notes`] implementation for tests and offline validation.
 pub struct Silent;
 
 impl Notes for Silent {
@@ -47,7 +41,7 @@ impl Notes for Silent {
     fn over_cap(&mut self, _: Declaration<'_>, _: &'static str, _: &Rec<'_>, _: bool) {}
 }
 
-/// Which call answered. It decides what the answer may hold (§8.6). `Piece` carries `from`.
+/// Plane method whose answer is being validated (`Piece` carries its `from` direction).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Call {
     Request,
@@ -59,105 +53,66 @@ pub enum Call {
     Render,
     Probe,
     Demux,
-    /// admin(ADMIN_TICK): PUSH* and EMIT* only.
+    /// `admin(ADMIN_TICK)`: permits `PUSH*` and `EMIT*` only.
     Tick,
 }
 
-/// What one answer held so far, for the rules that look across records.
+/// Cross-record state accumulated during a plane answer walk.
 #[derive(Default)]
 pub struct Seen {
     pub forward: bool,
-    /// A RENDEZVOUS RV_ACCEPT stood in a `request` or `piece(FROM_CORE)` answer: the W_* wants of the walk the
-    /// session will forward after its answer may follow it (MEDIA-ANSWER-FIRST, INTERFACE-MOVE row 25).
     pub accepted: bool,
-    /// More than one RV_ACCEPT stood in this answer: wants beside them state no one walk.
     pub accepted_twice: bool,
-    /// A want followed the accept: the walk is stated, and no accept may follow it.
     pub accept_stated: bool,
-    /// The W_* keys stated beside the accept, one bit each (`key & 0x1F`; W_NEEDS repeats): each once.
     pub accept_keys: u32,
-    /// The W_NEEDS stated beside the accept: at most [`ACCEPT_NEEDS_MAX`].
     pub accept_needs: usize,
     pub intent: bool,
     pub client: bool,
-    /// ATTEMPT with RETRY, HARD or DECLINE: no to-client record and (DECLINE) no upstream record.
+    /// `ATTEMPT` with `RETRY`, `HARD`, or `DECLINE`: disallows to-client records (and upstream records on `DECLINE`).
     pub no_client: bool,
     pub decline: bool,
     pub up: bool,
-    /// The upstream head records may follow (UP_NEW in this answer, or `upstream`/`probe`).
     pub head: bool,
     pub trailers: bool,
-    /// Render grammar: 0 = before RESPOND, 1 = head, 2 = after BODY, 3 = trailers, 4 = after END.
+    /// Render state: 0 = before `RESPOND`, 1 = head, 2 = after `BODY`, 3 = trailers, 4 = after `END`.
     pub render: u8,
     pub demux: bool,
     pub resource_echo: bool,
-    /// UP_OPEN was stated (at most once, in the `upstream` answer on exchange 0).
     pub open_body: bool,
-    /// Current upstream exchange selected by UP_NEW (defaults to 0).
     pub up_exchange: u32,
-    /// OUTPUT stated (once per answer, with its client records or the to-client END).
     pub output: bool,
-    /// OUTPUT_UNREAD stated (once per answer, with its client records).
     pub unread: bool,
-    /// LEDGER_UNREAD stated (once per answer; the generic successor of the plane's USAGE_UNREAD).
     pub usage_unread: bool,
-    /// RUN_USAGE stated (once per answer, INTERFACE-MOVE row 2).
     pub run_usage: bool,
     pub channel: bool,
-    /// The record before this one opened an upstream exchange (UP_CARRIER, UP_NEW) on CARRIER_DEFAULT: the one
-    /// place its T_PROTOCOL may stand.
     pub protocol_slot: bool,
-    /// The record before this one was an H_PATH of the origin-relative form (`plane::origin_path_ok`): the one
-    /// place its UP_ORIGIN_PATH may stand (plane revision 2, the UP_ORIGIN_PATH ruling).
     pub origin_slot: bool,
-    /// W_PROVIDER was stated after the FORWARD (at most once, plane revision 3).
     pub provider: bool,
-    /// The answering image was built below W_PROVIDER's revision (its declaration's `Additions::revision`):
-    /// it cannot state the want (row 24 C), so one stated is a plane fault.
     pub provider_unknown: bool,
-    /// F_MEMBER_REFUSAL was stated (at most once, plane revision 4).
     pub member_refusal: bool,
-    /// The answering image was built below F_MEMBER_REFUSAL's revision: one stated is a plane fault.
     pub member_refusal_unknown: bool,
-    /// F_ASK_PENDING was stated (at most once, plane revision 4); `ask_pending_set`: as 1.
     pub ask_pending: bool,
     pub ask_pending_set: bool,
-    /// The answering image was built below F_ASK_PENDING's revision: one stated is a plane fault.
     pub ask_pending_unknown: bool,
-    /// A W_NEEDS with no FORWARD before it: the raised need of a `piece(FROM_UPSTREAM)` answer.
     pub raised: bool,
-    /// An ATTEMPT whose verdict continues the walk (ATT_RETRY or ATT_HARD, any class): the failure a raised
-    /// need may ride.
     pub continues_walk: bool,
-    /// A document stated: a CONVERSATION or a CONTENT, ONE per answer in total.
     pub document: bool,
-    /// The PROJECT_FIELD keys stated, one bit per declared key (its index in D_PROJECT_KEY*), each once.
     pub fields: u64,
-    /// The projection fact ids stated (PJ_MEMBER..=PJ_TEXT_COMPLETE), one bit each, each once.
     pub projected: u32,
-    /// DATA-PUSH-HELD-TARGET: a held PUSH was stated (at most one per answer).
     pub held_push: bool,
-    /// The WORK_OPENs stated: the session's FORWARD may carry ONE (ruling XD-REC259 (a), c1).
     pub work_opens: u8,
 }
 
-/// The most D_PROJECT_KEY items a plane declares (judged at describe, so at check): the PROJECT_FIELD
-/// keys of one answer are one bit each in [`Seen::fields`], and their values total at most this many
-/// times [`MAX_PROJECT_VALUE`].
+/// Maximum `D_PROJECT_KEY` declarations per plane (bitmask width of [`Seen::fields`]).
 pub const MAX_PROJECT_KEYS: usize = 64;
 const _: () = assert!(MAX_PROJECT_KEYS <= u64::BITS as usize);
 
-/// The projection fact ids a `request` answer states at most once each.
+/// Projection fact IDs allowed at most once each in a `request` answer.
 pub const PROJECTION_FACTS: core::ops::RangeInclusive<u32> =
     crate::fail::fact::PJ_MEMBER..=crate::fail::fact::PJ_TEXT_COMPLETE;
 const _: () = assert!(crate::fail::fact::PJ_TEXT_COMPLETE - crate::fail::fact::PJ_MEMBER < 32);
 
-/// The host's caps on what one answer projects: ONE document in total (a CONVERSATION or a CONTENT, never
-/// both, each at most once; a CONVERSATION's size is held only by the whole-answer limit, the request body
-/// limit: a whole conversation may pass 4 MiB), a CONTENT of at most 4 MiB, each projection fact id at most
-/// once (the PROJECT_FIELD keys are held once each by [`project_field`]). Past one it is a plane fault
-/// ([`over_cap`]). The projection facts are `request` answer vocabulary (RQ_PROJECT); the documents only
-/// stand there (placement).
+/// Enforces per-answer projection caps (one `CONVERSATION` or `CONTENT <= 4 MiB`, unique projection facts).
 pub fn projection_caps(
     call: Call,
     declaration: Declaration<'_>,
@@ -245,13 +200,10 @@ pub enum Held<'o> {
     Metric(MetricObsIn<'o>),
 }
 
-/// The items an answer may hold back on the stack while its one walk judges it (PERF-ANSWER-ONE-WALK). A longer
-/// answer is judged by the same walk, then decoded again into the sink (two walks, never three).
+/// Stack buffer capacity for single-walk whole-or-nothing delivery before falling back to a second pass.
 pub const HELD: usize = 32;
 
-/// The answer judged whole in ONE walk of its records, its items held back on the stack, borrowing the answer;
-/// only a whole answer's items reach the sink and its METRICs the recorder, in answer order (whole or nothing).
-/// An answer of more than [`HELD`] items is decoded again once it passed.
+/// Validates the entire answer before delivering any item to `sink` or `record` (single pass up to [`HELD`]).
 #[allow(clippy::too_many_arguments)]
 pub fn decode_recording(
     call: Call,
@@ -283,15 +235,13 @@ pub fn decode_recording(
     walk(call, demux, declaration, recs, notes, &mut hand)
 }
 
-/// A retired interface word one refused answer stated: a retired record number. (A USAGE stating a retired
-/// source was the other kind of word; SDK rc.2 retired USAGE itself, so its number is the word.)
+/// Retired plane record tag encountered in a refused answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RetiredWord {
     Tag(u16),
 }
 
-/// The first retired word `recs` states at its top level, if any: a record number on the plane kind's retired
-/// list (the plane's money words USAGE, USAGE_UNREAD and EXPECT among them, SDK rc.2).
+/// Returns the first retired plane tag at top level in `recs`, if any.
 pub fn retired_word(recs: Records<'_>) -> Option<RetiredWord> {
     recs.filter_map(Result::ok).find_map(|rec| {
         p::RETIRED_TAGS
@@ -300,8 +250,7 @@ pub fn retired_word(recs: Records<'_>) -> Option<RetiredWord> {
     })
 }
 
-/// One walk of `recs`: every record is judged (the envelope's per-record rule, `top_level`, first) as it is read
-/// and handed to `sink` only once judged; the rules across records are judged after the last. A refusal ends it.
+/// Walks and validates every record in `recs`, enforcing envelope, placement, revision, and cross-record rules.
 pub fn walk<'o>(
     call: Call,
     demux: bool,
@@ -312,7 +261,6 @@ pub fn walk<'o>(
 ) -> Result<(), FaultReason> {
     let mut s = Seen {
         head: matches!(call, Call::Upstream | Call::Probe),
-        // Read once per answer from the image's Additions: placement judges W_PROVIDER by it.
         provider_unknown: declaration.additions().revision() < p::W_PROVIDER_SINCE,
         member_refusal_unknown: declaration.additions().revision() < p::F_MEMBER_REFUSAL_SINCE,
         ask_pending_unknown: declaration.additions().revision() < p::F_ASK_PENDING_SINCE,
@@ -321,8 +269,6 @@ pub fn walk<'o>(
     for rec in recs {
         let rec = rec.map_err(fault)?;
         top_level(rec.tag)?;
-        // An ADDED plane tag the answering image's revision does not know (its `Admitted::additions`, on the
-        // declaration) is one it cannot state: FAULT UnknownTag, as a tag the kind never declared (row 24 C).
         if p::tag::ADDED_LIST.contains(&rec.tag) && !declaration.additions().knows(rec.tag) {
             return Err(FaultReason::UnknownTag(rec.tag));
         }
@@ -335,8 +281,6 @@ pub fn walk<'o>(
         if rec.tag == t::CHANNEL && !demux {
             return Err(FaultReason::UnknownTag(t::CHANNEL));
         }
-        // The retired attempt words (REVIEW M9: their path is gone; no image may declare their facts) are misplaced
-        // wherever they stand, as they were when no declaration admitted them.
         if rt::RECORDS.contains(&rec.tag) {
             return Err(misplaced(rec.tag));
         }
@@ -357,7 +301,6 @@ pub fn walk<'o>(
         {
             return Err(misplaced(rec.tag));
         }
-        // A hold (CH_WATCH, plane revision 4) from an image built below it: one it cannot state.
         if matches!(&out, PlaneOut::Channel { flags, .. } if flags & p::CH_WATCH != 0)
             && declaration.additions().revision() < p::CH_WATCH_SINCE
         {
@@ -365,13 +308,10 @@ pub fn walk<'o>(
         }
         sink(Held::Out(out));
     }
-    // A raised need rides only an attempt answer that continues the walk: another member may serve the request.
     if s.raised && !s.continues_walk {
         return Err(misplaced(g::FACT_TEXT));
     }
-    // The session's one FORWARD (a `request` or `piece(FROM_CORE)` answer) may carry ONE WORK_OPEN, held with the
-    // writes and made at the one admission on that walk (ruling XD-REC259 (a), c1); a second is an intent beside
-    // it. One after the response is the kernel's to refuse (it alone knows the response began).
+    // `FORWARD` permits at most one `WORK_OPEN` and no other intent or client records alongside it.
     let opens_beside = s.work_opens > 1;
     let late = s.forward && (s.intent || s.client || opens_beside);
     if late || (s.no_client && s.client) || (s.decline && s.up) {
@@ -380,15 +320,12 @@ pub fn walk<'o>(
     if s.trailers && s.render != 4 {
         return Err(misplaced(t::TRAILERS));
     }
-    // The output document states the facts of the client records it rides with (a streamed answer's
-    // delta, or a whole answer with its END): an OUTPUT with neither is a fault.
     if s.output && !s.client {
         return Err(misplaced(t::OUTPUT));
     }
     if s.unread && !s.client {
         return Err(misplaced(t::OUTPUT_UNREAD));
     }
-    // F_ASK_PENDING (plane revision 4) says the answer's client output is an ask: with none it says nothing.
     if s.ask_pending && !s.client {
         return Err(misplaced(g::FACT));
     }
@@ -401,14 +338,11 @@ pub fn walk<'o>(
     Ok(())
 }
 
-/// The §8.6 placement rules for one record of a `call` answer.
+/// Enforces per-call record placement rules for one record.
 pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
     let tag = rec.tag;
     let bad = Err(misplaced(tag));
-    // T_PROTOCOL stands right after the UP_CARRIER or UP_NEW that opened its exchange on CARRIER_DEFAULT, once
-    // (E01-NAMES: the carrier is then CARRIER_DEFAULT; the word, not a number, names the transport).
     let protocol_slot = core::mem::take(&mut s.protocol_slot);
-    // UP_ORIGIN_PATH stands right after an H_PATH of the origin-relative form, once (plane revision 2).
     let origin_slot = core::mem::take(&mut s.origin_slot);
     if call == Call::Channel {
         match tag {
@@ -417,7 +351,6 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
             _ => return bad,
         }
     }
-    // After TRAILERS only the trailer PAIRs and END may come (§8.6, round 8).
     if s.trailers && s.render == 3 && tag != g::PAIR && tag != t::END {
         return bad;
     }
@@ -529,7 +462,7 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
             if matches!(call, Call::Request | Call::Piece(p::FROM_CORE))
                 && rec.pod_tail::<p::RendezvousRec>().map_err(fault)?.0.flags == p::RV_ACCEPT
             {
-                // The wants after an accept are its walk alone (row 25): an accept after them states no one walk.
+                // Wants following an accept belong to that accept alone; reject a second accept after them.
                 if s.accept_stated {
                     return bad;
                 }
@@ -559,12 +492,9 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
         g::FACT | g::FACT_TEXT => {
             let (fact, text) = rec.pod_tail::<FactTextRec>().map_err(fault)?;
             let key = fact.key;
-            // The ADDED want W_PROVIDER (plane revision 3) from an image built below it: one it cannot state.
             if key == p::W_PROVIDER && s.provider_unknown {
                 return bad;
             }
-            // F_MEMBER_REFUSAL (plane revision 4, H-OUTBOUND-AUTHZ): the member's challenge on a failing upstream reply,
-            // as text within its bound, once, in a `piece(FROM_UPSTREAM)` answer, from an image that knows it.
             if key == p::F_MEMBER_REFUSAL
                 && (s.member_refusal_unknown
                     || tag != g::FACT_TEXT
@@ -575,9 +505,6 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
             {
                 return bad;
             }
-            // F_ASK_PENDING (plane revision 4, owner ruling R6.15 (ii)): the client output of a `piece` answer (FROM_UPSTREAM, or
-            // the FROM_CORE answer that writes a committed ask) is an ask (1) or is not (0, as absent); a number, once,
-            // from an image that knows it.
             if key == p::F_ASK_PENDING {
                 let value = match tag {
                     g::FACT => rec.pod::<FactRec>().map_err(fault)?.value,
@@ -593,24 +520,16 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
                 s.ask_pending_set = value == 1;
             }
             if is_want(key) {
-                // A want follows FORWARD (§8.6 "FORWARD, then wants as FACT/FACT_TEXT"), or an RV_ACCEPT of a
-                // `request` or `piece(FROM_CORE)` answer: the walk the session will forward after its answer
-                // (row 25). The one want a `piece(FROM_UPSTREAM)` answer may state without either is W_NEEDS,
-                // the raised need of a failure that continues the walk (checked once the whole answer is read).
                 if !s.forward && !s.accepted {
                     if key != p::W_NEEDS || call != Call::Piece(p::FROM_UPSTREAM) {
                         return bad;
                     }
                     s.raised = true;
                 } else if !s.forward {
-                    // Beside the accept the walk is stated once (row 25, M1): beside one accept, each want once
-                    // (W_NEEDS may repeat), never resolved to the first or the last.
                     if s.accepted_twice {
                         return bad;
                     }
                     s.accept_stated = true;
-                    // Only the wants core reads, each in its shape (M2), and at most ACCEPT_NEEDS_MAX needs
-                    // (each need's own shape is judged by `need`).
                     let read = match key {
                         p::W_MEMBER | p::W_UPSTREAM | p::W_STICKY => tag == g::FACT_TEXT,
                         p::W_STREAM | p::W_SIGHT => tag == g::FACT,
@@ -623,7 +542,6 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
                     if !read {
                         return bad;
                     }
-                    // One sticky key, within the bound (MC1, MC4).
                     if key == p::W_STICKY && text.len() > STICKY_KEY_MAX {
                         return bad;
                     }
@@ -635,9 +553,6 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
                         s.accept_keys |= bit;
                     }
                 }
-                // W_PROVIDER (plane revision 3, W_PROVIDER ruling): the walk's one provider
-                // constraint, stated after its FORWARD (beside an accept it is no want core reads, above), once,
-                // as text: never resolved to the first or the last word.
                 if key == p::W_PROVIDER
                     && (tag != g::FACT_TEXT || core::mem::replace(&mut s.provider, true))
                 {
@@ -767,8 +682,6 @@ pub fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
             }
         }
         g::CONVERSATION => PlaneOut::Conversation(body),
-        // SDK rc.2 (money ruling): the generic ledger, read by the sdk's one decoder of each record (the plane
-        // walks its answer once, so it reads the records where they stand; `decode_ledger` is the other kinds').
         g::LEDGER_UNREAD => PlaneOut::LedgerUnread {
             reason: crate::host_side::answer::decode_ledger_unread(body)?,
         },
@@ -807,7 +720,7 @@ pub fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
             let (l, key) = rec.pod_tail::<p::LookupRec>()?;
             let chain = l.flags & p::LK_CHAIN != 0;
             check(l.flags & !(p::LK_PREFIX | p::LK_CALLER | p::LK_CHAIN) == 0)?;
-            // Round 12, LK_CHAIN: the chain key then 8 bytes of `after`; never with LK_PREFIX.
+            // `LK_CHAIN` appends an 8-byte `after` cursor to the key and is incompatible with `LK_PREFIX`.
             check(
                 !(chain && l.flags & p::LK_PREFIX != 0) && key.len() > if chain { 8 } else { 0 },
             )?;
@@ -820,7 +733,6 @@ pub fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         t::STORE => {
             let (st, tail) = rec.pod_tail::<p::StoreRec>()?;
             check(st.flags & !(p::LK_CALLER | p::LK_CHAIN | p::LK_RETAIN) == 0)?;
-            // LK_RETAIN bounds a plain record, never a chain entry.
             check(st.flags & p::LK_CHAIN == 0 || st.flags & p::LK_RETAIN == 0)?;
             let (key, value) = split(tail, st.key_len)?;
             check(!key.is_empty())?;
@@ -832,7 +744,6 @@ pub fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
             }
         }
         t::DELETE => {
-            // IF gap: §8.6 gives DELETE no pod; it is read as U32Rec(flags) + key, the shape of SignalRec.
             let (d, key) = rec.pod_tail::<U32Rec>()?;
             check(d.value & !p::LK_CALLER == 0 && d._r == 0 && !key.is_empty())?;
             PlaneOut::Delete {
@@ -841,8 +752,6 @@ pub fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
             }
         }
         t::PUSH if held_push(rec) => {
-            // DATA-PUSH-HELD-TARGET: the held push names a target's reference and task (PUSH_REF) and a body,
-            // and nothing else: no address, method or header is expressible.
             let (push, tail) = rec.pod_tail::<p::PushRec>()?;
             let recs = Records::new(tail);
             order(recs, &[(t::PUSH_REF, 1, 1), (t::BODY, 1, 1)])?;
@@ -980,7 +889,7 @@ pub fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
             }
         }
         t::JUDGE => {
-            // The adapter only decodes; K8's session task checks class and flags (§8.6 round 16).
+            // Adapter decodes only; the session task validates `class` and `flags`.
             let (j, dest) = rec.pod_tail::<p::JudgeRec>()?;
             PlaneOut::Judge {
                 check: j.check,
@@ -1076,7 +985,7 @@ pub fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
             let (target, reference, lifetime_s) = match w.op {
                 p::WORK_OPEN => {
                     let target = n.bounded(t::WK_TARGET, 512)?;
-                    // INTERFACE-MOVE row 2: the run states its lifetime, 1..=30 days (BUSBAR-7116).
+                    // Required run lifetime (1..=RUN_LIFETIME_MAX_S).
                     let lifetime = n.one(t::WK_LIFETIME)?.ok_or(RecErr::Size)?;
                     let life = Rec {
                         tag: t::WK_LIFETIME,
@@ -1104,23 +1013,15 @@ pub fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
     })
 }
 
-/// The most bytes one PROJECT_FIELD value holds (busbar-plugin-sdk plane `PROJECT_FIELD`: ≤ 1,024).
 pub const MAX_PROJECT_VALUE: usize = 1024;
-
-/// The most bytes one CONTENT document holds (busbar-plugin-sdk plane `CONTENT`: ≤ 4 MiB).
 pub const MAX_CONTENT: usize = 4 * 1024 * 1024;
 
-/// Whether a hook's REWRITE of `len` bytes fits the request document it replaces (MET-05): a CONTENT holds at
-/// most [`MAX_CONTENT`]; a CONVERSATION at most what one answer of the plane holds (`answer_limit`, its
-/// max_out, the whole-answer limit that holds a CONVERSATION in an answer). Which one is the plane's describe
-/// (D_CONTENT_TYPE), fixed at open.
+/// Returns whether a rewritten request document fits `MAX_CONTENT` (for `CONTENT`) or `answer_limit` (`CONVERSATION`).
 pub const fn rewrite_fits(content: bool, answer_limit: usize, len: usize) -> bool {
     len <= if content { MAX_CONTENT } else { answer_limit }
 }
 
-/// PROJECT_FIELD (1.6 growth): a name the plane declared (D_PROJECT_KEY) and its text value, each declared name
-/// at most once per answer. A name it did not declare is a fault, never handed on; a name stated twice is over
-/// the projection caps ([`over_cap`]). The names are held as bits against the declaration's key index: no copy.
+/// Validates and decodes a `PROJECT_FIELD` record against declared `D_PROJECT_KEY` names (at most once per key).
 pub fn project_field<'o>(
     rec: &Rec<'o>,
     declaration: Declaration<'_>,
@@ -1141,13 +1042,11 @@ pub fn project_field<'o>(
     Ok(PlaneOut::ProjectField(key, utf8(value).map_err(fault)?))
 }
 
-/// The key of a FACT or FACT_TEXT record (both start with it).
 pub fn fact_key(rec: &Rec<'_>) -> Result<u32, RecErr> {
     Ok(rec.pod_tail::<FactTextRec>()?.0.key)
 }
 
-/// W_NEEDS (1.6 growth): FACT_TEXT `<want-key>=<decimal u64>`, the want key one the plane declared
-/// (D_WANT_KEY). Any other need, or a need stated as a number, is a fault, never handed on.
+/// Validates a `W_NEEDS` record (`<declared-want-key>=<decimal u64>`).
 pub fn need<'o>(rec: &Rec<'o>, declaration: Declaration<'_>) -> Result<PlaneOut<'o>, RecErr> {
     check(rec.tag == g::FACT_TEXT)?;
     let (f, text) = rec.pod_tail::<FactTextRec>()?;
@@ -1163,8 +1062,7 @@ pub fn need<'o>(rec: &Rec<'o>, declaration: Declaration<'_>) -> Result<PlaneOut<
     Ok(PlaneOut::Want(f.key, FactRef::Text(text)))
 }
 
-/// CONTENT (1.6 growth): the plane's content document, of the type it declared (D_CONTENT_TYPE). A plane that
-/// declared no content type states no CONTENT.
+/// Validates a `CONTENT` document against the plane's declared `D_CONTENT_TYPE`.
 pub fn content<'o>(rec: &Rec<'o>, declaration: Declaration<'o>) -> Result<PlaneOut<'o>, RecErr> {
     let content_type = declaration
         .content_type()
@@ -1176,8 +1074,7 @@ pub fn content<'o>(rec: &Rec<'o>, declaration: Declaration<'o>) -> Result<PlaneO
     })
 }
 
-/// OUTPUT (OUTPUT-GATE): the plane's output document, of the type it declared (D_OUTPUT_CONTENT_TYPE). A plane
-/// that declared no output type states no OUTPUT.
+/// Validates an `OUTPUT` document against the plane's declared `D_OUTPUT_CONTENT_TYPE`.
 pub fn output<'o>(rec: &Rec<'o>, declaration: Declaration<'o>) -> Result<PlaneOut<'o>, RecErr> {
     let content_type = declaration
         .output_content_type()
@@ -1189,8 +1086,7 @@ pub fn output<'o>(rec: &Rec<'o>, declaration: Declaration<'o>) -> Result<PlaneOu
     })
 }
 
-/// OUTPUT_UNREAD (OUTPUT-GATE): the answer hands the client content its OUTPUT does not state. Empty; only from a
-/// plane that declared an output type (one that did not states no OUTPUT and none of this).
+/// Validates an empty `OUTPUT_UNREAD` marker (requires a declared `D_OUTPUT_CONTENT_TYPE`).
 pub fn output_unread<'o>(
     rec: &Rec<'o>,
     declaration: Declaration<'o>,
@@ -1202,9 +1098,7 @@ pub fn output_unread<'o>(
     Ok(PlaneOut::OutputUnread)
 }
 
-/// A carrier a plane may state in UP_CARRIER or UP_NEW (1.6.0): CARRIER_DEFAULT (its far-end protocol is the
-/// T_PROTOCOL word) or the core datagram carrier. The retired numbers 1..=3 (core's own `core_carrier::*`) and
-/// anything else are refused.
+/// Returns whether `carrier` is a valid plane-selectable carrier (`CARRIER_DEFAULT` or `CARRIER_DATAGRAM`).
 pub fn plane_carrier(carrier: u32) -> bool {
     carrier == p::CARRIER_DEFAULT || carrier == p::CARRIER_DATAGRAM
 }
@@ -1217,9 +1111,7 @@ pub fn fact(key: u32, v: FactRef<'_>) -> PlaneOut<'_> {
     }
 }
 
-/// An `admin` answer judged by its op: ADMIN_TICK answers PUSH* and EMIT* only (the walk of [`Call::Tick`]);
-/// ADMIN_CARRIER_END answers nothing (METRIC aside); EMIT and PUSH are BadRecords in any other admin answer
-/// (§8.6). CATALOG and HYDRATE answers go to the host as they are.
+/// Validates an `admin` answer according to `op`.
 pub fn admin_answer(
     op: u32,
     declaration: Declaration<'_>,

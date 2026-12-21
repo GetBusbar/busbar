@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Store request encoders and answer decoders (IF §8.8). The records are written and read by the SDK
-//! (`busbar_plugin_sdk::host_side::codec::store`), which knows bytes and plain values; this file maps the
-//! persistence types onto them and what the SDK read back onto the persistence types. Each decoder is a thin
-//! call over a function of `Records`, so the grammar is testable without a driver.
+//! Store request encoders and answer decoders bridging persistence types and SDK wire records.
 
 use busbar_contract::persistence::{
     self as owned, control, BackendInfo, ClockObservation, CommitKey, DatasetId, Decision,
@@ -54,7 +51,6 @@ pub fn encode_scan(w: &mut impl Writer, s: &Scan) -> Result<(), Full> {
     sdk::encode_scan(w, &scan_request(s))
 }
 
-/// One FENCE or PREDICATE as the SDK writes it.
 fn condition<'a>(p: &'a Predicate, seal: &(dyn KernelSeal + Send + Sync)) -> Condition<'a> {
     Condition {
         namespace: p.address.namespace,
@@ -66,7 +62,6 @@ fn condition<'a>(p: &'a Predicate, seal: &(dyn KernelSeal + Send + Sync)) -> Con
     }
 }
 
-/// One MUTATION as the SDK writes it.
 fn mutation<'a>(m: &'a Mutation, seal: &(dyn KernelSeal + Send + Sync)) -> sdk::Mutation<'a> {
     match m {
         Mutation::Put { address, value } => sdk::Mutation::Put {
@@ -90,7 +85,6 @@ fn mutation<'a>(m: &'a Mutation, seal: &(dyn KernelSeal + Send + Sync)) -> sdk::
     }
 }
 
-/// Round 30: CAND_HEAD carries `key`'s slot and seq; the FENCE records are `control::fences(c)` (N9).
 pub fn encode_candidate(
     w: &mut impl Writer,
     c: &PreparedCandidate,
@@ -126,9 +120,7 @@ pub fn encode_candidate(
     )
 }
 
-/// The `clock` request: the dataset's 16 bytes, as they are (ABI-MIN3-INTERFACE §8.8 "Authoritative UTC for
-/// `dataset` (16 bytes). Answer: CLOCK."). CLOCK is the answer's record only; a request in a CLOCK record is
-/// refused by every MIN-3 store ("a dataset is 16 bytes").
+/// Encodes the raw 16-byte dataset ID for a `clock` request (not wrapped in a `CLOCK` record).
 pub fn encode_dataset(w: &mut HostOut, d: &DatasetId) -> Result<(), Full> {
     sdk::encode_dataset(w, &d.0)
 }
@@ -143,32 +135,26 @@ pub enum ScanOutcome {
     Stale,
 }
 
-/// Rows carry no namespace on the wire: the L3 adapter passes the request's namespace, and SCAN_STALE (the
-/// continued scan's generation changed) is an outcome, not a malformed answer.
+/// Decodes `scan` rows using `request.namespace`, returning `ScanOutcome::Stale` on `SCAN_STALE`.
 pub fn decode_scan(a: &Answer<'_>, request: &Scan) -> Result<ScanOutcome, RecErr> {
     scan_outcome(a.records(), request)
 }
 
-/// A COMMITTED answer: a decision about the candidate, or the store's capacity refusal.
+/// Outcome of a `COMMITTED` answer: a decision (codes 1..=6) or capacity refusal (code 7).
 pub enum CommitVerdict {
-    /// Codes 1..=6: the store evaluated the candidate.
     Decided(Decision),
-    /// Code 7: the store rolled back because its database is at capacity; nothing committed. It is a
-    /// refusal, never a success and never a stale slot.
+    /// Store rolled back at capacity (code 7); admitted only if `authority` matches the host's clock authority.
     CapacityRefused {
-        /// The clock authority the store named; the host admits the refusal only from its own.
         authority: [u8; 16],
     },
 }
 
-/// Round 30: COMMITTED code 1..=6 -> `Decision::{Applied, ConditionConflict, TimeGuardFailed{observed_at},
-/// OpIdConflict, Fenced, Stale}` (f6e2cf05d7 persistence.rs:442-459); core supplies Applied's result from its own
-/// candidate (N5); code 0 or ≥ 7 is RecErr::Size. Code 7 is not a decision: use `decode_commit_verdict`.
+/// Decodes `COMMITTED` codes 1..=6 into a [`Decision`]; rejects code 7 (use [`decode_commit_verdict`]).
 pub fn decode_decision(a: &Answer<'_>) -> Result<Decision, RecErr> {
     decision(a.records())
 }
 
-/// COMMITTED code 1..=7: the decision, or `CapacityRefused` for code 7; any other code is RecErr::Size.
+/// Decodes `COMMITTED` codes 1..=7 into a [`CommitVerdict`].
 pub fn decode_commit_verdict(a: &Answer<'_>) -> Result<CommitVerdict, RecErr> {
     commit_verdict(a.records())
 }
@@ -177,7 +163,6 @@ pub fn decode_clock(a: &Answer<'_>) -> Result<ClockObservation, RecErr> {
     clock(a.records())
 }
 
-/// Round 6: the `info` answer (exactly one INFO) as the kernel's BackendInfo; an unknown DUR_* is RecErr::Size.
 pub fn decode_info(a: &Answer<'_>) -> Result<BackendInfo, RecErr> {
     info(a.records())
 }

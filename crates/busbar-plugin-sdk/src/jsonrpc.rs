@@ -1,97 +1,39 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE JSON-RPC 2.0 ENVELOPE READER — one reader, for every protocol that speaks JSON-RPC.
+//! Stateless JSON-RPC 2.0 request and response envelope reader and serializer.
 //!
-//! Pure and stateless: a parsed value in, a verdict out. No I/O, no clock, nothing remembered
-//! between two calls. Every caller that reads a JSON-RPC envelope reads it here, so the envelope's
-//! rules exist once and a protocol supplies its wire transport, never its own envelope semantics.
-//! The HTTP answers built from these verdicts are the host's, not this module's.
-//!
-//! # What the specification requires, quoted, because the three cases differ
-//!
-//! **JSON-RPC 2.0 section 4 (Request object), `id`:** *"An identifier established by the Client that MUST
-//! contain a String, Number, or NULL value if included. If it is not included it is assumed to be a
-//! notification. The value SHOULD normally not be Null [1] …"* — and footnote **[1]**: *"The use of
-//! Null as a value for the id member in a Request object is discouraged, because this specification
-//! uses a value of Null for the id member in a Response object to indicate an unknown id (e.g.
-//! Parse error/Invalid Request). Also, because JSON-RPC 1.0 uses an id value of Null for
-//! Notifications this could cause confusion in handling."*
-//!
-//! **JSON-RPC 2.0 section 4.1 (Notification):** *"A Notification is a Request object without an `id`
-//! member. … The Server MUST NOT reply to a Notification, including those that are within a batch
-//! request."*
-//!
-//! **JSON-RPC 2.0 section 5 (Response object), `id`:** *"This member is REQUIRED. It MUST be the same as
-//! the value of the id member in the Request Object. If there was an error in detecting the id in
-//! the Request object (e.g. Parse error/Invalid Request), it MUST be Null."*
-//!
-//! # The one judgement call: a `null` request id is refused for every caller
-//!
-//! Base JSON-RPC says `null` is *discouraged*; some protocols riding the envelope forbid it outright.
-//! This reader refuses it for every caller:
-//!
-//! 1. section 5 spends the value `null` on a *different meaning* — "I could not tell which request this
-//!    was". A SUCCESS response carrying `"id": null` is therefore byte-identical to the envelope
-//!    reserved for an unattributable failure. A caller cannot correlate it, which is the entire
-//!    purpose of the member. Footnote [1] says precisely this is why `null` is discouraged.
-//! 2. `SHOULD NOT` binds the SENDER. Nothing obliges a server to accept a discouraged id, and
-//!    `-32600 Invalid Request` is exactly the code for an envelope a server will not honour.
-//! 3. The alternative is two readers, differing on one member.
-//!
-//! # The other half: reading a RESPONSE
-//!
-//! [`read`] reads a request that ARRIVES. [`read_response`] reads a response that comes BACK from a
-//! party that was called. Same envelope, same version member, same `id` member, opposite direction
-//! of travel. The response is correlated to the request that was sent: a reader that never looks
-//! at `id` accepts a mismatched one, a `null` one, or one with no `id` member at all as the answer
-//! to whatever it happened to be waiting on, and under adversarial timing that is how caller A is
-//! served upstream B's reply.
-//!
-//! **The correlation is WITHIN ONE CALL and introduces no state.** `sent_id` is passed in by the
-//! code that built the outbound request, and is gone when that code returns: nothing is remembered
-//! between two calls, so there is nothing to invalidate.
+//! Refuses `"id": null` on requests (JSON-RPC 2.0 section 4 footnote [1] discourages null ids
+//! because section 5 reserves null for unattributable errors) and correlates responses against `sent_id`.
 
 use crate::json::{JsonContainerTrait as _, JsonValueTrait as _, Value};
 
-/// The JSON-RPC 2.0 standard error codes this module can produce.
+/// JSON-RPC 2.0 parse error code.
 pub const PARSE_ERROR: i64 = -32700;
-/// `-32600`: the body is JSON and is not an envelope this reader will honour.
+/// JSON-RPC 2.0 invalid request error code.
 pub const INVALID_REQUEST: i64 = -32600;
 
-/// What an inbound message IS, once the envelope has been read.
-///
-/// Two variants, and there is deliberately no third for "a request with a bad id": an envelope that
-/// does not name a caller-correlatable request is not a request, so it never becomes one of these.
+/// Validated inbound JSON-RPC 2.0 message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Envelope {
-    /// A request parsed by [`read`] carries a string or number `id`, ready to echo in its
-    /// response. Callers constructing this public variant must supply the same kind of identifier.
+    /// Request with a string or number `id` to echo on the response.
     Request {
-        /// The request's `id`, a JSON string or number, echoed verbatim on its response.
+        /// Non-null string or number request id.
         id: Value,
-        /// The `method` member.
         method: String,
     },
-    /// A NOTIFICATION: no `id` member. **The caller MUST acknowledge it with no body.**
+    /// Notification without an `id`; callers must acknowledge with no body.
     Notification {
-        /// The `method` member.
+        /// JSON-RPC method name.
         method: String,
     },
 }
 
-/// A refusal at the envelope level, carrying the `id` the response must echo.
-///
-/// `id` is carried rather than recomputed by the caller because section 5 makes it a two-case rule that is
-/// easy to get subtly wrong: echo the request's id when one could be established, `Null` when it
-/// could not. Deciding that once, next to the code that established it, is the point.
+/// Envelope-level refusal carrying the `id` to echo (request id if legible, else `Null` per JSON-RPC 2.0 section 5).
 #[derive(Debug, Clone)]
 pub struct Invalid {
-    /// The JSON-RPC error code the refusal carries.
     pub code: i64,
-    /// The refusal's message, fixed text naming the defect.
     pub message: &'static str,
-    /// section 5: *"If there was an error in detecting the id in the Request object … it MUST be Null."*
     pub id: Value,
 }
 
@@ -153,59 +95,36 @@ pub fn read(value: &Value) -> Result<Envelope, Invalid> {
     }
 }
 
-/// Whether a value is an id a response can be correlated by: a String or a Number, per section 4, minus
 fn is_legible_id(id: &Value) -> bool {
     id.is_str() || id.is_number()
 }
 
-/// What a RESPONSE envelope carries, once it has been read AND correlated to the request that was
-/// sent. Section 5: *"Either the `result` member or `error` member MUST be included, but both members
-/// MUST NOT be included."*
-///
-/// [`read_response`] returns a reply only after correlating it to the sent request. A caller
-/// constructing this public enum directly is responsible for that check.
+/// Correlated JSON-RPC 2.0 response payload (JSON-RPC 2.0 section 5: `result` XOR `error`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
-    /// The `result` member, verbatim. Present-but-`null` is a legal result and stays one; it is the
-    /// MEMBER's presence that decides, never its truthiness.
+    /// Present `result` member verbatim (`null` is a valid result).
     Result(Value),
-    /// The `error` member. `code` is carried as the raw `Value` because callers render it
-    /// differently on their own wires (one as an `i64`, one as a string) and normalising it here
-    /// would change what an operator reads in a log.
+    /// Present `error` member; `code` is kept as raw JSON because callers format it differently.
     Error {
-        /// The error's `code` member, verbatim, when present.
         code: Option<Value>,
-        /// The error's string `message`, or up to 512 characters of the rendered error value
-        /// when that member is absent or has another type.
+        /// Error `message` string, or up to 512 chars of the rendered error value if absent/non-string.
         message: String,
     },
 }
 
-/// WHICH KIND of non-answer a body is. Two, and they are two because an operator acts on them
-/// differently: one says the peer is broken, the other says the peer answered a question nobody
-/// asked it — which is either a broken multiplexer or an attempt to have one caller served
-/// another caller's answer.
-///
-/// It is an enum rather than something a caller re-derives from the prose, because a caller that
-/// had to grep the message for the word "id" would be parsing a sentence to recover a decision this
-/// module already made.
+/// Classification of a rejected JSON-RPC response.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotAnAnswerKind {
-    /// The body is malformed, or does not carry exactly one of `result` and a non-null `error`.
+    /// Malformed body or violates `result` XOR non-null `error`.
     NotAResponse,
-    /// The body IS a JSON-RPC response and it does not name the request that was sent: a mismatched
-    /// `id`, `"id": null`, or no `id` member.
+    /// Valid JSON-RPC response whose `id` is missing, `null`, or does not match the sent request.
     Uncorrelated,
 }
 
-/// Why a body is not the answer to the request that was sent. Carries prose as well as the kind,
-/// because every caller does the same thing with the prose — puts it in front of an operator — and
-/// the specific reason is the whole value of the log line.
+/// Rejection of an upstream JSON-RPC response.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotAnAnswer {
-    /// Which kind of non-answer it is.
     pub kind: NotAnAnswerKind,
-    /// The specific reason, for the operator.
     pub reason: String,
 }
 
@@ -431,10 +350,8 @@ pub fn error_body(id: Value, code: i64, message: &str, data: Option<Value>) -> V
     Value::from(envelope)
 }
 
-/// WHETHER `origin` MAY DRIVE THIS DEPLOYMENT: only an exact `allowed` entry admits it. A loopback
-/// origin is never admitted implicitly (I18): a tunnel reaches a public listener from a loopback peer,
-/// so a page served from `http://localhost` proves nothing about who drives the request. An operator
-/// who drives the deployment from a local page lists that origin (`http://localhost:PORT`).
+/// Returns whether `origin` matches an explicit `allowed` entry.
+/// Loopback origins are never admitted implicitly because tunnels can reach public listeners via loopback.
 #[must_use]
 pub fn origin_admitted(origin: &str, allowed: &[String]) -> bool {
     allowed.iter().any(|a| a == origin)
@@ -470,7 +387,7 @@ impl std::io::Write for JsonLength {
     }
 }
 
-/// Count and emit the same borrowed envelope twice. The first pass retains no payload; the second
+// Two-pass envelope writer: first pass computes exact byte length, second writes into a single zeroed buffer.
 fn envelope_bytes(write: impl Fn(&mut dyn std::io::Write) -> std::io::Result<()>) -> Vec<u8> {
     let mut length = JsonLength::default();
     write(&mut length).expect("JSON-RPC envelope length overflow");
@@ -484,8 +401,6 @@ fn envelope_bytes(write: impl Fn(&mut dyn std::io::Write) -> std::io::Result<()>
     out.into_vec()
 }
 
-/// `value` as a JSON string, escaped straight into `out` without a staging allocation. These
-/// envelopes allocate only their final output; the borrowed string introduces no Value sorting.
 fn push_str(out: &mut dyn std::io::Write, value: &str) -> std::io::Result<()> {
     crate::json::to_writer(out, value).map_err(std::io::Error::other)
 }
@@ -539,7 +454,6 @@ pub fn request_bytes(id: &[u8], method: &str, params: Option<&[u8]>) -> Vec<u8> 
     })
 }
 
-/// The members a request shares with its closing brace.
 fn push_call(
     out: &mut dyn std::io::Write,
     method: &str,

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Cold code of `crate::rows`: the owned registry rows that config validation and the admin
-//! listing read.
+//! Owned registry rows and admitted describe-metadata caches for config validation and admin listing.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
@@ -13,18 +12,12 @@ use busbar_plugin_sdk::records::tag;
 use crate::registry::{LoadablePlugin, PluginRegistry, SkippedPlugin};
 use crate::sign::Verdict;
 
-/// Each image's declared slots: its digest, then its `(slot, name)` rows.
 type DeclaredSlots = BTreeMap<[u8; 32], Vec<(u16, String)>>;
 
-/// The D_SECRET_PATH and D_REF_PATH positions each admitted native image stated in its describe, as
-/// settings paths, by the SHA-256 of its bytes. A native image carries no Statement (its manifest may
-/// not: its operational metadata is the signed image's own), so these are what its `secret_slots` and
-/// `reference_slots` answer: what the image itself declared, for exactly those bytes. An image no
-/// admission described declares nothing, so a reference in its settings stays refused.
+// Admitted native images' D_SECRET_PATH / D_REF_PATH settings paths keyed by image SHA-256.
+// Unadmitted images stay absent so references in their settings fail closed.
 static DECLARED: Mutex<DeclaredSlots> = Mutex::new(BTreeMap::new());
 
-/// Record the declared positions of the admitted native image of `sha256` from its describe
-/// (`ImagesBuilder::admit`, the one describe every admitted image passes through).
 #[cold]
 pub(crate) fn record_declared(sha256: &[u8; 32], described: &crate::instance::Described) {
     let positions: Vec<_> = [tag::D_SECRET_PATH, tag::D_REF_PATH]
@@ -51,13 +44,9 @@ pub(crate) fn record_declared(sha256: &[u8; 32], described: &crate::instance::De
     };
 }
 
-/// The settings schema each admitted native image declared in its describe (D_SCHEMA, already held to the
-/// authoritative-schema rules at admission), by the SHA-256 of its bytes. This is the instance's live schema
-/// (DES-NATIVE-HOOKS-PARITY §B.2(8)): a row answers it before any schema its Statement or manifest states.
+// Admitted native images' D_SCHEMA JSON keyed by image SHA-256; takes precedence over manifest schema.
 static SCHEMAS: Mutex<BTreeMap<[u8; 32], String>> = Mutex::new(BTreeMap::new());
 
-/// The D_SCHEMA the admitted native image whose manifest digest is `sha256_hex` declared; `None` for an image no
-/// admission described, or one that declared no schema.
 #[cold]
 pub(crate) fn declared_schema(sha256_hex: &str) -> Option<String> {
     let digest = hex::decode(sha256_hex)
@@ -70,9 +59,6 @@ pub(crate) fn declared_schema(sha256_hex: &str) -> Option<String> {
         .cloned()
 }
 
-/// The settings paths the native image whose manifest digest is `sha256_hex` declared under `wanted`
-/// (D_SECRET_PATH or D_REF_PATH) when it was admitted, in describe order; nothing for an image no
-/// admission described.
 #[cold]
 pub(crate) fn declared(sha256_hex: &str, wanted: u16) -> Vec<String> {
     let Some(digest) = hex::decode(sha256_hex)
@@ -95,9 +81,7 @@ pub(crate) fn declared(sha256_hex: &str, wanted: u16) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The `.`-joined settings path an RFC 6901 pointer names (`/hosts/*/password` -> `hosts.*.password`),
-/// the form a Statement's slots take. `None` for the whole document, an empty token or a token holding
-/// a `.`, which no settings path can name: a reference there is not admitted by this answer.
+// Converts an RFC 6901 JSON Pointer to a dot-joined settings path; returns `None` for root, empty, or dot-containing tokens.
 #[cold]
 pub(crate) fn settings_path(pointer: &str) -> Option<String> {
     let tokens = crate::upstream_paths::tokens(pointer)?;
@@ -105,8 +89,6 @@ pub(crate) fn settings_path(pointer: &str) -> Option<String> {
         .then(|| tokens.join("."))
 }
 
-/// The secret reference positions of the admitted row `p`: its signed Statement's `secret_refs`, or,
-/// for a native image (which carries no Statement), the D_SECRET_PATH positions its describe declared.
 #[cold]
 pub(crate) fn secret_slots(p: &LoadablePlugin) -> Vec<String> {
     match p.door_configuration_statement() {
@@ -115,8 +97,6 @@ pub(crate) fn secret_slots(p: &LoadablePlugin) -> Vec<String> {
     }
 }
 
-/// The reference-capable, not-secret positions of the admitted row `p`: its signed Statement's
-/// reference fields, or, for a native image, the D_REF_PATH positions its describe declared.
 #[cold]
 pub(crate) fn reference_slots(p: &LoadablePlugin) -> Vec<String> {
     match p.door_configuration_statement() {
@@ -127,7 +107,6 @@ pub(crate) fn reference_slots(p: &LoadablePlugin) -> Vec<String> {
     }
 }
 
-/// A registry row: an owned snapshot for config validation and the admin listing.
 #[cold]
 pub(crate) fn row(p: &LoadablePlugin) -> Row {
     let m = &p.manifest;
@@ -153,17 +132,13 @@ pub(crate) fn row(p: &LoadablePlugin) -> Row {
             },
         },
         ephemeral: p.ephemeral,
-        // Every registry row arrived through the plugins-directory scan (`registry.rs`): the loader states that once,
-        // here, and every reader reports this value.
         provenance: Provenance::Directory,
         needs_prompt: m.needs.prompt,
         needs_user: m.needs.user,
-        // The admitted describe's D_SCHEMA is the live schema; the stated one serves an image no admission described.
         settings_schema: declared_schema(&m.sha256).or_else(|| p.settings_schema.clone()),
     }
 }
 
-/// A skipped row: an owned snapshot for config validation and the admin listing.
 #[cold]
 pub(crate) fn skipped(s: &SkippedPlugin) -> Skipped {
     Skipped {
@@ -175,19 +150,16 @@ pub(crate) fn skipped(s: &SkippedPlugin) -> Skipped {
     }
 }
 
-/// The archive digest, read when config names a plugin.
 #[cold]
 pub(crate) fn archive_sha256(p: &LoadablePlugin) -> Option<String> {
     p.archive_sha256.clone()
 }
 
-/// The registry's loadable rows, listed for config validation and the admin listing.
 #[cold]
 pub(crate) fn loadable_rows(registry: &PluginRegistry) -> Vec<Row> {
     PluginRegistry::loadable(registry).iter().map(row).collect()
 }
 
-/// The registry's skipped rows, listed for config validation and the admin listing.
 #[cold]
 pub(crate) fn skipped_rows(registry: &PluginRegistry) -> Vec<Skipped> {
     PluginRegistry::skipped(registry)

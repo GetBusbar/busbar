@@ -1,21 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The host's half of the settled start facts (see [`super`]): the settled part of an `open` answer, every kind
-//! (IF §8.8, round 31 §47, round 33 §49): INSTANCE, then an optional CONFIG and CORE_CFG*. The decoder is
-//! kind-blind: it names no kind tag. It stops before the opening kind's first START_FACT
-//! ([`crate::generic::start_facts`], each kind part's own list: export's AUDIT_HEAD run and last CUSTODY, auth's
-//! AUTHORIZATION_ENDPOINT), which that kind's decoder reads (`decode_audit_heads`, `decode_ceiling`,
-//! `decode_authorization_statement`); only start facts may follow the first, and any other record there is
-//! `RecErr::Unknown`.
+//! Host-side decoder for the settled portion of an `open` answer: `INSTANCE`, optional `CONFIG`, and `CORE_CFG*`.
+//! Stops before kind-specific start facts ([`crate::generic::start_facts`]); only start facts may follow the first.
 
 use crate::generic::is_start_fact;
 use crate::host_side::answer::Answer;
 use crate::records::{CoreCfgRec, Rec, RecErr, Records, core_cfg, tag};
 use crate::types::KindCode;
 
-/// The optional settled part of an `open` answer, borrowed from the answer buffer. `core_cfg` = the CORE_CFG
-/// records (CoreCfgRec + name + value), validated by the decoder.
+/// Settled `open` answer slice: canonical `CONFIG` bytes and validated `CORE_CFG` records.
 pub struct Settled<'o> {
     pub config: &'o [u8],
     pub core_cfg: Records<'o>,
@@ -26,9 +20,7 @@ pub fn decode_settled<'o>(a: &Answer<'o>) -> Result<Option<Settled<'o>>, RecErr>
     settled_records(a.records(), None)
 }
 
-/// The value (a JSON object) of the answer's first LIMITS CORE_CFG record (the old bag's timeout and concurrency,
-/// handed back by a migrating `open`); None when the answer has none, does not decode, or the record's name runs
-/// past its body. Core applies it to its limits.
+/// Extracts the JSON value of the first `LIMITS` `CORE_CFG` record, if present and well-formed.
 pub fn limits_json<'o>(a: &Answer<'o>) -> Option<&'o [u8]> {
     let Ok(Some(out)) = decode_settled(a) else {
         return None;
@@ -48,8 +40,7 @@ pub fn limits_json<'o>(a: &Answer<'o>) -> Option<&'o [u8]> {
     None
 }
 
-/// One CORE_CFG record read as its parts: the section, the name and the value (JSON, core's to parse). A name
-/// longer than the record is `RecErr::Size`.
+/// Splits a `CORE_CFG` record into `(section, name, value_json)`.
 pub fn core_cfg_record<'a>(rec: &Rec<'a>) -> Result<(u32, &'a [u8], &'a [u8]), RecErr> {
     let (head, tail) = rec.pod_tail::<CoreCfgRec>()?;
     let name_len = usize::try_from(head.name_len).map_err(|_| RecErr::Size)?;
@@ -112,10 +103,7 @@ fn settled_records(
                     None => (before, used),
                 });
             }
-            // The kind's START_FACTS ([`crate::generic::start_facts`], declared by the kind part) end the settled
-            // part; the kind's own decoder (`decode_ceiling`, `decode_audit_heads`, `decode_authorization_statement`)
-            // judges them and everything after them. Only start facts may follow the first one: a CONFIG or CORE_CFG
-            // there is out of place.
+            // Kind-specific start facts terminate the settled prefix; only start facts may follow.
             other if is_start_fact(kind, other) => {
                 while let Some(rest) = recs.next_rec() {
                     let rest = rest?;
@@ -137,12 +125,8 @@ fn settled_records(
     }))
 }
 
-/// The settled part judged against the open's purpose and kind. Only an exporter may end in CUSTODY, and only an
-/// auth open in AUTHORIZATION_ENDPOINT (INTERFACE-MOVE row 26). Their adapters validate those records separately.
-/// A canonical open may answer no CORE_CFG but TRUST_APPROVAL: a plane converting an older section of a stamped
-/// document (the operator's root written inline) hands the root back for core to file, and core files it only
-/// beside that conversion (`busbar_migrate::apply_settled`); every other section refuses. A converting open that
-/// answers no CONFIG is "unchanged" (#432): `Ok(None)`, and the caller settles the bag as bound.
+/// Decodes the settled prefix validated against `kind` and `converting`.
+/// Non-converting opens reject all `CORE_CFG` sections except `TRUST_APPROVAL`; missing `CONFIG` returns `Ok(None)`.
 pub fn for_purpose<'a>(
     recs: Records<'a>,
     converting: bool,
@@ -165,15 +149,12 @@ pub fn for_purpose<'a>(
 #[path = "settled_tests.rs"]
 mod tests;
 
-/// The longest any limits duration may be (IF §12.22), in milliseconds.
+/// Maximum allowed timeout duration in milliseconds.
 pub const MAX_LIMIT_MS: u32 = 600_000;
-/// The most concurrent port calls an instance may be held to (IF §12.22).
+/// Maximum allowed concurrent calls per instance.
 pub const MAX_INFLIGHT: u32 = 65_535;
 
-/// `base` with the answer's LIMITS fragment (the old bag's timeout and concurrency, handed back by a migrating
-/// `open`) applied in memory: every number the kind default left unset (0) takes the plugin's value, clamped to
-/// [`MAX_LIMIT_MS`] and [`MAX_INFLIGHT`]. Nothing is filed into config.yaml; a boot that migrates nothing carries no
-/// fragment and the instance runs at the kind's defaults.
+/// Applies a migrating `open` answer's `LIMITS` fragment onto zero fields in `base`, clamped to protocol bounds.
 #[cfg(feature = "json")]
 pub fn settled_limits(
     base: crate::host_side::caller::InstanceLimits,

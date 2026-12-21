@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The request pipeline (RC3-DESIGN §1.6). The process probes answer as rc1 answers them on every listener
-//! (`/livez` 200 `ok`; `/healthz` 200 `ok`, 503 `draining` once shutdown began; `/readyz` 200 `ok`, 503 `not
-//! ready` once shutdown began). Every other request takes the locked steps: Admit's inbound cap (rc1's 503), Authenticate on
-//! the head ([`crate::authn`]: rc1's one 401), the body cap (rc1's 413), the plane route its path and method match
-//! (rc1's 404 when none does), then Verify, Route and the response ([`crate::exchange`]).
+//! Request pipeline: liveness/readiness probes, inbound concurrency cap, authentication, body cap,
+//! route matching, and dispatch into [`crate::exchange`].
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -33,27 +30,25 @@ use crate::frozen_customer_text as fct;
 use crate::grants::Grants;
 use crate::snapshot::{Route, Snapshot, Walk};
 
-/// rc1's inbound concurrency cap (`limits.max_inbound_concurrent` default).
+/// Default inbound concurrency cap (`limits.max_inbound_concurrent`).
 pub const INBOUND_MAX: usize = 8192;
-/// rc1's answer when the inbound cap sheds a request (admission row 1), with `retry-after: 1`.
+/// 503 body when inbound concurrency cap sheds a request (paired with `retry-after: 1`).
 pub const UNAVAILABLE: &str = r#"{"error":{"code":"unavailable","message":"The gateway is at capacity. Please retry shortly."}}"#;
-/// rc1's answer to a body over the cap (admission row 6).
+/// 413 body when a request exceeds the body size cap.
 pub const TOO_LARGE: &str =
     r#"{"error":{"code":"request_too_large","message":"request too large"}}"#;
-/// rc1's answer when no route matches (admission row 4).
+/// 404 body when no route matches.
 pub const NOT_FOUND: &str =
     r#"{"error":{"code":"not_found","message":"the requested resource was not found"}}"#;
-/// rc1's answer when a route matches the path and not the method (admission row 5), with its `allow` field.
+/// 405 body when a route matches path but not method (paired with `allow`).
 pub const WRONG_METHOD: &str =
     r#"{"error":{"code":"method_not_allowed","message":"method not allowed for this resource"}}"#;
-/// rc1's answer to a key the operator disabled (admission row 3).
+/// 403 body for a disabled virtual key.
 pub const DISABLED: &str =
     r#"{"error":{"code":"forbidden","message":"This API key is disabled."}}"#;
-/// Core 403 refusal when a verified caller holds no grant reaching the matched plane.
 const FORBIDDEN: &str = r#"{"error":{"code":"forbidden","message":"This API key does not have access to this resource."}}"#;
-/// rc1's delegated-token surface: `DELETE /auth/delegate/{id}` revokes one.
 const DELEGATE_PATH: &str = "/auth/delegate";
-/// The answer when the exchange failed before its response began.
+/// 502 body when an exchange fails before its response begins.
 pub const BAD_GATEWAY: &str = r#"{"error":{"code":"bad_gateway","message":"the upstream failed"}}"#;
 
 const JSON: &[u8] = b"application/json";
@@ -93,7 +88,7 @@ pub(crate) struct LaneStats {
     pub hot: HotLane,
 }
 
-/// Live per-lane routing status snapshot for admin views (`M7`).
+/// Live per-lane routing status snapshot for admin views.
 #[derive(Clone, Copy, Debug)]
 pub struct LaneStatus {
     pub usable: bool,
@@ -537,7 +532,7 @@ impl Serving {
         pub(crate) fn lane_usable(&self, at: usize) -> bool { self.within_budget(at) && self.lane_open(at) && self.lanes.get(at).is_none_or(|lane| !lane.unhealthy.load(Ordering::Acquire)) }
         /// Whether member `at`'s circuit breaker is closed or past its cooldown (ready for a half-open trial).
         pub(crate) fn lane_open(&self, at: usize) -> bool { let Some(lane) = self.lanes.get(at) else { return true; }; let until = lane.cooldown_until_ms.load(Ordering::Acquire); until == 0 || lane_now_ms() >= until }
-        /// Live lane routing status for admin routing views (`M7`).
+        /// Live lane routing status for admin routing views.
         pub fn lane_status(&self, at: usize, set_cap: Option<u64>, node_avail: Option<u64>) -> LaneStatus { let mcap = self.snapshot.members.get(at).and_then(|m| m.max_concurrent); let eff_cap = match (mcap, set_cap) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }; let avail_of = |inf: u64| match (eff_cap.map(|c| c.saturating_sub(inf)), node_avail) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }; let Some(l) = self.lanes.get(at) else { return LaneStatus { usable: self.within_budget(at), cooldown_s: 0, available_concurrency: avail_of(0), inflight: 0, latency_us: None, ok: 0, err: 0, dead: !self.within_budget(at), trips: 0, last_trip_ms: None }; }; let u = l.cooldown_until_ms.load(Ordering::Acquire); let cd = u.saturating_sub(lane_now_ms()).div_ceil(1000); let ewma = l.hot.ewma_latency_us.load(Ordering::Relaxed); let ts = l.last_trip_s.load(Ordering::Relaxed); let inf = l.hot.inflight.load(Ordering::Relaxed); LaneStatus { usable: self.lane_usable(at), cooldown_s: cd, available_concurrency: avail_of(inf as u64), inflight: inf, latency_us: (ewma > 0).then_some(ewma), ok: l.hot.ok.load(Ordering::Relaxed), err: l.err.load(Ordering::Relaxed), dead: l.unhealthy.load(Ordering::Acquire) || !self.within_budget(at), trips: l.trips.load(Ordering::Relaxed), last_trip_ms: (ts > 0).then_some(ts.saturating_mul(1000)) } }
         /// Records one upstream attempt's duration in microseconds into the lane's EWMA latency.
         pub(crate) fn record_lane_latency(&self, at: usize, us: u64) { if let Some(l) = self.lanes.get(at) { let s = us.max(1); let p = l.hot.ewma_latency_us.load(Ordering::Relaxed); l.hot.ewma_latency_us.store(if p == 0 { s } else { p.saturating_mul(3).saturating_add(s) / 4 }, Ordering::Relaxed); } }
@@ -631,8 +626,7 @@ impl Serving {
     impl_one! {
         /// Records the outcome of an active health probe on member `at`.
         pub(crate) fn set_probe(&self, at: usize, ok: bool) { if let Some(lane) = self.lanes.get(at) { lane.unhealthy.store(!ok, Ordering::Release); if ok { lane.recover(); } else { lane.streak.fetch_add(1, Ordering::Relaxed); lane.has_failures.store(true, Ordering::Release); } } }
-        /// Releases lane `at` with neither a success nor a failure (a caller's own fault or departure, or its own
-        /// authorization refused, IF §12.12 C4): its streak and cooldown stand.
+        // Releases lane `at` without moving breaker state (caller fault/disconnect or caller-binding auth refusal).
         pub(crate) fn leave_lane_neutral(&self, at: usize) { if let Some(lane) = self.lanes.get(at) { lane.hot.inflight.fetch_sub(1, Ordering::Relaxed); } }
         /// Records completion of one attempt on member `at`, updating its circuit breaker: at the failure threshold the
         /// lane is benched for the base cooldown, doubled each trip without a success, up to the maximum. A failure that
@@ -838,7 +832,6 @@ pub struct Node {
     ledger: Arc<crate::audit::Ledger>,
     /// The operator's `node.id` (the stable identity the node registers as), when the config names one.
     node_id: Option<String>,
-    /// Directory provisioning deprovision/disable hold set (`CA-5`).
     holds: Option<Arc<crate::directory::HoldSet>>,
     /// Node-level caller-connection custody (`/auth/connect` and public consent callback routes).
     connections: ArcSwap<Option<Arc<crate::connections::Connections>>>,
@@ -874,7 +867,7 @@ impl Node {
     impl_one! {
         /// A node serving the plane routes of `servings`.
         pub fn new(servings: Vec<Serving>) -> Self { let connections = servings.iter().find_map(|s| s.connections.clone()); let active: Vec<String> = servings.iter().map(|s| crate::audit::instance_of(&s.snapshot.term).to_owned()).collect(); let node = Self { servings: ArcSwap::from_pointee(ServingSet::new(servings)), connections: ArcSwap::from_pointee(connections), ..Self::default() }; node.ledger.set_instances(active); node }
-        /// Attaches the directory provisioning hold set (`CA-5`) to reject held subjects on inbound auth.
+        /// Attaches the directory provisioning hold set to reject held subjects on inbound auth.
         #[must_use]
         pub fn holding(mut self, holds: Option<Arc<crate::directory::HoldSet>>) -> Self { self.holds = holds; self }
         /// This node authenticating its data requests by `chain`.
@@ -882,14 +875,11 @@ impl Node {
         pub fn authenticating(mut self, chain: Chain) -> Self { self.chain = ArcSwap::from_pointee(chain); self.generation.fetch_add(1, Ordering::Release); self }
         /// The data chain every request is authenticated by from now on (an apply or reload).
         pub fn rechain(&self, chain: Chain) { self.chain.store(Arc::new(chain)); self.generation.fetch_add(1, Ordering::Release); }
-        /// Replays every trust book's kept rulings and quarantines from the store (rc1's `admit_trust`), before anything
-        /// is served. A plane holding counterparties with no store to read them from refuses the boot: nothing is served
-        /// on trust it cannot read.
+        /// Replays persisted trust rulings and quarantines from the store before serving; fails closed if unreadable.
         pub fn admit_trust(&self) -> Result<(), busbar_errors::Refusal> { let servings = self.servings.load_full(); let staged = busbar_host::carriers::complete(self.stage_trust(&servings))?.map_err(|why| busbar_errors::Refusal::new(9007, why))?; self.commit_trust(&staged); Ok(()) }
-        /// Replays `staged` into every trust book in force (rc1's `admit_read_since`), once its generation is published.
+        /// Replays `staged` trust rows into every active trust book after publication.
         pub fn commit_trust(&self, staged: &StagedTrust) { for serving in self.servings.load().iter() { let read_at = staged.read_at(&serving.snapshot.term); serving.trust.replay(&staged.rows, read_at); } }
-        /// Writes the destination_unverified rows owed for refusals held back (rc1's once-a-minute sweep; `drain`: its
-        /// last pass, every count left).
+        /// Emits coalesced `destination_unverified` audit rows whose suppression window elapsed (or all on `drain`).
         pub fn sweep_unverified(&self, drain: bool) { for serving in self.servings.load().iter() { for resource in serving.trust.sweep(drain) { self.ledger.admin("destination_unverified", &resource, "rejected", "kernel"); } } }
         /// The node's store, when one is open.
         pub fn store(&self) -> Option<&Arc<crate::store::CoreStore>> { self.store.as_ref() }
@@ -908,8 +898,6 @@ impl Node {
         pub fn signing_by(self, signer: Option<crate::tokens::Signer>) -> Self { match signer { Some(signer) => self.signing(signer), None => self } }
         pub(crate) fn minting(&self) -> Arc<busbar_config::Minting> { self.minting.load_full() }
         pub(crate) fn tree(&self) -> Option<Arc<dyn GroupTree>> { self.tree.get().and_then(std::sync::Weak::upgrade) }
-        /// The grant a chain member's role bindings give a principal holding `roles`, and the roles that grant it, in
-        /// rc1's order (`None` when no binding grants it).
         pub(crate) fn bound(&self, member: &str, roles: &[String]) -> Option<(Grants, Vec<String>)> { let bindings = self.bindings.load(); let granting = granting(&bindings, member, roles); let names = granting.iter().map(|(_, role, _)| role.clone()).collect(); let grants: Vec<Grants> = granting.into_iter().map(|(_, _, g)| g.clone()).collect(); (!grants.is_empty()).then(|| (Grants::union(grants), names)) }
         /// This node's key tokens signed by `signer` (`auth.signing_key`).
         #[must_use]
@@ -956,14 +944,11 @@ impl Node {
         pub fn stop(&self) { self.stopping.store(true, Ordering::Release); }
         /// The inbound cap in force.
         fn cap(&self) -> usize { match self.cap.load(Ordering::Acquire) { 0 => INBOUND_MAX, stated => stated - 1 } }
-        /// Remaining node inbound concurrency slots matching admission's effective `self.cap()` (`0` = unlimited; `M7`).
+        /// Remaining node inbound concurrency slots (`None` if unlimited).
         pub fn inbound_available(&self) -> Option<u64> { let cap = self.cap(); (cap > 0).then(|| cap.saturating_sub(self.inflight.0.load(Ordering::Acquire)) as u64) }
         /// What every opened plane's routes are served with, in the generation in force.
         pub fn servings(&self) -> Arc<ServingSet> { self.servings.load_full() }
-        /// Publishes `next` as the generation in force (an apply or reload; requests already admitted finish on the one
-        /// they loaded). A member capped (`max_requests`) under the same plane and name in both carries what was left of
-        /// its budget, bounded by the new cap (1.5.5's and rc1's `min(old remaining, new cap)`); one uncapped in either
-        /// starts a fresh ledger.
+        /// Publishes `next` as the active serving generation, carrying over `min(old_remaining, new_cap)` for capped members.
         pub fn swap(&self, next: Vec<Serving>) { self.publish(next, &StagedTrust::default()); }
         /// Allocates a globally unique request id for a line-carrier session request.
         pub(crate) fn next_line_request_id(&self) -> u64 { self.next_request_id() }
@@ -990,10 +975,7 @@ impl Node {
         self
     }
 
-    /// rc1's `stage`: what a generation's trust books are admitted with, read before it is published (an apply,
-    /// a reload, or boot): every kept row, and each book in force's decision epochs at the read, so a decision made
-    /// meanwhile is never undone by a row read before it. `Err`: a plane of `next` holds counterparties and the rows
-    /// cannot be read (no store, or the store does not answer), in rc1's words.
+    /// Reads persisted trust rows and current decision epochs before publishing `next`; fails closed if unreadable.
     pub async fn stage_trust(&self, next: &[Serving]) -> Result<StagedTrust, String> {
         let Some(held) = next.iter().find(|s| !s.snapshot.parties.is_empty()) else {
             return Ok(StagedTrust::default());
@@ -1030,8 +1012,7 @@ impl Node {
         pub(crate) fn term_of(&self, kind: &str) -> Option<String> { self.servings.load().iter().find_map(|serving| { let snapshot = &serving.snapshot; snapshot.kinds.iter().any(|(_, walked)| walked == kind).then(|| snapshot.term.clone()) }) }
     }
 
-    /// Charges one delegate mint to `root` at `now`: at most `max` per `window` seconds per root, per node (rc1's
-    /// `MintRate`, at most 4096 roots tracked; a full table drops ended windows, else refuses a new root).
+    // Charges one delegate mint against `root`'s sliding window (capped at 4096 tracked roots).
     pub(crate) fn charge(&self, root: &str, now: u64, max: u32, window: u64) -> bool {
         let mut rates = crate::lock_of(&self.rates);
         let ended = |start: u64| now >= start.saturating_add(window);
@@ -1229,9 +1210,7 @@ impl Node {
         true
     }
 
-    /// [`Node::swap`] with `staged`, the kept trust rows read for `next` ([`Node::stage_trust`]): each book is re-admitted
-    /// with the rows replayed into it before the generation is published (rc1's admission), so no request ever reads
-    /// a re-admitted book without them.
+    /// Like [`Node::swap`], re-admitting and replaying `staged` trust rows atomically before publication.
     pub fn publish(&self, mut next: Vec<Serving>, staged: &StagedTrust) {
         let was = self.servings.load();
         for serving in &mut next {
@@ -1246,9 +1225,7 @@ impl Node {
                 serving.trust.replay(&staged.rows, read_at);
                 continue;
             };
-            // One trust book for every generation (rc1's A2T-RELOAD): the next generation's declarations are re-admitted
-            // into the book in force with its kept rows replayed, under its one lock, so no ruling made meanwhile is lost
-            // and a request still on the generation before judges against the same book.
+            // Reuse the live trust book across generations under one lock so concurrent rulings are never lost.
             old.trust
                 .readmit_kept(&serving.snapshot.parties, &staged.rows, read_at);
             serving.trust = Arc::clone(&old.trust);
@@ -1678,8 +1655,7 @@ impl Node {
             answer_core(out, 503, UNAVAILABLE, &[("retry-after", b"1")]);
         } else if let Some(_admitted) = Admitted::enter(&self.inflight.0, self.cap()) {
             let snap = self.worker_snap();
-            // A4: the data chain's responders (`D_RESPONDER`) answer first; their fields stamp every answer's head and
-            // the first `RSP_STATUS` ends the request (a CORS preflight) before anything else is judged.
+            // Chain responders (`D_RESPONDER`) run first: fields stamp every head and `RSP_STATUS` short-circuits (e.g. CORS preflight).
             if snap.chain.first_responder().is_some() {
                 let peer = request.peer.map(|ip| ip.to_string()).unwrap_or_default();
                 let cert = request.tls_peer_cert.as_deref().unwrap_or(&[]);
@@ -1743,7 +1719,6 @@ impl Node {
                     return send_conn_answer(out, answer).await;
                 }
             }
-            // Public sign-in page (`GET /auth/token`, inbound table R05 / V71).
             if method == "GET" && path == crate::token_exchange::PATH {
                 whole(
                     out,
@@ -1876,7 +1851,7 @@ impl Node {
                         );
                         return flush(out).await;
                     }
-                    // A disabled key presented at the token exchange is judged by the head as rc1 judges it: the one 401.
+                    // A disabled key at `/auth/token` returns the uniform 401.
                     Outcome::Disabled
                         if method == "POST" && path == crate::token_exchange::PATH =>
                     {
@@ -1893,8 +1868,7 @@ impl Node {
                 answer_core(out, 403, DISABLED, &[]);
                 return flush(out).await;
             }
-            // An identity's replay claim (its verdict's REPLAY) is won before it is served, as rc1's chain claims it; the
-            // token exchange claims it last, after every refusal of its own.
+            // Claim identity replay tokens before serving; `/auth/token` claims last after its own checks.
             if let Principal::Identity {
                 provider,
                 replay: Some((key, ttl)),
@@ -1908,7 +1882,6 @@ impl Node {
                     return refuse_401(matched, (method, path), out, true).await;
                 }
             }
-            // `DELETE /auth/delegate/{id}`: rc1's revoke of one delegated token by id, by a stored key or a delegate.
             if let Some(rest) = path
                 .strip_prefix(DELEGATE_PATH)
                 .filter(|_| method == "DELETE")
@@ -2009,9 +1982,8 @@ impl Node {
                         }
                     }
                 };
-                // Approve (GS-1): refuse a caller whose grant reaches nothing on this plane before judging
-                // oversized bodies (413) or HTTP/1.1 trailers (400), while letting normal requests reach the
-                // plane so protocol-native refusal envelopes (e.g. transport status in trailers) are preserved.
+                // Refuse callers holding no grant on this plane before judging 413 body cap or 400 trailers,
+                // while letting normal requests reach the plane to preserve protocol-native envelopes.
                 if over || has_trailer {
                     let term = serving.snapshot.term.as_str();
                     let plane_names = serving.snapshot.names();
@@ -2045,8 +2017,7 @@ impl Node {
                     }
                     return flush(out).await;
                 }
-                // Multi-plane catalog listing route (CM-15): pick the granted
-                // plane when only one is granted, or merge all granted planes' visible names onto the first.
+                // Multi-plane catalog listing: select the sole granted plane or merge all granted planes' visible names.
                 let mut extra_catalog: Vec<&str> = Vec::new();
                 if route.flags & p::ROUTE_CATALOG != 0 {
                     let catalog_matches: Vec<(&Serving, &Route)> = servings
@@ -2276,14 +2247,11 @@ async fn send_conn_answer(out: &mut DynOut<'_>, ans: crate::connections::Browser
     flush(out).await;
 }
 
-/// The verified subject a caller-scoped record is kept under, rc1's ID_SUBJECT text exactly (port_auth `Subject::as_str`):
-/// a key's id (a delegate's, its root key's: rc1's `original_key().id`), an identity's subject as its plugin named it; the
-/// anonymous caller has none.
+// Verified caller subject (`ID_SUBJECT`): key id (root key id for delegates) or plugin subject; `None` for anonymous.
 fn subject(principal: &Principal) -> Option<String> {
     match principal {
         Principal::Anonymous => None,
         Principal::Key { id, .. } | Principal::Delegate { id, .. } => Some(id.clone()),
-        // rc1 matches the shared anonymous principal by its subject text: one named so has no caller scope.
         Principal::Identity { subject, .. } if subject == "anonymous" => None,
         Principal::Identity { subject, .. } => Some(subject.clone()),
     }
@@ -2541,9 +2509,7 @@ pub(crate) async fn drive_loop<R: Respond>(
     }
 }
 
-/// An answer whose head (`E_HEAD`) is stamped with the chain responders' (`D_RESPONDER`) fields and/or
-/// `Server-Timing: busbar;dur=<ms>` (rc1's and 1.5.5's meaning): the request's time in busbar until its head goes out,
-/// less the upstream round trip it waited on, in milliseconds at microsecond precision.
+// Wraps a responder to stamp `D_RESPONDER` headers and/or `Server-Timing: busbar;dur=<ms>` (excluding upstream RTT) on `E_HEAD`.
 pub(crate) struct Wrapped<'o, R: Respond> {
     out: Option<&'o mut R>,
     timing: Option<(Instant, Duration)>,
@@ -2648,7 +2614,7 @@ impl<R: Respond> Respond for Wrapped<'_, R> {
 /// One emitted response frame captured from a plane admin verb.
 type EmittedChunk = (u32, u32, Vec<Vec<u8>>);
 
-/// Buffers a plane admin verb's emitted response so non-503 5xx answers can be wrapped in core's S-PLANE-ADMIN-TEXT envelope.
+// Buffers a plane admin verb's emitted response so non-503 5xx answers can be wrapped in core's error envelope.
 #[derive(Default)]
 struct AdminCapture {
     status: u16,
@@ -2691,7 +2657,6 @@ impl Respond for AdminCapture {
     impl_one! { fn cut(&mut self) { self.cut = true; } }
 }
 
-/// One line on stderr in rc1's `LEVEL target: message` shape.
 pub(crate) fn warn(line: &str) {
     eprintln!(" WARN busbar: {line}");
 }
@@ -2699,13 +2664,9 @@ pub(crate) fn warn(line: &str) {
 impl_one! {
     trait EmitCut { fn emit_raw(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String>; fn cut_raw(&mut self); }
     impl<R: Respond> EmitCut for R { fn emit_raw(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> { self.emit(pieces, arg, parts) } fn cut_raw(&mut self) { self.cut(); } }
-    /// A core answer (rc1's admission table rows): JSON, whole.
     pub(crate) fn answer_core<R: Respond>(out: &mut R, status: u16, body: &str, extra: &[(&str, &[u8])]) { whole_dyn(out, status, JSON, body, extra); }
-    /// A bare status answer, as rc1's handlers answer a bare `StatusCode`: no content type and no body (a 204 states no
-    /// length; any other status states length 0).
     pub(crate) fn bare<R: Respond>(out: &mut R, status: u16) { bare_dyn(out, status); }
-    /// A whole answer: a head with `status`, the content type, the stated length and `extra`, the body and the end,
-    /// in one `emit`; a body over `PIECE` bytes goes out as the head, its pieces and the end (the admin API document).
+    /// Emits a complete response (chunked at `PIECE` bytes when larger).
     pub fn whole<R: Respond>(out: &mut R, status: u16, kind: &[u8], body: &str, extra: &[(&str, &[u8])]) { whole_dyn(out, status, kind, body, extra); }
     fn whole_dyn(out: &mut dyn EmitCut, status: u16, kind: &[u8], body: &str, extra: &[(&str, &[u8])]) { let mut head = Reply::new(); let length = itoa(body.len()); let status = U32Rec { value: u32::from(status), _r: 0 }; let mut wrote = head.put_pod(g::H_STATUS, &status).and_then(|()| head.put_pair(g::PAIR, "content-type", kind)).and_then(|()| head.put_pair(g::PAIR, "content-length", length.text())); for (name, value) in extra { wrote = wrote.and_then(|()| head.put_pair(g::PAIR, name, value)); } let sent = wrote.map_err(|_| "a core answer does not fit".to_owned()).and_then(|()| { if body.len() <= PIECE { return out.emit_raw(t::E_HEAD | t::E_BODY | t::E_END, 0, &[head.as_bytes(), body.as_bytes(), &[]]); } out.emit_raw(t::E_HEAD, 0, &[head.as_bytes()])?; for piece in body.as_bytes().chunks(PIECE) { out.emit_raw(t::E_BODY, 0, &[piece])?; } out.emit_raw(t::E_END, 0, &[&[]]) }); if let Err(why) = sent { warn(&why); out.cut_raw(); } }
 }
@@ -3029,8 +2990,6 @@ mod tests {
     }
 }
 
-/// rc1's `granting_bindings`: the bindings of `member`'s roles `roles` holds, in its order; when it holds none of them
-/// and holds no named role (or the member binds only `"*"`), the `"*"` binding.
 fn granting<'b>(
     bindings: &'b [(String, String, Grants)],
     member: &str,

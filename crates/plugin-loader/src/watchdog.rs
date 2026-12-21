@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The MIN-3 watchdog: the §10.6 ceiling row an image's describe fixes (the clamp table, frozen in round 11) and
-//! the registry's scan thread (IF §10.6, §11.2). The thread runs `watch::scan` over the registry's `SlotTable`;
-//! it holds no Instance and no Image reference. The 1.5 crossing watchdog stays in `dispatch::watchdog`.
+//! Plugin watchdog: per-image ceiling clamping and background scan thread over `SlotTable`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -17,22 +15,16 @@ use busbar_plugin_sdk::types::KindCode;
 
 use crate::instance::SlotTable;
 
-/// The thread that holds a hung entry, as the hang report names it. The watch table records, when a
-/// thread claims its word (once per thread, cold), that thread's name and id; the scan hands the claim of
-/// the word it found stuck. With it an operator (and the core watch) can tell a plugin that never
-/// returns from a worker that is itself parked, which the slot and entry alone cannot.
+/// Thread identity holding a hung watchdog entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Holder<'a> {
-    /// The thread's name; None for a thread started without one.
     pub name: Option<&'a str>,
-    /// The thread's id as the standard library numbers it.
     pub id: u64,
-    /// The index of the thread's watch word.
     pub word: u32,
 }
 
 impl Holder<'static> {
-    /// A report with no claim behind it (a test driving `SlotTable::hung` directly).
+    /// Sentinel used when driving `SlotTable::hung` without a live watch claim.
     pub const UNKNOWN: Holder<'static> = Holder {
         name: None,
         id: 0,
@@ -41,7 +33,6 @@ impl Holder<'static> {
 }
 
 impl<'a> Holder<'a> {
-    /// From the watch table's record of the claim.
     pub fn of(held: &'a busbar_plugin_sdk::host_side::watch::Held) -> Holder<'a> {
         Holder {
             name: held.thread_name.as_deref(),
@@ -51,8 +42,7 @@ impl<'a> Holder<'a> {
     }
 }
 
-/// The name of a watchdog entry index: a kind's method by its table index (the same index the one
-/// crossing place calls), or one of the five header entries.
+/// Maps a watchdog entry index to its header or kind method name.
 pub fn entry_name(kind: KindCode, entry: u8) -> &'static str {
     match entry {
         ENTRY_DESCRIBE => return "describe",
@@ -65,7 +55,6 @@ pub fn entry_name(kind: KindCode, entry: u8) -> &'static str {
         _ => {}
     }
     let methods: &[&str] = match kind {
-        // The kinds' own method tables (one alphabet): the same index the one crossing place calls.
         KindCode::Store => &busbar_plugin_sdk::store::METHODS,
         KindCode::Secret => &busbar_plugin_sdk::secret::METHODS,
         KindCode::Auth => &busbar_plugin_sdk::auth::METHODS,
@@ -83,18 +72,15 @@ pub fn entry_name(kind: KindCode, entry: u8) -> &'static str {
 const MS: u64 = 1_000;
 const S: u64 = 1_000_000;
 
-/// S0 owns the scan thread; dropping that owner stops and joins it.
+/// Owns the watchdog scan thread; dropping stops and joins it.
 pub(crate) struct Watchdog {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Watchdog {
-    /// The thread's process-lifetime state exists when `start` returns (S0), never later: its arc-swap debt node
-    /// (taken on the first slot read, leaked by arc-swap by design) is taken before the first tick, and the first
-    /// tick (whose locks box their pthread mutexes on first use on Apple targets) has run. Created later, it would
-    /// land in whatever the process measures at that moment: a custody test's allocation watch counted it as a
-    /// live block of its scope (loader_bag_wipe, dev pipeline 92096, macOS).
+    // Wait for the first tick so one-time process allocations (arc-swap debt node, macOS mutex boxing)
+    // happen during startup rather than inside later allocation-scoped tests.
     pub(crate) fn start(table: Arc<SlotTable>) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);
@@ -108,13 +94,11 @@ impl Watchdog {
                     scan_once(&table);
                     #[cfg(feature = "crossing-witness")]
                     crate::abi_crossings::tick();
-                    // The first tick has run: `start` returns (the sender's drop is the signal).
                     drop(ready.take());
                     std::thread::park_timeout(Duration::from_millis(100));
                 }
             })
             .map_err(|error| format!("plugin watchdog thread: {error}"))?;
-        // Err only when the thread ended before its first tick: it never runs ticks, as before.
         let _ = started.recv();
         Ok(Self {
             stop,
@@ -123,13 +107,10 @@ impl Watchdog {
     }
 }
 
-/// Entry indices below this are kind methods (the row's method column); the header entries (describe, open,
-/// resume, cancel, close) sit above and keep their ceiling as the limit.
+// Indices 0..56 are kind methods; header entries (describe, open, resume, cancel, close) sit above.
 const METHOD_ENTRIES: u8 = 56;
 
-/// PLUGIN-FAULT-POLICY: a method's ceiling is soft (a call that runs past it and returns is not a fault); its
-/// hard limit is the larger of 20 x the ceiling and 2 s. Header entries and a 0 ceiling (never reported) are
-/// unchanged; the product saturates at the row's u32 microseconds.
+// Method ceilings are soft; hard hang limit is max(20 * ceiling, 2s). Header entries and 0 ceilings pass through unchanged.
 pub(crate) fn hard_limit_us(entry: u8, ceiling_us: u32) -> u32 {
     if ceiling_us == 0 || entry >= METHOD_ENTRIES {
         return ceiling_us;
@@ -139,11 +120,7 @@ pub(crate) fn hard_limit_us(entry: u8, ceiling_us: u32) -> u32 {
         .min(u64::from(u32::MAX)) as u32
 }
 
-/// One watchdog tick: one `scan_held` over the slot table, every report handed to `SlotTable::hung`, then one
-/// pass over the open instances (`SlotTable::tend`: a stuck call that returned closes the instance its hang
-/// opened), then one over the leased slots' scrub sets (a secret value replaced or removed is freed, wiped, once
-/// its last reader let go, not at the instance's next rotation). The scan reports a method entry at its hard
-/// limit, not at its soft ceiling: a call that runs past the ceiling and returns changes no state.
+// Runs one watchdog pass: report hard-limit hangs, tend instance breakers, and reclaim scrubbed secret buffers.
 pub(crate) fn scan_once(table: &SlotTable) {
     busbar_plugin_sdk::host_side::watch::scan_held(
         |slot, entry| {
@@ -163,7 +140,6 @@ pub(crate) fn scan_once(table: &SlotTable) {
 impl Drop for Watchdog {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        // Runtime teardown takes the already-constructed thread exactly once.
         if let Some(thread) = self.thread.take() {
             thread.thread().unpark();
             let _ = thread.join();
@@ -171,35 +147,28 @@ impl Drop for Watchdog {
     }
 }
 
-/// One declared value that fell outside its range and was clamped (logged once at `add`).
 pub(crate) struct Clamp {
     pub entry: u8,
     pub declared: u64,
     pub clamped: u64,
 }
 
-/// The slot row for one image and the clamps `add` logs.
 pub(crate) struct Row {
     pub row: [u32; 64],
     pub clamped: Vec<Clamp>,
 }
 
-/// A ceiling's default and clamp range in microseconds.
 struct Range {
     default: u64,
     min: u64,
     max: u64,
 }
 
-/// The fixed describe row: every index 5 s (round 14).
 pub(crate) fn describe_row() -> [u32; 64] {
     [(5 * S) as u32; 64]
 }
 
-/// §10.6 "the clamp ranges, frozen". `declared` is every D_CEILING `(method, micros)` of the image, `blocking` is
-/// the store `F_BLOCKING_FILE` fact (the store-lane column). A declared value outside its range is clamped, never
-/// refused; a method naming no entry (not exactly one bit of 0..=55, and not `CEIL_OPEN`) is `Err(have)`, the
-/// caller's `DescribeInvalid`. Entries with no declared value take the default.
+// Builds a per-entry microsecond ceiling row, clamping out-of-range declarations and rejecting invalid method masks.
 pub(crate) fn ceiling_row(declared: &[(u64, u64)], blocking: bool) -> Result<Row, String> {
     let method = if blocking {
         Range {
@@ -364,11 +333,9 @@ mod soft_ceiling_tests {
     use crate::call::kinds;
     use crate::instance::{ErrorBook, SlotLease, SlotRecord};
 
-    /// Slots below this are held by throwaway leases, so the case's word carries a slot no other registry of
-    /// this test binary allocates (slots are dense from 0) and no other watchdog thread's table answers for it.
+    // Allocate throwaway leases below this slot so parallel watchdog threads in the test binary do not collide.
     const FAR_SLOT: u32 = 4_096;
 
-    /// Leaves the entry on drop, so a failed assertion cannot leave this thread's word busy.
     struct Entered;
 
     impl Entered {
@@ -395,8 +362,6 @@ mod soft_ceiling_tests {
         }
     }
 
-    /// An instance shaped like the admin-tokens one: an auth instance whose row takes the default method
-    /// ceiling (50 ms for `verify`), leased at `FAR_SLOT` or above. The throwaway leases come back too.
     fn admin_tokens_like(table: &Arc<SlotTable>) -> (SlotLease, Vec<SlotLease>) {
         let row = ceiling_row(&[], false).expect("the default row").row;
         assert_eq!(
@@ -414,10 +379,6 @@ mod soft_ceiling_tests {
         }
     }
 
-    /// PLUGIN-FAULT-POLICY N2 (R3): a `verify` that runs 120 ms against its 50 ms ceiling and then returns is
-    /// not a fault. The watchdog scans every 100 ms, so a 120 ms call is seen at first sight and at most two
-    /// more ticks (200 ms busy); after it returns, the instance is still LIVE and the next request is judged
-    /// by the plugin, not refused as quarantined.
     #[test]
     fn one_slow_call_changes_nothing() {
         let table = Arc::new(SlotTable::new());
@@ -455,14 +416,12 @@ mod soft_ceiling_tests {
         assert_eq!(hard_limit_us(ENTRY_DESCRIBE, 5_000_000), 5_000_000);
     }
 
-    /// The control: a call that has not returned at the hard limit (the larger of 20 x the ceiling and 2 s)
-    /// still quarantines its instance, as before (until the breaker takes over).
     #[test]
     fn a_call_past_the_hard_limit_still_quarantines() {
         let table = Arc::new(SlotTable::new());
         let (lease, _held) = admin_tokens_like(&table);
         let _verify = Entered::at(lease.slot(), kinds::auth::VERIFY);
-        // First sight, then 21 ticks of 100 ms: 2.1 s busy.
+        // 22 ticks at 100 ms exceeds the 2 s hard limit.
         for _ in 0..22 {
             scan_once(&table);
         }

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Secret request encoders and describe decoders (IF §8.8). W1-A6. The bytes are read and written by the sdk
-//! (`busbar_plugin_sdk::host_side::codec::secret`); this file maps what it read onto core's `SugarDecl`.
+//! Secret request encoders and describe decoders mapping SDK items onto [`SugarDecl`].
 
 use std::sync::Arc;
 
@@ -13,10 +12,7 @@ use crate::secret::SugarDecl;
 
 pub use busbar_plugin_sdk::host_side::codec::secret::{decode_resolves_offline, encode_reference};
 
-/// Round 6: every D_SUGAR item of one describe answer (validated by the sdk reader).
-///
-/// The declaring plugin's identity is not in the describe bytes, so each `SugarDecl` carries an empty one; the
-/// registry (`Registry::add`) tags it with the verified stamp name.
+/// Decodes `D_SUGAR` items with an empty `identity`; `Registry::add` tags each with the verified stamp name.
 pub fn decode_sugars(describe: Records<'_>) -> Result<Vec<SugarDecl>, RecErr> {
     Ok(sdk::decode_sugars(describe)?
         .into_iter()

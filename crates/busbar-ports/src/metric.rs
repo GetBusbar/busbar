@@ -1,20 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Plugin metrics: D_METRIC declarations and METRIC observations recorded under `kind` and `instance` (IF §12.17,
-//! DES-NATIVE-HOOKS-PARITY §B.2(5)).
+//! Plugin metric declarations (`D_METRIC`) and observations keyed by `(kind, instance)`.
 //!
-//! Every kind's metrics are recorded as `<name>{kind=<kind word>, instance=<instance name>, <declared labels>}`.
-//! There is no `plugin` label: no snapshot carries a stamp name, a module or a former name (I2). Series are keyed by
-//! the configured instance **name**, so they survive a reconfigure. Each metric holds at most
-//! [`MAX_LABEL_SETS`] label sets per instance; the excess is dropped and audited `plugin_metric_cardinality` once.
-//! Hook metrics are served at SCOPE_HOOKS, every other kind's at SCOPE_METRICS. Summaries keep sum, count, min and
-//! max. The decoder of METRIC records is `abi::host::decode_metrics` (H1); this module takes its decoded fields.
-//!
-//! The loader opens an instance and decodes the METRIC records of its answers; it asks the process [`Recorder`]
-//! core made ([`installed`]) for the instance's [`InstanceMetrics`] at open and records every decoded observation
-//! into it. Core's audit log enters as a plain [`Audit`] fn when core makes the recorder ([`process`]). A process
-//! that made none (a test harness) records nothing. A metric-free answer skips recording.
+//! Series carry `kind` and `instance` labels (never a `plugin` stamp/module label), survive
+//! reconfigure by configured instance name, and cap label sets at [`MAX_LABEL_SETS`] per metric.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -24,33 +14,21 @@ use busbar_plugin_sdk::records::metric::{
 };
 use busbar_plugin_sdk::types::KindCode;
 
-/// The label core writes on every plugin metric: the instance's kind word (IF §12.17). There is no `plugin` label:
-/// no metric names a stamp name, module or former name (I2).
 pub const KIND_LABEL: &str = "kind";
-/// The label core writes on every MIN-3 plugin metric: the configured instance name (IF §12.17).
 pub const INSTANCE_LABEL: &str = "instance";
 
-/// The most label sets one metric holds per instance (IF §12.17).
 pub const MAX_LABEL_SETS: usize = 256;
-/// The most label keys one declaration names.
 const MAX_LABEL_KEYS: usize = 8;
-/// The most bytes of one label value core keeps (cut at a char boundary).
 pub const LABEL_VALUE_MAX: usize = 64;
-/// The audit reason written the first time an instance's metric passes [`MAX_LABEL_SETS`].
 const CARDINALITY_REASON: &str = "plugin_metric_cardinality";
-/// The audit reason written the first time an instance reports a metric id it did not declare (records.rs METRIC).
 const UNDECLARED_REASON: &str = "plugin_metric_undeclared";
 
-/// Core's audit of a plugin's metric refusal: `(kind word, instance name, reason)`. Given when the recorder is made;
-/// called cold, at most once per (instance, metric) and reason.
+/// Audit callback invoked once per `(instance, metric, reason)` on metric refusals.
 pub type Audit = fn(kind: &'static str, instance: &str, reason: &str);
 
-/// Where a kind's metrics are served.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
-    /// SCOPE_METRICS: every kind but hook.
     Metrics,
-    /// SCOPE_HOOKS: today's `/metrics/hooks`.
     Hooks,
 }
 
@@ -65,7 +43,7 @@ impl Scope {
     }
 }
 
-/// One admitted D_METRIC item: `MetricDecl { id, kind }` (its MX_* kind), the name and the label keys in order.
+/// Validated `D_METRIC` declaration.
 #[derive(Clone, Copy, Debug)]
 pub struct MetricDecl<'a> {
     pub id: u32,
@@ -74,47 +52,31 @@ pub struct MetricDecl<'a> {
     pub label_keys: &'a [&'a str],
 }
 
-/// Why a describe's metric declarations were refused (the caller answers DescribeInvalid).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeclareError {
-    /// The name is not `[a-z_][a-z0-9_]{0,63}`.
     Name,
-    /// `kind` is not MX_COUNTER, MX_GAUGE or MX_SUMMARY.
     Kind,
-    /// More than `MAX_LABEL_KEYS` label keys.
     LabelCount,
-    /// A label key is not `[a-z_][a-z0-9_]{0,63}`, or repeats.
     LabelKey,
-    /// A label key is `kind` or `instance`, which core writes.
     ReservedLabel,
-    /// Two declarations share an id.
     DuplicateId,
-    /// Two declarations share a name.
     DuplicateName,
-    /// Two declarations would publish conflicting wire identities and labels.
     DuplicateSample,
 }
 
-/// What became of one observation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Observed {
     Recorded,
-    /// No declaration has this id.
     Undeclared,
-    /// The op does not fit the declared kind (ADD on a counter, SET on a gauge, OBSERVE on a summary).
     WrongOp,
-    /// Not finite, or a negative counter increment.
     BadValue,
-    /// The label values do not match the declared keys.
     LabelCount,
-    /// A new label set past [`MAX_LABEL_SETS`]: dropped. `first` = this was the metric's first drop for the
-    /// instance (the one that was audited).
+    /// Dropped past [`MAX_LABEL_SETS`]; `first` is true on the audited first drop.
     Capped {
         first: bool,
     },
 }
 
-/// One series' value.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Value {
     Counter(f64),
@@ -127,18 +89,15 @@ pub enum Value {
     },
 }
 
-/// One label set of a family: `kind`, `instance`, then the declared keys in order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sample {
     pub labels: Vec<(String, String)>,
     pub value: Value,
 }
 
-/// One metric name of one type, across every instance in the scope.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Family {
     pub name: String,
-    /// MX_COUNTER, MX_GAUGE or MX_SUMMARY.
     pub kind: u32,
     pub samples: Vec<Sample>,
 }

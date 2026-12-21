@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Core's side of the interface (IF §10, feature `host`), reached as `crate::host::*`.
+//! Host-side ABI runtime (`feature = "host"`), re-exported under `crate::host::*`.
 
 pub mod answer;
 pub mod caller;
@@ -17,9 +17,7 @@ pub mod proxy;
 pub mod scrub;
 pub mod watch;
 
-/// The boundary crate's kind markers and live session, for core's host-side crates (busbar-ports):
-/// only this crate, the loader, plugin-test, and the two binary manifests (`busbar`, `busbar-core`)
-/// may depend on busbar-ffi (unsafe.yaml `dependents`, E12), so the others name these through here.
+/// Re-exports of `busbar-ffi` kind markers and `Session` for host crates that do not depend on `busbar-ffi` directly.
 pub mod boundary {
     pub use crate::ffi::host::Session;
     pub use crate::ffi::{Kind, kind};

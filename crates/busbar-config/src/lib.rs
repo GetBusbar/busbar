@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! rc3: config text to a validated value, and every mutation (budget 7,000). RC3-DESIGN §1.1 lists its modules; each arrives with the milestone that proves it (§4.1).
+//! Configuration parsing, validation, and settlement.
 
 #![forbid(unsafe_code)]
 
-/// Emits each method as written, one line each (plain accessors and builders kept on one line).
 macro_rules! impl_one {
     ($($tt:tt)*) => {
         $($tt)*

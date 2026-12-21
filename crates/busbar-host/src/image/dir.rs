@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plugins directory (RC3-DESIGN §1.1 `image/dir.rs`): the `plugins:` policy, the scan of the dropped-in
-//! tarballs, rc1's three phases over each (structure, trust, conflict) and the two reports that read them without
-//! opening an image: `--validate`'s plugin pre-flight and `--list-plugins`'s inventory. Unpacking, the manifest,
-//! its digest and the trust evaluation are busbar-artifact-verifier's, reused byte-identical; every text here is
-//! rc1's.
+//! Dropped-in plugin directory scanning, trust/conflict verification, `--validate` preflight, and `--list-plugins`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -17,9 +13,7 @@ use busbar_artifact_verifier::sign::{
 use busbar_artifact_verifier::{supported_abi, tarball};
 use busbar_plugin_sdk::json::{self, JsonValueTrait as _};
 
-/// `plugins.dir` when the block names none.
 pub const DEFAULT_DIR: &str = "plugins";
-/// The `--validate` line of a deployment that loads no plugin.
 const DISABLED: &str = "  plugins:   disabled (plugins.enabled is false; no plugin will load)";
 const STORE_REMEDY: &str =
     "install a signed plugin of kind store and select it with store.module set to its name";
@@ -34,7 +28,6 @@ const CORE_CHAIN_WORDS: [&str; 2] = ["anonymous", "keys"];
 impl_one! {
     fn has_linked(linked: &[Image], kind: KindCode, word: &str) -> bool { linked.iter().any(|i| i.kind == kind && i.answers_to(word)) }
     fn is_operator(i: &Image) -> bool { i.kind == KindCode::Auth && i.masks().1 & busbar_plugin_sdk::auth::FB_OPERATOR != 0 }
-    /// The trust policy the block states (rc1's `TrustPolicy::from_config` with no rollback pin).
     fn policy(p: &Plugins) -> Result<TrustPolicy, String> { policy_with(p, &BTreeMap::new(), 0, false) }
 }
 
@@ -78,63 +71,42 @@ pub fn is_ephemeral_store(images: &[Image], module: &str) -> bool {
 /// One `plugins.trust.publishers` entry: its name, the plugins it may sign, and its `(public_key, revoked)` keys.
 pub type Publisher = (String, Vec<String>, Vec<(String, bool)>);
 
-/// The `plugins:` block, and the module words the document names that a dropped-in plugin may have to supply.
+/// Parsed `plugins:` configuration and module words referenced across the config document.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Plugins {
-    /// `plugins.enabled` (default false: every tarball is inert).
     pub enabled: bool,
-    /// `plugins.dir`.
     pub dir: String,
-    /// `plugins.trust.allow_untrusted` (or 1.5.5's two opt-ins, both true).
     pub allow_untrusted: bool,
-    /// `plugins.trust.fips_strict`: refuse non-FIPS and unverified plugins under a FIPS backend.
     pub fips_strict: bool,
-    /// `plugins.trust.publishers`.
     pub publishers: Vec<Publisher>,
-    /// `plugins.min_versions`: per-name anti-downgrade floors.
     pub min_versions: BTreeMap<String, String>,
-    /// `store.module`, when a `store:` block names one.
     pub store: Option<String>,
-    /// `auth.chain`'s modules, in order.
     pub chain: Vec<String>,
-    /// `identity-providers`: each provider's name and module.
     pub identity: Vec<(String, String)>,
-    /// The `hooks:` registry's modules.
     pub hooks: Vec<String>,
-    /// `plugins.fetch`: tarballs to fetch & SHA-256 verify into `dir` before preflight.
     pub fetch: Vec<crate::image::fetch::FetchSpec>,
 }
 
-/// Why a tarball is not ready.
 enum Refused {
-    /// Phase 2: the trust policy skips it.
     Skipped(RejectKind, String),
-    /// Phase 1: its library is not the one its manifest seals.
     Tampered(String),
-    /// Phase 1: it does not unpack, or its manifest is malformed.
     Invalid(String),
 }
 
-/// One tarball of the directory, judged.
 struct Found {
     file: String,
     archive_sha256: String,
     manifest: Option<Manifest>,
     lib: Vec<u8>,
     verdict: Result<Verdict, Refused>,
-    /// The FIPS backend's tier for a ready tarball (none off a FIPS backend).
     fips: Option<crate::image::FipsTier>,
 }
 
 impl Found {
     impl_one! {
-        /// The manifest of a ready tarball.
         fn ready(&self) -> Option<&Manifest> { self.manifest.as_ref().filter(|_| self.verdict.is_ok()) }
         fn invalid(file: String, why: String) -> Self { Self { file, archive_sha256: String::new(), manifest: None, lib: Vec::new(), verdict: Err(Refused::Invalid(why)), fips: None } }
-        /// BUSBAR-6022: a ready tarball a FIPS backend does not verify still loads under `plugins.trust.fips_strict:
-        /// false`, called out (indented as `--validate` lists it) in `--validate`, `--list-plugins` and the boot log.
         fn callout(&self) -> Option<String> { let (m, (s, why)) = (self.ready()?, self.fips.as_ref().filter(|t| t.0 != "fips_verified")?); Some(format!("    BUSBAR-6022: plugin '{}' (alias '{}', file '{}', status={s}): {}", m.name, m.alias, self.file, why.as_deref().unwrap_or("not verified as FIPS-compliant"))) }
-        /// A ready tarball just admitted: its BUSBAR-6022 warning in the boot log, and its tier for the admin answers.
         fn admitted(&self, name: &str) { if let Some(c) = self.callout() { eprintln!(" WARN busbar: {}", c.trim_start()); } crate::image::note_fips(name, self.fips.clone()); }
     }
 }
@@ -192,7 +164,6 @@ fn harness_key(mut pol: TrustPolicy) -> Result<TrustPolicy, String> {
     Ok(pol)
 }
 
-/// The tarballs in `dir`, sorted; a missing directory holds none.
 fn discover(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -214,7 +185,7 @@ fn discover(dir: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(out)
 }
 
-/// The file's bytes, refused past the tarball cap (a file swapped in after a size check cannot pass it).
+// Reads with an explicit byte cap so a TOCTOU file swap cannot bypass the size limit.
 fn read_capped(path: &Path) -> Result<Vec<u8>, String> {
     use std::io::Read as _;
     let cap = tarball::MAX_TARBALL_FILE_BYTES;
@@ -228,7 +199,6 @@ fn read_capped(path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// Phases 1 and 2 over one tarball, in memory: nothing is opened.
 fn examine(path: &Path, policy: &TrustPolicy) -> Found {
     let leaf = path.file_name().and_then(|f| f.to_str());
     let file = leaf.unwrap_or("plugin").to_owned();
@@ -261,7 +231,6 @@ fn examine(path: &Path, policy: &TrustPolicy) -> Found {
     }
 }
 
-/// The manifest names a well-formed digest the library bytes do not hash to.
 fn digest_mismatch(m: &Manifest, lib: &[u8]) -> bool {
     m.sha256.len() == 64
         && m.sha256.bytes().all(|b| b.is_ascii_hexdigit())
@@ -286,7 +255,6 @@ fn claimed_words(m: &Manifest) -> Vec<&str> {
     words
 }
 
-/// Phase 3 over the ready tarballs: no two share a name, alias, former name, or prefix-stripped word.
 fn conflicts(found: &[Found]) -> Vec<(String, [String; 2])> {
     let ready: Vec<_> = found
         .iter()
@@ -317,8 +285,6 @@ fn conflicts(found: &[Found]) -> Vec<(String, [String; 2])> {
     out
 }
 
-/// The ready plugin `word` names (its name first, then an alias or former name), of the wanted kind, an image
-/// this host admits; else rc1's refusal naming why.
 fn require(
     found: &[Found],
     dir: &str,
@@ -340,7 +306,6 @@ fn require(
                 m.name, m.kind
             ));
         }
-        // An image with no stamp is no 1.6.0 library: boot would not admit it.
         return match sign::native_stamp(&f.lib) {
             Ok(Some(_)) => Ok(()),
             Ok(None) => Err(format!(
@@ -377,9 +342,9 @@ fn require(
     ))
 }
 
-/// rc1's plugin pre-flight, the one boot and `--validate` run: a module no linked image answers needs the plugin
-/// subsystem; the trust policy compiles; with plugins on, every tarball passes phases 1 and 3 and each selected
-/// module resolves to a ready plugin of its kind. Answers `--validate`'s plugin summary lines.
+/// Runs boot and `--validate` plugin preflight: verifies the trust policy,
+/// checks tarball integrity and name conflicts, and ensures each referenced
+/// module resolves to a linked or ready plugin.
 pub fn preflight(p: &Plugins, linked: &[Image]) -> Result<Vec<String>, String> {
     let dir = &p.dir;
     let store = p
@@ -507,7 +472,6 @@ pub fn preflight(p: &Plugins, linked: &[Image]) -> Result<Vec<String>, String> {
     Ok(lines)
 }
 
-/// The signature column and structured skip-line reason for a skipped tarball.
 fn skip_info(kind: RejectKind) -> (&'static str, &'static str) {
     use RejectKind as R;
     match kind {
@@ -538,8 +502,7 @@ fn skip_info(kind: RejectKind) -> (&'static str, &'static str) {
     }
 }
 
-/// `--list-plugins`: the directory's tarballs from their manifests alone (nothing is opened), each with its
-/// signature and status, the row `store.module` selects marked `LOADS`. `Err`: the trust block does not compile.
+/// Renders `--list-plugins` inventory from tarball manifests without opening any library.
 pub fn inventory(p: &Plugins) -> Result<String, String> {
     let policy = policy(p).map_err(|e| format!("plugins.trust is invalid: {e}"))?;
     let mut out = format!("plugins dir: {} (plugins.enabled: {})\n", p.dir, p.enabled);
@@ -616,10 +579,7 @@ pub fn inventory(p: &Plugins) -> Result<String, String> {
     Ok(out)
 }
 
-/// rc1's refusal for an authored auth instance `identity-providers.<name>` whose `module` no admitted auth image
-/// answers (`unadmitted_auth_refusal`): with plugins off, the need for the plugin subsystem; with them on, the
-/// directory's skipped `kind: auth` archive answering `module` (which file and the fixed reason class, never the
-/// plugin-controlled text), else the bare line.
+/// Formats the refusal for an `identity-providers.<name>` whose `module` is not admitted.
 pub fn not_admitted(p: &Plugins, linked: &[Image], name: &str, module: &str) -> String {
     let module = module.trim();
     if !p.enabled {
@@ -655,8 +615,6 @@ pub fn not_admitted(p: &Plugins, linked: &[Image], name: &str, module: &str) -> 
     }
 }
 
-/// rc1's `SkippedPlugin::skip_line`: the file (escaped, cut at 96 characters), its kind, and the fixed reason class
-/// keyed by the structured reject kind.
 fn skip_line(file: &str, kind: &str, reject: RejectKind) -> String {
     let why = skip_info(reject).1;
     let mut escaped = file.escape_debug();
@@ -667,10 +625,7 @@ fn skip_line(file: &str, kind: &str, reject: RejectKind) -> String {
     format!("\"{cut}\" (kind {kind}) was not admitted: {why}")
 }
 
-/// Scans `p.dir` under `p`'s trust policy, enforces Store-persisted anti-downgrade floors (`high_water`,
-/// `release_keys_floor`), optional kind filtering, and bootstrap `plugins.fetch[].sha256` pins BEFORE `dlopen`,
-/// checks for conflicts against other dropped-in plugins and `admitted`, and stages + `dlopen`-admits every
-/// ready tarball starting at host slot `start_slot`.
+/// Scans `p.dir`, verifies trust, anti-downgrade floors, fetch pins, and conflicts, then stages and admits ready tarballs.
 pub fn load_ready(
     p: &Plugins,
     start_slot: u32,
@@ -687,8 +642,7 @@ pub fn load_ready(
     .map(|(imgs, _)| imgs)
 }
 
-/// Non-executing dry-run counterpart of [`load_ready`]: runs every manifest, signature, conflict, fetch-pin,
-/// bootstrap-pin, persisted-floor, and collision check WITHOUT calling `dlopen` (`H43`/`M26`).
+/// Dry-run counterpart of [`load_ready`]: performs all verification and conflict checks without calling `dlopen`.
 pub fn check_ready(
     p: &Plugins,
     admitted: &[Image],
@@ -768,9 +722,6 @@ mod fips_callout_tests {
         }
     }
 
-    /// BUSBAR-6022: a ready tarball a FIPS backend does not verify (admitted under `fips_strict: false`) is called
-    /// out by name, alias, file and tier in `--validate`'s indentation; a verified one, one off a FIPS backend and
-    /// a refused one are not. Admitting it records its tier for the admin answers and the audit rows.
     #[test]
     fn an_unverified_ready_tarball_is_called_out_and_its_tier_recorded_when_admitted() {
         let why = Some("cannot be verified as FIPS-compliant".to_owned());
