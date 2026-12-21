@@ -216,8 +216,8 @@ fn bind_dest_paths(
         if let Some((last, prefix)) = segs.split_last() {
             let slot = prefix
                 .iter()
-                .try_fold(&mut doc, |c, s| c.as_object_mut()?.get_mut(s))
-                .and_then(|c| c.as_object_mut()?.get_mut(last));
+                .try_fold(&mut doc, |c, s| c.as_object_mut()?.get_mut(*s))
+                .and_then(|c| c.as_object_mut()?.get_mut(*last));
             if let Some(slot) = slot {
                 *slot = token;
             }

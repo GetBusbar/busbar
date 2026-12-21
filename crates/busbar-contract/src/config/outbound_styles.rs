@@ -156,9 +156,9 @@ impl Settings {
                 // keys the last is kept, at its own position, as `parse_value` keeps it.
                 if let Ok(value) = json::parse::<json::Value>(text.as_bytes()) {
                     if let Some(map) = value.as_object() {
-                        let keys: Vec<&str> = map.iter().map(|(key, _)| key).collect();
+                        let keys: Vec<&str> = map.iter().map(|(key, _)| key.as_str()).collect();
                         for (at, (key, value)) in map.iter().enumerate() {
-                            if keys[at + 1..].contains(&key) {
+                            if keys[at + 1..].contains(&key.as_str()) {
                                 continue;
                             }
                             if let Ok(text) = json::to_string(value) {

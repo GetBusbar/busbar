@@ -150,7 +150,7 @@ pub fn private_reach_covers(lifts: &[String], dest: &str) -> bool {
         })
 }
 
-/// Evaluates allowed [`Reach`] for a FETCH without plaintext or `private_reach` lifts.
+// Evaluates allowed [`Reach`] for a FETCH without plaintext or `private_reach` lifts.
 impl_one! { pub fn admitted(frozen: &[Endpoint], url: &str, class: u32) -> Option<Reach> { admitted_with_consent(frozen, url, class, false, &[]) } }
 
 /// Evaluates allowed [`Reach`] for a FETCH with optional plaintext acceptance and `private_reach` consent.

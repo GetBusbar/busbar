@@ -23,7 +23,7 @@ impl_one! {
     fn verified(result: Result<(), Error>) -> CryptoOut { CryptoOut::status(result.map_or_else(status, |()| cs::OK)) }
 }
 
-/// Returns true if `raw` is a valid Ed25519 curve point.
+// Returns true if `raw` is a valid Ed25519 curve point.
 impl_one! { pub fn ed25519_point(raw: &[u8; 32]) -> bool { crypto::ed25519::validate_public_key(raw).is_ok() && crypto::ed25519::VerifyingKey::from_bytes(raw).is_ok() } }
 
 type Feed<'f> = dyn FnMut(&mut dyn FnMut(&[u8])) + 'f;

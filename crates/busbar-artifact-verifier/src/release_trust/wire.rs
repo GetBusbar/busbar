@@ -647,9 +647,7 @@ mod tests {
     fn nested(wrappers: usize, mut value: Value) -> Value {
         for index in 0..wrappers {
             value = if index % 2 == 0 {
-                let mut array = json::Array::new();
-                array.push(value);
-                Value::Array(array)
+                Value::Array(vec![value])
             } else {
                 let mut object = Map::new();
                 object.insert("value".to_owned(), value);
