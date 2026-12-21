@@ -2345,7 +2345,7 @@ fn decode_state(
     sealers: &[crate::atrest::Sealer],
     fenced: bool,
 ) -> Result<DecodedState, String> {
-    use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+    use busbar_plugin_sdk::json;
     fn opt_v<'a>(item: &'a json::Value, f: &str) -> Option<&'a json::Value> {
         item.get(f).filter(|v| !v.is_null())
     }

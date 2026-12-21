@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use busbar_plugin_sdk::json::JsonValueTrait;
-
 /// Maximum wire size of a plugin settings schema in a Statement or native describe.
 pub const MAX_SETTINGS_SCHEMA_BYTES: usize = 256 * 1024;
 

@@ -147,7 +147,7 @@ fn is_absolute_uri(value: &str) -> bool {
 }
 
 fn materialize(url: &str, body: &[u8], ceiling: &ScopeSet) -> Result<Client, String> {
-    use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _, Value};
+    use busbar_plugin_sdk::json::{self, Value};
     let doc = json::parse_value(body).map_err(|e| format!("not JSON: {e}"))?;
     if doc.as_object().is_none() {
         return Err("the document is not a JSON object".to_owned());

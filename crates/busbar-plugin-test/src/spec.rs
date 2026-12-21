@@ -8,9 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
-use busbar_contract::json::{
-    self, json, JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _, Map, Value,
-};
+use busbar_contract::json::{self, json, JsonValueTrait as _, Map, Value};
 
 #[path = "spec_idl.rs"]
 mod idl;
@@ -214,10 +212,10 @@ pub fn schema(name: &str, bytes: &[u8], pointer: &str) -> Result<SchemaShape, Sp
             ))
         })?;
         if let Some(draft) = draft {
-            object.insert("$schema", Value::from(draft));
+            object.insert("$schema".to_owned(), Value::from(draft));
         }
         if at != "#" {
-            object.insert("$ref", Value::from(uri_fragment(&at).as_str()));
+            object.insert("$ref".to_owned(), Value::from(uri_fragment(&at)));
         }
     }
     let compiled = json::to_vec(&root).map_err(|error| SpecError::new(error.to_string()))?;
@@ -252,9 +250,9 @@ fn discriminated_one_of_as_any_of(value: &mut Value) {
     for (_, member) in object.iter_mut() {
         discriminated_one_of_as_any_of(member);
     }
-    if object.get(&"discriminator").is_some() && object.get(&"anyOf").is_none() {
-        if let Some(members) = object.remove(&"oneOf") {
-            object.insert("anyOf", members);
+    if object.get("discriminator").is_some() && object.get("anyOf").is_none() {
+        if let Some(members) = object.remove("oneOf") {
+            object.insert("anyOf".to_owned(), members);
         }
     }
 }
@@ -273,8 +271,8 @@ fn const_as_enum(value: &mut Value) {
     let Some(object) = value.as_object_mut() else {
         return;
     };
-    if let Some(constant) = object.remove(&"const") {
-        object.insert("enum", Value::from(vec![constant]));
+    if let Some(constant) = object.remove("const") {
+        object.insert("enum".to_owned(), Value::from(vec![constant]));
     }
     for (_, member) in object.iter_mut() {
         const_as_enum(member);
@@ -297,23 +295,23 @@ fn nullable_as_type(value: &mut Value) {
         for (_, member) in object.iter_mut() {
             nullable_as_type(member);
         }
-        if object.get(&"nullable").and_then(|n| n.as_bool()) != Some(true) {
+        if object.get("nullable").and_then(|n| n.as_bool()) != Some(true) {
             return;
         }
-        object.remove(&"nullable");
+        object.remove("nullable");
         match object
-            .get(&"type")
+            .get("type")
             .and_then(|t| t.as_str())
             .map(str::to_owned)
         {
             Some(kind) => {
                 object.insert(
-                    "type",
-                    Value::from(vec![Value::from(kind.as_str()), Value::from("null")]),
+                    "type".to_owned(),
+                    Value::from(vec![Value::from(kind), Value::from("null")]),
                 );
-                if let Some(values) = object.get_mut(&"enum").and_then(|e| e.as_array_mut()) {
+                if let Some(values) = object.get_mut("enum").and_then(|e| e.as_array_mut()) {
                     if !values.iter().any(|v| v.is_null()) {
-                        values.push(Value::new_null());
+                        values.push(Value::Null);
                     }
                 }
                 None
@@ -485,9 +483,9 @@ impl MembersShape {
         match &self.wrapper {
             None => self.walk(instance, "", &self.root, "", &mut out),
             Some(wrapper) => match instance.as_object() {
-                Some(object) if object.get(&wrapper.as_str()).is_some() => {
+                Some(object) if object.get(wrapper.as_str()).is_some() => {
                     for (key, member) in object.iter() {
-                        if key == wrapper.as_str() {
+                        if key.as_str() == wrapper.as_str() {
                             self.walk(member, wrapper, &self.root, "", &mut out);
                         } else {
                             out.push(format!(
@@ -594,7 +592,7 @@ impl ProtoEnvelope {
             return Err("JSON-RPC: jsonrpc must be 2.0".to_owned());
         }
         let id = object
-            .get(&"id")
+            .get("id")
             .ok_or_else(|| "JSON-RPC: missing id".to_owned())?;
         if !(id.as_str().is_some()
             || id.is_null()
@@ -612,12 +610,12 @@ impl ProtoEnvelope {
             Self::Result => ("result", &["jsonrpc", "id", "result"]),
         };
         for (name, _) in object.iter() {
-            if !allowed.contains(&name) {
+            if !allowed.contains(&name.as_str()) {
                 return Err(format!("JSON-RPC: unexpected envelope member {name}"));
             }
         }
         object
-            .get(&member)
+            .get(member)
             .ok_or_else(|| format!("JSON-RPC: missing {member}"))
     }
 }
@@ -1357,13 +1355,13 @@ impl ProtoShape {
                                 .ok_or_else(|| format!("{at}: expected a map"))?;
                             for (name, entry) in map.iter() {
                                 let map_key = if key == "bool" {
-                                    match name {
+                                    match name.as_str() {
                                         "true" => Value::from(true),
                                         "false" => Value::from(false),
                                         _ => return Err(format!("{at}: invalid boolean map key")),
                                     }
                                 } else {
-                                    Value::from(name)
+                                    Value::from(name.as_str())
                                 };
                                 self.value(key, &map_key, &at)?;
                                 self.value(&field.ty, entry, &format!("{at}/{name}"))?;
@@ -1617,9 +1615,9 @@ impl ProtoShape {
             if let Some(key_ty) = &field.map_key {
                 for (key, entry) in value.as_object().ok_or("expected map")?.iter() {
                     let key = if key_ty == "bool" {
-                        Value::from(key == "true")
+                        Value::from(key.as_str() == "true")
                     } else {
-                        Value::from(key)
+                        Value::from(key.as_str())
                     };
                     let mut wire = Vec::new();
                     self.encode_field(1, key_ty, &key, &mut wire)?;
@@ -1675,7 +1673,9 @@ impl ProtoShape {
                         } else if n == f64::NEG_INFINITY {
                             Value::from("-Infinity")
                         } else {
-                            Value::new_f64(n).ok_or("double is not finite")?
+                            json::Number::from_f64(n)
+                                .map(Value::Number)
+                                .ok_or("double is not finite")?
                         }
                     }
                     "sfixed32" => Value::from(n as i32),
@@ -1765,13 +1765,13 @@ impl ProtoShape {
                     .remove(&field.json_name)
                     .unwrap_or_else(|| Value::from(Map::new()));
                 map.as_object_mut().ok_or("expected map")?.insert(
-                    &key,
+                    key,
                     match value {
                         Some(value) => value,
                         None => self.wire_default(&field.ty)?,
                     },
                 );
-                object.insert(&field.json_name, map);
+                object.insert(field.json_name.clone(), map);
             } else {
                 if field.repeated {
                     let mut entries = object
@@ -1792,7 +1792,7 @@ impl ProtoShape {
                     } else {
                         array.push(self.decode_field(&field.ty, kind, &mut input)?);
                     }
-                    object.insert(&field.json_name, entries);
+                    object.insert(field.json_name.clone(), entries);
                 } else {
                     if let Some(group) = &field.oneof {
                         for other in fields.iter().filter(|other| {
@@ -1815,7 +1815,7 @@ impl ProtoShape {
                         continue;
                     }
                     let value = self.decode_field(&field.ty, kind, &mut input)?;
-                    object.insert(&field.json_name, value);
+                    object.insert(field.json_name.clone(), value);
                 }
             }
         }
@@ -1826,7 +1826,7 @@ impl ProtoShape {
             } else {
                 self.decode_message(&field.ty, &parts.concat())?
             };
-            object.insert(&field.json_name, value);
+            object.insert(field.json_name.clone(), value);
         }
         Ok(Value::from(object))
     }
@@ -1863,7 +1863,7 @@ impl ProtoShape {
                 } else {
                     self.wire_default(&field.ty)?
                 };
-                object.insert(&field.json_name, default);
+                object.insert(field.json_name.clone(), default);
             }
         }
         Ok(())
@@ -1879,7 +1879,7 @@ impl ProtoShape {
             "google.protobuf.Struct" => {
                 for (key, value) in value.as_object().ok_or("expected Struct object")?.iter() {
                     let mut entry = Vec::new();
-                    self.encode_field(1, "string", &Value::from(key), &mut entry)?;
+                    self.encode_field(1, "string", &Value::from(key.as_str()), &mut entry)?;
                     self.encode_field(2, "google.protobuf.Value", value, &mut entry)?;
                     proto_varint(10, out); // Struct.fields: map<string, Value>, field 1.
                     proto_varint(entry.len() as u64, out);
@@ -1897,7 +1897,9 @@ impl ProtoShape {
                     self.encode_field(
                         2,
                         "double",
-                        &Value::new_f64(number).ok_or("Value number is not finite")?,
+                        &json::Number::from_f64(number)
+                            .map(Value::Number)
+                            .ok_or("Value number is not finite")?,
                         out,
                     )?;
                 } else if value.is_str() {
@@ -1954,7 +1956,7 @@ impl ProtoShape {
                             _ => return Err("undocumented Struct map entry field".into()),
                         }
                     }
-                    object.insert(key.as_str().ok_or("expected Struct key")?, value);
+                    object.insert(key.as_str().ok_or("expected Struct key")?.to_owned(), value);
                 }
                 Ok(Value::from(object))
             }
@@ -1987,7 +1989,7 @@ impl ProtoShape {
                                     previous
                                         .as_object_mut()
                                         .ok_or("expected Struct")?
-                                        .insert(key, entry.take());
+                                        .insert(key.clone(), entry.take());
                                 }
                                 previous
                             } else {
@@ -1998,11 +2000,10 @@ impl ProtoShape {
                             let count = usize::try_from(proto_take_varint(&mut input)?)
                                 .map_err(|_| "protobuf length overflow")?;
                             let mut list = proto_take(&mut input, count)?;
-                            let mut entries = value
-                                .take()
-                                .filter(Value::is_array)
-                                .and_then(Value::into_array)
-                                .unwrap_or_default();
+                            let mut entries = match value.take() {
+                                Some(Value::Array(items)) => items,
+                                _ => Vec::new(),
+                            };
                             while !list.is_empty() {
                                 if proto_take_varint(&mut list)? != 10 {
                                     return Err("undocumented ListValue field".into());
@@ -2050,7 +2051,9 @@ impl ProtoShape {
                 "string" | "bytes" => Value::from(""),
                 "bool" => Value::from(false),
                 "int64" | "uint64" | "sint64" | "fixed64" | "sfixed64" => Value::from("0"),
-                "double" | "float" => Value::new_f64(0.0).ok_or("no wire default for a float")?,
+                "double" | "float" => json::Number::from_f64(0.0)
+                    .map(Value::Number)
+                    .ok_or("no wire default for a float")?,
                 "int32" | "uint32" | "sint32" | "fixed32" | "sfixed32" => Value::from(0),
                 _ => return Err(format!("no wire default for {ty}")),
             },
@@ -3732,7 +3735,7 @@ mod tests {
             ("dropped", json!([])),
             ("units_by_upstream", json!({})),
         ] {
-            for value in [empty, Value::new_null()] {
+            for value in [empty, Value::Null] {
                 let mut document = base.clone();
                 document[member] = value;
                 let bytes = json::to_vec(&document).expect("fixture JSON");

@@ -1,43 +1,50 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! JSON facade over `sonic-rs` (`forbid(unsafe_code)`).
+//! JSON facade over `serde_json` (`forbid(unsafe_code)`).
 //!
 //! - [`parse`] / [`parse_str`]: depth-bounded ([`MAX_JSON_DEPTH`]) deserialization into `T`.
-//! - [`parse_value`] / [`parse_typed`]: dynamic [`Value`] tree (last duplicate key wins; `parse_typed` narrows to `u64`/`i64`/finite `f64`).
-//! - [`parse_foreign`]: binary64 deserialization for third-party `Deserialize` types that do not understand exact-number tokens.
+//! - [`parse_value`] / [`parse_typed`]: dynamic [`Value`] tree (last duplicate key wins, sorted
+//!   keys via `BTreeMap`; `parse_typed` narrows numbers to `u64`/`i64`/finite `f64`).
+//! - [`parse_foreign`]: binary64 deserialization for third-party `Deserialize` types that do not
+//!   understand exact-number tokens.
+//! - [`from_slice_borrowed`] / [`from_slice_borrowed_native`]: zero-copy RFC 8259 borrowed
+//!   deserializer into a caller-owned wiping arena.
 //! - [`Error`] emits input-free diagnostics except for escaped, length-bounded unknown-field paths.
 
 #![forbid(unsafe_code)]
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::fmt;
 
-use serde::Serialize;
-use serde::de::{Deserialize, DeserializeOwned};
+use serde::de::{self, Deserialize, DeserializeOwned, MapAccess, SeqAccess, Visitor};
+use serde::ser::{
+    self, Serialize, SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant,
+    SerializeTuple, SerializeTupleStruct, SerializeTupleVariant, Serializer,
+};
 
 pub use crate::count::json_span::MAX_JSON_DEPTH;
 
-pub use sonic_rs::error::Category;
-pub use sonic_rs::{
-    Array, JsonContainerTrait, JsonNumberTrait, JsonType, JsonValueMutTrait, JsonValueTrait,
-    LazyValue, Number, Object as Map, OwnedLazyValue, RawNumber, Value, ValueRef, json,
-};
+pub use serde_json::error::Category;
+pub use serde_json::value::RawValue;
+pub use serde_json::{Deserializer, Number, Value, json};
 
-/// A reader over one document, for a caller that drives its own `Visitor` or `DeserializeSeed`
-/// (`Deserializer::from_str` / `from_slice`, then `end()` to refuse trailing bytes). Built so, it
-/// reads numbers in binary64; `.use_rawnumber()` hands `deserialize_any` the exact-number token
-/// instead, as [`parse`] does. It applies no depth guard: check [`exceeds_max_depth`] first when
-/// the input is untrusted.
-///
-/// [`exceeds_max_depth`]: exceeds_max_depth
-pub use sonic_rs::Deserializer;
+/// A JSON object map, backed by `BTreeMap` (sorted keys, last duplicate key wins).
+pub type Map = serde_json::Map<String, Value>;
 
-/// Borrowed zero-copy reader for secret-custody JSON (caller-owned decode arena; check [`exceeds_max_depth`] first).
-pub use sonic_rs::{
+/// A JSON array.
+pub type Array = Vec<Value>;
+
+/// Zero-copy borrowed RFC 8259 reader for secret-custody JSON.
+mod borrowed;
+pub use borrowed::{
     BorrowedError, BorrowedRaw, NUMBER_TOKEN, from_slice_borrowed, from_slice_borrowed_native,
     is_number_token,
 };
+
+/// Binary64 adapter over `serde_json::Deserializer` for [`parse_foreign`] and [`parse_typed`].
+mod binary64;
 
 /// The strict document check plugins use (`is_document`).
 mod document;
@@ -53,51 +60,185 @@ mod schema;
 #[cfg(feature = "json-schema")]
 pub use schema::{EcmaPattern, SchemaCheck};
 
+/// The six JSON value kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum JsonType {
+    Null,
+    Boolean,
+    Number,
+    String,
+    Array,
+    Object,
+}
+
+/// The [`JsonType`] of `value`.
+#[must_use]
+pub fn value_type(value: &Value) -> JsonType {
+    match value {
+        Value::Null => JsonType::Null,
+        Value::Bool(_) => JsonType::Boolean,
+        Value::Number(_) => JsonType::Number,
+        Value::String(_) => JsonType::String,
+        Value::Array(_) => JsonType::Array,
+        Value::Object(_) => JsonType::Object,
+    }
+}
+
+/// Read-only compatibility accessors over [`Value`] (inherent methods on `serde_json::Value` take
+/// precedence for standard names; `get_type` and `is_str` extend `Value`).
+pub trait JsonValueTrait {
+    fn get_type(&self) -> JsonType;
+    fn is_str(&self) -> bool;
+    fn is_null(&self) -> bool;
+    fn is_boolean(&self) -> bool;
+    fn is_number(&self) -> bool;
+    fn is_array(&self) -> bool;
+    fn is_object(&self) -> bool;
+    fn as_bool(&self) -> Option<bool>;
+    fn as_u64(&self) -> Option<u64>;
+    fn as_i64(&self) -> Option<i64>;
+    fn as_f64(&self) -> Option<f64>;
+    fn as_str(&self) -> Option<&str>;
+    fn as_array(&self) -> Option<&Array>;
+    fn as_object(&self) -> Option<&Map>;
+    fn as_number(&self) -> Option<&Number>;
+}
+
+impl JsonValueTrait for Value {
+    fn get_type(&self) -> JsonType {
+        value_type(self)
+    }
+
+    fn is_str(&self) -> bool {
+        self.is_string()
+    }
+
+    fn is_null(&self) -> bool {
+        Value::is_null(self)
+    }
+
+    fn is_boolean(&self) -> bool {
+        Value::is_boolean(self)
+    }
+
+    fn is_number(&self) -> bool {
+        Value::is_number(self)
+    }
+
+    fn is_array(&self) -> bool {
+        Value::is_array(self)
+    }
+
+    fn is_object(&self) -> bool {
+        Value::is_object(self)
+    }
+
+    fn as_bool(&self) -> Option<bool> {
+        Value::as_bool(self)
+    }
+
+    fn as_u64(&self) -> Option<u64> {
+        Value::as_u64(self)
+    }
+
+    fn as_i64(&self) -> Option<i64> {
+        Value::as_i64(self)
+    }
+
+    fn as_f64(&self) -> Option<f64> {
+        Value::as_f64(self)
+    }
+
+    fn as_str(&self) -> Option<&str> {
+        Value::as_str(self)
+    }
+
+    fn as_array(&self) -> Option<&Array> {
+        Value::as_array(self)
+    }
+
+    fn as_object(&self) -> Option<&Map> {
+        Value::as_object(self)
+    }
+
+    fn as_number(&self) -> Option<&Number> {
+        Value::as_number(self)
+    }
+}
+
+/// Mutable compatibility accessors over [`Value`].
+pub trait JsonValueMutTrait {
+    fn as_array_mut(&mut self) -> Option<&mut Array>;
+    fn as_object_mut(&mut self) -> Option<&mut Map>;
+}
+
+impl JsonValueMutTrait for Value {
+    fn as_array_mut(&mut self) -> Option<&mut Array> {
+        Value::as_array_mut(self)
+    }
+
+    fn as_object_mut(&mut self) -> Option<&mut Map> {
+        Value::as_object_mut(self)
+    }
+}
+
+/// Marker compatibility trait for container types (`Map`, `Array`, `Value`).
+pub trait JsonContainerTrait {}
+impl JsonContainerTrait for Map {}
+impl JsonContainerTrait for Array {}
+impl JsonContainerTrait for Value {}
+
+/// Marker compatibility trait for [`Number`].
+pub trait JsonNumberTrait {}
+impl JsonNumberTrait for Number {}
+
 /// An input-free JSON diagnostic with the original error category and position. The one reason
 /// that quotes input is an unknown key's, escaped and bounded.
 pub struct Error {
-    native: sonic_rs::Error,
+    native: serde_json::Error,
     facade_reason: bool,
     /// The refusal of an unknown key, naming it and its path (escaped, bounded).
     named_key: Option<String>,
 }
 
+const FORMAT_ERROR: &str = "error while formatting JSON value";
+
 impl Error {
     /// Only facade-owned wording and numeric limits may enter here.
     fn refused(message: impl fmt::Display) -> Self {
         Self {
-            native: <sonic_rs::Error as serde::de::Error>::custom(message),
+            native: <serde_json::Error as serde::de::Error>::custom(message),
             facade_reason: true,
             named_key: None,
         }
     }
 
-    /// What kind of refusal this is (syntax, end of input, type, I/O).
+    /// What kind of refusal this is (syntax, end of input, data, I/O).
+    #[must_use]
     pub fn classify(&self) -> Category {
         self.native.classify()
     }
 
     /// The 1-based line of the refusal, or 0 when it has no position.
+    #[must_use]
     pub fn line(&self) -> usize {
         self.native.line()
     }
 
     /// The 1-based column of the refusal, or 0 when it has no position.
+    #[must_use]
     pub fn column(&self) -> usize {
         self.native.column()
     }
 
-    /// The byte offset of the refusal in the input.
-    pub fn offset(&self) -> usize {
-        self.native.offset()
-    }
-
     /// Whether the input ended before the document did.
+    #[must_use]
     pub fn is_eof(&self) -> bool {
         self.native.is_eof()
     }
 
     /// The input-free reason without the position suffix printed by [`Display`](fmt::Display).
+    #[must_use]
     pub fn message(&self) -> String {
         if let Some(named) = &self.named_key {
             return named.clone();
@@ -108,54 +249,49 @@ impl Error {
         match self.classify() {
             Category::Io => "io error while serializing or deserializing".into(),
             Category::Eof => "EOF while parsing".into(),
-            Category::NotFound => "JSON member not found".into(),
-            Category::TypeUnmatched => {
-                const FORMAT: &str = "error while formatting JSON value";
-                if self.line() == 0 && self.native.to_string() == FORMAT {
-                    FORMAT.into()
+            Category::Data => {
+                if self.line() == 0 && self.native.to_string() == FORMAT_ERROR {
+                    FORMAT_ERROR.into()
                 } else {
                     "JSON value does not match the expected type".into()
                 }
             }
             Category::Syntax => {
-                // Only fixed parser reasons may pass. A serializer can put a value
-                // in the wording of a Syntax error for an unsupported map key.
+                // Only fixed parser reasons may pass. A serializer can put a value in the wording
+                // of a Syntax error for an unsupported map key.
                 let text = self.native.to_string();
                 let reason = text
                     .split_once(" at line ")
                     .map_or(text.as_str(), |(reason, _)| reason);
                 match reason {
-                    "Expected this character to be a ':' while parsing"
-                    | "Expected this character to be either a ',' or a ']' while parsing"
-                    | "Expected this character to be either a ',' or a '}' while parsing"
-                    | "Invalid literal (`true`, `false`, or a `null`) while parsing"
-                    | "Invalid JSON value"
-                    | "Expected this character to be '{'"
-                    | "Expected this character to be '['"
-                    | "Invalid escape chars"
-                    | "Invalid number"
-                    | "Number is bigger than the maximum value of its type"
-                    | "Invalid unicode code point"
-                    | "Invalid UTF-8 characters in json"
-                    | "Control character found while parsing a string"
-                    | "Expected this character to be '\"' or '}'"
-                    | "JSON has a comma after the last value in an array or object"
-                    | "JSON has non-whitespace trailing characters after the value"
-                    | "Encountered nesting of JSON maps and arrays more than 128 layers deep"
-                    | "Invalid surrogate Unicode code point"
-                    | "Float number must be finite, not be Infinity or NaN"
-                    | "Expect a numeric key in Value"
-                    | "Expect a quote" => reason.into(),
+                    "expected `:`"
+                    | "expected `,` or `]`"
+                    | "expected `,` or `}`"
+                    | "expected ident"
+                    | "expected value"
+                    | "expected `\"`"
+                    | "invalid escape"
+                    | "invalid number"
+                    | "number out of range"
+                    | "invalid unicode code point"
+                    | "control character (\\u0000-\\u001F) found while parsing a string"
+                    | "key must be a string"
+                    | "invalid value: expected key to be a number in quotes"
+                    | "float key must be finite (got NaN or +/-inf)"
+                    | "lone leading surrogate in hex escape"
+                    | "trailing comma"
+                    | "trailing characters"
+                    | "unexpected end of hex escape"
+                    | "recursion limit exceeded" => reason.into(),
                     _ => "invalid JSON syntax".into(),
                 }
             }
-            _ => "JSON processing failed".into(),
         }
     }
 }
 
-impl From<sonic_rs::Error> for Error {
-    fn from(native: sonic_rs::Error) -> Self {
+impl From<serde_json::Error> for Error {
+    fn from(native: serde_json::Error) -> Self {
         Self {
             native,
             facade_reason: false,
@@ -178,31 +314,21 @@ const NAMED_PATH_MAX: usize = 256;
 /// The most bytes of serde's `, expected ...` list kept after the key (the type's own field names).
 const EXPECTED_MAX: usize = 512;
 
-/// What a path-tracked reread of the document refused.
-type Tracked = serde_path_to_error::Error<sonic_rs::Error>;
-
-/// `native` as the facade reports it. An unknown key's refusal is retold naming the key and its
-/// document path: `reread` reads the same document again with the path tracked, only on this cold
-/// path, so a read that succeeds pays nothing. Any other refusal keeps its input-free reason.
+/// Map a path-tracked `serde_json` failure into [`Error`]. An unknown key's refusal is retold
+/// naming the key and its document path (escaped and bounded); every other refusal stays
+/// input-free. Non-generic so `parse`/`parse_str`/`parse_foreign` share one cold error path.
 #[cold]
-fn with_named_key<T>(
-    native: sonic_rs::Error,
-    reread: impl FnOnce() -> Result<T, Tracked>,
-) -> Error {
-    if native.classify() != Category::TypeUnmatched
-        || !native.to_string().starts_with(UNKNOWN_FIELD)
-    {
+fn map_tracked_error(native: serde_json::Error, track: serde_path_to_error::Track) -> Error {
+    if native.classify() != Category::Data {
         return Error::from(native);
     }
-    let tracked = reread().err();
-    let named = tracked
-        .as_ref()
-        .and_then(|tracked| {
-            let path: Vec<&serde_path_to_error::Segment> = tracked.path().iter().collect();
-            named_key(&tracked.inner().to_string(), &path)
-        })
-        // The reread did not refuse the key (it should): name it without its path.
-        .or_else(|| named_key(&native.to_string(), &[]));
+    let text = native.to_string();
+    if !text.starts_with(UNKNOWN_FIELD) {
+        return Error::from(native);
+    }
+    let tracked = track.path();
+    let path: Vec<&serde_path_to_error::Segment> = tracked.iter().collect();
+    let named = named_key(&text, &path).or_else(|| named_key(&text, &[]));
     Error {
         native,
         facade_reason: false,
@@ -210,9 +336,8 @@ fn with_named_key<T>(
     }
 }
 
-/// ``<path>: unknown field `<key>`<expected>`` from serde's refusal `text` (its position suffix and
-/// sonic's input excerpt after it are dropped) and the tracked `path`. `None` when `text` is not
-/// that refusal.
+/// ``<path>: unknown field `<key>`<expected>`` from serde's refusal `text` (its position suffix is
+/// dropped) and the tracked `path`. `None` when `text` is not that refusal.
 fn named_key(text: &str, path: &[&serde_path_to_error::Segment]) -> Option<String> {
     use serde_path_to_error::Segment;
     let body = text.strip_prefix(UNKNOWN_FIELD)?;
@@ -228,8 +353,8 @@ fn named_key(text: &str, path: &[&serde_path_to_error::Segment]) -> Option<Strin
     let (key, parents, after) = match tracked_key {
         Some(found) => found,
         None => {
-            // A key the tracker did not reach (read from a buffer): it ends where serde's
-            // own wording resumes.
+            // A key the tracker did not reach (read from a buffer): it ends where serde's own
+            // wording resumes.
             let end = ["`, expected ", "`, there are no fields"]
                 .iter()
                 .filter_map(|marker| body.find(marker))
@@ -319,13 +444,13 @@ impl std::error::Error for Error {}
 
 impl serde::de::Error for Error {
     fn custom<T: fmt::Display>(message: T) -> Self {
-        Self::from(<sonic_rs::Error as serde::de::Error>::custom(message))
+        Self::from(<serde_json::Error as serde::de::Error>::custom(message))
     }
 }
 
 impl serde::ser::Error for Error {
     fn custom<T: fmt::Display>(message: T) -> Self {
-        Self::from(<sonic_rs::Error as serde::ser::Error>::custom(message))
+        Self::from(<serde_json::Error as serde::ser::Error>::custom(message))
     }
 }
 
@@ -341,22 +466,15 @@ fn too_deep(bytes: &[u8]) -> Result<(), Error> {
 }
 
 /// Read one JSON document into `T`, numbers kept as their lexemes (a `T` that holds a [`Value`]
-/// or a [`RawNumber`] keeps them exactly).
+/// or a [`Number`] keeps them exactly).
 ///
 /// # Errors
-/// Invalid JSON, trailing bytes, nesting beyond [`MAX_JSON_DEPTH`], or a document `T` refuses.
+/// Invalid JSON, invalid UTF-8, trailing bytes, nesting beyond [`MAX_JSON_DEPTH`], or a document
+/// `T` refuses.
 pub fn parse<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Result<T, Error> {
     too_deep(bytes)?;
-    match std::str::from_utf8(bytes) {
-        Ok(text) => sonic_rs::from_str(text).map_err(|native| exact_refusal::<T>(native, text)),
-        Err(_) => {
-            // Preserve native diagnostics for existing failures. A byte visitor can
-            // accept invalid UTF-8, so obtain the document error independently then.
-            let _: T = sonic_rs::from_slice(bytes)?;
-            let _: serde::de::IgnoredAny = sonic_rs::from_slice(bytes)?;
-            Err(Error::refused("invalid UTF-8 in JSON"))
-        }
-    }
+    let text = std::str::from_utf8(bytes).map_err(|_| Error::refused("invalid UTF-8 in JSON"))?;
+    parse_str_checked(text)
 }
 
 /// [`parse`] for text.
@@ -365,18 +483,18 @@ pub fn parse<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Result<T, Error> {
 /// As [`parse`].
 pub fn parse_str<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, Error> {
     too_deep(text.as_bytes())?;
-    sonic_rs::from_str(text).map_err(|native| exact_refusal::<T>(native, text))
+    parse_str_checked(text)
 }
 
-/// The refusal of [`parse`] / [`parse_str`] reading `text` into `T`; the reread that names an
-/// unknown key's path reads as sonic's `from_str` does (numbers kept as lexemes).
-#[cold]
-fn exact_refusal<'de, T: Deserialize<'de>>(native: sonic_rs::Error, text: &'de str) -> Error {
-    with_named_key(native, || {
-        serde_path_to_error::deserialize::<_, T>(
-            &mut sonic_rs::Deserializer::from_str(text).use_rawnumber(),
-        )
-    })
+fn parse_str_checked<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, Error> {
+    let mut de = serde_json::Deserializer::from_str(text);
+    // Nesting was already bounded to MAX_JSON_DEPTH (128) above; serde_json's default limit is 127.
+    de.disable_recursion_limit();
+    let mut track = serde_path_to_error::Track::new();
+    let value = T::deserialize(serde_path_to_error::Deserializer::new(&mut de, &mut track))
+        .map_err(|native| map_tracked_error(native, track))?;
+    de.end()?;
+    Ok(value)
 }
 
 /// Read one JSON document into the tree. Numbers keep their lexemes. Objects keep the last
@@ -388,71 +506,89 @@ pub fn parse_value(bytes: &[u8]) -> Result<Value, Error> {
     parse_value_bounded(bytes, MAX_JSON_DEPTH)
 }
 
-/// Drop every object member that a later member of the same name overrides.
-fn keep_last(value: &mut Value) {
-    if let Some(items) = value.as_array_mut() {
-        items.iter_mut().for_each(keep_last);
-        return;
-    }
-    let Some(members) = value.as_object_mut() else {
-        return;
-    };
-    // Making a sonic object mutable inserts its pairs into a map in source order.
-    // The map already holds the last value for each key. Normalize its children too.
-    members.iter_mut().for_each(|(_, member)| keep_last(member));
-}
-
 /// Read one JSON document into the tree as a typed field reads it: each number is a `u64`, else an
 /// `i64`, else a finite `f64` (so `-0` is `-0.0` and `1.0` is a float), the last of duplicate keys
-/// kept as in [`parse_value`].
+/// kept as in [`parse_value`]. Every number is validated before duplicate members are overwritten.
 ///
 /// # Errors
 /// As [`parse`], and a number no typed field can hold (beyond `f64`, such as `1e400`), which is
 /// refused rather than rounded.
 pub fn parse_typed(bytes: &[u8]) -> Result<Value, Error> {
-    let value = parse(bytes)?;
-    binary64(&value)
+    too_deep(bytes)?;
+    let text = std::str::from_utf8(bytes).map_err(|_| Error::refused("invalid UTF-8 in JSON"))?;
+    let mut de = serde_json::Deserializer::from_str(text);
+    de.disable_recursion_limit();
+    let TypedValue(value) = TypedValue::deserialize(binary64::Binary64Deserializer::new(&mut de))?;
+    de.end()?;
+    Ok(value)
 }
 
-/// Read the original members before mutation would collapse duplicate keys.
-fn binary64(value: &Value) -> Result<Value, Error> {
-    if let Some(number) = value.as_raw_number() {
-        return typed_number(number.as_str());
-    }
-    if let Some(items) = value.as_array() {
-        let mut typed = Array::with_capacity(items.len());
-        for item in items.iter() {
-            typed.push(binary64(item)?);
-        }
-        return Ok(typed.into());
-    }
-    if let Some(members) = value.as_object() {
-        let mut typed = Map::new();
-        for (key, member) in members.iter() {
-            typed.insert(key, binary64(member)?);
-        }
-        return Ok(typed.into());
-    }
-    Ok(value.clone())
-}
+struct TypedValue(Value);
 
-/// A JSON number lexeme as a typed field reads it.
-fn typed_number(lexeme: &str) -> Result<Value, Error> {
-    if let Ok(unsigned) = lexeme.parse::<u64>() {
-        return Ok(Value::from(unsigned));
+impl<'de> Deserialize<'de> for TypedValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TypedVisitor;
+
+        impl<'de> Visitor<'de> for TypedVisitor {
+            type Value = TypedValue;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a JSON value")
+            }
+
+            fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(TypedValue(Value::Bool(v)))
+            }
+
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(TypedValue(Value::from(v)))
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(TypedValue(Value::from(v)))
+            }
+
+            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                Number::from_f64(v)
+                    .map(|n| TypedValue(Value::Number(n)))
+                    .ok_or_else(|| E::custom("JSON number out of range"))
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(TypedValue(Value::String(v.to_owned())))
+            }
+
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+                Ok(TypedValue(Value::String(v)))
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(TypedValue(Value::Null))
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(TypedValue(Value::Null))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut items = Vec::new();
+                while let Some(TypedValue(item)) = seq.next_element()? {
+                    items.push(item);
+                }
+                Ok(TypedValue(Value::Array(items)))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut members = Map::new();
+                while let Some((key, TypedValue(value))) = map.next_entry::<String, TypedValue>()? {
+                    members.insert(key, value);
+                }
+                Ok(TypedValue(Value::Object(members)))
+            }
+        }
+
+        deserializer.deserialize_any(TypedVisitor)
     }
-    // `-0` is no integer to a typed reader: it reads as the float `-0.0`.
-    if lexeme != "-0"
-        && let Ok(signed) = lexeme.parse::<i64>()
-    {
-        return Ok(Value::from(signed));
-    }
-    // A finite float only: `Value::try_from` refuses infinity, so `1e400` is never rounded.
-    lexeme
-        .parse::<f64>()
-        .ok()
-        .and_then(|float| Value::try_from(float).ok())
-        .ok_or_else(|| Error::refused("JSON number out of range"))
 }
 
 /// Read a tree into `T`, through its text (numbers keep their lexemes).
@@ -465,39 +601,39 @@ pub fn from_value<T: DeserializeOwned>(value: &Value) -> Result<T, Error> {
 
 /// Fill a third-party type from one JSON document, numbers read in binary64.
 ///
-/// The facade's other readers hand `deserialize_any` a number as sonic's exact-number token map,
-/// which only our types (and sonic's) understand; a type we do not own would see a map where it
-/// wants a number. Through this door it sees `u64`, `i64` or `f64`. The caller names no JSON
-/// library: `T` is inferred from the third-party API the document is handed to.
+/// Under workspace-wide `arbitrary_precision`, `serde_json`'s `deserialize_any` hands a number as
+/// a synthetic token map, which third-party types do not understand. Through this door they see
+/// `u64`, `i64` or finite `f64` directly without building a DOM.
 ///
 /// # Errors
-/// Invalid JSON or UTF-8, trailing bytes, nesting beyond [`MAX_JSON_DEPTH`], a document larger than
-/// sonic reads (4 GiB), or a document `T` refuses.
+/// Invalid JSON or UTF-8, trailing bytes, nesting beyond [`MAX_JSON_DEPTH`], a document larger
+/// than 4 GiB, or a document `T` refuses.
 pub fn parse_foreign<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
     if u32::try_from(bytes.len()).is_err() {
         return Err(Error::refused("JSON documents above 4 GiB are not read"));
     }
     too_deep(bytes)?;
-    // Every byte is checked here: sonic checks UTF-8 only in the strings it decodes, and a
-    // skipped member is not decoded.
     let text = std::str::from_utf8(bytes).map_err(|_| Error::refused("invalid UTF-8 in JSON"))?;
-    // No `use_rawnumber`: numbers reach `T` in binary64.
-    let mut reader = sonic_rs::Deserializer::from_str(text);
-    let value = T::deserialize(&mut reader).map_err(|native| {
-        with_named_key(native, || {
-            serde_path_to_error::deserialize::<_, T>(&mut sonic_rs::Deserializer::from_str(text))
-        })
-    })?;
-    reader.end()?;
+    let mut de = serde_json::Deserializer::from_str(text);
+    de.disable_recursion_limit();
+    let mut track = serde_path_to_error::Track::new();
+    let value = T::deserialize(serde_path_to_error::Deserializer::new(
+        binary64::Binary64Deserializer::new(&mut de),
+        &mut track,
+    ))
+    .map_err(|native| map_tracked_error(native, track))?;
+    de.end()?;
     Ok(value)
 }
 
 /// Write `value` as JSON (raw numbers verbatim, non-finite floats as `null`).
 ///
 /// # Errors
-/// A value sonic cannot write, such as a map with a compound key.
+/// A value `serde_json` cannot write, such as a map with a compound key.
 pub fn to_vec<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, Error> {
-    Ok(sonic_rs::to_vec(value)?)
+    let mut buf = Vec::with_capacity(128);
+    to_writer_dyn(&mut buf, value)?;
+    Ok(buf)
 }
 
 /// [`to_vec`] as text.
@@ -505,7 +641,8 @@ pub fn to_vec<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, Error> {
 /// # Errors
 /// As [`to_vec`].
 pub fn to_string<T: Serialize + ?Sized>(value: &T) -> Result<String, Error> {
-    Ok(sonic_rs::to_string(value)?)
+    let bytes = to_vec(value)?;
+    String::from_utf8(bytes).map_err(|_| Error::refused("serialized JSON is not valid UTF-8"))
 }
 
 /// [`to_vec`], indented two spaces per level (serde's pretty layout).
@@ -513,60 +650,384 @@ pub fn to_string<T: Serialize + ?Sized>(value: &T) -> Result<String, Error> {
 /// # Errors
 /// As [`to_vec`].
 pub fn to_vec_pretty<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, Error> {
-    Ok(sonic_rs::to_vec_pretty(value)?)
+    let mut buf = Vec::with_capacity(128);
+    to_writer_pretty_dyn(&mut buf, value)?;
+    Ok(buf)
 }
 
 /// [`to_vec_pretty`] as text.
 ///
 /// # Errors
-/// As [`to_vec`].
+/// As [`to_vec_pretty`].
 pub fn to_string_pretty<T: Serialize + ?Sized>(value: &T) -> Result<String, Error> {
-    Ok(sonic_rs::to_string_pretty(value)?)
+    let bytes = to_vec_pretty(value)?;
+    String::from_utf8(bytes).map_err(|_| Error::refused("serialized JSON is not valid UTF-8"))
 }
 
 /// [`to_vec`] into any writer without serializer-owned heap staging of strings.
 ///
 /// The sink is not flushed. It may hold a prefix on failure; discard incomplete owned output or
-/// defer external publication until this returns successfully. A bounded sink controls its own
-/// output growth, not allocations in the input's `Serialize` implementation: native [`Value`]
-/// objects still allocate sorting references under `sort_keys`. Borrowed strings, as used by the
-/// JSON-RPC envelope writer, are emitted directly without those tree allocations.
+/// defer external publication until this returns successfully.
 ///
 /// # Errors
 /// As [`to_vec`], and `writer`'s own I/O refusal.
 pub fn to_writer<W: std::io::Write, T: Serialize + ?Sized>(
-    writer: W,
+    mut writer: W,
     value: &T,
 ) -> Result<(), Error> {
-    Ok(sonic_rs::to_writer_io(writer, value)?)
+    to_writer_dyn(&mut writer, value)
+}
+
+/// Type-erased writer sink so every `W` shares one `T::serialize` instantiation.
+fn to_writer_dyn<T: Serialize + ?Sized>(
+    writer: &mut dyn std::io::Write,
+    value: &T,
+) -> Result<(), Error> {
+    let mut ser = serde_json::Serializer::new(writer);
+    value.serialize(SafeSerializer(&mut ser))?;
+    Ok(())
+}
+
+/// Type-erased pretty writer sink.
+fn to_writer_pretty_dyn<T: Serialize + ?Sized>(
+    writer: &mut dyn std::io::Write,
+    value: &T,
+) -> Result<(), Error> {
+    let mut ser = serde_json::Serializer::pretty(writer);
+    value.serialize(SafeSerializer(&mut ser))?;
+    Ok(())
+}
+
+/// Wrapper around a `serde_json::Serializer` that makes `collect_str` panic-free and sticky on I/O
+/// refusal: `serde_json`'s built-in `collect_str` panics if a `Display` impl fails without an I/O
+/// error or ignores an earlier write refusal and writes again.
+struct SafeSerializer<S>(S);
+
+struct SafeValue<'a, T: ?Sized>(&'a T);
+
+impl<T: Serialize + ?Sized> Serialize for SafeValue<'_, T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(SafeSerializer(serializer))
+    }
+}
+
+struct SafeDisplay<'a, T: ?Sized + fmt::Display> {
+    value: &'a T,
+    io_failed: Cell<bool>,
+    fmt_failed: Cell<bool>,
+}
+
+impl<T: ?Sized + fmt::Display> fmt::Display for SafeDisplay<'_, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        struct Guard<'a, 'b> {
+            out: &'a mut fmt::Formatter<'b>,
+            io_failed: &'a Cell<bool>,
+        }
+        impl fmt::Write for Guard<'_, '_> {
+            fn write_str(&mut self, s: &str) -> fmt::Result {
+                if self.io_failed.get() {
+                    return Err(fmt::Error);
+                }
+                match self.out.write_str(s) {
+                    Ok(()) => Ok(()),
+                    Err(fmt::Error) => {
+                        self.io_failed.set(true);
+                        Err(fmt::Error)
+                    }
+                }
+            }
+        }
+        let mut guard = Guard {
+            out: f,
+            io_failed: &self.io_failed,
+        };
+        let res = fmt::Write::write_fmt(&mut guard, format_args!("{}", self.value));
+        if self.io_failed.get() {
+            return Err(fmt::Error);
+        }
+        if res.is_err() {
+            self.fmt_failed.set(true);
+        }
+        Ok(())
+    }
+}
+
+macro_rules! forward_ser {
+    ($($method:ident($ty:ty)),* $(,)?) => {
+        $(
+            fn $method(self, v: $ty) -> Result<Self::Ok, Self::Error> {
+                self.0.$method(v)
+            }
+        )*
+    };
+}
+
+impl<S: Serializer> Serializer for SafeSerializer<S> {
+    type Ok = S::Ok;
+    type Error = S::Error;
+    type SerializeSeq = SafeSerializer<S::SerializeSeq>;
+    type SerializeTuple = SafeSerializer<S::SerializeTuple>;
+    type SerializeTupleStruct = SafeSerializer<S::SerializeTupleStruct>;
+    type SerializeTupleVariant = SafeSerializer<S::SerializeTupleVariant>;
+    type SerializeMap = SafeSerializer<S::SerializeMap>;
+    type SerializeStruct = SafeSerializer<S::SerializeStruct>;
+    type SerializeStructVariant = SafeSerializer<S::SerializeStructVariant>;
+
+    forward_ser!(
+        serialize_bool(bool),
+        serialize_i8(i8),
+        serialize_i16(i16),
+        serialize_i32(i32),
+        serialize_i64(i64),
+        serialize_i128(i128),
+        serialize_u8(u8),
+        serialize_u16(u16),
+        serialize_u32(u32),
+        serialize_u64(u64),
+        serialize_u128(u128),
+        serialize_f32(f32),
+        serialize_f64(f64),
+        serialize_char(char),
+        serialize_str(&str),
+        serialize_bytes(&[u8]),
+    );
+
+    fn serialize_none(self) -> Result<Self::Ok, Self::Error> {
+        self.0.serialize_none()
+    }
+
+    fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<Self::Ok, Self::Error> {
+        self.0.serialize_some(&SafeValue(value))
+    }
+
+    fn serialize_unit(self) -> Result<Self::Ok, Self::Error> {
+        self.0.serialize_unit()
+    }
+
+    fn serialize_unit_struct(self, name: &'static str) -> Result<Self::Ok, Self::Error> {
+        self.0.serialize_unit_struct(name)
+    }
+
+    fn serialize_unit_variant(
+        self,
+        name: &'static str,
+        variant_index: u32,
+        variant: &'static str,
+    ) -> Result<Self::Ok, Self::Error> {
+        self.0.serialize_unit_variant(name, variant_index, variant)
+    }
+
+    fn serialize_newtype_struct<T: Serialize + ?Sized>(
+        self,
+        name: &'static str,
+        value: &T,
+    ) -> Result<Self::Ok, Self::Error> {
+        self.0.serialize_newtype_struct(name, &SafeValue(value))
+    }
+
+    fn serialize_newtype_variant<T: Serialize + ?Sized>(
+        self,
+        name: &'static str,
+        variant_index: u32,
+        variant: &'static str,
+        value: &T,
+    ) -> Result<Self::Ok, Self::Error> {
+        self.0
+            .serialize_newtype_variant(name, variant_index, variant, &SafeValue(value))
+    }
+
+    fn serialize_seq(self, len: Option<usize>) -> Result<Self::SerializeSeq, Self::Error> {
+        self.0.serialize_seq(len).map(SafeSerializer)
+    }
+
+    fn serialize_tuple(self, len: usize) -> Result<Self::SerializeTuple, Self::Error> {
+        self.0.serialize_tuple(len).map(SafeSerializer)
+    }
+
+    fn serialize_tuple_struct(
+        self,
+        name: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeTupleStruct, Self::Error> {
+        self.0.serialize_tuple_struct(name, len).map(SafeSerializer)
+    }
+
+    fn serialize_tuple_variant(
+        self,
+        name: &'static str,
+        variant_index: u32,
+        variant: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeTupleVariant, Self::Error> {
+        self.0
+            .serialize_tuple_variant(name, variant_index, variant, len)
+            .map(SafeSerializer)
+    }
+
+    fn serialize_map(self, len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
+        self.0.serialize_map(len).map(SafeSerializer)
+    }
+
+    fn serialize_struct(
+        self,
+        name: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeStruct, Self::Error> {
+        self.0.serialize_struct(name, len).map(SafeSerializer)
+    }
+
+    fn serialize_struct_variant(
+        self,
+        name: &'static str,
+        variant_index: u32,
+        variant: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeStructVariant, Self::Error> {
+        self.0
+            .serialize_struct_variant(name, variant_index, variant, len)
+            .map(SafeSerializer)
+    }
+
+    fn collect_str<T: fmt::Display + ?Sized>(self, value: &T) -> Result<Self::Ok, Self::Error> {
+        let safe = SafeDisplay {
+            value,
+            io_failed: Cell::new(false),
+            fmt_failed: Cell::new(false),
+        };
+        let ok = self.0.collect_str(&safe)?;
+        if safe.fmt_failed.get() {
+            return Err(ser::Error::custom(FORMAT_ERROR));
+        }
+        Ok(ok)
+    }
+
+    fn is_human_readable(&self) -> bool {
+        self.0.is_human_readable()
+    }
+}
+
+impl<S: SerializeSeq> SerializeSeq for SafeSerializer<S> {
+    type Ok = S::Ok;
+    type Error = S::Error;
+
+    fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Self::Error> {
+        self.0.serialize_element(&SafeValue(value))
+    }
+
+    fn end(self) -> Result<Self::Ok, Self::Error> {
+        self.0.end()
+    }
+}
+
+impl<S: SerializeTuple> SerializeTuple for SafeSerializer<S> {
+    type Ok = S::Ok;
+    type Error = S::Error;
+
+    fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Self::Error> {
+        self.0.serialize_element(&SafeValue(value))
+    }
+
+    fn end(self) -> Result<Self::Ok, Self::Error> {
+        self.0.end()
+    }
+}
+
+impl<S: SerializeTupleStruct> SerializeTupleStruct for SafeSerializer<S> {
+    type Ok = S::Ok;
+    type Error = S::Error;
+
+    fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Self::Error> {
+        self.0.serialize_field(&SafeValue(value))
+    }
+
+    fn end(self) -> Result<Self::Ok, Self::Error> {
+        self.0.end()
+    }
+}
+
+impl<S: SerializeTupleVariant> SerializeTupleVariant for SafeSerializer<S> {
+    type Ok = S::Ok;
+    type Error = S::Error;
+
+    fn serialize_field<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Self::Error> {
+        self.0.serialize_field(&SafeValue(value))
+    }
+
+    fn end(self) -> Result<Self::Ok, Self::Error> {
+        self.0.end()
+    }
+}
+
+impl<S: SerializeMap> SerializeMap for SafeSerializer<S> {
+    type Ok = S::Ok;
+    type Error = S::Error;
+
+    fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), Self::Error> {
+        self.0.serialize_key(&SafeValue(key))
+    }
+
+    fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Self::Error> {
+        self.0.serialize_value(&SafeValue(value))
+    }
+
+    fn end(self) -> Result<Self::Ok, Self::Error> {
+        self.0.end()
+    }
+}
+
+impl<S: SerializeStruct> SerializeStruct for SafeSerializer<S> {
+    type Ok = S::Ok;
+    type Error = S::Error;
+
+    fn serialize_field<T: Serialize + ?Sized>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        self.0.serialize_field(key, &SafeValue(value))
+    }
+
+    fn end(self) -> Result<Self::Ok, Self::Error> {
+        self.0.end()
+    }
+}
+
+impl<S: SerializeStructVariant> SerializeStructVariant for SafeSerializer<S> {
+    type Ok = S::Ok;
+    type Error = S::Error;
+
+    fn serialize_field<T: Serialize + ?Sized>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        self.0.serialize_field(key, &SafeValue(value))
+    }
+
+    fn end(self) -> Result<Self::Ok, Self::Error> {
+        self.0.end()
+    }
 }
 
 /// Build the tree of a serializable value (a number keeps its lexeme when `value` holds one).
 ///
 /// # Errors
-/// A value sonic cannot write, such as a map with a compound key.
+/// A value `serde_json` cannot write, such as a map with a compound key.
 pub fn to_value<T: Serialize + ?Sized>(value: &T) -> Result<Value, Error> {
-    match sonic_rs::to_value(value) {
-        Ok(tree) => Ok(tree),
-        // sonic's tree serializer holds only i64/u64/f64 numbers, so an i128/u128 outside them
-        // (a full-range count) is refused there; the text writer spells it exactly and the parsed
-        // tree keeps that lexeme. Any other refusal is refused again by the writer.
-        Err(_) => parse_value(&to_vec(value)?),
-    }
+    Ok(serde_json::to_value(value)?)
 }
 
 /// A number's text: a read number's lexeme exactly as the document spelled it, a built one as
-/// sonic writes it; `None` for a value that is not a number.
+/// `serde_json` writes it; `None` for a value that is not a number.
+#[must_use]
 pub fn number_text(value: &Value) -> Option<String> {
-    if let Some(raw) = value.as_raw_number() {
-        return Some(raw.as_str().to_owned());
-    }
-    value.as_number().map(|number| number.to_string())
+    value.as_number().map(|number| number.as_str().to_owned())
 }
 
 /// The member a JSON Pointer (RFC 6901) names: `""` is the whole tree, every other pointer starts
 /// with `/`; `~1` reads `/` and `~0` reads `~`; an array step is a decimal index without a sign or a
 /// leading zero. `None` for a malformed pointer or a step that names nothing.
+#[must_use]
 pub fn pointer<'v>(value: &'v Value, pointer: &str) -> Option<&'v Value> {
     if pointer.is_empty() {
         return Some(value);
@@ -641,6 +1102,7 @@ pub fn pointer_index(token: &str) -> Option<usize> {
 
 /// The log line for a body that did not parse: its length, never its bytes.
 #[cold]
+#[must_use]
 pub fn parse_err_log(bytes_len: usize) -> String {
     format!("invalid JSON ({bytes_len} bytes)")
 }
@@ -719,7 +1181,10 @@ pub fn parse_value_bounded(bytes: &[u8], max_depth: usize) -> Result<Value, Erro
             "JSON nesting exceeds {reported_limit}"
         )));
     }
-    let mut value = sonic_rs::from_slice(bytes)?;
-    keep_last(&mut value);
+    let text = std::str::from_utf8(bytes).map_err(|_| Error::refused("invalid UTF-8 in JSON"))?;
+    let mut de = serde_json::Deserializer::from_str(text);
+    de.disable_recursion_limit();
+    let value = Value::deserialize(&mut de)?;
+    de.end()?;
     Ok(value)
 }

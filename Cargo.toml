@@ -111,7 +111,10 @@ webpki-roots = "1"
 x509-cert = { version = "0.3", default-features = false }
 rustls-pki-types = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["arbitrary_precision"] }
+# THE JSON SEAM (DEP-3): serde_json behind `busbar_plugin_sdk::json` / `busbar_contract::json`.
+# `arbitrary_precision` preserves exact number lexemes (SERDE-NUMBERS r17); `raw_value` enables
+# zero-copy RawValue; `unbounded_depth` allows the facade to enforce MAX_JSON_DEPTH = 128 cleanly.
+serde_json = { version = "1", features = ["arbitrary_precision", "raw_value", "unbounded_depth"] }
 # YAML is serde-saphyr (YAML 1.2, forbid(unsafe_code)) behind `busbar_contract::yaml`, which pins
 # its options to 1.5.5's meaning; the untyped tree is ciborium's `Value` (ordered pairs, no unsafe).
 # busbar-contract's git consumers (the plugins) inherit both through these rows.
@@ -121,12 +124,6 @@ ciborium = "0.2.2"
 serde_path_to_error = "0.1.20"
 smallvec = "1"
 socket2 = { version = "0.6", features = ["all"] }
-# THE JSON SEAM (DEP-3): sonic-rs behind `busbar_contract::json`. `arbitrary_precision` keeps every
-# number's lexeme (SERDE-NUMBERS r17), through the MattJackson fork in the crates-io patch table below.
-# `sort_keys` keeps a built or edited `Value` object in key order (sonic's default is a hash map, so
-# its members would be written in no fixed order): core's JSON answers, audit lines and digests stay
-# byte-stable, in the key order serde_json's `Map` wrote (#162, SERDE-JSON-EXIT CORE-A).
-sonic-rs = { version = "0.5", features = ["arbitrary_precision", "sort_keys"] }
 # The event-stream line parser (`parser::parse_line`) under busbar-contract's SSE framer
 # (DEPENDENCY-LADDER C17); no default features, so no client, JSON or retry layer.
 sseer = { version = "0.3.1", default-features = false }
@@ -224,13 +221,6 @@ hyper = { git = "https://github.com/MattJackson/hyper", rev = "8ad13d0ffb92f7798
 # upstream: https://github.com/snapview/tungstenite-rs/pull/574
 # release: 0.30.1
 tungstenite = { git = "https://github.com/MattJackson/tungstenite-rs", rev = "357a1896b7bb87f4c446262d0cb48272de8c0c46" }
-# JSON (SERDE-NUMBERS r17 P0-P3): sonic-rs 0.5.11 plus exact numbers through foreign deserializers
-# (serde buffering, YAML) and an authenticated Value hand-off, offered upstream (cloudwego/sonic-rs).
-# upstream: https://github.com/cloudwego/sonic-rs/pull/278
-# upstream: https://github.com/cloudwego/sonic-rs/pull/279
-# upstream: https://github.com/cloudwego/sonic-rs/pull/270
-# upstream: pending to_writer_io (prepared on MattJackson/sonic-rs upstream/to-writer-io; owner files it)
-sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef83686109f820825206f56ff470f67" }
 # DTLS (core #288, DATAGRAM-CARRIER D3): dimpl 0.9.0 as published plus three upstream changes merged after it
 # (algesten/dimpl#217, #218, #219), the last of them every random byte (handshake
 # Random, cookie secret, GCM explicit nonce, timer jitter, certificate serial) drawn through the crypto provider's

@@ -4,9 +4,7 @@
 //! Settings migration suite: checks initial open settlement, canonical fixed point, and `NEWER` refusal.
 
 use super::Source;
-use busbar_contract::json::{
-    self as facade, JsonContainerTrait, JsonValueMutTrait, JsonValueTrait, Value,
-};
+use busbar_contract::json::{self as facade, Value};
 use busbar_plugin_sdk::fail::refused;
 
 use super::harness::{status_code, Harness, InstanceLimits, OpenError, OpenPurpose, OpenedPort};
@@ -277,7 +275,7 @@ fn visible(harness: &Harness, canonical: &[u8]) -> Vec<u8> {
         for (_, member) in members.iter_mut() {
             if let Some(member) = member.as_object_mut() {
                 for key in CORE_REGISTRATION_KEYS {
-                    member.remove(&key);
+                    member.remove(key);
                 }
             }
         }

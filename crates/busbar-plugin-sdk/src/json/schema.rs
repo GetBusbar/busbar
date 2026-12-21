@@ -12,7 +12,7 @@ mod eval;
 
 use compile::{Compiled, Mode};
 
-use super::{Error, JsonContainerTrait as _, JsonValueTrait as _, parse_typed};
+use super::{Error, parse_typed};
 
 /// The settings-profile keyword's name and the one profile busbar defines.
 const PROFILE: &str = "x-busbar-settings-profile";
@@ -45,7 +45,7 @@ impl SchemaCheck {
     /// `unsigned`, or a schema [`SchemaCheck::new`] refuses.
     pub fn with_settings_profile(schema: &[u8]) -> Result<Self, Error> {
         let document = parse_typed(schema)?;
-        let mode = match document.as_object().and_then(|root| root.get(&PROFILE)) {
+        let mode = match document.as_object().and_then(|root| root.get(PROFILE)) {
             None => Mode::Undeclared,
             Some(value) if value.as_str() == Some(INTEGER_TOKEN_V1) => Mode::Profile,
             Some(_) => return Err(Error::refused("unknown Busbar settings profile")),

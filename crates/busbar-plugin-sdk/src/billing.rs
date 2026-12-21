@@ -97,9 +97,8 @@ impl From<Usage> for ExactUsage {
 /// Floating-point and decimal/exponent spellings must denote an integer below 2⁵³.
 #[must_use]
 pub fn read_count_u64(v: &crate::json::Value) -> Option<u64> {
-    use crate::json::JsonValueTrait as _;
     const EXACT_INTEGER_LIMIT: u64 = 1 << 53;
-    if let Some(raw) = v.as_raw_number() {
+    if let Some(raw) = v.as_number() {
         let text = raw.as_str();
         if let Ok(u) = text.parse::<u64>() {
             return Some(u);

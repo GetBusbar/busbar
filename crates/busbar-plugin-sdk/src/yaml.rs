@@ -762,15 +762,21 @@ impl From<serde_saphyr::SerializeError> for Error {
 /// a repeated mapping key is refused, and an application tag is kept as a [`Value::Tag`].
 pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, Error> {
     if untyped_target::<T>() {
-        let tree = with_deserializer(text, |d| Node.deserialize(d))?;
-        return from_value(tree);
+        return from_str_untyped(text);
     }
     with_deserializer(text, |d| T::deserialize(d))
+}
+
+#[cold]
+fn from_str_untyped<T: DeserializeOwned>(text: &str) -> Result<T, Error> {
+    let tree = with_deserializer(text, |d| Node.deserialize(d))?;
+    from_value(tree)
 }
 
 /// Whether `T` (under any references) is the untyped tree or its mapping: those reads go through
 /// this module's tag-aware, duplicate-refusing builder. Named by type so that `from_str` needs no
 /// `'static` bound.
+#[inline(always)]
 fn untyped_target<T: ?Sized>() -> bool {
     let name = std::any::type_name::<T>().trim_start_matches('&');
     name == std::any::type_name::<Value>() || name == std::any::type_name::<Mapping>()
@@ -1349,14 +1355,13 @@ pub fn to_writer<W: std::io::Write, T: Serialize + ?Sized>(
     Ok(serde_saphyr::to_io_writer(&mut writer, &Tagging(value))?)
 }
 
-/// The struct names a JSON library serializes a number or raw value under when it keeps the
-/// lexeme (sonic-rs, serde_json `arbitrary_precision`). Written as YAML they would become a
-/// marker map, so [`TagWriter`] refuses them; the spelling is the test because the name is a
-/// `&'static str` from the library's code.
-const JSON_TOKENS: [&str; 3] = [
-    "$sonic_rs::private::JsonNumber",
-    "$sonic_rs::LazyValue",
+/// The struct names `serde_json` serializes a number or raw value under when `arbitrary_precision`
+/// / `raw_value` are active. Written as YAML they would become a marker map, so [`TagWriter`]
+/// refuses them; the spelling is the test because the name is a `&'static str` from the library's
+/// code.
+const JSON_TOKENS: [&str; 2] = [
     "$serde_json::private::Number",
+    "$serde_json::private::RawValue",
 ];
 
 /// ciborium's enum name for a tagged item, in its `Value`'s serde form.

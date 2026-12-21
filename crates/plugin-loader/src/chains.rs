@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{self, JsonValueTrait as _};
+use busbar_contract::json;
 use busbar_contract::secure::{
     JsonKind, SecureJson, SecureJsonSlot, SecureJsonView, SecureString, SecureVec,
 };
@@ -1133,7 +1133,7 @@ fn insert_marker(v: &mut SecureJson, marks: &[Box<str>], name: &str) -> Result<(
         }
     }
     let mut marker = json::Map::new();
-    marker.insert("legacy", json::Value::from(legacy));
+    marker.insert("legacy".to_owned(), json::Value::from(legacy));
     let inserted = v
         .root_mut()
         .insert_value(MIGRATED, &json::Value::from(marker))

@@ -14,7 +14,7 @@ path = "src/lib.rs"
 
 # Self-contained (SDK-CRATE-DESIGN §2, §10): every dependency is a registry crate spelled here, except busbar-ffi
 # beside it; never another `busbar-*` crate, another path or a workspace row, so a copy of the two directories
-# builds alone (CI job `sdk-standalone`). A dependency that has a fork in the engine (sonic-rs, hyper) resolves to the fork only
+# builds alone (CI job `sdk-standalone`). A dependency that has a fork in the engine (hyper) resolves to the fork only
 # through the consuming workspace's `[patch.crates-io]`.
 [features]
 default = []
@@ -29,13 +29,13 @@ conformance = ["host"]
 # Test code only: the allocation watch (`ffi::test_watch`) and `secure`'s wipe counters.
 test-support = ["busbar-ffi/test-support"]
 # Exact decimal counts and their JSON span grammar (`count`).
-count = ["dep:serde", "dep:sonic-rs"]
+count = ["dep:serde", "dep:serde_json"]
 # `billing`: the billable-item shapes a plane fills (`billing`), on `count`. Its own feature so a change there reaches only
 # the planes that bill (W-ABI-LOCK D4: under `count` every `json` plugin compiled it). Step 1 of 2: the module still
 # builds under `count` too until every billing plane names this feature (plane-llm); step 2 gates it on `billing` alone.
 billing = ["count"]
-# THE JSON SEAM (DEP-3): sonic-rs behind `json`, with the strict document check plugins use (`json::is_document`).
-json = ["count", "dep:serde", "dep:sonic-rs", "dep:memchr", "dep:serde_path_to_error"]
+# THE JSON SEAM (DEP-3): serde_json behind `json`, with the strict document check plugins use (`json::is_document`).
+json = ["count", "dep:serde", "dep:serde_json", "dep:memchr", "dep:serde_path_to_error"]
 # `json::SchemaCheck`: a closed subset of JSON Schema 2020-12 over the facade, in-house on `regex`.
 json-schema = ["json", "dep:regex"]
 # `json::Body`: an axum answer over the facade.
@@ -78,10 +78,11 @@ arc-swap = { version = "1", optional = true }
 base64 = { version = "0.22", optional = true }
 percent-encoding = { version = "2.3.2", optional = true }
 hex = { version = "0.4.3", optional = true }
-# Features `count` and `json`. `arbitrary_precision` keeps every number's lexeme (SERDE-NUMBERS r17); `sort_keys`
-# keeps a built or edited object in key order.
+# Features `count` and `json`. `arbitrary_precision` keeps every number's lexeme (SERDE-NUMBERS r17); `raw_value`
+# enables zero-copy borrowed raw slices; `preserve_order` stays off so `Map` is backed by `BTreeMap` (sorted keys,
+# last-key-wins).
 serde = { version = "1", features = ["derive"], optional = true }
-sonic-rs = { version = "0.5", features = ["arbitrary_precision", "sort_keys"], optional = true }
+serde_json = { version = "1", features = ["arbitrary_precision", "raw_value", "unbounded_depth"], optional = true }
 # Feature `json`: the depth guard's string skip, and an unknown key's document path in a refusal. memchr also serves
 # feature `protocol` (the event-stream line scan).
 memchr = { version = "2", optional = true }

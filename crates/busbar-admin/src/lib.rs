@@ -162,7 +162,7 @@ struct OpSpec {
 }
 
 static OPENAPI_OPS: std::sync::LazyLock<Vec<OpSpec>> = std::sync::LazyLock::new(|| {
-    use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+    use busbar_plugin_sdk::json;
     let mut ops = Vec::new();
     let Ok(doc) = json::parse_value(openapi::document().as_bytes()) else {
         return ops;
@@ -2912,7 +2912,7 @@ pub(crate) mod tests {
 
     #[test]
     fn keys_groups_and_versions_honor_limit_and_cursor_pagination() {
-        use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+        use busbar_plugin_sdk::json;
         let rt = busbar_host::rt::current_thread().expect("rt");
         let admin = admin(Chain(vec![Link::Keys]), false);
         let (_, full_tok) = mint(&admin, Some("full"));
@@ -3003,7 +3003,7 @@ pub(crate) mod tests {
     busbar_engine::impl_one! {
     #[test]
     fn config_version_is_process_local_settings_persist_restart_fields_and_overlay_guards_tree() {
-        use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+        use busbar_plugin_sdk::json;
         let rt = busbar_host::rt::current_thread().expect("rt");
         let (store, _held) = crate::issuer::shared_tests::fixture::store("cfg-v-m4-m5-h1");
         let config = WriteConfig::new("groups:\n  parent-g: {}\n");
@@ -3121,7 +3121,7 @@ pub(crate) mod tests {
 
     #[test]
     fn paginated_list_routes_key_rotation_and_deleted_key_usage_name() {
-        use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+        use busbar_plugin_sdk::json;
         let rt = busbar_host::rt::current_thread().expect("rt");
         let mut a = admin(Chain(vec![Link::Keys]), false);
         a.loaded_plugins = vec![

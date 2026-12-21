@@ -11,7 +11,7 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use busbar_plugin_sdk::json::{JsonContainerTrait, JsonValueTrait, Value};
+use busbar_plugin_sdk::json::Value;
 
 /// The flags that pass through to `cargo metadata` when present, in this order.
 const SELECTORS: [&str; 3] = ["--manifest-path", "--features", "--target"];

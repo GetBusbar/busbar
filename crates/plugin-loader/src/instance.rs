@@ -1794,8 +1794,8 @@ impl Described {
             return names(callers);
         }
         let mut facts = json::Map::new();
-        facts.insert("caller_upstreams", names(callers));
-        facts.insert("token_exchange_upstreams", names(exchanges));
+        facts.insert("caller_upstreams".to_owned(), names(callers));
+        facts.insert("token_exchange_upstreams".to_owned(), names(exchanges));
         json::Value::from(facts)
     }
 }
@@ -1805,8 +1805,8 @@ fn producer_scopes() -> json::Value {
         .iter()
         .map(|s| {
             let mut scope = json::Map::new();
-            scope.insert("scope", json::Value::from(s.scope));
-            scope.insert("path", json::Value::from(s.path));
+            scope.insert("scope".to_owned(), json::Value::from(s.scope));
+            scope.insert("path".to_owned(), json::Value::from(s.path));
             json::Value::from(scope)
         })
         .collect::<Vec<json::Value>>();

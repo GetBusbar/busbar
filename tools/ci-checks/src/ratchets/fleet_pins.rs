@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
+use busbar_contract::json;
 
 use crate::Outcome;
 

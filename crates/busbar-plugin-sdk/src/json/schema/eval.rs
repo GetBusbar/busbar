@@ -12,7 +12,7 @@
 use std::cmp::Ordering;
 
 use super::compile::{Compiled, IntegerToken, Keywords, Node, Num, types};
-use crate::json::{JsonContainerTrait as _, JsonType, JsonValueTrait as _, Value};
+use crate::json::{JsonType, JsonValueTrait as _, Value};
 
 /// The most schemas nested in one evaluation (`$ref` hops included).
 const MAX_DEPTH: usize = 128;
@@ -539,7 +539,7 @@ impl Compiled {
                 continue;
             }
             if closed {
-                unexpected.push(name);
+                unexpected.push(name.as_str());
             } else if let Some(at) = k.additional_properties {
                 let path = sp.key("additionalProperties");
                 self.node(at, member, &ip.key(name), &path, cx, depth)?;
@@ -559,7 +559,7 @@ impl Compiled {
         if let Some(names) = k.property_names {
             let path = sp.key("propertyNames");
             for (name, _) in object.iter() {
-                let key = Value::from(name);
+                let key = Value::from(name.as_str());
                 self.node(names, &key, ip, &path, cx, depth)?;
             }
         }
@@ -677,7 +677,7 @@ fn equal(a: &Value, b: &Value, cx: &mut Cx) -> Result<bool, Fail> {
             return Ok(false);
         }
         for (name, member) in x.iter() {
-            match y.get(&name) {
+            match y.get(name) {
                 Some(other) if equal(member, other, cx)? => {}
                 _ => return Ok(false),
             }
@@ -754,7 +754,7 @@ fn canonical(v: &Value, out: &mut String, cx: &mut Cx) -> Outcome {
             cx.spend_bytes(name.len())?;
             let mut text = String::new();
             canonical(member, &mut text, cx)?;
-            members.push((name, text));
+            members.push((name.as_str(), text));
         }
         members.sort_unstable_by(|a, b| a.0.cmp(b.0));
         out.push('{');

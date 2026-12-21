@@ -44,24 +44,24 @@ pub fn read(value: &Value) -> Result<Envelope, Invalid> {
             code: INVALID_REQUEST,
             message: "The request body must be a single JSON-RPC message object; batches are not \
                       supported.",
-            id: Value::new(),
+            id: Value::Null,
         });
     };
 
-    let id = obj.get(&"id");
+    let id = obj.get("id");
     let echo = || match id {
         Some(id) if is_legible_id(id) => id.clone(),
-        _ => Value::new(),
+        _ => Value::Null,
     };
 
-    if obj.get(&"jsonrpc").and_then(Value::as_str) != Some("2.0") {
+    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
         return Err(Invalid {
             code: INVALID_REQUEST,
             message: "`jsonrpc` is required and must be exactly \"2.0\".",
             id: echo(),
         });
     }
-    let Some(method) = obj.get(&"method").and_then(Value::as_str) else {
+    let Some(method) = obj.get("method").and_then(Value::as_str) else {
         return Err(Invalid {
             code: INVALID_REQUEST,
             message: "`method` is required and must be a string.",
@@ -80,7 +80,7 @@ pub fn read(value: &Value) -> Result<Envelope, Invalid> {
                       from the envelope JSON-RPC 2.0 section 5 reserves for a request whose id could not \
                       be established, so no caller could correlate it. Omit `id` entirely to send \
                       a notification.",
-            id: Value::new(),
+            id: Value::Null,
         }),
         Some(id) if is_legible_id(id) => Ok(Envelope::Request {
             id: id.clone(),
@@ -90,7 +90,7 @@ pub fn read(value: &Value) -> Result<Envelope, Invalid> {
         Some(_) => Err(Invalid {
             code: INVALID_REQUEST,
             message: "`id` must be a string or a number.",
-            id: Value::new(),
+            id: Value::Null,
         }),
     }
 }
@@ -154,14 +154,14 @@ pub fn read_response(value: &Value, sent_id: &Value) -> Result<Reply, NotAnAnswe
     let Some(obj) = value.as_object() else {
         return refuse("the response is not a single JSON-RPC message object".to_string());
     };
-    if obj.get(&"jsonrpc").and_then(Value::as_str) != Some("2.0") {
+    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
         return refuse(
             "the response has no `jsonrpc` member equal to \"2.0\", so it is not a JSON-RPC 2.0 \
              response"
                 .to_string(),
         );
     }
-    match obj.get(&"id") {
+    match obj.get("id") {
         None => return uncorrelated(
             "the response carries no `id` member; JSON-RPC 2.0 section 5 makes it REQUIRED, and \
                  a response that names no request cannot be attributed to one"
@@ -184,8 +184,8 @@ pub fn read_response(value: &Value, sent_id: &Value) -> Result<Reply, NotAnAnswe
         Some(_) => {}
     }
 
-    let error = obj.get(&"error").filter(|e| !e.is_null());
-    let result = obj.get(&"result");
+    let error = obj.get("error").filter(|e| !e.is_null());
+    let result = obj.get("result");
     match (result, error) {
         (Some(_), Some(_)) => refuse(
             "the response carries BOTH `result` and `error`; JSON-RPC 2.0 section 5 says both MUST \
@@ -338,15 +338,15 @@ fn shifted_exponent(exponent: &str, subtract: bool, offset: usize) -> String {
 /// The JSON-RPC error envelope, as a value.
 pub fn error_body(id: Value, code: i64, message: &str, data: Option<Value>) -> Value {
     let mut error = crate::json::Map::new();
-    error.insert("code", Value::from(code));
-    error.insert("message", Value::from(message));
+    error.insert("code".to_owned(), Value::from(code));
+    error.insert("message".to_owned(), Value::from(message));
     if let Some(d) = data {
-        error.insert("data", d);
+        error.insert("data".to_owned(), d);
     }
     let mut envelope = crate::json::Map::new();
-    envelope.insert("jsonrpc", Value::from("2.0"));
-    envelope.insert("id", id);
-    envelope.insert("error", Value::from(error));
+    envelope.insert("jsonrpc".to_owned(), Value::from("2.0"));
+    envelope.insert("id".to_owned(), id);
+    envelope.insert("error".to_owned(), Value::from(error));
     Value::from(envelope)
 }
 

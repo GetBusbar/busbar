@@ -20,7 +20,7 @@ use busbar_host::Image;
 use busbar_plugin_sdk::export as x;
 use busbar_plugin_sdk::ffi::{KindCode, Status};
 use busbar_plugin_sdk::host_side::codec::export as xcodec;
-use busbar_plugin_sdk::json::{self, JsonValueMutTrait as _};
+use busbar_plugin_sdk::json;
 use tokio::sync::mpsc::{self, error::TrySendError, Receiver, Sender};
 use tokio::sync::watch;
 

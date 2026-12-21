@@ -12,7 +12,7 @@
 
 use std::collections::BTreeSet;
 
-use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
+use busbar_contract::json;
 
 const METHODS: [&str; 6] = ["get", "put", "post", "delete", "patch", "head"];
 const SCHEMA_REF: &str = "#/components/schemas/";

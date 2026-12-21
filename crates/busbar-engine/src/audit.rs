@@ -3048,7 +3048,7 @@ mod tests {
 
     #[test]
     fn by_member_suppresses_zero_fee_row_and_keeps_positive_fee_row() {
-        use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+        use busbar_plugin_sdk::json;
         let ledger = Ledger::new(
             vec![(
                 "llm".into(),
@@ -3311,7 +3311,7 @@ mod tests {
 
     #[test]
     fn historical_rate_card_retains_frozen_zero_class_after_declaration_removed() {
-        use busbar_plugin_sdk::json::{self, JsonValueTrait as _};
+        use busbar_plugin_sdk::json;
         let yaml = concat!(
             "config_version: 1\n",
             "auth: {chain: [anonymous]}\n",

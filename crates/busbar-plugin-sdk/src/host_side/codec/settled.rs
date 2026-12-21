@@ -169,7 +169,6 @@ pub fn with_limits_json(
     mut base: crate::host_side::caller::InstanceLimits,
     json: &[u8],
 ) -> crate::host_side::caller::InstanceLimits {
-    use crate::json::{JsonContainerTrait as _, JsonValueTrait as _};
     let Ok(value) = crate::json::parse_value(json) else {
         return base;
     };
@@ -177,7 +176,7 @@ pub fn with_limits_json(
         return base;
     };
     let pick = |key: &str, cap: u32| {
-        map.get(&key)
+        map.get(key)
             .and_then(crate::json::Value::as_u64)
             .map(|v| u32::try_from(v).unwrap_or(cap).min(cap))
     };

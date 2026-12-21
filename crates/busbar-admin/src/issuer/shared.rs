@@ -949,7 +949,7 @@ impl Kept {
     ) -> Result<u64, StorageError> {
         let now_s = secs_of(now);
         if matches!(name, "replay" | "session" | "stake") {
-            use busbar_plugin_sdk::json::{self, JsonValueTrait as _};
+            use busbar_plugin_sdk::json;
             let plain = self.open_cell(schema, key, &raw)?;
             let row = json::parse_value(plain.as_slice()).map_err(|e| {
                 StorageError::new(format!("oauth_as store: {name} did not decode: {e}"))

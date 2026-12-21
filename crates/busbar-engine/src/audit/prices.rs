@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use busbar_config::RateCard;
-use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+use busbar_plugin_sdk::json;
 
 use super::body::hex;
 use super::quote;
@@ -229,7 +229,7 @@ pub(super) fn stored_sheet(resolved: &[u8]) -> Option<Vec<u8>> {
         let has_fees = sheet.get("fees").is_some_and(|f| !f.is_null());
         let fees = if let Some(f) = sheet.get("fees").filter(|f| !f.is_null()) {
             let obj = f.as_object()?;
-            let fee = |name: &str| match obj.get(&name) {
+            let fee = |name: &str| match obj.get(name) {
                 None => Some(0i64),
                 Some(v) => v.as_i64().filter(|&n| n >= 0),
             };

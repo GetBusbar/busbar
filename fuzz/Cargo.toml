@@ -27,7 +27,7 @@ busbar-kernel-audit = { path = "../crates/busbar-kernel-audit" }
 busbar-kernel-wal = { path = "../crates/busbar-kernel-wal" }
 busbar-plugin-sdk = { path = "../crates/busbar-plugin-sdk", features = ["json"] }
 # The differential oracle, as the root workspace names it.
-serde_json = { version = "1", features = ["arbitrary_precision"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "raw_value", "unbounded_depth"] }
 
 [[bin]]
 name = "json_differential"
@@ -110,8 +110,3 @@ hyper = { git = "https://github.com/MattJackson/hyper", rev = "8ad13d0ffb92f7798
 # upstream: https://github.com/snapview/tungstenite-rs/pull/574
 # release: 0.30.1
 tungstenite = { git = "https://github.com/MattJackson/tungstenite-rs", rev = "357a1896b7bb87f4c446262d0cb48272de8c0c46" }
-# upstream: https://github.com/cloudwego/sonic-rs/pull/278
-# upstream: https://github.com/cloudwego/sonic-rs/pull/279
-# upstream: https://github.com/cloudwego/sonic-rs/pull/270
-# upstream: pending to_writer_io (prepared on MattJackson/sonic-rs upstream/to-writer-io; owner files it)
-sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef83686109f820825206f56ff470f67" }

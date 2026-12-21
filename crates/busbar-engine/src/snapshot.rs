@@ -13,7 +13,7 @@ use busbar_host::errors::Refusal;
 use busbar_host::mint::{self, declares, Minter};
 use busbar_host::Image;
 use busbar_plugin_sdk::auth::tag::D_OUTBOUND_STYLE as OUTBOUND_STYLE;
-use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+use busbar_plugin_sdk::json;
 use busbar_plugin_sdk::plane::{tag as pt, HeadRouteRec, RouteAdmissionRec, RouteCallerRec};
 use busbar_plugin_sdk::plane::{
     RouteHeaderRec, RouteMediaRec, RouteRec, CALLER_SIGNED, MONEY_UNIT,
@@ -1018,7 +1018,6 @@ impl Snapshot {
             }) = settled.identity_provider(&word)
             {
                 let style = {
-                    use busbar_plugin_sdk::json::JsonValueTrait as _;
                     busbar_plugin_sdk::json::parse_value(settings.as_bytes())
                         .ok()
                         .and_then(|doc| {
@@ -1765,7 +1764,7 @@ impl<'s> Bound<'s> {
 /// An authored instance's `config` with `stated`'s settings filled in under `settings` (the instance's own keys win),
 /// and the fill it took (the keys core added, as JSON; `None` when it added none). Unreadable JSON fills nothing.
 fn filled(config: &str, stated: &str) -> (String, Option<String>) {
-    use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueMutTrait as _};
+    use busbar_plugin_sdk::json;
     let (Ok(mut doc), Ok(stated)) = (
         json::parse_value(config.as_bytes()),
         json::parse_value(stated.as_bytes()),
@@ -1778,17 +1777,17 @@ fn filled(config: &str, stated: &str) -> (String, Option<String>) {
     let Some(root) = doc.as_object_mut() else {
         return (config.to_owned(), None);
     };
-    if root.get(&"settings").is_none() {
-        root.insert(&"settings", json::Value::new_object());
+    if root.get("settings").is_none() {
+        root.insert("settings".to_owned(), json::Value::Object(json::Map::new()));
     }
-    let Some(own) = root.get_mut(&"settings").and_then(|v| v.as_object_mut()) else {
+    let Some(own) = root.get_mut("settings").and_then(|v| v.as_object_mut()) else {
         return (config.to_owned(), None);
     };
     let mut fill = json::Map::new();
     for (key, value) in stated.iter() {
-        if own.get(&key).is_none() {
-            own.insert(&key, value.clone());
-            fill.insert(&key, value.clone());
+        if own.get(key).is_none() {
+            own.insert(key.clone(), value.clone());
+            fill.insert(key.clone(), value.clone());
         }
     }
     if fill.is_empty() {
@@ -2290,7 +2289,6 @@ fn route_audience(settled: &Settled, term: &str, id: u32) -> Option<String> {
 
 /// Path component of `settings.redirect_uri` (or top-level `redirect_uri`) on an authored identity-provider JSON bag.
 fn callback_path_of(settings: &str) -> Option<String> {
-    use busbar_plugin_sdk::json::JsonValueTrait as _;
     let doc = busbar_plugin_sdk::json::parse_value(settings.as_bytes()).ok()?;
     let uri = doc
         .get("settings")

@@ -19,9 +19,7 @@ busbar-crypto = { path = "../busbar-crypto" }
 # Calendar dates and RFC 3339 (`civil`).
 time = { workspace = true, features = ["formatting"] }
 serde = { workspace = true }
-serde_json = { workspace = true, features = ["raw_value"] }
-# The JSON facade (`json`): sonic-rs, numbers exact (`arbitrary_precision`, workspace row).
-sonic-rs = { workspace = true }
+serde_json = { workspace = true }
 # `axum` only: `json::Body`, the JSON responder.
 indexmap = { workspace = true }
 futures = { workspace = true }

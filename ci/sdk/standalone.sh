@@ -48,7 +48,7 @@ if grep -nE "$reach" "$work/busbar-plugin-sdk/Cargo.toml" \
   exit 1
 fi
 
-# A dependency the engine forks (sonic-rs under `json`, hyper and its http/h2 under `memio`) resolves to the fork only
+# A dependency the engine forks (hyper and its h2 under `memio`) resolves to the fork only
 # through the consuming root's `[patch.crates-io]` (busbar-plugin-sdk/Cargo.toml says so): the copied sdk is that
 # root here, so it carries the engine root's patch rows, exactly as a consuming workspace does. Rows it does not
 # use are cargo's "unused patch" notice, nothing more. A path row (a vendored third_party crate) is the engine's

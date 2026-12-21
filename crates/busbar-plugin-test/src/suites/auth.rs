@@ -749,7 +749,7 @@ mod tests {
     /// literal and names it CORE_CFG(LIFT); every later open reads the key through the reference core wrote there.
     mod lift {
         use super::*;
-        use busbar_contract::json::{self, JsonValueTrait};
+        use busbar_contract::json;
         use busbar_plugin_sdk::need::{need, SecretHandle};
         use busbar_plugin_sdk::records::{core_cfg, settled, tag as rec, Full};
         use busbar_plugin_sdk::secure::SecureVec;

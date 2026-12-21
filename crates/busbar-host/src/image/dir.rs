@@ -11,7 +11,7 @@ use busbar_artifact_verifier::sign::{
     self, Manifest, RejectKind, TrustInput, TrustPolicy, Verdict,
 };
 use busbar_artifact_verifier::{supported_abi, tarball};
-use busbar_plugin_sdk::json::{self, JsonValueTrait as _};
+use busbar_plugin_sdk::json;
 
 pub const DEFAULT_DIR: &str = "plugins";
 const DISABLED: &str = "  plugins:   disabled (plugins.enabled is false; no plugin will load)";

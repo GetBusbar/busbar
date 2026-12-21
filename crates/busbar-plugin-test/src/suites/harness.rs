@@ -10,9 +10,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use busbar_contract::json::{
-    self as facade, JsonContainerTrait, JsonValueMutTrait, JsonValueTrait, Value,
-};
+use busbar_contract::json::{self as facade, JsonValueTrait, Value};
 use busbar_contract::secure::{decode_json_string, push_json_string, Overflow, SecureVec};
 use busbar_plugin_loader::admit::{admit_header, admit_linked, Admitted};
 use busbar_plugin_loader::host_fns::HOST;
@@ -375,7 +373,7 @@ fn ref_text(s: &[u8], at: &str, bound: &Bound) -> Result<Option<Value>, BindErro
 fn count(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| {
         value
-            .as_raw_number()
+            .as_number()
             .and_then(|n| n.as_str().parse::<u64>().ok())
     })
 }

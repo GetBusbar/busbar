@@ -3,7 +3,7 @@
 
 //! Validation of a plugin's `docs/diagnostics.json` against its `D_ERRORS` declarations.
 
-use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
+use busbar_contract::json;
 pub use busbar_contract::services::codes::{
     DISK_FAULT_APPEND, DISK_FAULT_OPEN, DISK_FAULT_RENAME, DISK_FAULT_RETENTION, DISK_FAULT_SHIFT,
 };

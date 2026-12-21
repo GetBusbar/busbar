@@ -7,7 +7,7 @@
 //! hands the auth instance verbatim. `CORE_UPSTREAM_STYLES` turns an `upstreams.<name>.auth` core-vocabulary form
 //! into a binding (C-STYLE-VOCAB). Nothing here names a plugin, a vendor or a protocol word.
 
-use crate::json::{self, JsonContainerTrait as _};
+use crate::json;
 
 /// Style `bearer`: `Authorization: Bearer <credential>` (the `upstreams.<name>.auth: {bearer: ..}` form).
 pub const BEARER: &str = "bearer";

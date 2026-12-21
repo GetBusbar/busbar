@@ -64,27 +64,15 @@ impl PartialOrd<u64> for Count {
     }
 }
 
-/// The raw-number struct name of the facade's writer and readers (sonic-rs): a struct of this name
-/// with one field of this name, holding the lexeme, is written as that lexeme verbatim.
-const LEXEME_NUMBER: &str = "$sonic_rs::private::JsonNumber";
-
-/// The raw-number struct name of the lexeme-keeping JSON library the old ABI still serializes
-/// through until wave 3 of MIN-3 deletes it. Every other serializer is handed this one, as before.
-const OLD_LEXEME_NUMBER: &str = "$serde_json::private::Number";
+// Raw-number token name matched by serde_json's arbitrary_precision serializer for verbatim decimal lexemes.
+const LEXEME_NUMBER: &str = "$serde_json::private::Number";
 
 impl serde::Serialize for Count {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        // The name is a `&'static str` the writer matches by spelling: the facade's writer is
-        // handed its own, every other serializer the old library's (its output is unchanged).
-        let token = if core::any::type_name::<S>().contains("sonic_rs::") {
-            LEXEME_NUMBER
-        } else {
-            OLD_LEXEME_NUMBER
-        };
         let text = self.to_decimal_string();
-        let mut number = serializer.serialize_struct(token, 1)?;
-        number.serialize_field(token, text.as_str())?;
+        let mut number = serializer.serialize_struct(LEXEME_NUMBER, 1)?;
+        number.serialize_field(LEXEME_NUMBER, text.as_str())?;
         number.end()
     }
 }
@@ -131,18 +119,18 @@ impl<'de> serde::de::Visitor<'de> for CountVisitor {
 
     fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Count, E> {
         let number =
-            sonic_rs::Number::from_f64(value).ok_or_else(|| E::custom("not a JSON number"))?;
-        Self::read(&number.to_string())
+            serde_json::Number::from_f64(value).ok_or_else(|| E::custom("not a JSON number"))?;
+        Self::read(number.as_str())
     }
 
     fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Count, A::Error> {
-        let key = map.next_key::<NumberKey>()?.ok_or_else(|| {
-            <A::Error as serde::de::Error>::invalid_type(serde::de::Unexpected::Map, &self)
-        })?;
-        let count = match key {
-            NumberKey::Sonic => Self::read(&map.next_value::<String>()?)?,
-            NumberKey::Legacy => map.next_value::<LegacyLexeme>()?.0,
+        let Some(NumberKey) = map.next_key::<NumberKey>()? else {
+            return Err(<A::Error as serde::de::Error>::invalid_type(
+                serde::de::Unexpected::Map,
+                &self,
+            ));
         };
+        let count = map.next_value::<SyntheticLexeme>()?.0;
         if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
             return Err(serde::de::Error::custom("expected a single number field"));
         }
@@ -150,50 +138,26 @@ impl<'de> serde::de::Visitor<'de> for CountVisitor {
     }
 }
 
-/// The old JSON reader supplies its synthetic map value through Serde's owned string
-/// deserializer. At the wire, the RawValue protocol instead reports a physical value as
-/// a map. Only the former may supply a legacy decimal lexeme.
-struct LegacyLexeme(Count);
+/// `serde_json` supplies its synthetic number map value through Serde's owned string
+/// deserializer (`visit_string`), while serde's buffered replay (`#[serde(flatten)]` /
+/// `#[serde(untagged)]`) forwards `deserialize_newtype_struct` to `visit_newtype_struct`.
+/// At the JSON wire, a physical object `{"$serde_json::private::Number": "1"}` enters
+/// `serde_json`'s `RawValue` protocol as `visit_map`, which this visitor refuses.
+struct SyntheticLexeme(Count);
 
-impl<'de> serde::Deserialize<'de> for LegacyLexeme {
+impl<'de> serde::Deserialize<'de> for SyntheticLexeme {
     fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
-        struct Legacy;
-        #[allow(clippy::serde_api_misuse)] // visit_string without visit_str: see visit_string
-        impl<'de> serde::de::Visitor<'de> for Legacy {
-            type Value = LegacyLexeme;
+        struct LexemeVisitor;
+        #[allow(clippy::serde_api_misuse)] // visit_string without visit_str: rejects borrowed wire strings
+        impl<'de> serde::de::Visitor<'de> for LexemeVisitor {
+            type Value = SyntheticLexeme;
 
             fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("a legacy number lexeme")
+                f.write_str("a JSON number lexeme")
             }
 
-            // Owned-only on purpose: the old JSON reader's synthetic map value arrives
-            // through Serde's owned string deserializer; a borrowed str is not a legacy lexeme.
             fn visit_string<E: serde::de::Error>(self, text: String) -> Result<Self::Value, E> {
-                CountVisitor::read(&text).map(LegacyLexeme)
-            }
-
-            fn visit_newtype_struct<D: serde::Deserializer<'de>>(
-                self,
-                de: D,
-            ) -> Result<Self::Value, D::Error> {
-                de.deserialize_newtype_struct(sonic_rs::NUMBER_TOKEN, Buffered)
-            }
-        }
-
-        // Sonic recognizes its native number newtype at the wire. Its scalar callback
-        // cannot take this branch. Serde's buffered replay forwards an ordinary newtype
-        // to the underlying content. By then a physical map shaped exactly like the old
-        // transport is indistinguishable from a real buffered serde_json number.
-        struct Buffered;
-        impl<'de> serde::de::Visitor<'de> for Buffered {
-            type Value = LegacyLexeme;
-
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-                f.write_str("a buffered legacy number lexeme")
-            }
-
-            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
-                Err(E::custom("expected a buffered legacy number lexeme"))
+                CountVisitor::read(&text).map(SyntheticLexeme)
             }
 
             fn visit_newtype_struct<D: serde::Deserializer<'de>>(
@@ -201,18 +165,15 @@ impl<'de> serde::Deserialize<'de> for LegacyLexeme {
                 de: D,
             ) -> Result<Self::Value, D::Error> {
                 let text = <String as serde::Deserialize>::deserialize(de)?;
-                CountVisitor::read(&text).map(LegacyLexeme)
+                CountVisitor::read(&text).map(SyntheticLexeme)
             }
         }
 
-        de.deserialize_newtype_struct("$serde_json::private::RawValue", Legacy)
+        de.deserialize_newtype_struct("$serde_json::private::RawValue", LexemeVisitor)
     }
 }
 
-enum NumberKey {
-    Sonic,
-    Legacy,
-}
+struct NumberKey;
 
 impl<'de> serde::Deserialize<'de> for NumberKey {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -226,10 +187,8 @@ impl<'de> serde::Deserialize<'de> for NumberKey {
             }
 
             fn visit_str<E: serde::de::Error>(self, key: &str) -> Result<NumberKey, E> {
-                if sonic_rs::is_number_token(key) {
-                    Ok(NumberKey::Sonic)
-                } else if key == OLD_LEXEME_NUMBER {
-                    Ok(NumberKey::Legacy)
+                if key == LEXEME_NUMBER {
+                    Ok(NumberKey)
                 } else {
                     Err(E::custom("expected field with custom name"))
                 }

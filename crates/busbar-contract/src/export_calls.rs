@@ -142,7 +142,6 @@ pub const RECORDER_SETTING: &str = "x-busbar-recorder";
 /// # Errors
 /// A mark on a setting that is not declared public, or a mark that is not a string.
 pub fn recorder_marks(schema: &crate::json::Value) -> Result<Vec<(String, String)>, String> {
-    use crate::json::{JsonContainerTrait as _, JsonValueTrait as _};
     let mut marks = Vec::new();
     let properties = schema
         .get("properties")
@@ -204,7 +203,6 @@ impl RecorderRequirements {
         marks: &[(String, String)],
         settings: &crate::json::Map,
     ) -> Result<Self, String> {
-        use crate::json::JsonValueTrait as _;
         for (setting, field) in marks {
             let stated = settings.get(setting).map(|value| {
                 value.as_u64().or_else(|| {
@@ -241,7 +239,6 @@ impl RecorderRequirements {
 /// # Errors
 /// A value that does not write as a JSON object, or a token that holds no JSON number.
 pub fn stated_settings<T: serde::Serialize>(view: &T) -> Result<crate::json::Map, String> {
-    use crate::json::JsonContainerTrait as _;
     let mut value = crate::json::to_value(view).map_err(|e| e.to_string())?;
     lexeme_numbers(&mut value)?;
     value
@@ -255,11 +252,10 @@ const NUMBER_TOKEN_KEY: &str = "$serde_json::private::Number";
 
 /// Replace every exact-number token object in `value` by the number its lexeme reads as.
 fn lexeme_numbers(value: &mut crate::json::Value) -> Result<(), String> {
-    use crate::json::{JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _};
     let token = value
         .as_object()
         .filter(|members| members.len() == 1)
-        .and_then(|members| members.get(&NUMBER_TOKEN_KEY));
+        .and_then(|members| members.get(NUMBER_TOKEN_KEY));
     if let Some(token) = token {
         let invalid = || "a settings number token holds no number".to_owned();
         let lexeme = token.as_str().ok_or_else(invalid)?;

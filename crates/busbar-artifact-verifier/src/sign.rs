@@ -5,9 +5,7 @@ use crate::metadata::rows::{lookup_known_non_fips, FipsClassification, FipsStatu
 use crate::metadata::{rendering, settings_schema::statement_schema};
 use crate::verification::{VerificationError, Verifier};
 use busbar_crypto::{self as crypto, ed25519};
-use busbar_plugin_sdk::json::{
-    self as json, JsonContainerTrait, JsonValueMutTrait, JsonValueTrait,
-};
+use busbar_plugin_sdk::json;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -628,7 +626,7 @@ impl Declares {
     pub fn from_declares_json(bytes: &[u8]) -> Result<Declares, String> {
         let mut doc = json::parse_value_bounded(bytes, 127)
             .map_err(|e| format!("not a `declares` section: {e}"))?;
-        if let Some(needs) = doc.as_object_mut().and_then(|m| m.remove(&"needs")) {
+        if let Some(needs) = doc.as_object_mut().and_then(|m| m.remove("needs")) {
             let list = needs
                 .as_array()
                 .ok_or_else(|| format!("`needs` is not a list of transport schemes: {needs}"))?;
@@ -640,7 +638,7 @@ impl Declares {
         }
 
         if let Some(m) = doc.as_object_mut() {
-            m.remove(&"contract_abi");
+            m.remove("contract_abi");
         }
         let read: Self =
             json::from_value(&doc).map_err(|e| format!("not a `declares` section: {e}"))?;

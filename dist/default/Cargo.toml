@@ -743,7 +743,7 @@ webpki-roots = "1"
 rustls-pki-types = { version = "1", default-features = false, features = ["std"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["arbitrary_precision", "raw_value", "unbounded_depth"] }
 # Form-encoding for the engine-built RFC 8693 token exchange — the exact crate reqwest's `.form()`
 # delegated to, so the encoded bytes are identical by construction. Already in the lock via reqwest.
 serde_urlencoded = "0.7"
@@ -761,7 +761,6 @@ smallvec = "1"
 # so the kernel load-balances connections across the per-worker `TcpListener`s. Binary-only boot seam;
 # already present transitively in the lock. `all` exposes the `set_reuse_port` accessor on all targets.
 socket2 = { version = "0.6", features = ["all"] }
-sonic-rs = "0.5"
 # The source rules (busbar-contract tests) parse source files.
 syn = { version = "2", features = ["full", "visit", "parsing", "printing"] }
 # No `xattr`: the loader unpacks in memory and restores nothing to disk.
@@ -857,13 +856,6 @@ hyper = { git = "https://github.com/MattJackson/hyper", rev = "8ad13d0ffb92f7798
 # upstream: https://github.com/snapview/tungstenite-rs/pull/574
 # release: 0.30.1
 tungstenite = { git = "https://github.com/MattJackson/tungstenite-rs", rev = "357a1896b7bb87f4c446262d0cb48272de8c0c46" }
-# JSON (SERDE-NUMBERS r17 P0-P3): sonic-rs 0.5.11 plus exact numbers through foreign deserializers
-# (serde buffering, YAML) and an authenticated Value hand-off, offered upstream (cloudwego/sonic-rs).
-# upstream: https://github.com/cloudwego/sonic-rs/pull/278
-# upstream: https://github.com/cloudwego/sonic-rs/pull/279
-# upstream: https://github.com/cloudwego/sonic-rs/pull/270
-# upstream: pending to_writer_io (prepared on MattJackson/sonic-rs upstream/to-writer-io; owner files it)
-sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef83686109f820825206f56ff470f67" }
 # The webrtc image's media stack random source (IF §8.7 round 18, §15.4 rule 4): str0m-proto gains `set_fill`, which
 # the plugin points at the host in `open`, so every ICE credential is Host-random. One fork of the str0m workspace at
 # its 0.24.1 tag plus that commit and the busbar/sctp-proto-0.11 branch (crates.io sctp-proto 0.11.0; set_fill not yet upstream) and

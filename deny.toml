@@ -152,12 +152,14 @@ deny = [
     { crate = "elliptic-curve" }, { crate = "sha3" }, { crate = "md5" },
     { crate = "str0m-aws-lc-rs" }, { crate = "str0m-rust-crypto" }, { crate = "str0m-openssl" },
     { crate = "str0m-apple-crypto" }, { crate = "str0m-wincrypto" },
-    # THE JSON SEAM (DEP-3, SERDE-JSON-EXIT r2 §3): JSON is sonic-rs through busbar_contract::json, so no
-    # other JSON parser enters any graph. The serde_json row (wrappers jsonschema, jsonschema-value,
-    # referencing, schemars, oauth-as) and its feature rows land with S2-JSON-DENY, once no
-    # first-party crate names serde_json.
-    { crate = "simd-json", reason = "JSON is sonic-rs (DEP-3)" },
-    { crate = "json", reason = "JSON is sonic-rs (DEP-3)" },
+    # THE JSON SEAM (DEP-3, single-JSON stack): JSON is serde_json through busbar_plugin_sdk::json
+    # and busbar_contract::json, so no other JSON parser enters any graph.
+    { crate = "sonic-rs", reason = "JSON is serde_json (DEP-3)" },
+    { crate = "faststr", reason = "JSON is serde_json (DEP-3)" },
+    { crate = "sonic-number", reason = "JSON is serde_json (DEP-3)" },
+    { crate = "sonic-simd", reason = "JSON is serde_json (DEP-3)" },
+    { crate = "simd-json", reason = "JSON is serde_json (DEP-3)" },
+    { crate = "json", reason = "JSON is serde_json (DEP-3)" },
 ]
 features = [
     { crate = "reqwest", deny = ["http3", "native-tls", "default-tls"] },
@@ -232,9 +234,6 @@ allow-git = [
     "https://github.com/MattJackson/rustls",
     # tungstenite 893a21f1f98011a2665840231330c473836c9a0a (1014 fix plus streaming diagnostic formatting).
     "https://github.com/MattJackson/tungstenite-rs",
-    # JSON (SERDE-NUMBERS r17, SERDE-JSON-EXIT): exact numbers through foreign deserializers; offered upstream. Exact revisions in the
-    # root/dist [patch.crates-io] rows and locks.
-    "https://github.com/MattJackson/sonic-rs",
     # The webrtc image's media stack: str0m 0.24.1 plus `set_fill` (Host-random ICE credentials), not yet
     # proposed upstream; exact revision in dist/default's [patch.crates-io] rows and lock.
     "https://github.com/MattJackson/str0m",
