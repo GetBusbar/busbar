@@ -641,8 +641,12 @@ impl CoreStore {
         let authority = self.store.info().clock_authority;
         let within = |at: u64| before.is_none_or(|before| at < before);
         for _ in 0..CLAIM_ATTEMPTS {
-            if let Some(verdict) = self.resume(logical).await? {
+            if let Some((verdict, same_effect)) = self
+                .resume(logical, &effect_conditions, &effect_writes)
+                .await?
+            {
                 match claim_of(verdict, expires_at)? {
+                    Some(Claim::Claimed) if !same_effect => return Ok(Claim::AlreadyClaimed),
                     Some(decided) => return Ok(decided),
                     None => continue,
                 }
@@ -694,9 +698,14 @@ impl CoreStore {
                 before,
             };
             self.park(logical, time, conditions, writes)?;
-            if let Some(verdict) = self.resume(logical).await? {
-                if let Some(decided) = claim_of(verdict, expires_at)? {
-                    return Ok(decided);
+            if let Some((verdict, same_effect)) = self
+                .resume(logical, &effect_conditions, &effect_writes)
+                .await?
+            {
+                match claim_of(verdict, expires_at)? {
+                    Some(Claim::Claimed) if !same_effect => return Ok(Claim::AlreadyClaimed),
+                    Some(decided) => return Ok(decided),
+                    None => {}
                 }
             }
         }
@@ -737,9 +746,15 @@ impl CoreStore {
     }
 
     /// The kept attempt of `logical` sent (re-sent identically after an uncertain answer, up to [`REDRIVES`] times):
-    /// its verdict once decided (the attempt dropped and its slot given back), `None` when none is kept, an error
-    /// while it is uncertain (it stays kept) or another call is sending it.
-    async fn resume(&self, logical: [u8; 32]) -> Result<Option<Verdict>, StoreError> {
+    /// its verdict and whether the parked attempt carried this caller's exact effect once decided (the attempt
+    /// dropped and its slot given back), `None` when none is kept, an error while it is uncertain (it stays kept) or
+    /// another call is sending it.
+    async fn resume(
+        &self,
+        logical: [u8; 32],
+        effect_conditions: &[Row],
+        effect_writes: &[Row],
+    ) -> Result<Option<(Verdict, bool)>, StoreError> {
         let kept = {
             let mut parked = crate::lock_of(&self.parked);
             match parked.get_mut(&logical) {
@@ -749,7 +764,12 @@ impl CoreStore {
                 }
                 Some(p) => {
                     p.sending = true;
-                    (p.head, p.conditions.clone(), p.writes.clone())
+                    let same_effect = p
+                        .conditions
+                        .get(1..)
+                        .is_some_and(|c| rows_eq(c, effect_conditions))
+                        && p.writes.get(1..).is_some_and(|w| rows_eq(w, effect_writes));
+                    (p.head, p.conditions.clone(), p.writes.clone(), same_effect)
                 }
             }
         };
@@ -758,7 +778,7 @@ impl CoreStore {
             parked: &self.parked,
             logical,
         };
-        let (head, conditions, writes) = kept;
+        let (head, conditions, writes, same_effect) = kept;
         let mut last = StoreError::Unavailable(String::new());
         for _ in 0..=REDRIVES {
             match self.verdict_of(&head, &conditions, &writes).await {
@@ -769,7 +789,7 @@ impl CoreStore {
                     std::mem::forget(sending);
                     let mut slots = crate::lock_of(&self.slots);
                     slots.push((head.slot, head.seq + 1));
-                    return decided.map(Some);
+                    return decided.map(|v| Some((v, same_effect)));
                 }
             }
         }
@@ -809,6 +829,7 @@ impl CoreStore {
 }
 
 impl_one! {
+    fn rows_eq(a: &[Row], b: &[Row]) -> bool { a.len() == b.len() && a.iter().zip(b).all(|((na, ka, va), (nb, kb, vb))| na == nb && ka == kb && va.as_deref() == vb.as_deref()) }
     fn outcome_of(verdict: Verdict) -> Result<Outcome, StoreError> { match verdict { Verdict::Applied => Ok(Outcome::Applied), Verdict::ConditionConflict => Ok(Outcome::Conflict), Verdict::CapacityRefused { .. } => Err(StoreError::Refused(busbar_plugin_sdk::fail::refused::R_BUDGET)), _ => Err(StoreError::Corrupt) } }
 }
 
