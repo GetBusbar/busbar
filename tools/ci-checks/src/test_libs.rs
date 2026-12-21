@@ -272,7 +272,7 @@ pub(crate) fn product_pin(pins: &json::Value, repo: &str) -> Result<Pin, String>
     let rows: Vec<&json::Value> = pins["products"]
         .as_array()
         .ok_or_else(|| format!("{PINS} has no products"))?
-        .into_iter()
+        .iter()
         .filter(|row| row["repo"].as_str() == Some(repo))
         .collect();
     let [row] = rows.as_slice() else {

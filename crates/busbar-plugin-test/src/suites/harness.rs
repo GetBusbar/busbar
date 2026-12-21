@@ -10,7 +10,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use busbar_contract::json::{self as facade, JsonValueTrait, Value};
+use busbar_contract::json::{self as facade, Value};
 use busbar_contract::secure::{decode_json_string, push_json_string, Overflow, SecureVec};
 use busbar_plugin_loader::admit::{admit_header, admit_linked, Admitted};
 use busbar_plugin_loader::host_fns::HOST;

@@ -514,7 +514,7 @@ unsafe_code = "forbid"
 # 4fbd141 (llm !318, on 6e4f6b1b): only a chat answer is walked by the chat answer grammar (no false
 # `data from openai` drop on image/transcription answers; e2e_xdialect check 4, !3428).
 # 37540d2b (llm perf-3b): hot-path optimizations on top of 087298de (zero dep delta).
-busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "b494ec208a003ac052b02938c093c1e3258f475a" }
+busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "aefd89a01fdb1b65f0976c6c39feb3b0bb1e28fb" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "b46e3aa8e3dadb47848546912cbdce052bf98e2a" }
 busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "b46e3aa8e3dadb47848546912cbdce052bf98e2a" }
@@ -609,7 +609,7 @@ busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-deci
 # 128 commits over 0332e5b (which it contains): its logic crate is busbar-plane-agents (PLANE-RENAME-NOUNS; the
 # alias a2a and identity busbar-plane-a2a stay former_names). It names busbar-contract and busbar-plugin-abi by
 # the github URL, which the [patch] below resolves to this tree's crates. The instance name stays `a2a`.
-busbar-plane-agents = { git = "https://github.com/GetBusbar/busbar-plane-a2a", rev = "6f6a91dff110565941a4131f1e752d6ec3ff3aad" }
+busbar-plane-agents = { git = "https://github.com/GetBusbar/busbar-plane-a2a", rev = "35e266875c81e2555c40d4cc92e764bede43833b" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact. 632c0a4 adds the
 # xdialect deploy correction (upstream_model) to 8f49dba: its far-end words (openai_realtime, gemini_live:
 # A3-STREAMS-OWN-WORDS) and session.model membership refusal (PV-7) are unchanged.
