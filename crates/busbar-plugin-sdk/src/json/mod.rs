@@ -1032,7 +1032,7 @@ mod exact_value {
     use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
     use serde_json::{Map, Number, Value};
     use std::fmt;
-    super::sdk_one! {
+    sdk_one! {
         const NUMBER_TOKEN: &str = "$serde_json::private::Number";
         pub(super) fn parse(text: &str) -> Result<Value, serde_json::Error> { let mut de = serde_json::Deserializer::from_str(text); de.disable_recursion_limit(); let value = ExactSeed.deserialize(&mut de)?; de.end()?; Ok(value) }
         struct ExactSeed;
