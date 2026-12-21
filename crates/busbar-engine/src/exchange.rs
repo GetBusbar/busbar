@@ -113,6 +113,7 @@ impl_one! {
     /// Serves `request` on the plane route `route` matched, for a caller holding `grants`; `id` is its request id. The
     /// unit is sealed under `meter` when it ends, however it ended.
     pub(crate) async fn run<R: Respond>(serving: &Serving, route: &Route, request: &Request, id: u64, caller: (&Grants, Option<&str>, &[&str]), meter: Meter<'_>, out: &mut R) { let cell = std::cell::RefCell::new(crate::pipeline::Wrapped::new(out, None)); let state = Cell::new(crate::pipeline::AsyncState::Idle); let dyn_out = crate::pipeline::DynOut::new(&cell, &state); let inner = std::pin::pin!(run_dyn(serving, route, request, id, caller, meter, dyn_out)); crate::pipeline::drive_loop(&cell, &state, inner).await; }
+    fn request_path_of(head: &[u8]) -> String { Records::new(head).flatten().find(|r| r.tag == g::H_PATH).and_then(|r| r.text().ok()).unwrap_or("").split('?').next().unwrap_or("").to_owned() }
 }
 
 /// Single non-generic exchange implementation driven via [`crate::pipeline::DynOut`].
@@ -146,14 +147,9 @@ pub(crate) async fn run_dyn(
     };
     let mut client = ToClient {
         output_gate_buf: serving.has_output_hooks.then(Vec::new),
-        request_path: serving.has_output_hooks.then(|| {
-            method_and_target(Records::new(&request.head))
-                .1
-                .split('?')
-                .next()
-                .unwrap_or("")
-                .to_owned()
-        }),
+        request_path: serving
+            .has_output_hooks
+            .then(|| request_path_of(&request.head)),
         records: Some(&serving.records),
         subject,
         provider: match meter.principal {
@@ -4977,9 +4973,7 @@ impl ToClient<'_> {
                     && self.output_gate_buf.is_some()
                     && name.eq_ignore_ascii_case("content-type")
                 {
-                    if let Ok(ct) = std::str::from_utf8(value) {
-                        self.response_content_type = Some(ct.to_owned());
-                    }
+                    self.response_content_type = std::str::from_utf8(value).ok().map(str::to_owned);
                 }
                 if let Some(w) = self.trailers.as_mut() {
                     w.put_pair(g::PAIR, name, value).map_err(|_| full())
