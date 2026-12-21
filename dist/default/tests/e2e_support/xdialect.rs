@@ -410,6 +410,9 @@ impl Framing {
                     if rest.len() < 5 {
                         break Some("the stream ends inside a message prefix".to_owned());
                     }
+                    if !matches!(rest[0], 0 | 1) {
+                        break Some(format!("invalid gRPC compression flag {}", rest[0]));
+                    }
                     let len = be32(&rest[1..5]) as usize;
                     let Some(data) = rest.get(5..5 + len) else {
                         break Some("the stream ends inside a message".to_owned());
@@ -6389,11 +6392,19 @@ impl<'t> Matrix<'t> {
                 }
             }
             (Transport::Ws, _) => {
-                let frames: Vec<Value> = read
-                    .frames
-                    .iter()
-                    .filter_map(|f| json::parse_value(f).ok())
-                    .collect();
+                if run != Run::Failing && !read.complete {
+                    faults.push(Fault::product(3, "WebSocket session did not complete"));
+                }
+                let mut frames = Vec::with_capacity(read.frames.len());
+                for (at, raw) in read.frames.iter().enumerate() {
+                    match json::parse_value(raw) {
+                        Ok(v) => frames.push(v),
+                        Err(why) => faults.push(Fault::product(
+                            3,
+                            format!("WebSocket frame {at} is not valid JSON: {why}"),
+                        )),
+                    }
+                }
                 let env = json!({ "frames": frames.clone() });
                 (frames, MessageKind::Event, Some(env))
             }
