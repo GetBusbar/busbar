@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! W1-A10: the plane encoders and describe decoders of IF §8.8, read back with the generic reader (§3.1).
+//! Plane request encoder and describe decoder tests.
 
 use crate::records::{FactRec, PairRec, Rec, Reply};
 use crate::types::{Bytes, Str};

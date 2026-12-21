@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Restart sealing, pinned to rc1's: the node registry's rows (`busbar.node.v1`), the stable identity's file, the
-//! break notice, and the restart walk over a journal of certified pages.
+//! Restart sealing tests: node registry rows (`busbar.node.v1`), stable identity, break notice, and journal walk.
 
 use super::*;
 use crate::audit::{Sealed, Unit};

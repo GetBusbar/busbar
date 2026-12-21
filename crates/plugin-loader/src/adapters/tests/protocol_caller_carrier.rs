@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! D_PROTOCOL_CALLER_CARRIER (BYOK-MODEL rule 1, INTERFACE-MOVE row 15): per protocol word, the head fields a
-//! caller may present its own upstream credential on, in preference order, in the auth kind's carrier grammar
-//! (one parser, `adapters::auth::decode_carrier`). The loader keeps them in describe order and refuses an
-//! undeclared word, a fifth carrier for one word, a field twice for one word, a non-header place, a proof
-//! flag and a body off the grammar. A describe stating none loads with none.
+//! Tests for plane `D_PROTOCOL_CALLER_CARRIER` describe validation and bounds.
 
 use crate::adapters::plane::{decode_describe, DescribeInvalid, PlaneDescribe};
 use busbar_plugin_sdk::auth::{self as a, CarrierRec};
@@ -14,15 +10,12 @@ use busbar_plugin_sdk::records::{tag as g, Records, Reply, Writer};
 
 const BAD: DescribeInvalid = DescribeInvalid("describe.protocol_caller_carrier");
 
-/// One carrier as a plane states it: (word, place, flags, field, scheme).
 type Stated<'a> = (&'a str, u32, u32, &'a str, Option<&'a str>);
 
 fn describe(carriers: &[Stated<'_>]) -> Result<PlaneDescribe, DescribeInvalid> {
     describe_shaped(carriers, Shape::Whole, false)
 }
 
-/// [`describe`], the carriers followed (`then_bad`) by a malformed D_HEAD_READ: a describe whose
-/// refusal names the carrier item was refused at the carrier's own push, before the later record was read.
 fn describe_then(
     carriers: &[Stated<'_>],
     then_bad: bool,
@@ -30,15 +23,11 @@ fn describe_then(
     describe_shaped(carriers, Shape::Whole, then_bad)
 }
 
-/// How a stated carrier's body departs from the grammar (`Whole`: it does not).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shape {
     Whole,
-    /// No protocol word first.
     NoWord,
-    /// No DC_FIELD.
     NoField,
-    /// A nested record the grammar does not hold, after the scheme.
     UnknownNested,
 }
 
@@ -175,11 +164,6 @@ fn only_a_head_field_without_proof_in_the_carrier_grammar_is_admitted() {
     }
 }
 
-/// Row 15 (kinds/plane.rs D_PROTOCOL_CALLER_CARRIER): `DC_SCHEME` is only `Bearer`, and only on `authorization`. Any
-/// other scheme, or a scheme on another field, is a describe the loader refuses; `Bearer` on `authorization`, and no
-/// scheme on any field but `authorization`, load. A bare `authorization` is refused (designer 2A-sec-B TC3, the one
-/// rule assembly reads; see `a_bare_authorization_carrier_is_refused_at_load`): byok-resit, the move's ok on it
-/// changed by that ruling.
 #[test]
 fn a_scheme_is_only_bearer_on_authorization() {
     for (field, scheme) in [
@@ -203,8 +187,6 @@ fn a_scheme_is_only_bearer_on_authorization() {
     assert!(describe(&[("alpha", a::CF_HEADER, 0, "x-api-key", None)]).is_ok());
 }
 
-/// Row 15: a carrier body off the grammar is refused: an unknown nested field (after the scheme), no DC_FIELD, no
-/// protocol word.
 #[test]
 fn a_carrier_body_off_the_grammar_is_refused() {
     for (what, shape) in [
@@ -225,9 +207,6 @@ fn a_carrier_body_off_the_grammar_is_refused() {
     }
 }
 
-/// Designer 2A-sec P7: the per-word bound (CALLER_CARRIERS_PER_PROTOCOL) and the one-field-per-word rule are
-/// judged at each item's push, never after the whole describe is read: the refusal names the carrier item even
-/// though a later record is malformed too (the loader never holds more than the bound for a word).
 #[test]
 fn the_per_word_bound_is_judged_at_push() {
     let five: Vec<Stated<'_>> = ["k1", "k2", "k3", "k4", "k5"]
@@ -251,18 +230,12 @@ fn the_per_word_bound_is_judged_at_push() {
         Some(BAD),
         "a field twice for one word"
     );
-    // The control: four carriers then the malformed record is refused for that record.
     assert_eq!(
         describe_then(&five[..4], true).err(),
         Some(DescribeInvalid("describe.head_read"))
     );
 }
 
-/// Designer 2A-sec P7: the tag's promise made true (kinds/plane.rs D_PROTOCOL_CALLER_CARRIER: `DC_SCHEME` only
-/// `Bearer`, and only on `authorization`, the reading core's carrier parser gives that field; anything else is
-/// DescribeInvalid): a scheme on another field, or another scheme, is refused at load, never left to assembly.
-/// `Bearer` is the scheme as the tag spells it: byok-resit, the move's text wins on row 15 (dev c1eac6b932 refuses
-/// `bearer`), so the earlier ok on `bearer` is now a refusal.
 #[test]
 fn a_scheme_is_only_bearer_and_only_on_authorization() {
     for (field, scheme) in [
@@ -280,9 +253,6 @@ fn a_scheme_is_only_bearer_and_only_on_authorization() {
     assert!(describe(&[("alpha", a::CF_HEADER, 0, "authorization", Some("Bearer"))]).is_ok());
 }
 
-/// Designer 2A-sec-B TC3: the scheme fact is ONE rule, judged at load: `authorization` is a caller carrier only with
-/// the `Bearer` scheme stated (core's carrier parser reads that field's bearer token, never the whole line); a bare
-/// `authorization` is refused here, as assembly would never read it, never admitted at load and refused later.
 #[test]
 fn a_bare_authorization_carrier_is_refused_at_load() {
     assert_eq!(
@@ -291,9 +261,6 @@ fn a_bare_authorization_carrier_is_refused_at_load() {
     );
 }
 
-/// Designer 2A-sec-B TC7: the carriers one describe states are bounded in TOTAL at each item's push, not only per
-/// word: a describe stating one carrier for each of many words (declared or not, judged only once the describe is
-/// whole) is refused at the push that passes the bound, before a later record is read; at the bound it loads.
 #[test]
 fn the_carriers_of_one_describe_are_bounded_in_total_at_push() {
     let words: Vec<String> = (0..=crate::adapters::plane::CALLER_CARRIERS_PER_DESCRIBE)

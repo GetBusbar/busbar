@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The rate-card price history, pinned to rc1's (cost/history.rs, persistence/prices.rs, prices/runtime.rs,
-//! config/rate_card.rs): the entry key and id, the stored rate card and its unit rates, the entry and status rows,
-//! eras, amendments, changes and stale amends.
+//! Rate-card price history tests: entry keys, stored sheets, eras, amendments, changes, and stale amends.
 
 use super::*;
 
@@ -383,7 +381,7 @@ fn book_load_fails_closed_on_corrupt_active_rows_and_resolves_indexed_refs() {
         assert!(b.entries.is_empty(), "{phase} must not activate");
     }
 
-    // M9: indexed resolve_ref / resolve_at_ref returns pre-decoded &RateCard matching sheet().
+    // Indexed `resolve_ref` / `resolve_at_ref` returns a pre-decoded `&RateCard` matching `sheet()`.
     let loaded = Book::load(&[
         ([b"E".as_slice(), &e.key].concat(), val),
         ([b"S".as_slice(), &e.key].concat(), ok_s),

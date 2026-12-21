@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! PLUG-NEEDS-2 r24: core writes its route auth facts at the plane's D_ROUTE_AUTH_PATH (§12.7 core
-//! values), and only there; the operator may not write that position.
+//! Tests that core writes route-auth facts only at a plane's declared `D_ROUTE_AUTH_PATH` and rejects operator collisions.
 
 use super::*;
 

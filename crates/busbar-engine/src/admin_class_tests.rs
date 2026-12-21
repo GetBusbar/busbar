@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! A plane's declared admin budget class (rc1's `declared_rates`): an operation of one of its admin routes that
-//! states `x-busbar-rate-class: config` in its D_ADMIN_OPENAPI fragment spends the config budget; a declaration core
-//! cannot apply refuses the plane (rc1's `RouteRefused::AdminRate`, naming the path).
+//! Tests for declared admin budget classes (`x-busbar-rate-class: config` in `D_ADMIN_OPENAPI`).
 
 use crate::snapshot::{declared_config, Route};
 

@@ -191,7 +191,6 @@ fn admitted_cell_authority_requires_its_call_principal_and_live_admission() {
     drop((arrival, admitted));
 }
 
-/// The renderings every one of these types hand-rolls, read back — including the two that carry
 mod what_the_record_reads;
 
 /// The posting's flags: distinct bits, every one the type declares.

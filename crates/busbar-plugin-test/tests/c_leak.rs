@@ -2,9 +2,6 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! C-LEAK (ABI-MIN3-INTERFACE §14): A `Box::leak` handle used from a later chain and from a sync call.
-//!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
 
 use crate::bridge_fixture::{self as fx, Describe, Status};
 

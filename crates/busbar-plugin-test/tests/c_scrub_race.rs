@@ -4,9 +4,6 @@
 //! C-SCRUB-RACE (ABI-MIN3-INTERFACE §14 round 8): two threads register different slots of one instance 10,000
 //! times each in a barrier loop; after every round both values are scrubbed by `text`. W1-H0's (merged); the
 //! `forget` race is its crate test (`busbar-plugin-sdk` host_side::scrub tests).
-//!
-//! WBS rule 10: each ignored arm waits for the task that lands the last piece it needs; that task writes the
-//! arm's body and un-ignores it in its own MR (red first, then green). Arms of tasks merged before W1-T1 run now.
 
 use std::sync::{Arc, Barrier};
 

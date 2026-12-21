@@ -4,9 +4,6 @@
 //! C-PANIC-CANCEL (ABI-MIN3-INTERFACE §14): A future's and a session's `Drop` panicking during cancel and close:
 //! FAULT (counted on the instance's breaker:
 //! a panic fails only its call, PLUGIN-FAULT-POLICY v3), no abort.
-//!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
 
 use core::task::Poll;
 use std::sync::atomic::Ordering;

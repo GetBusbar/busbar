@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! DES-443 r3 §6: describe-only inspection opens each image at most once, unloads or pins it, never leaves it
-//! resident, answers hits without a slot, and refuses a busy slot, the cap and a passed deadline with a 503.
+//! Tests for describe-only plugin inspection caching, slot exclusivity, caps, and deadlines.
 
 use super::*;
 
-/// The inspect cache, slot and cap are process-wide: these tests take turns.
+// Serialize tests that share the process-wide inspect cache, slot, and cap.
 static SERIAL: Mutex<()> = Mutex::new(());
 
 fn serial() -> std::sync::MutexGuard<'static, ()> {
@@ -31,8 +30,6 @@ fn image(lib: &str, name: &str, alias: &str) -> (Vec<u8>, SignedManifest) {
     (bytes, signed)
 }
 
-/// An image whose describe pack refuses (T107-S2: pack describes the image and signs its Statement rendering), as
-/// a signer that packs by other means delivers it: the manifest from its own stamp and header, no statement.
 fn unpackable_image(lib: &str, former_names: &[&str]) -> (Vec<u8>, SignedManifest) {
     let bytes = crate::test_host::cdylib_bytes(lib);
     let manifest =
@@ -71,10 +68,6 @@ fn inspect(
     )
 }
 
-/// Red first (A-F3 in the loader): inspecting an image leaves it neither resident nor reopened. Then: the trust
-/// order (refused before any open), a busy slot and the cap (503, nothing opened), one open for fifty inspections,
-/// the former_names re-check (F2), and hits that answer with the slot held (B-2), including a resident image
-/// described in place (F1).
 #[test]
 fn an_image_is_opened_once_unloaded_and_then_answered_from_the_cache() {
     let _serial = serial();
@@ -157,8 +150,7 @@ fn an_image_is_opened_once_unloaded_and_then_answered_from_the_cache() {
         assert_eq!(outcome.outcome, Outcome::Unloaded, "{outcome:?}");
         assert!(!pinned(&sha256));
     } else {
-        // dyld and the Windows loader may keep a closed Rust image mapped (thread-local storage): the probe says
-        // which, and the count records it.
+        // macOS dyld and the Windows loader may keep a closed Rust image mapped due to TLS.
         assert!(
             matches!(outcome.outcome, Outcome::Unloaded | Outcome::Pinned),
             "{outcome:?}"
@@ -212,8 +204,6 @@ fn an_image_is_opened_once_unloaded_and_then_answered_from_the_cache() {
     drop(admitted);
 }
 
-/// An image whose describe registers a thread-exit destructor stays mapped after close: it is pinned, counted, and
-/// still opened only once.
 #[test]
 fn an_image_that_pins_itself_is_counted_and_never_reopened() {
     let _serial = serial();
@@ -258,7 +248,6 @@ fn finished(outcome: Outcome) -> (Result<Described, Unanswered>, InspectOutcome)
     )
 }
 
-/// Past the deadline the request has gone: the inspect thread's outcome is reported `late`, with what it was.
 #[test]
 fn an_inspection_finished_after_its_deadline_is_reported_late() {
     let handoff = Handoff::default();
@@ -274,7 +263,6 @@ fn an_inspection_finished_after_its_deadline_is_reported_late() {
     assert_eq!(late.sha256, [7; 32]);
 }
 
-/// Within the deadline the request takes the answer, and nothing is reported late.
 #[test]
 fn an_inspection_answered_in_time_is_not_late() {
     let handoff = Arc::new(Handoff::default());
@@ -294,16 +282,12 @@ fn an_inspection_answered_in_time_is_not_late() {
     assert!(rx.try_recv().is_err(), "nothing is reported late");
 }
 
-/// B-2: the cap's constants and text say a restart clears it.
 #[test]
 fn the_cap_is_32_images_or_4_gib_until_a_restart() {
     assert_eq!(CAP_IMAGES, 32);
     assert_eq!(CAP_BYTES, 4 * 1024 * 1024 * 1024);
 }
 
-/// CAP_BYTES is 4 GiB: a new image whose bytes bring what inspection has opened to exactly 4 GiB is
-/// still opened (no cap answer), and one whose bytes bring it one byte past 4 GiB is refused with
-/// the cap's 503 (`inspect-cap`), nothing opened.
 #[test]
 fn cap_bytes_admits_n_and_refuses_n_plus_one() {
     assert_eq!(CAP_BYTES, 4 << 30);
@@ -318,7 +302,6 @@ fn cap_bytes_admits_n_and_refuses_n_plus_one() {
         &crate::admit::CryptoFacts::FACADE,
     )
     .unwrap_or_else(|refusal| panic!("the fixture verifies: {refusal}"));
-    // A new image, never opened, of 1 KiB.
     v.sha256 = [0xCB; 32];
     v.bytes = vec![0; 1024];
     let len = 1024_u64;
@@ -363,9 +346,6 @@ fn cap_bytes_admits_n_and_refuses_n_plus_one() {
     );
 }
 
-/// DEADLINE is 10 s: a request waits on its inspection for 10 s and no longer. An inspection that
-/// answers 9.5 s in is taken; one that never answers is given up at 10 s (the handoff abandoned, so
-/// its late answer is reported, not taken), within the next second.
 #[test]
 fn deadline_fires_at_its_published_value() {
     assert_eq!(DEADLINE, Duration::from_secs(10));
@@ -402,8 +382,6 @@ fn deadline_fires_at_its_published_value() {
     );
 }
 
-/// A distinct image no other test opens: the schema-bomb library with one marker byte appended, so its sha256 is
-/// its own and it is never opened here (the slot is held or the cap refuses first).
 fn probe_image(marker: &[u8]) -> (Vec<u8>, SignedManifest) {
     let mut bytes = crate::test_host::cdylib_bytes("native_schema_bomb");
     bytes.extend_from_slice(marker);
@@ -412,8 +390,6 @@ fn probe_image(marker: &[u8]) -> (Vec<u8>, SignedManifest) {
     (bytes, manifest)
 }
 
-/// LIM-CAP_BYTES: a new image that brings the opened total to exactly 4 GiB passes the cap (and is then turned
-/// away only by the held slot); one that would bring it to 4 GiB + 1 is refused at the cap with a 503.
 #[test]
 fn cap_bytes_admits_exactly_four_gib_and_refuses_one_byte_more() {
     let _serial = serial();
@@ -464,7 +440,6 @@ fn cap_bytes_admits_exactly_four_gib_and_refuses_one_byte_more() {
     assert_eq!(opens(&busbar_contract::crypto::sha256(&bytes)), 0);
 }
 
-/// LIM-RETRY_AFTER_S: a miss while the slot is held is a 503 whose `Retry-After` is 10 seconds.
 #[test]
 fn retry_after_s_holds_at_its_boundary() {
     let _serial = serial();

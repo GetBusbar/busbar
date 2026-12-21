@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! W1-A5 red: the shared store plumbing (Decision 299 §2.4) over the wire constants.
+//! Shared store plumbing tests over the wire constants.
 
 use zerocopy::IntoBytes;
 

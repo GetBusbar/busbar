@@ -1,18 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! PROOF-079 (LEDGER S-R22): a native plane image that sends a forged context in a non-lifecycle call answers
-//! FAULT and is quarantined.
-//!
-//! The context a call runs in is the session TOKEN, and only the host's handles carry it toward the plugin. The
-//! plugin names one back only in the answer of a session opener (`request`, `probe`: its leading TOKEN, §6.4 step
-//! 7). An image that leads the answer of any other call with a TOKEN names a session context the host did not
-//! hand that call: a forged context. The call answers FAULT, the instance is charged on the registry's own slot
-//! table (the process fault sink), and the next call never reaches the image.
-//!
-//! The image is a real linked plane image; the instance is built from its open answer exactly as the registry
-//! builds it after INSTANCE, on a slot leased from the process slot table, so the quarantine is the production
-//! one. Each arm runs an honest call first (the control: the same method, no TOKEN, OK and still live).
+//! Tests that a native plane returning a forged session `TOKEN` in a non-opener call faults and stops the instance.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -38,15 +27,10 @@ use crate::call::kinds::plane::{self as session_calls, Proxy};
 use crate::call::Mono;
 use crate::instance::{ErrorBook, SlotRecord};
 
-/// The instance's max_out.
 const MAX_OUT: usize = 1 << 16;
-/// The variant (`Target::attempt`, `render`'s `what`) that makes the image forge.
 const FORGE: u32 = 1;
-/// The context the image forges: a session token (bit 63) of a slot and generation the host never handed it.
 const FORGED: u64 = busbar_plugin_sdk::ffi::TOKEN_SESSION | (1 << 32) | 7;
 
-/// The plane image: `request` opens a session; `upstream`, `render` and the async `admin` answer OK, and on
-/// [`FORGE`] lead that answer with the forged session TOKEN.
 mod forger {
     use super::*;
 
@@ -126,8 +110,6 @@ mod forger {
     busbar_plugin_sdk::plugin!(Plane, Forger);
 }
 
-/// The forging image, admitted and opened, as the registry builds the instance from an OK + INSTANCE answer,
-/// on a slot leased from the process slot table (whose fault sink quarantines it).
 fn hosted() -> Arc<Instance> {
     let process = crate::test_host::shared_process().expect("the process plugin resources");
     let lease = process.slots().alloc(
@@ -200,8 +182,6 @@ fn target(attempt: u32) -> Target<'static> {
     }
 }
 
-/// Whether the image really crossed the forged TOKEN as its answer's first record (so the FAULT is the forgery's,
-/// not some other break).
 fn leads_with_forged(bytes: &[u8]) -> bool {
     matches!(
         Records::new(bytes).next(),
@@ -222,7 +202,6 @@ fn a_forged_context_in_a_session_call_answers_fault_and_quarantines() {
     let mut session = session.expect("an OK opener has its session");
     drop(buf);
 
-    // The control: the same non-lifecycle call without the forged context is OK and the instance stays live.
     let mut buf = BufQueues::global().acquire(MAX_OUT);
     let honest = session_calls::upstream(&mut session, &mut buf, Mono::NONE, &target(0))
         .expect("an honest upstream answers");
@@ -252,8 +231,6 @@ fn a_forged_context_in_a_session_call_answers_fault_and_quarantines() {
     );
 }
 
-/// The chain's caller, as the plane adapter builds it from the instance. The deadline is the one clock reading;
-/// `admin` here makes no Need, so the step loop never consults it.
 fn caller(inst: &Instance) -> Caller<'_> {
     Caller {
         plugin: &inst.identity,
@@ -270,8 +247,6 @@ fn caller(inst: &Instance) -> Caller<'_> {
     }
 }
 
-/// P079B: the same forgery at the start of an async method's final answer (`admin`, a chain: the driver
-/// validates its terminal answer, not the loader's sync shims).
 #[test]
 fn a_forged_context_in_an_async_final_answer_answers_fault_and_quarantines() {
     let inst = hosted();

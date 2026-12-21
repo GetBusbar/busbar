@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! rc.2 HANDSHAKE, "a plugin is generic + kind": the generic part holds nothing kind-specific.
-//!
-//! The records a kind may add to the generic `open` answer (after INSTANCE, CONFIG and CORE_CFG*) are that
-//! kind's START_FACTS, declared in the kind part: export its AUDIT_HEAD run and its last CUSTODY, auth its
-//! AUTHORIZATION_ENDPOINT, every other kind none. The generic part reads the list per kind and names no kind
-//! tag itself.
+//! Verifies the generic ABI handshake holds no kind-specific items and delegates `START_FACTS` per kind.
 
 use busbar_plugin_sdk::generic::start_facts;
 use busbar_plugin_sdk::types::KindCode;

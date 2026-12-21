@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! INTERFACE-MOVE row 26: the authorization endpoint an auth plugin states at open. The image is a real linked
-//! auth image admitted through the loader's own `admit_linked`, opened by the production registry
-//! (`open_auth_reserved_with_metadata`); its `open` states, through `Open::settled`, every URL the bag's `state`
-//! list holds, in order, as AUTHORIZATION_ENDPOINT records. It declares `/authorization_endpoint` as its one
-//! browser-redirect position and `/url` as its one fetch position.
+//! Tests for auth plugin `AUTHORIZATION_ENDPOINT` origin pinning, validation notes, and settle guards.
 
 use std::sync::Arc;
 
@@ -24,7 +20,6 @@ use crate::instance::{Ceilings, ImagesBuilder, InstanceSpec, OpenError, OpenPurp
 
 const SCHEMA: &str = r#"{"type":"object","properties":{"state":{},"settle":{},"authorization_endpoint":{},"url":{}}}"#;
 
-/// The `settle` text of the bag: the CONFIG the fixture answers (a settled bag), when the bag holds one.
 fn settle(config: &[u8]) -> Option<String> {
     use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
     let doc = json::parse_value(config).ok()?;
@@ -34,7 +29,6 @@ fn settle(config: &[u8]) -> Option<String> {
         .and_then(|text| text.as_str().map(str::to_owned))
 }
 
-/// The URLs the bag's `state` list holds, in order (anything else in it is skipped).
 fn stated(config: &[u8]) -> Vec<String> {
     use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
     let Ok(doc) = json::parse_value(config) else {
@@ -140,7 +134,6 @@ fn runtime() -> tokio::runtime::Runtime {
         .expect("runtime")
 }
 
-/// The live open of the stating image over `config`: what it pinned for the generation.
 fn opened(config: &str) -> Result<AuthorizationOrigins, OpenError> {
     let registry = registry();
     let needs = Arc::new(crate::chains::DeniedNeeds);
@@ -154,7 +147,6 @@ fn opened(config: &str) -> Result<AuthorizationOrigins, OpenError> {
     })
 }
 
-/// The open's CONFIG refusal text (core's words); panics on any other outcome.
 fn refused(config: &str) -> String {
     match opened(config) {
         Err(OpenError::Config { code, text, .. }) => {
@@ -177,7 +169,6 @@ fn an_issuer_only_open_that_states_its_endpoint_pins_that_origin_for_the_generat
             .expect("a stated https endpoint opens");
     assert_eq!(pinned.stated.as_deref(), Some("https://idp.example.com"));
     assert_eq!(pinned.redirect, origins(&["https://idp.example.com"]));
-    // A login answering a Location on any other origin is outside the generation's origins (the bind's 4060).
     for elsewhere in [
         "https://login.example.org",
         "http://idp.example.com",
@@ -190,8 +181,6 @@ fn an_issuer_only_open_that_states_its_endpoint_pins_that_origin_for_the_generat
     }
 }
 
-/// Designer 2A R8 (with 2B 16:08): an unusable statement is IdP data: the instance opens (its verifier serves) and
-/// pins no origin; the reason core warns with is its own fixed words, never the URL.
 #[test]
 fn a_stated_http_or_user_info_endpoint_opens_with_no_pin() {
     let long = format!("https://idp.example.com/{}", "a".repeat(2048));
@@ -252,7 +241,6 @@ fn a_statement_beside_a_declared_browser_redirect_value_refuses_the_open() {
             "names the setting: {text}"
         );
     }
-    // A JSON null is no value: the statement pins.
     let pinned =
         opened(r#"{"authorization_endpoint":null,"state":["https://idp.example.com/authorize"]}"#)
             .expect("a null setting holds no value");
@@ -277,8 +265,6 @@ fn a_declared_browser_redirect_value_names_the_generations_origin_and_nothing_is
     assert_eq!(pinned.redirect, origins(&["https://login.example.org"]));
 }
 
-/// The round-5 bind test `an_oidc_redirect_login_naming_only_its_issuer_refuses_the_bind` stays true when the
-/// plugin states nothing: no statement and no declared value leave the generation with no login origin.
 #[test]
 fn with_no_statement_and_no_declared_value_there_is_no_login_origin() {
     let pinned = opened("{}").expect("opens: a verifier needs no login origin");
@@ -408,8 +394,6 @@ fn a_stated_origin_that_changes_between_generations_is_reported_once() {
     );
 }
 
-/// Gate 1, the other half: the statement belongs to the `open` answer only. Every other auth answer decoder
-/// refuses the tag, which the adapter turns into a FAULT.
 #[test]
 fn a_statement_in_any_other_auth_answer_is_refused() {
     use crate::adapters::auth::{decode_login, decode_outbound, decode_refresh};
@@ -463,9 +447,6 @@ fn a_statement_in_any_other_auth_answer_is_refused() {
     );
 }
 
-/// Designer 2B 16:08: the change row and its memory are written when a generation is installed, never by a
-/// candidate that may still be refused. A refused reload candidate writes no row and moves no memory; the
-/// installed one writes once.
 #[test]
 fn a_refused_candidate_writes_no_change_and_the_installed_one_writes_once() {
     static MEMORY: OriginMemory = OriginMemory::new(Vec::new());
@@ -485,7 +466,6 @@ fn a_refused_candidate_writes_no_change_and_the_installed_one_writes_once() {
         "the first generation is no change"
     );
 
-    // A reload candidate whose provider moved, refused after its opens: it never serves.
     let refused = StagedOrigins::over(&MEMORY);
     refused.stage("oidc", "busbar-auth-oidc", Some("https://b.example"));
     drop(refused);
@@ -502,7 +482,6 @@ fn a_refused_candidate_writes_no_change_and_the_installed_one_writes_once() {
         "a refused candidate moves no memory"
     );
 
-    // The next candidate is installed: one row, against what actually served.
     let installed = StagedOrigins::over(&MEMORY);
     installed.stage("oidc", "busbar-auth-oidc", Some("https://b.example"));
     assert!(rows.borrow().is_empty(), "nothing before install");
@@ -522,8 +501,6 @@ fn a_refused_candidate_writes_no_change_and_the_installed_one_writes_once() {
     );
 }
 
-/// 2A R1: a plugin's settled write-back is the operator's bag on the next boot, where a browser-redirect value
-/// pins the login origin. It may move what the operator wrote there; it never introduces an origin (BUSBAR-6020).
 #[test]
 fn a_settled_write_back_naming_a_new_authorization_origin_is_refused() {
     for (operator, settled) in [
@@ -551,7 +528,6 @@ fn a_settled_write_back_naming_a_new_authorization_origin_is_refused() {
         );
         assert!(!text.contains("evil.example"), "never the value: {text}");
     }
-    // Moved within the operator's own origin, or his reference kept: written back.
     for (operator, settled) in [
         (
             r#""authorization_endpoint":"https://idp.example.com/authorize","#,
@@ -568,8 +544,6 @@ fn a_settled_write_back_naming_a_new_authorization_origin_is_refused() {
     }
 }
 
-/// 2A R3: port 0 pins nothing; the bound is 2048 bytes exactly; an empty host and a schemeless `//host` pin
-/// nothing. 2A R2: the one loopback rule (`*.localhost` is loopback).
 #[test]
 fn the_pinned_origin_refuses_port_zero_and_holds_its_bounds() {
     assert!(
@@ -592,7 +566,6 @@ fn the_pinned_origin_refuses_port_zero_and_holds_its_bounds() {
     ] {
         assert!(pinned_origin(bad).is_err(), "{bad:?} pins nothing");
     }
-    // Designer 2A R2a: the http pin takes the GRANT reading: no name under localhost, no IPv4-compatible address.
     for clear_elsewhere in [
         "http://app.localhost:8080/authorize",
         "http://[::127.0.0.1]/authorize",
@@ -608,8 +581,6 @@ fn the_pinned_origin_refuses_port_zero_and_holds_its_bounds() {
     );
 }
 
-/// 2A R4: an image that declares a browser-redirect position over a bag that is not JSON: gate 2 cannot be
-/// judged, so the open is refused.
 #[test]
 fn a_bag_that_is_not_json_cannot_hide_a_browser_redirect_value() {
     use busbar_ports::codec::endpoint_paths::{EndpointPath, Purpose};
@@ -623,16 +594,12 @@ fn a_bag_that_is_not_json_cannot_hide_a_browser_redirect_value() {
         super::authorization::held_values(br#"{"authorization_endpoint":null}"#, &paths),
         Ok(Vec::new())
     );
-    // No browser-redirect position: nothing to judge.
     assert_eq!(
         super::authorization::held_values(b"{not json", &[]),
         Ok(Vec::new())
     );
 }
 
-/// Designer 2A R11: a settled bag naming the browser-redirect key twice cannot slip a second value past the settle
-/// check behind an operator-owned first one: a repeated member name refuses the settled write-back (BUSBAR-6020,
-/// whose title names origins), naming the pointer, never a value, and nothing is written back.
 #[test]
 fn a_settled_write_back_cannot_hide_a_second_value_under_a_duplicated_key() {
     let text = refused(
@@ -648,9 +615,6 @@ fn a_settled_write_back_cannot_hide_a_second_value_under_a_duplicated_key() {
     );
 }
 
-/// PT2b (BUSBAR-6020 family): a settled answer stating its fetch `url` twice is refused whichever occurrence is the
-/// operator's, so a reader keeping the first and one keeping the last can never disagree about the host written
-/// back. Refused as a settled write-back (BUSBAR-6020) naming the pointer, never a value.
 #[test]
 fn a_settled_answer_stating_a_fetch_key_twice_is_refused_whichever_value_is_the_operators() {
     let operator = r#""url":"https://db.internal:5432","#;
@@ -664,7 +628,6 @@ fn a_settled_answer_stating_a_fetch_key_twice_is_refused_whichever_value_is_the_
         assert!(!text.contains("evil.example"), "never the value: {text}");
         assert!(text.contains("twice"), "says why: {text}");
     }
-    // The operator's own host once: written back.
     let once = r#"{\"url\":\"https://db.internal:5432\"}"#;
     opened(&format!(r#"{{{operator}"settle":"{once}"}}"#))
         .expect("a settled answer stating the operator's host once is written back");

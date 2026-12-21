@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! C-HEADER's compiler step (ABI-MIN3-INTERFACE §7.8, §14; owner W1-A13). The case files of
-//! busbar-plugin-test pull this in with `#[path]`; the C sources sit beside it and the cc job (`cc.sh`) runs
-//! the same arms on every CI target with its own `CC`.
+//! C11 compiler helper for header layout verification tests.
 
 use std::path::PathBuf;
 use std::process::Command;

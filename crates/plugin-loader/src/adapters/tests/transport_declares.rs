@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! DESIGN-REFINE R9 (NEEDS 276): core reads what a transport declares about its wire, and refuses a
-//! malformed declaration at open.
+//! Tests for transport wire declaration decoding and malformed declaration refusal.
 
 use busbar_plugin_sdk::transport::{tag as t, SCH_DATAGRAM, SCH_TLS};
 use busbar_ports::codec::transport::decode_declares;
@@ -63,7 +62,6 @@ fn every_declaration_is_read() {
     assert!(d.messages);
     assert_eq!(d.owned_head.as_ref(), [Box::from("x-proto-key")]);
     assert!(d.idle);
-    // An image that states no D_IDLE is never sent the idle notice.
     assert!(
         !decode(&[(t::D_MESSAGES, Vec::new())])
             .expect("a declaration without D_IDLE")

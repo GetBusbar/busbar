@@ -3,9 +3,6 @@
 
 //! C-STALE-PANIC (ABI-MIN3-INTERFACE §14): A stash after a panic mid-poll FAULTs StaleHandle; CURRENT is restored;
 //! the negative controls must be red.
-//!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
 
 use crate::bridge_fixture::{self as fx, Describe, Status};
 

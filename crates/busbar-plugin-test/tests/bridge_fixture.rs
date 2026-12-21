@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plugin-side bridge's fixture image (W1-A3; IF §6.2-§6.5): a secret-kind image whose `resolve` chain runs
-//! one scenario named by its argument, wired by hand exactly as `plugin!`/`kind!` wire an image (busbar-ffi's
-//! `shim::Image` and `Start1` over `busbar_plugin_sdk::bridge`), and driven through busbar-ffi's safe host API
-//! (`Admitted`, `Instance`, `Chain`, `OutLease`). It is what A3's case arms (C-NEEDFUT-SHARED, C-NEEDFUT-LATE,
-//! C-STALE, C-LEAK, C-STALE-PANIC, C-CLOSE-PARKED, C-SLOT-STALE, C-SLOT-REUSE, the shim arms of C-ERROR-RECORDS
-//! and C-FAIL-FACTS) run on until a `plugin!` fixture replaces the hand wiring. No `unsafe` (rule 15).
-//!
-//! Every entry runs inline on the test's thread, so the describe mode is a thread-local; the stashes are statics,
-//! one per case, as the cases state them.
+//! Hand-wired secret plugin bridge fixture driven through `busbar-ffi`'s safe host API.
 
 use core::cell::Cell;
 use core::future::Future;
@@ -351,9 +343,7 @@ async fn run(p: &Plugin, reference: ChainBytes) -> Result<Reply, Fail> {
     }
 }
 
-// ---- the host side ----
-
-/// A fresh 64 KiB out lease (one per entry).
+/// Allocates a fresh 64 KiB out lease.
 pub fn lease() -> OutLease<'static> {
     match OutLease::new(vec![0; 64 * 1024], 1 << 20) {
         Some(lease) => lease,

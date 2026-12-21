@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The journal's frame and row layouts, pinned to rc1's (busbar-kernel-wal and persistence/journal.rs).
+//! Journal frame and row layout tests.
 
 use super::*;
 

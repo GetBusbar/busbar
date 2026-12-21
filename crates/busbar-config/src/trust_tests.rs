@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! A `trust:` approval's root key is judged at load as rc1's `root_key` judges it: a point on the curve.
+//! Tests for Ed25519 curve-point validation on `trust:` approval root keys.
 
 use super::*;
 use crate::load::document;

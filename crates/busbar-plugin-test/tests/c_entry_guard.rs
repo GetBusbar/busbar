@@ -5,9 +5,6 @@
 //! `entry::guard` (round 10). H0 is not an owner here (W1-H0 handoff): the guard needs A2's `HOST` and H1's pool
 //! and watch words. The source check (no `spawn_blocking`/`on_plugin_thread` around an entry) is ci/hop's
 //! `the_tree_has_no_hop` (W1-H0) and is not repeated.
-//!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
 
 /// W1-H1, over the probe's `crypto` open (min3_second.rs `crypto_polls`) on a registry whose `max_out` is 16 MiB:
 /// the open's resumed step answers INSTANCE beside a canonical CONFIG of almost 16 MiB, so the step's out buffer

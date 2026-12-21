@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! SDK rc.2 (owner): a non-plane answer's LEDGER rows are POSTED, never faulted: read once by the sdk decoder,
-//! checked against the image's D_LEDGER things (all or nothing), and kept as the latest total per (request,
-//! instance, thing) on the request the call was made for (`CallCx::ledger`).
+//! Tests for generic `LEDGER` and `LEDGER_UNREAD` row recording on non-plane plugin answers.
 
 use std::sync::Arc;
 
@@ -107,7 +105,6 @@ fn an_undeclared_thing_or_an_image_without_things_faults_and_keeps_nothing() {
     );
 }
 
-/// An answer whose rows find core's ledger channel full faults whole: nothing of it is kept or sent.
 #[test]
 fn an_answer_that_finds_cores_ledger_channel_full_faults_and_keeps_nothing() {
     let (core, _drain) = busbar_ports::ledger::bounded(1);

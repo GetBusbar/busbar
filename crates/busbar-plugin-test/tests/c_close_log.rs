@@ -3,9 +3,6 @@
 
 //! C-CLOSE-LOG (ABI-MIN3-INTERFACE §14): A secret logged in `close` is attributed to the closing instance and
 //! scrubbed; its slot is not reused until the close returns.
-//!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
 
 use std::sync::mpsc;
 use std::time::Duration;

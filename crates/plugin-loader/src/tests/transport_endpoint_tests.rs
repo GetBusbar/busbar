@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! TRANSPORT-SECURITY-POLICY §8 tests 1, 2, 3, 10 and 15 at the loader seam: the CHECK answer's ENDPOINT
-//! records are decoded (`decode_endpoints`) and judged with `transport_verdict` (`judge_endpoints`) before any
-//! `open`, whatever the kind. Neither function takes a kind, so one table of cases stands for the store, auth,
-//! secret, export and hook fixtures alike (the rule-14 "no kind changes the verdict" arm lives here as the
-//! absence of a kind parameter).
+//! Tests for CHECK `ENDPOINT` record decoding and transport-security policy enforcement.
 
 use super::*;
 use busbar_plugin_sdk::need::need_flag::{TLS_INBAND, TLS_MUTUAL, TLS_NONE, TLS_REQUIRED};
@@ -23,7 +19,6 @@ fn ep(flags: u32, dest: &str) -> DeclaredEndpoint {
     }
 }
 
-/// The text of a CONFIG refusal; anything else (or an admission) fails the test.
 fn config_text(r: Result<(), OpenError>) -> String {
     match r {
         Err(OpenError::Config { code, text, .. }) => {
@@ -56,7 +51,6 @@ fn decoded(records: &[(u32, u32, &[u8])]) -> Result<Vec<DeclaredEndpoint>, OpenE
     decode_endpoints(&answer(records), "store.main")
 }
 
-/// Test 1: a TLS_NONE endpoint refuses the check with BUSBAR-3160, the printed line included, before any open.
 #[test]
 fn transport_plaintext_refused_at_check() {
     let text = config_text(judge_endpoints(
@@ -90,13 +84,11 @@ fn transport_plaintext_refused_at_check() {
         ),
         "{text}"
     );
-    // Verified TLS, in any of its three forms, is admitted with no setting at all.
     for tls in [TLS_REQUIRED, TLS_MUTUAL, TLS_INBAND] {
         assert!(judge_endpoints("store.main", "postgres", VERIFIED, &[ep(tls, "db:5432")]).is_ok());
     }
 }
 
-/// Test 2: no loopback exemption. Every loopback spelling refuses exactly as test 1, and only `plaintext` admits it.
 #[test]
 fn transport_no_loopback_exemption() {
     for dest in ["127.0.0.1:5432", "[::1]:5432", "localhost:6379"] {
@@ -112,7 +104,6 @@ fn transport_no_loopback_exemption() {
             )),
             "{text}"
         );
-        // An unverified-TLS acceptance does not admit plaintext; the plaintext one does.
         config_text(judge_endpoints(
             "auth.corp",
             "ldap",
@@ -121,7 +112,6 @@ fn transport_no_loopback_exemption() {
         ));
         assert!(judge_endpoints("auth.corp", "ldap", PLAINTEXT, &[ep(TLS_NONE, dest)]).is_ok());
     }
-    // The printed match names the host without its port or brackets' port.
     let text = config_text(judge_endpoints(
         "auth.corp",
         "ldap",
@@ -131,8 +121,6 @@ fn transport_no_loopback_exemption() {
     assert!(text.contains("(match: [::1], verify: pin)"), "{text}");
 }
 
-/// Test 3: no unix exemption, for a store and a non-store instance alike (no kind reaches the verdict). A unix
-/// socket carries no TLS, so even a TLS mode on it is refused without `accept: plaintext`.
 #[test]
 fn transport_no_unix_exemption() {
     for (name, module) in [("store.main", "valkey"), ("hooks.wr", "webrequest")] {
@@ -160,9 +148,6 @@ fn transport_no_unix_exemption() {
     }
 }
 
-/// Test 15 (check-time half): an instance that declares no endpoint keeps an acceptance, so its printed line
-/// still pastes; an acceptance that none of its declared endpoints needs is BUSBAR-3163; each bit admits only
-/// what it names.
 #[test]
 fn transport_undeclared_acceptance_kept() {
     for accept in [VERIFIED, PLAINTEXT, UNVERIFIED, Accept(3)] {
@@ -178,7 +163,6 @@ fn transport_undeclared_acceptance_kept() {
         text.starts_with("BUSBAR-3163: export.x (module otlp) sets insecure_transport"),
         "{text}"
     );
-    // unverified_tls over a TLS_INBAND upgrade is used; over a plaintext-only instance it is unused AND plaintext is refused.
     assert!(judge_endpoints(
         "store.main",
         "postgres",
@@ -192,7 +176,6 @@ fn transport_undeclared_acceptance_kept() {
         UNVERIFIED,
         &[ep(TLS_NONE, "db:5432")],
     ));
-    // Both bits over one TLS and one plaintext endpoint: both are used.
     assert!(judge_endpoints(
         "store.main",
         "postgres",
@@ -202,12 +185,8 @@ fn transport_undeclared_acceptance_kept() {
     .is_ok());
 }
 
-/// A refused request list, named by what is wrong with it.
 type BadCase<'a> = (&'a str, Vec<(u32, u32, &'a [u8])>);
 
-/// Test 10: the ENDPOINT records decode in answer order; more than 16, an over-long dest, an unknown op, an
-/// egress class above 4, the retired bit 0x200, any stray flag bit or a dest that is not UTF-8 is INVALID, which
-/// refuses CONFIG naming the instance.
 #[test]
 fn endpoint_record_decode() {
     let ok = decoded(&[
@@ -275,8 +254,6 @@ fn endpoint_record_decode() {
     }
 }
 
-/// KA-F34 (security): a declared endpoint on a cloud metadata host is refused at open for every plugin, by name,
-/// by address and as a URL, whatever its TLS and whatever the instance accepts; an ordinary host is not.
 #[test]
 fn a_declared_cloud_metadata_endpoint_is_refused_at_open() {
     for dest in [
@@ -309,9 +286,6 @@ fn a_declared_cloud_metadata_endpoint_is_refused_at_open() {
     .is_ok());
 }
 
-/// PLUGIN-URL-CREDENTIAL (core side): what `freeze_check_answer` runs on a CHECK answer, in its order, for every
-/// kind alike: decode the ENDPOINT records, judge them, canonicalize each for the binder. The refusal text, or
-/// `Ok` when the binder would be handed the endpoint.
 fn declare(name: &str, module: &str, op: u32, flags: u32, dest: &str) -> Result<(), String> {
     let text = |r: Result<(), OpenError>| match r {
         Err(OpenError::Config { code, text, .. }) => {
@@ -336,11 +310,6 @@ fn declare(name: &str, module: &str, op: u32, flags: u32, dest: &str) -> Result<
     Ok(())
 }
 
-/// PLUGIN-URL-CREDENTIAL (core side, binding ruling): a plugin hands core a destination with no userinfo. A
-/// declared destination that holds userinfo, or an '@' after its authority would end, is refused at CHECK for
-/// the named instance, before the binder is handed anything, with the one core text naming the rule and never
-/// echoing the destination or the credential in it. The same destination without them is admitted, and so is a
-/// percent-encoded `%40` in the path.
 fn a_destination_with_userinfo_is_refused_at_check(name: &str, module: &str) {
     for (op, dest) in [
         (op::FETCH, "https://CANARY:s3kr1t@vault.example/v1/"),
@@ -373,8 +342,6 @@ fn a_destination_with_userinfo_is_refused_at_check(name: &str, module: &str) {
     }
 }
 
-/// One test per kind. The loader's CHECK judgement takes no kind (every kind's open and dry run reach it through
-/// `freeze_check_answer`), so each kind is named by an instance of that kind.
 macro_rules! userinfo_refused_per_kind {
     ($($test:ident: $name:literal, $module:literal;)*) => {$(
         #[test]
@@ -394,10 +361,6 @@ userinfo_refused_per_kind! {
     transport_destination_with_userinfo_is_refused_at_check: "transport.tcp", "tcp";
 }
 
-/// H-MCP-AUTHZ §3.10, RED (entry not declared at check → config refusal): every `private_reach` entry must
-/// be the origin of a FETCH or OPEN endpoint the check declares (exact authority and secure flag; the loopback
-/// any-port form needs a declared target on its host), else the configuration is refused as BUSBAR-3166,
-/// naming the instance, its module and the entry.
 #[test]
 fn a_private_reach_entry_the_check_does_not_declare_is_refused() {
     use busbar_ports::binder::ReachOrigin;
@@ -466,10 +429,6 @@ fn a_private_reach_entry_the_check_does_not_declare_is_refused() {
     }
 }
 
-/// An export instance's webhook URL that the endpoint judgement refuses is refused as CONFIG, naming the
-/// instance and its module, before any open: plaintext (loopback and private hosts included) is BUSBAR-3160
-/// unless the instance accepts it, and a cloud-metadata host is BUSBAR-3132 whatever it accepts. The refusal
-/// does not disable the exporter: it refuses the configuration (`--validate` and boot).
 #[test]
 fn an_export_webhook_url_the_judgement_refuses_refuses_the_configuration_naming_the_instance() {
     for dest in [

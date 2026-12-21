@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! C-AUTO-TRAITS, the kind module side (IF §10.4 round 26): the auto-trait claims about the host handles are
-//! stated, not inferred. A `Proxy` is `Send + Sync` (every async proxy future borrows it and every port adapter is
-//! `Send + Sync`); a `SessionHandle` is `Send` and not `Sync` (so two entries on one token need two `&mut`
-//! borrows); the kind-erased `Instance` that both hold is `Send + Sync`.
+//! Auto-trait assertions for host handles: `Proxy` and `Instance` are `Send + Sync`; `SessionHandle` is `Send + !Sync`.
 
 use std::sync::Arc;
 

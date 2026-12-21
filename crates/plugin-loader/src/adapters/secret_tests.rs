@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! W1-L4: the secret adapter's answer decode and failure shape (IF §8.2, §11.3, §12.16). The proxy loop itself
-//! needs a plugin image (the conformance suites, which wait on `Registry::new`); what the adapter adds on top of
-//! it is these two pure steps.
+//! Tests for secret adapter answer decoding, failure scrubbing, and metric recording.
 
 use busbar_plugin_sdk::fail::{refused, FAIL_TEXT_WIRE_MAX};
 use busbar_plugin_sdk::host_side::scrub::{Scrub, FAIL_TEXT_SHOWN};

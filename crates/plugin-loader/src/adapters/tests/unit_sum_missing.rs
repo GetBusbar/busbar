@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE PIN GUARD (GENERIC-UNITS, fail closed): core derives no unit sum of its own, so a cap on a
-//! sum counts a plane's lanes only when that plane declared the sum (D_LEDGER_SUM). An image built
-//! before the generic ledger stated its classes and sums in the retired money items (D_USAGE_CLASS,
-//! D_UNIT_SUM); the loader refuses any such item (`describe.retired`), with or without a sum, so the
-//! node refuses to boot with such an image instead of running a lane no cap can count. The same
-//! things stated as D_LEDGER items, with the sum the plane declares over them, load.
+//! Tests that retired money describe tags (`D_USAGE_CLASS`, `D_UNIT_SUM`) are refused while `D_LEDGER`/`D_LEDGER_SUM` load.
 
 use crate::adapters::plane::{decode_describe, DescribeInvalid, PlaneDescribe};
 use busbar_plugin_sdk::plane::{self as p, tag as t};
@@ -17,11 +12,9 @@ use busbar_plugin_sdk::vocab::route1;
 
 const POST: u32 = 1 << 2;
 const REFUSED: DescribeInvalid = DescribeInvalid("describe.retired");
-// The retired money describe items, by number (their constants left the ABI).
 const D_USAGE_CLASS: u16 = 0x0183;
 const D_UNIT_SUM: u16 = 0x01C8;
 
-/// One declared data route (id 1, caller class HOLDER) that moves money by unit.
 fn route(r: &mut Reply) {
     let rec = p::RouteRec {
         route: 1,
@@ -51,15 +44,12 @@ fn route(r: &mut Reply) {
     r.put(t::D_ROUTE_ADMISSION, &admission).unwrap();
 }
 
-/// The plane's declared things: `widgets`, `gadgets` and `per_request`, as generic D_LEDGER items.
 fn classes(r: &mut Reply) {
     for class in ["widgets", "gadgets", "per_request"] {
         r.put(g::D_LEDGER, class.as_bytes()).unwrap();
     }
 }
 
-/// The retired money items of an image built before the generic ledger: the class in its old layout
-/// (unit word, flags word, expectation) and the sum.
 fn retired_items(r: &mut Reply) {
     let mut body = Vec::new();
     body.extend_from_slice(&0u32.to_le_bytes());
@@ -78,7 +68,6 @@ fn describe(r: &Reply) -> Result<PlaneDescribe, DescribeInvalid> {
     decode_describe(Records::new(r.as_bytes()), p::ALL, 0)
 }
 
-/// An image built before the generic ledger: a D_USAGE_CLASS and no sum. Refused at load.
 #[test]
 fn a_retired_usage_class_item_with_no_sum_is_refused_as_a_pre_ledger_image() {
     let mut r = Reply::new();
@@ -87,8 +76,6 @@ fn a_retired_usage_class_item_with_no_sum_is_refused_as_a_pre_ledger_image() {
     assert_eq!(describe(&r).unwrap_err(), REFUSED);
 }
 
-/// Stating a sum does not make a retired item loadable: whichever things the sum adds, and whether the
-/// sum is the generic D_LEDGER_SUM or the retired D_UNIT_SUM, the retired item refuses the image.
 #[test]
 fn a_retired_money_item_is_refused_whatever_sum_is_declared() {
     for members in [
@@ -115,8 +102,6 @@ fn a_retired_money_item_is_refused_whatever_sum_is_declared() {
     }
 }
 
-/// The same describe with its things stated as D_LEDGER items and a sum adding them loads, in any
-/// item order, and keeps the sum; two sums load too.
 #[test]
 fn the_same_describe_with_ledger_things_and_a_sum_loads() {
     let mut r = Reply::new();
@@ -135,9 +120,6 @@ fn the_same_describe_with_ledger_things_and_a_sum_loads() {
     assert_eq!(describe(&r).expect("two sums load").unit_sums.len(), 2);
 }
 
-/// A plane whose things are declared and that declares no sum loads: each thing is a unit under its
-/// own name, and a cap naming a sum it does not declare is refused where the cap is written
-/// (`config_validate::scoped_units`, the limit grammar), never silently uncounted.
 #[test]
 fn a_plane_of_ledger_things_needs_no_sum() {
     let mut r = Reply::new();

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Money custody, pinned to rc1's (governance/persistence/node_cells.rs, governance/batch/commit.rs): the framed
-//! keys, the per-node metering row and its value, the watermark, a unit's metering cells, the reader's sum over
-//! every node, the stall latch, and pricing at read.
+//! Money custody tests: framed keys, per-node metering rows, watermarks, stall latch, and read-time pricing.
 
 use super::*;
 use crate::audit::{Sealed, Unit};
@@ -106,7 +104,7 @@ fn a_units_money_is_its_metering_cells() {
         fee_count: 1,
         ..Sealed::default()
     };
-    // rc1: a plane fee is one `per_request` unit on the plane's fee lane, metered as `metering_columns` puts it.
+    // Plane fee is one `per_request` unit on the plane's fee lane.
     let fee = Cell {
         lane: String::new(),
         provider: "llm".to_owned(),
@@ -368,7 +366,7 @@ fn a_group_charges_one_bucket_per_window_its_limits_count() {
             Limit::new(Metric::Concurrent, 2, None),
         ],
     };
-    // At midnight the minute and the day start at the same second: still two buckets, as rc1 keeps them.
+    // At midnight the minute and day windows share a timestamp but remain distinct buckets.
     assert_eq!(
         super::super::budget_buckets(&[group], Some("g"), Some("vk_1"), None, 86_400),
         vec![

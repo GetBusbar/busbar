@@ -37,8 +37,6 @@ fn clip(text: &str) -> String {
     text.chars().take(80).collect()
 }
 
-// ---- Duplicate keys ----
-
 #[derive(Debug, Deserialize)]
 #[allow(dead_code)]
 struct Named {
@@ -69,8 +67,6 @@ fn security_duplicate_keys_reach_the_reader_which_refuses_them() {
     assert_eq!(map, BTreeMap::from([("k".to_owned(), 2)]));
 }
 
-// ---- Merge keys ----
-
 /// Merge keys: `<<` is an ordinary key (`MergeKeyPolicy::AsOrdinary`), so no mapping takes keys
 /// from an anchor it does not spell out.
 #[test]
@@ -85,8 +81,6 @@ fn security_merge_keys_are_never_expanded() {
     assert!(user.get("admin").is_none(), "{doc:?}");
 }
 
-// ---- Byte order mark inside a document ----
-
 /// A byte order mark after the first character is content, as libyaml read it
 /// (`bom_inside_document_as_content`); a leading one is not.
 #[test]
@@ -95,8 +89,6 @@ fn security_a_byte_order_mark_inside_a_document_is_content() {
     assert_eq!(tree("k: \u{feff}x\n").at("k"), &text("\u{feff}x"));
     assert_eq!(tree("\u{feff}k: v\n").at("k"), &text("v"));
 }
-
-// ---- Implicit typing ----
 
 #[derive(Debug, Deserialize)]
 #[allow(dead_code)]
@@ -181,8 +173,6 @@ fn security_refusals_never_quote_the_source() {
     );
 }
 
-// ---- Depth and size limits ----
-
 /// Sequences and mappings nest 128 deep, as serde_yaml allowed; the 129th is refused on the
 /// depth budget.
 #[test]
@@ -266,8 +256,6 @@ fn security_merge_key_count_is_pinned() {
     assert_eq!(yaml::budget().max_merge_keys, 10_000);
 }
 
-// ---- Alias and anchor expansion limits ----
-
 /// At most 50,000 distinct anchors.
 #[test]
 fn security_anchor_count_is_limited_to_50_000() {
@@ -348,8 +336,6 @@ fn security_options_carry_the_pinned_budget() {
         yaml::alias_limits().max_replay_stack_depth
     );
 }
-
-// ---- The remaining options, written out at serde-saphyr's own default ----
 
 #[derive(Debug, Deserialize)]
 struct Label {
@@ -444,8 +430,6 @@ fn security_property_interpolation_limits_are_pinned() {
     );
 }
 
-// ---- Parser features that stay off ----
-
 /// `${HOME}` reads as the literal text (no `properties` feature, no interpolation), and
 /// `!include x` is resolved to nothing: with the `include` feature off there is no resolver, so
 /// the tag is an application tag and the node reads as the tagged text `x`, as `!Custom v` does
@@ -464,8 +448,6 @@ fn security_property_interpolation_and_include_stay_off() {
         other => panic!("`!include x` must read as a tagged text, got {other:?}"),
     }
 }
-
-// ---- PD-LIM2TA: yaml::MAX_DEPTH at and over its boundary, against the real constant ----
 
 fn lim_nested(depth: usize) -> String {
     "[".repeat(depth) + &"]".repeat(depth)

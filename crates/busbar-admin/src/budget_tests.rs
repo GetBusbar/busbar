@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! rc1's admin mutation budget: each mutation's class (Config 10, Crud 60, PluginInspect 30 a minute), charged per
-//! principal and window, its first denial in a window told apart. rc1's named-map sections are `identity-providers` and
-//! `export` alone (`NAMED_MAP_SECTIONS`): no plane section keeps a named definition list.
+//! Tests for per-principal admin mutation budgets and path classification.
 
 use crate::budget::{classify, Budget, Check, Class};
 
@@ -57,11 +55,8 @@ fn a_principal_spends_its_class_budget_per_minute_and_its_first_denial_is_told_a
     );
 }
 
-/// The admin read views against their OpenAPI schemas (`KeyView.state`, `HookView`).
 #[path = "views_tests.rs"]
 mod views_tests;
 
-/// The admin answers against their OpenAPI 1.6.0 schemas (whoami, plugins, restart, settings, hooks, overlay, keys,
-/// operations, config tree, commit-upgrade, chain-break, reopen).
 #[path = "parity_tests.rs"]
 mod parity_tests;

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The 1.6 growth: the loader accepts every new plane describe item and keeps it as written. A route states
-//! its callers only as its caller class (mask 0); core derives its own admission bits from that class.
+//! Tests for plane describe items, caller classes, fact keys, output types, and projection bounds.
 
 use crate::adapters::plane::{decode_describe, DescribeInvalid, PlaneDescribe};
 use busbar_plugin_sdk::plane::{self as p, tag as t};
@@ -21,8 +20,6 @@ fn admission(route: u32, scope: u32, money: u32, callers: u32, walk: &str) -> Ve
     body
 }
 
-/// One data route (mask 0) and its admission (scope walk, money unit, shared callers, walk kind `pool`),
-/// without its caller class.
 fn route_only(r: &mut Reply) {
     let rec = p::RouteRec {
         route: 1,
@@ -35,7 +32,6 @@ fn route_only(r: &mut Reply) {
         .unwrap();
 }
 
-/// [`route_only`] and its caller class.
 fn route(r: &mut Reply, class: u32) {
     route_only(r);
     r.put_pod(t::D_ROUTE_CALLER, &p::RouteCallerRec { route: 1, class })
@@ -115,7 +111,6 @@ fn every_new_plane_item_is_accepted_and_kept() {
         )]
     );
     assert_eq!(d.route_callers, [(1, p::CALLER_HOLDER)]);
-    // Mask 0 with a stated class: the route carries the core bits its class stands for.
     assert_eq!(d.routes[0].auth, route_who::PRINCIPAL);
     assert_eq!(d.want_keys, [Box::from("context_window")]);
     assert_eq!(
@@ -129,8 +124,6 @@ fn every_new_plane_item_is_accepted_and_kept() {
 
 #[test]
 fn a_caller_class_stands_for_its_core_bits() {
-    // A data route that judges nothing (scope none, money none, shared callers): SIGNED is the
-    // unbilled signed-ingress path here (a billed SIGNED route is the principal: see the upgrade test).
     for (class, mask) in [
         (p::CALLER_HOLDER, route_who::PRINCIPAL),
         (p::CALLER_ANYONE, route_who::OPTIONAL),
@@ -159,14 +152,12 @@ fn a_caller_class_stands_for_its_core_bits() {
 
 #[test]
 fn a_bad_or_unrouted_growth_item_is_refused() {
-    // Mask 0 and no caller class: who may call is unstated.
     let mut r = Reply::new();
     route_only(&mut r);
     assert_eq!(
         describe(&r).unwrap_err(),
         DescribeInvalid("describe.route_caller")
     );
-    // A nonzero mask, even beside a class: the retired mask is refused, never read.
     let mut r = Reply::new();
     let rec = p::RouteRec {
         route: 1,
@@ -189,7 +180,6 @@ fn a_bad_or_unrouted_growth_item_is_refused() {
         describe(&r).unwrap_err(),
         DescribeInvalid("describe.route.auth")
     );
-    // A class for no declared route.
     let mut r = Reply::new();
     route(&mut r, p::CALLER_HOLDER);
     r.put_pod(
@@ -204,7 +194,6 @@ fn a_bad_or_unrouted_growth_item_is_refused() {
         describe(&r).unwrap_err(),
         DescribeInvalid("describe.route_caller")
     );
-    // A second class for one route.
     let mut r = Reply::new();
     route(&mut r, p::CALLER_HOLDER);
     r.put_pod(
@@ -219,7 +208,6 @@ fn a_bad_or_unrouted_growth_item_is_refused() {
         describe(&r).unwrap_err(),
         DescribeInvalid("describe.route_caller")
     );
-    // An unknown class (4 is CALLER_PUBLIC; 0 and 5 name none).
     for class in [0, p::CALLER_PUBLIC + 1] {
         let mut r = Reply::new();
         route(&mut r, class);
@@ -229,7 +217,6 @@ fn a_bad_or_unrouted_growth_item_is_refused() {
             "class {class}"
         );
     }
-    // Two root terms, and a term outside the grammar.
     for terms in [&["pools", "tools"][..], &["Pools"][..]] {
         let mut r = Reply::new();
         route(&mut r, p::CALLER_HOLDER);
@@ -241,7 +228,6 @@ fn a_bad_or_unrouted_growth_item_is_refused() {
             DescribeInvalid("describe.root_term")
         );
     }
-    // A fact key outside the plane fact range.
     let mut r = Reply::new();
     route(&mut r, p::CALLER_HOLDER);
     r.put_pod_tail(
@@ -257,7 +243,6 @@ fn a_bad_or_unrouted_growth_item_is_refused() {
         describe(&r).unwrap_err(),
         DescribeInvalid("describe.fact_key")
     );
-    // An envelope for no declared route.
     let mut r = Reply::new();
     route(&mut r, p::CALLER_HOLDER);
     r.put_pod(
@@ -321,9 +306,6 @@ fn a_legacy_name_for_an_undeclared_class_or_a_bad_group_path_is_refused() {
     }
 }
 
-/// A signed-sender upgrade route on which money moves (a telephony door: GET upgrade, the walk, a unit),
-/// mask 0 and class SIGNED: loads, because the bound auth instances yield the principal the unit is
-/// billed to. The old signed-ingress bit alone could not carry money and is not what SIGNED means.
 #[test]
 fn a_signed_billed_upgrade_route_with_mask_zero_loads() {
     const GET: u32 = 1;
@@ -348,7 +330,6 @@ fn a_signed_billed_upgrade_route_with_mask_zero_loads() {
     let d = describe(&r).expect("a signed, billed upgrade route loads");
     assert_eq!(d.routes[0].auth, route_who::PRINCIPAL);
     assert_eq!(d.route_callers, [(5, p::CALLER_SIGNED)]);
-    // The same route with every other class: HOLDER loads too, ANYONE cannot carry money.
     let mut r2 = Reply::new();
     r2.put_pod_tail(t::D_ROUTE, &rec, b"/x/{call_id}").unwrap();
     r2.put(t::D_ROUTE_ADMISSION, &admission(5, 2, 2, 1, "stuff_kind"))
@@ -367,9 +348,6 @@ fn a_signed_billed_upgrade_route_with_mask_zero_loads() {
     );
 }
 
-/// A plane's record attributes (FK_CORE_SERVED, FK_CORE_NAMED) load as declared: text core fills,
-/// one key per source. A key naming both sources, a fill without FK_TEXT, a fill that is also a
-/// label the plane states, and a second key for one source each refuse describe.
 #[test]
 fn record_attribute_fact_keys_load_once_per_source() {
     let facts = |keys: &[(u32, u32, &[u8])]| {
@@ -415,9 +393,6 @@ fn record_attribute_fact_keys_load_once_per_source() {
     }
 }
 
-/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 2.4): a plane states the type of its output document
-/// once, as a content document name; core keeps it, so an output gate can be attached where it serves.
-/// The number is the frozen ABI value of `D_OUTPUT_CONTENT_TYPE`.
 #[test]
 fn output_gate_describe_states_the_output_document_type_once() {
     use busbar_plugin_sdk::plane::tag::D_OUTPUT_CONTENT_TYPE;
@@ -447,23 +422,15 @@ fn output_gate_describe_states_the_output_document_type_once() {
             "{refused:?}"
         );
     }
-    // A describe written without it still loads, and states no output.
     let mut r = Reply::new();
     route(&mut r, p::CALLER_HOLDER);
     assert!(!format!("{:?}", describe(&r).expect("loads")).contains("busbar.output"));
 }
 
-/// The D_ROUTE_ADMISSION body layout is a cross-repo contract (planes pin the same bytes): four little-endian
-/// u32 words (route, scope, money, callers) then the walk kind as UTF-8. Written out literally here, not built
-/// by [`admission`], so a change of layout fails this test. A body shorter than the four words is refused.
 #[test]
 fn a_route_admission_body_is_pinned_and_a_short_one_is_refused() {
     const BODY: [u8; 20] = [
-        7, 0, 0, 0, // route 7
-        2, 0, 0, 0, // scope: walk
-        2, 0, 0, 0, // money: unit
-        1, 0, 0, 0, // callers: shared
-        b'p', b'o', b'o', b'l', // walk kind
+        7, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, b'p', b'o', b'o', b'l',
     ];
     let route = p::RouteRec {
         route: 7,
@@ -498,9 +465,6 @@ fn a_route_admission_body_is_pinned_and_a_short_one_is_refused() {
     );
 }
 
-/// MET-05 (designer 2 point 5): a plane declares at most 64 D_PROJECT_KEY items, judged at describe (so at
-/// check, before any request), so one answer's PROJECT_FIELDs total at most 64 x 1,024 bytes and are held as
-/// one bit each.
 #[test]
 fn a_plane_declares_at_most_64_projection_keys() {
     let mut r = Reply::new();

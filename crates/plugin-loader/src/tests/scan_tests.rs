@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The stamp scan (r10 §2.3.1 step 3, format 1) and the error-code identity grammar (round 34).
+//! Tests for binary stamp scanning and error-code identity validation.
 
 use super::*;
 use busbar_plugin_sdk::stamp::{emit, Spec};
 use busbar_plugin_sdk::types::KindCode;
 
-/// A stamp `plugin!` would write for a secret image.
 fn good() -> [u8; STAMP_SIZE] {
     emit(&Spec {
         kind: KindCode::Secret,
@@ -25,7 +24,6 @@ fn good() -> [u8; STAMP_SIZE] {
     .0
 }
 
-/// `stamp` bytes inside an image, with other bytes around it.
 fn image(stamp: &[u8]) -> Vec<u8> {
     let mut image = vec![0x7fu8, b'E', b'L', b'F'];
     image.extend_from_slice(&[0xAB; 61]);
@@ -55,7 +53,6 @@ fn one_stamp_decodes_identity_format_size_and_layout() {
     assert_eq!(text(&stamp.crypto), "host");
     assert_eq!(stamp.format, STAMP_FORMAT);
     assert_eq!(stamp.size as usize, STAMP_SIZE);
-    // The typed view reads every offset the builder wrote.
     assert_eq!(
         check(&good()).map(|s| s.layout),
         Ok(busbar_plugin_sdk::secret::FP)
@@ -89,8 +86,6 @@ fn a_stamp_cut_short_by_the_end_of_the_image_is_malformed() {
     ));
 }
 
-/// Round 28: the retired flag bits 2 and 4 and size 320 are StampMalformed; so are the dev formats 2 and 3
-/// (VERSIONS-ARE-155-PLUS-ONE: 1.6.0 ships format 1).
 #[test]
 fn retired_flags_dev_formats_2_and_3_and_size_320_are_malformed() {
     for retired in [2u32, 4] {
@@ -108,7 +103,6 @@ fn retired_flags_dev_formats_2_and_3_and_size_320_are_malformed() {
     assert_eq!(malformed_at(&s), 20);
 }
 
-/// One field rule's breach of a good stamp, and the byte the refusal must name.
 type FieldCase = (fn(&mut [u8; STAMP_SIZE]), u32);
 
 #[test]
@@ -177,7 +171,7 @@ fn the_identity_grammar_names_a_position_or_length_never_a_byte() {
 #[test]
 fn stamp_reserved_fields_are_judged_in_offset_order() {
     let mut bytes = good();
-    // Row 24: byte 64 is kind_revision (judged at admission, not here); the reserve word starts at 68.
+    // Byte 64 is kind_revision; the reserved word starts at byte 68.
     bytes[68] = 1;
     bytes[78] = 1;
     assert_eq!(malformed_at(&bytes), 68);

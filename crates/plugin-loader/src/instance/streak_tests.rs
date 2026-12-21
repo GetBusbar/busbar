@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! PLUGIN-FAULT-POLICY v3, designer 2A B1: the trip count is CONSECUTIVE. A fault leaves the instance serving
-//! with a fault streak (state FAULTED: the gate's one Acquire load no longer equals LIVE, so the next call takes
-//! the cold side); the first call that returns an answer records the success and clears the streak (state LIVE
-//! again), so faults spread out between good calls never open the instance. A clean instance records nothing:
-//! its healthy call is the one load.
+//! Tests for consecutive fault streak tracking, deferred answer verdicts, and live breaker config updates.
 
 use busbar_plugin_sdk::fail::FaultReason;
 
@@ -35,7 +31,6 @@ fn three_faults_with_good_calls_between_never_open_the_instance() {
         );
         assert!(lease.is_live(), "and it still serves");
         for _ in 0..1_000 {
-            // The good calls: the first returns into the cold side and clears the streak; the rest are healthy.
             if !lease.cell().is_live(epoch) {
                 table.returned(lease.slot(), epoch);
             }
@@ -73,9 +68,6 @@ fn three_faults_in_a_row_still_open_it() {
     );
 }
 
-/// Designer 2A-sec-B M1 (a): an answer the gate lets through is not a success until its judge accepted it. A
-/// FAULTED instance whose every answer its kind's decode refuses (malformed) opens: the gate's report of each
-/// answer clears nothing, and each refusal is the next fault of the streak.
 #[test]
 fn malformed_answers_in_a_row_open_a_faulted_instance() {
     let table = Arc::new(SlotTable::new());
@@ -84,9 +76,7 @@ fn malformed_answers_in_a_row_open_a_faulted_instance() {
     table.fault(lease.slot(), false, FaultReason::Panic);
     assert_eq!(lease.cell().state(epoch), Some(SlotCell::FAULTED));
     for _ in 0..3 {
-        // The call enters on the gate's cold side and returns an answer...
         table.answered(lease.slot(), epoch, true);
-        // ...which the kind's decode refuses: charged as the verdict on that answer.
         table.refused(lease.slot(), FaultReason::MissingFail);
     }
     assert_eq!(
@@ -98,8 +88,6 @@ fn malformed_answers_in_a_row_open_a_faulted_instance() {
     assert_eq!((view.state, view.trips), ("open", 1));
 }
 
-/// M1, the other half: an answer no judge refused clears the streak once the watchdog has seen it on two ticks
-/// (the second tick after it), so a healthy instance returns to the one-load gate.
 #[test]
 fn an_answer_no_judge_refused_clears_the_streak_at_the_watchdogs_second_tick() {
     let table = Arc::new(SlotTable::new());
@@ -117,9 +105,6 @@ fn an_answer_no_judge_refused_clears_the_streak_at_the_watchdogs_second_tick() {
     assert_eq!((view.state, view.err, view.trips), ("closed", 1, 0));
 }
 
-/// B1 kept under M1: a fault of the call itself (no answer let through) after an answered call the watchdog has
-/// seen (ripe, M1a: designer 2A-sec rules the one tick between answer and fault) is the next call's fault, so the
-/// answer before it was accepted: fault, answer, fault, answer, fault never opens the instance.
 #[test]
 fn a_calls_own_fault_after_an_answered_call_starts_a_new_streak() {
     let table = Arc::new(SlotTable::new());
@@ -138,11 +123,6 @@ fn a_calls_own_fault_after_an_answered_call_starts_a_new_streak() {
     );
 }
 
-/// Designer 2A-sec-A S1: the breaker settings installed when a generation comes into force reach the instances
-/// already running, not only the leases after them. The bootstrap's store and secret instances serve on into the
-/// serving generation (leased before boot installs the judged `plugins.breakers` blocks), and an apply's
-/// publication installs its settings over instances already leased: each running cell keeps its state and trips
-/// at the installed count from its next fault.
 #[test]
 fn installed_breaker_settings_reach_a_running_instances_cell() {
     let table = Arc::new(SlotTable::new());
@@ -163,10 +143,6 @@ fn installed_breaker_settings_reach_a_running_instances_cell() {
     );
 }
 
-/// Designer 2A-sec M1a: a call's own fault accepts only the RIPE answers (those the watchdog has seen on a tick),
-/// never an answer whose judge has not decided yet. Round: call X answered, call Y's own fault, X's judge refused
-/// X's answer. Taking X's unjudged answer as accepted at Y's fault cleared the streak each round (clear, 1, 2), so
-/// a plugin failing every call never reached the trip count. X's answer stays counted until its verdict.
 #[test]
 fn an_own_fault_does_not_accept_another_calls_unjudged_answer() {
     let table = Arc::new(SlotTable::new());

@@ -5,9 +5,6 @@
 //! encodings there, and one straddling the 3,072-byte wire cut leave no 4-byte run in the shown text; shown text
 //! is at most 512 bytes. The `fail_text` arm is W1-H0's (merged); each adapter's `PortError`/log/audit arm is its
 //! owner's (L3-L9), and the `bb_fail` arm is the C header's.
-//!
-//! WBS rule 10: each ignored arm waits for the task that lands the last piece it needs; that task writes the
-//! arm's body and un-ignores it in its own MR (red first, then green). Arms of tasks merged before W1-T1 run now.
 
 use busbar_plugin_sdk::fail::FAIL_TEXT_WIRE_MAX;
 use busbar_plugin_sdk::host_side::scrub::{fail_text, needles, Scrub, FAIL_TEXT_SHOWN};

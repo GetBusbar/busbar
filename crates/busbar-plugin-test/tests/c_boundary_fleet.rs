@@ -1,26 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE BOUNDARY TESTS of the five kinds whose shipped plugins change only by recompiling: auth, store, secret,
-//! export, hook. One side of each test is the ENGINE'S REAL HALF (admission, the loader's adapter for the kind,
-//! the reference host's driver and validator, reached through [`Harness`]); the other is the kind's REFERENCE
-//! IMPLEMENTATION (`fixtures/ref_<kind>.rs`), written to hold the host to exactly what the revision changes on
-//! that kind. So each kind proves alone, on one compile of the contract:
-//!
-//! - the adapter packs the method's `head`, `texts` and `blobs` in the order the kind's layout states (a
-//!   reference reads them by position and records or checks what it read);
-//! - the element the revision moved or added on that kind arrives and is honoured end to end (secret:
-//!   `F_LEASE_S` reaches `SecretAnswer::lease_s`; export: `deliver`'s `lines` is the batch's record count;
-//!   hook: the three stages, and only they; auth: the host's HMAC over parts equals the MAC of the
-//!   concatenation, by a published known answer; store: describe, open and `info` on the host's own store
-//!   fixture, the rest by the store suite on `busbar-store-memory`, the kind's reference implementation);
-//! - the kind's own conformance suite passes on the reference, so the suite and the engine agree on the kind
-//!   before any shipped plugin is pointed at either.
-//!
-//! The other direction (a REAL plugin against the reference host) is each plugin repository's own
-//! `tests/suite.rs`, which calls the same `suites::<kind>` on its own image: fleet-proof.sh runs it against
-//! this tree by a path override. A failure there with these tests green is the plugin's; a failure here is the
-//! contract's or the adapter's. That split is what the boot test then only confirms.
+//! Engine/reference boundary tests for auth, store, secret, export, and hook plugin kinds.
 
 use std::time::{Duration, Instant};
 
@@ -58,11 +39,6 @@ fn cx() -> CallCx {
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// secret 2.0
-// ---------------------------------------------------------------------------------------------------------
-
-/// The secret suite on the reference: the suite and the engine's secret adapter agree on the kind.
 #[test]
 fn secret_the_suite_passes_over_the_reference() {
     suites::secret(
@@ -119,10 +95,6 @@ fn secret_no_stated_lease_is_none_not_zero() {
         );
     }
 }
-
-// ---------------------------------------------------------------------------------------------------------
-// export 3.0
-// ---------------------------------------------------------------------------------------------------------
 
 // Both export tests call a reference whose last delivery is process-wide. Own the whole
 // call-and-observe window, including callers that do not inspect LAST themselves.
@@ -192,13 +164,7 @@ fn export_deliver_states_the_batchs_line_count_and_every_head_number() {
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// hook 2.0
-// ---------------------------------------------------------------------------------------------------------
-
-/// The reference hook records every call to any instance in one process-wide log (`ref_hook::SEEN`), and the
-/// tests of this binary run in parallel. Each test that calls the reference holds this for its whole body, so
-/// the call it reads back as the last one is its own.
+/// Serializes parallel tests reading the reference hook's process-wide `ref_hook::SEEN` log.
 static REF_HOOK_CALLS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn own_the_reference_hook() -> std::sync::MutexGuard<'static, ()> {
@@ -315,13 +281,8 @@ fn hook_route_hands_over_the_candidates_in_view_order() {
     assert_eq!(seen.candidates, 3);
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// auth 3.0
-// ---------------------------------------------------------------------------------------------------------
-
-/// RFC 4231 test case 2: HMAC-SHA256 under the key `Jefe` of `what do ya want for nothing?`.
+/// RFC 4231 test case 2: HMAC-SHA256 under `Jefe` of `what do ya want for nothing?`.
 const RFC4231_CASE_2: &[u8] = b"5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843";
-/// The reference's config for that key.
 const JEFE: &[u8] = br#"{"key":"Jefe","subject":"reference-caller"}"#;
 /// The message, cut where the reference's two parts meet: the id header's value, then the body.
 const ID: &[u8] = b"what do ya want ";
@@ -392,10 +353,6 @@ fn auth_the_hmac_over_parts_is_the_mac_of_the_concatenation() {
     ];
     suites::auth(ref_auth::PLUGIN.plugin(), JEFE, FakeNeeds::new(), &cases);
 }
-
-// ---------------------------------------------------------------------------------------------------------
-// store 3.0
-// ---------------------------------------------------------------------------------------------------------
 
 /// The engine tree holds no conforming store (a store's rows are its own; the store suite runs on the shipped
 /// stores, in their repositories, and `busbar-store-memory` is the reference implementation of the kind). What

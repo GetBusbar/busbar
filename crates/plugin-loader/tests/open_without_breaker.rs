@@ -1,16 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! PLUGIN-FAULT-POLICY v3 (designer 2A point 9): a slot's state word and its instance's breaker cell
-//! are ONE. Only the loader's slot table opens a serving slot, under its lock, with the cell
-//! (`SlotTable::hung`, the FAULT path). The host side's slot cell offers no production way to move
-//! a serving slot (LIVE or FAULTED) to OPEN on its own: such a move opens the instance without its
-//! breaker, so nothing ever tends it (no cooldown, no probe, no row) and it stays refused for good.
-//! A direct move is a test's tool only (`cfg(test)`, `conformance` or `test-support`, features
-//! that never ship).
-//!
-//! Rejected in busbar-plugin-sdk `host_side/driver.rs` wherever it is compiled into a production
-//! build: (a) a fn named `quarantine`; (b) a `shift(_, <LIVE|FAULTED>, OPEN)` call in any fn.
+//! Static AST check ensuring `busbar-plugin-sdk` never ships a production path that opens a slot without its breaker.
 
 use std::path::Path;
 
@@ -19,7 +10,6 @@ use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{Attribute, Meta, Token};
 
-/// `Some(false)`: the predicate is false in a production build.
 fn cfg_value(meta: &Meta) -> Option<bool> {
     match meta {
         Meta::Path(p) if p.is_ident("test") => Some(false),
@@ -47,7 +37,6 @@ fn cfg_value(meta: &Meta) -> Option<bool> {
     }
 }
 
-/// The item is compiled into a production build.
 fn shipping(attrs: &[Attribute]) -> bool {
     !attrs
         .iter()
@@ -55,7 +44,6 @@ fn shipping(attrs: &[Attribute]) -> bool {
         .any(|a| a.parse_args::<Meta>().ok().as_ref().and_then(cfg_value) == Some(false))
 }
 
-/// The last segment of a path expression (`Self::OPEN`, `SlotCell::LIVE`), if the argument is one.
 fn last_word(expr: &syn::Expr) -> Option<String> {
     match expr {
         syn::Expr::Path(p) => p.path.segments.last().map(|s| s.ident.to_string()),
@@ -63,7 +51,6 @@ fn last_word(expr: &syn::Expr) -> Option<String> {
     }
 }
 
-/// Every opening move in a fn body: a `shift(_, LIVE|FAULTED, OPEN)` call or a `quarantine(..)` call.
 struct Moves(Vec<String>);
 
 impl<'ast> Visit<'ast> for Moves {
@@ -86,7 +73,6 @@ impl<'ast> Visit<'ast> for Moves {
 }
 
 struct Scan {
-    /// The enclosing impl ships.
     open: bool,
     owner: String,
     found: Vec<String>,

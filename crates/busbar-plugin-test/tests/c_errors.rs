@@ -5,9 +5,6 @@
 //! `docs/diagnostics.json` against its binary, through `busbar_plugin_test::errors`. The file arms are W1-T1's.
 //! Holding the file against describe's D_ERRORS, the stamp name through `scan::error_identity` and every number
 //! seen on ERROR or `log_error` needs a registry (W1-L2, after W1-L1's `error_identity`).
-//!
-//! WBS rule 10: each ignored arm waits for the task that lands the last piece it needs; that task writes the
-//! arm's body and un-ignores it in its own MR (red first, then green). Arms of tasks merged before W1-T1 run now.
 
 use busbar_plugin_test::errors::{diagnostics, same_numbers};
 

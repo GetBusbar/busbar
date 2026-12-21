@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! PLUGIN-FAULT-POLICY v3 N7: what a caller is told while an instance is open. Every kind's port answers its
-//! open instance `CallError::Quarantined` before any plugin entry (each kind's own answer is built on that), and
-//! the auth door states the open provider's remaining cooldown as its 503's `Retry-After`, read here.
+//! Tests for lock-free open-cooldown, stopped-kind, and breaker-view reads on `SlotTable`.
 
 use busbar_plugin_sdk::fail::FaultReason;
 
@@ -42,8 +40,6 @@ fn an_open_auth_instance_states_its_remaining_cooldown() {
     );
 }
 
-/// Designer 2A point 7: the remaining cooldown a refusal states is one atomic load, no lock: a flood of refusals
-/// while an instance is open never contends with the watchdog or the fault path for the slot table's mutex.
 #[test]
 fn the_open_cooldown_is_read_without_the_tables_lock() {
     let table = Arc::new(SlotTable::new());
@@ -75,9 +71,6 @@ fn the_open_cooldown_is_read_without_the_tables_lock() {
     );
 }
 
-/// Designer 2A-sec-B K2: a STOPPED instance does not recover by itself, so a door that refuses because of it states
-/// no wait. What the door reads: whether an instance of the kind is stopped, one atomic load, no lock; it follows
-/// every transition and the lease's release.
 #[test]
 fn a_stopped_instance_is_read_without_the_tables_lock_until_its_lease_ends() {
     let table = Arc::new(SlotTable::new());
@@ -112,8 +105,6 @@ fn a_stopped_instance_is_read_without_the_tables_lock_until_its_lease_ends() {
     );
 }
 
-/// Designer 2A-sec-B K3: the operator view (`/stats`, a scrape) reads every instance's breaker without the slot
-/// table's mutex, so an unauthenticated stats read never contends with the watchdog or the fault path.
 #[test]
 fn the_breaker_views_are_read_without_the_tables_lock() {
     let table = Arc::new(SlotTable::new());

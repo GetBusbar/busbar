@@ -1,16 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! PACK-NATIVE-EVERY-PLATFORM: every platform a release binary ships for (release/release-targets.json)
-//! packs a native plugin image exactly as Linux does. A plugin release owes a sealed pack per platform,
-//! and `busbar-plugin-pack pack --native` can only produce one on the platform the image runs on: it
-//! stages the image, opens it on the permanent ffi worker, checks the header stamp and `former_names`
-//! and runs its describe (`pack_native::inspect` / `stated`). The no-loader refusal is never what a
-//! release platform compiles.
-//!
-//! CI compiles and tests the loader for Linux and macOS only, so this reads the loader's own source
-//! and evaluates each item's `cfg` for each release platform: the staged-image inspection chain must
-//! be the one compiled there.
+//! Verifies via `syn` AST inspection that every release platform in `release/release-targets.json`
+//! compiles the staged-image inspection and dropped-in admission paths.
 
 use std::path::PathBuf;
 
@@ -21,7 +13,6 @@ use syn::punctuated::Punctuated;
 use syn::visit::Visit;
 use syn::{Attribute, Item, Meta, Token};
 
-/// A release platform's `cfg` facts, from the object format its binary must be.
 #[derive(Clone, Copy, Debug)]
 struct Platform {
     family: &'static str,
@@ -52,7 +43,6 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// Every distinct platform of a release target row.
 fn platforms() -> Vec<(String, Platform)> {
     let path = root().join("../../release/release-targets.json");
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
@@ -87,7 +77,6 @@ fn string_value(value: &syn::Expr) -> String {
     }
 }
 
-/// Whether `meta` holds in a production build (no `test`, no feature) for `platform`.
 fn holds(meta: &Meta, platform: Platform) -> bool {
     match meta {
         Meta::Path(p) if p.is_ident("unix") => platform.family == "unix",
@@ -131,7 +120,6 @@ fn parsed(file: &str) -> syn::File {
     syn::parse_file(&text).unwrap_or_else(|e| panic!("{path:?}: {e}"))
 }
 
-/// The top-level items of `file` named `name` compiled for `platform`.
 fn compiled_items<'a>(file: &'a syn::File, name: &str, platform: Platform) -> Vec<&'a Item> {
     file.items
         .iter()
@@ -148,7 +136,6 @@ fn compiled_items<'a>(file: &'a syn::File, name: &str, platform: Platform) -> Ve
         .collect()
 }
 
-/// Whether `item` names `callee` anywhere: a path, a method, a field type or a variant.
 fn names(item: &Item, callee: &str) -> bool {
     struct Find<'a>(&'a str, bool);
     impl<'ast> Visit<'ast> for Find<'_> {
@@ -161,7 +148,6 @@ fn names(item: &Item, callee: &str) -> bool {
     find.1
 }
 
-/// Exactly one item `file::name` is compiled for `platform`, and it names every one of `callees`.
 fn one(
     file: &str,
     source: &syn::File,
@@ -268,7 +254,6 @@ fn every_release_platform_compiles_the_staged_image_inspection() {
     );
 }
 
-/// The value `const name: bool = cfg!(..)` in `file` states for `platform` (the one such const compiled there).
 fn cfg_const(file: &syn::File, name: &str, platform: Platform) -> Option<bool> {
     let consts: Vec<&syn::ItemConst> = file
         .items
@@ -290,11 +275,6 @@ fn cfg_const(file: &syn::File, name: &str, platform: Platform) -> Option<bool> {
     }
 }
 
-/// DROPIN: every release platform admits a dropped-in image exactly as Linux does. The verified bytes are staged
-/// (a sealed memfd on Linux, else the pinned private temp file re-verified at its name before and after the load)
-/// and opened through the one admission path: the same verifier call, the same stamp, agreement and manifest
-/// steps, and the same refusals. The boot's `admit_dropped_images` and the admin API's describe-only inspection
-/// reach that path everywhere, and `LOADS_DROPPED_IN_PLUGINS` is true on every release platform.
 #[test]
 fn every_release_platform_admits_dropped_in_images() {
     let admit = parsed("admit.rs");

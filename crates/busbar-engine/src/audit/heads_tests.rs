@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The retained audit heads (`busbar.audit.heads.v1`), pinned to rc1's (persistence/journal/audit_heads.rs): the
-//! tip and sample rows, the whole-series rule, the hourly sampling, and the head a journaled line carries.
+//! Retained audit heads (`busbar.audit.heads.v1`) tip, hourly sampling, and journaled-line tests.
 
 use super::*;
 

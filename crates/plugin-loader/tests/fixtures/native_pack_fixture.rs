@@ -28,8 +28,6 @@ impl Open for Fixture {
         panic!("pack must never check plugin configuration")
     }
 
-    /// Pack describes the image (T107-S2: it signs the image's own Statement rendering), and so does
-    /// admission: the fixture answers the default describe, the secret kind's required methods only.
     fn describe(describe: &mut busbar_plugin_sdk::plugin::Describe<'_>) {
         let _ = describe;
     }

@@ -373,9 +373,9 @@ mod session {
         Ok(seen)
     }
 
-    /// Row 18 (interface move): every `ingest` and `timer` answer states TAKEN exactly once, at most
-    /// the input's length (a timer has none: 0); a missing, a second or a larger TAKEN is FAULT
-    /// BadRecords, and so is TAKEN in any other answer. It rides the answer: no other call is made.
+    /// `ingest` and `timer` answers must include exactly one `TAKEN` record bounded by
+    /// the input byte length (0 for `timer`). Missing, duplicate, out-of-range, or
+    /// unexpected `TAKEN` records fail with `GRAMMAR`.
     #[test]
     fn an_ingest_or_timer_answer_states_taken_once_within_its_input() {
         let five = answer(|w| taken(w, 5));
@@ -888,8 +888,7 @@ mod session {
         }
     }
 
-    /// L9 (round 13): UPGRADE + LEFTOVER is taken only as the whole answer to `emit(E_HEAD)` whose head is
-    /// H_STATUS(101); from `ingest`, after a 200 head, after a WRITE, or with anything after it, FAULT.
+    /// `UPGRADE` + `LEFTOVER` is accepted only as the sole answer to `emit(E_HEAD)` carrying `H_STATUS(101)`.
     #[test]
     fn upgrade_is_taken_only_as_the_answer_to_a_101_head() {
         let switching = head_with_status(101);

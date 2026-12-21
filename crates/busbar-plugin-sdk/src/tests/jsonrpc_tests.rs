@@ -217,13 +217,11 @@ fn a_response_naming_the_request_that_was_sent_is_read_and_its_payload_survives(
             json::json!({ "jsonrpc": "2.0", "id": "req-a", "result": null }),
             sent(json::json!("req-a")),
         ),
-        // `"result": null` is a LEGAL result. It is the MEMBER's presence that decides, and a reader
-        // that tested truthiness would report this as "neither result nor error".
+        // `"result": null` is valid; presence of the member decides, not truthiness.
         Reply::Result(json::Value::new())
     );
 }
 
-/// A string id and the number that stringifies to it are DIFFERENT ids, in this direction too — the
 #[test]
 fn correlation_never_coerces_across_types() {
     assert_eq!(

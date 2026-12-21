@@ -8,7 +8,6 @@ use crate::cell::{BreakerCell, BreakerState, FailureEffect, ProbeAdmit};
 use crate::cfg::{BreakerCfg, TripConfig, TripMode};
 use crate::{BreakerUnit, DestinationId};
 
-/// A fixed "now" for the tests that need one but are not ABOUT it — the kernel supplies this value
 const NOW: u64 = 1_700_000_000;
 
 /// The probe fold's one test that takes no token (it reads a crate-private cell census); the ones
@@ -441,8 +440,7 @@ fn applying_a_cap_only_lowers_a_finite_balance() {
     assert_eq!(unlimited.remaining(), None);
 }
 
-/// AUDIT-RING-AND-SPEND-BUDGET: a raised cap is a freshly installed cap. Units spent under an
-/// earlier cap are never refunded into it; it does not refill either.
+/// Raised caps start fresh; units spent under an earlier cap are not refunded into them.
 #[test]
 fn a_higher_cap_neither_refills_nor_takes_refunds_spent_under_an_earlier_cap() {
     let budget = LifetimeBudget::limited(4);
@@ -458,9 +456,7 @@ fn a_higher_cap_neither_refills_nor_takes_refunds_spent_under_an_earlier_cap() {
     assert_eq!(budget.remaining(), Some(1));
 }
 
-/// AUDIT-RING-AND-SPEND-BUDGET (1): two admitted requests racing for the last slot both count.
-/// One takes the slot, the other is debited past it; a refund of the first is absorbed by the
-/// second's debit, so the slot stays spent.
+/// Two requests racing for the last slot both debit; refunding one leaves the slot spent.
 #[test]
 fn two_admitted_requests_racing_for_the_last_slot_both_count() {
     for _ in 0..64 {
@@ -486,8 +482,7 @@ fn two_admitted_requests_racing_for_the_last_slot_both_count() {
     }
 }
 
-/// AUDIT-RING-AND-SPEND-BUDGET (2): a retired generation's refund does not credit a freshly
-/// installed cap, raised or lowered: the units it spent were spent under the cap it served.
+/// A retired generation's refund does not credit a freshly installed cap.
 #[test]
 fn a_retired_generation_refund_does_not_credit_a_freshly_installed_cap() {
     let lowered = LifetimeBudget::limited(10);
@@ -516,9 +511,7 @@ fn a_retired_generation_refund_does_not_credit_a_freshly_installed_cap() {
     assert!(!raised.debit_admitted());
 }
 
-/// AUDIT-RING-AND-SPEND-BUDGET (3): a refund within the same generation still credits its own
-/// budget, including after an apply that republishes the same cap and under a new cap for a unit
-/// spent after it was installed.
+/// Same-generation refunds still credit their budget after republishing the same cap.
 #[test]
 fn a_refund_within_the_same_generation_credits_its_own_budget() {
     let budget = LifetimeBudget::limited(2);
@@ -962,7 +955,7 @@ fn stalled_guard_does_not_release_a_newer_probe() {
     );
 }
 
-/// A cell carried across a rebuild keeps its state, cooldown, streak and error count — and a
+/// Snapshots preserve state, cooldown, streak, and error count; half-open restores as open.
 #[test]
 fn snapshot_restore_round_trips_and_normalizes_a_mid_probe_capture() {
     use crate::cell::CellSnapshot;
@@ -1155,8 +1148,7 @@ fn a_background_success_sample_preserves_a_probe_won_after_a_newer_cooldown() {
     assert_eq!(cell.ok_count(), 0);
 }
 
-/// K3 standing ruling (2950f235de): a failed recovery probe changes the active diagnostic to
-/// transient. The reopened suppression is the probe's failure, no longer the stated hard-down.
+/// A failed recovery probe replaces the active stated hard-down diagnostic with transient.
 #[test]
 fn a_failed_half_open_probe_changes_the_stated_hard_down_to_transient() {
     let unit = BreakerUnit::new().with_limits(1, 3600);
@@ -1321,12 +1313,7 @@ fn a_soft_cooldown_keeps_fast_verdicts_for_historical_and_current_times() {
     });
 }
 
-/// THE NOT-TRUSTED HOLD (PM decision on OWNER RULING 6, B13): a far end refused as not the destination
-/// configured puts its member on a self-closing hold under its own reason, with the breaker's own cooldown
-/// logic but never as a fault: the member is held out of the member set that met it (another member set
-/// meets it on its own dial, and is held in turn), its error count stays 0, and once the cooldown ends
-/// exactly one request re-dials it (the single-flight probe). A re-dial that SERVES on a member set no
-/// breaker policy grades lifts the hold.
+/// An untrusted handshake refusal places a self-closing hold without recording a fault.
 #[test]
 fn a_not_trusted_hold_holds_the_member_out_uncharged_and_closes_itself_on_a_verified_redial() {
     let unit = BreakerUnit::new();
@@ -1427,10 +1414,7 @@ fn a_fault_on_a_held_member_replaces_its_not_trusted_hold() {
     );
 }
 
-/// Designer 2A landing condition L1: the not-trusted hold keeps its OWN count, never the fault streak the
-/// Consecutive trip reads. N holds in a row (each re-dial refused again) leave the fault streak at 0, so
-/// they can never trip the breaker by another name; and a real fault after the hold is lifted starts the
-/// streak from 1, not N+1.
+/// Untrusted holds use their own escalation counter and leave the fault streak at zero.
 #[test]
 fn untrusted_holds_in_a_row_never_charge_the_fault_streak_the_trip_reads() {
     let cfg = BreakerCfg {

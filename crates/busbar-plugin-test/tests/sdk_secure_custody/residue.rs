@@ -1,17 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! S5 witnesses for every custody copy (RETRO-WRITE-ROW-RESIDUE). A libc `memcpy` stages the bytes it
-//! moves in caller-saved vector registers and leaves them there (aarch64 glibc: a 65..=128-byte copy
-//! leaves bytes 32..64 in q4/q5). The first unwind of a process makes libgcc_s resolve its lazily bound
-//! symbols, and `_dl_runtime_resolve` saves q0..q7 on a stack nothing wipes, so a secret copied into
-//! custody right before that unwind outlives every wipe. Only the first unwind of a process shows it (a
-//! warm-up panic or `LD_BIND_NOW` hides it), so each witness reruns this binary as a child that runs only
-//! that test, with lazy binding on, copies a canary into custody through the path under test, panics
-//! (the child's first unwind), drops every owner and scans the whole process for the canary.
-//!
-//! The residue is shown on aarch64 Linux (store-memory plugin S5, proof run 38554); elsewhere the
-//! witnesses build but are ignored.
+//! Witnesses that custody copy paths leave no secret residue in vector registers saved on first
+//! lazy-binding unwind (`_dl_runtime_resolve` on aarch64 glibc saves `q0..q7` onto an unwiped stack).
+//! Each test spawns an isolated child process so the panic triggers the child's first unwind.
 
 use super::{payload, SecureVec, Tail, WipeProof, CANARY_LEN, OFFSET, PAYLOAD_LEN};
 use busbar_contract::secure::SecureString;
@@ -73,8 +65,6 @@ fn consumed_front(proof: &WipeProof) -> SecureVec {
     bytes.consume(PAYLOAD_LEN);
     bytes
 }
-
-// ---- busbar-secure SecureVec ----
 
 /// `extend` (and `push`, `extend_from_slice`, `io::Write`) copies the appended bytes into custody.
 #[test]
@@ -212,10 +202,7 @@ fn secure_vec_from_slice_first_unwind_leaves_no_secret_on_the_stack() {
     );
 }
 
-// ---- busbar-contract SecureString ----
-
-/// A [`PAYLOAD_LEN`]-character text payload (a `WipeProof::text` canary at [`OFFSET`], `.` filler
-/// around it), built one character at a time so no `memcpy` ever holds the canary.
+/// Builds a `PAYLOAD_LEN`-byte text payload one character at a time so `memcpy` never holds the canary.
 fn text_payload(proof: &WipeProof) -> SecureString {
     let mut canary = SecureVec::zeroed(CANARY_LEN);
     proof.write_canary(&mut canary);
@@ -292,8 +279,6 @@ fn secure_string_clone_first_unwind_leaves_no_secret_on_the_stack() {
         },
     );
 }
-
-// ---- busbar-plugin-sdk host crypto outputs ----
 
 use busbar_plugin_sdk::ffi::host::Arena;
 use busbar_plugin_sdk::host::{
@@ -491,8 +476,6 @@ fn secret_bytes_copy_first_unwind_leaves_no_secret_on_the_stack() {
         },
     );
 }
-
-// ---- busbar-plugin-sdk record writers ----
 
 use busbar_plugin_sdk::records::{Fixed, Reply, Writer};
 use busbar_plugin_sdk::secret::tag::VALUE;

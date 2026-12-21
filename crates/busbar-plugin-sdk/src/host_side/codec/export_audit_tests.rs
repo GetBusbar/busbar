@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Row 21 (designer 2 14:00 (a)-(h), Q5 14:18): the audit batch and its answers round trip, and every answer
-//! grammar break is a `RecErr`.
+//! Audit batch and answer round-trip and grammar-rejection tests.
 
 use crate::kinds::export::export::{AuditBoundsRec, CUSTODY_ACCEPTED};
 use crate::records::{InstanceRec, Reply};
@@ -290,13 +289,12 @@ fn heads_from_an_image_without_the_stream_or_out_of_rule_are_refused() {
     assert!(audit_heads(Records::new(w.as_bytes()), true).is_err());
 }
 
-/// The 128-bit stable node identity numbered `n`, as the wire carries it (W2).
+/// 128-bit stable node identity on the wire.
 fn node(n: u64) -> [u8; 16] {
     u128::from(n).to_be_bytes()
 }
 
-/// Row 21 W6 (designer 2A 15:27): a batch and an answer Debug-print counts and positions only, never a line
-/// body (subjects, key ids) or a tail.
+/// `Debug` output for audit batches and answers logs counts and positions only, never line bodies or tails.
 #[test]
 fn an_audit_batch_and_its_answers_debug_print_counts_and_positions_only() {
     let lines = lines();

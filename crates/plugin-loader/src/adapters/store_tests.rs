@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! W1-L3: the store lane (C-STORE-LANE's lane arms at unit level), the one-poll rule, the inline/lane choice by
-//! `F_BLOCKING_FILE`, the pre-send checks (round 30 `control::admit` choke point), the `Failure` mapping, the
-//! clock-authority check (C-STORE-INFO) and the durability rule (round 12).
+//! Tests for `StoreLane`, single-poll enforcement, admission checks, failure mapping, and durability/fact rules.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -282,9 +280,6 @@ fn info_durability_must_agree_with_the_ephemeral_fact() {
     }
 }
 
-/// Ruling 3 (M17): a store whose describe facts lack `FB_ATOMIC_COMMIT` is refused by that declared fact, a
-/// configuration error naming the instance, the module and BUSBAR-3180, whatever else it declares; the same
-/// function refuses it at `check` (`--validate`) and at open, before any call.
 #[test]
 fn a_store_without_the_atomic_commit_fact_is_refused_at_check_and_open() {
     for facts in [
@@ -308,7 +303,6 @@ fn a_store_without_the_atomic_commit_fact_is_refused_at_check_and_open() {
     }
 }
 
-/// Ruling 3 (M17): with `FB_ATOMIC_COMMIT` declared the store opens, beside any other fact.
 #[test]
 fn a_store_declaring_the_atomic_commit_fact_opens() {
     for facts in [
@@ -324,7 +318,6 @@ fn a_store_declaring_the_atomic_commit_fact_opens() {
     }
 }
 
-/// `request` writes the op's records into a pooled buffer (it was a `todo!()` panic on the first store call).
 #[test]
 fn request_clock_writes_one_clock_record() {
     let d = DatasetId([7; 16]);
@@ -339,11 +332,6 @@ fn request_clock_writes_one_clock_record() {
     assert!(bytes.windows(16).any(|w| w == d.0));
 }
 
-/// The `clock` argument is the dataset itself, 16 bytes (ABI-MIN3-INTERFACE §8.8: "Authoritative UTC for `dataset`
-/// (16 bytes). Answer: CLOCK."; the SDK's `Store::clock` doc says the same). CLOCK is the answer's record, never the
-/// request's: every MIN-3 store reads the argument as exactly 16 bytes (each shipped store plugin, memory included)
-/// and refuses anything else ("a dataset is 16 bytes"), so a record-wrapped
-/// argument refuses the default binary's boot persistence over the linked store-memory image.
 #[test]
 fn request_clock_is_exactly_the_sixteen_dataset_bytes() {
     let d = DatasetId([7; 16]);

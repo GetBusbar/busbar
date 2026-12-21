@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The released lines (RELEASE-ENGINE): `pins/<contract>.pin` against `crates/busbar-plugin-sdk/abi.frozen`, the compiled-in table
-//! against the file, and what an engine built for release admits and refuses with them.
+//! Tests for compiled-in released pin files against `abi.frozen` and release-engine admission.
 
 use std::path::PathBuf;
 
@@ -22,7 +21,6 @@ const KINDS: [KindCode; 7] = [
     KindCode::Transport,
 ];
 
-/// Every contract as this engine admits it: (its pin file's word, its `crates/busbar-plugin-sdk/abi.frozen` word, the contract).
 fn contracts() -> Vec<(&'static str, &'static str, Contract)> {
     let mut all = vec![("core", "generic", core())];
     for k in KINDS {
@@ -31,7 +29,6 @@ fn contracts() -> Vec<(&'static str, &'static str, Contract)> {
     all
 }
 
-/// A file of the repository, by its path from the root.
 fn read(path: &str) -> String {
     let full = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -41,8 +38,6 @@ fn read(path: &str) -> String {
     })
 }
 
-/// A pin file's lines, read here independently of the build's parser: `<first>.<second> 0x<16 hex>` each. An
-/// empty file has none (no released line yet, designer 2B-console 22:03 P1).
 fn lines_of(path: &str, text: &str) -> Vec<Line> {
     assert!(
         text.is_empty() || text.ends_with('\n'),
@@ -75,7 +70,6 @@ fn lines_of(path: &str, text: &str) -> Vec<Line> {
         .collect()
 }
 
-/// `crates/busbar-plugin-sdk/abi.frozen`'s line for `word`: its first number and fingerprint.
 fn frozen(text: &str, word: &str) -> (u32, u64) {
     let found: Vec<(u32, u64)> = text
         .lines()
@@ -97,11 +91,6 @@ fn frozen(text: &str, word: &str) -> (u32, u64) {
     found[0]
 }
 
-/// How a pin file's lines stand against `frozen`: the version the source speaks with the fingerprint
-/// `crates/busbar-plugin-sdk/abi.frozen` states for that contract. `bound` is an rc or final build.
-/// A line at the frozen version with another fingerprint is always refused; on an rc or final the
-/// last line IS the frozen value (never an empty file); off a tag an empty file passes, otherwise the frozen
-/// value is the last line or a strictly higher version.
 fn frozen_against_pins(bound: bool, lines: &[Line], frozen: Line) -> Result<(), String> {
     if let Some(line) = lines
         .iter()
@@ -139,9 +128,6 @@ fn frozen_against_pins(bound: bool, lines: &[Line], frozen: Line) -> Result<(), 
     ))
 }
 
-/// Frozen vs the last pin. Off a tag: the frozen value equals the last pin
-/// or is a strictly higher version; an empty pin file passes. On an rc or final: equal, never empty. The same
-/// version with another fingerprint is always refused.
 #[test]
 fn a_pin_file_stands_against_the_frozen_value_as_ruled() {
     const fn l(first: u32, second: u32, wire: u64) -> Line {
@@ -241,10 +227,6 @@ fn a_pin_file_stands_against_the_frozen_value_as_ruled() {
     }
 }
 
-/// Designer 2A-move (15:55), designer 2B-console 22:03 (RULED): every `pins/<contract>.pin` stands against the
-/// value `crates/busbar-plugin-sdk/abi.frozen` states for that contract at the version the source speaks as ruled
-/// ([`frozen_against_pins`]; an rc or final build per `RELEASE_KIND`); the lines ascend; `pins/` holds exactly
-/// the eight contracts.
 #[test]
 fn every_pin_file_stands_against_the_frozen_value() {
     let frozen_text = read("crates/busbar-plugin-sdk/abi.frozen");
@@ -252,7 +234,6 @@ fn every_pin_file_stands_against_the_frozen_value() {
     for (word, frozen_word, contract) in contracts() {
         let path = format!("pins/{word}.pin");
         let lines = lines_of(&path, &read(&path));
-        // 0x0 is the move pin commit's placeholder, never a released fingerprint.
         for line in &lines {
             assert_ne!(
                 line.wire, 0,
@@ -265,10 +246,7 @@ fn every_pin_file_stands_against_the_frozen_value() {
             first, contract.speaks.first,
             "crates/busbar-plugin-sdk/abi.frozen `{frozen_word}` is the first number the source speaks"
         );
-        // The core's `generic` line is its frozen BASE (the released `<first>.0` fingerprint); the fingerprint of
-        // the second number the source speaks is on its `generic.minor <second> 0x<fp>` revision line (PM ABI
-        // ruling, core 2.1): abi.frozen's once that line is frozen, abi.pin's until then (core 2.2: abi.frozen
-        // stays byte-identical and abi.pin gains the line). An rc or final build releases only a frozen line.
+        // Core minor revisions use `generic.minor <second>` (from `abi.frozen` when frozen, else `abi.pin` off-tag).
         let wire = if frozen_word == "generic" {
             let spoken = |text: &str| {
                 text.lines().find_map(|line| {
@@ -346,7 +324,6 @@ fn every_pin_file_stands_against_the_frozen_value() {
     );
 }
 
-/// The released table admission reads is the pin file, compiled in (one form, read once, at build).
 #[test]
 fn the_loader_table_is_the_pin_file() {
     for (word, _, contract) in contracts() {
@@ -359,11 +336,6 @@ fn the_loader_table_is_the_pin_file() {
     }
 }
 
-/// A dev engine admits an image built from this same source, for every kind: the stamp names the version each
-/// contract speaks at the fingerprint this source computes. `agree` reads a released line of that version
-/// before the dev arm, so a fingerprint move that keeps the version while `pins/<kind>.pin` still releases
-/// that version at the old fingerprint refuses every image built after the move (and admits the ones built
-/// before it). The move's pin commit therefore carries the kind's released line too, or moves the first number.
 #[test]
 fn a_dev_engine_admits_an_image_built_from_its_own_source() {
     let core = core();
@@ -394,7 +366,6 @@ fn a_dev_engine_admits_an_image_built_from_its_own_source() {
     }
 }
 
-/// The predicate a release-engine build holds of its own contracts: its version AND its fingerprint.
 #[test]
 fn a_contract_speaks_a_released_line_only_with_its_version_and_fingerprint() {
     const V30: Version = Version {
@@ -431,10 +402,6 @@ fn a_contract_speaks_a_released_line_only_with_its_version_and_fingerprint() {
     }));
 }
 
-/// Designer 2B-console 15:51 (4b): a release-engine build's own contracts are each one of its released lines;
-/// otherwise it would refuse its own plugins. (The same is asserted at compile time in a release-engine build.)
-/// Bound like that assertion, on an rc or final build only (`RELEASE_KIND`, designer 2B-console 19:41 B1,
-/// 22:03 P2): dev tests every feature.
 #[cfg(feature = "release-engine")]
 #[test]
 fn a_release_engine_speaks_a_released_line_of_every_contract() {
@@ -452,9 +419,6 @@ fn a_release_engine_speaks_a_released_line_of_every_contract() {
     }
 }
 
-/// `contract` with its compiled-in released lines or, while its pin file is empty (no released line until the
-/// pins commit, designer 2B-console 22:03 P1), as the pins commit makes it: one released line, the version it
-/// speaks at its fingerprint.
 fn with_a_released_line(contract: Contract) -> Contract {
     if !contract.released.is_empty() {
         return contract;
@@ -469,13 +433,6 @@ fn with_a_released_line(contract: Contract) -> Contract {
     }
 }
 
-/// The dev-stamped refusal fixture (designer 2A-move 15:55 point 4: it must differ from the released line, else
-/// it is admitted). It DIFFERS IN VERSION: the next unreleased second number after the last released core line,
-/// at the SAME fingerprint (what a dev build at the label stamps once the label moves past the release). A dev
-/// engine at that label admits it; an engine built for release refuses it with the release sentence. The
-/// fingerprint variant (released version, altered fingerprint) is refused too, by fingerprint. Every released
-/// line of every contract is admitted by a release engine. While pins/ is empty (designer 2B-console 22:03 P1)
-/// each contract is judged as the pins commit will make it ([`with_a_released_line`]).
 #[test]
 fn a_release_engine_admits_the_released_lines_and_refuses_a_dev_stamp() {
     let core = with_a_released_line(core());
@@ -519,7 +476,6 @@ fn a_release_engine_admits_the_released_lines_and_refuses_a_dev_stamp() {
     let at_label = Contract {
         speaks: next,
         wire: core_last.wire,
-        // A contract at the label, on its own: it stamps no earlier unreleased line.
         stamped: &[],
         ..core
     };
@@ -557,12 +513,6 @@ fn a_release_engine_admits_the_released_lines_and_refuses_a_dev_stamp() {
     );
 }
 
-/// Designer 2B-console 19:41 B1, 22:03 P2: the own-contract assertion of a `release-engine` build binds an rc or
-/// final build only. Dev compiles and tests every feature (`release-engine` included), and at the next interface
-/// change dev speaks a version no release has yet: binding it there would fail dev at compile, curable only by a
-/// released line for an unreleased version. The kind is busbar-release admit's one decision, `RELEASE_KIND`
-/// (admit.env: `qa`, `main`, `nightly`, `rc` or `final`; unset outside a release pipeline). The table, as
-/// the build sees the variable:
 #[test]
 fn the_own_contract_assertion_binds_rc_and_final_builds_only() {
     let table: [(Option<&str>, bool); 14] = [
@@ -573,7 +523,6 @@ fn the_own_contract_assertion_binds_rc_and_final_builds_only() {
         (Some("qa"), false),
         (Some("main"), false),
         (Some("nightly"), false),
-        // PIPELINE_KIND's word is no RELEASE_KIND: it binds nothing.
         (Some("tag"), false),
         (Some("RC"), false),
         (Some("Final"), false),
@@ -587,8 +536,6 @@ fn the_own_contract_assertion_binds_rc_and_final_builds_only() {
     }
 }
 
-/// A pin line with the 0x0 placeholder fails the build (the loader's one parse);
-/// a real fingerprint parses.
 #[test]
 fn a_zero_fingerprint_is_not_a_pin_line() {
     let parsed: [Line; 1] = super::parse("2.0 0x00000000000000a1\n");
@@ -606,8 +553,6 @@ fn a_zero_fingerprint_is_not_a_pin_line() {
     assert!(zero.is_err(), "a 0x0 pin line is refused");
 }
 
-/// A scratch repository holding a copy of `scripts/release/released-pins.sh`, a `versions.rs` speaking 2.0 of
-/// every contract and a `crates/busbar-plugin-sdk/abi.frozen` stating `wire` for every contract.
 #[cfg(unix)]
 fn script_tree(tag: &str, wire: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -651,7 +596,6 @@ fn script_tree(tag: &str, wire: &str) -> PathBuf {
     dir
 }
 
-/// `bash scripts/release/released-pins.sh [args]` in `dir`: whether it succeeded, and its stderr.
 #[cfg(unix)]
 fn run_script(dir: &std::path::Path, args: &[&str]) -> (bool, String) {
     let out = std::process::Command::new("bash")
@@ -665,8 +609,6 @@ fn run_script(dir: &std::path::Path, args: &[&str]) -> (bool, String) {
     )
 }
 
-/// The one writer refuses the 0x0 placeholder (in crates/busbar-plugin-sdk/abi.frozen, and in a pin
-/// file under --check) and writes nothing; a real fingerprint is written.
 #[cfg(unix)]
 #[test]
 fn the_script_refuses_a_zero_fingerprint() {
@@ -699,9 +641,6 @@ fn the_script_refuses_a_zero_fingerprint() {
     let _ = std::fs::remove_dir_all(&real);
 }
 
-/// PM ABI ruling (core 2.1): a core second number above 0 is released at the fingerprint of its `generic.minor`
-/// revision line, never at the frozen BASE `generic` line, and is appended after the released 2.0 line; with no
-/// such revision line the script refuses.
 #[cfg(unix)]
 #[test]
 fn the_script_releases_a_core_minor_at_its_revision_line() {

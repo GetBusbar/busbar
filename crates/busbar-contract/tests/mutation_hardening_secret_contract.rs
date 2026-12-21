@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! MUTATION-HARDENING: the `busbar_contract::secret` module — `SecretModuleError`/`SecretErrorKind`.
+//! Mutation-hardening tests for `busbar_contract::secret`.
 
 use busbar_contract::secret::{SecretErrorKind, SecretModuleError};
 

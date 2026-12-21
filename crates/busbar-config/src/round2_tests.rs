@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Round 2 hardening: config that used to settle with a silently dropped or wrongly widened meaning is refused
-//! (or read as written) at load.
+//! Tests verifying malformed or ambiguous config is rejected rather than silently dropped or widened.
 
 use busbar_plugin_sdk::yaml::Value;
 

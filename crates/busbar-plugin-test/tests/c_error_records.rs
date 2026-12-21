@@ -5,9 +5,6 @@
 //! ERROR only when the number is not 0, and the longest such answer fits the first 4 KiB buffer. The record-order
 //! arm is W1-A1's (merged); the other arms are the shim's, the C helpers', the answer parse's, the log sink's and
 //! the render's. PLUGIN-ERROR-CODES §8 T1-T16 are owned per IF §50's owners paragraph.
-//!
-//! WBS rule 10: each ignored arm waits for the task that lands the last piece it needs; that task writes the
-//! arm's body and un-ignores it in its own MR (red first, then green). Arms of tasks merged before W1-T1 run now.
 
 use busbar_plugin_sdk::fail::{fact, failed, Fail, FAIL_TEXT_WIRE_MAX};
 use busbar_plugin_sdk::host::level;

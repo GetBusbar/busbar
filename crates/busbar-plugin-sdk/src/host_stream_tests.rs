@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! rc.2 HOSTDIGEST, the plugin's half of a digest stream (`HostExt::hash_stream`, `HashStream`) over a test
-//! `crypto` entry that records each request and lends a canned answer from a busbar-ffi `Arena` (as
-//! `host_vt` does); `seen` overwrites the arena before a value is read, so a value that still reads right
-//! was copied out before return. The host's half is `host_side::digest_streams`'s tests.
+//! Plugin-side incremental digest stream tests (`HostExt::hash_stream`, `HashStream`) over a stub `crypto` vtable.
 
 use core::cell::RefCell;
 

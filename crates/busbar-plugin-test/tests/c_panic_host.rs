@@ -6,9 +6,6 @@
 //! (busbar-plugin-sdk's dev-only `conformance` feature) and run here through `entry::guard`, with a SIGABRT
 //! control for the uncontained case; the audit row and metric are the registry
 //! watchdog's (W1-L2); the round-24 arm goes through the ports and `RefusalMap` (W1-K8D).
-//!
-//! WBS rule 10: each ignored arm waits for the task that lands the last piece it needs; that task writes the
-//! arm's body and un-ignores it in its own MR (red first, then green). Arms of tasks merged before W1-T1 run now.
 
 use std::sync::atomic::Ordering::Relaxed;
 

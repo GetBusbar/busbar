@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The audit chain's journal bodies, pinned to rc1's (busbar-kernel-audit journal.rs, stamp.rs, notary_key.rs):
-//! fields framed big-endian (text and bytes behind a u32 length, numbers in 8 bytes), and a unit's line read back
-//! from its body to the same fingerprint and published text.
+//! Audit chain journal body encoding, page stamp, and published-line round-trip tests.
 
 use super::*;
 use crate::audit::Unit;
@@ -477,7 +475,7 @@ fn a_line_the_full_journal_refuses_never_resends_the_previous_position() {
 
 #[test]
 fn prune_live_use_evicts_expired_windows_and_audit_keys_page_includes_next_cursor() {
-    // M8: expired minute/day windows are pruned while active windows and lifetime 0 survive.
+    // Expired minute/day windows are pruned while active windows and lifetime 0 survive.
     let mut live_use = super::super::UseIndex::new();
     let u = super::super::money::Use {
         bucket: "g@minute".into(),
@@ -531,7 +529,7 @@ fn prune_live_use_evicts_expired_windows_and_audit_keys_page_includes_next_curso
         "lifetime window 0 must stay"
     );
 
-    // M7: audit_keys_page returns next_cursor field and honors after filter.
+    // `audit_keys_page` returns `next_cursor` and honors the `after` filter.
     let node = Node::default();
     crate::journal::fixture::run(bind(&node, 1_000, None)).expect("bind");
     let page = node.ledger().audit_keys_page(200, None);

@@ -1,38 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The backend contract is pinned to `busbar_crypto_backend::API` (DES crypto-seam r3 §4, I-3-353).
-//!
-//! The contract is src/contract.rs. Its hash is FNV-1a 64 (busbar-plugin-sdk's `fp_parts`, restated
-//! below) over, in order:
-//! - every top-level item of a hashed kind: `use`, `type`, `const` (named or `_`) and `const fn`, each
-//!   with its `#[cfg(..)]` attributes kept, every other attribute (docs included) dropped, printed by
-//!   `quote` and stripped of whitespace. A plain `fn` (a start-up check such as `known_answers`) is
-//!   not contract. Any other kind fails the test until it is classified here, so nothing enters or
-//!   leaves the scope silently. Comments and docs never move the hash; an assert message does, on
-//!   purpose (it is what a failing backend's author reads);
-//! - the `rustls` and `rustls-pki-types` requirement lines of busbar-crypto's
-//!   `[dependencies]`, because the tls block pins their types and their meaning moves with the version.
-//!
-//! `ci/crypto-api.pin` is append-only, one line per released contract, `backend <API> 0x<hash>`:
-//! - (a) its last line is this tree's `backend {API} 0x{hash}`;
-//! - (b) its first line is API 3 and each later line raises the API by exactly one (an exact revert,
-//!   API n+1 with line n-1's hash, is allowed);
-//! - (c) the CHANGELOG section under the first `## [` heading names `busbar-crypto-backend API {API}`;
-//! - (d) the pin file on origin's `dev` tip is a line-prefix of this one (an absent file is the empty
-//!   prefix), so a released line is never edited in place.
-//!
-//! The DTLS growth beside the contract (src/contract_dtls.rs, the facade's `dtls` feature) is hashed
-//! the same way, over that file and the `dimpl` requirement line, and pinned in the same file on its
-//! own lines, `dtls <DTLS_API> 0x<hash>`: the last `dtls` line is this tree's, the first is
-//! DTLS_API 1 and each later one raises it by one, and the current release section names
-//! `busbar-crypto-backend DTLS_API <DTLS_API>`. The `backend` checks above read only `backend` lines.
-//!
-//! Every `pub use` through the backend in busbar-crypto/src must be named in contract.rs, so no backend
-//! item reaches the facade's surface outside the hashed contract.
-//!
-//! Threat model: this stops accidental contract drift in a reviewed MR. A deliberate bypass (editing
-//! this test, rewriting `dev`, deleting the pin on `dev`) is a visible change to a CODEOWNERS path.
+//! Pins `src/contract.rs` and `src/contract_dtls.rs` (plus `rustls`/`rustls-pki-types`/`dimpl`
+//! dependency lines) to append-only FNV-1a 64 hashes in `ci/crypto-api.pin` and `CHANGELOG.md`.
+//! Comments and doc attributes are excluded from the hash; assert messages are included.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

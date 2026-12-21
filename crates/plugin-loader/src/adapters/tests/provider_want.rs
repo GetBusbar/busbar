@@ -1,14 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! S-LLM-PROVIDER-MISMATCH (PT1 item 35; 2A-sec RULING 25 Nov 03:05): a plane states the configured provider a
-//! request names (the ad-hoc route's `/{provider}/{model}/...` word) as a MEMBER-SELECTION CONSTRAINT, the want
-//! W_PROVIDER (0x10A, FACT_TEXT), an ADDED item of plane revision 3 (designs/ABI-CHANGE-FLOW.md 2 A-D, as
-//! UP_ORIGIN_PATH at revision 2). It stands after a FORWARD, once, as text; never beside an accept, never as a
-//! number. An image whose revision is below 3 (its `Admitted::additions`, on the declaration it is judged
-//! under) cannot state it: one that does is a plane fault, as an ADDED tag it does not know is.
-//!
-//! The want is named by its number here: these tests state the rule before the item exists.
+//! Tests for plane revision-3 `W_PROVIDER` want validation and revision gating.
 
 use crate::adapters::plane::{decode_answer, Call};
 use busbar_plugin_sdk::fail::FaultReason;
@@ -20,11 +13,8 @@ use busbar_ports::codec::fallback_usage::Declaration;
 use busbar_ports::plane::PlaneOut;
 use busbar_ports::FactRef;
 
-/// W_PROVIDER, by number.
 const W_PROVIDER: u32 = 0x10A;
 
-/// The wants a `call` answer decodes to (`<key> <text>`), judged as the answer of an image built at plane
-/// revision `revision`, or the fault that refused it.
 fn wants(
     call: Call,
     revision: u32,
@@ -64,7 +54,6 @@ fn forward(reply: &mut Reply) {
         .unwrap();
 }
 
-/// A FORWARD naming the model `m` (W_MEMBER) and the provider `mock` (W_PROVIDER).
 fn forward_on_mock(reply: &mut Reply) {
     forward(reply);
     reply.put_fact_text(p::W_MEMBER, "m").unwrap();
@@ -85,7 +74,6 @@ fn a_plane_built_before_revision_3_cannot_state_the_provider_want() {
         );
         let answer = wants(Call::Piece(p::FROM_CORE), revision, forward_on_mock);
         assert!(refused(&answer), "a deferred FORWARD: {answer:?}");
-        // Its FORWARD without the want is read as always.
         assert_eq!(
             wants(Call::Request, revision, |r| {
                 forward(r);
@@ -101,7 +89,6 @@ fn a_plane_built_before_revision_3_cannot_state_the_provider_want() {
             "an image at revision 3 states it after its FORWARD"
         );
     }
-    // An entry admitted with no additions at all (a unit test's) knows no ADDED item either.
     assert!(refused(&judged(
         Call::Request,
         Additions::NONE,
@@ -111,7 +98,6 @@ fn a_plane_built_before_revision_3_cannot_state_the_provider_want() {
 
 #[test]
 fn the_provider_want_stands_once_as_text_after_a_forward() {
-    // Twice, the same word or another: the constraint is one word, never the first or the last.
     for second in ["mock", "other"] {
         let answer = wants(Call::Request, 3, |r| {
             forward_on_mock(r);
@@ -119,13 +105,11 @@ fn the_provider_want_stands_once_as_text_after_a_forward() {
         });
         assert!(refused(&answer), "{second}: {answer:?}");
     }
-    // A number is no provider's name.
     let answer = wants(Call::Request, 3, |r| {
         forward(r);
         r.put_fact(W_PROVIDER, 1).unwrap();
     });
     assert!(refused(&answer), "{answer:?}");
-    // No FORWARD before it: a want with no walk to constrain.
     let answer = wants(Call::Request, 3, |r| {
         r.put_fact_text(W_PROVIDER, "mock").unwrap();
     });

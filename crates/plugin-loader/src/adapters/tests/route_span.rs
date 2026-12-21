@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! D_ROUTE_SPAN (DESIGN-REFINE section 14): the entry-span name a plane states for one route, data the
-//! kernel builds one callsite per name from at bind. The loader keeps it as written and refuses a second
-//! name on one route, a name of core's own spans, a name off the grammar and a route never declared.
+//! Tests for plane `D_ROUTE_SPAN` describe validation, reserved-name refusal, and length bounds.
 
 use crate::adapters::plane::{decode_describe, DescribeInvalid, PlaneDescribe};
 use busbar_plugin_sdk::plane::{self as p, tag as t};
@@ -12,8 +10,6 @@ use busbar_plugin_sdk::records::{Records, Reply, Writer};
 const POST: u32 = 1 << 2;
 const BAD: DescribeInvalid = DescribeInvalid("describe.route_span");
 
-/// One declared data route (id `route`, caller class HOLDER) with its admission (scope walk, money
-/// unit, shared callers).
 fn route(r: &mut Reply, route: u32, pattern: &[u8]) {
     let rec = p::RouteRec {
         route,
@@ -54,7 +50,6 @@ fn describe(r: &Reply) -> Result<PlaneDescribe, DescribeInvalid> {
     decode_describe(Records::new(r.as_bytes()), p::ALL, 0)
 }
 
-/// Two routes, one span each, the second at the 32-byte limit.
 #[test]
 fn a_stated_route_span_is_kept_per_route() {
     let longest = format!("a{}", "b_9".repeat(10)) + "z";
@@ -85,7 +80,6 @@ fn two_spans_on_one_route_are_refused() {
     span(&mut r, 1, 0, "named");
     span(&mut r, 1, 0, "adhoc");
     assert_eq!(describe(&r).unwrap_err(), BAD);
-    // The same name twice on one route is still two spans.
     let mut r = Reply::new();
     route(&mut r, 1, b"/v1/x");
     span(&mut r, 1, 0, "named");
@@ -93,7 +87,6 @@ fn two_spans_on_one_route_are_refused() {
     assert_eq!(describe(&r).unwrap_err(), BAD);
 }
 
-/// `forward` and `forward_once` are core's own spans: a plane may not state either as an entry span.
 #[test]
 fn a_reserved_route_span_name_is_refused() {
     for reserved in ["forward", "forward_once"] {

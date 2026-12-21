@@ -1,19 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! WORK-TALLY: the two work counters the CI work-budget gate reads (`perf/work-budget.toml`) are counted at the
-//! loader's own boundaries (`busbar_contract::work_count`): `Work::Crossing` where the loader calls into a plugin
-//! (the one crossing place of `call`, which every kind adapter goes through) and `Work::StoreRoundTrip` where the
-//! loader submits one request to the store plugin (the store adapter's one submit).
+//! Tests for process-wide crossing, store round-trip, and plane answer-walk work counters.
 //!
-//! The image is a real linked store image, admitted and opened through the registry exactly as production opens a
-//! store (`test_host::NativeStores`: describe, the DRY_RUN check, open, `info`), and called through the
-//! `PersistenceBackend` the kernel holds.
-//!
-//! The counters are process-wide and other tests of this binary cross concurrently. Every case therefore runs in
-//! its own process (`own_process`: a fresh child of this test binary that runs only that test), where nothing
-//! else crosses, and measures ONE run, asserted EXACTLY (a count that doubled is as red as a count that
-//! vanished). No lock serialises the cases and no best-of-N hides another test's work.
+//! Each test spawns an isolated child process because work counters are process-wide.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -38,20 +28,14 @@ use busbar_ports::store::StoreHandle;
 use crate::instance::{InstanceSpec, OpenPurpose, StoreSeal};
 use crate::test_host::NativeStores;
 
-/// The stub's dataset, atomic domain and clock authority (its `info` states them; every answer names them).
 const DATASET: [u8; 16] = [0x31; 16];
 const DOMAIN: [u8; 16] = [0x32; 16];
 const AUTHORITY: [u8; 16] = [0x33; 16];
 const OBSERVED_AT: u64 = 1_700_000_000;
-/// The stub's verified identity (its stamp name).
 const IDENTITY: &str = "work-tally-store";
 
-/// Needs the stub's `read` made and was resumed from (one per address it was asked for).
 static RESUMED: AtomicUsize = AtomicUsize::new(0);
 
-/// The store image: every method answers OK with the records the store adapter decodes; `read` first makes one
-/// NEED per address it is asked for (denied by the test host's Needs), so its chain parks and is resumed that
-/// many times before its terminal answer.
 mod image {
     use super::{AUTHORITY, DATASET, DOMAIN, OBSERVED_AT, RESUMED};
     use std::sync::atomic::Ordering;
@@ -76,7 +60,6 @@ mod image {
         }
         fn describe(d: &mut Describe<'_>) {
             d.schema(r#"{"type":"object"}"#);
-            // Inline (no F_BLOCKING_FILE), so a chain may NEED; ephemeral, so `info` answers DUR_EPHEMERAL.
             d.facts(wire::FB_EPHEMERAL | wire::FB_ATOMIC_COMMIT);
         }
     }
@@ -89,7 +72,6 @@ mod image {
                     .count()
             });
             for _ in 0..addresses {
-                // Denied by the host; the answer does not matter, the park and the resume do.
                 let _ = secret(SecretHandle(1)).await;
                 RESUMED.fetch_add(1, Ordering::Relaxed);
             }
@@ -157,12 +139,8 @@ mod image {
     busbar_plugin_sdk::plugin!(Store, TallyStore, name: "work-tally-store");
 }
 
-/// Names the one test a child process of this binary runs (the child runs the case itself).
 const OWN_PROCESS: &str = "BUSBAR_WORK_TALLY_OWN_PROCESS";
 
-/// Runs `case` in a fresh process of this test binary that runs only the test `name` of this module: the work
-/// counters are the process's, so no other test may cross while it measures. The parent passes only when that
-/// child ran exactly this one test and it passed.
 fn own_process(name: &str, case: impl FnOnce()) {
     let path = module_path!().split_once("::").map_or("", |(_, rest)| rest);
     let full = format!("{path}::{name}");
@@ -186,14 +164,12 @@ fn own_process(name: &str, case: impl FnOnce()) {
     );
 }
 
-/// The two counts the work-budget gate reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Work {
     crossings: u64,
     store_round_trips: u64,
 }
 
-/// The work of one run of `run`, counter by counter.
 fn measure(run: impl FnOnce()) -> Work {
     let before = Tally::now();
     run();
@@ -235,9 +211,6 @@ fn spec(name: &str) -> InstanceSpec<'_> {
     }
 }
 
-/// The stub's binder: its config holds no secret, trust, dest or reference position (one that holds a value is
-/// refused), and its CHECK states no network endpoint, so the only network authority it freezes is the empty
-/// set; any endpoint is refused (fail closed).
 struct TallyBinder;
 
 impl ConfigBinder for TallyBinder {
@@ -316,14 +289,13 @@ impl ConfigBinder for TallyBinder {
     }
 }
 
-/// One registry over the linked stub image.
 fn stores() -> NativeStores {
     let admitted =
         crate::test_host::admit_linked(&image::PLUGIN).expect("the linked store image admits");
     NativeStores::new(admitted, Arc::new(TallyBinder)).expect("one registry over the store image")
 }
 
-/// An opened stub instance. `handle` is declared first so it drops before the registry that opened it.
+// `handle` must drop before `_stores`.
 struct Opened {
     handle: StoreHandle,
     _stores: NativeStores,
@@ -401,9 +373,6 @@ fn key() -> CommitKey {
     CommitKey::slotted(4, 9, &SlotSeal::acquire_for_tests()).expect("slot 4, seq 9")
 }
 
-/// Opening a store crosses three times and submits no store request: the DRY_RUN check (the `open` entry with
-/// `OPEN_DRY_RUN`), the `open` itself (each through the header's `open` entry), and the one sync `info` call the
-/// store adapter makes (a plain call of the table).
 #[test]
 fn work_tally_an_open_counts_its_check_its_open_and_its_info() {
     own_process(
@@ -432,7 +401,6 @@ fn work_tally_an_open_counts_its_check_its_open_and_its_info() {
     );
 }
 
-/// N calls into the image through the loader's call path raise the crossings by exactly N.
 #[test]
 fn work_tally_n_calls_into_a_plugin_are_n_crossings() {
     own_process("work_tally_n_calls_into_a_plugin_are_n_crossings", || {
@@ -459,7 +427,6 @@ fn work_tally_n_calls_into_a_plugin_are_n_crossings() {
     });
 }
 
-/// One read, one scan, one commit and one clock request are each exactly one store round trip and one crossing.
 #[test]
 fn work_tally_each_store_request_is_one_round_trip() {
     own_process("work_tally_each_store_request_is_one_round_trip", || {
@@ -504,8 +471,6 @@ fn work_tally_each_store_request_is_one_round_trip() {
     });
 }
 
-/// A store request refused before it is submitted (another dataset, a continued scan that states no generation,
-/// a commit the `control::admit` choke point refuses) never reaches the store: no round trip, no crossing.
 #[test]
 fn work_tally_a_store_request_refused_before_submit_is_not_a_round_trip() {
     own_process(
@@ -546,10 +511,6 @@ fn work_tally_a_store_request_refused_before_submit_is_not_a_round_trip() {
     );
 }
 
-/// What the code does with a resume: the loader counts the one call into the table entry (the chain's start);
-/// each resume re-enters the image through its header's resume entry, driven by the host half's step loop, and
-/// is not another crossing. A read whose chain parks on four NEEDs and is resumed four times is one crossing and
-/// one store round trip, exactly as a read that never parks.
 #[test]
 fn work_tally_a_call_counts_once_however_often_it_is_resumed() {
     own_process(
@@ -591,9 +552,6 @@ fn work_tally_a_call_counts_once_however_often_it_is_resumed() {
     );
 }
 
-/// PERF-ANSWER-ONE-WALK: the host passes over a plane answer's records once. The envelope check, the plane
-/// decode and the hand-over to core are one walk: a whole `request` answer (RESPOND, a header, BODY, END) is one
-/// plane answer and one walk, judged exactly as `PlaneAdapter::finish` judges what the plane call shim returns.
 #[test]
 fn work_tally_a_plane_answer_is_walked_once() {
     own_process("work_tally_a_plane_answer_is_walked_once", || {
@@ -642,8 +600,6 @@ fn work_tally_a_plane_answer_is_walked_once() {
     });
 }
 
-/// PERF-ANSWER-ONE-WALK, binding condition 3: the hold boundary. An answer of 32 items (all held) is one walk; one
-/// of 33 is judged in one walk and decoded again into the sink: two walks, never three, and still one answer.
 #[test]
 fn work_tally_an_answer_past_the_hold_is_walked_twice_never_three_times() {
     own_process(

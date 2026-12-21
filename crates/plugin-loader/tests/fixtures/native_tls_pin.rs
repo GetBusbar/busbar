@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! A MIN-3 store image whose describe touches a `thread_local!` with a destructor on the calling worker. glibc then
-//! keeps the image mapped after `dlclose` until that worker exits, which a permanent worker never does: the image
-//! pins itself (DES-443 r3 §4). Its describe answers a small valid D_SCHEMA. Every method refuses: the image is
-//! never meant to open.
+//! Test fixture store image whose `describe` registers a `thread_local!` destructor, pinning the image after `dlclose` on glibc.
 
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
@@ -17,7 +14,6 @@ use busbar_plugin_sdk::records::{Out, Reply};
 use busbar_plugin_sdk::store as wire;
 use busbar_plugin_sdk::Store;
 
-/// A value whose destructor registers this image with the thread's exit handlers.
 pub struct Held(u8);
 
 impl Drop for Held {

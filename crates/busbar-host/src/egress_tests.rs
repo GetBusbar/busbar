@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! rc1's endpoint freeze, OPERATOR-INFRASTRUCTURE R1 and FETCH admission ([`crate::egress`]).
+//! Tests for endpoint freezing, private-reach checks, and FETCH admission ([`crate::egress`]).
 
 use busbar_plugin_sdk::need::{egress, need_flag, op};
 use busbar_plugin_sdk::net::IpAddr;
@@ -112,7 +112,6 @@ fn a_value_names_its_hosts_as_rc1_reads_them() {
     assert_eq!(authority_of("user@host", host_of), None);
 }
 
-/// One CHECK answer's ENDPOINT record.
 fn endpoint(op_: u32, flags: u32, dest: &str) -> Vec<u8> {
     let head = [op_.to_le_bytes(), flags.to_le_bytes()].concat();
     let mut answer = Reply::new();

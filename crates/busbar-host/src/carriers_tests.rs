@@ -439,8 +439,6 @@ fn cleartext_alpn_only_maps_h2c_and_clears_tls_alpn_tokens() {
     assert_eq!(cleartext_alpn(""), "");
 }
 
-/// 87-dos H1: one source (an IPv4 address, an IPv6 /64) holds at most 64 MiB of buffered request bodies across all
-/// its connections, so anonymous chunked POSTs never take the shared body budget from every other caller.
 #[test]
 fn one_source_holds_at_most_64_mib_of_buffered_bodies_across_connections() {
     let budget: &'static BodyBudget = Box::leak(Box::new(BodyBudget::new(1 << 30)));
@@ -485,7 +483,6 @@ fn one_source_holds_at_most_64_mib_of_buffered_bodies_across_connections() {
     );
 }
 
-/// 87-dos H1: a source is an IPv4 address (an IPv4-mapped IPv6 one included) or an IPv6 address's /64.
 #[test]
 fn a_body_source_is_an_ipv4_address_or_an_ipv6_slash_64() {
     let key = |ip: &str| peer_key(ip.parse().expect("ip"));

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `node.id`: the operator's stable node identity, judged as rc1 judges it (BUSBAR-1058) and read by boot.
+//! Tests for operator `node.id` validation.
 
 const BASE: &str = "config_version: 1\nlisten: \"127.0.0.1:0\"\nauth: {chain: [anonymous]}\n";
 
@@ -56,7 +56,7 @@ fn a_node_block_names_only_its_id() {
 
 #[test]
 fn a_scalar_node_id_is_read_as_its_text_and_a_collection_is_serdes_type_refusal() {
-    // rc1 reads `node.id` as a string: a plain scalar is its text (YAML 1.2 core, no `no_schema`), then judged.
+    // Plain YAML 1.2 scalars coerce to string before `node.id` grammar validation.
     let numeric = settled("node: {id: 5}\n");
     assert!(numeric.refusals.is_empty(), "{:?}", numeric.refusals);
     assert_eq!(numeric.node_id().as_deref(), Some("5"));

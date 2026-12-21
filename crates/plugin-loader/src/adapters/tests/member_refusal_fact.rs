@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! H-MCP-AUTHZ (IF §12.12 C1-C6; PM ABI ruling: additive): a plane states the member's
-//! `Bearer` challenge as the fact F_MEMBER_REFUSAL (0x20E, FACT_TEXT ≤ 1 KiB), an ADDED item of plane revision 4,
-//! in a `piece(FROM_UPSTREAM)` answer beside its FC_AUTH verdict, once. As a number, empty, over the bound, twice,
-//! in any other answer, or from an image built below revision 4 it is a plane fault. Core reads it as a fact.
-//!
-//! The fact is named by its number here: these tests state the rule before the item exists.
+//! Tests for plane revision-4 `F_MEMBER_REFUSAL` fact decoding, bounds, and revision gating.
 
 use crate::adapters::plane::{decode_answer, Call};
 use busbar_plugin_sdk::fail::FaultReason;
@@ -18,11 +13,9 @@ use busbar_ports::codec::fallback_usage::Declaration;
 use busbar_ports::plane::PlaneOut;
 use busbar_ports::FactRef;
 
-/// F_MEMBER_REFUSAL, by number.
 const F_MEMBER_REFUSAL: u32 = 0x20E;
 const CHALLENGE: &str = "Bearer resource_metadata=\"https://m/.well-known/oauth-protected-resource\", scope=\"mcp:basic\"";
 
-/// The F_MEMBER_REFUSAL texts a `call` answer decodes to, judged for an image at plane revision `revision`.
 fn facts(
     call: Call,
     revision: u32,
@@ -48,7 +41,6 @@ fn facts(
     Ok(seen)
 }
 
-/// A failing upstream reply's answer: ATTEMPT(ATT_HARD, FC_AUTH), then the challenge.
 fn challenged(reply: &mut Reply, text: &str) {
     reply
         .put_pod_tail(

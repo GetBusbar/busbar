@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The destination guard every dial asks ([`super::judged`]), as rc1's connector guard judges a name and an address.
+//! Egress destination guard tests ([`super::judged`]).
 
 use super::{judged, Reach};
 
 const EVERY: [Reach; 3] = [Reach::Public, Reach::Loopback, Reach::Private];
 
-/// What the guard says of `host`, an IP literal or a name it refuses before resolving it.
 async fn says(host: &str, reach: Reach) -> Result<(), String> {
     judged(host, 443, reach).await.map(drop)
 }

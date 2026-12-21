@@ -496,16 +496,11 @@ fn the_store_column_binds_long_before_the_type_does() {
     assert!(!MIN.fits_a_64_bit_column());
 }
 
-/// How many rows the order-independence proof folds.
 const ROWS: usize = 1_000_000;
-
-/// How many different arrival orders the same rows are folded in.
 const SHUFFLES: usize = 16;
-
-/// THE TOTAL, PINNED. If the arithmetic ever changes, this literal is what says so — an assertion
+// Pinned expected total across all shuffles.
 const PINNED_TOTAL: &str = "2499999999.5";
 
-/// A 64-bit xorshift, written out so the shuffle draws from integers and nothing else.
 struct Xorshift(u64);
 
 impl Xorshift {
@@ -518,7 +513,6 @@ impl Xorshift {
         x
     }
 
-    /// A number below `bound`, by remainder. The slight bias a remainder has is irrelevant here:
     fn below(&mut self, bound: usize) -> usize {
         (self.step() % (bound as u64)) as usize
     }

@@ -3,9 +3,6 @@
 
 //! C-PLANE-DESCRIBE-R10 (ABI-MIN3-INTERFACE §14): ROUTE_LINE/ROUTE_RECOVERY describe rules (DescribeInvalid) and
 //! EMIT/WORK placement (BadRecords).
-//!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
 
 use busbar_plugin_loader::adapters::plane::{
     decode_answer, decode_describe, Call, DescribeInvalid, PlaneDescribe,

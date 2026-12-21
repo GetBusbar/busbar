@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! rc1's claim rows (persistence `claims.rs`) as core's store writes them: their address and their value.
+//! Store claim row address and value tests.
 
 use busbar_host::store::{Observed, Verdict};
 

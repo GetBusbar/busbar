@@ -474,8 +474,6 @@ fn a_next_line_character_u0085_is_content_not_a_line_break() {
     assert_eq!(key.at("a\u{85}b").as_u64(), Some(1));
 }
 
-// ---- The recorded 1.5.5 config surface ----
-
 /// Recorded cases the owner accepts reading differently from 1.5.5: (record name, why). Each is
 /// skipped by name. Empty: every recorded case is held to its 1.5.5 meaning.
 /// Owner ACCEPT 2026-11-15 ("accept sounds correct, 1.5.5 was broken"): U+0085 (NEL) is content in YAML
@@ -659,8 +657,6 @@ fn every_recorded_1_5_5_input_means_what_it_meant() {
         failures.join("\n")
     );
 }
-
-// ---- serde_yaml_ng 0.10's own meaning cases, as busbar-yaml carried them ----
 
 /// test_de `test_tag_resolution`: the YAML 1.2 Core nulls, and an empty node, are null.
 #[test]
@@ -1602,8 +1598,6 @@ fn a_mapping_field_reads_its_pairs() {
         "substructure:\n  a: foo\n  b: bar\n"
     );
 }
-
-// ---- Cases traced against the 1.5.5 source (busbar-yaml's `de.rs`, libyaml's reader) ----
 
 /// The explicit empty document `---` is one empty node: `None` and null, and (1.5.5's
 /// `deserialize_map`/`deserialize_seq` took an empty plain scalar as empty) an all-optional
