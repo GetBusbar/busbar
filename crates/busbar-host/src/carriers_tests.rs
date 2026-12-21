@@ -1178,7 +1178,7 @@ fn try_write_now_fast_path_preserves_pending_flush_under_timeout() {
 fn evict_expired_reclaims_stale_upstream_cache_and_tightens_stash_caps() {
     assert_eq!(BODY_STASH_MAX_BYTES, 64 * 1024);
     assert_eq!(READ_STASH_MAX_BUFS, 4);
-    assert_eq!(CACHE_IDLE_TTL, Duration::from_secs(30));
+    assert_eq!(CACHE_IDLE_TTL, Duration::from_secs(10));
 
     let mut cache = UpstreamCache::new(|alive: &mut bool| *alive);
     let key = (1, "idle.test", 443, 0, crate::egress::Reach::Public);
