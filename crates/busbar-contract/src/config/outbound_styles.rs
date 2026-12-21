@@ -152,43 +152,28 @@ impl Settings {
         let mut out = Vec::new();
         match self {
             Settings::Stated(text) => {
+                #[rustfmt::skip]
                 struct DocOrderObject(Vec<(String, json::Value)>);
+                #[rustfmt::skip]
                 impl<'de> serde::Deserialize<'de> for DocOrderObject {
-                    fn deserialize<D: serde::Deserializer<'de>>(
-                        deserializer: D,
-                    ) -> Result<Self, D::Error> {
-                        struct ObjectVisitor;
-                        impl<'de> serde::de::Visitor<'de> for ObjectVisitor {
+                    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                        struct V;
+                        impl<'de> serde::de::Visitor<'de> for V {
                             type Value = DocOrderObject;
-                            fn expecting(
-                                &self,
-                                f: &mut std::fmt::Formatter<'_>,
-                            ) -> std::fmt::Result {
-                                f.write_str("a JSON object")
-                            }
-                            fn visit_map<A: serde::de::MapAccess<'de>>(
-                                self,
-                                mut map: A,
-                            ) -> Result<Self::Value, A::Error> {
-                                let mut entries = Vec::new();
-                                while let Some((k, v)) = map.next_entry::<String, json::Value>()? {
-                                    entries.push((k, v));
-                                }
-                                Ok(DocOrderObject(entries))
-                            }
+                            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("a JSON object") }
+                            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut m: A) -> Result<Self::Value, A::Error> { let mut e = Vec::new(); while let Some(kv) = m.next_entry::<String, json::Value>()? { e.push(kv); } Ok(DocOrderObject(e)) }
                         }
-                        deserializer.deserialize_map(ObjectVisitor)
+                        d.deserialize_map(V)
                     }
                 }
                 if let Ok(DocOrderObject(entries)) = json::parse::<DocOrderObject>(text.as_bytes())
                 {
                     let keys: Vec<&str> = entries.iter().map(|(key, _)| key.as_str()).collect();
                     for (at, (key, value)) in entries.iter().enumerate() {
-                        if keys[at + 1..].contains(&key.as_str()) {
-                            continue;
-                        }
-                        if let Ok(text) = json::to_string(value) {
-                            put(&mut out, key, text);
+                        if !keys[at + 1..].contains(&key.as_str()) {
+                            if let Ok(text) = json::to_string(value) {
+                                put(&mut out, key, text);
+                            }
                         }
                     }
                 }

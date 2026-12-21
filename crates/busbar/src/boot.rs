@@ -816,6 +816,31 @@ struct Prepared {
 }
 
 impl_one! {
+fn boot(
+    built_in: &[Linked],
+    build: crate::Build,
+    argv: &Argv,
+    preopened: Option<Arc<busbar_engine::store::CoreStore>>,
+) -> Result<u8, Refused> {
+    crate::self_test_passed();
+    // Run boot preparation on a short-lived thread so boot-only stack/tcache memory reclaims before serve().
+    let prepared: Result<Prepared, Refused> = std::thread::scope(|s| {
+        let handle = std::thread::Builder::new()
+            .name("busbar-boot".into())
+            .stack_size(8 << 20)
+            .spawn_scoped(s, move || {
+                let res = prepare(built_in, build, argv, preopened);
+                carriers::flush_local();
+                res
+            })
+            .map_err(|e| Refused::One(boot_fatal(format!("boot thread: {e}"))))?;
+        handle
+            .join()
+            .map_err(|_| Refused::One(boot_fatal("boot thread panicked")))?
+    });
+    serve(prepared?)
+}
+
 fn prepare(
     built_in: &[Linked],
     build: crate::Build,
@@ -1385,31 +1410,6 @@ fn prepare(
         workers,
     })
 }
-}
-
-fn boot(
-    built_in: &[Linked],
-    build: crate::Build,
-    argv: &Argv,
-    preopened: Option<Arc<busbar_engine::store::CoreStore>>,
-) -> Result<u8, Refused> {
-    crate::self_test_passed();
-    // Run boot preparation on a short-lived thread so boot-only stack/tcache memory reclaims before serve().
-    let prepared: Result<Prepared, Refused> = std::thread::scope(|s| {
-        let handle = std::thread::Builder::new()
-            .name("busbar-boot".into())
-            .stack_size(8 << 20)
-            .spawn_scoped(s, move || {
-                let res = prepare(built_in, build, argv, preopened);
-                carriers::flush_local();
-                res
-            })
-            .map_err(|e| Refused::One(boot_fatal(format!("boot thread: {e}"))))?;
-        handle
-            .join()
-            .map_err(|_| Refused::One(boot_fatal("boot thread panicked")))?
-    });
-    serve(prepared?)
 }
 
 fn serve(prepared: Prepared) -> Result<u8, Refused> {
