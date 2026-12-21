@@ -1436,7 +1436,7 @@ fn collect_socket_bindings(
             let pem = bound
                 .trust
                 .get(index)
-                .and_then(JsonValueTrait::as_str)
+                .and_then(Value::as_str)
                 .and_then(|node| text_of(node, STRINGS, &bound.strings))
                 .and_then(|text| std::str::from_utf8(text).ok())
                 .ok_or_else(|| bad_reference(at, "socket trust must be PEM text"))?;
