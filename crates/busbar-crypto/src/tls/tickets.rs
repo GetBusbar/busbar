@@ -65,6 +65,7 @@ impl ListenerTickets {
     /// Make these the tickets of `config`, and of no other config.
     pub fn install(self, config: &mut ServerConfig) {
         config.ticketer = Arc::new(self.0);
+        config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
     }
 }
 

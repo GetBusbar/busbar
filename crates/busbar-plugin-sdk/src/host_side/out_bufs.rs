@@ -310,9 +310,9 @@ impl Drop for HostOut {
     }
 }
 
-/// Global byte cap across all shared free queues (`BufQueues`): 2 MiB. Blocks above 1 MiB
+/// Global byte cap across all shared free queues (`BufQueues`): 1 MiB. Blocks above 1 MiB
 /// (including 16 MiB class-3 blocks) are never retained in the shared queues.
-pub const SHARED_RETENTION_CAP: usize = 2 << 20;
+pub const SHARED_RETENTION_CAP: usize = 1 << 20;
 
 /// BufQueues sizing. `inflight` = the number of concurrently live async chains the queues keep allocation-free
 /// (default 1,024; boot sets it ≥ the connector's request concurrency limit).

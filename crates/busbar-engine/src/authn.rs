@@ -328,20 +328,22 @@ impl Chain {
                     let Some(token) = core_key else {
                         continue;
                     };
-                    if let Some((id, delegate)) = keys.verify_delegate_with(token, signer) {
-                        if keys.entry(&id).is_some_and(|e| !e.key.enabled) {
-                            return Outcome::Disabled;
+                    if token.starts_with(crate::tokens::DELEGATE_PREFIX) {
+                        if let Some((id, delegate)) = keys.verify_delegate_with(token, signer) {
+                            if keys.entry(&id).is_some_and(|e| !e.key.enabled) {
+                                return Outcome::Disabled;
+                            }
+                            let held = Held {
+                                g: delegate.g.unwrap_or_default(),
+                                exp: delegate.exp,
+                            };
+                            return Outcome::Verified(Principal::Delegate {
+                                id,
+                                scopes: delegate.scopes,
+                                held,
+                                ids: delegate.ids,
+                            });
                         }
-                        let held = Held {
-                            g: delegate.g.unwrap_or_default(),
-                            exp: delegate.exp,
-                        };
-                        return Outcome::Verified(Principal::Delegate {
-                            id,
-                            scopes: delegate.scopes,
-                            held,
-                            ids: delegate.ids,
-                        });
                     }
                     return key_outcome(keys, keys.verified_with(token, signer));
                 }

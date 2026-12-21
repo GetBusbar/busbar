@@ -49,7 +49,7 @@ busbar-auth-oauth = { workspace = true }
 
 # Global allocator: jemalloc on EVERY target EXCEPT windows-msvc (System there).
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
-tikv-jemallocator = { workspace = true }
+tikv-jemallocator = { workspace = true, features = ["disable_cache_oblivious"] }
 
 [target.'cfg(target_env = "musl")'.dependencies]
 tikv-jemallocator = { workspace = true, features = ["disable_initial_exec_tls"] }

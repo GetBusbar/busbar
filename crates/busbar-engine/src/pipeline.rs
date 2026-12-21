@@ -182,6 +182,7 @@ pub struct Serving {
     /// Attached `KindCode::Hook` runtime (word hooks, route/send/output gates & taps).
     pub(crate) hooks: Option<Arc<crate::hooks::HookRuntime>>,
     /// Precomputed per-serving hook work flags (avoids rebuilding hook lists per request).
+    pub(crate) has_send_hooks: bool,
     pub(crate) has_output_hooks: bool,
     pub(crate) has_project_hooks: bool,
     /// Held push targets and outbound webhook delivery hub (`PUSH_TARGET` / `I_PUSH` / `P_PUSH`).
@@ -471,6 +472,7 @@ impl Serving {
             plaintext_audited,
             plaintext_refused_ms,
             hooks: None,
+            has_send_hooks: false,
             has_output_hooks: false,
             has_project_hooks: false,
             push: None,
@@ -557,6 +559,7 @@ impl Serving {
             .chain(self.snapshot.members.iter().flat_map(|m| &m.hooks))
             .map(String::as_str)
             .collect();
+        self.has_send_hooks = hooks.has_send_work(&names);
         self.has_output_hooks = hooks.has_output_work(&names);
         self.has_project_hooks = hooks.has_project_work(&names);
         self.hooks = Some(hooks);

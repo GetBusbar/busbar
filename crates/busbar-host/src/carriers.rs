@@ -1173,6 +1173,7 @@ impl InputBuf {
             *off += taken;
         } else {
             self.buf.consume(taken);
+            self.buf.shrink_when_empty(0);
         }
         Ok(false)
     }
