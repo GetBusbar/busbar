@@ -1204,7 +1204,7 @@ impl_one! {
 
 impl Respond for Answer<'_> {
     impl_one! {
-        fn security_policy(&self) -> (Option<&str>, bool) { (self.tls.then(|| self.security.hsts_val.as_deref()).flatten(), self.security.nosniff) }
+        fn security_policy(&self) -> (Option<&str>, bool) { (if self.tls { self.security.hsts_val.as_deref() } else { None }, self.security.nosniff) }
         fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> { self.emit_stamped(pieces, arg, parts, false) }
     }
 
@@ -1828,7 +1828,7 @@ struct H2Answer {
 
 impl Respond for H2Answer {
     impl_one! {
-        fn security_policy(&self) -> (Option<&str>, bool) { (self.tls.then(|| self.security.hsts_val.as_deref()).flatten(), self.security.nosniff) }
+        fn security_policy(&self) -> (Option<&str>, bool) { (if self.tls { self.security.hsts_val.as_deref() } else { None }, self.security.nosniff) }
         fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> { self.emit_stamped(pieces, arg, parts, false) }
     }
 
@@ -2190,7 +2190,7 @@ fn h2_next_deadline(
 impl_one! {
     /// One read of `tcp` into `chunk`, bounded by the earlier of the session's WAKE_AT time `wake` and `deadline`.
     /// A read cut short by either timer takes no bytes (tokio's read is cancel safe).
-    async fn read_or_wake<S: AsyncRead + Unpin + ?Sized>(tcp: &mut S, chunk: &mut [u8], wake: Option<u64>, deadline: Option<tokio::time::Instant>, sleep: &mut Timer) -> ReadStep { let wake_at = wake.map(|at| tokio::time::Instant::from_std(busbar_plugin_sdk::host_side::mono_epoch()) + Duration::from_nanos(at)); let (target, is_deadline) = match (wake_at, deadline) { (None, None) => { let res = tcp.read(chunk).await; busbar_plugin_sdk::host_side::refresh_mono_ns(); return ReadStep::Read(res); } (Some(w), None) => (w, false), (None, Some(d)) => (d, true), (Some(w), Some(d)) if d <= w => (d, true), (Some(w), Some(_)) => (w, false) }; let now = tokio::time::Instant::now(); busbar_plugin_sdk::host_side::set_mono_instant(now.into_std()); if now >= target { return if is_deadline { ReadStep::Deadline } else { ReadStep::Wake }; } { let mut rbuf = tokio::io::ReadBuf::new(chunk); let mut cx = Context::from_waker(std::task::Waker::noop()); if let Poll::Ready(res) = Pin::new(&mut *tcp).poll_read(&mut cx, &mut rbuf) { return ReadStep::Read(res.map(|()| rbuf.filled().len())); } } loop { let cur = sleep.deadline(); if sleep.is_elapsed() || target < cur || target.saturating_duration_since(cur) > Duration::from_millis(250) { sleep.as_mut().reset(target); } tokio::select! { biased; () = sleep.as_mut() => { if sleep.deadline() < target { sleep.as_mut().reset(target); continue; } busbar_plugin_sdk::host_side::refresh_mono_ns(); return if is_deadline { ReadStep::Deadline } else { ReadStep::Wake }; } read = tcp.read(chunk) => { busbar_plugin_sdk::host_side::refresh_mono_ns(); return ReadStep::Read(read); } } } }
+    async fn read_or_wake<S: AsyncRead + Unpin + ?Sized>(tcp: &mut S, chunk: &mut [u8], wake: Option<u64>, deadline: Option<tokio::time::Instant>, sleep: &mut Timer) -> ReadStep { let wake_at = wake.map(|at| tokio::time::Instant::from_std(busbar_plugin_sdk::host_side::mono_epoch()) + Duration::from_nanos(at)); let (target, is_deadline) = match (wake_at, deadline) { (None, None) => { let res = tcp.read(chunk).await; busbar_plugin_sdk::host_side::refresh_mono_ns(); return ReadStep::Read(res); } (Some(w), None) => (w, false), (None, Some(d)) => (d, true), (Some(w), Some(d)) if d <= w => (d, true), (Some(w), Some(_)) => (w, false) }; let now = tokio::time::Instant::now(); busbar_plugin_sdk::host_side::set_mono_instant(now.into_std()); if now >= target { return if is_deadline { ReadStep::Deadline } else { ReadStep::Wake }; }; { let mut rbuf = tokio::io::ReadBuf::new(chunk); let mut cx = Context::from_waker(std::task::Waker::noop()); if let Poll::Ready(res) = Pin::new(&mut *tcp).poll_read(&mut cx, &mut rbuf) { return ReadStep::Read(res.map(|()| rbuf.filled().len())); } } loop { let cur = sleep.deadline(); if sleep.is_elapsed() || target < cur || target.saturating_duration_since(cur) > Duration::from_millis(250) { sleep.as_mut().reset(target); } tokio::select! { biased; () = sleep.as_mut() => { if sleep.deadline() < target { sleep.as_mut().reset(target); continue; } busbar_plugin_sdk::host_side::refresh_mono_ns(); return if is_deadline { ReadStep::Deadline } else { ReadStep::Wake }; } read = tcp.read(chunk) => { busbar_plugin_sdk::host_side::refresh_mono_ns(); return ReadStep::Read(read); } } } }
 }
 
 impl_one! {
