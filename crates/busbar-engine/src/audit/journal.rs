@@ -1183,4 +1183,78 @@ mod tests {
             "cancelled stable-retry append must not duplicate durable audit row"
         );
     }
+
+    #[test]
+    fn commit_staged_in_no_store_mode_reseals_on_concurrent_append() {
+        let ledger = Ledger::default();
+        let staged = ledger
+            .prepare_audit_with("key.create", "key:staged", "op", None)
+            .expect("stage");
+        ledger.admin("key.update", "key:concurrent", "applied", "op");
+        staged.commit();
+        let page = ledger.audit("order=asc").expect("audit");
+        assert!(page.contains("key:concurrent"), "{page}");
+        assert!(
+            page.contains("key:staged"),
+            "staged row must not be dropped in no-store mode on concurrent append: {page}"
+        );
+        let verified = ledger.verify();
+        assert!(
+            verified.contains(r#""ok":true"#),
+            "resealed chain must verify cleanly: {verified}"
+        );
+    }
+
+    #[test]
+    fn panicked_journal_worker_closes_and_drains_queue_so_callers_never_hang() {
+        let ledger = Ledger::default();
+        let q = ledger.journal.queue().expect("queue");
+        let done = Arc::clone(&lock(&ledger.journal.worker).as_ref().expect("worker").done);
+        ledger.journal.rows().1 = u64::MAX;
+        let row = AdminRow {
+            action: "key.create",
+            resource: "key:panic",
+            outcome: "applied",
+            actor: "op",
+            ..AdminRow::default()
+        };
+        let (tx1, rx1) = std::sync::mpsc::sync_channel(1);
+        q.push_sync(JournalCmd::Append(Box::new(JournalReq {
+            row: OwnedAdminRow::from_ref(&row),
+            logical_id: None,
+            reply: JournalReply::Sync(tx1),
+        })))
+        .expect("push 1");
+        let _ = rx1.recv_timeout(std::time::Duration::from_secs(2));
+        {
+            let mut g = lock(&done.0);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while !*g {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                assert!(!left.is_zero(), "worker should have exited after panic");
+                g = done
+                    .1
+                    .wait_timeout(g, left)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .0;
+            }
+        }
+        let (tx2, rx2) = std::sync::mpsc::sync_channel(1);
+        let pushed = q.push_sync(JournalCmd::Append(Box::new(JournalReq {
+            row: OwnedAdminRow::from_ref(&row),
+            logical_id: None,
+            reply: JournalReply::Sync(tx2),
+        })));
+        assert!(
+            pushed.is_err(),
+            "queue must be closed after worker panic so callers fail immediately instead of hanging"
+        );
+        assert!(
+            matches!(
+                rx2.recv_timeout(std::time::Duration::from_millis(200)),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+            ),
+            "rejected caller channel must not stay open"
+        );
+    }
 }

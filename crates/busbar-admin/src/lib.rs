@@ -3340,6 +3340,80 @@ pub(crate) mod tests {
             control::to_json(&projected)
         );
     }
+
+    #[test]
+    fn load_persisted_admin_auth_fails_closed_on_malformed_or_unavailable_overlay() {
+        let settled = busbar_config::load::read("config_version: 1\n").expect("settled");
+        for (name, payload) in [
+            ("malformed-admin-auth", b"not-a-list".as_slice()),
+            (
+                "missing-verifier-admin-auth",
+                br#"["missing-idp"]"#.as_slice(),
+            ),
+        ] {
+            let (store, _held) = crate::issuer::shared_tests::fixture::store(name);
+            busbar_engine::store::host_put_sync(
+                &store,
+                "admin-overlay",
+                "overlay",
+                b"admin_auth",
+                payload,
+            )
+            .expect("seed admin_auth overlay");
+            let signer = busbar_engine::tokens::Signer::of_secret(&[7; 32]).expect("signer");
+            let node = Arc::new(Node::default().storing(Some(store)).signing(signer));
+            let res = Admin::try_new_boot(
+                node,
+                Chain(vec![Link::Keys]),
+                &settled,
+                "1.6.0",
+                false,
+                None,
+            );
+            assert!(
+                res.is_err(),
+                "{name}: boot must fail closed rather than falling back to config.yaml admin chain"
+            );
+        }
+    }
+
+    #[test]
+    fn unauthenticated_retired_header_is_rate_limited_to_one_audit_row_per_window() {
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        let settled = busbar_config::load::read("config_version: 1\n").expect("settled");
+        let signer = busbar_engine::tokens::Signer::of_secret(&[8; 32]).expect("signer");
+        let node = Arc::new(Node::default().signing(signer));
+        let admin = Admin::new(
+            Arc::clone(&node),
+            Chain(vec![Link::Keys]),
+            &settled,
+            "1.6.0",
+            false,
+        )
+        .with_retired_header(Some("x-admin-token"));
+        for _ in 0..5 {
+            let mut h = Reply::new();
+            h.put_text(g::H_METHOD, "GET").expect("m");
+            h.put_text(g::H_PATH, "/api/v1/admin/info").expect("p");
+            h.put_pair(g::PAIR, "x-admin-token", b"bogus").expect("hdr");
+            let req = Request {
+                head: h.as_bytes().to_vec(),
+                ..Request::default()
+            };
+            let mut cap = TestCapture::default();
+            rt.block_on(admin.serve(&req, &mut cap));
+            assert_eq!(cap.status, 401);
+        }
+        let page = node
+            .ledger()
+            .audit("action=admin.retired_header")
+            .expect("audit");
+        assert_eq!(
+            page.matches(r#""action":"admin.retired_header""#).count(),
+            1,
+            "unauthenticated retired_header flood must be capped to 1 audit row per window: {page}"
+        );
+    }
 }
 #[cfg(test)]
 mod budget_tests;

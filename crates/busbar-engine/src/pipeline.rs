@@ -3339,4 +3339,157 @@ mod role_binding_tests {
         assert!(allow_plaintext_refusal_audit(&slot_a, 61_000));
         assert!(!allow_plaintext_refusal_audit(&slot_a, 61_001));
     }
+
+    #[test]
+    fn work_book_requires_non_empty_subject_and_uses_unguessable_references() {
+        let book = WorkBook::default();
+        assert!(
+            book.open(None, None, None, "t").is_none(),
+            "anonymous caller must not open a work run"
+        );
+        assert!(
+            book.open(Some(""), None, None, "t").is_none(),
+            "empty subject must not open a work run"
+        );
+        let r1 = book
+            .open(Some("alice"), Some("k1"), Some("g1"), "t1")
+            .expect("r1");
+        let r2 = book
+            .open(Some("alice"), Some("k1"), Some("g1"), "t2")
+            .expect("r2");
+        assert_eq!(r1.len(), 32);
+        assert_eq!(r2.len(), 32);
+        assert_ne!(r1, r2);
+        assert!(
+            !r1.ends_with("0000000000000001") && !r2.ends_with("0000000000000002"),
+            "work references must not use a predictable sequential counter: {r1}, {r2}"
+        );
+        if let Ok(mut runs) = book.runs.lock() {
+            runs.insert(
+                "anon-ref".to_owned(),
+                WorkEntry {
+                    subject: None,
+                    key: None,
+                    group: None,
+                    target: "t".to_owned(),
+                    settled: false,
+                    usage_claimed: false,
+                    expires_at_s: crate::authn::now_s().saturating_add(600),
+                },
+            );
+        }
+        assert!(book.find("anon-ref", None).is_none());
+        assert!(!book.settle("anon-ref", None));
+        assert!(matches!(
+            book.claim_run_usage("anon-ref", None),
+            RunClaim::SubjectMismatch
+        ));
+    }
+
+    mod expired_auth_fx {
+        use busbar_plugin_sdk::auth::{self, AuthReq};
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+        use busbar_plugin_sdk::records::{tag as g, Out, Writer as _};
+        use busbar_plugin_sdk::Auth;
+
+        pub(super) struct ExpiredAuth;
+
+        impl Open for ExpiredAuth {
+            async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                Ok(Self)
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+            fn describe(d: &mut Describe<'_>) {
+                d.methods(auth::M_VERIFY);
+                d.schema(r#"{"type":"object"}"#);
+            }
+        }
+
+        impl Auth for ExpiredAuth {
+            fn verify(&self, _h: &Host, _req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
+                out.put_text(g::ID_SUBJECT, "alice")?;
+                out.put_fact(auth::VF_LIVE_UNTIL, 1)?;
+                Ok(())
+            }
+        }
+
+        busbar_plugin_sdk::plugin!(Auth, ExpiredAuth, name: "engine-fixture-expired-core");
+    }
+
+    #[test]
+    fn core_http_endpoints_refuse_expired_identities_and_audience_bound_keys() {
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        let send = |node: &Node, method: &str, path: &str, token: Option<&str>| -> u16 {
+            let mut h = Reply::new();
+            h.put_text(g::H_METHOD, method).expect("m");
+            h.put_text(g::H_PATH, path).expect("p");
+            if let Some(t) = token {
+                h.put_pair(g::PAIR, "authorization", format!("Bearer {t}").as_bytes())
+                    .expect("auth");
+            }
+            let req = Request {
+                head: h.as_bytes().to_vec(),
+                ..Request::default()
+            };
+            let mut cap = AdminCapture::default();
+            rt.block_on(node.serve(&req, &mut cap));
+            cap.status
+        };
+
+        // 1. Audience-bound key must be refused on core endpoints (/stats, /auth/token, /auth/delegate, DELETE /auth/delegate/{id}).
+        let signer = crate::tokens::Signer::of_secret(&[9; 32]).expect("signer");
+        let node = Node::default()
+            .signing(signer)
+            .authenticating(Chain(vec![crate::authn::Link::Keys]));
+        let (_, aud_tok) = node
+            .keys()
+            .mint(crate::authn::Mint {
+                name: "mcp-bound".to_owned(),
+                audience: Some("https://gw.example/mcp".to_owned()),
+                ..crate::authn::Mint::default()
+            })
+            .expect("mint");
+        for (method, path) in [
+            ("GET", "/stats"),
+            ("POST", "/auth/token"),
+            ("POST", "/auth/delegate"),
+            ("DELETE", "/auth/delegate/d1"),
+        ] {
+            assert_eq!(
+                send(&node, method, path, Some(&aud_tok)),
+                401,
+                "audience-bound key must be refused on {method} {path}"
+            );
+        }
+
+        // 2. Expired VF_LIVE_UNTIL identity must be refused on every core endpoint.
+        let linked = busbar_host::Linked {
+            alias: "engine-fixture-expired-core",
+            plugin: &expired_auth_fx::PLUGIN,
+        };
+        let image = busbar_host::admit(linked, 0).expect("admit expired fixture");
+        let member = busbar_config::Member::Provider {
+            name: "idp".to_owned(),
+            module: "engine-fixture-expired-core".to_owned(),
+            settings: Some("{}".to_owned().into()),
+        };
+        let (chain, _) = Chain::open(&[image], &[member], None, None, &|_| 0).expect("open chain");
+        let exp_node = Node::default().authenticating(chain);
+        for (method, path) in [
+            ("GET", "/stats"),
+            ("POST", "/auth/token"),
+            ("GET", "/auth/connect"),
+        ] {
+            assert_eq!(
+                send(&exp_node, method, path, Some("any")),
+                401,
+                "expired VF_LIVE_UNTIL identity must be refused on {method} {path}"
+            );
+        }
+    }
 }

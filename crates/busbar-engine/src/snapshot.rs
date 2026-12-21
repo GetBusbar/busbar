@@ -2781,4 +2781,98 @@ pools:
             Lease::Value(ref v) if v == "Bearer new-secret"
         ));
     }
+
+    #[test]
+    fn issuer_path_reserved_rejects_non_canonical_empty_segment_patterns() {
+        let cfg = busbar_config::load::read("config_version: 1\n").expect("settles");
+        for pat in [
+            "/token/",
+            "//token",
+            "/jwks.json/",
+            "/.well-known//openid-configuration",
+            "/auth//delegate",
+            "/auth/delegate/",
+            "/auth//delegate/foo",
+        ] {
+            let mut d = Reply::new();
+            d.put_pod_tail(
+                pt::D_ROUTE,
+                &RouteRec {
+                    route: 1,
+                    methods: 1,
+                    flags: 0,
+                    auth: 0,
+                },
+                pat.as_bytes(),
+            )
+            .expect("fits");
+            let err = Snapshot::compile(&cfg, None, Records::new(d.as_bytes())).expect_err(
+                &format!("non-canonical reserved pattern `{pat}` must be refused"),
+            );
+            assert!(
+                err.text.contains("reserves"),
+                "unexpected refusal for `{pat}`: {}",
+                err.text
+            );
+        }
+    }
+
+    #[test]
+    fn unbound_signed_route_gate_drops_admin_and_line_routes_too() {
+        let cfg = busbar_config::load::read("config_version: 1\n").expect("settles");
+        let mut d = Reply::new();
+        d.put_pod_tail(
+            pt::D_ROUTE,
+            &RouteRec {
+                route: 1,
+                methods: 1,
+                flags: ROUTE_ADMIN,
+                auth: 0,
+            },
+            b"/admin-hook",
+        )
+        .expect("admin route");
+        d.put_pod(
+            pt::D_ROUTE_CALLER,
+            &RouteCallerRec {
+                route: 1,
+                class: CALLER_SIGNED,
+            },
+        )
+        .expect("admin caller");
+        d.put_pod_tail(
+            pt::D_ROUTE,
+            &RouteRec {
+                route: 2,
+                methods: 1,
+                flags: ROUTE_LINE,
+                auth: 0,
+            },
+            b"/line",
+        )
+        .expect("line route");
+        d.put_pod(
+            pt::D_ROUTE_CALLER,
+            &RouteCallerRec {
+                route: 2,
+                class: CALLER_SIGNED,
+            },
+        )
+        .expect("line caller");
+        let snap = Snapshot::compile(&cfg, None, Records::new(d.as_bytes())).expect("compiles");
+        assert!(
+            snap.admin.is_empty(),
+            "unbound CALLER_SIGNED admin route must not be mounted"
+        );
+        assert!(
+            snap.line_route.is_none(),
+            "unbound CALLER_SIGNED line route must not be mounted"
+        );
+        assert_eq!(
+            snap.said.len(),
+            2,
+            "both unbound signed routes must emit diagnostics: {:?}",
+            snap.said
+        );
+    }
 }

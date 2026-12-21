@@ -1131,4 +1131,23 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn unclosed_variable_reference_does_not_echo_config_tail_or_inline_secrets() {
+        let doc = "config_version: 1\nbad: ${UNCLOSED\nproviders:\n  p:\n    api_key: sk-live-secret-do-not-leak\n";
+        let err = interpolate(doc).expect_err("unclosed variable reference must be refused");
+        let msg = err.to_string();
+        assert!(
+            !msg.contains("sk-live-secret-do-not-leak"),
+            "refusal must not echo trailing config secrets: {msg}"
+        );
+        assert!(
+            !msg.contains("UNCLOSED"),
+            "refusal must not echo trailing text after '${{': {msg}"
+        );
+        assert!(
+            msg.contains("line 2"),
+            "refusal should report the line number of the unclosed reference: {msg}"
+        );
+    }
 }

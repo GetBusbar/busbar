@@ -1731,6 +1731,61 @@ mod tests {
         let walks = settled.walks(&plane);
         assert_eq!(walks.set_fallback, vec![Some("backup".to_owned())]);
     }
+
+    #[test]
+    fn judge_planes_validates_object_map_and_member_hook_forms() {
+        let plane = Plane {
+            term: "pools".into(),
+            protocols: vec!["openai".into()],
+            members: vec!["/models/*".into()],
+            catalog: true,
+            legacy: true,
+            ..Plane::default()
+        };
+        let base = "config_version: 1\nproviders:\n  p:\n    protocol: openai\n    base_url: https://api.example\n    api_key: none\nhooks:\n  real_guard:\n    module: guard\n";
+        for (label, section) in [
+            (
+                "set object hook",
+                "pools:\n  models:\n    m1: { provider: p }\n  fast:\n    hooks: [{ name: ghost }]\n    members: [m1]\n",
+            ),
+            (
+                "set stage-map hook",
+                "pools:\n  models:\n    m1: { provider: p }\n  fast:\n    hooks: { pre: [ghost] }\n    members: [m1]\n",
+            ),
+            (
+                "member bare hook",
+                "pools:\n  models:\n    m1: { provider: p, hooks: [ghost] }\n",
+            ),
+            (
+                "member object hook",
+                "pools:\n  models:\n    m1: { provider: p, hooks: [{ name: ghost }] }\n",
+            ),
+            (
+                "section object hook",
+                "pools:\n  hooks: [{ name: ghost }]\n  models:\n    m1: { provider: p }\n",
+            ),
+            (
+                "section stage-map hook",
+                "pools:\n  hooks: { pre: [ghost] }\n  models:\n    m1: { provider: p }\n",
+            ),
+        ] {
+            let settled = crate::load::read(&format!("{base}{section}")).expect("settles");
+            let refused = settled.judge_planes(std::slice::from_ref(&plane), &[]);
+            assert!(
+                refused.iter().any(|r| r.contains("ghost")),
+                "{label} must refuse undefined hook `ghost`: {refused:?}"
+            );
+        }
+        let valid = crate::load::read(&format!(
+            "{base}pools:\n  hooks: [{{ name: real_guard }}]\n  models:\n    m1: {{ provider: p, hooks: {{ pre: [real_guard] }} }}\n  fast:\n    hooks: {{ post: [{{ name: real_guard }}] }}\n    members: [m1]\n"
+        ))
+        .expect("valid settles");
+        let refused = valid.judge_planes(&[plane], &[]);
+        assert!(
+            refused.is_empty(),
+            "defined hooks in object/map/member forms must be accepted: {refused:?}"
+        );
+    }
 }
 
 #[cfg(test)]
