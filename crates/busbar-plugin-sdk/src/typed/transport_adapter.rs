@@ -208,6 +208,10 @@ impl<'a> Conn<'a> {
     pub fn dials(&self) -> bool {
         self.c.flags & wire::CONN_DIAL != 0
     }
+    /// Connection is carried over TLS (accepted TLS listener, TLS-upgraded connection, or TLS-dialled upstream).
+    pub fn tls(&self) -> bool {
+        self.c.flags & wire::CONN_TLS != 0
+    }
     pub fn alpn(&self) -> &'a str {
         self.c.alpn.get()
     }

@@ -1266,7 +1266,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Respond for Answer<'_, S> {
             append_wiped(&mut adopted_head, resp_head);
             let conn = Conn {
                 role: ROLE_SERVER,
-                flags: t::CONN_UPGRADED,
+                flags: t::CONN_UPGRADED | if self.tls { t::CONN_TLS } else { 0 },
                 peer: self.peer,
                 local: self.local,
                 alpn: self.alpn,
@@ -1586,6 +1586,7 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
     let peer_text = peer.to_string();
     let conn = Conn {
         role: ROLE_SERVER,
+        flags: if is_tls { t::CONN_TLS } else { 0 },
         peer: &peer_text,
         local,
         alpn,
@@ -2433,6 +2434,7 @@ impl Upstream {
         let mut out = WipedVec(Vec::with_capacity(1024));
         let conn = Conn {
             role: ROLE_CLIENT,
+            flags: if tls.is_some() { t::CONN_TLS } else { 0 },
             peer: &peer,
             alpn: &alpn,
             ..Conn::default()

@@ -308,6 +308,12 @@ crate::kind! {
         sync fn offer(&self, h: &Host, role: u32, out: &mut Out<'_>) -> Result<(), Fail> { let _ = (h, role, out); Err(crate::fail::Fail::unsupported()) }
 
         extras {
+            /// Connection is carried over TLS (accepted TLS listener, TLS-upgraded connection, or
+            /// TLS-dialled upstream). Optional additive `ConnInfo.flags` bit: hosts that set it
+            /// distinguish TLS with empty ALPN from cleartext (including `h2c`); plugins that
+            /// ignore unknown bits remain unaffected.
+            pub const CONN_TLS: u32 = 8;
+
             /// Host-side typed proxy for a transport plugin instance.
             #[cfg(feature = "host")]
             pub struct Proxy {
