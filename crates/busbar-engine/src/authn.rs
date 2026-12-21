@@ -564,9 +564,7 @@ impl Chain {
                         acceptance,
                     )
                     .map_err(err)?;
-                    let mut withheld = CARRIERS.write().unwrap_or_else(PoisonError::into_inner);
-                    let fresh: Vec<String> = auth.carriers().iter().filter(|c| !withheld.contains(c)).cloned().collect();
-                    withheld.extend(fresh);
+                    register_carriers(auth.carriers());
                     links.push(Link::Plugin {
                         name: name.clone(),
                         auth,
@@ -581,8 +579,17 @@ impl Chain {
 
 /// `auth.unknown_key_refresh_s`: the least seconds between two KEYS_STALE refreshes of one auth instance.
 pub static UNKNOWN_KEY_REFRESH_S: AtomicU64 = AtomicU64::new(30);
-/// Every admitted auth instance's D_CARRIER header names: withheld from every plane, upstream and responder.
-pub static CARRIERS: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+crate::impl_one! {
+    /// Immutable slice of admitted auth D_CARRIER header names, read lock-free on the request path.
+    #[derive(Debug, Default)] pub struct CarrierList(Box<[String]>);
+    impl std::ops::Deref for CarrierList { type Target = [String]; fn deref(&self) -> &[String] { &self.0 } }
+    static CARRIERS_LOCK: Mutex<()> = Mutex::new(());
+    static CARRIERS_SNAP: std::sync::LazyLock<arc_swap::ArcSwap<CarrierList>> = std::sync::LazyLock::new(|| arc_swap::ArcSwap::from_pointee(CarrierList::default()));
+    /// Lock-free snapshot of every admitted auth instance's D_CARRIER header names.
+    pub fn carriers_snapshot() -> arc_swap::Guard<Arc<CarrierList>> { CARRIERS_SNAP.load() }
+    /// Registers one or more admitted D_CARRIER header names (withheld from every plane, upstream and responder).
+    pub fn register_carriers<S: AsRef<str>>(names: &[S]) { let _g = CARRIERS_LOCK.lock().unwrap_or_else(PoisonError::into_inner); let cur = CARRIERS_SNAP.load(); let fresh: Vec<String> = names.iter().map(AsRef::as_ref).filter(|n| !cur.iter().any(|c| c == n)).map(str::to_owned).collect(); if !fresh.is_empty() { let mut next = Vec::with_capacity(cur.len() + fresh.len()); next.extend(cur.iter().cloned()); next.extend(fresh); CARRIERS_SNAP.store(Arc::new(CarrierList(next.into_boxed_slice()))); } }
+}
 
 /// One `refresh` of `auth` after a KEYS_STALE verify: single-flight per instance and at most once per
 /// [`UNKNOWN_KEY_REFRESH_S`]; whether it ran and answered OK (a declined one leaves the verdict a rejection).

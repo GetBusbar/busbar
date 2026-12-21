@@ -35,7 +35,7 @@ use busbar_plugin_sdk::secure::SecureVec;
 use busbar_plugin_sdk::transport as t;
 use busbar_plugin_sdk::types::{Bytes, Pair, Slice, Str};
 
-use crate::audit::{instance_of, End, Ledger, Unit};
+use crate::audit::{instance_cow, instance_of, intern_class, End, Ledger, Unit, UsageClasses};
 use crate::channel::{Attachment, ChannelAsk, ChannelMsg, ExMsgAsk};
 use crate::frozen_customer_text as fct;
 use crate::grants::Grants;
@@ -140,7 +140,7 @@ pub(crate) async fn run_dyn(
     let unit = Unit {
         request_id: id,
         arrived_ms,
-        instance: instance_of(&serving.snapshot.term).to_owned(),
+        instance: instance_cow(&serving.snapshot.term),
         key: meter.key.map(str::to_owned),
         group: meter.group.map(str::to_owned),
         minted_via: meter
@@ -166,6 +166,7 @@ pub(crate) async fn run_dyn(
         push: serving.push.as_deref().map(|hub| (hub, meter.node)),
         grants: Some(grants),
         unit,
+        record_labels: meter.ledger.has_traces(),
         route_headers: meter.route_headers.then_some(route.id),
         line_emit: meter.line.map(|l| l.emit.as_ref()),
         head_timeout: meter.head_timeout,
@@ -251,7 +252,7 @@ pub(crate) async fn run_dyn(
     client.pending_runs.clear();
     if let Some(allowed) = &route.charges {
         unit.classes
-            .retain(|(class, _)| allowed.iter().any(|name| name == class));
+            .retain(|(class, _)| allowed.iter().any(|name| name.as_str() == class.as_ref()));
     }
     unit.total_us = u64::try_from(since.elapsed().as_micros()).unwrap_or(u64::MAX);
     if let Some(hooks) = &serving.hooks {
@@ -288,9 +289,9 @@ pub(crate) fn apply_run_usage_classes(
     works: &crate::pipeline::WorkBook,
     subject: Option<&str>,
     run_ref: &str,
-    run_classes: Vec<(String, u64)>,
+    run_classes: UsageClasses,
     unit: &Unit,
-) -> Option<(Unit, Vec<(String, u64)>)> {
+) -> Option<(Unit, UsageClasses)> {
     let split_for = match works.claim_run_usage(run_ref, subject) {
         crate::pipeline::RunClaim::AlreadyClaimed => return None,
         crate::pipeline::RunClaim::Claimed(entry) => Some(entry),
@@ -491,9 +492,9 @@ impl SessionAsks {
 
 /// What one plane answer asked of core: a forward, the member its walk names, its LOOKUP and its ENTITLE asks.
 #[derive(Default)]
-struct Asks {
+struct Asks<'s> {
     forward: bool,
-    member: Option<String>,
+    member: Option<Cow<'s, str>>,
     sess: SessionAsks,
     issues: Vec<IssueAsk>,
     creds: Vec<CredAsk>,
@@ -638,7 +639,7 @@ async fn exchange<'m>(
     }
     let (session, answer) = plane.request(&mut buf, &req, &request.body)?;
     let mut asks = Asks::default();
-    absorb(plane, Call::Request, &answer, &mut asks, client)?;
+    absorb(serving, Call::Request, &answer, &mut asks, client)?;
     let Some(mut session) = session else {
         return Ok(());
     };
@@ -720,7 +721,7 @@ async fn exchange<'m>(
     }
     drain!();
     if let Some((rv_ex, offer)) = asks.rv_accept.take() {
-        let admitted_member = asks.member.clone();
+        let admitted_member = asks.member.as_deref().map(str::to_owned);
         if !rv_accept_allowed(
             subject,
             meter.principal,
@@ -806,7 +807,13 @@ async fn exchange<'m>(
                 p::P_RENDEZVOUS,
                 local_desc.as_bytes(),
             )?;
-            absorb(plane, Call::Piece(p::FROM_CORE), &answer, &mut asks, client)?;
+            absorb(
+                serving,
+                Call::Piece(p::FROM_CORE),
+                &answer,
+                &mut asks,
+                client,
+            )?;
             drain!();
             if drain_output_gate(serving, serving.snapshot.term.as_str(), client)
                 .await
@@ -858,7 +865,10 @@ async fn exchange<'m>(
                     admitted_member,
                     wake_at: asks.sess.wake_at.take(),
                     forward_pending: asks.forward,
-                    forward_member: asks.forward.then(|| asks.member.take()).flatten(),
+                    forward_member: asks
+                        .forward
+                        .then(|| asks.member.take().map(Cow::into_owned))
+                        .flatten(),
                     finish: asks.sess.finish,
                     standing: client
                         .standing
@@ -961,7 +971,13 @@ async fn exchange<'m>(
                 break;
             };
             let answer = Plane::piece(&mut session, &mut buf, p::FROM_CORE, pflags, &pbytes)?;
-            absorb(plane, Call::Piece(p::FROM_CORE), &answer, &mut asks, client)?;
+            absorb(
+                serving,
+                Call::Piece(p::FROM_CORE),
+                &answer,
+                &mut asks,
+                client,
+            )?;
             drain!();
             if asks.forward {
                 asks.forward = false;
@@ -989,7 +1005,7 @@ async fn exchange<'m>(
                     if let Ok(ans) =
                         Plane::piece(&mut session, &mut buf, p::FROM_CORE, p::P_CLIENT_GONE, &[])
                     {
-                        absorb(plane, Call::Piece(p::FROM_CORE), &ans, &mut asks, client)?;
+                        absorb(serving, Call::Piece(p::FROM_CORE), &ans, &mut asks, client)?;
                         if !client.pending_runs.is_empty()
                             && (!client.writes.is_empty() || !asks.sess.signals.is_empty())
                         {
@@ -1174,11 +1190,11 @@ fn fire_signals(serving: &Serving, signals: &mut Vec<(u32, Vec<u8>)>, subject: O
 
 /// Settles queued records, fires pending signals, and flushes `CH_READY` / `EX_MSG` notifications.
 /// Resolves and answers queued `FROM_CORE` asks (including `CHANNEL` / `CH_READY` / `EX_MSG` / `SIGNAL`).
-async fn drain_asks<'m>(
-    ctx: (&Serving, &Route, &Grants, Meter<'m>),
+async fn drain_asks<'s, 'm>(
+    ctx: (&'s Serving, &Route, &Grants, Meter<'m>),
     state: (&mut SessionHandle, &mut HostOut),
     work: (
-        &mut Asks,
+        &mut Asks<'s>,
         &mut Vec<Attachment>,
         &mut Option<crate::audit::Hold<'m>>,
     ),
@@ -1187,7 +1203,6 @@ async fn drain_asks<'m>(
     let (serving, route, grants, meter) = ctx;
     let (session, buf) = state;
     let (asks, session_chans, hold_slot) = work;
-    let plane = &serving.plane;
     asks.sess.flush(serving, session_chans, client).await?;
     let mut rounds = 0;
     while (asks.pending(client) || !asks.sess.channels.is_empty()) && rounds < ASK_ROUNDS {
@@ -1195,7 +1210,7 @@ async fn drain_asks<'m>(
         for ch in std::mem::take(&mut asks.sess.channels) {
             let target_name = crate::channel::watch_upstream(&ch.head)
                 .or_else(|| asks.upstream.clone())
-                .or_else(|| asks.member.clone());
+                .or_else(|| asks.member.as_deref().map(str::to_owned));
             let member = target_name
                 .as_deref()
                 .and_then(|n| {
@@ -1232,7 +1247,7 @@ async fn drain_asks<'m>(
                     } else {
                         let scope = (
                             meter.group,
-                            Some(client.unit.instance.as_str()),
+                            Some(client.unit.instance.as_ref()),
                             client.unit.named.as_deref(),
                         );
                         admit_or_top_up(
@@ -1273,7 +1288,7 @@ async fn drain_asks<'m>(
                     session_chans.push(att);
                     let answer =
                         Plane::piece_on(session, buf, p::FROM_CORE, ex, p::P_CHANNEL, &bytes)?;
-                    absorb(plane, Call::Piece(p::FROM_CORE), &answer, asks, client)?;
+                    absorb(serving, Call::Piece(p::FROM_CORE), &answer, asks, client)?;
                 }
                 Err((status, code, why)) => {
                     let refusal = refusal_of((status, code, &why, None))?;
@@ -1285,14 +1300,14 @@ async fn drain_asks<'m>(
                         p::P_ERROR,
                         refusal.as_bytes(),
                     )?;
-                    absorb(plane, Call::Piece(p::FROM_CORE), &answer, asks, client)?;
+                    absorb(serving, Call::Piece(p::FROM_CORE), &answer, asks, client)?;
                 }
             }
         }
         if asks.pending(client) {
             for (flags, bytes) in answers(serving, route, grants, asks, client, meter).await? {
                 let answer = Plane::piece(session, buf, p::FROM_CORE, flags, &bytes)?;
-                absorb(plane, Call::Piece(p::FROM_CORE), &answer, asks, client)?;
+                absorb(serving, Call::Piece(p::FROM_CORE), &answer, asks, client)?;
             }
         }
         asks.sess.flush(serving, session_chans, client).await?;
@@ -1301,12 +1316,12 @@ async fn drain_asks<'m>(
 }
 
 /// Runs one `FORWARD` walk; returns `Ok(true)` when the caller must be answered with `deny(...)`.
-async fn run_forward<'m>(
-    ctx: (&Serving, &Route, &Grants, Meter<'m>),
+async fn run_forward<'s, 'm>(
+    ctx: (&'s Serving, &Route, &Grants, Meter<'m>),
     incoming: (&PlaneReq<'_>, &[u8], &[u8]),
     state: (&mut SessionHandle, &mut HostOut),
     out: (
-        &mut Asks,
+        &mut Asks<'s>,
         &mut ToClient<'_>,
         &mut Option<crate::audit::Hold<'m>>,
     ),
@@ -1334,7 +1349,6 @@ async fn run_forward<'m>(
         Ok(None) => asks
             .member
             .take()
-            .map(Cow::Owned)
             .or_else(|| pinned.and_then(name_of))
             .or_else(|| match (&snapshot.members[..], &snapshot.sets[..]) {
                 ([only], []) => Some(Cow::Borrowed(only.name.as_str())),
@@ -1433,7 +1447,7 @@ async fn run_forward<'m>(
                 .then(|| walk_candidate_names(serving, walk, &asks.needs))
                 .flatten();
             let arrived_ms = Some(client.unit.arrived_ms);
-            let inst = client.unit.instance.as_str();
+            let inst = client.unit.instance.as_ref();
             let scope = (
                 meter.group,
                 Some(inst),
@@ -1450,7 +1464,7 @@ async fn run_forward<'m>(
                 None => {}
                 Some(Ok(hold)) => {
                     if let Some(set_name) = next_named {
-                        client.unit.named = Some(set_name.to_owned());
+                        client.unit.named = Some(serving.intern_set_name(set_name));
                     }
                     if let Some(mut hold) = hold {
                         client.extra_plane_slots.1 += hold.take_plane_reserved();
@@ -1498,7 +1512,7 @@ async fn run_forward<'m>(
     Ok(false)
 }
 
-impl Asks {
+impl Asks<'_> {
     /// Whether core owes the plane an answer.
     fn pending(&self, client: &ToClient<'_>) -> bool {
         !self.sess.lookups.is_empty()
@@ -1572,7 +1586,7 @@ async fn answers(
     serving: &Serving,
     route: &Route,
     grants: &Grants,
-    asks: &mut Asks,
+    asks: &mut Asks<'_>,
     client: &mut ToClient<'_>,
     meter: Meter<'_>,
 ) -> Result<Vec<(u32, Vec<u8>)>, String> {
@@ -1671,7 +1685,7 @@ fn issue_tickets(
                 grants: client.grants.cloned().unwrap_or_default(),
                 group: client.unit.group.clone(),
                 key: client.unit.key.clone(),
-                plane: client.unit.instance.clone(),
+                plane: client.unit.instance.as_ref().to_owned(),
                 resource: ask.resource,
                 record: ask.record,
                 once,
@@ -1958,13 +1972,15 @@ fn take_common_ask(
 }
 
 /// One plane answer: what it asks of core into `asks`, its client records out.
-fn absorb(
-    plane: &Plane,
+fn absorb<'s>(
+    serving: &'s Serving,
     call: Call,
     answer: &Answer<'_>,
-    asks: &mut Asks,
+    asks: &mut Asks<'s>,
     client: &mut ToClient<'_>,
 ) -> Result<(), String> {
+    let plane = &serving.plane;
+    let has_hooks = serving.hooks.is_some();
     let walked = walk(plane, call, answer, &mut |item| {
         if asks.sess.take(&item)
             || take_push(&item, &mut asks.pushes)
@@ -1976,7 +1992,7 @@ fn absorb(
             PlaneOut::Forward { .. } => asks.forward = true,
             PlaneOut::Want(p::W_MEMBER, FactRef::Text(name))
             | PlaneOut::Fact(p::W_MEMBER, FactRef::Text(name)) => {
-                asks.member = Some(name.to_owned());
+                asks.member = Some(serving.intern_walk_name(name));
             }
             PlaneOut::MemberSetHealth { check, set } => {
                 asks.set_healths.push((check, set.to_owned()))
@@ -2020,23 +2036,28 @@ fn absorb(
                 asks.project_fields.push((name.to_owned(), val.to_owned()));
             }
             PlaneOut::Fact(key, fact) => {
-                let in_pj = (busbar_plugin_sdk::fail::fact::PJ_MEMBER
-                    ..=busbar_plugin_sdk::fail::fact::PJ_TEXT_COMPLETE)
-                    .contains(&key);
+                let in_pj = has_hooks
+                    && (busbar_plugin_sdk::fail::fact::PJ_MEMBER
+                        ..=busbar_plugin_sdk::fail::fact::PJ_TEXT_COMPLETE)
+                        .contains(&key);
                 match fact {
                     FactRef::Text(val) => {
                         if in_pj {
                             asks.project_facts
                                 .push((key, crate::hooks::ProjectFact::Text(val.to_owned())));
                         }
-                        record_label_fact(plane, &mut client.unit, key, val);
+                        if client.record_labels {
+                            record_label_fact(plane, &mut client.unit, key, val);
+                        }
                     }
                     FactRef::U(n) => {
                         if in_pj {
                             asks.project_facts
                                 .push((key, crate::hooks::ProjectFact::U(n)));
                         }
-                        record_label_fact(plane, &mut client.unit, key, &n.to_string());
+                        if client.record_labels {
+                            record_label_u(plane, &mut client.unit, key, n);
+                        }
                     }
                 }
             }
@@ -2274,15 +2295,15 @@ impl_one! {
     fn walk_candidate_names<'a>(serving: &'a Serving, walk: Walk<'_>, needs: &[(String, u64)]) -> Option<Vec<&'a str>> { match walk { Walk::Member(idx) => serving.snapshot.members.get(idx).map(|m| vec![m.name.as_str()]), Walk::Set(set) => { let u = usable_set_members(serving, set, needs); if !u.is_empty() { Some(u) } else { set.fallback.as_deref().and_then(|fb| serving.snapshot.sets.iter().find(|s| s.name == fb)).map(|fb| usable_set_members(serving, fb, needs)).filter(|v| !v.is_empty()) } } } }
     fn resolve_rv_candidates<'a>(serving: &'a Serving, target: Option<&'a str>) -> (Option<String>, Option<Vec<&'a str>>) { let Some(t) = target else { return (None, None); }; if let Some(set) = serving.snapshot.sets.iter().find(|s| s.name == t) { let m: Vec<&str> = set.members.first().copied().and_then(|idx| serving.snapshot.members.get(idx).map(|m| m.name.as_str())).into_iter().collect(); (Some(set.name.clone()), Some(m)) } else { (None, Some(vec![t])) } }
     fn admit_or_top_up<'l>((ledger, hold_slot): (&'l Ledger, &mut Option<crate::audit::Hold<'l>>), scope: (Option<&str>, Option<&str>, Option<&str>), cands: Option<&[&str]>, arrived_ms: Option<u64>, (money, charges): (bool, Option<&[String]>), extra_slots: &mut ExtraPlaneSlots<'_>) -> Result<Option<u128>, crate::audit::Refused> { if let Some(hold) = hold_slot.as_mut() { cands.map_or(Ok(Some(0)), |c| hold.top_up_candidates(scope, c, arrived_ms, money).map(Some)) } else { ledger.admit_for_route(scope, cands, arrived_ms, (money, false), charges, extra_slots.1 + extra_slots.2).map(|mut h| { extra_slots.1 += h.take_plane_reserved(); *hold_slot = Some(h); None }) } }
-    fn admit_rv<'l>((serving, ledger, hold_slot): (&Serving, &'l Ledger, &mut Option<crate::audit::Hold<'l>>), (group, money, charges): (Option<&str>, bool, Option<&[String]>), client: &mut ToClient<'_>, target: Option<&str>) -> Result<(), crate::audit::Refused> { let (rv_set, rv_cands) = resolve_rv_candidates(serving, target); let eff = client.unit.named.as_deref().or(rv_set.as_deref()); let scope = (group, Some(client.unit.instance.as_str()), eff); let res = if let Some(hold) = hold_slot.as_mut() { if client.unit.named.is_none() && rv_set.is_some() { hold.admit_scoped_and_reprice(scope, rv_cands.as_deref(), Some(client.unit.arrived_ms), (money, false)) } else { rv_cands.as_deref().map_or(Ok(()), |c| hold.reprice_for_candidates(scope, c, Some(client.unit.arrived_ms), money)) } } else { ledger.admit_for_route(scope, rv_cands.as_deref(), Some(client.unit.arrived_ms), (money, false), charges, client.extra_plane_slots.1 + client.extra_plane_slots.2).map(|mut h| { client.extra_plane_slots.1 += h.take_plane_reserved(); *hold_slot = Some(h); }) }; if res.is_ok() { if let Some(set_name) = rv_set { client.unit.named = Some(set_name); } } res }
-    fn lock_hold_floor(h: &mut Option<crate::audit::Hold<'_>>, unit: &mut crate::audit::Unit, (m, p): (&str, &str)) { unit.attempts = unit.attempts.max(1); if unit.member.is_none() { unit.member = Some(m.to_owned()); unit.provider = Some(p.to_owned()); }; if let Some(h) = h.as_mut() { h.lock_floor(); } }
+    fn admit_rv<'l>((serving, ledger, hold_slot): (&Serving, &'l Ledger, &mut Option<crate::audit::Hold<'l>>), (group, money, charges): (Option<&str>, bool, Option<&[String]>), client: &mut ToClient<'_>, target: Option<&str>) -> Result<(), crate::audit::Refused> { let (rv_set, rv_cands) = resolve_rv_candidates(serving, target); let eff = client.unit.named.as_deref().or(rv_set.as_deref()); let scope = (group, Some(client.unit.instance.as_ref()), eff); let res = if let Some(hold) = hold_slot.as_mut() { if client.unit.named.is_none() && rv_set.is_some() { hold.admit_scoped_and_reprice(scope, rv_cands.as_deref(), Some(client.unit.arrived_ms), (money, false)) } else { rv_cands.as_deref().map_or(Ok(()), |c| hold.reprice_for_candidates(scope, c, Some(client.unit.arrived_ms), money)) } } else { ledger.admit_for_route(scope, rv_cands.as_deref(), Some(client.unit.arrived_ms), (money, false), charges, client.extra_plane_slots.1 + client.extra_plane_slots.2).map(|mut h| { client.extra_plane_slots.1 += h.take_plane_reserved(); *hold_slot = Some(h); }) }; if res.is_ok() { if let Some(set_name) = rv_set { client.unit.named = Some(serving.intern_set_name(&set_name)); } } res }
+    fn lock_hold_floor(h: &mut Option<crate::audit::Hold<'_>>, unit: &mut crate::audit::Unit, (m, p): (&str, &str)) { unit.attempts = unit.attempts.max(1); if unit.member.is_none() { unit.member = Some(Arc::from(m)); unit.provider = Some(Arc::from(p)); }; if let Some(h) = h.as_mut() { h.lock_floor(); } }
     fn restore_hold_floor(h: &mut Option<crate::audit::Hold<'_>>, to: Option<u128>) { match to { Some(floor) => { if let Some(h) = h.as_mut() { h.restore_floor(floor); } } None => { if let Some(mut h) = h.take() { h.refund(); } } } }
-    fn admit_line_early<'l>(ledger: &'l Ledger, (group, money, charges): (Option<&str>, bool, Option<&[String]>), client: &mut ToClient<'_>) -> Result<crate::audit::Hold<'l>, crate::audit::Refused> { let scope = (group, Some(client.unit.instance.as_str()), client.unit.named.as_deref()); let mut h = admit_new_walk(ledger, scope, (None, charges), Some(client.unit.arrived_ms), (money, true), &client.extra_plane_slots)?; client.extra_plane_slots.1 += h.take_plane_reserved(); Ok(h) }
+    fn admit_line_early<'l>(ledger: &'l Ledger, (group, money, charges): (Option<&str>, bool, Option<&[String]>), client: &mut ToClient<'_>) -> Result<crate::audit::Hold<'l>, crate::audit::Refused> { let scope = (group, Some(client.unit.instance.as_ref()), client.unit.named.as_deref()); let mut h = admit_new_walk(ledger, scope, (None, charges), Some(client.unit.arrived_ms), (money, true), &client.extra_plane_slots)?; client.extra_plane_slots.1 += h.take_plane_reserved(); Ok(h) }
     fn is_billed(c: &ToClient<'_>) -> bool { c.began || c.unit.member.is_some() || c.unit.attempts > 0 }
     fn admit_walk_step<'l>(ledger: &'l Ledger, hold_slot: &mut Option<crate::audit::Hold<'l>>, scope: (Option<&str>, Option<&str>, Option<&str>), (cands, charges): (Option<&[&str]>, Option<&[String]>), (arrived_ms, money, dispatched, defer): (Option<u64>, bool, bool, bool), client: &ToClient<'_>) -> Result<Option<crate::audit::Hold<'l>>, crate::audit::Refused> { if hold_slot.is_some() { admit_existing_walk(hold_slot, scope, cands, (arrived_ms, money, dispatched, defer)).map(|()| None) } else { admit_new_walk(ledger, scope, (cands, charges), arrived_ms, (money, defer), &client.extra_plane_slots).map(Some) } }
     fn admit_existing_walk(hold_slot: &mut Option<crate::audit::Hold<'_>>, scope: (Option<&str>, Option<&str>, Option<&str>), cands: Option<&[&str]>, (arrived_ms, money, dispatched, defer): (Option<u64>, bool, bool, bool)) -> Result<(), crate::audit::Refused> { let Some(hold) = hold_slot.as_mut() else { return Ok(()); }; let locked = hold.is_locked(); let res = hold.admit_scoped_and_reprice(scope, cands, arrived_ms, (money, defer)); if res.is_err() && !locked && !dispatched { if let Some(mut h) = hold_slot.take() { h.refund(); } } res }
     fn admit_new_walk<'l>(ledger: &'l Ledger, scope: (Option<&str>, Option<&str>, Option<&str>), (cands, charges): (Option<&[&str]>, Option<&[String]>), arrived_ms: Option<u64>, opts: (bool, bool), extra: &ExtraPlaneSlots<'_>) -> Result<crate::audit::Hold<'l>, crate::audit::Refused> { ledger.admit_for_route(scope, cands, arrived_ms, opts, charges, extra.1 + extra.2) }
-    fn reprice_step(hold_slot: &mut Option<crate::audit::Hold<'_>>, group: Option<&str>, unit: &crate::audit::Unit, (member, money, billed): (&str, bool, bool)) -> Result<(), crate::audit::Refused> { let Some(h) = hold_slot.as_mut() else { return Ok(()); }; let locked = h.is_locked(); let res = h.reprice_for_candidates((group, Some(unit.instance.as_str()), unit.named.as_deref()), &[member], Some(unit.arrived_ms), money); if res.is_err() && !locked && !billed { if let Some(mut h) = hold_slot.take() { h.refund(); } } res }
+    fn reprice_step(hold_slot: &mut Option<crate::audit::Hold<'_>>, group: Option<&str>, unit: &crate::audit::Unit, (member, money, billed): (&str, bool, bool)) -> Result<(), crate::audit::Refused> { let Some(h) = hold_slot.as_mut() else { return Ok(()); }; let locked = h.is_locked(); let res = h.reprice_for_candidates((group, Some(unit.instance.as_ref()), unit.named.as_deref()), &[member], Some(unit.arrived_ms), money); if res.is_err() && !locked && !billed { if let Some(mut h) = hold_slot.take() { h.refund(); } } res }
 }
 
 /// The members of `walk` in turn (a set's from its next turn), each within its lifetime budget, until one serves;
@@ -2522,16 +2543,7 @@ async fn walk_members(
             any_eligible = true;
             n += 1;
             let attempt_no = u32::try_from(n).unwrap_or(u32::MAX);
-            client
-                .unit
-                .member
-                .get_or_insert_with(String::new)
-                .clone_from(&member.name);
-            client
-                .unit
-                .provider
-                .get_or_insert_with(String::new)
-                .clone_from(&member.provider);
+            set_unit_member(serving, at, member, &mut client.unit);
             client.unit.attempts = attempt_no;
             // Verify (rc1's `verify_step`): a counterparty of the trust book is dialled only once the operator approved
             // routing to it, but for the operator's own sighting fetch (W_SIGHT), which fetches only what is approved from.
@@ -4029,7 +4041,7 @@ impl Ups {
 
 enum UpstreamPlan<'a> {
     Declined,
-    Fast((Reply, Cow<'a, [u8]>)),
+    Fast((HeadBuf, Cow<'a, [u8]>)),
     Slow(Ups),
 }
 
@@ -4037,18 +4049,19 @@ impl_one! {
     /// Whether `carrier` is plain HTTP request and reply (the default carrier, or core's HTTP one).
     fn plain(carrier: u32) -> bool { carrier == p::CARRIER_DEFAULT || carrier == core_carrier::HTTP }
     fn full() -> String { "a client head does not fit".into() }
-    pub(crate) fn stage_usage(staged: &mut Vec<(String, u64)>, thing: &str, total: u64) { if let Some((_, prev)) = staged.iter_mut().find(|(k, _)| k == thing) { *prev = total; } else { staged.push((thing.to_owned(), total)); } }
+    #[cfg(feature = "dtls")]
+    pub(crate) fn stage_usage(staged: &mut Vec<(Cow<'static, str>, u64)>, thing: &str, total: u64) { if let Some((_, prev)) = staged.iter_mut().find(|(k, _)| k.as_ref() == thing) { *prev = total; } else { staged.push((intern_class(thing), total)); } }
     fn needs_midstream_settle(client: &ToClient<'_>, relay: &Relay<'_>) -> bool { relay.error.is_none() && !relay.retry && !(client.writes.is_empty() && relay.ups.sess.signals.is_empty() && relay.ups.sess.lookups.is_empty() && relay.ups.sess.entitles.is_empty()) }
     fn to_owned_up_event(event: Event<'_>) -> Option<UpEvent> { match event { Event::Head { end, head, .. } => Some(UpEvent::Head { end, head: head.rest().to_vec() }), Event::Body { flags, bytes, .. } => Some(UpEvent::Body { flags, bytes: bytes.to_vec() }), Event::Trailers { pairs, .. } => Some(UpEvent::Trailers(pairs.rest().to_vec())), Event::End(_) => Some(UpEvent::End), Event::Reset(_) => Some(UpEvent::Reset), Event::Opened(_) | Event::Upgrade(_) | Event::Leftover(_) => None } }
     fn is_core_owned_header(name: &str) -> bool { name.eq_ignore_ascii_case("accept-encoding") || name.eq_ignore_ascii_case("content-length") || name.eq_ignore_ascii_case("transfer-encoding") }
-    fn extract_req_head<'a>(raw: &'a [u8], strips: &[String], snap: &crate::snapshot::Snapshot, inline: &mut [Pair<'a>; 8], spill: &mut Vec<Pair<'a>>) -> (&'a str, &'a str, usize) { let (mut method, mut target, mut len) = ("", "", 0usize); let admitted = crate::authn::CARRIERS.read().unwrap_or_else(std::sync::PoisonError::into_inner); for rec in Records::new(raw).flatten() { match rec.tag { g::H_METHOD => method = rec.text().unwrap_or_default(), g::H_PATH => target = rec.text().unwrap_or_default(), g::PAIR => { if let Ok((name, value)) = rec.pair() { if !strips.iter().any(|s| s.eq_ignore_ascii_case(name)) && snap.lends(name) && !is_withheld_with(name, &snap.caller_carriers, &admitted) { let pair = Pair { name: Str::new(name), value: Bytes::new(value) }; if spill.is_empty() && len < inline.len() { inline[len] = pair; len += 1; } else { if spill.is_empty() { spill.extend_from_slice(&inline[..len]); } spill.push(pair); } } } } _ => {} } } (method, target, len) }
+    fn extract_req_head<'a>(raw: &'a [u8], strips: &[String], snap: &crate::snapshot::Snapshot, inline: &mut [Pair<'a>; 8], spill: &mut Vec<Pair<'a>>) -> (&'a str, &'a str, usize) { let (mut method, mut target, mut len) = ("", "", 0usize); let admitted = crate::authn::carriers_snapshot(); for rec in Records::new(raw).flatten() { match rec.tag { g::H_METHOD => method = rec.text().unwrap_or_default(), g::H_PATH => target = rec.text().unwrap_or_default(), g::PAIR => { if let Ok((name, value)) = rec.pair() { if !strips.iter().any(|s| s.eq_ignore_ascii_case(name)) && snap.lends(name) && !is_withheld_with(name, &snap.caller_carriers, &admitted) { let pair = Pair { name: Str::new(name), value: Bytes::new(value) }; if spill.is_empty() && len < inline.len() { inline[len] = pair; len += 1; } else { if spill.is_empty() { spill.extend_from_slice(&inline[..len]); } spill.push(pair); } } } } _ => {} } } (method, target, len) }
     fn encode_identity_subject(subject: Option<&str>, stack: &mut [u8; 96]) -> (usize, Option<Reply>) { let Some(sub) = subject.filter(|s| !s.is_empty()) else { return (0, None); }; let mut w = Fixed::new(stack); if w.put_text(g::ID_SUBJECT, sub).is_ok() { (w.len(), None) } else { let mut r = Reply::new(); let _ = r.put_text(g::ID_SUBJECT, sub); (0, Some(r)) } }
     fn dispatch_up_event((plane, session, buf, client, relay, answered): (&Plane, &mut SessionHandle, &mut HostOut, &mut ToClient<'_>, &mut Relay<'_>, &Cell<bool>), (need_settle, coalesced_end, deferred): (&mut bool, &mut bool, &mut Vec<UpEvent>), event: Event<'_>) { if *need_settle { if let Some(owned) = to_owned_up_event(event) { deferred.push(owned); } return; }; if relay.error.is_some() || relay.retry { return; } match event { Event::Head { end, head, .. } => { if !answered.get() { answered.set(true); } relay.on(plane, session, buf, client, Event::Head { stream: 0, end: false, head }); if needs_midstream_settle(client, relay) { *need_settle = true; if end { deferred.push(UpEvent::End); } } else if end && relay.error.is_none() && !relay.retry { relay.on(plane, session, buf, client, Event::End(0)); *need_settle = needs_midstream_settle(client, relay); } } Event::Body { flags, bytes, .. } => { if flags == 0 && !bytes.is_empty() && !relay.ended && body_followed_by_end() { *coalesced_end = true; relay.ended = true; match relay.feed(plane, session, buf, client, p::P_BODY | p::P_END, bytes) { Ok(retry) => relay.retry |= retry, Err(why) => relay.error = Some(why), } } else { relay.on(plane, session, buf, client, Event::Body { stream: 0, flags, bytes }); } *need_settle = needs_midstream_settle(client, relay); } Event::Trailers { pairs, .. } => { relay.on(plane, session, buf, client, Event::Trailers { stream: 0, pairs }); *need_settle = needs_midstream_settle(client, relay); } Event::End(_) => { if !std::mem::take(coalesced_end) { relay.on(plane, session, buf, client, Event::End(0)); *need_settle = needs_midstream_settle(client, relay); } } Event::Reset(_) => { relay.on(plane, session, buf, client, Event::Reset(0)); *need_settle = needs_midstream_settle(client, relay); } Event::Opened(_) | Event::Upgrade(_) | Event::Leftover(_) => {} } }
-    fn spill_fast(head: &Reply, path: Option<&str>, origin: bool, outbound: u32, body: Vec<u8>, declined: bool) -> Ups { let mut ex = UpEx { path: path.map(str::to_owned), origin, body, outbound, ..UpEx::default() }; for rec in Records::new(head.as_bytes()).flatten() { match rec.tag { g::H_METHOD => ex.method = rec.text().ok().map(str::to_owned), g::PAIR => { if let Ok((k, v)) = rec.pair() { ex.headers.push((k.to_owned(), v.to_vec())); } } _ => {} } } Ups { out: vec![ex], declined, open: true, ..Ups::default() } }
+    fn spill_fast(head: &HeadBuf, path: Option<&str>, origin: bool, outbound: u32, body: Vec<u8>, declined: bool) -> Ups { let mut ex = UpEx { path: path.map(str::to_owned), origin, body, outbound, ..UpEx::default() }; for rec in Records::new(head.as_bytes()).flatten() { match rec.tag { g::H_METHOD => ex.method = rec.text().ok().map(str::to_owned), g::PAIR => { if let Ok((k, v)) = rec.pair() { ex.headers.push((k.to_owned(), v.to_vec())); } } _ => {} } } Ups { out: vec![ex], declined, open: true, ..Ups::default() } }
     fn open_upstream_plan<'a>(serving: &Serving, member: &Member, req_body: &'a [u8], minted: &[(Box<str>, SecureVec)], session: &mut SessionHandle, buf: &mut HostOut, target: &Target<'_>, client: &mut ToClient<'_>) -> Result<UpstreamPlan<'a>, String> { let plane = &serving.plane; if member.command.is_some() && (plane.methods() & p::M_CHANNEL != 0) { let answer = Plane::channel(session, buf, target)?; let ups = requests(plane, Call::Channel, &answer, client)?; return Ok(if ups.declined { UpstreamPlan::Declined } else { UpstreamPlan::Slow(ups) }); } let (def_t, _) = serving.dial_transport(None, &member.scheme); if member.command.is_none() && serving.hooks.is_none() && minted.is_empty() && member.bearer_lease.is_none() && member_minter(serving, member).is_none() && !def_t.messages() { return plan_upstream(serving, member, req_body, session, buf, target, client); } let answer = Plane::upstream(session, buf, target)?; let ups = requests(plane, Call::Upstream, &answer, client)?; Ok(if ups.declined { UpstreamPlan::Declined } else { UpstreamPlan::Slow(ups) }) }
     /// Walks `Plane::upstream` directly into a `Reply` head + borrowed body when exchange 0 is plain HTTP,
     /// avoiding intermediate `UpEx` / header `String`/`Vec<u8>` / body clones; spills to `Slow(Ups)` otherwise.
-    fn plan_upstream<'a>(serving: &Serving, member: &Member, req_body: &'a [u8], session: &mut SessionHandle, buf: &mut HostOut, target: &Target<'_>, client: &mut ToClient<'_>) -> Result<UpstreamPlan<'a>, String> { let plane = &serving.plane; let answer = Plane::upstream(session, buf, target)?; let (up_t, _) = serving.dial_transport(None, &member.scheme); let mut head = Reply::with_capacity(512); let (mut head_full, mut seen_defaults, mut outbound) = (false, 0u64, 0u32); let (mut saw_method, mut saw_path, mut origin, mut declined) = (false, false, false, false); let (mut path_stack, mut path_len) = ([0u8; 192], 0usize); let (mut saw_body, mut body_matches_req, mut body_len, mut owned_body) = (false, false, 0usize, Vec::new()); let has_byok = client.byok.is_some(); let mut slow: Option<Ups> = None; let walked = walk(plane, Call::Upstream, &answer, &mut |item| { if let Some(ups) = slow.as_mut() { if !ups.take(&item) { client.take(item); } ups.open = true; return; } match item { PlaneOut::UpMethod(m) if !saw_method => { saw_method = true; head_full |= head.put_text(g::H_METHOD, m).is_err(); } PlaneOut::UpPath(p) if !saw_path && p.len() <= path_stack.len() => { saw_path = true; path_stack[..p.len()].copy_from_slice(p.as_bytes()); path_len = p.len(); let joined = join_prefix(&member.prefix, p, origin); head_full |= head.put_text(g::H_PATH, &joined).is_err(); head_full |= head.put_text(g::H_AUTHORITY, &member.authority).is_err(); head_full |= head.put_text(g::H_SCHEME, &member.scheme).is_err(); } PlaneOut::UpOriginPath if !saw_path => origin = true, PlaneOut::Header(name, value) => { if !is_core_owned_header(name) && !(has_byok && name.eq_ignore_ascii_case("authorization")) { for (i, (d, _)) in up_t.defaults().enumerate().take(64) { if d.eq_ignore_ascii_case(name) { seen_defaults |= 1u64 << i; } } head_full |= head.put_pair(g::PAIR, name, value).is_err(); } } PlaneOut::UpBody(b) => { if !saw_body && b == req_body { (saw_body, body_matches_req, body_len) = (true, true, b.len()); } else { if body_matches_req { owned_body.extend_from_slice(req_body); body_matches_req = false; } saw_body = true; owned_body.extend_from_slice(b); body_len = owned_body.len(); } } PlaneOut::UpEnd | PlaneOut::UpScope(_) => {} PlaneOut::UpCarrier { carrier, outbound: ob } if plain(carrier) => outbound = ob, PlaneOut::Attempt { verdict, .. } => { declined |= verdict == p::ATT_DECLINE; client.take(item); } PlaneOut::UpMethod(_) | PlaneOut::UpPath(_) | PlaneOut::UpOriginPath | PlaneOut::UpNew { .. } | PlaneOut::UpCarrier { .. } | PlaneOut::UpProtocol(_) | PlaneOut::UpMsg { .. } | PlaneOut::UpOpen | PlaneOut::Fact(p::F_PROBE_OK, _) | PlaneOut::Channel { .. } | PlaneOut::ChReady { .. } | PlaneOut::ExMsg { .. } | PlaneOut::Signal { .. } | PlaneOut::Lookup { .. } | PlaneOut::Entitle { .. } | PlaneOut::WakeAt(_) | PlaneOut::Finish => { let raw_path = saw_path.then(|| std::str::from_utf8(&path_stack[..path_len]).unwrap_or("")); let body = if body_matches_req { req_body.to_vec() } else { std::mem::take(&mut owned_body) }; let mut ups = spill_fast(&head, raw_path, origin, outbound, body, declined); if !ups.take(&item) { client.take(item); } ups.open = true; slow = Some(ups); } other => client.take(other), } }); client.finish_answer(walked.is_ok()); walked?; if let Some(why) = client.error.clone() { client.writes.clear(); client.pending_runs.clear(); return Err(why); }; if let Some(mut ups) = slow { ups.out.retain(|ex| ex.method.is_some() || ex.path.is_some()); return Ok(if ups.declined { UpstreamPlan::Declined } else { UpstreamPlan::Slow(ups) }); }; if declined { return Ok(UpstreamPlan::Declined); }; if !saw_method && !saw_path { return Ok(UpstreamPlan::Slow(Ups::default())); } let mut mark = |name: &str| { for (i, (d, _)) in up_t.defaults().enumerate().take(64) { if d.eq_ignore_ascii_case(name) { seen_defaults |= 1u64 << i; } } }; if let Some(key) = client.byok.as_ref() { mark("authorization"); head_full |= head.put_pair(g::PAIR, "authorization", key.as_slice()).is_err(); } mark("accept-encoding"); head_full |= head.put_pair(g::PAIR, "accept-encoding", b"identity").is_err(); if let Some(credential) = member.credential.as_ref().filter(|_| !has_byok && outbound != p::OUTBOUND_NONE) { mark("authorization"); head_full |= head.put_pair(g::PAIR, "authorization", credential.0.as_bytes()).is_err(); } let carriers = &serving.snapshot.caller_carriers; for (i, (name, value)) in up_t.defaults().enumerate() { let present = if i < 64 { seen_defaults & (1u64 << i) != 0 } else { has_field(head.as_bytes(), name) }; if !present && !(outbound == p::OUTBOUND_NONE && is_withheld(name, carriers)) { head_full |= head.put_pair(g::PAIR, name, value).is_err(); } } if body_len > 0 { head_full |= head.put_pod(g::H_BODY_LEN, &U64Rec { value: u64::try_from(body_len).unwrap_or(u64::MAX) }).is_err(); }; if head_full { return Err("the upstream head does not fit".into()); } let send_body = if body_len == 0 { Cow::Borrowed(&[][..]) } else if body_matches_req { Cow::Borrowed(req_body) } else { Cow::Owned(owned_body) }; Ok(UpstreamPlan::Fast((head, send_body))) }
+    fn plan_upstream<'a>(serving: &Serving, member: &Member, req_body: &'a [u8], session: &mut SessionHandle, buf: &mut HostOut, target: &Target<'_>, client: &mut ToClient<'_>) -> Result<UpstreamPlan<'a>, String> { let plane = &serving.plane; let answer = Plane::upstream(session, buf, target)?; let (up_t, _) = serving.dial_transport(None, &member.scheme); let mut head = HeadBuf::take(); let (mut head_full, mut seen_defaults, mut outbound) = (false, 0u64, 0u32); let (mut saw_method, mut saw_path, mut origin, mut declined) = (false, false, false, false); let (mut path_stack, mut path_len) = ([0u8; 192], 0usize); let (mut saw_body, mut body_matches_req, mut body_len, mut owned_body) = (false, false, 0usize, Vec::new()); let has_byok = client.byok.is_some(); let mut slow: Option<Ups> = None; let walked = walk(plane, Call::Upstream, &answer, &mut |item| { if let Some(ups) = slow.as_mut() { if !ups.take(&item) { client.take(item); } ups.open = true; return; } match item { PlaneOut::UpMethod(m) if !saw_method => { saw_method = true; head_full |= head.put_text(g::H_METHOD, m).is_err(); } PlaneOut::UpPath(p) if !saw_path && p.len() <= path_stack.len() => { saw_path = true; path_stack[..p.len()].copy_from_slice(p.as_bytes()); path_len = p.len(); let joined = join_prefix(&member.prefix, p, origin); head_full |= head.put_text(g::H_PATH, &joined).is_err(); head_full |= head.put_text(g::H_AUTHORITY, &member.authority).is_err(); head_full |= head.put_text(g::H_SCHEME, &member.scheme).is_err(); } PlaneOut::UpOriginPath if !saw_path => origin = true, PlaneOut::Header(name, value) => { if !is_core_owned_header(name) && !(has_byok && name.eq_ignore_ascii_case("authorization")) { for (i, (d, _)) in up_t.defaults().enumerate().take(64) { if d.eq_ignore_ascii_case(name) { seen_defaults |= 1u64 << i; } } head_full |= head.put_pair(g::PAIR, name, value).is_err(); } } PlaneOut::UpBody(b) => { if !saw_body && b == req_body { (saw_body, body_matches_req, body_len) = (true, true, b.len()); } else { if body_matches_req { owned_body.extend_from_slice(req_body); body_matches_req = false; } saw_body = true; owned_body.extend_from_slice(b); body_len = owned_body.len(); } } PlaneOut::UpEnd | PlaneOut::UpScope(_) => {} PlaneOut::UpCarrier { carrier, outbound: ob } if plain(carrier) => outbound = ob, PlaneOut::Attempt { verdict, .. } => { declined |= verdict == p::ATT_DECLINE; client.take(item); } PlaneOut::UpMethod(_) | PlaneOut::UpPath(_) | PlaneOut::UpOriginPath | PlaneOut::UpNew { .. } | PlaneOut::UpCarrier { .. } | PlaneOut::UpProtocol(_) | PlaneOut::UpMsg { .. } | PlaneOut::UpOpen | PlaneOut::Fact(p::F_PROBE_OK, _) | PlaneOut::Channel { .. } | PlaneOut::ChReady { .. } | PlaneOut::ExMsg { .. } | PlaneOut::Signal { .. } | PlaneOut::Lookup { .. } | PlaneOut::Entitle { .. } | PlaneOut::WakeAt(_) | PlaneOut::Finish => { let raw_path = saw_path.then(|| std::str::from_utf8(&path_stack[..path_len]).unwrap_or("")); let body = if body_matches_req { req_body.to_vec() } else { std::mem::take(&mut owned_body) }; let mut ups = spill_fast(&head, raw_path, origin, outbound, body, declined); if !ups.take(&item) { client.take(item); } ups.open = true; slow = Some(ups); } other => client.take(other), } }); client.finish_answer(walked.is_ok()); walked?; if let Some(why) = client.error.clone() { client.writes.clear(); client.pending_runs.clear(); return Err(why); }; if let Some(mut ups) = slow { ups.out.retain(|ex| ex.method.is_some() || ex.path.is_some()); return Ok(if ups.declined { UpstreamPlan::Declined } else { UpstreamPlan::Slow(ups) }); }; if declined { return Ok(UpstreamPlan::Declined); }; if !saw_method && !saw_path { return Ok(UpstreamPlan::Slow(Ups::default())); } let mut mark = |name: &str| { for (i, (d, _)) in up_t.defaults().enumerate().take(64) { if d.eq_ignore_ascii_case(name) { seen_defaults |= 1u64 << i; } } }; if let Some(key) = client.byok.as_ref() { mark("authorization"); head_full |= head.put_pair(g::PAIR, "authorization", key.as_slice()).is_err(); } mark("accept-encoding"); head_full |= head.put_pair(g::PAIR, "accept-encoding", b"identity").is_err(); if let Some(credential) = member.credential.as_ref().filter(|_| !has_byok && outbound != p::OUTBOUND_NONE) { mark("authorization"); head_full |= head.put_pair(g::PAIR, "authorization", credential.0.as_bytes()).is_err(); } let carriers = &serving.snapshot.caller_carriers; for (i, (name, value)) in up_t.defaults().enumerate() { let present = if i < 64 { seen_defaults & (1u64 << i) != 0 } else { has_field(head.as_bytes(), name) }; if !present && !(outbound == p::OUTBOUND_NONE && is_withheld(name, carriers)) { head_full |= head.put_pair(g::PAIR, name, value).is_err(); } } if body_len > 0 { head_full |= head.put_pod(g::H_BODY_LEN, &U64Rec { value: u64::try_from(body_len).unwrap_or(u64::MAX) }).is_err(); }; if head_full { return Err("the upstream head does not fit".into()); } let send_body = if body_len == 0 { Cow::Borrowed(&[][..]) } else if body_matches_req { Cow::Borrowed(req_body) } else { Cow::Owned(owned_body) }; Ok(UpstreamPlan::Fast((head, send_body))) }
 }
 
 impl_one! {
@@ -4069,8 +4082,8 @@ fn head_of<'t, D: Iterator<Item = (&'t str, &'t [u8])>>(
     member: &Member,
     ex: &UpEx,
     minted: &[(Box<str>, SecureVec)],
-) -> Result<Reply, String> {
-    let mut head = Reply::with_capacity(512);
+) -> Result<HeadBuf, String> {
+    let mut head = HeadBuf::take();
     let mut full = false;
     let mut seen_defaults: u64 = 0;
     let mut mark_default = |name: &str| {
@@ -4673,6 +4686,8 @@ impl_one! {
     pub(crate) fn has_field(head: &[u8], name: &str) -> bool { Records::new(head).flatten().filter(|rec| rec.tag == g::PAIR).any(|rec| rec.pair().is_ok_and(|(n, _)| n.eq_ignore_ascii_case(name))) }
     /// Records one plane-declared `FK_LABEL` fact onto `unit.labels` (first value stands per declared name).
     fn record_label_fact(plane: &Plane, unit: &mut Unit, key: u32, val: &str) { if val.is_empty() { return; } let Some((_, name)) = plane.label_facts().iter().find(|(k, _)| *k == key) else { return; }; if !unit.labels.iter().any(|(k, _)| k == name.as_ref()) { unit.labels.push((name.to_string(), val.to_owned())); } }
+    fn record_label_u(plane: &Plane, unit: &mut Unit, key: u32, n: u64) { let Some((_, name)) = plane.label_facts().iter().find(|(k, _)| *k == key) else { return; }; if !unit.labels.iter().any(|(k, _)| k == name.as_ref()) { unit.labels.push((name.to_string(), n.to_string())); } }
+    fn set_unit_member(serving: &Serving, at: usize, member: &Member, unit: &mut Unit) { if let Some((name, prov)) = serving.member_arc(at) { unit.member = Some(Arc::clone(name)); unit.provider = Some(Arc::clone(prov)); } else { unit.member = Some(Arc::from(member.name.as_str())); unit.provider = Some(Arc::from(member.provider.as_str())); } }
 }
 
 /// One plane answer, judged whole by the SDK's walk under the image's declaration, item by item into `sink`.
@@ -4716,22 +4731,34 @@ impl Drop for ExtraPlaneSlots<'_> {
 }
 
 impl_one! {
-    thread_local! { static SPARE_HEAD: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) }; static SPARE_BODY: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) }; }
+    thread_local! { static SPARE_HEAD: RefCell<[Option<Vec<u8>>; 2]> = const { RefCell::new([None, None]) }; static SPARE_BODY: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) }; }
     struct HeadBuf { buf: Vec<u8>, len: usize }
     impl HeadBuf {
-        fn take() -> Self { Self { buf: SPARE_HEAD.try_with(|s| s.borrow_mut().take()).ok().flatten().unwrap_or_else(|| vec![0u8; 512]), len: 0 } }
+        fn take() -> Self { Self { buf: SPARE_HEAD.try_with(|s| { let mut a = s.borrow_mut(); a[0].take().or_else(|| a[1].take()) }).ok().flatten().unwrap_or_else(|| vec![0u8; 512]), len: 0 } }
         fn as_bytes(&self) -> &[u8] { &self.buf[..self.len] }
         fn put_pod<T: busbar_plugin_sdk::records::Pod>(&mut self, tag: u16, v: &T) -> Result<(), String> { self.write(|w| w.put_pod(tag, v)) }
+        fn put_text(&mut self, tag: u16, text: &str) -> Result<(), String> { self.write(|w| w.put_text(tag, text)) }
         fn put_pair(&mut self, tag: u16, name: &str, value: &[u8]) -> Result<(), String> { self.write(|w| w.put_pair(tag, name, value)) }
         fn write(&mut self, f: impl Fn(&mut Fixed<'_>) -> Result<(), busbar_plugin_sdk::records::Full>) -> Result<(), String> { loop { let mut w = Fixed::new(&mut self.buf[self.len..]); if f(&mut w).is_ok() { self.len += w.len(); return Ok(()); } let cap = self.buf.len(); if cap >= 16 * 1024 * 1024 { return Err(full()); } let mut next = vec![0u8; cap.saturating_mul(2).clamp(512, 16 * 1024 * 1024)]; next[..self.len].copy_from_slice(&self.buf[..self.len]); self.buf[..self.len].fill(0); let _ = std::hint::black_box(&self.buf[..self.len]); self.buf = next; } }
     }
-    impl Drop for HeadBuf { fn drop(&mut self) { if self.len > 0 { self.buf[..self.len].fill(0); let _ = std::hint::black_box(&self.buf[..self.len]); }; if self.buf.len() >= 512 && self.buf.capacity() <= 4096 { let buf = std::mem::take(&mut self.buf); let _ = SPARE_HEAD.try_with(|s| { *s.borrow_mut() = Some(buf); }); } } }
+    impl Drop for HeadBuf { fn drop(&mut self) { if self.len > 0 { self.buf[..self.len].fill(0); let _ = std::hint::black_box(&self.buf[..self.len]); }; if self.buf.len() >= 512 && self.buf.capacity() <= 4096 { let buf = std::mem::take(&mut self.buf); let _ = SPARE_HEAD.try_with(|s| { let mut a = s.borrow_mut(); if a[0].is_none() { a[0] = Some(buf); } else if a[1].is_none() { a[1] = Some(buf); } }); } } }
     struct BodyBuf(Vec<u8>);
     impl BodyBuf {
         fn from_slice(bytes: &[u8]) -> Self { let mut v = SPARE_BODY.try_with(|s| s.borrow_mut().take()).ok().flatten().unwrap_or_default(); v.clear(); v.extend_from_slice(bytes); Self(v) }
         fn as_slice(&self) -> &[u8] { &self.0 }
     }
     impl Drop for BodyBuf { fn drop(&mut self) { if self.0.capacity() > 0 && self.0.capacity() <= 16 * 1024 { self.0.clear(); let v = std::mem::take(&mut self.0); let _ = SPARE_BODY.try_with(|s| { *s.borrow_mut() = Some(v); }); } } }
+    #[derive(Default)] struct StagedUsage { inline: [Option<(Cow<'static, str>, u64)>; 4], spill: UsageClasses }
+    impl StagedUsage {
+        fn stage(&mut self, thing: &str, total: u64) {
+            if let Some((_, prev)) = self.inline.iter_mut().flatten().find(|(k, _)| k.as_ref() == thing) { *prev = total; return; }
+            if let Some((_, prev)) = self.spill.iter_mut().find(|(k, _)| k.as_ref() == thing) { *prev = total; return; }
+            let entry = (intern_class(thing), total);
+            if let Some(empty) = self.inline.iter_mut().find(|s| s.is_none()) { *empty = Some(entry); } else { self.spill.push(entry); }
+        }
+        fn clear(&mut self) { self.inline = [const { None }; 4]; self.spill.clear(); }
+        fn drain_into(&mut self, mut f: impl FnMut(Cow<'static, str>, u64)) { for slot in &mut self.inline { if let Some((k, v)) = slot.take() { f(k, v); } } for (k, v) in self.spill.drain(..) { f(k, v); } }
+    }
 }
 
 /// The client side of an exchange: the plane's client records (RESPOND, PAIR*, BODY*, TRAILERS, END) out through
@@ -4774,10 +4801,12 @@ struct ToClient<'o> {
     error: Option<String>,
     /// The unit as it goes: its status, the body bytes made for the caller, the usage the plane's LEDGER rows state.
     unit: Unit,
+    /// True when a trace exporter needs `FK_LABEL` facts on `unit.labels`.
+    record_labels: bool,
     /// Answer-scoped usage staging and FIFO queue of deferred `(run_ref, run_classes)` batches.
-    staged_usage: Vec<(String, u64)>,
+    staged_usage: StagedUsage,
     staged_run: Option<String>,
-    pending_runs: Vec<(String, Vec<(String, u64)>)>,
+    pending_runs: Vec<(String, UsageClasses)>,
     /// Set when billing durability became unavailable while accepting monetary `RUN_USAGE`.
     billing_unavailable: bool,
     /// Route id to emit as `x-busbar-route-policy` beside `x-busbar-route-target` when opted in and routed.
@@ -4825,7 +4854,8 @@ impl<'a> ToClient<'a> {
             defer_end: false,
             error: None,
             unit: Unit::default(),
-            staged_usage: Vec::new(),
+            record_labels: false,
+            staged_usage: StagedUsage::default(),
             staged_run: None,
             pending_runs: Vec::new(),
             billing_unavailable: false,
@@ -4910,7 +4940,7 @@ impl ToClient<'_> {
                 thing,
                 total_micros,
             } => {
-                stage_usage(&mut self.staged_usage, thing, total_micros);
+                self.staged_usage.stage(thing, total_micros);
                 return;
             }
             _ if self.error.is_some() => return,
@@ -5098,8 +5128,8 @@ impl ToClient<'_> {
     }
 
     impl_one! {
-        fn finish_answer(&mut self, ok: bool) { let run = self.staged_run.take(); if !ok { self.staged_usage.clear(); return; }
-            if let Some(run_ref) = run { let mut rc = Vec::new(); for (c, m) in self.staged_usage.drain(..) { if matches!(c.as_str(), "per_request" | "per_session") { self.unit.ledger(&c, m); } else if m > 0 { rc.push((c, m)); } } if self.error.is_none() { if self.extra_plane_slots.0.is_some_and(crate::audit::Ledger::money_unavailable) { self.billing_unavailable = true; self.error = Some("money billing durability unavailable".to_owned()); } else { self.pending_runs.push((run_ref, rc)); } } } else { for (c, m) in self.staged_usage.drain(..) { if self.error.is_none() || matches!(c.as_str(), "per_request" | "per_session") { self.unit.ledger(&c, m); } } } }
+        fn finish_answer(&mut self, ok: bool) { let run = self.staged_run.take(); if !ok { self.staged_usage.clear(); return; } let (staged, unit, no_err) = (&mut self.staged_usage, &mut self.unit, self.error.is_none());
+            if let Some(run_ref) = run { let mut rc = Vec::new(); staged.drain_into(|c, m| { if matches!(c.as_ref(), "per_request" | "per_session") { unit.ledger_cow(c, m); } else if m > 0 { rc.push((c, m)); } }); if no_err { if self.extra_plane_slots.0.is_some_and(crate::audit::Ledger::money_unavailable) { self.billing_unavailable = true; self.error = Some("money billing durability unavailable".to_owned()); } else { self.pending_runs.push((run_ref, rc)); } } } else { staged.drain_into(|c, m| { if no_err || matches!(c.as_ref(), "per_request" | "per_session") { unit.ledger_cow(c, m); } }); } }
         fn has_response(&self) -> bool { self.began || self.head.is_some() || self.pending_end || self.output_gate_ended }
         fn clear_pending_response(&mut self) { self.head = None; self.pending_body = None; self.trailers = None; self.pending_end = false; self.output_gate_buf = None; self.output_gate_msgs.clear(); self.output_gate_ended = false; }
         fn emit_pending_end(&mut self) -> Result<(), String> { if !std::mem::take(&mut self.pending_end) { return Ok(()); } match (self.head.take(), self.pending_body.take(), self.trailers.take()) { (Some(head), Some(body), None) => self.emit(t::E_HEAD | t::E_BODY | t::E_END, &[head.as_bytes(), body.as_slice(), &[]]), (Some(head), None, None) => self.emit(t::E_HEAD | t::E_END, &[head.as_bytes(), &[]]), (None, Some(body), None) => self.emit(t::E_BODY | t::E_END, &[body.as_slice(), &[]]), (None, None, Some(trailers)) => self.emit(t::E_TRAILERS | t::E_END, &[trailers.as_bytes(), &[]]), (None, None, None) => self.emit(t::E_END, &[&[]]), (head, body, trailers) => { self.head = head; self.pending_body = body; self.flush_pending().and_then(|()| match trailers { Some(trailers) => self.emit(t::E_TRAILERS | t::E_END, &[trailers.as_bytes(), &[]]), None => self.emit(t::E_END, &[&[]]) }) } } }
@@ -5287,8 +5317,8 @@ enum CallerGrant {
 impl_one! {
     fn is_withheld_with(name: &str, carriers: &[String], admitted: &[String]) -> bool { WITHHELD.iter().any(|w| w.eq_ignore_ascii_case(name)) || carriers.iter().chain(admitted.iter()).any(|c| c.eq_ignore_ascii_case(name)) }
     /// Whether `name` is withheld from a plane: a fixed credential field, one of `carriers`, or any admitted auth instance's
-    /// declared carrier ([`crate::authn::CARRIERS`]).
-    pub(crate) fn is_withheld(name: &str, carriers: &[String]) -> bool { let admitted = crate::authn::CARRIERS.read().unwrap_or_else(std::sync::PoisonError::into_inner); is_withheld_with(name, carriers, &admitted) }
+    /// declared carrier ([`crate::authn::carriers_snapshot`]).
+    pub(crate) fn is_withheld(name: &str, carriers: &[String]) -> bool { let admitted = crate::authn::carriers_snapshot(); is_withheld_with(name, carriers, &admitted) }
 }
 
 async fn check_grant_op<F: FnMut() -> Fut, Fut: std::future::Future<Output = bool>>(
@@ -5577,7 +5607,7 @@ mod tests {
         client.unit.arrived_ms = crate::trust::now_ms();
         client.extra_plane_slots = ExtraPlaneSlots(Some(&ledger), 0, 0);
         client.staged_run = Some("run-gone-1".to_owned());
-        client.staged_usage = vec![("input".to_owned(), 2_000_000)];
+        client.staged_usage.stage("input", 2_000_000);
         client.finish_answer(true);
         assert_eq!(client.pending_runs.len(), 1);
         let mut flush_res: Result<(), String> = Ok(());
@@ -5716,10 +5746,7 @@ mod tests {
 
     #[test]
     fn every_admitted_auth_carrier_is_withheld_from_plane_headers() {
-        crate::authn::CARRIERS
-            .write()
-            .expect("the carrier registry")
-            .push("x-audit84-session-token".to_owned());
+        crate::authn::register_carriers(&["x-audit84-session-token"]);
         assert!(is_withheld("X-Audit84-Session-Token", &[]));
         assert!(!is_withheld("x-audit84-other", &[]));
     }
@@ -5808,7 +5835,7 @@ mod tests {
             money,
             ..Unit::default()
         };
-        let classes = || vec![("input".to_owned(), 5_000_000)];
+        let classes = || vec![(Cow::Borrowed("input"), 5_000_000)];
         // First claim bills original opener key/group via meter_run.
         let u1 = make_unit(false);
         let (ru, rc) = apply_run_usage_classes(&book, Some("alice"), &run_ref, classes(), &u1)

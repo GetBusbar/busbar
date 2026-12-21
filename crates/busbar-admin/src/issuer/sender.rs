@@ -17,10 +17,12 @@
 //! it; none does, and it is the one 401). A deployment whose issuer serves nothing (`Dormant`) verifies no proof: a
 //! bound bearer is refused (rc1's `unverifiable`), and every other head goes on to the chain.
 
-use std::sync::{Arc, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
-use busbar_engine::authn::{Constraint, Reading, SenderConstraint, CARRIERS};
+use busbar_engine::authn::{
+    carriers_snapshot, register_carriers, Constraint, Reading, SenderConstraint,
+};
 use busbar_engine::pipeline::{Door, VerifiedToken};
 use busbar_plugin_sdk::records::{tag as g, Records};
 use oauth_as::dpop::verify_proof_with_crypto as verify_proof;
@@ -54,7 +56,7 @@ busbar_engine::impl_one! {
 /// rc1's `seam_constraint` over a head: every occurrence of `authorization`, of the proof field and of every carrier
 /// the chain declared. `Ok(None)`: unbound; `Ok(Some((token, proof)))`: the one DPoP presentation and its one proof.
 fn read(head: Records<'_>) -> Result<Option<(&str, &str)>, &'static [u8]> {
-    let carriers = CARRIERS.read().unwrap_or_else(PoisonError::into_inner);
+    let carriers = carriers_snapshot();
     let (mut dpop, mut dpop_lines, mut other_lines, mut bound_bearer) = (None, 0, 0, false);
     let (mut proof, mut proof_lines) = (None, 0);
     let pairs = head.flatten().filter(|rec| rec.tag == g::PAIR);
@@ -174,10 +176,7 @@ impl SenderConstraint for Dormant {
 /// The data listener's door: the issuer while it serves, else `Dormant`. Either way the proof field is withheld
 /// from every upstream: once a proof is judged it is spent, and nothing downstream of Authenticate is lent it.
 pub fn door(issuer: Option<Arc<Issuer>>) -> Arc<dyn Door> {
-    let mut withheld = CARRIERS.write().unwrap_or_else(PoisonError::into_inner);
-    if !withheld.iter().any(|c| c == PROOF_FIELD) {
-        withheld.push(PROOF_FIELD.to_owned());
-    }
+    register_carriers(&[PROOF_FIELD]);
     issuer.map_or_else(
         || Arc::new(Dormant) as Arc<dyn Door>,
         |issuer| issuer as Arc<dyn Door>,

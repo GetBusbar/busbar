@@ -149,6 +149,9 @@ enum SetPlan {
     },
 }
 
+pub(crate) type MemberArc = (Arc<str>, Arc<str>);
+type InternedSnapshot = (Box<[MemberArc]>, Box<[Arc<str>]>);
+
 /// What one plane's routes are served with: its snapshot, the plane instance and the transport upstreams dial on,
 /// and the walk's live state (each member's spent lifetime budget, each member set's next turn).
 #[derive(Debug)]
@@ -161,6 +164,8 @@ pub struct Serving {
     pending: Vec<AtomicU64>,
     turns: Vec<AtomicUsize>,
     set_plans: Vec<SetPlan>,
+    member_arcs: Box<[MemberArc]>,
+    set_arcs: Box<[Arc<str>]>,
     pub(crate) lanes: Vec<LaneStats>,
     /// The instance's records (its LOOKUP, STORE and DELETE intents).
     pub(crate) records: crate::records::Records,
@@ -434,6 +439,7 @@ impl Serving {
         let pending = snapshot.members.iter().map(|_| AtomicU64::new(0)).collect();
         let turns = snapshot.sets.iter().map(|_| AtomicUsize::new(0)).collect();
         let set_plans = snapshot.sets.iter().map(compile_set_plan).collect();
+        let (member_arcs, set_arcs) = Self::intern_snapshot(&snapshot);
         let lanes = snapshot
             .members
             .iter()
@@ -455,6 +461,8 @@ impl Serving {
             pending,
             turns,
             set_plans,
+            member_arcs,
+            set_arcs,
             lanes,
             records: crate::records::Records::default(),
             trust,
@@ -533,6 +541,10 @@ impl Serving {
         pub(crate) fn record_lane_latency(&self, at: usize, us: u64) { if let Some(l) = self.lanes.get(at) { let s = us.max(1); let p = l.hot.ewma_latency_us.load(Ordering::Relaxed); l.hot.ewma_latency_us.store(if p == 0 { s } else { p.saturating_mul(3).saturating_add(s) / 4 }, Ordering::Relaxed); } }
         /// Marks one in-flight attempt on member `at`.
         pub(crate) fn enter_lane(&self, at: usize) { if let Some(lane) = self.lanes.get(at) { lane.hot.inflight.fetch_add(1, Ordering::Relaxed); } }
+        pub(crate) fn member_arc(&self, at: usize) -> Option<&MemberArc> { self.member_arcs.get(at) }
+        pub(crate) fn intern_set_name(&self, name: &str) -> Arc<str> { self.set_arcs.iter().find(|s| s.as_ref() == name).cloned().unwrap_or_else(|| Arc::from(name)) }
+        pub(crate) fn intern_walk_name(&self, name: &str) -> std::borrow::Cow<'_, str> { self.snapshot.sets.iter().find(|s| s.name == name).map(|s| s.name.as_str()).or_else(|| self.snapshot.members.iter().find(|m| m.name == name).map(|m| m.name.as_str())).map_or_else(|| std::borrow::Cow::Owned(name.to_owned()), std::borrow::Cow::Borrowed) }
+        fn intern_snapshot(snapshot: &Snapshot) -> InternedSnapshot { (snapshot.members.iter().map(|m| (Arc::from(m.name.as_str()), Arc::from(m.provider.as_str()))).collect(), snapshot.sets.iter().map(|s| Arc::from(s.name.as_str())).collect()) }
     }
 
     /// Attaches a [`crate::hooks::HookRuntime`] to this serving.
@@ -1094,7 +1106,7 @@ impl Node {
                             if decl.flags & (FK_CORE_SERVED | FK_CORE_NAMED) != 0 {
                                 attributes.push(crate::audit::Attribute {
                                     instance: instance.to_owned(),
-                                    name: String::from_utf8_lossy(name).into_owned(),
+                                    name: Arc::from(String::from_utf8_lossy(name).as_ref()),
                                     served: decl.flags & FK_CORE_SERVED != 0,
                                 });
                             }

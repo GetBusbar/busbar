@@ -19,6 +19,7 @@
 //! `framed(P, [day])` = `0x01 ‖ day` in `busbar.nodemtr1`; the watermark `framed(W, [node])` in `busbar.moneywm1` =
 //! `0x01 ‖ node ‖ seq ‖ digest`. A key part is a u32 BE length and its bytes.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -157,7 +158,11 @@ impl Watermark {
 impl_one! {
     fn watermark_key(node: u64) -> Vec<u8> { framed(b'W', &[&node.to_be_bytes()]) }
     fn refused_unbilled(unit: &super::Unit) -> bool { matches!(unit.end, End::Refused(_)) && unit.attempts == 0 }
-    fn unit_lane_provider(unit: &super::Unit) -> (String, String) { let m = unit.member.clone().unwrap_or_default(); match unit.provider.clone().filter(|p| !p.is_empty()) { Some(p) => (format!("{}{LANE_SEP}{m}", unit.instance), p), None => (m, unit.instance.clone()) } }
+    fn unit_lane_provider(unit: &super::Unit) -> (String, String) { let m = unit.member.as_deref().unwrap_or_default(); match unit.provider.as_deref().filter(|p| !p.is_empty()) { Some(p) => (format!("{}{LANE_SEP}{m}", unit.instance), p.to_owned()), None => (m.to_owned(), unit.instance.as_ref().to_owned()) } }
+    /// Metering cells for a single-billed durable run's `RunUsage` classes (no extra `Requests` count or fee).
+    pub(super) fn run_cells_of(unit: &super::Unit, classes: &[(Cow<'static, str>, u64)]) -> Vec<(Cell, i128)> { let Some(key_id) = unit.key.as_deref().filter(|_| unit.instance != ADMIN) else { return Vec::new(); }; let (lane, provider) = unit_lane_provider(unit); classes.iter().filter(|(_, m)| *m > 0).map(|(c, m)| (make_cell(unit, key_id, &lane, &provider, Counter::Unit(c.as_ref().to_owned())), i128::from(*m))).collect() }
+    /// Budget usage cells for a single-billed durable run's `RunUsage` classes (no extra `Requests` count or fee).
+    pub(super) fn run_uses_of(unit: &super::Unit, classes: &[(Cow<'static, str>, u64)], buckets: &[(String, u64)]) -> Vec<(Use, i128)> { let mut cells = Vec::new(); if unit.instance != ADMIN && unit.money { push_class_uses(&mut cells, unit, classes, buckets, None); } cells }
 }
 
 fn make_cell(
@@ -207,30 +212,13 @@ pub(super) fn cells_of(sealed: &Sealed) -> Vec<(Cell, i128)> {
         }
     }
     for (class, micros) in unit.classes.iter().filter(|(_, m)| *m > 0) {
+        let counter = Counter::Unit(class.as_ref().to_owned());
         cells.push((
-            make_cell(unit, key_id, &lane, &provider, Counter::Unit(class.clone())),
+            make_cell(unit, key_id, &lane, &provider, counter),
             i128::from(*micros),
         ));
     }
     cells
-}
-
-/// Metering cells for a single-billed durable run's `RunUsage` classes (no extra `Requests` count or fee).
-pub(super) fn run_cells_of(unit: &super::Unit, classes: &[(String, u64)]) -> Vec<(Cell, i128)> {
-    let Some(key_id) = unit.key.as_deref().filter(|_| unit.instance != ADMIN) else {
-        return Vec::new();
-    };
-    let (lane, provider) = unit_lane_provider(unit);
-    classes
-        .iter()
-        .filter(|(_, m)| *m > 0)
-        .map(|(c, m)| {
-            (
-                make_cell(unit, key_id, &lane, &provider, Counter::Unit(c.clone())),
-                i128::from(*m),
-            )
-        })
-        .collect()
 }
 
 impl_one! {
@@ -315,7 +303,7 @@ impl Row {
 fn push_class_uses(
     cells: &mut Vec<(Use, i128)>,
     unit: &super::Unit,
-    classes: &[(String, u64)],
+    classes: &[(Cow<'static, str>, u64)],
     buckets: &[(String, u64)],
     fee_count: Option<u32>,
 ) {
@@ -347,24 +335,11 @@ fn push_class_uses(
         }
         for (class, micros) in classes.iter().filter(|(_, m)| unit.money && *m > 0) {
             cells.push((
-                cell(&lane, Counter::Unit(class.clone())),
+                cell(&lane, Counter::Unit(class.as_ref().to_owned())),
                 i128::from(*micros),
             ));
         }
     }
-}
-
-/// Budget usage cells for a single-billed durable run's `RunUsage` classes (no extra `Requests` count or fee).
-pub(super) fn run_uses_of(
-    unit: &super::Unit,
-    classes: &[(String, u64)],
-    buckets: &[(String, u64)],
-) -> Vec<(Use, i128)> {
-    let mut cells = Vec::new();
-    if unit.instance != ADMIN && unit.money {
-        push_class_uses(&mut cells, unit, classes, buckets, None);
-    }
-    cells
 }
 
 /// The usage cells a sealed unit moves in each budget bucket of `buckets`.
