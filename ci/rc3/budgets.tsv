@@ -74,9 +74,12 @@
 # the dialled transport's default lines: 60,421 / 60,500.
 # Engine 2a consolidated (release-gate hardening + impl_one!/rustfmt compaction + zeroizing global allocator + lean cleanups): 60,273 / 60,500.
 # Core crate consolidation PR 1: fold busbar-errors (48) into busbar-host (9824 -> 9872) and busbar-core (1882) into busbar
-# (1980 including build.rs, funded by -98 unused headroom from busbar-admin 9599 -> 9501); budget sum unchanged at 60,273 / 60,500 (actual 59,675).
+# (1980 including build.rs, funded by -98 unused headroom from busbar-admin 9599 -> 9501); budget sum unchanged at 60,273 / 60,500.
+# Loop 8 consolidated (hot-path/RSS perf, audit batch drain + 503, sweep-32 + admin control.rs + !4404/!4412/!4413 hardening):
+# reallocate -69 unused headroom from busbar-admin (9501 -> 9432) to busbar-config (+7 -> 5556) and busbar-engine (+62 -> 33433);
+# budget sum unchanged at 60,273 / 60,500 (actual 59,901).
 busbar	1980
-busbar-admin	9501
-busbar-config	5549
+busbar-admin	9432
+busbar-config	5556
 busbar-host	9872
-busbar-engine	33371
+busbar-engine	33433
