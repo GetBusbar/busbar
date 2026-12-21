@@ -1210,3 +1210,299 @@ fn evict_expired_reclaims_stale_upstream_cache_and_tightens_stash_caps() {
     .join()
     .expect("flush_local thread");
 }
+
+mod conn_tls_recorder {
+    use std::sync::{Mutex, PoisonError};
+
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{Out, U32Rec, Writer as _};
+    use busbar_plugin_sdk::transport::{self as t, tag, ConnInfo};
+    use busbar_plugin_sdk::types::{Bytes, Slice};
+    use busbar_plugin_sdk::Transport;
+
+    pub(super) static SEEN: Mutex<Vec<(u32, u32, String)>> = Mutex::new(Vec::new());
+
+    pub(super) struct Recorder;
+
+    impl Open for Recorder {
+        async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+            Ok(Self)
+        }
+
+        fn check(_h: &'static Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+
+        fn describe(d: &mut Describe<'_>) {
+            d.methods(t::M_BEGIN | t::M_INGEST | t::M_EMIT | t::M_OFFER)
+                .facts(t::FB_SERVER | t::FB_CLIENT)
+                .schema(r#"{"type":"object"}"#);
+        }
+    }
+
+    impl Transport for Recorder {
+        type Session = ();
+
+        fn begin(&self, _h: &Host, conn: &ConnInfo<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
+            SEEN.lock().unwrap_or_else(PoisonError::into_inner).push((
+                conn.role,
+                conn.flags,
+                conn.alpn.get().to_owned(),
+            ));
+            out.put_pod(
+                tag::SESSION,
+                &t::SessionRec {
+                    flags: 0,
+                    stream_window: 0,
+                    conn_window: 0,
+                    _r: 0,
+                },
+            )?;
+            Ok(())
+        }
+
+        fn ingest(
+            &self,
+            _h: &Host,
+            _s: &mut (),
+            bytes: Bytes<'_>,
+            out: &mut Out<'_>,
+        ) -> Result<(), Fail> {
+            let taken = u32::try_from(bytes.get().len()).unwrap_or(u32::MAX);
+            out.put_pod(
+                tag::TAKEN,
+                &U32Rec {
+                    value: taken,
+                    _r: 0,
+                },
+            )?;
+            Ok(())
+        }
+
+        fn emit(
+            &self,
+            _h: &Host,
+            _s: &mut (),
+            _stream: u64,
+            _pieces: u32,
+            _arg: u32,
+            _credit: u64,
+            _parts: Slice<'_, Bytes<'_>>,
+            out: &mut Out<'_>,
+        ) -> Result<(), Fail> {
+            out.put_text(tag::UPGRADE, "ws")?;
+            Ok(())
+        }
+
+        fn offer(&self, _h: &Host, _role: u32, _out: &mut Out<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+    }
+
+    busbar_plugin_sdk::plugin!(Transport, Recorder, name: "conn-tls-recorder");
+}
+
+#[test]
+fn carriers_set_conn_tls_on_serve_upgrade_and_upstream_dial() {
+    use busbar_crypto::testing::cert;
+
+    const CONN_TLS_BIT: u32 = 8;
+
+    struct NoopExchange;
+    impl Exchange for NoopExchange {
+        async fn serve<R: Respond>(&self, _request: &Request, _out: &mut R) {}
+    }
+
+    let image = crate::admit(
+        crate::Linked {
+            alias: "conn-tls-recorder",
+            plugin: &conn_tls_recorder::PLUGIN,
+        },
+        0,
+    )
+    .expect("admit recorder");
+    let tr = Arc::new(Transport::open(&image, "conn-tls-recorder").expect("open recorder"));
+
+    let mut ca_params = cert::CertificateParams::new(Vec::<String>::new()).expect("ca params");
+    ca_params.is_ca = cert::IsCa::Ca(cert::BasicConstraints::Unconstrained);
+    ca_params.key_usages = vec![
+        cert::KeyUsagePurpose::KeyCertSign,
+        cert::KeyUsagePurpose::CrlSign,
+    ];
+    let ca_key = cert::KeyPair::generate_for(&cert::PKCS_ECDSA_P384_SHA384).expect("ca key");
+    let ca_cert = ca_params.self_signed(&ca_key).expect("ca cert");
+    let ca_pem = ca_cert.pem();
+    let ca_issuer = cert::Issuer::new(ca_params, ca_key);
+
+    let mut leaf_params =
+        cert::CertificateParams::new(vec!["localhost".to_owned()]).expect("leaf params");
+    leaf_params.is_ca = cert::IsCa::ExplicitNoCa;
+    leaf_params.key_usages = vec![cert::KeyUsagePurpose::DigitalSignature];
+    let leaf_key = cert::KeyPair::generate().expect("leaf key");
+    let leaf_cert = leaf_params
+        .signed_by(&leaf_key, &ca_issuer)
+        .expect("leaf cert");
+    let leaf_pem = leaf_cert.pem();
+    let leaf_key_pem = leaf_key.serialize_pem();
+
+    let server_cfg = crate::tls::server(&crate::tls::Material {
+        cert: ("test-cert", &leaf_pem),
+        key: ("test-key", &leaf_key_pem),
+        client_ca: None,
+        optional: false,
+    })
+    .expect("server tls config");
+    let acceptor = TlsAcceptor::from(server_cfg);
+    let client_tls = crate::tls::Client::new(&crate::tls::Trust {
+        roots: crate::tls::Roots::None,
+        anchors: vec![ca_pem],
+        ..crate::tls::Trust::default()
+    })
+    .expect("client tls config");
+
+    let take_seen = || {
+        std::mem::take(
+            &mut *conn_tls_recorder::SEEN
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    };
+    let _ = take_seen();
+
+    let peer: SocketAddr = "127.0.0.1:41234".parse().expect("peer addr");
+    let security = PreparedSecurity::default();
+    let limits = ConnLimits::default();
+    let (_stop_tx, stop_rx) = watch::channel(false);
+    let rt = crate::rt::current_thread().expect("runtime");
+
+    // 1. serve_conn: TLS with empty ALPN sets CONN_TLS; cleartext leaves it clear.
+    for (is_tls, want_flags) in [(true, CONN_TLS_BIT), (false, 0)] {
+        let _ = take_seen();
+        let (server, client) = tokio::io::duplex(64);
+        drop(client);
+        let meta = ServeConnMeta {
+            peer,
+            peer_cert: None,
+            local: "127.0.0.1:443",
+            alpn: "",
+            is_tls,
+            security: &security,
+            limits: &limits,
+            head_start: Instant::now(),
+        };
+        rt.block_on(serve_conn(
+            server,
+            meta,
+            (Arc::clone(&tr), Arc::from([])),
+            Arc::new(NoopExchange),
+            stop_rx.clone(),
+        ));
+        assert_eq!(
+            take_seen(),
+            vec![(ROLE_SERVER, want_flags, String::new())],
+            "serve_conn(is_tls={is_tls})"
+        );
+    }
+
+    // 2. Answer::emit upgrade handoff preserves CONN_TLS alongside CONN_UPGRADED.
+    let mut switching = Reply::new();
+    switching
+        .put_pod(g::H_STATUS, &U32Rec { value: 101, _r: 0 })
+        .expect("101 status");
+    let upgrades = vec![("ws".to_owned(), Arc::clone(&tr))];
+    for (tls, want_flags) in [
+        (true, t::CONN_UPGRADED | CONN_TLS_BIT),
+        (false, t::CONN_UPGRADED),
+    ] {
+        let mut out = Vec::new();
+        let (mut session, _) = Session::begin(
+            &tr,
+            &Conn {
+                role: ROLE_SERVER,
+                ..Conn::default()
+            },
+            &mut out,
+            &mut |_| {},
+        )
+        .expect("initial session");
+        let _ = take_seen();
+        let (mut tcp, _client) = tokio::io::duplex(64);
+        let mut stopped = stop_rx.clone();
+        let mut sleep = {
+            let _enter = rt.enter();
+            new_timer()
+        };
+        let mut answer = Answer {
+            tcp: &mut tcp,
+            write_timeout: Some(Duration::from_secs(1)),
+            batch_started: None,
+            session: &mut session,
+            stream: 1,
+            out: &mut out,
+            close: false,
+            wake: None,
+            upgrades: &upgrades,
+            req_head: &[],
+            peer: "127.0.0.1:41234",
+            local: "127.0.0.1:443",
+            alpn: "",
+            tls,
+            security: &security,
+            stopped: &mut stopped,
+            sleep: &mut sleep,
+            upgraded: false,
+            msg_queue: VecDeque::new(),
+            msg_input: InputBuf::default(),
+            msg_chunk: WipedVec::default(),
+            ws_closed: false,
+            ws_gone: false,
+        };
+        answer
+            .emit(t::E_HEAD, 0, &[switching.as_bytes()])
+            .expect("upgrade emit");
+        assert!(answer.upgraded);
+        assert_eq!(
+            take_seen(),
+            vec![(ROLE_SERVER, want_flags, String::new())],
+            "Answer::emit upgrade(tls={tls})"
+        );
+    }
+
+    // 3. Upstream::over sets CONN_TLS for TLS (even with empty ALPN) and clears it for cleartext h2c.
+    rt.block_on(async {
+        let _ = take_seen();
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind tls");
+        let addr = listener.local_addr().expect("addr tls");
+        let srv_tls = tokio::spawn(async move {
+            let (srv, _) = listener.accept().await.expect("accept tls");
+            acceptor.accept(srv).await.expect("tls server handshake")
+        });
+        let cli = TcpStream::connect(addr).await.expect("connect tls");
+        let _up_tls = Upstream::over(&tr, "localhost", cli, Some(&client_tls), None)
+            .await
+            .expect("tls upstream dial");
+        let _ = srv_tls.await.expect("tls server join");
+        assert_eq!(
+            take_seen(),
+            vec![(ROLE_CLIENT, CONN_TLS_BIT, String::new())],
+            "Upstream::over TLS with empty ALPN must set CONN_TLS"
+        );
+
+        let listener_h2c = TcpListener::bind("127.0.0.1:0").await.expect("bind h2c");
+        let addr_h2c = listener_h2c.local_addr().expect("addr h2c");
+        let srv_h2c = tokio::spawn(async move { listener_h2c.accept().await.expect("accept h2c") });
+        let cli_h2c = TcpStream::connect(addr_h2c).await.expect("connect h2c");
+        let _up_h2c = Upstream::over(&tr, "localhost", cli_h2c, None, Some("h2c"))
+            .await
+            .expect("h2c upstream dial");
+        let _ = srv_h2c.await.expect("h2c server join");
+        assert_eq!(
+            take_seen(),
+            vec![(ROLE_CLIENT, 0, "h2".to_owned())],
+            "Upstream::over cleartext h2c must not set CONN_TLS"
+        );
+    });
+}
