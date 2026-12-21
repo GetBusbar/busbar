@@ -1,20 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The `export:` instances against the export modules this build answers (rc1's `resolve_export_in` and
-//! `configured_instance`). This core links no export plugin, so no `module:` word is installed: an instance is
-//! refused as an unknown exporter (BUSBAR-3131), unless its `uninstalled: { accept: skip, reason }` acceptance lets
-//! the configuration skip it with one warning (the 1.6.0 upgrade of a 1.5.5 built-in exporter writes one).
+//! Parsing and validation of `export:` plugin instances and `uninstalled: { accept: skip }` rules.
 
 use crate::load::{document, settings_of, DocExt as _, Settled};
 use std::path::PathBuf;
 
-use busbar_errors::Refusal;
+use busbar_host::errors::Refusal;
 use busbar_plugin_sdk::{export as x, yaml::prelude::*};
 
-/// rc1's CONFIG_EXPORT_INVALID.
 const EXPORT_INVALID: u16 = 3131;
-/// rc1's bound on every acceptance's reason (`MAX_REASON_CHARS`).
 const MAX_REASON_CHARS: usize = 256;
 
 /// One operator file-sink destination bound to `{"$dest": idx}` declared by `D_DEST_PATH`.
@@ -51,8 +46,6 @@ fn stream_id(word: &str) -> Option<u32> {
     }
 }
 
-/// The destination(s) in effect for `settings`, shared by validation and parsing: its own `path`, else its
-/// `destination`, else its `destinations`.
 fn effective_dests(settings: Option<&Value>) -> Vec<&Value> {
     let Some(s) = settings.filter(|v| !v.is_null()) else {
         return Vec::new();
@@ -88,7 +81,6 @@ fn parse_dest(value: &Value) -> Option<ExportDest> {
     })
 }
 
-/// The reason of the acceptance at `at` (its full key), or rc1's refusal of it.
 fn reason_at<'v>(accepted: &'v Value, at: &str) -> Result<&'v str, String> {
     if accepted.str_of("accept") != Some("skip") {
         return Err(format!("{at}.accept must be `skip`"));

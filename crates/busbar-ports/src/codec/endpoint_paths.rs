@@ -1,27 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Every kind (INTERFACE-MOVE row 17, row 13 folded in): the D_ENDPOINT_PATH describe items, decoded and judged
-//! once at admission. Each names one config position whose operator-written value names a host, and what that
-//! host is for (`fetch`: core dials it for the instance; `browser-redirect`: a browser login is sent there). Read
-//! at check time only (validate, boot, apply), never on a request.
+//! Decoded `D_ENDPOINT_PATH` declarations validated once at admission (never on the request path).
 
 use busbar_plugin_sdk::records::{
     endpoint_purpose, tag as generic, EndpointPathRec, RecErr, ENDPOINT_PATH_MAX,
 };
 use zerocopy::FromBytes as _;
 
-/// What the host at a declared endpoint position is for.
+/// Purpose of a declared endpoint config path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Purpose {
-    /// Core dials it for the instance: the one purpose whose value names a host for private reach.
+    /// Core dials this host for the instance (eligible for `private_reach`).
     Fetch,
-    /// A browser login is sent to it: the origin a redirect login may answer with. Grants no reach.
+    /// Browser login redirect target; grants no outbound reach.
     BrowserRedirect,
 }
 
 impl Purpose {
-    /// The purpose word as the docs, `--validate` and `--list-plugins` spell it.
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
@@ -31,8 +27,7 @@ impl Purpose {
     }
 }
 
-/// One declared endpoint position: its purpose, the pointer as the image wrote it, and its decoded tokens (`*` =
-/// every array element or object member).
+/// Decoded `D_ENDPOINT_PATH` entry with RFC 6901 tokens (`*` matches any array/object element).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EndpointPath {
     pub purpose: Purpose,
@@ -40,14 +35,10 @@ pub struct EndpointPath {
     pub tokens: Box<[Box<str>]>,
 }
 
-/// The most tokens one declared endpoint pointer may have.
 pub const ENDPOINT_PATH_TOKENS_MAX: usize = 8;
-/// The most bytes one declared endpoint pointer may have, as written.
 pub const ENDPOINT_PATH_BYTES_MAX: usize = 256;
 
-/// The decoded tokens of RFC 6901 pointer `text` (`~0`, `~1`); `None` when it is not one or is `""` (the whole
-/// bag names no one host). THE ONE pointer parser of the endpoint-path rule: the private-reach judgement and the
-/// settle check read every describe pointer they compare (D_ENDPOINT_PATH, D_SECRET_PATH, D_REF_PATH) through it.
+/// Parses a non-empty RFC 6901 JSON Pointer into unescaped tokens (`~0`, `~1`).
 pub fn pointer_tokens(text: &str) -> Option<Box<[Box<str>]>> {
     let rest = text.strip_prefix('/')?;
     rest.split('/')
@@ -70,7 +61,6 @@ pub fn pointer_tokens(text: &str) -> Option<Box<[Box<str>]>> {
         .collect()
 }
 
-/// Whether two token lists can name one concrete position (`*` meets any token).
 fn overlaps(a: &[Box<str>], b: &[Box<str>]) -> bool {
     a.len() == b.len()
         && a.iter()
@@ -78,31 +68,21 @@ fn overlaps(a: &[Box<str>], b: &[Box<str>]) -> bool {
             .all(|(a, b)| a == b || &**a == "*" || &**b == "*")
 }
 
-/// Whether two declared endpoint paths overlap: one may name a position the other names, or a position under
-/// it (`*` meets any token; the shorter is compared as a prefix). Two paths that overlap would let one value
-/// count under two declarations, so no two may.
 fn nested_or_same(a: &[Box<str>], b: &[Box<str>]) -> bool {
     a.iter()
         .zip(b)
         .all(|(a, b)| a == b || &**a == "*" || &**b == "*")
 }
 
-/// Designer 2A-move E6 (and 17:19 RC1, row 26 R10; 20:28 j1): THE ONE overlap function between the declared
-/// endpoint paths and `pointer`, a position core writes its own value at (the loader's `instance::CORE_WRITTEN`:
-/// an export's D_SCOPES_PATH, a plane's D_PUBLIC_URL_PATH and D_ROUTE_AUTH_PATH; and a plane's
-/// D_CALLER_UPSTREAMS_PATH), by the rule two declared paths are held to ([`nested_or_same`]: the same position,
-/// one under the other, or meeting through `*`). Admission refuses such a describe, so a core-written value is never
-/// at an endpoint position and the settle check needs no exception for it. A `pointer` that is not an RFC 6901
-/// member pointer (`""` included) counts as overlapping: it is refused, never dropped from the comparison.
+/// Returns true if a core-written config `pointer` overlaps any declared endpoint path (or is not a
+/// valid non-empty RFC 6901 pointer, failing closed).
 #[must_use]
 pub fn overlaps_endpoint_path(paths: &[EndpointPath], pointer: &str) -> bool {
     pointer_tokens(pointer)
         .is_none_or(|core| paths.iter().any(|p| nested_or_same(&p.tokens, &core)))
 }
 
-/// The endpoint-path grammar (designer 2A-move E1): at most `ENDPOINT_PATH_BYTES_MAX` bytes as written and
-/// `ENDPOINT_PATH_TOKENS_MAX` tokens, the first token literal, `*` in at most one token. The walk over a bag is
-/// then bounded by the bag itself, never multiplied by the declaration.
+// First token must be literal and at most one wildcard `*` is permitted to bound bag traversal.
 fn well_formed(pointer: &str, tokens: &[Box<str>]) -> bool {
     pointer.len() <= ENDPOINT_PATH_BYTES_MAX
         && tokens.len() <= ENDPOINT_PATH_TOKENS_MAX
@@ -110,11 +90,8 @@ fn well_formed(pointer: &str, tokens: &[Box<str>]) -> bool {
         && tokens.iter().filter(|t| &***t == "*").count() <= 1
 }
 
-/// The image's D_ENDPOINT_PATH items in describe order. `RecErr::Size` (DescribeInvalid at the caller): a body
-/// shorter than EndpointPathRec, a nonzero `_r`, an unknown purpose, a pointer that is not UTF-8 or not an RFC
-/// 6901 pointer, `""`, a pointer outside the grammar ([`well_formed`]), a pointer that overlaps another declared
-/// one (whatever their purposes; the same pointer twice included), more than `ENDPOINT_PATH_MAX` items, or a
-/// position a D_TRUST_PATH item of the same describe may also name (a PEM is never an endpoint).
+/// Decodes and validates all `D_ENDPOINT_PATH` items in describe order, rejecting malformed
+/// pointers, overlapping endpoint paths, excess items, or overlaps with `D_TRUST_PATH`.
 pub fn decode_endpoint_paths<'a>(
     items: impl IntoIterator<Item = (u16, &'a [u8])> + Clone,
 ) -> Result<Box<[EndpointPath]>, RecErr> {

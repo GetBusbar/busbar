@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use busbar_contract::crypto::ed25519::SigningKey;
-use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, Value};
 use e2e_support::{post_json, send, Deployment, Node, WAIT};
 
 /// The registered agent.
@@ -98,7 +98,7 @@ fn signed_card(signer: &SigningKey) -> Value {
 /// The first string at member `name`, at any depth of `value`.
 fn find_str<'v>(value: &'v Value, name: &str) -> Option<&'v str> {
     if let Some(map) = value.as_object() {
-        map.get(&name)
+        map.get(name)
             .and_then(Value::as_str)
             .or_else(|| map.iter().find_map(|(_, inner)| find_str(inner, name)))
     } else if let Some(items) = value.as_array() {

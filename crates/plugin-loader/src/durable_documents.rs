@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Guarded operator document publication, inside the existing native durable owner.
-//!
-//! Off the request path (lint ruling Q4; unchanged, at its path, declared under `off_path` and
-//! still reached as `crate::durable::documents`): every caller, at the move, is the root's
-//! `RootDurable` (`busbar/src/root/admission.rs`), whose `DurableFs::inspect_document`,
-//! `replace_document` and `recover_document` the kernel's `DurableFs` trait declares for the
-//! startup config-document conversion (`busbar-kernel/src/durable.rs`: "only the startup owner
-//! with a confirmed PendingReplace checkpoint"; no other caller in the workspace); no request
-//! path reaches them.
+//! Guarded operator config-document replacement and crash recovery (startup/off-path only).
 use busbar_contract::secure::SecureVec;
 use std::{io, path::Path};
 
@@ -64,7 +56,6 @@ fn append(out: &mut SecureVec, bytes: &[u8]) -> io::Result<()> {
     put(out, &n.to_le_bytes())?;
     put(out, bytes)
 }
-/// Append to a wiping buffer that never leaves a released block unwiped (LINT-RULES LR-117).
 fn put(out: &mut SecureVec, bytes: &[u8]) -> io::Result<()> {
     out.extend(bytes)
         .map_err(|_| io::Error::other("document metadata allocation failed"))

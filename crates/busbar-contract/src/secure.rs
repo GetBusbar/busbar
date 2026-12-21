@@ -361,16 +361,8 @@ pub fn wipe_string(text: &mut String) {
 /// static memory and never staged on the stack.
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
-/// Append `text` to `out` as one JSON string, quotes included, escaped STRAIGHT INTO CUSTODY.
-///
-/// The secret escaper. A general JSON encoder may stage the bytes it escapes in its own buffers
-/// (sonic-rs `format_string` copies the last short chunk of a string into an unwiped stack
-/// temporary for its SIMD loads), so a secret serialised that way leaves a copy behind. Here each
-/// run of plain bytes is copied from `text` into `out` and each escape is written from static
-/// memory: no byte of `text` is held anywhere but `out`. `out` grows by copy-and-wipe.
-///
-/// `"`, `\` and the control characters below 0x20 are escaped (the short forms where JSON has
-/// them); everything else, multi-byte UTF-8 included, is written as is.
+/// Appends `text` as an escaped JSON string directly into `out` without unwiped intermediate
+/// stack/SIMD staging buffers (unlike general encoders).
 ///
 /// # Errors
 /// [`Overflow`] when `out` cannot grow; what was written stays in `out` (and is wiped with it).

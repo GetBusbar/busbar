@@ -4,9 +4,6 @@
 //! C-OUT-REWRITE (ABI-MIN3-INTERFACE §14): A plugin rewrites `out.ptr`/`cap`: the host keeps its own OutBuf
 //! authority.
 //!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
-//!
 //! W1-H1: only a C plugin can rewrite the raw channel, so the fixture is C, built from `busbar_plugin.h` alone
 //! (busbar-plugin-sdk/tests/c_header/out_rewrite.c) as a shared library, admitted through the loader's own
 //! `admit` (as C-HEADER's admit arm admits fixture.c) and driven through busbar-ffi's safe host API with the real

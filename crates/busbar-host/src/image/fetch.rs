@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Plugin tarball fetcher (`plugins.fetch`, Stage-2 Subsystem 3b):
-//! downloads and verifies SHA-256 pins BEFORE tarball unpack or signature check,
-//! writing atomically via a sibling `.tmp.<rand>` file over `crate::needs::fetch`.
+//! Plugin tarball fetcher (`plugins.fetch`): verifies SHA-256 pins before unpack/signature checks
+//! and installs atomically via a sibling temp file.
 
 use std::{fs::OpenOptions, io::Write as _, path::Path};
 

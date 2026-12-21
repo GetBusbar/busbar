@@ -251,8 +251,7 @@ fn product_crates_carry_no_openapi_generator_and_the_tool_crate_owns_the_drift_t
     let root = engine_root();
     let mut found: Vec<String> = Vec::new();
     for krate in [
-        "busbar-errors",
-        "busbar-core",
+        "busbar",
         "busbar-admin",
         "busbar-config",
         "busbar-host",

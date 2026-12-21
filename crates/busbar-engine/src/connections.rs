@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Per-caller upstream consent connections (IF §12.12, CONNECT-EMIT).
-//!
-//! - Grants live in the node's `PluginRecords` store under core's namespace, in the caller's subject scope, sealed
-//!   under `RowSeal` derived from core's at-rest key (`auth.signing_key`), bound to `(plugin, instance, subject,
-//!   upstream)`, so grants survive restart and stay isolated per caller.
-//! - Connect addresses (`<public_url>/auth/connect?id=<opaque>`) and pending login state rows are single-use sealed
-//!   rows in core's namespace, taken atomically (get + commit(Equals + Del)) before checking caller identity.
+//! Per-caller upstream consent connections: sealed per-subject grants (`RowSeal`), single-use connect URLs,
+//! and atomic browser-bound login state rows.
 
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -20,23 +15,17 @@ use busbar_plugin_sdk::secure::SecureVec;
 
 use crate::store::{framed_fields, subject_scope, PluginRecords, RecOp, RecOutcome, RowSeal};
 
-/// The core path a caller is sent to for consent.
 pub const CONNECT_PATH: &str = "/auth/connect";
-/// Maximum length of `RF_CONNECT_URL`.
 pub const CONNECT_URL_MAX: usize = 2048;
-/// Lifetime of a minted connect address and pending login state (seconds).
 const LOGIN_TTL_S: u64 = 600;
 const CORE_STAMP: &str = "\0busbar";
 const URL_NS: &str = "connect-url";
 const LOGIN_NS: &str = "connect-login";
 const SEAL_INFO: &[u8] = b"busbar.connections.v1";
-/// rc1's C3 cap: the challenged re-authorizations one caller makes for one upstream and one demanded scope set within
-/// [`CHALLENGED_TTL_S`] (a core constant), and how long both they and a C2 forced refresh stand.
 const CHALLENGED_MAX: u8 = 3;
 const CHALLENGED_TTL_S: u64 = 900;
-/// Short in-flight TTL for a C2 `p…` refresh claim so a cancelled request does not block recovery for 15 minutes.
+// Short in-flight TTL for `p…` refresh claims so cancelled requests do not block recovery for 15 minutes.
 const REFRESH_CLAIM_TTL_S: u64 = 30;
-/// IF §12.12 C5: the v2 connect row's TLV tag of the member's challenge.
 const TLV_CHALLENGE: u16 = 1;
 
 /// HTTP response produced by `/auth/connect` or a callback path.
@@ -44,7 +33,7 @@ pub struct BrowserAnswer {
     pub status: u16,
     pub location: Option<String>,
     pub body: &'static str,
-    /// 93-auth H1: the `Set-Cookie` binding (or clearing) the connect login to the browser that began it.
+    /// `Set-Cookie` binding or clearing the connect login on the originating browser.
     pub cookie: Option<String>,
 }
 
@@ -192,7 +181,7 @@ impl Connections {
         subject: &str,
         upstream: &str,
     ) -> bool {
-        // C3: one commit with a fresh epoch, so the counts are never left standing past the revoke.
+        // Commit with a fresh epoch so challenged re-auth counts never outlive revocation.
         let ids = (plugin, instance, subject, upstream);
         let (ns, scope) = (format!("{instance}:connect"), subject_scope(subject));
         let (key, Some((ekey, epoch))) = (grant_key(upstream), new_epoch(ids)) else {
@@ -212,9 +201,7 @@ impl Connections {
         matches!(done, Ok(RecOutcome::Applied))
     }
 
-    /// IF §12.12 C2: replaces the stored grant with `to` (empty: deletes it) only while it is still `from`, in one
-    /// commit on the row read; `false` when a concurrent refresh or callback replaced it first or the store did not
-    /// answer, so a settlement never overwrites or deletes a grant it did not see refused.
+    /// CAS-replaces the stored grant (`from` -> `to`, empty deletes); returns `false` on concurrent change or store error.
     pub async fn swap_grant(&self, ids: Ids<'_>, from: &[u8], to: &[u8]) -> bool {
         let (plugin, instance, subject, upstream) = ids;
         let Some((raw, _)) = self
@@ -236,17 +223,14 @@ impl Connections {
         let Some((ekey, epoch)) = new_epoch(ids) else {
             return false;
         };
-        // C3: a delete is REVOKE's, its fresh epoch in the same commit.
+        // Deletions bump the challenge epoch in the same commit.
         let also = to.is_empty().then(|| epoch_op(&ekey, &epoch));
         let then = sealed.as_deref().map(|s| (s, 0));
         self.swap_row(at, Some(&scope), (&key[..], &*raw), then, also)
             .await
     }
 
-    /// C2: claims the forced refresh after a member 401 on the caller's connection to `upstream` (one atomic claim,
-    /// standing [`CHALLENGED_TTL_S`]): `Ok(token)` when this caller is to refresh, the marker its [`Self::refresh_swap`]
-    /// must find; `Err(marker)` when one already stands: `p`-prefixed while it is in flight, else `d` and the SHA-256
-    /// of the grant it completed with. `None`: the store did not answer.
+    /// Atomically claims a forced refresh after a member 401 (`Ok(token)` when won, `Err(marker)` if active/completed).
     pub async fn refresh_claim(&self, ids: Ids<'_>) -> Option<Result<Vec<u8>, Vec<u8>>> {
         let (ns, key) = challenge_row(ids, b"refreshed", &[])?;
         let (at, recs) = ((CORE_STAMP, ns.as_str()), &self.records);
@@ -262,8 +246,7 @@ impl Connections {
         Some(Err(row.map_or_else(|| b"p".to_vec(), |r| r.to_vec())))
     }
 
-    /// C2: replaces the refresh marker `from` with `to` (the SHA-256 of the grant the refresh completed with; `None`:
-    /// drops it) only while it is still `from`, so no stale settlement releases or overwrites another's claim.
+    /// CAS-updates the refresh marker `from` to completed grant hash `to` (or deletes on `None`).
     pub async fn refresh_swap(&self, ids: Ids<'_>, from: &[u8], to: Option<&[u8; 32]>) -> bool {
         let Some((ns, key)) = challenge_row(ids, b"refreshed", &[]) else {
             return false;
@@ -280,8 +263,6 @@ impl Connections {
         .await
     }
 
-    /// C3: the epoch the caller's challenged re-authorization counts for `upstream` are keyed under (REVOKE's deletion
-    /// replaces it, so every scope set's count is cleared at once). `None`: the store did not answer.
     async fn epoch(&self, ids: Ids<'_>) -> Option<Vec<u8>> {
         let (ns, key) = challenge_row(ids, b"epoch", &[])?;
         let row = self
@@ -292,9 +273,7 @@ impl Connections {
         Some(row.map(|r| r.to_vec()).unwrap_or_default())
     }
 
-    /// C3: whether the caller's challenged re-authorizations for `upstream` and the scope set `challenge` demands are
-    /// at [`CHALLENGED_MAX`] within [`CHALLENGED_TTL_S`]; with `claim`, one more is counted when they are not (one
-    /// atomic claim per slot, exact across replicas). `None`: the store did not answer.
+    /// Checks (and optionally atomically claims) whether challenged re-authorizations reached [`CHALLENGED_MAX`].
     pub async fn challenges_spent(
         &self,
         ids: Ids<'_>,
@@ -318,8 +297,7 @@ impl Connections {
         Some(true)
     }
 
-    /// Mints an opaque, single-use `<public_url>/auth/connect?id=<opaque>` consent URL for `(plugin, instance,
-    /// subject, upstream)`, its row carrying the member's `challenge` to the visit's BEGIN (IF §12.12 C5).
+    /// Mints an opaque single-use `<public_url>/auth/connect?id=...` consent URL carrying any member `challenge`.
     pub async fn mint_connect_url(
         &self,
         (plugin, instance): (&str, &str),
@@ -338,7 +316,7 @@ impl Connections {
         }
         let challenge = challenge.unwrap_or_default();
         let plain = connect_row([plugin, instance, subject, upstream, challenge])?;
-        // C5: a challenged row is a v2 row under `v2/<id>`, which a replica predating the tail never looks up.
+        // Challenged rows use `v2/<id>` so older replicas never parse the TLV tail as v1.
         let key = [if challenge.is_empty() { "" } else { "v2/" }, &id].concat();
         let binding = url_binding(&key)?;
         let sealed = self.seal.seal(&binding, &plain)?;
@@ -386,7 +364,7 @@ impl Connections {
             return Err(sc());
         }
         let seat = self.seat(&plugin, &instance, &upstream).ok_or_else(fail)?;
-        // rc1's `begin_connect`: only a STYLE_CHALLENGE style is handed the challenge and the caller's stored grant.
+        // Only a STYLE_CHALLENGE minter receives the challenge and prior stored grant.
         let challenged = seat.minter.challenge();
         let prior = self.read_grant(&plugin, &instance, &subject, &upstream);
         let prior = prior.await;
@@ -416,7 +394,7 @@ impl Connections {
             Err(code) if code == SECURITY_CHECK => return Err(sc()),
             _ => return Err(fail()),
         };
-        // C3: claim one challenged re-authorization slot only after LOGIN_BEGIN returns Redirect.
+        // Claim one challenged re-auth slot only after LOGIN_BEGIN returns Redirect.
         if challenged && !challenge.is_empty() {
             let ids = (&*plugin, &*instance, &*subject, &*upstream);
             if self.challenges_spent(ids, &challenge, true).await != Some(false) {
@@ -474,8 +452,7 @@ impl Connections {
             .filter(|s| !s.is_empty())
             .ok_or_else(sc)?;
         let binding = login_binding(&state_key).ok_or_else(sc)?;
-        // 93-auth H1: only the browser that began the login completes it. The row is read, not spent, until its
-        // cookie and callback path match, so a forged callback from another browser never burns the caller's login.
+        // Verify browser-binding cookie and callback path before spending the row so forged callbacks cannot burn it.
         let (at, key) = ((CORE_STAMP, LOGIN_NS), state_key.as_bytes());
         let row = self.records.get(at, None, key, false).await;
         let row = row.ok().flatten().ok_or_else(sc)?;
@@ -553,8 +530,7 @@ impl Connections {
     }
 }
 
-/// 93-auth H1: login `state_key`'s binding cookie, `__Host-busbar_connect_<tag>` (`Secure`) under an `https://`
-/// public URL, else `busbar_connect_<tag>`; `max_age` 0 clears it. `None` for a state naming no cookie.
+// `__Host-busbar_connect_<tag>` under https://, `busbar_connect_<tag>` otherwise; `max_age == 0` clears it.
 fn bind_cookie(public_url: &str, state_key: &str, value: &str, max_age: u64) -> Option<String> {
     let (name, secure) = cookie_name(public_url, state_key)?;
     Some(format!(
@@ -585,8 +561,7 @@ fn presented_cookie<'c>(public_url: &str, state_key: &str, cookies: &'c str) -> 
     pairs.find(|(k, _)| *k == name).map_or("", |(_, v)| v)
 }
 
-/// 88-multi-tenant M1: the caller a connection is kept for, a verified identity's `(provider, subject)` length-framed
-/// so two providers naming one subject never share a grant or a connect URL; a key's id as it is.
+/// Length-framed `(provider, subject)` caller key so identical subjects across providers stay isolated.
 #[must_use]
 pub fn caller_id(provider: Option<&str>, subject: &str) -> String {
     provider.map_or_else(|| subject.into(), |p| format!("{}:{p}:{subject}", p.len()))
@@ -600,8 +575,6 @@ fn random_token<const N: usize>() -> Option<String> {
 /// The plane plugin, plane instance, subject and upstream of a caller's connection.
 pub type Ids<'a> = (&'a str, &'a str, &'a str, &'a str);
 
-/// A C2/C3 row of the caller's connection (sealed): its namespace and, framed, `word`, the plane plugin, the subject's
-/// scope and the upstream as its key, then the fixed-length `extra` (so the connection's rows share one prefix).
 fn challenge_row(ids: Ids<'_>, word: &[u8], extra: &[u8]) -> Option<(String, Vec<u8>)> {
     let (plugin, instance, subject, upstream) = ids;
     let scope = subject_scope(subject);
@@ -673,10 +646,10 @@ impl_one! {
     fn scope_digest(challenge: &str) -> [u8; 32] { let scope = bearer_param(challenge, "scope").flatten().unwrap_or_default(); let set: BTreeSet<&str> = scope.split_ascii_whitespace().collect(); busbar_crypto::sha256(set.into_iter().collect::<Vec<_>>().join(" ").as_bytes()) }
 }
 
-/// IF §12.12 C1, C2 (rc1's `challenged`, less its forced refresh and C3 cap): what a member's FC_AUTH refusal and its
-/// `challenge` (F_MEMBER_REFUSAL; empty when its plane stated none) settle for a STYLE_CHALLENGE caller binding that
-/// `presented` the caller's grant. `None`: the member's failure stands. `Some(drop)`: the caller is sent to connect
-/// with the challenge, the stored grant dropped first when `drop` (a 401 on it; a 403 step-up keeps it).
+/// Evaluates a member `FC_AUTH` challenge for a `STYLE_CHALLENGE` caller binding.
+///
+/// Returns `None` to keep the member refusal as-is, or `Some(drop)` to redirect to connect
+/// (`true` clears the stored grant on 401; `false` preserves it on 403 step-up).
 #[must_use]
 pub fn challenged(challenge: &str, presented: bool) -> Option<bool> {
     if challenge.is_empty() {
@@ -685,8 +658,8 @@ pub fn challenged(challenge: &str, presented: bool) -> Option<bool> {
     bearer_step_up(challenge).map(|step_up| presented && !step_up)
 }
 
-/// A connect row (IF §12.12 C5): plugin, instance, subject and upstream framed (rc1's four-field v1 row), the member's
-/// challenge, when there is one, as a TLV tail (`tag u16 | len u32 | bytes`, big endian; tag [`TLV_CHALLENGE`]).
+// Encodes `(plugin, instance, subject, upstream)` as 4 BE length-framed fields,
+// followed by an optional `TLV_CHALLENGE` tail (`tag u16 | len u32 | bytes`, BE).
 fn connect_row(fields: [&str; 5]) -> Option<Vec<u8>> {
     let [plugin, instance, subject, upstream, challenge] = fields.map(str::as_bytes);
     let mut row = framed_fields(&[plugin, instance, subject, upstream])?;
@@ -797,12 +770,10 @@ mod tests {
         let long = format!("Bearer scope=\"{}\"", "a".repeat(1100));
         assert_eq!(bearer_step_up(&long), None);
 
-        // No fact (a plane below revision 4): uncredentialed first contact connects; presented grant failure stands.
         assert_eq!(challenged("", false), Some(false));
         assert_eq!(challenged("", true), None);
-        // C1: nothing presented, the caller connects with the challenge.
         assert_eq!(challenged("Bearer scope=\"mcp:basic\"", false), Some(false));
-        // C2: a 403 step-up keeps the grant (L_PRIOR_GRANT); a 401 on a presented grant drops it.
+        // 403 step-up preserves the grant; 401 on a presented grant drops it.
         assert_eq!(
             challenged(
                 "Bearer error=\"insufficient_scope\", scope=\"mcp:write\"",

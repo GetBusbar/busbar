@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! What the admin side reads from the config document that [`busbar_config::Settled`] does not carry yet: the
-//! operator's metadata denylist additions. They move into busbar-config's typed reading when it grows the `security`
-//! section.
+//! Config-document reads for operator metadata-denylist additions not yet on [`busbar_config::Settled`].
 
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 

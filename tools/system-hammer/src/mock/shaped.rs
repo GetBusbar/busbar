@@ -10,7 +10,7 @@
 
 use crate::search::memfind;
 use bytes::Bytes;
-use sonic_rs::{JsonContainerTrait as _, JsonValueMutTrait as _, Value};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// The shaped far end, as `far-ends.yaml` states it.
@@ -312,11 +312,11 @@ fn fill(template: &str, vals: &[(&str, &str)]) -> String {
 
 /// `s` as a JSON string, quotes included.
 fn quoted(s: &str) -> String {
-    sonic_rs::to_string(s).expect("a string serializes")
+    serde_json::to_string(s).expect("a string serializes")
 }
 
 fn json_of(text: &str, shape: &str) -> Result<Value, String> {
-    sonic_rs::from_str(text).map_err(|e| format!("shape {shape}: {e}: {text}"))
+    serde_json::from_str(text).map_err(|e| format!("shape {shape}: {e}: {text}"))
 }
 
 /// Add the top-level fields of the JSON object `fields` to the JSON object `v`.
@@ -328,7 +328,7 @@ fn add_fields(v: &mut Value, fields: &str, shape: &str) -> Result<(), String> {
         ));
     };
     for (k, x) in add.iter() {
-        to.insert(k, x.clone());
+        to.insert(k.clone(), x.clone());
     }
     Ok(())
 }
@@ -470,7 +470,7 @@ impl Shaped {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sonic_rs::Value;
+    use serde_json::Value;
 
     fn spec() -> Spec {
         crate::mock::far_end::shaped_spec().expect("far-ends.yaml has a shaped far end")
@@ -496,7 +496,7 @@ mod tests {
         let (marker, function) = (spec.marker.clone(), spec.function_name.clone());
         let b = Shaped::build(spec, 100, 4).unwrap();
         for (d, x) in names.iter().zip(&b.by) {
-            let v: Value = sonic_rs::from_slice(&x.whole).unwrap();
+            let v: Value = serde_json::from_slice(&x.whole).unwrap();
             assert!(v.to_string().contains(&marker), "{d:?}");
             assert!(
                 String::from_utf8_lossy(&x.function_call).contains(&function),

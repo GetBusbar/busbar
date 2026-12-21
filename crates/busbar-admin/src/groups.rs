@@ -16,7 +16,7 @@ use busbar_engine::store::{
     Scope, StoreError,
 };
 use busbar_engine::Keys;
-use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+use busbar_plugin_sdk::json;
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 use crate::{object, quote, Answer};

@@ -1,20 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `abi_crossings`: no secret crosses the interface in the clear toward a plugin that does not own it
-//! (DESIGN-interface-revision F2, G.1 item 7).
-//!
-//! The harness half of the security test. A test arms the process's crossing recorder before the engine
-//! starts, plants every provider credential and every resolved secret of the run with the instances
-//! allowed to read it, drives traffic, then takes the verdict. The verdict is a pass only if:
-//!
-//! - at least one secret was planted and at least one call crossed toward every kind the test names
-//!   (a run that planted nothing or crossed nothing proves nothing, and is a failure);
-//! - no planted secret, in its own form or as hex or base64, was found in any head, text, blob or lent
-//!   pair of any call, or in any resume, toward an instance that is not one of its owners.
-//!
-//! The recorder is the one hook on the one crossing place (`call::record`), so there is no call it does
-//! not see: the seven adapters have no other way to reach a table entry.
+//! Crossing recorder harness verifying that no planted secret crosses the ABI to a non-owner plugin.
 
 use std::sync::OnceLock;
 
@@ -24,32 +11,29 @@ use crate::call::record::{self, Crossings, Leak};
 
 static ARMED: OnceLock<Crossings> = OnceLock::new();
 
-/// Arm the process's recorder. Idempotent; None when another recorder was installed first (then this
-/// run cannot be judged and the caller must fail).
+/// Arms the process crossing recorder. Idempotent; returns `None` if another recorder was installed first.
 pub fn arm() -> Option<&'static Crossings> {
     let crossings = ARMED.get_or_init(Crossings::new);
-    // `install` answers false on the second call of this function too; the recorder is ours if it was
-    // ever installed by us, which `ARMED` being set before any other installer guarantees only when the
-    // first install succeeded.
+    // `record::install` returns false on subsequent calls; cache whether our first install won.
     static OURS: OnceLock<bool> = OnceLock::new();
     OURS.get_or_init(|| record::install(crossings))
         .then_some(crossings)
 }
 
-/// What a run came to.
+/// Summary verdict from an armed crossing recorder.
 #[derive(Debug)]
 pub struct Verdict {
     pub planted: usize,
     pub crossings: u64,
     pub bytes: u64,
-    /// Calls toward each kind, index `KindCode as usize - 1`.
+    /// Calls toward each kind, indexed by `KindCode as usize - 1`.
     pub by_kind: [u64; 7],
     pub leaks: Vec<Leak>,
-    /// Calls that were not the call their row of the method table states, as text.
+    /// Calls that diverged from their method table definition.
     pub drifts: Vec<String>,
 }
 
-/// The verdict of the armed recorder so far. None when `arm` was never called.
+/// Returns the current verdict, or `None` if `arm` was never called.
 pub fn verdict() -> Option<Verdict> {
     let crossings = ARMED.get()?;
     Some(Verdict::of(crossings))
@@ -67,8 +51,7 @@ impl Verdict {
         }
     }
 
-    /// Every way this run fails, one line each; empty for a pass. `kinds` are the kinds the run must
-    /// have crossed toward.
+    /// Returns one failure message per violation (empty on pass); `kinds` must all be exercised.
     pub fn failures(&self, kinds: &[KindCode]) -> Vec<String> {
         let mut out = Vec::new();
         if self.planted == 0 {
@@ -102,7 +85,6 @@ impl Verdict {
         out
     }
 
-    /// The summary line a passing run prints.
     pub fn summary(&self) -> String {
         format!(
             "abi_crossings: {} crossings, {} bytes scanned, {} secrets planted, {} leaks",
@@ -113,7 +95,7 @@ impl Verdict {
         )
     }
 
-    /// Panics with every failure; prints the summary on a pass.
+    /// Panics with all failures, or prints the summary on pass.
     pub fn require_clean(&self, kinds: &[KindCode]) {
         let failures = self.failures(kinds);
         assert!(
@@ -126,23 +108,17 @@ impl Verdict {
     }
 }
 
-// ---- the witness: judging the real binary from outside the process ----
-
-/// The file of planted secrets a witness build reads at start: one secret a line,
-/// `label<TAB>hex of the secret<TAB>owner,owner` (owners are instance names; the third field may be empty).
+/// Env var pointing to the witness plant file (`label\thex\towner,owner` per line).
 pub const PLANTS_ENV: &str = "BUSBAR_CROSSING_WITNESS_PLANTS";
-/// The file a witness build writes its verdict to (replaced whole each time it changes).
+/// Env var pointing to the witness verdict output file (atomically replaced).
 pub const VERDICT_ENV: &str = "BUSBAR_CROSSING_WITNESS_VERDICT";
 
-/// One line of a plant file.
+/// Formats one line of a witness plant file.
 pub fn plant_line(label: &str, secret: &[u8], owners: &[&str]) -> String {
     format!("{label}\t{}\t{}\n", hex::encode(secret), owners.join(","))
 }
 
-/// Arm the recorder from the two environment variables. Called once when the loader's process resources
-/// are made, in a witness build only. Unset variables: nothing is armed (a witness build then runs as
-/// any other). A plant file that cannot be read or parsed is an error the caller refuses to start on:
-/// a witness that planted less than the test wrote would pass for the wrong reason.
+/// Arms the recorder from `PLANTS_ENV` and `VERDICT_ENV` if both are set; fails closed on malformed plant files.
 pub fn arm_from_env() -> Result<bool, String> {
     let (Some(plants), Some(_verdict)) =
         (std::env::var_os(PLANTS_ENV), std::env::var_os(VERDICT_ENV))
@@ -180,9 +156,7 @@ pub fn arm_from_env() -> Result<bool, String> {
     Ok(true)
 }
 
-/// Write the verdict file if anything crossed since it was last written. Called from the loader's
-/// watchdog thread on each of its scans, so the file is at most one scan behind the traffic and needs no
-/// orderly shutdown to exist. Written to a sibling file and renamed, so a reader never sees half of one.
+/// Atomically flushes the verdict file from the watchdog thread whenever crossings advance.
 pub fn tick() {
     static WRITTEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
     let (Some(crossings), Some(path)) = (ARMED.get(), std::env::var_os(VERDICT_ENV)) else {
@@ -204,7 +178,7 @@ pub fn tick() {
 }
 
 impl Verdict {
-    /// The verdict as the witness writes it: counts, then one line per leak. No secret is in it.
+    /// Serializes counts and leaks without including any secret bytes.
     pub fn to_text(&self) -> String {
         use core::fmt::Write as _;
         let mut out = String::new();
@@ -237,10 +211,7 @@ impl Verdict {
         out
     }
 
-    /// Every way a written verdict fails, one line each; empty for a pass. The test side of the
-    /// witness: it reads the file the binary wrote and never needs the recorder's types. `planted` is
-    /// how many secrets the test wrote to the plant file; `kinds` are the kind words the run must have
-    /// crossed toward. A file that cannot be understood is a failure, never a pass.
+    /// Parses a serialized witness verdict file and returns all failure messages; malformed input fails closed.
     pub fn failures_of_text(text: &str, planted: usize, kinds: &[&str]) -> Vec<String> {
         let mut out = Vec::new();
         let (mut seen_planted, mut crossings) = (None, None);
@@ -293,7 +264,6 @@ mod tests {
 
     const PROVIDER_KEY: &[u8] = b"sk-live-planted-7c41d09be2f6a8-upstream-provider-key";
     const RESOLVED: &[u8] = b"resolved-secret-51f0aa93c7de4b12-from-the-vault";
-    /// A live session's token (bit 63 set).
     const SESSION: u64 = (1 << 63) | 7;
 
     fn who(kind: KindCode, plugin: &'static str, name: &'static str, slot: u32) -> Who<'static> {
@@ -322,15 +292,13 @@ mod tests {
         who(KindCode::Hook, "busbar-hook-ranking", "ranking", 5)
     }
 
-    /// One call toward `to`: `head` as the method's numbers, `blob` as its one byte argument. Built by hand on
-    /// purpose: the recorder is under test here (a drifted call included), not a face, whose calls are the sdk's.
+    // Built by hand so tests can exercise malformed/drifted calls directly against the recorder.
     fn cross(rec: &Crossings, to: &Who<'_>, method: u8, session: u64, head: &[u8], blob: &[u8]) {
         let blobs = [Bytes::new(blob)];
         let call = Call::new(0, head, &[], &blobs);
         rec.toward(to, method, &Seen::of(session, &call, &[]));
     }
 
-    /// The engine hands a transport the head of a request to write.
     fn emit_head(rec: &Crossings, head_bytes: &[u8]) {
         let lent = [Bytes::new(head_bytes)];
         busbar_plugin_sdk::transport::pack::emit(0, 1, 1, 0, 0, Slice::new(&lent), |call| {
@@ -342,9 +310,6 @@ mod tests {
         });
     }
 
-    /// The run every case starts from: the vault resolves a reference, the auth plugin that owns the
-    /// provider key signs with it, a plane rewrites a conversation, and a transport is handed a
-    /// request head that holds no credential (the engine writes it at a sealed mark).
     fn honest_run(rec: &Crossings) {
         rec.plant("provider-key", PROVIDER_KEY, &["vault", "operator-auth"]);
         rec.plant("vault-secret", RESOLVED, &["vault"]);
@@ -395,9 +360,6 @@ mod tests {
         assert!(verdict.summary().ends_with("2 secrets planted, 0 leaks"));
     }
 
-    /// THE RED HALF. A provider credential written into the head a transport is handed is the leak the
-    /// sealed-credential design exists to stop; the test must fail on it, naming the secret by label,
-    /// the instance and the place, and never printing the secret.
     #[test]
     #[should_panic(
         expected = "LEAK: secret 'provider-key' crossed toward transport instance 'http'"
@@ -446,7 +408,6 @@ mod tests {
     fn a_secret_given_back_to_a_non_owner_in_a_resume_fails_the_run() {
         let rec = Crossings::new();
         honest_run(&rec);
-        // The plane (slot 3) asked for a step and is resumed with bytes that hold the provider key.
         rec.resumed(3, PROVIDER_KEY);
         let verdict = Verdict::of(&rec);
         assert_eq!(verdict.leaks.len(), 1);
@@ -471,14 +432,10 @@ mod tests {
             .any(|line| line.starts_with("no call crossed")));
     }
 
-    /// A call that is not the call the method table states fails the run too, named by kind, method
-    /// and part: the engine's side of a contract fault is found at the crossing, not as a plugin's
-    /// fault on a call it could not read.
     #[test]
     fn a_call_that_drifts_from_the_method_table_fails_the_run() {
         let rec = Crossings::new();
         honest_run(&rec);
-        // `piece` with no head record and no session.
         cross(&rec, &models(), kinds::plane::PIECE, 0, &[], b"chunk");
         let failures = Verdict::of(&rec).failures(&KINDS);
         assert_eq!(
@@ -486,8 +443,6 @@ mod tests {
             ["SHAPE: plane piece (slot 2): called with no session token; the method runs on a session"]
         );
     }
-
-    // ---- the witness's file ----
 
     fn witnessed(leak: bool) -> Verdict {
         let rec = Crossings::new();

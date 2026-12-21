@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! PLUGIN-FAULT-POLICY v3 N6: the recovery probe. When an open instance's cooldown has passed the watchdog sets
-//! PROBE, and the next real call that wins one compare-and-swap enters; every other call stays refused until it
-//! returns. Its success closes the instance; its failure reopens it with a longer cooldown. A store is never
-//! probed by a request: the core flusher starts a background `clock` call instead.
+//! Tests for open-breaker recovery probes, single-flight probe claims, and store background probes.
 
 use std::sync::atomic::AtomicUsize;
 
@@ -14,7 +11,6 @@ use super::breaker_tests::record;
 use super::health_sink_tests::reports_for;
 use super::*;
 
-/// An instance of `kind` its third malformed answer in a row has opened.
 fn tripped(table: &Arc<SlotTable>, kind: KindCode, name: &str) -> SlotLease {
     set_health_sink(super::health_sink_tests::test_sink);
     let lease = table.alloc(record(kind, name), &[50_000; 64]);
@@ -25,7 +21,6 @@ fn tripped(table: &Arc<SlotTable>, kind: KindCode, name: &str) -> SlotLease {
     lease
 }
 
-/// Seconds from now to the instance's cooldown deadline.
 fn cooldown_left(table: &SlotTable, lease: &SlotLease) -> u64 {
     table
         .breaker(lease.slot())
@@ -56,7 +51,6 @@ fn only_one_call_enters_while_probing() {
         .map(|_| {
             let (cell, won) = (Arc::clone(&cell), Arc::clone(&won));
             std::thread::spawn(move || {
-                // The call gate: one load, and only when it is not LIVE the one CAS.
                 if cell.is_live(epoch) || cell.claim_probe(epoch) {
                     won.fetch_add(1, Ordering::Relaxed);
                 }
@@ -109,7 +103,6 @@ fn a_successful_probe_closes_a_failed_one_reopens_with_a_longer_cooldown() {
         "a trip arms the base cooldown (15 s for a hook, within its jitter): {first} s"
     );
 
-    // The probe's call breaks the grammar again: the instance reopens, one rung up the ladder.
     table.tend(unix_now() + 3_600);
     assert!(cell.claim_probe(epoch), "the probe is admitted");
     table.fault(lease.slot(), false, FaultReason::MissingFail);
@@ -121,7 +114,6 @@ fn a_successful_probe_closes_a_failed_one_reopens_with_a_longer_cooldown() {
         "a failed probe reopens with a longer cooldown: {second} s after {first} s"
     );
 
-    // A probe whose call ended without a verdict (its caller's deadline) releases it: the next tick arms it again.
     table.tend(unix_now() + 3_600);
     assert!(cell.claim_probe(epoch));
     table.settle_probe(lease.slot(), epoch, Probed::NoVerdict);
@@ -129,7 +121,6 @@ fn a_successful_probe_closes_a_failed_one_reopens_with_a_longer_cooldown() {
     table.tend(unix_now() + 3_600);
     assert_eq!(cell.state(epoch), Some(SlotCell::PROBE));
 
-    // The next probe answers: closed, and the ladder resets.
     assert!(cell.claim_probe(epoch));
     table.settle_probe(lease.slot(), epoch, Probed::Served);
     assert!(lease.is_live(), "a successful probe closes the instance");
@@ -185,7 +176,6 @@ fn a_store_is_probed_by_the_flusher_never_by_a_request() {
     );
     assert!(!cell.claim_probe(epoch));
 
-    // The flusher's tick: the clock probe fails, the store reopens a rung up.
     let run = |now: u64| {
         for (slot, epoch, prober) in table.store_probes_due(now) {
             let probed = futures::executor::block_on(prober());
@@ -231,8 +221,6 @@ fn a_store_is_probed_by_the_flusher_never_by_a_request() {
     );
 }
 
-/// Designer 2A-sec-B M1 (b): a recovery probe answered malformed is a failed probe. Its answer closes nothing; its
-/// judge's refusal reopens the instance one rung up the ladder, and no later tick closes it.
 #[test]
 fn a_probe_answered_malformed_reopens_one_rung_up_and_never_closes() {
     let table = Arc::new(SlotTable::new());
@@ -270,7 +258,6 @@ fn a_probe_answered_malformed_reopens_one_rung_up_and_never_closes() {
     );
 }
 
-/// M1: a probe whose answer no judge refused closes the instance at the watchdog's second tick after it.
 #[test]
 fn a_probe_answer_no_judge_refused_closes_the_instance() {
     let table = Arc::new(SlotTable::new());
@@ -286,9 +273,6 @@ fn a_probe_answer_no_judge_refused_closes_the_instance() {
     assert_eq!((view.state, view.ok), ("closed", 1));
 }
 
-/// Designer 2A-sec-B M2: a probe whose call ended in a host fault nobody reported (`Fault(BadInstance)` from the
-/// boundary crate's nesting bound or an empty driver step: no fault reached the slot table) is released, so the
-/// watchdog's next tick arms it again; the instance never waits on an operator.
 #[test]
 fn a_probe_ended_by_an_unreported_host_fault_is_rearmed_on_the_next_tick() {
     let table = Arc::new(SlotTable::new());
@@ -306,9 +290,6 @@ fn a_probe_ended_by_an_unreported_host_fault_is_rearmed_on_the_next_tick() {
     );
 }
 
-/// Designer 2A-sec-B M3: a probe that ends with no verdict releases the probe IT won, never a later one. The first
-/// probe's caller still waits when its instance reopens (a fault charged meanwhile) and a second probe is armed and
-/// admitted; the first one's late no-verdict must leave the second out, or a third call would enter beside it.
 #[test]
 fn a_stale_probes_no_verdict_leaves_the_current_probe_out() {
     let table = Arc::new(SlotTable::new());

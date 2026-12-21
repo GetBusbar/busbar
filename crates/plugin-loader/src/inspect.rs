@@ -1,22 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Describe-only admission for inspection (DES-443 r3, #443): read a Trusted native candidate's describe without
-//! admitting it for life.
+//! Describe-only inspection of trusted native plugin candidates without permanent admission.
 //!
-//! Steps 1-7 are `admit`'s own ([`crate::admit::verify_held`]), then:
-//! - **Cache hit** (same sha256 and `former_names`): the cached describe answers on the request thread. Nothing is
-//!   opened and no slot is taken.
-//! - **Resident hit** (the bytes are already installed): the resident image is described on a permanent worker and
-//!   cached. Nothing is opened and no slot is taken (B-2).
-//! - **Miss:** the one global inspection slot is tried on the request thread (busy is a 503 at once, F4). A
-//!   `busbar-inspect` thread then owns the slot across open, the step-9 checks, describe, close on a worker, the
-//!   `name_still_loaded` probe and the cache insert, and always finishes, even after the request's deadline
-//!   (`late`, audited through the caller's sink).
-//!
-//! Each distinct sha256 is opened at most once per process, so whatever an initializer leaks is bounded by the cap:
-//! [`CAP_IMAGES`] distinct images and [`CAP_BYTES`] of their bytes. The cache never evicts (evicting would reopen);
-//! a restart clears it.
+//! Each distinct SHA-256 is opened at most once per process under a single global inspection slot
+//! and bounded by [`CAP_IMAGES`] / [`CAP_BYTES`]. Cache and resident hits answer without opening.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,35 +17,31 @@ use crate::admit::{SignedManifest, TrustConfig};
 use crate::instance::{Described, SlotTable};
 use crate::refusal::{Refusal, RefusalCode};
 
-/// The request's wall-clock bound on one inspection miss (DES-443 M1).
+/// Wall-clock deadline for one inspection miss.
 pub const DEADLINE: Duration = Duration::from_secs(10);
 
-/// The `Retry-After` an inspection 503 carries, in seconds.
+/// `Retry-After` seconds advertised on inspection 503 responses.
 pub const RETRY_AFTER_S: u32 = 10;
 
-/// At most this many distinct images are ever opened for inspection in one process. A restart clears it.
+/// Maximum distinct images opened for inspection per process lifetime.
 pub const CAP_IMAGES: usize = 32;
 
-/// At most this many bytes of distinct images are ever opened for inspection in one process. A restart clears it.
+/// Maximum cumulative bytes of distinct images opened for inspection per process lifetime.
 pub const CAP_BYTES: u64 = 4 << 30;
 
-/// How an inspection ended, as its audit row states it (DES-443 r3 §5).
+/// Audit outcome of one inspection attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// Answered from the cache or a resident image; nothing was opened.
     Cached,
-    /// Opened, described, closed and unmapped.
     Unloaded,
-    /// Opened, described and closed, but the image is still mapped (it pinned itself).
+    /// Closed, but image remained mapped in the loader.
     Pinned,
-    /// The inspect thread finished after the request's deadline had answered 503.
+    /// Inspect thread finished after the request timed out with 503.
     Late,
-    /// Refused: before any open, or by its describe, or at the cap, busy or past the deadline.
     Refused,
 }
 
 impl Outcome {
-    /// The audit word.
     #[must_use]
     pub fn word(self) -> &'static str {
         match self {
@@ -70,41 +54,32 @@ impl Outcome {
     }
 }
 
-/// One inspection's audit facts (DES-443 r3 §5).
+/// Audit metadata for one inspection attempt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InspectOutcome {
-    /// The image's sha256.
     pub sha256: [u8; 32],
-    /// Whether this inspection opened the image.
     pub opened: bool,
-    /// How it ended.
     pub outcome: Outcome,
-    /// Why, for a refusal, a pin or a late completion.
     pub reason: Option<String>,
 }
 
-/// Why an inspection did not answer a describe.
+/// Failure reason when [`describe`] cannot return a [`Described`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unanswered {
-    /// The image, or its describe, was refused.
     Refused(Refusal),
-    /// Busy, past the deadline or at the cap: a 503 the caller may retry after `retry_after_s`.
     Unavailable { text: String, retry_after_s: u32 },
 }
 
-/// What a cached inspection answers.
 #[derive(Clone)]
 struct Entry {
     answer: Result<Described, Refusal>,
-    /// The `former_names` the image's header stated when it was described (F2: re-checked on every hit).
+    /// Re-checked against the manifest's `former_names` on every cache hit.
     header_former: String,
 }
 
 #[derive(Default)]
 struct Cache {
-    /// Keyed by sha256 and the signed `former_names` (F2).
     answers: HashMap<([u8; 32], String), Entry>,
-    /// Every distinct image this process opened for inspection: its byte length and how often it was opened.
     opened: HashMap<[u8; 32], Opened>,
     cap_warned: Option<Instant>,
 }
@@ -113,8 +88,6 @@ struct Opened {
     bytes: u64,
     opens: u32,
     pinned: bool,
-    /// The `former_names` its header stated, once an open got that far (F2: a later manifest is checked against it
-    /// without reopening).
     header_former: Option<String>,
 }
 
@@ -127,26 +100,23 @@ fn locked() -> std::sync::MutexGuard<'static, Cache> {
     cache().lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// How many times this process opened the image with this sha256 for inspection (at most once, DES-443 r3 §2).
+/// Number of times this process opened the image with `sha256` for inspection (at most 1).
 #[must_use]
 pub fn opens(sha256: &[u8; 32]) -> u32 {
     locked().opened.get(sha256).map_or(0, |o| o.opens)
 }
 
-/// Whether an inspection left the image with this sha256 mapped after close (it pinned itself).
+/// Returns `true` if inspection left `sha256` mapped after close.
 #[must_use]
 pub fn pinned(sha256: &[u8; 32]) -> bool {
     locked().opened.get(sha256).is_some_and(|o| o.pinned)
 }
 
-/// The one global inspection slot (DES-443 M1). Held by the inspect thread from before open until the cache
-/// insert, so a hung initializer or describe keeps it and every later miss answers 503.
+/// Global single-concurrency inspection slot; stays held on hung init/describe so misses return 503.
 static SLOT: AtomicBool = AtomicBool::new(false);
 
-/// When the slot was taken, and for which image.
 static HELD: Mutex<Option<(Instant, [u8; 32])>> = Mutex::new(None);
 
-/// When `plugin.inspect.slot_held` was last logged.
 static SLOT_WARNED: Mutex<Option<Instant>> = Mutex::new(None);
 
 struct Slot;
@@ -168,8 +138,6 @@ impl Drop for Slot {
     }
 }
 
-/// A miss while the slot is held: 503, and a WARN at most once a minute once the slot has been held past the
-/// deadline (DES-443 r3 §3).
 fn busy() -> Unanswered {
     let held = *HELD.lock().unwrap_or_else(|p| p.into_inner());
     if let Some((since, sha256)) = held {
@@ -194,9 +162,8 @@ fn busy() -> Unanswered {
     }
 }
 
-/// Inspect a native candidate under `trust`: its describe, from the cache, a resident image or one describe-only
-/// open (see the module docs). `late` receives the outcome of an inspection that finishes after its request
-/// answered 503; it runs on the inspect thread.
+/// Inspect a native plugin candidate under `trust`, returning its [`Described`] metadata.
+/// `late` is invoked on the inspect thread if a timed-out inspection eventually completes.
 pub fn describe(
     bytes: &[u8],
     manifest: &SignedManifest,
@@ -334,7 +301,6 @@ pub fn describe(
     }
 }
 
-/// A cache or resident answer: its `former_names` re-checked against what the header stated (F2).
 fn answer_hit(
     v: &crate::admit::Verified,
     entry: Entry,
@@ -362,8 +328,6 @@ fn answer_hit(
     )
 }
 
-/// The cap check for a new image: 503 once [`CAP_IMAGES`] distinct images or [`CAP_BYTES`] of them were opened,
-/// with a WARN at most once an hour.
 fn at_cap(v: &crate::admit::Verified) -> Option<(Result<Described, Unanswered>, InspectOutcome)> {
     let mut cache = locked();
     if cache.opened.contains_key(&v.sha256) {
@@ -415,7 +379,6 @@ fn host_panic(name: &str) -> Refusal {
     .named(name)
 }
 
-/// The inspect thread's work, under the slot: open, step-9 checks, describe, close on a worker, probe and cache.
 fn open_and_describe(
     v: &crate::admit::Verified,
     host: &'static Host,
@@ -477,8 +440,7 @@ fn open_and_describe(
             Ok(described)
         }),
         Err(_) => {
-            // A host-side panic inside the worker closure: the image may be mid-entry, so it is never closed
-            // (DES-443 r3 §4). It counts as pinned.
+            // Host panic mid-entry: leak handle rather than closing an inconsistent image.
             core::mem::forget(opened);
             core::mem::forget(staged);
             record(true, Some(header_former.as_str()));

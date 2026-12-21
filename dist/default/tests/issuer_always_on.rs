@@ -19,7 +19,6 @@ use crate::e2e_support;
 
 use std::path::Path;
 
-use busbar_contract::json::JsonValueTrait as _;
 use e2e_support::{send, Deployment};
 
 const METADATA: &str = "/.well-known/oauth-authorization-server";

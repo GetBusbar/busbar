@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! A4 `D_RESPONDER` end-to-end tests through `busbar_host::admit`, `Chain::open`, and `Node::serve`.
+//! `D_RESPONDER` end-to-end tests through `busbar_host::admit`, `Chain::open`, and `Node::serve`.
 
 use busbar_config::Member;
 use busbar_host::carriers::{Exchange, Request, Respond};

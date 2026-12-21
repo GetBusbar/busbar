@@ -4,9 +4,6 @@
 //! C-OPENER-REFUSE (ABI-MIN3-INTERFACE §14): Plane `request`/`probe` and transport `begin` refusing: `(None,
 //! answer)`, no cancel, no session counted.
 //!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
-//!
 //! W1-H1: the openers are the typed session proxies of IF §10.4 (`plane::Proxy::request`/`probe`,
 //! `transport::Proxy::begin`, over busbar-ffi's `Instance`/`Session`), bound to a `plugin!` fixture of the real
 //! plane and transport kinds. The host-side instance is built from its public parts exactly as the registry builds

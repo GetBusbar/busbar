@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Native metadata readers for the composition root (LIFECYCLE-A-PLAN WP1).
-//!
-//! Every fact here is read from what admission already decoded from an image's describe answer
-//! (`Described`) and from its header's `former_names` (ABI-MIN3 r34 l.2185-2194: every former
-//! Statement REWRITE_ALIAS word is a `former_names` word). Nothing enters a plugin door.
+//! Admitted native-image metadata readers (no plugin entry points invoked).
 
 use std::collections::BTreeSet;
 
@@ -13,25 +9,19 @@ use busbar_plugin_sdk::records::tag;
 
 use super::{Described, Images};
 
-/// The settings one plugin's schema declares public, and every word a `module:` may name it by.
+/// Settings declared `x-busbar-public` by an admitted plugin image and the names that can reference it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicSettings {
-    /// The plugin's identity.
     pub name: String,
-    /// Its identity, its former names and the caller's `words`, sorted and deduplicated.
     pub words: Vec<String>,
-    /// The settings its schema declares `x-busbar-public`; every other setting is sensitive
-    /// (`busbar_contract::settings_public`).
     pub public: BTreeSet<String>,
 }
 
 impl Images {
-    /// The public settings of the admitted image `identity`, from its D_SCHEMA and D_SECRET_PATH
-    /// items. `Ok(None)` when it declares no public setting or no such image is admitted.
+    /// Returns the public settings for `identity` from its admitted `D_SCHEMA` and `D_SECRET_PATH` items.
     ///
     /// # Errors
-    ///
-    /// The schema's own refusal, or a public field that contains a declared secret position.
+    /// Returns an error if the schema is invalid or marks a declared secret path as public.
     pub fn public_settings(
         &self,
         identity: &str,
@@ -44,8 +34,6 @@ impl Images {
     }
 }
 
-/// [`Images::public_settings`] over one image's admitted facts: `names` is its identity and its
-/// former names, as [`Images::names`] answers them.
 pub(crate) fn public_settings_of_described(
     identity: &str,
     names: &[&str],
@@ -87,8 +75,7 @@ pub(crate) fn public_settings_of_described(
     }))
 }
 
-/// The root member an RFC 6901 pointer names (`/a/b` -> `a`, `~1`/`~0` unescaped). The whole
-/// document (`""`) and an every-element segment answer `*`: every root is covered.
+// Extracts the root member of an RFC 6901 JSON Pointer; root ("") and wildcard segments map to "*".
 fn pointer_root(pointer: &str) -> String {
     let Some(rest) = pointer.strip_prefix('/') else {
         return "*".to_string();

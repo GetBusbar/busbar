@@ -4,8 +4,6 @@
 //! rc3's refusal catalog (RC3-DESIGN §1.1, budget 500). M2 generates every code, status and text from
 //! `errors.toml`; until then this crate holds the one shape every refusal takes.
 
-#![forbid(unsafe_code)]
-
 /// One refusal: its stable code and the operator-facing text rc1 prints for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {

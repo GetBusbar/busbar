@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The cross-field rules (RC3-DESIGN §1.1 `rules.rs`): what rc1's semantic pass, its secret pass, its offline
-//! root rules and the provider credential judgement refuse in a read document, each in rc1's words; and the one
-//! 1.5.5 upgrade line an unstamped document's open relay gets (rc1's `migrate_1_6::write_absent_auth`).
+//! Cross-field semantic validation rules (secrets, transport acceptances, limits, metadata lists, instance IDs).
 
 use crate::load::{coded, DocExt as _, Key, Provider};
 use busbar_plugin_sdk::yaml::{self, prelude::*};
@@ -17,7 +15,6 @@ const CORE_ROOT_KEYS: &str = "config_version listen public_url tls listen_insecu
     advanced shutdown node client_address outbound export plugins security limits health routing \
     telemetry records audit trust";
 
-/// rc1's `config_validate::OPEN_RELAY_REMEDY`.
 const OPEN_RELAY_REMEDY: &str = "add `auth: { chain: [anonymous] }` explicitly to serve callers that present no \
      credential, naming under `auth.role_bindings.anonymous` what such a caller may reach (each role an \
      `allowed_<root term>` grant; `[]` for none), or configure a chain (`auth: { chain: [keys] }` with virtual \
@@ -42,7 +39,7 @@ pub(crate) fn judge(doc: &Value, providers: &[Provider]) -> Judged {
     if doc.at_seq("auth", "admin_auth").is_some_and(Vec::is_empty) {
         refusals.push(coded(3115, "auth.admin_auth is empty: no verifier".into()));
     }
-    // rc1's `open_relay_by_omission`: a stamped document with an empty/omitted `auth.chain` is refused, never run open.
+    // Stamped configs must not omit or leave `auth.chain` empty (prevents accidental open relay).
     if let Some(found) = open_relay(doc).filter(|_| stamped) {
         refusals.push(format!(
             "{found}: auth.chain is empty: no verifier (BUSBAR-8014): busbar refuses to boot as an open relay \
@@ -177,9 +174,7 @@ pub(crate) fn acceptance_words(at: &str, value: &Value) -> Result<Vec<u8>, Strin
     Ok(words)
 }
 
-/// rc1's `insecure_transport_at` and `resolve_at` (BUSBAR-3163): `value`, written at `at`
-/// (`<path>.insecure_transport`), as the transport judge's acceptance bits (1 plaintext, 2 unverified TLS), or the
-/// refusal naming the key at fault.
+/// Parses `<path>.insecure_transport` into an `Accept` bitmask (`1` plaintext, `2` unverified TLS).
 pub(crate) fn acceptance_at(at: &str, value: &Value) -> Result<u8, String> {
     let refuse = |key: &str, why: &str| format!("BUSBAR-3163: {at}{key} {why}");
     let words = acceptance_words(at, value)?;
@@ -218,8 +213,6 @@ pub(crate) fn acceptance_at(at: &str, value: &Value) -> Result<u8, String> {
     }
 }
 
-/// rc1's `parse_insecure_transport` over the config's instance blocks (`store`, `secrets.<n>`,
-/// `identity-providers.<n>`, `hooks.<n>`, `export.<n>`, and each plane's block): every malformed acceptance refused.
 fn acceptances(doc: &Value, out: &mut Vec<String>) {
     const SECTIONS: [&str; 4] = ["secrets", "identity-providers", "hooks", "export"];
     let at = |path: &str, block: &Value, out: &mut Vec<String>| {
@@ -252,8 +245,7 @@ fn acceptances(doc: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// rc1's admin mTLS rule (BUSBAR-3130): an `admin_listen` that is not a loopback socket address needs
-/// `admin_tls.client_ca` (a required client certificate), unless `admin_require_mtls: false` is written.
+// Non-loopback `admin_listen` requires `admin_tls.client_ca` unless `admin_require_mtls: false`.
 fn admin_mtls(doc: &Value, out: &mut Vec<String>) {
     let Some(admin) = doc.str_of("admin_listen") else {
         return;
@@ -270,7 +262,7 @@ fn admin_mtls(doc: &Value, out: &mut Vec<String>) {
         && !matches!(doc.get("admin_require_mtls"), Some(Value::Bool(false)))
     {
         out.push(
-            busbar_errors::Refusal::new(
+            busbar_host::errors::Refusal::new(
                 3130,
                 format!(
                     "admin_listen '{admin}' is network-exposed but the admin plane has no mTLS \
@@ -284,8 +276,6 @@ fn admin_mtls(doc: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// rc1's `AuthDeployCfg` fields (`deny_unknown_fields`): an `auth:` key it does not know, in serde's words (the
-/// issuer's settings are the top-level `issuer:` block; `auth.issuance` is no key).
 const AUTH_KEYS: &str = "unknown_key_refresh_s require_if_match signing_key \
     signing_keys_verify_only chain admin_auth role_bindings key_ttl policy login_limits \
     verdict_cache outbound one_time_tokens";
@@ -377,13 +367,10 @@ pub(crate) fn judge_roots_with(
     }
 }
 
-/// rc1's `SecretRef` refusal of a secret written as the value itself, which never echoes it.
 const INLINE_LITERAL: &str = "a secret value must be a REFERENCE, never an inline literal (the value is not echoed); use \
      { module: <secret-module>, settings: {…} }, an admitted source shorthand, or the bare scalar `none` to declare an \
      upstream needs no credential";
 
-/// rc1's `SecretRef` over each provider's `api_key`: a reference or `none`, never the credential itself (an
-/// interpolated `${VAR}` is one too, the value read into the document).
 fn inline_credentials(doc: &Value, out: &mut Vec<String>) {
     for (name, entry) in doc.map_of("providers").into_iter().flatten() {
         if let Some(Value::Text(key)) = entry.get("api_key") {
@@ -395,8 +382,6 @@ fn inline_credentials(doc: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// rc1's `validate_public_url` (busbar-core-admin): an absolute http(s) bare origin with a host, https for a
-/// public host, never a cloud-metadata host.
 fn public_url(doc: &Value, out: &mut Vec<String>) {
     let Some(url) = doc.str_of("public_url") else {
         return;
@@ -474,8 +459,6 @@ fn signing_key(doc: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// A secret reference in the linked memory store's settings, which declare no secret (rc1's
-/// `secret_fields::undeclared_refusal`).
 fn store_references(doc: &Value, out: &mut Vec<String>) {
     let Some(store) = doc.get("store") else {
         return;
@@ -496,8 +479,6 @@ fn store_references(doc: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// Features that need an application store (rc1's `storeless_refusals`): refused alike at validate and boot when
-/// `store:` is absent, naming `auth.chain` / the section and `store:`.
 fn storeless(doc: &Value, out: &mut Vec<String>) {
     const REMEDY: &str =
         "this config names no `store:`; add a `store:` block naming a store module";
@@ -528,8 +509,6 @@ fn storeless(doc: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// A provider's browser login secret resolves: rc1's secret pass over the auth instance's settings, which a
-/// `browser_login.client_secret` that cannot resolve refuses (never a silent skip).
 fn browser_login(doc: &Value, out: &mut Vec<String>) {
     let has_public_url = doc
         .str_of("public_url")
@@ -646,9 +625,6 @@ fn first_reference(value: &Value, at: &mut Vec<String>) -> Option<String> {
     None
 }
 
-/// One provider's credential: it resolves (rc1 BUSBAR-8020 at boot, its secret pass at `--validate`), its
-/// shape is the one its `auth:` style takes, and its token endpoint is one the
-/// transport rules admit (the image's endpoint check, BUSBAR-3160, BUSBAR-3163).
 fn credential(provider: &Provider, stamped: bool, out: &mut Vec<String>) {
     let name = &provider.name;
     let style = provider.style.as_deref().unwrap_or_default();
@@ -724,7 +700,6 @@ fn credential(provider: &Provider, stamped: bool, out: &mut Vec<String>) {
     }
 }
 
-/// rc1's BUSBAR-3160 frame for an endpoint dialled without TLS and no acceptance (userinfo/query redacted).
 fn plaintext_refusal(instance: &str, dest: &str, host: &str) -> String {
     let base = dest.split(['?', '#']).next().unwrap_or(dest);
     let safe = base.split_once("://").map_or_else(
@@ -829,17 +804,12 @@ fn budgets(doc: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// rc1's `MAX_DURATION_SECS`: 30 years, the async runtime's own 'never' horizon.
 const MAX_DURATION_SECS: u64 = 30 * 365 * 86_400;
-/// The duration keys rc1 caps (`validate_limit_ceilings`), in its order: at [`MAX_DURATION_SECS`], a `_ms` key at as
-/// many milliseconds.
 const CEILED: &str = "limits.upstream_request_timeout_secs limits.idle_conn_timeout_secs \
     limits.hard_down_cooldown_secs limits.tls_handshake_timeout_secs \
     limits.request_body_read_timeout_secs limits.max_honored_retry_after_secs \
     health.default_probe_interval_secs health.default_probe_timeout_secs \
     advanced.usage_flush_interval_ms routing.default_policy_timeout_ms";
-/// The settings rc1 refuses at 0 (`validate_limits_with`), in its order, by their refusals, each beginning with its
-/// key: [`BOUNDED`] is judged after the first four.
 const AT_LEAST_ONE: [&str; 8] = [
     "limits.upstream_request_timeout_secs must be >= 1 (0 would time out every upstream call instantly)",
     "limits.request_body_read_timeout_secs must be >= 1 (0 would abort every request whose body is not instantly \
@@ -851,7 +821,6 @@ const AT_LEAST_ONE: [&str; 8] = [
     "health.default_probe_timeout_secs must be >= 1",
     "routing.default_policy_timeout_ms must be >= 1 (0 would make every policy decision time out instantly)",
 ];
-/// The settings rc1 bounds otherwise: the least value, the greatest, and the refusal (`{v}`: the value).
 const BOUNDED: [(u64, u64, &str); 5] = [
     (1, u64::MAX, "limits.caller_watch_reauth_s must be a positive representable duration"),
     (0, 4096, "limits.plane_watch_lines must be at most 4096"),
@@ -864,8 +833,6 @@ const INBOUND: &str = "limits.max_inbound_concurrent must be <= 2305843009213693
      permit ceiling \u{2014} a value above it panics at build time instead of failing validation), or 0 to disable \
      the inbound-concurrency layer entirely";
 
-/// rc1's `validate_limits_with` over the stated settings (BUSBAR-3117), in its order. A setting stated as no whole
-/// number is the reader's refusal, never judged here.
 fn ranges(doc: &Value, out: &mut Vec<String>) {
     let number = |path: &str| {
         path.split('.')
@@ -904,12 +871,9 @@ fn ranges(doc: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// rc1's core instances (`instance_ids::CORE_INSTANCES`): their ids are reserved.
 const CORE_INSTANCES: &str =
     "process routing units limits ledger credentials durability connector trust";
 
-/// rc1's `instance_id_collisions`: instance ids are unique across the deployment and core's are reserved, in
-/// section order (hooks and providers by name, as rc1's hash maps are read).
 fn instance_ids(doc: &Value, out: &mut Vec<String>) {
     let mut seen: Vec<(&str, String)> = Vec::new();
     for section in [
@@ -941,7 +905,6 @@ fn instance_ids(doc: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// rc1's `metadata_carve_out_retired` (BUSBAR-3136).
 fn carve_out(key: &str) -> String {
     format!(
         "{key} is retired (BUSBAR-3136): cloud metadata is refused for every outbound connection and no \
@@ -949,9 +912,7 @@ fn carve_out(key: &str) -> String {
     )
 }
 
-/// rc1's `unmappable_metadata_entry`: why a host list entry could never match a destination, and its fix.
-/// Maps a retired 1.5.5 top-level or module key that has no automatic 1.6.0 equivalent to its
-/// refusal code and operator remedy text.
+/// Maps a retired 1.5.5 key or unmappable metadata host entry to its refusal code and remedy text.
 #[must_use]
 pub fn unmappable(entry: &str) -> Option<(&'static str, &'static str)> {
     let trimmed = entry.trim();
@@ -982,9 +943,6 @@ pub fn unmappable(entry: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
-/// rc1's `validate_bootstrap_security` (BUSBAR-3122, BUSBAR-3136): `security.blocked_metadata_hosts` lists exact
-/// usable hosts, and a stamped document states no retired carve-out (an unstamped one's are the upgrade's
-/// BUSBAR-3411 line).
 fn metadata_lists(doc: &Value, stamped: bool, out: &mut Vec<String>) {
     let security = doc.get("security");
     fn list<'v>(block: Option<&'v Value>, key: &str) -> &'v [Value] {
@@ -1027,7 +985,6 @@ fn metadata_lists(doc: &Value, stamped: bool, out: &mut Vec<String>) {
     }
 }
 
-/// rc1's `open_chain_spelling`: how a 1.5.5 document spelled the empty data chain 1.5.5 ran as an open relay.
 fn open_relay(doc: &Value) -> Option<&'static str> {
     let Some(auth) = doc.get("auth").filter(|auth| !auth.is_null()) else {
         return Some("no `auth:` block");

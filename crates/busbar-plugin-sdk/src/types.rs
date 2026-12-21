@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Core types: borrowed views, the output channel, Status, Token and KindCode (IF §2, §2.4).
-//!
-//! The C-layout values live in busbar-ffi (UNSAFE-MIN r3.1), the plugin boundary and the only crate that
-//! reads a view through a raw pointer. This module re-exports them under their frozen paths, so
-//! `crate::types::Bytes` is `crate::ffi::Bytes`. Their `mechanism!` blocks are busbar-ffi's, and
-//! `fp::GENERIC_FP` folds them after this crate's own (UNSAFE-MIN §4.5).
+//! Re-exports of C-layout view, output, status, and token types from `busbar-ffi`, plus argument sealing traits.
 
 use crate::need::ChainBytes;
 
@@ -20,11 +15,8 @@ pub use crate::ffi::{
     Token, View,
 };
 
-/// The seal of `View`, `SyncArg` and `AsyncArg` (IF §2, §2.4 `sealed::Sealed`). `kind!` implements it for the
-/// `views {}` structs it declares, so the path is public and hidden.
-///
-/// W1-A1: the trait is named `Seal`, not `Sealed`: the kernel's A3 check (R-CHECKS) counts impls by trait name
-/// and every `Sealed` in the workspace is macro-implemented, which would class this one with them.
+/// Sealing trait for `View`, `SyncArg`, and `AsyncArg`; implemented by `kind!` for `views {}` structs.
+/// Named `Seal` rather than `Sealed` so workspace macro-trait audits do not conflate it with `Sealed`.
 #[doc(hidden)]
 pub mod sealed {
     pub trait Seal {}
@@ -39,11 +31,8 @@ impl sealed::Seal for u64 {}
 impl<V: View> sealed::Seal for &V {}
 impl sealed::Seal for ChainBytes {}
 
-/// A type that may appear as a kind-method argument. Sealed.
-/// Sync methods accept: u32, u64, Bytes<'_>, Str<'_>, &V where V: View. Session kinds (plane, transport)
-/// additionally take `s: &mut Self::Session` or `s: Self::Session` in the session position (§7.6); the raw
-/// entry carries a Token there and the shim resolves it. `Token` itself is never a plugin-visible argument.
-/// Async methods accept: u32, u64, ChainBytes (round 13: `ChainStr` is deleted). Nothing else, so the compiler refuses a non-FFI type.
+/// Sealed marker for legal sync/async kind-method arguments (rejecting non-FFI types at compile time).
+/// `Token` is never a plugin-visible argument; session shims resolve it into `&mut Self::Session` / `Self::Session`.
 pub trait SyncArg: sealed::Seal {}
 pub trait AsyncArg: sealed::Seal {}
 
@@ -61,9 +50,7 @@ impl AsyncArg for ChainBytes {}
 mod tests {
     use super::*;
 
-    /// C-NULL-EMPTY (c), the Rust arm (round 17 empty rule): the empty values read empty without touching their
-    /// pointer (Miri runs this). The `{NULL, 0}` and misaligned-pointer arms need the private fields, so they
-    /// run inside busbar-ffi (`raw::tests::an_empty_view_reads_empty_whatever_its_pointer`), where the types live.
+    // Empty views must read empty without dereferencing their pointer (verified under Miri).
     #[test]
     fn an_empty_view_reads_empty_whatever_its_pointer() {
         assert!(Bytes::EMPTY.is_empty());

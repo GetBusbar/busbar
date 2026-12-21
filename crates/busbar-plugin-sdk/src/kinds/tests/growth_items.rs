@@ -374,7 +374,7 @@ fn legacy_class() {
     }
 }
 
-/// DESIGN-REFINE section 14: a route's entry-span name, the next free number after LG_CLASS.
+/// Route entry-span describe tag (`D_ROUTE_SPAN`).
 #[test]
 fn plane_route_span() {
     use plane::tag as p;
@@ -384,8 +384,7 @@ fn plane_route_span() {
     assert_ne!(p::D_ROUTE_SPAN, p::LG_CLASS);
 }
 
-/// PS-8 (DECISIONS-LOG 20 Nov 08:40): the retention bound a plane states for its LK_RETAIN records, the next
-/// free number after D_ROUTE_SPAN; LK_RETAIN is the next free LK_* bit.
+/// Retention bound describe tag (`D_RETAIN_MAX`) and `LK_RETAIN` lookup flag.
 #[test]
 fn plane_retain_max() {
     use plane::tag as p;
@@ -399,8 +398,7 @@ fn plane_retain_max() {
     );
 }
 
-/// DESIGN-REFINE MONEY-DECLARED-UNITS: a route's money units, the next free number after D_REQUIRES_SECTION
-/// (first landed keeps its number; the batch numbering was not taken: numbers are never renumbered).
+/// Route money-units describe tag (`D_ROUTE_CHARGES`).
 #[test]
 fn plane_route_charges() {
     use plane::tag as p;
@@ -411,8 +409,7 @@ fn plane_route_charges() {
     assert_ne!(p::D_ROUTE_CHARGES, p::D_RETAIN_MAX);
 }
 
-/// D6: the plane's mount, the path of the one protected resource it is, the next free number after
-/// D_ROUTE_CHARGES.
+/// Plane mount path describe tag (`D_MOUNT`).
 #[test]
 fn plane_mount() {
     use plane::tag as p;
@@ -423,8 +420,7 @@ fn plane_mount() {
     assert_ne!(p::D_MOUNT, p::D_ROUTE_CHARGES);
 }
 
-/// OBS-HEADER-ENTRY: the head-field rules of the entry-span choice, the next free numbers after
-/// D_ROUTE_SPAN and D_RETAIN_MAX, as landed first (numbers are never renumbered).
+/// Head-field entry-span describe tags (`D_HEAD_SPAN`, `HS_*`).
 #[test]
 fn plane_head_span() {
     use plane::tag as p;
@@ -441,8 +437,7 @@ fn plane_head_span() {
     }
 }
 
-/// ENGINE-DESCRIBE-REQUIRES-SECTION: the config section a described plane requires, the next free number
-/// after HS_ROUTE (ABI numbers are frozen: nothing before it moved).
+/// Required config section describe tag (`D_REQUIRES_SECTION`).
 #[test]
 fn plane_requires_section() {
     use plane::tag as p;
@@ -452,7 +447,7 @@ fn plane_requires_section() {
     assert_eq!(p::HS_ROUTE, 0x01B1);
 }
 
-/// DESIGN-REVIEW E01-C11: the member-group position, beside D_UPSTREAM_PATH in the wide describe range.
+/// Member-group config path describe tag (`D_GROUP_PATH`).
 #[test]
 fn group_path() {
     use plane::tag as p;
@@ -465,7 +460,7 @@ fn group_path() {
     );
 }
 
-/// DESIGN-REVIEW E01-C7: the hook view names no plane; 0x119 is reserved, never reused.
+/// `S_PLANE` (0x119) is retired and never reused.
 #[test]
 fn hook_view_names_no_plane() {
     assert!(hook::RETIRED_VALUES.contains(&("S_PLANE", 0x119)));
@@ -479,8 +474,7 @@ fn hook_view_names_no_plane() {
     }
 }
 
-/// Plane revision 4 (owner ruling R6.15 (ii)): the F4 ask word F_ASK_PENDING takes 0x20F, the next free fact number
-/// after F_MEMBER_REFUSAL 0x20E; it is ADDED (since 4), never retired, and collides with no live fact or want.
+/// Plane revision 4 `F_ASK_PENDING` (0x20F) is added, non-retired, and distinct from all live facts/wants.
 #[test]
 fn the_ask_pending_word_takes_the_next_free_fact_number() {
     assert_eq!(plane::F_ASK_PENDING, 0x20F);
@@ -503,7 +497,7 @@ fn the_ask_pending_word_takes_the_next_free_fact_number() {
     );
 }
 
-/// DESIGN-REVIEW E01-C9: a challenge may hold only `{public_url}` and `{mount}`.
+/// Challenge templates may use only `{public_url}` and `{mount}` placeholders.
 #[test]
 fn challenge_placeholders() {
     for ok in [
@@ -525,7 +519,7 @@ fn challenge_placeholders() {
     assert!(!auth::challenge_ok(&"a".repeat(257)));
 }
 
-/// DESIGN-REFINE R1: the legacy table head, a tag of its own beside every R0 tag.
+/// Store legacy table head tag (`R0_HEAD`) is distinct from all other `R0_*` tags.
 #[test]
 fn store_legacy_head() {
     assert_eq!(store::R0_HEAD, 9);
@@ -544,8 +538,7 @@ fn store_legacy_head() {
     }
 }
 
-/// Designer ruling 3 (board M17): the atomic-commit describe fact has its frozen bit, a bit of its own beside
-/// every store describe fact before it.
+/// Store `FB_ATOMIC_COMMIT` describe fact bit is distinct from existing store fact bits.
 #[test]
 fn store_atomic_commit_fact() {
     assert_eq!(store::FB_ATOMIC_COMMIT, 0b100);
@@ -558,15 +551,14 @@ fn store_atomic_commit_fact() {
     }
 }
 
-/// DESIGN-REFINE section 13: Target.flags TGT_CALLER_OWNED, distinct from TGT_SIGHT.
+/// `Target.flags` `TGT_CALLER_OWNED` is distinct from `TGT_SIGHT`.
 #[test]
 fn target_caller_owned() {
     assert_eq!(plane::TGT_CALLER_OWNED, 2);
     assert_ne!(plane::TGT_CALLER_OWNED, plane::TGT_SIGHT);
 }
 
-/// DESIGN-REFINE section 23: `need::op::CHILD` (the one child request an instance's configuration grants) has
-/// its frozen number, distinct from every other op.
+/// `need::op::CHILD` has a unique frozen op number.
 #[test]
 fn need_child() {
     use crate::need::op;
@@ -587,8 +579,7 @@ fn need_child() {
     }
 }
 
-/// MIGRATE-INTERFACE M3: `D_FORMATS` is a common describe item with its frozen number, distinct from every other
-/// common tag and from every retired one; `FMT_CHECK_SETTLES` is flags bit 1 and the one known flag.
+/// `D_FORMATS` and `FMT_CHECK_SETTLES` keep their frozen numbers and record size.
 #[test]
 fn common_formats() {
     use crate::records::{FMT_CHECK_SETTLES, FMT_KNOWN, FormatsRec, tag};
@@ -636,9 +627,7 @@ fn common_formats() {
     assert_eq!(FMT_KNOWN, FMT_CHECK_SETTLES | crate::records::FMT_NARRATES);
 }
 
-/// INTERFACE-MOVE row 17 (row 13 folded in): `D_ENDPOINT_PATH` is a common describe item, the next free number of
-/// the describe range after D_FORMATS, never a retired one; its body is the 8-byte EndpointPathRec + pointer; the
-/// two purpose words are fetch 1 and browser-redirect 2; the bound is 16; an OK answer may carry it.
+/// `D_ENDPOINT_PATH` describe tag, `EndpointPathRec` size, and purpose constants.
 #[test]
 fn common_endpoint_path() {
     use crate::records::{ENDPOINT_PATH_MAX, EndpointPathRec, endpoint_purpose, tag};
@@ -655,9 +644,7 @@ fn common_endpoint_path() {
     assert!(crate::host_side::answer::top_level(tag::D_ENDPOINT_PATH).is_ok());
 }
 
-/// D295: `BOOT_LINE` is a common answer tag with its frozen number, distinct from every other common tag and
-/// from every retired one; its body is the 8-byte BootLineRec; `FMT_NARRATES` is flags bit 2 and `OPEN_NARRATE`
-/// is open flag bit 1, beside `OPEN_DRY_RUN`.
+/// `BOOT_LINE` answer tag, `BootLineRec` size, `FMT_NARRATES`, and `OPEN_NARRATE`.
 #[test]
 fn common_boot_line() {
     use crate::plugin::{OPEN_DRY_RUN, OPEN_NARRATE};
@@ -698,9 +685,7 @@ fn common_boot_line() {
     assert_eq!(OPEN_NARRATE & OPEN_DRY_RUN, 0);
 }
 
-/// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 2): the plane's output document type (describe), the
-/// output record of a `piece` answer and the request want bit, each the next free number of its range,
-/// and the hook stage an output decide call states.
+/// Output-gate items (`D_OUTPUT_CONTENT_TYPE`, `OUTPUT`, `RQ_OUTPUT`, `STAGE_OUTPUT`).
 #[test]
 fn output_gate_items() {
     use plane::tag as p;
@@ -727,8 +712,7 @@ fn output_gate_items() {
     );
 }
 
-/// GENERIC-UNITS: the request cap is named by the plane (`PROJECT_FIELD`), never by the contract. 0x103 (the
-/// want), 0x16 (the projection key) and bit 0 of the hook request flags are reserved, never reused.
+/// Retired request-cap and model identifiers remain reserved and never reused.
 #[test]
 fn the_request_cap_numbers_are_retired_and_never_reused() {
     assert!(plane::RETIRED_VALUES.contains(&("W_MAX_TOKENS", 0x103)));
@@ -748,10 +732,7 @@ fn the_request_cap_numbers_are_retired_and_never_reused() {
     }
 }
 
-/// PT2b F12: the plane kind's wants and facts are generic. The wants and facts with one plane's meaning (a
-/// capability word, the older sticky name W_AFFINITY, the member fact that was F_MODEL, an agent task id) are
-/// retired: a plane states its own facts under a `D_FACT_KEY` it declares (0x300..=0x3FF). Their numbers are on
-/// the retired list and never reused; the generic wants and facts stay live.
+/// Retired plane-specific wants and facts remain reserved while generic wants/facts stay live.
 #[test]
 fn the_plane_specific_wants_and_facts_are_retired_and_never_reused() {
     for retired in [
@@ -783,9 +764,7 @@ fn the_plane_specific_wants_and_facts_are_retired_and_never_reused() {
     }
 }
 
-/// GENERIC-UNITS: unit 2 was `UNIT_TOKENS`, retired and never reused. SDK rc.2 (money ruling): the plane's
-/// units and its `D_UNIT_SUM` 0x01C8 are retired with its money records; a total of ledger things is the
-/// generic `D_LEDGER_SUM` any kind names.
+/// `UNIT_TOKENS` and `D_UNIT_SUM` (0x01C8) are retired; generic `D_LEDGER_SUM` replaces them.
 #[test]
 fn the_token_unit_is_retired_and_never_reused() {
     assert!(plane::RETIRED_VALUES.contains(&("UNIT_TOKENS", 2)));
@@ -794,10 +773,7 @@ fn the_token_unit_is_retired_and_never_reused() {
     assert!(crate::versions::COMMON.contains(&crate::records::tag::D_LEDGER_SUM));
 }
 
-/// D-MEDIA-GENERIC-PATH (media sessions as a declared plane capability, PT2-MEDIA-SESSIONS): the route's
-/// media declaration, the stream head record core writes on a declared route's rendezvous streams, the
-/// flush and pacing words and the transport's describe items gating them, each the next free number of
-/// its range (the retired D_UNIT_SUM holds 0x01C8; numbers are never renumbered once landed).
+/// Media session plane/transport tags and flags keep their frozen numbers.
 #[test]
 fn media_session_words_take_free_numbers() {
     use plane::tag as p;
@@ -851,9 +827,7 @@ fn media_session_words_take_free_numbers() {
     );
 }
 
-/// D-MEDIA-GENERIC-PATH (G2): core names no connectivity-check protocol. The session's check credentials
-/// and the far end's candidate lines are retired (their numbers never reused); a far address is a
-/// PATH_TARGET core judges, and a path is proven by the session and accepted by core only on what it heard.
+/// Retired connectivity-check tags (0x0110, 0x0111) stay reserved; `PATH_TARGET`/`PATH_PROVEN` are distinct.
 #[test]
 fn the_check_protocol_items_are_retired() {
     for gone in [0x0110_u16, 0x0111] {
@@ -867,7 +841,7 @@ fn the_check_protocol_items_are_retired() {
     assert_ne!(transport::tag::PATH_PROVEN, transport::tag::PATH_REBIND);
 }
 
-/// SECURITY (Z2-16): the plane's client head field allow-list takes the next free describe number.
+/// `D_HEAD_READ` tag number and allow-list grammar validation.
 #[test]
 fn head_read_takes_a_free_describe_number() {
     use plane::tag as p;
@@ -894,8 +868,7 @@ fn head_read_takes_a_free_describe_number() {
     assert!(plane::head_read_ok(&"a".repeat(128)));
 }
 
-/// SECURITY + money (RETRO-ISSUE-GATE G2): a route's declaration that its units issue takes the next free
-/// describe number, so core can judge the issuing caller before money and before any dial.
+/// `D_ROUTE_ISSUES` tag number is live and distinct.
 #[test]
 fn route_issues_takes_a_free_describe_number() {
     use plane::tag as p;
@@ -907,10 +880,7 @@ fn route_issues_takes_a_free_describe_number() {
     }
 }
 
-/// SECURITY (PT2b F13G, Z2-35 old-key bypass): the keys a plane's `rewrite` applies take the next free
-/// describe number, a BASE item (absent = the plane takes no REWRITE: a newly required statement for a
-/// plane that takes rewrites, so the plane fingerprint moves); the grammar is one JSON member name of
-/// letters, digits, `_` and `-`, a letter first.
+/// `D_REWRITE_KEY` is a BASE describe tag; absent means the plane accepts no `REWRITE`.
 #[test]
 fn rewrite_key_takes_a_free_describe_number() {
     use plane::tag as p;
@@ -941,9 +911,7 @@ fn rewrite_key_takes_a_free_describe_number() {
     assert!(plane::rewrite_key_ok(&"a".repeat(64)));
 }
 
-/// PT2b F12 (PM ruling): the far end's request id and status facts (F_UPSTREAM_REQUEST_ID 0x208,
-/// F_UPSTREAM_STATUS 0x209) are retired: core read neither and no plane stated them. A plane keeps what it
-/// learns of the far end under a `D_FACT_KEY` it declares. Both numbers are reserved, never reused.
+/// Retired upstream request facts (`F_UPSTREAM_REQUEST_ID`, `F_UPSTREAM_STATUS`) stay reserved.
 #[test]
 fn the_far_end_request_facts_are_retired_and_never_reused() {
     for retired in [
@@ -960,8 +928,7 @@ fn the_far_end_request_facts_are_retired_and_never_reused() {
     }
 }
 
-/// PT2b F22R: D_UPSTREAM_CARRIER (0x01CC) is retired: nothing in core read it. Its number is reserved for ever,
-/// never reused, and an image still stating it is refused (`describe.retired`).
+/// `D_UPSTREAM_CARRIER` (0x01CC) is retired and never reused.
 #[test]
 fn the_upstream_carrier_item_is_retired_and_never_reused() {
     assert!(plane::RETIRED_VALUES.contains(&("D_UPSTREAM_CARRIER", 0x01CC)));
@@ -969,11 +936,7 @@ fn the_upstream_carrier_item_is_retired_and_never_reused() {
     assert!(!plane::tag::LIST.contains(&0x01CC));
 }
 
-/// H-MCP-AUTHZ (PM ABI ruling: additive): the member-challenge seam is ADDED, never BASE. Auth revision 2
-/// adds the login records L_CHALLENGE 0x012C and L_PRIOR_GRANT 0x012D (call records, the next free numbers after
-/// L_NONCE 0x012A and the retired 0x012B) and the style flag STYLE_CHALLENGE 16 (the next free D_STYLE_FLAGS bit);
-/// plane revision 4 adds the protocol fact F_MEMBER_REFUSAL 0x20E (the next free fact number after
-/// F_TRANSLATION_TO 0x20D). None is retired, none is BASE, and none collides with a live item of its kind.
+/// Auth revision 2 (`L_CHALLENGE`, `L_PRIOR_GRANT`, `STYLE_CHALLENGE`) and plane revision 4 (`F_MEMBER_REFUSAL`) are ADDED items.
 #[test]
 fn the_member_challenge_seam_takes_free_added_numbers() {
     use auth::tag as a;
@@ -1016,9 +979,7 @@ fn the_member_challenge_seam_takes_free_added_numbers() {
     );
 }
 
-/// Hook revision 2 (packaged guardrails, DESIGN v12 E2): PRIOR_TAIL takes the next free call number after
-/// CONTENT; the send/output keys take free numbers after S_GROUP and skip the retired 0x115 (S_STAGE_MODEL) and
-/// 0x119 (S_PLANE); STAGE_SEND is the next S_STAGE value; no key names a plane.
+/// Hook revision 2 (`PRIOR_TAIL`, `STAGE_SEND`, send/output signal keys) are ADDED items that reuse no retired keys.
 #[test]
 fn the_guardrail_items_take_free_added_numbers() {
     use hook::tag as h;

@@ -42,7 +42,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, Value};
 use e2e_support::{bearer, chat_answer, send, Reply, Scripted, ADMIN_TOKEN};
 
 /// The root terms of the five planes the default distribution links: what a case's config
@@ -388,9 +388,9 @@ fn caller(case: &Case, node: &Node) -> Option<String> {
         Auth::Anonymous => None,
         Auth::Keys => {
             let mut spec = busbar_contract::json::Map::new();
-            spec.insert("name", Value::from("plugin-matrix"));
+            spec.insert("name".to_owned(), Value::from("plugin-matrix"));
             for term in case.terms {
-                spec.insert(&format!("allowed_{term}"), json!(["*"]));
+                spec.insert(format!("allowed_{term}"), json!(["*"]));
             }
             let reply = node.operator("POST", "/api/v1/admin/keys", Some(&Value::from(spec)));
             assert!(

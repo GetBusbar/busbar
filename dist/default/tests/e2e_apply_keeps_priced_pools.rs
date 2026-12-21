@@ -18,9 +18,7 @@ use crate::e2e_support;
 
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{
-    self, JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _, Value,
-};
+use busbar_contract::json::{self, Value};
 use e2e_support::{bearer, chat_answer, post_json, send, Deployment, Node, Reply, Scripted};
 use e2e_support::{ADMIN_TOKEN, WAIT};
 
@@ -161,14 +159,14 @@ fn booted_documents(node: &Node, groups: &[&str]) -> Vec<u8> {
     let mut table = json::Map::new();
     for group in groups {
         table.insert(
-            group,
+            (*group).to_owned(),
             json::json!({ "limits": [ { "budget": 100_000_000, "per": "day" } ] }),
         );
     }
     config
         .as_object_mut()
         .expect("the booted config is a mapping")
-        .insert(&"groups", Value::from(table));
+        .insert("groups".to_owned(), Value::from(table));
     json::to_vec(&json::json!({ "config": config, "providers": providers }))
         .expect("the apply body")
 }

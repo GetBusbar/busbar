@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! M17: rc1's setting ranges (BUSBAR-3117), instance ids, the metadata host lists (BUSBAR-3122, BUSBAR-3136) and a
-//! blank store module (BUSBAR-3120), each in rc1's words.
+//! Tests for setting ranges, instance ID collisions, metadata host lists, and blank store modules.
 
 fn refused(text: &str) -> Vec<String> {
     crate::load::read(&format!(

@@ -1,26 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The audit chain's journal bodies (rc1's `busbar-kernel-audit` `journal.rs`, `stamp.rs` and `notary_key.rs`): the
-//! field framing every audit body uses (text and bytes behind a u32 big-endian length, numbers in 8 big-endian
-//! bytes, an optional field behind a 0/1 number), and the page stamp's body (`audit.stamp.v1`) with its signed
-//! preimage and its published JSON.
+//! Audit journal body framing (u32 BE length-prefixed text/bytes, u64 BE integers, 0/1 option tags),
+//! page stamp (`audit.stamp.v1`), and break notice (`audit.break.v1`) codecs.
 
-/// The bodies' leading tags.
 pub(super) const LINK_TAG: &str = "audit.link_line.v1";
 pub(super) const STAMP_TAG: &str = "audit.stamp.v1";
 pub(super) const CERT_TAG: &str = "audit.notary_delegation.v1";
 pub(super) const BREAK_TAG: &str = "audit.break.v1";
-/// The marks that open rc1's minted-via and delegate tails.
 pub(super) const MINTED_MARK: &str = "minted_via";
 pub(super) const DELEGATE_MARK: &str = "delegate";
 
-/// The audit bodies' framing (rc1's audit `journal::Writer`), and its reading half.
 pub(super) type Writer = crate::journal::Framed<false>;
 pub(super) type Reader<'a> = crate::journal::Fields<'a, false>;
 
-/// A signature preimage (rc1's `Preimage`): the domain, a NUL, then each field framed by its big-endian u64 length, a
-/// number as its eight bytes.
+// Signature preimage: domain, NUL, then u64 BE length-prefixed fields.
 pub(super) struct Preimage(pub(super) Vec<u8>);
 
 impl Preimage {
@@ -40,11 +34,8 @@ impl Preimage {
     }
 }
 
-/// Lower-case hex.
 pub(super) use busbar_plugin_sdk::codec::hex_lower as hex;
 
-/// One page stamp as rc1 journals, signs and publishes it (`Stamp`, `stamp_body`, `Stamp::preimage`,
-/// `expose::stamp_json`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct StampBody {
     pub(super) node: u64,
@@ -66,7 +57,6 @@ pub(super) struct StampBody {
 }
 
 impl StampBody {
-    /// The journal body (rc1's `stamp_body`).
     pub(super) fn encode(&self) -> Vec<u8> {
         let mut w = Writer::default();
         w.text(STAMP_TAG);
@@ -93,8 +83,6 @@ impl StampBody {
         w.finish()
     }
 
-    /// The stamp a journal body keeps (rc1's `stamp_from_journal_body`); `None` for any other body or one that does
-    /// not decode whole.
     pub(super) fn decode(body: &[u8]) -> Option<Self> {
         let mut r = Reader::new(body);
         if r.text()? != STAMP_TAG {
@@ -121,8 +109,6 @@ impl StampBody {
         r.done().then_some(stamp)
     }
 
-    /// What it is signed over (rc1's `Stamp::preimage`, docs/audit-link-v1.md "Page stamp"): the domain, a NUL,
-    /// then each field framed by its big-endian u64 length, numbers as their eight bytes.
     pub(super) fn preimage(&self) -> Vec<u8> {
         let mut p = Preimage::new("busbar.audit.stamp.v1");
         p.num(self.node)
@@ -143,7 +129,6 @@ impl StampBody {
         p.0
     }
 
-    /// As the range read prints it at journal position `at` (rc1's `expose::stamp_json`).
     pub(super) fn json(&self, at: u64) -> String {
         format!(
             r#"{{"node_seq":{at},"node":{},"from":{},"to":{},"fingerprint":"{}","kind":{},"sealer":{},"host":{},"every":{},"stamped_ms":{},"down_from_ms":{},"down_to_ms":{},"crypto":{},"sig_alg":{},"key_id":{},"key_cert":{},"signature":"{}"}}"#,
@@ -167,8 +152,7 @@ impl StampBody {
     }
 }
 
-/// One break notice (rc1's `BreakNotice`, `audit.break.v1`): where node `node`'s chain stops being vouched for,
-/// recorded by `sealer` and signed by the deployment (Bootstrap) key. It vouches for no line.
+// Signed by the deployment (Bootstrap) key where a node's chain stops being vouched for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct BreakBody {
     pub(super) node: u64,
@@ -200,7 +184,6 @@ impl BreakBody {
         ]
     }
 
-    /// The journal body (rc1's `break_body`).
     pub(super) fn encode(&self) -> Vec<u8> {
         let mut w = Writer::default();
         w.text(BREAK_TAG);
@@ -216,8 +199,6 @@ impl BreakBody {
         w.finish()
     }
 
-    /// What it is signed over (rc1's `BreakNotice::preimage`): `busbar.audit.break.v1`, a NUL, then every field but
-    /// the signature framed by its big-endian u64 length.
     pub(super) fn preimage(&self) -> Vec<u8> {
         let mut p = Preimage::new("busbar.audit.break.v1");
         for n in self.numbers() {

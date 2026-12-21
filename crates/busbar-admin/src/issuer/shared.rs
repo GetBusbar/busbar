@@ -1,16 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The issuer library's store in the core store, in rc1's layout (busbar-core-oauth2 `shared.rs` and `sweep.rs`): the
-//! host-private scope `oauth-as`, each kind under `\u{1}oauth_as\u{1}<kind>`, an authoritative cell under
-//! `<kind>.atomic.v1`. Everything one client holds is ONE versioned cell (`bucket`, keyed by SHA-256 of its client
-//! id) swapped whole under a guard over the bytes read; a credential is found through its index row (`ix.tok`,
-//! `ix.rt`, `ix.code`, `ix.par`, `ix.dev`, `ix.cons`, `ix.fam`: the client it was minted for), a subject's consents
-//! through `ix.subj`, a device's user code through `uc`, a token family's barrier through `family`. A cell retired
-//! is `-` and a fresh 32-digit nonce. Beside them: the consent sessions (`session`), the staked answers (`stake`) and
-//! the replay ids (`replay`), and the one-time claims (`spent`, `shown`, `replay`) in rc1's claim rows
-//! ([`CoreStore::redeem`]), each won once and with its effect. Every time is the store's clock. The sweep retires
-//! what lapsed, and a dynamically registered client idle for a day (rc1's `REGISTERED_CLIENT_IDLE`).
+//! `oauth-as` storage over `CoreStore` under host-private scope `oauth-as`.
+//!
+//! Per-client state lives in one versioned, AEAD-sealed `Bucket` cell swapped via CAS, with
+//! digest index rows (`ix.*`), subject consent indexes, family revocation barriers, one-time
+//! claim rows (`CoreStore::redeem`), and background expiry sweeping.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -30,19 +25,15 @@ use oauth_as::token::{IssuedToken, RefreshTokenRecord};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-/// The issuer's scope (rc1 `Carried::over`).
 const INSTANCE: &str = "oauth-as";
-/// rc1's stored-name label.
 const LABEL: &str = "\u{1}oauth_as\u{1}";
-/// A cell idle this long after its last version may be retired (rc1's version claim plus clock skew).
+/// Minimum age after last update before an empty cell may be retired (version claim + clock skew).
 const RETIRE_AFTER_SECS: u64 = 120 + 30;
-/// An index row younger than this is never swept.
+/// Minimum age before an orphan index row may be swept.
 const INDEX_GRACE_SECS: u64 = 600;
-/// The most attempts of one swap.
 const SWAP_ATTEMPTS: u32 = 64;
-/// rc1's logical cell budget.
 const MAX_CELL_BYTES: usize = 16 * 1024 * 1024;
-/// A dynamically registered client holding nothing this long is deleted (rc1's `REGISTERED_CLIENT_IDLE`).
+/// Idle timeout before an empty dynamically registered client is deleted.
 pub(super) const REGISTERED_CLIENT_IDLE: Duration = Duration::from_secs(24 * 60 * 60);
 
 const SUBJECTS: &str = "ix.subj";
@@ -72,7 +63,6 @@ fn decode<T: DeserializeOwned>(what: &str, body: &[u8]) -> Result<T, StorageErro
 
 busbar_engine::impl_one! { fn secs_of(t: SystemTime) -> u64 { t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) } }
 
-/// A revocation barrier's two instants.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct Times {
     recorded_at: SystemTime,
@@ -86,10 +76,9 @@ impl Times {
     }
 }
 
-/// A map of records, each under its own id (rc1's `Records`: a JSON object keyed by id).
 type Map<R> = BTreeMap<String, R>;
 
-/// EVERYTHING ONE CLIENT HOLDS, swapped whole (rc1's `Bucket`, the same fields in the same order).
+/// Per-client bucket swapped atomically as one versioned cell.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Bucket {
@@ -126,7 +115,6 @@ impl Bucket {
         fn holds_nothing(&self) -> bool { self.client.is_none() && self.client_barrier.is_none() && self.consent_barriers.is_empty() && self.idle() }
     }
 
-    /// Whether this bucket holds the credential whose digest is `key` under index `ix`.
     fn holds(&self, ix: &str, key: &str) -> bool {
         let is = |value: &str| digest(value) == key;
         match ix {
@@ -146,7 +134,7 @@ impl Bucket {
     }
 }
 
-/// The versioned envelope a cell is kept in (rc1's `Cell`: version, body, when, its own id, its epoch).
+/// Versioned envelope wrapping a persisted cell body.
 #[derive(Serialize, Deserialize)]
 pub(super) struct Cell<T> {
     pub(super) v: u64,
@@ -160,7 +148,6 @@ pub(super) struct Cell<T> {
 }
 
 impl<T> Cell<T> {
-    /// A cell's first version-to-be, under a fresh epoch.
     fn fresh(b: T) -> Result<Self, StorageError> {
         let e = nonce()?;
         Ok(Self {
@@ -172,7 +159,6 @@ impl<T> Cell<T> {
         })
     }
 
-    /// This cell made its next version, written now under `id`; `what` names it when its versions are spent.
     fn next(&mut self, what: &str, id: &str, now: u64) -> Result<(), StorageError> {
         let spent = || StorageError::new(format!("oauth_as store: {what} version exhausted"));
         self.v = self.v.checked_add(1).ok_or_else(spent)?;
@@ -182,7 +168,6 @@ impl<T> Cell<T> {
     }
 }
 
-/// What a swap's closure decides: write the cell, keep it, or (when it holds nothing) retire it.
 pub(super) enum Swap<R> {
     Write(R),
     Keep(R),
@@ -199,7 +184,6 @@ impl<R> Swap<R> {
     }
 }
 
-/// One credential's index row: the client it was minted for, the credential's digest, when.
 #[derive(Serialize, Deserialize)]
 struct IndexRow {
     client: String,
@@ -207,7 +191,6 @@ struct IndexRow {
     at: u64,
 }
 
-/// A subject's index: every client the subject consented to.
 #[derive(Default, Serialize, Deserialize)]
 struct SubjectIndex {
     #[serde(default)]
@@ -225,7 +208,6 @@ struct Indexed {
     at: u64,
 }
 
-/// A token family's barrier.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct FamilyBar {
@@ -233,7 +215,6 @@ struct FamilyBar {
     times: Option<Times>,
 }
 
-/// A consent session, a staked answer, a claimed replay id: rows the sweep deletes by their `until`.
 #[derive(Serialize, Deserialize)]
 struct SessionRow {
     subject: String,
@@ -258,14 +239,13 @@ struct ReplayRow {
     until: u64,
 }
 
-/// One row of a commit: a guard (`Some(None)` absent, `Some(Some(bytes))` exact) or a write.
 enum Row {
     Guard(String, String, Option<Vec<u8>>),
     Put(String, String, Vec<u8>),
     Delete(String, String),
 }
 
-/// The issuer library's storage over the core store, sealing every cell body at rest.
+/// `oauth-as` storage over `CoreStore`, sealing cell bodies at rest.
 pub(super) struct Kept {
     store: Arc<CoreStore>,
     scope: Scope,
@@ -339,7 +319,6 @@ impl Kept {
         Ok(value.map(|v| v.as_slice().to_vec()))
     }
 
-    /// One atomic commit of `rows`: whether it applied (a guard that did not hold is a conflict).
     async fn commit(&self, rows: &[Row]) -> Result<bool, StorageError> {
         let over = |schema: &str, value: &[u8]| {
             schema.ends_with(".atomic.v1") && value.len() > MAX_CELL_BYTES
@@ -385,7 +364,6 @@ impl Kept {
         }
     }
 
-    /// The authoritative cell `name`/`id` as read, and its live body decoded.
     async fn cell<T: DeserializeOwned>(
         &self,
         name: &str,
@@ -409,8 +387,7 @@ impl Kept {
             .map_or_else(T::default, |c| c.b))
     }
 
-    /// One cell's compare-and-swap (rc1's `cas_cell_guarded`): `f` decides over the live body; a written bucket
-    /// carries its indexes; a family guard (when named) refuses a barred family.
+    /// Compare-and-swap on cell `name`/`id`, writing bucket indexes and optional family barrier guards atomically.
     async fn cas<T, R>(
         &self,
         name: &str,
@@ -485,8 +462,6 @@ impl Kept {
         )))
     }
 
-    /// A bucket's write carries its index rows, its subjects' index cells and its user codes (rc1's
-    /// `bucket_indexes`): each index row rewritten, each subject cell refreshed, a released user code cleared.
     async fn indexes(
         &self,
         rows: &mut Vec<Row>,
@@ -703,7 +678,7 @@ impl Kept {
         Ok(bar.times.is_some())
     }
 
-    /// rc1's `revoke_family`: the barrier recorded and the family's credentials removed from its client, at once.
+    /// Records a family revocation barrier and removes the family's credentials from its client bucket atomically.
     async fn revoke_family(
         &self,
         family: &str,
@@ -766,7 +741,6 @@ impl Kept {
         Err(err("family revocation repeatedly conflicted"))
     }
 
-    /// A row written whole (rc1's non-atomic `put`).
     async fn put<T: Serialize + Sync>(
         &self,
         name: &str,
@@ -792,8 +766,7 @@ impl Kept {
         decode(name, plain.as_slice()).map(Some)
     }
 
-    /// rc1's one-time claim of `token` under kind `name` until `until` (store seconds), in rc1's claim rows and
-    /// written atomically with `effect`: `true` for the one caller that won it.
+    /// One-time claim of `token` under `name` until `until`, committed atomically with `effect`.
     async fn claim(
         &self,
         name: &str,
@@ -809,19 +782,16 @@ impl Kept {
         Ok(claimed.map_err(|e| fail("redeem", e))? == Claim::Claimed)
     }
 
-    /// The store's clock, Unix seconds (rc1 reads the issuer's times on it).
     async fn now(&self) -> Result<u64, StorageError> {
         Box::pin(self.store.now())
             .await
             .map_err(|e| fail("the store's clock", e))
     }
 
-    /// The store's clock as an instant: what the sweep judges lapses by.
     pub(super) async fn clock(&self) -> Result<SystemTime, StorageError> {
         Ok(UNIX_EPOCH + Duration::from_secs(self.now().await?))
     }
 
-    /// A consent session: its subject until `ttl` from now (rc1's `open_session`).
     pub(super) async fn open_session(
         &self,
         id: &str,
@@ -837,7 +807,6 @@ impl Kept {
         self.put("session", &key, &row).await
     }
 
-    /// The live session `id`'s subject.
     pub(super) async fn session_subject(&self, id: &str) -> Result<Option<String>, StorageError> {
         let now = self.now().await?;
         Ok(self
@@ -847,7 +816,7 @@ impl Kept {
             .map(|row| row.subject))
     }
 
-    /// A staked answer: `digest(id):digest(key)`, for a live session only (rc1's `stake`).
+    /// Stores a one-time consent answer for a live session.
     pub(super) async fn stake(
         &self,
         id: &str,
@@ -868,7 +837,7 @@ impl Kept {
         self.put("stake", &row_id, &row).await
     }
 
-    /// The staked answer for `id` and `key`, spent once (its `spent` claim names its own nonce): `None` for none.
+    /// Atomically consumes and returns the staked consent answer for `id` and `key`, if present.
     pub(super) async fn spend(
         &self,
         id: &str,
@@ -894,8 +863,7 @@ impl Kept {
             .then_some(row.approve))
     }
 
-    /// A PENDING pushed request, read without spending it (rc1's `pushed`): live, and not the spent marker oauth-as
-    /// leaves under a used handle. Anything else has nothing to consent to; the library refuses it (RFC 9126 s4).
+    /// Reads a pending pushed authorization request without spending it (RFC 9126 s4).
     pub(super) async fn pushed(
         &self,
         uri: &str,
@@ -907,8 +875,7 @@ impl Kept {
             .await
     }
 
-    /// rc1's PAR revisit marker: `true` when the consent page showed this pushed request before (its `shown` claim on
-    /// the handle's digest, held until the request expires).
+    /// Records that the consent page has shown this PAR handle; returns `true` if already shown.
     pub(super) async fn mark_pushed_shown(
         &self,
         uri: &str,
@@ -919,10 +886,7 @@ impl Kept {
         Ok(!fresh.await?)
     }
 
-    /// The sweep (rc1's `sweep_expired`): every bucket's lapsed records and a registered client idle for a day,
-    /// lapsed family barriers, lapsed claims, replay, session and stake rows, released user codes, orphan index rows
-    /// and subject entries. Each table is walked page by page (rc1's `next_page`); a row that does not read or does
-    /// not swap, and a table whose scan fails, are said and left for the next tick. The count is what was removed.
+    /// Sweeps expired buckets, idle dynamic clients, barriers, claims, sessions, stakes, and orphan indexes.
     async fn sweep(&self, now: SystemTime) -> Result<u64, StorageError> {
         let mut removed = 0u64;
         let warn = |line: String| super::say("WARN", &line);
@@ -975,7 +939,6 @@ impl Kept {
         Ok(removed)
     }
 
-    /// One row of table `name` (stored under `schema`) judged and, when it lapsed, swept: how many records it removed.
     async fn sweep_row(
         &self,
         name: &str,
@@ -986,7 +949,7 @@ impl Kept {
     ) -> Result<u64, StorageError> {
         let now_s = secs_of(now);
         if matches!(name, "replay" | "session" | "stake") {
-            use busbar_plugin_sdk::json::{self, JsonValueTrait as _};
+            use busbar_plugin_sdk::json;
             let plain = self.open_cell(schema, key, &raw)?;
             let row = json::parse_value(plain.as_slice()).map_err(|e| {
                 StorageError::new(format!("oauth_as store: {name} did not decode: {e}"))
@@ -1094,8 +1057,6 @@ impl Kept {
         }
     }
 
-    /// One subject's index: each client entry past its grace whose bucket no longer holds a consent of the subject
-    /// removed under a guard over that bucket; the cell retired once it names none.
     async fn sweep_subject(
         &self,
         cell: &Cell<SubjectIndex>,
@@ -1138,7 +1099,6 @@ impl Kept {
         self.commit(&rows).await.map(drop)
     }
 
-    /// Every consent of `subject`, found through its subject index.
     async fn consents_of(&self, subject: &str) -> Result<Vec<Arc<ConsentRecord>>, StorageError> {
         let ix = self
             .read_cell::<SubjectIndex>(SUBJECTS, &digest(subject))
@@ -1169,8 +1129,7 @@ impl Kept {
         self.update_now(client, f).await
     }
 
-    /// A credential written with its index rows, refused when its client, consent or family is barred (rc1's
-    /// `put_guarded`).
+    /// Writes a credential with its index rows, failing if its client, consent, or family is barred.
     async fn guarded<I>(
         &self,
         (client, ix, key, family, subject, established): (
@@ -1211,8 +1170,7 @@ impl Kept {
     }
 }
 
-/// A bucket's lapsed records removed (rc1's `sweep_bucket`), and its registered client once it has held nothing for
-/// [`REGISTERED_CLIENT_IDLE`]: how many, and whether the cell holds nothing.
+/// Purges expired records from `b` and retires idle dynamic clients after [`REGISTERED_CLIENT_IDLE`].
 pub(super) fn lapse(b: &mut Bucket, at: u64, now: SystemTime) -> Swap<u64> {
     fn gone<V>(map: &mut Map<V>, mut live: impl FnMut(&V) -> bool) -> u64 {
         let before = map.len();
@@ -1245,7 +1203,6 @@ pub(super) fn lapse(b: &mut Bucket, at: u64, now: SystemTime) -> Swap<u64> {
     }
 }
 
-/// A count of removed records.
 fn count(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
@@ -1693,7 +1650,7 @@ impl Storage for Kept {
         let key = digest(id);
         let until = secs_of(expires_at);
         let schema = kind("replay");
-        // The replay row is the claim's effect: written in the same commit, by the one caller that wins.
+        // Commit the replay row atomically with the one-time claim so only the winning caller writes it.
         let replay = ReplayRow {
             id: key.clone(),
             until,

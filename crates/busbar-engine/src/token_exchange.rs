@@ -1,33 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! rc1's `/auth` credential surface on the data listener, every request judged by the data chain first (an
-//! unverified caller gets the one 401):
+//! Data-listener `/auth` credential endpoints (`POST /auth/token`, `POST /auth/delegate`).
 //!
-//! - `POST /auth/token`, the headless token exchange: an identity an IdP verified is exchanged for its ONE self-serve
-//!   key (rc1's `issue_self_scoped`), granted what its provider's role bindings grant and charged to its personal
-//!   group `user:<sub>`, provisioned under the binding's team. A core-signed credential (a stored key's `bbk_`, a
-//!   delegated `bbd_`) is never exchanged (400); the open relay's anonymous principal is nobody's identity (401).
-//! - `POST /auth/delegate`, the delegate mint (rc1's `mint_delegate`): a stored key or a delegate hands a strict
-//!   subset of its own grant to a short-lived signed `bbd_` token, under `auth.policy.delegated_mint`. Nothing is
-//!   stored. `DELETE /auth/delegate/{id}` (the revoke) is the pipeline's.
+//! All requests pass the data auth chain first. `/auth/token` exchanges an IdP identity for one self-serve key
+//! (never a `bbk_`/`bbd_` credential or anonymous principal); `/auth/delegate` mints a stateless narrowed `bbd_`
+//! token under `auth.policy.delegated_mint`.
 
-use busbar_errors::quote;
 use busbar_host::carriers::Respond;
+use busbar_host::errors::quote;
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 use crate::authn::{now_s, Principal, SelfMint, CHALLENGE, CHALLENGE_REJECTED, UNVERIFIED};
 use crate::pipeline::{answer_core, warn, whole, Node};
 
-/// The exchange's path, and the delegate surface's.
 pub const PATH: &str = "/auth/token";
 pub const DELEGATE: &str = "/auth/delegate";
 
 const JSON: &[u8] = b"application/json";
-/// rc1's self-serve key lifetime when `auth.key_ttl` states none, and its personal group's prefix.
 const SELF_KEY_TTL_S: u64 = 90 * 86_400;
 const SELF_GROUP: &str = "user:";
-/// rc1's `ExchangeError` bodies.
 const STATIC_KEY: &str = "present an IdP identity, not a busbar key";
 const DISABLED: &str = "BUSBAR-4060: self-serve minting is disabled by policy. See \
      https://getbusbar.com/docs/1.6/errors/BUSBAR-4060";
@@ -39,10 +31,8 @@ const MINT_FAILED: &str = "could not issue a key";
 const OVER_CEILING: &str =
     "BUSBAR-4062: the key this identity would mint is over the mint ceiling (auth.policy). See \
      https://getbusbar.com/docs/1.6/errors/BUSBAR-4062";
-/// rc1's binding mode of a self-serve key.
 const SELF_BINDING_MODE: &str = "user-bound";
 
-/// `POST /auth/token`'s answer for the verified `principal`.
 pub(crate) async fn exchange<R: Respond>(node: &Node, principal: &Principal, out: &mut R) {
     let (provider, subject, roles, replay) = match principal {
         Principal::Key { .. } | Principal::Delegate { .. } => {
@@ -84,7 +74,7 @@ pub(crate) async fn exchange<R: Respond>(node: &Node, principal: &Principal, out
         return refused(out, 403, OVER_CEILING);
     };
     let exp = now_s().saturating_add(ttl);
-    // The identity's replay claim is won last, after every decision that could still refuse.
+    // Claim replay protection last, after every check that could still refuse.
     if let Some((key, ttl)) = replay {
         if node.keys().claim_replay_async(provider, key, *ttl).await != Some(true) {
             return answer_core(
@@ -133,11 +123,7 @@ pub(crate) async fn exchange<R: Respond>(node: &Node, principal: &Principal, out
     }
 }
 
-/// rc1's `check_mint` for a self-serve key (not an explicit ttl, binding mode `user-bound`) by a principal holding
-/// `roles`, its grant `grants`: the ttl it mints with (its `auth.key_ttl`, cut to the block `max_ttl` and the held
-/// ceilings' longest when every held ceiling caps it), or `None` when a held ceiling caps the grant and the key
-/// would hold a name none allows, or the block or the held ceilings cap the binding modes and none allows
-/// `user-bound`.
+// Computes effective self-serve TTL under `auth.key_ttl`, block max_ttl, and held role ceilings; `None` refuses.
 fn ceiling(
     minting: &busbar_config::Minting,
     roles: &[String],
@@ -197,8 +183,7 @@ fn ceiling(
             }
         }
     }
-    // The caller-credential grant is a kind no held ceiling leaves uncapped: under any held ceiling, one that does not
-    // name `allow_caller_credential` caps it at none (rc1's BYOK K3).
+    // Held ceilings default-deny `allow_caller_credential` unless explicitly listed.
     if !held.is_empty() {
         let callers = grants
             .listed()
@@ -231,8 +216,6 @@ fn ceiling(
     (!capped || allowed).then_some(ttl)
 }
 
-/// rc1's self-serve subject rule: not empty, no `/`, no control character, no reserved `vk_`, `user:` or `group:`
-/// prefix.
 fn safe_subject(sub: &str) -> bool {
     !(sub.is_empty()
         || sub.contains('/')
@@ -240,14 +223,12 @@ fn safe_subject(sub: &str) -> bool {
         || reserved_subject(sub))
 }
 
-/// 88-multi-tenant M1: whether `sub` takes a prefix core reserves for its own callers (`vk_` keys, `user:` and
-/// `group:` principals), refused from a self-serve exchange and from an auth plugin's verdict alike.
+// Rejects prefixes core reserves for keys (`vk_`) and synthetic principals (`user:`, `group:`).
 pub(crate) fn reserved_subject(sub: &str) -> bool {
     let reserved = ["vk_", "user:", "group:"];
     reserved.iter().any(|p| sub.starts_with(p))
 }
 
-/// `{"error":"<words>"}`, rc1's exchange refusal body.
 fn refused<R: Respond>(out: &mut R, status: u16, words: &str) {
     whole(
         out,
@@ -258,7 +239,6 @@ fn refused<R: Respond>(out: &mut R, status: u16, words: &str) {
     );
 }
 
-/// One delegate mint refusal: rc1's status, its coded diagnostic and its stable reason.
 struct Refusal(u16, u16, &'static str);
 
 const R_DISABLED: Refusal = Refusal(403, 4046, "delegated_mint disabled");
@@ -290,7 +270,6 @@ fn delegate_caller(principal: &Principal) -> Option<(&str, &crate::authn::Held, 
     }
 }
 
-/// `POST /auth/delegate`'s answer for the verified `principal` asking `body`.
 pub(crate) fn delegate<R: Respond>(node: &Node, principal: &Principal, body: &[u8], out: &mut R) {
     let Some((root, held, own)) = delegate_caller(principal) else {
         return answer_core(
@@ -325,7 +304,6 @@ pub(crate) fn delegate<R: Respond>(node: &Node, principal: &Principal, body: &[u
     }
 }
 
-/// What a delegate mint asks for (rc1's `DelegateRequest`, its fields only).
 struct Asked {
     scopes: Vec<(String, Vec<String>)>,
     ttl_secs: u64,
@@ -334,8 +312,6 @@ struct Asked {
 }
 
 impl Asked {
-    /// The body as rc1 decodes it: a JSON object of `scopes` (kind to a list of names) and `ttl_secs`, `audience`
-    /// and `spend_ceiling_micros` optional, nothing else.
     fn read(body: &[u8]) -> Option<Self> {
         let doc = yaml::from_str::<Value>(std::str::from_utf8(body).ok()?).ok()?;
         let fields = doc.as_mapping()?;
@@ -373,14 +349,9 @@ impl Asked {
     }
 }
 
-/// A delegate caller's own scopes (by kind) and token ids.
 type Own<'a> = (&'a Vec<(String, Vec<String>)>, &'a Vec<String>);
 
-/// rc1's `mint_presented` over the root key `root` (verified at `held`), for a delegate caller its own scopes and
-/// ids (`own`): the policy, the key, depth, audience, scopes, ttl and ceiling judged in rc1's order, the rate charged,
-/// the token signed.
-/// Answers a plane `CREDENTIAL` (`MINT`) intent for `principal` on `instance`, restricting scopes to `allowed_kinds`
-/// declared by the requesting plane and stamping `via: "plugin:<instance>"`.
+// Answers a plane `CREDENTIAL` (`MINT`) intent, restricting scopes to `allowed_kinds` and stamping `via: "plugin:<instance>"`.
 pub(crate) fn delegate_for_plane(
     node: &Node,
     principal: &Principal,
@@ -500,7 +471,7 @@ fn mint(
     if exp <= now {
         return Err(R_EXPIRED);
     }
-    // rc1's `ch`: the caller's ancestors, outermost first, then the caller itself.
+    // Chain order: ancestors outermost first, then the caller itself.
     let ch: Vec<String> = own.map_or_else(Vec::new, |(_, ids)| {
         ids.iter().skip(1).chain(ids.first()).cloned().collect()
     });

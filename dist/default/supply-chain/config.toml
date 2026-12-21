@@ -41,18 +41,6 @@ notes = "Unchanged is 0.11.1 from the MattJackson/str0m fork repository; see the
 audit-as-crates-io = true
 notes = "Exact-revision adopted funded TLS output/ticket source; its explicit exemption is not an imported or self-authored audit."
 
-[policy.sonic-number]
-audit-as-crates-io = true
-notes = "Unchanged sonic-number 0.1.3 from the sonic-rs fork repository; see the sonic-rs exemption."
-
-[policy.sonic-rs]
-audit-as-crates-io = true
-notes = "Exact-revision Git fork of sonic-rs 0.5.11; see its exemption."
-
-[policy.sonic-simd]
-audit-as-crates-io = true
-notes = "Unchanged sonic-simd 0.1.4 from the sonic-rs fork repository; see the sonic-rs exemption."
-
 [policy.str0m]
 audit-as-crates-io = true
 notes = "MattJackson/str0m fork at 83c5134 (branch pin/0.24.1-backports: str0m 0.24.1 plus `set_fill`, the Host random source for ICE credentials, not yet upstream, crates.io sctp-proto 0.11.0 and three upstream commits). See the str0m exemption."
@@ -291,10 +279,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.fastrand]]
 version = "2.5.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.faststr]]
-version = "0.2.34"
 criteria = "safe-to-deploy"
 
 [[exemptions.filetime]]
@@ -930,21 +914,6 @@ criteria = "safe-to-deploy"
 [[exemptions.socket2]]
 version = "0.6.4"
 criteria = "safe-to-deploy"
-
-[[exemptions.sonic-number]]
-version = "0.1.3@git:1241c129cef83686109f820825206f56ff470f67"
-criteria = "safe-to-deploy"
-notes = "Unchanged sonic-number from the MattJackson/sonic-rs fork revision 1241c129; see the sonic-rs exemption. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
-
-[[exemptions.sonic-rs]]
-version = "0.5.11@git:1241c129cef83686109f820825206f56ff470f67"
-criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for the allow-listed MattJackson/sonic-rs fork revision 1241c129 (SERDE-NUMBERS r17 line, offered upstream to cloudwego/sonic-rs) used by busbar-contract, busbar-kernel and busbar-plugin-loader. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
-
-[[exemptions.sonic-simd]]
-version = "0.1.4@git:1241c129cef83686109f820825206f56ff470f67"
-criteria = "safe-to-deploy"
-notes = "Unchanged sonic-simd from the MattJackson/sonic-rs fork revision 1241c129; see the sonic-rs exemption. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
 
 [[exemptions.spki]]
 version = "0.8.1"

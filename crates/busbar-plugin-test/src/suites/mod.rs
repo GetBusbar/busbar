@@ -1,17 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! One suite per kind (ABI-MIN3-INTERFACE §14), plus `migrate` (round 31). Each runs the generic cases plus the
-//! kind's contract cases against the plugin's own static and, in CI, its release cdylib through admit
-//! (`BUSBAR_PLUGIN_CDYLIB=<path>`, built in its own `cargo build --release --lib` step). `config` is the operator
-//! form (with secret references); the suite binds it.
-//!
-//! W1-T1 landed the frozen signatures and types; this module keeps them. The shared [`harness`] admits the
-//! plugin image into a `Registry<FakeNeeds>` over the real `HOST` static and a `MemBinder`, opens instances,
-//! drives them through the kind's port and collects what the plugin did. Each kind's suite body is its own file
-//! (`store.rs`, `secret.rs`, `auth.rs`, `hook.rs`, `export.rs`, `plane.rs`, `transport.rs`, `migrate.rs`), so
-//! the per-kind work never touches a shared file. No `unsafe` here: the plugin runs in-process on the SDK safe
-//! test host.
+//! Per-kind plugin conformance suites and migration suite backed by [`harness`].
 
 pub mod harness;
 
@@ -25,18 +15,13 @@ pub(crate) mod store;
 mod transport;
 
 pub use busbar_plugin_sdk::plugin::Plugin;
-/// The case-input types the suite signatures and case structs mention, public so a plugin's tests name them
-/// as `busbar_plugin_test::suites::{AuthIn, PlaneIn, Pair, Plugin}` (IF §14).
 pub use busbar_plugin_sdk::types::Pair;
 pub use busbar_ports::auth::AuthIn;
 pub use busbar_ports::plane::PlaneIn;
 
 use crate::fake_needs::FakeNeeds;
 
-/// The image a suite admits. `Header` is a plugin header the caller holds (`PLUGIN.plugin()`), admitted through
-/// `admit_header` as the frozen suite signatures do. `Admitted` is an image the caller already admitted through
-/// the loader's own `admit` (a dropped-in library: stamp, fingerprints, revision and signature checked), which is
-/// how `busbar-plugin-conformance` hands the suites a built plugin image. Every suite admits it into a fresh registry.
+/// Plugin image admitted by a suite: either a static [`Plugin`] header or an already-admitted cdylib.
 #[derive(Clone)]
 pub enum Source {
     Header(&'static Plugin),
@@ -44,10 +29,7 @@ pub enum Source {
 }
 
 impl Source {
-    /// A fresh [`harness::Harness`] over this image and `needs`.
-    ///
-    /// # Errors
-    /// The registry's refusal of the image (describe, name conflicts, error book).
+    /// Admits this image into a fresh [`harness::Harness`] with `needs`.
     pub fn admit(
         &self,
         needs: FakeNeeds,
@@ -58,10 +40,7 @@ impl Source {
         }
     }
 
-    /// A fresh store harness over this image and `needs` (the test seal installed internally).
-    ///
-    /// # Errors
-    /// The registry's refusal, or an image that is not a store.
+    /// Admits a store image into a fresh [`crate::store::StoreHarness`] with `needs`.
     #[cfg(feature = "test-seal")]
     pub fn store_harness(
         &self,
@@ -76,8 +55,7 @@ impl Source {
     }
 }
 
-/// The kind suites over any [`Source`]: the same bodies the frozen signatures below run, for an image the caller
-/// admitted itself (`busbar-plugin-conformance` runs these against a plugin's built library).
+/// Kind conformance suites accepting any [`Source`] (static header or admitted library).
 pub mod on {
     use super::{AuthCase, MigrateCase, MigrateExpect, PlaneCase, Source, TransportConnCase};
     use crate::fake_needs::FakeNeeds;
@@ -147,9 +125,7 @@ pub struct MigrateCase<'a> {
     pub limits: harness::InstanceLimits,
 }
 
-/// config: Some requires emitted CONFIG equal to the expected operator-form JSON tree; None requires
-/// unchanged settings (an equal CONFIG echo, or no CONFIG, which on a conversion core settles as the bag,
-/// #432). core_cfg: (section, name, value).
+/// Expected settled result or refusal code for a migration test case.
 pub enum MigrateExpect<'a> {
     Settled {
         config: Option<&'a [u8]>,
@@ -163,7 +139,7 @@ pub struct AuthCase<'a> {
     pub expect: Expect<'a>,
 }
 
-/// upstream[n] = scripted response pieces for exchange n; lookups = records present before the request.
+/// Scripted plane test case (`upstream[n]` = response pieces for exchange `n`).
 pub struct PlaneCase<'a> {
     pub req: PlaneIn<'a>,
     pub body: &'a [u8],
@@ -172,10 +148,7 @@ pub struct PlaneCase<'a> {
     pub expect_status: u16,
 }
 
-/// One scripted transport case. ROLE_CLIENT: after `begin` the suite opens the stream the way core does, with
-/// `emit(E_HEAD)` on stream 0 (IF §8.7) carrying a default dial head (GET `/`, authority `peer.test`, scheme
-/// `https`), then feeds `input`. The fields are frozen (IF §14); conn facts a case may need beyond them
-/// (CONN_UPGRADED and the adopted head, leftover bytes, its own dial head) go on a [`TransportConnCase`].
+/// Scripted transport test case (`ROLE_CLIENT` emits a default dial head on stream 0 before `input`).
 #[derive(Clone, Copy)]
 pub struct TransportCase<'a> {
     pub role: u32,
@@ -184,22 +157,13 @@ pub struct TransportCase<'a> {
     pub expect_streams: u32,
 }
 
-/// A [`TransportCase`] with the conn facts the suite otherwise leaves at their defaults, as [`transport`]
-/// runs each case. Additive to IF §14: `TransportCase` and `transport` stay as frozen, so every existing
-/// struct literal still builds. Build one with [`TransportConnCase::new`] (or `From<TransportCase>`) and the
-/// builder methods.
+/// Extends [`TransportCase`] with optional upgrade flags, adopted head, leftover bytes, or dial head.
 #[derive(Clone, Copy)]
 pub struct TransportConnCase<'a> {
     pub case: TransportCase<'a>,
-    /// `ConnInfo.flags`: CONN_UPGRADED on a ROLE_SERVER conn core adopted from an UPGRADE. Default 0.
     pub flags: u32,
-    /// `ConnInfo.head`: with CONN_UPGRADED, the adopted request's head records (H_METHOD, H_PATH, H_AUTHORITY,
-    /// PAIR*, then H_STATUS(101) and the plane's RESPOND PAIR*). Default empty.
     pub head: &'a [u8],
-    /// `ConnInfo.leftover`: bytes adopted from the UPGRADE. Default empty.
     pub leftover: &'a [u8],
-    /// ROLE_CLIENT only: the head records the suite's `emit(E_HEAD)` on stream 0 carries. Empty = the suite's
-    /// default dial head.
     pub dial_head: &'a [u8],
 }
 
@@ -237,20 +201,12 @@ impl<'a> From<TransportCase<'a>> for TransportConnCase<'a> {
     }
 }
 
-/// What a case's `verify` must end in. `IssuedWanted` is the first call's raw answer. Every other variant is the
-/// final verdict as core reaches it: when the first call answers ISSUED_WANTED, the suite looks the id up under the
-/// plugin's D_ISSUED_KIND in what [`FakeNeeds::issued`] scripted (empty when nothing was) and calls `verify` once
-/// more with it, and a second ISSUED_WANTED is `Rejected(BAD_CREDENTIAL)` (busbar-kernel `auth::chain_run`).
+/// Expected outcome of an auth `verify` case (`IssuedWanted`/`KeysStale` check the raw first call).
 pub enum Expect<'a> {
-    /// Raw one-call ISSUED_WANTED: the suite makes no lookup and no second call.
     IssuedWanted(&'a str),
-    /// Raw one-call KEYS_STALE; host refresh is tested in kernel.
     KeysStale,
     Subject(&'a str),
-    /// An identity whose subject matches AND whose verify answer carries the REPLAY record (IF auth REPLAY): the
-    /// exact claim `key` bytes and the `ttl_s` core would enforce (the value after core's clamp to 1..=86_400).
-    /// An answer with no REPLAY record, another key or another ttl fails. `Subject` asserts nothing about replay,
-    /// so every existing suite is unchanged.
+    /// Matches subject and exact `REPLAY` `(key, clamped ttl_s)`.
     SubjectReplay {
         subject: &'a str,
         key: &'a [u8],
@@ -258,23 +214,18 @@ pub enum Expect<'a> {
     },
     NotMine,
     Rejected(u32),
-    /// A4: a responder image's (D_RESPONDER) OK answer, as the port decoded it under the field rule: exactly
-    /// these response fields `(lowercase name, value)` in this order, and this RSP_STATUS (or none).
+    /// Responder (`D_RESPONDER`) `OK` answer with exact response fields and optional status.
     Responded {
         status: Option<u16>,
         fields: &'a [(&'a str, &'a [u8])],
     },
 }
 
-// Every suite runs describe/open/close through the registry (round 10: inline under entry::guard, I10). Each
-// body lives in `suites/<kind>.rs`; the signatures below are frozen (IF §14).
 pub fn store(plugin: &'static Plugin, config: &[u8], needs: FakeNeeds) {
     store::run(&Source::Header(plugin), config, needs);
 }
 
-/// known: (reference, value) pairs the instance must answer; absent: at least one reference, well-formed in the
-/// plugin's own reference grammar, that names nothing and must be REFUSED R_NOT_FOUND (the suite does not assume
-/// a reference shape). Fetches an absent reference makes are scripted in `needs` like any other.
+/// Runs the secret suite over `known` `(reference, value)` pairs and at least one `absent` reference.
 pub fn secret(
     plugin: &'static Plugin,
     config: &[u8],
@@ -289,12 +240,7 @@ pub fn auth(plugin: &'static Plugin, config: &[u8], needs: FakeNeeds, cases: &[A
     auth::run(&Source::Header(plugin), config, needs, cases);
 }
 
-/// [`auth`] on settings core migrated from older ones. `case.bag` (older settings, a literal secret included) is
-/// opened with `case.purpose` and its settled answer checked against `expect` exactly as [`migrate_legacy`]'s first
-/// case checks it (`legacy`: the 1.5.5 D_SECRET_PATH pointers core's marker names, or none); every CORE_CFG(LIFT)
-/// literal is then moved into custody as core moves it, and every step of [`auth`] runs, `cases` included, on the
-/// settings core persisted. A literal secret is so proven end to end: lifted, referenced, resolved and verifying.
-/// `expect` must be `Settled`; a refused migration is [`migrate_case`]'s.
+/// Migrates `case.bag`, lifts `CORE_CFG(LIFT)` literals into custody, and runs [`auth`] on the result.
 pub fn auth_migrated(
     plugin: &'static Plugin,
     case: MigrateCase<'_>,
@@ -324,10 +270,7 @@ pub fn transport(plugin: &'static Plugin, config: &[u8], cases: &[TransportCase<
     transport::run(&Source::Header(plugin), config, &cases);
 }
 
-/// Round 31, any kind: `open` an older `bag` (operator form) through the registry's `open_<kind>` (bind, inline
-/// steps, `decode_settled`, unbind_refs) and compare the settled answer; then `open` the returned CONFIG again and
-/// require absent or semantically identical CONFIG (canonical is a fixed point) and no CORE_CFG or writes; then data
-/// marked newer than the plugin must give REFUSED R_VERSION (NEWER).
+/// Runs the migration suite (convert unstamped bag, verify canonical fixed point, reject newer version).
 pub fn migrate(plugin: &'static Plugin, bag: &[u8], needs: FakeNeeds, expect: MigrateExpect<'_>) {
     migrate_case(
         plugin,
@@ -341,8 +284,7 @@ pub fn migrate(plugin: &'static Plugin, bag: &[u8], needs: FakeNeeds, expect: Mi
     );
 }
 
-/// Run the migration suite with explicit initial purpose and instance limits. Use Canonical for an
-/// already canonical input. A ConvertUnstamped open that answers no CONFIG settles the bag unchanged (#432).
+/// Runs the migration suite with explicit [`MigrateCase`] purpose and instance limits.
 pub fn migrate_case(
     plugin: &'static Plugin,
     case: MigrateCase<'_>,
@@ -352,9 +294,7 @@ pub fn migrate_case(
     migrate::run(&Source::Header(plugin), case, &[], needs, expect);
 }
 
-/// [`migrate_case`] for a converting case whose bag carries 1.5.5 values at the D_SECRET_PATH pointers `legacy`
-/// (LEGACY-KEYFILE-MARKER r2): the first open sees `"$migrated": {"legacy": [..]}` in its bag, as core's
-/// migration plan marks it, and the settled answer is compared with the marker stripped.
+/// Like [`migrate_case`], attaching `"$migrated": {"legacy": [...]}` markers for legacy `D_SECRET_PATH` pointers.
 pub fn migrate_legacy(
     plugin: &'static Plugin,
     case: MigrateCase<'_>,

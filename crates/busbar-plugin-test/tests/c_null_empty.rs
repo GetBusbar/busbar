@@ -6,9 +6,6 @@
 //! has no safe producer (UNSAFE-MIN): the C fixture's arm (a) runs here through the C admit path (the C fixture
 //! is the producer), and the host-to-shim arm (b), with (c)'s raw values under Miri and its `from_raw_parts`
 //! negative control, is the shim boundary's.
-//!
-//! WBS rule 10: each ignored arm waits for the task that lands the last piece it needs; that task writes the
-//! arm's body and un-ignores it in its own MR (red first, then green). Arms of tasks merged before W1-T1 run now.
 
 use busbar_plugin_sdk::types::{Bytes, Slice, Str};
 

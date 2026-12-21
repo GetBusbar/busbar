@@ -69,7 +69,7 @@ fn an_absent_id_is_a_notification() {
 fn a_null_id_is_not_a_notification_it_is_an_invalid_request() {
     let e = read_err(json::json!({ "jsonrpc": "2.0", "id": null, "method": "m" }));
     assert_eq!(e.code, INVALID_REQUEST);
-    assert_eq!(e.id, json::Value::new());
+    assert_eq!(e.id, json::Value::Null);
 }
 
 #[test]
@@ -101,7 +101,7 @@ fn an_id_that_is_neither_string_nor_number_nor_null_is_refused() {
     for id in [json::json!(true), json::json!([1]), json::json!({ "a": 1 })] {
         let e = read_err(json::json!({ "jsonrpc": "2.0", "id": id, "method": "m" }));
         assert_eq!(e.code, INVALID_REQUEST, "id {id} was accepted");
-        assert_eq!(e.id, json::Value::new());
+        assert_eq!(e.id, json::Value::Null);
     }
 }
 
@@ -144,7 +144,7 @@ fn a_batch_array_and_a_scalar_are_both_refused_as_not_a_message_object() {
     ] {
         let e = read_err(body.clone());
         assert_eq!(e.code, INVALID_REQUEST, "{body}");
-        assert_eq!(e.id, json::Value::new(), "{body}");
+        assert_eq!(e.id, json::Value::Null, "{body}");
     }
 }
 
@@ -152,17 +152,17 @@ fn a_batch_array_and_a_scalar_are_both_refused_as_not_a_message_object() {
 fn an_envelope_defect_is_judged_before_the_id_so_a_notification_shaped_one_is_still_answered() {
     let e = read_err(json::json!({ "method": "m" }));
     assert_eq!(e.code, INVALID_REQUEST);
-    assert_eq!(e.id, json::Value::new());
+    assert_eq!(e.id, json::Value::Null);
 }
 
 #[test]
 fn the_error_envelope_always_carries_an_id_member_even_when_it_is_null() {
-    let body = error_body(json::Value::new(), INVALID_REQUEST, "no", None);
+    let body = error_body(json::Value::Null, INVALID_REQUEST, "no", None);
     assert!(
-        body.as_object().expect("object").contains_key(&"id"),
+        body.as_object().expect("object").contains_key("id"),
         "the `id` member was omitted: {body}"
     );
-    assert_eq!(body["id"], json::Value::new());
+    assert_eq!(body["id"], json::Value::Null);
     assert_eq!(body["jsonrpc"], "2.0");
     assert_eq!(body["error"]["code"], INVALID_REQUEST);
     assert!(body["error"].get("data").is_none(), "no data, no member");
@@ -217,13 +217,11 @@ fn a_response_naming_the_request_that_was_sent_is_read_and_its_payload_survives(
             json::json!({ "jsonrpc": "2.0", "id": "req-a", "result": null }),
             sent(json::json!("req-a")),
         ),
-        // `"result": null` is a LEGAL result. It is the MEMBER's presence that decides, and a reader
-        // that tested truthiness would report this as "neither result nor error".
-        Reply::Result(json::Value::new())
+        // `"result": null` is valid; presence of the member decides, not truthiness.
+        Reply::Result(json::Value::Null)
     );
 }
 
-/// A string id and the number that stringifies to it are DIFFERENT ids, in this direction too — the
 #[test]
 fn correlation_never_coerces_across_types() {
     assert_eq!(
@@ -420,7 +418,7 @@ fn a_result_is_the_bytes_the_json_sites_write() {
             json!({ "jobId": "far", "kind": "progress" }),
         ),
         (json!(1), json!({})),
-        (json!(0), json::Value::new()),
+        (json!(0), json::Value::Null),
     ] {
         let want = bytes(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
         assert_eq!(
@@ -458,7 +456,7 @@ fn an_error_is_the_bytes_the_json_sites_write() {
         (json!(1), -32601, "no such method", None),
         (json!("r-1"), -32001, "no item {x}%", Some(info)),
         (
-            json::Value::new(),
+            json::Value::Null,
             INVALID_REQUEST,
             "authentication failed",
             None,

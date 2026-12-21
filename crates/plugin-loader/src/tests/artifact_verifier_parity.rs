@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use busbar_artifact_verifier as isolated;
-use busbar_contract::json::{self, JsonValueTrait};
+use busbar_contract::json;
 use isolated::verification::{Operation, Phase, Unavailable, VerificationError, Verifier};
 use std::cell::Cell;
 
@@ -139,7 +139,7 @@ fn actual_native_proof_refuses_every_lost_authority_checkpoint() {
 
 #[test]
 fn legacy_value_readers_keep_their_pre_move_depth_and_duplicate_rules() {
-    use busbar_artifact_metadata::BLOB_JSON;
+    use busbar_artifact_verifier::metadata::BLOB_JSON;
     use busbar_contract::rendering::ReadBlob;
     for depth in [127usize, 128, 129] {
         let text = format!(

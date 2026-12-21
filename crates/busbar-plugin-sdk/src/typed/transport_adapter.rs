@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE TRANSPORT ADAPTER: `typed::transport::Transport` on the rc.2 transport kind (`kinds::transport`, abi 1). It
-//! alone knows the transport vocabulary on the wire: the ConnInfo view, the emit call's blobs, the head and event
-//! records a transport reads, every answer record a transport writes (TAKEN, SESSION, WIRE_*, STREAM_*, WAKE_AT,
-//! CLOSE, the datagram answers, ALPN) and the D_* describe items. Swapping the transport wire means rewriting this
-//! file; no plugin source changes. Every writer is an `#[inline]` typed call over the same `Writer` method the
-//! hand-written plugins called, so the bytes are theirs and nothing is copied on the way.
+//! Typed transport adapter (`typed::transport::Transport`) over `kinds::transport` wire records.
 
 use super::transport::Transport;
 use super::{Ctx, Fail};
@@ -18,9 +13,7 @@ use crate::records::{
 use crate::transport::{self as wire, ConnInfo, tag};
 use crate::types::{Bytes, Slice};
 
-// ---- the words a transport uses (values, not wire types) ----
-
-/// Emit piece bits (`Emit::pieces`): a set of HEAD, BODY, TRAILERS, END (in that order), or one control piece.
+/// Emit piece bits (`Emit::pieces`): HEAD, BODY, TRAILERS, END (in order), or a control piece.
 pub mod piece {
     pub use crate::transport::{
         E_BODY as BODY, E_CLOSE as CLOSE, E_CONSUMED as CONSUMED, E_END as END, E_FLUSH as FLUSH,
@@ -114,9 +107,7 @@ impl Role {
     }
 }
 
-// ---- the describe ----
-
-/// The transport's describe, written in the order the plugin calls these.
+/// Builder for transport describe records.
 pub struct Declare<'d, 'o> {
     d: &'d mut Describe<'o>,
 }
@@ -191,9 +182,7 @@ pub fn describe<T: Transport>(d: &mut Describe<'_>) {
     T::declare(&mut Declare { d });
 }
 
-// ---- the views ----
-
-/// A new connection or datagram session, borrowed from core.
+/// Connection or datagram session metadata borrowed from core.
 #[derive(Clone, Copy)]
 pub struct Conn<'a> {
     c: &'a ConnInfo<'a>,
@@ -218,6 +207,10 @@ impl<'a> Conn<'a> {
     /// A datagram session that dials: `begin` answers the local offer.
     pub fn dials(&self) -> bool {
         self.c.flags & wire::CONN_DIAL != 0
+    }
+    /// Connection is carried over TLS (accepted TLS listener, TLS-upgraded connection, or TLS-dialled upstream).
+    pub fn tls(&self) -> bool {
+        self.c.flags & wire::CONN_TLS != 0
     }
     pub fn alpn(&self) -> &'a str {
         self.c.alpn.get()
@@ -462,9 +455,7 @@ fn event(ev: u32, arg: &[u8]) -> Result<Event<'_>, Fail> {
     })
 }
 
-// ---- the sinks ----
-
-/// The answer of one call, written in place into core's buffer.
+/// Answer writer writing directly into core's output buffer.
 pub struct Wire<'w, 'o> {
     out: &'w mut Out<'o>,
 }
@@ -872,8 +863,6 @@ impl crate::memio::records::RecordPut for Backlog {
         Writer::put_parts(&mut self.0, tag, parts)
     }
 }
-
-// ---- the legacy trait over the typed one (`__typed_transport!` names these) ----
 
 #[inline]
 pub fn begin<T: Transport>(

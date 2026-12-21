@@ -3,9 +3,6 @@
 
 //! C-ZEROIZE-FRESH (ABI-MIN3-INTERFACE §14): A fresh pool miss parses as all zero; no secret of an earlier chain
 //! is parsed; no `with_capacity`/`set_len`/`MaybeUninit` in `out_bufs.rs` (H1 + A13 + T1).
-//!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
 
 use busbar_plugin_sdk::host::{BufQueues, HostOut};
 use busbar_plugin_sdk::records::{tag, Records, Writer};

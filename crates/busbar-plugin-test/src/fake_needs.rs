@@ -1,19 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `FakeNeeds` and `ConnScript` (ABI-MIN3-INTERFACE §14): a scriptable `Needs` for plugin CI. Canned conns
-//! (byte scripts), fetch answers, secrets and records; the kernel answers a plane suite scripts (grants,
-//! rendezvous, issued credentials, channels, trust verdicts) are held for the suite.
+//! Scriptable in-memory `Needs` double (`FakeNeeds`, `ConnScript`) for plugin conformance tests.
 //!
-//! Ordinary scripts answer immediately. An explicit [`FakeNeeds::park_fetch`] script suspends until the
-//! owning operation is dropped, with no State lock held while inspecting or pending. Conns are keyed by
-//! `(instance, chain, conn id)` as the connector keys them (§13), so `release` closes only its own chain's conns;
-//! conn ids and idle-connection ids are minted per instance from 1 and never repeat (the idle-connection state rule (a), round 19).
-//! Every OPEN and FETCH is recorded, so a suite can hold them against the ENDPOINTs a plugin's `check` declared
-//! (TRANSPORT-SECURITY-POLICY §2, [`FakeNeeds::undeclared`]).
-//! RECORD COMMIT evaluates predicates and publishes mutations under that same lock, scoped by plugin and
-//! instance. It supports TTL=0 only; timed COMMIT writes fail Invalid. This in-memory fixture proves host
-//! interactions, not native Store durability or crash recovery. Existing Put/Claim TTL behavior is unchanged.
+//! Connections are keyed by `(instance, chain, conn_id)` with per-instance monotonic IDs starting
+//! at 1. `RECORD COMMIT` supports `TTL=0` only; timed commits return `Invalid`.
 
 use core::future::{ready, Future};
 use std::collections::{BTreeMap, VecDeque};
@@ -370,11 +361,7 @@ impl FakeNeeds {
         parked
     }
 
-    /// The value custody returns for the secret the operator config holds at `pointer` (the suite binds the
-    /// config, so the plugin only ever sees the handle). Handles are numbered from 1 in the order of these calls,
-    /// the order the suite binds the pointers in. For a D_REF_PATH reference, `pointer` is its concrete pointer:
-    /// the suite binder writes this value there, as a JSON string, before `check` and `open` (a reference with no
-    /// value scripted is refused, as custody's failed resolve is).
+    /// Scripts the secret value returned for `pointer` (handles numbered from 1 in call order).
     pub fn secret(&mut self, pointer: &str, value: &[u8]) -> &mut Self {
         self.state()
             .secrets
@@ -382,19 +369,15 @@ impl FakeNeeds {
         self
     }
 
-    /// The secret a CORE_CFG(LIFT) moved out of the settings: core writes the literal to its own secret file and
-    /// leaves a reference at `pointer` (busbar-migrate `settle`), so custody answers that literal for it from then
-    /// on. Used by the migrate suite after a converting open, the way [`Self::secret`] scripts one up front.
+    /// Scripts a secret lifted by `CORE_CFG(LIFT)` during migration so subsequent opens resolve it.
     pub(crate) fn lifted(&self, pointer: &str, value: &[u8]) {
         self.lock()
             .secrets
             .push((pointer.to_owned(), SecureVec::from(value)));
     }
 
-    /// Custody's scrub registration (§12.2 step 5, I14): from here on every SECRET this double answers is first
-    /// registered, under its handle, in the scrub set of the asking chain's slot in the harness's process slot
-    /// table, and only then handed to the plugin (register, then publish), as the kernel's custody does. Without
-    /// it no value is registered (a plugin's FAIL text and log lines are then scrubbed of nothing it resolved).
+    /// Enables custody scrub registration: registers each resolved secret in the asking slot's scrub
+    /// set before publishing the value to the plugin.
     #[must_use]
     pub fn scrubbing(mut self) -> Self {
         self.scrubbing = true;
@@ -502,16 +485,12 @@ impl FakeNeeds {
         self.lock().fetched.clone()
     }
 
-    /// The URL of every FETCH the plugin made as a status-only FETCH (core 2.0, `need::fetch_status`) and
-    /// that reached its scripted answer, in order. Such a FETCH is recorded in [`FakeNeeds::seen`] and
-    /// judged by [`FakeNeeds::deny`] exactly like a full one; what differs is its answer: the scripted
-    /// status and headers, and NO body, whatever body the script holds (as the engine answers it).
+    /// URLs of status-only `FETCH` requests (`need::fetch_status`) that reached a scripted answer.
     pub fn status_only_fetches(&self) -> Vec<String> {
         self.lock().status_only.clone()
     }
 
-    /// The generic ENDPOINT match (TRANSPORT-SECURITY-POLICY §2): every OPEN/FETCH whose (host, TLS) is not
-    /// among `declared` (host, TLS) pairs, i.e. a Need the plugin's `check` did not declare.
+    /// Returns `OPEN`/`FETCH` calls whose `(host, TLS)` was not declared in `declared`.
     pub fn undeclared(&self, declared: &[(&str, bool)]) -> Vec<Seen> {
         self.lock()
             .seen
@@ -537,7 +516,7 @@ impl FakeNeeds {
             .collect()
     }
 
-    /// How many chains ended with a `release` (§10.5: exactly one per chain that made a NEED).
+    /// Count of chains ended via `release` (must be one per chain that issued a Need).
     pub fn released(&self) -> u64 {
         self.lock().released
     }
@@ -846,8 +825,7 @@ impl Needs for FakeNeeds {
             .and_then(|at| self.lock().secrets.get(at).map(|(_, value)| value.clone()));
         let answer = match value {
             Some(value) => {
-                // Register, then publish (custody's order, §12.2 step 5): the scrub set masks the value before
-                // the plugin holds it.
+                // Register in the scrub set before returning the secret to the plugin.
                 if self.scrubbing {
                     self.lock().scrub_slots.push(cx.slot);
                     if let Some(scrub) = self
@@ -875,7 +853,7 @@ impl Needs for FakeNeeds {
         ready(answer)
     }
 
-    /// No `provisioning:` block exists for a fixture instance, so DIRECTORY is denied (§12.29).
+    /// Fixture instances have no `provisioning:` block, so `DIRECTORY` is denied.
     fn directory(
         &self,
         cx: &Caller<'_>,

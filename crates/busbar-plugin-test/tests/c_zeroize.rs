@@ -4,9 +4,6 @@
 //! C-ZEROIZE (ABI-MIN3-INTERFACE §14): After a chain that wrote a secret, a FETCH header and a WRITE, the pooled
 //! buffers read back all zero.
 //!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
-//!
 //! W1-H1: the fixture image (W1-A3's) resolves one SECRET through the driver, so its pooled buffers held the
 //! secret value (the NEED_RES), the NEED records and the answer. The pool's invariant is that every block it
 //! holds is all zero; the arm draws more blocks than the chain used and reads each one whole.

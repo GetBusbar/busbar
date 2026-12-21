@@ -9,7 +9,7 @@
 
 use bytes::Bytes;
 use http::{HeaderValue, Method};
-use sonic_rs::{JsonValueTrait as _, Value, ValueRef};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -340,7 +340,7 @@ pub fn rpc_body(id: &Value, result: &str) -> Bytes {
 
 /// The JSON-RPC `method` and `id` of a request body (empty and null when it has none).
 fn rpc_id(body: &[u8]) -> (String, Value) {
-    let v: Value = sonic_rs::from_slice(body).unwrap_or_default();
+    let v: Value = serde_json::from_slice(body).unwrap_or_default();
     let m = v
         .get("method")
         .and_then(|x| x.as_str())
@@ -364,9 +364,9 @@ pub fn signer_key() -> String {
 
 /// RFC 8785 canonical JSON.
 fn jcs(v: &Value) -> String {
-    match v.as_ref() {
-        ValueRef::Object(m) => {
-            let mut pairs: Vec<(&str, &Value)> = m.iter().collect();
+    match v {
+        Value::Object(m) => {
+            let mut pairs: Vec<(&str, &Value)> = m.iter().map(|(k, x)| (k.as_str(), x)).collect();
             pairs.sort_by(|a, b| a.0.cmp(b.0));
             let parts: Vec<String> = pairs
                 .iter()
@@ -374,7 +374,7 @@ fn jcs(v: &Value) -> String {
                 .collect();
             format!("{{{}}}", parts.join(","))
         }
-        ValueRef::Array(a) => format!("[{}]", a.iter().map(jcs).collect::<Vec<_>>().join(",")),
+        Value::Array(a) => format!("[{}]", a.iter().map(jcs).collect::<Vec<_>>().join(",")),
         _ => v.to_string(),
     }
 }
@@ -384,7 +384,7 @@ fn jcs(v: &Value) -> String {
 fn signed(doc: &str) -> Result<Bytes, String> {
     use base64::Engine as _;
     let e = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    let mut v: Value = sonic_rs::from_str(doc).map_err(|err| format!("signed body: {err}"))?;
+    let mut v: Value = serde_json::from_str(doc).map_err(|err| format!("signed body: {err}"))?;
     if !v.is_object() {
         return Err("a signed body that is not a JSON object".into());
     }
@@ -393,7 +393,7 @@ fn signed(doc: &str) -> Result<Bytes, String> {
     let kp = aws_lc_rs::signature::Ed25519KeyPair::from_seed_unchecked(&SIGNING_SEED)
         .expect("a 32-byte seed");
     let sig = e.encode(kp.sign(input.as_bytes()).as_ref());
-    v["signatures"] = sonic_rs::json!([{"protected": protected, "signature": sig}]);
+    v["signatures"] = serde_json::json!([{"protected": protected, "signature": sig}]);
     Ok(Bytes::from(jcs(&v)))
 }
 
@@ -436,7 +436,7 @@ mod tests {
             .find(&Method::POST, "/", br#"{"jsonrpc":"2.0"}"#)
             .unwrap();
         assert_ne!(aws.counter, a2a.counter);
-        let v: Value = sonic_rs::from_slice(&aws.answer(b"", false).body).unwrap();
+        let v: Value = serde_json::from_slice(&aws.answer(b"", false).body).unwrap();
         assert_eq!(v["Name"], "prod/api-key");
     }
 
@@ -444,7 +444,7 @@ mod tests {
     fn the_cloud_secret_far_ends_answer_what_their_plugins_ask() {
         let fe = FarEnds::load(BASES).unwrap();
         let get = |m: &Method, p: &str| fe.find(m, p, b"").unwrap().answer(b"", false).body;
-        let akv: Value = sonic_rs::from_slice(&get(&Method::GET, "/secrets/akv-key")).unwrap();
+        let akv: Value = serde_json::from_slice(&get(&Method::GET, "/secrets/akv-key")).unwrap();
         assert_eq!(
             akv["id"],
             "http://127.0.0.1:9/secrets/akv-key/00112233445566778899aabbccddeeff"
@@ -462,9 +462,9 @@ mod tests {
         let var = get(&Method::GET, "/secrets/hammer/variable/prod%2Fai%2Fkey");
         assert_eq!(&var[..], b"hammer-conjur-key");
         let ccp: Value =
-            sonic_rs::from_slice(&get(&Method::GET, "/AIMWebService/api/Accounts")).unwrap();
+            serde_json::from_slice(&get(&Method::GET, "/AIMWebService/api/Accounts")).unwrap();
         assert_eq!(ccp["Content"], "hammer-ccp-key");
-        let gsm: Value = sonic_rs::from_slice(&get(
+        let gsm: Value = serde_json::from_slice(&get(
             &Method::GET,
             "/v1/projects/hammer-proj/secrets/gsm-key/versions/latest:access",
         ))
@@ -487,10 +487,10 @@ mod tests {
         let r = fe.find(&Method::GET, "/d", b"").unwrap();
         let plain = r.answer(b"", false).body;
         let tls = r.answer(b"", true).body;
-        let v: Value = sonic_rs::from_slice(&plain).unwrap();
+        let v: Value = serde_json::from_slice(&plain).unwrap();
         assert_eq!(v["u"], "http://127.0.0.1:9/");
-        assert!(v["signatures"][0]["signature"].is_str());
-        let t: Value = sonic_rs::from_slice(&tls).unwrap();
+        assert!(v["signatures"][0]["signature"].is_string());
+        let t: Value = serde_json::from_slice(&tls).unwrap();
         assert_eq!(t["u"], "https://127.0.0.1:10/");
         assert!(String::from_utf8_lossy(&plain).starts_with("{\"a\":1,"));
     }

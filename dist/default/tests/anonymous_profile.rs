@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use busbar_contract::crypto::ed25519::SigningKey;
-use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, Value};
 use e2e_support::{
     bearer, chat_answer, realtime_entries, send, streams_section, Reply, Scripted,
     ADMISSION_STATUSES,
@@ -106,7 +106,7 @@ fn ping_schema() -> Value {
 
 fn canonical(value: &Value) -> String {
     if let Some(map) = value.as_object() {
-        let mut members: Vec<(&str, &Value)> = map.iter().collect();
+        let mut members: Vec<(&str, &Value)> = map.iter().map(|(k, v)| (k.as_str(), v)).collect();
         members.sort_by(|a, b| a.0.cmp(b.0));
         let body: Vec<String> = members
             .into_iter()

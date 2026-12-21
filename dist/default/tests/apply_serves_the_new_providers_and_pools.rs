@@ -16,7 +16,7 @@ use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{self, JsonValueTrait};
+use busbar_contract::json;
 
 const ADMIN_TOKEN: &str = "apply-serves-new-providers-admin";
 

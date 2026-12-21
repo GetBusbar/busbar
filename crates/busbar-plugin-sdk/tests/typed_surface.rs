@@ -17,7 +17,7 @@ const TRAIT_FILES: [&str; 9] = [
     "src/typed/transport.rs",
 ];
 
-/// What only an adapter may name: the rc.2 wire's records, tags, call and out shapes, status and host table.
+/// Wire-level symbols restricted to adapter modules.
 const WIRE: [&str; 12] = [
     "records::",
     "tag::",

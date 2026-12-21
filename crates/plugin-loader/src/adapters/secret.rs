@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The secret adapter: `SecretPort` over the secret kind's `Proxy` (IF §11.3, §8.2). One async method: it takes
-//! one pooled request buffer, writes the reference with the §8.8 encoder, runs the proxy's step loop on a
-//! borrowed `Caller`, and decodes the answer straight into `SecretAnswer` (VALUE, FACT(F_LEASE_S)?). The only
-//! box is the port's.
+//! `SecretPort` adapter over the secret plugin kind's `Proxy`.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -27,21 +24,17 @@ use busbar_ports::{CallCx, PortError};
 
 use crate::instance::ErrorBook;
 
-/// The secret port over one instance's proxy.
+/// Adapts a secret plugin `Proxy` to `SecretPort`.
 pub struct SecretAdapter<N: Needs> {
     proxy: Proxy,
     metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
-    /// SDK rc.2: the instance's ledger door (its D_LEDGER things); `None` = it declared none.
     ledger: Option<std::sync::Arc<busbar_ports::ledger::InstanceLedger>>,
     needs: Arc<N>,
-    /// The image's `ErrorBook` (§11.2), for the ERROR number of a REFUSED or FAILED answer.
     errors: &'static ErrorBook,
-    /// The undeclared-number WARN latch (once per instance).
     latch: AtomicBool,
 }
 
 impl<N: Needs> SecretAdapter<N> {
-    /// Built by `Registry::open_secret` after INSTANCE: `errors` is the owning image's book.
     pub fn new(proxy: Proxy, needs: Arc<N>, errors: &'static ErrorBook) -> Self {
         Self {
             proxy,
@@ -97,8 +90,6 @@ impl<N: Needs> SecretPort for SecretAdapter<N> {
                     None,
                 ));
             }
-            // Borrowed from the instance the proxy already borrows: no refcount traffic. `Driver::new` writes the
-            // chain id; the stack is the one outside this call (custody pushed the caller already, §12.2).
             let caller = Caller {
                 plugin: &inst.identity,
                 kind: inst.kind,
@@ -122,8 +113,7 @@ impl<N: Needs> SecretPort for SecretAdapter<N> {
             let error = self.errors.resolve(answer.fail_error(), &self.latch);
             match decode_accepted(&inst.scrub, &answer, error, self.sinks(cx.ledger)) {
                 Ok(answer) => Ok(answer),
-                // A malformed answer: charged on the instance's one fault path (its breaker counts it, the
-                // health row is written there), never a second mechanism.
+                // Charge malformed answers through the instance's single fault path.
                 Err(PortError::Call(CallError::Fault(reason))) => {
                     Err(PortError::Call(inst.charge(reason)))
                 }
@@ -143,9 +133,6 @@ fn decode_accepted(
     super::accepted(answer, sinks, value)
 }
 
-/// The answer to a `PortError` or a `SecretAnswer`: REFUSED and FAILED become the port's refusal and failure
-/// (text through `fail_text`, FAILED facts), an OK answer is `answer_value`, and a malformed OK answer is
-/// `Call(Fault(BadRecords))` (the caller quarantines).
 fn decode_answer(
     scrub: &Scrub,
     a: &Answer<'_>,
@@ -170,8 +157,7 @@ fn decode_answer(
     ))
 }
 
-/// The OK answer of `resolve`: exactly one VALUE and at most one FACT(F_LEASE_S) (IF §8.2). Anything else is a
-/// contract break (`Unknown` for a foreign tag, `Size` for a missing or repeated record or another fact).
+/// Decodes a `resolve` OK answer (`VALUE` plus optional `FACT(F_LEASE_S)`).
 pub fn answer_value(recs: Records<'_>) -> Result<SecretAnswer, RecErr> {
     let read = busbar_plugin_sdk::host_side::codec::secret::answer_value(recs)?;
     Ok(SecretAnswer {
@@ -180,9 +166,6 @@ pub fn answer_value(recs: Records<'_>) -> Result<SecretAnswer, RecErr> {
     })
 }
 
-/// The one failure shape of a REFUSED or FAILED answer: the plugin's text scrubbed whole, then cut to the shown
-/// bound (`fail_text`, §12.16), and, for FAILED only, the backend's two facts as it stated them. A refusal
-/// carries no facts. The hook adapter's builder, shared.
 pub use super::hook::port_error as port_failure;
 
 #[cfg(test)]

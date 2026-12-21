@@ -12,7 +12,7 @@
 
 use crate::common;
 
-use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
+use busbar_contract::json;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};

@@ -4,9 +4,6 @@
 //! C-FAIL-RESET (ABI-MIN3-INTERFACE §14): `Err(Full)` after writing max_out is exactly one FAIL F_LIMIT and the
 //! instance stays LIVE; a REFUSED answer's `records()` is empty.
 //!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
-//!
 //! The fixture's sync `render` (an export method) writes records until its out buffer is full and returns the
 //! `Full` it got, or writes records and then refuses. Through the registry the instance's FAILED F_LIMIT comes
 //! back as the port's error and the instance keeps serving (no FAULT, no quarantine). Over busbar-ffi's safe host

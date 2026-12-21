@@ -182,7 +182,7 @@ fn the_runtime_client_decompresses_nothing() {
     );
     let users: BTreeSet<&str> = pairs.iter().map(|(krate, _)| krate.as_str()).collect();
     for request_path in [
-        "busbar-core",
+        "busbar",
         "busbar-config",
         "busbar-host",
         "busbar-engine",

@@ -27,7 +27,7 @@ client metadata document, an A2A push URL), that caller-named destination; the d
 judges every one (`crates/busbar-host/src/egress.rs`). Governance state lives in the store you
 configure: a `store:` block selects an available Store plugin. Linked plugins depend on the
 assembled distribution; core does not guarantee that a memory Store is compiled in
-(`crates/busbar-core/src/boot.rs`). A Store's declared durability
+(`crates/busbar/src/boot.rs`). A Store's declared durability
 determines restart survival. An ephemeral Store loses keys, usage, configuration mutations and
 audit history with the process; a successful write does not make it crash-durable
 (`crates/busbar-engine/src/audit/chain.rs`).
@@ -125,7 +125,7 @@ traffic there. **Mitigation, two layers:**
 A plaintext destination without the instance's `insecure_transport` is refused as BUSBAR-3160, a cloud-metadata
 host as BUSBAR-3132, and a private-reach endpoint the operator did not write as BUSBAR-3164; each refuses the
 configuration naming the instance (`crates/plugin-loader/src/instance.rs`, `judge_endpoints`;
-`crates/busbar-core/src/boot.rs`). A private or loopback address that only the dial can
+`crates/busbar/src/boot.rs`). A private or loopback address that only the dial can
 see (an open-web destination, or a name that resolves to one) is not judged then: each delivery is refused at
 the dial as BUSBAR-5051, and the exporter stays enabled with its breaker open. Plugin fetch refuses plain `http`
 on every host (`crates/busbar-host/src/image/fetch.rs`: there is no plaintext download).
@@ -299,7 +299,7 @@ code-execution foothold. **Mitigation:**
   admit or load anything in the plugins directory (read-only listings, `busbar --list-plugins` and
   the admin plugin listing, can still inventory it), and a config that references a plugin that is
   not available refuses boot
-  (`crates/busbar-config/src/load.rs`, `crates/busbar-core/src/boot.rs`).
+  (`crates/busbar-config/src/load.rs`, `crates/busbar/src/boot.rs`).
 - **Authenticated provenance.** Busbar releases verify through the embedded root, a root-signed
   keys document and delegated release signatures. Configured publisher keys authenticate only
   the exact plugin names the operator permits. Multiple keys allow overlap, and explicit revoked

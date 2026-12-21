@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! An ADDED plane item reaches only the images whose revision knows it (INTERFACE-MOVE row 24 C;
-//! ABI-CHANGE-FLOW 2 C: "an unknown tag stays a grammar fault"; 2A-sec and 2A-move REVIEW 01:06 on
-//! MCP-ORIGIN-TARGET, c1). The answer of an image whose stamp states a revision below an ADDED tag's `since`
-//! (its `Admitted::additions`, carried on the declaration it is judged under) cannot state that tag: one that
-//! does is FAULT UnknownTag, exactly as a tag the kind never declared, for every ADDED plane tag, generically.
-//! An image at the item's revision states it as the item allows.
+//! Tests that revision-gated `ADDED` plane tags are refused as `UnknownTag` for older plugin revisions.
 
 use crate::adapters::plane::{decode_answer, Call};
 use busbar_plugin_sdk::fail::FaultReason;
@@ -16,8 +11,6 @@ use busbar_plugin_sdk::types::KindCode;
 use busbar_plugin_sdk::versions::{added_of, additions_of, revision_of, Additions};
 use busbar_ports::codec::fallback_usage::Declaration;
 
-/// The number of items a `call` answer decodes to, judged as the answer of an image whose ADDED items are
-/// `additions`, or the fault that refused it.
 fn decoded(
     call: Call,
     additions: Additions,
@@ -39,7 +32,6 @@ fn decoded(
     Ok(items)
 }
 
-/// A further exchange's POST to an origin-relative path, the origin-relative flag right after it.
 fn flagged_post(reply: &mut Reply) {
     reply
         .put_pod(
@@ -96,7 +88,6 @@ fn every_added_plane_tag_is_unknown_to_an_image_below_its_revision() {
     for item in added {
         let older = additions_of(KindCode::Plane, item.since - 1);
         assert!(!older.knows(item.tag));
-        // Wherever the tag stands, and whatever it carries, an image that cannot know it is refused by tag.
         for call in [Call::Request, Call::Upstream, Call::Piece(p::FROM_UPSTREAM)] {
             assert_eq!(
                 decoded(call, older, |r| r.put(item.tag, &[]).unwrap()),

@@ -31,37 +31,24 @@ use busbar_plugin_sdk::types::{Bytes, Pair, Str};
 use busbar_plugin_sdk::wire::Wire;
 use tokio::net::UdpSocket;
 
-use crate::audit::{End, Ledger, OwnedHold, Unit};
+use crate::audit::{End, Ledger, OwnedHold, Unit, UsageClasses};
 use crate::grants::Grants;
 use crate::snapshot::{Member, Route, Snapshot, Walk};
 
-/// Per-call transport output buffer size (matches `busbar_host::image::OUT_MAX`).
 const OUT_MAX: usize = 256 * 1024;
-/// Maximum live paths per datagram session (SDK `PATH_TARGET` cap).
 const MAX_PATHS: usize = 64;
-/// Maximum early DTLS datagrams buffered before the transport asks `SECURE`.
 const MAX_EARLY_DTLS: usize = 8;
-/// Secured sends held until the DTLS handshake connects, at most (count, bytes); past it one is dropped and counted.
 const MAX_PENDING_APP: (usize, usize) = (64, 64 * 1024);
-/// Deadline for a held call that has answered `201` without stating `FORWARD` or `FINISH` (SDK §12.13).
 const UNFORWARDED_DEADLINE: Duration = Duration::from_secs(15);
-/// Upper bound on one held media session's lifetime (300 s, `docs/configuration.md`).
 pub(crate) const MAX_SESSION_LIFE: Duration = Duration::from_secs(300);
-/// Process-wide maximum concurrent datagram associations (`docs/configuration.md`).
 pub(crate) const MAX_DATAGRAM_ASSOCIATIONS_GLOBAL: usize = 1024;
-/// Per-door maximum concurrent datagram associations (`docs/configuration.md`).
 pub(crate) const MAX_DATAGRAM_ASSOCIATIONS_PER_DOOR: usize = 64;
-/// Bound-path silence timeout ending a datagram session (30 s, transport ABI contract).
 pub(crate) const BOUND_SILENCE_TIMEOUT: Duration = Duration::from_secs(30);
-/// Anti-amplification multiplier on unverified paths (at most 3x received bytes).
+// Anti-amplification and rate bounds on unverified paths.
 const UNPROVEN_AMPLIFICATION_FACTOR: u64 = 3;
-/// Initial plain-send allowance for an admitted `PATH_TARGET` before the far address answers.
 const UNPROVEN_TARGET_GRANT: u64 = 1_200;
-/// Maximum plain datagram size to an unverified path.
 const UNPROVEN_MAX_DATAGRAM: usize = 600;
-/// Maximum plain datagrams per rolling second to one unverified path.
 const UNPROVEN_PER_SECOND: usize = 20;
-/// Periodic budget-cut checkpoint interval on a held call.
 const BUDGET_TICK: Duration = Duration::from_millis(200);
 
 static GLOBAL_DATAGRAM_SEMAPHORE: LazyLock<Arc<tokio::sync::Semaphore>> = LazyLock::new(|| {
@@ -1276,7 +1263,7 @@ pub(crate) struct HeldCall {
 }
 
 impl_one! {
-    fn reprice_held((serving, ledger, hold): (&HeldServing, &Arc<Ledger>, &mut Option<OwnedHold>), group: Option<&str>, unit: &Unit, (set, idx, member): (Option<&str>, usize, &str)) -> bool { if let Some(acc) = unit.named.as_deref() { if set.is_some_and(|s| s != acc) || !serving.snapshot.sets.iter().any(|s| s.name == acc && s.members.contains(&idx)) { return true; } } else if set.is_some() { return true; }; let scope = (group, Some(unit.instance.as_str()), unit.named.as_deref()); let c = [member]; if let Some(h) = hold.as_mut() { h.reprice_for_candidates(scope, &c, Some(unit.arrived_ms), unit.money).is_err() } else if group.is_some() { ledger.admit_with_candidates(scope, Some(c.as_slice()), Some(unit.arrived_ms), unit.money, 1).map(|h| *hold = Some(h.into_owned(Arc::clone(ledger)))).is_err() } else { false } }
+    fn reprice_held((serving, ledger, hold): (&HeldServing, &Arc<Ledger>, &mut Option<OwnedHold>), group: Option<&str>, unit: &Unit, (set, idx, member): (Option<&str>, usize, &str)) -> bool { if let Some(acc) = unit.named.as_deref() { if set.is_some_and(|s| s != acc) || !serving.snapshot.sets.iter().any(|s| s.name == acc && s.members.contains(&idx)) { return true; } } else if set.is_some() { return true; }; let scope = (group, Some(unit.instance.as_ref()), unit.named.as_deref()); let c = [member]; if let Some(h) = hold.as_mut() { h.reprice_for_candidates(scope, &c, Some(unit.arrived_ms), unit.money).is_err() } else if group.is_some() { ledger.admit_with_candidates(scope, Some(c.as_slice()), Some(unit.arrived_ms), unit.money, 1).map(|h| *hold = Some(h.into_owned(Arc::clone(ledger)))).is_err() } else { false } }
     fn end_held_budget(plane: &Plane, turn: &mut HeldTurn, (session, unit, ledger): (&mut PlaneSession, &mut Unit, &Ledger), reason: u32) { if !plane.describe().flatten().any(|r| r.tag == p::tag::D_ENDING) { return; } let mut raw = [0u8; 16]; raw[..4].copy_from_slice(&reason.to_le_bytes()); let mut buf = Plane::buffer(); if let Ok(ans) = Plane::piece(session, &mut buf, p::FROM_CORE, p::P_ENDING, &raw) { if let Err(why) = turn.absorb(plane, PlaneCall::Piece(p::FROM_CORE), &ans, unit) { eprintln!(" WARN busbar: held media ending absorb error: {why}"); ledger.record_plane_audit_overflow(1); } } }
     fn finalize_held_end(unit: &mut Unit, hold: &mut Option<OwnedHold>, (close_reason, dispatched): (&str, bool)) { if unit.end == End::Completed && close_reason == "error" { unit.end = End::Failed; } else if matches!(close_reason, "budget" | "denied") { unit.end = End::Refused(if close_reason == "budget" { "budget" } else { "denied" }); if !dispatched && unit.classes.is_empty() && unit.session_fees == 0 && unit.request_fees.unwrap_or(0) == 0 { if let Some(h) = hold.as_mut() { h.refund(); } } else { unit.attempts = unit.attempts.max(1); } } }
 }
@@ -1321,7 +1308,7 @@ struct HeldTurn {
     ledger: Option<Arc<Ledger>>,
     plane_unused: usize,
     plane_slots: usize,
-    pending_runs: Vec<(String, Vec<(String, u64)>)>,
+    pending_runs: Vec<(String, UsageClasses)>,
 }
 
 impl Drop for HeldTurn {
@@ -1361,7 +1348,7 @@ impl HeldTurn {
 
     crate::impl_one! {
         fn clear_effects(&mut self) { self.writes.clear(); self.signals.clear(); self.pending_runs.clear(); }
-        fn absorb(&mut self, plane: &Plane, call: PlaneCall, ans: &Answer<'_>, unit: &mut Unit) -> Result<(), String> { let (mut audit_cap, mut staged_usage, mut staged_run) = (false, Vec::new(), None); let walked = crate::exchange::walk(plane, call, ans, &mut |item| match item { PlaneOut::RunUsage(ru) => staged_run = Some(ru.run.to_owned()), PlaneOut::Ledger { thing, total_micros } => crate::exchange::stage_usage(&mut staged_usage, thing, total_micros), _ if audit_cap => {} PlaneOut::Forward { .. } => { self.forward = true; self.open_up = false; } PlaneOut::Want(p::W_MEMBER, FactRef::Text(m)) | PlaneOut::Fact(p::W_MEMBER, FactRef::Text(m)) => self.member = Some(m.to_owned()), PlaneOut::WakeAt(at) => self.wake_at = Some(at), PlaneOut::Finish => self.finish = true, PlaneOut::Rendezvous { exchange, flags, description } if flags & p::RV_REMOTE != 0 => self.rv_remotes.push((exchange, description.to_owned())), PlaneOut::ExMsg { exchange, stream, flags, bytes } => self.ex_msgs.push((exchange, stream, flags, bytes.to_vec())), PlaneOut::UpCarrier { carrier, outbound } => self.push_up(0, carrier, outbound), PlaneOut::UpNew { exchange, carrier, outbound } => self.push_up(exchange, carrier, outbound), PlaneOut::UpMethod(m) => self.on_up(|u| u.method = Some(m.to_owned())), PlaneOut::UpPath(path) => self.on_up(|u| u.path = Some(path.to_owned())), PlaneOut::UpOriginPath => self.on_up(|u| u.origin = true), PlaneOut::Header(name, val) => self.on_up(|u| u.headers.push((name.to_owned(), val.to_vec()))), PlaneOut::UpBody(b) => self.on_up(|u| u.body.extend_from_slice(b)), PlaneOut::UpEnd => self.open_up = false, PlaneOut::Lookup { flags, limit, key } => self.lookups.push((flags, limit, key.to_vec())), PlaneOut::Entitle { check, grant } => self.entitles.push((check, grant.to_owned())), PlaneOut::Store { flags, ttl_s, key, value } => self.writes.push(HeldWrite::Store(flags, key.to_vec(), value.to_vec(), ttl_s)), PlaneOut::Delete { flags, key } => self.writes.push(HeldWrite::Delete(flags, key.to_vec())), PlaneOut::Commit { check, ops } => self.writes.push(HeldWrite::Commit(check, ops.rest().to_vec())), PlaneOut::Signal { flags, key } => self.signals.push((flags, key.to_vec())), PlaneOut::Audit { verdict, action, resource } => { if self.plane_unused > 0 { self.plane_unused -= 1; self.plane_slots += 1; } else if let Some(ref l) = self.ledger { match l.try_reserve_plane_row() { Ok(true) => self.plane_slots += 1, Ok(false) => {} Err(()) => { audit_cap = true; return; } } } unit.plane_audits.push((verdict, action.to_owned(), resource.to_owned())); } _ => {} }); if let Err(why) = walked { self.clear_effects(); return Err(why); } else if let Some(run_ref) = staged_run { let mut rc = Vec::new(); for (c, m) in staged_usage { if matches!(c.as_str(), "per_request" | "per_session") { unit.ledger(&c, m); } else if m > 0 { rc.push((c, m)); } } if audit_cap { self.clear_effects(); return Err("plane audit evidence queue is at capacity; durability unavailable".to_owned()); } else if self.ledger.as_ref().is_some_and(|l| l.money_unavailable()) { self.clear_effects(); return Err("money billing durability unavailable".to_owned()); } self.pending_runs.push((run_ref, rc)); } else { for (c, m) in staged_usage { if !audit_cap || matches!(c.as_str(), "per_request" | "per_session") { unit.ledger(&c, m); } } if audit_cap { self.clear_effects(); return Err("plane audit evidence queue is at capacity; durability unavailable".to_owned()); } } Ok(()) }
+        fn absorb(&mut self, plane: &Plane, call: PlaneCall, ans: &Answer<'_>, unit: &mut Unit) -> Result<(), String> { let (mut audit_cap, mut staged_usage, mut staged_run) = (false, Vec::new(), None); let walked = crate::exchange::walk(plane, call, ans, &mut |item| match item { PlaneOut::RunUsage(ru) => staged_run = Some(ru.run.to_owned()), PlaneOut::Ledger { thing, total_micros } => crate::exchange::stage_usage(&mut staged_usage, thing, total_micros), _ if audit_cap => {} PlaneOut::Forward { .. } => { self.forward = true; self.open_up = false; } PlaneOut::Want(p::W_MEMBER, FactRef::Text(m)) | PlaneOut::Fact(p::W_MEMBER, FactRef::Text(m)) => self.member = Some(m.to_owned()), PlaneOut::WakeAt(at) => self.wake_at = Some(at), PlaneOut::Finish => self.finish = true, PlaneOut::Rendezvous { exchange, flags, description } if flags & p::RV_REMOTE != 0 => self.rv_remotes.push((exchange, description.to_owned())), PlaneOut::ExMsg { exchange, stream, flags, bytes } => self.ex_msgs.push((exchange, stream, flags, bytes.to_vec())), PlaneOut::UpCarrier { carrier, outbound } => self.push_up(0, carrier, outbound), PlaneOut::UpNew { exchange, carrier, outbound } => self.push_up(exchange, carrier, outbound), PlaneOut::UpMethod(m) => self.on_up(|u| u.method = Some(m.to_owned())), PlaneOut::UpPath(path) => self.on_up(|u| u.path = Some(path.to_owned())), PlaneOut::UpOriginPath => self.on_up(|u| u.origin = true), PlaneOut::Header(name, val) => self.on_up(|u| u.headers.push((name.to_owned(), val.to_vec()))), PlaneOut::UpBody(b) => self.on_up(|u| u.body.extend_from_slice(b)), PlaneOut::UpEnd => self.open_up = false, PlaneOut::Lookup { flags, limit, key } => self.lookups.push((flags, limit, key.to_vec())), PlaneOut::Entitle { check, grant } => self.entitles.push((check, grant.to_owned())), PlaneOut::Store { flags, ttl_s, key, value } => self.writes.push(HeldWrite::Store(flags, key.to_vec(), value.to_vec(), ttl_s)), PlaneOut::Delete { flags, key } => self.writes.push(HeldWrite::Delete(flags, key.to_vec())), PlaneOut::Commit { check, ops } => self.writes.push(HeldWrite::Commit(check, ops.rest().to_vec())), PlaneOut::Signal { flags, key } => self.signals.push((flags, key.to_vec())), PlaneOut::Audit { verdict, action, resource } => { if self.plane_unused > 0 { self.plane_unused -= 1; self.plane_slots += 1; } else if let Some(ref l) = self.ledger { match l.try_reserve_plane_row() { Ok(true) => self.plane_slots += 1, Ok(false) => {} Err(()) => { audit_cap = true; return; } } } unit.plane_audits.push((verdict, action.to_owned(), resource.to_owned())); } _ => {} }); if let Err(why) = walked { self.clear_effects(); return Err(why); } else if let Some(run_ref) = staged_run { let mut rc = Vec::new(); for (c, m) in staged_usage { if matches!(c.as_ref(), "per_request" | "per_session") { unit.ledger_cow(c, m); } else if m > 0 { rc.push((c, m)); } } if audit_cap { self.clear_effects(); return Err("plane audit evidence queue is at capacity; durability unavailable".to_owned()); } else if self.ledger.as_ref().is_some_and(|l| l.money_unavailable()) { self.clear_effects(); return Err("money billing durability unavailable".to_owned()); } self.pending_runs.push((run_ref, rc)); } else { for (c, m) in staged_usage { if !audit_cap || matches!(c.as_ref(), "per_request" | "per_session") { unit.ledger_cow(c, m); } } if audit_cap { self.clear_effects(); return Err("plane audit evidence queue is at capacity; durability unavailable".to_owned()); } } Ok(()) }
         fn admit_runs(&mut self, serving: &HeldServing, subject: Option<&str>, unit: &Unit) -> Result<(), String> { let Some(ref l) = self.ledger else { self.pending_runs.clear(); return Ok(()); }; while let Some((run_ref, rc)) = self.pending_runs.first().cloned() { if l.try_admit_and_meter_run(|| crate::exchange::apply_run_usage_classes(&serving.works, subject, &run_ref, rc, unit)).is_err() { self.clear_effects(); return Err("money billing durability unavailable".to_owned()); } self.pending_runs.remove(0); } Ok(()) }
     }
 }
@@ -1399,7 +1386,6 @@ async fn drive_held_call(mut call: HeldCall) {
     (turn.plane_unused, turn.plane_slots) =
         call.hold.as_mut().map_or((0, 0), |h| h.take_plane_slots());
     'call: loop {
-        // 1. Check budget cut before continuing.
         if call.ledger.budget_dried(call.group.as_deref(), &call.unit) {
             close_reason = "budget";
             call.caller_leg.close(t::CR_REVOKED).await;
@@ -1411,7 +1397,6 @@ async fn drive_held_call(mut call: HeldCall) {
             break;
         }
 
-        // 2. Drain any pending turn outputs (RV_REMOTE, EX_MSG, HTTP/DATAGRAM UP_NEW, stores/lookups/entitles).
         let mut drain_state = DrainState {
             caller_leg: &mut call.caller_leg,
             provider_leg: &mut provider_leg,
@@ -1446,7 +1431,6 @@ async fn drive_held_call(mut call: HeldCall) {
             break;
         }
 
-        // 3. Deferred FORWARD -> Plane::upstream.
         if forward_pending && !forwarded {
             forward_pending = false;
             forwarded = true;
@@ -1500,8 +1484,8 @@ async fn drive_held_call(mut call: HeldCall) {
                     break;
                 }
                 active_member = Some(idx);
-                call.unit.member = Some(m.name.clone());
-                call.unit.provider = Some(m.provider.clone());
+                call.unit.member = Some(Arc::from(m.name.as_str()));
+                call.unit.provider = Some(Arc::from(m.provider.as_str()));
                 let target = crate::exchange::target_of(m);
                 let mut buf = Plane::buffer();
                 match Plane::upstream(&mut call.session, &mut buf, &target) {
@@ -1527,7 +1511,6 @@ async fn drive_held_call(mut call: HeldCall) {
             }
         }
 
-        // 4. Open dialled provider datagram leg once caller leg's opening has settled (or explicit head given).
         if let Some((dial_ex, explicit_head, member_idx)) = pending_dial.as_ref() {
             let head_opt = explicit_head
                 .clone()
@@ -1576,7 +1559,6 @@ async fn drive_held_call(mut call: HeldCall) {
             }
         }
 
-        // 5. Wait for next UDP packet or timer.
         let now = Instant::now();
         if now >= life_end {
             close_reason = "deadline";
@@ -1638,7 +1620,6 @@ async fn drive_held_call(mut call: HeldCall) {
             }
         }
 
-        // Plane timer wake.
         if let Some(wake) = wake_at {
             if vt::mono() >= wake {
                 wake_at = None;
@@ -1657,7 +1638,6 @@ async fn drive_held_call(mut call: HeldCall) {
             }
         }
 
-        // Deliver leg events to plane session.
         for ev in leg_events {
             if matches!(ev, LegEvent::Closed) {
                 close_reason = "client_gone";
@@ -1740,7 +1720,7 @@ async fn drive_held_call(mut call: HeldCall) {
     if let Some(allowed) = &call.route.charges {
         call.unit
             .classes
-            .retain(|(class, _)| allowed.iter().any(|name| name == class));
+            .retain(|(class, _)| allowed.iter().any(|name| name.as_str() == class.as_ref()));
     }
     call.unit.total_us = u64::try_from(call.since.elapsed().as_micros()).unwrap_or(u64::MAX);
     let end_state = (close_reason, active_member.is_some());
@@ -1794,7 +1774,6 @@ async fn drain_turn(
             *st.finish = true;
         }
 
-        // Apply stores / deletes / commits in exact answer order.
         let (mut store_failed, mut committed) = (Vec::new(), Vec::new());
         for w in turn.writes.drain(..) {
             match w {
@@ -1822,7 +1801,6 @@ async fn drain_turn(
             serving.signals.signal(flags, &key, subject);
         }
 
-        // RV_REMOTE -> provider leg.
         let mut leg_events = Vec::new();
         for (ex, desc) in turn.rv_remotes.drain(..) {
             if let Some(p_leg) = st.provider_leg.as_mut() {
@@ -1832,7 +1810,6 @@ async fn drain_turn(
             }
         }
 
-        // EX_MSG -> caller or provider leg.
         for (ex, stream, flags, bytes) in turn.ex_msgs.drain(..) {
             if ex == st.caller_leg.exchange {
                 st.caller_leg
@@ -1847,7 +1824,6 @@ async fn drain_turn(
             }
         }
 
-        // UP_CARRIER / UP_NEW exchanges.
         let ups: Vec<HeldUp> = std::mem::take(&mut turn.ups);
         for up in ups {
             if up.carrier == p::CARRIER_DATAGRAM {
@@ -1872,7 +1848,6 @@ async fn drain_turn(
             }
         }
 
-        // Answer any FROM_CORE pieces (P_STORE_FAILED, P_LOOKUP, P_COMMITTED, P_ENTITLE).
         let mut pieces: Vec<(u32, Vec<u8>)> = store_failed
             .into_iter()
             .map(|k| (p::P_STORE_FAILED, k))
@@ -1991,9 +1966,7 @@ async fn dial_http_up(
         head.put_pair(g::PAIR, name, val)
             .map_err(|_| put_err.to_owned())?;
     }
-    // Honor OUTBOUND_NONE: when the plane carries its own credential (e.g. sealed provider secret),
-    // never add or overwrite with the deployment's own key.
-    // Enforce BUSBAR-3146: never send a credential in cleartext over http://, ws://, or non-TLS without acceptance.
+    // Honor OUTBOUND_NONE and refuse sending credentials in cleartext over http://, ws://, or non-TLS without acceptance.
     let attaches_cred = up.outbound != p::OUTBOUND_NONE && !has_auth && member.credential.is_some();
     if let Some((status, text)) = member.plaintext_refusal(attaches_cred || has_auth) {
         return emit_up_err(plane, session, up.id, status, text, turn, unit);
@@ -2388,9 +2361,7 @@ mod dtls_migration_tests {
     use super::{bind_path, dtls_owner, dtls_self_signed, DtlsState, PathState};
     use std::net::SocketAddr;
 
-    /// RFC 8842 §6 (the datagram transport's !141 `chromium/close` run, `pairChanges: 2`): a DTLS record arriving on a
-    /// second verified path is driven through the bound path's association instead of being held as early DTLS,
-    /// and `Action::PathBind` to that path carries the association with it.
+    /// RFC 8842 §6: a DTLS record on a second verified path joins the bound association and rebind carries it.
     #[test]
     fn dtls_on_a_second_verified_path_joins_the_bound_association_and_a_rebind_carries_it() {
         let cert = dtls_self_signed().expect("a DTLS certificate");

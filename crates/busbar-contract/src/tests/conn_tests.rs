@@ -131,7 +131,6 @@ fn the_owner_reaches_its_connection() {
     assert_eq!((need, *state), (NEED, "a's"));
 }
 
-/// RED ARM — a CROSS-INSTANCE id is refused, on every operation, with its own refusal text; the
 #[test]
 fn another_instances_connection_is_refused() {
     let s = slab();
@@ -145,7 +144,6 @@ fn another_instances_connection_is_refused() {
     assert!(s.get(A, conn).is_ok(), "the owner's connection stands");
 }
 
-/// RED ARM — a CLOSED id is refused, and a later connection that reuses its slot is not reached
 #[test]
 fn a_closed_connection_is_refused_and_its_slot_reuse_is_not_reached() {
     let s = slab();
@@ -161,7 +159,6 @@ fn a_closed_connection_is_refused_and_its_slot_reuse_is_not_reached() {
     assert_eq!(ConnError::Closed.to_string(), "the connection is closed");
 }
 
-/// RED ARM — a need the caller never DECLARED opens nothing, even when another instance declared
 #[test]
 fn an_undeclared_need_opens_nothing() {
     let s: ConnSlab<()> = ConnSlab::default();

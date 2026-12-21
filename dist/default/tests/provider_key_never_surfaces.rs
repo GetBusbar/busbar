@@ -6,7 +6,7 @@
 
 use crate::common;
 
-use busbar_contract::json::{self, JsonValueTrait};
+use busbar_contract::json;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;

@@ -78,7 +78,7 @@ fn main() {
         out_dir.join("linked.rs"),
         format!(
             "static LINKED: &[::busbar_host::Linked] = &[];\n\
-             const BUILD: ::busbar_core::Build = ::busbar_core::Build {{\n\
+             const BUILD: ::busbar::Build = ::busbar::Build {{\n\
                  info: concat!(\n\
                      \"profile=\", env!(\"BUSBAR_BUILD_PROFILE\"),\n\
                      \" opt-level=\", env!(\"BUSBAR_BUILD_OPT_LEVEL\"),\n\

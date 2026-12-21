@@ -3,9 +3,7 @@
 
 use super::{Attest, KeysDoc, ReleaseKey, Role, Signed, Target, TargetsDoc};
 use crate::verification::Verifier;
-use busbar_plugin_sdk::json::{
-    self as json, JsonContainerTrait, JsonValueMutTrait, JsonValueTrait, Map, Value,
-};
+use busbar_plugin_sdk::json::{self as json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 const SPEC_VERSION: &str = "0.1-provisional";
@@ -37,7 +35,7 @@ fn write_canonical(v: &Value, out: &mut Vec<u8>) -> Result<(), String> {
         }
         out.push(b']');
     } else if let Some(map) = v.as_object() {
-        let sorted: BTreeMap<&str, &Value> = map.iter().collect();
+        let sorted: BTreeMap<&str, &Value> = map.iter().map(|(k, v)| (k.as_str(), v)).collect();
         out.push(b'{');
         for (i, (k, v)) in sorted.into_iter().enumerate() {
             if i > 0 {
@@ -109,9 +107,9 @@ fn in_canonical_subset(v: &Value, enclosing_containers: usize) -> Result<(), Str
 /// when that lexeme is a `u64` (as exact numbers always read here: `1.0`, `1e2` and `-0` are
 /// not); a number built in code is read as its value.
 fn whole(v: &Value) -> Option<u64> {
-    match v.as_raw_number() {
-        Some(raw) => raw.as_str().parse().ok(),
-        None => v.as_u64(),
+    match v.as_number() {
+        Some(num) => num.as_str().parse().ok(),
+        None => None,
     }
 }
 
@@ -147,7 +145,7 @@ pub fn read_key_object(
     let keytype = str_field(obj, "keytype")?;
     let scheme = str_field(obj, "scheme")?;
     let keyval = obj
-        .get(&"keyval")
+        .get("keyval")
         .and_then(Value::as_object)
         .ok_or("a key has no keyval object")?;
     only_fields(keyval, &["public"], "keyval")?;
@@ -206,12 +204,12 @@ fn read_envelope(bytes: &[u8], what: &str) -> Result<(Value, Vec<u8>, KeyedSigs)
         ));
     }
     let signed = obj
-        .remove(&"signed")
+        .remove("signed")
         .ok_or_else(|| format!("the {what} has no `signed`"))?;
     let signed_bytes = canonical(&signed).map_err(|e| format!("the {what}: {e}"))?;
     let mut sigs = Vec::new();
     for s in obj
-        .get(&"signatures")
+        .get("signatures")
         .and_then(Value::as_array)
         .ok_or_else(|| format!("the {what} has no `signatures` list"))?
     {
@@ -235,25 +233,29 @@ pub fn write_envelope(signed: &Value, sigs: &[(String, Vec<u8>)]) -> Result<Vec<
         .map(|(id, s)| json::json!({"keyid": id, "sig": hex::encode(s)}))
         .collect();
     let mut envelope = Map::new();
-    envelope.insert("signed", signed.clone());
-    envelope.insert("signatures", signatures);
-    canonical(&envelope.into_value())
+    envelope.insert("signed".to_owned(), signed.clone());
+    envelope.insert("signatures".to_owned(), Value::Array(signatures));
+    canonical(&Value::Object(envelope))
 }
 
 fn str_field<'v>(obj: &'v Map, k: &str) -> Result<&'v str, String> {
-    obj.get(&k)
+    obj.get(k)
         .and_then(Value::as_str)
         .ok_or_else(|| format!("`{k}` is missing or not a string"))
 }
 
 fn u64_field(obj: &Map, k: &str) -> Result<u64, String> {
-    obj.get(&k)
+    obj.get(k)
         .and_then(whole)
         .ok_or_else(|| format!("`{k}` is missing or not a non-negative integer"))
 }
 
 fn only_fields(obj: &Map, known: &[&str], what: &str) -> Result<(), String> {
-    match obj.iter().map(|(k, _)| k).find(|k| !known.contains(k)) {
+    match obj
+        .iter()
+        .map(|(k, _)| k.as_str())
+        .find(|k| !known.contains(k))
+    {
         Some(k) => Err(format!(
             "the {what} has an unknown field '{}'",
             crate::refusal::diagnostic_label(k)
@@ -306,7 +308,7 @@ pub(crate) fn read_keys_guarded(
     let (version, expires) = header(obj, KEYS_TYPE)?;
     let mut keys = BTreeMap::new();
     for (id, k) in obj
-        .get(&"keys")
+        .get("keys")
         .and_then(Value::as_object)
         .ok_or("`keys` is not an object")?
     {
@@ -319,7 +321,7 @@ pub(crate) fn read_keys_guarded(
     }
     let mut roles = BTreeMap::new();
     for (name, r) in obj
-        .get(&"roles")
+        .get("roles")
         .and_then(Value::as_object)
         .ok_or("`roles` is not an object")?
     {
@@ -328,7 +330,7 @@ pub(crate) fn read_keys_guarded(
             .ok_or_else(|| format!("role {name} is not an object"))?;
         only_fields(r, &["keyids", "threshold"], "role")?;
         let keyids: Vec<String> = r
-            .get(&"keyids")
+            .get("keyids")
             .and_then(Value::as_array)
             .ok_or_else(|| format!("role {name} has no keyids list"))?
             .iter()
@@ -339,10 +341,10 @@ pub(crate) fn read_keys_guarded(
         roles.insert(name.to_string(), Role { keyids, threshold });
     }
     let (mut revoked_keyids, mut revoked_digests) = (BTreeSet::new(), BTreeMap::new());
-    if let Some(rev) = obj.get(&"revocations") {
+    if let Some(rev) = obj.get("revocations") {
         let rev = rev.as_object().ok_or("`revocations` is not an object")?;
         only_fields(rev, &["keyids", "digests"], "revocations")?;
-        if let Some(ids) = rev.get(&"keyids") {
+        if let Some(ids) = rev.get("keyids") {
             for id in ids.as_array().ok_or("revocations.keyids is not a list")? {
                 revoked_keyids.insert(
                     id.as_str()
@@ -351,7 +353,7 @@ pub(crate) fn read_keys_guarded(
                 );
             }
         }
-        if let Some(digests) = rev.get(&"digests") {
+        if let Some(digests) = rev.get("digests") {
             for (d, why) in digests
                 .as_object()
                 .ok_or("revocations.digests is not an object")?
@@ -395,10 +397,11 @@ pub fn read_targets(bytes: &[u8]) -> Result<Signed<TargetsDoc>, String> {
     let mut targets = Vec::new();
     // In path order, as the document's own order is not signed (the canonical form sorts it).
     let by_path: BTreeMap<&str, &Value> = obj
-        .get(&"targets")
+        .get("targets")
         .and_then(Value::as_object)
         .ok_or("`targets` is not an object")?
         .iter()
+        .map(|(k, v)| (k.as_str(), v))
         .collect();
     for (path, t) in by_path {
         let t = t
@@ -406,7 +409,7 @@ pub fn read_targets(bytes: &[u8]) -> Result<Signed<TargetsDoc>, String> {
             .ok_or_else(|| format!("target {path} is not an object"))?;
         only_fields(t, &["length", "hashes", "custom"], "target")?;
         let custom = t
-            .get(&"custom")
+            .get("custom")
             .and_then(Value::as_object)
             .ok_or_else(|| format!("target {path} has no custom"))?;
         only_fields(
@@ -425,7 +428,7 @@ pub fn read_targets(bytes: &[u8]) -> Result<Signed<TargetsDoc>, String> {
             ));
         }
         let hashes = t
-            .get(&"hashes")
+            .get("hashes")
             .and_then(Value::as_object)
             .ok_or_else(|| format!("target {path} has no hashes object"))?;
         only_fields(hashes, &["sha256"], "target hashes")?;
@@ -446,7 +449,7 @@ pub fn read_targets(bytes: &[u8]) -> Result<Signed<TargetsDoc>, String> {
             sha256: sha256.to_string(),
             length: u64_field(t, "length")?,
             attest: custom
-                .get(&"attest")
+                .get("attest")
                 .map(read_attest)
                 .transpose()
                 .map_err(|e| format!("target {path}: {e}"))?,
@@ -467,12 +470,12 @@ pub fn read_targets(bytes: &[u8]) -> Result<Signed<TargetsDoc>, String> {
 pub fn keys_signed(doc: &KeysDoc) -> Value {
     let mut keys = Map::new();
     for (id, k) in &doc.keys {
-        keys.insert(id, key_object(k));
+        keys.insert(id.clone(), key_object(k));
     }
     let mut roles = Map::new();
     for (n, r) in &doc.roles {
         roles.insert(
-            n,
+            n.clone(),
             json::json!({"keyids": r.keyids, "threshold": r.threshold}),
         );
     }
@@ -491,7 +494,7 @@ pub fn targets_signed(doc: &TargetsDoc) -> Value {
     let mut targets = Map::new();
     for t in &doc.targets {
         targets.insert(
-            &format!("{}/{}/{}", t.name, t.version, t.target),
+            format!("{}/{}/{}", t.name, t.version, t.target),
             json::json!({
                 "length": t.length,
                 "hashes": {"sha256": t.sha256},
@@ -524,7 +527,7 @@ pub fn parse_time(s: &str) -> Result<u64, String> {
 }
 
 pub fn format_time(t: u64) -> String {
-    busbar_artifact_metadata::civil::rfc3339_from_secs(t)
+    crate::metadata::civil::rfc3339_from_secs(t)
 }
 
 pub const SEAL_PREFIX: &str = "seal:";
@@ -533,9 +536,9 @@ pub fn write_seal(keys: &[u8], targets: &[u8]) -> Result<String, String> {
     let keys = json::parse_value(keys).map_err(|e| format!("keys document: {e}"))?;
     let targets = json::parse_value(targets).map_err(|e| format!("release manifest: {e}"))?;
     let mut seal = Map::new();
-    seal.insert("keys", keys);
-    seal.insert("targets", targets);
-    let body = canonical(&seal.into_value())?;
+    seal.insert("keys".to_owned(), keys);
+    seal.insert("targets".to_owned(), targets);
+    let body = canonical(&Value::Object(seal))?;
     Ok(format!(
         "{SEAL_PREFIX}{}",
         String::from_utf8(body).expect("canonical bytes are ASCII")
@@ -550,9 +553,7 @@ pub fn read_seal(signature: &str) -> Option<Result<SealBytes, String>> {
         let obj = v.as_object().ok_or("the seal is not an object")?;
         only_fields(obj, &["keys", "targets"], "seal")?;
         let doc = |k: &str| -> Result<Vec<u8>, String> {
-            let d = obj
-                .get(&k)
-                .ok_or_else(|| format!("the seal has no `{k}`"))?;
+            let d = obj.get(k).ok_or_else(|| format!("the seal has no `{k}`"))?;
             json::to_vec(d).map_err(|e| e.to_string())
         };
         Ok((doc("keys")?, doc("targets")?))
@@ -568,20 +569,20 @@ pub fn sealed_keys_version(signature: &str) -> Option<u64> {
 
 fn target_custom(t: &Target) -> Value {
     let mut custom = Map::new();
-    custom.insert("name", t.name.as_str());
-    custom.insert("version", t.version.as_str());
-    custom.insert("target", t.target.as_str());
+    custom.insert("name".to_owned(), Value::from(t.name.as_str()));
+    custom.insert("version".to_owned(), Value::from(t.version.as_str()));
+    custom.insert("target".to_owned(), Value::from(t.target.as_str()));
     if let Some(attest) = &t.attest {
-        custom.insert("attest", attest_value(attest));
+        custom.insert("attest".to_owned(), attest_value(attest));
     }
-    custom.into_value()
+    Value::Object(custom)
 }
 
 /// The `attest` object of a target's `custom`, as [`read_attest`] reads it.
 pub fn attest_value(attest: &Attest) -> Value {
     let mut gates = Map::new();
     for (gate, commit) in &attest.gates {
-        gates.insert(gate, commit.as_str());
+        gates.insert(gate.clone(), Value::from(commit.as_str()));
     }
     json::json!({"backend": attest.backend, "gates": gates})
 }
@@ -601,7 +602,7 @@ pub fn read_attest(v: &Value) -> Result<Attest, String> {
     }
     let mut gates = BTreeMap::new();
     for (gate, commit) in obj
-        .get(&"gates")
+        .get("gates")
         .and_then(Value::as_object)
         .ok_or("attest `gates` is not an object")?
     {
@@ -646,13 +647,11 @@ mod tests {
     fn nested(wrappers: usize, mut value: Value) -> Value {
         for index in 0..wrappers {
             value = if index % 2 == 0 {
-                let mut array = json::Array::new();
-                array.push(value);
-                array.into_value()
+                Value::Array(vec![value])
             } else {
                 let mut object = Map::new();
-                object.insert("value", value);
-                object.into_value()
+                object.insert("value".to_owned(), value);
+                Value::Object(object)
             };
         }
         value

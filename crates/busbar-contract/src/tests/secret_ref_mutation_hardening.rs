@@ -3,7 +3,6 @@
 
 //! Mutation-hardening additions for `busbar_contract::secret_ref` (the former `busbar-secret-ref`
 
-use crate::json::JsonContainerTrait as _;
 use crate::kinds::SecretRef;
 
 /// Source settings may contain credentials even when they look like descriptors.
@@ -24,7 +23,6 @@ fn secret_ref_settings_retain_authoring_data_without_debug_disclosure() {
     assert_eq!(wire["settings"].as_object().unwrap().len(), 1);
 }
 
-/// `SecretRef` has no `Display` impl at all — grep-proof via a `PartialEq`-shaped compile check is
 #[test]
 fn secret_ref_debug_output_never_contains_an_inline_literal_a_caller_tried_to_smuggle_in() {
     let distinctive_secret = "sk-DISTINCTIVE-7f3e9c-DO-NOT-ECHO";

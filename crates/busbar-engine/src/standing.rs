@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! A live answer goes on no longer than its key stands (rc1's revocation cut). An answer admitted on a key holds
-//! what it was admitted on (the key, its generation and group, and once approved the walk); every change to the key
-//! table wakes it to judge that anew, and the key's expiry is a deadline. When the key no longer stands (revoked,
-//! deleted, disabled, rotated, expired, regrouped, or narrowed off the walk) the answer ends at once, as revoked
-//! (CR_REVOKED), and the engine says so with the key and the reason.
+//! Live-request revocation cut: ends an admitted answer (`CR_REVOKED`) as soon as its key is revoked,
+//! rotated, expired, regrouped, or narrowed off the approved walk.
 
 use std::ops::Deref;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -14,14 +11,11 @@ use tokio::sync::watch;
 
 use crate::authn::{now_s, Admission, Held, Keys};
 
-/// What one live answer stands on (borrowed as [`Standing`] or `'static` as `OwnedStanding` with `dtls`).
 pub(crate) struct Stand<K> {
     keys: K,
     admitted: Admission,
-    /// The credential's own expiry (a key's token's, or a delegated token's).
     exp: Option<u64>,
     changes: watch::Receiver<u64>,
-    /// The plane's root term and the walk's name, once the walk is approved.
     pub(crate) walked: Option<(String, String)>,
 }
 
@@ -30,12 +24,11 @@ pub(crate) type Standing<'k> = Stand<&'k Keys>;
 pub(crate) type OwnedStanding = Stand<std::sync::Arc<Keys>>;
 
 impl<K: Deref<Target = Keys>> Stand<K> {
-    /// Why the answer no longer stands now, if it does not: judged before every dial and send.
+    /// Returns the revocation reason if the key no longer stands; checked before every dial and send.
     pub(crate) fn now_lost(&self) -> Option<&'static str> {
         self.judged(now_s())
     }
 
-    /// Why the answer no longer stands at `now`, if it does not.
     fn judged(&self, now: u64) -> Option<&'static str> {
         if self.exp.is_some_and(|exp| exp <= now) {
             return Some("expired");
@@ -47,15 +40,16 @@ impl<K: Deref<Target = Keys>> Stand<K> {
         self.keys.lost(&self.admitted, walked, now)
     }
 
-    /// Resolves, with the reason, once the key no longer stands; pending while it does.
-    pub(crate) async fn lost(&mut self) -> &'static str {
+    /// Resolves with the revocation reason once the key no longer stands.
+    pub(crate) async fn lost(&self) -> &'static str {
+        let mut changes = self.changes.clone();
         loop {
             if let Some(why) = self.judged(now_s()) {
                 return why;
             }
             let times = [self.exp, self.keys.deadline(&self.admitted.id)];
             let deadline = times.into_iter().flatten().min();
-            // A deadline past what the clock can name waits for ever (only a change ends the answer then).
+            // A deadline past SystemTime range waits indefinitely; only a table change can end the answer.
             let wait = deadline.and_then(|at| {
                 UNIX_EPOCH.checked_add(Duration::from_secs(at)).map(|at| {
                     at.duration_since(SystemTime::now())
@@ -63,9 +57,8 @@ impl<K: Deref<Target = Keys>> Stand<K> {
                 })
             });
             tokio::select! {
-                changed = self.changes.changed() => {
+                changed = changes.changed() => {
                     if changed.is_err() {
-                        // The table is gone: only the deadline is left to wait on.
                         until(wait).await;
                     }
                 }
@@ -76,8 +69,6 @@ impl<K: Deref<Target = Keys>> Stand<K> {
 }
 
 impl<'k> Standing<'k> {
-    /// What an answer admitted on the key `id` stands on: what its credential was verified at (`held`) and the
-    /// delegated token ids it came through; `None` for a key the table does not hold.
     pub(crate) fn admit(keys: &'k Keys, id: &str, held: &Held, ids: &[String]) -> Option<Self> {
         Some(Self {
             admitted: keys.admission(id, held, ids)?,
@@ -88,7 +79,6 @@ impl<'k> Standing<'k> {
         })
     }
 
-    /// Converts this borrowed standing handle into a `'static` [`OwnedStanding`] for detached/held tasks.
     #[cfg(feature = "dtls")]
     pub(crate) fn into_owned(self, keys: std::sync::Arc<Keys>) -> OwnedStanding {
         OwnedStanding {
@@ -100,7 +90,6 @@ impl<'k> Standing<'k> {
         }
     }
 
-    /// The engine's line for a cut: the key and the reason.
     pub(crate) fn say(&self, why: &str) {
         crate::pipeline::warn(&format!(
             "a native connection ended: a credential or grant its live request was admitted on no longer stands \
@@ -110,7 +99,6 @@ impl<'k> Standing<'k> {
     }
 }
 
-/// Waits `wait`, or for ever when there is nothing to wait for.
 async fn until(wait: Option<Duration>) {
     match wait {
         Some(wait) => tokio::time::sleep(wait).await,

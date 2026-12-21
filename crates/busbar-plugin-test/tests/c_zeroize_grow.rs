@@ -3,9 +3,6 @@
 
 //! C-ZEROIZE-GROW (ABI-MIN3-INTERFACE §14): Growth from 4 KiB to 16 MiB frees only zeroed blocks; the crypto arena
 //! never reallocates; the H1/H2 clamp (round 13; its C plugin arm included, A13's fixture).
-//!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
 
 use busbar_plugin_sdk::host::{BufQueues, HostOut};
 use busbar_plugin_sdk::records::{tag, Records, Writer};

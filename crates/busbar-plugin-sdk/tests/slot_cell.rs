@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The slot cell behind `Instance::{is_live, quarantine, ceilings_us}` (IF §10.4, §11.2 round 14): one state word
-//! `(epoch << 32) | st`, quarantine a CAS from `(epoch, LIVE)`, `is_live` one Acquire load, and the ceiling row
-//! the watchdog reads.
+//! `SlotCell` state-word and epoch-scoped quarantine tests.
 
 use std::sync::atomic::Ordering;
 

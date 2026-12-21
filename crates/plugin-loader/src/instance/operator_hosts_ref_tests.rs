@@ -1,16 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! OPERATOR-INFRASTRUCTURE R1, the reference arm (ruling option a): a secret reference the operator wrote in the
-//! settings counts as naming a host. Core resolves it, through the same `RefSource` the bind resolves plugin
-//! settings with, for the comparison only: its host and port are read from the resolved value (a URL, a DSN, a
-//! `host:port` or a host), and the value is never kept, logged or put in any refusal text. A reference that does
-//! not resolve refuses with the binder's unresolvable-reference refusal.
-//!
-//! The images are real linked auth images admitted through the loader's own `admit_linked`; the registry is the
-//! production one and `check_endpoints_with_refs` its CHECK chain. The binder plays the kernel binder: at a
-//! D_SECRET_PATH node the reference becomes `{"$secret": 1}` (and `secret(_, 1)` answers it); at a D_REF_PATH node
-//! `resolve_refs` writes the value `RefSource` answers as a JSON string, or refuses as the kernel binder does.
+//! Tests for resolving operator-written secret references during private-reach endpoint checks.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,11 +17,8 @@ use busbar_ports::binder::{
 
 use crate::instance::{Ceilings, ImagesBuilder, InstanceSpec, OpenError, OpenPurpose, Registry};
 
-/// The operator's reference, as the bag holds it before the binder runs.
 const REFERENCE: &str = r#"{"env":"OPS_DB_URL"}"#;
-/// The canary: the password inside the resolved URL.
 const CANARY: &str = "CANARY-8d1f0c";
-/// What the reference resolves to.
 const VALUE: &str = "postgres://u:CANARY-8d1f0c@db.internal:5432/x";
 const NAME: &str = "auth.reach";
 const AT_SECRET: &str = "reach-secret-position";
@@ -39,7 +27,6 @@ const AT_REF: &str = "reach-ref-position";
 const SCHEMA: &str =
     r#"{"type":"object","properties":{"url":{},"declare":{"type":"string"},"style":{}}}"#;
 
-/// The endpoint a fixture's `check` declares for the `declare` word its config holds.
 fn declared_for(config: &[u8]) -> Option<&'static str> {
     let text = core::str::from_utf8(config).ok()?;
     if text.contains(r#""declare":"named""#) {
@@ -101,13 +88,8 @@ reach_image!(
     "/url"
 );
 reach_image!(at_ref, AtRef, "reach-ref-position", ref_path, "/url");
-// INTERFACE-MOVE row 17 / R1-CHECK-ENDPOINTS point 6: the reference sits at a secret position that is NOT a declared
-// endpoint position.
 reach_image!(off_path, OffPath, "reach-off-path", secret_path, "/other");
 
-/// The binder as the kernel binder: `/url` at a secret position becomes `{"$secret": 1}`; at a reference
-/// position `resolve_refs` asks `source` and writes its answer as a JSON string, or refuses with the kernel
-/// binder's words.
 struct Custody {
     frozen: Mutex<Vec<String>>,
 }
@@ -203,7 +185,6 @@ impl ConfigBinder for Custody {
     }
 }
 
-/// Custody's resolve: the value, or a failed resolve. Counts its calls.
 struct Source {
     value: Option<&'static str>,
     calls: AtomicUsize,
@@ -266,8 +247,6 @@ struct Outcome {
     logs: Vec<String>,
 }
 
-/// One CHECK of `identity` over `{"url": <config url>, "declare": <declare>}`, with `value` as custody's answer,
-/// every tracing event captured.
 fn check(identity: &str, url: &str, declare: &str, value: Option<&'static str>) -> Outcome {
     let custody = Arc::new(Custody {
         frozen: Mutex::new(Vec::new()),
@@ -303,7 +282,6 @@ fn check(identity: &str, url: &str, declare: &str, value: Option<&'static str>) 
     }
 }
 
-/// Nothing of the resolved value is in `text`.
 fn assert_no_value(text: &str, what: &str) {
     for part in [CANARY, VALUE, "postgres://", "db.internal", "u:"] {
         assert!(!text.contains(part), "{what} holds `{part}`: {text}");
@@ -391,8 +369,6 @@ fn a_reference_that_does_not_resolve_refuses_as_unresolvable() {
 #[test]
 fn a_plain_setting_that_names_the_host_resolves_nothing() {
     let plain = check(AT_SECRET, r#""db.internal:5432""#, "named", None);
-    // `/url` is a secret position: a plain string there does not count, so this one is refused, and no
-    // reference was there to resolve.
     refusal(&plain);
     assert_eq!(plain.resolves, 0);
     let plain = check(AT_REF, r#""db.internal:5432""#, "named", None);
@@ -405,8 +381,6 @@ fn a_plain_setting_that_names_the_host_resolves_nothing() {
     assert_eq!(plain.resolves, 0, "nothing to resolve");
 }
 
-/// `--validate` (`Registry::check`, which never opens a secret source) over the bag
-/// `{"url": <url>, "declare": <declare>}` of `identity`.
 fn validate(identity: &str, url: &str, declare: &str) -> Result<(), OpenError> {
     let custody = Arc::new(Custody {
         frozen: Mutex::new(Vec::new()),
@@ -420,8 +394,6 @@ fn validate(identity: &str, url: &str, declare: &str) -> Result<(), OpenError> {
         .block_on(registry.check(&spec(identity, &config)))
 }
 
-/// The live open of `identity` over the same bag, custody answering `value`; the open's refusal text, or None
-/// when it opened.
 fn open(identity: &str, url: &str, declare: &str, value: Option<&'static str>) -> Option<String> {
     let custody = Arc::new(Custody {
         frozen: Mutex::new(Vec::new()),
@@ -450,13 +422,10 @@ fn open(identity: &str, url: &str, declare: &str, value: Option<&'static str>) -
 
 #[test]
 fn validate_defers_a_secret_reference_it_cannot_resolve_and_open_judges_it() {
-    // --validate never resolves a secret: a host only a secret-position reference names is deferred, admit and
-    // refuse cases alike.
     for declare in ["named", "other"] {
         validate(AT_SECRET, REFERENCE, declare)
             .unwrap_or_else(|e| panic!("{declare}: --validate defers the comparison: {e:?}"));
     }
-    // The open judges it before any dial.
     assert_eq!(
         open(AT_SECRET, REFERENCE, "named", Some(VALUE)),
         None,
@@ -525,10 +494,10 @@ impl tracing::Subscriber for Capture {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
-/// R1-CHECK-ENDPOINTS points 1 and 5 on a resolved value: it names a host only as an absolute URL, a `host:port`
-/// or an IP literal (a bare name, or `user@host` with no scheme, names nothing), and only in the canonical form
-/// the freeze dials (ASCII letters, digits, `-` and `.`, any case): a percent-encoded host is never decoded, so
-/// no unwiped decode of a resolved secret is made.
+// A resolved secret value names a host only as an absolute URL, host:port, or IP literal
+// in canonical ASCII form; bare names, user@host without scheme, and percent-encoded
+// hosts are refused without decoding the secret value.
+//
 #[test]
 fn a_resolved_value_names_a_host_only_as_a_canonical_url_or_host_port() {
     for value in [
@@ -558,10 +527,6 @@ fn a_resolved_value_names_a_host_only_as_a_canonical_url_or_host_port() {
     );
 }
 
-/// R1-CHECK-ENDPOINTS point 4: `--validate` never says Ok for what it did not judge. A private-reach endpoint
-/// only an unresolvable secret reference may name is reported, per endpoint, as not judged and resolved at open
-/// (no host), and the open still judges it. Points 1 and row 17: `--validate` notes, per instance, which setting
-/// grants private reach to which host. (One test takes the process's notes, so no other test races it.)
 #[test]
 fn validate_notes_which_setting_grants_which_host_and_what_it_did_not_judge() {
     use super::operator_hosts::{take_reach_notes, Reach, ReachNote};
@@ -615,9 +580,6 @@ fn validate_notes_which_setting_grants_which_host_and_what_it_did_not_judge() {
     );
 }
 
-/// INTERFACE-MOVE row 17 / R1-CHECK-ENDPOINTS point 6: a secret reference outside the declared `fetch`
-/// positions is never resolved for the comparison and names nothing, so a plugin cannot make core resolve the
-/// instance's other secrets by declaring an unnamed private endpoint.
 #[test]
 fn a_reference_outside_the_declared_endpoint_positions_is_not_resolved() {
     let outcome = check("reach-off-path", REFERENCE, "named", Some(VALUE));
@@ -634,8 +596,6 @@ fn a_reference_outside_the_declared_endpoint_positions_is_not_resolved() {
     assert!(outcome.frozen.is_empty());
 }
 
-/// The production registry of [`registry`] with an `env` secret image admitted under `signer`: the module the
-/// fixture reference names.
 fn registry_with_env(custody: &Arc<Custody>, signer: crate::admit::Signer) -> Registry {
     let process = crate::test_host::shared_process().expect("the process plugin resources");
     let mut images = ImagesBuilder::new(
@@ -672,9 +632,6 @@ fn registry_with_env(custody: &Arc<Custody>, signer: crate::admit::Signer) -> Re
     )
 }
 
-/// R1-CHECK-ENDPOINTS point 3: only operator-written values count. A reference resolved through a dropped-in
-/// secret image yields a value that plugin produced: it names nothing and is not even resolved for the
-/// comparison (the thing checked must not write its own allow-list). A compiled-in source still counts.
 #[test]
 fn a_reference_through_a_dropped_in_secret_source_names_no_host() {
     let run = |signer: crate::admit::Signer| {
@@ -700,7 +657,7 @@ fn a_reference_through_a_dropped_in_secret_source_names_no_host() {
             publisher: "acme".into(),
             first_party: false,
         },
-        proof: busbar_artifact_metadata::rows::Verification::default(),
+        proof: busbar_artifact_verifier::metadata::rows::Verification::default(),
     };
     let (refused, resolves) = run(dropped);
     match refused {

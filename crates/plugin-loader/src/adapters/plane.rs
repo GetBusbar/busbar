@@ -1,14 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plane adapter: `PlanePort` over the plane kind's `Proxy` (IF §11.3, §8.6).
+//! Plane adapter implementing `PlanePort` over a native plane plugin `Proxy`.
 //!
-//! Registry admission validates the plane describe under §8.6. Opening the instance decodes its describe
-//! again to construct the adapter. Every answer is decoded straight into `PlaneOut` items for the sink. The adapter checks the whole answer
-//! first and only then hands it over, so a sink never sees part of an answer that ends in a FAULT. It checks
-//! framing, the pod and tail rules and where a record may stand (§8.6 placement: TRAILERS, EMIT, WORK, JUDGE, the
-//! FORWARD rule, the DEMUX combinations). Session state (the once rule of a deferred FORWARD, the current target) is
-//! K8's. A REFUSED or FAILED answer is a `PortError` whose text went through `scrub::fail_text` (I14, C-SCRUB-CUT).
+//! Answers are validated in full before any `PlaneOut` item is delivered to the sink so no
+//! partial effect escapes a faulting answer.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -67,8 +63,7 @@ use busbar_plugin_sdk::host_side::codec::plane::describe::{
     CORE_SPANS, METHOD_GET as GET,
 };
 
-/// One route's stated admission (the contract's `D_ROUTE_ADMISSION`: a `RouteAdmissionRec` and the walk
-/// kind as its text tail, empty when the scope has no walk), as the image wrote it.
+/// Decoded `D_ROUTE_ADMISSION` entry for a plane route.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RouteAdmission {
     pub route: u32,
@@ -78,132 +73,59 @@ pub struct RouteAdmission {
     pub walk_kind: Box<str>,
 }
 
-/// One D_UNIT_SUM: a name the plane gives to the count of some of its own usage classes together.
+/// Named sum over a plane's declared usage classes (`D_UNIT_SUM`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnitSumInfo {
-    /// The declared name.
     pub name: Box<str>,
-    /// The declared usage classes it adds, none twice.
     pub classes: Arc<[Box<str>]>,
 }
 
-/// The plane-only items of one image's describe answer (§8.6), validated at admission and decoded at open.
+/// Plane-specific metadata decoded from a plugin's describe answer.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlaneDescribe {
-    /// The declared routes; each route's `auth` holds the core admission bits (`route_who`) derived from
-    /// its D_ROUTE_CALLER class (`route_who_of`), never a plugin's mask.
+    /// Declared routes; `auth` holds core-derived admission bits from `D_ROUTE_CALLER`, never a plugin mask.
     pub routes: Vec<RouteInfo>,
-    /// D_PROVIDER_PROTOCOL*: the provider-entry protocol words this plane serves, opaque to core.
     pub protocols: Vec<Box<str>>,
-    /// D_PROVIDER_SCHEMA as declared by the image that opened this port.
     pub provider_schema: Option<Box<str>>,
-    /// The declared usage classes: a shared list, made once when the describe is decoded, so a session that
-    /// freezes its declaration shares it and copies none.
     pub usage_classes: Arc<[UsageClass]>,
-    /// The declared classes a lane may leave unpriced (recorded, billed nothing, never refused). SDK rc.2
-    /// declares every ledger thing this way; judged once at config apply.
     pub price_optional: Vec<Box<str>>,
     pub tick_s: Option<u64>,
-    /// D_ADMIN_OPENAPI: the OpenAPI fragment of the ROUTE_ADMIN routes, for K8's admin document merge (round 8).
     pub admin_openapi: Option<Box<str>>,
-    /// D_ROUTE_ADMISSION, exactly one per route (plane 1.0: a route without it is not declared and
-    /// the describe is refused). Each passed the contract's load rules (`vocab::route1::check`) against
-    /// this image's methods; the kernel builds the route's record from it (`RouteRecord::from_wire`).
     pub route_admissions: Vec<RouteAdmission>,
-    /// D_ROUTE_EMPTY_WALK*: Walk routes that serve with no configured member (D168).
     pub empty_walk_routes: Vec<u32>,
-    /// D_SESSION_CEILING_S, at most once: the plane's stated session ceiling in whole seconds, from its
-    /// protocol's specification or its own documented default. `None`: the plane states none (a
-    /// describe written before the item), and the engine puts no ceiling of its own in its place.
     pub session_ceiling_s: Option<u64>,
-    /// D_RETAIN_MAX, at most once: how many LK_RETAIN records core keeps for one instance of this plane,
-    /// across every caller scope, the oldest-written out first. `None`: the plane states none (a describe
-    /// written before the item), and an LK_RETAIN STORE fails.
     pub retain_max: Option<u64>,
-    /// D_REQUIRES_SECTION*: the top-level config sections this plane requires a document to carry, in
-    /// declared order, none twice. Empty: the plane requires none (a describe written
-    /// before the item). Core refuses a document omitting one with the grammar's missing-field text.
     pub required_sections: Vec<Box<str>>,
-    /// D_CHECKED_KIND, one per kind: the scope kinds the plane checks a caller's grant under that no
-    /// route's admission states. Core declares them beside the route-stated kinds. Empty: the plane
-    /// states none (a describe written before the item).
     pub checked_kinds: Vec<Box<str>>,
-    /// 1.6 growth (E01): D_ROOT_TERM, the one root config key this plane owns. `None`: a describe
-    /// written before the item.
     pub root_term: Option<Box<str>>,
-    /// D_ADOPTS_ROOT*: (legacy dotted path, dotted path inside the plane's block), for migrate.
     pub adopts_roots: Vec<(Box<str>, Box<str>)>,
-    /// D_ROUTE_CALLER*: (route, CALLER_*), exactly one per declared route.
     pub route_callers: Vec<(u32, u32)>,
-    /// D_ROUTE_MEDIA*: (route, its media-session policy), at most one per declared route, in describe
-    /// order. A route not here states no RENDEZVOUS on any unit (default closed).
     pub route_media: Vec<(u32, RouteMedia)>,
-    /// D_WANT_KEY*: the capacity names W_NEEDS may state.
     pub want_keys: Vec<Box<str>>,
-    /// D_FACT_KEY*: (key, FK_* flags, name).
     pub fact_keys: Vec<(u32, u32, Box<str>)>,
-    /// D_REFUSAL_ENVELOPE*: the routes whose every refusal the plane renders.
     pub refusal_envelope_routes: Vec<u32>,
-    /// D_PROJECT_KEY*: the projection keys PROJECT_FIELD may state.
     pub project_keys: Vec<Box<str>>,
-    /// D_CONTENT_TYPE: the plane's content document name.
     pub content_type: Option<Box<str>>,
-    /// D_OUTPUT_CONTENT_TYPE: the plane's output document name (OUTPUT-GATE); `None` = it cannot state
-    /// its output, and no output gate may be attached where it serves.
     pub output_content_type: Option<Box<str>>,
-    /// D_LEGACY_CLASS*: (legacy name, declared usage class), for migrate.
     pub legacy_classes: Vec<(Box<str>, Box<str>)>,
-    /// D_GROUP_PATH*: RFC 6901 pointers to this plane's member groups (`*`-final), at most four.
     pub group_paths: Vec<Box<str>>,
-    /// D_ROUTE_SPAN*: (route, entry-span name), at most one per declared route. Core builds one callsite
-    /// per name at bind and reads no word of it. Empty: the plane states none (a describe written before
-    /// the item), and its routes open core's `forward` span alone.
     pub route_spans: Vec<(u32, Box<str>)>,
-    /// D_HEAD_SPAN*: the head-field rules of the entry-span choice, in describe order, at most 64.
-    /// Empty: the plane states none, and its routes open their D_ROUTE_SPAN alone.
     pub head_spans: Vec<HeadSpan>,
-    /// D_ROUTE_CHARGES*: (route, the money units it may charge), at most one per route, each on a
-    /// declared route whose admission moves money and naming only declared usage classes
-    /// (`vocab::route1::charges`). A route without one charges every declared class; one with no
-    /// name is a counted unit (DESIGN-REFINE MONEY-DECLARED-UNITS).
     pub route_charges: Vec<(u32, Arc<[Box<str>]>)>,
-    /// D_MOUNT, at most once: the path below core's `public_url` at which the instance is one protected
-    /// resource ([`mount_ok`]). `None`: the plane states none (a describe written before the item).
     pub mount: Option<Box<str>>,
-    /// D_ENDING, at most once: the plane answers core's end-with-reason (P_ENDING) and low-balance notice
-    /// (P_LOW_BALANCE) on its live sessions. `false`: the plane states it not (a describe written before the item).
     pub ending: bool,
-    /// D_METRIC_LABEL*: (slot, word), in describe order, each slot at most once
-    /// (`busbar_contract::plane::metric_labels`): the words the plane owns on core's series. Empty: the
-    /// plane states none (a describe written before the item).
     pub metric_labels: Vec<(Box<str>, Box<str>)>,
-    /// D_UNIT_SUM*: the sums the plane declares over its own usage classes, in describe order, each name
-    /// at most once (`unit_sum::read`). Empty: the plane declares none (a describe written before the
-    /// item).
     pub unit_sums: Vec<UnitSumInfo>,
-    /// D_HEAD_READ*: the client head field names the plane reads, in describe order (lowercase exact names, or
-    /// a name ending in one `*` as a prefix; at most 64, none twice). Empty: the plane states none, and core
-    /// lends it no client head field (fail closed).
+    /// Client headers readable by the plane; empty fails closed (no headers lent).
     pub head_read: Vec<Box<str>>,
-    /// D_REWRITE_KEY*: the top-level keys a hook's REWRITE may carry for this plane, in describe order (at most
-    /// `plane::REWRITE_KEYS_MAX`, none twice, each `plane::rewrite_key_ok`). Empty: the plane states none, and core
-    /// hands it no REWRITE (fail closed).
+    /// Allowed hook `REWRITE` top-level keys; empty fails closed (no rewrites passed).
     pub rewrite_keys: Vec<Box<str>>,
-    /// D_ROUTE_ISSUES*: the declared data routes (caller class CALLER_HOLDER) whose units issue a credential,
-    /// each once. Empty: no route of the plane issues, and core refuses an issue on any of them.
     pub issue_routes: Vec<u32>,
-    /// D_HELD_PUSH, at most once: the plane's sessions state PUSH_TARGET and the held PUSH; core assembles held
-    /// push for the instance only then. `false`: the plane states it not (a describe written before the item).
     pub held_push: bool,
-    /// D_PROTOCOL_CALLER_CARRIER*: per protocol word (one of [`Self::protocols`]), the head fields a caller may present
-    /// its own upstream credential on, in describe (preference) order: at most
-    /// `plane::CALLER_CARRIERS_PER_PROTOCOL` per word and [`CALLER_CARRIERS_PER_DESCRIBE`] in all, no field twice for one
-    /// word, header place only, no proof flag.
-    /// Empty: no protocol of the plane can be a Caller source.
+    /// Per-protocol caller credential carriers in preference order.
     pub caller_carriers: Vec<busbar_ports::plane::ProtocolCallerCarrier>,
 }
 
-/// One D_HEAD_SPAN rule: the sdk reads it ([`describe::head_span`]); core keeps what it read as a `HeadSpan`.
 fn head_span(body: &[u8]) -> Result<HeadSpan, DescribeInvalid> {
     let rule = describe::head_span(body).map_err(DescribeInvalid)?;
     Ok(HeadSpan {
@@ -214,16 +136,12 @@ fn head_span(body: &[u8]) -> Result<HeadSpan, DescribeInvalid> {
     })
 }
 
-/// The longest session ceiling the engine can enforce: whole seconds its nanosecond clock holds.
 const SESSION_CEILING_MAX_S: u64 = u64::MAX / 1_000_000_000;
 
-/// A describe the §8.6 rules refuse. The registry turns it into `Refusal { code: DescribeInvalid, field }`.
+/// Describe validation error mapped by the registry into `RefusalCode::DescribeInvalid`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DescribeInvalid(pub &'static str);
 
-/// Whether a describe refusal names a word the plugin interface retired: a retired describe item
-/// (`describe.retired`, on the plane's `RETIRED_TAGS`) or a retired fact bit (CN1, INTERFACE-MOVE row 1-I). The
-/// registry's admission codes it as the retired-word refusal (BUSBAR-7115) besides refusing the image.
 pub(crate) fn retired_describe(refused: DescribeInvalid) -> bool {
     matches!(
         refused.0,
@@ -231,17 +149,12 @@ pub(crate) fn retired_describe(refused: DescribeInvalid) -> bool {
     )
 }
 
-/// Decodes the plane describe items under the §8.6 describe rules. `methods`/`facts` are the image's D_METHODS
-/// and D_FACTS. Generic items (tags below 0x0100) are the registry's and are skipped here. D_PROTOCOL_AUTH is
-/// judged here (shape, declared word, one per word) and read by core from the describe's items.
+/// Decode and validate plane-specific describe items.
 pub fn decode_describe(
     describe: Records<'_>,
     methods: u64,
     facts: u64,
 ) -> Result<PlaneDescribe, DescribeInvalid> {
-    // CN1 (designer ruling DELETE): attempt usage and prepared estimates are not served. A plane
-    // that declares either fact is refused at load, and the refusal names the fact. INTERFACE-MOVE row 1-I:
-    // both bits are retired values of the plane interface (`p::RETIRED_VALUES`), refused here for ever.
     if facts & FB_ATTEMPT_USAGE != 0 {
         return Err(DescribeInvalid("describe.attempt_usage"));
     }
@@ -249,14 +162,10 @@ pub fn decode_describe(
         return Err(DescribeInvalid("describe.prepared_estimates"));
     }
     let mut d = PlaneDescribe::default();
-    // The two class lists grow here as the describe is read and become the describe's shared
-    // lists once it is whole.
     let mut usage_classes: Vec<UsageClass> = Vec::new();
     let mut protocol_auth_words: Vec<&str> = Vec::new();
     let mut resource_routes: Vec<(u32, Vec<Box<str>>)> = Vec::new();
-    // D_ROUTE_CHARGES bodies, judged once the routes, their admissions and the classes are known.
     let mut charges: Vec<&[u8]> = Vec::new();
-    // D_LEDGER_SUM bodies (generic, SDK rc.2), judged once the things are known.
     let mut sums: Vec<&[u8]> = Vec::new();
     let (mut public_url_path, mut caller_upstreams_path) = (false, false);
     let mut route_auth_path = false;
@@ -268,9 +177,7 @@ pub fn decode_describe(
                 let bad = DescribeInvalid("describe.route");
                 let (r, tail) = rec.pod_tail::<p::RouteRec>().map_err(|_| bad)?;
                 let pattern = core::str::from_utf8(tail).map_err(|_| bad)?;
-                // 1.6.0: the route mask is retired. A route states its callers only as its class
-                // (D_ROUTE_CALLER, required); core derives its own admission bits from that class after the
-                // walk. A nonzero mask is refused, never read.
+                // Route auth mask is retired; admission derives solely from `D_ROUTE_CALLER`.
                 if r.auth != 0 {
                     return Err(DescribeInvalid("describe.route.auth"));
                 }
@@ -342,9 +249,6 @@ pub fn decode_describe(
                     return Err(bad);
                 }
             }
-            // SDK rc.2 (money ruling): the plane's ledger things are the generic D_LEDGER items (any kind's
-            // describe), read here into the plane's declared classes. A thing carries no unit and no
-            // expectation: core's expectation of a thing is the operator's (`<plane>.expected_units`).
             g::D_LEDGER => {
                 let bad = DescribeInvalid("describe.ledger");
                 let thing = busbar_plugin_sdk::host_side::answer::decode_ledger_decl(rec.body)
@@ -354,8 +258,6 @@ pub fn decode_describe(
                 {
                     return Err(bad);
                 }
-                // SDK rc.2 (owner): an unpriced thing is recorded, never billed, and never refuses a configuration: every
-                // thing is what `price_optional` meant (a lane that leaves it out states it at 0 at apply).
                 d.price_optional.push(thing.into());
                 usage_classes.push(UsageClass {
                     class: thing.into(),
@@ -420,8 +322,6 @@ pub fn decode_describe(
                 }
                 d.checked_kinds.push(kind.into());
             }
-            // Plane 2.0: the positions core writes `public_url`, the caller's upstreams and (1.6 growth) its
-            // route auth facts at (`chains::prepare_with_id`): an RFC 6901 pointer to a member, each at most once.
             t::D_PUBLIC_URL_PATH | t::D_CALLER_UPSTREAMS_PATH | t::D_ROUTE_AUTH_PATH => {
                 let (bad, seen) = if rec.tag == t::D_PUBLIC_URL_PATH {
                     (
@@ -446,10 +346,7 @@ pub fn decode_describe(
                     return Err(bad);
                 }
             }
-            // D_UPSTREAM_PATH is judged with every kind's describe (`upstream_paths::validate`, from
-            // `chains::decode_described`, before this decoder runs): `*`-final, at most four, disjoint.
             t::D_UPSTREAM_PATH | t::D_PROVIDER_SCHEMA => {}
-            // 1.6 growth (E01): the items below are decoded and held; their consumers read them from here.
             t::D_ROOT_TERM => {
                 let bad = DescribeInvalid("describe.root_term");
                 let term = rec.text().map_err(|_| bad)?;
@@ -529,9 +426,6 @@ pub fn decode_describe(
                 let bad = DescribeInvalid("describe.fact_key");
                 let (k, tail) = rec.pod_tail::<p::KeyDeclRec>().map_err(|_| bad)?;
                 let name = core::str::from_utf8(tail).map_err(|_| bad)?;
-                // A record attribute (FK_CORE_SERVED or FK_CORE_NAMED) is text core fills, never a
-                // label the plane states: exactly one of the two, with FK_TEXT and without FK_LABEL,
-                // and each source named by at most one key.
                 let core_fill = k.flags & (p::FK_CORE_SERVED | p::FK_CORE_NAMED);
                 let fill_bad = core_fill != 0
                     && (core_fill == p::FK_CORE_SERVED | p::FK_CORE_NAMED
@@ -584,8 +478,6 @@ pub fn decode_describe(
                 d.issue_routes.push(fact.value);
             }
             t::D_PROTOCOL_CALLER_CARRIER => {
-                // Bound at push: at most CALLER_CARRIERS_PER_DESCRIBE in all and CALLER_CARRIERS_PER_PROTOCOL per
-                // word, no field twice for one word.
                 if d.caller_carriers.len() >= CALLER_CARRIERS_PER_DESCRIBE {
                     return Err(DescribeInvalid("describe.protocol_caller_carrier"));
                 }
@@ -722,7 +614,6 @@ pub fn decode_describe(
                     return Err(bad);
                 }
             }
-            // D9: a retired number is a fault for ever, never read as what it once meant.
             tag if p::RETIRED_TAGS.contains(&tag) => {
                 return Err(DescribeInvalid("describe.retired"));
             }
@@ -730,9 +621,6 @@ pub fn decode_describe(
             _ => return Err(DescribeInvalid("describe")),
         }
     }
-    // 1.6.0: every caller class names a declared route and every route states exactly one class. The
-    // route's core admission bits are derived from that class here (`route_who_of`), the one place, and
-    // the class rules of an admin or recovery route are judged under it.
     for &(route, _) in &d.route_callers {
         if !d.routes.iter().any(|r| r.route == route) {
             return Err(DescribeInvalid("describe.route_caller"));
@@ -764,8 +652,6 @@ pub fn decode_describe(
     if registration_default.is_some_and(|word| !d.protocols.iter().any(|d| d.as_ref() == word)) {
         return Err(DescribeInvalid("describe.registration_default_protocol"));
     }
-    // D_PROTOCOL_CALLER_CARRIER: each names one of this image's D_PROVIDER_PROTOCOL words, at most
-    // CALLER_CARRIERS_PER_PROTOCOL per word, no field twice for one word.
     for (at, one) in d.caller_carriers.iter().enumerate() {
         let same_word = d.caller_carriers[..at]
             .iter()
@@ -779,7 +665,6 @@ pub fn decode_describe(
             return Err(DescribeInvalid("describe.protocol_caller_carrier"));
         }
     }
-    // D_PROTOCOL_AUTH: each names one of this image's D_PROVIDER_PROTOCOL words, at most once.
     for (at, word) in protocol_auth_words.iter().enumerate() {
         if !d.protocols.iter().any(|d| d.as_ref() == *word)
             || protocol_auth_words[..at].contains(word)
@@ -802,8 +687,6 @@ pub fn decode_describe(
     {
         return Err(DescribeInvalid("describe.head_span"));
     }
-    // Plane 2.0 retired the fact bit that restated "some route selects": a route that names resource
-    // kinds needs the image's `select_resources`, and its admission must say SCOPE_SELECTED (below).
     if !resource_routes.is_empty() && methods & p::M_SELECT_RESOURCES == 0 {
         return Err(DescribeInvalid("describe.route_resources"));
     }
@@ -841,7 +724,6 @@ pub fn decode_describe(
         return Err(DescribeInvalid("describe.probes"));
     }
     d.usage_classes = usage_classes.into();
-    // D_LEGACY_CLASS maps a legacy name onto a class this plane declares, never onto one it does not.
     if !d
         .legacy_classes
         .iter()
@@ -862,8 +744,6 @@ pub fn decode_describe(
     }) {
         return Err(DescribeInvalid("describe.route_empty_walk"));
     }
-    // An issuing route is a declared data route whose callers are credential holders: only a holder can issue
-    // as itself. Judged after the walk, so the items may stand in any order.
     if !d.issue_routes.iter().all(|route| {
         d.routes
             .iter()
@@ -877,14 +757,10 @@ pub fn decode_describe(
     Ok(d)
 }
 
-/// One D_ROUTE_MEDIA's policy, or `None` when the load rules refuse it ([`describe::route_media_ok`]).
 fn route_media_policy(accepts: u32, flags: u32) -> Option<RouteMedia> {
     describe::route_media_ok(accepts, flags).then_some(RouteMedia { accepts, flags })
 }
 
-/// GENERIC-UNITS: each D_UNIT_SUM item names itself once and adds only classes this describe declares
-/// (the contract's one function, `unit_sum::read`). Judged after the walk, so the items may stand in any
-/// order.
 fn unit_sums(d: &mut PlaneDescribe, bodies: &[&[u8]]) -> Result<(), DescribeInvalid> {
     use busbar_plugin_sdk::unit_sum;
     let bad = DescribeInvalid("describe.unit_sum");
@@ -916,9 +792,6 @@ fn unit_sums(d: &mut PlaneDescribe, bodies: &[&[u8]]) -> Result<(), DescribeInva
     Ok(())
 }
 
-/// DESIGN-REFINE MONEY-DECLARED-UNITS: each D_ROUTE_CHARGES item names a declared route whose
-/// admission moves money, at most once, and only classes this describe declares (the contract's one
-/// function, `vocab::route1::charges`). Judged after the walk, so the items may stand in any order.
 fn route_charges(d: &mut PlaneDescribe, bodies: &[&[u8]]) -> Result<(), DescribeInvalid> {
     let bad = DescribeInvalid("describe.route_charges");
     for body in bodies {
@@ -954,15 +827,9 @@ fn route_charges(d: &mut PlaneDescribe, bodies: &[&[u8]]) -> Result<(), Describe
     Ok(())
 }
 
-/// Plane 2.0: a route is one D_ROUTE and exactly one D_ROUTE_ADMISSION, every field stated, no default.
-/// The load rules are the contract's one function (`vocab::route1::check`), judged here against the
-/// image's own methods, so a route without its admission cannot be mounted because it was never
-/// declared. The refusal's field is `describe.route_admission`; the route and the rule it broke are
-/// logged once, here.
 fn route_admission_rules(d: &PlaneDescribe, methods: u64) -> Result<(), DescribeInvalid> {
     for r in &d.routes {
         let stated = d.route_admissions.iter().find(|a| a.route == r.route);
-        // The route as the plugin stated it: mask 0, its callers its class (every route has one by now).
         let route = p::RouteRec {
             route: r.route,
             methods: r.methods,
@@ -997,7 +864,6 @@ fn route_admission_rules(d: &PlaneDescribe, methods: u64) -> Result<(), Describe
             );
             return Err(DescribeInvalid("describe.route_admission"));
         }
-        // The kinds of SCOPE_SELECTED are the route's D_ROUTE_RESOURCES: each states the other.
         let selects = stated.is_some_and(|a| a.scope & p::SCOPE_SELECTED != 0);
         if selects == r.resource_kinds.is_empty() {
             tracing::error!(
@@ -1011,20 +877,14 @@ fn route_admission_rules(d: &PlaneDescribe, methods: u64) -> Result<(), Describe
     Ok(())
 }
 
-/// The RouteRec.flags rules of §8.6 (rounds 8, 10 and 13): the sdk judges them ([`describe::route_rules`]).
 fn route_rules(r: &p::RouteRec) -> Result<(), DescribeInvalid> {
     describe::route_rules(r).map_err(DescribeInvalid)
 }
 
-/// The caller-class rules of a route: the sdk judges them ([`describe::caller_rules`]).
 fn caller_rules(flags: u32, class: u32) -> Result<(), DescribeInvalid> {
     describe::caller_rules(flags, class).map_err(DescribeInvalid)
 }
 
-/// One D_PROTOCOL_AUTH body: nested TEXT protocol word (`[A-Za-z0-9._-]{1,128}`), TEXT style word
-/// (`[a-z0-9][a-z0-9-]{0,63}`), TEXT settings (one JSON object, at most 4096 bytes), nothing else. Core binds
-/// `{style, settings}` opaque and reads neither; whether the word is declared is judged once the describe is
-/// whole. Returns the word.
 fn protocol_auth<'a>(body: &'a [u8]) -> Result<&'a str, DescribeInvalid> {
     let bad = DescribeInvalid("describe.protocol_auth");
     let mut parts = Records::new(body);
@@ -1050,15 +910,9 @@ fn protocol_auth<'a>(body: &'a [u8]) -> Result<&'a str, DescribeInvalid> {
     Ok(word)
 }
 
-/// The most D_PROTOCOL_CALLER_CARRIER items one describe may state, all words together (designer 2A-sec-B TC7):
-/// sixteen protocol words of `plane::CALLER_CARRIERS_PER_PROTOCOL` each. Judged at each item's push.
+/// Maximum `D_PROTOCOL_CALLER_CARRIER` entries permitted per describe frame.
 pub const CALLER_CARRIERS_PER_DESCRIBE: usize = 64;
 
-/// One D_PROTOCOL_CALLER_CARRIER: Pod `auth::CarrierRec`, then nested TEXT protocol word (`[A-Za-z0-9._-]{1,128}`) and
-/// the auth kind's carrier grammar ([`super::auth::decode_carrier`], the one function), a head field with no proof
-/// flag, on `authorization` the `Bearer` scheme stated and on any other field none
-/// ([`busbar_ports::plane::caller_carrier_readable`], the rule assembly reads). The per-word bound is judged at the item's push; whether the
-/// word is declared, once the describe is whole (a D_PROVIDER_PROTOCOL may follow).
 fn caller_carrier(
     rec: Rec<'_>,
 ) -> Result<busbar_ports::plane::ProtocolCallerCarrier, DescribeInvalid> {
@@ -1072,8 +926,6 @@ fn caller_carrier(
         _ => return Err(bad),
     };
     let carrier = super::auth::decode_carrier(&head, &mut parts).map_err(|_| bad)?;
-    // The one carrier rule (designer 2A-sec-B TC3), the one assembly reads: a head field, no proof flag; on
-    // `authorization` the `Bearer` scheme stated, on any other field none.
     if !word_ok(word, 128) || !busbar_ports::plane::caller_carrier_readable(&carrier) {
         return Err(bad);
     }
@@ -1083,9 +935,6 @@ fn caller_carrier(
     })
 }
 
-// The plane answer walk is the sdk's (`host_side::codec::plane::answer`; one codec): what the call answered,
-// placement, the record readers, the caps. Core keeps its notes of a walk ([`CoreNotes`]: the walk tally, the
-// projection-cap metric and WARN) and the bindings below, which keep the old signatures for its callers.
 use busbar_plugin_sdk::host_side::codec::plane::answer::{self as sdk_answer, Notes};
 pub use busbar_plugin_sdk::host_side::codec::plane::answer::{
     fact, fact_key, fault, item, misplaced, need, place, plane_carrier, project_field,
@@ -1093,9 +942,6 @@ pub use busbar_plugin_sdk::host_side::codec::plane::answer::{
     MAX_PROJECT_KEYS, MAX_PROJECT_VALUE, MSG_BITS,
 };
 
-/// Core's notes of a plane answer walk: the walk tally, and a projection-cap refusal counted once on
-/// `busbar_hook_project_over_cap_total{part}` with a WARN naming the plane instance, the record tag and its size,
-/// never a byte of it, rate-limited per instance with a counted repeat ([`over_cap_warns`]).
 pub(crate) struct CoreNotes;
 
 impl Notes for CoreNotes {
@@ -1133,9 +979,7 @@ impl Notes for CoreNotes {
     }
 }
 
-/// Decodes one OK answer of `call` into the sink (the sdk's walk, core's notes). `demux` = the image declared
-/// `demux` (a CHANNEL is otherwise FAULT UnknownTag). The answer is checked whole before the first item reaches
-/// the sink.
+/// Validate and decode a plane OK answer into `sink` (all-or-nothing).
 pub fn decode_answer(
     call: Call,
     demux: bool,
@@ -1146,7 +990,6 @@ pub fn decode_answer(
     sdk_answer::decode_answer(call, demux, declaration, recs, sink, &mut CoreNotes)
 }
 
-/// The answer judged whole in ONE walk (the sdk's), its items and METRICs handed on only when it passed.
 fn decode_recording(
     call: Call,
     demux: bool,
@@ -1158,25 +1001,19 @@ fn decode_recording(
     sdk_answer::decode_recording(call, demux, declaration, recs, sink, record, &mut CoreNotes)
 }
 
-/// Whether the `count`th projection-cap refusal of an instance writes its WARN: the 1st, 2nd, 4th, 8th...,
-/// each stating the count, so a plane that faults on every request writes a line per doubling, not per request.
+/// Rate-limit projection-cap warnings to power-of-two counts (1, 2, 4, 8, ...).
 const fn over_cap_warns(count: u64) -> bool {
     count.is_power_of_two()
 }
 
-/// The plane answers refused because they stated a word the plugin interface retired (BUSBAR-7115
-/// `plane-retired-word`, INTERFACE-MOVE "Coded refusals") or opened work without a valid run lifetime (BUSBAR-7116),
-/// process-wide. Counted on the refusal path only; exported as `busbar_plane_retired_word_refusals_total`.
 static RETIRED_WORD_REFUSALS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
-/// How many plane answers this process refused for a retired interface word or an invalid run lifetime
-/// (BUSBAR-7115 / 7116): the value [`note_retired_word`] exports on `busbar_plane_retired_word_refusals_total`.
+/// Process-wide count of plane answers refused for retired words or invalid run lifetimes (`BUSBAR-7115`/`7116`).
 pub fn retired_word_refusals() -> u64 {
     RETIRED_WORD_REFUSALS.load(core::sync::atomic::Ordering::Relaxed)
 }
 
-/// One plane instance's count of coded refusals (BUSBAR-7115 / 7116): the rate limit of that instance's lines, so
-/// one noisy plane never hides another instance's first refusal. Diagnostics only, never a decision.
+/// Per-instance rate-limiter for coded retired-word/lifetime refusal logs (`BUSBAR-7115`/`7116`).
 #[derive(Debug, Default)]
 pub struct RetiredRefusals(core::sync::atomic::AtomicU64);
 
@@ -1185,26 +1022,17 @@ impl RetiredRefusals {
         Self(core::sync::atomic::AtomicU64::new(0))
     }
 
-    /// Counts one refusal of this instance; `true` = its line is written: the instance's first refusal, then
-    /// each power of two of its count.
     pub fn count(&self) -> bool {
         let count = self.0.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
         count.is_power_of_two()
     }
 
-    /// The refusals this instance counted.
     pub fn total(&self) -> u64 {
         self.0.load(core::sync::atomic::Ordering::Relaxed)
     }
 }
 
-/// The coded refusal of a plane answer that stated a retired word: the plane sees only the generic plane fault
-/// its answer already is; the operator log gets BUSBAR-7115 (instance and word, never the answer's bytes),
-/// rate-limited per instance (`refusals`, [`RetiredRefusals::count`]): each instance's first refusal, then each
-/// power of two of its count, with the count. The same coded refusal for a WORK_OPEN whose run lifetime is missing,
-/// 0 or past 30 days (BUSBAR-7116 `plane-run-lifetime-invalid`), counted with the retired words. Every refusal
-/// moves the process count, exported as `busbar_plane_retired_word_refusals_total`. The codes are the catalogue's
-/// (`busbar_contract::diagnostic`), never spelled here.
+/// Increment process/instance refusal counts and emit a rate-limited `BUSBAR-7115`/`7116` warning.
 #[cold]
 fn note_retired_word(who: &str, refusals: &RetiredRefusals, recs: Records<'_>) {
     let word = retired_word(recs);
@@ -1267,9 +1095,6 @@ fn tally_answer(walked: bool) {
     }
 }
 
-/// What judging a plane answer refused: `Envelope` is the generic answer check (`Answer::parse`), which is charged
-/// to the instance (quarantine, `plugin_fault`) as the call layer charges it; `Decode` is the plane decode's own
-/// refusal, handed back as the call's FAULT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Judged {
     Envelope(FaultReason),
@@ -1285,9 +1110,7 @@ impl From<Refusal> for Judged {
     }
 }
 
-/// The one walk of an unwalked OK plane answer into the sink: `Unwalked::walk` hands the records to the decode
-/// and, on any refusal, the envelope's own judgement of the whole answer outranks the decode's, so the answer is
-/// refused exactly as the envelope-then-decode order refused it.
+/// Single-pass decode of an unwalked OK answer; envelope errors outrank decode errors on failure.
 fn one_walk(
     who: &str,
     refusals: &RetiredRefusals,
@@ -1306,10 +1129,6 @@ fn one_walk(
         .map_err(Judged::from)
 }
 
-/// The host's whole judgement of one plane answer, as the plane shim (`Envelope::Deferred`) and
-/// `PlaneAdapter::finish_deferred` make it: the status (and a REFUSED/FAILED answer whole), then, for an OK answer,
-/// the one walk into `sink`. A REFUSED or FAILED answer that passed the envelope is `Ok` here (its `PortError` is
-/// the adapter's).
 #[cfg(test)]
 pub(crate) fn judge(
     status: Status,
@@ -1322,7 +1141,6 @@ pub(crate) fn judge(
     judge_recorded(status, bytes, opener, call, declaration, sink, &mut |_| {})
 }
 
-/// `judge`, with the metric recorder's hook: what `PlaneAdapter::finish_deferred` hands `InstanceMetrics`.
 #[cfg(test)]
 pub(crate) fn judge_recorded(
     status: Status,
@@ -1365,8 +1183,7 @@ pub(crate) fn judge_recorded(
     }
 }
 
-/// A REFUSED or FAILED answer as a `PortError`: the text scrubbed whole, then cut (I14); the facts are the
-/// FAILED answer's own (a REFUSED answer carries none).
+/// Translate a `REFUSED` or `FAILED` answer into a scrubbed [`PortError`].
 pub fn port_error(
     scrub: &Scrub,
     failed_answer: bool,
@@ -1378,32 +1195,22 @@ pub fn port_error(
     super::hook::port_error(scrub, failed_answer, code, text, facts.0, facts.1, error)
 }
 
-/// The clock reading of a session call. The plane port's session methods carry none today, so none is
-/// handed in and a plane that needs the time asks the host once; when the port gains the reading (one per
-/// operation, made by the kernel), it replaces this constant at each call below and nothing else changes.
 const NOW: Mono = Mono::NONE;
 
-/// The plane port over one instance's proxy.
+/// [`PlanePort`] implementation over a native plane plugin proxy.
 pub struct PlaneAdapter<N: Needs> {
     proxy: Proxy,
     metrics: Option<Arc<busbar_ports::metric::InstanceMetrics>>,
     needs: Arc<N>,
     describe: PlaneDescribe,
-    /// The image's `ErrorBook` (§11.2), for the ERROR number of a REFUSED or FAILED answer.
     errors: &'static ErrorBook,
-    /// The undeclared-number WARN latch (once per instance, Relaxed, no RMW).
     latch: AtomicBool,
-    /// This instance's projection-cap refusals (MET-05): the count their WARN is rate-limited by.
     over_cap_refusals: core::sync::atomic::AtomicU64,
-    /// This instance's coded refusals (BUSBAR-7115 / 7116): the count their WARN is rate-limited by (J3).
     retired_refusals: RetiredRefusals,
-    /// The ADDED plane items its image may state (`Admitted::additions`, row 24 C): every answer is judged
-    /// under them. Default: this engine's own plane revision ([`Self::with_additions`] sets the image's).
     additions: busbar_plugin_sdk::versions::Additions,
 }
 
 impl<N: Needs> PlaneAdapter<N> {
-    /// Built by `Registry::open_plane` after INSTANCE: `describe` is the image's `decode_describe`, `errors` its book.
     pub fn new(
         proxy: Proxy,
         needs: Arc<N>,
@@ -1426,8 +1233,6 @@ impl<N: Needs> PlaneAdapter<N> {
         }
     }
 
-    /// The same adapter for an image whose ADDED plane items are `additions` (`Admitted::additions`, assembled
-    /// once at admission from its stamp's revision): an ADDED tag outside them is FAULT UnknownTag.
     #[must_use]
     pub fn with_additions(mut self, additions: busbar_plugin_sdk::versions::Additions) -> Self {
         self.additions = additions;
@@ -1442,7 +1247,6 @@ impl<N: Needs> PlaneAdapter<N> {
         self
     }
 
-    /// The admission `route` states (D_ROUTE_ADMISSION), if it states one.
     pub fn route_admission(&self, route: u32) -> Option<&RouteAdmission> {
         self.describe
             .route_admissions
@@ -1454,7 +1258,6 @@ impl<N: Needs> PlaneAdapter<N> {
         &self.proxy
     }
 
-    /// The early check before a call is prepared: LIVE, or PROBE (the call gate lets the one probe in).
     fn live(&self) -> Result<usize, PortError> {
         let inst = self.proxy.instance();
         if inst.may_enter() {
@@ -1464,7 +1267,6 @@ impl<N: Needs> PlaneAdapter<N> {
         }
     }
 
-    /// The call's `Caller`, borrowed from the instance (no refcount RMW). `chain` is 0: `Driver::new` mints it.
     fn caller<'a>(&'a self, cx: &CallCx) -> Caller<'a> {
         let inst = self.proxy.instance();
         Caller {
@@ -1482,7 +1284,6 @@ impl<N: Needs> PlaneAdapter<N> {
         }
     }
 
-    /// REFUSED and FAILED are `PortError`s; any status but OK is a contract break.
     fn failure(&self, answer: &Answer<'_>) -> Result<(), PortError> {
         let status = answer.status;
         if status == Status::OK {
@@ -1532,7 +1333,6 @@ impl<N: Needs> PlaneAdapter<N> {
             .map_err(|r| PortError::Call(CallError::Fault(fault(r))))
     }
 
-    /// An answer of `call` the envelope judged whole into the sink, whole or not at all.
     fn finish(
         &self,
         call: Call,
@@ -1560,8 +1360,6 @@ impl<N: Needs> PlaneAdapter<N> {
         })
     }
 
-    /// An answer of `call` as the plane shim returned it (`Envelope`): judged whole already, or an unwalked OK
-    /// answer judged here in its one walk, the envelope's refusal first and charged, whole or not at all.
     fn finish_deferred(
         &self,
         call: Call,
@@ -1600,23 +1398,18 @@ impl<N: Needs> PlaneAdapter<N> {
         })
     }
 
-    /// One METRIC of a whole answer, into the instance's recorder (if it records). The only way a plane
-    /// answer's METRIC reaches the recorder: `decode_recording` calls it once the whole answer passed.
     fn record_metric(&self, observation: MetricObsIn<'_>) {
         if let Some(metrics) = &self.metrics {
             metrics.record_wire(observation);
         }
     }
 
-    /// An envelope refusal of a deferred answer, charged to the instance exactly as the call layer charges the
-    /// refusals it finds (quarantine, `plugin_fault`).
     #[cold]
     fn charged(&self, envelope: FaultReason) -> PortError {
         PortError::Call(self.proxy.instance().charge(envelope))
     }
 
-    /// How the call layer judges the envelope of a call on session `s`: deferred to the one walk only when `s`
-    /// runs on this adapter's own instance, the one [`Self::charged`] charges (else whole, as before).
+    /// Defer envelope validation to the single answer walk only when `s` belongs to this instance.
     fn envelope_for(&self, s: &PlaneSession) -> Envelope {
         if Arc::ptr_eq(self.proxy.instance(), s.instance()) {
             Envelope::Deferred
@@ -1626,12 +1419,7 @@ impl<N: Needs> PlaneAdapter<N> {
     }
 }
 
-/// `PlaneReq.auth`: the caller class (`CALLER_*`) of the admitted request, from the admission class core ran it
-/// under (`PlaneIn.auth`, core's own set: principal 1, optional 2, public 4, ticket 8, signed sender 16,
-/// operator 32: `busbar_ports::plane::route_who`). A signed sender is `CALLER_SIGNED`; a public caller (the route
-/// reads no credential) `CALLER_PUBLIC`; an optional caller `CALLER_ANYONE`; a principal, a core-issued credential
-/// (the plane reads its record in `ticket_record`) and an operator `CALLER_HOLDER`. 0 (a call that admits nobody,
-/// e.g. `select_resources`) stays 0.
+/// Map core `route_who` admission bits to the plugin ABI `CALLER_*` class.
 fn caller_class(admitted: u32) -> u32 {
     match admitted {
         0 => 0,
@@ -1674,12 +1462,10 @@ fn target<'a>(x: &'a TargetIn<'a>) -> Target<'a> {
     }
 }
 
-/// An opener answered OK without a session token.
 fn no_token() -> PortError {
     PortError::Call(CallError::Fault(FaultReason::MissingToken))
 }
 
-/// Copies core's admin argument (already §8.8 records) into the request buffer, record by record.
 fn copy_records(w: &mut impl Writer, arg: &[u8]) -> Result<(), PortError> {
     wire_walk::copy_records(w, arg).map_err(|fault| match fault {
         CopyFault::NotRecords => PortError::Refused {
@@ -1861,8 +1647,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         } else {
             max_out
         };
-        // The buffer bound is floored at the first class (4 KiB), so a FAIL record always fits (§3.2);
-        // byte_limit is judged on the answer below, not by the buffer.
+        // Floor buffer at 4 KiB so a FAIL record always fits; byte_limit is checked on the decoded answer.
         let max_out = max_out.max(busbar_plugin_sdk::ffi::host::CLASSES[0]);
         let req = plane_req(req);
         sync_out(max_out, |out| {
@@ -1911,8 +1696,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
     ) -> Result<PlaneSession, PortError> {
         let max_out = self.live()?;
         let mut req = plane_req(req);
-        // SR5c: RQ_BODY_HELD is core's word alone, and only when this call's body lies in the owner core
-        // lends for it (host_side::lend::Offer): the plane may then hold it past the call with no copy.
+        // Clear `RQ_BODY_HELD`; only core sets it when lending a body via `lend::Offer`.
         req.flags &= !p::RQ_BODY_HELD;
         if busbar_plugin_sdk::host_side::lend::offered(body) {
             req.flags |= p::RQ_BODY_HELD;
@@ -2169,7 +1953,6 @@ fn no_room() -> PortError {
     }
 }
 
-/// An `admin` answer judged by its op: the sdk's rules (`answer::admin_answer`), core's notes.
 fn admin_answer(
     op: u32,
     declaration: Declaration<'_>,
@@ -2237,8 +2020,6 @@ mod tests {
         r
     }
 
-    /// BUSBAR-7115: a plane answer stating a word the interface retired is logged once for its
-    /// instance's first refusal, naming the instance, and moves the instance and process counts.
     #[test]
     fn a_plane_answer_stating_a_retired_word_logs_busbar_7115_with_its_instance() {
         // 0x0160 is SELECTED_RESOURCE, a retired answer record.
@@ -2263,8 +2044,6 @@ mod tests {
         );
     }
 
-    /// BUSBAR-7116: a WORK_OPEN whose run lifetime is 0, or one second past 30 days, logs one line
-    /// for each instance's first refusal and moves the process count; a valid lifetime logs none.
     #[test]
     fn a_work_open_with_an_invalid_run_lifetime_logs_busbar_7116() {
         let zero = work_open_stating(0);
@@ -2296,8 +2075,6 @@ mod tests {
         );
     }
 
-    /// PUSH-CORE: a PUSH tail may name its operator CA (PUSH_TRUST) and the plane's reference (PUSH_REF), each at
-    /// most once, between PUSH_URL and the headers; anywhere else, or twice, the answer is malformed.
     #[test]
     fn a_push_tail_takes_one_ca_handle_and_one_reference_after_its_url() {
         let push = |trust: usize, reference: usize, reference_last: bool| {
@@ -2337,11 +2114,6 @@ mod tests {
         assert!(push(0, 1, true).is_err(), "a reference after the headers");
     }
 
-    /// DATA-PUSH-HELD-TARGET: a held PUSH (its tail opens with PUSH_REF) names a held target's reference and its
-    /// task in that PUSH_REF, then a body, and nothing else: an address, a method or a header is not expressible
-    /// in it (malformed). It decodes as the held push, never as an addressed one. A PUSH_TARGET set states the
-    /// address, the task and the headers to present; a delete states the task alone; any other flag is
-    /// malformed. At most one held PUSH per answer, and none on a tick.
     #[test]
     fn a_held_push_names_a_reference_and_a_task_only_and_a_target_its_address() {
         let held_tail = |extra: Option<u16>| {
@@ -2428,8 +2200,6 @@ mod tests {
         assert_eq!(run(Call::Tick, &one), Err(bad(t::PUSH)), "never on a tick");
     }
 
-    /// A1 open request body (design 4.3): the open-body tag (0x0178) is an empty record of the `upstream`
-    /// answer only, at most once; in any other call, twice, or with a payload it is FAULT.
     #[test]
     fn the_open_body_tag_is_one_empty_record_of_the_upstream_answer_only() {
         let describe = PlaneDescribe::default();
@@ -2530,9 +2300,6 @@ mod tests {
         .is_err());
     }
 
-    /// E01 phase 2 item 5 (ARCH-E13 consumer): a `request` answer's PROJECT_FIELD and CONTENT reach core by
-    /// the names and the content type the plane declared; anything it did not declare is a fault, delivered
-    /// to nobody.
     #[test]
     fn a_request_answer_hands_on_declared_project_fields_and_the_declared_content() {
         let keys: Vec<Box<str>> = vec!["model".into(), "message_count".into()];
@@ -2676,10 +2443,6 @@ mod tests {
         (out, parts)
     }
 
-    /// MET-05: a `request` answer's projection is held to the host's caps. A CONVERSATION stated twice, a
-    /// CONTENT over 4 MiB or stated twice, a PROJECT_FIELD key stated twice, or a projection fact id (PJ_MEMBER..=
-    /// PJ_TEXT_COMPLETE) stated twice is a plane fault, delivered to nobody and counted once on
-    /// `busbar_hook_project_over_cap_total{part}`; an answer at every cap is accepted and counts nothing.
     #[test]
     fn a_request_answer_over_the_projection_caps_is_refused_and_counted_once() {
         use busbar_plugin_sdk::fail::fact::{
@@ -2774,14 +2537,12 @@ mod tests {
         }
     }
 
-    /// The declaration the MET-05 tests decode under: its projection keys and a CONTENT type.
     fn projecting(keys: &[Box<str>]) -> Declaration<'_> {
         Declaration::new(0, &[])
             .unwrap()
             .with_projection(keys, Some("chat1"))
     }
 
-    /// Decode one request answer under `declaration`: (accepted, items delivered, parts counted).
     fn decode_counted(declaration: Declaration<'_>, out: &Reply) -> (bool, usize, Vec<String>) {
         let mut delivered = 0usize;
         let (decoded, parts) = over_cap_parts(|| {
@@ -2796,10 +2557,6 @@ mod tests {
         (decoded.is_ok(), delivered, parts)
     }
 
-    /// MET-05 (designer 2 point 2): ONE document per answer in total. A CONVERSATION and a CONTENT in one answer
-    /// is a second document, refused in either order and counted under the part of the one refused; so is either
-    /// stated twice. No in-tree plane states both (busbar-plane-a2a, -decisions, -llm and -mcp state one
-    /// CONVERSATION; none states CONTENT).
     #[test]
     fn a_second_document_in_one_answer_is_a_plane_fault() {
         let keys: Vec<Box<str>> = vec!["model".into()];
@@ -2835,9 +2592,6 @@ mod tests {
         }
     }
 
-    /// MET-05 (designer 2 point 3): a hook's REWRITE replaces the request's document and is held to that
-    /// document's cap: 4 MiB where the plane's document is CONTENT, the plane's whole-answer limit (its max_out,
-    /// what holds a CONVERSATION) where it is a CONVERSATION. Over it the rewrite does not fit (IF 8.6).
     #[test]
     fn a_hook_rewrite_over_the_cap_is_refused() {
         let answer_limit = 3 * MAX_CONTENT;
@@ -2886,10 +2640,10 @@ mod tests {
         lines
     }
 
-    /// MET-05 (designer 2 point 4): the refusal's WARN names the plane instance, the record tag and its size,
-    /// never a byte of the document; it is rate-limited per instance with a counted repeat (the 1st, 2nd, 4th,
-    /// 8th... refusal writes one line stating the count), so a plane that faults on every request does not
-    /// write one WARN per request. The counter still moves once per refusal.
+    /// Verifies that projection-cap warnings include the plane instance, record tag, and size
+    /// without leaking any document bytes, and rate-limit output to power-of-two counts
+    /// (1st, 2nd, 4th, 8th, ...) while still incrementing the refusal counter on every hit.
+    /// Keeps noisy faulting planes from flooding logs.
     #[test]
     fn no_document_byte_appears_in_the_diagnostic_and_it_is_rate_limited() {
         use core::sync::atomic::{AtomicU64, Ordering};
@@ -2928,10 +2682,6 @@ mod tests {
         }
     }
 
-    /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 2.4): the output document reaches core typed by the plane's
-    /// D_OUTPUT_CONTENT_TYPE, once per answer, in request and piece answers, with the client records or
-    /// the END it states the facts of. A plane that declared no output type, a second OUTPUT, one with neither or
-    /// one in any other answer is a fault, delivered to nobody.
     #[test]
     fn a_piece_answer_hands_on_the_declared_output_document_with_the_end() {
         let bare = Declaration::new(0, &[]).unwrap();
@@ -2990,7 +2740,6 @@ mod tests {
         let mut unhanded = Reply::new();
         unhanded.put(t::OUTPUT, b"{\"text\":\"hi\"}").unwrap();
         assert!(decode(declaration, up, &unhanded).is_err());
-        // Owner decision, spec/OUTPUT-GATE-COVERAGE-S2.md: all client-delivery paths can state output.
         for call in [
             Call::Request,
             Call::Piece(p::FROM_CORE),
@@ -3072,9 +2821,6 @@ mod tests {
         }
     }
 
-    /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3, streamed text): a streamed answer states the output
-    /// facts of the client records each piece answer carries (its delta), so core can screen a hold-back
-    /// window before the END. An OUTPUT riding no client record and no END is a fault; still once per answer.
     #[test]
     fn a_streamed_piece_answer_hands_on_its_output_delta_with_its_client_records() {
         let bare_declaration = Declaration::new(0, &[]).unwrap();
@@ -3140,8 +2886,6 @@ mod tests {
         }
         r.put_pod_tail(t::D_ROUTE, &rec, pattern.as_bytes())
             .unwrap();
-        // Plane 2.0: every route states its admission. A catalog route walks core's pools and moves
-        // no money; every other route of these tests states scope none, money none, shared callers.
         let (scope, walk) = if flags == p::ROUTE_CATALOG {
             (p::SCOPE_WALK, "pool")
         } else {
@@ -3227,7 +2971,6 @@ mod tests {
     fn work(r: &mut Reply, op: u32, inner_tag: u16, text: &str) {
         let mut inner = Reply::new();
         inner.put_text(inner_tag, text).unwrap();
-        // INTERFACE-MOVE row 2: a WORK_OPEN states its run lifetime.
         if op == p::WORK_OPEN {
             inner
                 .put_pod(
@@ -3288,8 +3031,6 @@ mod tests {
         }
     }
 
-    /// 1.6.0: D_PROTOCOL_AUTH names a declared protocol word, at most once, with a style word and a JSON
-    /// object of settings; anything else is refused.
     #[test]
     fn a_protocol_auth_names_a_declared_word_once_with_a_style_and_an_object() {
         let decode = |items: &[(&str, &str, &str)]| {
@@ -3356,9 +3097,6 @@ mod tests {
         assert_eq!(d.admin_openapi, None);
     }
 
-    /// SDK rc.2 (money ruling): the plane's D_USAGE_CLASS 0x0183 (and with it the retired token unit) is a
-    /// retired word: a describe stating it is refused as retired; the same thing stated as a generic D_LEDGER
-    /// loads, and a D_LEDGER with an unknown flag or a bad thing is `describe.ledger`.
     #[test]
     fn a_usage_class_is_a_retired_word_and_a_ledger_thing_loads() {
         let state = |tag: u16, thing: &[u8]| {
@@ -3382,9 +3120,6 @@ mod tests {
         );
     }
 
-    /// Plane 2.0: the plane-only path items (0x4000-0x4002) load; the two core-written positions are
-    /// RFC 6901 pointers to a member, each at most once (D_UPSTREAM_PATH is judged by
-    /// `upstream_paths::validate` before this decoder runs).
     #[test]
     fn a_plane_stating_its_path_items_loads_and_a_bad_or_second_position_refuses() {
         let stated = |items: &[(u16, &str)]| {
@@ -3424,8 +3159,6 @@ mod tests {
         );
     }
 
-    /// PLUG-NEEDS-2 r24: D_ROUTE_AUTH_PATH, the position core writes its route auth facts at, is an
-    /// RFC 6901 pointer to a member, at most once.
     #[test]
     fn a_plane_stating_its_route_auth_path_loads_and_a_bad_or_second_position_refuses() {
         let stated = |items: &[(u16, &str)]| {
@@ -3550,8 +3283,6 @@ mod tests {
         }
     }
 
-    /// 1.6.0: the route credential header item is retired: stated anywhere, on any route, it is refused as
-    /// retired, never read (the route's carriers come from its bound auth instances).
     #[test]
     fn a_route_credential_header_is_refused_as_retired() {
         let refused = Err(DescribeInvalid("describe.retired"));
@@ -3720,12 +3451,6 @@ mod tests {
         assert_eq!(run(Call::Request, &r3), Err(bad(g::FACT)));
     }
 
-    /// The 2A-move + 2A-sec ruling (a), extended by c1 (XD-REC259): the answer that states the session's ONE
-    /// FORWARD, a `request` answer or a `piece(FROM_CORE)` answer before the response (a continuation's walk is known
-    /// only after its LOOKUP), may carry ONE WORK_OPEN beside it, in either order: core holds it with the writes,
-    /// makes it at the one admission on that walk and answers P_WORK before any upstream. Any other intent beside
-    /// the FORWARD (with the WORK_OPEN or without it) and a second WORK_OPEN stay FAULT, in either answer; a FORWARD
-    /// after the response (answer first) is the kernel's to refuse (`port_session` ForwardBesideIntent).
     #[test]
     fn the_sessions_forward_may_carry_one_work_open_and_no_other_intent() {
         fn walk(r: &mut Reply) {
@@ -3792,11 +3517,6 @@ mod tests {
         );
     }
 
-    /// INTERFACE-MOVE row 25 (MEDIA-ANSWER-FIRST, SDP-NO-TICKET-WALK): an answer that accepts an offer (RENDEZVOUS
-    /// RV_ACCEPT) and states no FORWARD may carry, after the accept, the W_* wants of the walk it will forward, where
-    /// a FORWARD could stand (`request`, `piece(FROM_CORE)`): the walk's member is admitted with the request, once.
-    /// Anywhere else a want with no FORWARD stays a fault: before the accept, after an RV_REMOTE, in a
-    /// `piece(FROM_CLIENT)` answer.
     #[test]
     fn an_accept_carries_the_wants_of_the_walk_it_will_forward() {
         fn rendezvous(r: &mut Reply, flags: u32) {
@@ -3841,10 +3561,6 @@ mod tests {
         assert_eq!(run(Call::Request, &both), Err(bad(t::FORWARD)));
     }
 
-    /// INTERFACE-MOVE row 25, M1/M2: the walk an accept states is stated once, beside one accept, and only in words
-    /// core reads. Each W_* key at most once (a second W_MEMBER, naming another member or the same, is a fault);
-    /// wants beside two accepts, or an accept after the wants, state no one walk; an unknown W_* key, a text W_STREAM
-    /// or a number W_MEMBER is a fault; at most 16 needs.
     #[test]
     fn an_accepts_walk_is_stated_once_and_only_in_words_core_reads() {
         fn accept(r: &mut Reply) {
@@ -3910,10 +3626,6 @@ mod tests {
         assert_eq!(needs(17), Err(bad(g::FACT_TEXT)));
     }
 
-    /// INTERFACE-MOVE row 25, MC1/MC4 (designer 2A-move 16:06): the adapter proves the accept's walk whole, once,
-    /// and the kernel takes it as proved. Two W_STICKY beside one accept state two sticky keys: a fault, never
-    /// resolved to either. A sticky key past 256 bytes beside the accept is a fault here (the kernel no longer
-    /// judges it a second time), never a walk resolved without it. One, within the bound, is read.
     #[test]
     fn an_accepts_sticky_key_is_one_key_within_its_bound() {
         fn accepting(wants: &[(u32, &str)]) -> Result<Vec<String>, FaultReason> {
@@ -3943,9 +3655,6 @@ mod tests {
         assert!(accepting(&[(p::W_MEMBER, "m"), (p::W_STICKY, &bounded)]).is_ok());
     }
 
-    /// PT2b F12: a retired plane fact (F_MEMBER 0x200, F_TASK_ID 0x206, F_UPSTREAM_REQUEST_ID 0x208,
-    /// F_UPSTREAM_STATUS 0x209) is no want: an answer stating one stays an opaque fact no reader of core takes
-    /// (it is no declared key, so no label, no attribute), never a walk constraint.
     #[test]
     fn a_retired_fact_is_read_as_nothing() {
         for name in [
@@ -3967,9 +3676,6 @@ mod tests {
         }
     }
 
-    /// PT2b F12: the plane-specific wants W_CAPABILITY and W_AFFINITY are retired (`RETIRED_VALUES`). Beside an
-    /// accept only the wants core reads are stated: a retired one, in either shape, is a fault, never a sticky
-    /// key or a constraint read under the generic name.
     #[test]
     fn a_retired_want_beside_an_accept_is_a_fault() {
         for name in ["W_CAPABILITY", "W_AFFINITY"] {
@@ -4001,10 +3707,6 @@ mod tests {
         }
     }
 
-    /// INTERFACE-MOVE row 25, MC5: an accept's walk never stands beside an ATTEMPT. The accept's wants are read in a
-    /// `request` or `piece(FROM_CORE)` answer only, and an ATTEMPT stands only in an `upstream` or
-    /// `piece(FROM_UPSTREAM)` answer: the pair cannot arrive, so the kernel skips nothing. In a
-    /// `piece(FROM_UPSTREAM)` answer the one want is the raised W_NEEDS of a failure, never an accept's walk.
     #[test]
     fn an_accepts_walk_never_stands_beside_an_attempt() {
         for call in [Call::Request, Call::Piece(p::FROM_CORE)] {
@@ -4250,8 +3952,6 @@ mod tests {
         assert!(run(Call::Request, &r).is_ok());
     }
 
-    /// E01 phase 2: a held-request CHANNEL is stated on CARRIER_DEFAULT (core's one held-request channel) and
-    /// needs its head; the retired carrier numbers are refused (1.6.0).
     #[test]
     fn a_default_carrier_channel_is_the_held_request_channel() {
         let chan = |carrier: u32| p::ChanRec {
@@ -4332,8 +4032,6 @@ mod tests {
         );
     }
 
-    /// PS-8: a STORE may mark its record retained (LK_RETAIN, bounded by D_RETAIN_MAX), in the caller's scope
-    /// or the instance's; a chain entry is never retained.
     #[test]
     fn lk_retain_marks_a_plain_store_and_never_a_chain_entry() {
         let one = |flags: u32| {
@@ -4404,8 +4102,6 @@ mod tests {
         Ok(seen)
     }
 
-    /// 1.6 growth (plane.rs FC_RETRY_ELSEWHERE, FC_MEMBER_DOWN): a plane answer may class its failure as
-    /// either; a class past the last one the contract names is still malformed.
     #[test]
     fn the_retry_elsewhere_and_member_down_classes_load_and_a_class_past_them_refuses() {
         for class in [p::FC_RETRY_ELSEWHERE, p::FC_MEMBER_DOWN] {
@@ -4425,10 +4121,6 @@ mod tests {
         );
     }
 
-    /// 1.6 growth (plane.rs W_NEEDS): a need is FACT_TEXT `<want-key>=<decimal u64>` naming a capacity the
-    /// plane declared (D_WANT_KEY); it rides a FORWARD (the first need) or a `piece(FROM_UPSTREAM)` answer
-    /// whose ATTEMPT continues the walk (ATT_RETRY or ATT_HARD, any class: the raised need). Any other need
-    /// is malformed or misplaced.
     #[test]
     fn a_need_names_a_declared_capacity_and_rides_a_forward_or_a_walk_continuing_failure() {
         let keys: [Box<str>; 1] = [Box::from("window")];
@@ -4622,10 +4314,6 @@ mod tests {
         ));
     }
 
-    /// D-MEDIA-GENERIC-PATH: EX_MSG takes MSG_FLUSH alone with an empty tail and MSG_PACED beside MSG_TEXT or
-    /// MSG_BINARY only (never MSG_ASK, never with MSG_FLUSH); every other shape is FAULT. An empty message without
-    /// MSG_FLUSH decodes as before, keeps its flags and never becomes a flush. Whether the stream is a media
-    /// stream of a rendezvous exchange is core's to judge (the kernel's write of EX_MSG).
     #[test]
     fn ex_msg_takes_a_flush_alone_and_a_paced_text_or_binary_frame_only() {
         let ex_msg = |flags: u32, tail: &[u8]| {
@@ -4862,8 +4550,6 @@ mod route_item_tests {
         assert_eq!(describe(&not_text), bad);
     }
 
-    /// 1.6.0: the plane route challenge item is retired: stated in any shape, it is refused as retired,
-    /// never read (the 401 challenge comes from the bound auth instance's D_CHALLENGE).
     #[test]
     fn a_route_challenge_is_refused_as_retired() {
         let bad = Err(DescribeInvalid("describe.retired"));
@@ -4883,8 +4569,6 @@ mod route_item_tests {
         }
     }
 
-    /// TOOLKIND: the kinds a plane checks a grant under that no route states are kept as the
-    /// image wrote them, once each, in the generic kind grammar; anything else refuses the image.
     #[test]
     fn role_binding_plane_scope_checked_kinds_are_kept_once_each_in_the_kind_grammar() {
         let routed = || {

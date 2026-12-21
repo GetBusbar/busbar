@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! W1-A1's arms of the records codec cases (ABI-MIN3-INTERFACE §3, §4.1, §14): C-TOKEN-PAD, C-TOKEN-SPACE,
-//! C-UNKNOWN-TAG and the C-ERROR-RECORDS record order, plus the reader and writer shapes every other case uses.
-//! These run before W1-T1's harness exists, over the crate's own `Reply` writer and `Records` reader.
+//! Records codec tests: padding, token namespace, unknown tags, and failure record ordering.
 
 use busbar_plugin_sdk as abi;
 
@@ -309,9 +307,7 @@ fn a_reply_keeps_every_record_across_growth() {
     }
 }
 
-/// C-ERROR-RECORDS, record-order arm (round 34): a numbered FAILED Fail is written as FAIL, then one ERROR
-/// (only because the number is not 0), then its facts, and the longest such answer (FAIL with 3,072 bytes of
-/// detail + ERROR + two FACTs) fits the first 4 KiB buffer without `grow`.
+/// A numbered `FAILED` `Fail` writes `FAIL`, `ERROR`, then `FACT`s and fits within a 4 KiB initial buffer.
 #[test]
 fn a_numbered_failure_writes_fail_then_error_then_facts_inside_the_first_buffer() {
     let detail = "x".repeat(FAIL_TEXT_WIRE_MAX);
@@ -448,8 +444,7 @@ fn step_and_codec_errors_map_to_their_fixed_verdicts() {
     );
 }
 
-/// The generic refusal codes and projection fact keys keep their frozen numbers (IF §4.1), and `next_rec` is the
-/// iterator's own step.
+/// Generic refusal codes and projection fact keys keep their frozen numbers.
 #[test]
 fn the_generic_codes_and_projection_keys_are_frozen() {
     assert_eq!(

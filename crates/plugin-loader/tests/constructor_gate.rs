@@ -1,21 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! NO CONSTRUCTOR RUNS FOR A REFUSED ARCHIVE (LEDGER S-R1 store, S-R2 plane; restored from the deleted root
-//! tests `bootstrap_archive_pins_refuse_before_native_constructors` and
-//! `early_plane_archive_pins_refuse_before_native_constructors`).
-//!
-//! The fixture is the deleted tests' inline C image: one `__attribute__((constructor))` that writes a marker
-//! file, now carrying a real native stamp (format 3, the kind's current ABI) so the loader admits it as far as
-//! a native image goes. It exports no `busbar_plugin` door, so even the matching archive is refused, but only
-//! after `dlopen` ran its constructor: that is the positive control proving the marker is reachable.
-//!
-//! Each refused archive is refused by exactly one defect, through the loader's own pipeline in boot order:
-//! the directory scan (`scan_and_validate`: trust and the `plugins.min_versions` floor), then `admit` (the
-//! same trust and floor evaluated again over the bytes, the stamp, the manifest), then the native load guard
-//! the engine installs (the exact archive SHA-256 pin of the retained archive), and only then `dlopen`.
-//! An archive the scan skips is still handed to `admit` directly: the refusal must not depend on the caller
-//! honouring the scan.
+//! Verifies that refused store/plane plugin archives never reach `dlopen` (and never run C constructors).
 #![cfg(unix)]
 
 use std::collections::BTreeMap;
@@ -31,20 +17,14 @@ use busbar_plugin_sdk::types::KindCode;
 
 const PUBLISHER: &str = "constructor-publisher";
 
-/// What the engine's guard holds for one admitted image: the digest of the archive the scan retained it
-/// from, and the operator's `plugins.fetch` pin for that archive.
 struct Proof {
     archive: String,
     pin: Option<String>,
 }
 
-/// By the image's SHA-256 (the guard sees only the bytes about to be opened).
 static PROOFS: Mutex<BTreeMap<String, Proof>> = Mutex::new(BTreeMap::new());
 static GUARD: Once = Once::new();
 
-/// The engine's rule (busbar-kernel `appbuild::validate_bootstrap_archive`, called from the root's
-/// `authorize_native_image`): an image opens only as the bytes of a retained admitted archive whose exact
-/// SHA-256 the operator pinned.
 fn pin_guard(bytes: &[u8], display: &str) -> Result<(), String> {
     let proofs = PROOFS.lock().unwrap_or_else(|p| p.into_inner());
     let proof = proofs.get(&sha256_hex(bytes)).ok_or_else(|| {
@@ -80,7 +60,6 @@ fn scratch(tag: &str) -> PathBuf {
     dir
 }
 
-/// The deleted tests' constructor fixture, emitting `stamp` and writing `marker` when it is loaded.
 fn constructor_image(dir: &Path, tag: &str, stamp: &[u8], marker: &Path) -> Vec<u8> {
     let marker = marker.to_str().expect("the marker path is UTF-8");
     assert!(
@@ -151,7 +130,6 @@ const PLANE: Fixture = Fixture {
     layout: busbar_plugin_sdk::plane::FP,
 };
 
-/// One signed archive of the fixture at `version`.
 struct Archive {
     lib: Vec<u8>,
     bytes: Vec<u8>,
@@ -217,8 +195,6 @@ impl Fixture {
     }
 }
 
-/// What one boot attempt over `archive` did: whether the scan admitted it (else why it skipped it), and what
-/// `admit` answered (it never succeeds: the fixture exports no door).
 struct Attempt {
     scanned: Result<(), RejectKind>,
     refusal: busbar_plugin_loader::refusal::Refusal,
@@ -272,7 +248,6 @@ fn attempt(
     Attempt { scanned, refusal }
 }
 
-/// S-R1 / S-R2: swapped, unpinned, below-floor and untrusted archives never reach `dlopen`; the matching one does.
 fn refused_before_any_constructor(fixture: &Fixture) {
     install_guard();
     let dir = scratch(fixture.word);

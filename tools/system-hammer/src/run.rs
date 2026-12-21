@@ -10,7 +10,7 @@ use crate::mock::Mock;
 use crate::procstat;
 use crate::scenario::{self, CaseSpec, DockerService, Listener, ReqSpec, Scenario, Step};
 use serde::Serialize;
-use sonic_rs::{JsonContainerTrait as _, JsonValueTrait as _, Value};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -415,7 +415,7 @@ fn start_docker(
         for (name, cmd) in &svc.capture_json {
             let text = run_sh(&ShellStep::new(cmd, vars), work, limit)
                 .map_err(|e| format!("capture {name}: {e}"))?;
-            let json = sonic_rs::to_string(&text).map_err(|e| format!("capture {name}: {e}"))?;
+            let json = serde_json::to_string(&text).map_err(|e| format!("capture {name}: {e}"))?;
             vars.insert(name.clone(), json);
         }
     }
@@ -690,26 +690,26 @@ fn audience_token(signing_key_hex: &str, plain: &str, aud: &str) -> Result<Strin
     let rest = plain
         .strip_prefix("bbk_")
         .ok_or("the minted key is not a bbk_ key")?;
-    let claims: Value = sonic_rs::from_slice(
+    let claims: Value = serde_json::from_slice(
         &e.decode(rest.split('.').next().unwrap_or("").trim_end_matches('='))
             .map_err(|x| x.to_string())?,
     )
     .map_err(|x| x.to_string())?;
-    let mut out = sonic_rs::Object::new();
+    let mut out = serde_json::Map::new();
     for k in ["sub", "exp", "kid"] {
         out.insert(
-            k,
+            k.to_owned(),
             claims
                 .get(k)
                 .cloned()
                 .ok_or(format!("the minted key carries no `{k}`"))?,
         );
     }
-    out.insert("a", aud);
+    out.insert("a".to_owned(), Value::from(aud));
     if let Some(g) = claims.get("g") {
-        out.insert("g", g.clone());
+        out.insert("g".to_owned(), g.clone());
     }
-    let body = sonic_rs::to_vec(&Value::from(out)).map_err(|x| x.to_string())?;
+    let body = serde_json::to_vec(&Value::from(out)).map_err(|x| x.to_string())?;
     let kp = aws_lc_rs::signature::Ed25519KeyPair::from_seed_unchecked(&seed)
         .map_err(|x| x.to_string())?;
     Ok(format!(
@@ -735,7 +735,7 @@ fn service_account(token_uri: &str) -> Result<String, String> {
     }
     let pem = String::from_utf8_lossy(&out.stdout).into_owned();
     Ok(
-        sonic_rs::json!({"type": "service_account", "project_id": "hammer",
+        serde_json::json!({"type": "service_account", "project_id": "hammer",
         "private_key_id": "hammer", "private_key": pem,
         "client_email": "hammer\x40hammer.iam.gserviceaccount.com", "token_uri": token_uri})
         .to_string(),
@@ -786,7 +786,7 @@ fn run_steps(
                 if r.status != 200 && r.status != 201 {
                     return Err(format!("mint_key: {} {}", r.status, r.text()));
                 }
-                let v: Value = sonic_rs::from_slice(&r.body).map_err(|e| e.to_string())?;
+                let v: Value = serde_json::from_slice(&r.body).map_err(|e| e.to_string())?;
                 let token = v
                     .get("token")
                     .and_then(|t| t.as_str())
@@ -875,7 +875,7 @@ fn run_steps(
                     ));
                 }
                 if !save.is_empty() {
-                    let v: Value = sonic_rs::from_slice(&r.body).map_err(|e| e.to_string())?;
+                    let v: Value = serde_json::from_slice(&r.body).map_err(|e| e.to_string())?;
                     for (var, field) in save {
                         let got = v
                             .get(field)
@@ -1109,11 +1109,11 @@ pub fn run_scenario(env: &Env, s: &Scenario, log: &mut dyn FnMut(&str)) -> Vec<C
     );
     vars.insert(
         "MOCK_CA_ROOT_PEM_JSON".into(),
-        sonic_rs::to_string(&mock.ca_root_pem).unwrap_or_default(),
+        serde_json::to_string(&mock.ca_root_pem).unwrap_or_default(),
     );
     vars.insert(
         "MOCK_CA_PEM_JSON".into(),
-        sonic_rs::to_string(&mock.cert_pem).unwrap_or_default(),
+        serde_json::to_string(&mock.cert_pem).unwrap_or_default(),
     );
     // The far ends' own variables (`far-ends.yaml`), the signing key's included.
     vars.extend(mock.vars.iter().cloned());
@@ -1321,29 +1321,33 @@ fn run_case(
                 pct_us(&probe.latency, 0.99) - pct_us(&d.latency, 0.99),
             )
         });
-    let mut hits = sonic_rs::Object::new();
+    let mut hits = serde_json::Map::new();
     let after = mock.stats.snapshot();
     if let (Some(after), Some(before)) = (after.as_object(), hits_before.as_object()) {
         for (k, v) in after {
-            if v.is_str() {
-                hits.insert(k, v.clone());
+            if v.is_string() {
+                hits.insert(k.clone(), v.clone());
                 continue;
             }
-            let d = v.as_u64().unwrap_or(0) - before.get(&k).and_then(|b| b.as_u64()).unwrap_or(0);
+            let d = v.as_u64().unwrap_or(0) - before.get(k).and_then(|b| b.as_u64()).unwrap_or(0);
             if d > 0 {
-                hits.insert(k, d);
+                hits.insert(k.clone(), Value::from(d));
             }
         }
     }
-    let status = case_status(alive, out.ok, out.body_miss);
+    let total_body_miss =
+        out.body_miss + probe.body_miss + bg_out.as_ref().map_or(0, |b| b.body_miss);
+    let total_body_total =
+        out.body_total + probe.body_total + bg_out.as_ref().map_or(0, |b| b.body_total);
+    let status = case_status(alive, out.ok, total_body_miss);
     let note = if !alive {
         Some(format!("gateway died:\n{}", gw.log_tail(15)))
     } else if out.ok == 0 {
         Some("no request succeeded".to_string())
-    } else if out.body_miss > 0 {
+    } else if total_body_miss > 0 {
         Some(format!(
             "body_miss {}: answers without the expected `contains:` marker",
-            body_miss_text(out.body_miss, out.body_total)
+            body_miss_text(total_body_miss, total_body_total)
         ))
     } else {
         None
@@ -1358,8 +1362,8 @@ fn run_case(
         proto: format!("{:?}", c.proto).to_lowercase(),
         rps: out.rps(),
         ok: out.ok,
-        body_total: out.body_total,
-        body_miss: out.body_miss,
+        body_total: total_body_total,
+        body_miss: total_body_miss,
         errors: merged_errors(&out, &probe),
         first_error,
         latency_us: Pcts::of(&out.latency),
@@ -1425,7 +1429,7 @@ fn work_var(p: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sonic_rs::Value;
+    use serde_json::Value;
 
     /// A Windows work dir (`C:\b\work\auth`) filled into a double-quoted YAML scalar would read
     /// `\b` as a backspace and `\w` as a bad escape; `{WORK}` must carry forward slashes.
@@ -1462,7 +1466,7 @@ mod tests {
     /// thread failed, skipped/failed case) is absent from the report, not a real-looking 0.0.
     #[test]
     fn unmeasured_cpu_is_absent_not_zero() {
-        let v = sonic_rs::to_value(&CaseResult::default()).unwrap();
+        let v = serde_json::to_value(CaseResult::default()).unwrap();
         assert!(v.get("cpu_us_per_req").is_none(), "{v}");
         assert!(v.get("hammer_cpu_us_per_req").is_none(), "{v}");
     }
@@ -1713,7 +1717,7 @@ mod tests {
         )
         .unwrap();
         let mut vars = BTreeMap::new();
-        vars.insert("CA_JSON".to_string(), sonic_rs::to_string(&pem).unwrap());
+        vars.insert("CA_JSON".to_string(), serde_json::to_string(&pem).unwrap());
         let text = scenario::fill("{ tls_ca: {CA_JSON} }", &vars);
         let parsed: BTreeMap<String, String> = scenario::yaml(&text).unwrap();
         assert_eq!(parsed["tls_ca"], pem);
@@ -1767,7 +1771,7 @@ mod tests {
         UnparsedPublicKey::new(&ED25519, kp.public_key().as_ref())
             .verify(&body, &e.decode(sig).unwrap())
             .expect("re-signed with the deployment signing key over the new claims");
-        let v: Value = sonic_rs::from_slice(&body).unwrap();
+        let v: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["a"], "http://a/plane-a");
         assert_eq!(v["g"], "grp");
         assert_eq!(v["sub"], "k1");

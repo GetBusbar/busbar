@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! rc3: the six locked steps (Authenticate, Verify, Approve, Admit, Route, Audit), money, audit and stored formats (budget 14,000). RC3-DESIGN §1.1 lists its modules; each arrives with the milestone that proves it (§4.1).
+//! Request pipeline (Authenticate, Verify, Approve, Admit, Route, Audit), billing, audit, and stored formats.
 
 #![forbid(unsafe_code)]
 
-/// Emits each method as written, one line each (plain accessors and builders kept on one line); busbar-admin uses it too.
+/// Pass-through macro keeping short accessor and builder items compact across `busbar-engine` and `busbar-admin`.
 #[macro_export]
 macro_rules! impl_one {
     ($($tt:tt)*) => {
@@ -63,7 +63,7 @@ pub use grants::Grants;
 pub use pipeline::{Node, Serving};
 pub use snapshot::Snapshot;
 
-/// Acquires a mutex, recovering from poison (rc3 shared helper).
+/// Acquires a mutex, recovering from poison.
 pub(crate) fn lock_of<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }

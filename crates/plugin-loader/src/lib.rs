@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-// No `unsafe` here: the loader's door to an image and its OS calls are busbar-ffi's, the one unsafe crate
-// (owner ruling, SDK-CRATE-DESIGN §10).
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 
@@ -57,11 +55,8 @@ pub mod release_trust;
 mod artifact_verifier_parity;
 #[cfg(feature = "pack")]
 pub mod integer_token;
-/// A native image's Statement rendering, from its stamp and describe (no plugin memory is read).
-/// Ungated, as `pack_native`: it reads the stamp and the admitted describe only.
+/// Renders a native image's Statement from its stamp and describe output.
 pub mod native_statement;
-// Ungated (no `pack` dependency: it reads the stamp and header only): the root's admission and inspect
-// judge whether an upload is a native image with `is_native`. `integer_token` stays behind `pack`.
 pub mod pack_native;
 pub mod settings_schema;
 pub mod sign;
@@ -70,10 +65,7 @@ pub mod tarball;
 /// Authority-bound canonical release verification.
 pub mod verification;
 
-// MIN-3 (ABI-MIN3-INTERFACE §4.3, §8.8, §11): the frozen request encoders and answer decoders, the ports and
-// adapters the kernel consumes, admission, the stamp scan, refusals and instances. Wave-0 stubs (W0-ABI);
-// each wave-1 owner replaces the stubs in its own files.
-/// The harness half of the `abi_crossings` security test.
+/// Harness half of the `abi_crossings` security test.
 #[cfg(any(test, feature = "test-support", feature = "crossing-witness"))]
 pub mod abi_crossings;
 pub mod adapters;
@@ -82,22 +74,22 @@ pub mod agree;
 pub mod answer;
 pub mod call;
 mod chains;
-/// Core's `Host` table: the sdk's host-side glue with core's crypto bodies (busbar-crypto) plugged in.
+/// Host callback table wiring core crypto (`busbar-crypto`) into SDK host hooks.
 pub mod host_fns;
 #[cfg(any(unix, windows))]
 pub mod inspect;
 pub mod instance;
 pub mod refusal;
-/// The released lines, compiled in from pins/ (RELEASE-ENGINE).
+/// Compiled-in release pins from `pins/`.
 pub mod released;
 pub mod scan;
 mod upstream_paths;
 pub mod watchdog;
 
-/// The safe test host (SDK-SAFE-TEST-HOST): tests load and drive plugins with no `unsafe`.
+/// Safe test host for loading and driving plugins without `unsafe`.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_host;
-/// The test signer and dropped-in admission of MIN-3 images (a fixed test key only its trust trusts).
+/// Test signer and admission helpers for native images.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_native;
 
@@ -128,17 +120,8 @@ pub fn intern_name(name: &str) -> &'static str {
 
 #[cfg(test)]
 thread_local! {
-    /// TEST-ONLY: how many library unloads THIS THREAD has routed through [`stage::dlclose_on_worker`]. An
-    /// unload that happens by an implicit field/local drop instead runs the image's `.fini_array` on
-    /// whatever thread dropped it, and a caller thread that later retires is the crash `ffi_thread`
-    /// documents — a property no assertion on a returned value can see. Counting the routed unloads
-    /// is what makes it observable.
-    ///
-    /// THREAD-LOCAL, not a global atomic: libtest runs siblings in parallel, and a sibling that
-    /// loaded and unloaded a plugin between a global counter's two samples would satisfy a "went up"
-    /// assertion while the path under test unloaded on the caller's thread — a test that passes in
-    /// the red state. `dlclose_on_worker` is called on the routing thread (only the drop moves to
-    /// the worker), so a per-thread count sees exactly this caller's unloads and nobody else's.
+    /// Per-thread count of library unloads routed through [`stage::dlclose_on_worker`].
+    /// Thread-local rather than global so parallel libtest siblings cannot mask an unrouted drop.
     pub(crate) static UNLOADS_ON_WORKER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -219,7 +202,7 @@ mod check_grow_tests;
 #[path = "tests/test_host_exit_tests.rs"]
 mod test_host_exit_tests;
 
-/// Process-owned MIN-3 resources.
+/// Process-owned plugin loader resources.
 pub mod process;
 
 mod reopen;

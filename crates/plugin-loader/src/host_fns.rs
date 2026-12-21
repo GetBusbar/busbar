@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Core's `Host` table (IF §5, §5.2): busbar-plugin-sdk's host-side glue (`host_side::host_vt`) with core's own
-//! crypto bodies plugged in. The sdk owns the codec (the arena, `contain`, the entry rules, the HMAC-over-parts
-//! framing, the trampolines); this module owns only what is core's: exactly one call of core's crypto facade
-//! (`busbar_contract::crypto`, i.e. busbar-crypto) per request, the map from its `Error` to `crypto_status`, and
-//! the SHA-256 the redactor's value digest is taken with. [`HOST`] is the one process-wide table every image
-//! core opens is handed; [`install`] gives the redactor its hash, with the loader's other sinks.
+//! Host callback table wiring core crypto (`busbar-crypto`) into SDK host hooks.
 
 use core::sync::atomic::Ordering::Relaxed;
 
@@ -17,7 +12,7 @@ use busbar_plugin_sdk::host_side::host_vt::{
     host, CryptoOut, HostCrypto, Req, StreamDigest, HOST_FAULTS, SELF_TEST,
 };
 
-/// Core's crypto bodies, through busbar-crypto (round 21: every backend error through the facade's map).
+/// Core crypto callback provider backed by `busbar-crypto`.
 pub struct CoreCrypto;
 
 impl HostCrypto for CoreCrypto {
@@ -33,11 +28,7 @@ impl HostCrypto for CoreCrypto {
         crypto::hmac_sha256_parts(key, parts).map_err(status_of)
     }
 
-    /// rc.2 HOSTDIGEST: the facade's incremental SHA-256, SHA-384 and SHA-512 (`busbar_contract::crypto`'s
-    /// `Sha256`/`Sha384`/`Sha512`, the backend's `Sha*State`, backend API 5), the same backend the
-    /// one-shot digests use. SHA-1 has no incremental form in the contract (no shipped plugin streams
-    /// it), so it is UNAVAILABLE (never served over a buffered copy); MD5 and every other number are no
-    /// stream (INVALID).
+    /// Incremental SHA-256/384/512 streams; SHA-1 is `UNAVAILABLE` (one-shot only) and others are `INVALID`.
     fn digest_stream(digest: u32) -> Result<Box<dyn StreamDigest>, u32> {
         match digest {
             alg::SHA256 => Ok(Box::new(Stream::Sha256(crypto::Sha256::new()))),
@@ -49,8 +40,7 @@ impl HostCrypto for CoreCrypto {
     }
 }
 
-/// One plugin digest stream over the facade's incremental SHA-2. AWS-LC cleanses the digest context when
-/// it is dropped, which is how the stream's state is wiped on finish, abort and instance close.
+/// Incremental SHA-2 stream; AWS-LC cleanses digest state on drop.
 enum Stream {
     Sha256(crypto::Sha256),
     Sha384(crypto::Sha384),
@@ -78,28 +68,22 @@ impl StreamDigest for Stream {
 /// The process-wide host table; Store recovery authority comes from the current open operation.
 pub static HOST: Host = host::<CoreCrypto>();
 
-/// Gives the sdk's redactor core's SHA-256 for its value digest (`Scrub::register`), once; called with the
-/// loader's other process sinks.
+/// Register core's SHA-256 implementation with the SDK redactor (called once at startup).
 pub fn install() {
     busbar_plugin_sdk::host_side::scrub::set_digest(sha256_feed);
 }
 
-/// What `scrub` hands a digest: a call that feeds it every slice, in order.
 type Feed<'f> = dyn FnMut(&mut dyn FnMut(&[u8])) + 'f;
 
-/// SHA-256 over every slice `feed` hands it, in order.
 fn sha256_feed(feed: &mut Feed<'_>) -> [u8; 32] {
     let mut hash = crypto::Sha256::new();
     feed(&mut |bytes| hash.update(bytes));
     hash.finish()
 }
 
-/// PBKDF2's iteration bound (§5 `alg::PBKDF2_HMAC_SHA256`, and core 2.2's `alg::PBKDF2_HMAC_SHA512`).
 const PBKDF2_ITERATIONS: core::ops::RangeInclusive<u32> = 1..=10_000_000;
 
-/// The one map from the facade's `Error` to `crypto_status` (§5.2). Round 23: a self-test failure is RNG (a
-/// backend failure, never a verdict) and the only arm that moves `HOST_FAULTS[SELF_TEST]`; the backend's text
-/// is dropped here.
+/// Map `busbar-crypto` errors to ABI `crypto_status`; `SelfTest` increments `HOST_FAULTS[SELF_TEST]`.
 fn status_of(error: Error) -> u32 {
     match error {
         Error::Mismatch => status::BAD,
@@ -113,12 +97,10 @@ fn status_of(error: Error) -> u32 {
     }
 }
 
-/// One output of `len` bytes, written by `write` into a scratch buffer that `CryptoOut`'s drop zeroes.
 fn written(len: usize, write: impl FnOnce(&mut [u8]) -> Result<(), Error>) -> CryptoOut {
     CryptoOut::written(len, |out| write(out).map_err(status_of))
 }
 
-/// A fixed-size output (digest, MAC, signature).
 fn fixed<const N: usize>(call: impl FnOnce() -> Result<[u8; N], Error>) -> CryptoOut {
     written(N, |out| {
         out.copy_from_slice(&call()?);
@@ -126,7 +108,6 @@ fn fixed<const N: usize>(call: impl FnOnce() -> Result<[u8; N], Error>) -> Crypt
     })
 }
 
-/// An output the facade returns as its own `Vec` (an RSA signature or ciphertext: public bytes).
 fn copied(result: Result<Vec<u8>, Error>) -> CryptoOut {
     match result {
         Ok(bytes) => written(bytes.len(), |out| {
@@ -137,14 +118,10 @@ fn copied(result: Result<Vec<u8>, Error>) -> CryptoOut {
     }
 }
 
-/// A verification: OK or BAD, no output.
 fn verified(result: Result<(), Error>) -> CryptoOut {
     CryptoOut::status(result.map_or_else(status_of, |()| status::OK))
 }
 
-/// One crypto operation: exactly one `busbar-crypto` call per request (§5.2 table). A `key_form` not listed for
-/// the alg, or an alg number §5 does not define, is INVALID before any call. No DER, PEM or JWK parsing and no
-/// block-mode or MAC construction here: an RSA_COMPONENTS key is split at its length prefix, nothing more.
 fn crypto_body(r: &Req<'_>) -> CryptoOut {
     use crypto::rsa::Scheme;
     use key_form::{EC_POINT, PKCS8, RAW, RSA_COMPONENTS, RSA_PKCS1_DER, SPKI_DER};
@@ -185,7 +162,6 @@ fn crypto_body(r: &Req<'_>) -> CryptoOut {
             }),
             _ => CryptoOut::status(status::INVALID),
         },
-        // Core 2.2.
         alg::PBKDF2_HMAC_SHA512 => match u32::try_from(r.param) {
             Ok(iterations) if PBKDF2_ITERATIONS.contains(&iterations) => written(64, |out| {
                 crypto::pbkdf2_hmac_sha512(r.key, r.data, iterations, out)
@@ -223,8 +199,7 @@ fn crypto_body(r: &Req<'_>) -> CryptoOut {
             }),
             Err(_) => CryptoOut::status(status::INVALID),
         },
-        // Core 2.2: raw AES-256-CBC. The decrypted output is plaintext key material: `written`'s scratch is zeroed
-        // on drop, as AEAD_OPEN's is.
+        // Decrypted plaintext key material uses `written`'s zero-on-drop scratch buffer.
         alg::AES_CBC_ENCRYPT => {
             match (<&[u8; 32]>::try_from(r.key), <&[u8; 16]>::try_from(r.aux)) {
                 (Ok(key), Ok(iv)) => written(r.data.len(), |out| {
@@ -257,7 +232,7 @@ fn rsa_verify(scheme: crypto::rsa::Scheme, r: &Req<'_>) -> CryptoOut {
     })
 }
 
-/// `u32 LE n_len, n, e` (§5 `key_form::RSA_COMPONENTS`), both non-empty.
+// `u32 LE n_len || n || e` (`key_form::RSA_COMPONENTS`), both non-empty.
 fn rsa_components(key: &[u8]) -> Option<(&[u8], &[u8])> {
     let (n_len, rest) = key.split_first_chunk::<4>()?;
     let (n, e) = rest.split_at_checked(usize::try_from(u32::from_le_bytes(*n_len)).ok()?)?;
@@ -318,7 +293,7 @@ fn aead_seal(r: &Req<'_>) -> CryptoOut {
     })
 }
 
-/// AEAD_OPEN: aux = 12-byte nonce, data = ciphertext || tag. Out = plaintext (zeroed by the arena rule, I11).
+// AEAD_OPEN: aux = 12-byte nonce, data = ciphertext || tag. Out = plaintext (zeroed on arena exit).
 fn aead_open(r: &Req<'_>) -> CryptoOut {
     let Ok(nonce) = <&[u8; 12]>::try_from(r.aux) else {
         return CryptoOut::status(status::INVALID);
@@ -365,9 +340,6 @@ fn aead_seal_explicit(r: &Req<'_>) -> CryptoOut {
 
 #[cfg(test)]
 mod tests {
-    //! The core arms of C-CRYPTO-SELFTEST and C-RANDOM and the crypto KATs (IF §5, §5.2, §14), over the bodies
-    //! [`HOST`] points at (moved here from busbar-plugin-sdk's `host_vt` with the bodies).
-
     use super::*;
     use busbar_plugin_sdk::ffi::{Bytes, Call, CryptoReq, RawOut, Status};
     use busbar_plugin_sdk::host_side::entry;
@@ -685,8 +657,6 @@ mod tests {
         (Status::OK, block)
     }
 
-    /// E.1: the service's MAC of the parts is the one-shot MAC of their concatenation, wherever the message
-    /// is cut, by the published answers of RFC 4231 (test cases 1, 2, 3 and 7).
     #[test]
     fn hmac_parts_is_the_one_shot_mac_of_the_concatenation_at_every_cut() {
         fresh(|| {
@@ -769,9 +739,6 @@ mod tests {
         });
     }
 
-    /// HOSTDIGEST over core's real backend: a plugin's SHA-256 stream, fed in chunks across separate
-    /// entries of its instance, is the facade's one-shot SHA-256 of the whole message (and the FIPS 180-2
-    /// "abc" vector); SHA-1 streams are UNAVAILABLE (one-shot only), MD5 INVALID.
     #[test]
     fn a_sha256_stream_over_the_backend_is_the_one_shot_digest() {
         use busbar_plugin_sdk::host::{CryptoErr, Digest, Hash, HostExt as _};
@@ -816,8 +783,6 @@ mod tests {
         });
     }
 
-    /// HOSTDIGEST (backend API 5): SHA-384 and SHA-512 streams over the backend's incremental states are
-    /// the one-shot digests of the whole message, and the FIPS 180-2 "abc" vectors.
     #[test]
     fn sha384_and_sha512_streams_over_the_backend_are_the_one_shot_digests() {
         use busbar_plugin_sdk::host::{Digest, Hash, HostExt as _};
@@ -860,9 +825,6 @@ mod tests {
         });
     }
 
-    /// HOSTDIGEST: a stream's state lives in the process-wide table and is reached from any worker
-    /// thread, so every facade incremental digest core streams over must be `Send`. Checked by the
-    /// compiler: this does not build if one is not.
     #[test]
     fn the_streamed_backend_states_are_send() {
         fn send<T: Send + 'static>() {}
@@ -871,8 +833,6 @@ mod tests {
         send::<crypto::Sha512>();
     }
 
-    /// HOSTDIGEST: releasing an instance's slot wipes every stream it left open, so the slot's next lease
-    /// starts with none and reaches none of them.
     #[test]
     fn releasing_a_slot_wipes_the_streams_its_instance_left_open() {
         use crate::instance::{ErrorBook, SlotRecord, SlotTable};
@@ -909,11 +869,6 @@ mod tests {
         });
     }
 
-    /// Core 2.2 (owner, rc1 stage 2): PBKDF2-HMAC-SHA512 and raw AES-256-CBC, each exactly one facade call. Known
-    /// answers: PBKDF2-HMAC-SHA512 over RFC 6070's long inputs (c = 4096, inside SP 800-132, so every backend
-    /// answers), NIST SP 800-38A F.2.5 (encrypt) and F.2.6 (decrypt). The iteration bound, the RAW key form, a
-    /// 32-byte key, a 16-byte IV in `aux` and whole blocks are checked; anything else is INVALID. A number beside
-    /// them stays INVALID, as a core 2.1 Engine answers all three.
     #[test]
     fn core_2_2_pbkdf2_sha512_and_aes_cbc_answer_through_the_facade() {
         let password: &[u8] = b"passwordPASSWORDpassword";

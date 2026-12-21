@@ -1,34 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The rate-card history verbs (rc1's units admin): `GET /ledger/rate-history`, one page of the history as the store
-//! holds it, and `POST /ledger/amend-rate-history`, a dated correction laid over the rate card in force over its
-//! window. The engine's ledger keeps the history and judges a correction against it; here the body is judged as rc1's
-//! verb judges it, and the history's refusals answer as rc1's root answers them.
+//! Rate-card history admin routes (`GET /ledger/rate-history`, `POST /ledger/amend-rate-history`).
 
 use busbar_engine::audit::Correction;
 use busbar_engine::Node;
 use busbar_host::carriers::Request;
-use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+use busbar_plugin_sdk::json;
 use busbar_plugin_sdk::records::Records;
 
 use crate::trust::{replayable, By, Held};
 use crate::{quote, Answer};
 
-/// rc1's malformed-body answer of this verb (`AMEND_RATE_HISTORY_SHAPE`).
 const SHAPE: &str = "amend-rate-history: body must carry effective_from, reason, and rates and/or per_request_fee; rate_card/window is the pre-1.6.0 shape";
-/// The most `rates` rows one correction names (rc1's `MAX_AMEND_RATES`).
 const MAX_AMEND_RATES: usize = 1024;
-/// rc1's list page sizes.
 const LIMIT_DEFAULT: usize = 200;
 const LIMIT_MAX: usize = 1000;
-/// The audit action of the verb (rc1's verb name).
 const ACTION: &str = "amend_rate_history";
-/// The audit row's resource: the verb's path template, as rc1's root audit names it.
 const TEMPLATE: &str = "/api/v1/admin/ledger/amend-rate-history";
 
-/// rc1's `exact_nano_rate`: a decimal micro-unit rate (an exponent allowed) as whole nano-units, `None` when it is
-/// negative, not a number, or finer than a nano-unit.
+/// Parses a non-negative decimal micro-unit rate (optional exponent) into whole nano-units.
+/// Returns `None` if negative, malformed, or finer than a nano-unit.
 pub(crate) fn nanos(text: &str) -> Option<u64> {
     let (mantissa, exponent) = match text.split_once(['e', 'E']) {
         Some((m, e)) => (m, e.parse::<i32>().ok()?),
@@ -75,7 +67,7 @@ pub(crate) fn nanos(text: &str) -> Option<u64> {
     Some(value)
 }
 
-/// The correction `body` states, judged as rc1's verb judges it at `now_ms` (`Err`: rc1's Validation).
+/// Parses and validates an `amend-rate-history` request body at `now_ms`.
 pub(crate) fn correction(body: &[u8], now_ms: u64) -> Result<Correction, ()> {
     let doc = json::parse_value(body)
         .ok()
@@ -150,8 +142,6 @@ pub(crate) fn correction(body: &[u8], now_ms: u64) -> Result<Correction, ()> {
     })
 }
 
-/// rc1's answer to a refusal of this verb: its Validation is the verb's shape, NotFound 404, Conflict (the slot busy)
-/// 429, Store 503; each message the code itself, as rc1's root answers them.
 fn refused(word: &str) -> Answer {
     match word {
         "no_history" => Answer::refuse(404, "unknown_resource", "not_found"),
@@ -161,13 +151,11 @@ fn refused(word: &str) -> Answer {
     }
 }
 
-// A replayed amend's audit row.
 busbar_engine::impl_one! {
     fn replayed(by: &By<'_>, _verb: &str, first: &Held) { let outcome = if (200..300).contains(&first.status) { "applied" } else { "rejected" }; by.node.ledger().admin(ACTION, TEMPLATE, outcome, by.actor); }
 }
 
-/// The answer to `method` on `route` when it is a rate-history verb, for the admin principal `actor` (`full`: of full
-/// admin scope; a correction needs it).
+/// Dispatches rate-history routes for `actor`; `full` requires full admin scope for mutations.
 pub(crate) async fn route(
     node: &Node,
     (actor, full): (&str, bool),

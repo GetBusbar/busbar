@@ -69,6 +69,7 @@ planes: [plane-mcp, plane-a2a, plane-streams, plane-decisions]
 pgo:
   - stub-plugins
   - llm-openai-openai
+  - llm-openai-hot
   - llm-core
   - llm-bodies
   - llm-tools
@@ -88,6 +89,7 @@ pgo:
 pgo-mix:
   - stub-plugins
   - llm-openai-openai
+  - llm-openai-hot
   - llm-core
   - llm-bodies
   - llm-tools

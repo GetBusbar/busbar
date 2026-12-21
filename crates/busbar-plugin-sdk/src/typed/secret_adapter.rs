@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE SECRET ADAPTER: `typed::secret::Secret` on the rc.2 secret kind (`kinds::secret`, abi 2). It alone knows the
-//! secret vocabulary on the wire: the CONFIG record a reference arrives in, the VALUE record and the F_LEASE_S fact
-//! an answer is, and the D_REF_SCHEMA / D_RESOLVES_OFFLINE / D_SUGAR / D_CEILING describe items. Swapping the
-//! secret wire means rewriting this file; no plugin source changes.
+//! Typed secret adapter (`typed::secret::Secret`) over `kinds::secret` wire records.
 
 use super::secret::{Role, Secret};
 use super::{Ctx, Fail};
@@ -14,9 +11,8 @@ use crate::plugin::Describe;
 use crate::records::{Full, Records, Reply, Writer, record_size, tag};
 use crate::secret as wire;
 
-/// The resolved value's sink: `put` the secret bytes once, then `lease_s` if the backend leased it. On rc.2 it is
-/// the answer buffer the bridge appends to the host's block, sized once so it never grows (a growth would leave an
-/// unwiped copy); the buffer wipes itself on drop.
+/// Resolved secret sink (`put` once, then optional `lease_s`).
+/// Sized upfront to avoid reallocation leaving unwiped copies; wipes itself on drop.
 pub struct Value<'o> {
     reply: Reply,
     _out: core::marker::PhantomData<&'o mut ()>,
@@ -70,8 +66,7 @@ fn settings(request: &[u8]) -> &[u8] {
         .map_or(&b""[..], |rec| rec.body)
 }
 
-/// `Open::describe` for a secret source, the whole of it in the rc.2 order: the schema and the plugin's own items,
-/// then the ceiling, D_REF_SCHEMA, D_RESOLVES_OFFLINE and D_SUGAR.
+/// `Open::describe` for a typed secret source: schema, plugin items, ceiling, ref schema, offline flag, and sugar.
 pub fn describe<T: Secret>(d: &mut Describe<'_>) {
     super::adapter::describe_head::<T>(d);
     if T::CEILING_US != 0 {

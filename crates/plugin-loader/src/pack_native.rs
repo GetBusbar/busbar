@@ -29,11 +29,10 @@ pub fn is_native(bytes: &[u8]) -> Result<bool, String> {
     crate::sign::native_stamp(bytes).map(|stamp| stamp.is_some())
 }
 
-/// A native image's stamped name and version, and its header's ordered `former_names` (the words a
-/// manifest's alias is chosen from), read as [`complete`] reads them.
+/// Returns `(name, version, former_names)` read from a native image's stamp and header.
 ///
 /// # Errors
-/// A non-native or malformed image, or a header whose names are invalid.
+/// Returns an error for non-native, malformed, or invalid-header images.
 pub fn identity(bytes: &[u8]) -> Result<(String, String, Vec<String>), String> {
     let stamp = crate::sign::native_stamp(bytes)?.ok_or("native image has no stamp")?;
     let name = crate::scan::text(&stamp.name).to_owned();
@@ -69,7 +68,6 @@ pub fn complete(
     {
         return Err("pack identity assertion disagrees with the native image stamp".into());
     }
-    // The image's own describe, admitted as the loader admits it, gives the statement signed here.
     let (names, statement) = inspect(bytes, name, |opened| stated(opened, &stamp, kind, name))?;
     if names.iter().filter(|word| **word == manifest.alias).count() != 1 {
         return Err("--alias must occur exactly once in the native header's former_names".into());
@@ -115,8 +113,6 @@ impl Drop for Inspection {
     }
 }
 
-/// The native Statement rendering of the opened image: its describe, run as the loader runs it
-/// (`instance::describe_with` and the inspection checks), rendered with its verified `stamp`.
 #[cfg(any(unix, windows))]
 fn stated(
     opened: &busbar_ffi::loader::Opened,
@@ -140,16 +136,12 @@ fn stated(
     crate::native_statement::render(stamp, &described).map_err(Undescribed::Refused)
 }
 
-/// Why packing could not describe the image: refused, or a host-side panic inside the describe
-/// entry (the image may be mid-entry, so it is never closed).
 #[cfg(any(unix, windows))]
 enum Undescribed {
     Refused(String),
     Panicked,
 }
 
-/// Open the image once, check its header stamp and read its `former_names`, then run `then` on the
-/// opened image before it closes.
 #[cfg(any(unix, windows))]
 fn inspect<T>(
     bytes: &[u8],
@@ -169,8 +161,7 @@ fn inspect<T>(
         .opened
         .as_ref()
         .ok_or("native pack inspection is closed")?;
-    // The header's stamp must match the scanned bytes, not merely their identity fields.
-    // complete already established exactly one well-formed stamp; retain its original encoding.
+    // Verify the loaded header stamp matches the exact bytes scanned from the image.
     let stamped = bytes
         .windows(crate::scan::STAMP_SIZE)
         .find(|window| window.starts_with(&busbar_plugin_sdk::stamp::STAMP_MAGIC))
@@ -202,18 +193,16 @@ fn inspect<T>(
         Ok(read) => Ok((names, read)),
         Err(Undescribed::Refused(why)) => Err(why),
         Err(Undescribed::Panicked) => {
-            // Mid-entry: never closed or unstaged (as inspection does, DES-443 r3 §4).
+            // Leak the image if describe panicked mid-entry so it is never closed or unstaged.
             core::mem::forget(inspection);
             Err("native pack describe panicked".into())
         }
     }
 }
 
-/// Without the staged-image loader (a platform neither unix nor Windows) nothing is ever opened or described.
 #[cfg(not(any(unix, windows)))]
 enum Undescribed {}
 
-/// No image is ever opened here.
 #[cfg(not(any(unix, windows)))]
 enum Unopened {}
 

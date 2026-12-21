@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use busbar_artifact_metadata::rendering::{write, ReadBlob};
+use busbar_artifact_verifier::metadata::rendering::{write, ReadBlob};
 use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::plugin_settings::sugar_words::{SECTION_CONSUMED, SECTION_DECLARING};
 
@@ -41,8 +41,6 @@ fn picked(sel: &[Selected], cands: &[Candidate]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The Statement rendering of a `kind` plugin `name` 1.0.0 stating `sections`, `secret_refs` and the
-/// `extensions` blob (each list omitted when empty).
 fn rendered(
     kind: KindCode,
     name: &str,
@@ -62,14 +60,12 @@ fn rendered(
     render(&st)
 }
 
-/// The Statement rendering of a plane plugin `p` 1.0.0 stating `needs`.
 fn rendered_needs(needs: Vec<ReadNeed>) -> Vec<u8> {
     let mut st = stated(KindCode::Plane, "p");
     st.needs = needs;
     render(&st)
 }
 
-/// The blob `fmt` with no flags and no bytes (`BLOB_ABSENT` is the absent blob).
 fn empty_blob(fmt: u32) -> ReadBlob {
     ReadBlob {
         fmt,
@@ -78,10 +74,8 @@ fn empty_blob(fmt: u32) -> ReadBlob {
     }
 }
 
-/// The payload format word for opaque octets.
 const BLOB_OCTETS: u32 = 3;
 
-/// An octets blob carrying `bytes`.
 fn octets(bytes: &[u8]) -> ReadBlob {
     ReadBlob {
         fmt: BLOB_OCTETS,
@@ -90,11 +84,9 @@ fn octets(bytes: &[u8]) -> ReadBlob {
     }
 }
 
-/// The statement of a `kind` plugin `name` 1.0.0 with an in-flight bound of 1 and every list empty
-/// (what the fixtures' plugins state unless a fixture sets a list).
 fn stated(kind: KindCode, name: &str) -> Read {
     Read {
-        mechanism_version: busbar_artifact_metadata::versions::MECHANISM.raw(),
+        mechanism_version: busbar_artifact_verifier::metadata::versions::MECHANISM.raw(),
         kind: kind as u32,
         kind_abi: 0,
         max_inflight: 1,
@@ -104,9 +96,9 @@ fn stated(kind: KindCode, name: &str) -> Read {
         diag_ids: Vec::new(),
         kind_tail_size: 0,
         kind_tail: Vec::new(),
-        extensions: empty_blob(busbar_artifact_metadata::BLOB_ABSENT),
+        extensions: empty_blob(busbar_artifact_verifier::metadata::BLOB_ABSENT),
         secret_refs: Vec::new(),
-        settings_schema: empty_blob(busbar_artifact_metadata::BLOB_ABSENT),
+        settings_schema: empty_blob(busbar_artifact_verifier::metadata::BLOB_ABSENT),
         marks: 0,
         mark_words: Vec::new(),
         rewrites: Vec::new(),
@@ -120,13 +112,10 @@ fn stated(kind: KindCode, name: &str) -> Read {
     }
 }
 
-/// The canonical Statement rendering of `st`, by the writer the native renderer
-/// (`crate::native_statement::render`) renders with.
 fn render(st: &Read) -> Vec<u8> {
     write(st).unwrap()
 }
 
-/// A need stating only `transport` and `details` (every other field zero or empty).
 fn need_with_details(transport: &str, details: ReadBlob) -> ReadNeed {
     ReadNeed {
         direction: 0,
@@ -143,7 +132,6 @@ fn need_with_details(transport: &str, details: ReadBlob) -> ReadNeed {
     }
 }
 
-/// `PluginRows`' slots over admitted dropped-in archives (their renderings are this file's).
 #[path = "rows_tests.rs"]
 mod rows_tests;
 
@@ -228,8 +216,6 @@ fn a_module_of_another_kind_selects_nothing_and_the_first_candidate_answers() {
     );
 }
 
-/// The rendering of a secret plugin `the-plugin` 1.0.0 with one alias rewrite, one sugar rewrite, a
-/// declaring section `verb` and a consumed section `read-only`.
 fn the_plugin_rendering() -> Vec<u8> {
     let mut st = stated(KindCode::Secret, "the-plugin");
     st.rewrites = vec![
@@ -314,9 +300,6 @@ fn a_dropped_transport_is_selected_by_the_claims_its_rendering_states() {
     assert!(select(&u, &cands).is_empty());
 }
 
-/// ABI-MECH: the pack tool's renderer stamps busbar-plugin-sdk's `versions::CORE` (the mechanism a
-/// native stamp carries and `crates/busbar-plugin-sdk/abi.pin` pins), and admission reads back only that exact number: a
-/// rendering stamped with the previous or the next mechanism is refused.
 #[test]
 fn a_rendering_stamped_with_another_mechanism_is_refused_and_core_is_admitted() {
     use busbar_plugin_sdk::versions::CORE;
@@ -755,11 +738,6 @@ fn a_dropped_listener_binding_selects_its_exact_declared_claim_without_a_url() {
     assert!(read_candidate(br#"[{"slot":"listen","claim":"foreign-wire","priority":0}]"#).is_err());
 }
 
-/// PROOF-093-A:5. A plane the configuration does not use is never opened and refuses nothing: a dropped-in,
-/// signed and trusted plane whose bytes are not a library (opening them would refuse) is admitted by the scan
-/// and the registry build refuses nothing; selection does not pick it for a configuration without its verb;
-/// and the admission the native boot runs over every scanned row refuses it at the stamp scan with nothing
-/// staged for opening. Once the configuration carries its verb it is picked (the fixture is reachable).
 #[test]
 fn a_plane_config_does_not_use_is_never_opened() {
     const NOT_A_LIBRARY: &[u8] = b"not a library: opening this refuses the load";
@@ -837,12 +815,6 @@ fn a_plane_config_does_not_use_is_never_opened() {
     std::fs::remove_dir_all(dir).expect("remove the scratch directory");
 }
 
-/// THREAT_MODEL.md:256-258 (T9 off by default): with `plugins.enabled` false nothing in the plugins
-/// directory is read. The root's boot passes `Scan { dir: None, .. }` then (`root/boot.rs`
-/// `scanned_registry`: `plugins.enabled.then_some(..)`), and the registry it builds over a
-/// directory holding a signed, trusted plugin archive admits no row and notes the subsystem off,
-/// never a scan; the same build with `dir: Some(that directory)` admits the archive (the fixture
-/// is reachable).
 #[test]
 fn with_plugins_off_the_registry_scans_nothing_and_admits_no_dropped_in_plugin() {
     let dir = rows_tests::scratch("plugins-off");
@@ -910,7 +882,6 @@ fn with_plugins_off_the_registry_scans_nothing_and_admits_no_dropped_in_plugin()
     std::fs::remove_dir_all(dir).expect("remove the scratch directory");
 }
 
-/// A native-stamped store image `name` at `version`: only its stamp, which is all the scan reads.
 fn stamped_store(name: &str, version: &str) -> Vec<u8> {
     busbar_plugin_sdk::stamp::emit(&busbar_plugin_sdk::stamp::Spec {
         kind: busbar_plugin_sdk::types::KindCode::Store,
@@ -929,7 +900,6 @@ fn stamped_store(name: &str, version: &str) -> Vec<u8> {
     .to_vec()
 }
 
-/// The signed native manifest of [`stamped_store`] `name` answering `words` (its alias first).
 fn native_store(name: &str, version: &str, words: &[&str]) -> crate::sign::Manifest {
     crate::sign::Manifest {
         name: name.into(),
@@ -943,16 +913,12 @@ fn native_store(name: &str, version: &str, words: &[&str]) -> crate::sign::Manif
     }
 }
 
-/// PROOF-093-A:25 (SECRET-SHORTHAND-BOOT §3.10 G4 on the native path). A claim conflict (an identity or a
-/// `former_names` word answered twice) names where each claimant comes from, so the operator knows which archive
-/// to remove: both archives' files when both are dropped in, `linked` for an image this build compiles in.
 #[test]
 fn a_claim_conflict_names_both_files() {
     use crate::admit::Signer;
     use crate::instance::{Ceilings, Described, ImagesBuilder, SlotTable};
     use crate::refusal::RefusalCode;
 
-    // The scan: two dropped-in native archives answering one identity, then one former name.
     for (tag, first, second) in [
         (
             "identity",
@@ -990,7 +956,6 @@ fn a_claim_conflict_names_both_files() {
         std::fs::remove_dir_all(dir).expect("remove the scratch directory");
     }
 
-    // The admission: a dropped-in image answering a word an admitted image already answers to.
     let described = || Described {
         kind: busbar_plugin_sdk::types::KindCode::Store,
         methods: 0,
@@ -1005,7 +970,7 @@ fn a_claim_conflict_names_both_files() {
             publisher: crate::test_native::TEST_PUBLISHER.into(),
             first_party: false,
         },
-        proof: busbar_artifact_metadata::rows::Verification::default(),
+        proof: busbar_artifact_verifier::metadata::rows::Verification::default(),
     };
     for (owner, owner_signer, owner_file) in [
         ("compiled-owner", Signer::Linked, "linked"),
@@ -1033,7 +998,6 @@ fn a_claim_conflict_names_both_files() {
                 .admit_described("claimant", &[0; 64], &words, dropped(), described())
                 .expect_err("a second image answering an admitted word is refused");
             assert_eq!(refused.code, RefusalCode::NameConflict);
-            // What the native boot prints for it (`root::boot::images::prepare`).
             let line = claim_conflict(&refused, &dropped(), &images, &|identity| {
                 Some(format!("{identity}.tar.gz"))
             });
@@ -1045,16 +1009,13 @@ fn a_claim_conflict_names_both_files() {
     }
 }
 
-/// I15: `Need::details` is reserved. No transport reads it, so a plugin's Statement that puts
-/// anything there (bytes, a format or flags) is refused when its needs are admitted; the zero
-/// blob every `Need` constructor makes is admitted.
 #[test]
 fn a_need_that_states_details_is_refused_and_a_zero_one_is_admitted() {
     let with_bytes = vec![need_with_details("scheme-a", octets(b"opaque"))];
     let with_format = vec![need_with_details("scheme-a", empty_blob(BLOB_OCTETS))];
     let zero = vec![need_with_details(
         "scheme-a",
-        empty_blob(busbar_artifact_metadata::BLOB_ABSENT),
+        empty_blob(busbar_artifact_verifier::metadata::BLOB_ABSENT),
     )];
     let admitted = |needs: Vec<ReadNeed>| {
         Candidate::from_rendering(

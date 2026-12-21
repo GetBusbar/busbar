@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The auth adapter: `AuthPort` over the auth kind's `Proxy` (IF §11.3, §8.3).
+//! Auth adapter implementing `AuthPort` over a native auth plugin `Proxy`.
 //!
-//! Each verify invocation makes exactly one plugin call. Sync verification returns inline; verify_io
-//! (D-AUTH-VERIFY-IO) encodes its request before it awaits the plugin. The kernel owns lookup, refresh and
-//! replay.
+//! Each verification performs a single plugin call; lookup, refresh, and replay remain in the kernel.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -36,33 +34,23 @@ use busbar_ports::codec::auth as enc;
 use busbar_ports::PluginCode;
 use busbar_ports::{CallCx, PortError};
 
-/// The auth port over one instance's proxy.
+/// [`AuthPort`] implementation over a native auth plugin proxy.
 pub struct AuthAdapter<N: Needs> {
     proxy: Proxy,
     metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
-    /// SDK rc.2: the instance's ledger door (its D_LEDGER things); `None` = it declared none.
     ledger: Option<std::sync::Arc<busbar_ports::ledger::InstanceLedger>>,
     needs: Arc<N>,
-    /// The header fields of the image's D_CARRIER items, lowercase (1.6.0: D_CARRIER is the only source).
     cred_headers: Box<[Box<str>]>,
-    /// D_ISSUED_KIND, if declared.
     issued_kind: Option<Box<str>>,
-    /// D_BODY_MAX, if declared: the most body bytes the image's credential covers.
     body_max: Option<u64>,
-    /// D_CHALLENGE, if declared (1.6 growth).
     challenge: Option<Box<str>>,
-    /// D_CARRIER* (1.6 growth).
     carriers: Box<[busbar_ports::auth::DeclaredCarrier]>,
-    /// D_RESPONDER, if declared (A4): the method bits on which this responder may answer RSP_STATUS.
     responder: Option<u32>,
     errors: &'static ErrorBook,
-    /// The undeclared-ERROR WARN latch (`ErrorBook::resolve`).
     undeclared: AtomicBool,
 }
 
 impl<N: Needs> AuthAdapter<N> {
-    /// `describe` = the image's describe records (D_ISSUED_KIND?, D_ISSUED_SHAPE?,
-    /// D_BODY_MAX?, D_CHALLENGE?, D_CARRIER*, D_RESPONDER?);
     pub fn new(
         proxy: Proxy,
         needs: Arc<N>,
@@ -123,7 +111,6 @@ impl<N: Needs> AuthAdapter<N> {
         self.proxy.instance()
     }
 
-    /// The `PortError` of a REFUSED or FAILED answer: scrubbed text, the FAILED facts, the resolved ERROR.
     fn plugin_error(&self, a: &Answer<'_>) -> PortError {
         let (code, text) = a.fail().unwrap_or((0, ""));
         let error = self.errors.resolve(a.fail_error(), &self.undeclared);
@@ -138,8 +125,6 @@ impl<N: Needs> AuthAdapter<N> {
         )
     }
 
-    /// One verify / verify_io answer, as what it asks of the adapter next.
-    /// `method` = the head's method: a responder may answer RSP_STATUS only for a method in its D_RESPONDER mask.
     fn said(
         &self,
         a: Result<Answer<'_>, CallError>,
@@ -149,8 +134,6 @@ impl<N: Needs> AuthAdapter<N> {
         self.said_bit(a, busbar_contract::route::method_bit(method), key)
     }
 
-    /// [`Self::said`] over the head method's route bit, which a verify_io chain reads before it awaits (no
-    /// request view is held across the await).
     fn said_bit(
         &self,
         a: Result<Answer<'_>, CallError>,
@@ -186,7 +169,6 @@ impl<N: Needs> AuthAdapter<N> {
         Err(self.plugin_error(&a))
     }
 
-    /// The sync verify, inline on the thread-local sync buffers (no shared buffer, no box).
     fn verify_sync(
         &self,
         at: Mono,
@@ -199,8 +181,6 @@ impl<N: Needs> AuthAdapter<N> {
         })
     }
 
-    /// One verify_io chain over an encoded request (D-AUTH-VERIFY-IO). `method_bit` = the head method's
-    /// route bit, read before the request was encoded.
     async fn verify_chain(
         &self,
         cx: CallCx,
@@ -265,8 +245,6 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
         if methods & abi::M_VERIFY_IO == 0 {
             return Verify::Done(Err(PortError::Call(CallError::NotDeclared)));
         }
-        // D-AUTH-VERIFY-IO: the request (with Q_ISSUED after a lookup) is encoded here, before the box, so no
-        // request view is held across the await.
         let method_bit = busbar_contract::route::method_bit(req.method);
         let first = chain_req(self.inst().max_out, &Io { req, issued });
         Verify::Io(Box::pin(async move {
@@ -285,7 +263,6 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
             LoginIn::Complete { .. } => (abi::LOGIN_COMPLETE, abi::FB_LOGIN_REDIRECT),
             LoginIn::Credential { .. } => (abi::LOGIN_CREDENTIAL, abi::FB_LOGIN_CREDENTIAL),
         };
-        // A step the declared login kind does not offer is never sent (§8.3 round 8).
         if inst.methods & abi::M_LOGIN == 0 || inst.facts & offered == 0 {
             return Box::pin(core::future::ready(Err(unsupported(
                 "this auth instance does not offer that login step",
@@ -411,7 +388,6 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
         req: &'a ServeIn<'a>,
     ) -> BoxFut<'a, Result<ServeOut, PortError>> {
         let inst = self.inst();
-        // FB_PROVISION only; otherwise refused without a call (§11.3 round 29).
         if inst.methods & abi::M_SERVE == 0 || inst.facts & abi::FB_PROVISION == 0 {
             return Box::pin(core::future::ready(Err(unsupported(
                 "this auth instance does not serve provisioning",
@@ -437,8 +413,6 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
     }
 }
 
-/// The caller of one call on this instance, borrowed from it (§10.3 round 14: plain stores, no refcount RMW).
-/// `chain` is overwritten by `Driver::new`; a sync call carries 0.
 fn caller(inst: &Instance, cx: CallCx) -> Caller<'_> {
     Caller {
         plugin: inst.identity.as_ref(),
@@ -455,13 +429,10 @@ fn caller(inst: &Instance, cx: CallCx) -> Caller<'_> {
     }
 }
 
-/// One request encoding (§8.8), written into the chain's request buffer.
 trait Encode {
     fn encode<W: Writer>(&self, w: &mut W) -> Result<(), Full>;
 }
 
-/// The verify_io request (D-AUTH-VERIFY-IO): `encode_verify_io`, with Q_ISSUED right before the closing
-/// FACT(F_NOW_S) on the second call after an ISSUED_WANTED lookup.
 struct Io<'r> {
     req: &'r AuthIn<'r>,
     issued: Option<&'r [u8]>,
@@ -500,7 +471,6 @@ impl Encode for Frame<'_> {
     }
 }
 
-/// `refresh` takes no request records.
 struct Nothing;
 impl Encode for Nothing {
     fn encode<W: Writer>(&self, _: &mut W) -> Result<(), Full> {
@@ -508,30 +478,23 @@ impl Encode for Nothing {
     }
 }
 
-/// The chain's request buffer with `e` written into it. Done synchronously, before any box is built, so no
-/// request view is held across an await.
 fn chain_req(max_out: usize, e: &impl Encode) -> Result<HostOut, PortError> {
     let mut req = BufQueues::global().acquire(max_out);
     e.encode(&mut req).map_err(|_| over_max_out())?;
     Ok(req)
 }
 
-// The auth kind's describe and answer readers are the sdk's (`busbar_plugin_sdk::host_side::codec::auth`);
-// these are the names the loader and its callers have always used.
 pub use busbar_plugin_sdk::host_side::codec::auth::{
     decode_body_max, decode_carrier, decode_carriers, decode_challenge, decode_outbound,
     decode_refresh, refuse_retired,
 };
 
-/// D_RESPONDER? (1.6 growth, A4): the sdk reader, told which method bits core's route vocabulary knows
-/// (`METHOD_ANY`).
+/// Decode `D_RESPONDER` against core's known route method bits.
 pub fn decode_responder(describe: Records<'_>) -> Result<Option<u32>, RecErr> {
     codec::decode_responder(describe, busbar_contract::route::METHOD_ANY)
 }
 
-/// The header fields an image reads a credential from: the DC_FIELD of every header D_CARRIER it declares (proof
-/// carriers included: a proof is withheld from planes like a credential), once each, in declared order. Every
-/// core reader of `cred_headers` (strip set, verdict cache key, head scans) reads these (1.6.0: D_CARRIER only).
+/// Deduplicated header field names across all header `D_CARRIER` entries (including proof carriers).
 pub fn header_carriers(carriers: &[busbar_ports::auth::DeclaredCarrier]) -> Box<[Box<str>]> {
     let mut names: Vec<Box<str>> = Vec::new();
     for carrier in carriers
@@ -545,7 +508,7 @@ pub fn header_carriers(carriers: &[busbar_ports::auth::DeclaredCarrier]) -> Box<
     names.into()
 }
 
-/// A login OK answer for `step` (§8.3): the sdk reader's answer in core's types.
+/// Decode a login OK answer for `step`.
 pub fn decode_login(step: u32, connect: bool, records: Records<'_>) -> Result<LoginAnswer, RecErr> {
     Ok(match codec::decode_login(step, connect, records)? {
         codec::LoginRead::Redirect { url, state } => LoginAnswer::Redirect { url, state },
@@ -554,7 +517,6 @@ pub fn decode_login(step: u32, connect: bool, records: Records<'_>) -> Result<Lo
     })
 }
 
-/// A malformed answer is the plugin breaking the contract: FAULT (§3).
 fn fault(e: RecErr) -> PortError {
     PortError::Call(CallError::Fault(match e {
         RecErr::Unknown(tag) => FaultReason::UnknownTag(tag),
@@ -562,7 +524,6 @@ fn fault(e: RecErr) -> PortError {
     }))
 }
 
-/// The request did not fit the instance's max_out (a request core cannot send; retrying does not help).
 fn over_max_out() -> PortError {
     PortError::Failed {
         code: failed::F_LIMIT,
@@ -573,7 +534,6 @@ fn over_max_out() -> PortError {
     }
 }
 
-/// A method or step this instance does not offer, refused by core without a call.
 fn unsupported(what: &'static str) -> PortError {
     PortError::Refused {
         code: refused::R_UNSUPPORTED,
@@ -600,8 +560,7 @@ pub fn verify_refusal(code: u32, text: &str, scrub: &Scrub) -> Result<VerifyAnsw
     }
 }
 
-/// `VerifyAnswer::Refused` with the plugin's text scrubbed, then cut (§12.16, `scrub::fail_text`): one lock-free
-/// snapshot read and one scan, the B-SYNC REFUSED arm's whole text path.
+/// Build `VerifyAnswer::Refused` with plugin text scrubbed and truncated.
 pub fn rejected(code: u32, text: &str, scrub: &Scrub) -> VerifyAnswer {
     VerifyAnswer::Refused {
         code,
@@ -609,8 +568,7 @@ pub fn rejected(code: u32, text: &str, scrub: &Scrub) -> VerifyAnswer {
     }
 }
 
-/// The one REFUSED/FAILED mapping (IF §11.3 round 21/34): the text is always `scrub::fail_text`'s; FAILED carries
-/// the backend's Retry-After and status facts; any other status is a FAULT.
+/// Translate a `REFUSED` or `FAILED` auth answer into a scrubbed [`PortError`].
 pub fn plugin_error(
     status: Status,
     code: u32,
@@ -661,7 +619,6 @@ mod tests {
         }
     }
 
-    /// `chain_req` writes the encoder into a pooled buffer (it was a `todo!()` panic on the first auth call).
     #[test]
     fn chain_req_writes_the_encoded_records() {
         let req = chain_req(4096, &Marker).expect("fits max_out");
@@ -683,8 +640,6 @@ mod tests {
         }
     }
 
-    // D-AUTH-VERIFY-IO: the verify_io chain request is `encode_verify_io` byte for byte; the second request,
-    // after an ISSUED_WANTED lookup, is the first with Q_ISSUED right before FACT(F_NOW_S).
     #[test]
     fn the_verify_io_request_is_the_encoded_request_and_q_issued_sits_before_the_clock() {
         let req = auth_in(&[]);

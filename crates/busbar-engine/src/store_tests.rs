@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! rc1's claim rows (persistence `claims.rs`) as core's store writes them: their address and their value.
+//! Store claim row address and value tests.
 
 use busbar_host::store::{Observed, Verdict};
 
@@ -107,6 +107,7 @@ mod admission_and_format {
         verdicts: BTreeMap<([u8; 16], u64, u32, u64), u32>,
         recover: Option<u64>,
         built: u32,
+        force_conflict: bool,
     }
 
     static CASES: Mutex<BTreeMap<String, Arc<Mutex<State>>>> = Mutex::new(BTreeMap::new());
@@ -236,6 +237,7 @@ mod admission_and_format {
                 let mut state = lock_of(&self.0);
                 let code = match state.verdicts.get(&key) {
                     Some(c) => *c,
+                    None if state.force_conflict => wire::COMMIT_CONDITION_CONFLICT,
                     None => {
                         let ok = commit.predicates.iter().all(|c| {
                             let row = state.rows.get(&(c.namespace, c.key.to_vec()));
@@ -520,4 +522,71 @@ mod admission_and_format {
             "format manifest must not be stamped over an unimported 1.5.5 dataset"
         );
     }
+
+    #[test]
+    fn host_put_sync_fails_when_commit_conflicts() {
+        let img = image();
+        let state = Arc::new(Mutex::new(State::default()));
+        lock_of(&CASES).insert("put-conflict".into(), Arc::clone(&state));
+        let store = crate::store::open_with(
+            std::slice::from_ref(&img),
+            &settled_for("put-conflict", None),
+            None,
+        )
+        .expect("store opens")
+        .expect("core store");
+        lock_of(&state).force_conflict = true;
+        let res = crate::store::host_put_sync(&store, "busbar.test", "s.v1", b"k", b"v");
+        assert!(
+            res.is_err(),
+            "host_put_sync must return Err when commit returns Outcome::Conflict"
+        );
+    }
+}
+
+#[test]
+fn resumed_claim_with_different_effect_returns_already_claimed() {
+    use super::{host_get, Op, Scope, StoreError};
+    let (store, held) = crate::journal::fixture::store("resumed-claim-diff-effect");
+    let scope = Scope::host_private("claim-test").expect("scope");
+    let exp = 1_800_000_100;
+    crate::audit::lock(&held).lose = 3;
+    let a = crate::journal::fixture::run(store.redeem(
+        "owner",
+        "kind",
+        "tok-1",
+        exp,
+        &[Op::Put {
+            scope: &scope,
+            schema: "s",
+            key: b"kA",
+            value: b"vA",
+        }],
+    ));
+    assert!(
+        matches!(a, Err(StoreError::Unavailable(_))),
+        "caller A must end uncertain with parked attempt: {a:?}"
+    );
+    let b = crate::journal::fixture::run(store.redeem(
+        "owner",
+        "kind",
+        "tok-1",
+        exp,
+        &[Op::Put {
+            scope: &scope,
+            schema: "s",
+            key: b"kB",
+            value: b"vB",
+        }],
+    ))
+    .expect("caller B resolves");
+    assert!(
+        matches!(b, Claim::AlreadyClaimed),
+        "resumed claim belonging to caller A's effect must not acknowledge caller B: {b:?}"
+    );
+    assert_eq!(
+        crate::journal::fixture::run(host_get(&store, "claim-test", "s", b"kB")).expect("get kB"),
+        None,
+        "caller B's effect must not be written"
+    );
 }

@@ -1,18 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The loader's door to an image (IF §11.1 steps 8-9, UNSAFE-MIN §2.2, §2.5): core's one loading module, and
-//! with busbar-plugin-sdk's `ffi` the only place `unsafe` is allowed for the plugin boundary.
-//!
-//! `Opened::open` dlopens the staged image, calls `busbar_plugin` and bounds-checks the header, the stamp,
-//! the entry table and `former_names` against the image's own segments (H4: `object` over the bytes the
-//! loader already holds; base = `busbar_plugin`'s address minus its symbol value). Every view before
-//! admission borrows `&Opened`, and nothing `'static` exists until `Opened::admit` leaks the library
-//! (exit a) and hands the sdk its admitted header; `Opened::close` drops it, on the loader's ffi worker
-//! (exit b). Calling the image (describe, open, the kind entries) is the sdk's codec, never here.
-//!
-//! `unsafe` here (pinned in unsafe.yaml's `loader` row): `Library::new`, `Library::get`, the opened header view and
-//! the admitted header view (`'static` once the library is leaked).
+//! Dynamic library loader and segment bounds validation for plugin images.
+//! Views borrow `&Opened` until `Opened::admit` leaks the library mapping for `'static` lifetime.
 
 use std::ffi::OsStr;
 
@@ -24,13 +14,11 @@ use crate::image::{Admitted, ImageError, null_field_of, stamp_of};
 use crate::raw::{Bytes, Host, KindCode, Shared, Status};
 use crate::vt::Entry;
 
-/// The size in bytes of a table of `entries` entries. None: more than a kind may have.
 fn table_size(entries: u32) -> Option<usize> {
     let entries = usize::try_from(entries).ok()?;
     (entries <= crate::header::ENTRIES_MAX).then(|| entries * size_of::<Option<Entry>>())
 }
 
-/// The image's mapped segments, at run time.
 struct Segments(Vec<(usize, usize)>);
 
 impl Segments {
@@ -74,26 +62,22 @@ impl Segments {
     }
 }
 
-/// A dlopened image, header checked, not admitted.
+/// A dlopened plugin image with bounds-checked header, prior to admission.
 pub struct Opened {
     lib: libloading::Library,
-    /// The header `busbar_plugin` returned, kept as that pointer (its provenance intact) for the views.
+    /// Retains the provenance of the pointer returned by `busbar_plugin`.
     plugin: Shared<Plugin>,
 }
 
 impl Opened {
-    /// dlopen `path` (the staged image whose verified bytes are `bytes`), call `busbar_plugin` and
-    /// bounds-check every header part (admit step 9). Runs the image's initializers: call it on the
-    /// loader's ffi worker.
+    /// Opens `path`, resolves `busbar_plugin`, and bounds-checks header structures against `bytes`.
+    /// Must run on the loader's FFI worker thread because `dlopen` executes image initializers.
     pub fn open(path: &OsStr, bytes: &[u8]) -> Result<Opened, ImageError> {
-        // SAFETY: `Library::new` runs the image's initializers, whose soundness no check here can prove;
-        // native plugins are trusted code (UNSAFE-MIN §2.1 trust note). The one caller, plugin-loader's
-        // admit step 8 (`stage::open_on_worker`), passes only a path it staged with the verified bytes
-        // unchanged after checking their signature, stamp and manifest (admit steps 1-7), and calls this
-        // on its permanent ffi worker, the only thread that runs an image's code before admission.
+        // SAFETY: `Library::new` runs image initializers; caller stages verified bytes after
+        // signature, stamp, and manifest validation and invokes this on the dedicated FFI worker.
         let loaded = unsafe { libloading::Library::new(path) };
         let lib = loaded.map_err(|e| ImageError::Load(Box::new(e)))?;
-        // SAFETY: `busbar_plugin` is emitted only by `export!`, with exactly this signature.
+        // SAFETY: `busbar_plugin` is emitted only by `export!` with the `EntryFn` signature.
         let symbol = unsafe { lib.get::<EntryFn>(SYMBOL) };
         let entry = match symbol {
             Ok(symbol) => *symbol,
@@ -136,40 +120,31 @@ impl Opened {
         Ok(opened)
     }
 
-    /// The header (bounds-checked by `open`), borrowed from `self`.
     pub fn header(&self) -> &Plugin {
         let p = self.plugin.get();
-        // SAFETY: `p` is the pointer `busbar_plugin` returned. `open` checked that the header lies, aligned,
-        // inside the image's mapped segments; the image stays mapped while `self` holds the library, and
-        // the view borrows `self`. The header is immutable.
+        // SAFETY: `open` bounds- and alignment-checked `p` inside the mapped segments; the library
+        // stays loaded for `&self` and the header is immutable.
         unsafe { &*p }
     }
 
-    /// The stamp bytes (bounds-checked), borrowed from `self`.
     pub fn stamp(&self) -> &StampBytes {
         stamp_of(self.header())
     }
 
-    /// `former_names` as checked UTF-8, borrowed from `self`.
     pub fn former_names(&self) -> Result<&str, core::str::Utf8Error> {
         let names: Bytes<'_> = self.header().former_names_raw().bytes();
         core::str::from_utf8(names.get())
     }
 
-    /// The first null header or table entry, named, without admitting the image (DES-443 r3: inspect checks it
-    /// on the opened image, then closes it). The same check `admit` runs; nothing it reads outlives the call.
     pub fn null_field(&self) -> Option<&'static str> {
         null_field_of(self.header())
     }
 
-    /// Exit a: the image is admitted and never unloaded (I13). A null header or table entry refuses it
-    /// and hands the image back for `close`.
+    /// Admits the image and permanently leaks its library mapping; returns `self` on refusal for `close`.
     pub fn admit(self) -> Result<Admitted, (Opened, ImageError)> {
         let p = self.plugin.get();
-        // SAFETY: `p` is the header `busbar_plugin` returned; `open` bounds-checked it, its stamp, its table and
-        // `former_names` against the image's segments. On the one path that keeps the view (OK), the library is
-        // leaked before this returns, so the image is never unloaded (I13) and the immutable header lives for the
-        // rest of the process; on a refusal the view is dropped here, before the image goes back for `close`.
+        // SAFETY: `open` bounds-checked `p` and its sub-structures. On `Ok`, `self.lib` is leaked so
+        // the immutable header remains mapped for `'static`; on `Err`, the reference does not escape.
         let header: &'static Plugin = unsafe { &*p };
         match Admitted::from_header(header) {
             Ok(admitted) => {
@@ -180,28 +155,23 @@ impl Opened {
         }
     }
 
-    /// Exit b: unload a refused image. Call it on the loader's ffi worker.
+    /// Unloads a refused image; call on the loader's FFI worker.
     pub fn close(self) {
         drop(self.lib);
     }
 
-    /// Cold: an opened image's describe items, borrowed from the opened image (no admission; DES-443 r3). The
-    /// caller runs it on a permanent plugin worker and closes the image afterwards.
+    /// Invokes `describe` on an opened (unadmitted) image.
     pub fn describe(&self, host: &'static Host, lease: &mut OutLease) -> Status {
         describe_header(self.header(), host, lease)
     }
 }
 
-/// Whether the dynamic loader maps a library at `name`, asked without loading anything: `RTLD_NOLOAD` on unix, the
-/// already-loaded module lookup (`GetModuleHandleExW`) on Windows. A found handle is released at once, which only
-/// drops the reference the probe took. Call it on the loader's ffi worker, as every dlopen.
+/// Checks whether `name` is already mapped by the dynamic loader without loading it or running initializers.
 #[cfg(any(unix, windows))]
 pub fn name_still_loaded(name: &str) -> bool {
     #[cfg(unix)]
-    // SAFETY: libloading marks every `dlopen` unsafe because loading runs the library's initialisers. With
-    // RTLD_NOLOAD the dynamic loader loads nothing and runs no initialiser: it only answers whether `name` is
-    // already mapped, bumping that mapping's reference count, which dropping the handle below gives back. No safe
-    // API asks the loader this (libloading's safe surface has no NOLOAD form on unix).
+    // SAFETY: `RTLD_NOLOAD` probes existing mappings without loading code or running initializers,
+    // and dropping the returned handle releases the probe's refcount bump.
     let found = unsafe {
         libloading::os::unix::Library::open(Some(name), libc::RTLD_NOLOAD | libc::RTLD_LAZY)
     };
@@ -212,8 +182,6 @@ pub fn name_still_loaded(name: &str) -> bool {
 
 #[cfg(all(test, unix))]
 mod name_tests {
-    /// The NOLOAD probe answers for what the process maps, and loads nothing for what it does not: a library
-    /// name no loader maps reads as not loaded (and stays unloaded: a second probe still answers false).
     #[test]
     fn the_noload_probe_loads_nothing() {
         let absent = "/nonexistent/busbar-ffi-noload-probe.so";

@@ -86,7 +86,6 @@ fn every_recognized_escape_letter_decodes_to_its_own_character() {
     );
 }
 
-/// A surrogate pair's second escape must have BOTH the backslash and the `u` in the right place —
 #[test]
 fn a_surrogate_pairs_second_escape_needs_both_the_backslash_and_the_u() {
     assert_eq!(
@@ -115,7 +114,6 @@ fn a_three_byte_utf8_character_decodes_in_a_key() {
     assert_eq!(found(body, "/a\u{20ac}b"), b"1");
 }
 
-/// `literal` must compare every byte of the candidate word, not merely its length — a same-length
 #[test]
 fn a_same_length_impostor_literal_is_malformed() {
     assert_eq!(resolve_pointer(b"toue", ""), Resolved::Malformed);

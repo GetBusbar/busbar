@@ -1,44 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Agreement at load (DESIGN-interface-revision C.4, C.6, D.1; owner rulings B1, B6, B12).
+//! Contract version, wire fingerprint, and kind-revision agreement checks at plugin load.
 //!
-//! A contract (the core, or one kind) has a two-part version `first.second`: the first number breaks,
-//! the second adds. An image's stamp (format 1) states, for the core and for its own kind, the version
-//! it was built for and the fingerprint of exactly that version's wire. The contract crate holds what
-//! this engine speaks of each contract and the check of one contract (`versions::Contract::agree`); this
-//! module is the loader's half: it reads the stamp's claims, runs the check for the core and then for
-//! the kind, keeps what was agreed, and words the refusal.
-//!
-//! | The image is | Result |
-//! |---|---|
-//! | of another first number | refused, both versions named |
-//! | of a second number above this engine's | refused (a too-new plugin is never loaded), both versions named |
-//! | of a released line, with that line's fingerprint | loads; the engine remembers the image's second number and never sends it anything introduced later |
-//! | of a version this engine knows, with another fingerprint | refused: built from an unreleased or altered contract |
-//! | of the unreleased version at the label | loads on a dev-built engine (`Build::Dev`); refused on an engine built for release, which accepts released lines only |
-//! | of an equal kind fingerprint at a kind revision within the kind's floor and this engine's (row 24) | loads; the ADDED items it may receive are assembled once (`revised`) and kept with the image |
-//! | of a kind revision above this engine's, or below the kind's floor | refused (`kind_revision`), both numbers named |
-//!
-//! So the two stamp forms need no flag: a released stamp names a released line, a dev stamp names the
-//! next unreleased version with the fingerprint at the label, and a dev build cannot reach a customer by
-//! accident because a release engine has no line for it.
-//!
-//! Nothing here names a kind: the tables are data handed in, so a kind change never edits this file.
+//! Release engines accept only released contract lines; dev engines also accept the unreleased tip fingerprint.
 
 use busbar_plugin_sdk::types::KindCode;
 use busbar_plugin_sdk::versions::{Additions, Build, Contract, Disagree, Version};
 
 use crate::refusal::{Refusal, RefusalCode};
 
-/// What a stamp states about one contract.
+/// Contract version and wire fingerprint claimed by a plugin image stamp.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Claim {
     pub version: Version,
     pub wire: u64,
 }
 
-/// What a stamp states about the interface.
+/// Core and kind contract claims extracted from an image stamp.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Claims {
     pub core: Claim,
@@ -46,8 +25,7 @@ pub struct Claims {
     pub of_kind: Claim,
 }
 
-/// An image that agrees: the second numbers it was built for. The engine keeps these with the instance
-/// and never sends the image a record, field, position or call introduced after them.
+/// Negotiated minor contract versions for an admitted plugin image.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Agreed {
     pub kind: KindCode,
@@ -56,20 +34,19 @@ pub struct Agreed {
 }
 
 impl Agreed {
-    /// Whether the image knows an element of its kind that arrived in second number `since`.
+    /// Returns true if the image supports a kind feature added in minor version `since`.
     pub fn knows(&self, since: u32) -> bool {
         Contract::knows(self.kind_second, since)
     }
-    /// Whether the image knows a core element that arrived in core second number `since`.
+    /// Returns true if the image supports a core feature added in minor version `since`.
     pub fn knows_core(&self, since: u32) -> bool {
         Contract::knows(self.core_second, since)
     }
 }
 
-/// A refused image: which contract, what the stamp claimed, and why.
+/// Contract disagreement details for a refused plugin image.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Refused {
-    /// `core`, or the kind's word.
     pub contract: &'static str,
     pub is_core: bool,
     pub have: Claim,
@@ -77,7 +54,6 @@ pub struct Refused {
 }
 
 impl Refused {
-    /// What the image was built for, as the refusal's `have`.
     pub fn have_text(&self) -> String {
         let (name, have) = (self.contract, self.have);
         match self.why {
@@ -99,7 +75,6 @@ impl Refused {
         }
     }
 
-    /// What this engine speaks and what to do, as the refusal's `want`.
     pub fn want_text(&self) -> String {
         let name = self.contract;
         match self.why {
@@ -125,8 +100,7 @@ impl Refused {
         }
     }
 
-    /// The loader's refusal. The codes are the existing ones: a version disagreement is `KindAbi` (kind)
-    /// or `Mechanism` (core); a fingerprint disagreement is `Layout`.
+    /// Converts the disagreement into a structured loader `Refusal`.
     pub fn refusal(&self) -> Refusal {
         let (code, field) = match (self.why, self.is_core) {
             (Disagree::Fingerprint { .. }, true) => (RefusalCode::Layout, "core_layout"),
@@ -141,7 +115,7 @@ impl Refused {
     }
 }
 
-/// The whole check: the core first, then the image's kind.
+/// Checks core contract agreement first, then the image's kind contract.
 pub fn agree(
     build: Build,
     claims: &Claims,
@@ -165,11 +139,7 @@ pub fn agree(
     })
 }
 
-/// The revision half of admission (INTERFACE-MOVE row 24, ABI-CHANGE-FLOW 2 B and C), run after `agree` has
-/// found the kind fingerprint equal: an image built at a revision above `engine` is refused naming both,
-/// one below the kind's `floor` naming the floor (d2A binding c);
-/// otherwise the set it may receive is assembled here, once, from `base` (its kind's BASE tags) and
-/// `added` (its kind's ADDED table).
+/// Validates an image's kind revision against `[floor, engine]` and builds its allowed tag set.
 pub fn revised(
     contract: &'static str,
     have: Claim,
@@ -188,8 +158,7 @@ pub fn revised(
     Ok(Additions::for_image(base, added, image))
 }
 
-/// How this engine was built. An engine built for release (`release-engine`) accepts released lines
-/// only; any other build is a dev engine and also accepts the unreleased version at the label.
+/// Returns `Build::Release` when the `release-engine` feature is enabled, otherwise `Build::Dev`.
 pub const fn build() -> Build {
     if cfg!(feature = "release-engine") {
         Build::Release
@@ -207,7 +176,6 @@ mod tests {
         Version { first, second }
     }
 
-    /// Core 3.1: 3.0 released, 3.1 released.
     const CORE: Contract = Contract {
         name: "core",
         speaks: v(3, 1),
@@ -225,7 +193,6 @@ mod tests {
         stamped: &[],
     };
 
-    /// Transport as a release engine speaks it: 2.0 to 2.3 released.
     const TRANSPORT: Contract = Contract {
         name: "transport",
         speaks: v(2, 3),
@@ -234,7 +201,6 @@ mod tests {
         stamped: &[],
     };
 
-    /// Transport at the label: 2.4 is the next unreleased version.
     const TRANSPORT_AT_LABEL: Contract = Contract {
         name: "transport",
         speaks: v(2, 4),
@@ -370,14 +336,12 @@ mod tests {
     #[test]
     fn an_engine_built_for_release_refuses_a_dev_stamp() {
         let dev_stamp = claims((3, 1, 0xC1), (2, 4, 0x7D));
-        // Built from the same source at the label, but for release: 2.4 has no released line.
         let no = agree(Build::Release, &dev_stamp, &CORE, &TRANSPORT_AT_LABEL).unwrap_err();
         assert_eq!(no.why, Disagree::Unreleased { version: v(2, 4) });
         assert_eq!(
             no.have_text(),
             "built for transport 2.4, which is not a released version"
         );
-        // And a release engine one version behind refuses it as too new.
         let no = agree(Build::Release, &dev_stamp, &CORE, &TRANSPORT).unwrap_err();
         assert!(matches!(no.why, Disagree::Newer { .. }));
     }

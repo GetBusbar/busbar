@@ -25,26 +25,20 @@ pub const fn kind_of(code: KindCode) -> Kind {
     }
 }
 
-/// [`kind_of`] for the ABI's kind code (a slot record's, an admitted image's): core's `KindCode` is the sdk's.
 #[must_use]
 pub const fn abi_kind_of(code: busbar_plugin_sdk::types::KindCode) -> Kind {
     kind_of(code)
 }
 
-/// WHAT THE CONFIGURATION USES, by the three classes of root key (BUSBAR-1.6.0.md §4): the root keys it
-/// carries (a plane is used iff its verb is one), every `module:` an entry under a non-plane kind's
-/// root key names, the reference keys it spells (`{k: X}`, a plugin's sugar), and the URL schemes its
-/// URLs use (a transport is used iff it claims one).
+/// Plugin features referenced by a configuration document (root keys, modules, sugar refs, URL schemes).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Uses {
-    /// The document's root keys.
     pub roots: BTreeSet<String>,
-    /// `(kind, instance, module)`: each entry under a non-plane kind's root key, by its key.
+    /// `(kind, instance, module)` entries under non-plane root keys.
     pub modules: Vec<(KindCode, String, String)>,
-    /// Every key of a one-key mapping anywhere in the document: a reference's sugar word.
+    /// Keys of single-entry mappings anywhere in the document (reference sugar words).
     pub refs: BTreeSet<String>,
-    /// Every URL scheme a string value anywhere under `providers:` or a non-plane kind's root key
-    /// uses (`scheme://…`).
+    /// URL schemes found under `providers:` or non-plane root keys.
     pub schemes: BTreeSet<String>,
 }
 
@@ -151,14 +145,12 @@ fn schemes(v: &serde_json::Value, out: &mut BTreeSet<String>) {
     }
 }
 
-/// Where a candidate's plugin comes from, for [`load`].
+/// Source of a discovered plugin candidate.
 #[derive(Debug, Clone)]
 pub enum Origin {
-    /// A dropped-in plugin: its tarball's file name and its verified library bytes.
     Dropped {
-        /// The tarball's file name.
         file: String,
-        /// The library bytes its signed manifest's `sha256` names.
+        /// Retained library bytes from the scanned archive.
         bytes: Arc<Vec<u8>>,
     },
 }
@@ -170,41 +162,24 @@ pub(crate) fn rewrites(r: &Read, class: u32) -> impl Iterator<Item = String> + '
         .map(|(_, from, _)| from.clone())
 }
 
-/// ONE DISCOVERED PLUGIN: the facts [`select`] reads, off its Statement rendering (a linked row's or
-/// a signed manifest's) — never off an opened plugin.
+/// Discovered plugin metadata parsed from its Statement rendering (never from an opened image).
 #[derive(Debug, Clone)]
 pub struct Candidate {
-    /// Its kind.
     pub kind: KindCode,
-    /// Its name.
     pub name: String,
-    /// Its version, as its Statement states it.
     pub version: String,
-    /// The other names config may give it: its Statement's alias rewrites and, for a dropped
-    /// plugin, its manifest's alias and former names.
     pub aliases: Vec<String>,
-    /// The reference keys that name it (its sugar rewrites).
     pub sugar: Vec<String>,
-    /// Its declaring sections (a plane's verbs).
     pub verbs: Vec<String>,
-    /// The other sections whose presence uses it (Law 7), in Statement order: a section it owns
-    /// (neither declaring nor consumed), and a section it only consumes that its Statement marks
-    /// `SECTION_SELECTS`. Config carrying one selects a plane as its verb does.
+    /// Non-declaring sections that select this plane (owned sections and `SECTION_SELECTS` consumed sections).
     pub selecting: Vec<String>,
-    /// The URL schemes it claims (its Statement's claims; a transport's).
     pub schemes: Vec<String>,
-    /// Its connection needs, in its Statement's order (a need's index is its place here).
     pub needs: Vec<ReadNeed>,
-    /// Its Statement rendering: what [`load`] admits it against.
     pub stated: Vec<u8>,
-    /// Where it comes from.
     pub origin: Origin,
-    /// Whether its source reads the local disk (`declares.disk`, a `kind: secret` source only; THE
-    /// DESIGN §11.11 R4): its `resolve` runs on the host's disk lane at config time, never on a
-    /// request path.
+    /// `true` if a `kind: secret` source reads local disk (runs on disk lane at config time, never request path).
     pub disk: bool,
-    /// Whether its `decide` may answer an order (`declares.hook.orders`, a `kind: hook` plugin;
-    /// `true` unless declared `false`).
+    /// Whether a `kind: hook` plugin's `decide` may answer an order (`true` unless declared `false`).
     pub orders: bool,
 }
 
@@ -222,8 +197,7 @@ impl Candidate {
         })?;
         let kind = KindCode::from_raw(r.kind)
             .ok_or_else(|| format!("the Statement names kind {}", r.kind))?;
-        // `Need::details` is reserved (I15): no transport reads it, so a need that states any
-        // is refused here, where every plugin's needs are admitted, rather than carried unread.
+        // `Need::details` is reserved; reject non-zero values rather than silently ignoring them.
         if let Some(at) = r.needs.iter().position(|need| {
             need.details.fmt != 0 || need.details.flags != 0 || !need.details.bytes.is_empty()
         }) {
@@ -347,14 +321,12 @@ pub fn sugars_of(candidates: &[Candidate]) -> Result<busbar_contract::secret_ref
     Ok(sugars)
 }
 
-/// Where a candidate comes from, as a refusal names it: its archive's file name.
 fn origin_of(c: &Candidate) -> &str {
     match &c.origin {
         Origin::Dropped { file, .. } => file,
     }
 }
 
-/// `refusal`, then where each plugin it names comes from, so a conflict names both files.
 fn with_origins(mut refusal: String, candidates: &[Candidate]) -> String {
     let mut named: Vec<String> = Vec::new();
     for c in candidates {
@@ -371,10 +343,10 @@ fn with_origins(mut refusal: String, candidates: &[Candidate]) -> String {
     refusal
 }
 
-/// A native admission's refusal as the boot prints it. A `NameConflict` (an identity or `former_names` word
-/// answered twice) also names where each claimant comes from, so the operator knows which archive to remove:
-/// the refused image and the admitted image already answering the word, each by its archive's file (`file_of`
-/// its identity), or `linked` for an image this build compiles in.
+/// Format a native admission refusal for boot output. On `NameConflict` (duplicate identity or
+/// `former_names` entry), appends each claimant's origin so the operator knows which archive to
+/// remove: the archive filename via `file_of`, or `linked` for a compiled-in image.
+/// Non-conflict refusals are returned unchanged.
 pub fn claim_conflict(
     refusal: &crate::refusal::Refusal,
     newcomer: &crate::admit::Signer,
@@ -410,13 +382,10 @@ pub fn claim_conflict(
     line
 }
 
-/// One selected instance: which candidate, under which instance name (the config key).
+/// Selected plugin candidate paired with its configured instance name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selected {
-    /// The index into the candidates.
     pub candidate: usize,
-    /// The instance name: the entry's key, the kind's root key for the one store, the verb for a
-    /// plane, the plugin's name for secret sugar and a transport.
     pub instance: String,
 }
 
@@ -483,13 +452,10 @@ pub struct Scan<'a> {
     pub dir: Option<&'a std::path::Path>,
 }
 
-/// What [`registry`] tells its caller as it goes, in order, so the caller's log lines keep their
-/// order: the subsystem is off, or the directory was scanned (every loadable and skipped row).
+/// Progress notification emitted by [`registry`].
 #[derive(Debug)]
 pub enum Note<'r> {
-    /// The plugin subsystem is off: the registry is the linked rows.
     Off,
-    /// The directory's rows, admitted, with the linked rows ahead of them.
     Scanned(&'r crate::PluginRegistry),
 }
 
@@ -510,41 +476,41 @@ pub fn registry(
     Ok(registry)
 }
 
-/// Whose listener a bind is.
+/// Owner of an inbound listener bind.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BindOwner {
-    /// The host's own: the root data door (`listen`) or the admin surface (`admin_listen`).
+    /// Host-owned root listener (`listen` or `admin_listen`).
     Root,
-    /// A selected instance's `DIRECTION_INBOUND` need.
+    /// Selected plugin instance's `DIRECTION_INBOUND` need.
     Need {
-        /// The instance (the selection's instance name).
+        /// Configured instance name.
         instance: String,
-        /// Its kind.
+        /// Plugin kind.
         kind: KindCode,
-        /// The need, by its index in the instance's Statement needs.
+        /// Zero-based index into the instance's Statement needs.
         need: u32,
     },
 }
 
-/// ONE LISTENER'S BIND (boot stages 3f and 6), from the one list every listener comes from: the
-/// root's own (its `listen` and `admin_listen`, which the root synthesises) and each selected
-/// instance's `DIRECTION_INBOUND` need, read from the settings block its `target_from` names,
-/// `{listen, tls: {cert, key, client_ca?}, max_conns?}` — the 1.5.5 root `listen` / `tls` shape.
-/// TLS contains typed secret references the root resolves through the secret kind at stage 3f.
+/// Inbound listener binding collected from either the host's root listeners
+/// (`listen` and `admin_listen`) or a selected instance's `DIRECTION_INBOUND` need.
+/// Each need binding is read from the settings block named by `target_from`,
+/// using the `{listen, tls: {cert, key, client_ca?}, max_conns?}` shape.
+/// TLS fields carry typed secret references resolved via the secret kind before bind.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InboundBind {
-    /// Whose listener it is.
+    /// Listener owner (root or plugin need).
     pub owner: BindOwner,
-    /// The transport claim the need names; empty for the root's own.
+    /// Transport claim named by the need (empty for root listeners).
     pub transport: String,
-    /// Where its block is, as the operator spells it: `<section>.<instance>.<path>` for a need,
-    /// the root setting (`listen`, `admin_listen`) for the root's own.
+    /// Config path (`<section>.<instance>.<path>` for a need,
+    /// or the root key for root listeners).
     pub at: String,
-    /// The address to bind.
+    /// Socket address to bind.
     pub listen: std::net::SocketAddr,
-    /// Typed TLS secret references; `None` = the listener is in the clear.
+    /// Typed TLS secret references (`None` means cleartext).
     pub tls: Option<busbar_contract::conn::inbound::TlsCfg>,
-    /// The most connections held at once.
+    /// Maximum concurrent connections.
     pub max_conns: u64,
 }
 
@@ -659,15 +625,11 @@ pub fn inbound(
     Ok(out)
 }
 
-/// The settings one plugin's schema declares public, and every word a `module:` may name it by.
+/// Settings a plugin's schema marks `x-busbar-public`, keyed by all names that resolve to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicSettings {
-    /// The plugin's Statement name.
     pub name: String,
-    /// Its Statement name, its aliases and the caller's `words`, sorted.
     pub words: Vec<String>,
-    /// The settings its schema declares `x-busbar-public`; every other setting is sensitive
-    /// (`busbar_contract::settings_public`).
     pub public: BTreeSet<String>,
 }
 

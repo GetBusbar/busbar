@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The host crypto bodies (IF §5.2): the one part of the host table that is core's. Each algorithm is exactly
-//! one `busbar-crypto` call; an algorithm or key form this table does not serve is INVALID before any call.
+//! Host crypto callback implementations backed by `busbar-crypto`.
 
 use core::sync::atomic::Ordering::Relaxed;
 
@@ -11,32 +10,28 @@ use busbar_plugin_sdk::host::{alg, crypto_status as cs, key_form};
 use busbar_plugin_sdk::host_side::host_vt::{HOST_FAULTS, SELF_TEST};
 use busbar_plugin_sdk::host_side::{CryptoOut, HostCrypto, Req, StreamDigest};
 
-/// PBKDF2 iteration ceiling (§5 `alg::PBKDF2_HMAC_SHA256` and core 2.2 `alg::PBKDF2_HMAC_SHA512`).
 const PBKDF2_ITERATIONS: core::ops::RangeInclusive<u32> = 1..=10_000_000;
 
-/// The linked crypto backend's name and optional root config section (`busbar-config` reads them through host).
 pub const BACKEND: &str = crypto::BACKEND;
 pub const CONFIG_SECTION: Option<&'static str> = crypto::CONFIG_SECTION;
 
 impl_one! {
     pub fn accept_section(block: Option<&str>) -> Result<(), String> { crypto::accept_section(block).map_err(|e| e.to_string()) }
-    /// Gives the SDK's redactor core's SHA-256 for its value digest once per process.
+    /// Installs core's SHA-256 implementation into the SDK redactor.
     pub fn install() { busbar_plugin_sdk::host_side::scrub::set_digest(sha256_feed); }
     fn sha256_feed(feed: &mut Feed<'_>) -> [u8; 32] { let mut hash = crypto::Sha256::new(); feed(&mut |bytes| hash.update(bytes)); hash.finish() }
     fn verified(result: Result<(), Error>) -> CryptoOut { CryptoOut::status(result.map_or_else(status, |()| cs::OK)) }
 }
 
-// Whether `raw` is an Ed25519 public key that is a point on the curve (rc1's `signed::root_key` check): config judges a
-// `trust:` root key with it at load, as the trust book reads it.
+// Returns true if `raw` is a valid Ed25519 curve point.
 impl_one! { pub fn ed25519_point(raw: &[u8; 32]) -> bool { crypto::ed25519::validate_public_key(raw).is_ok() && crypto::ed25519::VerifyingKey::from_bytes(raw).is_ok() } }
 
 type Feed<'f> = dyn FnMut(&mut dyn FnMut(&[u8])) + 'f;
 
-/// rc3's crypto bodies over the `busbar-crypto` facade.
+/// `HostCrypto` implementation delegating to `busbar-crypto`.
 #[derive(Debug)]
 pub struct Core;
 
-/// The facade's error as the `crypto_status` a plugin sees.
 fn status(e: Error) -> u32 {
     match e {
         Error::Mismatch => cs::BAD,

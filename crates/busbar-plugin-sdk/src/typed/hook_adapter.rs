@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE HOOK ADAPTER: `typed::hook::Hook` on the rc.2 hook kind (`kinds::hook`, abi 2). It alone knows the hook
-//! vocabulary on the wire: the view's FACT, FACT_TEXT, P_FIELD, CONTENT, CANDIDATE and BUDGET records and their
-//! nested parts, the VERDICT, ORDER, RESTRICT, MESSAGE and REWRITE records an opinion is, and the D_POINTS and
-//! D_WORD describe items. Every view read is a borrowed walk over core's bytes; every opinion write goes straight
-//! into the answer. Swapping the hook wire means rewriting this file; no plugin source changes.
+//! Typed hook adapter (`typed::hook::Hook`) over `kinds::hook` wire records.
 
 use super::hook::Hook;
 use super::{Ctx, Fail};
@@ -495,8 +491,7 @@ impl HookDescribe for Describe<'_> {
     }
 }
 
-/// `Open::describe` of a typed hook, in the rc.2 hooks' order: the method and the content grant, then the schema
-/// and the plugin's own items (its points and words among them, where it writes them).
+/// `Open::describe` for a typed hook: method, content grant, schema, and plugin items.
 pub fn describe<T: Hook>(d: &mut Describe<'_>) {
     d.methods(if T::IO { wire::M_ON_IO } else { wire::M_ON });
     if T::WANTS_CONTENT {
@@ -573,8 +568,8 @@ mod tests {
     use super::*;
     use crate::records::{MetricObs, Records, tag as gtag};
 
-    /// Guardrails E2: the revision-2 signals read by their keys, and PRIOR_TAIL is reachable from the view while
-    /// `Items` still yields it as `Other` (no new `Item` variant, so an exhaustive match in a plugin keeps compiling).
+    /// Verifies revision-2 signals and `PRIOR_TAIL` access while `Items` keeps yielding `PRIOR_TAIL` as `Other`
+    /// so exhaustive plugin matches remain source-compatible.
     #[test]
     fn a_send_view_reads_its_revision_2_signals_and_prior_tail() {
         let mut r = Reply::new();

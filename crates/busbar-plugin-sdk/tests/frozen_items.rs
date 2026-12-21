@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The frozen surface of the MIN-3 interface (ABI-MIN3-INTERFACE round 34) is present under its frozen paths and
-//! its wire numbers keep their frozen values. Wave 0 (W0-ABI) lands the items as stubs; a wave-1 task that moves,
-//! renames or renumbers one fails here. The numbers are the IF's; the type list names one item per frozen file.
+//! Verifies frozen public module paths and wire numbers stay stable.
 
 use busbar_plugin_sdk as abi;
 
@@ -32,9 +30,7 @@ fn the_frozen_types_exist_under_their_frozen_paths() {
     );
 }
 
-/// Frozen paths that busbar-ffi now defines (UNSAFE-MIN r3.1) and this crate re-exports: each resolves under its
-/// frozen path, and the type behind it is busbar-ffi's, so there is one definition on both sides of the boundary.
-/// `type_name` spells a type by its defining crate, never by a re-export, so each name is under `busbar_ffi::`.
+/// Boundary types defined in `busbar-ffi` and re-exported under frozen paths in this crate.
 #[test]
 fn the_boundary_types_resolve_under_their_frozen_paths_to_busbar_ffi() {
     let names = [
@@ -102,7 +98,7 @@ fn the_wire_numbers_are_frozen() {
         [0, 1, 2, 3, 4]
     );
     assert_eq!(abi::types::TOKEN_SESSION, 1 << 63);
-    // Generic records (§3), incl. round 32's ENDPOINT and round 34's ERROR / D_ERRORS.
+    // Generic record tags.
     assert_eq!(
         [
             abi::records::tag::FAIL,
@@ -116,7 +112,7 @@ fn the_wire_numbers_are_frozen() {
     );
     assert_eq!(abi::fail::refused::R_VERSION, 17);
     assert_eq!(abi::plugin::OPEN_DRY_RUN, 1);
-    // The export kind as frozen at round 33 (§49).
+    // Export kind tags and constants.
     assert_eq!(abi::export::tag::CUSTODY, 0x0104);
     assert_eq!(abi::export::tag::D_DELIVERY, 0x0183);
     assert_eq!(

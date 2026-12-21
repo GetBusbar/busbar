@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Outbound TLS (RC3-DESIGN §1.5, the upstream dial): the client side of an `https://` upstream. Every config is
-//! built through `busbar-crypto`'s one TLS constructor, so the backend's provider is the only one (AWS-LC, its
-//! post-quantum hybrid X25519MLKEM768 offered first, as rc1 dials) and the backend approves the config. A far end
-//! is verified against what the operator configured, as rc1's `outbound.tls` store does: the bundled Mozilla
-//! roots (`roots: bundled`, the default) and `outbound.tls.trust_anchors`, or the anchors of the
-//! `outbound.tls.destinations` entry matching the dial host in their place (unless it sets `include_roots`), a
-//! provider entry's own `tls.trust` on top, and every key pin (`pin_spki_sha256`, `tls.pin_spki`) checked on top
-//! of the chain and the name. There is no way to switch verification off.
+//! Outbound and listener TLS configuration, SPKI pinning, system roots, and RFC 5929 channel bindings.
+//! All configs go through `busbar-crypto`'s TLS constructor; certificate verification cannot be disabled.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -22,63 +16,49 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
 use tokio::net::TcpStream;
 
-/// The pinned-key verifier's refusal of a far end whose key is not one the destination is pinned to (rc1's words).
 const PIN_REFUSED: &str = "the peer's key is not one this destination is pinned to";
-/// The pinned-key verifier's refusal of a certificate carrying no key it can read (rc1's words).
 const PIN_UNREADABLE: &str = "peer certificate carries no readable key";
 
-/// Which base root store an outbound TLS configuration trusts.
+/// Base root certificate store for outbound TLS verification.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Roots {
-    /// Bundled Mozilla roots (`roots: bundled`, the default).
     #[default]
     Bundled,
-    /// Host / OS system trust store (`roots: system`, honoring `SSL_CERT_FILE` / `SSL_CERT_DIR`).
     System,
-    /// No base roots (`roots: none`).
     None,
 }
 
-/// What one dial is verified against.
+/// Trust anchors, SPKI pins, and optional client identity for an outbound TLS dial.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Trust {
-    /// Which base roots are trusted (`bundled`, `system`, or `none`).
     pub roots: Roots,
-    /// PEM bundles of further trust anchors.
     pub anchors: Vec<String>,
-    /// SHA-256 digests of the SubjectPublicKeyInfo the far end must present (any one passes; none: any key the
-    /// chain and the name verify).
     pub pins: Vec<[u8; 32]>,
-    /// `verify: pin`: the far end is trusted by its pinned key alone (no chain or name is verified; the handshake
-    /// signature still proves it holds the key).
+    /// When true (`verify: pin`), trust solely by pinned SPKI without CA chain/hostname verification.
     pub pin_only: bool,
-    /// Optional combined PEM client certificate chain and private key for outbound mTLS (`client_identity`).
     pub client_identity: Option<Wiped>,
 }
 
-/// `outbound.tls`: the store every outbound TLS dial starts from.
+/// Outbound TLS trust store (`outbound.tls`) with per-destination overrides.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Outbound {
-    /// The base set and `trust_anchors` (`roots: none` clears `roots`).
     pub base: Trust,
-    /// `destinations`, in config order: every entry whose `match` names the dial host contributes to the union.
     pub destinations: Vec<Destination>,
-    /// `outbound.block_private_addresses: false`: allows provider-egress plugin fetches to reach private/loopback IPs.
+    /// When true (`outbound.block_private_addresses: false`), allows provider-egress fetches to private IPs.
     pub allow_private: bool,
 }
 
-/// One `outbound.tls.destinations` entry.
+/// Per-destination override under `outbound.tls.destinations`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Destination {
-    /// An exact host, a `*.domain` wildcard (at least two labels, never the apex), an IP or a CIDR.
+    /// Exact hostname, `*.domain` wildcard (at least two labels), IP, or CIDR.
     pub matches: String,
-    /// Its anchors (they replace the base set unless `include_roots`), key pins, and optional `client_identity`.
     pub trust: Trust,
     pub include_roots: bool,
 }
 
 impl Outbound {
-    /// The trust a dial of `host` is verified against: the union of every matching destination rule.
+    /// Resolves effective [`Trust`] for `host` by merging all matching destination rules.
     pub fn trust(&self, host: &str) -> Trust {
         let all = self.destinations.iter();
         let matched: Vec<&Destination> = all.filter(|d| matches(&d.matches, host)).collect();
@@ -155,8 +135,7 @@ pub(crate) fn matches(pattern: &str, host: &str) -> bool {
     }
 }
 
-/// A key pin as an operator writes it: `sha256:<64 hex>` or `<64 hex>`, or `sha256/<base64>` and its plain base64
-/// alias (rc1's spellings).
+/// Parses a SHA-256 SPKI pin (`sha256:<hex>`, `<hex>`, `sha256/<base64>`, or `<base64>`).
 pub fn pin(text: &str) -> Option<[u8; 32]> {
     let text = text.trim();
     let hex = text.strip_prefix("sha256:").unwrap_or(text);
@@ -179,14 +158,13 @@ pub fn pin(text: &str) -> Option<[u8; 32]> {
         .ok()
 }
 
-/// A PEM held as text that wipes itself as it drops.
+/// Zeroizing PEM string.
 pub type Wiped = zeroize::Zeroizing<String>;
 
-/// One listener's TLS material: each part is `(where it came from, its PEM)`, the first only named in refusals.
+/// Listener TLS PEM material: `(source_label, pem_text)` pairs so errors cite sources, never key material.
 pub struct Material<'a> {
     pub cert: (&'a str, &'a str),
     pub key: (&'a str, &'a str),
-    /// The client CA bundle; with it a client certificate is checked, and required unless `optional`.
     pub client_ca: Option<(&'a str, &'a str)>,
     pub optional: bool,
 }
@@ -238,9 +216,7 @@ fn now_ns() -> u64 {
         .saturating_add(1)
 }
 
-/// The server config of a listener, as rc1 builds it (through the backend, which approves it): the chain and key
-/// must parse and pair, a client CA must hold certificates, ALPN offers `http/1.1`. The refusals are rc1's words
-/// and name the source of the material, never the material.
+/// Builds a verified listener `rustls::ServerConfig` through `busbar-crypto`.
 pub fn server(m: &Material<'_>) -> Result<Arc<rustls::ServerConfig>, String> {
     use rustls::pki_types::pem::Error as PemError;
     let ((cert_src, cert), (key_src, key)) = (m.cert, m.key);
@@ -427,8 +403,7 @@ impl Client {
         })
     }
 
-    /// [`Client::new`] of `trust` (`digest` its digest), built once a minute: a FETCH neither reads the system CA
-    /// bundles nor parses its anchors per call, and its dials share one config (and its TLS session resumption).
+    /// Returns a 1-minute cached [`Client`] for `trust` (keyed by `digest`) to share session resumption and avoid re-parsing roots.
     pub(crate) fn cached(trust: &Trust, digest: [u8; 32]) -> Result<Self, String> {
         type Clients = std::collections::BTreeMap<[u8; 32], (Instant, Client)>;
         static CLIENTS: std::sync::LazyLock<std::sync::Mutex<Clients>> =
@@ -552,13 +527,11 @@ pub(crate) async fn upgrade(
     })
 }
 
-/// Why a TLS dial failed: `untrusted` when the far end's certificate was refused (rc1's `R_NOT_TRUSTED`).
 pub(crate) struct Failed {
     pub(crate) untrusted: bool,
     pub(crate) why: String,
 }
 
-/// The client handshake with `host` over `tcp`.
 pub(crate) async fn connect(
     client: &Client,
     host: &str,
@@ -585,9 +558,7 @@ pub(crate) async fn connect(
         })
 }
 
-/// The webpki chain-and-name verifier, then the far end's SubjectPublicKeyInfo held to one of the pins (rc1's
-/// `PinnedKeyVerifier`): a pinned key on a chain that does not verify is still refused. With no inner verifier
-/// (`verify: pin`) the pin alone decides, and the handshake signature still proves the far end holds the key.
+// Enforces webpki chain/name verification (unless `pin_only`) plus SHA-256 SPKI pin matching.
 #[derive(Debug)]
 struct Pinned {
     inner: Option<Arc<WebPkiServerVerifier>>,
@@ -855,8 +826,7 @@ fn parse_x509_time(tag: u8, bytes: &[u8]) -> Option<u64> {
     u64::try_from(days * 86_400 + h * 3600 + m * 60 + sec).ok()
 }
 
-/// The SubjectPublicKeyInfo of a DER certificate, whole (rc1's walk): Certificate → TBSCertificate → past the
-/// optional version and the five members before the key.
+// Extracts the DER SubjectPublicKeyInfo element from an X.509 Certificate.
 fn spki(cert: &[u8]) -> Option<&[u8]> {
     const TAG_VERSION: u8 = 0xA0;
     const MEMBERS_BEFORE_KEY: usize = 5;
@@ -874,7 +844,6 @@ fn spki(cert: &[u8]) -> Option<&[u8]> {
     sequence(rest)
 }
 
-/// (tag, whole) of one DER element off the front of `buf`, DER-strict on length.
 fn element(buf: &[u8]) -> Option<(u8, &[u8])> {
     let (&tag, rest) = buf.split_first()?;
     let (&first, rest) = rest.split_first()?;
@@ -903,10 +872,8 @@ fn element(buf: &[u8]) -> Option<(u8, &[u8])> {
     Some((tag, whole))
 }
 
-// The SEQUENCE off the front of `buf`, whole.
 impl_one! { fn sequence(buf: &[u8]) -> Option<&[u8]> { let (tag, whole) = element(buf)?; (tag == 0x30).then_some(whole) } }
 
-/// The contents of one whole DER element.
 fn contents(whole: &[u8]) -> Option<&[u8]> {
     let first = *whole.get(1)?;
     let header = if first < 0x80 {

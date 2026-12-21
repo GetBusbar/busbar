@@ -1,39 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `busbar-plugin-pack` - the packaging + signing command for busbar plugins.
-//!
-//! A busbar plugin ships as ONE signed `.tar.gz` containing exactly the cdylib and its signed
-//! `manifest.json`. This command builds that artifact:
-//!
-//! ```text
-//! busbar-plugin-pack pack \
-//!     --lib target/release/libbusbar_store_example_plugin.so \
-//!     --name busbar-store-example-plugin --alias example --kind store \
-//!     --version 1.5.0 --publisher busbar \
-//!     --out busbar-store-example-1.5.0-x86_64-linux.tar.gz
-//! ```
-//!
-//! The ed25519 SIGNING key is read from the `BUSBAR_SIGN_KEY` environment variable (64 hex chars:
-//! the 32-byte seed) - in CI this is the release secret; a third-party publisher uses their own.
-//! With no key set, `--allow-unsigned` produces an UNSIGNED tarball (dev only: busbar loads it
-//! solely under `plugins.trust.allow_untrusted: true`).
-//!
-//! `busbar-plugin-pack keygen` generates a fresh keypair and prints both halves (hex). The PUBLIC
-//! half goes in `plugins.trust.publishers` (third-party) or is embedded into the busbar binary at
-//! build time via `BUSBAR_RELEASE_PUBKEY` (first-party); the PRIVATE half is the signing secret.
-
-//!
-//! FIRST-PARTY RELEASES ARE SEALED, ONE SIGNATURE PER RELEASE (`docs/design/release-trust.md`). A
-//! release packs every plugin UNSIGNED; `release-manifest` writes the bytes of the one release
-//! manifest listing every tarball for its target; the release signer signs those bytes once;
-//! `envelope` wraps them with that signature (refusing one that does not verify); `seal` puts the
-//! keys document and the release manifest into each tarball, refusing unless the result verifies
-//! through the chain against the ROOT key list (`--keys`, or the `BUSBAR_RELEASE_PUBKEY` list this
-//! binary was built with, the same list the engine embeds); `verify` re-checks a sealed tarball.
-//! `keys-doc` writes the bytes of a keys document a root signs. The byte encoding of every
-//! document is `busbar_plugin_loader::release_trust::wire`'s alone; the release gate
-//! (`busbar-publish-gate`, owner release tooling) drives these commands and never spells a byte.
+//! `busbar-plugin-pack`: packaging, signing, and release-sealing CLI for busbar plugin tarballs.
 
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]

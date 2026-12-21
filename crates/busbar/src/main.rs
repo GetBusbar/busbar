@@ -17,5 +17,5 @@ include!(concat!(env!("OUT_DIR"), "/linked.rs"));
 fn main() -> std::process::ExitCode {
     let rest = std::env::args_os().skip(1);
     let args: Vec<String> = rest.map(|a| a.to_string_lossy().into_owned()).collect();
-    busbar_core::main(LINKED, BUILD, &args)
+    busbar::main(LINKED, BUILD, &args)
 }

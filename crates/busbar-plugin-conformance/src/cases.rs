@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `testing/conformance/cases.toml`, format `busbar.conformance.cases/1`: what a plugin repository states about
-//! its own image, as data only. The settings fixtures each case opens with, the outcome or refusal an open must
-//! give, the kind suite's inputs (secret references, auth requests, plane requests, transport conns, store
-//! settings), migration cases, the scripted answers core's Needs give (`needs`), loopback socket targets and the
-//! describe facts the admitted image must state. No plugin code runs from here: the runner drives the image with
-//! the engine's own kind suites. Every key is read below; an unknown key is an error naming its path. The
-//! reference for the format is `CASES-FORMAT.md` in this crate.
+//! Parser for `testing/conformance/cases.toml` (`busbar.conformance.cases/1`; see `CASES-FORMAT.md`).
 
 use busbar_contract::secure::SecureVec;
 
@@ -1305,8 +1299,6 @@ pub const CODES: [(&str, u32); 30] = {
         ("OK", 0),
     ]
 };
-
-// ---- accessors ------------------------------------------------------------------------------------------
 
 fn req<'n>(n: &'n Node, at: &str, key: &str) -> Result<&'n Node, Error> {
     n.get(key).ok_or_else(|| error(&join(at, key), "missing"))

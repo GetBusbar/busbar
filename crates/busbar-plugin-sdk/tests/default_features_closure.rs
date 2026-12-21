@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! DESIGN-REFINE R7/R8: the SDK's default dependency set is unchanged by the opt-in helpers. Every
-//! dependency outside the fixed default set is optional, and the helpers' third-party crates are reached only
-//! through their own feature, never `default` or `host`. The fixed default set is busbar-ffi, the one unsafe crate the
-//! sdk wraps and re-exports as `ffi` (every record, entry and Host call is spelled over it, so no build of the sdk
-//! is without it), plus zerocopy and zeroize.
+//! Verifies the SDK's default dependency closure stays fixed (`busbar-ffi`, `zerocopy`, `zeroize`)
+//! and opt-in helper dependencies remain strictly feature-gated.
 
 const MANIFEST: &str = include_str!("../Cargo.toml");
 
@@ -43,15 +40,15 @@ fn the_helpers_dependencies_stay_behind_their_features() {
             .unwrap_or_else(|| panic!("feature {name}"))
     };
     assert_eq!(feature("default"), "default = []");
-    for dep in ["hyper", "sonic-rs", "serde"] {
+    for dep in ["hyper", "serde_json", "serde"] {
         assert!(
             !feature("host").contains(&format!("dep:{dep}")),
             "{dep} is not in host"
         );
     }
     assert!(feature("memio").contains("dep:hyper"));
-    assert!(feature("json").contains("dep:sonic-rs"));
-    for dep in ["hyper", "sonic-rs", "serde"] {
+    assert!(feature("json").contains("dep:serde_json"));
+    for dep in ["hyper", "serde_json", "serde"] {
         let line = section("dependencies")
             .into_iter()
             .find(|l| l.starts_with(&format!("{dep} =")))

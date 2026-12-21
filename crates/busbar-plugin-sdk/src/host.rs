@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Host services: the raw `Host` vtable, the crypto request shapes and consts, and the safe API plugins call (IF §5, §5.1, §5.2).
-//!
-//! The `Host` table, `HostFns`, `CryptoReq`, `CryptoRet`, `DeploymentId` and the entry brand `Ctx` are busbar-ffi's
-//! (UNSAFE-MIN r3.1) and re-exported here; their `mechanism!` blocks are busbar-ffi's. This module keeps the
-//! algorithm, key-form, status and level numbers, the safe value types and `HostExt`, the §5.1 safe methods
-//! (W1-A2: the crypto ones marshal each call into one `CryptoReq` and copy every answer out before return).
+//! Host vtable re-exports, crypto algorithm constants, and safe `HostExt` plugin API.
 
 use core::fmt;
 use core::ops::Deref;
@@ -17,10 +12,8 @@ use zeroize::Zeroize as _;
 pub use crate::ffi::raw::{HOST_CTX_AT, HOST_FNS_AT};
 pub use crate::ffi::{CryptoReq, CryptoRet, Ctx, DeploymentId, Host, HostFns, RawLent};
 
-/// The most bytes one `random` call returns (IF §5).
 const RANDOM_MAX: usize = 65_536;
 
-/// A host `crypto_status` as the error a plugin sees (IF §5.2).
 fn crypto_err(status: u32) -> CryptoErr {
     match status {
         crypto_status::BAD => CryptoErr::Bad,
@@ -31,11 +24,9 @@ fn crypto_err(status: u32) -> CryptoErr {
     }
 }
 
-/// AES-GCM's nonce and tag lengths (§5 `alg::AEAD_*`).
 const NONCE: usize = 12;
 const TAG: usize = 16;
 
-/// One `CryptoReq` with no param, aux or aad (callers set those with struct update).
 const fn req<'a>(alg: u32, key_form: u32, key: &'a [u8], data: &'a [u8]) -> CryptoReq<'a> {
     CryptoReq {
         alg,
@@ -48,8 +39,7 @@ const fn req<'a>(alg: u32, key_form: u32, key: &'a [u8], data: &'a [u8]) -> Cryp
     }
 }
 
-/// One `crypto` call. The lent output is read inside `Host::scoped` and `take` copies it out, so nothing lent
-/// outlives the call (r4 H3). A null entry is its panic fallback, Err(Rng); every non-OK status is its error.
+/// Runs one `crypto` call inside `Host::scoped` so `take` copies the lent slice out before return.
 fn call<R>(
     host: &Host,
     req: &CryptoReq<'_>,
@@ -67,7 +57,6 @@ fn call<R>(
     })
 }
 
-/// The output when it is exactly `len` bytes; any other length is a host bug, never a short value (Err(Rng)).
 fn sized(out: &[u8], len: usize) -> Result<&[u8], CryptoErr> {
     if out.len() == len {
         Ok(out)
@@ -76,7 +65,6 @@ fn sized(out: &[u8], len: usize) -> Result<&[u8], CryptoErr> {
     }
 }
 
-/// An AES key is 16 or 32 bytes (§5.1), checked before any call.
 fn aes_key(key: &[u8]) -> Result<(), CryptoErr> {
     if matches!(key.len(), 16 | 32) {
         Ok(())
@@ -85,10 +73,8 @@ fn aes_key(key: &[u8]) -> Result<(), CryptoErr> {
     }
 }
 
-/// Appends `bytes` to `out` as I11 requires (§5.1): in place when `out` has room, else into a fresh block, the old
-/// one wiped before it is freed when `secret` is true; never `reserve` on `out`. No room for the new block is
-/// Err(Limit). Secret/plaintext outputs copy byte by byte ([`crate::secure::copy_bytes`]), never `memcpy`, so no
-/// secret byte is left in a vector register; ciphertext outputs use `copy_from_slice`.
+/// Appends `bytes` to `out`, allocating a fresh buffer and wiping the old block when `secret` is true
+/// (byte-wise copy via `secure::copy_bytes` avoids vector-register residue).
 fn append(out: &mut Vec<u8>, bytes: &[u8], secret: bool) -> Result<(), CryptoErr> {
     if out.capacity() - out.len() < bytes.len() {
         let need = out.len().checked_add(bytes.len()).ok_or(CryptoErr::Limit)?;
@@ -117,9 +103,7 @@ fn append(out: &mut Vec<u8>, bytes: &[u8], secret: bool) -> Result<(), CryptoErr
     Ok(())
 }
 
-/// One raw AES-256-CBC call (`alg::AES_CBC_ENCRYPT` or `AES_CBC_DECRYPT`, core 2.2): whole blocks only, checked
-/// before any call; the answer, exactly as long as `data`, appended to `out` as I11 requires (wiping on decrypt, so
-/// a decrypted block is never left behind in a freed allocation).
+/// Raw unpadded AES-256-CBC call over whole 16-byte blocks (wipes old buffer on decrypt growth).
 #[cfg(feature = "core-2-2")]
 fn aes_cbc(
     code: u32,
@@ -158,125 +142,88 @@ fn hmac_parts_answer(block: &[u8], len: usize, out: &mut Digest) -> Result<(), C
 
 mechanism! {
 
-/// Algorithm numbers. Each is exactly one `busbar-crypto` function (§5.2 table). Whether the linked backend
-/// offers it is the backend's answer alone (`Error::Unsupported` => UNAVAILABLE); the ABI keeps no FIPS column.
+/// Crypto algorithm identifiers dispatched to `busbar-crypto` (`Error::Unsupported` maps to `UNAVAILABLE`).
 pub mod alg {
-    // Digests: data = message. Out = digest.
     pub const SHA256: u32 = 1;
     pub const SHA384: u32 = 2;
     pub const SHA512: u32 = 3;
-    /// Protocol use only (a message-upgrade accept, a legacy database login, a media-transport key scheme): facade `legacy::sha1`.
+    /// Legacy protocol digest only (`legacy::sha1`).
     pub const SHA1: u32 = 4;
-    /// Protocol use only (a legacy database password challenge): facade `legacy::md5`.
+    /// Legacy protocol digest only (`legacy::md5`).
     pub const MD5: u32 = 5;
-    // MACs: key = MAC key, data = message. Out = tag.
     pub const HMAC_SHA256: u32 = 16;
     pub const HMAC_SHA384: u32 = 17;
     pub const HMAC_SHA512: u32 = 18;
-    /// Protocol use only (webhook signatures, SRTP auth): facade `legacy::hmac_sha1`.
+    /// Legacy protocol MAC only (`legacy::hmac_sha1`).
     pub const HMAC_SHA1: u32 = 19;
-    /// key = password, data = salt, param = iterations (1..=10_000_000). Out = 32 bytes.
+    /// `key` = password, `data` = salt, `param` = iterations (`1..=10_000_000`); outputs 32 bytes.
     pub const PBKDF2_HMAC_SHA256: u32 = 32;
-    /// Core 2.2 (Oracle O5LOGON): key = password, data = salt, param = iterations (1..=10_000_000).
-    /// Out = 64 bytes. A FIPS backend refuses parameters outside SP 800-132 (UNAVAILABLE).
+    /// `key` = password, `data` = salt, `param` = iterations (`1..=10_000_000`); outputs 64 bytes (SP 800-132 enforced on FIPS).
     pub const PBKDF2_HMAC_SHA512: u32 = 33;
-    // Verify: key in key_form (allowed forms per alg in §5.2), data = message, aux = signature. status OK or BAD.
     pub const VERIFY_RS256: u32 = 48;
     pub const VERIFY_RS384: u32 = 49;
     pub const VERIFY_RS512: u32 = 50;
     pub const VERIFY_PS256: u32 = 51;
     pub const VERIFY_PS384: u32 = 52;
     pub const VERIFY_PS512: u32 = 53;
-    /// aux = 64-byte r||s (JWS encoding).
+    /// `aux` = 64-byte `r || s` (JWS encoding).
     pub const VERIFY_ES256: u32 = 54;
-    /// aux = 96-byte r||s (JWS encoding).
+    /// `aux` = 96-byte `r || s` (JWS encoding).
     pub const VERIFY_ES384: u32 = 55;
     pub const VERIFY_ED25519: u32 = 56;
-    // Sign: key = PKCS#8 DER private key (KEY_PKCS8), data = message. Out = signature (JWS encoding for ES*).
     pub const SIGN_RS256: u32 = 80;
     pub const SIGN_ES256: u32 = 81;
     pub const SIGN_ED25519: u32 = 82;
-    // AEAD AES-GCM. key = 16 or 32 bytes (AES-128 / AES-256), aad = AAD.
-    /// The module generates the nonce (CRYPTO-SEAM F1): data = plaintext, aux empty.
-    /// Out = nonce(12) || ciphertext || tag(16).
+    /// Module-generated 12-byte nonce; outputs `nonce(12) || ciphertext || tag(16)`.
     pub const AEAD_SEAL: u32 = 96;
-    /// aux = 12-byte nonce, data = ciphertext || tag. Out = plaintext.
+    /// `aux` = 12-byte nonce, `data` = `ciphertext || tag`; outputs plaintext.
     pub const AEAD_OPEN: u32 = 97;
-    /// Protocol-derived nonce (SRTP-GCM): aux = 12-byte nonce, data = plaintext. Out = ciphertext || tag.
-    /// A FIPS backend refuses it (module-generated IV only, F1).
+    /// Caller-supplied 12-byte nonce (rejected by FIPS backends); outputs `ciphertext || tag`.
     pub const AEAD_SEAL_EXPLICIT: u32 = 98;
-    /// AES-CTR keystream XOR (SRTP AES-CM): key = 16 or 32 bytes, aux = 16-byte initial counter block,
-    /// data = in. Out = same length.
+    /// AES-CTR XOR (`key`: 16 or 32 bytes, `aux`: 16-byte initial counter block).
     pub const AES_CTR: u32 = 99;
-    /// Core 2.2 (Oracle O5LOGON): raw AES-256-CBC encrypt, no padding (the caller pads). key = RAW
-    /// 32 bytes, aux = 16-byte IV, data = a whole number of 16-byte blocks. Out = same length.
+    /// Unpadded AES-256-CBC encrypt (`key`: 32 bytes, `aux`: 16-byte IV, `data`: multiple of 16 bytes).
     pub const AES_CBC_ENCRYPT: u32 = 100;
-    /// Core 2.2: raw AES-256-CBC decrypt, as AES_CBC_ENCRYPT. Out = plaintext (key material: wiped).
+    /// Unpadded AES-256-CBC decrypt (output is wiped on buffer growth/drop).
     pub const AES_CBC_DECRYPT: u32 = 101;
-    /// RSA-OAEP with SHA-1 and MGF1-SHA1, encrypt only (a database full password auth over plaintext
-    /// TCP): key = SPKI_DER public key, data = plaintext. Out = ciphertext. Facade `legacy::rsa_oaep_sha1_encrypt`.
+    /// Legacy RSA-OAEP-SHA1 encrypt (`key`: `SPKI_DER`).
     pub const RSA_OAEP_SHA1_ENCRYPT: u32 = 112;
-    // Digest streams (rc.2 HOSTDIGEST): one running digest the host keeps for the calling instance across
-    // calls and entries, so bytes that arrive over time are hashed as they come and buffered nowhere. Each
-    // call is one step of the backend's incremental digest. key_form RAW; key, aux and aad empty. A handle
-    // is the instance's that started it: under any other instance, and once finished or aborted, it is
-    // INVALID. The host wipes every stream an instance left open when the instance closes.
-    /// param = the digest (SHA256, SHA384, SHA512 or SHA1; MD5 is INVALID), data = the first bytes (may be
-    /// empty). Out = the handle, u64 little-endian, never 0. LIMIT: the instance already holds
-    /// `digest_stream::MAX_OPEN` streams. UNAVAILABLE: the backend has no incremental form of that digest.
+    /// Starts an incremental host digest (`param`: `SHA256 | SHA384 | SHA512 | SHA1`); outputs u64 LE handle.
     pub const DIGEST_START: u32 = 128;
-    /// param = the handle, data = the next bytes. Out empty.
+    /// Feeds bytes into an open digest stream (`param`: handle).
     pub const DIGEST_UPDATE: u32 = 129;
-    /// param = the handle, data = the last bytes (may be empty). Out = the digest of every byte the stream
-    /// absorbed, in order. The stream ends, its state wiped.
+    /// Finalizes and wipes an open digest stream (`param`: handle); outputs digest bytes.
     pub const DIGEST_FINISH: u32 = 130;
-    /// param = the handle, data empty. Out empty. The stream ends, its state wiped.
+    /// Aborts and wipes an open digest stream (`param`: handle).
     pub const DIGEST_ABORT: u32 = 131;
 }
-/// The digest streams' bound (`alg::DIGEST_START` .. `alg::DIGEST_ABORT`).
 pub mod digest_stream {
-    /// The most streams one instance holds open at once; a DIGEST_START past it is LIMIT.
+    /// Maximum concurrent open digest streams per instance.
     pub const MAX_OPEN: u32 = 65_536;
 }
 pub mod key_form {
-    pub const RAW: u32 = 0; // MAC key, AEAD key, AES-CTR key, Ed25519 32-byte public key
-    pub const SPKI_DER: u32 = 1; // SubjectPublicKeyInfo DER
-    pub const RSA_COMPONENTS: u32 = 2; // u32 LE n_len, n (big-endian), e (big-endian): a JWK without DER
-    pub const EC_POINT: u32 = 3; // SEC1 uncompressed point; curve from alg
-    pub const PKCS8: u32 = 4; // private key for SIGN_*
-    pub const RSA_PKCS1_DER: u32 = 5; // PKCS#1 RSAPublicKey DER
+    pub const RAW: u32 = 0;
+    pub const SPKI_DER: u32 = 1;
+    /// `u32` LE `n_len`, followed by big-endian `n` and `e`.
+    pub const RSA_COMPONENTS: u32 = 2;
+    /// SEC1 uncompressed EC point (curve selected by algorithm).
+    pub const EC_POINT: u32 = 3;
+    pub const PKCS8: u32 = 4;
+    pub const RSA_PKCS1_DER: u32 = 5;
 }
 pub mod crypto_status {
     pub const OK: u32 = 0;
-    pub const BAD: u32 = 1; // facade Error::Mismatch: signature invalid / AEAD authentication failed
-    pub const INVALID: u32 = 2; // facade Error::Invalid, a key_form not allowed for the alg, or a bad length/param
-    pub const UNAVAILABLE: u32 = 3; // facade Error::Unsupported only: the backend refuses this alg/param (a verdict)
-    pub const LIMIT: u32 = 4; // scratch arena cap (1 MiB + 64 per outermost entry, r4 H3) exceeded, or digest_stream::MAX_OPEN reached
-    /// The crypto module failed (a backend failure, never a verdict): facade Error::Rng (the DRBG failed:
-    /// random, AEAD_SEAL, SIGN_*) or, round 23, Error::SelfTest from any call (§5.2; round 20 had put it in
-    /// UNAVAILABLE, which the safe layer turned into REFUSED R_UNSUPPORTED). Safe layer: Err(Rng) → FAILED.
+    pub const BAD: u32 = 1;
+    pub const INVALID: u32 = 2;
+    pub const UNAVAILABLE: u32 = 3;
+    pub const LIMIT: u32 = 4;
+    /// Crypto module/DRBG/self-test failure (maps to `CryptoErr::Rng` -> `FAILED`).
     pub const RNG: u32 = 5;
 }
-/// Core host services (core 2.0): the ids `Host::service` serves for every kind. A core id has no kind
-/// code in its high 32 bits (a kind's own service has its kind code there, `service_id`), so the two
-/// spaces never meet. Each service's call follows the one call shape: numbers in `head` (little-endian,
-/// natural alignment), then `texts` and `blobs` by position. An id the host does not serve is FAULT.
+/// Kind-independent host service IDs (high 32 bits are 0, disjoint from `service_id(kind, n)`).
 pub mod core_service {
-    /// HMAC over parts (interface revision E.1). The message is the concatenation of the parts in order;
-    /// the host MACs each part where the plugin lent it, copies none and allocates nothing.
-    ///
-    /// head: `alg: u32`, an `alg::HMAC_*`. texts: none.
-    /// blobs: `[0]` = the MAC key (RAW), `[1..]` = the parts, 0 to `HMAC_PARTS_MAX` of them.
-    /// Answer block: `crypto_status: u32` (little-endian), then, only when it is OK, the tag (the alg's
-    /// length). INVALID: an alg that is no HMAC, or more than `HMAC_PARTS_MAX` parts. UNAVAILABLE: the
-    /// backend refuses the alg or the key, or does not MAC parts with that hash. LIMIT: the block has no
-    /// room for the tag. RNG: the crypto module failed, or the call was made outside an entry.
-    /// Entry status FAULT, nothing written: a head shorter than `alg`, no key blob, or a block with no
-    /// room for the status.
+    /// Zero-copy multi-part HMAC (`head`: `alg::HMAC_*`, `blobs[0]`: key, `blobs[1..]`: up to `HMAC_PARTS_MAX` parts).
     pub const HMAC_PARTS: u64 = 1;
-    /// The most parts one HMAC_PARTS call carries. Eight covers every signed-message shape a shipped
-    /// plugin builds (a signed-payload scheme: 5; a request-signing string to sign: 7); a message of more pieces is
-    /// joined by its plugin.
     pub const HMAC_PARTS_MAX: usize = 8;
 }
 pub mod level {
@@ -322,9 +269,7 @@ pub enum Key<'a> {
     Rsa { n: &'a [u8], e: &'a [u8] },
     EcPoint(&'a [u8]),
 }
-/// Unavailable: the backend refuses this alg/param (status UNAVAILABLE, a verdict: `?` gives REFUSED
-/// R_UNSUPPORTED). Rng: the crypto module failed, the DRBG or (round 23) a self-test (status RNG, a backend
-/// failure: `?` gives FAILED F_UNAVAILABLE). Never silently replaced by zero bytes.
+/// Error returned by host cryptographic operations (`Rng` covers DRBG and self-test failures).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CryptoErr {
     Bad,
@@ -334,16 +279,14 @@ pub enum CryptoErr {
     Rng,
 }
 
-/// A digest or MAC, owned by the caller, no allocation. Zeroized on drop. The host writes it once, in place, into
-/// the caller's `&mut Digest` (`HostExt::digest_into` and its siblings) and nothing returns or clones one by value
-/// (DIGEST-INTO): every move of its 65 bytes is a `memcpy` that stages them in vector registers and leaves a stale
-/// copy on the stack nothing wipes. Filled and copied byte by byte, never via `memcpy`.
+/// Caller-owned digest or MAC buffer zeroized on drop and filled in place byte-by-byte.
+///
+/// Intentionally neither `Clone` nor `Copy` so filled digests are never moved via stack `memcpy`.
 pub struct Digest {
     len: u8,
     bytes: [u8; 64],
 }
 impl Digest {
-    /// No bytes yet: the value a caller hands to `HostExt::digest_into` (and its siblings) to be filled.
     #[must_use]
     pub const fn empty() -> Digest {
         Digest {
@@ -357,21 +300,17 @@ impl Digest {
     pub fn ct_eq(&self, other: &[u8]) -> bool {
         ct_eq(self.as_slice(), other)
     }
-    /// Copies this digest into `out` in place, byte by byte (the by-value `Clone` is gone, DIGEST-INTO);
-    /// whatever `out` held is wiped first.
+    /// Wipes `out` and copies bytes in place without moving `Digest` by value.
     pub fn copy_into(&self, out: &mut Digest) {
         out.wipe();
         crate::secure::copy_bytes(&mut out.bytes, &self.bytes);
         out.len = self.len;
     }
-    /// Back to [`Digest::empty`]: every byte zeroed, no length.
     fn wipe(&mut self) {
         self.len = 0;
         self.bytes.zeroize();
     }
-    /// Fills this digest with a host output of exactly `len` (≤ 64) bytes, in place; any other length is
-    /// Err(Rng) and leaves it empty. Whatever it held is wiped first, so a failed call never leaves an
-    /// earlier answer readable as this one.
+    /// Wipes `self` and fills it with exactly `len` bytes from `out`, returning `Rng` on mismatch.
     fn fill(&mut self, out: &[u8], len: usize) -> Result<(), CryptoErr> {
         self.wipe();
         let src = sized(out, len)?;
@@ -389,11 +328,7 @@ impl Drop for Digest {
         self.bytes.zeroize();
     }
 }
-// DIGEST-INTO (gate A3): `Digest` is neither `Clone` nor `Copy`, checked by the compiler, not by a text search (a
-// derive writes no hand impl a text search could find). Each trait below has one blanket impl and a second only for
-// types with the bound, so naming `<Digest as ..<_>>::some_item` is ambiguous, and does not compile, exactly when
-// `Digest` has it. (`Copy` implies `Clone`; both are checked by name.) A derived or hand-written impl alike fails the
-// build, so no runtime test can be red for it.
+// Compile-time assertion that `Digest` implements neither `Clone` nor `Copy`.
 const _: fn() = || {
     trait AmbiguousIfClone<A> {
         fn some_item() {}
@@ -489,25 +424,15 @@ const fn stream_req(alg: u32, param: u64, data: &[u8]) -> CryptoReq<'_> {
     }
 }
 
-/// rc.2 HOSTDIGEST: a running digest the host keeps for this instance (`HostExt::hash_stream`). Each
-/// `update` hands the host the next bytes, which it absorbs into its crypto backend's incremental digest
-/// at once: nothing is buffered here, in the plugin or in the host, and the state never leaves the host.
-/// The stream is this instance's alone (the host refuses its handle under any other) and lives across
-/// calls and entries until `finish_into`, which writes the digest of every byte absorbed, in order.
-/// Dropping a stream unfinished aborts it, and the host wipes its state. A stream dropped outside an entry
-/// cannot reach the host; the host wipes it, with every stream the instance left open, when the instance
-/// closes. Not `Clone`: one handle, one owner.
+/// Host-managed incremental digest stream scoped to the calling instance; aborted and wiped on drop if unfinished.
 pub struct HashStream<'h> {
     host: &'h Host,
-    /// The host's handle; 0 once finished.
     handle: u64,
-    /// The digest's length.
     len: usize,
 }
 
 impl HashStream<'_> {
-    /// Absorbs `data` (`alg::DIGEST_UPDATE`). On Err the host's answer is the error (Invalid: the host no
-    /// longer knows this stream).
+    /// Absorbs `data` into the incremental digest.
     pub fn update(&mut self, data: &[u8]) -> Result<(), CryptoErr> {
         call(
             self.host,
@@ -516,9 +441,7 @@ impl HashStream<'_> {
         )
     }
 
-    /// Ends the stream and writes the digest of every byte it absorbed into `out`, in place
-    /// (`alg::DIGEST_FINISH`; DIGEST-INTO). `out` is wiped first, so on Err it is empty. The host ends the
-    /// stream whatever the answer.
+    /// Finalizes the stream and writes the digest into `out` (wiping `out` first).
     pub fn finish_into(mut self, out: &mut Digest) -> Result<(), CryptoErr> {
         out.wipe();
         let handle = core::mem::take(&mut self.handle);
@@ -531,8 +454,6 @@ impl HashStream<'_> {
 }
 
 impl Drop for HashStream<'_> {
-    /// An unfinished stream is aborted (`alg::DIGEST_ABORT`). A refusal changes nothing the plugin can act
-    /// on: the host wipes what it still holds when the instance closes.
     fn drop(&mut self) {
         if self.handle != 0 {
             let abort = stream_req(alg::DIGEST_ABORT, self.handle, &[]);
@@ -547,38 +468,20 @@ impl fmt::Debug for HashStream<'_> {
     }
 }
 
-/// The safe host methods of IF §5.1, as an extension trait over busbar-ffi's `Host` (coordinator ruling on
-/// W1-U0: busbar-ffi owns the `Host` table and cannot name this crate's `CryptoErr`, `Digest`, `Fail` or `Key`,
-/// and an inherent method cannot be added to a foreign type). Call syntax is unchanged with the trait in scope:
-/// `use crate::host::HostExt;`. Every answer is read from `HostFns`' safe fn pointers under
-/// `Host::scoped`, so nothing lent by the host outlives the call. A null (None) entry reads as its panic
-/// fallback (round 20, I10): crypto and random Err(Rng), grow false, now/mono/log_level 0, deployment all
-/// zero, a dropped log line.
-///
-/// The crypto methods (digest_into through rsa_oaep) are one `crypto` call each: a key form or AES key length the
-/// IF rules out, a tag-less `sealed`, and `hmac_into(Md5)` are Err(Invalid) before any call; an answer whose length
-/// is not the one the alg defines is Err(Rng), never a short value; every `*_into` that takes a `Vec` appends as I11
-/// requires, and the four that take a `Digest` write it in place.
-///
-/// The generic host API names no kind's service: the store-open recoverable gate (`migrate_admit`) is the store
-/// kind part's own `store::HostExt` (held by `tests/generic_handshake.rs`).
+/// Safe plugin-facing host service methods over [`Host`].
 pub trait HostExt {
     fn now_ns(&self) -> u64;
     fn now_s(&self) -> u64;
     fn mono_ns(&self) -> u64;
-    /// N outside 1..=65_536 is a compile error (`const { assert!(N >= 1 && N <= 65_536) }` in the body).
-    /// A DRBG failure is Err(Rng): there is no path that returns a zero-filled array.
+    /// Returns `N` random bytes (`1 <= N <= 65_536`, checked at compile time).
     fn random<const N: usize>(&self) -> Result<[u8; N], CryptoErr>;
-    /// len 0 or > 65,536: Err(Invalid). DRBG failure: Err(Rng). Round 23, every fallible method here: the
-    /// backend's self-test failed is Err(Rng) (§5.2; round 20's Err(Unavailable) became a REFUSED verdict
-    /// through `?`); the backend refuses the alg is Err(Unavailable); the entry's arena is full is Err(Limit) (r4 H3).
+    /// Returns `len` random bytes (`1..=65_536`).
     fn random_vec(&self, len: usize) -> Result<Vec<u8>, CryptoErr>;
-    /// Fills `buf` (1..=65,536 bytes) in place, no allocation. On Err, `buf` is zeroed and must not be used.
+    /// Fills `buf` (`1..=65_536` bytes) in place; zeroes `buf` on error.
     fn random_into(&self, buf: &mut [u8]) -> Result<(), CryptoErr>;
-    /// The digests, MACs and PBKDF2 write their answer once, in place, into the caller's `out` (DIGEST-INTO: no
-    /// secret 65-byte value is returned and moved). `out` is wiped first, so on Err it is empty, never an
-    /// earlier answer. One shape for all four: `let mut d = Digest::empty(); h.digest_into(.., &mut d)?;`.
+    /// Computes a digest in place into `out` (wiping `out` first).
     fn digest_into(&self, h: Hash, data: &[u8], out: &mut Digest) -> Result<(), CryptoErr>;
+    /// Computes an HMAC in place into `out` (`Hash::Md5` returns `Invalid`).
     fn hmac_into(
         &self,
         h: Hash,
@@ -586,11 +489,7 @@ pub trait HostExt {
         data: &[u8],
         out: &mut Digest,
     ) -> Result<(), CryptoErr>;
-    /// `hmac_into` of `parts[0] || parts[1] || ...` under `key` (core 2.0, `core_service::HMAC_PARTS`): the
-    /// host MACs every part where it lies, so a signed body is never copied into one buffer and nothing is
-    /// allocated on either side. `hmac_parts_into(Md5)` and more than `core_service::HMAC_PARTS_MAX` parts
-    /// are Err(Invalid) before any call. A hash the host does not MAC parts with is Err(Unavailable): join
-    /// the message and use `hmac_into`. A host without the service is Err(Rng), like a null `crypto`.
+    /// Computes an HMAC over up to `HMAC_PARTS_MAX` borrowed slices without copying or allocating.
     fn hmac_parts_into(
         &self,
         h: Hash,
@@ -605,10 +504,7 @@ pub trait HostExt {
         iterations: u32,
         out: &mut Digest,
     ) -> Result<(), CryptoErr>;
-    /// Core 2.2 (feature `core-2-2`, which makes `plugin!` stamp core 2.2): PBKDF2-HMAC-SHA512, 64 bytes written in
-    /// place like `pbkdf2_sha256_into`. `iterations` outside 1..=10,000,000 is Err(Invalid) from the host; a FIPS
-    /// backend refuses parameters outside SP 800-132 (a salt under 16 bytes, for one) with Err(Unavailable). A
-    /// core 2.1 Engine answers Err(Invalid): it has no such algorithm.
+    /// Computes 64-byte PBKDF2-HMAC-SHA512 in place into `out`.
     #[cfg(feature = "core-2-2")]
     fn pbkdf2_sha512_into(
         &self,
@@ -617,12 +513,9 @@ pub trait HostExt {
         iterations: u32,
         out: &mut Digest,
     ) -> Result<(), CryptoErr>;
-    /// rc.2 HOSTDIGEST: a running digest the host keeps for this instance (`alg::DIGEST_START`), fed with
-    /// [`HashStream::update`] as bytes arrive, over any number of calls and entries, and ended with
-    /// [`HashStream::finish_into`]. `Md5` is Err(Invalid) before any call; past `digest_stream::MAX_OPEN`
-    /// open streams it is Err(Limit); a digest the backend has no incremental form of is Err(Unavailable).
+    /// Opens an incremental host digest stream (`Hash::Md5` returns `Invalid`).
     fn hash_stream(&self, h: Hash) -> Result<HashStream<'_>, CryptoErr>;
-    /// Ok(true) valid, Ok(false) invalid signature.
+    /// Verifies a signature (`Ok(true)` valid, `Ok(false)` invalid).
     fn verify(
         &self,
         sig: Sig,
@@ -631,10 +524,9 @@ pub trait HostExt {
         signature: &[u8],
     ) -> Result<bool, CryptoErr>;
     fn sign(&self, alg: SignAlg, pkcs8: &[u8], msg: &[u8]) -> Result<Vec<u8>, CryptoErr>;
-    /// Host-generated nonce (F1). Returns nonce(12) || ciphertext || tag(16). key.len() is 16 or 32, else Invalid.
+    /// AES-GCM seal with a host-generated nonce; returns `nonce(12) || ciphertext || tag(16)`.
     fn aead_seal(&self, key: &[u8], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CryptoErr>;
-    /// `sealed` = ciphertext || tag; the nonce is passed separately (split it off `aead_seal`'s output). The IF's
-    /// `zeroize::Zeroizing<Vec<u8>>` is a [`Plaintext`] (core bans `Zeroizing`, LR-094).
+    /// AES-GCM open of `sealed` (`ciphertext || tag`) with `nonce`.
     fn aead_open(
         &self,
         key: &[u8],
@@ -642,8 +534,7 @@ pub trait HostExt {
         aad: &[u8],
         sealed: &[u8],
     ) -> Result<Plaintext, CryptoErr>;
-    /// Appends ciphertext || tag to `out` (no allocation once `out` has capacity). Unavailable on a backend that
-    /// allows only module-generated IVs.
+    /// Appends AES-GCM `ciphertext || tag` using an explicit nonce (rejected on FIPS backends).
     fn aead_seal_explicit_into(
         &self,
         key: &[u8],
@@ -652,7 +543,7 @@ pub trait HostExt {
         plaintext: &[u8],
         out: &mut Vec<u8>,
     ) -> Result<(), CryptoErr>;
-    /// Like aead_open, appending to `out` (the per-packet path for SRTP).
+    /// Appends decrypted AES-GCM plaintext to `out`.
     fn aead_open_into(
         &self,
         key: &[u8],
@@ -661,7 +552,7 @@ pub trait HostExt {
         sealed: &[u8],
         out: &mut Vec<u8>,
     ) -> Result<(), CryptoErr>;
-    /// Appends the AES-CTR transform of `data` to `out`. key.len() is 16 or 32, else Invalid.
+    /// Appends the AES-CTR transform of `data` to `out`.
     fn aes_ctr_into(
         &self,
         key: &[u8],
@@ -669,8 +560,7 @@ pub trait HostExt {
         data: &[u8],
         out: &mut Vec<u8>,
     ) -> Result<(), CryptoErr>;
-    /// Core 2.2 (feature `core-2-2`): appends raw AES-256-CBC encryption of `data` to `out` (I11), no padding: the
-    /// caller pads. `data` that is not a whole number of 16-byte blocks is Err(Invalid) before any call.
+    /// Appends unpadded AES-256-CBC ciphertext (`data.len()` must be a multiple of 16).
     #[cfg(feature = "core-2-2")]
     fn aes_cbc_encrypt_into(
         &self,
@@ -679,9 +569,7 @@ pub trait HostExt {
         data: &[u8],
         out: &mut Vec<u8>,
     ) -> Result<(), CryptoErr>;
-    /// Core 2.2 (feature `core-2-2`): appends raw AES-256-CBC decryption of `data` to `out` (I11), wiping any block
-    /// it leaves behind, as `aead_open_into`: the plaintext is key material. No padding is removed. `data` that is
-    /// not a whole number of 16-byte blocks is Err(Invalid) before any call.
+    /// Appends unpadded AES-256-CBC plaintext (`data.len()` must be a multiple of 16), wiping old buffers on growth.
     #[cfg(feature = "core-2-2")]
     fn aes_cbc_decrypt_into(
         &self,
@@ -690,39 +578,28 @@ pub trait HostExt {
         data: &[u8],
         out: &mut Vec<u8>,
     ) -> Result<(), CryptoErr>;
-    /// `public` must be `Key::SpkiDer`, else Invalid.
+    /// Encrypts `plaintext` with RSA-OAEP-SHA1 (`public` must be `Key::SpkiDer`).
     fn rsa_oaep_sha1_encrypt(
         &self,
         public: Key<'_>,
         plaintext: &[u8],
     ) -> Result<Vec<u8>, CryptoErr>;
-    /// Round 34: passes `error` = 0, so no existing call site changes.
     fn log(&self, level: u32, msg: &str);
-    /// Round 34 (PLUGIN-ERROR-CODES): the same entry with one declared error number (D_ERRORS; 0 = none).
+    /// Logs a message tagged with a declared `D_ERRORS` number (`0` = none).
     fn log_error(&self, level: u32, error: u16, msg: &str);
     fn log_enabled(&self, level: u32) -> bool;
-    /// Round 28: the raw `deployment` read. `None` while it is all zero (boot steps 2a/2b only, and `busbar
-    /// --check-config`, which opens no store), else the whole id (round 29: never a partial one). A `None` seen in
-    /// `check` during 2a/2b is always followed by a second `check` that sees `Some` before the instance serves
-    /// anything outside boot (§5 `deployment`, §11.2); a binding check skips only on `None` and decides on `Some`.
+    /// Returns the deployment id once initialized, or `None` during pre-store boot/config-check.
     fn deployment_id(&self) -> Option<DeploymentId>;
-    /// Core 3.0: one of a kind's own host services, by id (`service_id(kind, n)`, allotted by that kind's
-    /// contract). `call` carries the service's numbers, texts and blobs like any method call; the answer is
-    /// records written into `answer` (caller storage, at least `RawOut::MIN` bytes for a fixed answer).
-    /// Returns the status and the bytes written. A host without the entry, or an unknown id, is FAULT.
+    /// Invokes a host service by id, writing answer records into `answer`.
     fn service(&self, id: u64, call: &crate::types::Call<'_>, answer: &mut [u8])
     -> (Status, usize);
-    /// DESIGN-REFINE section 23: the one child request this instance's configuration grants, `payload` its
-    /// body (`need::op::CHILD`). A Need step like any: await it inside a chain poll; it resolves to
-    /// `Result<ChildAnswer, NeedErr>`. The plugin names nothing else; core picks the plane, route, member and
-    /// credential from the grant, bills the caller and runs it at most once per parent unit.
+    /// Dispatches the single child request granted to this instance (`need::op::CHILD`).
     fn child<'a>(&self, payload: &'a [u8]) -> crate::need::need::NeedFut<'a, ChildAnswer>;
 }
 
 pub use crate::need::need::ChildAnswer;
 
-/// The id of host service `n` of kind `kind` (interface revision C.5): the kind code in the high half, so
-/// a kind gains a service without touching the host table or another kind's numbers.
+/// Encodes a kind-scoped host service id (kind code in the high 32 bits).
 pub const fn service_id(kind: crate::types::KindCode, n: u32) -> u64 {
     ((kind as u64) << 32) | n as u64
 }
@@ -1113,10 +990,6 @@ pub use crate::host_side::*;
 #[path = "host_stream_tests.rs"]
 mod stream_tests;
 
-/// The safe crypto API over a test vtable (W1-A2): each test sets this thread's canned answer, calls one method and
-/// checks the request it marshalled and the value it returned. The entry lends its output from a busbar-ffi
-/// `Arena`, as `host_vt` does, and [`tests::seen`] overwrites the arena before the value is read, so a value that
-/// still reads right was copied out before return (r4 H3). The arena is core's side (feature `host`).
 #[cfg(all(test, feature = "host"))]
 mod tests {
     use core::cell::RefCell;
@@ -1316,12 +1189,7 @@ mod tests {
         }
     }
 
-    /// DIGEST-INTO: a `Digest` is never moved by value once it holds secret bytes. Every move of its 65 bytes is a
-    /// `memcpy` that stages them in vector registers and leaves a stale stack copy (residue
-    /// `host_digest_first_unwind_leaves_no_secret_on_the_stack`, loop 40369), so the host writes each digest
-    /// once into a caller-owned `&mut Digest` and nothing returns or clones one: no `Result<Digest, _>`, and the
-    /// only `-> Digest` is the empty value a caller fills. No `Clone` and no `Copy` is a compile-time check beside
-    /// `Digest` (gate A3: a text search for the impl missed a derive).
+    /// Verifies no production method in `host.rs` returns a `Digest` by value (only `Digest::empty`).
     #[test]
     fn no_host_method_returns_or_clones_a_digest_by_value() {
         let source = include_str!("host.rs");
@@ -1388,10 +1256,6 @@ mod tests {
         assert_eq!(seen().len(), 5);
     }
 
-    /// Core 2.2 (feature `core-2-2`): each method is one `crypto` call with the request the alg defines, its answer
-    /// copied out before return (the arena is overwritten first); a partial CBC block is Err(Invalid) before any
-    /// call; an answer of another length is Err(Rng) and leaves nothing; a host without the algorithms (core 2.1)
-    /// answers INVALID, which is Err(Invalid).
     #[cfg(feature = "core-2-2")]
     #[test]
     fn core_2_2_methods_marshal_one_request_and_copy_the_answer_out() {

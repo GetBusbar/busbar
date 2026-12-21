@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! A plane instance's records (the plane kind's LOOKUP, STORE and DELETE intents): plain keyed records in the
-//! instance's namespace, held in memory for the process's life (the memory store's lifetime). A record is the
-//! instance's own, or (LK_CALLER) scoped to the request's verified subject, which core adds and the plane never
-//! sees; a caller-scoped record of a request with no subject is neither read nor written. A STORE's `ttl_s` bounds
-//! its life (0: none). Host chains (LK_CHAIN) are not kept here: a chain read is a miss and a chain append is not
-//! applied.
+//! Plane-instance key-value records (`LOOKUP`, `STORE`, `DELETE`, `COMMIT`).
+//!
+//! `LK_CALLER` records are scoped by core to the verified subject (unreadable without one); `LK_CHAIN` is not
+//! served here. Backed by [`PluginRecords`] when a store is open, otherwise process memory.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -16,27 +14,21 @@ use busbar_plugin_sdk::plane::{LK_CALLER, LK_CHAIN, LK_PREFIX, LK_RETAIN};
 
 use crate::store::{PluginRecords, RecOp, RecOutcome, RecordsDenied};
 
-/// The longest life core grants a record (a longer `ttl_s` is clamped to it).
 const TTL_MAX: Duration = Duration::from_secs(30 * 24 * 3600);
-/// The most records one instance holds; a STORE of a new key past it is not applied.
 const ROWS_MAX: usize = 100_000;
 
-/// One record: its value and when it expires.
 type Row = (Vec<u8>, Option<Instant>);
 
-/// One plane instance's records: in the node's store when one is open (rc1's plugin records, byte for byte), else
-/// in this process's memory.
+/// Key-value records for one plane instance, backed by [`PluginRecords`] or in-memory storage.
 #[derive(Clone, Debug, Default)]
 pub struct Records {
     rows: Arc<Mutex<BTreeMap<Vec<u8>, Row>>>,
     store: Option<(Arc<PluginRecords>, String, String)>,
-    /// `D_RETAIN_MAX` and the retained (LK_RETAIN) records, oldest-written first: (scope flag, caller scope, key).
     retain: Option<(u64, Arc<Mutex<Retained>>)>,
 }
 
 type Retained = std::collections::VecDeque<(u32, Option<[u8; 32]>, Vec<u8>)>;
 
-/// The stored key of `key` under `flags`' scope: the instance's own, or the subject's.
 fn scoped(flags: u32, subject: Option<&str>, key: &[u8]) -> Option<Vec<u8>> {
     let mut at = Vec::with_capacity(key.len() + 2 + subject.map_or(0, str::len));
     if flags & LK_CALLER != 0 {
@@ -59,7 +51,7 @@ impl Records {
         crate::lock_of(&self.rows)
     }
 
-    /// STORE: whether it was applied.
+    /// Stores a record in memory; returns whether it was applied.
     pub fn store(
         &self,
         flags: u32,
@@ -78,7 +70,7 @@ impl Records {
         let expiry = (ttl_s > 0).then(|| now + Duration::from_secs(ttl_s).min(TTL_MAX));
         let mut rows = self.rows();
         if rows.len() >= ROWS_MAX && !rows.contains_key(&at) {
-            // Full: what has expired goes first (the bound is reached rarely, never per request).
+            // Reap expired entries lazily only when hitting the cap.
             let expired: Vec<Vec<u8>> = rows
                 .iter()
                 .filter(|(_, row)| !live(row, now))
@@ -95,7 +87,7 @@ impl Records {
         true
     }
 
-    /// DELETE: whether it was applied.
+    /// Deletes a record from memory; returns whether it was applied.
     pub fn delete(&self, flags: u32, key: &[u8], subject: Option<&str>) -> bool {
         let Some(at) = scoped(flags & !LK_CHAIN, subject, key) else {
             return false;
@@ -104,8 +96,7 @@ impl Records {
         true
     }
 
-    /// LOOKUP: the live hits (key as the plane wrote it, value), at most `limit`; LK_PREFIX lists the keys with
-    /// that prefix, in key order.
+    /// Looks up live records in memory (exact key or `LK_PREFIX` scan, bounded by `limit`).
     pub fn lookup(
         &self,
         flags: u32,
@@ -142,7 +133,7 @@ impl Records {
 }
 
 impl Records {
-    /// The records of the plane instance `instance` of the image stamped `stamp`, in rc1's plugin records.
+    /// Backs records for `(stamp, instance)` with persistent [`PluginRecords`].
     pub fn in_store(records: Arc<PluginRecords>, stamp: &str, instance: &str) -> Self {
         Self {
             store: Some((records, stamp.to_owned(), instance.to_owned())),
@@ -150,13 +141,11 @@ impl Records {
         }
     }
 
-    /// The memory path's subject text for a caller scope (its hex), so one scope keys one subject there too.
     fn text(caller: Option<&[u8; 32]>) -> Option<String> {
         caller.map(|scope| scope.iter().map(|b| format!("{b:02x}")).collect())
     }
 
-    /// The caller scope of an op stated with `flags`: `Some(None)` for the instance's own, `None` for a
-    /// caller-scoped op of a session with no caller scope (refused).
+    // Returns `Some(None)` for instance-scoped ops, `None` when `LK_CALLER` lacks a verified caller scope.
     fn scope(flags: u32, caller: Option<&[u8; 32]>) -> Option<Option<&[u8; 32]>> {
         if flags & LK_CALLER == 0 {
             Some(None)
@@ -166,13 +155,11 @@ impl Records {
     }
 
     impl_one! {
-        /// Bounds its retained records at the plane's `D_RETAIN_MAX` (none stated: an LK_RETAIN STORE fails).
+        /// Caps `LK_RETAIN` records at `max` (`None` rejects `LK_RETAIN` writes).
         #[must_use]
         pub fn retaining(mut self, max: Option<u64>) -> Self { self.retain = max.map(|max| (max, Arc::default())); self }
     }
 
-    /// LK_RETAIN: keeps `key` among the retained records, the oldest-written past `D_RETAIN_MAX` deleted; false
-    /// when the plane states no `D_RETAIN_MAX` or the op's scope is refused (judged before the queue moves).
     async fn retained(&self, flags: u32, key: &[u8], caller: Option<&[u8; 32]>) -> bool {
         let scope = Self::scope(flags, caller).filter(|_| flags & LK_CHAIN == 0);
         let Some(((max, held), scope)) = self.retain.as_ref().zip(scope) else {
@@ -194,7 +181,7 @@ impl Records {
         true
     }
 
-    /// STORE: whether it was applied.
+    /// Stores a record in the configured backing store or memory.
     pub async fn put(
         &self,
         flags: u32,
@@ -216,7 +203,7 @@ impl Records {
         written.await.is_ok()
     }
 
-    /// DELETE: whether it was applied.
+    /// Deletes a record from the configured backing store or memory.
     pub async fn remove(&self, flags: u32, key: &[u8], caller: Option<&[u8; 32]>) -> bool {
         let Some((records, stamp, name)) = &self.store else {
             return self.delete(flags, key, Self::text(caller).as_deref());
@@ -227,8 +214,7 @@ impl Records {
         records.write((stamp, name), scope, key, None).await.is_ok()
     }
 
-    /// LOOKUP: the live plain hits, at most `limit`, in key order (LK_PREFIX lists); none when the store cannot be
-    /// read.
+    /// Looks up live records (exact key or `LK_PREFIX` scan, bounded by `limit`).
     pub async fn find(
         &self,
         flags: u32,
@@ -257,8 +243,7 @@ impl Records {
         }
     }
 
-    /// COMMIT (rc1's plane COMMIT): `(outcome, failed, status)`: APPLIED, CONFLICT with the first op that did not
-    /// hold, or 0 with rc1's refusal status. Without a store, nothing is committed (R_UNSUPPORTED).
+    /// Executes a plane `COMMIT` batch, returning `(outcome, failed_op, refusal_status)`.
     pub async fn commit(&self, raw: &[u8], caller: Option<&[u8; 32]>) -> (u32, u32, u32) {
         use busbar_plugin_sdk::fail::refused::{R_DENIED, R_INVALID, R_UNSUPPORTED};
         use busbar_plugin_sdk::records::commit::{APPLIED, CONFLICT};

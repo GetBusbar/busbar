@@ -11,7 +11,7 @@
 
 use crate::e2e_support;
 
-use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _};
+use busbar_contract::json::json;
 use e2e_support::{closed_port, Deployment, Node, Reply};
 
 /// The running hook surface: each hook's name and `timeout_ms`, sorted by name.

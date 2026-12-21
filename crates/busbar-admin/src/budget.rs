@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! rc1's admin mutation budget (busbar-kernel `ratelimit`): every mutating admin request spends one of its principal's
-//! per-minute budget for the request's class, the class its verb declares, else its path's. Past the budget the gate
-//! answers 429 (`Retry-After: 60`) and audits the first denial of the window once. A request its scope forbids spends
-//! nothing; the `Forbidden` counter only keeps its audit row to one a window.
+//! Per-principal per-minute admin mutation rate budgets.
+//!
+//! Exceeding a class budget returns 429 (`Retry-After: 60`) and audits the first denial per window.
+//! Scope-forbidden requests do not consume budget; `Forbidden` throttles their audit rows to one per window.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
-/// rc1's `MUTATION_RATE_WINDOW_SECS`.
 pub(crate) const WINDOW_SECS: u64 = 60;
 
-/// rc1's `MutationClass`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Class {
     Config,
@@ -25,7 +23,7 @@ impl Class {
     busbar_engine::impl_one! { fn info(self) -> (u32, &'static str) { match self { Class::Config => (10, "config"), Class::Crud => (60, "crud"), Class::PluginInspect => (30, "plugin-inspect"), Class::Forbidden => (0, "forbidden") } } }
 }
 
-/// The paths rc1 classes `config` (`CONFIG_CLASS_RULES`): `(prefix, exact)`.
+/// Paths classified as `config`: `(prefix, exact)`.
 const CONFIG_PATHS: [(&str, bool); 6] = [
     ("/config/", false),
     ("/admin-auth", true),
@@ -34,11 +32,11 @@ const CONFIG_PATHS: [(&str, bool); 6] = [
     ("/plugins/rollback", true),
     ("/restart", true),
 ];
-/// The verbs that declare their class (rc1's `DECLARED_CLASS`).
+/// Verbs that override path-based mutation classification.
 const DECLARED: [(&str, &str, Class); 1] = [("POST", "/ledger/amend-rate-history", Class::Config)];
 
-/// rc1's `classify_admin_mutation` of `method` on `rel` (the path below the admin mount). Its named-map sections are
-/// `identity-providers` and `export` alone (`NAMED_MAP_SECTIONS`: no plane section keeps a named definition list).
+/// Classifies an admin mutation for `method` on `rel` (below the admin mount).
+/// Only `identity-providers` and `export` are named-map sections.
 pub(crate) fn classify(method: &str, rel: &str) -> Class {
     if let Some((_, _, class)) = DECLARED.iter().find(|(m, p, _)| *m == method && *p == rel) {
         return *class;
@@ -65,7 +63,6 @@ pub(crate) fn classify(method: &str, rel: &str) -> Class {
     }
 }
 
-/// rc1's `RateCheck`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Check {
     Admitted,
@@ -76,11 +73,10 @@ pub(crate) enum Check {
 struct State {
     latest: u64,
     behind_since: Option<u64>,
-    /// Per class, each principal's (admitted, denied) in the window `latest` names.
+    /// Per class, each principal's `(admitted, denied)` counts in window `latest`.
     windows: [BTreeMap<String, (u32, u32)>; 4],
 }
 
-/// rc1's `MutationLimiter`.
 #[derive(Debug, Default)]
 pub(crate) struct Budget(Mutex<State>);
 
@@ -142,9 +138,8 @@ impl Budget {
 }
 
 impl crate::Admin {
-    /// rc1's gate charge for `who`'s `method` on `route` (`path`, the whole admin path): a mutation its scope allows
-    /// spends its class's budget, a 429 past it (the first of the window audited). One its scope forbids never gets
-    /// here: `denied` refused it first, and keeps its `admin.forbidden` row to one a window.
+    /// Charges one permitted mutation against its class budget, returning 429 when exhausted
+    /// and auditing the first denial per window.
     pub(crate) fn spend(
         &self,
         who: &crate::Who,
@@ -152,8 +147,7 @@ impl crate::Admin {
         route: &str,
         path: &str,
     ) -> Option<(crate::Answer, bool)> {
-        // rc1's `admin_request_spends_budget`: every mutation, and a GET a seated plane's admin route answers (it may
-        // forward upstream under the operator's own egress, so an uncharged GET would drive unlimited unbilled egress).
+        // Plane-handled GETs are also budgeted because they can forward upstream under operator egress.
         let mutating = matches!(method, "POST" | "PUT" | "PATCH" | "DELETE");
         let plane = self.node.admin_verb_class(method, route);
         if !mutating && !(method == "GET" && plane.is_some()) {
@@ -161,7 +155,7 @@ impl crate::Admin {
         }
         let now = crate::now_secs();
         let principal = who.principal.as_str();
-        // rc1's precedence: the class a core verb declares, then the class the plane declares, then the path's.
+        // Precedence: core-declared verb class, then plane-declared class, then path-based class.
         let class = match plane {
             Some(true) if !DECLARED.iter().any(|(m, p, _)| *m == method && *p == route) => {
                 Class::Config

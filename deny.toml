@@ -132,7 +132,7 @@ deny = [
     { crate = "dimpl", wrappers = ["busbar-crypto", "busbar-crypto-backend", "busbar-default", "busbar-engine", "str0m", "str0m-proto"], reason = "the DTLS provider is the crypto backend's; the MattJackson/dimpl fork draws its randomness only through that provider (#288, crypto-graph); busbar-engine drives the WebRTC DTLS handshake on the provider the facade hands it (datagram security); busbar-default names it as a dev-dependency alone, for the e2e harness's far-end DTLS on busbar_contract::crypto (no backend feature)" },
     { crate = "busbar-crypto-backend", wrappers = ["busbar-crypto"], reason = "the backend is reached only through the facade" },
     { crate = "busbar-crypto-backend", deny-multiple-versions = true, reason = "one backend per graph" },
-    { crate = "busbar-crypto", wrappers = ["busbar", "busbar-admin", "busbar-artifact-verifier", "busbar-contract", "busbar-core", "busbar-core-connector", "busbar-default", "busbar-engine", "busbar-host", "busbar-migrate"], reason = "rc3 (pm/designs/RC3-DESIGN.md): busbar-host serves the host crypto bodies over the facade directly and busbar-core names its backend in --version and busbar-admin hashes the operator token (SHA-256, constant-time compare), without busbar-contract; busbar-migrate seals 1.5.5 rollback copies and lifted credentials with AES-256-GCM/HKDF-SHA256; every crate reaches the facade as busbar_contract::crypto (busbar-plugin-sdk names no crypto: core injects its crypto bodies, busbar-plugin-loader host_fns); busbar-artifact-verifier names it directly, the standalone YAML-free verifier that does not depend on busbar-contract (7ba7137edc; named in busbar-crypto/Cargo.toml); the root crates busbar and busbar-default name it only to turn on its `dtls` feature from their default features, and busbar-core-connector only as a dev-dependency turning `dtls` on for its tests (#288)" },
+    { crate = "busbar-crypto", wrappers = ["busbar", "busbar-admin", "busbar-artifact-verifier", "busbar-contract", "busbar-core-connector", "busbar-default", "busbar-engine", "busbar-host", "busbar-migrate"], reason = "rc3 (pm/designs/RC3-DESIGN.md): busbar-host serves the host crypto bodies over the facade directly and busbar-core names its backend in --version and busbar-admin hashes the operator token (SHA-256, constant-time compare), without busbar-contract; busbar-migrate seals 1.5.5 rollback copies and lifted credentials with AES-256-GCM/HKDF-SHA256; every crate reaches the facade as busbar_contract::crypto (busbar-plugin-sdk names no crypto: core injects its crypto bodies, busbar-plugin-loader host_fns); busbar-artifact-verifier names it directly, the standalone YAML-free verifier that does not depend on busbar-contract (7ba7137edc; named in busbar-crypto/Cargo.toml); the root crates busbar and busbar-default name it only to turn on its `dtls` feature from their default features, and busbar-core-connector only as a dev-dependency turning `dtls` on for its tests (#288)" },
     { crate = "busbar-crypto", deny-multiple-versions = true, reason = "one facade per graph" },
     # WHO CAN MINT A CAPABILITY. busbar-seal's two free functions mint every capability seal: a crate that does
     # not list it cannot name the mint (the compiler refuses it). busbar-kernel mints and hands seals on through
@@ -152,12 +152,14 @@ deny = [
     { crate = "elliptic-curve" }, { crate = "sha3" }, { crate = "md5" },
     { crate = "str0m-aws-lc-rs" }, { crate = "str0m-rust-crypto" }, { crate = "str0m-openssl" },
     { crate = "str0m-apple-crypto" }, { crate = "str0m-wincrypto" },
-    # THE JSON SEAM (DEP-3, SERDE-JSON-EXIT r2 §3): JSON is sonic-rs through busbar_contract::json, so no
-    # other JSON parser enters any graph. The serde_json row (wrappers jsonschema, jsonschema-value,
-    # referencing, schemars, oauth-as) and its feature rows land with S2-JSON-DENY, once no
-    # first-party crate names serde_json.
-    { crate = "simd-json", reason = "JSON is sonic-rs (DEP-3)" },
-    { crate = "json", reason = "JSON is sonic-rs (DEP-3)" },
+    # THE JSON SEAM (DEP-3, single-JSON stack): JSON is serde_json through busbar_plugin_sdk::json
+    # and busbar_contract::json, so no other JSON parser enters any graph.
+    { crate = "sonic-rs", reason = "JSON is serde_json (DEP-3)" },
+    { crate = "faststr", reason = "JSON is serde_json (DEP-3)" },
+    { crate = "sonic-number", reason = "JSON is serde_json (DEP-3)" },
+    { crate = "sonic-simd", reason = "JSON is serde_json (DEP-3)" },
+    { crate = "simd-json", reason = "JSON is serde_json (DEP-3)" },
+    { crate = "json", reason = "JSON is serde_json (DEP-3)" },
 ]
 features = [
     { crate = "reqwest", deny = ["http3", "native-tls", "default-tls"] },
@@ -232,9 +234,6 @@ allow-git = [
     "https://github.com/MattJackson/rustls",
     # tungstenite 893a21f1f98011a2665840231330c473836c9a0a (1014 fix plus streaming diagnostic formatting).
     "https://github.com/MattJackson/tungstenite-rs",
-    # JSON (SERDE-NUMBERS r17, SERDE-JSON-EXIT): exact numbers through foreign deserializers; offered upstream. Exact revisions in the
-    # root/dist [patch.crates-io] rows and locks.
-    "https://github.com/MattJackson/sonic-rs",
     # The webrtc image's media stack: str0m 0.24.1 plus `set_fill` (Host-random ICE credentials), not yet
     # proposed upstream; exact revision in dist/default's [patch.crates-io] rows and lock.
     "https://github.com/MattJackson/str0m",

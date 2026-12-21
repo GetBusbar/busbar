@@ -219,8 +219,6 @@ fn the_data_plane_serves_while_its_admin_client_is_absent_stalled_or_gone() {
 /// and `hash` strings.
 #[test]
 fn every_audit_entry_carries_its_scheme_and_the_1_5_5_members() {
-    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
-
     let upstream = Scripted::start(200, &chat_answer(7, 3));
     let node = llm_node("audit-scheme-every-entry", &upstream);
     node.mint(&json!({ "name": "audit-scheme", "allowed_pools": [MODEL] }));

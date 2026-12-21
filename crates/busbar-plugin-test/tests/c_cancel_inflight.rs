@@ -1,16 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! C-CANCEL-INFLIGHT (ABI-MIN3-INTERFACE §14): Hand-polled boot and reconfigure futures dropped after every poll
-//! boundary (§10.5; round 10).
-//!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
-//!
-//! The sibling test drives the registry's `open_export` (the boot open) and `reconfigure` futures by hand with a
-//! counting waker over [`YieldNeeds`], a `FakeNeeds` whose FETCH answer is Pending once, so every NEED step of the
-//! fixture's `open` chain ends a poll. It carries arms (a), (b), (d) and (e) for `open` and the reconfigure
-//! future as far as the branch can observe them; the arm itself stays ignored for what it cannot.
+//! Cancellation tests dropping hand-polled boot and reconfigure futures at each `FETCH` poll boundary.
 
 use core::future::Future;
 use core::pin::Pin;
@@ -40,13 +31,7 @@ fn every_poll_boundary_drop_cancels_or_closes_exactly_once() {
     todo!("owner: W1-H1 (C-CANCEL-INFLIGHT)")
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// Shared with c_panic_cancel: a Needs that ends a poll at every FETCH, a counting waker, a registry rig.
-// ---------------------------------------------------------------------------------------------------------
-
-/// `FakeNeeds` (every answer from its script, synchronously) whose FETCH future is Pending once, waking its
-/// waker, before it answers: a chain's NEED step that FETCHes always ends the driver's poll. `release` calls
-/// `on_release` first, so a case can order it against the plugin's own events.
+/// `FakeNeeds` wrapper whose `FETCH` returns `Pending` once before answering so each step yields.
 pub(crate) struct YieldNeeds {
     inner: FakeNeeds,
     on_release: fn(),
@@ -241,10 +226,6 @@ pub(crate) fn spec<'a>(identity: &'a str, name: &'a str, config: &'a [u8]) -> In
         private_reach: &[],
     }
 }
-
-// ---------------------------------------------------------------------------------------------------------
-// The fixture
-// ---------------------------------------------------------------------------------------------------------
 
 /// An export image whose `open` FETCHes `needs` times (each a NEED step) and then answers OK + INSTANCE, or
 /// REFUSED with `"end": "refuse"`. It logs, in one process-wide list: `Cancel` when its open future is dropped

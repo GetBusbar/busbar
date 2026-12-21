@@ -31,7 +31,7 @@ const MIGRATE_CRATE: &str = "busbar-migrate";
 /// The shared facade `busbar-config` is allowed to reach (YAML, digests); not entered.
 const FACADE: &str = "busbar-contract";
 /// The facade and rc3's own contract/error crates.
-const NOT_ENTERED: [&str; 3] = [FACADE, "busbar-errors", "busbar-plugin-sdk"];
+const NOT_ENTERED: [&str; 2] = [FACADE, "busbar-plugin-sdk"];
 /// Forbidden whatever the manifests say.
 const FORBIDDEN: [&str; 5] = [
     "busbar-plugin-loader",
@@ -355,7 +355,7 @@ fn names_symbol(name: &str, anchor: &str) -> bool {
 /// `(demangled name, size)` for each object of `cargo bloat --message-format json`'s `functions`
 /// array, in any key order.
 pub(crate) fn parse_bloat(json: &str) -> Result<Vec<(String, u64)>, String> {
-    use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
+    use busbar_contract::json;
 
     let doc = json::parse_value(json.as_bytes()).map_err(|error| format!("bloat json: {error}"))?;
     let functions = doc["functions"]

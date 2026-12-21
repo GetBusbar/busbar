@@ -63,7 +63,6 @@ fn the_tokens_and_labels_are_the_pinned_bytes() {
     );
 }
 
-/// The class-to-disposition column, verbatim — the money decision of the table.
 #[test]
 fn the_disposition_column_is_the_pinned_mapping() {
     use Disposition as D;

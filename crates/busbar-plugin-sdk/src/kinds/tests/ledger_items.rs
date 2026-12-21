@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! SDK rc.2 money ruling: ONE generic ledger record `{thing, total_micros}` every kind may state, declared in the
-//! generic describe; the plane kind carries no money words (USAGE, USAGE_UNREAD, EXPECT, D_USAGE_CLASS,
-//! D_UNIT_SUM are retired, never reused). Hooks keep their price context (CostTermRec).
+//! Generic ledger record (`D_LEDGER`, `D_LEDGER_SUM`, `LEDGER`, `LEDGER_UNREAD`) numbering tests.
 
 use crate::records::{LedgerRec, ledger, tag};
 use crate::{hook, plane};

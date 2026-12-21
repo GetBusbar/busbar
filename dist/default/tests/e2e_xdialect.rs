@@ -23,7 +23,7 @@ mod e2e_support;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use busbar_contract::json::{self, JsonValueTrait as _, Value};
+use busbar_contract::json::{self, Value};
 use busbar_plugin_test::spec::{self, Cell, Expect, MessageKind, Mode, Shapes};
 use e2e_support::xdialect::{
     self, aip193_refusal_holds, answer_valid, bare_refusal_holds, bill_holds, billing_identity,

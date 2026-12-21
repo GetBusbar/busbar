@@ -1,21 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The records codec: RecHead, generic tags, record Pods, the reader and the writers (IF §3, §3.1, §3.2).
+//! Record codec: `RecHead`, generic tags, record PODs, reader, and writers.
 
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 #[cfg(test)]
 use zeroize::Zeroize;
 
-/// Round 8: the one bound for every record payload (replaces `bytemuck::Pod`; zerocopy is already in every lock,
-/// §1). Blanket-implemented, so no type implements it by hand. Reads are `T::read_from_prefix` (a copy: no
-/// alignment assumption about the body); writes are `v.as_bytes()`. `IntoBytes`'s derive refuses a struct with
-/// padding at compile time (I7).
+/// Marker bound for record payload structs.
 ///
-/// W1-A1: written out per record Pod below instead of the blanket impl the IF names. The kernel's A3 check
-/// (R-CHECKS) fails a trait with exactly one production impl, and a blanket impl is one; the impls add no bound
-/// (each is the supertraits, which the derives give), so the reads and writes are the IF's. `kind!` writes the
-/// impl for each `pods {}` struct it declares.
+/// Implemented explicitly per POD type (and by `kind!` for `pods {}` structs) rather than as a
+/// blanket impl. Reads copy via `read_from_prefix` with no alignment requirement; `IntoBytes`
+/// rejects padding bytes at compile time.
 pub trait Pod: FromBytes + IntoBytes + Immutable + KnownLayout + Copy {}
 
 mechanism! {
@@ -27,203 +23,132 @@ pub struct RecHead {
     pub len: u32,
 } // _r must be 0; else BadRecords
 
-/// Generic tags 0x0000..=0x00FF (same meaning in every kind). Kind tags are 0x0100..=0x01FF:
-/// 0x0100..=0x017F for call records and 0x0180..=0x01FF for describe items. A tag the reader does not know
-/// for that kind and position is FAULT (UnknownTag). There are no extension keys.
+/// Generic tags `0x0000..=0x00FF`. Kind tags occupy `0x0100..=0x01FF` (`0x0100..=0x017F` for
+/// call records, `0x0180..=0x01FF` for describe items). Unknown tags fault with `UnknownTag`.
 pub mod tag {
-    /// UTF-8 text; meaning set by the record before it.
+    /// UTF-8 text whose meaning is set by the preceding record.
     pub const TEXT: u16 = 0x0001;
-    /// Body: Pod FailRec + UTF-8 detail (≤ `FAIL_TEXT_WIRE_MAX` = 3,072 bytes, cut at a char boundary by the
-    /// shim only to fit the first buffer; round 15: core scrubs the whole detail and only then cuts it to the
-    /// 512 bytes it shows, §12.16 `scrub::fail_text`). Exactly one with REFUSED/FAILED, first. Round 21: a
-    /// FAILED answer may follow it with at most two FACT records whose keys are in `FAIL_FACT_KEYS`, each key
-    /// at most once (the backend's own facts, §4.1 `Fail::with_fact`); any other record, or any FACT after a
-    /// REFUSED FAIL, is FAULT BadRecords. Round 34 (PLUGIN-ERROR-CODES): the tail is FAIL, then at most one ERROR,
-    /// then (FAILED only) at most two FACTs; REFUSED still carries no facts.
+    /// Body: `FailRec` + UTF-8 detail (at most `FAIL_TEXT_WIRE_MAX` bytes). First record in a
+    /// `REFUSED`/`FAILED` answer; may be followed by at most one `ERROR` and (`FAILED` only) at most two `FACT`s.
     pub const FAIL: u16 = 0x0002;
-    /// Body: Pod TokenRec. Exactly one with NEED, and first in a session-opening answer (§8.6, §8.7).
+    /// Body: `TokenRec`. Required with `NEED` and first in a session-opening answer.
     pub const TOKEN: u16 = 0x0003;
-    /// Body: Pod NeedRec + argument bytes (§6.1).
+    /// Body: `NeedRec` + argument bytes.
     pub const NEED: u16 = 0x0004;
-    /// Body: Pod NeedResRec + result bytes (§6.1). Host-written only.
+    /// Body: `NeedResRec` + result bytes. Host-written only.
     pub const NEED_RES: u16 = 0x0005;
-    /// Body: Pod FactRec.
+    /// Body: `FactRec`.
     pub const FACT: u16 = 0x0006;
-    /// Body: Pod FactTextRec + UTF-8 value.
+    /// Body: `FactTextRec` + UTF-8 value.
     pub const FACT_TEXT: u16 = 0x0007;
-    /// Body: pair shape (PairRec + name + value). Headers by default.
+    /// Body: `PairRec` + name + value.
     pub const PAIR: u16 = 0x0008;
-    /// Body: Pod InstanceRec. Only in the final answer of an `open` chain.
+    /// Body: `InstanceRec`. Final answer of an `open` chain only.
     pub const INSTANCE: u16 = 0x0009;
-    /// Round 31: 0x000A (round 5's MIGRATED, the answer of the withdrawn `migrate` method) is retired and never
-    /// reused; core keeps no per-plugin version (§7.2). It is FAULT UnknownTag everywhere.
-    /// Round 31: optional, only in the final answer of a non-DRY_RUN `open`, after INSTANCE, at most one: the
-    /// instance's settings bag in its canonical shape when the bag `open` was given was an older shape (UTF-8
-    /// JSON; `{"$secret": n}`/`{"$trust": n}` exactly where core put them, or moved, never invented: core maps
-    /// them back to the operator's references). Absent = the bag is already canonical. Core writes it back
-    /// without interpreting it (§7.2). Anywhere else: FAULT UnknownTag.
+    /// Canonicalized UTF-8 JSON settings bag in a non-`DRY_RUN` `open` final answer after `INSTANCE`
+    /// when the input bag used an older shape (tag `0x000A` is permanently retired).
     pub const CONFIG: u16 = 0x000B;
-    /// A fragment of **core's** config that this plugin's older settings used to hold (Pod CoreCfgRec + name +
-    /// value). Core vocabulary only: core files it by `section` without knowing which plugin sent it (257b,
-    /// §12.10). Round 31: only in a non-DRY_RUN `open`'s final answer, after a CONFIG (the bag it came out of);
-    /// anywhere else FAULT UnknownTag.
+    /// Body: `CoreCfgRec` + name + JSON value. Core-owned config extracted from legacy plugin settings;
+    /// allowed only after `CONFIG` in a non-`DRY_RUN` `open` final answer.
     pub const CORE_CFG: u16 = 0x000C;
-    /// Round 34 (PLUGIN-ERROR-CODES). Body: Pod U32Rec, the plugin's error number (D_ERRORS). Optional, at most
-    /// one, directly after FAIL, with REFUSED or FAILED. Anywhere else FAULT UnknownTag. Display only: core never
-    /// decides on it (§12.3 stays on `code` and facts); core renders it as `BUSBAR-<identity>-NNNN` (§11.2).
+    /// Body: `U32Rec` plugin error number (`D_ERRORS`). Optional display-only record directly after `FAIL`.
     pub const ERROR: u16 = 0x000D;
-    /// The vocabularies two or three kinds share are versioned modules of `crate::vocab`, outside the core
-    /// fingerprint (core 2.0): heads (`head1`, with the engine-written sealed head records), the
-    /// conversation (`conversation1`) and verified identity (`identity1`). Their tags keep these paths.
+    /// Shared cross-kind vocabulary tags re-exported from `crate::vocab`.
     pub use crate::vocab::conversation1::tag::*;
     pub use crate::vocab::head1::tag::*;
     pub use crate::vocab::identity1::tag::*;
     /// Describe items (only in a describe answer).
-    pub const D_METHODS: u16 = 0x0040; // Pod MaskRec: method bits the host may call
-    pub const D_FACTS: u16 = 0x0041; // Pod MaskRec: kind fact bits
+    pub const D_METHODS: u16 = 0x0040; // MaskRec: callable method bits
+    pub const D_FACTS: u16 = 0x0041; // MaskRec: kind fact bits
     pub const D_SCHEMA: u16 = 0x0042; // UTF-8 JSON Schema of the config
-    pub const D_MAX_OUT: u16 = 0x0043; // Pod U64Rec, clamped by core
-    pub const D_CEILING: u16 = 0x0044; // Pod CeilingRec, clamped by core
-    /// RFC 6901 JSON Pointer text, `*` = every array element: a config position holding a secret reference.
-    /// Core's config binder (§12.7) rewrites that node to `{"$secret": n}` before `check`/`open`.
+    pub const D_MAX_OUT: u16 = 0x0043; // U64Rec, clamped by core
+    pub const D_CEILING: u16 = 0x0044; // CeilingRec, clamped by core
+    /// RFC 6901 JSON Pointer (`*` = all array elements) marking a secret reference rewritten to `{"$secret": n}`.
     pub const D_SECRET_PATH: u16 = 0x0045;
-    /// Same, for a PEM trust anchor (operator CA). Rewritten to `{"$trust": n}`.
+    /// RFC 6901 JSON Pointer marking a PEM trust anchor rewritten to `{"$trust": n}`.
     pub const D_TRUST_PATH: u16 = 0x0046;
-    /// Core 3.0: 0x0048 (the export-only D_DEST_PATH), 0x004A and 0x004B (the plane-only D_PUBLIC_URL_PATH
-    /// and D_CALLER_UPSTREAMS_PATH) and 0x004D (the plane-only D_UPSTREAM_PATH) left the core contract for
-    /// their kind's own describe range (`export::tag`, `plane::tag`). The generic numbers are retired:
-    /// never reused, and a fault from either side for ever.
+    /// Permanently retired generic describe tags moved into kind-specific ranges; always fault.
     pub const RETIRED: [u16; 4] = [0x0048, 0x004A, 0x004B, 0x004D];
-    /// Round 13. Same, for a **reference-capable plain value** (a store path or URL, a collector or webhook URL):
-    /// the operator may write the plain value or a secret reference (`{env: X}`, a declared shorthand, a
-    /// SourceReference); core resolves a reference through custody to plaintext and writes that JSON string at
-    /// the node **before** `check`/`open` (§12.7 `resolve_refs`). The plugin always sees a plain string.
+    /// RFC 6901 JSON Pointer for a reference-capable plain value resolved to plaintext before `check`/`open`.
     pub const D_REF_PATH: u16 = 0x0049;
 
-    /// Round 34 (PLUGIN-ERROR-CODES). The plugin's own error numbers, u16 little-endian, strictly ascending,
-    /// 1..=256 of them, each 1..=9999. At most one. Any kind. Core renders a number n of this image as
-    /// BUSBAR-<identity>-<n as 4 digits> (§11.2 `ErrorBook`). A bad list drops that image's codes; the image is
-    /// still admitted (never DescribeInvalid for this item's content).
+    /// Strictly ascending `u16` LE plugin error numbers (`1..=256` entries, each `1..=9999`).
+    /// Invalid lists are dropped without rejecting the image.
 pub const D_ERRORS: u16 = 0x004C;
 
-    /// MIGRATE-INTERFACE M3 (additive, phase 1). Body: Pod FormatsRec. The format this image writes and the oldest
-    /// it converts from, for its settings bag and for its own data (0 = the 1.5.x shape). At most one. Any kind.
-    /// A current below its oldest, an unknown flag bit or a nonzero `_r` is DescribeInvalid. Core never judges a
-    /// bag by it and never reads a block's format: the loader keeps it on the describe for the report and
-    /// `--list-plugins`. `FMT_CHECK_SETTLES` in `flags` lets `check` answer with CONFIG and CORE_CFG records.
+    /// Body: `FormatsRec` declaring settings/data format versions and capability flags (`FMT_*`).
     pub const D_FORMATS: u16 = 0x004E;
 
-    /// INTERFACE-MOVE row 17 (row 13 folded in): one config position whose operator-written value names a host,
-    /// and what that host is for. Body: Pod EndpointPathRec (`purpose` one of `endpoint_purpose::*`, `_r` 0) + the
-    /// RFC 6901 JSON Pointer as tail (`~0`, `~1`; a `*` token = every array element or object member; never `""`,
-    /// the whole bag): at most 8 tokens and 256 bytes, the first token literal, `*` in at most one token. At most
-    /// `ENDPOINT_PATH_MAX`, no two overlapping (one naming a position the other names, or one under it). Any
-    /// kind. Core reads them at check (validate, boot, apply), never per request: only a value the operator wrote
-    /// at a FETCH position names a host a private-reach CHECK endpoint (operator infrastructure, loopback allowed)
-    /// may dial; a value anywhere else grants nothing. A FETCH value states its port (`host:port`, or a URL, its
-    /// explicit port or its scheme's default). BROWSER_REDIRECT positions name the origins a browser login may be
-    /// sent to; they grant no reach. A bad item (unknown purpose, nonzero `_r`, not a pointer, `""`, outside the
-    /// grammar, overlapping another, over the bound, or at a D_TRUST_PATH position) is DescribeInvalid.
+    /// Body: `EndpointPathRec` + RFC 6901 JSON Pointer (`<= 8` tokens, `<= 256` bytes, at most one `*`,
+    /// non-overlapping, at most `ENDPOINT_PATH_MAX` items). `FETCH` positions authorize private-reach
+    /// endpoints; `BROWSER_REDIRECT` positions declare browser redirect origins and grant no dial reach.
     pub const D_ENDPOINT_PATH: u16 = 0x004F;
 
-    /// Describe: one metric this plugin may report (Pod MetricDecl; tail = nested TEXT name, TEXT help,
-    /// TEXT label key*). Any kind may declare metrics; core owns the series, retention and exposition (§12.17).
+    /// Describe: metric declaration (`MetricDecl` + nested `TEXT` name, help, and label keys).
     pub const D_METRIC: u16 = 0x0047;
-    /// Answer: one metric observation (Pod MetricObs; tail = nested PAIR* label values, keys as declared).
-    /// Allowed in any OK answer of any kind. Undeclared ids are dropped and audited `plugin_metric_undeclared`.
+    /// Answer: metric observation (`MetricObs` + nested `PAIR` label values in declared key order).
     pub const METRIC: u16 = 0x0060;
-    /// SDK rc.2 (money ruling, generic part): one ledger thing this plugin may state, any kind. Body: the thing
-    /// (UTF-8, `ledger::valid_thing`: `[a-z0-9_.:]{1,64}`, `.` the qualifier separator). At most
-    /// `ledger::THINGS_MAX`, none twice. Core reads no word of a thing: the operator's pricing table prices it
-    /// under its name; an unpriced thing is recorded, never billed. A bad or repeated thing is DescribeInvalid.
+    /// Describe: declared ledger unit name (`[a-z0-9_.:]{1,64}`, at most `ledger::THINGS_MAX`, unique).
     pub const D_LEDGER: u16 = 0x0050;
-    /// SDK rc.2 (generic part): a name this plugin gives to the count of some of its D_LEDGER things together,
-    /// any kind, at most `ledger::SUMS_MAX`. Body: texts as one length byte and its bytes each: the name
-    /// (`[a-z][a-z0-9_]{0,31}`, none of core's own limit words, at most once per image), then 1..=64 thing
-    /// names, each one of this image's D_LEDGER things, none twice. A sum is a unit in the same list as the
-    /// things: a rate card, a limit and a budget name it as they name a thing. Core reads no word of a name.
+    /// Describe: named sum over `1..=64` declared `D_LEDGER` units (length-prefixed strings, at most `ledger::SUMS_MAX`).
     pub const D_LEDGER_SUM: u16 = 0x0051;
-    /// SDK rc.2 (generic part): one ledger row. Body: Pod LedgerRec + the thing as tail (`[a-z0-9_.:]{1,64}`).
-    /// Allowed in any OK answer of any kind. It states the request's TOTAL SO FAR of the thing, in millionths of
-    /// one unit (`ledger::MICROS` = one connection, one token): core keeps the LATEST total per (request, thing)
-    /// and bills the final one. A correction or a refund is a lower total; the same row twice changes nothing;
-    /// it is never additive. A bad thing is FAULT BadRecords. Absence of a thing means zero.
+    /// Answer: `LedgerRec` + unit name stating the cumulative running total in millionths (latest wins, never additive).
     pub const LEDGER: u16 = 0x0061;
-    /// SDK rc.2 (generic part): "this answer's ledger could not be read". Body: exactly one reason byte,
-    /// `ledger::LU_*`; at most once per answer, in any OK answer of any kind. The LEDGER rows the answer does
-    /// state stand as stated; a gap is stated, never inferred, never estimated. Any other byte is FAULT
-    /// BadRecords.
+    /// Answer: single `ledger::LU_*` byte signaling that ledger data could not be read; at most once per answer.
     pub const LEDGER_UNREAD: u16 = 0x0062;
-    /// Atomic record commit (§12.5): nested REC_PRED* then REC_PUT*/REC_DEL*, all applied or none.
-    /// Body of the plane COMMIT record (after CommitRec) and of a RECORD(REC_COMMIT) Need's arg0.
-    pub const REC_PRED: u16 = 0x0068; // Pod RecPredRec + key + expected value (PRED_EQUALS only)
-    pub const REC_PUT: u16 = 0x0069; // Pod RecPutRec + key + value
-    pub const REC_DEL: u16 = 0x006A; // Pod RecDelRec + key
-    /// Round 32 (TRANSPORT-SECURITY-POLICY §2): `check`'s answer, zero or more: Pod EndpointRec + the dest as
-    /// tail (`host:port`, `unix:/abs`, or the FETCH URL). At most 16, dest ≤ 2,048 bytes; anything else INVALID.
+    /// Atomic record commit: nested `REC_PRED*` then `REC_PUT*`/`REC_DEL*`.
+    pub const REC_PRED: u16 = 0x0068; // RecPredRec + key + expected value (PRED_EQUALS only)
+    pub const REC_PUT: u16 = 0x0069; // RecPutRec + key + value
+    pub const REC_DEL: u16 = 0x006A; // RecDelRec + key
+    /// `check` answer: `EndpointRec` + destination tail (`<= 16` items, dest `<= 2048` bytes).
     pub const ENDPOINT: u16 = 0x0075;
-    /// D295: the `narrate` answer (`OPEN_DRY_RUN | OPEN_NARRATE`), zero or more, in the order core shows them:
-    /// Pod BootLineRec + the UTF-8 line as tail. Only from an image whose D_FORMATS states FMT_NARRATES and only
-    /// in that answer; core refuses it from any other image.
+    /// `narrate` answer (`OPEN_DRY_RUN | OPEN_NARRATE`): `BootLineRec` + UTF-8 line. Requires `FMT_NARRATES`.
     pub const BOOT_LINE: u16 = 0x0076;
-    /// rc.2 HANDSHAKE, the generic lifecycle: the `health` answer, exactly one: Pod HealthRec + an optional UTF-8
-    /// reason as tail (at most HEALTH_REASON_MAX bytes). Only in a health answer; the same for every kind.
+    /// `health` answer: `HealthRec` + optional UTF-8 reason (`<= HEALTH_REASON_MAX` bytes).
     pub const HEALTH: u16 = 0x0077;
 }
-/// D_ENDPOINT_PATH body (INTERFACE-MOVE row 17): `purpose` is one of `endpoint_purpose::*`; `_r` must be 0. The
-/// pointer follows as tail.
+/// `D_ENDPOINT_PATH` header (`purpose`: `endpoint_purpose::*`, `_r` must be 0), followed by the JSON Pointer.
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct EndpointPathRec {
     pub purpose: u32,
     pub _r: u32,
 }
-/// The most D_ENDPOINT_PATH items one describe may state.
 pub const ENDPOINT_PATH_MAX: usize = 16;
-/// What the host at a D_ENDPOINT_PATH position is for.
+/// Purpose of a host referenced by a `D_ENDPOINT_PATH` position.
 pub mod endpoint_purpose {
-    /// Core dials it for the instance (an OPEN or FETCH endpoint the instance declares at check): the only purpose
-    /// whose operator-written value names a host for private reach.
+    /// Dialed by core for the instance; grants private-reach eligibility for operator-configured hosts.
     pub const FETCH: u32 = 1;
-    /// A URL the browser is sent to (an authorization endpoint): the origin a browser login may redirect to. Never
-    /// dialled by core for the instance; grants no reach.
+    /// Browser redirect origin; never dialed by core and grants no reach.
     pub const BROWSER_REDIRECT: u32 = 2;
 }
-/// BOOT_LINE body: `kind` is `BOOT_LINE_STDERR` or `BOOT_LINE_INFO`; `_r` must be 0.
+/// `BOOT_LINE` header (`kind`: `BOOT_LINE_STDERR` or `BOOT_LINE_INFO`, `_r` must be 0).
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct BootLineRec {
     pub kind: u32,
     pub _r: u32,
 }
-/// BootLineRec.kind: a line core writes to stderr at boot.
 pub const BOOT_LINE_STDERR: u32 = 1;
-/// BootLineRec.kind: an info event core logs at boot.
 pub const BOOT_LINE_INFO: u32 = 2;
-/// HEALTH body (rc.2 HANDSHAKE): `state` is HEALTH_OK, HEALTH_DEGRADED or HEALTH_DOWN; `_r` must be 0. The
-/// reason follows as tail.
+/// `HEALTH` header (`state`: `HEALTH_OK`, `HEALTH_DEGRADED`, or `HEALTH_DOWN`; `_r` must be 0), followed by optional reason.
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct HealthRec {
     pub state: u32,
     pub _r: u32,
 }
-/// HealthRec.state: the instance serves.
 pub const HEALTH_OK: u32 = 0;
-/// HealthRec.state: the instance serves, impaired (the reason says how).
 pub const HEALTH_DEGRADED: u32 = 1;
-/// HealthRec.state: the instance cannot serve now.
 pub const HEALTH_DOWN: u32 = 2;
-/// The longest HEALTH reason, in bytes.
 pub const HEALTH_REASON_MAX: usize = 256;
-/// The `drain` call's head (rc.2 HANDSHAKE): the time core gives the instance before it closes it.
+/// `drain` call header specifying the close deadline in milliseconds.
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct DrainHead {
     pub deadline_ms: u64,
 }
-/// Round 32: op = need op::OPEN | op::FETCH; flags = NeedRec.flags' encoding unchanged (TLS_* bits 0..=3, egress
-/// bits 16..=19); 0x200 stays retired (INVALID).
+/// `ENDPOINT` header: `op` is `need::op::OPEN | FETCH`; `flags` uses `NeedRec.flags` (`0x200` retired).
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct EndpointRec {
@@ -288,8 +213,7 @@ pub struct U64Rec {
 pub struct MaskRec {
     pub mask: u64,
 }
-/// D_FORMATS body (all u32): the format this image writes and the oldest it converts from, for its settings bag
-/// and for its own data; `flags` is `FMT_*`; `_r` must be 0.
+/// `D_FORMATS` body: current and oldest supported settings/data format versions (`flags`: `FMT_*`, `_r`: 0).
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct FormatsRec {
@@ -300,37 +224,28 @@ pub struct FormatsRec {
     pub flags: u32,
     pub _r: u32,
 }
-/// FormatsRec.flags bit 1: `check` (no I/O) also writes the CONFIG and CORE_CFG records `open` would settle for
-/// the same bag, through the same `settled` writers. A check answer from an image without it holds neither.
+/// Allows `check` to emit `CONFIG` and `CORE_CFG` records via `settled`.
 pub const FMT_CHECK_SETTLES: u32 = 1 << 1;
-/// FormatsRec.flags bit 2 (D295): the image answers the sessionless `narrate` call (`OPEN_DRY_RUN |
-/// OPEN_NARRATE`) with BOOT_LINE records. Core makes that call only to an image stating it.
+/// Declares support for `narrate` (`OPEN_DRY_RUN | OPEN_NARRATE`) returning `BOOT_LINE` records.
 pub const FMT_NARRATES: u32 = 1 << 2;
-/// Every FormatsRec.flags bit this interface knows.
 pub const FMT_KNOWN: u32 = FMT_CHECK_SETTLES | FMT_NARRATES;
+/// Per-method execution ceiling (`method`: one `M_*` bit or `CEIL_OPEN`; `micros` clamped by core).
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
-/// method = exactly one M_ bit of the kind (the ceiling of a sync call of it, and of the first poll of an async
-/// chain of it, both watched under the method's index), or `CEIL_OPEN` (the first poll of the `open` chain,
-/// watched under ENTRY_OPEN; round 31: it covers the plugin's own migration too, §7.2). Resumes are
-/// ENTRY_RESUME's (§10.6).
-/// micros is clamped by core into the §10.6 range for that entry (round 11); any other method value is
-/// DescribeInvalid.
 pub struct CeilingRec {
     pub method: u64,
     pub micros: u64,
 }
-/// Round 11: CeilingRec.method values naming the cold chains (bits outside every kind's 0..=55 method bits).
-pub const CEIL_OPEN: u64 = 1 << 57; /* round 31: 1 << 61 (CEIL_MIGRATE) retired, never reused: DescribeInvalid */
-/// kind = MX_COUNTER | MX_GAUGE | MX_SUMMARY. `id` is the plugin's own number (unique per describe), echoed
-/// by MetricObs. Name `[a-z_][a-z0-9_]{0,63}`, ≤ 8 label keys; core refuses anything else (DescribeInvalid).
+/// Cold-chain ceiling selector outside kind method bits `0..=55` (`1 << 61` is retired).
+pub const CEIL_OPEN: u64 = 1 << 57;
+/// `D_METRIC` header (`kind`: `MX_COUNTER | MX_GAUGE | MX_SUMMARY`).
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct MetricDecl {
     pub id: u32,
     pub kind: u32,
 }
-/// op = MX_ADD (counter, value ≥ 0), MX_SET (gauge), MX_OBSERVE (summary sample). value is finite, else dropped.
+/// `METRIC` observation header (`op`: `MX_ADD | MX_SET | MX_OBSERVE`; non-finite `value` is dropped).
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct MetricObs {
@@ -338,29 +253,22 @@ pub struct MetricObs {
     pub op: u32,
     pub value: f64,
 }
-/// LEDGER body (SDK rc.2): the request's total so far of the thing named by the tail, in millionths of one
-/// unit. The latest row of a thing replaces the earlier ones.
+/// `LEDGER` header: cumulative total in millionths of a unit for the unit named in the tail.
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct LedgerRec {
     pub total_micros: u64,
 }
-/// The generic ledger's words (SDK rc.2): D_LEDGER flags, LEDGER_UNREAD reasons, the bounds and the thing
-/// grammar. A thing is opaque to core (`tokens.out`, `connections`).
+/// Ledger constants, unread reasons, bounds, and unit-name validator.
 pub mod ledger {
-    /// One unit of any thing (one connection, one token) as a `LedgerRec.total_micros`.
+    /// Millionths per unit.
     pub const MICROS: u64 = 1_000_000;
-    /// LEDGER_UNREAD reasons, the wire set (closed; a future reason is a new number, never a reuse):
-    /// the ledger could not be read, or the answer was cut before it was read.
     pub const LU_UNREADABLE: u8 = 1;
     pub const LU_TRUNCATED: u8 = 2;
-    /// The longest thing, in bytes.
     pub const THING_MAX: usize = 64;
-    /// The most D_LEDGER items one image states.
     pub const THINGS_MAX: usize = 64;
-    /// The most D_LEDGER_SUM items one image states.
     pub const SUMS_MAX: usize = 16;
-    /// Whether `thing` is in the thing grammar `[a-z0-9_.:]{1,64}`.
+    /// Validates a unit name against `[a-z0-9_.:]{1,64}`.
     #[must_use]
     pub const fn valid_thing(thing: &str) -> bool {
         let b = thing.as_bytes();
@@ -377,16 +285,14 @@ pub mod ledger {
         true
     }
 }
-/// flags = PRED_ABSENT | PRED_PRESENT | PRED_EQUALS, plus REC_CALLER (key in the request subject's scope,
-/// plane only). Tail = key (key_len), then the expected value (PRED_EQUALS).
+/// `REC_PRED` header (`flags`: `PRED_*` + optional `REC_CALLER`), followed by key and expected value (`PRED_EQUALS`).
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct RecPredRec {
     pub flags: u32,
     pub key_len: u32,
 }
-/// flags = REC_CALLER?. ttl_s 0 = no expiry (round 12; a non-zero value is clamped to core's records maximum,
-/// §12.5). Tail = key (key_len), then value.
+/// `REC_PUT` header (`ttl_s == 0` means no expiry), followed by key and value.
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct RecPutRec {
@@ -394,46 +300,27 @@ pub struct RecPutRec {
     pub key_len: u32,
     pub ttl_s: u64,
 }
-/// flags = REC_CALLER?. Tail = key.
+/// `REC_DEL` header (`flags`: optional `REC_CALLER`), followed by key.
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct RecDelRec {
     pub flags: u32,
     pub _r: u32,
 }
-/// Round 31: `MigratedRec` is deleted with MIGRATED (0x000A retired).
-/// section = core_cfg::*. Tail = name (name_len bytes, `[a-z0-9_.-]{1,64}`), then the value: UTF-8 JSON in the
-/// exact grammar of that core config section (secret positions as `{"$secret": n}` from the bag).
+/// `CORE_CFG` header (`section`: `core_cfg::*`), followed by `name` (`[a-z0-9_.-]{1,64}`) and JSON value.
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct CoreCfgRec {
     pub section: u32,
     pub name_len: u32,
 }
-/// The only core config a plugin's `open` may hand back (round 31; each is a section core already owns, §12.10):
-/// UPSTREAM = `upstreams.<name>` (§12.1 UpstreamDef: url, tls pins, client identity, stdio command; round 21:
-/// `auth`, an auth instance name or one of the core-vocabulary forms `bearer`/`api_key`/`token_exchange`/
-/// `connection` of §12.18, never a style word or a plugin's settings key);
-/// TRUST_APPROVAL = `trust.<this instance>.<name>` (§12.14: name = the configured upstream; value = authenticity
-/// root and per-item `sha256:` digests); ROUTE_MEDIA = `routes.<name>.media` (§12.13: name = the D_ROUTE id as
-/// decimal text). Core prefixes nothing the plugin chose except where stated ("this instance" is core's).
-/// Round 8: LIMITS = this instance's core-owned `limits` object (§12.22; name = empty: always the migrating
-/// instance itself), where a 1.x bag's timeout, concurrency and plaintext settings go. Round 12: 5 (round 8's
-/// RETIRE) is retired and never reused; core refuses it CONFIG like any unknown section (§8.7, §12.10).
-/// Round 18: 6 (round 11's ALLOW_DEST) is retired and never reused; core refuses it CONFIG like any unknown
-/// section. The hosts it carried (`base_url`/`token_url` of 1.5.5 providers) are core's own provider config
-/// (§8.6 provider keys), so K9 computes and judges them itself (§12.10 item 3); no plugin states them.
-/// Round 13 (MIGRATE-ON-BOOT r16 item (i)): LIFT = "the slot at this JSON Pointer of the CONFIG bag I answered
-/// holds a 1.x literal secret" (name = empty; value = one JSON string, the RFC 6901 pointer into that CONFIG,
-/// matching one of this image's D_SECRET_PATH pointers). Core writes the slot's exact UTF-8 bytes to a 0600
-/// private secret file at r6 §3 step 5a and replaces the slot with a reference to it, the same lift core applies
-/// to its own literal credentials (today's migrate_plugins.rs:655-701). Any kind, any count; the value never
-/// enters a report.
+/// Core-owned config sections emitted by `CORE_CFG` during settings migration (`5` and `6` are retired).
 pub mod core_cfg {
     pub const UPSTREAM: u32 = 1;
     pub const TRUST_APPROVAL: u32 = 2;
     pub const ROUTE_MEDIA: u32 = 3;
-    pub const LIMITS: u32 = 4; /* 5 retired (r12), 6 retired (r18) */
+    pub const LIMITS: u32 = 4;
+    /// RFC 6901 pointer into `CONFIG` naming a legacy literal secret for core to lift to a private file.
     pub const LIFT: u32 = 7;
 }
 pub mod metric {
@@ -444,7 +331,7 @@ pub mod metric {
     pub const MX_SET: u32 = 2;
     pub const MX_OBSERVE: u32 = 3;
 }
-/// A commit holds at most 64 records (predicates + mutations); more is REFUSED R_INVALID by core.
+/// Atomic record commit flags and outcome codes (at most `MAX_OPS` records per commit).
 pub mod commit {
     pub const PRED_ABSENT: u32 = 1;
     pub const PRED_PRESENT: u32 = 2;
@@ -452,7 +339,6 @@ pub mod commit {
     pub const PRED_MASK: u32 = 0xF;
     pub const REC_CALLER: u32 = 0x100;
     pub const MAX_OPS: u32 = 64;
-    /// Commit outcomes (NeedResRec.a, plane CommittedRec.outcome).
     pub const APPLIED: u32 = 1;
     pub const CONFLICT: u32 = 2;
 }
@@ -492,20 +378,17 @@ impl_pod!(
     crate::versions::EngineVersion,
 );
 
-// Round 31 (IF §7.2, §7.6): `abi::settled` is two plain functions a plugin's `Open::settled` calls to write
-// its canonical settings (CONFIG) and the core config fragments its older settings held (CORE_CFG). The IF
-// names them `config(w, bag: &[u8])` and `core_cfg(w, section, name, value_json: &[u8])` without spelling `w`;
-// it is the `&mut Out<'_>` that `Open::settled` receives.
+/// Helpers for emitting `CONFIG` and `CORE_CFG` records from `Open::settled`.
 pub mod settled {
     use zerocopy::IntoBytes;
 
     use super::{CoreCfgRec, Full, Out, put_parts, tag};
 
-    /// One CONFIG record: the instance's settings bag in its canonical shape (UTF-8 JSON).
+    /// Writes a canonicalized UTF-8 JSON settings bag (`CONFIG`).
     pub fn config(w: &mut Out<'_>, bag: &[u8]) -> Result<(), Full> {
         put_parts(w, tag::CONFIG, &[bag])
     }
-    /// One CORE_CFG record: `section` (`core_cfg::*`), the name and the value in that section's grammar.
+    /// Writes a `CORE_CFG` fragment for `section` (`core_cfg::*`).
     pub fn core_cfg(
         w: &mut Out<'_>,
         section: u32,
@@ -533,24 +416,18 @@ pub enum RecErr {
     Unknown(u16),
 }
 
-/// Every record starts on a multiple of this, relative to the buffer it is read from.
 const ALIGN: usize = 8;
-/// The record head: tag, reserved, body length.
 const HEAD: usize = size_of::<RecHead>();
-/// The bytes a record's padding comes from.
 const ZEROS: [u8; ALIGN] = [0; ALIGN];
-/// The Reply cap (§3.2).
 const REPLY_CAP: usize = 16 << 20;
-/// The smallest block a growing Reply allocates (§3.2).
 const REPLY_MIN: usize = 256;
 
-/// A record's fixed part read off the front of `bytes` (no alignment needed), and the bytes after it; None when
-/// `bytes` is shorter. The one reader of a Pod prefix outside a record walk: core and plugins read the same way.
+/// Reads an unaligned POD prefix and returns it with the remaining tail slice.
 pub fn read_prefix<T: Pod>(bytes: &[u8]) -> Option<(T, &[u8])> {
     T::read_from_prefix(bytes).ok()
 }
 
-/// The bytes one record takes: head, `len` body bytes, zero padding to the next multiple of 8.
+/// Total wire size of a record with `len` body bytes, padded to an 8-byte boundary.
 pub const fn record_size(len: usize) -> Option<usize> {
     match HEAD.checked_add(len) {
         Some(n) => match n.checked_add(ALIGN - 1) {
@@ -575,16 +452,13 @@ impl<'a> Records<'a> {
             fused: false,
         }
     }
-    /// The bytes not yet read, from the next record on. W1-A5: `decode_settled` hands the CORE_CFG tail of an
-    /// answer on as `Records` over the answer's own bytes.
+    /// Unread trailing bytes starting at the next record.
     pub fn rest(&self) -> &'a [u8] {
         self.bytes.get(self.at..).unwrap_or_default()
     }
-    /// Bounds-checked iteration. After the first Err the iterator is fused.
+    /// Bounds-checked framing iterator; fuses after the first error.
     ///
-    /// Framing only: `_r` must be 0 (else Reserved); the head, the body and its zero padding must lie inside the
-    /// bytes (else Truncated; non-zero padding is Reserved). The tag is handed through as written: whether it is
-    /// known for that kind and position is the decoder's question (FAULT UnknownTag, §3).
+    /// Validates `_r == 0`, length bounds, and zero padding. Unknown tags are left to the caller's decoder.
     pub fn next_rec(&mut self) -> Option<Result<Rec<'a>, RecErr>> {
         if self.fused || self.at >= self.bytes.len() {
             return None;
@@ -663,12 +537,9 @@ impl<'a> Rec<'a> {
     }
 }
 
-/// Over max_out (Out) or over the Reply cap (16 MiB). Converts to Fail::failed(F_LIMIT). On a sync method's
-/// Err the shim zeroes `[0, out.len)` (the bytes the method wrote: O(bytes written), I11) and then discards them
-/// (`out.len = 0`) before it writes the one FAIL record (and, round 21, the Fail's ≤ 2 facts), and
-/// every OutBuf an entry receives has ≥ 4 KiB capacity before any grow, so FAIL (≤ 3,096 bytes: record head,
-/// FailRec and ≤ 3,072 bytes of detail, round 15) plus two FACT records (48 bytes) always fits
-/// without `grow` and is never refused by max_out (§6.4 step 2, §10.1).
+/// Output buffer capacity or `Reply` cap (16 MiB) exceeded.
+///
+/// On error the sync shim zeroes `[0, out.len)` before writing `FAIL` into the initial `>= 4 KiB` buffer.
 #[derive(Clone, Copy, Debug)]
 pub struct Full;
 
@@ -712,27 +583,22 @@ pub trait Writer {
     fn put_pod<T: Pod>(&mut self, tag: u16, v: &T) -> Result<(), Full>;
     fn put_pod_tail<T: Pod>(&mut self, tag: u16, v: &T, tail: &[u8]) -> Result<(), Full>;
     fn put_text(&mut self, tag: u16, s: &str) -> Result<(), Full>;
-    /// Appends every record of an already-built `Reply` as one step: room for ALL is checked first, then one
-    /// append. On Full the destination is byte-identical to before. Same limits as `put` (max_out, reply cap).
-    /// Every host writer overrides it (the SDK's `Out`, `Fixed`, `Reply`, `Nested` and the host's pooled
-    /// buffer). The default fails closed: a writer that does not override it refuses with Full and writes
-    /// nothing, never a loop over `put` that could leave a partial append.
+    /// Atomically appends all records of `records`, checking total room first.
+    ///
+    /// Fails closed by default so non-overriding writers never leave a partial append.
     fn put_records(&mut self, _records: &Reply) -> Result<(), Full> {
         Err(Full)
     }
     fn put_pair(&mut self, tag: u16, name: &str, value: &[u8]) -> Result<(), Full>;
     fn put_fact(&mut self, key: u32, value: u64) -> Result<(), Full>;
     fn put_fact_text(&mut self, key: u32, value: &str) -> Result<(), Full>;
-    /// One METRIC observation (generic, §3): `labels` are values for the declared label keys, in order.
-    /// W1-A1: each label value is one nested PAIR with an empty name (the key is the declared one at that
-    /// position).
+    /// Writes a `METRIC` observation with label values in declared key order (empty-named nested `PAIR`s).
     fn put_metric(&mut self, id: u32, op: u32, value: f64, labels: &[&str]) -> Result<(), Full>;
-    /// One LEDGER row (generic, SDK rc.2): the request's total so far of `thing` (a D_LEDGER thing), in millionths
-    /// of a unit. Latest wins: state the running total, never a delta; a lower total corrects downward.
+    /// Writes a `LEDGER` running total in millionths of a unit (latest wins, never additive).
     fn put_ledger(&mut self, thing: &str, total_micros: u64) -> Result<(), Full> {
         self.put_pod_tail(tag::LEDGER, &LedgerRec { total_micros }, thing.as_bytes())
     }
-    /// The one LEDGER_UNREAD of an answer (generic, SDK rc.2): `reason` = `ledger::LU_*`.
+    /// Writes a `LEDGER_UNREAD` marker (`reason`: `ledger::LU_*`).
     fn put_ledger_unread(&mut self, reason: u8) -> Result<(), Full> {
         self.put(tag::LEDGER_UNREAD, &[reason])
     }
@@ -774,23 +640,17 @@ const fn secret_tag(tag: u16) -> bool {
     )
 }
 
-/// The byte sink under every `Writer`: `Out` (the host buffer), `Reply` (an owned block) and the host's pooled
-/// buffer. A record is written as `room` for all of it, then `append`s; a write that fails leaves nothing
-/// (`truncate` zeroes what a half-written record left, I11).
+/// Byte sink backing `Writer` implementations (`truncate` zeroes any partially written record).
 pub(crate) trait RawWrite {
-    /// Bytes written so far.
     fn written(&self) -> usize;
-    /// Room for `need` more bytes after `written`, or Full with nothing changed.
     fn room(&mut self, need: usize) -> Result<(), Full>;
-    /// Appends `bytes` inside the room the last `room` made.
     fn append(&mut self, bytes: &[u8]);
-    /// Appends custody-sensitive `bytes` byte by byte (`secure::copy_bytes`), marking the owner for wiping.
+    /// Byte-wise custody copy via `secure::copy_bytes`, marking the sink for drop-time wiping.
     fn append_secret(&mut self, bytes: &[u8]) {
         self.append(bytes);
     }
-    /// Overwrites already written bytes at `at`.
     fn patch(&mut self, at: usize, bytes: &[u8]);
-    /// Zeroes `[len, written)` and makes `len` the end.
+    /// Zeroes `[len, written)` and resets the end offset to `len`.
     fn truncate(&mut self, len: usize);
 }
 
@@ -947,9 +807,7 @@ pub(crate) fn put_parts_iter<'a, W: RawWrite + ?Sized>(
     Ok(())
 }
 
-/// Every record of `records` in one step: room for all of their bytes first (the same `room` a single record
-/// asks, so max_out and the reply cap apply), then one append, so Full leaves `w` untouched. A `Reply` holds only
-/// records its own writer encoded, so nothing here can write a record `put` would refuse.
+/// Atomically appends all bytes of `records` after verifying room so `Full` leaves `w` untouched.
 pub(crate) fn put_records_in<W: RawWrite + ?Sized>(w: &mut W, records: &Reply) -> Result<(), Full> {
     let bytes = records.as_bytes();
     w.room(bytes.len())?;
@@ -989,9 +847,7 @@ fn close_record<W: RawWrite + ?Sized>(w: &mut W, start: usize) -> Result<(), Ful
     Ok(())
 }
 
-/// One nested record: `f` writes its body in place through a `Nested` over `w`; on Full nothing is left (the
-/// half-written record is truncated, which zeroes it). Unwind rolls it back too. The host's `HostOut`
-/// writes through this too (IF §10.1).
+/// Writes a nested record; `Full` or unwind truncates and zeroes the partial record.
 pub(crate) fn put_nested_in(
     w: &mut dyn RawWrite,
     tag: u16,
@@ -1101,10 +957,7 @@ impl Writer for Nested<'_> {
     raw_writer_methods!(self => &mut *self.w);
 }
 
-/// Sync-method output: writes straight into the host buffer, growing it through Host::grow (r4 H2). The write
-/// view, the raw channel and the grow call are busbar-ffi's `Out` (UNSAFE-MIN r3.1); this wraps it 1:1 so the
-/// records codec stays the safe `Writer` over four sink operations. The shims mint it from the ffi `Out` they are
-/// handed (`From`); a plugin never builds one.
+/// Sync-method output writing directly into the host's growable `ffi::Out` buffer.
 pub struct Out<'a> {
     sink: crate::ffi::Out<'a>,
 }
@@ -1114,8 +967,7 @@ impl<'a> From<crate::ffi::Out<'a>> for Out<'a> {
     }
 }
 impl Out<'_> {
-    /// The process-wide host this output belongs to (the one `bb_host`), for a value that outlives the call
-    /// and must reach the host later (SR5c: `plane::hold_body`'s `HeldBytes`).
+    /// Returns the process-wide host handle for values that outlive this call.
     pub fn host(&self) -> &'static crate::ffi::Host {
         self.sink.host()
     }

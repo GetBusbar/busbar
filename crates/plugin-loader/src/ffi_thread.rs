@@ -1,100 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! **Plugin code runs on threads this module owns, and those threads never retire.**
+//! Runs plugin lifecycle FFI crossings on permanent worker threads that never exit.
 //!
-//! # The defect this exists to make impossible
+//! A plugin cdylib statically links its own Rust `std`, whose TLS destructors register
+//! `pthread_key_create` callbacks inside the plugin image. Unmapping via `dlclose` leaves a
+//! dangling callback pointer if any thread that armed a key later exits; `RTLD_NODELETE` cannot be
+//! used because glibc matches `/proc/self/fd/N` by name string on fd reuse.
 //!
-//! A plugin cdylib statically links its OWN copy of Rust `std`. The first time plugin code touches a
-//! `thread_local!` that has a destructor, that copy arms its TLS-destructor guard by calling
-//! `pthread_key_create(&key, run)` — where `run` is a function INSIDE THE PLUGIN IMAGE. A POSIX TSD
-//! destructor carries no DSO handle (this is exactly where it differs from
-//! `__cxa_thread_atexit_impl`, which pins the library that registered it), so glibc has no way to
-//! keep the image alive for it. `dlclose` unmaps the image; the key survives holding a pointer into
-//! the hole; and the thread that armed it dies the instant it exits:
-//!
-//! ```text
-//! #0  0x0000e999284a2e84 in ?? ()                  <- unmapped, == the plugin's own `destr`
-//! #1  __GI___nptl_deallocate_tsd () at nptl_deallocate_tsd.c:73
-//! #2  start_thread () at pthread_create.c:453
-//! ```
-//!
-//! Captured from a core dump of a networked store's plugin e2e and reproduced on a local file store's. On
-//! `ubuntu-latest` x86_64 it fires on 12 of 150 e2e runs at `--test-threads=8`.
-//!
-//! # Why the fix is here and not at the `dlopen`
-//!
-//! The obvious fix — never unmap, via `RTLD_NODELETE` — was tried and WITHDRAWN, because glibc's
-//! `_dl_map_object` matches an already-loaded object by its NAME STRING before it stats anything.
-//! The from-bytes path `dlopen`s `/proc/self/fd/N`, and N is recycled when the staging memfd closes,
-//! so with the old image still resident under that name a later load silently received the FIRST
-//! plugin's image instead of its own verified bytes. That is a wrong-code substitution inside the
-//! signature-verified load path, and it made in-place hot-upgrade serve pre-upgrade code forever.
-//! Both are silent, so both are worse than the crash. Do not reintroduce it.
-//!
-//! The substitution itself is now closed at the staging layer, whatever keeps an image resident:
-//! `stage` seals each memfd and RETAINS the fd of any image still in the link map after its handle
-//! closes, so `N` is never recycled while a resident image holds the name
-//! (`stage::tests::a_replaced_image_on_a_reused_fd_runs_its_own_bytes`).
-//!
-//! The crash does not actually require the image to stay mapped. It requires a thread that ARMED
-//! THE PLUGIN'S TLS KEY to exit AFTER the unmap. So the invariant is about threads:
-//!
-//! > A crossing that can be the first to touch a plugin-side `thread_local!` with a destructor runs
-//! > on a worker owned by this module, and a worker is never dropped, never joined, and never
-//! > returns from its receive loop for the life of the process.
-//!
-//! Because the guarantee lives in the loader rather than in the host's threading policy, it holds
-//! for the engine, for `cargo test`'s libtest harness (which spawns and retires a thread per test —
-//! the shape that produced every observed crash), and for any third-party embedder, with no
-//! configuration and nothing for a caller to get wrong.
-//!
-//! # Which crossings are confined, and why not all of them
-//!
-//! Confining a crossing costs a synchronous thread handoff: ~41 us, against ~1 us for the same
-//! crossing inline (5 trials each, 2-vCPU aarch64 VM, warm-up discarded). That is nothing on a
-//! per-LOAD crossing and unacceptable on a per-REQUEST one, so the split follows the cost:
-//!
-//! | crossing | frequency | routed |
-//! |---|---|---|
-//! | `dlopen` (runs `.init_array`) | per load | yes |
-//! | `dlclose` (runs `.fini_array`) | per unload | yes |
-//! | `busbar_plugin_door` (the memory-ABI entry, every kind, linked or dropped) | per load | yes |
-//! | a door table's `validate`, `open`, `refresh`, `retire`, `close`, `ready` | per load / reload / unload | yes |
-//! | a secret's `check`, an export's `check`, a transport's `locate` before open | per load / configuration check | yes |
-//! | a door table's other request ops, `tick`, `drive`, `cancel` | **per request** | no — inline |
-//!
-//! Every routed crossing asserts, in debug builds, that it is on a permanent worker
-//! ([`debug_assert_permanent`]) at the point it enters plugin code. The door table's lifecycle
-//! slots are routed in `dispatch::plugin::Instance::cross_gated`, the one place every crossing of
-//! every kind passes, whether the caller is a dispatcher worker or a ticket-less caller thread, and
-//! whether the plugin is compiled in or dropped in (THE DESIGN §11.4). The request ops stay inline
-//! because THE DESIGN §11.9 holds a crossing under 1 µs.
-//!
-//! # THE RESIDUAL, stated plainly
-//!
-//! Leaving a door table's request ops inline is sound only while no plugin first touches a
-//! TLS-with-destructor there rather than in its constructor. That is measured, not assumed — the
-//! four first-party store backends never do (0/200 aarch64 and 0/150 x86_64 e2e runs against a
-//! 14/150 control) — but it is a property of THOSE plugins, not a guarantee this loader can enforce
-//! on an arbitrary dropped-in one.
-//!
-//! The concrete way a third-party plugin breaks it: statically linking a thread-caching allocator
-//! (jemalloc, mimalloc) puts a TLS destructor in the plugin image that is armed by the first
-//! ALLOCATION, which for many plugins happens inside a request op rather than the door's `open`. This
-//! engine links `tikv-jemallocator` itself, so it is not a hypothetical.
-//!
-//! If that residual has to be closed, the cheap way is to confine calls PER PLUGIN rather than
-//! globally: the door's `open` already runs on a worker, so the loader can sample the process's free
-//! `pthread_key` count around it and, for a plugin that consumed one, route that plugin's calls too
-//! — paying the handoff only for plugins that actually use thread-locals.
+//! Routing load/unload and lifecycle slots (`dlopen`, `dlclose`, `busbar_plugin_door`, `validate`,
+//! `open`, `refresh`, `retire`, `close`, `ready`, `check`, `locate`) onto permanent workers avoids
+//! retiring threads that touched plugin TLS. Per-request ops stay inline for latency; a third-party
+//! plugin that first arms a TLS destructor on a request path (e.g. a thread-caching allocator) is a
+//! known residual.
 
 use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Mutex, OnceLock};
 
-/// One borrowing closure handed to a worker: busbar-ffi's (the one unsafe crate), whose `run_on` blocks the caller
-/// until the worker has run it, so the closure may borrow the caller's stack (the same argument
-/// `std::thread::scope` makes, with the join replaced by that rendezvous).
 pub(crate) use busbar_ffi::os::worker::Job;
 
 pub(crate) struct Workers {
@@ -117,7 +39,6 @@ fn workers() -> &'static Mutex<Workers> {
 }
 
 std::thread_local! {
-    /// `true` on a permanent worker ([`worker`]), `false` on every other thread.
     static PERMANENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -168,8 +89,6 @@ fn acquire(workers: &'static Mutex<Workers>) -> Lease {
             };
         }
     }
-    // No idle worker: the worker set grows by one permanent worker, a rare event (the routed crossings
-    // are lifecycle ones, never a request's).
     crate::cold::ffi_thread::grow(workers)
 }
 

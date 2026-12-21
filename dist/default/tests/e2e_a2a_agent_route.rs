@@ -18,7 +18,7 @@ use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use busbar_contract::json::{json, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, Value};
 use e2e_support::{post_json, send, Deployment, Node};
 
 /// The registered agent.

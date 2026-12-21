@@ -40,7 +40,7 @@ http = "1"
 bytes = "1"
 hdrhistogram = { version = "7", default-features = false }
 serde = { version = "1", features = ["derive"] }
-sonic-rs = "0.5"
+serde_json = "1"
 serde-saphyr = { version = "2.1.1", default-features = false, features = ["deserialize"] }
 aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys"] }
 base64 = "0.22"
@@ -60,12 +60,3 @@ windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
 
 [profile.release]
 debug = "line-tables-only"
-
-# JSON: the same MattJackson sonic-rs fork at the rev the root workspace pins (root [patch.crates-io]).
-# crates.io sonic-rs 0.5.10 recurses in skip and overflows the stack on deep input (#451).
-[patch.crates-io]
-# upstream: https://github.com/cloudwego/sonic-rs/pull/278
-# upstream: https://github.com/cloudwego/sonic-rs/pull/279
-# upstream: https://github.com/cloudwego/sonic-rs/pull/270
-# upstream: pending to_writer_io (prepared on MattJackson/sonic-rs upstream/to-writer-io; owner files it)
-sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef83686109f820825206f56ff470f67" }

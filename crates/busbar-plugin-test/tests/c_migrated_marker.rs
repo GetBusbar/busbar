@@ -13,7 +13,7 @@ use busbar_plugin_sdk::records::{settled, Full, Out};
 
 mod marker_fixture {
     use super::*;
-    use busbar_contract::json::{self, JsonValueMutTrait, JsonValueTrait};
+    use busbar_contract::json;
     use busbar_plugin_sdk::plugin::Describe;
 
     /// Echoes the bag it was opened with, `$migrated` included, and records the marked pointers it saw as `seen`.
@@ -31,7 +31,7 @@ mod marker_fixture {
                 value
                     .as_object_mut()
                     .ok_or_else(|| Fail::refused(refused::R_CONFIG))?
-                    .insert("seen", seen);
+                    .insert("seen".to_owned(), seen);
             }
             let echo = json::to_vec(&value).map_err(|_| Fail::refused(refused::R_CONFIG))?;
             Ok(Self(echo))

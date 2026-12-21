@@ -11,13 +11,12 @@ license = "Apache-2.0"
 test-support = []
 
 [dependencies]
-busbar-artifact-metadata = { path = "../busbar-artifact-metadata" }
 busbar-crypto = { path = "../busbar-crypto" }
 # The JSON facade (`json`) and the seven kind ABI numbers (`versions`).
 busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["json"] }
 serde = { workspace = true }
 hex = { workspace = true }
-time = { workspace = true, features = ["macros", "parsing"] }
+time = { workspace = true, features = ["formatting", "macros", "parsing"] }
 tar = { workspace = true }
 flate2 = { workspace = true }
 

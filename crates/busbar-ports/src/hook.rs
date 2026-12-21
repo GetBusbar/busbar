@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The hook port (IF §11.3). W0-ABI stub: frozen signatures, `todo!()` bodies; L6 fills it.
+//! Host-side hook port.
 
 use busbar_plugin_sdk::host_side::caller::BoxFut;
 
 use crate::{CallCx, FactRef, PortError};
 
-/// What core puts in a hook view (encoded once per decision point by `hook::encode_view`, §8.8). The view and its
-/// candidate, budget and cost-term parts are the sdk's (`busbar_plugin_sdk::host_side::codec::hook`), one
-/// definition for the writer and its callers; core's fact values are [`FactRef`].
 pub type HookView<'a> = busbar_plugin_sdk::host_side::codec::hook::HookView<'a, FactRef<'a>>;
 
 pub use busbar_plugin_sdk::host_side::codec::hook::{BudgetIn, CandidateIn, CostTermIn};

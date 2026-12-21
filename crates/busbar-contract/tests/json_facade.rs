@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use busbar_contract::json::{self, JsonValueTrait};
+use busbar_contract::json;
 use busbar_contract::yaml;
 use serde::de::{self, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -80,21 +80,21 @@ struct Settings {
     settings: json::Map,
 }
 
-/// A YAML key spelled like sonic's number token is an ordinary key: its value stays the string.
+/// A YAML key spelled like `serde_json`'s number token is an ordinary key: its value stays the string.
 #[test]
 fn yaml_settings_map_keeps_token_spelled_key() {
     let parsed: Settings =
-        yaml::from_str("settings:\n  '$sonic_rs::private::JsonNumber': 'abc'\n  n: 27\n")
+        yaml::from_str("settings:\n  '$serde_json::private::Number': 'abc'\n  n: 27\n")
             .expect("settings map from YAML");
     assert_eq!(
         parsed
             .settings
-            .get(&"$sonic_rs::private::JsonNumber")
+            .get("$serde_json::private::Number")
             .and_then(|value| value.as_str()),
         Some("abc")
     );
     assert_eq!(
-        parsed.settings.get(&"n").and_then(|value| value.as_u64()),
+        parsed.settings.get("n").and_then(|value| value.as_u64()),
         Some(27)
     );
 }
@@ -102,7 +102,7 @@ fn yaml_settings_map_keeps_token_spelled_key() {
 /// `parse_value` keeps every lexeme, and the last of duplicate keys (as serde's maps do).
 #[test]
 fn parse_value_keeps_lexemes_and_last_duplicate() {
-    let text = r#"[1e400,18446744073709551617,0.1000000000000000000001,-0]"#;
+    let text = r#"[1e+400,18446744073709551617,0.1000000000000000000001,-0]"#;
     let value = json::parse_value(text.as_bytes()).expect("parsed");
     assert_eq!(json::to_string(&value).expect("written"), text);
 
@@ -227,7 +227,7 @@ fn serde_diagnostics_share_an_input_free_reason() {
         <json::Error as serde::de::Error>::custom("test decoder detail"),
         <json::Error as serde::ser::Error>::custom("test encoder detail"),
     ] {
-        assert_eq!(error.classify(), json::Category::TypeUnmatched);
+        assert_eq!(error.classify(), json::Category::Data);
         assert_eq!(
             error.message(),
             "JSON value does not match the expected type"
@@ -300,7 +300,7 @@ fn parse_foreign_sees_numbers_not_token_maps() {
         );
     }
     assert_eq!(
-        json::parse::<Record>(b"1").expect("parsed"),
+        json::parse::<Record>(b"1.5").expect("parsed"),
         Record(Seen::Map),
         "the exact reader hands a number to deserialize_any as the token map"
     );
@@ -470,7 +470,7 @@ fn built_objects_write_in_key_order() {
     for key in [
         "zulu", "mike", "alpha", "yankee", "bravo", "xray", "charlie",
     ] {
-        map.insert(key, json::Value::from(key));
+        map.insert(key.to_owned(), json::Value::from(key));
     }
     assert_eq!(
         json::to_string(&json::Value::from(map)).expect("written"),

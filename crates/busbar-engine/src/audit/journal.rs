@@ -1,32 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The admin audit chain (rc1's `admin` chain): one row per admin write, accepted or refused, each hashed over the
-//! one before it, read by `GET /audit` in rc1's `AuditEntry` and `AuditPageView` shapes. Held in memory for the
-//! process's life (the memory store's lifetime), oldest first.
+//! Hash-chained admin audit log served by `GET /audit` (`AuditEntry` / `AuditPageView`), oldest first.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 
-use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+use busbar_plugin_sdk::json;
 
 use super::{lock, now_ms, quote, Ledger};
 use crate::store::{self as st, CoreStore};
 
-/// The most rows held; the oldest goes first.
 const ROWS_MAX: usize = 100_000;
-/// rc1's list page size, by default and at most.
 const LIMIT_DEFAULT: usize = 200;
 const LIMIT_MAX: usize = 1000;
 const CURSOR_MAX: usize = 11 * 1024;
 const CURSOR_KEYS_MAX: usize = 16;
-/// The hash the first row chains from.
 #[cfg(test)]
 const GENESIS: &str = "";
 
-/// One row: its position, and its `AuditEntry` text without the closing brace (the hash names the text).
 #[derive(Clone, Debug)]
 struct Row {
     seq: u64,
@@ -52,8 +46,7 @@ struct AuditFilter {
 }
 
 impl Row {
-    // Whether the filters admit the row: `action` names its action or its family (`key` admits `key.create`),
-    // plus `resource`, `chain`, `severity`, `kind`, and `instance`.
+    // `action` matches exact name or dot-separated family prefix (e.g. `key` matches `key.create`).
     impl_one! {
         fn admitted(&self, f: &AuditFilter) -> bool { let family = f.actions.as_ref().is_none_or(|wants| wants.iter().any(|want| self.action == *want || self.action.strip_prefix(want.as_str()).is_some_and(|rest| rest.starts_with('.')))); family && f.resource.as_deref().is_none_or(|want| self.resource == want) && f.chain.as_deref().is_none_or(|want| self.chain == want) && f.severity.as_deref().is_none_or(|want| self.severity == want) && f.kind.as_deref().is_none_or(|want| self.kind == want) && f.instance.as_deref().is_none_or(|want| self.instance == want) }
     }
@@ -87,6 +80,17 @@ struct PendingWrite {
     stable_retry: bool,
 }
 
+struct StagedBatchRow {
+    op_id: u64,
+    stable_retry: bool,
+    prev_seq: u64,
+    prev_hash: String,
+    key: [u8; 8],
+    bytes: Vec<u8>,
+    row: Row,
+    hash: String,
+}
+
 #[derive(Clone, Debug)]
 struct OwnedAdminRow {
     action: String,
@@ -114,13 +118,16 @@ impl OwnedAdminRow {
     }
 }
 
+type Receipt = (u64, u64, String);
+type BatchOutcome = (usize, Option<String>, Vec<(u64, Receipt)>);
+
 enum JournalReply {
-    Sync(std::sync::mpsc::SyncSender<Result<(u64, u64, String), String>>),
-    Async(tokio::sync::oneshot::Sender<Result<(u64, u64, String), String>>),
+    Sync(std::sync::mpsc::SyncSender<Result<Receipt, String>>),
+    Async(tokio::sync::oneshot::Sender<Result<Receipt, String>>),
 }
 
 impl JournalReply {
-    impl_one! { fn send(self, res: Result<(u64, u64, String), String>) { match self { Self::Sync(tx) => { let _ = tx.send(res); } Self::Async(tx) => { let _ = tx.send(res); } } } }
+    impl_one! { fn send(self, res: Result<Receipt, String>) -> bool { match self { Self::Sync(tx) => tx.send(res).is_ok(), Self::Async(tx) => tx.send(res).is_ok() } } }
 }
 
 struct JournalReq {
@@ -133,6 +140,10 @@ const JOURNAL_QUEUE_MAX: usize = 1024;
 
 enum JournalCmd {
     Append(Box<JournalReq>),
+    AppendBatch(
+        Vec<(OwnedAdminRow, Option<u64>)>,
+        tokio::sync::oneshot::Sender<(usize, Option<String>)>,
+    ),
     Drain(std::sync::mpsc::SyncSender<Result<(), String>>),
 }
 
@@ -147,6 +158,7 @@ struct JournalQueue {
 impl JournalQueue {
     impl_one! {
         fn close(&self) { lock(&self.state).1 = true; self.not_empty.notify_all(); self.not_full.notify_all(); self.async_space.notify_waiters(); }
+        fn close_and_drain(&self) { let dropped = { let mut g = lock(&self.state); g.1 = true; std::mem::take(&mut g.0) }; self.not_empty.notify_all(); self.not_full.notify_all(); self.async_space.notify_waiters(); drop(dropped); }
         fn pop(&self) -> Option<JournalCmd> { let mut g = lock(&self.state); while g.0.is_empty() && !g.1 { g = self.not_empty.wait(g).unwrap_or_else(std::sync::PoisonError::into_inner); } let item = g.0.pop_front()?; drop(g); self.not_full.notify_one(); self.async_space.notify_one(); Some(item) }
         fn push_sync(&self, cmd: JournalCmd) -> Result<(), String> { let mut g = lock(&self.state); while g.0.len() >= JOURNAL_QUEUE_MAX && !g.1 { g = self.not_full.wait(g).unwrap_or_else(std::sync::PoisonError::into_inner); } if g.1 { return Err("audit journal worker stopped".to_owned()); } g.0.push_back(cmd); self.not_empty.notify_one(); Ok(()) }
         fn push_deadline(&self, cmd: JournalCmd, deadline: std::time::Instant) -> Result<(), String> { let mut g = lock(&self.state); while g.0.len() >= JOURNAL_QUEUE_MAX && !g.1 { let left = deadline.saturating_duration_since(std::time::Instant::now()); if left.is_zero() { return Err("audit journal shutdown timed out while enqueuing barrier".to_owned()); } g = self.not_full.wait_timeout(g, left).unwrap_or_else(std::sync::PoisonError::into_inner).0; } if g.1 { return Err("audit journal worker stopped".to_owned()); } g.0.push_back(cmd); self.not_empty.notify_one(); Ok(()) }
@@ -261,7 +273,7 @@ impl_one! {
     fn fold_resync_row(expected_chain: &str, state: &mut (VecDeque<Row>, u64, String), last_known: u64, kb: &[u8], vb: &[u8]) -> Result<(), String> { let seq = <[u8; 8]>::try_from(kb).map(u64::from_be_bytes).map_err(|_| format!("corrupt audit journal key length {}", kb.len()))?; if seq <= last_known { return Ok(()); } let exp_prev = (!(state.0.is_empty() && state.1 == 0 && last_known == 0 && seq > 1)).then_some(state.2.as_str()); let (row, hash) = parse_stored_row_opt(expected_chain, kb, vb, exp_prev)?; if row.seq <= state.1 { return Err(format!("corrupt audit journal: seq {}", row.seq)); } push_row(state, row, hash); Ok(()) }
     fn random_cursor_key() -> Result<[u8; 32], (&'static str, String)> { busbar_crypto::random::<32>().map_err(|_| ("store_unavailable", "CSPRNG unavailable for audit cursor key".to_owned())) }
     fn discover_boot_roster(store: &Arc<CoreStore>) -> Result<(BTreeSet<String>, BTreeSet<String>, usize), String> { let store = Arc::clone(store); block_on(move || async move { let now = store.now().await.map_err(|e| format!("store clock: {e:?}"))?.saturating_mul(1000); let init = (BTreeSet::new(), BTreeMap::new(), BTreeMap::new(), BTreeSet::new()); let (all, claims, leases, stops) = st::host_scan_fold(&store, BOOT_NODE_INSTANCE, BOOT_NODE_SCHEMA, init, |(all, claims, leases, stops), kb, vb| { if let Some(rest) = kb.strip_prefix(b"claim:") { if let Ok(s) = std::str::from_utf8(rest) { if !s.is_empty() { all.insert(s.to_owned()); if let Some(a) = super::restart::Assignment::parse(vb) { claims.insert(s.to_owned(), (a.id, a.epoch, a.writer)); } } } } else if kb.starts_with(b"stable:") { if let Ok(s) = std::str::from_utf8(vb) { if !s.is_empty() { all.insert(s.to_owned()); } } } else if let Some(rest) = kb.strip_prefix(b"stop:") { if let Ok(id) = <[u8; 8]>::try_from(rest).map(u64::from_be_bytes) { stops.insert(id); } } else if let Some(rest) = kb.strip_prefix(b"writer:") { if rest.len() == 24 { if let (Ok(ep), Ok(wr)) = (<[u8; 8]>::try_from(&rest[..8]).map(u64::from_be_bytes), <[u8; 16]>::try_from(&rest[8..24])) { if let Some(exp) = super::restart::lease_expiry(vb) { leases.insert((ep, wr), exp); } } } } Ok(()) }).await?; let (mut active, mut live) = (BTreeSet::new(), 0usize); for (ch, (id, ep, wr)) in claims { if !stops.contains(&id) { if let Some(&exp) = leases.get(&(ep, wr)) { active.insert(ch); if exp > now { live += 1; } } } } Ok((all, active, live)) }) }
-    /// Returns whether any live node currently holds an unexpired boot lease in `store` (`H1`/`H14`).
+    /// Returns whether any live node holds an unexpired boot lease in `store`.
     pub fn has_live_peers_sync(store: &Arc<CoreStore>) -> Result<bool, String> { discover_boot_roster(store).map(|(_, _, live)| live > 0) }
     fn register_chain_sync(store: &Arc<CoreStore>, chain: &str) -> Result<(), String> { match st::host_cas_batch_sync(store, &[(AUDIT_STORE_INSTANCE, AUDIT_CHAINS_SCHEMA, chain.as_bytes(), None, b"1")]) { Ok(true) => Ok(()), Ok(false) => if st::host_get_sync(store, AUDIT_STORE_INSTANCE, AUDIT_CHAINS_SCHEMA, chain.as_bytes())?.is_some() { Ok(()) } else { Err(format!("failed to confirm audit chain `{chain}` registration")) }, Err(why) => if matches!(st::host_get_sync(store, AUDIT_STORE_INSTANCE, AUDIT_CHAINS_SCHEMA, chain.as_bytes()), Ok(Some(_))) { Ok(()) } else { Err(format!("failed to register audit chain `{chain}`: {why}")) } } }
 }
@@ -278,14 +290,17 @@ impl JournalCore {
         fn has_store(&self) -> bool { self.has_store.load(Ordering::Acquire) }
         fn resync_prep(&self) -> Option<(u64, Arc<CoreStore>, String, String, u64, String)> { if !self.is_dirty() { return None; } let gen = self.dirty_gen.load(Ordering::Acquire); let Some(store) = lock(&self.store).clone() else { self.synced_gen.fetch_max(gen, Ordering::Release); return None; }; let chain = self.chain_name(); let schema = format!("{AUDIT_STORE_SCHEMA}.{chain}"); let g = self.rows(); Some((gen, store, chain, schema, g.1, g.2.clone())) }
         fn record_unresolved(&self, msg: &str) { let mut g = lock(&self.unresolved_err); if g.is_none() { *g = Some(msg.to_owned()); } }
-        fn commit_staged(&self, prev_seq: u64, prev_hash: &str, row: Row, hash: String, has_store: bool) { let mut guard = self.rows(); if guard.1 == prev_seq && guard.2 == prev_hash { push_row(&mut guard, row, hash); drop(guard); self.notify.notify_waiters(); } else if has_store { self.mark_dirty(); } }
+        fn commit_staged(&self, prev_seq: u64, prev_hash: &str, row: Row, hash: String, has_store: bool, reseal: Option<OwnedAdminRow>) { let mut guard = self.rows(); if guard.1 == prev_seq && guard.2 == prev_hash { push_row(&mut guard, row, hash); drop(guard); self.notify.notify_waiters(); } else if has_store { self.mark_dirty(); } else if let Some(spec) = reseal { let (r, h) = build_row(row.chain, guard.1 + 1, &guard.2, &spec.as_ref(), row.at_ms); push_row(&mut guard, r, h); drop(guard); self.notify.notify_waiters(); } }
+        fn commit_staged_batch(&self, start_seq: u64, start_hash: &str, staged: Vec<StagedBatchRow>) { let mut guard = self.rows(); if guard.1 == start_seq && guard.2 == start_hash { for s in staged { push_row(&mut guard, s.row, s.hash); } drop(guard); self.notify.notify_waiters(); } else { drop(guard); self.mark_dirty(); } }
+        fn clear_pending_batch(&self, staged: &[StagedBatchRow]) { let mut pw = lock(&self.pending_writes); for s in staged { pw.remove(&s.op_id); } }
+        fn remember_receipt(&self, op_id: u64, receipt: Receipt) { lock(&self.reconciled_receipts).insert(op_id, receipt); }
     }
 
     impl_one! {
         fn apply_resync(&self, added: VecDeque<Row>, gen: u64) -> Result<(), String> { let mut guard = self.rows(); let mut added_any = false; for row in added { if row.seq <= guard.1 { continue; } let meta = Some((row.chain.as_str(), row.action.as_str(), row.resource.as_str())); let exp_prev = (!(guard.1 == 0 && row.seq > 1)).then_some(guard.2.as_str()); let (h, _, _, _, _) = verify_row_body(&row.text, row.seq, exp_prev, meta)?; push_row(&mut guard, row, h); added_any = true; } self.synced_gen.fetch_max(gen, Ordering::Release); drop(guard); if added_any { self.notify.notify_waiters(); } Ok(()) }
         fn attach_store(&self, store: Arc<CoreStore>) -> Result<(), String> { let chain = self.chain_name(); let schema = format!("{AUDIT_STORE_SCHEMA}.{chain}"); let exp_chain = chain.clone(); let (scanned, scanned_last, scanned_head) = st::host_scan_fold_sync(&store, AUDIT_STORE_INSTANCE, &schema, (VecDeque::new(), 0u64, String::new()), move |state, kb, vb| fold_resync_row(&exp_chain, state, 0, kb, vb))?; let mut rows = self.rows(); let (held, last, head) = &mut *rows; for row in scanned { if held.len() >= ROWS_MAX { held.pop_front(); } held.push_back(row); } *last = (*last).max(scanned_last); if !scanned_head.is_empty() { *head = scanned_head; } drop(rows); register_chain_sync(&store, &chain)?; if let Ok((hist, _, _)) = discover_boot_roster(&store) { for name in hist { if name != chain { let sch = format!("{AUDIT_STORE_SCHEMA}.{name}"); if let Ok(Some(_)) = st::host_get_sync(&store, AUDIT_STORE_INSTANCE, &sch, &1u64.to_be_bytes()) { let _ = register_chain_sync(&store, &name); } } } }; { let mut slot = lock(&self.store); *slot = Some(store); self.has_store.store(true, Ordering::Release); } Ok(()) }
         fn begin_write(&self, row: &AdminRow<'_>) -> Result<WriteStart, String> { validate_audit_data(row.data)?; let (at_ms, store) = (now_ms(), lock(&self.store).clone()); match store { Some(store) => Ok(Ok((at_ms, store))), None => { let chain = self.chain_name(); let mut guard = self.rows(); let seq = guard.1 + 1; let (r, hash) = build_row(chain, seq, &guard.2, row, at_ms); let out_hash = hash.clone(); push_row(&mut guard, r, hash); drop(guard); self.notify.notify_waiters(); Ok(Err((seq, at_ms, out_hash))) } } }
-        fn stage_audit_row(&self, spec: &AdminRow<'_>, at_ms: u64, has_store: bool) -> Result<PreparedAudit<'_>, String> { let chain = self.chain_name(); let (prev_seq, prev_hash) = { let guard = self.rows(); (guard.1, guard.2.clone()) }; let (row, hash) = build_row(chain, prev_seq + 1, &prev_hash, spec, at_ms); let schema = format!("{AUDIT_STORE_SCHEMA}.{}", row.chain); let (key, bytes) = (row.seq.to_be_bytes(), encode_stored_row(&row)?); Ok(PreparedAudit { journal: self, prev_seq, prev_hash, schema, key, bytes, has_store, row, hash }) }
+        fn stage_audit_row(&self, spec: &AdminRow<'_>, at_ms: u64, has_store: bool) -> Result<PreparedAudit<'_>, String> { let chain = self.chain_name(); let (prev_seq, prev_hash) = { let guard = self.rows(); (guard.1, guard.2.clone()) }; let (row, hash) = build_row(chain, prev_seq + 1, &prev_hash, spec, at_ms); let schema = format!("{AUDIT_STORE_SCHEMA}.{}", row.chain); let (key, bytes) = (row.seq.to_be_bytes(), encode_stored_row(&row)?); Ok(PreparedAudit { journal: self, prev_seq, prev_hash, schema, key, bytes, has_store, row, hash, reseal: (!has_store).then(|| OwnedAdminRow::from_ref(spec)) }) }
     }
 
     async fn resync_if_dirty_async(&self) -> Result<(), String> {
@@ -300,18 +315,20 @@ impl JournalCore {
     }
 
     impl_one! {
-    async fn reconcile_pending_for_shutdown(&self) -> Result<(), String> { let pending_ids: Vec<u64> = lock(&self.pending_writes).keys().copied().collect(); if let Some(store) = (!pending_ids.is_empty()).then(|| lock(&self.store).clone()).flatten() { let i = AUDIT_STORE_INSTANCE; for pid in pending_ids { let Some(p) = lock(&self.pending_writes).get(&pid).cloned() else { continue }; match st::host_get(&store, i, &p.schema, &p.key).await { Ok(Some(existing)) if existing == p.bytes => { self.commit_staged(p.prev_seq, &p.prev_hash, p.row, p.hash, true); lock(&self.pending_writes).remove(&pid); }
-                    Ok(Some(_)) => { self.mark_dirty(); return Err("audit journal shutdown found superseded pending write".to_owned()); } Ok(None) => match st::host_cas(&store, i, &p.schema, &p.key, None, &p.bytes).await { Ok(true) => { self.commit_staged(p.prev_seq, &p.prev_hash, p.row, p.hash, true); lock(&self.pending_writes).remove(&pid); } Ok(false) => { self.mark_dirty(); return Err("audit journal shutdown pending write conflicted".to_owned()); } Err(why) => { self.mark_dirty(); return Err(why); } }, Err(why) => return Err(why), } } } else if !pending_ids.is_empty() { lock(&self.pending_writes).clear(); }
+    async fn reconcile_pending_for_shutdown(&self) -> Result<(), String> { let pending_ids: Vec<u64> = lock(&self.pending_writes).keys().copied().collect(); if let Some(store) = (!pending_ids.is_empty()).then(|| lock(&self.store).clone()).flatten() { let i = AUDIT_STORE_INSTANCE; for pid in pending_ids { let Some(p) = lock(&self.pending_writes).get(&pid).cloned() else { continue }; match st::host_get(&store, i, &p.schema, &p.key).await { Ok(Some(existing)) if existing == p.bytes => { self.commit_staged(p.prev_seq, &p.prev_hash, p.row, p.hash, true, None); lock(&self.pending_writes).remove(&pid); }
+                    Ok(Some(_)) => { self.mark_dirty(); return Err("audit journal shutdown found superseded pending write".to_owned()); } Ok(None) => match st::host_cas(&store, i, &p.schema, &p.key, None, &p.bytes).await { Ok(true) => { self.commit_staged(p.prev_seq, &p.prev_hash, p.row, p.hash, true, None); lock(&self.pending_writes).remove(&pid); } Ok(false) => { self.mark_dirty(); return Err("audit journal shutdown pending write conflicted".to_owned()); } Err(why) => { self.mark_dirty(); return Err(why); } }, Err(why) => return Err(why), } } } else if !pending_ids.is_empty() { lock(&self.pending_writes).clear(); }
         if !lock(&self.pending_writes).is_empty() { return Err("audit journal shutdown ended with unconfirmed pending writes".to_owned()); }
         if let Some(err) = lock(&self.unresolved_err).clone() { return Err(err); } Ok(()) } async fn append_serialized( &self, row: &AdminRow<'_>, logical_id: Option<u64>, ) -> Result<(u64, u64, String), String> { let (at_ms, store) = match self.begin_write(row)? { Ok(pair) => pair, Err(receipt) => return Ok(receipt), }; let stable_retry = logical_id.is_some(); let op_id = logical_id.unwrap_or_else(|| self.alloc_op_id()); if stable_retry { if let Some(receipt) = { lock(&self.reconciled_receipts).remove(&op_id) } { return Ok(receipt); } } let i = AUDIT_STORE_INSTANCE;
-        let pending_ids: Vec<u64> = lock(&self.pending_writes).keys().copied().collect(); let mut matched_receipt = None; for pid in pending_ids { let Some(p) = lock(&self.pending_writes).get(&pid).cloned() else { continue }; match st::host_get(&store, i, &p.schema, &p.key).await { Ok(Some(existing)) if existing == p.bytes => { let receipt = (p.row.seq, p.at_ms, p.hash.clone()); self.commit_staged(p.prev_seq, &p.prev_hash, p.row, p.hash, true); lock(&self.pending_writes).remove(&pid); if pid == op_id { matched_receipt = Some(receipt); } else if p.stable_retry { lock(&self.reconciled_receipts).insert(pid, receipt); } }
-                Ok(Some(_)) => { lock(&self.pending_writes).remove(&pid); self.mark_dirty(); if pid != op_id { self.record_unresolved("audit journal found superseded pending write"); } } Ok(None) if pid == op_id || p.stable_retry => { match st::host_cas(&store, i, &p.schema, &p.key, None, &p.bytes).await { Ok(true) => { let receipt = (p.row.seq, p.at_ms, p.hash.clone()); self.commit_staged(p.prev_seq, &p.prev_hash, p.row, p.hash, true); lock(&self.pending_writes).remove(&pid); if pid == op_id { matched_receipt = Some(receipt); } else { lock(&self.reconciled_receipts).insert(pid, receipt); } }
+        let pending_ids: Vec<u64> = lock(&self.pending_writes).keys().copied().collect(); let mut matched_receipt = None; for pid in pending_ids { let Some(p) = lock(&self.pending_writes).get(&pid).cloned() else { continue }; match st::host_get(&store, i, &p.schema, &p.key).await { Ok(Some(existing)) if existing == p.bytes => { let receipt = (p.row.seq, p.at_ms, p.hash.clone()); self.commit_staged(p.prev_seq, &p.prev_hash, p.row, p.hash, true, None); lock(&self.pending_writes).remove(&pid); if pid == op_id { matched_receipt = Some(receipt); } else if p.stable_retry { lock(&self.reconciled_receipts).insert(pid, receipt); } }
+                Ok(Some(_)) => { lock(&self.pending_writes).remove(&pid); self.mark_dirty(); if pid != op_id { self.record_unresolved("audit journal found superseded pending write"); } } Ok(None) if pid == op_id || p.stable_retry => { match st::host_cas(&store, i, &p.schema, &p.key, None, &p.bytes).await { Ok(true) => { let receipt = (p.row.seq, p.at_ms, p.hash.clone()); self.commit_staged(p.prev_seq, &p.prev_hash, p.row, p.hash, true, None); lock(&self.pending_writes).remove(&pid); if pid == op_id { matched_receipt = Some(receipt); } else { lock(&self.reconciled_receipts).insert(pid, receipt); } }
                         Ok(false) => { lock(&self.pending_writes).remove(&pid); self.mark_dirty(); if pid != op_id { self.record_unresolved("audit journal pending write conflicted"); } } Err(why) => { self.mark_dirty(); if !stable_retry { self.record_unresolved("audit journal pending reconcile CAS failed"); } return Err(why); } } } Ok(None) => { lock(&self.pending_writes).remove(&pid); self.record_unresolved("audit journal pending write was not persisted"); } Err(why) => { if !stable_retry { self.record_unresolved("audit journal pending reconcile read failed"); } return Err(why); } } }
         if let Some(receipt) = matched_receipt { return Ok(receipt); } let mut unsure = DirtyOnDrop(self, true); for _ in 0..8 { if let Err(why) = self.resync_if_dirty_async().await { if !stable_retry { self.record_unresolved("audit journal resync failed"); } return Err(why); } let s = self.stage_audit_row(row, at_ms, true)?; lock(&self.pending_writes).insert(op_id, PendingWrite { at_ms, prev_seq: s.prev_seq, prev_hash: s.prev_hash.clone(), schema: s.schema.clone(), key: s.key, bytes: s.bytes.clone(), row: s.row.clone(), hash: s.hash.clone(), stable_retry, }); match st::host_cas(&store, i, &s.schema, &s.key, None, &s.bytes).await {
                 Ok(true) => { let receipt = (s.row.seq, at_ms, s.hash.clone()); s.commit(); lock(&self.pending_writes).remove(&op_id); unsure.1 = false; return Ok(receipt); } Ok(false) => { lock(&self.pending_writes).remove(&op_id); let seq = s.row.seq; match s.resync_if_present_async(&store).await { Ok(true) => {} Ok(false) => { if !stable_retry { self.record_unresolved("audit journal seq conflicted and missing"); } return Err(format!("audit journal seq {seq} conflicted but is missing")); } Err(why) => { if !stable_retry { self.record_unresolved("audit journal conflict resync failed"); } return Err(why); } } }
                 Err(why) => match st::host_get(&store, i, &s.schema, &s.key).await { Ok(Some(existing)) if existing == s.bytes => { let receipt = (s.row.seq, at_ms, s.hash.clone()); s.commit(); lock(&self.pending_writes).remove(&op_id); unsure.1 = false; return Ok(receipt); } Ok(Some(existing)) => { lock(&self.pending_writes).remove(&op_id); if let Err(e) = s.apply_existing(Some(existing)) { if !stable_retry { self.record_unresolved("audit journal conflict apply failed"); } return Err(e); } }
                     Ok(None) => { lock(&self.pending_writes).remove(&op_id); unsure.1 = false; if !stable_retry { self.record_unresolved("audit journal write failed and was not persisted"); } return Err(why); } Err(_) => return Err(why), }, } }
-        if !stable_retry { self.record_unresolved("audit journal write conflict after retries"); } Err("audit journal write conflict after retries".to_owned()) } fn prune_remote_caches(&self) { let mut map = lock(&self.remote_chains); if map.len() > 64 { let stale = std::time::Duration::from_secs(60); map.retain(|_, c| c.refreshed_at.elapsed() < stale); while map.len() > 128 { let oldest_key = map.iter().min_by_key(|(_, c)| c.refreshed_at).map(|(k, _)| k.clone()); let Some(k) = oldest_key else { break }; map.remove(&k); } let mut locks = lock(&self.remote_locks); locks.retain(|k, v| map.contains_key(k) || Arc::strong_count(v) > 1); } }
+        if !stable_retry { self.record_unresolved("audit journal write conflict after retries"); } Err("audit journal write conflict after retries".to_owned()) }
+    async fn append_batch_serialized(&self, batch: &[(OwnedAdminRow, Option<u64>)]) -> BatchOutcome { const CHUNK: usize = 64; let mut receipts = Vec::new(); if batch.is_empty() { return (0, None, receipts); } let Some(store) = lock(&self.store).clone() else { let mut done = 0usize; for (row, op_id) in batch { match self.append_serialized(&row.as_ref(), *op_id).await { Ok(rcpt) => { if let Some(id) = *op_id { receipts.push((id, rcpt)); } done += 1; } Err(why) => return (done, Some(why), receipts), } } return (done, None, receipts); }; let mut done = 0usize; while done < batch.len() { let rem = &batch[done..]; let can_batch = rem.len() > 1 && lock(&self.pending_writes).is_empty() && lock(&self.reconciled_receipts).is_empty(); if !can_batch { for (row, op_id) in rem { match self.append_serialized(&row.as_ref(), *op_id).await { Ok(rcpt) => { if let Some(id) = *op_id { receipts.push((id, rcpt)); } done += 1; } Err(why) => return (done, Some(why), receipts), } } return (done, None, receipts); } let chunk = &rem[..rem.len().min(CHUNK)]; if chunk.iter().any(|(r, _)| validate_audit_data(&r.data).is_err()) { for (row, op_id) in rem { match self.append_serialized(&row.as_ref(), *op_id).await { Ok(rcpt) => { if let Some(id) = *op_id { receipts.push((id, rcpt)); } done += 1; } Err(why) => return (done, Some(why), receipts), } } return (done, None, receipts); } else if let Err(why) = self.resync_if_dirty_async().await { return (done, Some(why), receipts); } let at_ms = now_ms(); let chain = self.chain_name(); let schema = format!("{AUDIT_STORE_SCHEMA}.{chain}"); let (start_seq, start_hash) = { let g = self.rows(); (g.1, g.2.clone()) }; let mut staged = Vec::with_capacity(chunk.len()); let (mut prev_seq, mut prev_hash) = (start_seq, start_hash.clone()); for (owned, op_id) in chunk { let oid = op_id.unwrap_or_else(|| self.alloc_op_id()); let (row, hash) = build_row(chain.clone(), prev_seq + 1, &prev_hash, &owned.as_ref(), at_ms); let bytes = match encode_stored_row(&row) { Ok(b) => b, Err(why) => return (done, Some(why), receipts), }; let key = row.seq.to_be_bytes(); let next_hash = hash.clone(); staged.push(StagedBatchRow { op_id: oid, stable_retry: op_id.is_some(), prev_seq, prev_hash, key, bytes, row, hash }); prev_seq += 1; prev_hash = next_hash; } { let mut pw = lock(&self.pending_writes); for s in &staged { pw.insert(s.op_id, PendingWrite { at_ms, prev_seq: s.prev_seq, prev_hash: s.prev_hash.clone(), schema: schema.clone(), key: s.key, bytes: s.bytes.clone(), row: s.row.clone(), hash: s.hash.clone(), stable_retry: s.stable_retry }); } } let writes: Vec<st::HostCasWrite<'_>> = staged.iter().map(|s| (AUDIT_STORE_INSTANCE, schema.as_str(), s.key.as_slice(), None, s.bytes.as_slice())).collect(); match st::host_cas_batch(&store, &writes).await { Ok(true) => { for s in &staged { if s.stable_retry { receipts.push((s.op_id, (s.row.seq, at_ms, s.hash.clone()))); } } self.clear_pending_batch(&staged); self.commit_staged_batch(start_seq, &start_hash, staged); done += chunk.len(); } Ok(false) => { self.clear_pending_batch(&staged); self.mark_dirty(); for (row, op_id) in rem { match self.append_serialized(&row.as_ref(), *op_id).await { Ok(rcpt) => { if let Some(id) = *op_id { receipts.push((id, rcpt)); } done += 1; } Err(why) => return (done, Some(why), receipts), } } return (done, None, receipts); } Err(why) => match st::host_get(&store, AUDIT_STORE_INSTANCE, &schema, &staged[0].key).await { Ok(Some(existing)) if existing == staged[0].bytes => { for s in &staged { if s.stable_retry { receipts.push((s.op_id, (s.row.seq, at_ms, s.hash.clone()))); } } self.clear_pending_batch(&staged); self.commit_staged_batch(start_seq, &start_hash, staged); done += chunk.len(); } Ok(Some(_)) => { self.clear_pending_batch(&staged); self.mark_dirty(); for (row, op_id) in rem { match self.append_serialized(&row.as_ref(), *op_id).await { Ok(rcpt) => { if let Some(id) = *op_id { receipts.push((id, rcpt)); } done += 1; } Err(why) => return (done, Some(why), receipts), } } return (done, None, receipts); } Ok(None) => { self.clear_pending_batch(&staged); return (done, Some(why), receipts); } Err(_) => { self.mark_dirty(); return (done, Some(why), receipts); } } } } (done, None, receipts) }
+    fn prune_remote_caches(&self) { let mut map = lock(&self.remote_chains); if map.len() > 64 { let stale = std::time::Duration::from_secs(60); map.retain(|_, c| c.refreshed_at.elapsed() < stale); while map.len() > 128 { let oldest_key = map.iter().min_by_key(|(_, c)| c.refreshed_at).map(|(k, _)| k.clone()); let Some(k) = oldest_key else { break }; map.remove(&k); } let mut locks = lock(&self.remote_locks); locks.retain(|k, v| map.contains_key(k) || Arc::strong_count(v) > 1); } }
     async fn load_chain_snapshot_async(&self, chain: &str, after: u64) -> Result<RemoteSnapshot, String> { if chain == self.chain_name() { let guard = self.rows(); let start = guard.0.partition_point(|r| r.seq <= after); let mut slice = Vec::with_capacity(guard.0.len().saturating_sub(start) + usize::from(start > 0)); if start > 0 { if let Some(front) = guard.0.front() { slice.push(Arc::new(front.clone())); } } slice.extend(guard.0.iter().skip(start).cloned().map(Arc::new)); if slice.is_empty() { return Ok(RemoteSnapshot::default()); } return Ok(RemoteSnapshot { chunks: Arc::from([Arc::from(slice)]), head_offset: 0 }); }
         let Some(store) = lock(&self.store).clone() else { return Ok(RemoteSnapshot::default()); }; let ttl = std::time::Duration::from_millis(250); if let Some(c) = lock(&self.remote_chains).get(chain).filter(|c| c.refreshed_at.elapsed() < ttl) { return Ok(c.snapshot()); } let gate = Arc::clone(lock(&self.remote_locks).entry(chain.to_owned()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))); let _refresh = gate.lock().await; let prev_digest = { let map = lock(&self.remote_chains); if let Some(c) = map.get(chain) { if c.refreshed_at.elapsed() < ttl { return Ok(c.snapshot()); } Some(c.chain_digest.clone()) } else { None } };
         let schema = format!("{AUDIT_STORE_SCHEMA}.{chain}"); let (scanned, _, _) = st::host_scan_fold_after(&store, AUDIT_STORE_INSTANCE, &schema, None, (VecDeque::new(), 0u64, String::new()), |s, kb, vb| fold_resync_row(chain, s, 0, kb, vb)).await?; let digest = RemoteCache::rows_digest(&scanned); if prev_digest.as_deref() == Some(digest.as_str()) { let mut map = lock(&self.remote_chains); if let Some(entry) = map.get_mut(chain) { entry.refreshed_at = std::time::Instant::now(); return Ok(entry.snapshot()); } } let entry = RemoteCache::from_rows(scanned, digest); let out = entry.snapshot();
@@ -339,7 +356,7 @@ impl Journal {
         fn cursor_keys(&self) -> Result<Vec<[u8; 32]>, (&'static str, String)> { self.core.cursor_keys() }
         fn configured_cursor_keys(&self) -> Option<Vec<[u8; 32]>> { self.core.configured_cursor_keys() }
         fn cursor_key_configured(&self) -> bool { self.core.cursor_key_configured() }
-        fn queue(&self) -> Result<Arc<JournalQueue>, String> { let mut slot = lock(&self.worker); if let Some(w) = slot.as_ref() { return Ok(Arc::clone(&w.queue)); } let queue = Arc::new(JournalQueue::default()); let done = Arc::new((Mutex::new(false), Condvar::new())); let timed_out = Arc::new(AtomicBool::new(false)); let (q_bg, d_bg, core) = (Arc::clone(&queue), Arc::clone(&done), Arc::clone(&self.core)); let handle = std::thread::Builder::new().name("busbar-audit-journal".into()).spawn(move || { struct Done(Arc<(Mutex<bool>, Condvar)>); impl Drop for Done { fn drop(&mut self) { *lock(&self.0.0) = true; self.0.1.notify_all(); } } let _done = Done(d_bg); let Ok(rt) = busbar_host::rt::current_thread() else { while let Some(cmd) = q_bg.pop() { match cmd { JournalCmd::Append(req) => req.reply.send(Err("store runtime failed".to_owned())), JournalCmd::Drain(rtx) => { let _ = rtx.send(Err("store runtime failed".to_owned())); } } } return; }; while let Some(cmd) = q_bg.pop() { match cmd { JournalCmd::Append(req) => { let res = rt.block_on(core.append_serialized(&req.row.as_ref(), req.logical_id)); req.reply.send(res); } JournalCmd::Drain(rtx) => { let _ = rtx.send(rt.block_on(core.reconcile_pending_for_shutdown())); } } } }).map_err(|e| format!("audit journal worker failed: {e}"))?; let cloned = Arc::clone(&queue); *slot = Some(JournalWorker { queue, done, timed_out, handle: Some(handle) }); Ok(cloned) }
+        fn queue(&self) -> Result<Arc<JournalQueue>, String> { let mut slot = lock(&self.worker); if let Some(w) = slot.as_ref() { return Ok(Arc::clone(&w.queue)); } let queue = Arc::new(JournalQueue::default()); let done = Arc::new((Mutex::new(false), Condvar::new())); let timed_out = Arc::new(AtomicBool::new(false)); let (q_bg, d_bg, core) = (Arc::clone(&queue), Arc::clone(&done), Arc::clone(&self.core)); let handle = std::thread::Builder::new().name("busbar-audit-journal".into()).spawn(move || { struct Done(Arc<(Mutex<bool>, Condvar)>, Arc<JournalQueue>); impl Drop for Done { fn drop(&mut self) { self.1.close_and_drain(); *lock(&self.0.0) = true; self.0.1.notify_all(); } } let _done = Done(d_bg, Arc::clone(&q_bg)); let Ok(rt) = busbar_host::rt::current_thread() else { while let Some(cmd) = q_bg.pop() { match cmd { JournalCmd::Append(req) => { let _ = req.reply.send(Err("store runtime failed".to_owned())); } JournalCmd::AppendBatch(_, rtx) => { let _ = rtx.send((0, Some("store runtime failed".to_owned()))); } JournalCmd::Drain(rtx) => { let _ = rtx.send(Err("store runtime failed".to_owned())); } } } return; }; while let Some(cmd) = q_bg.pop() { match cmd { JournalCmd::Append(req) => { let res = rt.block_on(core.append_serialized(&req.row.as_ref(), req.logical_id)); let saved = req.logical_id.zip(res.as_ref().ok().cloned()); if !req.reply.send(res) { if let Some((op_id, receipt)) = saved { core.remember_receipt(op_id, receipt); } } } JournalCmd::AppendBatch(batch, rtx) => { let (done, err, receipts) = rt.block_on(core.append_batch_serialized(&batch)); if rtx.send((done, err)).is_err() { for (op_id, receipt) in receipts { core.remember_receipt(op_id, receipt); } } } JournalCmd::Drain(rtx) => { let _ = rtx.send(rt.block_on(core.reconcile_pending_for_shutdown())); } } } }).map_err(|e| format!("audit journal worker failed: {e}"))?; let cloned = Arc::clone(&queue); *slot = Some(JournalWorker { queue, done, timed_out, handle: Some(handle) }); Ok(cloned) }
         pub(super) fn drain_pending(&self, deadline: std::time::Instant) -> Result<(), String> { let mut w = lock(&self.worker).as_ref().map(|w| (Arc::clone(&w.queue), Arc::clone(&w.done), Arc::clone(&w.timed_out))); if w.is_none() && (!lock(&self.core.pending_writes).is_empty() || lock(&self.core.unresolved_err).is_some()) { if std::time::Instant::now() >= deadline { return Err("audit journal shutdown reconciliation timed out".to_owned()); } let _ = self.queue()?; w = lock(&self.worker).as_ref().map(|w| (Arc::clone(&w.queue), Arc::clone(&w.done), Arc::clone(&w.timed_out))); } let Some((queue, done, timed_out)) = w else { return Ok(()); }; let (rtx, rrx) = std::sync::mpsc::sync_channel(1); if let Err(why) = queue.push_deadline(JournalCmd::Drain(rtx), deadline) { timed_out.store(true, Ordering::Release); queue.close(); return Err(why); } let left = deadline.saturating_duration_since(std::time::Instant::now()); let res = match rrx.recv_timeout(left) { Ok(r) => r, Err(_) => { timed_out.store(true, Ordering::Release); queue.close(); return Err("audit journal shutdown reconciliation timed out".to_owned()); } }; queue.close(); let mut g = lock(&done.0); while !*g { let left = deadline.saturating_duration_since(std::time::Instant::now()); if left.is_zero() { timed_out.store(true, Ordering::Release); return Err("audit journal worker did not stop within shutdown deadline".to_owned()); } g = done.1.wait_timeout(g, left).unwrap_or_else(std::sync::PoisonError::into_inner).0; } drop(g); if let Some(mut old) = lock(&self.worker).take() { if let Some(h) = old.handle.take() { let _ = h.join(); } } res }
     }
 }
@@ -406,7 +423,7 @@ fn json_str<'a>(d: &'a json::Value, k: &str) -> Option<&'a str> {
 }
 
 impl_one! {
-    /// Rejects duplicate keys anywhere in an already-parsed RFC 8259 JSON document.
+    // Rejects duplicate keys anywhere in an already-parsed RFC 8259 JSON document.
     fn check_no_dup_keys(src: &[u8]) -> Result<(), String> { let mut stack: Vec<Option<std::collections::HashSet<String>>> = Vec::new(); let (mut i, mut expect_key) = (0, false); while let Some(&b) = src.get(i) { i += 1; match b { b'{' => { stack.push(Some(std::collections::HashSet::new())); expect_key = true; } b'[' => { stack.push(None); expect_key = false; } b'}' | b']' => { stack.pop(); expect_key = false; } b',' => expect_key = matches!(stack.last(), Some(Some(_))), b':' => expect_key = false, b'"' => { let start = i - 1; while let Some(&c) = src.get(i) { i += 1; if c == b'\\' { i += 1; } else if c == b'"' { break; } } if expect_key { let key = json::parse_value(&src[start..i.min(src.len())]).ok().and_then(|v| v.as_str().map(str::to_owned)).ok_or("invalid JSON key")?; if stack.last_mut().and_then(Option::as_mut).is_some_and(|s| !s.insert(key)) { return Err("duplicate JSON key".into()); } expect_key = false; } } _ => {} } } Ok(()) }
     fn verify_row_body(body: &str, expected_seq: u64, expected_prev: Option<&str>, expected_meta: Option<(&str, &str, &str)>) -> Result<(String, u64, String, String, String), String> { const KNOWN_FIELDS: &str = "chain seq ts at_ms action resource outcome principal prev_hash scheme config_generation sections_changed request_id client_request_id idempotency_key operation_id trace_id on_behalf_of before_digest after_digest kind instance severity message unconditional data hash"; let full = format!("{body}}}"); let d = json::parse_value(full.as_bytes()).map_err(|e| format!("body: {e}"))?; check_no_dup_keys(full.as_bytes())?; if d.as_object().is_none_or(|o| !o.iter().all(|(k, _)| KNOWN_FIELDS.split(' ').any(|w| w == k))) { return Err("unknown audit field".into()); } let u64_of = |k| d.get(k).and_then(json::Value::as_u64).ok_or_else(|| format!("missing {k}")); let req_s = |k| json_str(&d, k).ok_or_else(|| format!("missing {k}")); let opt_s = |k| match d.get(k) { None => Ok(None), Some(v) if v.is_null() => Ok(None), Some(v) => v.as_str().map(Some).ok_or_else(|| format!("invalid {k}")) }; let scheme = d.get("scheme").map_or(Ok(1), |v| v.as_u64().ok_or("invalid scheme"))?; let (seq, ts) = (u64_of("seq")?, u64_of("ts")?); let (ch, prev, act, res, out, actor, hash) = (req_s("chain")?, req_s("prev_hash")?, req_s("action")?, req_s("resource")?, req_s("outcome")?, req_s("principal")?, req_s("hash")?); let anchor_bad = expected_prev.is_none() && (seq <= 1 || prev.len() != 64 || !prev.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))); if seq != expected_seq || expected_prev.is_some_and(|p| prev != p) || anchor_bad || expected_meta.is_some_and(|m| (ch, act, res) != m) || hash.len() != 64 || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) { return Err("integrity check failed".into()); } let sections: Vec<&str> = match d.get("sections_changed") { None => Vec::new(), Some(v) if v.is_null() && scheme < 3 => Vec::new(), Some(v) => v.as_array().ok_or("invalid sections_changed")?.iter().map(|e| e.as_str().ok_or("invalid sections_changed")).collect::<Result<Vec<_>, _>>()? }; let mut data_canon = String::new(); match d.get("data") { Some(v) => canonical_val(v, &mut data_canon)?, None if scheme < 3 => data_canon.push_str("{}"), None => return Err("missing data".into()) } let at_ms = match d.get("at_ms") { None if scheme < 4 => ts.saturating_mul(1000), Some(v) if v.is_null() && scheme < 4 => ts.saturating_mul(1000), Some(v) => v.as_u64().ok_or("invalid at_ms")?, None => return Err("missing at_ms".into()) }; let str_or = |k, def| match d.get(k) { None if scheme < 3 => Ok(def), Some(v) => v.as_str().ok_or_else(|| format!("invalid {k}")), None => Err(format!("missing {k}")) }; let unconditional = match d.get("unconditional") { None => false, Some(v) if v.is_null() => false, Some(v) => v.as_bool().ok_or("invalid unconditional")? }; let (kind, instance, severity) = (opt_s("kind")?, opt_s("instance")?, str_or("severity", "info")?); let seal = SealFields { prev, seq, ts, at_ms, core: [act, res, out, actor], opts: [opt_s("config_generation")?, opt_s("request_id")?, opt_s("idempotency_key")?, kind, instance], sections: &sections, severity, message: str_or("message", "")?, data_canon: &data_canon, s4_opts: [opt_s("client_request_id")?, opt_s("trace_id")?, opt_s("operation_id")?, opt_s("on_behalf_of")?, opt_s("before_digest")?, opt_s("after_digest")?], unconditional }; let legacy_ok = scheme == 1 && body.strip_suffix(&format!(r#","hash":"{hash}""#)).is_some_and(|prefix| sha256_hex(prefix.as_bytes()) == hash); if !legacy_ok && seal_hash(scheme, &seal)? != hash { return Err("hash mismatch".into()); } Ok((hash.to_owned(), at_ms, severity.to_owned(), kind.unwrap_or("").to_owned(), instance.unwrap_or("").to_owned())) }
     fn parse_stored_row_opt(expected_chain: &str, key_bytes: &[u8], val_bytes: &[u8], expected_prev: Option<&str>) -> Result<(Row, String), String> { let seq = u64::from_be_bytes(<[u8; 8]>::try_from(key_bytes).map_err(|_| format!("corrupt audit journal key length {}", key_bytes.len()))?); let err = |why: &str| format!("corrupt audit journal row {seq}: {why}"); let doc = json::parse_value(val_bytes).map_err(|e| err(&format!("JSON: {e}")))?; check_no_dup_keys(val_bytes).map_err(|why| err(&why))?; let (Some(ch), Some(act), Some(res), Some(body)) = (json_str(&doc, "chain"), json_str(&doc, "action"), json_str(&doc, "resource"), json_str(&doc, "text")) else { return Err(err("missing fields")); }; if ch != expected_chain { return Err(err("chain mismatch")); } let (hash, at_ms, severity, kind, instance) = verify_row_body(body, seq, expected_prev, Some((ch, act, res))).map_err(|why| err(&why))?; Ok((Row { seq, at_ms, hash: hash.clone(), chain: ch.into(), action: act.into(), resource: res.into(), severity, kind, instance, text: body.into() }, hash)) }
@@ -425,11 +442,12 @@ pub(crate) struct PreparedAudit<'a> {
     pub(crate) has_store: bool,
     row: Row,
     hash: String,
+    reseal: Option<OwnedAdminRow>,
 }
 
 impl PreparedAudit<'_> {
     impl_one! {
-        pub(crate) fn commit(self) { self.journal.commit_staged(self.prev_seq, &self.prev_hash, self.row, self.hash, self.has_store); }
+        pub(crate) fn commit(self) { self.journal.commit_staged(self.prev_seq, &self.prev_hash, self.row, self.hash, self.has_store, self.reseal); }
         pub(crate) fn mark_dirty(self) { self.journal.mark_dirty(); }
         pub(crate) fn resync_if_present(self, store: &Arc<CoreStore>) -> Result<bool, String> { block_on(move || self.resync_if_present_async(store)) }
         fn apply_existing(self, existing: Option<Vec<u8>>) -> Result<bool, String> { let Some(existing) = existing else { return Ok(false); }; let mut guard = self.journal.rows(); if guard.1 >= self.row.seq { return Ok(true); } else if guard.1 != self.prev_seq || guard.2 != self.prev_hash { self.journal.mark_dirty(); return Ok(true); } let (prior, prior_hash) = parse_stored_row(&self.row.chain, &self.key, &existing, &guard.2)?; push_row(&mut guard, prior, prior_hash); Ok(true) }
@@ -441,8 +459,7 @@ impl PreparedAudit<'_> {
     }
 }
 
-/// Runs a journal Store round trip to completion from sync code, on a scoped thread with its own runtime (as
-/// `store::run_sync` does), so the sync and async paths share one implementation.
+// Runs a Store round trip from sync code on a scoped thread with its own runtime.
 fn block_on<T: Send, F: std::future::Future<Output = Result<T, String>>>(
     task: impl FnOnce() -> F + Send,
 ) -> Result<T, String> {
@@ -615,8 +632,8 @@ impl Ledger {
     pub async fn admin_config_meta_async( &self, action: &str, resource: &str, outcome: &str, actor: &str, config_generation: Option<u64>, (client_request_id, trace_id, operation_id, unconditional): (Option<&str>, Option<&str>, Option<&str>, Option<bool>), ) { let mut spec = Self::admin_row(action, resource, outcome, actor); (spec.config_generation, spec.client_request_id, spec.trace_id, spec.operation_id, spec.unconditional) = (config_generation, client_request_id, trace_id, operation_id, unconditional); self.admin_typed_async(&spec).await; }
     pub async fn admin_config_async(&self, action: &str, resource: &str, outcome: &str, actor: &str, config_generation: Option<u64>) { self.admin_config_meta_async(action, resource, outcome, actor, config_generation, (None, None, None, None)).await; } impl_one! { pub fn try_admin(&self, action: &str, resource: &str, outcome: &str, actor: &str) -> Result<(), String> { self.try_admin_typed(&Self::admin_row(action, resource, outcome, actor)) } } pub async fn admin_typed_async(&self, row: &AdminRow<'_>) { Self::log_audit_err(row.action, self.try_admin_typed_async(row).await); } impl_one! {
         pub(crate) fn prepare_audit_with(&self, action: &str, resource: &str, actor: &str, config_generation: Option<u64>) -> Result<PreparedAudit<'_>, String> { let mut spec = Self::admin_row(action, resource, "applied", actor); spec.config_generation = config_generation; validate_audit_data(spec.data)?; self.journal.resync_if_dirty()?; self.journal.core.stage_audit_row(&spec, now_ms(), self.journal_has_store()) }
-        fn append_sync(&self, row: &AdminRow<'_>, logical_id: Option<u64>) -> Result<(u64, u64, String), String> { if !self.journal_has_store() { if let Err(receipt) = self.journal.core.begin_write(row)? { return Ok(receipt); } } let q = self.journal.queue()?; let (rtx, rrx) = std::sync::mpsc::sync_channel(1); q.push_sync(JournalCmd::Append(Box::new(JournalReq { row: OwnedAdminRow::from_ref(row), logical_id, reply: JournalReply::Sync(rtx) })))?; rrx.recv().map_err(|_| "audit journal worker stopped".to_owned())? } } pub(super) async fn try_admin_op_async( &self, row: &AdminRow<'_>, op_id: Option<u64>, ) -> Result<(), String> {
-        self.append(row, op_id).await.map(|_| ()) }
+        fn append_sync(&self, row: &AdminRow<'_>, logical_id: Option<u64>) -> Result<(u64, u64, String), String> { if !self.journal_has_store() { if let Err(receipt) = self.journal.core.begin_write(row)? { return Ok(receipt); } } let q = self.journal.queue()?; let (rtx, rrx) = std::sync::mpsc::sync_channel(1); q.push_sync(JournalCmd::Append(Box::new(JournalReq { row: OwnedAdminRow::from_ref(row), logical_id, reply: JournalReply::Sync(rtx) })))?; rrx.recv().map_err(|_| "audit journal worker stopped".to_owned())? } }
+    pub(super) async fn try_admin_ops_batch_async(&self, rows: &[(AdminRow<'_>, Option<u64>)]) -> (usize, Option<String>) { if rows.is_empty() { return (0, None); } else if !self.journal_has_store() { let mut done = 0usize; for (row, op_id) in rows { match self.append(row, *op_id).await { Ok(_) => done += 1, Err(why) => return (done, Some(why)), } } return (done, None); } let owned: Vec<(OwnedAdminRow, Option<u64>)> = rows.iter().map(|(r, id)| (OwnedAdminRow::from_ref(r), *id)).collect(); let q = match self.journal.queue() { Ok(q) => q, Err(why) => return (0, Some(why)), }; let (rtx, rrx) = tokio::sync::oneshot::channel(); if let Err(why) = q.push_async(JournalCmd::AppendBatch(owned, rtx)).await { return (0, Some(why)); } rrx.await.unwrap_or_else(|_| (0, Some("audit journal worker stopped".to_owned()))) }
     /// Async durable-checked [`Ledger::admin_typed`]: dispatches to the dedicated journal writer worker so
     /// caller `LocalSet` threads never hold a writer lock across Store awaits.
     pub async fn try_admin_typed_async(&self, row: &AdminRow<'_>) -> Result<(), String> { self.append(row, None).await.map(|_| ()) } async fn append(&self, row: &AdminRow<'_>, logical_id: Option<u64>) -> Result<(u64, u64, String), String> { if !self.journal_has_store() { if let Err(receipt) = self.journal.core.begin_write(row)? { return Ok(receipt); } } let (q, (rtx, rrx)) = (self.journal.queue()?, tokio::sync::oneshot::channel()); q.push_async(JournalCmd::Append(Box::new(JournalReq { row: OwnedAdminRow::from_ref(row), logical_id, reply: JournalReply::Async(rtx) }))).await?; rrx.await.map_err(|_| "audit journal worker stopped".to_owned())? }
@@ -741,7 +758,7 @@ mod tests {
                 .1,
             ht
         );
-        // R4-02 / R5-02 / R6-03: tampering data, message, typed fields, unknown keys, or duplicate keys must fail closed.
+        // Tampering data, message, typed fields, unknown keys, or duplicate keys must fail closed.
         for bad_text in [
             rt.text.replace(r#""a":1"#, r#""a":9"#),
             rt.text
@@ -777,7 +794,7 @@ mod tests {
                 "tampered data/message/dup-key must fail closed"
             );
         }
-        // R6-02: try_admin_typed rejects non-object JSON data, while pre-upgrade non-object data still verifies on replay.
+        // try_admin_typed rejects non-object JSON data; pre-upgrade non-object data still verifies on replay.
         let ledger = Ledger::new(Vec::new(), Vec::new());
         assert!(ledger
             .try_admin_typed(&AdminRow {
@@ -802,7 +819,7 @@ mod tests {
                 .1,
             arr_hash
         );
-        // R6-03: duplicate key in outer stored envelope must also fail closed.
+        // Duplicate key in outer stored envelope must fail closed.
         let dup_outer = String::from_utf8(vt.clone()).expect("utf8").replacen(
             r#""action":"#,
             r#""action":"forged","action":"#,
@@ -811,7 +828,7 @@ mod tests {
         assert!(
             parse_stored_row("admin", &3u64.to_be_bytes(), dup_outer.as_bytes(), &ph2).is_err()
         );
-        // R7-01: depth-128 data (129 with row envelope) is rejected on write; depth-127 succeeds and replays.
+        // Depth-128 data (129 with row envelope) is rejected on write; depth-127 succeeds and replays.
         let deep = |n: usize| format!(r#"{{"a":{}{}}}"#, "[".repeat(n), "]".repeat(n));
         assert!(ledger
             .try_admin_typed(&AdminRow {
@@ -843,7 +860,7 @@ mod tests {
                 .1,
             d_hash
         );
-        // R4-01: legacy Round-3 scheme-1 JSON-prefix row must replay cleanly, and fail closed if tampered.
+        // Legacy scheme-1 JSON-prefix row replays cleanly and fails closed if tampered.
         let legacy_pre = r#"{"chain":"admin","seq":1,"ts":1,"at_ms":1000,"action":"key.create","resource":"key:1","outcome":"applied","principal":"admin","prev_hash":"","scheme":1,"config_generation":null,"sections_changed":[],"request_id":null,"client_request_id":null,"idempotency_key":null,"operation_id":null,"trace_id":null,"kind":null,"instance":null,"severity":"info","message":"","unconditional":null,"data":{}"#;
         let legacy_hash = sha256_hex(legacy_pre.as_bytes());
         let legacy_row = Row {
@@ -1084,30 +1101,27 @@ mod tests {
     impl_one! {
     #[test]
     fn config_generation_seals_in_audit_row_and_retired_summary_detects_single_chain_loss() {
-        // M11: applied config rows include decimal string config_generation covered by scheme-4 hash.
+        // Applied config rows include decimal string config_generation covered by scheme-4 hash.
         let spec = AdminRow { action: "config.apply", resource: "/config/apply", outcome: "applied", actor: "op", config_generation: Some(42), ..AdminRow::default() }; let (row, hash) = build_row("admin".into(), 1, GENESIS, &spec, 5_000); assert!(row.text.contains(r#""config_generation":"42""#), "{}", row.text); let (got, _, _, _, _) = verify_row_body(&row.text, 1, Some(GENESIS), Some(("admin", "config.apply", "/config/apply"))) .expect("config_generation row verifies"); assert_eq!(got, hash); let tampered = row.text.replace(r#""config_generation":"42""#, r#""config_generation":"43""#);
         assert!(verify_row_body(&tampered, 1, Some(GENESIS), None).is_err(), "tampering config_generation must fail seal");
-        // M13 + M17: bounded fixed-size retired summary + end-to-end disappearance walk sets missing=true and replays surviving retired chain.
+        // Bounded retired summary + disappearance walk sets missing=true and replays surviving retired chain.
         let (store, _held) = crate::journal::fixture::store("m13-retired-loss"); let ledger = Ledger::default(); ledger.set_cursor_keys(Some(&[[9u8; 32]])); ledger.attach_journal_store(Arc::clone(&store)).expect("attach"); for ch in ["ret-a", "ret-b"] { let (r, _) = build_row(ch.into(), 1, GENESIS, &spec, 1_000); let vb = encode_stored_row(&r).expect("enc"); let sch = format!("{AUDIT_STORE_SCHEMA}.{ch}"); assert!( st::host_cas_batch_sync(&store, &[ (AUDIT_STORE_INSTANCE, &sch, &1u64.to_be_bytes(), None, &vb), (AUDIT_STORE_INSTANCE, AUDIT_CHAINS_SCHEMA, ch.as_bytes(), None, b"1"), ]).expect("seed retired"), "retired chain seed CAS must apply"
             ); } let p1 = ledger.audit("order=asc&limit=10").expect("walk 1"); let cur1 = json::parse_value(p1.as_bytes()).expect("p1").get("next_cursor").and_then(|v| v.as_str()).map(str::to_owned).expect("cur1"); assert!(parse_retired_summary("legacy-bad").is_none(), "malformed retired summary must fail closed");
-        // Remove ret-b's row from Store and resume walk with cur1.
         let sch_b = format!("{AUDIT_STORE_SCHEMA}.ret-b"); crate::journal::fixture::run(async { let sc = st::Scope::host_private(AUDIT_STORE_INSTANCE).expect("sc"); let out = store.commit(&[st::Op::Delete { scope: &sc, schema: &sch_b, key: &1u64.to_be_bytes() }]).await.expect("del"); assert_eq!(out, st::Outcome::Applied, "delete of ret-b row must apply"); }); let p2 = ledger.audit(&format!("order=asc&limit=10&cursor={cur1}")).expect("walk 2"); let d2 = json::parse_value(p2.as_bytes()).expect("d2"); assert_eq!(d2.get("missing").and_then(|v| v.as_bool()), Some(true), "losing 1 of 2 retired chains must set missing=true: {p2}");
         assert_eq!(d2.get("late").and_then(|v| v.as_bool()), Some(true), "surviving retired chain must be flagged late: {p2}"); let items2 = d2.get("items").and_then(|v| v.as_array()).expect("items2"); assert!(items2.iter().any(|r| r.get("chain").and_then(|v| v.as_str()) == Some("ret-a")), "items must replay ret-a: {p2}"); let cur2 = d2.get("next_cursor").and_then(|v| v.as_str()).expect("cur2"); let p3 = ledger.audit(&format!("order=asc&limit=10&cursor={cur2}")).expect("walk 3"); let d3 = json::parse_value(p3.as_bytes()).expect("d3");
         assert_eq!(d3.get("missing").and_then(|v| v.as_bool()), Some(false), "continuation after retired replay must settle: {p3}"); assert_eq!(d3.get("items").and_then(|v| v.as_array()).map(|a| a.len()), Some(0), "no duplicate replay after completion: {p3}"); }
     #[test]
     fn retained_prefix_removal_rescan_anchors_first_surviving_row_and_expires_old_cursor() { let (store, _held) = crate::journal::fixture::store("m28-prefix-prune"); let ledger = Ledger::default(); ledger.set_chain_name("pruned"); ledger.set_cursor_keys(Some(&[[11u8; 32]])); let spec = AdminRow { action: "key.create", resource: "key:k", outcome: "applied", actor: "admin", ..AdminRow::default() }; let (r1, h1) = build_row("pruned".into(), 1, GENESIS, &spec, 1_000); let (r2, h2) = build_row("pruned".into(), 2, &h1, &spec, 2_000); let (r3, _) = build_row("pruned".into(), 3, &h2, &spec, 3_000); let sch = format!("{AUDIT_STORE_SCHEMA}.pruned");
         for r in [&r1, &r2, &r3] { let vb = encode_stored_row(r).expect("enc"); assert!(st::host_cas_batch_sync(&store, &[(AUDIT_STORE_INSTANCE, &sch, &r.seq.to_be_bytes(), None, &vb)]).expect("seed")); } ledger.attach_journal_store(Arc::clone(&store)).expect("attach full");
-        // Issue a real ordinary ascending cursor after seq 1 (M32).
         let p1 = ledger.audit_checked("chain=pruned&order=asc&limit=1").expect("page 1"); let cur_at_1 = json::parse_value(p1.as_bytes()).expect("p1 json").get("next_cursor").and_then(|v| v.as_str()).map(str::to_owned).expect("cur_at_1");
-        // Prune seq 1 and seq 2 so retained front advances to seq 3 (> 1 + 1).
         crate::journal::fixture::run(async { let sc = st::Scope::host_private(AUDIT_STORE_INSTANCE).expect("sc"); let out = store.commit(&[ st::Op::Delete { scope: &sc, schema: &sch, key: &1u64.to_be_bytes() }, st::Op::Delete { scope: &sc, schema: &sch, key: &2u64.to_be_bytes() }, ]).await.expect("prune"); assert_eq!(out, st::Outcome::Applied); }); let ledger2 = Ledger::default(); ledger2.set_chain_name("pruned"); ledger2.set_cursor_keys(Some(&[[11u8; 32]])); ledger2.attach_journal_store(Arc::clone(&store)).expect("rescan with pruned prefix must anchor on seq 3");
-        // Ordinary cursor at seq 1 must return cursor_expired with a real k2.audit restart cursor (M29 + M32).
+        // Ordinary cursor at seq 1 must return cursor_expired with a k2.audit restart cursor.
         let (code, restart_cur) = ledger2.audit_checked(&format!("chain=pruned&order=asc&limit=10&cursor={cur_at_1}")).expect_err("must expire"); assert_eq!(code, "cursor_expired"); assert!(restart_cur.starts_with("k2.audit."), "expected k2 cursor, got {restart_cur}"); let resumed = ledger2.audit_checked(&format!("chain=pruned&order=asc&limit=10&cursor={restart_cur}")).expect("resume from oldest_available"); let rdoc = json::parse_value(resumed.as_bytes()).expect("rjson"); let ritems = rdoc.get("items").and_then(|v| v.as_array()).expect("ritems"); assert_eq!(ritems.len(), 1, "{resumed}");
         assert_eq!(ritems[0].get("seq").and_then(|v| v.as_u64()), Some(3)); }
     #[test]
     fn retired_loss_detects_deletion_even_when_bloom_filter_is_saturated() { let (store, _held) = crate::journal::fixture::store("m13-saturated-bloom"); let ledger = Ledger::default(); ledger.set_cursor_keys(Some(&[[13u8; 32]])); ledger.attach_journal_store(Arc::clone(&store)).expect("attach"); let spec = AdminRow { action: "key.create", resource: "key:r", outcome: "applied", actor: "op", ..AdminRow::default() }; for i in 0..300u32 { let ch = format!("ret-{i:03}"); let (r, _) = build_row(ch.clone(), 1, GENESIS, &spec, 1_000); let vb = encode_stored_row(&r).expect("enc"); let sch = format!("{AUDIT_STORE_SCHEMA}.{ch}");
             assert!(st::host_cas_batch_sync(&store, &[ (AUDIT_STORE_INSTANCE, &sch, &1u64.to_be_bytes(), None, &vb), (AUDIT_STORE_INSTANCE, AUDIT_CHAINS_SCHEMA, ch.as_bytes(), None, b"1"), ]).expect("seed")); } let p1 = ledger.audit_checked("order=asc&limit=500").expect("walk 1"); let cur1 = json::parse_value(p1.as_bytes()).expect("p1").get("next_cursor").and_then(|v| v.as_str()).map(str::to_owned).expect("cur1");
-        // M46: Delete 1 of 300 retired chains AND add 2 new retired chains behind the cursor simultaneously (300 -> 301 chains).
+        // Delete 1 of 300 retired chains and add 2 behind the cursor simultaneously (300 -> 301).
         let sch0 = format!("{AUDIT_STORE_SCHEMA}.ret-000"); crate::journal::fixture::run(async { let sc = st::Scope::host_private(AUDIT_STORE_INSTANCE).expect("sc"); assert_eq!(store.commit(&[st::Op::Delete { scope: &sc, schema: &sch0, key: &1u64.to_be_bytes() }]).await.expect("del"), st::Outcome::Applied); }); for extra in ["ret-add-a", "ret-add-b"] { let (r, _) = build_row(extra.to_owned(), 1, GENESIS, &spec, 900); let vb = encode_stored_row(&r).expect("enc"); let sch = format!("{AUDIT_STORE_SCHEMA}.{extra}"); assert!(st::host_cas_batch_sync(&store, &[ (AUDIT_STORE_INSTANCE, &sch, &1u64.to_be_bytes(), None, &vb),
                 (AUDIT_STORE_INSTANCE, AUDIT_CHAINS_SCHEMA, extra.as_bytes(), None, b"1"), ]).expect("seed extra")); } let p2 = ledger.audit_checked(&format!("order=asc&limit=10&cursor={cur1}")).expect("walk 2"); let d2 = json::parse_value(p2.as_bytes()).expect("d2"); assert_eq!(d2.get("missing").and_then(|v| v.as_bool()), Some(true), "mixed delete+add behind cursor must set missing=true: {p2}"); }
     #[test]
@@ -1123,5 +1137,126 @@ mod tests {
     fn concurrent_audit_wait_does_not_deadlock_active_plane_drain_on_local_set() { let ledger = Arc::new(Ledger::default()); let finished = Arc::new(AtomicBool::new(false)); let deadlocked = Arc::new(AtomicBool::new(false)); let l_watch = Arc::clone(&ledger); let done_watch = Arc::clone(&finished); let dl_watch = Arc::clone(&deadlocked); let watchdog = std::thread::spawn(move || { for _ in 0..200 { if done_watch.load(Ordering::Acquire) { return; } std::thread::sleep(std::time::Duration::from_millis(10)); } if !done_watch.load(Ordering::Acquire) { dl_watch.store(true, Ordering::Release); { let mut q = lock(&l_watch.plane_audit.0); q.active_drains = 0; q.in_flight_rows = 0; } l_watch.plane_audit.2.store(0, Ordering::Release); l_watch.plane_audit.1.notify_all(); } }); let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().expect("rt"); let local = tokio::task::LocalSet::new(); local.block_on(&rt, async { let l_drain = Arc::clone(&ledger); let l_read = Arc::clone(&ledger); let (started_tx, started_rx) = tokio::sync::oneshot::channel(); let (release_tx, release_rx) = tokio::sync::oneshot::channel(); let drain_task = tokio::task::spawn_local(async move { let _guard = super::super::PlaneDrainGuard { queue: &l_drain.plane_audit, rows: vec![("applied", "plane.test".into(), "res:1".into(), "sys".into(), "req-1".into(), "llm".into(), 1)], done: 1 }; { let mut q = lock(&l_drain.plane_audit.0); q.active_drains += 1; q.in_flight_rows += 1; } l_drain.plane_audit.2.fetch_add(1, Ordering::AcqRel); let _ = started_tx.send(()); let _ = release_rx.await; }); started_rx.await.expect("drain active"); let read_task = tokio::task::spawn_local(async move { l_read.audit_wait("chain=admin&order=asc&limit=10", 0).await }); tokio::time::sleep(std::time::Duration::from_millis(30)).await; let _ = release_tx.send(()); drain_task.await.expect("drain join"); assert!(read_task.await.expect("read join").is_ok()); finished.store(true, Ordering::Release); }); let _ = watchdog.join(); assert!(!deadlocked.load(Ordering::Acquire), "audit_wait must not deadlock LocalSet while active_drains > 0"); }
     #[test]
     fn concurrent_audit_checked_async_does_not_deadlock_active_plane_drain_on_local_set() { let ledger = Arc::new(Ledger::default()); let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().expect("rt"); let local = tokio::task::LocalSet::new(); local.block_on(&rt, async { let l_drain = Arc::clone(&ledger); let l_read = Arc::clone(&ledger); let (started_tx, started_rx) = tokio::sync::oneshot::channel(); let (release_tx, release_rx) = tokio::sync::oneshot::channel(); let drain_task = tokio::task::spawn_local(async move { let _guard = super::super::PlaneDrainGuard { queue: &l_drain.plane_audit, rows: vec![("applied", "plane.test".into(), "res:1".into(), "sys".into(), "req-1".into(), "llm".into(), 1)], done: 1 }; { let mut q = lock(&l_drain.plane_audit.0); q.active_drains += 1; q.in_flight_rows += 1; } l_drain.plane_audit.2.fetch_add(1, Ordering::AcqRel); let _ = started_tx.send(()); let _ = release_rx.await; }); started_rx.await.expect("drain active"); let read_task = tokio::task::spawn_local(async move { tokio::time::timeout(std::time::Duration::from_secs(2), l_read.audit_checked_async("limit=10")).await.expect("audit_checked_async must not deadlock LocalSet") }); tokio::time::sleep(std::time::Duration::from_millis(30)).await; let _ = release_tx.send(()); drain_task.await.expect("drain join"); assert!(read_task.await.expect("read join").is_ok()); }); }
+    }
+
+    #[test]
+    fn cancelled_stable_retry_append_does_not_duplicate_durable_row() {
+        let (store, held) = crate::journal::fixture::store("cancelled-stable-retry");
+        let ledger = Arc::new(Ledger::new(Vec::new(), Vec::new()));
+        ledger.attach_journal_store(store).expect("attach");
+        let (arrived, go) = lock(&held).hold();
+        let op_id = ledger.next_audit_op_id();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("rt");
+        let l2 = Arc::clone(&ledger);
+        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
+        let t = std::thread::spawn(move || {
+            rt.block_on(async move {
+                let row = AdminRow {
+                    action: "tools/call",
+                    resource: "echo",
+                    outcome: "applied",
+                    actor: "plane",
+                    ..AdminRow::default()
+                };
+                tokio::select! {
+                    _ = l2.append(&row, Some(op_id)) => {}
+                    _ = cancel_rx => {}
+                }
+            });
+        });
+        arrived.recv().expect("commit reached store");
+        cancel_tx.send(()).expect("cancel caller");
+        t.join().expect("caller exited");
+        go.send(()).expect("release store commit");
+        let row = AdminRow {
+            action: "tools/call",
+            resource: "echo",
+            outcome: "applied",
+            actor: "plane",
+            ..AdminRow::default()
+        };
+        crate::journal::fixture::run(ledger.append(&row, Some(op_id))).expect("retry succeeds");
+        assert_eq!(
+            ledger.audit_from("", 0, 10).expect("audit_from").len(),
+            1,
+            "cancelled stable-retry append must not duplicate durable audit row"
+        );
+    }
+
+    #[test]
+    fn commit_staged_in_no_store_mode_reseals_on_concurrent_append() {
+        let ledger = Ledger::default();
+        let staged = ledger
+            .prepare_audit_with("key.create", "key:staged", "op", None)
+            .expect("stage");
+        ledger.admin("key.update", "key:concurrent", "applied", "op");
+        staged.commit();
+        let page = ledger.audit("order=asc").expect("audit");
+        assert!(page.contains("key:concurrent"), "{page}");
+        assert!(
+            page.contains("key:staged"),
+            "staged row must not be dropped in no-store mode on concurrent append: {page}"
+        );
+        let verified = ledger.verify();
+        assert!(
+            verified.contains(r#""ok":true"#),
+            "resealed chain must verify cleanly: {verified}"
+        );
+    }
+
+    #[test]
+    fn panicked_journal_worker_closes_and_drains_queue_so_callers_never_hang() {
+        let ledger = Ledger::default();
+        let q = ledger.journal.queue().expect("queue");
+        let done = Arc::clone(&lock(&ledger.journal.worker).as_ref().expect("worker").done);
+        ledger.journal.rows().1 = u64::MAX;
+        let row = AdminRow {
+            action: "key.create",
+            resource: "key:panic",
+            outcome: "applied",
+            actor: "op",
+            ..AdminRow::default()
+        };
+        let (tx1, rx1) = std::sync::mpsc::sync_channel(1);
+        q.push_sync(JournalCmd::Append(Box::new(JournalReq {
+            row: OwnedAdminRow::from_ref(&row),
+            logical_id: None,
+            reply: JournalReply::Sync(tx1),
+        })))
+        .expect("push 1");
+        let _ = rx1.recv_timeout(std::time::Duration::from_secs(2));
+        {
+            let mut g = lock(&done.0);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while !*g {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                assert!(!left.is_zero(), "worker should have exited after panic");
+                g = done
+                    .1
+                    .wait_timeout(g, left)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .0;
+            }
+        }
+        let (tx2, rx2) = std::sync::mpsc::sync_channel(1);
+        let pushed = q.push_sync(JournalCmd::Append(Box::new(JournalReq {
+            row: OwnedAdminRow::from_ref(&row),
+            logical_id: None,
+            reply: JournalReply::Sync(tx2),
+        })));
+        assert!(
+            pushed.is_err(),
+            "queue must be closed after worker panic so callers fail immediately instead of hanging"
+        );
+        assert!(
+            matches!(
+                rx2.recv_timeout(std::time::Duration::from_millis(200)),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+            ),
+            "rejected caller channel must not stay open"
+        );
     }
 }

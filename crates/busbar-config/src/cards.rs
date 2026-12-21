@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The resolved rate cards' identity (rc1's `RateCardFields` comparison, by which a configuration change opens a new
-//! rate history entry): each plane's rate card (lane, unit, exact nano-unit rate) and fees (per request, per session),
-//! written canonically, so two configurations whose rate cards rc1 calls equal give equal bytes, whatever their text's
-//! formatting or key order. The engine's rate history compares and digests them.
+//! Canonical serialization of resolved plane rate cards and fees for rate-history comparison and digesting.
 
 use std::{collections::BTreeMap, fmt::Write as _};
 
@@ -69,7 +66,6 @@ impl Settled {
     }
 }
 
-/// `text` as a JSON string.
 fn quoted(text: &str) -> String {
     let mut out = String::new();
     crate::load::json(&Value::Text(text.to_owned()), &mut out);

@@ -1,16 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE GENERIC ADAPTER: the typed lifecycle (`typed::Plugin`, `Ctx`, `Need`, `Settled`) on the rc.2 wire. It is the
-//! only code that knows the generic ABI's shapes for a typed plugin: `ChainBytes`, `Host`, the CONFIG and CORE_CFG
-//! records and the NEED futures. `typed_plugin!` emits the legacy `Open` impl over these functions and then the
-//! kind's own adapter and `plugin!` (header, table, entries, catch_unwind). Swapping the generic ABI means
-//! rewriting this file; no plugin source changes.
+//! Typed lifecycle adapter (`typed::Plugin`, `Ctx`, `Need`, `Settled`) over the generic wire ABI.
 //!
-//! A kind adapter supplies two functions to the `@open` arm: its open (normally [`open`]: the sync `open` over the
-//! borrowed settings, then the async `opened`) and its describe, which owns the WHOLE describe order (schema,
-//! plugin items, kind items in the kind's legacy order; [`describe_head`] is the common prefix). An optional third, its
-//! settled writer (default [`settled`]), lets a kind write records after the plugin's CONFIG (an identity provider's endpoint).
+//! Kind adapters supply `open`, `describe` (via [`describe_head`] plus kind items), and optionally `settled`.
 
 use super::conn::{Close, Conn, Open, OpenParts, Opened, Read, ReadInto, StartTls, Tls, Write};
 use super::{

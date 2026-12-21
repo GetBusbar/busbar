@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! MIN-3 second-identity fixtures for the registry arms (C-ALIAS, C-BLIND, C-ERRORS, C-STASH-REOPEN,
-//! C-CANCEL-OPEN, C-ERROR-RECORDS), written with `plugin!` like a shipped plugin
-//! (SDK-SAFE-TEST-HOST §3.4 G). No `unsafe`: the glue is `plugin!`'s output only.
+//! Multi-identity secret plugin fixtures built with `plugin!` for registry test cases.
 //!
 //! Every image is the one secret [`Probe`] behind its own stamp (identity, `former_names`, describe): what an arm
 //! needs from an image beyond its names is chosen by the instance's config, so the image count stays at what the
@@ -37,7 +35,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::ThreadId;
 
-use busbar_contract::json::{self as facade, JsonValueTrait};
+use busbar_contract::json as facade;
 use busbar_plugin_loader::admit::admit_header;
 use busbar_plugin_loader::host_fns::HOST;
 use busbar_plugin_loader::instance::{Ceilings, InstanceSpec, Registry};
@@ -87,10 +85,6 @@ pub const BIG: usize = 64 << 10;
 
 const SCHEMA: &str = r#"{"type":"object"}"#;
 const REF_SCHEMA: &str = r#"{"type":"object","properties":{"name":{"type":"string"}}}"#;
-
-// ---------------------------------------------------------------------------------------------------------
-// What the probe saw and did, by tag
-// ---------------------------------------------------------------------------------------------------------
 
 #[derive(Default)]
 struct Book {
@@ -206,11 +200,6 @@ pub fn on_close(tag: &str, hook: CloseHook) {
 /// C-STASH-REOPEN: the one stashed `ChainBytes` (the first `stash` open's config).
 static STASH: Mutex<Option<ChainBytes>> = Mutex::new(None);
 
-// ---------------------------------------------------------------------------------------------------------
-// The probe
-// ---------------------------------------------------------------------------------------------------------
-
-/// What the config asks of the probe.
 struct Cfg {
     tag: String,
     password: Option<u32>,
@@ -669,12 +658,7 @@ pub mod alias_named_word {
     busbar_plugin_sdk::plugin!(Secret, Image, name: "alias-old");
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// Doubles for the arms that build their own registry
-// ---------------------------------------------------------------------------------------------------------
-
-/// A `Needs` whose SECRET of handle [`ParkNeeds::PARK`] never answers (the chain parks on it) and whose every
-/// other Need answers DENIED at once.
+/// Test `Needs` whose `SECRET` lookup on [`ParkNeeds::PARK`] stays pending; all other needs deny.
 #[derive(Default)]
 pub struct ParkNeeds {
     parked: AtomicU32,

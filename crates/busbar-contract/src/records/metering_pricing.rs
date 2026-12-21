@@ -30,7 +30,7 @@ pub enum MeteringPricingV1 {
 /// `{"version":1,"role":"fee","lane":<text|null>,"charged":n,"refunded":n,"unknown":n}`.
 ///
 /// Written as an internally tagged enum, but decoded through [`FlatWire`]: serde decodes an internally
-/// tagged enum by buffering the object, and a buffered number under the workspace's sonic-rs
+/// tagged enum by buffering the object, and a buffered number under the workspace's `serde_json`
 /// `arbitrary_precision` is its exact-number map, never a `u8`/`u64` ("invalid type: map, expected
 /// u8"). The flat form reads every number directly and keeps the tagged form's refusals: an unknown
 /// role or field, a usage/request row carrying fee fields, a fee row missing any of them.

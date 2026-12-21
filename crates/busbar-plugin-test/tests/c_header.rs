@@ -3,9 +3,6 @@
 
 //! C-HEADER (ABI-MIN3-INTERFACE §14): The C header: static asserts, the C fixture's admit arm, the arena arm and
 //! the full-table nested arm (rounds 11, 20, 22). The secret-c arm runs in its repo.
-//!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
 
 // W1-A13: the generator, the compiler step, the C fixture, its C host and the cc job script live with the header
 // (busbar-plugin-sdk/tests/c_header/); the cc job runs these arms on every CI target with its own CC.

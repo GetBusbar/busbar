@@ -187,8 +187,11 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 name = "busbar"
 version = "1.6.0"
 dependencies = [
- "busbar-core",
+ "busbar-admin",
+ "busbar-artifact-verifier",
+ "busbar-config",
  "busbar-crypto",
+ "busbar-engine",
  "busbar-host",
  "tikv-jemallocator",
 ]
@@ -207,7 +210,6 @@ dependencies = [
  "busbar-config",
  "busbar-crypto",
  "busbar-engine",
- "busbar-errors",
  "busbar-host",
  "busbar-plugin-sdk",
  "flate2",
@@ -219,19 +221,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "busbar-artifact-metadata"
-version = "1.6.0"
-dependencies = [
- "busbar-plugin-sdk",
- "serde",
- "time",
-]
-
-[[package]]
 name = "busbar-artifact-verifier"
 version = "1.6.0"
 dependencies = [
- "busbar-artifact-metadata",
  "busbar-crypto",
  "busbar-plugin-sdk",
  "flate2",
@@ -266,7 +258,6 @@ dependencies = [
 name = "busbar-config"
 version = "1.6.0"
 dependencies = [
- "busbar-errors",
  "busbar-host",
  "busbar-plugin-sdk",
 ]
@@ -276,7 +267,7 @@ name = "busbar-contract"
 version = "1.6.0"
 dependencies = [
  "base64",
- "busbar-artifact-metadata",
+ "busbar-artifact-verifier",
  "busbar-contract",
  "busbar-crypto",
  "busbar-ffi",
@@ -300,7 +291,6 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "smallvec",
- "sonic-rs",
  "stats_alloc",
  "subtle",
  "syn 2.0.119",
@@ -308,19 +298,6 @@ dependencies = [
  "time",
  "tracing",
  "zeroize",
-]
-
-[[package]]
-name = "busbar-core"
-version = "1.6.0"
-dependencies = [
- "busbar-admin",
- "busbar-artifact-metadata",
- "busbar-config",
- "busbar-crypto",
- "busbar-engine",
- "busbar-errors",
- "busbar-host",
 ]
 
 [[package]]
@@ -360,17 +337,12 @@ dependencies = [
  "arc-swap",
  "busbar-config",
  "busbar-crypto",
- "busbar-errors",
  "busbar-host",
  "busbar-plugin-sdk",
  "dimpl",
  "sketches-ddsketch",
  "tokio",
 ]
-
-[[package]]
-name = "busbar-errors"
-version = "1.6.0"
 
 [[package]]
 name = "busbar-ffi"
@@ -391,7 +363,6 @@ dependencies = [
  "arc-swap",
  "busbar-artifact-verifier",
  "busbar-crypto",
- "busbar-errors",
  "busbar-plugin-sdk",
  "rustix",
  "rustls",
@@ -418,7 +389,6 @@ version = "1.6.0"
 dependencies = [
  "busbar-config",
  "busbar-crypto",
- "busbar-errors",
  "busbar-plugin-sdk",
 ]
 
@@ -460,7 +430,6 @@ version = "1.6.0"
 dependencies = [
  "arc-swap",
  "base64",
- "busbar-artifact-metadata",
  "busbar-artifact-verifier",
  "busbar-contract",
  "busbar-ffi",
@@ -514,8 +483,8 @@ dependencies = [
  "regex",
  "serde",
  "serde-saphyr",
+ "serde_json",
  "serde_path_to_error",
- "sonic-rs",
  "sseer",
  "zerocopy",
  "zeroize",
@@ -857,18 +826,6 @@ dependencies = [
  "bit-set",
  "regex-automata",
  "regex-syntax",
-]
-
-[[package]]
-name = "faststr"
-version = "0.2.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ca7d44d22004409a61c393afb3369c8f7bb74abcae49fe249ee01dcc3002113"
-dependencies = [
- "bytes",
- "rkyv",
- "serde",
- "simdutf8",
 ]
 
 [[package]]
@@ -1301,7 +1258,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8dc09d2154098bbf4ef54eab6b117a3c24cbbffe94046b16ee6d6d4510584d3a"
 dependencies = [
  "cfg-if",
- "futures-util",
  "wasm-bindgen",
 ]
 
@@ -1486,26 +1442,6 @@ name = "multiversion_no_op"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
-
-[[package]]
-name = "munge"
-version = "0.4.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e17401f259eba956ca16491461b6e8f72913a0a114e39736ce404410f915a0c"
-dependencies = [
- "munge_macro",
-]
-
-[[package]]
-name = "munge_macro"
-version = "0.4.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4568f25ccbd45ab5d5603dc34318c1ec56b117531781260002151b8530a9f931"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
 
 [[package]]
 name = "nohash-hasher"
@@ -1713,26 +1649,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ptr_meta"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b9a0cf95a1196af61d4f1cbdab967179516d9a4a4312af1f31948f8f6224a79"
-dependencies = [
- "ptr_meta_derive",
-]
-
-[[package]]
-name = "ptr_meta_derive"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7347867d0a7e1208d93b46767be83e2b8f978c3dad35f775ac8d8847551d6fe1"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1752,15 +1668,6 @@ name = "r-efi"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
-
-[[package]]
-name = "rancor"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a063ea72381527c2a0561da9c80000ef822bdd7c3241b1cc1b12100e3df081ee"
-dependencies = [
- "ptr_meta",
-]
 
 [[package]]
 name = "rapidhash"
@@ -1847,12 +1754,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a"
 
 [[package]]
-name = "rend"
-version = "0.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cadadef317c2f20755a64d7fdc48f9e7178ee6b0e1f7fce33fa60f1d68a276e6"
-
-[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1864,35 +1765,6 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "rkyv"
-version = "0.8.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9776093b7ca170454ab1406954f7b7d97a57c51dc6c0642957fb2ef25c2d399"
-dependencies = [
- "bytes",
- "hashbrown",
- "indexmap",
- "munge",
- "ptr_meta",
- "rancor",
- "rend",
- "rkyv_derive",
- "tinyvec",
- "uuid",
-]
-
-[[package]]
-name = "rkyv_derive"
-version = "0.8.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c25ef604ac7dd839d44d64648952ea23c97866f124ff671b0ed2cf3ad9bb06e"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
 ]
 
 [[package]]
@@ -2112,42 +1984,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sonic-number"
-version = "0.1.3"
-source = "git+https://github.com/MattJackson/sonic-rs?rev=1241c129cef83686109f820825206f56ff470f67#1241c129cef83686109f820825206f56ff470f67"
-dependencies = [
- "cfg-if",
-]
-
-[[package]]
-name = "sonic-rs"
-version = "0.5.11"
-source = "git+https://github.com/MattJackson/sonic-rs?rev=1241c129cef83686109f820825206f56ff470f67#1241c129cef83686109f820825206f56ff470f67"
-dependencies = [
- "ahash",
- "bumpalo",
- "bytes",
- "cfg-if",
- "faststr",
- "itoa",
- "ref-cast",
- "serde",
- "simdutf8",
- "sonic-number",
- "sonic-simd",
- "thiserror",
- "zmij",
-]
-
-[[package]]
-name = "sonic-simd"
-version = "0.1.4"
-source = "git+https://github.com/MattJackson/sonic-rs?rev=1241c129cef83686109f820825206f56ff470f67#1241c129cef83686109f820825206f56ff470f67"
-dependencies = [
- "cfg-if",
-]
-
-[[package]]
 name = "spki"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2239,26 +2075,6 @@ checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
 dependencies = [
  "filetime",
  "libc",
-]
-
-[[package]]
-name = "thiserror"
-version = "2.0.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
-dependencies = [
- "thiserror-impl",
-]
-
-[[package]]
-name = "thiserror-impl"
-version = "2.0.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
 ]
 
 [[package]]
@@ -2541,16 +2357,6 @@ name = "utf8_iter"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6c140620e7ffbb22c2dee59cafe6084a59b5ffc27a8859a5f0d494b5d52b6be"
-
-[[package]]
-name = "uuid"
-version = "1.23.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "144d6b123cef80b301b8f72a9e2ca4370ddec21950d0a103dd22c437006d2db7"
-dependencies = [
- "js-sys",
- "wasm-bindgen",
-]
 
 [[package]]
 name = "uuid-simd"

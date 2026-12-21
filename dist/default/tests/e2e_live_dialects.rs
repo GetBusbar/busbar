@@ -29,7 +29,7 @@ use crate::e2e_support;
 use std::time::Duration;
 
 use base64::Engine as _;
-use busbar_contract::json::{self, json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{self, json, Value};
 use e2e_support::{
     bearer, gemini_live, gemini_section, realtime, realtime_section, ws_open, Deployment, Node,
     WsSession, REALTIME_PROTOCOL, WAIT, WEBHOOK_SIGNATURE_IMAGE, WS_TRANSPORT_IMAGE,

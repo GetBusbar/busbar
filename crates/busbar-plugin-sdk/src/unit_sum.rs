@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The generic describe item `D_LEDGER_SUM` (SDK rc.2; the plane's `D_UNIT_SUM` 0x01C8 before it, retired): a
-//! name an image of any kind gives to the count of some of its own ledger things (`D_LEDGER`) together. A sum is a unit in the same list as the classes: it is derived from its
-//! members, and the rate card, a limit and a budget name it exactly as they name a class. It
-//! carries no permission and no flag.
-//!
-//! Body: texts, each one length byte and its bytes: first the sum's name
-//! (`[a-z][a-z0-9_]{0,31}`), then 1..=64 class names, each a usage class the plane declares, none
-//! twice. The engine's loader and the conformance suite call [`read`]; a plugin writes with
-//! [`body`].
+//! Codec for the generic describe item `D_LEDGER_SUM`: named aggregates over declared `D_LEDGER` classes.
+//! Body format: length-prefixed UTF-8 strings: sum name (`[a-z][a-z0-9_]{0,31}`), then 1..=64 distinct class names.
 
 /// The most sums one image may declare.
 pub const MAX_SUMS: usize = 16;

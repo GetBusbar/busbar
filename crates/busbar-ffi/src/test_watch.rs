@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE WATCH ROW (SDK-SAFE-TEST-HOST §3.4): the one `GlobalAlloc` in test code. While a test holds
-//! it armed, every allocation is counted, and every block freed is counted and scanned, inside
-//! `dealloc`, for a canary and for non-zero bytes. One block the test names ([`Watch::block`]) is
-//! read as it is freed, on any thread. The scan writes only atomics: it never allocates, never
-//! panics and calls no user code, and a thread-local guard keeps it from re-entering itself.
+//! Test-only watching global allocator (`feature = "test-support"`).
+//! Counts allocations/frees and scans freed blocks via OS memory copy for canaries and non-zero bytes.
 //!
 //! ```ignore
 //! #[global_allocator]
@@ -17,49 +14,32 @@
 //! let wiped = A.armed(b"", || { A.block(key.as_ptr(), key.len()); drop(key) });
 //! assert_eq!(wiped.block, Some(Block { nonzero: false, canary: false }));
 //! ```
-//!
-//! Test code only (feature `test-support`, which no release build enables). A freed block's bytes are copied out by
-//! the operating system (`test_alloc::os_copy`), never read as Rust values: bytes the program never wrote may be
-//! uninitialised, and reading those is undefined behaviour (the reason the earlier direct read went). Off Linux and
-//! macOS a freed block reads as holding neither a non-zero byte nor the canary.
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 
-/// What one armed scope allocated and freed.
+/// Allocation and free summary captured during one armed scope.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Freed {
-    /// Blocks freed.
     pub count: usize,
-    /// Their bytes.
     pub bytes: usize,
-    /// Blocks that still held the canary when freed.
     pub blocks_containing_canary: usize,
-    /// Blocks that held any non-zero byte when freed.
     pub nonzero_blocks: usize,
-    /// Blocks allocated (`alloc`, `alloc_zeroed`, and the new block of each `realloc`, whose old
-    /// block is counted freed).
     pub allocs: usize,
-    /// Their bytes (live bytes at the end = `alloc_bytes - bytes`, for blocks of this scope).
     pub alloc_bytes: usize,
-    /// The largest one asked for.
     pub largest_alloc: usize,
-    /// What the block named by [`Watch::block`] held when it was freed; `None` if it was not
-    /// freed in the scope (or none was named).
     pub block: Option<Block>,
 }
 
-/// What a watched block held as it was freed.
+/// Scan result for the block registered via [`Watch::block`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Block {
-    /// A byte of its watched prefix was non-zero.
     pub nonzero: bool,
-    /// Its watched prefix held the canary.
     pub canary: bool,
 }
 
-/// The system allocator, watched while armed.
+/// Global allocator wrapper that counts and scans allocations while armed.
 #[derive(Debug)]
 pub struct Watch {
     armed: AtomicBool,
@@ -74,16 +54,15 @@ pub struct Watch {
     largest: AtomicUsize,
     block_at: AtomicPtr<u8>,
     block_len: AtomicUsize,
-    /// 0 = not freed; else 1 | 2 (non-zero) | 4 (canary).
+    // 0 = not freed; otherwise 1 | 2 (non-zero) | 4 (canary).
     block_seen: AtomicUsize,
 }
 
-/// One armed scope at a time per process (scopes on two threads would share the counters).
+// Serializes armed scopes so concurrent tests do not share counters.
 static SCOPE: Mutex<()> = Mutex::new(());
 
 std::thread_local! {
     static SCANNING: Cell<bool> = const { Cell::new(false) };
-    /// This thread runs an `armed_here` scope.
     static HERE: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -94,7 +73,6 @@ impl Default for Watch {
 }
 
 impl Watch {
-    /// Unarmed: a plain system allocator until [`Watch::armed`].
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -114,21 +92,17 @@ impl Watch {
         }
     }
 
-    /// Runs `f` armed with `canary` (empty: counts and non-zero only), counting every thread,
-    /// and answers what was allocated and freed meanwhile. A panic in `f` disarms and propagates;
-    /// it never aborts.
+    /// Runs `f` while counting and scanning allocations across all threads.
     pub fn armed(&self, canary: &'static [u8], f: impl FnOnce()) -> Freed {
         self.scope(canary, false, f)
     }
 
-    /// [`Watch::armed`], counting only what the calling thread allocates and frees (a watched
-    /// [`Watch::block`] is still read on any thread).
+    /// Runs `f` while counting only the calling thread (`Watch::block` still watches all threads).
     pub fn armed_here(&self, canary: &'static [u8], f: impl FnOnce()) -> Freed {
         self.scope(canary, true, f)
     }
 
-    /// Inside an armed scope: read the first `len` bytes of the block at `at` when it is freed,
-    /// on whichever thread frees it. Nothing is read unless a block at exactly `at` is freed.
+    /// Watches the first `len` bytes of the allocation at `at` when it is freed on any thread.
     pub fn block(&self, at: *const u8, len: usize) {
         self.block_seen.store(0, Ordering::SeqCst);
         self.block_len.store(len, Ordering::SeqCst);
@@ -190,7 +164,6 @@ impl Watch {
         }
     }
 
-    /// Whether this thread's allocations and frees count now.
     fn counting(&self) -> bool {
         self.armed.load(Ordering::SeqCst)
             && (!self.here_only.load(Ordering::SeqCst) || HERE.try_with(Cell::get).unwrap_or(false))
@@ -204,7 +177,6 @@ impl Watch {
         }
     }
 
-    /// The canary of the armed scope; empty for none.
     fn canary(&self) -> &'static [u8] {
         *self
             .canary
@@ -212,7 +184,6 @@ impl Watch {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Counts and scans one block about to be freed. Atomics only; never panics or allocates.
     fn scan(&self, address: usize, size: usize) {
         self.count.fetch_add(1, Ordering::SeqCst);
         self.bytes.fetch_add(size, Ordering::SeqCst);
@@ -225,7 +196,6 @@ impl Watch {
         }
     }
 
-    /// Reads the watched block's prefix as it is freed, once.
     fn read_block(&self, address: usize, len: usize) {
         let mut seen = 1;
         let (nonzero, canary) = sweep(address, len, self.canary());
@@ -239,12 +209,9 @@ impl Watch {
     }
 }
 
-/// The longest canary found across a copy boundary (a canary is a short test marker).
 const CARRY: usize = 255;
 
-/// Whether the `len` bytes at `address` hold a non-zero byte, and whether they hold `canary`, read through the
-/// operating system's copy (`test_alloc::os_copy`: never a Rust read of a block whose bytes may be uninitialised).
-/// Stack buffers only; a copy that fails (no OS copy on this platform) reads as neither.
+// Scans `len` bytes at `address` via OS copy (stack buffers only) to avoid UB on uninitialized memory.
 fn sweep(address: usize, len: usize, canary: &[u8]) -> (bool, bool) {
     let mut buffer = [0u8; CARRY + 4096];
     let mut carried = 0;

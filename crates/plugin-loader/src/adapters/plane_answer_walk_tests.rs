@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! PERF-ANSWER-ONE-WALK pins: every refusal the host's judgement of a plane answer makes (the envelope check, the
-//! plane decode, the cross-record rules) is the same value from the same answer, an envelope refusal is still
-//! told apart from a decode refusal (the first is charged to the instance), and a refused answer hands nothing to
-//! the sink (whole or nothing), however the judgement walks the records.
+//! Tests for single-walk plane answer envelope validation, all-or-nothing delivery, and stack-hold bounds.
 
 use super::*;
 use busbar_plugin_sdk::fail::fact::FACT_RETRY_AFTER_S;
 use busbar_plugin_sdk::fail::{failed, refused, FAIL_TEXT_WIRE_MAX};
 use busbar_plugin_sdk::records::{FailRec, TokenRec};
 
-/// The answer judged as `call`'s, with no usage classes declared: the result and the items the sink saw.
 fn run(status: Status, bytes: &[u8], opener: bool, call: Call) -> (Result<(), Judged>, usize) {
     let describe = PlaneDescribe::default();
     let declaration = Declaration::new(0, &describe.usage_classes).unwrap();
@@ -20,12 +16,10 @@ fn run(status: Status, bytes: &[u8], opener: bool, call: Call) -> (Result<(), Ju
     (got, seen)
 }
 
-/// An OK `request` answer: the refusal (or Ok) and the sink count.
 fn ok(bytes: &[u8]) -> (Result<(), Judged>, usize) {
     run(Status::OK, bytes, false, Call::Request)
 }
 
-/// RESPOND 200, `pairs` header PAIRs, a BODY and END: `3 + pairs` items.
 fn served(pairs: usize) -> Reply {
     let mut r = Reply::new();
     r.put_pod(
@@ -83,9 +77,7 @@ fn misplaced_tag(tag: u16) -> FaultReason {
 #[test]
 fn a_whole_answer_reaches_the_sink_item_by_item() {
     assert_eq!(ok(served(2).as_bytes()), (Ok(()), 5));
-    // Longer than any answer the adapter holds back on its stack: every item still arrives, once.
     assert_eq!(ok(served(40).as_bytes()), (Ok(()), 43));
-    // A session opener's leading TOKEN is the session's, not an item.
     let opener = joined(&token(), &served(1));
     assert_eq!(run(Status::OK, &opener, true, Call::Request), (Ok(()), 4));
 }
@@ -105,7 +97,6 @@ fn a_broken_frame_is_an_envelope_fault_and_reaches_nobody() {
         ok(&reserved),
         envelope(FaultReason::BadRecords(RecErr::Reserved))
     );
-    // A frame broken after many good items: still nothing delivered.
     let mut late = served(40).as_bytes().to_vec();
     late.truncate(late.len() - 4);
     assert_eq!(
@@ -116,7 +107,6 @@ fn a_broken_frame_is_an_envelope_fault_and_reaches_nobody() {
 
 #[test]
 fn a_tag_no_ok_answer_may_carry_is_an_envelope_fault() {
-    // A TOKEN outside a session opener's first record is a forged context (P079B).
     let tokened = joined(&token(), &served(1));
     assert_eq!(ok(&tokened), envelope(FaultReason::UnknownTag(g::TOKEN)));
     let late_token = joined(&served(1), &token());
@@ -137,7 +127,6 @@ fn a_tag_no_ok_answer_may_carry_is_an_envelope_fault() {
 
 #[test]
 fn a_record_the_plane_may_not_answer_is_a_decode_fault() {
-    // A generic describe item and an undefined kind tag pass the envelope; the plane decode refuses them.
     for tag in [g::D_METHODS, 0x4FFF] {
         let mut r = served(1);
         r.put(tag, b"").unwrap();
@@ -147,7 +136,6 @@ fn a_record_the_plane_may_not_answer_is_a_decode_fault() {
             "{tag:#06x}"
         );
     }
-    // A malformed field: a status outside 100..=599.
     let mut r = Reply::new();
     r.put_pod(
         t::RESPOND,
@@ -162,14 +150,12 @@ fn a_record_the_plane_may_not_answer_is_a_decode_fault() {
         ok(r.as_bytes()),
         decode(FaultReason::BadRecords(RecErr::Size))
     );
-    // An END with a payload.
     let mut r = served(0);
     r.put(t::END, b"x").unwrap();
     assert_eq!(
         ok(r.as_bytes()),
         decode(FaultReason::BadRecords(RecErr::Size))
     );
-    // A METRIC body too short for its observation: no item, no metric.
     let mut r = served(1);
     r.put(g::METRIC, b"abc").unwrap();
     assert_eq!(
@@ -184,11 +170,9 @@ fn a_duplicate_or_late_record_is_a_decode_fault_and_reaches_nobody() {
     forward(&mut twice);
     forward(&mut twice);
     assert_eq!(ok(twice.as_bytes()), decode(misplaced_tag(t::FORWARD)));
-    // FORWARD beside client records is judged only at the end of the answer.
     let mut late = served(40);
     forward(&mut late);
     assert_eq!(ok(late.as_bytes()), decode(misplaced_tag(t::FORWARD)));
-    // A render answer without its END, also judged at the end.
     let mut render = Reply::new();
     render
         .put_pod(
@@ -302,10 +286,6 @@ fn a_refused_or_failed_answer_is_judged_whole_by_its_envelope() {
     }
 }
 
-/// Binding condition 2: whole or nothing covers the side effects of the walk too. A request answer that opens with
-/// valid METRIC, LEDGER, STORE, AUDIT and FACT records, then many good items, then a refusal at item 40 (an
-/// envelope tag, a decode tag, a broken frame, or a rule judged only after the last record) hands the sink
-/// nothing and the metric recorder nothing. The control (the same answer without the refusal) hands all of it.
 #[test]
 fn a_late_refusal_leaves_no_side_effect_of_the_earlier_items() {
     fn effects(r: &mut Reply) {
@@ -333,7 +313,6 @@ fn a_late_refusal_leaves_no_side_effect_of_the_earlier_items() {
         r.put_fact(1, 7).unwrap();
         r.put_metric(1, 1, 3.0, &[]).unwrap();
     }
-    // 6 side-effect records (2 of them METRICs) then RESPOND, 31 PAIRs, BODY, END: item 40 is the next record.
     let whole = || {
         let mut r = Reply::new();
         effects(&mut r);
@@ -404,15 +383,8 @@ fn a_late_refusal_leaves_no_side_effect_of_the_earlier_items() {
     }
 }
 
-/// Binding condition 3: an answer of more than `HELD` (32) items takes the two-walk path (judged in one walk,
-/// then decoded again into the sink). At 31, 32 (held, one walk), 33, 34, 64 (two walks) and the most items a
-/// plane answer can carry (the plane's default `max_out`, 32 MiB, filled with the smallest header records), the
-/// sink sees every item exactly once and in answer order, the recorder every METRIC exactly once and in order
-/// (METRICs count toward the hold: they sit at the boundary), and a refusal right after the boundary hands
-/// nothing.
 #[test]
 fn the_hold_boundary_neither_drops_nor_doubles_an_item() {
-    /// One PAIR record `x: <4-byte index>`, as bytes, and where its index sits.
     fn pair_template() -> (Vec<u8>, usize) {
         let mut r = Reply::new();
         r.put_pair(g::PAIR, "x", &[0xA5, 0x5A, 0xC3, 0x3C]).unwrap();
@@ -423,7 +395,6 @@ fn the_hold_boundary_neither_drops_nor_doubles_an_item() {
             .expect("the value is in the record");
         (bytes, at)
     }
-    /// RESPOND, `pairs` indexed PAIRs, BODY, END; METRIC id 0 first and id 1 last when `metrics`.
     fn answer(pairs: usize, metrics: bool) -> Vec<u8> {
         let (template, at) = pair_template();
         let mut head = Reply::new();
@@ -454,7 +425,6 @@ fn the_hold_boundary_neither_drops_nor_doubles_an_item() {
         bytes.extend_from_slice(tail.as_bytes());
         bytes
     }
-    /// Judges `bytes`; checks the items arrive as RESPOND, PAIR 0..pairs, BODY, END, each once.
     fn check(bytes: &[u8], pairs: usize, metrics: bool) {
         let describe = PlaneDescribe::default();
         let declaration = Declaration::new(0, &describe.usage_classes).unwrap();
@@ -494,12 +464,10 @@ fn the_hold_boundary_neither_drops_nor_doubles_an_item() {
         let want: &[u32] = if metrics { &[0, 1] } else { &[] };
         assert_eq!(seen_metrics, want, "{held} held items: every METRIC once");
     }
-    // Held = pairs + 3 (+ 2 METRICs).
     for held in [31usize, 32, 33, 34, 64] {
         check(&answer(held - 3, false), held - 3, false);
         check(&answer(held - 5, true), held - 5, true);
     }
-    // The most items a plane answer can carry.
     let max_out = busbar_contract::transport::registry::DEFAULT_REQUEST_BODY_MAX_BYTES;
     let (template, _) = pair_template();
     let fixed = answer(0, true).len();
@@ -507,7 +475,6 @@ fn the_hold_boundary_neither_drops_nor_doubles_an_item() {
     let bytes = answer(most, true);
     assert!(bytes.len() <= max_out && bytes.len() + template.len() > max_out);
     check(&bytes, most, true);
-    // A refusal right after the boundary: nothing at all.
     for held in [32usize, 33] {
         let mut bytes = answer(held - 5, true);
         let mut bad = Reply::new();
@@ -533,13 +500,6 @@ fn the_hold_boundary_neither_drops_nor_doubles_an_item() {
     }
 }
 
-/// Binding condition 4: the items an answer holds back live on the worker's stack. Worst case, stated: the hold
-/// exists only between the plugin's return and the hand-over to the sink, and nothing in that window calls a
-/// plugin (the walk is iterative, never recursive on nested records; the sink is the kernel's decoder,
-/// `plane_driver::port_session::Answer::take`), so one thread holds at most one at a time. Bounded here far more
-/// conservatively, as if every level of the host call stack (the outermost call plus `CallStack`'s 4 nested
-/// custody levels) held one: that must stay inside 1/32 of the 2 MiB stack every core thread runs on (Rust's
-/// `std::thread` and tokio's worker default; core sets no `stack_size`), and one hold inside 8 KiB.
 #[test]
 fn the_held_items_stay_inside_the_worker_stack_budget() {
     const THREAD_STACK: usize = 2 << 20;

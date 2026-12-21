@@ -4,9 +4,6 @@
 //! C-MIGRATE (ABI-MIN3-INTERFACE §14): Read through `open` and `Open::settled` (round 31, WBS rule 12): every
 //! "migrate" below is the plugin's `open`.
 //!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
-//!
 //! W1-A4's arm: the macro side. A kind declared with `kind!` has no `migrate` slot, so a plugin's migration is
 //! its `open`: an older bag opens, and the `open` shim answers INSTANCE then what `Open::settled` wrote (CONFIG,
 //! CORE_CFG); a current bag answers INSTANCE alone; newer data refuses R_VERSION NEWER with no instance; and
@@ -292,7 +289,7 @@ fn refused_replacement_preserves_prior_applied_and_terminal_failure_is_vetoed() 
 
 mod suite_fixture {
     use super::*;
-    use busbar_contract::json::{self, JsonValueTrait, Value};
+    use busbar_contract::json::{self, Value};
     use busbar_plugin_sdk::need::need::{self, Record};
     use busbar_plugin_sdk::plugin::Describe;
 
@@ -472,7 +469,7 @@ fn migration_suite_refused_case_keeps_explicit_canonical_purpose() {
 
 mod custody_fixture {
     use super::*;
-    use busbar_contract::json::{self, JsonValueTrait};
+    use busbar_contract::json;
     use busbar_plugin_sdk::plugin::Describe;
 
     pub struct Fixture(Vec<u8>);
@@ -574,7 +571,7 @@ fn native_migrated_settings_validation_checks_without_open_or_settlement() {
 /// declare secret. Core writes the settled answer back to config.yaml, so a resolved value there is a leak.
 mod leaking_fixture {
     use super::*;
-    use busbar_contract::json::{self, JsonValueTrait};
+    use busbar_contract::json;
     use busbar_plugin_sdk::need::{need, SecretHandle};
     use busbar_plugin_sdk::plugin::Describe;
 
@@ -689,7 +686,7 @@ fn a_settled_change_holding_no_resolved_secret_still_writes_back() {
 /// endpoint to the `host:port` the bag's `url` dials.
 mod reach_fixture {
     use super::*;
-    use busbar_contract::json::{self, JsonValueTrait};
+    use busbar_contract::json;
     use busbar_plugin_sdk::need::{egress, need_flag};
     use busbar_plugin_sdk::plugin::Describe;
 
@@ -1120,7 +1117,7 @@ fn the_settled_write_back_through_boot() {
 
 mod lift_fixture {
     use super::*;
-    use busbar_contract::json::{self, JsonValueTrait};
+    use busbar_contract::json;
     use busbar_plugin_sdk::plugin::Describe;
 
     /// The settings it was opened with, and whether `/token` held a 1.x literal there.
@@ -1183,7 +1180,7 @@ fn a_lifted_literal_reopens_as_the_reference_core_writes_for_it() {
 
 mod visible_fixture {
     use super::*;
-    use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
+    use busbar_contract::json;
     use busbar_plugin_sdk::plane::{PlaneReq, Target};
     use busbar_plugin_sdk::plugin::Describe;
     use busbar_plugin_sdk::types::Bytes;

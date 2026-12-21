@@ -35,7 +35,6 @@ fn debug_display_and_to_string_are_the_1_5_5_bytes() {
     }
 }
 
-/// A struct that embeds a `Secret` field and derives `Debug` inherits the redaction — proving
 #[test]
 fn embedded_in_a_derived_debug_struct_is_redacted() {
     #[derive(Debug)]
@@ -88,7 +87,6 @@ fn equality_distinguishes_secret_values() {
     assert_eq!(Secret::new(String::new()), Secret::new(String::new()));
 }
 
-/// `Drop` for `Secret<T>` MUST actually call `T::zeroize` — the whole point of the wrapper is
 #[test]
 fn drop_actually_calls_zeroize() {
     use std::sync::atomic::{AtomicBool, Ordering};

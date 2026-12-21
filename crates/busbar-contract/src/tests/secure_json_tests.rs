@@ -20,8 +20,8 @@ fn facade(doc: &str) -> Option<String> {
 }
 
 const CORPUS: &[&str] = &[
-    r#"{"b":1,"a":[true,null,"x\n\"y\\z"],"c":{"z":1.50,"y":-0,"x":1e3}}"#,
-    r#"[18446744073709551616,-9223372036854775809,0.1,1E-7]"#,
+    r#"{"b":1,"a":[true,null,"x\n\"y\\z"],"c":{"z":1.50,"y":-0,"x":1e+3}}"#,
+    r#"[18446744073709551616,-9223372036854775809,0.1,1e-7]"#,
     r#"{"a":1,"a":{"b":2},"a":[3]}"#,
     r#""\u00e9\u0001\u001f\t\b\f\r/\u2028""#,
     r#"{}"#,
@@ -58,11 +58,11 @@ fn the_tree_refuses_what_the_facade_refuses() {
 
 #[test]
 fn a_key_that_spells_the_number_token_is_an_object_member() {
-    let t = tree(r#"{"$sonic_rs::private::JsonNumber":"7"}"#);
+    let t = tree(r#"{"$serde_json::private::Number":"7"}"#);
     assert_eq!(t.view().kind(), Kind::Object);
     assert_eq!(
         t.view()
-            .get("$sonic_rs::private::JsonNumber")
+            .get("$serde_json::private::Number")
             .and_then(View::as_text)
             .map(SecretText::expose),
         Some("7")

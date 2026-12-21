@@ -1,22 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE SAFE TEST HOST: tests admit MIN-3 images through the loader's own `admit_linked` and `admit` (the
-//! dropped-in image staged and opened exactly as in production), signed by a fixed test key that only
-//! [`test_trust`] trusts, with no `unsafe`.
+//! Safe test host for admitting and driving plugins without `unsafe`.
 #![forbid(unsafe_code)]
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// What a test prints, on stdout, when it ends early in [`needs_dropped_in_plugins`].
 const DROPPED_IN_PLUGINS_SKIP: &str = "skipped: this platform does not load dropped-in plugins \
      (busbar_plugin_loader::admit::LOADS_DROPPED_IN_PLUGINS is false)";
 
-/// Print `line` straight to the stream, past libtest's capture, so a parent reading this child's stdout
-/// sees it, then leave through `exit` with code 0. The loader has no exit of its own: its caller hands in its
-/// process's one exit (`root::exit::exit` in the composition root's own tests; in a distribution test crate,
-/// which runs no composition root, that test process's exit).
 pub(crate) fn end_early(line: &str, exit: fn(i32) -> !) -> ! {
     use std::io::Write as _;
     let mut out = std::io::stdout().lock();
@@ -26,16 +19,8 @@ pub(crate) fn end_early(line: &str, exit: fn(i32) -> !) -> ! {
     exit(0)
 }
 
-/// The first step of a test that needs the dropped-in plugin library `needs` names (a `busbar-ci-checks test-libs`
-/// variable or a built example). Where the platform loads dropped-in plugins
-/// ([`crate::admit::LOADS_DROPPED_IN_PLUGINS`]) it does nothing, so an unset variable still fails the test naming
-/// it. Elsewhere the test ends here and passes: it prints one line naming the capability and `needs`, and its
-/// process leaves through the `exit` its caller hands in, with code 0. That is only sound when the process runs
-/// this one test, as cargo-nextest and a parent test that re-runs itself in a child start it (`--exact`); a
-/// process running several tests cannot end one of them early, so there the test fails with the same line.
-///
-/// # Panics
-/// Off a platform that loads dropped-in plugins, when this process was not started for one exact test.
+/// Skip and exit 0 on platforms without dropped-in plugin support (requires `--exact` so a
+/// multi-test process is not terminated early).
 pub fn needs_dropped_in_plugins(needs: &str, exit: fn(i32) -> !) {
     if crate::admit::LOADS_DROPPED_IN_PLUGINS {
         return;
@@ -48,11 +33,7 @@ pub fn needs_dropped_in_plugins(needs: &str, exit: fn(i32) -> !) {
     end_early(&line, exit)
 }
 
-/// The bytes of the cdylib example `lib_name` (a MIN-3 image for [`admit_bytes`]), found where
-/// a test looks: the variable named for it, `BUSBAR_PLUGIN_CDYLIB`, or the build profile directory.
-///
-/// # Panics
-/// When no such library exists (the panic names where it looked) or it cannot be read.
+/// Read the built cdylib bytes for `lib_name` from env overrides or the target profile directory.
 #[must_use]
 pub fn cdylib_bytes(lib_name: &str) -> Vec<u8> {
     let path = locate(lib_name);
@@ -88,33 +69,23 @@ fn locate(lib_name: &str) -> PathBuf {
     })
 }
 
-/// The test signer and dropped-in admission, moved to [`crate::test_native`]; named here until this file goes.
 #[cfg(any(unix, windows))]
 pub use crate::test_native::admit_bytes;
 pub use crate::test_native::{test_key, test_manifest, test_sign, test_trust, TEST_PUBLISHER};
 
-/// A compiled-in MIN-3 image, through the loader's `admit_linked` (steps 3 to 7 on the static).
-///
-/// # Errors
-/// The loader's refusal.
+/// Admit a compiled-in plugin for testing.
 pub fn admit_linked(
     plugin: &'static busbar_plugin_sdk::ffi::LinkedPlugin,
 ) -> Result<crate::admit::Admitted, crate::refusal::Refusal> {
     crate::admit::admit_linked(plugin)
 }
 
-/// Native stores for tests outside a booted root (the dist fixtures): one registry over one admitted store image,
-/// opening each instance with no Needs and no reference sources. Enough for a store whose `open` makes no NEED and
-/// binds no reference (a local file store: it calls only host services). The registry
-/// outlives every handle it opened.
+/// Single-image store registry for tests outside a full composition root.
 pub struct NativeStores {
     registry: crate::instance::Registry,
 }
 
-/// The test binary's one set of process plugin resources (a process installs its plugin sinks once).
-///
-/// # Errors
-/// The resources could not start.
+/// Process-wide shared plugin resources for tests.
 pub fn shared_process() -> Result<&'static crate::process::ProcessResources, &'static String> {
     static PROCESS: std::sync::OnceLock<Result<crate::process::ProcessResources, String>> =
         std::sync::OnceLock::new();
@@ -124,10 +95,6 @@ pub fn shared_process() -> Result<&'static crate::process::ProcessResources, &'s
 }
 
 impl NativeStores {
-    /// One registry over `admitted`, binding through `binder` (the kernel's `plugin_config::Binder`).
-    ///
-    /// # Errors
-    /// The process resources or the image's admission refusal.
     pub fn new(
         admitted: crate::admit::Admitted,
         binder: Arc<dyn busbar_ports::binder::ConfigBinder>,
@@ -155,10 +122,6 @@ impl NativeStores {
         })
     }
 
-    /// `Registry::open_store` for `spec` under `seal`, with every NEED denied and no reference source.
-    ///
-    /// # Errors
-    /// The open's refusal.
     pub async fn open(
         &self,
         spec: &crate::instance::InstanceSpec<'_>,
@@ -170,9 +133,7 @@ impl NativeStores {
     }
 }
 
-/// A binder for a store that binds nothing: its config passes through unchanged and no secret, trust, dest or
-/// reference position is bound (a local file store's `db_path`, the bench's in-memory store). A declared position
-/// that holds a value is refused, so a store that needs custody is never opened over it.
+/// Pass-through binder for plugins with no secret/trust/dest positions; refuses any declared custody path.
 pub(crate) struct PlainBinder;
 
 impl busbar_ports::binder::ConfigBinder for PlainBinder {
@@ -266,30 +227,18 @@ impl busbar_ports::binder::ConfigBinder for PlainBinder {
 }
 
 impl NativeStores {
-    /// [`NativeStores::new`] with a binder that binds nothing ([`PlainBinder`]): for a store whose config holds no
-    /// secret, trust or dest position (plugin-bench's native store workload).
-    ///
-    /// # Errors
-    /// As [`NativeStores::new`].
     pub fn plain(admitted: crate::admit::Admitted) -> Result<Self, crate::refusal::Refusal> {
         Self::new(admitted, Arc::new(PlainBinder))
     }
 }
 
-/// Native transports for tests outside a booted root: one registry over one admitted transport image, opening each
-/// instance of it with `{}` as its config, no Needs, no reference source and a binder that binds nothing
-/// ([`PlainBinder`]). Enough for a transport whose `open` makes no NEED (a linked fixture framer: what a scripted
-/// test transport takes its real `TransportSession`s from). The registry outlives every port it opened.
+/// Single-image transport registry for tests outside a full composition root.
 pub struct NativeTransports {
     registry: crate::instance::Registry,
     identity: String,
 }
 
 impl NativeTransports {
-    /// One registry over `admitted`, on the test binary's one set of process plugin resources.
-    ///
-    /// # Errors
-    /// The process resources or the image's admission refusal.
     pub fn plain(admitted: crate::admit::Admitted) -> Result<Self, crate::refusal::Refusal> {
         let process = shared_process().map_err(|error| {
             crate::refusal::Refusal::new(
@@ -316,10 +265,6 @@ impl NativeTransports {
         })
     }
 
-    /// `Registry::open_transport` of instance `name` of the image, with every NEED denied and no reference source.
-    ///
-    /// # Errors
-    /// The open's refusal.
     pub async fn open(
         &self,
         name: &str,

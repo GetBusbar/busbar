@@ -170,7 +170,7 @@ fn found(location: &str) -> Opened {
 
 /// rc1's authorization error page over the library's JSON refusal.
 fn error_page(status: u16, body: &[u8]) -> Opened {
-    use busbar_plugin_sdk::json::{self, JsonValueTrait as _};
+    use busbar_plugin_sdk::json;
     let err = json::parse_value(body).ok();
     let get = |k| {
         err.as_ref()

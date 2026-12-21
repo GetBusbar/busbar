@@ -26,7 +26,7 @@ use crate::e2e_support;
 
 use std::collections::BTreeSet;
 
-use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, JsonValueTrait as _, Value};
 use e2e_support::{chat_answer, post_json, Deployment, Key, Node, Scripted};
 
 /// The model `e2e_support::llm` configures, and the pool over it.
@@ -194,7 +194,7 @@ mod e2e_records_attributes {
                 Some(subject(record).as_str()),
                 "`model` is the member that served the unit, the subject of its lane: {record}"
             );
-            if attributes.get(&"pool").and_then(Value::as_str) == Some(POOL) {
+            if attributes.get("pool").and_then(Value::as_str) == Some(POOL) {
                 through_pool += 1;
             }
         }

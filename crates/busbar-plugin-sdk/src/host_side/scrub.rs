@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Core's one redactor: per-instance scrub sets and the URL/FAIL-text helpers (IF §12.16; W1-H0). Plugins log
-//! and fail with plain text; core masks it here, and every other core redactor calls these functions.
+//! Per-instance secret redaction and URL/failure-text scrubbing helpers.
 
 use core::fmt;
 use core::ops::Deref;
@@ -18,42 +17,21 @@ use zeroize::Zeroize as _;
 
 use crate::fail::FAIL_TEXT_WIRE_MAX;
 
-/// What every masked run becomes.
 const MASK: &str = "***";
 
-/// One instance's scrub set. Lock-free reads (ArcSwap of a snapshot: the needles and an index into them). Keyed
-/// by **slot**: one entry per bound secret handle (≤ `MAX_BINDINGS` = 1,024 per instance, §12.7) plus the
-/// kernel's own slots for that instance (`slot >= 0x1_0000`: upstream client identities, stdio env secrets;
-/// ≤ 64), so its size is bounded by config, never by how often secrets rotate (round 18: each slot holds at most
-/// two generations, the current values and the ones they replaced, so ≤ 2 × (MAX_BINDINGS + 64) value sets per
-/// instance). Round 8 correction: the **pattern map** holds only wiped-on-free copies ([`Needle`]). SA-10 (rule
-/// 4): the matcher holds **no** copy of any secret: [`Index`] stores only needle indices and hash-bucket offsets
-/// (wiped on free too) and compares every candidate against the [`Needle`] bytes themselves, so once a
-/// snapshot's needles are wiped nothing in the set can match, or reveal, the secret (§12.16's former residual,
-/// an aho-corasick automaton holding unwiped copies, is gone).
-/// Round 16: `live` holds one immutable snapshot per version, the index **and** the flat list of the needles it
-/// was built from (the same [`Needle`]s the slots hold, shared, so the snapshot adds no copy), so every reader,
-/// the FAIL tail check included, is one `ArcSwap::load` (round 17: = 2 RMWs on the
-/// reader's own debt slot, I5's fourth stated exception) and takes no lock. `state` is the writers' lock only.
-/// **Round 17, writer-side retirement (I5: no free on a reader thread).** A reader's guard never frees a `Snap`:
-/// every `store` goes through `ArcSwap::swap`, and the writer pushes the returned old `Arc<Snap>` onto
-/// `ScrubState::retired` before releasing `state`. So after the swap the writer's copy keeps every replaced
-/// snapshot alive; a reader whose debt the swap paid (arc-swap `wait_for_readers`) drops its now-owned `Arc` to a
-/// count ≥ 1, never 0. Old snapshots are freed (needles zeroed, index wiped) **only on a writer thread**:
-/// at the start of every `register`/`forget` (under `state`, `retired.retain(|s| Arc::strong_count(s) > 1)`) and
-/// on `reclaim`, which the loader's watchdog thread calls every scan tick (100 ms, §10.6) for each live slot
-/// record with `state.try_lock()` (skips the instance if a writer holds it; never blocks). `Drop for Scrub` (after
-/// close, cold) frees the rest. `retired` holds at most the snapshots replaced in the last 100 ms plus those a
-/// reader still holds.
+/// Per-instance secret redactor with lock-free reads (`ArcSwap<Snap>`) and serialized writers (`Mutex`).
+///
+/// Keyed by binding slot (keeping current and previous generations) so memory is bounded by config.
+/// `Index` stores only needle indices and hash offsets (no secret copies), and old snapshots are pushed
+/// to `retired` on swap and freed only on writer/watchdog threads so reader threads never drop a `Snap`.
 pub struct Scrub {
     live: ArcSwap<Snap>,
     state: Mutex<ScrubState>,
 }
 
-/// One published version: the needles (every slot's two generations) and the index into them.
-/// `index` is `None` only for an empty set, or if the index could not be built, which masks every text whole
-/// (fail closed, never open).
-/// `version` is `ScrubState::version` as it was published; 0 = the empty first one, which replaced none.
+/// Published snapshot of all active slot needles and their lookup index.
+///
+/// When `needles` is non-empty and `index` is `None`, scrubbing fails closed and masks the entire text.
 struct Snap {
     version: u64,
     index: Option<Index>,
@@ -80,63 +58,38 @@ impl Snap {
     }
 }
 
-/// SA-10: the one leftmost-longest matcher, an index into a snapshot's needles that holds no needle byte.
-/// **Tiers** (1A c1): a needle of length L is filed in tier `t = min(L, WINDOW_MAX) / 4 − 1`, under a hash of its
-/// first `4 × (t + 1)` bytes (its *window*: all of it rounded down to 4 bytes when shorter than `WINDOW_MAX`, else
-/// its first `WINDOW_MAX` = 32 bytes); within a bucket, longest first. Each tier has `2^bits ≥ 2 × its needles`
-/// buckets. `find`, at each text offset, hashes the text's first 4, 8, …, 32 bytes in one pass (one mix per 4
-/// bytes, only up to the highest non-empty tier) and walks the non-empty tiers from the longest window down,
-/// comparing that bucket's needles, longest first, against the text. Tiers partition needles by length, so the
-/// first that fits is the longest match at the leftmost offset: the semantics of the aho-corasick
-/// `LeftmostLongest` automaton this replaces (non-overlapping; the next search starts at the previous match's end).
-/// **Bound.** Per text offset: ≤ 8 mixes plus, per non-empty tier, the needles in one bucket. A bucket's needles
-/// are hash collisions (expected ≤ 1/2 per tier at the load above) plus the needles whose whole window equals the
-/// text's: for needles ≥ 32 bytes, those that share their first 32 bytes; shorter, those that share all but at most
-/// 3 of their bytes. Secrets that share only a prefix (`sk-proj-…`, an issuer's key format) therefore do not
-/// share a bucket, and the work per offset does not grow with their number (C-SCRUB guard
-/// `c_scrub_matcher_work_is_bounded_under_many_shared_prefix_secrets`). What can share one is the encodings of one
-/// value (padded and unpadded base64): a constant per value. Each compare is ≤ the needle's length. Cost: build
-/// O(N log N); memory `4 × (N + Σ (2^bits_t + 1))` bytes; scan no allocation. Every array is wiped on drop: a
-/// bucket offset reflects a hash of a needle's bytes.
+/// Leftmost-longest matcher storing only needle indices and hash-bucket offsets (zero secret copies).
+///
+/// Needles are bucketed by 4-byte window tier (`4..=32` bytes), longest first within each bucket,
+/// so shared short prefixes do not collide in one bucket. All index arrays are zeroized on drop.
 struct Index {
     tiers: [Tier; TIERS],
-    /// One more than the highest non-empty tier: `find` hashes no further.
     top: usize,
 }
 
-/// One tier of [`Index`]: bucket `b`'s needles are `order[starts[b]..starts[b + 1]]`. Empty when no needle has
-/// this tier's length (`order` empty, `starts` empty).
 #[derive(Default)]
 struct Tier {
     starts: Box<[u32]>,
     order: Box<[u32]>,
-    /// `64 - bits`: a window's bucket is the top `bits` bits of its hash.
     shift: u32,
 }
 
-/// The longest window a needle is filed under, and the number of tiers (windows 4, 8, …, 32 bytes).
 const WINDOW_MAX: usize = 32;
 const TIERS: usize = WINDOW_MAX / MIN_NEEDLE;
-
-/// Bucket count bounds per tier: at least 16, at most 2^20 (4 MiB of offsets); above that, buckets hold more.
 const INDEX_BITS_MIN: u32 = 4;
 const INDEX_BITS_MAX: u32 = 20;
 
-/// The window hash: one multiply-mix per 4 bytes, in order, so a text's 4-, 8-, …, 32-byte hashes come from one
-/// pass. The top bits of the last multiply depend on every word.
 fn mix(hash: u64, word: &[u8; MIN_NEEDLE]) -> u64 {
     let word = u32::from_le_bytes(*word);
     (hash.rotate_left(32) ^ u64::from(word)).wrapping_mul(0x9E37_79B9_7F4A_7C15)
 }
 
-/// The hash of `bytes` (a multiple of 4 long, ≤ `WINDOW_MAX`).
 fn window_hash(bytes: &[u8]) -> u64 {
     bytes.as_chunks::<MIN_NEEDLE>().0.iter().fold(0, mix)
 }
 
 impl Index {
-    /// None (the snapshot then masks every text whole) only if a needle is shorter than `MIN_NEEDLE` or there are
-    /// more than `u32::MAX` of them; neither happens (every needle is filtered to ≥ `MIN_NEEDLE`).
+    /// Returns `None` (causing fail-closed full masking) only if counts overflow `u32` or a needle is `< MIN_NEEDLE`.
     fn build(needles: &[Arc<Needle>]) -> Option<Index> {
         if u32::try_from(needles.len()).is_err() || needles.iter().any(|n| n.len() < MIN_NEEDLE) {
             return None;
@@ -245,7 +198,6 @@ impl Drop for Index {
     }
 }
 
-/// Round 8: everything a rebuild reads, behind the one per-instance Mutex. `version` bumps on every change.
 #[derive(Default)]
 struct ScrubState {
     slots: BTreeMap<u32, Slot>,
@@ -253,18 +205,13 @@ struct ScrubState {
     retired: Vec<Arc<Snap>>,
 }
 
-/// Round 17/18: a slot's patterns, every value registered under it (a template's rendered value and each fill),
-/// for the current generation and the one it replaced (empty until the first change).
 struct Slot {
-    /// SHA-256 over the current values, each length-prefixed, in order (core's hash, [`set_digest`]); None when
-    /// no hash was installed, or for a slot no value set ever names.
     digest: Option<[u8; 32]>,
     current: Vec<Arc<Needle>>,
     previous: Vec<Arc<Needle>>,
 }
 
 impl ScrubState {
-    /// Frees the retired snapshots no reader still holds. Runs only on a writer or the watchdog thread.
     fn retire(&mut self) {
         self.retired.retain(|snap| Arc::strong_count(snap) > 1);
     }
@@ -288,29 +235,9 @@ impl Scrub {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Custody calls this **only on a per-instance custody cache miss** (§12.2 steps 4-5; the cache is keyed by
-    /// `(instance, handle)`, round 7, so every instance's first resolve registers here), never on a hit. It hashes the value
-    /// (SHA-256 through core's crypto facade, installed by [`set_digest`]) and compares with the slot's stored digest: equal => return at once
-    /// (no lock held beyond the compare, no allocation, no rebuild). Otherwise it **shifts** the slot (round 18,
-    /// I14): the current patterns become the slot's previous generation (the generation they displace is dropped and
-    /// zeroized, never appended), and the new value's patterns become current: for **each** of
-    /// `values` (round 17: a plain SecretRef passes one value; a template passes the rendered text first, then
-    /// every fill value, §12.2 step 5), `scrub::needles(value)` (each ≥ 4 bytes; a value shorter than that is not
-    /// matched, and custody audits `secret_too_short_to_scrub`), deduplicated across values; then rebuilds the
-    /// index once, over every slot's current **and** previous patterns, and swaps it in (the snapshot's `needles`
-    /// list is the same union, so `text_tail` covers both). The digest is SHA-256 over the length-prefixed values in order. Rebuilds are
-    /// therefore bounded by value changes, not by resolves.
-    /// **Round 8, normative (linearizable)**: the digest compare, the map update, the index rebuild **from the
-    /// whole map** and the `ArcSwap::store` all happen while holding `state`'s Mutex, in that order; the lock is
-    /// released only after the store. The digest of the needles is computed before taking the lock (so the
-    /// critical section does no hashing), and the equal-digest early return also happens under the lock. Two
-    /// concurrent misses of one instance (two chains, or open plus a request) are therefore serialized: the
-    /// second rebuild always sees the first's patterns, and no store can overwrite a newer snapshot with an
-    /// older one. Readers (`text`, `text_tail`, `scrub::fail_text`) never take the lock: one `ArcSwap::load` of
-    /// the current `Snap` (round 16: `text_tail` included). `forget` follows the same rule.
-    /// C-SCRUB-RACE (§14) pins it. Round 19: custody publishes a resolved value only after this call returns
-    /// (§12.2 step 5, register-then-publish); `register` itself adds no lock and no wait for it. C-SCRUB-HIT's
-    /// publish-order arm pins the order.
+    /// Registers secret values for `slot`, shifting prior patterns into `previous` and rebuilding atomically under `state`.
+    ///
+    /// Hashing happens outside the lock; equal digests return early with no rebuild. Readers remain lock-free.
     pub fn register(&self, slot: u32, values: &[&[u8]]) {
         let digest = digest(values);
         let mut state = self.lock();
@@ -319,8 +246,7 @@ impl Scrub {
         let unchanged = match (digest, state.slots.get(&slot)) {
             (_, None) => false,
             (Some(digest), Some(s)) => s.digest == Some(digest),
-            // No hash installed (a test of this crate with no core): the value sets are compared through the
-            // patterns they make, which this call needs anyway.
+            // Fallback when no SHA-256 hook is installed (unit tests): compare generated patterns directly.
             (None, Some(s)) => {
                 let made = patterns(values);
                 let equal = made.len() == s.current.len()
@@ -352,7 +278,7 @@ impl Scrub {
         self.publish(&mut state);
     }
 
-    /// Drops a slot's patterns, both generations (unbind, reconfigure removed the handle). Same lock rule as `register`.
+    /// Removes both generations for `slot` and republishes if present.
     pub fn forget(&self, slot: u32) {
         let mut state = self.lock();
         state.retire();
@@ -361,9 +287,7 @@ impl Scrub {
         }
     }
 
-    /// Round 17: frees retired snapshots no reader holds (`strong_count == 1`), if `state` is free
-    /// (`try_lock`; returns at once otherwise). Called only by the loader's watchdog thread each scan tick. A set
-    /// nothing was ever published to retires nothing and is not locked (on Apple a first lock allocates).
+    /// Reclaims retired snapshots with no active readers without blocking writers.
     pub fn reclaim(&self) {
         if self.live.load().version == 0 {
             return;
@@ -376,8 +300,6 @@ impl Scrub {
         state.retire();
     }
 
-    /// Rebuilds the index from the whole map and swaps it in, under `state`; the replaced snapshot is
-    /// retired, never dropped here (a reader may still hold it).
     fn publish(&self, state: &mut ScrubState) {
         state.version = state.version.wrapping_add(1);
         let mut all: Vec<Arc<Needle>> = Vec::new();
@@ -388,17 +310,12 @@ impl Scrub {
         state.retired.push(old);
     }
 
-    /// Every match -> `***`; then URL userinfo (`scheme://user:pass@` -> `scheme://***@`), credential-named
-    /// query parameters (`token, access_token, refresh_token, id_token, key, api_key, apikey, sig, signature,
-    /// password, secret, client_secret, code` -> `=***`) and `Authorization:`/`Proxy-Authorization:` values.
-    /// Borrowed when nothing matched (no allocation on the common path).
+    /// Redacts registered needles, URL userinfo, credential query parameters, and `Authorization` headers.
     pub fn text<'t>(&self, text: &'t str) -> Cow<'t, str> {
         scrubbed(&self.live.load(), text)
     }
 
-    /// Whether `text` holds a value registered here (or one of its encodings), the needles alone: no
-    /// URL-userinfo, query or header heuristic. A set whose index could not be built holds everything
-    /// (fail closed). The settled write-back's leak guard (#430).
+    /// Returns whether `text` matches any registered needle (no URL/header heuristics; fails closed if unindexed).
     pub fn holds(&self, text: &str) -> bool {
         let snap = self.live.load();
         if snap.needles.is_empty() {
@@ -407,7 +324,7 @@ impl Scrub {
         snap.index.is_none() || snap.find(text.as_bytes(), 0).is_some()
     }
 
-    /// A scrub set from explicit needles, not bound to an instance (config_validate's per-credential redaction).
+    /// Builds a standalone scrub set from explicit needles.
     pub fn from_needles<'n>(needles: impl IntoIterator<Item = &'n [u8]>) -> Self {
         let scrub = Scrub::new();
         let mut current: Vec<Arc<Needle>> = Vec::new();
@@ -431,17 +348,9 @@ impl Scrub {
         scrub
     }
 
-    /// Round 15 (I14, C-SCRUB-CUT): `text` first; then, if the result ends in a run of ≥ `MIN_NEEDLE` bytes that
-    /// is a proper prefix of any registered needle (a secret or encoding the plugin's wire cut split), that run
-    /// becomes `***`. Over-masks a benign tail that happens to match a needle prefix; never under-masks one.
-    /// **Round 16 (I5, speed):** lock-free: both passes read the one `Snap` loaded once (the tail walk goes over
-    /// `Snap::needles`, never `state`), so a `register` rebuild never blocks it and it never queues behind one;
-    /// and the tail walk (O(total needle bytes)) runs **only when `text.len() ≥ FAIL_TEXT_WIRE_MAX − 3`**, i.e.
-    /// when the text can be the shim's char-boundary cut (§4.1, §7.8 `bb_fail`: a cut lands in
-    /// `[FAIL_TEXT_WIRE_MAX − 3, FAIL_TEXT_WIRE_MAX]`). Only a cut text can end in a split needle: a plugin passes
-    /// upstream text whole and never slices it (§4.1). Every shorter text costs exactly `text`. An auth `verify`
-    /// REFUSED on every request of a credential-stuffing flood is therefore one load plus one index scan of
-    /// its (short) text on the worker, with no lock (B-SYNC's REFUSED arm).
+    /// Runs `text`, then masks any trailing `>= MIN_NEEDLE` prefix of a needle when `text` is wire-cut length.
+    ///
+    /// Lock-free: both passes share one loaded `Snap`, and the tail scan runs only for `len >= FAIL_TEXT_WIRE_MAX - 3`.
     pub fn text_tail<'t>(&self, text: &'t str) -> Cow<'t, str> {
         let snap = self.live.load();
         let out = scrubbed(&snap, text);
@@ -505,10 +414,7 @@ impl ScrubInventory {
     }
 }
 
-/// One pattern a secret value is matched as. It stands where the IF writes `zeroize::Zeroizing<Vec<u8>>`, which
-/// core bans (LR-094); the `busbar_contract::secure` types it points to sit above this crate (IF §16.23), so the
-/// pattern keeps their rule itself: allocated once at its exact length, never grown, wiped before it is freed.
-/// `Debug` prints the length only.
+/// Exact-size secret pattern buffer zeroized on drop (`Debug` prints length only).
 pub struct Needle(Box<[u8]>);
 
 impl Needle {
@@ -544,19 +450,16 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a == b
 }
 
-/// Core's SHA-256 (busbar-crypto through busbar-plugin-loader `host_fns`): it hashes every byte slice `feed` hands its
-/// update function, in order, and answers the digest. Installed once by core ([`set_digest`]).
+/// Incremental SHA-256 hook installed once by core via [`set_digest`].
 pub type Sha256Feed = fn(feed: &mut dyn FnMut(&mut dyn FnMut(&[u8]))) -> [u8; 32];
 
 static DIGEST: std::sync::OnceLock<Sha256Feed> = std::sync::OnceLock::new();
 
-/// Installs core's SHA-256 for [`Scrub::register`]'s value digest, once (a later call is ignored). Core installs it
-/// with its other sinks, before any slot registers a value.
+/// Installs core's SHA-256 callback for [`Scrub::register`] (first call wins).
 pub fn set_digest(sha256: Sha256Feed) {
     let _ = DIGEST.set(sha256);
 }
 
-/// SHA-256 over the values, each length-prefixed (u64 LE), in order; None before core installed its hash.
 fn digest(values: &[&[u8]]) -> Option<[u8; 32]> {
     let sha256 = DIGEST.get()?;
     Some(sha256(&mut |update| {
@@ -567,7 +470,6 @@ fn digest(values: &[&[u8]]) -> Option<[u8; 32]> {
     }))
 }
 
-/// The patterns of `values`, deduplicated across them, in order.
 fn patterns(values: &[&[u8]]) -> Vec<Arc<Needle>> {
     let mut current: Vec<Arc<Needle>> = Vec::new();
     for value in values {
@@ -580,18 +482,10 @@ fn patterns(values: &[&[u8]]) -> Vec<Arc<Needle>> {
     current
 }
 
-// The free functions every core redactor uses (round 6; the one implementation).
-// The IF writes these inside `pub mod scrub { .. }`; this file *is* the `scrub` module, so they sit at its top
-// level and are reached as `abi::host::scrub::{needles, mask_url, strip_userinfo, fail_text}`, the paths
-// §12.16 names.
-
-/// Every pattern one secret value is matched as, each ≥ MIN_NEEDLE (4) bytes, longest first, deduplicated:
-/// the raw value, its trimmed form, the part after the first `:` of the trimmed form (`user:secret`), and for
-/// each of raw and trimmed: standard and URL-safe base64, padded and unpadded (`base64`), percent-encoding
-/// (`percent-encoding`, NON_ALPHANUMERIC) and lowercase hex (`hex`). Callers with a structured credential (a
-/// service-account JSON `private_key`) call it once more on that inner value. A source shorter than
-/// `MIN_NEEDLE` yields nothing, its encodings included. Each pattern is written once into its own exact-size
-/// buffer, so no unwiped intermediate copy of the secret is left behind.
+/// Derives all deduplicated scrub patterns (`>= MIN_NEEDLE` bytes, longest first) for `value`.
+///
+/// Covers raw, trimmed, post-colon suffix, standard/URL-safe base64 (padded and unpadded),
+/// percent-encoded, and lowercase hex forms, encoded directly into exact-size zeroizing buffers.
 pub fn needles(value: &[u8]) -> Vec<Needle> {
     let trimmed = value.trim_ascii();
     let after_colon = trimmed
@@ -672,16 +566,10 @@ pub fn strip_userinfo(url: &str) -> Cow<'_, str> {
     }
 }
 
-/// Round 15: the most plugin FAIL text core shows, logs or audits.
+/// Maximum length of plugin `FAIL` text shown, logged, or audited.
 pub const FAIL_TEXT_SHOWN: usize = 512;
 
-/// Round 15 (I14): the one way core turns `Answer::fail` text into shown text, in this order and no other:
-/// `scrub.text_tail(text)` (whole needles, URL userinfo, credential parameters, then a trailing partial
-/// needle when the text is wire-cut length), then cut to `FAIL_TEXT_SHOWN` bytes at a char boundary. Round 16:
-/// lock-free, as `text_tail`. Every adapter (§11.3), the refusal map
-/// (§12.15) and the boot-migration report (§12.10) call it; C-SCRUB-CUT pins the order. The general rule it
-/// applies, for every plugin text core shortens (FAIL, hook MESSAGE, FACT_TEXT tails): **scrub first, cut
-/// after**, never the reverse.
+/// Scrubs plugin failure text first (`text_tail`), then truncates to `FAIL_TEXT_SHOWN` on a char boundary.
 pub fn fail_text<'t>(scrub: &Scrub, text: &'t str) -> Cow<'t, str> {
     let shown = scrub.text_tail(text);
     if shown.len() <= FAIL_TEXT_SHOWN {
@@ -923,9 +811,6 @@ impl Drop for Snap {
 
 #[cfg(test)]
 mod tests {
-    //! The H0 arms of C-SCRUB, C-SCRUB-HIT, C-SCRUB-RACE, C-SCRUB-ONE and C-SCRUB-CUT (IF §12.16, §14), over
-    //! the scrub set alone. The encodings are literals, so a wrong encoder cannot agree with itself.
-
     use super::*;
     use crate::fail::FAIL_TEXT_WIRE_MAX;
     use std::sync::{Arc, Barrier};
@@ -1214,9 +1099,7 @@ mod tests {
         assert_eq!(s.lock().version, built + 2);
     }
 
-    /// SA-10 (rule 4): the matcher holds no copy of any secret. Every other owner of the needles is dropped,
-    /// the snapshot's needles (the only copies) are wiped in place, and the snapshot is put back: a matcher that
-    /// reads the needles no longer finds the secret; one that kept its own copy (an automaton) still masks it.
+    /// Verifies the matcher holds no secret copy: zeroizing the snapshot's needles stops matching.
     #[test]
     fn c_scrub_matcher_holds_no_copy_of_a_secret() {
         use zeroize::Zeroize as _;
@@ -1381,11 +1264,7 @@ mod tests {
         COMPARES.with(core::cell::Cell::get)
     }
 
-    /// 1A c1: the matcher's work per text offset does not grow with the number of secrets that share a prefix.
-    /// `count` keys `sk-proj-<n>-<tail>` (each registered whole, so ~7 needles apiece: raw, base64 ×4, percent,
-    /// hex, which share their first bytes across keys) and texts that repeat the shared prefix (the worst
-    /// window for a first-bytes index), at 8 and at 1,024 keys: the compares stay ≤ 4 per text byte at either,
-    /// and every key is still found.
+    /// Verifies bounded per-byte comparisons when many secrets share a common prefix.
     #[test]
     fn c_scrub_matcher_work_is_bounded_under_many_shared_prefix_secrets() {
         let key = |n: usize, tail: usize| {

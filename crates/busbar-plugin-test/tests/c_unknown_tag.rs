@@ -3,9 +3,6 @@
 
 //! C-UNKNOWN-TAG (ABI-MIN3-INTERFACE §14): an unknown or retired tag reaches the positional decoder unchanged and
 //! is FAULT UnknownTag there. The reader arm is W1-A1's (merged); the decoder arm is the host's answer parse.
-//!
-//! WBS rule 10: each ignored arm waits for the task that lands the last piece it needs; that task writes the
-//! arm's body and un-ignores it in its own MR (red first, then green). Arms of tasks merged before W1-T1 run now.
 
 use busbar_plugin_sdk::records::Records;
 

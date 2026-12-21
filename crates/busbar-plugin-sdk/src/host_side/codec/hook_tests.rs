@@ -351,10 +351,7 @@ fn a_plane_content_is_sent_under_its_declared_type() {
     assert_eq!(all.len(), 2);
 }
 
-/// PT2b F5 (red before): a candidate carries the capacities its member states as generic named
-/// attributes, one C_TAG_PAIR each (`capacity.<name>` = the amount as decimal text), after its
-/// tags and before its cost terms. Core names no capacity: the name is the plane's want key or
-/// the operator's tag, opaque. The record itself carries no context window and no price.
+/// Candidate capacities are encoded as opaque `C_TAG_PAIR` `capacity.<name>` attributes between tags and cost terms.
 #[test]
 fn a_candidates_capacities_are_named_attributes() {
     let terms = [CostTermIn {
@@ -450,7 +447,7 @@ fn an_empty_view_writes_nothing() {
     assert_eq!(w.len(), 0);
 }
 
-/// Guardrails E2: PRIOR_TAIL is one bytes record after the view; an empty tail writes nothing.
+/// `PRIOR_TAIL` writes a single bytes record when non-empty and nothing when empty.
 #[test]
 fn the_prior_tail_is_one_bytes_record_and_an_empty_tail_is_not_written() {
     let mut w = Reply::new();
@@ -463,8 +460,7 @@ fn the_prior_tail_is_one_bytes_record_and_an_empty_tail_is_not_written() {
     assert_eq!(got[0].body, b"released bytes");
 }
 
-/// Guardrails E2 / O8: a send or output definition binds only to an image at hook revision 2 or later that
-/// declares POINT_ROUTE (a gate) or POINT_NOTIFY (a tap).
+/// Send/output hook definitions bind only at hook revision >= 2 with `POINT_ROUTE` (gate) or `POINT_NOTIFY` (tap).
 #[test]
 fn a_send_or_output_hook_binds_only_at_revision_2_with_the_point_its_role_needs() {
     let notify = 1 << abi::POINT_NOTIFY;

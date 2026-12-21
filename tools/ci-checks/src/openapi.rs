@@ -31,7 +31,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
-use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+use busbar_contract::json;
 
 use crate::Outcome;
 

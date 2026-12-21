@@ -1,105 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE CROSS-FORMAT TABLE READERS (DESIGN-REFINE §24.3, item XD-1): the pinned-document readers and
-//! the readers of a plane's translation table. OUR OWN TEST, never called conformance: a third-party
-//! suite judges one side of one protocol; this table holds both sides of every translated pair.
-//!
-//! A plane keeps, beside the vendor documents it already pins (`<plane>-plugin/tests/vendor_spec/`),
-//! the directory `vendor_spec/xdialect/` holding four things. The engine's runner
-//! (`dist/default/tests/e2e_support/xdialect.rs`) reads them from the plane checkout the engine is
-//! pinned to; nothing is copied.
-//!
-//! ## `cells.tsv`: one row per cell, no wildcards
-//!
-//! Tab-separated; blank lines and lines starting with `#` are skipped; the first other line is the
-//! header, exactly `caller upstream op mode case expect refusal audit`:
-//!
-//! - `caller`, `upstream`: protocol names, as the plane declares them;
-//! - `op`: the operation (a generation op, an encoding op, ...); it is the case's `op`;
-//! - `mode`: `whole` or `stream`;
-//! - `case`: the case file's id (`cases/<case>.json`);
-//! - `expect`: `served`, `refused`, or `unheld` (a task verb whose prerequisite send the build refuses:
-//!   its refusal is the one the verb is answered, read as a refused row's; [`Cell::unheld`]);
-//! - `refusal`: for a refused or unheld row `<status> <the caller protocol's error kind> <the
-//!   documented words>` (space-separated: the status, one word, then the words to the end of the
-//!   column); `-` for a served row;
-//! - `audit`: the audit action a refused row writes, where the plane documents one; else `-`.
-//!
-//! ## `shapes.tsv`: where each message is defined
-//!
-//! Header exactly `protocol op kind document sha256 reader pointer` (the first column
-//! names the protocol). `kind` is `request` (what a caller sends;
-//! for a session, a client event), `answer` (a whole answer), `event` (one stream or
-//! session event the server sends) or `error` (an error answer). `document` is a path relative to
-//! `vendor_spec/` (no `..`, never absolute), `sha256` its digest in lower-case hex: every document is
-//! verified before any shape is read from it. `reader` is one of:
-//!
-//! - `schema`: a JSON Schema document (the pointer enters it: `#/definitions/X`, `#/$defs/X`, or
-//!   empty for the whole document) or an OpenAPI document (the pointer names a schema in it:
-//!   `#/components/schemas/X`, or under `#/paths/...`). OpenAPI 3.0 is read under JSON Schema draft 4
-//!   with its `nullable` keyword spelled as a `null` type; 3.1 under 2020-12, where a `nullable: true`
-//!   the vendor still writes (3.0 wording in a 3.1 file) is read the same way. In both, a `oneOf` with a
-//!   `discriminator` is read as `anyOf` (the discriminator, not exclusion, picks the member). Offline: a
-//!   `$ref` that leaves the document is refused when the shape is compiled.
-//! - `members`: a prose document's field tables and lists. The pointer is the heading of the
-//!   section that documents the message (`Start message`), then any number of `; <path>=<heading>`
-//!   (the members under `<path>` are those of another section) or `; <path>=*` (the document leaves
-//!   the members under `<path>` to the sender). A member is a name in backticks opening a table row
-//!   (`` | `start.streamSid` | ``) or a list item (`` * `input` ``); a dotted name is a path.
-//!   A link `; <member>=<root heading>` from a top-level member the root section does not document
-//!   names the member that WRAPS the message (a union whose wrapper the document names nowhere: Live's
-//!   client message is `{"setup": {...}}`, its members the `BidiGenerateContentSetup` section's): the
-//!   message is then that one member and nothing else, and paths under it start with its name.
-//! - `discovery`: Google's discovery schemas, entered at `#/schemas/<Name>`. A pointer
-//!   `<member>=#/schemas/<Name>` wraps the message in an AIP-193 HTTP error envelope.
-//! - `smithy`: botocore rest-json service descriptions, entered at `#/shapes/<Name>`. Only body members
-//!   enter a structure; unions hold exactly one member and exceptions admit error discriminators.
-//! - `proto`: a proto3 document; the pointer is a message's qualified name (or its name in the
-//!   document's package). Checks ProtoJSON field names, scalar ranges, enums, repeated fields,
-//!   maps, oneofs and `google.api.field_behavior = REQUIRED`. Imports are offline: unresolved
-//!   types fail closed; the standard JSON forms of Struct, Value, Empty and Timestamp are known.
-//!   Append `;jsonrpc=request:<method>` to check the message inside JSON-RPC 2.0 `params`, or
-//!   `;jsonrpc=result` to check it inside a successful response/event's `result`. The envelope
-//!   is checked too; an error response never satisfies a successful result shape.
-//!
-//! Several rows for one `(protocol, op, kind)` (the first three columns) mean any of them (an event
-//! is valid when it is an instance of one of them).
-//!
-//! ## `cases/<id>.json`: one semantic request, spelled once per protocol
-//!
-//! ```json
-//! { "id": "<id>", "op": "<op>",
-//!   "caller":   { "<protocol>": { "transport": "http|signed|ws|rpc", "whole": {...}, "stream": {...} } },
-//!   "upstream": { "<protocol>": { "transport": "http|ws",             "whole": {...}, "stream": {...} } },
-//!   "facts":   [ { "id": "prompt", "on": "request|answer", "at": { "<protocol>": "<pointer>" },
-//!                  "value": { "<protocol>": <value> } } ],
-//!   "set":     { "<upstream protocol>": [ { "at": "<pointer>", "value": <value>, "why": "<words>" } ] },
-//!   "dropped": [ { "fact": "<id>", "caller": "<protocol>", "upstream": "<protocol>",
-//!                  "doc": "<path in the plane repository>", "says": "<words of one line of it>",
-//!                  "audit": "<the audit action the unit's record carries>" } ],
-//!   "units":   { "<class>": <count> },
-//!   "units_by_upstream": { "<upstream protocol>": { "<class counted in upstream wire bytes>": <count> } } }
-//! ```
-//!
-//! The caller and upstream spellings are read by the runner (their members are documented there).
-//! A fact's pointer is into an ENVELOPE: a request is `{"route": {<path parameters>}, "query":
-//! {<query parameters>}, "body": <JSON body>}` (a session's `"frames": [...]` in place of `body`),
-//! an answer `{"body": <JSON body>}` (a session's `{"frames": [...]}`). The pointer `@route` says the
-//! fact is carried by the route itself (`:streamGenerateContent` is the stream fact on one vendor). A
-//! fact with no `value` for a protocol has the same value on both sides.
-//!
-//! ## `deploy.yaml`
-//!
-//! The plane's config fragment with one member per upstream protocol (read by the runner).
+//! Readers for cross-protocol translation tables (`vendor_spec/xdialect/`) and pinned vendor specs
+//! (`cells.tsv`, `shapes.tsv`, `cases/<id>.json`, and `deploy.yaml`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
-use busbar_contract::json::{
-    self, json, JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _, Map, Value,
-};
+use busbar_contract::json::{self, json, JsonValueTrait as _, Map, Value};
 
 #[path = "spec_idl.rs"]
 mod idl;
@@ -131,14 +40,7 @@ impl fmt::Display for SpecError {
 
 impl std::error::Error for SpecError {}
 
-// ---------------------------------------------------------------------------------------------
-// Pinned documents
-// ---------------------------------------------------------------------------------------------
-
-/// `bytes` is the document `name` pins: its SHA-256 is `sha256` (64 lower-case hex digits).
-///
-/// # Errors
-/// A digest that is not 64 lower-case hex digits, or bytes whose digest is another.
+/// Verifies `bytes` matches lowercase 64-hex `sha256`.
 pub fn verify_digest(name: &str, bytes: &[u8], sha256: &str) -> Result<(), SpecError> {
     if sha256.len() != 64
         || !sha256
@@ -211,10 +113,6 @@ pub fn named_line(name: &str, document: &str, words: &str) -> Result<usize, Spec
         .map(|at| at + 1)
         .ok_or_else(|| SpecError::new(format!("{name} has no line that says `{words}`")))
 }
-
-// ---------------------------------------------------------------------------------------------
-// The `schema` reader
-// ---------------------------------------------------------------------------------------------
 
 const DRAFT_4: &str = "http://json-schema.org/draft-04/schema#";
 const DRAFT_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";
@@ -314,10 +212,10 @@ pub fn schema(name: &str, bytes: &[u8], pointer: &str) -> Result<SchemaShape, Sp
             ))
         })?;
         if let Some(draft) = draft {
-            object.insert("$schema", Value::from(draft));
+            object.insert("$schema".to_owned(), Value::from(draft));
         }
         if at != "#" {
-            object.insert("$ref", Value::from(uri_fragment(&at).as_str()));
+            object.insert("$ref".to_owned(), Value::from(uri_fragment(&at)));
         }
     }
     let compiled = json::to_vec(&root).map_err(|error| SpecError::new(error.to_string()))?;
@@ -352,9 +250,9 @@ fn discriminated_one_of_as_any_of(value: &mut Value) {
     for (_, member) in object.iter_mut() {
         discriminated_one_of_as_any_of(member);
     }
-    if object.get(&"discriminator").is_some() && object.get(&"anyOf").is_none() {
-        if let Some(members) = object.remove(&"oneOf") {
-            object.insert("anyOf", members);
+    if object.get("discriminator").is_some() && object.get("anyOf").is_none() {
+        if let Some(members) = object.remove("oneOf") {
+            object.insert("anyOf".to_owned(), members);
         }
     }
 }
@@ -373,8 +271,8 @@ fn const_as_enum(value: &mut Value) {
     let Some(object) = value.as_object_mut() else {
         return;
     };
-    if let Some(constant) = object.remove(&"const") {
-        object.insert("enum", Value::from(vec![constant]));
+    if let Some(constant) = object.remove("const") {
+        object.insert("enum".to_owned(), Value::from(vec![constant]));
     }
     for (_, member) in object.iter_mut() {
         const_as_enum(member);
@@ -397,23 +295,23 @@ fn nullable_as_type(value: &mut Value) {
         for (_, member) in object.iter_mut() {
             nullable_as_type(member);
         }
-        if object.get(&"nullable").and_then(|n| n.as_bool()) != Some(true) {
+        if object.get("nullable").and_then(|n| n.as_bool()) != Some(true) {
             return;
         }
-        object.remove(&"nullable");
+        object.remove("nullable");
         match object
-            .get(&"type")
+            .get("type")
             .and_then(|t| t.as_str())
             .map(str::to_owned)
         {
             Some(kind) => {
                 object.insert(
-                    "type",
-                    Value::from(vec![Value::from(kind.as_str()), Value::from("null")]),
+                    "type".to_owned(),
+                    Value::from(vec![Value::from(kind), Value::from("null")]),
                 );
-                if let Some(values) = object.get_mut(&"enum").and_then(|e| e.as_array_mut()) {
+                if let Some(values) = object.get_mut("enum").and_then(|e| e.as_array_mut()) {
                     if !values.iter().any(|v| v.is_null()) {
-                        values.push(Value::new_null());
+                        values.push(Value::Null);
                     }
                 }
                 None
@@ -426,12 +324,7 @@ fn nullable_as_type(value: &mut Value) {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// The `members` reader
-// ---------------------------------------------------------------------------------------------
-
-/// A message a prose document defines: the members of its section, and the sections (or the
-/// sender's own members) that some of its members' members are.
+/// Message shape extracted from prose markdown tables/lists.
 #[derive(Debug, Clone)]
 pub struct MembersShape {
     label: String,
@@ -590,9 +483,9 @@ impl MembersShape {
         match &self.wrapper {
             None => self.walk(instance, "", &self.root, "", &mut out),
             Some(wrapper) => match instance.as_object() {
-                Some(object) if object.get(&wrapper.as_str()).is_some() => {
+                Some(object) if object.get(wrapper.as_str()).is_some() => {
                     for (key, member) in object.iter() {
-                        if key == wrapper.as_str() {
+                        if key.as_str() == wrapper.as_str() {
                             self.walk(member, wrapper, &self.root, "", &mut out);
                         } else {
                             out.push(format!(
@@ -653,14 +546,6 @@ impl MembersShape {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// Shapes
-// ---------------------------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------------------------
-// The `proto` reader: independent of any plane's generated types or translation code.
-// ---------------------------------------------------------------------------------------------
-
 #[derive(Debug)]
 struct ProtoField {
     name: String,
@@ -707,7 +592,7 @@ impl ProtoEnvelope {
             return Err("JSON-RPC: jsonrpc must be 2.0".to_owned());
         }
         let id = object
-            .get(&"id")
+            .get("id")
             .ok_or_else(|| "JSON-RPC: missing id".to_owned())?;
         if !(id.as_str().is_some()
             || id.is_null()
@@ -725,12 +610,12 @@ impl ProtoEnvelope {
             Self::Result => ("result", &["jsonrpc", "id", "result"]),
         };
         for (name, _) in object.iter() {
-            if !allowed.contains(&name) {
+            if !allowed.contains(&name.as_str()) {
                 return Err(format!("JSON-RPC: unexpected envelope member {name}"));
             }
         }
         object
-            .get(&member)
+            .get(member)
             .ok_or_else(|| format!("JSON-RPC: missing {member}"))
     }
 }
@@ -1470,13 +1355,13 @@ impl ProtoShape {
                                 .ok_or_else(|| format!("{at}: expected a map"))?;
                             for (name, entry) in map.iter() {
                                 let map_key = if key == "bool" {
-                                    match name {
+                                    match name.as_str() {
                                         "true" => Value::from(true),
                                         "false" => Value::from(false),
                                         _ => return Err(format!("{at}: invalid boolean map key")),
                                     }
                                 } else {
-                                    Value::from(name)
+                                    Value::from(name.as_str())
                                 };
                                 self.value(key, &map_key, &at)?;
                                 self.value(&field.ty, entry, &format!("{at}/{name}"))?;
@@ -1730,9 +1615,9 @@ impl ProtoShape {
             if let Some(key_ty) = &field.map_key {
                 for (key, entry) in value.as_object().ok_or("expected map")?.iter() {
                     let key = if key_ty == "bool" {
-                        Value::from(key == "true")
+                        Value::from(key.as_str() == "true")
                     } else {
-                        Value::from(key)
+                        Value::from(key.as_str())
                     };
                     let mut wire = Vec::new();
                     self.encode_field(1, key_ty, &key, &mut wire)?;
@@ -1788,7 +1673,9 @@ impl ProtoShape {
                         } else if n == f64::NEG_INFINITY {
                             Value::from("-Infinity")
                         } else {
-                            Value::new_f64(n).ok_or("double is not finite")?
+                            json::Number::from_f64(n)
+                                .map(Value::Number)
+                                .ok_or("double is not finite")?
                         }
                     }
                     "sfixed32" => Value::from(n as i32),
@@ -1878,13 +1765,13 @@ impl ProtoShape {
                     .remove(&field.json_name)
                     .unwrap_or_else(|| Value::from(Map::new()));
                 map.as_object_mut().ok_or("expected map")?.insert(
-                    &key,
+                    key,
                     match value {
                         Some(value) => value,
                         None => self.wire_default(&field.ty)?,
                     },
                 );
-                object.insert(&field.json_name, map);
+                object.insert(field.json_name.clone(), map);
             } else {
                 if field.repeated {
                     let mut entries = object
@@ -1905,7 +1792,7 @@ impl ProtoShape {
                     } else {
                         array.push(self.decode_field(&field.ty, kind, &mut input)?);
                     }
-                    object.insert(&field.json_name, entries);
+                    object.insert(field.json_name.clone(), entries);
                 } else {
                     if let Some(group) = &field.oneof {
                         for other in fields.iter().filter(|other| {
@@ -1928,7 +1815,7 @@ impl ProtoShape {
                         continue;
                     }
                     let value = self.decode_field(&field.ty, kind, &mut input)?;
-                    object.insert(&field.json_name, value);
+                    object.insert(field.json_name.clone(), value);
                 }
             }
         }
@@ -1939,7 +1826,7 @@ impl ProtoShape {
             } else {
                 self.decode_message(&field.ty, &parts.concat())?
             };
-            object.insert(&field.json_name, value);
+            object.insert(field.json_name.clone(), value);
         }
         Ok(Value::from(object))
     }
@@ -1976,7 +1863,7 @@ impl ProtoShape {
                 } else {
                     self.wire_default(&field.ty)?
                 };
-                object.insert(&field.json_name, default);
+                object.insert(field.json_name.clone(), default);
             }
         }
         Ok(())
@@ -1992,7 +1879,7 @@ impl ProtoShape {
             "google.protobuf.Struct" => {
                 for (key, value) in value.as_object().ok_or("expected Struct object")?.iter() {
                     let mut entry = Vec::new();
-                    self.encode_field(1, "string", &Value::from(key), &mut entry)?;
+                    self.encode_field(1, "string", &Value::from(key.as_str()), &mut entry)?;
                     self.encode_field(2, "google.protobuf.Value", value, &mut entry)?;
                     proto_varint(10, out); // Struct.fields: map<string, Value>, field 1.
                     proto_varint(entry.len() as u64, out);
@@ -2010,7 +1897,9 @@ impl ProtoShape {
                     self.encode_field(
                         2,
                         "double",
-                        &Value::new_f64(number).ok_or("Value number is not finite")?,
+                        &json::Number::from_f64(number)
+                            .map(Value::Number)
+                            .ok_or("Value number is not finite")?,
                         out,
                     )?;
                 } else if value.is_str() {
@@ -2067,7 +1956,7 @@ impl ProtoShape {
                             _ => return Err("undocumented Struct map entry field".into()),
                         }
                     }
-                    object.insert(key.as_str().ok_or("expected Struct key")?, value);
+                    object.insert(key.as_str().ok_or("expected Struct key")?.to_owned(), value);
                 }
                 Ok(Value::from(object))
             }
@@ -2100,7 +1989,7 @@ impl ProtoShape {
                                     previous
                                         .as_object_mut()
                                         .ok_or("expected Struct")?
-                                        .insert(key, entry.take());
+                                        .insert(key.clone(), entry.take());
                                 }
                                 previous
                             } else {
@@ -2111,11 +2000,10 @@ impl ProtoShape {
                             let count = usize::try_from(proto_take_varint(&mut input)?)
                                 .map_err(|_| "protobuf length overflow")?;
                             let mut list = proto_take(&mut input, count)?;
-                            let mut entries = value
-                                .take()
-                                .filter(Value::is_array)
-                                .and_then(Value::into_array)
-                                .unwrap_or_default();
+                            let mut entries = match value.take() {
+                                Some(Value::Array(items)) => items,
+                                _ => Vec::new(),
+                            };
                             while !list.is_empty() {
                                 if proto_take_varint(&mut list)? != 10 {
                                     return Err("undocumented ListValue field".into());
@@ -2163,7 +2051,9 @@ impl ProtoShape {
                 "string" | "bytes" => Value::from(""),
                 "bool" => Value::from(false),
                 "int64" | "uint64" | "sint64" | "fixed64" | "sfixed64" => Value::from("0"),
-                "double" | "float" => Value::new_f64(0.0).ok_or("no wire default for a float")?,
+                "double" | "float" => json::Number::from_f64(0.0)
+                    .map(Value::Number)
+                    .ok_or("no wire default for a float")?,
                 "int32" | "uint32" | "sint32" | "fixed32" | "sfixed32" => Value::from(0),
                 _ => return Err(format!("no wire default for {ty}")),
             },
@@ -2541,11 +2431,6 @@ impl Shapes {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// cells.tsv
-// ---------------------------------------------------------------------------------------------
-
-/// Whole answer or stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Mode {
     Whole,
@@ -2706,16 +2591,9 @@ pub fn cells(text: &str) -> Result<Vec<Cell>, SpecError> {
     Ok(out)
 }
 
-// ---------------------------------------------------------------------------------------------
-// Cases
-// ---------------------------------------------------------------------------------------------
-
-/// Which message a fact sits in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
-    /// The request: carried from the caller's to the upstream's.
     Request,
-    /// The answer: carried from the upstream's to the caller's.
     Answer,
 }
 
@@ -3005,11 +2883,7 @@ impl Case {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// The table
-// ---------------------------------------------------------------------------------------------
-
-/// A plane's translation table, read and checked against itself.
+/// Loaded cross-protocol translation table from `vendor_spec/xdialect/`.
 #[derive(Debug)]
 pub struct Table {
     /// `vendor_spec/xdialect/`.
@@ -3861,7 +3735,7 @@ mod tests {
             ("dropped", json!([])),
             ("units_by_upstream", json!({})),
         ] {
-            for value in [empty, Value::new_null()] {
+            for value in [empty, Value::Null] {
                 let mut document = base.clone();
                 document[member] = value;
                 let bytes = json::to_vec(&document).expect("fixture JSON");

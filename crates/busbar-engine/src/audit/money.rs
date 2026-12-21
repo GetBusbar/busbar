@@ -1,28 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Money custody (rc1's M10 money writer, `governance/batch/commit.rs`, and its per-node metering cells,
-//! `governance/persistence/node_cells.rs`), byte for byte.
+//! Per-node metering and budget usage custody (`busbar.nodemtr1`, `busbar.moneywm1`).
 //!
-//! Every finished unit of a key leaves money: its metering cells (rc1's `MeterCell`: the UTC day, the key, the
-//! metered lane and provider, the price era, the key's group at use, the pricing version, and a counter: requests
-//! `R`, fees `B`, or a class's micro-units `U<class>`). Each tick the node's writer folds the cells moved since the
-//! last into its OWN rows (a blind `Put` of its running total per cell; no other node writes them) and advances its
-//! money watermark `W` in the same commit, guarded by `Exact(previous W)`. Exactly once: an uncertain answer re-sends
-//! the identical retained attempt; a decided conflict reads `W` back (this batch's target: applied; unchanged: sent
-//! once more, then refused for good). A process is a fresh node: its `W` is taken at sequence 0 under `Absent`, so
-//! no node id ever has two writers and a restart never resends. Boot reads every node's committed rows
-//! ([`hydrate`]); a reader sums the nodes per cell and prices at read from the rate card in force.
-//!
-//! Rows: namespace `partition(busbar.nodemtr1, day BE8)`, key `framed(N, [busbar.nodemtr1, day, key, lane, provider,
-//! priced_from_ms, group, version, counter, node])`, value `0x01 ‖ scale (0 or 6) ‖ total (i128 BE)`; the day index
-//! `framed(P, [day])` = `0x01 ‖ day` in `busbar.nodemtr1`; the watermark `framed(W, [node])` in `busbar.moneywm1` =
-//! `0x01 ‖ node ‖ seq ‖ digest`. A key part is a u32 BE length and its bytes.
+//! Each node writes only its own cumulative cell rows (blind `Put`) alongside its watermark `W` guarded by
+//! `Exact(prev W)` for exactly-once commits. Keys: `framed(N, [busbar.nodemtr1, day, key, lane, provider,
+//! priced_from_ms, group, version, counter, node])`, value `0x01 ‖ scale (0|6) ‖ total (i128 BE)`; day index
+//! `framed(P, [day]) = 0x01 ‖ day`; watermark `framed(W, [node]) = 0x01 ‖ node ‖ seq ‖ digest`.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+use busbar_plugin_sdk::json;
 use busbar_plugin_sdk::secure::SecureVec;
 
 use super::{End, Sealed, ADMIN};
@@ -31,17 +21,11 @@ use crate::store::{partition, Attempt, CoreStore, Outcome, StoreError};
 const METERING: [u8; 16] = *b"busbar.nodemtr1\0";
 const USAGE: [u8; 16] = *b"busbar.nodeuse1\0";
 const WATERMARK: [u8; 16] = *b"busbar.moneywm1\0";
-/// rc1's `PLANE_LANE_SEP`: a metered lane is `<plane instance>\u{1f}<member>`.
 const LANE_SEP: char = '\u{1f}';
 const DAY_S: u64 = 86_400;
-/// The unit a plane request fee is counted in on its fee lane (rc1's `per_request`), in micro-units.
 pub(super) const FEE_UNIT: &str = "per_request";
-/// The unit a plane session fee is counted in on its fee lane (`per_session`), in micro-units.
 pub(super) const SESSION_FEE_UNIT: &str = "per_session";
-/// Sends of the fresh-node take before the open gives up.
 const TAKE_ATTEMPTS: usize = 8;
-/// The most cells one batch carries at first (each a row of the commit), under the store's request bound; a batch
-/// refused twice for its size is halved.
 const CHUNK_ROWS: usize = 256;
 
 impl_one! {
@@ -55,14 +39,10 @@ impl_one! {
     fn components(key: &[u8], tag: u8) -> Option<Vec<&[u8]>> { let mut rest = key.strip_prefix(&[tag])?; let mut parts = Vec::new(); while !rest.is_empty() { let len = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?) as usize; parts.push(rest.get(4..4 + len)?); rest = rest.get(4 + len..)?; } Some(parts) }
 }
 
-/// What one row counts (rc1's `Counter`).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Counter {
-    /// Requests (whole, scale 0).
     Requests,
-    /// Billable requests, the fee's base (whole, scale 0).
     Billable,
-    /// One class's micro-units (scale 6).
     Unit(String),
 }
 
@@ -74,7 +54,6 @@ impl Counter {
     }
 }
 
-/// One metering cell (rc1's `MeterCell`).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Cell {
     pub(super) day: u64,
@@ -88,7 +67,6 @@ pub(super) struct Cell {
 }
 
 impl Cell {
-    /// Node `node`'s row key of this cell.
     pub(super) fn key(&self, node: u64) -> Vec<u8> {
         let (day, from) = (self.day.to_be_bytes(), self.priced_from_ms.to_be_bytes());
         let (key, lane, provider) = (
@@ -106,7 +84,6 @@ impl Cell {
         )
     }
 
-    /// A row key read back: `None` unless it is canonical, names a key, and a node other than zero.
     pub(super) fn parse(key: &[u8]) -> Option<(Self, u64)> {
         let parts = components(key, b'N')?;
         let [family, day, key_id, lane, provider, from, group, version, counter, node] = parts[..]
@@ -140,7 +117,6 @@ impl_one! {
     fn index_value(day: u64) -> Vec<u8> { [[1].as_slice(), &day.to_be_bytes()].concat() }
 }
 
-/// A node's money watermark (rc1's `Watermark`): how many batches it committed, and the last one's digest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Watermark {
     pub(super) seq: u64,
@@ -157,7 +133,9 @@ impl Watermark {
 impl_one! {
     fn watermark_key(node: u64) -> Vec<u8> { framed(b'W', &[&node.to_be_bytes()]) }
     fn refused_unbilled(unit: &super::Unit) -> bool { matches!(unit.end, End::Refused(_)) && unit.attempts == 0 }
-    fn unit_lane_provider(unit: &super::Unit) -> (String, String) { let m = unit.member.clone().unwrap_or_default(); match unit.provider.clone().filter(|p| !p.is_empty()) { Some(p) => (format!("{}{LANE_SEP}{m}", unit.instance), p), None => (m, unit.instance.clone()) } }
+    fn unit_lane_provider(unit: &super::Unit) -> (String, String) { let m = unit.member.as_deref().unwrap_or_default(); match unit.provider.as_deref().filter(|p| !p.is_empty()) { Some(p) => (format!("{}{LANE_SEP}{m}", unit.instance), p.to_owned()), None => (m.to_owned(), unit.instance.as_ref().to_owned()) } }
+    pub(super) fn run_cells_of(unit: &super::Unit, classes: &[(Cow<'static, str>, u64)]) -> Vec<(Cell, i128)> { let Some(key_id) = unit.key.as_deref().filter(|_| unit.instance != ADMIN) else { return Vec::new(); }; let (lane, provider) = unit_lane_provider(unit); classes.iter().filter(|(_, m)| *m > 0).map(|(c, m)| (make_cell(unit, key_id, &lane, &provider, Counter::Unit(c.as_ref().to_owned())), i128::from(*m))).collect() }
+    pub(super) fn run_uses_of(unit: &super::Unit, classes: &[(Cow<'static, str>, u64)], buckets: &[(String, u64)]) -> Vec<(Use, i128)> { let mut cells = Vec::new(); if unit.instance != ADMIN && unit.money { push_class_uses(&mut cells, unit, classes, buckets, None); } cells }
 }
 
 fn make_cell(
@@ -180,9 +158,6 @@ fn make_cell(
     }
 }
 
-/// The cells a sealed unit moves (rc1's metering tail): one request, its fees, and each class's micro-units, on the
-/// key's row of the unit's day, lane and provider. A unit that moves no money, a refused unit, an admin unit and a unit
-/// of no key move none.
 pub(super) fn cells_of(sealed: &Sealed) -> Vec<(Cell, i128)> {
     let unit = &sealed.unit;
     let Some(key_id) = unit.key.as_deref().filter(|_| {
@@ -207,38 +182,19 @@ pub(super) fn cells_of(sealed: &Sealed) -> Vec<(Cell, i128)> {
         }
     }
     for (class, micros) in unit.classes.iter().filter(|(_, m)| *m > 0) {
+        let counter = Counter::Unit(class.as_ref().to_owned());
         cells.push((
-            make_cell(unit, key_id, &lane, &provider, Counter::Unit(class.clone())),
+            make_cell(unit, key_id, &lane, &provider, counter),
             i128::from(*micros),
         ));
     }
     cells
 }
 
-/// Metering cells for a single-billed durable run's `RunUsage` classes (no extra `Requests` count or fee).
-pub(super) fn run_cells_of(unit: &super::Unit, classes: &[(String, u64)]) -> Vec<(Cell, i128)> {
-    let Some(key_id) = unit.key.as_deref().filter(|_| unit.instance != ADMIN) else {
-        return Vec::new();
-    };
-    let (lane, provider) = unit_lane_provider(unit);
-    classes
-        .iter()
-        .filter(|(_, m)| *m > 0)
-        .map(|(c, m)| {
-            (
-                make_cell(unit, key_id, &lane, &provider, Counter::Unit(c.clone())),
-                i128::from(*m),
-            )
-        })
-        .collect()
-}
-
 impl_one! {
     pub(crate) fn bucket_id(name: &str, per: &str, scope: Option<(&str, &str)>) -> String { format!("group:{name}@{per}{}", scope.map_or_else(String::new, |(k, v)| format!("#{k}:{v}"))) }
 }
 
-/// One usage cell (rc1's `UsageCell`): a budget bucket's window, its lane (empty for the bucket-level request and
-/// fee counters), its counter and its era (the undated cohort is empty).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Use {
     pub(super) bucket: String,
@@ -263,8 +219,6 @@ impl Use {
         framed(b'N', &[&USAGE, bucket, &window, lane, &counter, era, &node])
     }
 
-    /// A row key read back: `None` unless canonical and valid as rc1 validates it (a bucket; request counters
-    /// bucket-level and undated; fee counters bucket-level) and of a node other than zero.
     pub(super) fn parse(key: &[u8]) -> Option<(Self, u64)> {
         let parts = components(key, b'N')?;
         let [family, bucket, window, lane, counter, era, node] = parts[..] else {
@@ -290,7 +244,6 @@ impl Use {
     impl_one! { pub(super) fn member(&self) -> (&str, &str) { self.lane.split_once(LANE_SEP).unwrap_or(("", "")) } }
 }
 
-/// One row the writer keeps: a metering or a usage cell.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Row {
     Meter(Cell),
@@ -315,7 +268,7 @@ impl Row {
 fn push_class_uses(
     cells: &mut Vec<(Use, i128)>,
     unit: &super::Unit,
-    classes: &[(String, u64)],
+    classes: &[(Cow<'static, str>, u64)],
     buckets: &[(String, u64)],
     fee_count: Option<u32>,
 ) {
@@ -347,27 +300,13 @@ fn push_class_uses(
         }
         for (class, micros) in classes.iter().filter(|(_, m)| unit.money && *m > 0) {
             cells.push((
-                cell(&lane, Counter::Unit(class.clone())),
+                cell(&lane, Counter::Unit(class.as_ref().to_owned())),
                 i128::from(*micros),
             ));
         }
     }
 }
 
-/// Budget usage cells for a single-billed durable run's `RunUsage` classes (no extra `Requests` count or fee).
-pub(super) fn run_uses_of(
-    unit: &super::Unit,
-    classes: &[(String, u64)],
-    buckets: &[(String, u64)],
-) -> Vec<(Use, i128)> {
-    let mut cells = Vec::new();
-    if unit.instance != ADMIN && unit.money {
-        push_class_uses(&mut cells, unit, classes, buckets, None);
-    }
-    cells
-}
-
-/// The usage cells a sealed unit moves in each budget bucket of `buckets`.
 pub(super) fn uses_of(sealed: &Sealed, buckets: &[(String, u64)]) -> Vec<(Use, i128)> {
     let mut cells = Vec::new();
     if !refused_unbilled(&sealed.unit) && sealed.unit.instance != ADMIN {
@@ -382,8 +321,6 @@ pub(super) fn uses_of(sealed: &Sealed, buckets: &[(String, u64)]) -> Vec<(Use, i
     cells
 }
 
-/// Every node's rows `(key, value)` summed per cell (rc1's reader: nodes first, each total read once). `Err`: a row
-/// that does not read, or a sum past the exact range.
 #[cfg(test)]
 pub(super) fn sum_rows(rows: &[(Vec<u8>, Vec<u8>)]) -> Result<BTreeMap<Cell, i128>, String> {
     sum(rows, Cell::parse, |cell| &cell.counter, 0)
@@ -411,15 +348,14 @@ fn sum<K: Ord>(
     Ok(sums)
 }
 
-/// MONEY'S LATCH (rc1's `MoneyLatch`), from atomics only: money unsaved since the oldest stamp, and no batch committed
-/// since the later of that stamp and the last commit for longer than the stall limit, stalls it (BUSBAR-2060, once per
-/// stall); requests that would create money are refused until a batch commits. Off on a node with no store.
+// Atomic fail-closed stall latch: refuses billable admissions if unsaved money goes uncommitted past stall_limit.
 #[derive(Debug, Default)]
 pub(super) struct Latch {
     live: AtomicBool,
     unsaved: AtomicU64,
     limit: AtomicU64,
     committed: AtomicU64,
+    commit_seq: AtomicU64,
     held: AtomicU64,
     stalled: AtomicBool,
 }
@@ -432,22 +368,17 @@ impl Latch {
     }
 
     impl_one! {
-        /// The request path's oldest unsaved stamp (0: none).
         pub(super) fn unsaved(&self) -> u64 { self.unsaved.load(Ordering::Acquire) }
-        /// THE WRITER takes the request path's unsaved money: its stamp moves to the writer's.
         pub(super) fn take(&self) { self.holding(self.unsaved.swap(0, Ordering::AcqRel)); }
         pub(super) fn live(&self) -> bool { self.live.load(Ordering::Acquire) }
-        /// A batch committed at `now` while `carry` remains: advances progress without clearing `held` or `stalled`.
+        // Advances commit timestamp while carry remains without clearing `held` or `stalled`.
         pub(super) fn progress(&self, now: u64) { self.committed.fetch_max(now, Ordering::AcqRel); }
-        /// THE REQUEST PATH sealed money at `now` (ms), unless an older unsaved stamp stands.
         pub(super) fn stamp(&self, now: u64) { let _ = self.unsaved.compare_exchange(0, now.max(1), Ordering::AcqRel, Ordering::Acquire); }
-        /// THE CHECK at admission, reading `now` only when `unsaved > 0` or writer `held > 0`.
-        pub(super) fn stalled_with(&self, unsaved: u64, now: impl FnOnce() -> u64) -> bool { if !self.live() { return false; } let since = match (unsaved, self.held.load(Ordering::Acquire)) { (0, 0) => return self.stalled.load(Ordering::Acquire), (0, h) => h, (u, 0) => u, (u, h) => u.min(h) }; if self.stalled.load(Ordering::Acquire) { return true; } let from = since.max(self.committed.load(Ordering::Acquire)); if now().saturating_sub(from) > self.limit.load(Ordering::Acquire) && !self.stalled.swap(true, Ordering::AcqRel) { crate::pipeline::warn("BUSBAR-2060: no money batch has committed for longer than the stall limit while money is unsaved; requests that would create money are refused"); } self.stalled.load(Ordering::Acquire) }
-        /// THE CHECK at admission, reading the wall clock only when unsaved or writer-held money exists.
+        // Reads `now` only when unsaved or writer-held money exists.
+        pub(super) fn stalled_with(&self, unsaved: u64, now: impl FnOnce() -> u64) -> bool { if !self.live() { return false; } let seq = self.commit_seq.load(Ordering::Acquire); let since = match (unsaved, self.held.load(Ordering::Acquire)) { (0, 0) => return self.stalled.load(Ordering::Acquire), (0, h) => h, (u, 0) => u, (u, h) => u.min(h) }; if self.stalled.load(Ordering::Acquire) { return true; } let from = since.max(self.committed.load(Ordering::Acquire)); if now().saturating_sub(from) > self.limit.load(Ordering::Acquire) && self.commit_seq.load(Ordering::Acquire) == seq { let was = self.stalled.swap(true, Ordering::SeqCst); if self.commit_seq.load(Ordering::SeqCst) != seq { self.stalled.store(false, Ordering::Release); return false; } else if !was { crate::pipeline::warn("BUSBAR-2060: no money batch has committed for longer than the stall limit while money is unsaved; requests that would create money are refused"); } } self.stalled.load(Ordering::Acquire) }
         pub(super) fn is_stalled(&self) -> bool { self.stalled_with(self.unsaved(), super::now_ms) }
     }
 
-    /// THE WRITER took cells unsaved since `since` (ms; 0: none), unless an older stamp stands.
     pub(super) fn holding(&self, since: u64) {
         if since != 0 {
             let _ = self
@@ -456,11 +387,11 @@ impl Latch {
         }
     }
 
-    /// A batch committed at `now`: the writer holds nothing unsaved, and the stall clears.
     pub(super) fn committed(&self, now: u64) {
         self.held.store(0, Ordering::Release);
         self.committed.fetch_max(now, Ordering::AcqRel);
-        if self.stalled.swap(false, Ordering::AcqRel) {
+        self.commit_seq.fetch_add(1, Ordering::SeqCst);
+        if self.stalled.swap(false, Ordering::SeqCst) {
             crate::pipeline::warn(
                 "money batches commit again; money-bearing requests are admitted",
             );
@@ -474,12 +405,10 @@ impl Latch {
 }
 
 impl_one! {
-    /// rc1's `stall_limit`: no committed money batch for max(2 s, 3 × the tick) while money is unsaved stalls the latch.
     pub(super) fn stall_limit(tick_ms: u64) -> u64 { tick_ms.saturating_mul(3).max(2_000) }
     fn store_error(e: StoreError) -> String { format!("the money store answered {e:?}") }
 }
 
-/// Every row in `namespace` whose key starts with `prefix`, every page.
 async fn scan(
     store: &CoreStore,
     namespace: [u8; 16],
@@ -496,21 +425,16 @@ async fn scan(
         .collect())
 }
 
-/// The frozen shared rows of a store from before rc1's switch (`busbar.meter.v1`, `busbar.usage.v1`): a JSON record
-/// `{"version": 1, "record": …}` per (day, metering identity) or (bucket, window), read as the base every node's rows
-/// add to; nothing writes them after the switch.
+// Read-only legacy shared rows (`busbar.meter.v1`, `busbar.usage.v1`) folded as the base under per-node rows.
 const SHARED_METERING: [u8; 16] = *b"busbar.meter.v1\0";
 const SHARED_USAGE: [u8; 16] = *b"busbar.usage.v1\0";
-/// rc1's `USAGE_WINDOW_HORIZON_SECS`: a shared usage window older than this is pruned (the lifetime window 0 never).
 pub(super) const HORIZON_S: u64 = 31 * DAY_S;
 
-/// A shared row's record, `None` unless it is `{"version":1,"record":{…}}`.
 fn record(value: &[u8]) -> Option<json::Value> {
     let doc = json::parse_value(value).ok()?;
     (doc.get("version")?.as_u64()? == 1).then(|| doc.get("record").cloned())?
 }
 
-/// A record's count map at its `scale` (absent: whole units) as micro-units, rc1's `normalize_scale6`.
 fn units(at: &json::Value) -> Option<Vec<(String, i128)>> {
     let scale = at.get("scale").map_or(Some(0), json::Value::as_u64)?;
     let factor = match scale {
@@ -532,9 +456,6 @@ fn units(at: &json::Value) -> Option<Vec<(String, i128)>> {
         .collect()
 }
 
-/// One frozen shared metering row (rc1's `MeteringRow`, key `framed(M, [busbar.meter.v1, day, key, lane, provider,
-/// priced_from_ms, group, version(, selected role)])`) as the metering cells it holds; a selected role\'s row adds to
-/// its identity. `None`: it does not read.
 pub(super) fn shared_meter(key: &[u8], value: &[u8]) -> Option<Vec<(Cell, i128)>> {
     let parts = components(key, b'M')?;
     let [family, day, key_id, lane, provider, from, group, version, ..] = parts[..] else {
@@ -567,8 +488,6 @@ pub(super) fn shared_meter(key: &[u8], value: &[u8]) -> Option<Vec<(Cell, i128)>
     Some(cells.into_iter().filter(|(_, n)| *n != 0).collect())
 }
 
-/// One frozen shared usage row (rc1's `UsageLedger`, key `framed(U, [busbar.usage.v1, bucket, window])`) as the
-/// budget cells it holds: its requests and fee base at the bucket, each lane's units. `None`: it does not read.
 pub(super) fn shared_use(key: &[u8], value: &[u8]) -> Option<Vec<(Use, i128)>> {
     let parts = components(key, b'U')?;
     let [family, bucket, window] = parts[..] else {
@@ -605,9 +524,7 @@ pub(super) fn shared_use(key: &[u8], value: &[u8]) -> Option<Vec<(Use, i128)>> {
     Some(cells.into_iter().filter(|(_, n)| *n != 0).collect())
 }
 
-/// rc1's hourly retention sweep (`purge_usage_windows`): every frozen shared usage row of a window past the horizon
-/// at `now` (seconds) deleted, each guarded by the bytes read (a concurrent change leaves it for the next sweep). The
-/// index rows stay, as rc1 keeps them. Answers how many rows went.
+// Deletes frozen shared usage rows older than `HORIZON_S` (never lifetime window 0), guarded by observed bytes; index rows stay.
 pub(super) async fn prune_shared(store: &CoreStore, now: u64) -> Result<u64, String> {
     let before = now.saturating_sub(HORIZON_S);
     let mut gone = 0;
@@ -648,13 +565,11 @@ pub(super) async fn prune_shared(store: &CoreStore, now: u64) -> Result<u64, Str
     Ok(gone)
 }
 
-/// A partition index row's time (`framed(P, [time])` = `0x01 ‖ time`).
 fn index_time(key: &[u8], value: &[u8]) -> Option<u64> {
     let time = u64::from_be_bytes((*components(key, b'P')?.first()?).try_into().ok()?);
     (value == index_value(time)).then_some(time)
 }
 
-/// One family's committed rows of every node: every partition its index names (`times`: only those), every page.
 async fn family(
     store: &CoreStore,
     family: [u8; 16],
@@ -672,7 +587,6 @@ async fn family(
     Ok(rows)
 }
 
-/// Totals as a reader takes them: a total below zero reads as 0 and is reported (BUSBAR-8037, rc1's one clamp).
 fn clamped<K: Ord>(sums: BTreeMap<K, i128>) -> BTreeMap<K, u128> {
     sums.into_iter()
         .map(|(cell, total)| {
@@ -705,11 +619,7 @@ pub(super) async fn hydrate_day(
     Ok(clamped(meters))
 }
 
-/// BOOT'S READ (rc1's readers, one read at boot): the metering of day `day` and the budget cells of the windows
-/// `windows` (those current at boot; a key's lifetime window is 0), each the frozen shared base plus every node's rows,
-/// summed per cell. Rows of node `own` are left out: this node's own cells are the reader's from memory (rc1's
-/// readers: every other node's committed rows plus this node's own and held totals); the money task reads again every few
-/// seconds, as rc1's readers read the store per call and per tick, so a sibling's commits are seen. A row that does not read refuses the boot.
+// Sums frozen shared rows plus sibling nodes' committed rows (excluding `own`, which is tracked in memory).
 pub(super) async fn hydrate(
     store: &CoreStore,
     (day, windows): (u64, &[u64]),
@@ -739,8 +649,6 @@ fn add<K: Ord>(sums: &mut BTreeMap<K, i128>, cells: Vec<(K, i128)>) -> Result<()
     Ok(())
 }
 
-/// The batch a tick holds until it is decided: its retained attempt, its cells' changes and new totals, and the
-/// watermark it sets.
 struct Held<'s> {
     attempt: Attempt<'s>,
     deltas: BTreeMap<Row, i128>,
@@ -748,21 +656,14 @@ struct Held<'s> {
     next: Watermark,
 }
 
-/// What one tick did.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Tick {
-    /// Nothing to commit.
     Idle,
-    /// Every batch committed.
     Committed,
-    /// Money is held for the next tick (uncertain, busy, refused for size, or sent once more).
     Held,
-    /// The writer is stopped for good: nothing more is written by this process.
     Terminal,
 }
 
-/// THE MONEY WRITER of one node (rc1's `MoneyWriter`): its own committed totals and watermark, the batch it holds,
-/// the changes it took but has not batched yet, and how many rows a batch may carry.
 pub(super) struct Writer<'s> {
     store: &'s CoreStore,
     node: u64,
@@ -781,21 +682,17 @@ pub(super) struct Writer<'s> {
     adopted_meter: Vec<(Cell, u128)>,
 }
 
-/// What one send of the held batch came to.
 enum Sent {
     Applied,
-    /// Uncertain, or the store was busy: the same attempt again.
     Again,
-    /// A decided refusal: `W` read back says what it was.
     Refused {
+        // True on `StoreError::Refused` (triggers batch halving) vs `Outcome::Conflict`.
         capacity: bool,
     },
 }
 
 impl<'s> Writer<'s> {
-    /// THE FRESH-NODE TAKE: node `node`'s watermark at sequence 0, under `Absent`, with a digest unique to this open.
-    /// A refused take reads `W` back: this open's own mark (an earlier send applied) is taken; any other refuses (a
-    /// node id is never written by two processes).
+    // Claims `node`'s watermark at seq 0 under `Absent` so no two processes can ever share a node id.
     pub(super) async fn open(store: &'s CoreStore, node: u64) -> Result<Self, String> {
         if node == 0 {
             return Err("node 0 keeps no money".to_owned());
@@ -855,7 +752,6 @@ impl<'s> Writer<'s> {
         Err("the money watermark's take was never decided".to_owned())
     }
 
-    /// This node's watermark as the store keeps it now (`Err`: not read).
     async fn stored(&self) -> Result<Option<Watermark>, ()> {
         let key = watermark_key(self.node);
         let mut rows = self
@@ -869,9 +765,6 @@ impl<'s> Writer<'s> {
             .and_then(|row| Watermark::decode(self.node, row.as_slice())))
     }
 
-    /// The batch of the first [`Writer::rows`] changes carried (the rest stay): this node's new totals of every cell
-    /// they move (blind `Put`s), the index row of a partition it has no row in yet, and the next watermark, guarded by
-    /// `Exact(this watermark)`. `Ok(None)`: the store has no slot free now.
     fn batch(&mut self) -> Result<Option<Held<'s>>, String> {
         let deltas: BTreeMap<Row, i128> = {
             let at = self.carry.keys().nth(self.rows).cloned();
@@ -942,7 +835,6 @@ impl<'s> Writer<'s> {
         }
     }
 
-    /// Changes not committed go back to the carry, ahead of nothing (a cell's changes add).
     fn keep(&mut self, deltas: BTreeMap<Row, i128>) {
         for (cell, delta) in deltas {
             let slot = self.carry.entry(cell).or_default();
@@ -950,7 +842,7 @@ impl<'s> Writer<'s> {
         }
     }
 
-    /// Rehydrates evicted own-node rows in `self.carry` before `self.batch()` computes cumulative replacements.
+    // Rehydrates evicted own-node rows before `batch()` computes cumulative replacements.
     async fn rehydrate_evicted(&mut self) -> Result<(), ()> {
         let missing: Vec<Row> = self
             .carry
@@ -986,9 +878,6 @@ impl<'s> Writer<'s> {
         Ok(())
     }
 
-    /// One tick: the cells `take` hands over joined to the carry, then batches of at most [`Writer::rows`] cells, each
-    /// guarded by the watermark the one before it set, until none is left or one is not decided. Exactly once: an
-    /// uncertain answer keeps the identical attempt; a refusal reads `W` back.
     pub(super) async fn tick(&mut self, take: impl FnOnce() -> BTreeMap<Row, i128>) -> Tick {
         if self.terminal {
             return Tick::Terminal;
@@ -1042,10 +931,7 @@ impl<'s> Writer<'s> {
         }
     }
 
-    /// A refused batch: `W` read back. This batch's target: it applied. Unchanged: nothing applied, so its cells go
-    /// back to the carry: a capacity refusal halves the batch after two (one cell refused twice is coded and dropped,
-    /// rc1's refusal of an item too large alone); a conflict nothing explains is sent once more, then stops the writer.
-    /// `W` anywhere else (another writer): stopped for good.
+    // Reconciles a refused commit via stored `W`: target applied, unchanged retries/halves on capacity, other writer terminates.
     async fn refused(&mut self, capacity: bool) -> Tick {
         let Ok(stored) = self.stored().await else {
             return Tick::Held;
@@ -1151,8 +1037,6 @@ impl<'s> Writer<'s> {
         cutoff
     }
 
-    /// Stopped for good: every cell the writer holds or carries is coded once with its change (BUSBAR-8036) so the
-    /// bill can be corrected, and kept.
     fn stop(&mut self, why: &str) -> Tick {
         self.terminal = true;
         crate::pipeline::warn(&format!(
@@ -1163,8 +1047,6 @@ impl<'s> Writer<'s> {
         Tick::Terminal
     }
 
-    /// Every cell held or carried, with its change, coded once (BUSBAR-8036): at a stop, and at shutdown when the last
-    /// ticks did not commit.
     pub(super) fn unbilled(&self) {
         let held = self.held.iter().flat_map(|held| &held.deltas);
         for (cell, delta) in held.chain(&self.carry) {

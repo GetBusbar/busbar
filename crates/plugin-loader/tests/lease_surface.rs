@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! LEASE-HANDED: no public loader item may put a plugin answer's lease in another crate's hands.
-//! A lease that crosses the crate boundary is released by the caller's convention or not at all;
-//! the public crossing is `Plugin::answer`, which releases inside the crossing. The lease-handing
-//! surface is `pub` only to tests (`cfg(test)` / `test-support`, a feature that never ships).
-//!
-//! Rejected wherever it is reachable `pub` outside that gate, whatever it is called:
-//! (a) a struct field of type `u64` whose name has `lease` as a whole `_`-separated word;
-//! (b) a fn whose return type names `Called`, `Done`, `Reply`, `Crossed`, `Recall` or `AnswerLease`;
-//! (c) a fn taking a `lease: u64` parameter.
+//! Static AST check ensuring no public production loader API leaks plugin answer leases across crate boundaries.
 
 use std::path::{Path, PathBuf};
 
@@ -27,7 +19,6 @@ const HANDING: &[&str] = &[
     "AnswerLease",
 ];
 
-/// `Some(false)`: the predicate is false in a production build (`test`, `test-support`).
 fn cfg_value(meta: &Meta) -> Option<bool> {
     match meta {
         Meta::Path(p) if p.is_ident("test") => Some(false),
@@ -57,7 +48,6 @@ fn cfg_value(meta: &Meta) -> Option<bool> {
     }
 }
 
-/// The item is compiled into a production build.
 fn shipping(attrs: &[Attribute]) -> bool {
     !attrs
         .iter()
@@ -94,7 +84,6 @@ fn is_u64(ty: &syn::Type) -> bool {
 
 struct Surface<'a> {
     file: &'a Path,
-    /// Every enclosing module and impl ships and is reachable `pub`.
     open: bool,
     found: Vec<String>,
 }
@@ -167,7 +156,6 @@ impl<'ast> Visit<'ast> for Surface<'_> {
     }
 }
 
-/// Every module file reachable from `lib.rs`, with whether its path from the crate root is `pub`.
 fn modules(root: &Path) -> Vec<(PathBuf, bool)> {
     let mut out = Vec::new();
     let mut queue = vec![(root.join("lib.rs"), true)];
@@ -259,7 +247,6 @@ fn no_public_loader_item_hands_a_lease_to_another_crate() {
     );
 }
 
-/// The rule bites: an ungated `pub` copy of `call` is found, a gated one is not.
 #[test]
 fn a_public_lease_handing_crossing_is_found() {
     let seeded = r#"

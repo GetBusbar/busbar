@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! THE ONE VERSION COMPARATOR for plugin anti-downgrade floors (DES-359 r3, #359 SEC-L11): SemVer 2.0
-//! precedence (section 11) over the version grammar [`crate::plugin::valid_semver`] reads.
+//! precedence (section 11) over the version grammar [`super::plugin::valid_semver`] reads.
 //!
 //! - The core is `MAJOR.MINOR.PATCH` of decimal digits. Leading zeros are admitted for compatibility
 //!   (not strict SemVer) and compare numerically, without narrowing: length, then bytes.

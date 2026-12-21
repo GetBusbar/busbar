@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The issuer store's rc1 layout (issuer/shared.rs): its stored names, its cell envelope and retired cells, its
-//! digests, and the sweep's judgement of a client's bucket.
+//! Tests for issuer store layout, AEAD sealing, PAR consent handling, and DPoP sender constraints.
 
 use std::time::SystemTime;
 
@@ -415,16 +414,15 @@ fn sealed_oauth_store_hashes_keys_and_encrypts_all_cells() {
             .expect("bucket opens with exact schema + cell id AAD");
         let bucket_json: busbar_plugin_sdk::json::Value =
             busbar_plugin_sdk::json::parse_value(plain.as_slice()).expect("bucket json");
-        use busbar_plugin_sdk::json::JsonValueTrait as _;
         let body_obj = bucket_json.get("b").expect("cell body");
         let tokens_map = body_obj.get("tokens").expect("tokens map");
         let refresh_map = body_obj.get("refresh").expect("refresh map");
         let codes_map = body_obj.get("codes").expect("codes map");
-        assert!(tokens_map.get(&digest(access_secret)).is_some());
+        assert!(tokens_map.get(digest(access_secret)).is_some());
         assert!(tokens_map.get(access_secret).is_none());
-        assert!(refresh_map.get(&digest(refresh_secret)).is_some());
+        assert!(refresh_map.get(digest(refresh_secret)).is_some());
         assert!(refresh_map.get(refresh_secret).is_none());
-        assert!(codes_map.get(&digest(code_secret)).is_some());
+        assert!(codes_map.get(digest(code_secret)).is_some());
         assert!(codes_map.get(code_secret).is_none());
 
         // Full read/take/sweep round-trip works through the sealed store.
@@ -585,7 +583,6 @@ fn sealed_oauth_store_fails_closed_on_tamper_wrong_aad_wrong_key_and_plaintext()
     });
 }
 
-/// A pending pushed request for `client-par`, live under the fixture's store clock.
 fn pending_par(uri: &str) -> oauth_as::par::PushedAuthorizationRequest {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
     // Live by the store's fixed clock and by the system clock oauth-as judges a pushed request with.
@@ -638,7 +635,6 @@ fn a_pushed_request_is_read_without_spending_it_and_its_first_showing_is_claimed
     });
 }
 
-/// An issuer under FAPI 2.0 (PAR required) over the fixture store, its consent page on an admin origin.
 fn fapi_issuer(id: &str) -> super::Issuer {
     use std::time::Duration;
     let (store, _held) = fixture::store(id);
@@ -918,7 +914,6 @@ fn a_staked_answer_passes_the_par_gate_and_spends_the_request_uri_once() {
     });
 }
 
-/// An access token the fixture issuer holds for `http://127.0.0.1:8080/api`, live by both clocks, bound to `jkt`.
 fn held_token(access: &str, jkt: Option<&str>) -> oauth_as::token::IssuedToken {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
     let now = SystemTime::now()
@@ -936,7 +931,7 @@ fn held_token(access: &str, jkt: Option<&str>) -> oauth_as::token::IssuedToken {
     token
 }
 
-/// RFC 9449 s7.2: a token bound to a key (`cnf.jkt`) is never admitted as a bearer; an unbound one still is.
+/// RFC 9449 s7.2: bound tokens are rejected as Bearer while unbound tokens pass.
 #[test]
 fn a_dpop_bound_token_is_never_admitted_as_a_bearer() {
     use busbar_engine::pipeline::Door as _;
@@ -965,7 +960,6 @@ fn a_dpop_bound_token_is_never_admitted_as_a_bearer() {
     });
 }
 
-/// One client's DPoP key: its RFC 7638 thumbprint, and RFC 9449 proofs it signs.
 struct ProofKey {
     key: super::sign::Es256Key,
     jkt: String,
@@ -986,7 +980,6 @@ impl ProofKey {
         Self { key, jkt, jwk }
     }
 
-    /// A proof of `htm` at `htu` for `token` (its `ath`), with `jti`, issued now.
     fn proof(&self, htm: &str, htu: &str, token: &str, jti: &str) -> String {
         use oauth_as::jwt::{JwsSignature, JwsSigner as _};
         let iat = fixture::OBSERVED_AT;
@@ -1005,14 +998,12 @@ impl ProofKey {
     }
 }
 
-/// A compact access token naming `iss`, bound to `jkt` (its `cnf`), as the issuer's own tokens are.
 fn access_token(iss: &str, jkt: Option<&str>) -> String {
     let cnf = jkt.map_or_else(String::new, |jkt| format!(r#","cnf":{{"jkt":"{jkt}"}}"#));
     let payload = format!(r#"{{"iss":"{iss}","sub":"sub-1"{cnf}}}"#);
     oauth_as::jwt::compact_jws(br#"{"alg":"ES256"}"#, payload.as_bytes(), |_| vec![7; 64])
 }
 
-/// A request head: `method` on `path`, with `fields`.
 fn head_of(method: &str, path: &str, fields: &[(&str, &str)]) -> busbar_plugin_sdk::records::Reply {
     use busbar_plugin_sdk::records::{tag as g, Writer as _};
     let mut head = busbar_plugin_sdk::records::Reply::new();
@@ -1024,7 +1015,6 @@ fn head_of(method: &str, path: &str, fields: &[(&str, &str)]) -> busbar_plugin_s
     head
 }
 
-/// What the issuer's door reads of `head` at `path`.
 async fn read_head<D: busbar_engine::authn::SenderConstraint + ?Sized>(
     door: &D,
     method: &str,
@@ -1038,8 +1028,7 @@ async fn read_head<D: busbar_engine::authn::SenderConstraint + ?Sized>(
 const ISSUER: &str = "http://127.0.0.1:8080";
 const AT: &str = "http://127.0.0.1:8080/api/x";
 
-/// RFC 9449 s7.1: `Authorization: DPoP <at+jwt>` with a whole proof for this method, URL, token and key is admitted
-/// as the issuer's bound grant, once; its jti is spent, and a wrong htm, htu, ath or key is never admitted.
+/// RFC 9449 s7.1: valid DPoP proofs are admitted once; replayed or mismatched proofs are rejected.
 #[test]
 fn a_dpop_presentation_is_admitted_once_only_with_its_whole_proof() {
     use busbar_engine::authn::Constraint;
@@ -1107,8 +1096,7 @@ fn a_dpop_presentation_is_admitted_once_only_with_its_whole_proof() {
     });
 }
 
-/// RFC 9449 s7.2: a cnf.jkt-bound token presented as a bearer is refused before any verifier; an unbound bearer,
-/// a core key and another issuer's DPoP presentation go on to the chain untouched; a dormant door verifies no proof.
+/// RFC 9449 s7.2: bound bearers are refused before verifiers; unbound bearers and foreign DPoP pass through.
 #[test]
 fn a_bound_bearer_is_refused_and_every_other_head_goes_on_untouched() {
     use busbar_engine::authn::Constraint;
@@ -1157,7 +1145,7 @@ fn a_bound_bearer_is_refused_and_every_other_head_goes_on_untouched() {
 fn durable_groups_and_generation_survive_restart() {
     use std::sync::Arc;
 
-    use busbar_plugin_sdk::json::{self, JsonValueTrait as _};
+    use busbar_plugin_sdk::json;
 
     let (store, _held) = fixture::store("h3-h4-groups-gen-restart");
     let settled = busbar_config::load::read(concat!(

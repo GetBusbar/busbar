@@ -1,18 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The registry's chains (IF §11.2): the describe decode `add` runs, the generic `open` and DRY_RUN chains every
-//! `open_<kind>` and `check_endpoints` share, the boot order `boot_plan` computes and the config merge
-//! `reconfigure` applies. W1-L2. The kind-specific part of an open (its port) stays in `instance.rs`.
-//!
-//! Every plugin entry here runs inline under `entry::guard` (describe) or through the driver (every open step,
-//! which takes the same guard per step), on the thread that polls the future (I10, §10.7).
+//! Registry open/check chains, describe decoding, boot dependency ordering, and config merge.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{self, JsonValueTrait as _};
+use busbar_contract::json;
 use busbar_contract::secure::{
     JsonKind, SecureJson, SecureJsonSlot, SecureJsonView, SecureString, SecureVec,
 };
@@ -30,28 +25,20 @@ use busbar_plugin_sdk::host_side::needs::{
     ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, OpenNeed, RecordNeed, TlsMode,
 };
 
-/// How `prepare` binds an image's D_SECRET_PATH positions.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Secrets {
-    /// Each becomes a `{"$secret": n}` handle: every open and every check.
     Handles,
-    /// Each is bound as a D_REF_PATH node, its resolved value written as a JSON string (registered in the
-    /// instance's scrub set): only the DRY_RUN credential judgement of an auth image that states
-    /// `auth::tag::D_JUDGE_CREDENTIAL` for the binding's style (1.6 growth).
+    /// Resolve `D_SECRET_PATH` values into scrubbed JSON strings (only for `D_JUDGE_CREDENTIAL` dry-runs).
     Resolved,
 }
 
-/// What OPERATOR-INFRASTRUCTURE R1 does with an operator-written secret reference the `RefSource` cannot resolve.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Unresolved {
-    /// The binder's unresolvable-reference refusal: every open, and a check given a real `RefSource`.
     Refuse,
-    /// `--validate` (`Registry::check`), which never opens a secret source: an endpoint the plain settings leave
-    /// unnamed is not refused while such a reference may name it; the open judges it before any dial.
+    /// Used by `--validate`, which opens no secret sources; unresolved references defer to open-time.
     Defer,
 }
 
-/// DRY_RUN never receives a serving capability or performs I/O.
 pub(crate) struct DeniedNeeds;
 pub(crate) struct DeniedRefs;
 impl busbar_ports::binder::RefSource for DeniedRefs {
@@ -157,13 +144,10 @@ use busbar_plugin_sdk::host_side::codec::settled::core_cfg_record;
 use busbar_ports::binder::{BindError, ConfigBinder, RefSource};
 use busbar_ports::codec::settled::{for_purpose, settled_limits};
 
-/// An `open` chain may run this long end to end (its NEEDs included): the first poll is bounded by the §10.6
-/// ceiling, the rest by the Need handlers' own timeouts and the step cap.
 const OPEN_DEADLINE: Duration = Duration::from_secs(3_600);
-/// The smallest out buffer an instance may be given (a FAIL record always fits, §3.2).
+/// Floor for instance output buffers so a FAIL record always fits.
 const MAX_OUT_FLOOR: usize = 4_096;
 
-/// The kind's method mask and its REQUIRED methods.
 fn kind_masks(kind: KindCode) -> (u64, u64) {
     use busbar_plugin_sdk::kinds as k;
     match kind {
@@ -180,8 +164,6 @@ fn kind_masks(kind: KindCode) -> (u64, u64) {
     }
 }
 
-/// The tags `kind` once used and never will again (busbar-plugin-sdk `RETIRED_TAGS`, D9): one stated in a
-/// describe is refused for ever, for every kind alike.
 fn retired_tags(kind: KindCode) -> &'static [u16] {
     use busbar_plugin_sdk as a;
     match kind {
@@ -198,8 +180,6 @@ fn retired_tags(kind: KindCode) -> &'static [u16] {
 fn invalid(field: &'static str, have: impl Into<String>, want: &str) -> Refusal {
     Refusal::new(RefusalCode::DescribeInvalid, field, have, want)
 }
-/// MIGRATE-INTERFACE M3: a D_FORMATS body is one FormatsRec; a current below its oldest, an unknown flag bit or a
-/// nonzero `_r` is DescribeInvalid. Core never judges a bag by it.
 pub(crate) fn decode_formats(rec: &Rec<'_>) -> Result<FormatsRec, Refusal> {
     let bad = |have: &str, want: &str| invalid("describe.formats", have, want);
     let rec = rec
@@ -286,8 +266,6 @@ fn decode_metric(rec: &Rec<'_>, seen: &[MetricInfo]) -> Result<MetricInfo, Refus
     })
 }
 
-/// SDK rc.2 (generic part): each D_LEDGER_SUM names itself once and adds only things this image declares
-/// (D_LEDGER), at most `ledger::SUMS_MAX` of them (the sdk's one reader, `unit_sum::read`).
 fn ledger_sums_judged(things: &[&str], sums: &[&[u8]]) -> Result<(), Refusal> {
     use busbar_plugin_sdk::{records::ledger, unit_sum};
     let bad = |have: &str| {
@@ -312,11 +290,7 @@ fn ledger_sums_judged(things: &[&str], sums: &[&[u8]]) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// §8 / §11.2 `add`: the describe answer's items as `Described`, checked against the kind the stamp names. The
-/// generic items (D_METHODS, D_FACTS, D_SCHEMA, D_METRIC) are decoded; every item is also kept in `items`, in
-/// answer order, for the kind decoders and the path lists. A missing or oversized method mask, a method bit the
-/// kind does not have (CapUnknown) and a missing REQUIRED method are refused here; D_ERRORS and D_CEILING are
-/// judged by `admit_described`.
+/// Decode and validate a describe frame into [`Described`]; `D_ERRORS` and `D_CEILING` are checked later.
 pub(crate) fn decode_described(
     kind: KindCode,
     describe: Records<'_>,
@@ -326,7 +300,6 @@ pub(crate) fn decode_described(
     let (mut methods, mut facts, mut schema) = (None, None, None);
     let mut metrics: Vec<MetricInfo> = Vec::new();
     let mut formats_seen = false;
-    // SDK rc.2: the image's D_LEDGER things and D_LEDGER_SUM bodies (sums judged once the things are known).
     let mut ledger_things: Vec<&str> = Vec::new();
     let mut ledger_sums: Vec<&[u8]> = Vec::new();
     let mut items = Vec::new();
@@ -356,7 +329,6 @@ pub(crate) fn decode_described(
                 }
             }
             tag::D_SCHEMA => {
-                // IF r29 l.2764: core's D_SCHEMA validator holds the schema to the authoritative-schema rules.
                 let text = crate::settings_schema::authoritative_schema(rec.body, "D_SCHEMA")
                     .map_err(|why| {
                         invalid(
@@ -380,8 +352,6 @@ pub(crate) fn decode_described(
                 let metric = decode_metric(&rec, &metrics)?;
                 metrics.push(metric);
             }
-            // SDK rc.2 (money ruling, generic part): every kind's ledger things are judged here alike, by the
-            // sdk's one decoder; the kind adapter that posts them (the plane's, today) reads the same items.
             tag::D_LEDGER => {
                 let bad = |have: &str| {
                     invalid(
@@ -428,7 +398,6 @@ pub(crate) fn decode_described(
         ));
     }
     crate::upstream_paths::validate(kind, &items)?;
-    // INTERFACE-MOVE row 17: the endpoint positions are decoded and judged once, here, and kept on the Described.
     let endpoint_paths = busbar_ports::codec::endpoint_paths::decode_endpoint_paths(
         items.iter().map(|(t, b)| (*t, b.as_slice())),
     )
@@ -441,13 +410,7 @@ pub(crate) fn decode_described(
              token, with purpose fetch (1) or browser-redirect (2) and a zero reserved field",
         )
     })?;
-    // Designer 2A-move E6 + 17:19 RC1 (row 26 R10) + 20:28 j1: core writes its own values into a bag before `check`
-    // and `open` at every `instance::CORE_WRITTEN` position of the image's kind (an export's D_SCOPES_PATH; a
-    // plane's D_PUBLIC_URL_PATH and D_ROUTE_AUTH_PATH) and at a plane's D_CALLER_UPSTREAMS_PATH (its own write and
-    // restore), so no declared endpoint position may overlap one (the one overlap function): a core-written value
-    // is never read as an operator host or pin, and settle exempts nothing. The walk is that one list, never a
-    // second copy of it here. A core pointer that is not UTF-8 or not an RFC 6901 member pointer is refused here,
-    // never dropped from the comparison.
+    // Reject any declared endpoint path that overlaps a core-written config position.
     for (_, core_tag, what) in crate::instance::CORE_WRITTEN
         .iter()
         .map(|&(core_kind, core_tag, what, _)| (core_kind, core_tag, what))
@@ -514,8 +477,6 @@ pub(crate) fn decode_described(
     })
 }
 
-/// One D_STYLE_SCHEMA item (1.6 growth, E01): nested TEXT style word, then TEXT JSON Schema of that style's binding
-/// settings. `None` when the body is not exactly those two texts.
 pub(crate) fn style_schema_of(body: &[u8]) -> Option<(&str, &str)> {
     let mut nested = Records::new(body);
     let mut text = || match nested.next() {
@@ -526,8 +487,6 @@ pub(crate) fn style_schema_of(body: &[u8]) -> Option<(&str, &str)> {
     nested.next().is_none().then_some((style, schema))
 }
 
-/// The auth image's D_STYLE_SCHEMA items: each names one of the image's own D_OUTBOUND_STYLE words, at most one per
-/// style, and its schema is held to core's settings-schema rules (as D_SCHEMA is). Anything else is DescribeInvalid.
 fn style_schemas(items: &[(u16, Vec<u8>)]) -> Result<(), Refusal> {
     use busbar_plugin_sdk::auth::tag as at;
     let styles: Vec<&[u8]> = items
@@ -550,8 +509,6 @@ fn style_schemas(items: &[(u16, Vec<u8>)]) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The auth image's D_JUDGE_CREDENTIAL items (1.6 growth): each names one of the image's own D_OUTBOUND_STYLE
-/// words, at most once. Anything else is DescribeInvalid.
 fn judge_credentials(items: &[(u16, Vec<u8>)]) -> Result<(), Refusal> {
     use busbar_plugin_sdk::auth::tag as at;
     let want = "a D_OUTBOUND_STYLE word of this image, at most once";
@@ -572,9 +529,6 @@ fn judge_credentials(items: &[(u16, Vec<u8>)]) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// 1.6 growth (A1): a D_STYLE_FLAGS item that states STYLE_FRAME is admitted only when the image declares M_FRAME and
-/// the same style also states STYLE_PER_REQUEST, and never together with STYLE_CALLER. Anything else is
-/// DescribeInvalid (`describe.style_flags`).
 fn frame_styles(items: &[(u16, Vec<u8>)], methods: u64) -> Result<(), Refusal> {
     use busbar_plugin_sdk::auth::{self as a, tag as at};
     use busbar_plugin_sdk::records::{MaskRec, Rec};
@@ -602,9 +556,6 @@ fn frame_styles(items: &[(u16, Vec<u8>)], methods: u64) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Auth revision 2 (H-OUTBOUND-AUTHZ): a D_STYLE_FLAGS item that states STYLE_CHALLENGE is admitted only when the same
-/// style also states STYLE_CALLER (connect after the member's challenge is a caller connection's rule, IF §12.12
-/// C1-C6). Anything else is DescribeInvalid (`describe.style_flags`), as `frame_styles` judges STYLE_FRAME.
 fn challenge_styles(items: &[(u16, Vec<u8>)]) -> Result<(), Refusal> {
     use busbar_plugin_sdk::auth::{self as a, tag as at};
     use busbar_plugin_sdk::records::{MaskRec, Rec};
@@ -625,19 +576,15 @@ fn challenge_styles(items: &[(u16, Vec<u8>)]) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// A describe frame rebuilt from `items` (answer order), for the kind decoders that read a `Records`.
 pub(crate) fn frame(items: &[(u16, Vec<u8>)]) -> Vec<u8> {
     let mut out = Reply::new();
     for (tag, body) in items {
-        // An item came out of one frame, so it fits one again.
         let _ = out.put(*tag, body);
     }
     out.as_bytes().to_vec()
 }
 
-/// RFC 7386 merge of `patch` (a JSON object) into `base` (the stored config of an instance): absent fields keep
-/// their values, a `null` removes one, objects merge recursively. A patch that is not an object is refused. Both
-/// bags and the merged one are held in custody ([`SecureJson`]).
+/// RFC 7386 JSON merge patch held in wiped custody (`SecureJson`).
 pub(crate) fn merge_patch(base: &[u8], patch: &[u8]) -> Result<SecureVec, String> {
     let mut config =
         SecureJson::parse(base).map_err(|e| format!("the stored config is not JSON: {e}"))?;
@@ -652,7 +599,6 @@ pub(crate) fn merge_patch(base: &[u8], patch: &[u8]) -> Result<SecureVec, String
     config.to_secure_vec().map_err(|e| e.to_string())
 }
 
-/// The depth of the secret-instance chain a store's open may need (r6 §3 step 2a).
 const MAX_SECRET_DEPTH: usize = 4;
 
 pub(crate) fn plan_error(text: String) -> OpenError {
@@ -663,11 +609,8 @@ pub(crate) fn plan_error(text: String) -> OpenError {
     }
 }
 
-/// #430: the first pointer under `at` of a settled answer whose string holds a value resolved for its
-/// instance (`scrub`), outside the image's D_SECRET_PATH `secret_paths` and other than the string the
-/// operator wrote at that pointer (`operator`, the bag as written), as the refusal may print it ([`shown`]).
-/// `at` is built in custody: a member name on the way may itself hold the resolved value. Each child's pointer
-/// is built fresh from its parent's, so no pointer text is cut and left behind.
+/// Find the first settled pointer leaking a resolved secret (`scrub`) outside `secret_paths`
+/// that was not already written verbatim by the operator. Builds pointers in wiped custody.
 fn resolved_secret_at(
     node: SecureJsonView<'_>,
     at: &SecureString,
@@ -697,7 +640,7 @@ fn resolved_secret_at(
             child_at.push_str(at.as_str());
             child_at.push('/');
             push_token(&mut child_at, key);
-            // A key is written back too: it may hold no resolved value either.
+            // Check keys too: a settled object key can also carry a leaked secret.
             let found = if scrub.holds(key)
                 && !operator.is_some_and(|bag| bag.pointer(child_at.as_str()).is_some())
             {
@@ -724,8 +667,7 @@ fn resolved_secret_at(
     None
 }
 
-/// `key` appended to `at` as one JSON-pointer token (`~` as `~0`, `/` as `~1`), character by character, so no
-/// unwiped copy of the member name is made on the way.
+/// Append an RFC 6901 token char-by-char into wiped custody so no unwiped copy escapes.
 fn push_token(at: &mut SecureString, key: &str) {
     for c in key.chars() {
         match c {
@@ -736,13 +678,10 @@ fn push_token(at: &mut SecureString, key: &str) {
     }
 }
 
-/// `pointer` as a refusal may print it: each token that holds a value of `scrub` (as written or decoded) is
-/// `***`, and the rest passes through the scrub text masking. A settled member name may be the resolved value
-/// itself (#430), so the pointer the settle check found is never printed as built.
+/// Scrub any pointer token matching `scrub` before formatting a refusal message.
 fn shown(pointer: &str, scrub: &Scrub) -> String {
     let mut out = String::with_capacity(pointer.len());
     for token in pointer.split('/').skip(1) {
-        // Each token decoded into its own custody buffer, wiped when the next one replaces it.
         let mut decoded = SecureString::with_capacity(token.len());
         let mut rest = token;
         while let Some((plain, tail)) = rest.split_once('~') {
@@ -761,11 +700,8 @@ fn shown(pointer: &str, scrub: &Scrub) -> String {
     out
 }
 
-/// R1-CHECK-ENDPOINTS 3a: settled write-backs refused because they named a host the operator's bag did not write.
 static SETTLED_HOSTS_REFUSED: AtomicU64 = AtomicU64::new(0);
 
-/// BUSBAR-6020: the refusal of a settled answer at `pointer` that names a host the operator never wrote. Core
-/// text naming the instance and the pointer, never the value; counted and logged once per refusal (open time).
 fn introduced_host_refused(name: &str, pointer: &str) -> OpenError {
     SETTLED_HOSTS_REFUSED.fetch_add(1, Ordering::Relaxed);
     let diag = busbar_contract::diagnostic::PLUGIN_SETTLED_HOST_REFUSED;
@@ -784,9 +720,6 @@ fn introduced_host_refused(name: &str, pointer: &str) -> OpenError {
     )
 }
 
-/// BUSBAR-6020, PT2b: the refusal of a settled answer stating a member twice (`pointer`, the second occurrence):
-/// a reader keeping the first and one keeping the last would take different values. Core text naming the
-/// instance and the pointer, never a value; counted with the host refusals.
 fn repeated_member_refused(name: &str, pointer: &str) -> OpenError {
     SETTLED_HOSTS_REFUSED.fetch_add(1, Ordering::Relaxed);
     let diag = busbar_contract::diagnostic::PLUGIN_SETTLED_HOST_REFUSED;
@@ -806,14 +739,12 @@ fn repeated_member_refused(name: &str, pointer: &str) -> OpenError {
 }
 
 impl Registry {
-    /// How many settled write-backs this process refused for naming a host the operator's bag did not write
-    /// (BUSBAR-6020).
+    /// Count of settled write-backs refused (`BUSBAR-6020`).
     pub fn settled_hosts_refused(&self) -> u64 {
         SETTLED_HOSTS_REFUSED.load(Ordering::Relaxed)
     }
 }
 
-/// Whether `pointer` is at or under a D_SECRET_PATH `pattern` (`*` stands for any one step).
 fn under_pattern(pattern: &str, pointer: &str) -> bool {
     let mut steps = pointer.split('/').skip(1);
     pattern
@@ -857,13 +788,14 @@ fn visit(
     Ok(())
 }
 
-/// The r6 §3 step 2 order over configured kinds. `deps(i)` = the secret instances instance `i`'s bag references
-/// (indices into `kinds`). `roots` = the secret instances core's own sections reference (indices into
-/// `kinds`). 2a = the store's secret instances and, transitively, theirs (depth at most 4, a cycle
-/// is refused), dependencies first, then core's roots the same way; 2b = the store; 2c = every remaining
-/// instance kind by kind (secret, auth, hook, export, plane, transport), config order within a kind. A
-/// config that names no store (UD-09: no store named = no store) has no 2b, and its 2a is core's roots
-/// alone: core reads its own secrets before any 2c instance opens, store or none.
+/// Compute phased boot order over configured kinds:
+/// - 2a: secret instances referenced by the store and their transitive dependencies (depth <= 4,
+///   cycle-checked), followed by core-referenced `roots` in dependency-first order;
+/// - 2b: the store instance (omitted when no store is configured);
+/// - 2c: all remaining instances grouped by kind in config order.
+///
+/// Core secret roots still open in 2a before any 2c instance even when no store is configured.
+/// Returns ordered `(instance_index, BootPhase)` pairs.
 pub(crate) fn plan_order(
     kinds: &[KindCode],
     roots: &[usize],
@@ -876,9 +808,9 @@ pub(crate) fn plan_order(
         for dep in deps(store)? {
             visit(dep, kinds, deps, &mut path, &mut placed, &mut plan)?;
         }
-        // Core's own sections the store boot needs (the admin credential, signing key): the secret instances
-        // they name open in 2a too, after the store's own, each with its own dependencies first. A root that is
-        // not a secret instance, or is already placed, is skipped by `visit`.
+        // Core-referenced secret roots open in 2a after store dependencies,
+        // with their own transitive dependencies placed first.
+        // Non-secret or already-placed roots are skipped by `visit`.
         for &root in roots {
             visit(root, kinds, deps, &mut path, &mut placed, &mut plan)?;
         }
@@ -909,8 +841,8 @@ pub(crate) fn plan_order(
     Ok(plan)
 }
 
-/// An `InstanceSpec` the future owns: the open methods return `BoxFut<'_>` tied to the registry only, so the
-/// borrowed spec is copied once, synchronously, before the future is built.
+/// Owned copy of [`InstanceSpec`] so async open futures do not borrow the caller's spec.
+/// Copied synchronously before returning the future.
 pub(crate) struct OwnedSpec {
     purpose: OpenPurpose,
     store_migration: Option<Arc<busbar_plugin_sdk::host_side::entry::StoreMigrationAdmission>>,
@@ -968,7 +900,7 @@ impl OwnedSpec {
     }
 }
 
-/// `binder.unbind(id)` when dropped: any failure after bind, and the instance's own end.
+/// RAII guard calling `binder.unbind(id)` on failure after bind or instance drop.
 pub(crate) struct Unbind {
     binder: Arc<dyn ConfigBinder>,
     id: u64,
@@ -986,7 +918,7 @@ impl Drop for Unbind {
     }
 }
 
-/// What an `Instance` keeps alive for its life (`InstanceParts::tether`): its binding first, its slot lease last.
+/// Drop order matters: unbind first, then release the slot lease last.
 struct Tether {
     _unbind: Unbind,
     _network: Box<dyn Send + Sync>,
@@ -1026,10 +958,7 @@ pub(crate) fn bind_error(name: &str, e: BindError) -> OpenError {
     plan_error(text)
 }
 
-/// RFC 6901 `pointer` into `v`: the parent object and the last token. A position already holding
-/// the identical value (a reload of a document that carries what core wrote) is left as it is;
-/// `legacy_member` names the field of a structured value whose exact prior representation an
-/// older host could have written at this same slot. A differing held value is refused.
+/// Write a core-owned value at RFC 6901 `pointer`, refusing if the operator wrote a differing value.
 pub(crate) fn set_at(
     v: &mut SecureJson,
     pointer: &str,
@@ -1057,9 +986,6 @@ pub(crate) fn set_at(
     Ok(())
 }
 
-/// PUBLIC-URL-ECHO-PERSISTED (F4): the operator wrote, at instance `name`'s D_PUBLIC_URL_PATH `pointer`, a value
-/// other than the top-level `public_url` core writes there: two answers to one fact. Core text naming the
-/// section and the position, never either value.
 pub(crate) fn public_url_differs(name: &str, pointer: &str) -> OpenError {
     plan_error(format!(
         "{name}{} differs from the top-level public_url; remove it from the section",
@@ -1067,8 +993,6 @@ pub(crate) fn public_url_differs(name: &str, pointer: &str) -> OpenError {
     ))
 }
 
-/// The object `pointer`'s parent names in `v`, for editing, and the last token (decoded): the slot a core value
-/// is written to or restored at.
 pub(crate) fn core_value_slot<'v>(
     v: &'v mut SecureJson,
     pointer: &str,
@@ -1088,7 +1012,6 @@ pub(crate) fn core_value_slot<'v>(
     Ok((parent, key))
 }
 
-/// Whether the member `key` of `answer` is unchanged from `original` (both absent, or the same value).
 pub(crate) fn unchanged(
     answer: Option<SecureJsonView<'_>>,
     original: Option<SecureJsonView<'_>>,
@@ -1144,16 +1067,12 @@ fn restore_upstream_facts(
     settled.to_secure_vec().map(Some).map_err(|_| reencode())
 }
 
-/// LEGACY-KEYFILE-MARKER r2 (IF r35 M-1): core migration vocabulary, written by core alone.
 const MIGRATED: &str = "$migrated";
 
-/// Whether `bytes` may hold the word at all (a JSON escape still spells `migrated`), so most bags skip the parse.
 fn mentions_marker(bytes: &[u8]) -> bool {
     bytes.windows(8).any(|w| w == b"migrated")
 }
 
-/// r2 §3: an operator bag never carries `$migrated` at its top level, on any path that binds (boot, reload,
-/// admin PATCH and install, DRY_RUN); core writes it only into the bytes a marked converting open sees.
 fn refuse_operator_marker(s: &InstanceSpec<'_>) -> Result<(), OpenError> {
     if !mentions_marker(s.config_json) {
         return Ok(());
@@ -1170,7 +1089,6 @@ fn refuse_operator_marker(s: &InstanceSpec<'_>) -> Result<(), OpenError> {
     Ok(())
 }
 
-/// Whether D_SECRET_PATH `pattern` names the concrete `pointer` (a `*` token is any array index).
 fn declares(pattern: &str, pointer: &str) -> bool {
     if !pointer.starts_with('/') || !pattern.starts_with('/') {
         return false;
@@ -1187,7 +1105,6 @@ fn declares(pattern: &str, pointer: &str) -> bool {
     }
 }
 
-/// r2 §3: marks are for a converting open only, and each names a declared D_SECRET_PATH slot present in the bag.
 fn check_marks(s: &InstanceSpec<'_>, marks: &[Box<str>], secret: &[&str]) -> Result<(), OpenError> {
     if s.purpose != OpenPurpose::ConvertUnstamped {
         return Err(plan_error(format!(
@@ -1209,8 +1126,6 @@ fn check_marks(s: &InstanceSpec<'_>, marks: &[Box<str>], secret: &[&str]) -> Res
     Ok(())
 }
 
-/// r2 §2: `"$migrated": {"legacy": [..]}` at the top of the bound bag, the marks deduplicated in order. The
-/// marker is core text (declared pointers), entered as a core-built value.
 fn insert_marker(v: &mut SecureJson, marks: &[Box<str>], name: &str) -> Result<(), OpenError> {
     let mut legacy: Vec<json::Value> = Vec::with_capacity(marks.len());
     for mark in marks {
@@ -1219,7 +1134,7 @@ fn insert_marker(v: &mut SecureJson, marks: &[Box<str>], name: &str) -> Result<(
         }
     }
     let mut marker = json::Map::new();
-    marker.insert("legacy", json::Value::from(legacy));
+    marker.insert("legacy".to_owned(), json::Value::from(legacy));
     let inserted = v
         .root_mut()
         .insert_value(MIGRATED, &json::Value::from(marker))
@@ -1232,9 +1147,6 @@ fn insert_marker(v: &mut SecureJson, marks: &[Box<str>], name: &str) -> Result<(
     Ok(())
 }
 
-/// A settled answer (open CONFIG, `what`) the custody tree does not read. An object that repeats a member name is
-/// its own refusal (a plugin's settled answer is read fail-closed: nothing hides behind a later member). Core
-/// text naming the instance, never a value.
 fn settled_unreadable(name: &str, what: &str, bytes: &[u8]) -> OpenError {
     if SecureJson::parse(bytes).is_ok() {
         plan_error(format!(
@@ -1245,7 +1157,6 @@ fn settled_unreadable(name: &str, what: &str, bytes: &[u8]) -> OpenError {
     }
 }
 
-/// r2 §4: a settled CONFIG with `$migrated` at its top level, re-encoded without it (None = nothing to strip).
 fn strip_marker(config: &[u8], name: &str) -> Result<Option<SecureVec>, OpenError> {
     if !mentions_marker(config) {
         return Ok(None);
@@ -1260,7 +1171,6 @@ fn strip_marker(config: &[u8], name: &str) -> Result<Option<SecureVec>, OpenErro
         .map_err(|_| plan_error(format!("{name}: open CONFIG cannot be re-encoded")))
 }
 
-/// How many `{"$dest": n}` handles the bound config holds.
 fn count_dests(v: SecureJsonView<'_>) -> u32 {
     match v.kind() {
         JsonKind::Object if v.get("$dest").is_some() => 1,
@@ -1270,15 +1180,13 @@ fn count_dests(v: SecureJsonView<'_>) -> u32 {
     }
 }
 
-/// The bound bag as the open chain keeps it (H-engine-loader-wipe L5): a zeroed buffer the bag is copied into
-/// byte by byte (`secure::copy_bytes`), never by `memcpy`, so no copy of it is left in a vector register.
+/// Copy bound config byte-by-byte via `secure::copy_bytes` to avoid leaving secret copies in SIMD registers.
 fn chain_config(bound: &[u8]) -> Vec<u8> {
     let mut config = vec![0; bound.len()];
     busbar_plugin_sdk::secure::copy_bytes(&mut config, bound);
     config
 }
 
-/// An image and the config bound for one instance-to-be, before any plugin entry of that instance runs.
 pub(crate) struct Prepared {
     id: u64,
     header: Header,
@@ -1291,7 +1199,6 @@ pub(crate) struct Prepared {
     unbind: Unbind,
 }
 
-/// A finished open: the instance, its answer and what its kind's port needs from the image.
 pub(crate) struct Opened {
     pub instance: Arc<Instance>,
     pub answer: OwnedAnswer,
@@ -1301,8 +1208,6 @@ pub(crate) struct Opened {
 }
 
 impl Registry {
-    /// The judged CHECK answer's endpoints, after OPERATOR-INFRASTRUCTURE R1 (`judge_operator_reach`, over the
-    /// bag `p` bound and the `refs` it resolved through), frozen for instance `p.id`.
     async fn freeze_check_answer(
         &self,
         s: &InstanceSpec<'_>,
@@ -1320,8 +1225,6 @@ impl Registry {
             unresolved,
         };
         self.judge_operator_reach(s, bind, &declared).await?;
-        // INTERFACE-MOVE row 26: `--validate` (which opens nothing) shows where each auth instance takes its
-        // browser-login origin.
         if unresolved == Unresolved::Defer {
             self.note_authorization_origins(s);
         }
@@ -1342,18 +1245,12 @@ impl Registry {
         self.binder
             .freeze_network(id, &endpoints)
             .map_err(|e| bind_error(s.name, e))?;
-        // H-OUTBOUND-AUTHZ §3.10: the operator's `private_reach`, every entry already judged a declared origin
-        // (`judge_private_reach`), handed to the binder that marks each permit to one of them `lifted`.
         self.binder
             .lift_network(id, s.private_reach)
             .map_err(|e| bind_error(s.name, e))?;
         Ok(declared)
     }
 
-    /// Cold: the admitted image `s.identity` names, the config bound and its references resolved (§11.2 `open`:
-    /// `bind`, `resolve_refs`, the core values at D_PUBLIC_URL_PATH, D_CALLER_UPSTREAMS_PATH and
-    /// D_ROUTE_AUTH_PATH). The D_SCHEMA check is the plugin's own `open`/`check` (the engine graph carries no
-    /// JSON Schema validator).
     async fn prepare_with_id(
         &self,
         s: &InstanceSpec<'_>,
@@ -1446,7 +1343,6 @@ impl Registry {
             KindCode::Export,
             busbar_plugin_sdk::export::tag::D_DEST_PATH,
         );
-        // The core-written positions come from the one list settle restores (`instance::CORE_WRITTEN`).
         let writes_core = entry
             .described
             .core_written(s.public_url, s.route_auth)
@@ -1494,7 +1390,6 @@ impl Registry {
         })
     }
 
-    /// The instance's `max_out` (D_MAX_OUT, clamped by core's own ceiling for the kind).
     fn max_out_of(&self, d: &Described) -> usize {
         let core = match d.kind {
             KindCode::Store => self.ceilings.max_out_store,
@@ -1510,8 +1405,6 @@ impl Registry {
         declared.min(core).max(MAX_OUT_FLOOR)
     }
 
-    /// One `open` entry chain of kind `K` (flags: 0, DRY_RUN, or DRY_RUN | NARRATE) over `request` through the
-    /// driver, Image-owned.
     async fn run_open<K: Kind, N: Needs>(
         &self,
         s: &InstanceSpec<'_>,
@@ -1551,8 +1444,6 @@ impl Registry {
         {
             drv = drv.with_row(NeedRow::EMPTY);
         }
-        // The open crossing is shown to the crossing recorder like any other: the bound configuration
-        // is bytes the engine lets this image read.
         crate::call::record::toward_open(
             &crate::call::record::Who {
                 kind: K::CODE,
@@ -1572,8 +1463,6 @@ impl Registry {
                     s.name
                 ))
             })?;
-        // PLUG-OPEN-4K: a CHECK that asked a host service is still FAULT (audited, the open refused), but its
-        // error says so: `Fault(Panic)` with no panic message sent the reader looking for a panic that never ran.
         let denied = AtomicBool::new(false);
         let denied_at = &denied;
         drv.run::<K, _>(ENTRY_OPEN, max_out, req, move |req, out| {
@@ -1607,9 +1496,6 @@ impl Registry {
         })
     }
 
-    /// The generic open (§11.2): prepare, run the `open` chain under a leased slot, and on OK + INSTANCE build the
-    /// `Instance` in the same poll (§10.4), keep the settled answer for the write-back (round 31) and tether the
-    /// binding and the lease to the instance. A REFUSED or FAILED answer is the open's error.
     pub(crate) async fn open_reserved_instance<K: Kind, N: Needs>(
         &self,
         reserved: crate::instance::PreparedInstance,
@@ -1717,8 +1603,6 @@ impl Registry {
                 None => OpenError::Call(CallError::Fault(FaultReason::BadStatus(status.0))),
             });
         };
-        // PLUGIN-FAULT-POLICY v3: the hand-over to the instance, decided once under the table's mutex: a hang the
-        // image's entries met left the slot open (the watchdog never closes an image-owned slot), so it is refused.
         let quarantined = !lease.adopt();
         let Prepared {
             id,
@@ -1763,12 +1647,7 @@ impl Registry {
         })
     }
 
-    /// Round 31: CONFIG and CORE_CFG* of an OK open answer mapped back through the binder's reference map and
-    /// kept for `take_settled`. A refused inverse mapping is CONFIG and the instance never serves.
-    /// #430: the answer is written back to config.yaml, so it may hold no value resolved for this instance
-    /// (every one custody or a D_REF_PATH binding handed it is in its scrub set) outside the image's declared
-    /// D_SECRET_PATH positions, unless the operator wrote that same string there. Refused CONFIG naming the
-    /// instance and the pointer, never the value; nothing is kept.
+    /// Unbind, validate against secret leaks / unwritten hosts / duplicate keys, and stage settled config.
     fn settle(
         &self,
         s: &InstanceSpec<'_>,
@@ -1790,7 +1669,6 @@ impl Registry {
             ))
         })?
         else {
-            // #432: a converting open with no CONFIG answer is "unchanged"; core settles the bag as bound.
             if s.purpose == OpenPurpose::ConvertUnstamped {
                 self.keep_settled(
                     s.name,
@@ -1808,10 +1686,7 @@ impl Registry {
             .binder
             .unbind_refs(id, unmarked.as_deref().unwrap_or(out.config))
             .map_err(|e| bind_error(s.name, e))?;
-        // A plugin's settled answer is read fail-closed: a repeated member name refuses it (`parse_settled`).
-        // PT2b (BUSBAR-6020): a member stated twice is refused as a settled write-back naming its pointer, so a
-        // reader keeping the first and one keeping the last can never disagree; any other unreadable answer is
-        // CONFIG. The walk runs only on the refusal path.
+        // Fail closed on duplicate object keys so write-back readers cannot disagree on key precedence.
         let mut settled = SecureJson::parse_settled(config_json.as_slice()).map_err(|_| {
             match crate::instance::operator_hosts::settled_repeated_member(out.config) {
                 Some(pointer) if SecureJson::parse(config_json.as_slice()).is_ok() => {
@@ -1853,11 +1728,6 @@ impl Registry {
                 })?,
                 None => config_json,
             };
-        // R1-CHECK-ENDPOINTS 3a in the row-17 form: the bag written back is the operator's bag on the next boot,
-        // where it decides private reach (`judge_operator_reach`, the same reading): a value at a declared `fetch`
-        // endpoint position may name only a host the operator's own bag already names at one.
-        // Core's `public_url` (a plane's D_PUBLIC_URL_PATH) is never at a fetch position (admission refuses an
-        // endpoint path overlapping it, designer 2A-move E6), so its echo is never judged and nothing is exempted.
         if let Some(pointer) = crate::instance::operator_hosts::settled_unwritten_host(
             operator.as_ref(),
             &settled,
@@ -1866,8 +1736,6 @@ impl Registry {
         ) {
             return Err(introduced_host_refused(s.name, &shown(&pointer, scrub)));
         }
-        // INTERFACE-MOVE row 26 (2A R1): the same rule at the browser-redirect positions, where a value pins the
-        // instance's login origin on the next boot: moved from the operator's bag, never new.
         if let Some(pointer) = crate::instance::authorization::settled_unwritten_origin(
             operator.as_ref(),
             &settled,
@@ -1897,7 +1765,6 @@ impl Registry {
                                 value_json.as_slice(),
                             ));
                         }
-                        // Not JSON: the text itself, read in place (no copy of it is made).
                         Err(_) => match core::str::from_utf8(value_json.as_slice()) {
                             Ok(text) => scrub.holds(text).then(String::new),
                             Err(_) => {
@@ -1939,8 +1806,6 @@ impl Registry {
         Ok(())
     }
 
-    /// The DRY_RUN chain (§11.2 `check`): the same bind, an `open` entry with `OPEN_DRY_RUN`, never an instance.
-    /// The ENDPOINT records of its OK answer are judged by `judge_check_answer`.
     pub(crate) async fn dry_run<K: Kind>(
         &self,
         s: &InstanceSpec<'_>,
@@ -1951,7 +1816,6 @@ impl Registry {
             .await
     }
 
-    /// [`Self::dry_run`] with the D_SECRET_PATH positions bound as `secrets` says.
     pub(crate) async fn dry_run_with<K: Kind>(
         &self,
         s: &InstanceSpec<'_>,
@@ -2003,9 +1867,6 @@ impl Registry {
         )
     }
 
-    /// D295, the `narrate` chain: the same bind as `check`, an `open` entry with `OPEN_DRY_RUN | OPEN_NARRATE`
-    /// over one CONFIG record (the bound bag) and one PAIR per lane (name, base URL without userinfo), never an
-    /// instance, no I/O. Only an image stating `FMT_NARRATES` is called; any other narrates nothing.
     pub(crate) async fn narrate_plane<K: Kind>(
         &self,
         s: &InstanceSpec<'_>,
@@ -2153,9 +2014,6 @@ mod tests {
         assert_eq!(refusal.code, RefusalCode::DescribeInvalid);
     }
 
-    /// IF r29 l.2764 ("core's D_SCHEMA validator"): the describe's D_SCHEMA meets the authoritative-schema rules
-    /// a Statement settings_schema met (public JSON within 262144 bytes, an object or boolean), so a pathological
-    /// schema is DescribeInvalid at admission, naming D_SCHEMA and the parser's reason.
     #[test]
     fn a_pathological_or_non_schema_d_schema_is_describe_invalid() {
         let schema = |text: &str| {
@@ -2261,7 +2119,6 @@ mod tests {
 
     #[test]
     fn a_style_schema_names_a_declared_style_once_and_is_a_schema() {
-        // NEEDS ARCH-E06 375 (E01 slice): D_STYLE_SCHEMA is checked at add and read back per style.
         const S: &str = r#"{"type":"object","properties":{"token_url":{"type":"string"}}}"#;
         let ok = auth_styles(&["bearer", "token-exchange"], &[("token-exchange", S)]);
         let d = decode_described(KindCode::Auth, Records::new(ok.as_bytes())).expect("admits");
@@ -2354,7 +2211,6 @@ mod tests {
 
     #[test]
     fn a_retired_tag_is_refused_in_every_kind_describe() {
-        // NEEDS ARCH-E01 385 (c), D9: a retired number is a fault for ever, whichever kind states it.
         use busbar_plugin_sdk as a;
         let kinds: [(KindCode, u64, &[u16]); 4] = [
             (
@@ -2381,7 +2237,6 @@ mod tests {
                 );
             }
         }
-        // The transport's retired describe number 0x0180 in particular (it lies in the describe range).
         assert!(a::transport::RETIRED_TAGS.contains(&0x0180));
     }
 
@@ -2410,10 +2265,8 @@ mod tests {
         busbar_contract::json::parse_value(bytes).unwrap()
     }
 
-    /// A resolved value a plugin wrote back in a settled bag (#430); only the scrub set and these tests spell it.
     const LEAK_CANARY: &str = "refusal-canary-5c1e9a7b20d4f863";
 
-    /// The pointer the #430 refusal of `settled` names (`operator`: the bag as written).
     fn refusal_pointer(settled: &str, operator: Option<&str>, scrub: &Scrub) -> Option<String> {
         let operator = operator.map(|bag| SecureJson::parse(bag.as_bytes()).unwrap());
         let settled = SecureJson::parse_settled(settled.as_bytes()).unwrap();
@@ -2598,8 +2451,6 @@ mod tests {
 
     #[test]
     fn core_roots_with_no_store_still_open_in_2a() {
-        // UD-09: a config that names no store boots with no 2b; core's own secrets still open
-        // before every 2c instance, and a secret core does not name stays in 2c.
         let kinds = [K::Auth, K::Secret, K::Secret];
         let plan = plan_order(&kinds, &[1], &mut |_| Ok(vec![])).unwrap();
         assert_eq!(plan, [(1, StoreSecrets), (2, Rest), (0, Rest)]);

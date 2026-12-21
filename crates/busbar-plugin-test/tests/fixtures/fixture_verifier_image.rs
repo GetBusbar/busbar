@@ -218,7 +218,7 @@ fn read_lines(body: &str) -> Reading {
 /// cryptography, and it is the shape alone that core's own bearer readers (the audience pre-filter,
 /// the key-binding check) look at.
 fn read_structured(token: &str) -> Reading {
-    use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
+    use busbar_contract::json;
     let mut parts = token.split('.');
     let (Some(header), Some(claims), Some(_signature), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())

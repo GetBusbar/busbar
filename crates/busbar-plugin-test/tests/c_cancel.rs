@@ -2,9 +2,6 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! C-CANCEL (ABI-MIN3-INTERFACE §14): A chain cancelled mid-chain.
-//!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
 
 use core::future::{pending, Future};
 use core::pin::{pin, Pin};

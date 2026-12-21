@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The export suite body (IF §14). Runs the generic admit/open/close cases and the export contract cases
-//! (C-EXPORT-STREAMS, C-EXPORT-DELIVERY, C-SPAN-RECORDS as the plugin side can show them) through the registry's
-//! `open_export`, driving the plugin with [`super::harness::Harness`]. The core-side arms (descriptor
-//! rejection, pump retry schedule, breaker cells) belong to core's own tests, not to a plugin's suite.
+//! Export plugin conformance suite driven through `Registry::open_export` and [`super::harness::Harness`].
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -17,10 +14,8 @@ use busbar_ports::{CallCx, PortError};
 use super::harness::Harness;
 use crate::fake_needs::FakeNeeds;
 
-// STREAM_COUNT (§8.5, round 33: ids 0..=9), the metrics snapshot stream (pulled through `render`, never pushed
-// through `deliver`), the traces stream and the indexed custody level: the sdk's numbers.
 use busbar_plugin_sdk::export::{CUSTODY_INDEXED, STREAM_COUNT, STREAM_METRICS, STREAM_TRACES};
-/// Stream ids 7 and 8 are reserved: they have no producer and are never sent (C-EXPORT-STREAMS (d)).
+// Reserved stream IDs (no producer; never sent).
 const RESERVED: [u32; 2] = [7, 8];
 
 fn cx(delivery: u64) -> CallCx {

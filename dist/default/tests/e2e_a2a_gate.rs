@@ -19,7 +19,7 @@ use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use busbar_contract::json::{json, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, Value};
 use e2e_support::{
     abstain, gate_hook, post_json, reject, Deployment, Node, Scripted, WEBREQUEST_HOOK_IMAGE,
 };

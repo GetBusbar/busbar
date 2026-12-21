@@ -5,9 +5,6 @@
 //! record and the next record starts at offset 16. The codec arm is W1-A1's (merged; its crate test is
 //! `busbar-plugin-sdk` tests/records.rs); the opener arm (W1-H1) runs through the typed session proxies over
 //! C-OPENER-REFUSE's fixtures.
-//!
-//! WBS rule 10: each ignored arm waits for the task that lands the last piece it needs; that task writes the
-//! arm's body and un-ignores it in its own MR (red first, then green). Arms of tasks merged before W1-T1 run now.
 
 use busbar_plugin_sdk::records::{tag, Records, Reply, TokenRec, Writer};
 

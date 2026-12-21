@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! What boot reads off a settled document before anything starts: the data-plane worker count, the `log:` filter
-//! and the retired cloud-metadata carve-outs it still states (rc1 removes them with one BUSBAR-3411 line).
+//! Boot-time settings read from a settled document: workers, log filter, listener TLS, and plaintext rules.
 
 use crate::load::{document, DocExt as _, Key, Settled};
 use busbar_plugin_sdk::yaml::prelude::*;
 
-use busbar_errors::Refusal;
+use busbar_host::errors::Refusal;
 
-/// The most data workers run, whatever is stated (rc1's `MAX_WORKER_THREADS`).
 const MAX_WORKERS: usize = 128;
 
 impl Settled {
@@ -35,7 +33,7 @@ impl Settled {
         self.doc()?.get("log")?.as_str().map(str::to_owned)
     }
 
-    /// `config.locked: true`: the config is read-only to the admin API (rc1's start line says so).
+    /// Returns true if `config.locked: true` (read-only to the admin API).
     pub fn locked(&self) -> bool {
         let locked = self
             .doc()
@@ -159,7 +157,6 @@ fn tls_block(doc: &Value, section: &str) -> Option<Result<TlsRefs, String>> {
     }))
 }
 
-/// A value as serde names it in an `invalid type` refusal.
 fn shown(value: &Value) -> String {
     match value {
         Value::Text(text) => format!("invalid type: string {text:?}"),
@@ -172,7 +169,6 @@ fn shown(value: &Value) -> String {
     }
 }
 
-/// rc1's root listeners: `(slot, address default, tls section, acceptance key)`.
 const LISTENERS: [(&str, &str, &str, &str); 2] = [
     ("listen", "0.0.0.0:8080", "tls", "listen_insecure_transport"),
     (
@@ -191,7 +187,6 @@ pub(crate) fn loopback_only(address: &str) -> bool {
         .is_ok_and(|at| busbar_plugin_sdk::net::ip_is_loopback(at.ip()))
 }
 
-/// rc1's `insecure_transport_at` for a root listener: `{accept: plaintext, reason: ".."}` and nothing else.
 fn acceptance(key: &str, value: &Value) -> Result<(), String> {
     if crate::rules::acceptance_words(key, value)? != [1] {
         return Err(format!(
@@ -213,9 +208,7 @@ fn listener_address<'a>(doc: &'a Value, slot: &str, default: &'a str) -> Option<
     }
 }
 
-/// rc1's listener acceptance (SEC-L1) and the TLS blocks' own refusals: a listener with no TLS serves plaintext only
-/// under its written acceptance; TLS beside an acceptance is a contradiction; a loopback-only listener needs none and
-/// is warned. Returns the refusals and the warnings, in listener order.
+/// Validates listener TLS and plaintext-acceptance rules, returning `(refusals, warnings)`.
 pub(crate) fn listeners(doc: &Value) -> (Vec<String>, Vec<String>) {
     let (mut refused, mut warned) = (Vec::new(), Vec::new());
     for (slot, default, section, key) in LISTENERS {
@@ -268,7 +261,6 @@ pub(crate) fn listeners(doc: &Value) -> (Vec<String>, Vec<String>) {
         .filter(|v| !v.is_null())
     {
         match limit.as_u64() {
-            // rc1: a `u64` field (serde refuses anything else in its words), then `>= 1`.
             None => refused.push(format!(
                 "limits.tls_handshake_timeout_secs: {}, expected u64",
                 shown(limit)
@@ -329,8 +321,7 @@ impl Settled {
 }
 
 impl Settled {
-    /// The listeners served in the clear under a written acceptance, with rc1's ERROR banner and the audit
-    /// resource of each: `(banner, resource)`.
+    /// Returns `(error_banner, audit_resource)` for each listener serving plaintext under an explicit acceptance.
     pub fn plaintext_accepted(&self) -> Vec<(String, String)> {
         let Some(doc) = self.doc() else {
             return Vec::new();

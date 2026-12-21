@@ -1,41 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! YAML for busbar: one parser and emitter, serde-saphyr (YAML 1.2, `forbid(unsafe_code)`), with
-//! every option pinned to the meaning busbar 1.5.5 gave a configuration file, and one untyped tree,
-//! ciborium's [`Value`], whose mappings keep their key order as a `Vec` of pairs.
+//! Shared YAML 1.2 parser/emitter over `serde-saphyr` and `ciborium::Value` (`forbid(unsafe_code)`).
 //!
-//! Every YAML read and write in core and in the plugins goes through this module. Nothing here is
-//! a YAML parser, emitter or value type of our own: the parser and emitter are serde-saphyr's, the
-//! tree is ciborium's, and the traits below only add serde_yaml-style lookups to that tree.
-//!
-//! What the pins keep from 1.5.5 (serde_yaml_ng 0.10 on libyaml), each with a test in
-//! `tests/yaml_1_5_5_meaning.rs`:
-//! - `yes`, `no`, `on`, `off`, `y`, `n` (any case) are strings, never booleans.
-//! - Integers with redundant leading zeros (`0644`, `-007`, `+00`) are strings when read untyped.
-//! - A quoted scalar (`'1024'`, `"true"`) is a string: an integer, float or boolean field
-//!   refuses it.
-//! - Numbers with underscores (`1_000`) are strings when read untyped.
-//! - `1:30` (sexagesimal) is a string.
-//! - `<<` is a literal key; merge keys are not expanded.
-//! - A duplicate key means what it meant to the reader, as serde_yaml left it to the visitor: an
-//!   untyped read ([`Value`], [`Mapping`]) refuses it (`duplicate entry with key "k"`, with the
-//!   line and column of the repeat), a struct refuses it with serde's `duplicate field`, and a
-//!   map (`HashMap`, `BTreeMap`, `IndexMap`) keeps the last value.
-//! - `.inf`, `-.inf` and `.nan` are floats.
-//! - Application tags (`!Tag value`) are accepted, as 1.5.5 accepted them, and an untyped read
-//!   keeps them: a tagged node is a [`Value::Tag`] whose number names the tag through this
-//!   module's registry ([`tag_id`], [`tag_name`]), as serde_yaml's `Value::Tagged` named it. Read
-//!   on into an enum, `!Variant` selects the variant; written out, the tag is written back.
-//! - A typed enum is written as serde_yaml wrote it: a unit variant as its plain name (`Variant`),
-//!   a newtype, tuple or struct variant as `!Variant` over its payload (`!Size 127`, `!Rgb` over
-//!   a sequence, `!Color` over a mapping). Values outside the compatibility writer's supported
-//!   shapes fall back to serde-saphyr's native encoding.
-//! - A character outside YAML's printable set anywhere in the text (`\u{7}`, `\u{7f}`) refuses
-//!   the document, as libyaml's reader refused it.
-//! - A byte order mark after the first character is content, as libyaml read it, in an untyped
-//!   read (`k: \u{feff}x` is the string `"\u{feff}x"`).
-//! - Sequences and mappings nest 128 deep, as serde_yaml's recursion limit allowed.
+//! Options are explicitly pinned to match legacy `serde_yaml` semantics: strict booleans, leading-zero
+//! and underscore scalars stay strings, literal `<<` keys, per-reader duplicate-key handling, application
+//! tags preserved via [`Value::Tag`], non-printable control characters rejected, and depth capped at 128.
 
 #![forbid(unsafe_code)]
 
@@ -792,15 +762,21 @@ impl From<serde_saphyr::SerializeError> for Error {
 /// a repeated mapping key is refused, and an application tag is kept as a [`Value::Tag`].
 pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, Error> {
     if untyped_target::<T>() {
-        let tree = with_deserializer(text, |d| Node.deserialize(d))?;
-        return from_value(tree);
+        return from_str_untyped(text);
     }
     with_deserializer(text, |d| T::deserialize(d))
+}
+
+#[cold]
+fn from_str_untyped<T: DeserializeOwned>(text: &str) -> Result<T, Error> {
+    let tree = with_deserializer(text, |d| Node.deserialize(d))?;
+    from_value(tree)
 }
 
 /// Whether `T` (under any references) is the untyped tree or its mapping: those reads go through
 /// this module's tag-aware, duplicate-refusing builder. Named by type so that `from_str` needs no
 /// `'static` bound.
+#[inline(always)]
 fn untyped_target<T: ?Sized>() -> bool {
     let name = std::any::type_name::<T>().trim_start_matches('&');
     name == std::any::type_name::<Value>() || name == std::any::type_name::<Mapping>()
@@ -825,10 +801,7 @@ impl<'de> serde::Deserialize<'de> for UntypedValue {
     }
 }
 
-// ---- Application tags ----
-
-/// The first CBOR tag number the registry hands out: far above the IANA-registered ones, so an
-/// application tag never reads as a CBOR meaning.
+/// First CBOR tag number reserved for YAML application tags (well above IANA-registered tags).
 const APPLICATION_TAG_BASE: u64 = 0x7961_6d6c_0000_0000;
 
 type TagNames = indexmap::IndexSet<String>;
@@ -1161,12 +1134,7 @@ where
     read.map_err(|e| e.at_path(track.path(), hops))
 }
 
-// ---- The path below an untyped node ----
-
-/// One step of the tracked path that an untyped read ([`Node`], [`Untyped`]) takes below the
-/// node it starts at, mirrored so [`Error::at_path`] can tell them apart: serde_path_to_error
-/// counts the tag read of each node (serde-saphyr's `Tagged` protocol, the virtual sequence
-/// `[value, tag?]`) as an index, which serde_yaml's path never held.
+/// Mirrored path step below an untyped node so [`Error::at_path`] can strip `serde-saphyr`'s virtual tag indices.
 #[derive(Clone, Debug)]
 enum Hop {
     /// The tag read of one node: tracked as `[0]` (its value) or `[1]` (its tag).
@@ -1387,14 +1355,13 @@ pub fn to_writer<W: std::io::Write, T: Serialize + ?Sized>(
     Ok(serde_saphyr::to_io_writer(&mut writer, &Tagging(value))?)
 }
 
-/// The struct names a JSON library serializes a number or raw value under when it keeps the
-/// lexeme (sonic-rs, serde_json `arbitrary_precision`). Written as YAML they would become a
-/// marker map, so [`TagWriter`] refuses them; the spelling is the test because the name is a
-/// `&'static str` from the library's code.
-const JSON_TOKENS: [&str; 3] = [
-    "$sonic_rs::private::JsonNumber",
-    "$sonic_rs::LazyValue",
+/// The struct names `serde_json` serializes a number or raw value under when `arbitrary_precision`
+/// / `raw_value` are active. Written as YAML they would become a marker map, so [`TagWriter`]
+/// refuses them; the spelling is the test because the name is a `&'static str` from the library's
+/// code.
+const JSON_TOKENS: [&str; 2] = [
     "$serde_json::private::Number",
+    "$serde_json::private::RawValue",
 ];
 
 /// ciborium's enum name for a tagged item, in its `Value`'s serde form.

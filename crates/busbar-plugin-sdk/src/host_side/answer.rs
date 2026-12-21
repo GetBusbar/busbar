@@ -1,25 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Host-side answers and the one METRIC decoder (IF §10.2, §12.17; W1-H1).
-//!
-//! An `Answer` exists only for a validated terminal answer: `Answer::parse` (and `OwnedAnswer::new`, which
-//! keeps the validated layout beside its buffer) walks the records once and refuses anything the generic
-//! layer can already judge. OK: a framing error is FAULT BadRecords; FAIL, NEED, NEED_RES, ERROR, the retired
-//! 0x000A, a TOKEN anywhere but first in a session opener's answer (`parse_opener`; anywhere at all in any
-//! other call's, P079B), a DIRECTORY-only nested tag at top level, an undefined generic tag and
-//! any tag above the kind range are FAULT UnknownTag (kind tags 0x0100..=0x4FFF pass to the kind decoder; 0x5000 and up is never used).
-//! REFUSED/FAILED: exactly FAIL, at most one ERROR directly after it, then (FAILED only) at most two FACTs with
-//! distinct keys in `FAIL_FACT_KEYS`; anything else is FAULT BadRecords. NEED is not an answer
-//! (NeedOutsideAsync), FAULT is the shim's caught panic or broken contract (Panic) and any other status is
-//! BadStatus.
-//!
-//! PERF-ANSWER-ONE-WALK: `Answer::deferred` (and `deferred_opener`) judges the status and a REFUSED/FAILED tail
-//! as above but leaves an OK answer's per-record check ([`top_level`]) to the kind decoder's own walk, so the
-//! records are walked once. Such an answer is an [`Unwalked`], not an `Answer`: it has no `records()`, and its
-//! records are reached only by [`Unwalked::walk`], whose decoder applies [`top_level`] to every record; on any
-//! refusal of the decoder's the envelope's whole check runs first and its refusal (charged to the instance)
-//! outranks, exactly as if the envelope had walked first. Only the plane adapter defers.
+//! Validated host-side answers, deferred single-walk envelopes, and generic `METRIC`/`LEDGER` decoders.
 
 use zerocopy::FromBytes;
 
@@ -87,13 +69,9 @@ enum Caller {
     Other,
 }
 
-/// The envelope's rule for one record of an OK answer, the leading TOKEN of a session opener's answer apart
-/// (`records()` never yields that one): a generic tag an OK answer may carry, or a kind tag. A deferred answer's
-/// kind decoder applies it to every record it walks.
+/// Validates a single top-level tag of an OK answer (excluding a session opener's leading `TOKEN`).
 pub fn top_level(t: u16) -> Result<(), FaultReason> {
     match t {
-        // The kind ranges (interface revision D.2): 0x0100..=0x01FF, extended to 0x4FFF. Which of
-        // them a kind declares, and which it has retired, is the kind decoder's to judge.
         tag::METRIC | 0x0100..=0x4FFF => Ok(()),
         t if t < 0x0100 && !tag::RETIRED.contains(&t) && ok_generic(t) => Ok(()),
         t => Err(FaultReason::UnknownTag(t)),
@@ -214,19 +192,14 @@ pub enum DeferredAnswer<'o> {
     Unwalked(Unwalked<'o>),
 }
 
-/// An OK answer whose records the envelope has not walked (PERF-ANSWER-ONE-WALK). It is not an `Answer`: it has no
-/// `records()`. Its records (a session opener's leading TOKEN kept out) are reached only inside [`Unwalked::walk`],
-/// which consumes it and answers the envelope's refusal of the whole answer before the decoder's own.
+/// OK answer whose top-level record validation is deferred to a kind decoder's single walk.
 pub struct Unwalked<'o> {
-    /// The answer as the plugin wrote it, a leading TOKEN included.
     whole: &'o [u8],
     caller: Caller,
-    /// Where the records start: after an opener's leading TOKEN, else 0.
     at: usize,
 }
 
-/// Why an [`Unwalked`] answer was refused: `Envelope` is the generic answer check (charged to the instance as the
-/// call layer charges it), `Decode` the kind decoder's own refusal of an answer the envelope passes whole.
+/// Failure category for [`Unwalked::walk`]: envelope faults outrank kind-decoder faults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     Envelope(FaultReason),
@@ -270,9 +243,7 @@ impl<'o> Unwalked<'o> {
 }
 
 impl<'o> Answer<'o> {
-    /// Validates a terminal answer (module doc) and borrows it. Every proxy and the driver build answers here.
-    /// The answer of a call that opens no session: a TOKEN anywhere, first included, is FAULT UnknownTag (a
-    /// forged context, P079B). A session opener's answer is `parse_opener`'s.
+    /// Validates a non-opener terminal answer (`TOKEN` anywhere faults with `UnknownTag`).
     pub fn parse(status: Status, bytes: &'o [u8]) -> Result<Answer<'o>, FaultReason> {
         Ok(Answer::at(
             status,
@@ -281,8 +252,7 @@ impl<'o> Answer<'o> {
         ))
     }
 
-    /// Validates a session opener's terminal answer (§6.4 step 7): as `parse`, but its OK answer may lead with
-    /// the session TOKEN (busbar-ffi's `open_sessionN` reads it; `records()` excludes it).
+    /// Validates a session-opener terminal answer (a leading `TOKEN` is permitted and hidden from `records()`).
     pub fn parse_opener(status: Status, bytes: &'o [u8]) -> Result<Answer<'o>, FaultReason> {
         Ok(Answer::at(
             status,
@@ -291,14 +261,12 @@ impl<'o> Answer<'o> {
         ))
     }
 
-    /// As `parse`, except that an OK answer's records are not walked here: it is an [`Unwalked`], whose one walk
-    /// is the kind decoder's (module doc). Any other status is judged whole, as `parse` judges it.
+    /// Like `parse`, deferring OK record validation to [`Unwalked::walk`].
     pub fn deferred(status: Status, bytes: &'o [u8]) -> Result<DeferredAnswer<'o>, FaultReason> {
         Answer::defer(status, bytes, Caller::Other)
     }
 
-    /// `deferred` for a session opener's answer: a leading session TOKEN is kept out of the walk, as
-    /// `parse_opener` keeps it out of `records()`.
+    /// Like `parse_opener`, deferring OK record validation to [`Unwalked::walk`].
     pub fn deferred_opener(
         status: Status,
         bytes: &'o [u8],
@@ -349,39 +317,23 @@ impl<'o> Answer<'o> {
         }
     }
 
-    /// OK: the answer records, excluding a leading TOKEN record. REFUSED/FAILED: empty (the answer is exactly
-    /// one FAIL record, §6.4 step 2; round 21: on FAILED, followed by ≤ 2 FACT records with distinct keys in
-    /// `FAIL_FACT_KEYS`, validated when the answer is built; any other record next to FAIL is FAULT BadRecords).
-    /// Round 34: the validated tail is FAIL, at most one ERROR directly after it (REFUSED or FAILED), then the
-    /// FAILED-only FACTs; a second ERROR or one after a FACT is FAULT BadRecords, and ERROR in an OK or NEED
-    /// answer is FAULT UnknownTag (§3).
+    /// Records of an `OK` answer (excluding any leading opener `TOKEN`); empty for `REFUSED`/`FAILED`.
     pub fn records(&self) -> Records<'o> {
         self.recs
     }
-    /// Round 21: a fact a FAILED answer carried after FAIL (`FACT_RETRY_AFTER_S`, `FACT_BACKEND_STATUS`); None
-    /// for OK, REFUSED, or when absent. Read by the one `PortError::Failed` builder every adapter uses.
+    /// Trailing `FAIL_FACT_KEYS` fact from a `FAILED` answer, if present.
     pub fn fail_fact(&self, key: u32) -> Option<u64> {
         let at = FAIL_FACT_KEYS.iter().position(|&known| known == key)?;
         self.facts.get(at).copied().flatten()
     }
-    /// Round 34: the ERROR number a REFUSED or FAILED answer carried after FAIL, as the raw `u32` it arrived as
-    /// (0 = none, also for OK). Never narrowed here: the shared `PortError`/`OpenError` builder resolves it
-    /// through the image's `ErrorBook` (§11.2), which treats anything above 9999 as not declared.
+    /// Raw `ERROR` number from a `REFUSED`/`FAILED` answer (`0` if absent or `OK`).
     pub fn fail_error(&self) -> u32 {
         self.error
     }
-    /// (code, text) for REFUSED or FAILED. The text is re-validated as UTF-8 and is **not cut** by the host
-    /// (round 15: it is ≤ `FAIL_TEXT_WIRE_MAX`, the shim's wire bound). It is the plugin's raw text: adapters pass
-    /// it through `scrub::fail_text` (§12.16: scrub, mask a trailing partial needle, then cut to 512) before it
-    /// becomes a `PortError` text, a log line or an audit field; no core path cuts it before that call.
+    /// Raw `(code, text)` from a `REFUSED`/`FAILED` answer (unscrubbed; callers must pass through `scrub::fail_text`).
     pub fn fail(&self) -> Option<(u32, &'o str)> {
         self.fail
     }
-    // W1-H1: `pub(crate) fn session_token(&self) -> Option<Token>` (IF §10.2: the session token a session
-    // opener answered with, bit 63 checked; read only by the §10.4 session-handle constructor) is not written:
-    // busbar-ffi's `Instance::open_sessionN` reads the leading session TOKEN itself and hands back the `Session`
-    // (UNSAFE-MIN §2.2), and a crate-private fn with no caller is dead code. `parse_opener` already accepts a
-    // leading TOKEN and keeps it out of `records()`.
     pub fn is_ok(&self) -> bool {
         self.status == Status::OK
     }
@@ -409,9 +361,7 @@ impl OwnedAnswer {
     }
 }
 
-/// One decoded METRIC observation of an answer (§3 `MetricObs` plus its PAIR* label values, keys as declared).
-/// W1-H1 freezes the shape the W0 stub left open (with K8's recorder as its one consumer): the Pod fields as
-/// they arrived (K8 drops undeclared ids and non-finite values, §3) and the label values, already checked.
+/// Decoded generic `METRIC` observation (`MetricObs` + validated empty-named UTF-8 label `PAIR`s).
 #[derive(Clone, Copy)]
 pub struct MetricObsIn<'a> {
     pub id: u32,
@@ -478,16 +428,14 @@ pub fn decode_metrics(
     Ok(())
 }
 
-/// One LEDGER row as core reads it (SDK rc.2, generic part): the request's total so far of `thing`.
+/// Validated `LEDGER` row (`total_micros` is the request's running total in millionths of a unit).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LedgerIn<'a> {
     pub thing: &'a str,
-    /// The request's total so far of the thing, in millionths of a unit.
     pub total_micros: u64,
 }
 
-/// One LEDGER body, checked: Pod `LedgerRec`, then the thing (`ledger::valid_thing`). Whether the
-/// thing is one the image declared (D_LEDGER) is the caller's to judge: it holds the declaration.
+/// Validates and decodes one `LEDGER` record body.
 pub fn decode_ledger_row(body: &[u8]) -> Result<LedgerIn<'_>, RecErr> {
     let (row, thing) = LedgerRec::read_from_prefix(body).map_err(|_| RecErr::Size)?;
     let thing = core::str::from_utf8(thing).map_err(|_| RecErr::Utf8)?;
@@ -500,8 +448,7 @@ pub fn decode_ledger_row(body: &[u8]) -> Result<LedgerIn<'_>, RecErr> {
     })
 }
 
-/// One D_LEDGER describe body, checked (SDK rc.2, any kind): exactly the thing (`ledger::valid_thing`).
-/// Uniqueness and the count bound are the describe reader's (it holds the list).
+/// Validates one `D_LEDGER` describe body against `ledger::valid_thing`.
 pub fn decode_ledger_decl(body: &[u8]) -> Result<&str, RecErr> {
     let thing = core::str::from_utf8(body).map_err(|_| RecErr::Utf8)?;
     if !ledger::valid_thing(thing) {
@@ -510,7 +457,7 @@ pub fn decode_ledger_decl(body: &[u8]) -> Result<&str, RecErr> {
     Ok(thing)
 }
 
-/// One LEDGER_UNREAD body, checked: exactly one reason byte of the wire set (`ledger::LU_*`).
+/// Validates a single-byte `LEDGER_UNREAD` reason (`ledger::LU_*`).
 pub fn decode_ledger_unread(body: &[u8]) -> Result<u8, RecErr> {
     match *body {
         [reason @ (ledger::LU_UNREADABLE | ledger::LU_TRUNCATED)] => Ok(reason),
@@ -519,10 +466,7 @@ pub fn decode_ledger_unread(body: &[u8]) -> Result<u8, RecErr> {
     }
 }
 
-/// The one decoder of the generic LEDGER and LEDGER_UNREAD records of every kind's answer (SDK rc.2): each row
-/// is handed to `f` in answer order; the answer's LEDGER_UNREAD reason, if it states one, is returned. All or
-/// nothing: every ledger record is checked first (a malformed row, an unknown reason or a second LEDGER_UNREAD
-/// is FAULT BadRecords and nothing is handed on). REFUSED and FAILED answers carry no records.
+/// Validates all `LEDGER`/`LEDGER_UNREAD` records before delivering any row to `f`.
 pub fn decode_ledger(
     answer: &Answer<'_>,
     f: &mut impl FnMut(LedgerIn<'_>),
@@ -604,11 +548,6 @@ mod tests {
         );
     }
 
-    /// PERF-ANSWER-ONE-WALK, condition 1: `top_level` (the per-record rule the one walk applies) is, for every
-    /// one of the 65536 tags, the rule `layout_ok` applied before it was factored out (origin/dev 0e1670de4a,
-    /// copied below verbatim: the arms after the opener's leading TOKEN). The old three-walk judge kept in the
-    /// plugin-loader test build (`adapters/plane_old_judge.rs`) judges its envelope with `Answer::parse`, so this
-    /// pins that reference to the old envelope too.
     #[test]
     fn top_level_is_the_old_per_record_rule_for_every_tag() {
         fn old(t: u16) -> Result<(), FaultReason> {
@@ -624,9 +563,6 @@ mod tests {
         }
     }
 
-    /// PERF-ANSWER-ONE-WALK, condition 5: a deferred OK answer is an `Unwalked`, not an `Answer`; its records
-    /// (a session opener's leading TOKEN kept out) are reached only by its one walk, which answers the envelope's
-    /// refusal of the whole answer before the decoder's own; any other status is judged whole up front.
     #[test]
     fn a_deferred_ok_answer_is_unwalked_and_only_its_walk_reaches_the_records() {
         let tags = |recs: Records<'_>| {
@@ -706,7 +642,6 @@ mod tests {
 
     #[test]
     fn a_leading_token_outside_a_session_opener_faults_unknown_tag() {
-        // P079B: only a session opener names a session; anywhere else a leading TOKEN is a forged context.
         let forged = || {
             let mut r = Reply::new();
             r.put_pod(
@@ -998,8 +933,7 @@ mod tests {
         assert_eq!(calls, 0);
     }
 
-    /// SDK rc.2 money ruling: LEDGER rows are generic (any kind, any OK answer), latest total per thing, read once
-    /// and all or nothing; LEDGER_UNREAD is one reason byte, at most once per answer.
+    /// `LEDGER` rows are decoded all-or-nothing (latest total per thing) with at most one `LEDGER_UNREAD`.
     #[test]
     fn ledger_rows_are_decoded_all_or_nothing() {
         use crate::records::{LedgerRec, ledger};

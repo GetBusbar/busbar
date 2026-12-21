@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Admission (IF §11.1): steps 3 to 7 on a compiled-in header, steps 1 to 8 on dropped-in bytes, the step-6
-//! crypto gate over the facade's answers alone, and the refusal each step gives.
+//! Tests for plugin admission, signature/integrity verification, crypto gating, and contract agreement.
 
 use super::*;
 use busbar_plugin_sdk::fail::Fail;
@@ -29,7 +28,6 @@ busbar_plugin_sdk::kind! {
     }
 }
 
-/// The plugin type behind every compiled-in fixture here.
 pub struct Fx;
 impl Source for Fx {}
 impl Open for Fx {
@@ -41,9 +39,6 @@ impl Open for Fx {
     }
 }
 
-// `PLUGIN`: what `plugin!` writes for the kind declared here. A kind's FP is the FNV of its kind code's canonical
-// section, so this kind (kind = 2) carries the engine's own `secret::FP`; the mismatched SDK build is
-// [`OTHER_SDK`].
 busbar_plugin_sdk::plugin!(@kind [secret] Fx);
 
 const NAME: &str = "busbar-admit-fixture";
@@ -68,24 +63,19 @@ static STAMP: busbar_plugin_sdk::ffi::StampBytes = emit(&spec(false, "host"));
 static STAMP_OOP: busbar_plugin_sdk::ffi::StampBytes = emit(&spec(true, "host"));
 static TABLE: busbar_plugin_sdk::ffi::Table<secret::Shim<Fx>, { secret::ENTRIES }> =
     secret::table::<Fx>();
-/// A compiled-in secret image stamped with the engine's own secret FP and GENERIC_FP.
 static REGISTERED: busbar_plugin_sdk::ffi::LinkedPlugin = busbar_plugin_sdk::ffi::plugin::<
     secret::Shim<Fx>,
     secret::Marker,
     { secret::ENTRIES },
 >(&TABLE, &STAMP, Str::EMPTY);
-/// The same image stamped `out_of_process`.
 static OUT_OF_PROCESS: busbar_plugin_sdk::ffi::LinkedPlugin = busbar_plugin_sdk::ffi::plugin::<
     secret::Shim<Fx>,
     secret::Marker,
     { secret::ENTRIES },
 >(&TABLE, &STAMP_OOP, Str::EMPTY);
 
-/// The core fingerprint every image built against the 64-byte call record carries (core 2.0 before move
-/// row 14 appended the pair mask; crates/busbar-plugin-sdk/abi.pin's `mechanism` line at origin/dev f617b038dc).
+// Legacy 64-byte call-record core fingerprint (before the pair mask field extended the record to 72 bytes).
 const CORE_FP_CALL_64: u64 = 0x4e55_7875_4a73_faf0;
-/// The fixture's stamp as an image built against that layout writes it: everything the engine's own,
-/// but `core_layout` (stamp offset 48) is the 64-byte record's fingerprint.
 static STAMP_CALL_64: busbar_plugin_sdk::ffi::StampBytes = {
     let mut stamp = emit(&spec(false, "host"));
     let old = CORE_FP_CALL_64.to_le_bytes();
@@ -96,24 +86,18 @@ static STAMP_CALL_64: busbar_plugin_sdk::ffi::StampBytes = {
     }
     stamp
 };
-/// The same image built against the 64-byte call record.
 static CALL_64: busbar_plugin_sdk::ffi::LinkedPlugin = busbar_plugin_sdk::ffi::plugin::<
     secret::Shim<Fx>,
     secret::Marker,
     { secret::ENTRIES },
 >(&TABLE, &STAMP_CALL_64, Str::EMPTY);
 
-/// The secret fingerprint an SDK whose secret contract is not this engine's stamps: the token fingerprint the
-/// secret kind carried before the rc.2 pin made every FP the FNV of its canonical section. Same numbers, another
-/// contract text.
 const OTHER_SDK_SECRET_FP: u64 = 0xc9bc_1d13_4bc2_ce7d;
-/// The stamp `plugin!` writes for this crate, as that SDK build writes it: everything the engine's own but `layout`.
 static STAMP_OTHER_SDK: busbar_plugin_sdk::ffi::StampBytes = emit(&Spec {
     layout: OTHER_SDK_SECRET_FP,
     name: env!("CARGO_PKG_NAME"),
     ..spec(false, "host")
 });
-/// A compiled-in image of a mismatched SDK build.
 static OTHER_SDK: busbar_plugin_sdk::ffi::LinkedPlugin = busbar_plugin_sdk::ffi::plugin::<
     secret::Shim<Fx>,
     secret::Marker,
@@ -134,8 +118,6 @@ fn a_compiled_in_image_is_admitted_on_its_static() {
     assert!(matches!(&*admitted.image, Image::Linked));
     assert_eq!(admitted.sha256(), None);
     assert_eq!(admitted.stamp.layout, busbar_plugin_sdk::secret::FP);
-    // Stamping follows use: the fixture enables no core 2.2 item, so it states the core line `plugin!` stamps
-    // without the sdk feature `core-2-2`: 2.1.
     assert_eq!(admitted.stamp.core_layout, STAMP_CORE_FP);
     let agreed = admitted.agreed();
     assert_eq!(agreed.kind, KindCode::Secret);
@@ -144,13 +126,11 @@ fn a_compiled_in_image_is_admitted_on_its_static() {
         (STAMP_CORE_MINOR, secret_contract().speaks.second)
     );
     assert_eq!(admitted.plugin().kind(), Some(KindCode::Secret));
-    // Step 6 never looks past "host" for a Rust plugin: a backend that loads no external plugin admits it.
     assert!(admit_linked_with(&REGISTERED, &STUB).is_ok());
 }
 
 #[test]
 fn a_mismatched_sdk_build_is_refused_layout() {
-    // The control: `plugin!` over this SDK stamps the engine's own fingerprint, and that image admits.
     assert!(admit_linked(&PLUGIN).is_ok());
     assert_ne!(OTHER_SDK_SECRET_FP, busbar_plugin_sdk::secret::FP);
     let refusal =
@@ -191,16 +171,13 @@ fn the_crypto_gate_is_the_facade_and_nothing_else() {
         external_plugins: true,
         ..STUB
     };
-    // "host": always, in process.
     assert!(crypto_gate("host", false, &STUB).is_ok());
-    // "external": exactly the facade's EXTERNAL_PLUGINS.
     assert!(crypto_gate("external", false, &external).is_ok());
     let r = crypto_gate("external", false, &STUB).expect_err("EXTERNAL_PLUGINS = false");
     assert_eq!(
         (r.code, r.field, r.have.as_str(), r.want.as_str()),
         (RefusalCode::Crypto, "crypto", "external", "stub")
     );
-    // A backend name: only out of process, with a plugin host, naming exactly BACKEND.
     assert!(crypto_gate("stub", true, &host).is_ok());
     for (crypto, oop, facts) in [
         ("stub", false, &host),
@@ -210,7 +187,6 @@ fn the_crypto_gate_is_the_facade_and_nothing_else() {
         let r = crypto_gate(crypto, oop, facts).expect_err("refused");
         assert_eq!((r.code, r.have.as_str()), (RefusalCode::Crypto, crypto));
     }
-    // An out-of-process image with host crypto still needs the plugin host.
     assert_eq!(
         crypto_gate("host", true, &STUB).map_err(|r| r.code),
         Err(RefusalCode::OutOfProcessUnavailable)
@@ -238,7 +214,6 @@ mod dropped {
         )
     }
 
-    /// The registered stamp inside bytes that are not a loadable image.
     fn stamped() -> Vec<u8> {
         let mut bytes = b"\x7fELF not really".to_vec();
         bytes.extend_from_slice(&STAMP.0);
@@ -334,14 +309,11 @@ mod dropped {
     }
 }
 
-/// DES-NATIVE-FIRST-PARTY r3 §2.1-§2.2 and §5 L1, L2: an admitted image carries this admission's signer and its
-/// proof, from `evaluate_with_verification` over these bytes, on both the fresh load and the resident hit.
 #[cfg(any(unix, windows))]
 mod signer {
     use super::*;
     use crate::sign::{AllowReason, Manifest, TrustPolicy, Verdict, FIRST_PARTY_PUBLISHER};
 
-    /// The native secret fixture, its manifest completed from its own stamp and header.
     fn fixture(publisher: &str) -> (Vec<u8>, Manifest) {
         let bytes = crate::test_host::cdylib_bytes("native_pack_fixture");
         let manifest = crate::pack_native::complete(
@@ -359,7 +331,6 @@ mod signer {
         (bytes, manifest)
     }
 
-    /// The fixture sealed as busbar ships it, and the policy whose release roots verify that seal.
     fn first_party() -> (Vec<u8>, Manifest, TrustPolicy) {
         let (bytes, manifest) = fixture(FIRST_PARTY_PUBLISHER);
         let (sealed, roots) = crate::both_ways::sealed_first_party(manifest, &bytes);
@@ -372,7 +343,6 @@ mod signer {
         (bytes, sealed, policy)
     }
 
-    /// L1: release-sealed, an allowlisted third party, `allow_untrusted`, and compiled in.
     #[test]
     fn an_admission_carries_its_signer_and_the_proof_behind_it() {
         let (bytes, sealed, policy) = first_party();
@@ -446,9 +416,6 @@ mod signer {
         assert!(linked.first_party() && linked.trusted());
     }
 
-    /// L2: the same bytes admitted twice. The seal is never corrupted: the second policy drops the publisher
-    /// (the design's fallback form, since a known publisher with an invalid proof is a hard refusal) and opts in
-    /// to `allow_untrusted`. The second admission is a resident hit and carries its own signer, never the first's.
     #[test]
     fn the_resident_cache_never_replays_a_signer() {
         let (bytes, manifest) = fixture(crate::test_host::TEST_PUBLISHER);
@@ -480,10 +447,6 @@ mod signer {
         );
     }
 
-    /// DROPIN: on every release platform (Linux, macOS, Windows) a dropped-in image is admitted from the bytes
-    /// the plugins directory's scan read, through `admit_bytes`, and refused with Linux's own codes and fields
-    /// when another key signed it, when the bytes are not the signed ones, or when its stamp states a fingerprint
-    /// this engine never released (signed over the altered image). No refused image becomes resident.
     #[test]
     fn a_dropped_in_image_admits_and_a_tampered_one_is_refused_on_every_platform() {
         let (bytes, manifest) = fixture(crate::test_host::TEST_PUBLISHER);
@@ -532,14 +495,10 @@ mod signer {
     }
 }
 
-// ---- agreement at load: the outcomes of DESIGN-interface-revision C.4, on a real stamp ----
-
-/// What this engine speaks of the secret kind, with its released lines (as admission reads it).
 fn secret_contract() -> busbar_plugin_sdk::versions::Contract {
     crate::released::kind(KindCode::Secret, busbar_plugin_sdk::secret::FP)
 }
 
-/// The stamp of the compiled-in fixture as admitted: the engine's own versions and fingerprints.
 fn own_stamp() -> Stamp {
     admit_linked(&REGISTERED)
         .expect("the engine's own fingerprints admit")
@@ -561,14 +520,11 @@ fn the_engines_own_versions_agree_and_are_remembered() {
     assert!(!agreed.knows_core(CORE_CONTRACT.speaks.second + 1));
 }
 
-/// The d72b7282 development line predates the optional binding facts on this wire. Its fingerprints are the
-/// interface move's (GENERIC_FP, plane::FP): an image built before the move is refused by fingerprint.
 #[test]
 fn the_plane_stamp_predating_structured_binding_facts_still_agrees() {
     let mut stamp = own_stamp();
     stamp.kind = KindCode::Plane as u32;
     stamp.core_abi = 2;
-    // Core 2.0 at its released fingerprint (this engine speaks 2.1, which only added REC_SEALED).
     stamp.core_minor = 0;
     stamp.core_layout = crate::released::CORE[0].wire;
     stamp.kind_abi = 1;
@@ -579,9 +535,6 @@ fn the_plane_stamp_predating_structured_binding_facts_still_agrees() {
     assert_eq!((accepted.core_second, accepted.kind_second), (0, 0));
 }
 
-/// PM ABI ruling (2 Dec): core 2.1 (REC_SEALED) is additive. An image built before it (core 2.0 at the released
-/// 2.0 fingerprint) still loads on this engine, which speaks 2.1, and is remembered as 2.0 (it is never taken to
-/// know a 2.1 item); a 2.0 stamp carrying the 2.1 fingerprint is refused as an altered contract.
 #[test]
 fn a_core_2_0_image_loads_on_the_core_2_1_engine() {
     let released = crate::released::CORE[0];
@@ -614,13 +567,9 @@ fn a_core_2_0_image_loads_on_the_core_2_1_engine() {
     );
 }
 
-/// The core fingerprint a plane image of the d72b7282 line carries, built before the interface move.
 const PRE_MOVE_CORE_FP: u64 = 0x4e55_7875_4a73_faf0;
-/// The plane fingerprint the same image carries, built before the interface move.
 const PRE_MOVE_PLANE_FP: u64 = 0x2f23_1dfb_d518_ed11;
 
-/// A plane stamp as an image of the d72b7282 line, built before the interface move, writes it: the plane
-/// kind at 1.0 over core 2.0, with the pre-move fingerprints.
 fn pre_move_plane(stamp: &mut Stamp) {
     stamp.kind = KindCode::Plane as u32;
     stamp.core_abi = 2;
@@ -631,9 +580,6 @@ fn pre_move_plane(stamp: &mut Stamp) {
     stamp.layout = PRE_MOVE_PLANE_FP;
 }
 
-/// Z7 (designer 2A-move 15:52): an image built before the move is refused by fingerprint, for the core and
-/// for the plane kind, the versions being equal. The whole pre-move stamp is refused at the core (judged
-/// first); with the core rebuilt, the pre-move plane fingerprint alone is refused at the kind.
 #[test]
 fn a_plane_image_built_before_the_move_is_refused_by_fingerprint() {
     assert_ne!(
@@ -730,7 +676,6 @@ fn another_kind_first_number_is_refused_naming_both() {
 fn another_core_first_number_is_refused_before_the_kind_is_read() {
     let refusal = refused(|s| {
         s.core_abi += 1;
-        // A kind disagreement too: the core's is the one reported.
         s.kind_abi += 1;
     });
     assert_eq!(refusal.code, RefusalCode::Mechanism);
@@ -739,15 +684,12 @@ fn another_core_first_number_is_refused_before_the_kind_is_read() {
 
 #[test]
 fn an_image_built_against_the_call_record_without_the_pair_mask_is_refused_by_fingerprint() {
-    // Move row 14 (FFI-ARGS-PAIRS-UNSOUND): the 72-byte record moves GENERIC_FP, so the 64-byte layout's
-    // fingerprint is no longer this engine's.
+    // Adding the pair mask extended the call record from 64 to 72 bytes, changing the core fingerprint.
+    // Images built against the 64-byte layout are refused at admission before any entry is invoked.
     assert_ne!(
         CORE_CONTRACT.wire, CORE_FP_CALL_64,
         "the pair mask moved the core fingerprint"
     );
-    // Refused at admission, from the stamp alone: no `Admitted` exists, so no entry of the image (not
-    // even describe, which runs only on an admitted header) is ever called with a 72-byte record it
-    // would read as 64.
     let refusal = admit_linked(&CALL_64).expect_err("an image of the 64-byte call record");
     assert_eq!(
         (refusal.code, refusal.field),
@@ -760,7 +702,6 @@ fn an_image_built_against_the_call_record_without_the_pair_mask_is_refused_by_fi
         refusal.want
     );
     assert_eq!(refusal.plugin.as_deref(), Some(NAME));
-    // The same through the stamp check alone.
     let refusal = refused(|s| s.core_layout = CORE_FP_CALL_64);
     assert_eq!(
         (refusal.code, refusal.field),
@@ -785,9 +726,9 @@ fn an_altered_fingerprint_is_refused_for_the_kind_and_for_the_core() {
     assert!(refusal.have.starts_with("core "));
 }
 
-// ---- row 24 (B, C): the kind revision an image was built against, judged once at load ----
-
-/// The SDK writes the kind revision this crate speaks into every stamp.
+// Kind revision checks validate the image's stamped revision against the engine's
+// supported range at admission time, refusing newer or below-floor revisions
+// before invoking any plugin entry points.
 #[test]
 fn the_stamp_states_the_kind_revision_it_was_built_against() {
     assert_eq!(
@@ -819,10 +760,6 @@ fn an_image_revision_above_the_engines_is_refused_at_load_naming_both() {
     assert_eq!(refusal.plugin.as_deref(), Some(NAME));
 }
 
-/// Equal kind fingerprint, lower revision: admitted, and its per-image set holds no item added after
-/// the revision it was built against. Every kind is at revision 1 with floor 1 today, so the lower
-/// revision is shown on the loader's revision half with an engine at 3 (floor 1); the real stamp at the
-/// engine's own revision and fingerprint is admitted.
 #[test]
 fn an_equal_fingerprint_at_a_lower_revision_is_admitted() {
     use busbar_plugin_sdk::versions::{Absent, Added};
@@ -857,7 +794,6 @@ fn an_equal_fingerprint_at_a_lower_revision_is_admitted() {
     );
 }
 
-/// d2A binding (c): below the kind's minimum revision (1.6.0: 1) an image is refused at load, coded.
 #[test]
 fn an_image_revision_below_the_kinds_floor_is_refused_at_load() {
     let floor = busbar_plugin_sdk::versions::min_revision_of(KindCode::Secret);
@@ -877,9 +813,6 @@ fn an_image_revision_below_the_kinds_floor_is_refused_at_load() {
     );
 }
 
-/// d2A binding (a): the revision is a field of the stamp itself, read from the stamp's own bytes by the
-/// same scan that reads the fingerprints (the bytes whose sha256 the signed manifest names, and which the
-/// packer compares whole with the header's), never a separate unverified field.
 #[cfg(unix)]
 #[test]
 fn the_revision_is_read_from_the_verified_stamp_bytes() {
@@ -898,9 +831,6 @@ fn the_revision_is_read_from_the_verified_stamp_bytes() {
     assert_eq!(refusal.field, "kind_revision");
 }
 
-/// d2A binding (d): what core sends an image is fixed by assembly at load. The set is taken once at
-/// admission and kept; nothing re-reads the stamp's revision later (a changed stamp after admission does
-/// not change the set), and the set's questions take no revision (no per-call revision compare).
 #[test]
 fn the_per_image_set_is_fixed_at_admission() {
     let mut admitted = admit_linked(&REGISTERED).expect("admits");
@@ -916,11 +846,6 @@ fn the_per_image_set_is_fixed_at_admission() {
     assert!(knows(&at_load, 0x0100));
 }
 
-/// This build's own stamp names the version at the label with its fingerprint. A dev engine loads it; an
-/// engine built for release loads it only where that version is a released line of pins/ (at the pins
-/// commit it is), and otherwise refuses it as unreleased, the core judged first. (Before the pins existed no
-/// contract had a released line and this asserted the refusal alone; the refusal of a dev stamp that differs
-/// from the released line is released_tests.rs `a_release_engine_admits_the_released_lines_and_refuses_a_dev_stamp`.)
 #[test]
 fn an_engine_built_for_release_loads_this_stamp_only_at_a_released_line() {
     use busbar_plugin_sdk::versions::{Build, Disagree};
@@ -930,8 +855,6 @@ fn an_engine_built_for_release_loads_this_stamp_only_at_a_released_line() {
     let secret = secret_contract();
     assert!(crate::agree::agree(Build::Dev, &claims, &core, &secret).is_ok());
     let release = crate::agree::agree(Build::Release, &claims, &core, &secret);
-    // Stamping follows use: the stamp names the core line it was built for (2.1 here, below the 2.2 this engine
-    // speaks), so what a release engine needs released is that line.
     let core_released = crate::released::CORE
         .iter()
         .any(|line| line.version == claims.core.version && line.wire == claims.core.wire);
@@ -976,10 +899,6 @@ fn a_stated_engine_range_that_excludes_this_engine_is_refused_and_the_default_is
     assert_eq!(refusal.code, RefusalCode::EngineRange);
 }
 
-/// Core 2.2 (owner, rc1 stage 2), stamping follows use: an image that uses no core 2.2 algorithm stamps core 2.1 at
-/// the 2.1 fingerprint, and this engine, which speaks 2.2, admits it and remembers it as 2.1 (it knows REC_SEALED,
-/// 2.1, and nothing of 2.2). A 2.1 stamp carrying another fingerprint is refused as an altered contract, and a 2.2
-/// stamp at the 2.1 fingerprint likewise. An engine built for release admits 2.1 only as a released line.
 #[test]
 fn a_core_2_1_image_loads_on_the_core_2_2_engine() {
     assert_eq!(
@@ -998,7 +917,6 @@ fn a_core_2_1_image_loads_on_the_core_2_2_engine() {
     let accepted = agreed(&stamp, &CryptoFacts::FACADE).expect("a core 2.1 image loads");
     assert_eq!(accepted.core_second, 1);
     assert!(accepted.knows_core(1) && !accepted.knows_core(2));
-    // The engine's own core 2.2 line loads too.
     let mut own = own_stamp();
     own.core_minor = 2;
     own.core_layout = CORE_CONTRACT.wire;
@@ -1021,7 +939,6 @@ fn a_core_2_1_image_loads_on_the_core_2_2_engine() {
             "core 2.{minor} at {wire:#018x}"
         );
     }
-    // Release: only pins/core.pin's lines; 2.1 is admitted there only once it is a released line.
     let claims = |minor, wire| crate::agree::Claims {
         core: crate::agree::Claim {
             version: busbar_plugin_sdk::versions::Version {
@@ -1048,8 +965,6 @@ fn a_core_2_1_image_loads_on_the_core_2_2_engine() {
     assert_eq!(release.is_ok(), released_2_1, "{release:?}");
 }
 
-/// Stamping follows use, at the source: `plugin!` stamps core 2.2 only with the sdk feature `core-2-2` (the one way
-/// to reach the core 2.2 `HostExt` methods); this workspace enables it for no plugin, so its images stamp 2.1.
 #[test]
 fn an_image_that_uses_no_core_2_2_item_stamps_core_2_1() {
     assert_eq!(
@@ -1064,8 +979,6 @@ fn an_image_that_uses_no_core_2_2_item_stamps_core_2_1() {
     );
 }
 
-/// A manifest for a small stand-in image: an image of any other bytes fails its sha256 check, so a
-/// refusal at `sha256` shows the image passed step 1's size bound.
 #[cfg(any(unix, windows))]
 fn lim_image_manifest() -> SignedManifest {
     crate::test_native::test_sign(
@@ -1082,8 +995,6 @@ fn lim_image_manifest() -> SignedManifest {
     )
 }
 
-/// LIM-MAX_IMAGE_BYTES: an image of exactly MAX_IMAGE_BYTES bytes passes the size bound (it is then
-/// judged on its digest, which these bytes do not match).
 #[cfg(any(unix, windows))]
 #[test]
 fn lim_max_image_bytes_at_limit_accepted() {
@@ -1103,7 +1014,6 @@ fn lim_max_image_bytes_at_limit_accepted() {
     );
 }
 
-/// LIM-MAX_IMAGE_BYTES: an image of MAX_IMAGE_BYTES + 1 bytes is refused at the size bound.
 #[cfg(any(unix, windows))]
 #[test]
 fn lim_max_image_bytes_over_limit_refused() {
@@ -1123,8 +1033,6 @@ fn lim_max_image_bytes_over_limit_refused() {
     );
 }
 
-/// LIM-MAX_IMAGE_BYTES: an image of exactly 256 MiB passes step 1 (and is turned away at step 2, the sha256 its
-/// manifest does not name); one byte more is refused at step 1 as a file over the bound.
 #[cfg(any(unix, windows))]
 #[test]
 fn max_image_bytes_admits_n_and_refuses_n_plus_one() {

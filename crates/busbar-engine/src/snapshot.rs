@@ -1,23 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The snapshot (RC3-DESIGN §1.4): what the request path reads of one plane, compiled once at boot from the settled
-//! config and the plane's describe items, and read-only after: the plane's root term (its grant is
-//! `allowed_<term>`), its data routes (D_ROUTE with its D_ROUTE_CALLER class and its D_ROUTE_ADMISSION scope), its
-//! outbound binding per protocol word (D_PROTOCOL_AUTH), its members (each with its provider entry's protocol,
-//! origin and credential, or its own registration URL) and its member sets.
+//! Immutable per-plane request-path snapshot compiled at boot/reload from settled config and `describe` items.
 
 use busbar_config::load::DocExt as _;
 use std::sync::Arc;
 use std::time::Duration;
 
 use busbar_config::{Key as CfgKey, Settled};
-use busbar_errors::Refusal;
 use busbar_host::egress::Accept;
+use busbar_host::errors::Refusal;
 use busbar_host::mint::{self, declares, Minter};
 use busbar_host::Image;
 use busbar_plugin_sdk::auth::tag::D_OUTBOUND_STYLE as OUTBOUND_STYLE;
-use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+use busbar_plugin_sdk::json;
 use busbar_plugin_sdk::plane::{tag as pt, HeadRouteRec, RouteAdmissionRec, RouteCallerRec};
 use busbar_plugin_sdk::plane::{
     RouteHeaderRec, RouteMediaRec, RouteRec, CALLER_SIGNED, MONEY_UNIT,
@@ -27,9 +23,7 @@ use busbar_plugin_sdk::records::{tag as g, Records, U32Rec, U64Rec};
 use busbar_plugin_sdk::secure::SecureVec;
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
-/// rc1's BOOT_FATAL_ERROR.
 const BOOT_FATAL: u16 = 9007;
-/// The legacy default catalog plane root term.
 pub const LEGACY_TERM: &str = crate::frozen_customer_text::LEGACY_TERM;
 
 /// One of the plane's routes: its id, method bits (METHOD_*), class (ROUTE_*), caller class, admission scope
@@ -80,8 +74,7 @@ pub struct Member {
     pub provider: String,
     /// The provider entry's protocol word.
     pub protocol: String,
-    /// The configured upstream name the plane sees (`catalog-<n>`, as rc1 names a catalog destination; a
-    /// registration's own name).
+    /// Configured upstream name visible to the plane (`catalog-<n>` for catalog destinations, else registration name).
     pub upstream: String,
     /// `http` or `https`.
     pub scheme: String,
@@ -103,8 +96,7 @@ pub struct Member {
     pub connection: Option<String>,
     /// Path component of `auth.connection.redirect_uri` for a caller-connection registration.
     pub connect_callback: Option<String>,
-    /// The active health probe's interval, when the provider entry states `health: {mode: active}` and is not
-    /// keyless (`api_key: none` is never probed, docs/configuration.md "Health probing").
+    /// Active health probe interval when `health: {mode: active}` and not keyless (`api_key: none` is never probed).
     pub probe: Option<std::time::Duration>,
     /// Its lifetime request budget (`max_requests`), when it states a non-negative one.
     pub max_requests: Option<u64>,
@@ -185,8 +177,7 @@ pub struct Set {
     pub hooks: Vec<String>,
 }
 
-/// The one head field a passthrough set reads the caller's own upstream key from (rc1's `CallerCarrier`), and
-/// whether its value is `Bearer <key>`.
+/// Header field carrying a passthrough set's caller-supplied upstream key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Caller {
     pub field: String,
@@ -335,7 +326,7 @@ pub struct Snapshot {
     pub term: String,
     /// Whether the plane declared `D_PROVIDER_SCHEMA` (served by the provider catalog).
     pub catalog: bool,
-    /// Whether the plane declared `D_LEGACY_CLASS` (1.5.5's legacy rate-sheet plane).
+    /// Whether the plane declared `D_LEGACY_CLASS` (legacy rate-sheet plane).
     pub legacy: bool,
     /// Configured top-level `public_url` when the plane declared `D_PUBLIC_URL_PATH` (for RFC 9728 PRM).
     pub public_url: Option<String>,
@@ -348,8 +339,7 @@ pub struct Snapshot {
     pub sets: Vec<Set>,
     /// Hook names attached at the plane section level (`<term>.hooks`).
     pub section_hooks: Vec<String>,
-    /// The walk routes not mounted (their path patterns): the plane states wire formats and its block configures
-    /// no member, so they have nothing to reach (rc1's empty-walk mount rule; D_ROUTE_EMPTY_WALK keeps one).
+    /// Walk route patterns omitted because no members are configured (unless `D_ROUTE_EMPTY_WALK` is set).
     pub unmounted: Vec<String>,
     /// The routes whose plane renders every refusal core decides before the caller is verified (D_REFUSAL_ENVELOPE).
     pub enveloped: Vec<u32>,
@@ -659,26 +649,27 @@ impl Snapshot {
                 route.span = Some(name.clone());
             }
         }
-        // The admin verbs (ROUTE_ADMIN) are served on the admin listener, below its mount; a line route
-        // (ROUTE_LINE) is served on `--stdio`; neither is mounted on the HTTP data listener.
-        let admin: Vec<Route> = routes
-            .iter()
-            .filter(|r| r.flags & ROUTE_ADMIN != 0)
-            .cloned()
-            .collect();
-        let line_route: Option<Route> = routes.iter().find(|r| r.flags & ROUTE_LINE != 0).cloned();
-        routes.retain(|r| r.flags & (ROUTE_ADMIN | ROUTE_LINE) == 0);
         // Core reserves its issuer and delegated-credential paths on the data listener: any plane route claiming one
         // refuses boot, naming the plane and the path (`issuer_path_reserved`).
         let plane = crate::audit::instance_of(term);
-        for route in &routes {
-            let reserved = if route.pattern == "/auth/delegate"
-                || route.pattern.starts_with("/auth/delegate/")
-            {
+        for route in routes
+            .iter()
+            .filter(|r| r.flags & (ROUTE_ADMIN | ROUTE_LINE) == 0)
+        {
+            let norm = format!(
+                "/{}",
+                route
+                    .pattern
+                    .split('/')
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            );
+            let reserved = if norm == "/auth/delegate" || norm.starts_with("/auth/delegate/") {
                 Some("delegated credentials")
-            } else if route.pattern == crate::frozen_customer_text::WELL_KNOWN_AUTH_SERVER
+            } else if norm == crate::frozen_customer_text::WELL_KNOWN_AUTH_SERVER
                 || matches!(
-                    route.pattern.as_str(),
+                    norm.as_str(),
                     "/token"
                         | "/authorize"
                         | "/register"
@@ -701,8 +692,7 @@ impl Snapshot {
                 ));
             }
         }
-        // A signed route no opened auth instance judges is not mounted, and boot says so (rc1's
-        // `signed_unbound_line`): the operator binds it by `routes.<id>.auth_instances` in the plane's block.
+        // Omit signed routes that no opened auth instance verifies and emit a boot warning.
         let mut said = Vec::new();
         routes.retain(|route| {
             let unbound = route.caller == CALLER_SIGNED && !settled.binds_route(term, route.id);
@@ -718,6 +708,15 @@ impl Snapshot {
             }
             !unbound
         });
+        // The admin verbs (ROUTE_ADMIN) are served on the admin listener, below its mount; a line route
+        // (ROUTE_LINE) is served on `--stdio`; neither is mounted on the HTTP data listener.
+        let admin: Vec<Route> = routes
+            .iter()
+            .filter(|r| r.flags & ROUTE_ADMIN != 0)
+            .cloned()
+            .collect();
+        let line_route: Option<Route> = routes.iter().find(|r| r.flags & ROUTE_LINE != 0).cloned();
+        routes.retain(|r| r.flags & (ROUTE_ADMIN | ROUTE_LINE) == 0);
         use crate::frozen_customer_text as f;
         let fallback = busbar_config::Plane {
             term: LEGACY_TERM.to_owned(),
@@ -857,9 +856,7 @@ impl Snapshot {
                 || bearer.contains(&provider.protocol),
                 |style| style == "bearer",
             );
-            // rc1's `bind_providers`: a declared `auth:` style binds the auth image owning it (`<p>-outbound`, keyed or
-            // not); a KEYED entry stating none binds its protocol's own binding (D_PROTOCOL_AUTH, `<p>-<d>-outbound`),
-            // and one whose protocol the plane states no binding for is refused; a keyless one binds nothing.
+            // Declared `auth:` binds `<p>-outbound`; keyed entries without one bind `<p>-<d>-outbound` from D_PROTOCOL_AUTH.
             let keyed = provider
                 .api_key
                 .as_ref()
@@ -1001,10 +998,7 @@ impl Snapshot {
                 })
                 .collect()
         };
-        // A plane that states wire formats walks the members its block configures: with none, its walk routes
-        // have nothing to reach and are not mounted, but for one that states it serves an empty walk.
-        // rc1's `ProviderAuth::Instance`: an entry's `auth:` naming an authored `identity-providers` instance (with
-        // settings) binds to that instance, opened with its own settings, in place of a style's.
+        // Entries whose `auth:` names an authored `identity-providers` instance bind to that instance directly.
         let mut authored: Vec<(String, String, String, Option<String>)> = Vec::new();
         for member in &members {
             let Some(word) = settled
@@ -1024,7 +1018,6 @@ impl Snapshot {
             }) = settled.identity_provider(&word)
             {
                 let style = {
-                    use busbar_plugin_sdk::json::JsonValueTrait as _;
                     busbar_plugin_sdk::json::parse_value(settings.as_bytes())
                         .ok()
                         .and_then(|doc| {
@@ -1055,7 +1048,6 @@ impl Snapshot {
                 kept
             });
         }
-        // rc1 refuses the plane at open when its admin fragment declares a rate class core cannot apply.
         let admin_config = declared_config(&admin, openapi.as_deref()).map_err(|why| {
             let plane = crate::audit::instance_of(term);
             Refusal::new(
@@ -1419,7 +1411,7 @@ fn project_provider(
     let pairs: Vec<String> = extra
         .iter()
         .filter(|(k, _)| key_matches(schema_keys, k))
-        .map(|(k, v)| format!("{}:{v}", busbar_errors::quote(k)))
+        .map(|(k, v)| format!("{}:{v}", busbar_host::errors::quote(k)))
         .collect();
     format!("{{{}}}", pairs.join(","))
 }
@@ -1704,11 +1696,7 @@ pub fn minters_with(
     Ok(out)
 }
 
-/// One member's outbound binding as rc1's `bind_providers` resolves it: its instance name (`auth.<name>`), the style
-/// it binds, and for an operator-authored instance (`auth:` naming an `identity-providers` entry, rc1's
-/// `ProviderAuth::Instance`) its module and its own config, filled with the plane's stated settings for the
-/// protocol when the instance states that binding's style (its own keys win); for the protocol's own binding, the
-/// plane's settings.
+// Resolved outbound auth binding for one member (implicit style or authored `identity-providers` instance).
 struct Bound<'s> {
     name: String,
     style: String,
@@ -1759,7 +1747,6 @@ impl<'s> Bound<'s> {
         }
         let implicit = provider.style.is_none();
         Self {
-            // rc1's instance names: a declared style's `<p>-outbound`, the protocol's own binding's `<p>-<d>-outbound`.
             name: if implicit {
                 format!("{}-{}-outbound", provider.name, member.protocol)
             } else {
@@ -1777,7 +1764,7 @@ impl<'s> Bound<'s> {
 /// An authored instance's `config` with `stated`'s settings filled in under `settings` (the instance's own keys win),
 /// and the fill it took (the keys core added, as JSON; `None` when it added none). Unreadable JSON fills nothing.
 fn filled(config: &str, stated: &str) -> (String, Option<String>) {
-    use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueMutTrait as _};
+    use busbar_plugin_sdk::json;
     let (Ok(mut doc), Ok(stated)) = (
         json::parse_value(config.as_bytes()),
         json::parse_value(stated.as_bytes()),
@@ -1790,17 +1777,17 @@ fn filled(config: &str, stated: &str) -> (String, Option<String>) {
     let Some(root) = doc.as_object_mut() else {
         return (config.to_owned(), None);
     };
-    if root.get(&"settings").is_none() {
-        root.insert(&"settings", json::Value::new_object());
+    if root.get("settings").is_none() {
+        root.insert("settings".to_owned(), json::Value::Object(json::Map::new()));
     }
-    let Some(own) = root.get_mut(&"settings").and_then(|v| v.as_object_mut()) else {
+    let Some(own) = root.get_mut("settings").and_then(|v| v.as_object_mut()) else {
         return (config.to_owned(), None);
     };
     let mut fill = json::Map::new();
     for (key, value) in stated.iter() {
-        if own.get(&key).is_none() {
-            own.insert(&key, value.clone());
-            fill.insert(&key, value.clone());
+        if own.get(key).is_none() {
+            own.insert(key.clone(), value.clone());
+            fill.insert(key.clone(), value.clone());
         }
     }
     if fill.is_empty() {
@@ -1813,13 +1800,7 @@ fn filled(config: &str, stated: &str) -> (String, Option<String>) {
     }
 }
 
-/// rc1's `--validate` judgement of provider outbound bindings (`outbound_refusals`): each provider whose `auth:` names
-/// an outbound style some linked auth image declares, and names no `identity-providers` entry, binds `<p>-outbound`
-/// as boot binds it. Its owner is judged (several owners refuse, in rc1's words); its settings by the owner's DRY_RUN
-/// check, the credential a `$secret` handle (rc1's `check_endpoints_with_refs`); and, when the owner states
-/// D_JUDGE_CREDENTIAL for the style and the credential resolves offline here (a set variable, a readable file), the
-/// resolved credential by a second DRY_RUN check (rc1's `judge_credential`). Nothing is opened. rc1's `--validate`
-/// judges no protocol-own binding (the no-row refusal) and no authored instance here: boot does.
+/// Runs `--validate` dry-run checks on explicitly styled provider outbound bindings (`<p>-outbound`).
 pub fn judge_styled(images: &[busbar_host::Image], settled: &Settled) -> Vec<String> {
     let mut out = Vec::new();
     // The client transport `--validate`'s opens answer their NEEDs over: opened at the first open, once.
@@ -1866,8 +1847,7 @@ pub fn judge_styled(images: &[busbar_host::Image], settled: &Settled) -> Vec<Str
             out.push(refused(&error));
             continue;
         }
-        // rc1: a credential that does not resolve offline here (an unset variable; no credential) is the boot's to
-        // judge, and its binding is neither judged nor opened.
+        // Credentials not resolvable offline (e.g. unset env vars) are deferred to boot.
         let resolvable = match key {
             Some(busbar_config::Key::Env(variable)) => !settled.unset.contains(variable),
             Some(busbar_config::Key::File(_)) => true,
@@ -1887,12 +1867,10 @@ pub fn judge_styled(images: &[busbar_host::Image], settled: &Settled) -> Vec<Str
             )
             .to_string()
         };
-        // rc1's bind of a reference that does not resolve (`resolve_refs`): a plan error at the credential's position.
         let unresolved =
             |why: &str| format!("{name}: /credential: the secret reference at /credential {why}");
         let value = secret_of(key);
-        // 1.5.5 jwt-bearer key-file env var under `--validate` (upgrade_corpus 1.5.5/jwt_bearer):
-        // an env var naming a file path rather than inline JSON is converted at first boot, not refused at validate.
+        // Upgraded jwt-bearer env vars naming a key file path are converted at first boot, not refused here.
         if settled.upgraded && word == "jwt-bearer" {
             if let busbar_config::Key::Env(_) = key {
                 let is_json = value
@@ -1938,8 +1916,7 @@ pub fn judge_styled(images: &[busbar_host::Image], settled: &Settled) -> Vec<Str
                 }
             }
         }
-        // rc1 then opens the binding as boot opens it (its NEEDs answered over the client transport, the credential
-        // held) and closes it at once; a refusal of its credential is the provider's credential refusal.
+        // Open and immediately close the binding to surface credential validation refusals under --validate.
         let Some(opening) = opening
             .get_or_insert_with(|| validate_opening(images, settled))
             .as_ref()
@@ -1974,8 +1951,8 @@ pub fn judge_styled(images: &[busbar_host::Image], settled: &Settled) -> Vec<Str
     out
 }
 
-/// The NEED answers `--validate`'s opens use (rc1's bootstrap NEEDs): the data listener's client transport, the
-/// outbound store's trust, no records. `None` when the transport does not open (boot refuses that itself).
+// Builds the bootstrap `Opening` for `--validate` (data listener client transport + outbound trust, no records).
+// Returns `None` if the transport fails to open so boot reports the transport failure directly.
 fn validate_opening(images: &[Image], settled: &Settled) -> Option<busbar_host::needs::Opening> {
     let image = busbar_host::carriers::supplier(images, "listen").ok()?;
     let transport = busbar_host::kinds::Transport::open(image, "listen").ok()?;
@@ -1996,13 +1973,9 @@ fn reference_of(key: &CfgKey) -> String {
     }
 }
 
-/// rc1's CONFIG_PROVIDER_CREDENTIAL_INVALID.
 const CREDENTIAL_INVALID: u16 = 3125;
 
-/// rc1's `bind_providers` judgement of the provider outbound bindings `snapshot`'s members bind, over the linked
-/// `images` (pure; boot runs it before opening them, `--validate` alone): each binding's owner, an authored instance
-/// squatting an implicit binding's name, one fill per authored instance, and each bound authored instance's style
-/// declared by its module, in rc1's words.
+/// Validates provider outbound bindings across `snapshot.members` against admitted auth `images`.
 pub fn judge_bindings(
     images: &[busbar_host::Image],
     settled: &Settled,
@@ -2063,7 +2036,6 @@ pub fn judge_bindings(
                 );
             }
             Ok(_) => {}
-            // An authored instance whose module no admitted auth image answers refuses in rc1's words.
             Err(why) => push(
                 bound.module.map_or(why, |module| {
                     busbar_host::image::dir::not_admitted(
@@ -2113,11 +2085,7 @@ fn client_for(
     busbar_host::tls::Client::new(&trust)
 }
 
-/// rc1's `declared_rates`: each mutating operation of one of the `admin` routes that states `x-busbar-rate-class:
-/// config` in the plane's D_ADMIN_OPENAPI `fragment` (keys the routes' patterns, values their operations), as
-/// `(route id, METHOD_* bits)`. A plane may hold its own verb to the tighter config budget, never loosen one: a
-/// declaration core cannot apply (another value, a non-mutating operation, no such admin route) refuses the plane,
-/// in rc1's words naming the path. A fragment that does not read declares nothing.
+// Extracts mutating admin operations declaring `x-busbar-rate-class: config`; rejects invalid or loosened classes.
 pub(crate) fn declared_config(
     admin: &[Route],
     fragment: Option<&str>,
@@ -2321,7 +2289,6 @@ fn route_audience(settled: &Settled, term: &str, id: u32) -> Option<String> {
 
 /// Path component of `settings.redirect_uri` (or top-level `redirect_uri`) on an authored identity-provider JSON bag.
 fn callback_path_of(settings: &str) -> Option<String> {
-    use busbar_plugin_sdk::json::JsonValueTrait as _;
     let doc = busbar_plugin_sdk::json::parse_value(settings.as_bytes()).ok()?;
     let uri = doc
         .get("settings")
@@ -2592,7 +2559,6 @@ mod binding_tests {
                 settled.plugins.dir
             )]
         );
-        // With plugins on and no skipped archive answering the module: rc1's bare line.
         let mut on = settled.clone();
         on.plugins.enabled = true;
         on.plugins.dir = "/nonexistent/busbar-plugins".to_owned();
@@ -2643,13 +2609,11 @@ mod binding_tests {
 
     #[test]
     fn validate_judges_only_styled_bindings_as_rc1_validate_does() {
-        // No linked image declares `client-credentials`: rc1's `--validate` judges nothing (boot refuses it).
         let settled = authored(
             "  weird:\n    auth: client-credentials\n",
             "  corp: { module: oidc }\n",
         );
         assert!(judge_styled(&[], &settled).is_empty());
-        // A keyed entry stating no `auth:` is not judged at `--validate`, as in rc1.
         let settled = authored(
             "  weird:\n    api_key: { env: WEIRD_KEY }\n",
             "  corp: { module: oidc }\n",
@@ -2824,5 +2788,99 @@ pools:
             swr.resolve_async("m").await,
             Lease::Value(ref v) if v == "Bearer new-secret"
         ));
+    }
+
+    #[test]
+    fn issuer_path_reserved_rejects_non_canonical_empty_segment_patterns() {
+        let cfg = busbar_config::load::read("config_version: 1\n").expect("settles");
+        for pat in [
+            "/token/",
+            "//token",
+            "/jwks.json/",
+            "/.well-known//openid-configuration",
+            "/auth//delegate",
+            "/auth/delegate/",
+            "/auth//delegate/foo",
+        ] {
+            let mut d = Reply::new();
+            d.put_pod_tail(
+                pt::D_ROUTE,
+                &RouteRec {
+                    route: 1,
+                    methods: 1,
+                    flags: 0,
+                    auth: 0,
+                },
+                pat.as_bytes(),
+            )
+            .expect("fits");
+            let err = Snapshot::compile(&cfg, None, Records::new(d.as_bytes())).expect_err(
+                &format!("non-canonical reserved pattern `{pat}` must be refused"),
+            );
+            assert!(
+                err.text.contains("reserves"),
+                "unexpected refusal for `{pat}`: {}",
+                err.text
+            );
+        }
+    }
+
+    #[test]
+    fn unbound_signed_route_gate_drops_admin_and_line_routes_too() {
+        let cfg = busbar_config::load::read("config_version: 1\n").expect("settles");
+        let mut d = Reply::new();
+        d.put_pod_tail(
+            pt::D_ROUTE,
+            &RouteRec {
+                route: 1,
+                methods: 1,
+                flags: ROUTE_ADMIN,
+                auth: 0,
+            },
+            b"/admin-hook",
+        )
+        .expect("admin route");
+        d.put_pod(
+            pt::D_ROUTE_CALLER,
+            &RouteCallerRec {
+                route: 1,
+                class: CALLER_SIGNED,
+            },
+        )
+        .expect("admin caller");
+        d.put_pod_tail(
+            pt::D_ROUTE,
+            &RouteRec {
+                route: 2,
+                methods: 1,
+                flags: ROUTE_LINE,
+                auth: 0,
+            },
+            b"/line",
+        )
+        .expect("line route");
+        d.put_pod(
+            pt::D_ROUTE_CALLER,
+            &RouteCallerRec {
+                route: 2,
+                class: CALLER_SIGNED,
+            },
+        )
+        .expect("line caller");
+        let snap = Snapshot::compile(&cfg, None, Records::new(d.as_bytes())).expect("compiles");
+        assert!(
+            snap.admin.is_empty(),
+            "unbound CALLER_SIGNED admin route must not be mounted"
+        );
+        assert!(
+            snap.line_route.is_none(),
+            "unbound CALLER_SIGNED line route must not be mounted"
+        );
+        assert_eq!(
+            snap.said.len(),
+            2,
+            "both unbound signed routes must emit diagnostics: {:?}",
+            snap.said
+        );
     }
 }

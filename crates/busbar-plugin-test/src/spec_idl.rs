@@ -4,7 +4,6 @@
 //! Discovery and botocore document shapes expressed as JSON Schema for the pinned-document validator.
 
 use super::{json, schema, tree, Map, SchemaShape, SpecError, Value, DRAFT_2020_12};
-use busbar_contract::json::{JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _};
 
 fn reference(name: &str) -> Value {
     let escaped = name.replace('~', "~0").replace('/', "~1");
@@ -33,44 +32,44 @@ fn discovery(shape: &Value) -> Value {
     }
     let mut out = Map::new();
     if let Some(kind) = shape["type"].as_str().filter(|kind| *kind != "any") {
-        out.insert("type", json!(kind));
+        out.insert("type".to_owned(), json!(kind));
     }
-    if let Some(choices) = object.get(&"enum") {
-        out.insert("enum", choices.clone());
+    if let Some(choices) = object.get("enum") {
+        out.insert("enum".to_owned(), choices.clone());
     }
     if let Some(properties) = shape["properties"].as_object() {
         let mut said = Map::new();
         let mut required = Vec::new();
         for (name, property) in properties.iter() {
-            said.insert(name, discovery(property));
+            said.insert(name.clone(), discovery(property));
             let proto = proto_name(name);
-            if proto != name {
-                said.insert(&proto, discovery(property));
+            if proto != name.as_str() {
+                said.insert(proto.clone(), discovery(property));
             }
             if property["required"].as_bool() == Some(true) {
                 // Proto JSON accepts either spelling, including for a required field.
-                required.push(if proto == name {
+                required.push(if proto == name.as_str() {
                     json!({"required": [name]})
                 } else {
                     json!({"anyOf": [{"required": [name]}, {"required": [proto]}]})
                 });
             }
         }
-        out.insert("properties", Value::from(said));
+        out.insert("properties".to_owned(), Value::from(said));
         if !required.is_empty() {
-            out.insert("allOf", Value::from(required));
+            out.insert("allOf".to_owned(), Value::from(required));
         }
         out.insert(
-            "additionalProperties",
+            "additionalProperties".to_owned(),
             object
-                .get(&"additionalProperties")
+                .get("additionalProperties")
                 .map_or(json!(false), discovery),
         );
-    } else if let Some(extra) = object.get(&"additionalProperties") {
-        out.insert("additionalProperties", discovery(extra));
+    } else if let Some(extra) = object.get("additionalProperties") {
+        out.insert("additionalProperties".to_owned(), discovery(extra));
     }
-    if let Some(items) = object.get(&"items") {
-        out.insert("items", discovery(items));
+    if let Some(items) = object.get("items") {
+        out.insert("items".to_owned(), discovery(items));
     }
     Value::from(out)
 }
@@ -83,10 +82,10 @@ fn named_shape<'a>(shape: &'a Value, member: &str) -> Result<&'a str, SpecError>
 
 fn bounds(shape: &Value, out: &mut Map, minimum: &str, maximum: &str) {
     if let Some(n) = shape.get("min") {
-        out.insert(minimum, n.clone());
+        out.insert(minimum.to_owned(), n.clone());
     }
     if let Some(n) = shape.get("max") {
-        out.insert(maximum, n.clone());
+        out.insert(maximum.to_owned(), n.clone());
     }
 }
 
@@ -104,28 +103,28 @@ fn structure(shape: &Value, out: &mut Map) -> Result<(), SpecError> {
             let target = member["shape"].as_str().ok_or_else(|| {
                 SpecError::new(format!("botocore member `{name}` does not name its shape"))
             })?;
-            properties.insert(name, reference(target));
+            properties.insert(name.clone(), reference(target));
             if shape["required"]
                 .as_array()
-                .is_some_and(|names| names.iter().any(|n| n.as_str() == Some(name)))
+                .is_some_and(|names| names.iter().any(|n| n.as_str() == Some(name.as_str())))
             {
                 required.push(json!(name));
             }
         }
     }
     if shape["exception"].as_bool() == Some(true) {
-        properties.insert("__type", json!({"type": "string"}));
-        properties.insert("code", json!({"type": "string"}));
+        properties.insert("__type".to_owned(), json!({"type": "string"}));
+        properties.insert("code".to_owned(), json!({"type": "string"}));
     }
-    out.insert("type", json!("object"));
-    out.insert("properties", Value::from(properties));
-    out.insert("additionalProperties", json!(false));
+    out.insert("type".to_owned(), json!("object"));
+    out.insert("properties".to_owned(), Value::from(properties));
+    out.insert("additionalProperties".to_owned(), json!(false));
     if !required.is_empty() {
-        out.insert("required", Value::from(required));
+        out.insert("required".to_owned(), Value::from(required));
     }
     if shape["union"].as_bool() == Some(true) {
-        out.insert("minProperties", json!(1));
-        out.insert("maxProperties", json!(1));
+        out.insert("minProperties".to_owned(), json!(1));
+        out.insert("maxProperties".to_owned(), json!(1));
     }
     Ok(())
 }
@@ -138,42 +137,42 @@ fn smithy(shape: &Value) -> Result<Value, SpecError> {
     match shape["type"].as_str() {
         Some("structure") => structure(shape, &mut out)?,
         Some("list") => {
-            out.insert("type", json!("array"));
-            out.insert("items", reference(named_shape(shape, "member")?));
+            out.insert("type".to_owned(), json!("array"));
+            out.insert("items".to_owned(), reference(named_shape(shape, "member")?));
             bounds(shape, &mut out, "minItems", "maxItems");
         }
         Some("map") => {
-            out.insert("type", json!("object"));
+            out.insert("type".to_owned(), json!("object"));
             out.insert(
-                "additionalProperties",
+                "additionalProperties".to_owned(),
                 reference(named_shape(shape, "value")?),
             );
         }
         Some("string") => {
-            out.insert("type", json!("string"));
+            out.insert("type".to_owned(), json!("string"));
             for keyword in ["enum", "pattern"] {
                 if let Some(value) = shape.get(keyword) {
-                    out.insert(keyword, value.clone());
+                    out.insert(keyword.to_owned(), value.clone());
                 }
             }
             bounds(shape, &mut out, "minLength", "maxLength");
         }
         Some("integer" | "long") => {
-            out.insert("type", json!("integer"));
+            out.insert("type".to_owned(), json!("integer"));
             bounds(shape, &mut out, "minimum", "maximum");
         }
         Some("float" | "double") => {
-            out.insert("type", json!("number"));
+            out.insert("type".to_owned(), json!("number"));
             bounds(shape, &mut out, "minimum", "maximum");
         }
         Some("boolean") => {
-            out.insert("type", json!("boolean"));
+            out.insert("type".to_owned(), json!("boolean"));
         }
         Some("blob") => {
-            out.insert("type", json!("string"));
+            out.insert("type".to_owned(), json!("string"));
         }
         Some("timestamp") => {
-            out.insert("type", json!(["number", "string"]));
+            out.insert("type".to_owned(), json!(["number", "string"]));
         }
         other => {
             return Err(SpecError::new(format!(
@@ -228,7 +227,7 @@ pub(super) fn read(
         } else {
             smithy(shape)?
         };
-        defs.insert(key, said);
+        defs.insert(key.clone(), said);
     }
     let mut root = json!({"$schema": DRAFT_2020_12, "$defs": defs});
     let translated = format!("#/$defs/{target}");
@@ -248,9 +247,9 @@ pub(super) fn read(
                     "{name}: an HTTP error envelope must wrap a message"
                 ))
             })?;
-        properties.insert("status", json!({"type": "string"}));
+        properties.insert("status".to_owned(), json!({"type": "string"}));
         let mut properties = Map::new();
-        properties.insert(member, message);
+        properties.insert(member.to_owned(), message);
         root["type"] = json!("object");
         root["properties"] = Value::from(properties);
         root["required"] = json!([member]);

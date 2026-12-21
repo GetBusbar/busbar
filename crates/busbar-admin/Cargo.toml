@@ -9,7 +9,6 @@ description = "rc3 core: the admin listener and the OAuth 2.1 issuer (budget 5,0
 license = "Apache-2.0"
 
 [dependencies]
-busbar-errors = { path = "../busbar-errors" }
 busbar-host = { path = "../busbar-host" }
 busbar-config = { path = "../busbar-config" }
 busbar-engine = { path = "../busbar-engine" }

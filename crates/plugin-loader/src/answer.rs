@@ -3,11 +3,7 @@
 
 use busbar_ports::PortError;
 
-/// The one shared builder (IF §11.3, §50) of a `PortError` from a terminal answer: None for an OK answer, else
-/// REFUSED or FAILED with the plugin's text scrubbed whole and then cut (§12.16, I14), the FAILED answer's two
-/// facts (a REFUSED answer carries none, §4.1) and the ERROR number resolved through the instance image's
-/// `ErrorBook` (`latch` is the per-instance undeclared-number WARN latch). An answer that is neither OK nor
-/// carries no FAIL is the adapter's contract break, not this builder's: None.
+/// Builds a scrubbed `PortError` from a `REFUSED` or `FAILED` answer, or `None` otherwise.
 pub fn port_error(
     scrub: &busbar_plugin_sdk::host_side::scrub::Scrub,
     errors: &crate::instance::ErrorBook,
@@ -34,8 +30,7 @@ pub fn port_error(
     ))
 }
 
-/// A refused or failed port answer as the open's error: REFUSED is `Config` (the instance's own settings were
-/// refused), FAILED is `Failed`, a call error stays one.
+/// Converts a `PortError` into an `OpenError` (`Refused` -> `Config`, `Failed` -> `Failed`, `Call` -> `Call`).
 pub fn open_error(error: PortError) -> crate::instance::OpenError {
     use crate::instance::OpenError;
 

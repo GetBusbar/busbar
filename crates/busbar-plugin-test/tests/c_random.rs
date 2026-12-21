@@ -7,9 +7,6 @@
 //! they are W1-A2's, not H0's (W1-H0 handoff, design hole 1). W1-A2 runs the safe layer over a vtable answering
 //! what host_vt answers when `fill_checked` fails; the same run through host_vt over the stub backend
 //! (busbar#262) is `the_arena_holds_no_zero_filled_result_through_host_vt`.
-//!
-//! WBS rule 10: each ignored arm waits for the task that lands the last piece it needs; that task writes the
-//! arm's body and un-ignores it in its own MR (red first, then green). Arms of tasks merged before W1-T1 run now.
 
 use std::path::Path;
 use std::process::{Command, Output};

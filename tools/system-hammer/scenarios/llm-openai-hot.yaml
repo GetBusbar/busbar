@@ -1,0 +1,46 @@
+name: llm-openai-hot
+group: llm
+description: High-concurrency openai>openai keep-alive PGO/BOLT training scenario (c=64 and c=128, open auth, memory store).
+config: |
+  config_version: 1
+  listen: "{LISTEN}"
+  admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
+  public_url: "http://{LISTEN}"
+  store: { module: memory }
+  identity-providers:
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+  auth:
+    chain: [anonymous]
+    admin_auth: [admin-tokens]
+    role_bindings:
+      anonymous:
+        "*": { allowed_pools: ["*"] }
+  providers:
+    mock-openai: { api_key: { env: HAMMER_UPSTREAM_KEY } }
+  pools:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      gpt-4o-mini: { provider: mock-openai }
+providers: |
+  mock-openai:
+    protocol: openai
+    base_url: "{MOCK}"
+    error_map: {}
+cases:
+  - name: openai>openai c=64
+    shape: { closed: 64 }
+    requests:
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer bench-token", content-type: application/json }
+        body: '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        contains: hammer-ok
+  - name: openai>openai c=128
+    shape: { closed: 128 }
+    requests:
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer bench-token", content-type: application/json }
+        body: '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        contains: hammer-ok

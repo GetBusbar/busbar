@@ -1,37 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE FIXTURE STORE: a neutral, durable `kind: store` body for the engine's own tests. Core's durability, admin,
-//! boot and plugin-management tests need *some* admitted store that really keeps what core commits across a reopen
-//! (and across a process restart); they prove core's behaviour (checkpoints, recovery, the configuration overlay,
-//! bootstrap and rollback rules, plugin publication), never a vendor's. This body is that stand-in and nothing more:
-//! it names no product and speaks no backend protocol. It sits behind two images with distinct identities
-//! (`fixture_store_image`, `fixture_store_second_image`), so a test that needs two different store plugins has
-//! them. Never a row of dist/default and never in a release build (`busbar-ci-checks test-libs` builds both,
-//! `BUSBAR_TEST_FIXTURE_STORE_CDYLIB` and `BUSBAR_TEST_FIXTURE_STORE_SECOND_CDYLIB`).
+//! Neutral durable `kind: store` test fixture backed by an append-only framed log file (`DUR_LOCAL`).
 //!
-//! Settings (an object): `path` (required, text): the one file the dataset lives in; `lock_wait_ms` (optional
-//! integer or null, at most 60,000; default 10,000): how long an entry waits for the file's lock;
-//! `input_budget_bytes` (optional positive integer): the most request bytes one entry accepts. Any other member is
-//! refused.
-//!
-//! THE FILE is an append-only log of frames (`len u32 LE ‖ body`). The first frame is the header: the magic and
-//! the dataset's three identities (dataset, atomic domain, clock authority), written once when the file is new, so
-//! a reopen states the same facts. An incomplete header is recovered automatically only when it is an exact
-//! prefix of this writer's new header; otherwise it is preserved and refused for explicit recovery.
-//! Every later frame is one applied commit: the slot record it wrote and its
-//! effects (puts, deletes, range deletes, the per-writer slot delete, and the generation records it advanced), in
-//! order. A frame is written in one `write` under the file's exclusive lock (`File::try_lock`, released by the OS
-//! when the process ends), so a commit is all or nothing: a frame cut short by a process that left mid-write is not
-//! a frame, and the next writer truncates it before appending. Every entry takes the lock and first applies the
-//! frames other instances appended (another instance of the same file, in this process or a later one), so
-//! instances over one file are serialized as one database. Durability is the operating system's: what a commit
-//! wrote survives the process (which is what the tests restart), so `info` answers DUR_LOCAL.
-//!
-//! THE LOGIC is the store kind's M1 (STORE-TRANSACTIONS §2.5) through the SDK's plumbing, as a shipped store runs
-//! it: slot records beside the records (a read or scan of `SLOT_NS` sees an empty namespace), generation records in
-//! `GENERATION_NS`, fences, the time guard and predicates, then the mutations. It never NEEDs and does blocking file
-//! I/O inside its polls, so it declares `F_BLOCKING_FILE` and core runs every entry on its store lane.
+//! Settings: required `path`, optional `lock_wait_ms` (<= 60_000, default 10_000), optional
+//! `input_budget_bytes`. Exclusive file locks serialize instances; truncated trailing frames are
+//! trimmed on next write, while corrupt headers are preserved and refused. Declares `F_BLOCKING_FILE`.
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -41,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{self as facade, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{self as facade, Value};
 use busbar_plugin_sdk::fail::{failed, refused, Fail};
 use busbar_plugin_sdk::host::{Digest, Hash, Host, HostExt};
 use busbar_plugin_sdk::kinds::store::plumbing::{
@@ -133,10 +107,8 @@ fn io(_: std::io::Error) -> Fail {
 
 /// A JSON non-negative integer, typed or kept as its lexeme.
 fn number(v: &Value) -> Option<u64> {
-    v.as_u64().or_else(|| {
-        v.as_raw_number()
-            .and_then(|n| n.as_str().parse::<u64>().ok())
-    })
+    v.as_u64()
+        .or_else(|| v.as_number().and_then(|n| n.as_str().parse::<u64>().ok()))
 }
 
 /// Reads the settings bag; anything but the documented object is refused R_CONFIG.

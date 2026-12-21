@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Long-lived plane channels (`CHANNEL`, `CH_READY`, `DEMUX`, `EX_MSG` — both `CARRIER_STDIO` child
+//! Long-lived plane channels (`CHANNEL`, `CH_READY`, `DEMUX`, `EX_MSG`; both `CARRIER_STDIO` child
 //! processes and `CARRIER_DEFAULT` held HTTP/SSE streams) and instance-local session signaling
 //! (`DETACH`, `SIGNAL`, `DX_BROADCAST`).
 
@@ -33,7 +33,6 @@ const SIGNAL_CHANNEL_CAP: usize = 64;
 const SLOT_CHANNEL_CAP: usize = 64;
 const MAX_CHANNEL_ENTRIES: usize = 1024;
 
-/// One `CHANNEL` intent stated by a plane.
 #[derive(Clone, Debug)]
 pub(crate) struct ChannelAsk {
     pub(crate) exchange: u32,
@@ -44,7 +43,6 @@ pub(crate) struct ChannelAsk {
     pub(crate) head: Vec<u8>,
 }
 
-/// One `EX_MSG` intent stated by a plane toward a channel exchange.
 #[derive(Clone, Debug)]
 pub(crate) struct ExMsgAsk {
     pub(crate) exchange: u32,
@@ -52,7 +50,6 @@ pub(crate) struct ExMsgAsk {
     pub(crate) bytes: Vec<u8>,
 }
 
-/// One inbound event delivered to an attached channel session.
 #[derive(Debug)]
 pub(crate) enum ChannelMsg {
     Message { bytes: Vec<u8>, final_ask: bool },
@@ -195,7 +192,6 @@ impl Drop for ChannelHub {
     impl_one! { fn drop(&mut self) { if let Ok(mut map) = self.entries.lock() { for (_, entry) in map.drain() { drop(entry.writer); kill_child(entry.child); } } } }
 }
 
-/// One session's attachment to a channel in [`ChannelHub`].
 pub(crate) struct Attachment {
     hub: Arc<ChannelHub>,
     chan_key: ChanKey,
@@ -794,7 +790,7 @@ impl ChannelHub {
         full |= head
             .put_pair(g::PAIR, "accept-encoding", b"identity")
             .is_err();
-        // Enforce BUSBAR-3146: never send credentials in cleartext over http://, ws://, or non-TLS without acceptance.
+        // Never send credentials in cleartext over http://, ws://, or non-TLS without acceptance.
         let is_cred = |(n, v): (&str, &[u8])| {
             !v.is_empty() && CRED_HEADERS.iter().any(|h| n.eq_ignore_ascii_case(h))
         };
@@ -941,7 +937,6 @@ impl ChannelHub {
         framing: u32,
         msg: Vec<u8>,
     ) {
-        // Check greeting state first.
         let Some(greet_tx) = self.with_entry(chan_key, generation, |entry| {
             if !entry.heard_first {
                 entry.heard_first = true;
@@ -957,7 +952,6 @@ impl ChannelHub {
             self.deliver_slot(chan_key, generation, gs, &tx, msg, false);
             return;
         }
-        // Post-greeting: ask the plane's pure `demux`.
         let mut buf = Plane::buffer();
         let answer = match plane.demux(&mut buf, &chan_key.1, &msg) {
             Ok(ans) => ans,
@@ -1108,7 +1102,6 @@ impl ChannelHub {
     impl_one! { fn mark_dead(&self, chan_key: &ChanKey, generation: u64, why: &str) { self.reap_if(chan_key, generation, |_| Some(why)); } }
 }
 
-/// Maximum single line / event size for stdio, NDJSON, and SSE channel framers (4 MiB).
 const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
 /// Incremental line buffer with `O(n)` `scan_from` tracking shared by NDJSON and SSE framers.
@@ -1503,13 +1496,10 @@ mod tests {
         let weak = Arc::downgrade(&hub);
         let key: ChanKey = ("up".into(), "w".into(), None);
         let _rx = insert_test_entry(&hub, key.clone(), 7, 1);
-        // Detaching the slot keeps the entry alive while watch_count == 1.
         hub.detach(&key, 7, 1, false);
         assert!(hub.entries.lock().expect("lock").contains_key(&key));
-        // Detaching the watcher removes the entry.
         hub.detach(&key, 7, 0, true);
         assert!(!hub.entries.lock().expect("lock").contains_key(&key));
-        // Weak reference does not keep ChannelHub alive.
         drop(hub);
         assert!(weak.upgrade().is_none());
     }

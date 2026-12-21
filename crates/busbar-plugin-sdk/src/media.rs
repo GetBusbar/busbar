@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE MEDIA CARRIERS (DESIGN RULING #83: contract = shapes) — the opaque media payload values a plane
+//! Opaque media payload types and base64 codecs.
 
 use base64::Engine as _;
 use base64::alphabet::STANDARD as STANDARD_ALPHABET;
@@ -10,13 +10,12 @@ use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, STAN
 
 use crate::bounded::SlabBytes;
 
-/// Standard base64 (RFC 4648 section 4, with `=` padding). Audio cells cross the JSON/binary boundary
+/// Encode bytes as standard base64 (RFC 4648 section 4, with `=` padding).
 pub fn base64_encode(input: &[u8]) -> String {
     STANDARD.encode(input)
 }
 
-/// The decoder's reading: the standard alphabet, trailing padding already cut, and non-zero trailing
-/// bits in the last symbol accepted, as this function always has.
+// Standard alphabet with trailing padding stripped; allow non-zero trailing bits for compatibility.
 const LENIENT: GeneralPurpose = GeneralPurpose::new(
     &STANDARD_ALPHABET,
     GeneralPurposeConfig::new()
@@ -24,7 +23,7 @@ const LENIENT: GeneralPurpose = GeneralPurpose::new(
         .with_decode_padding_mode(DecodePaddingMode::RequireNone),
 );
 
-/// Decode standard base64 (padding optional; whitespace ignored). Returns `None` on any invalid byte
+/// Decode standard base64 (padding optional, ASCII whitespace ignored). Returns `None` on invalid input.
 pub fn base64_decode(input: &str) -> Option<SlabBytes> {
     let spaced = input.bytes().any(|b| b.is_ascii_whitespace());
     let compact: std::borrow::Cow<'_, [u8]> = if spaced {
@@ -43,9 +42,7 @@ pub fn base64_decode(input: &str) -> Option<SlabBytes> {
     LENIENT.decode(&compact[..end]).ok().map(SlabBytes::from)
 }
 
-/// A single generated image. ADDITIVE: `b64` and `url` may BOTH be present and both are
-/// kept. `b64` is the common path; `url`/`uri` are additive (some upstreams return a URL, others a
-/// bucket URI). The typed fields below preserve the supported upstream metadata.
+/// Generated image payload; `b64` and `url` may both be populated.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct ImageOutput {
     pub b64: Option<String>,

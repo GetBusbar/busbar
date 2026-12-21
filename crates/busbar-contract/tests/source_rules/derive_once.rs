@@ -45,7 +45,7 @@ const ONE_SITE: &[(&str, &str)] = &[];
 
 const ROOTS: &[&str] = &[
     "crates/busbar-engine/src",
-    "crates/busbar-core/src",
+    "crates/busbar/src",
     "crates/busbar-admin/src",
 ];
 

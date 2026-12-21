@@ -3,9 +3,6 @@
 
 //! C-WATCH-CEILING (ABI-MIN3-INTERFACE §14): Ceilings with a fake clock in `scan` (round 14).
 //!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
-//!
 //! Arms (a)'s watchdog half, (e) and (f) run now: `scan` is one 100 ms tick per call, so the "fake clock" is the
 //! number of calls, and the slot table's `hung` is driven directly. Arms (b)-(d) and (a)'s migrate refusal need
 //! a booted lane-store fixture whose entries pass their ceilings, and stay ignored.

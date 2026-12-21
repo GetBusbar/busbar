@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `HostExt` (IF §5.1, coordinator ruling on W1-U0): the safe host methods are an extension trait over
-//! busbar-ffi's `Host`, so call syntax is unchanged once the trait is in scope. Each answer is read from the
-//! host table's safe fn pointers; a null (None) entry reads as its panic fallback (I10).
+//! `HostExt` safe host-vtable wrapper tests, including null-entry fallback behavior.
 
 use std::sync::Mutex;
 

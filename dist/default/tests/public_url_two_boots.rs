@@ -16,7 +16,7 @@ use crate::e2e_support;
 
 use std::time::Duration;
 
-use busbar_contract::json::{self, JsonValueMutTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{self, Value};
 use e2e_support::{bearer, closed_port, realtime, send, streams_section, Deployment, Node};
 use e2e_support::{Reply, ADMIN_TOKEN};
 
@@ -139,7 +139,7 @@ fn an_admin_apply_with_only_the_top_level_public_url_changed_is_applied() {
     config
         .as_object_mut()
         .expect("the written config is a mapping")
-        .insert(&"public_url", Value::from(AFTER));
+        .insert("public_url".to_owned(), Value::from(AFTER));
     let providers = yaml_of(&node.config_path().with_file_name("providers.yaml"));
     let current = operator(&node, "GET", "/api/v1/admin/config", &[], b"");
     assert_eq!(current.status, 200, "the config reads: {}", current.text());

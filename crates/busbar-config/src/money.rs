@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The money words core reads from the document (RC3-DESIGN design-M4): a plane block's `rate_card` and `fees`
-//! (lifted off the block before the plane opens; 1.5.5's root `rate_card` and `per_request_fee` for the legacy
-//! plane), and the `groups:` limits Admit holds a key's group and its ancestors to.
+//! Rate cards, per-request/session fees, and group rate/budget/concurrency limit parsing.
 
 use crate::load::{document, DocExt as _, Settled};
 use busbar_plugin_sdk::yaml::prelude::*;
@@ -145,7 +143,7 @@ impl Limit {
         self.unit.as_deref().unwrap_or_else(|| self.metric.word())
     }
 
-    /// A limit from rc1's explicit `LimitView` text (`{"metric", "amount", "per", ...}`, as the admin API states it).
+    /// Parses a limit from admin API JSON (`{"metric", "amount", "per", ...}`).
     pub fn of_view(view: &str) -> Option<Self> {
         let v = document(view).ok()?;
         let mut lim = limit_for(
@@ -163,7 +161,7 @@ impl Limit {
 impl_one! {
     fn parse_scope_field(v: &Value) -> Result<Option<String>, String> { let alias = crate::frozen_customer_text::METRIC_LABEL_GROUP; let read = |k: &str| match v.get(k).filter(|x| !x.is_null()) { None => Ok(None), Some(x) => x.as_str().filter(|s| !s.is_empty()).map(Some).ok_or_else(|| format!("`member_set`/`{alias}` must be a non-empty string")) }; match (read("member_set")?, read(alias)?) { (Some(a), Some(b)) if a != b => Err(format!("`member_set` and `{alias}` conflict")), (a, b) => Ok(a.or(b).map(str::to_owned)) } }
     pub(crate) fn judge_group_sets(doc: &Value, known_sets: &[&str], out: &mut Vec<String>) { for (name, entry) in doc.map_of("groups").into_iter().flatten() { let Some(name) = name.as_str() else { continue }; let child = entry.get("child_default").and_then(|c| c.seq_of("limits")); for limit in entry.seq_of("limits").into_iter().flatten().chain(child.into_iter().flatten()) { if let Ok(Some(ref set)) = parse_scope_field(limit) { if !known_sets.contains(&set.as_str()) { let msg = format!("groups.{name}.limits: unknown member_set `{set}`"); if !out.contains(&msg) { out.push(msg); } } } } } }
-    pub(crate) fn judge_groups(doc: &Value, out: &mut Vec<String>) { let bad = |v: &Value| !v.is_null() && v.as_str().and_then(Per::parse).is_none(); for (name, entry) in doc.map_of("groups").into_iter().flatten() { let Some(name) = name.as_str() else { continue }; let child = entry.get("child_default").and_then(|c| c.seq_of("limits")); for limit in entry.seq_of("limits").into_iter().flatten().chain(child.into_iter().flatten()) { out.extend(limit.get("per").is_some_and(bad).then(|| format!("groups.{name}.limits: invalid `per` (expected minute, hour, day, month, or total)"))); out.extend(parse_scope_field(limit).err().map(|why| format!("groups.{name}.limits: {why}"))); out.extend((METRICS[..4].iter().filter(|(_, w)| limit.get(*w).is_some()).count() > 1).then(|| format!("groups.{name}.limits: an entry names more than one of requests, tokens, budget and concurrent; write one entry per limit"))); } } }
+    pub(crate) fn judge_groups(doc: &Value, out: &mut Vec<String>) { let bad = |v: &Value| !v.is_null() && v.as_str().and_then(Per::parse).is_none(); let Some(groups) = doc.map_of("groups") else { return; }; for (name, entry) in groups { let Some(name) = name.as_str() else { continue }; let (mut cur, mut seen) = (entry.str_of("parent"), vec![name]); while let Some(p) = cur { if seen.contains(&p) { out.push(format!("groups.{name}: parent cycle through `{p}`")); break; } seen.push(p); cur = groups.iter().find(|(k, _)| k.as_str() == Some(p)).and_then(|(_, v)| v.str_of("parent")); } let child = entry.get("child_default").and_then(|c| c.seq_of("limits")); for limit in entry.seq_of("limits").into_iter().flatten().chain(child.into_iter().flatten()) { out.extend(limit.get("per").is_some_and(bad).then(|| format!("groups.{name}.limits: invalid `per` (expected minute, hour, day, month, or total)"))); out.extend(parse_scope_field(limit).err().map(|why| format!("groups.{name}.limits: {why}"))); out.extend((METRICS[..4].iter().filter(|(_, w)| limit.get(*w).is_some()).count() > 1).then(|| format!("groups.{name}.limits: an entry names more than one of requests, tokens, budget and concurrent; write one entry per limit"))); let bad_amt = limit.as_mapping().is_some_and(|m| m.iter().any(|(k, v)| k.as_str().is_some_and(|w| ((METRICS[..4].iter().any(|&(_, mw)| mw == w) || w == "amount") && !v.is_null() || !limit_meta(w)) && v.as_u64().is_none()))); if bad_amt { out.push(format!("groups.{name}.limits: limit amount must be a non-negative integer")); } } } }
 }
 
 fn parse_per_field(v: &Value) -> Option<Option<Per>> {
@@ -247,7 +245,7 @@ impl Settled {
         parse_limit_groups(&self.source.0)
     }
 
-    /// `audit.seal_every`: the notary's stamp cadence in milliseconds, 1 to 1000 (rc1's default, 1).
+    /// `audit.seal_every`: notary stamp cadence in milliseconds (1..=1000, default 1).
     pub fn seal_every(&self) -> u64 {
         self.document()
             .at_u64("audit", "seal_every")
@@ -274,9 +272,7 @@ pub struct Priced {
 }
 
 impl Priced {
-    /// A plane image's [`Priced`] (none for an image that is no plane): rc1's `stated_words` (the `noun.member`
-    /// slot, else the member label and its plural with `s`, else core's `member`/`members`) and its subject noun
-    /// (its first walk kind, else its root term).
+    /// Extracts [`Priced`] rate-card metadata from a plane image's [`Declared`] fields.
     pub fn of(declared: &busbar_host::image::Declared) -> Option<Self> {
         let term = declared.term.clone()?;
         let stated = |s: &str| {
@@ -315,22 +311,32 @@ impl_one! {
     fn read_rate_card(text: &str, term: &str, legacy: bool, declared: &[&str]) -> RateCard { let Ok(doc) = document(text) else { return RateCard::default(); }; let (block, root) = (doc.get(term), legacy.then_some(&doc)); let rates = block.and_then(|b| b.get("rate_card")).or_else(|| root.and_then(|d| d.get("rate_card"))); let mut rate_card = RateCard::default(); for (lane, entry) in rates.and_then(Value::as_mapping).into_iter().flatten() { let Some(lane) = lane.as_str() else { continue }; let (units, is_legacy) = match entry.get("units") { Some(u) => { let clean = entry.as_mapping().is_some_and(|m| m.iter().all(|(k, _)| k.as_str() == Some("units"))); (clean.then_some(u), false) } None => { let ok_legacy = legacy && entry.as_mapping().is_some_and(|m| !m.is_empty() && m.iter().all(|(k, _)| k.as_str().and_then(|s| s.strip_suffix("_utok")).is_some_and(|base| !base.is_empty() && (declared.is_empty() || declared.contains(&base))))); (ok_legacy.then_some(entry), ok_legacy) } }; let Some(pairs) = units.and_then(Value::as_mapping) else { rate_card.lanes.push((lane.to_owned(), Vec::new())); continue; }; let mut authored = Vec::new(); let mut rates: Vec<(String, u128)> = pairs.iter().filter_map(|(c, r)| { let name = c.as_str().and_then(|s| if is_legacy { s.strip_suffix("_utok") } else { Some(s) })?; if authored.contains(&name) { return None; } authored.push(name); Some((name.to_owned(), u128::from(nanos(r)?))) }).collect(); if is_legacy { lift_1_5_5(&mut rates, &authored); for &class in declared { if !matches!(class, "per_request" | "per_session") && !authored.contains(&class) && !rates.iter().any(|(c, _)| c == class) { rates.push((class.to_owned(), 0)); } } } rate_card.lanes.push((lane.to_owned(), rates)); } let fees = block.and_then(|b| b.get("fees")); let fee = fees.and_then(|f| f.get("per_request")).or_else(|| root.and_then(|d| d.get("per_request_fee"))); let sess = fees.and_then(|f| f.get("per_session")); let mut bad_fee = fees.is_some_and(|f| f.as_mapping().is_none_or(|m| m.iter().any(|(k, _)| !matches!(k.as_str(), Some("per_request" | "per_session"))))); let mut take = |v: Option<&Value>| match v { None => 0, Some(v) => valid_fee(v).map_or_else(|| { bad_fee = true; 0 }, u128::from) }; rate_card.fee_minor = take(fee); rate_card.session_fee_minor = take(sess); rate_card.invalid_fees = bad_fee; rate_card }
 }
 
-/// A 1.5.5 lane (`<class>_utok` per token, no `units:`) as 1.5.5 billed it: every cache write it does not price at
-/// its input rate (`cache_write` and its TTL partitions), without overwriting explicitly authored invalid entries.
+/// A 1.5.5 lane (`<class>_utok` per token, no `units:`) as 1.5.5 billed it: zero or absent `cache_write`
+/// inherits `input`, and zero or absent TTL partitions inherit the effective `cache_write` rate, without
+/// overwriting explicitly authored invalid entries.
 fn lift_1_5_5(rates: &mut Vec<(String, u128)>, authored: &[&str]) {
-    if let Some(input) = rates.iter().find(|(c, _)| c == "input").map(|(_, r)| *r) {
-        for class in ["cache_write", "cache_write_30m", "cache_write_12h"] {
-            if !authored.contains(&class) && !rates.iter().any(|(stated, _)| stated == class) {
-                rates.push((class.to_owned(), input));
+    let input = rates.iter().find(|(c, _)| c == "input").map(|(_, r)| *r);
+    if let Some(inp) = input {
+        if let Some((_, cw)) = rates.iter_mut().find(|(c, _)| c == "cache_write") {
+            if *cw == 0 {
+                *cw = inp;
             }
+        } else if !authored.contains(&"cache_write") {
+            rates.push(("cache_write".to_owned(), inp));
         }
-    } else if let Some(cw) = rates
+    }
+    let eff_cw = rates
         .iter()
         .find(|(c, _)| c == "cache_write")
         .map(|(_, r)| *r)
-    {
+        .or(input);
+    if let Some(cw) = eff_cw {
         for class in ["cache_write_30m", "cache_write_12h"] {
-            if !authored.contains(&class) && !rates.iter().any(|(stated, _)| stated == class) {
+            if let Some((_, r)) = rates.iter_mut().find(|(c, _)| c == class) {
+                if *r == 0 {
+                    *r = cw;
+                }
+            } else if !authored.contains(&class) {
                 rates.push((class.to_owned(), cw));
             }
         }

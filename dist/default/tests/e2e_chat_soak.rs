@@ -39,7 +39,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, Value};
 use e2e_support::{bearer, chat_answer, dechunk, Deployment, WAIT};
 
 /// The calls of the run (CHAT-8K-CAP: at least 50,000, six times the old refusal point).

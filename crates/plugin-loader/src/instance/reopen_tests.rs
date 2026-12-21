@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! PLUGIN-FAULT-POLICY v3 N10, as amended by designer 2A B3: the operator's reopen, by kind word and configured
-//! instance name, applies to an OPEN instance only: it skips the rest of the cooldown, and it is audited (one
-//! `reopened` transition; the verb's own row names the admin principal). It NEVER clears a STOPPED instance in
-//! place: an integrity stop means the image answered with a forged or stale token, and the same image is not
-//! trusted again on a word. STOPPED ends only with a new lease of a verified image: a restart, or a reload that
-//! re-verifies and re-opens the instance. A restart opens every instance fresh, and the stop that caused it stays
-//! in the audit log: nothing rewrites or removes it.
+//! Tests for operator-triggered reopen of `OPEN` instances and refusal to reopen integrity-`STOPPED` instances.
 
 use busbar_plugin_sdk::fail::FaultReason;
 
@@ -95,7 +89,6 @@ fn a_restart_opens_a_stopped_instance_and_the_stop_stays_in_the_audit_log() {
     let old = stopped(&before, "n10-restart");
     drop(old);
     drop(before);
-    // A restart: a new process's slot table leases the same configured instance fresh.
     let after = Arc::new(SlotTable::new());
     let fresh = after.alloc(record(KindCode::Hook, "n10-restart"), &[50_000; 64]);
     assert!(fresh.is_live(), "a start opens every instance fresh");

@@ -6,4 +6,4 @@
 //! These names are core's for definitions that live in `busbar-artifact-metadata`. Nothing here is
 //! part of the plugin interface.
 
-pub use busbar_artifact_metadata::rendering::*;
+pub use busbar_artifact_verifier::metadata::rendering::*;

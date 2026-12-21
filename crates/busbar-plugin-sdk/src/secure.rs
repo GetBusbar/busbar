@@ -244,10 +244,7 @@ impl SecureVec {
         }
     }
 
-    /// Make room for `add` more bytes after `end`: compact when at least half the used span is
-    /// consumed, else grow geometrically into a fresh zeroed block.
-    ///
-    /// The fit check stays inline; the move or growth is [`SecureVec::grow`], out of line (D11).
+    /// Ensures room for `add` bytes after `end` (inline fast path; cold move/growth in [`Self::grow`]).
     fn room(&mut self, add: usize) -> Result<(), Overflow> {
         if self.end.checked_add(add).ok_or(Overflow)? <= self.v.len() {
             return Ok(());
@@ -255,8 +252,6 @@ impl SecureVec {
         self.grow(add)
     }
 
-    /// The cold half of [`SecureVec::room`]: `end + add` does not fit the zeroed extent, so the
-    /// live bytes are compacted to the front or copied into a fresh zeroed block.
     #[inline(never)]
     fn grow(&mut self, add: usize) -> Result<(), Overflow> {
         let live = self.len();
@@ -335,10 +330,8 @@ impl Zeroize for SecureVec {
     }
 }
 
-/// Only the live bytes need the wipe: outside `[head, end)` is zero by construction.
 impl Drop for SecureVec {
-    /// Out of line (D11): one wipe body instead of a copy in the drop glue of every type that
-    /// holds a buffer; the wipe itself is a `memset` call either way.
+    // Out-of-line drop avoids duplicating wipe glue at every holder's drop site.
     #[inline(never)]
     fn drop(&mut self) {
         wipe(&mut self.v[self.head..self.end]);
@@ -395,39 +388,25 @@ impl AsRef<[u8]> for SecureVec {
     }
 }
 
-/// Whether a reader lent a region by [`SecureVec::read_into`] is trusted to have written nothing
-/// past the count it reports on success. Errors, excessive counts and unwinds always wipe the
-/// entire loan. Every carrier read on dev is [`Tail::Wipe`]: the carrier is a plugin
-/// door, and core never names a plugin as trusted (TRANSPORT-TLS §2.0 rule 6).
+/// Controls whether [`SecureVec::read_into`] wipes `[k, max)` after a successful read.
+///
+/// Errors, excessive counts, and unwinds always wipe the entire lent region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tail {
-    /// The reader copies exactly the count it returns: only rustls' plaintext `Reader::read`
-    /// into a region sized to that count (T6), on successful return only.
+    /// Reader writes strictly within `..k` (e.g. rustls plaintext reader).
     Trusted,
-    /// Wipe `[k, max)` after the read.
+    /// Wipe `[k, max)` after a successful read.
     Wipe,
 }
 
-/// THE ONE WIPE RULE (owner's ruling): bytes that held input are wiped in one block store, then an
-/// optimisation barrier that takes their address and is declared to read them, so the compiler
-/// must keep the zeros in memory even when the next step is the free. Used for every wipe: bytes
-/// the buffer keeps and reuses, and bytes about to be released.
+/// Zeroes `s` followed by a compiler optimization barrier so dead-store elimination cannot elide the wipe.
 pub(crate) fn wipe(s: &mut [u8]) {
     s.fill(0);
     zeroize::optimization_barrier(&*s);
 }
 
-/// THE CUSTODY COPY: copy `from` into `into` (the shorter length) one byte at a time, never through
-/// `memcpy`. A libc `memcpy` stages the bytes it moves in caller-saved vector registers and leaves them
-/// there (aarch64 glibc: a 65..=128-byte copy leaves bytes 32..64 in q4/q5); the next code that saves
-/// those registers writes them onto a stack nobody wipes. The first unwind in a process does exactly
-/// that: it resolves the unwinder's lazily bound symbols, and the aarch64 glibc resolver
-/// (`_dl_runtime_resolve`) saves q0..q7 on the stack. `black_box` keeps the compiler from turning this
-/// loop back into a `memcpy` or a vector loop, so at most one byte is ever in a register. Every copy of
-/// bytes into custody (this crate's, the contract's, the plugin ABI's) goes through here.
-///
-/// Never inlined (D11 + RETRO-WRITE-ROW-RESIDUE): ONE copy of the loop in the binary, so every
-/// custody site runs the same audited bytes and none can be re-vectorised at an inlining site.
+/// Byte-wise copy (`#[inline(never)]` + `black_box`) preventing `memcpy`/SIMD auto-vectorization
+/// that can stage secret bytes into caller-saved vector registers (e.g. aarch64 q0..q7 during lazy unwind).
 #[inline(never)]
 pub fn copy_bytes(into: &mut [u8], from: &[u8]) {
     for (to, byte) in into.iter_mut().zip(from) {

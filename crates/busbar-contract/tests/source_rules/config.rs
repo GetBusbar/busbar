@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+use busbar_contract::json;
 use proc_macro2::TokenTree;
 use syn::visit::Visit;
 
@@ -13,7 +13,6 @@ use crate::walk;
 
 /// Core's crates: a config type a plugin owns is that plugin's to keep.
 const CORE_SRC: &[&str] = &[
-    "crates/busbar-core/src",
     "crates/busbar-admin/src",
     "crates/busbar-config/src",
     "crates/busbar-host/src",
@@ -143,7 +142,7 @@ fn descriptor_shape_matches(
         (Shape::List(inner), text) if text.starts_with("Vec<") && text.ends_with('>') => {
             descriptor_shape_matches(inner, &text[4..text.len() - 1], types)
         }
-        (Shape::OneOf(words), name) => types.get(&name).is_some_and(|ty| {
+        (Shape::OneOf(words), name) => types.get(name).is_some_and(|ty| {
             if ty["kind"] != "enum" {
                 return false;
             }
@@ -158,7 +157,7 @@ fn descriptor_shape_matches(
             expected.sort();
             actual == expected
         }),
-        (Shape::Table(table), name) => types.get(&name).is_some_and(|ty| {
+        (Shape::Table(table), name) => types.get(name).is_some_and(|ty| {
             if ty["kind"] != "struct"
                 || table.name.as_deref() != Some(name)
                 || ty["deny_unknown_fields"].as_bool() != Some(table.deny_unknown)

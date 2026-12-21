@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The live event streams (rc1's `GET /audit/stream` and `/records/stream`): a long-lived `text/event-stream`
-//! answer serving every row its read serves, oldest first, from the reader's `Last-Event-ID` on, then each row as
-//! it is appended. Each event is its `id`, its name and one `data` line of compact JSON; with nothing to send for
-//! 30 seconds the stream writes a `:` comment line. The stream ends when the caller goes away, or with a `close`
-//! event when the node drains.
+//! Live `text/event-stream` feeds for `GET /audit/stream` and `GET /records/stream`.
+//!
+//! Emits compact JSON rows oldest-first from `Last-Event-ID`, sends a `:` keepalive after 30s idle,
+//! and closes with a `close` event when the node drains.
 
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -18,25 +17,20 @@ use busbar_plugin_sdk::transport as t;
 
 use crate::Answer;
 
-/// How often the stream looks for new rows.
 const POLL: Duration = Duration::from_millis(100);
-/// Polls with nothing sent before a `:` comment line (30 seconds).
+/// Idle polls before writing a `:` keepalive comment (30s at 100ms poll interval).
 const IDLE_POLLS: u32 = 300;
-/// Slow-reader flush deadline (30 seconds, OpenAPI `GetAuditStream` / `GetRecordsStream`).
+/// Slow-reader flush deadline before disconnecting.
 const SLOW_READER_DUE: Duration = Duration::from_secs(30);
-/// The most rows one look sends.
 const PAGE: usize = 32;
 
-/// What a stream serves, and from where.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Feed {
-    /// The admin chain's rows past `after` its read's filters (`query`) admit.
     Audit {
         query: String,
         after: u64,
         limit: usize,
     },
-    /// The sealed records matching `query` from position `from` on.
     Records {
         query: String,
         from: u64,
@@ -87,7 +81,7 @@ async fn close_stream<R: Respond>(out: &mut R, reason: &str, message: Option<&st
     let _ = carriers::within(Duration::from_secs(5), out.flush()).await;
 }
 
-/// Serves `feed` to `out` until the caller goes away or the node drains; `id` is the answer's request id.
+/// Streams `feed` to `out` until the client disconnects or the node drains.
 pub(crate) async fn serve<R: Respond>(node: &Node, feed: Feed, id: &str, out: &mut R) {
     let opened = {
         let mut head = Reply::new();
@@ -163,7 +157,7 @@ mod tests {
             Some("cursor_mismatch")
         );
         assert!(reconnect.stream.is_none());
-        // M16: invalid UTF-8 Last-Event-ID must be rejected 400 malformed_cursor, never silently ignored.
+        // Non-UTF-8 Last-Event-ID must be rejected as 400 malformed_cursor, never ignored.
         for r in ["/audit/stream", "/records/stream"] {
             let bad_utf8 = open_sync(&node, r, "", Some(&[0xff, 0xfe])).expect("stream route");
             assert_eq!(bad_utf8.status, 400, "route {r}");

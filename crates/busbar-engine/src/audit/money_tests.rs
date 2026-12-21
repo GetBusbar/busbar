@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Money custody, pinned to rc1's (governance/persistence/node_cells.rs, governance/batch/commit.rs): the framed
-//! keys, the per-node metering row and its value, the watermark, a unit's metering cells, the reader's sum over
-//! every node, the stall latch, and pricing at read.
+//! Money custody tests: framed keys, per-node metering rows, watermarks, stall latch, and read-time pricing.
 
 use super::*;
 use crate::audit::{Sealed, Unit};
@@ -93,12 +91,12 @@ fn a_units_money_is_its_metering_cells() {
         seq: 1,
         unit: Unit {
             key: key.map(str::to_owned),
-            instance: "llm".to_owned(),
-            member: Some("chat".to_owned()),
-            provider: Some("openai".to_owned()),
+            instance: "llm".into(),
+            member: Some("chat".into()),
+            provider: Some("openai".into()),
             group: Some("g".to_owned()),
             arrived_ms: 86_400_000 + 5_000,
-            classes: vec![("input".to_owned(), 3_000_000), ("output".to_owned(), 0)],
+            classes: vec![("input".into(), 3_000_000), ("output".into(), 0)],
             end,
             money: true,
             ..Unit::default()
@@ -106,7 +104,7 @@ fn a_units_money_is_its_metering_cells() {
         fee_count: 1,
         ..Sealed::default()
     };
-    // rc1: a plane fee is one `per_request` unit on the plane's fee lane, metered as `metering_columns` puts it.
+    // Plane fee is one `per_request` unit on the plane's fee lane.
     let fee = Cell {
         lane: String::new(),
         provider: "llm".to_owned(),
@@ -227,9 +225,9 @@ fn a_units_budget_cells_are_its_requests_fee_and_classes_in_each_bucket() {
     let sealed = Sealed {
         seq: 1,
         unit: Unit {
-            instance: "llm".to_owned(),
-            member: Some("chat".to_owned()),
-            classes: vec![("input".to_owned(), 3_000_000)],
+            instance: "llm".into(),
+            member: Some("chat".into()),
+            classes: vec![("input".into(), 3_000_000)],
             money: true,
             ..Unit::default()
         },
@@ -368,7 +366,7 @@ fn a_group_charges_one_bucket_per_window_its_limits_count() {
             Limit::new(Metric::Concurrent, 2, None),
         ],
     };
-    // At midnight the minute and the day start at the same second: still two buckets, as rc1 keeps them.
+    // At midnight the minute and day windows share a timestamp but remain distinct buckets.
     assert_eq!(
         super::super::budget_buckets(&[group], Some("g"), Some("vk_1"), None, 86_400),
         vec![
@@ -385,16 +383,16 @@ fn session_fees_write_separate_per_session_cells_and_price_at_session_fee_minor(
         seq: 1,
         unit: Unit {
             arrived_ms: 90_000_000,
-            instance: "llm".to_owned(),
-            member: Some("chat".to_owned()),
-            provider: Some("openai".to_owned()),
+            instance: "llm".into(),
+            member: Some("chat".into()),
+            provider: Some("openai".into()),
             key: Some("vk_1".to_owned()),
             group: Some("g".to_owned()),
             money: true,
             status: 200,
             session_fees: 1,
             request_fees: Some(1),
-            classes: vec![("input".to_owned(), 3_000_000)],
+            classes: vec![("input".into(), 3_000_000)],
             ..Unit::default()
         },
         fee_count: 2,

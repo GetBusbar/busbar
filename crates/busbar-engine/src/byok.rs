@@ -1,34 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The caller's own upstream key (rc1's CALLER-KEY, BYOK): a member set whose members are
-//! `upstream_credentials: passthrough` sends the key its caller presents, never the provider entry's own, to its
-//! upstream. At assembly (boot and every apply) each such set is fixed to ONE carrier: the first head field its
-//! protocol declares a caller may present the key on (D_PROTOCOL_CALLER_CARRIER) that the data chain does not read
-//! as a credential of its own; a set that cannot have one, or whose members are not of one provider, refuses the
-//! generation, with rc1's coded words. On the request path a passthrough walk is reached only by the caller-credential
-//! grant (`allow_caller_credential`), and the key is read from that one carrier at the one point it is sent: it is
-//! never handed to the plane, logged, audited or echoed.
+//! Caller-supplied upstream credentials (`upstream_credentials: passthrough`, BYOK).
+//!
+//! Each passthrough set binds at assembly to one unconsumed `D_PROTOCOL_CALLER_CARRIER` header and a single
+//! provider. On the request path, access requires `allow_caller_credential`; the key is read only at send time
+//! and is never passed to the plane, logged, audited, or echoed.
 
 use busbar_config::{Member as ChainMember, Settled};
-use busbar_errors::Refusal;
+use busbar_host::errors::Refusal;
 
 use crate::snapshot::{Caller, Member, Set};
 
-/// rc1's CONFIG_CALLER_CARRIER_UNDECLARED, _CONSUMED, CONFIG_CALLER_SET_MIXED and CONFIG_CALLER_GRANT_UNKNOWN.
 const UNDECLARED: u16 = 3413;
 const CONSUMED: u16 = 3414;
 const MIXED: u16 = 3415;
 const GRANT_UNKNOWN: u16 = 3416;
-/// The head fields the built-in `keys` member reads a key from.
 const KEY_FIELDS: [&str; 3] = [
     "authorization",
     crate::frozen_customer_text::HEADER_API_KEY,
     crate::frozen_customer_text::HEADER_GOOG_API_KEY,
 ];
 
-/// `sets` of plane `term`, each passthrough set fixed to its carrier (`carriers`: the plane's declared caller
-/// carriers, as protocol word, field and scheme).
+/// Binds each passthrough set in `sets` to an unconsumed protocol caller carrier.
 pub(crate) fn assemble(
     settled: &Settled,
     term: &str,
@@ -93,9 +87,7 @@ pub(crate) fn assemble(
     Ok(sets)
 }
 
-/// The caller's own key on `caller`'s carrier in `head` (a request head's records): the value after `Bearer ` for a
-/// bearer carrier, the value itself otherwise; `None` when absent or empty (the attempt then has no credential and
-/// is refused, never sent on the provider's key).
+/// Extracts the caller's upstream key from `head`; `None` fails closed rather than falling back to provider keys.
 pub(crate) fn presented<'h>(
     caller: &Caller,
     head: busbar_plugin_sdk::records::Records<'h>,
@@ -118,8 +110,7 @@ pub(crate) fn presented<'h>(
     (!key.is_empty() && !key.contains(['\r', '\n'])).then_some(key)
 }
 
-/// rc1's refusal text when a passthrough walk's caller presented no key on its carrier (BUSBAR-4074): the carrier's
-/// field name, never a value.
+/// Refusal text naming only the carrier field (never any credential value).
 pub(crate) fn absent(caller: &Caller) -> String {
     format!(
         "authentication required: present your own upstream key on `{}` (BUSBAR-4074)",

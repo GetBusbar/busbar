@@ -34,8 +34,8 @@ pub mod kind {
 }
 
 /// The mechanism's version, stamped in every legacy door. v1.5.5 called it `TRANSPORT_VERSION`.
-/// The number is [`busbar_artifact_metadata::versions::MECHANISM`]: the v1.5.5 value plus one.
-pub const MECHANISM_VERSION: u32 = busbar_artifact_metadata::versions::MECHANISM.raw();
+/// The number is [`busbar_artifact_verifier::metadata::versions::MECHANISM`]: the v1.5.5 value plus one.
+pub const MECHANISM_VERSION: u32 = busbar_artifact_verifier::metadata::versions::MECHANISM.raw();
 
 /// The seven kinds: the sdk's own `KindCode` (one alphabet), its numbers, `ALL`, `from_raw` and `word`. Read off
 /// the wire with [`KindCode::from_raw`]: an unknown number is a refused load, never a guess.
@@ -45,13 +45,13 @@ pub use busbar_plugin_sdk::types::KindCode;
 /// shared kind version table: core's reading of the sdk's `KindCode`.
 pub const fn abi_version(kind: KindCode) -> u32 {
     match kind {
-        KindCode::Store => busbar_artifact_metadata::versions::STORE.raw(),
-        KindCode::Secret => busbar_artifact_metadata::versions::SECRET.raw(),
-        KindCode::Auth => busbar_artifact_metadata::versions::AUTH.raw(),
-        KindCode::Hook => busbar_artifact_metadata::versions::HOOK.raw(),
-        KindCode::Export => busbar_artifact_metadata::versions::EXPORT.raw(),
-        KindCode::Plane => busbar_artifact_metadata::versions::PLANE.raw(),
-        KindCode::Transport => busbar_artifact_metadata::versions::TRANSPORT.raw(),
+        KindCode::Store => busbar_artifact_verifier::metadata::versions::STORE.raw(),
+        KindCode::Secret => busbar_artifact_verifier::metadata::versions::SECRET.raw(),
+        KindCode::Auth => busbar_artifact_verifier::metadata::versions::AUTH.raw(),
+        KindCode::Hook => busbar_artifact_verifier::metadata::versions::HOOK.raw(),
+        KindCode::Export => busbar_artifact_verifier::metadata::versions::EXPORT.raw(),
+        KindCode::Plane => busbar_artifact_verifier::metadata::versions::PLANE.raw(),
+        KindCode::Transport => busbar_artifact_verifier::metadata::versions::TRANSPORT.raw(),
     }
 }
 
@@ -76,4 +76,4 @@ pub enum Outcome {
 }
 
 /// A payload format: one JSON document.
-pub use busbar_artifact_metadata::BLOB_JSON;
+pub use busbar_artifact_verifier::metadata::BLOB_JSON;

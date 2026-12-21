@@ -42,7 +42,7 @@ use std::time::{Duration, Instant};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use busbar_contract::crypto::ed25519::SigningKey;
-use busbar_contract::json::{json, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, Value};
 
 /// Set in the environment of the namespaced re-execution of case 1.
 const INSIDE: &str = "BUSBAR_E2E_NO_PHONE_HOME_INSIDE";

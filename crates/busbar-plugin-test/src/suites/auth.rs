@@ -1,31 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The auth suite body (IF §14). Owned by auth kind work: this is the only file it edits. Drive the plugin with
-//! [`super::harness::Harness`].
-//!
-//! What it runs, over the plugin image admitted into a `Registry<FakeNeeds>` (real `HOST`, `MemBinder`):
-//!
-//! 1. admit: the stamp names the auth kind;
-//! 2. `check` (DRY_RUN) and `open` of the operator `config`, both answered OK, with no refusal recorded;
-//! 3. the described surface the port reads: credential headers are non-empty lowercase, a declared issued kind
-//!    is non-empty;
-//! 4. every [`AuthCase`] through the port's `verify`, with `Expect::Subject` (an identity whose subject
-//!    matches), `Expect::NotMine` (the plugin declines the request) or `Expect::Rejected` (a rejection with that
-//!    kind code), a `verify_io` plugin's boxed chain included. `Expect::IssuedWanted` is the raw first answer; for
-//!    every other expectation a first ISSUED_WANTED gets core's second call, with the credential scripted by
-//!    [`FakeNeeds::issued`] under the plugin's D_ISSUED_KIND (empty when none was), and a second ISSUED_WANTED is
-//!    BAD_CREDENTIAL. A plugin failure (`PortError`) or a verdict the case did not expect fails the suite and
-//!    names the case. A responder (D_RESPONDER, A4) gets no second call: its every answer is `Responded` (decoded
-//!    under the field rule; RSP_STATUS only on a method in its mask, `Expect::Responded`) or NOT_MINE, never an
-//!    identity, and a head that carries no request field is NOT_MINE on every method;
-//! 5. a plugin that does not declare FB_PROVISION answers `serve` as unsupported without a call;
-//! 6. a config that is not JSON is refused by `check` (never an instance, never a fault);
-//! 7. the instance closes (drops) and nothing the harness collected is a refusal the suite did not expect.
-//!
-//! [`super::auth_migrated`] runs the same steps on settings core migrated from older ones: the older bag opened and
-//! settled as the migrate suite's first case checks it, each CORE_CFG(LIFT) literal moved into custody, then 2 to 7
-//! on what core persisted.
+//! Auth plugin conformance suite driven through [`super::harness::Harness`].
 
 use std::time::{Duration, Instant};
 
@@ -131,10 +107,7 @@ const METHODS: [&str; 9] = [
     "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE",
 ];
 
-/// A4 design 3: what a responder (D_RESPONDER `mask`) said to case `n`. Its OK answer decodes as `Responded` under
-/// the field rule (the port's decoder: a forbidden or malformed field, an ID_*, STRIP, REPLAY or ISSUED_WANTED is a
-/// FAULT, so never an identity), names RSP_STATUS only on a head whose method is in its mask, and anything else
-/// it says is NOT_MINE, which core reads as nothing.
+/// Invokes a `D_RESPONDER` plugin on case `n` and validates `Responded` or `NotMine` (never an identity).
 fn responder_said(
     mask: u32,
     req: &AuthIn<'_>,
@@ -286,7 +259,6 @@ fn run_on(harness: &Harness, config: &[u8], cases: &[AuthCase<'_>]) {
         assert!(!kind.is_empty(), "auth suite: D_ISSUED_KIND is empty");
     }
 
-    // A4: a responder (D_RESPONDER) answers response fields or nothing; it never identifies.
     let responder = port.responder();
 
     // Every case through verify: the raw first answer for an ISSUED_WANTED case, else core's final verdict.
@@ -314,8 +286,7 @@ fn run_on(harness: &Harness, config: &[u8], cases: &[AuthCase<'_>]) {
         );
     }
 
-    // A4: a responder answers only what a request asks: a head that carries no request field is NOT_MINE on
-    // every method, whatever the operator's cases cover.
+    // Responders must return NOT_MINE when a request carries no fields.
     if responder.is_some() {
         for (n, method) in METHODS.into_iter().enumerate() {
             let req = AuthIn {
@@ -778,7 +749,7 @@ mod tests {
     /// literal and names it CORE_CFG(LIFT); every later open reads the key through the reference core wrote there.
     mod lift {
         use super::*;
-        use busbar_contract::json::{self, JsonValueTrait};
+        use busbar_contract::json;
         use busbar_plugin_sdk::need::{need, SecretHandle};
         use busbar_plugin_sdk::records::{core_cfg, settled, tag as rec, Full};
         use busbar_plugin_sdk::secure::SecureVec;
@@ -943,8 +914,7 @@ mod tests {
         );
     }
 
-    /// A4 responder fixtures (D_RESPONDER = OPTIONS). Each answers `vary: origin` to a head carrying `origin`, and
-    /// RSP_STATUS 204 on such an OPTIONS head; what each does besides is its name.
+    /// Responder test fixtures (`D_RESPONDER = OPTIONS`) returning `vary: origin` on `origin` heads.
     mod responder {
         use super::*;
         use busbar_contract::route::METHOD_OPTIONS;

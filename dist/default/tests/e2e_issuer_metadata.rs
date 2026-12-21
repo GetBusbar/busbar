@@ -15,7 +15,6 @@
 use crate::common;
 use crate::e2e_support;
 
-use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
 use e2e_support::{send, Deployment, Node, ADMIN_TOKEN};
 
 const METADATA: &str = "/.well-known/oauth-authorization-server";

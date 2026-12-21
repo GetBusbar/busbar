@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use busbar_plugin_sdk::host_side::needs::{ConnId, NeedErr, NeedOut, OpenNeed, TlsMode};
@@ -29,7 +29,7 @@ const MAX_CONNS_PER_CHAIN: usize = 8;
 const MAX_READ_BYTES: u32 = 1 << 20;
 const MAX_IDLE_PER_KEY: usize = 16;
 const MAX_IDLE_TOTAL: usize = 256;
-const IDLE_TTL: Duration = Duration::from_secs(60);
+const IDLE_TTL: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -126,6 +126,18 @@ pub(crate) struct ConnCache {
     next_socket: AtomicU64,
 }
 
+static CACHES: Mutex<Vec<Weak<ConnCache>>> = Mutex::new(Vec::new());
+
+impl_one! {
+    /// Drops expired or peer-closed idle connections across every live `ConnCache`.
+    pub(crate) fn sweep_all_idle() { let live: Vec<Arc<ConnCache>> = { let mut reg = crate::lock_of(&CACHES); reg.retain(|w| w.strong_count() > 0); reg.iter().filter_map(Weak::upgrade).collect() }; for cache in live { cache.sweep_idle(); } }
+    fn resumed_flag(resumed: bool) -> u64 { if resumed { open_flag::TLS_RESUMED } else { 0 } }
+    fn tls_bits(tls: TlsMode<'_>) -> u32 { match tls { TlsMode::None => need_flag::TLS_NONE, TlsMode::Required { .. } => need_flag::TLS_REQUIRED, TlsMode::Mutual { .. } => need_flag::TLS_MUTUAL, TlsMode::Inband { .. } => need_flag::TLS_INBAND } }
+    fn tls_parts(tls: TlsMode<'_>) -> (&str, &str, u32, Option<u32>) { match tls { TlsMode::None => ("", "", 0, None), TlsMode::Required { sni, alpn, trust } => (sni, alpn, trust, None), TlsMode::Mutual { sni, alpn, trust, cert } => (sni, alpn, trust, Some(cert)), TlsMode::Inband { sni, alpn, trust, cert } => (sni, alpn, trust, cert) } }
+    fn step_budget(cx: &Caller<'_>, cap: Duration) -> Result<Duration, NeedErr> { let left = cx.deadline.saturating_duration_since(Instant::now()); (!left.is_zero()).then(|| left.min(cap)).ok_or(NeedErr::Timeout) }
+    fn map_io_err(e: &std::io::Error) -> NeedErr { match e.kind() { ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::NotConnected | ErrorKind::UnexpectedEof => NeedErr::Closed, ErrorKind::TimedOut => NeedErr::Timeout, _ => NeedErr::Unavailable } }
+}
+
 /// Parameters borrowed from `Bound` to authorize and dial one connection.
 pub(crate) struct OpenPolicy<'a> {
     pub(crate) outbound: &'a Outbound,
@@ -154,38 +166,6 @@ fn open_reach(p: &OpenPolicy<'_>, class: u32, ep: &Endpoint, tls: bool) -> Resul
         } else {
             Reach::Public
         }),
-    }
-}
-
-impl_one! {
-    fn resumed_flag(resumed: bool) -> u64 { if resumed { open_flag::TLS_RESUMED } else { 0 } }
-}
-
-fn tls_bits(tls: TlsMode<'_>) -> u32 {
-    match tls {
-        TlsMode::None => need_flag::TLS_NONE,
-        TlsMode::Required { .. } => need_flag::TLS_REQUIRED,
-        TlsMode::Mutual { .. } => need_flag::TLS_MUTUAL,
-        TlsMode::Inband { .. } => need_flag::TLS_INBAND,
-    }
-}
-
-fn tls_parts(tls: TlsMode<'_>) -> (&str, &str, u32, Option<u32>) {
-    match tls {
-        TlsMode::None => ("", "", 0, None),
-        TlsMode::Required { sni, alpn, trust } => (sni, alpn, trust, None),
-        TlsMode::Mutual {
-            sni,
-            alpn,
-            trust,
-            cert,
-        } => (sni, alpn, trust, Some(cert)),
-        TlsMode::Inband {
-            sni,
-            alpn,
-            trust,
-            cert,
-        } => (sni, alpn, trust, cert),
     }
 }
 
@@ -264,25 +244,6 @@ fn unix_rules<'a>(
     Some(Ok(path))
 }
 
-fn step_budget(cx: &Caller<'_>, cap: Duration) -> Result<Duration, NeedErr> {
-    let left = cx.deadline.saturating_duration_since(Instant::now());
-    (!left.is_zero())
-        .then(|| left.min(cap))
-        .ok_or(NeedErr::Timeout)
-}
-
-fn map_io_err(e: &std::io::Error) -> NeedErr {
-    match e.kind() {
-        ErrorKind::BrokenPipe
-        | ErrorKind::ConnectionReset
-        | ErrorKind::ConnectionAborted
-        | ErrorKind::NotConnected
-        | ErrorKind::UnexpectedEof => NeedErr::Closed,
-        ErrorKind::TimedOut => NeedErr::Timeout,
-        _ => NeedErr::Unavailable,
-    }
-}
-
 impl ConnCache {
     fn insert_active(&self, instance: u64, chain: u64, held: HeldConn) -> Result<ConnId, NeedErr> {
         let mut active = crate::lock_of(&self.active);
@@ -308,6 +269,9 @@ impl ConnCache {
     }
 
     impl_one! {
+        pub(crate) fn shared() -> Arc<Self> { let arc = Arc::new(Self::default()); let mut reg = crate::lock_of(&CACHES); reg.retain(|w| w.strong_count() > 0); reg.push(Arc::downgrade(&arc)); arc }
+        fn prune_idle(idle: &mut HashMap<CacheKey, Vec<IdleConn>>) { idle.retain(|_, b| { b.retain_mut(|c| c.parked_at.elapsed() < IDLE_TTL && c.stream.is_healthy()); !b.is_empty() }); if idle.is_empty() { idle.shrink_to_fit(); } }
+        pub(crate) fn sweep_idle(&self) { Self::prune_idle(&mut crate::lock_of(&self.idle)); }
         fn restore_active(&self, instance: u64, chain: u64, id: ConnId, held: HeldConn) { crate::lock_of(&self.active).entry((instance, chain)).or_default().push((id.0, held)); }
         /// `held` back among the active, then `err`.
         fn back(&self, cx: &Caller<'_>, id: ConnId, held: HeldConn, err: NeedErr) -> Result<(), NeedErr> { self.restore_active(cx.instance, cx.chain, id, held); Err(err) }
@@ -333,9 +297,11 @@ impl ConnCache {
             return;
         }
         let mut idle = crate::lock_of(&self.idle);
-        let total: usize = idle.values().map(Vec::len).sum();
-        if total >= MAX_IDLE_TOTAL {
-            return;
+        if idle.values().map(Vec::len).sum::<usize>() >= MAX_IDLE_TOTAL {
+            Self::prune_idle(&mut idle);
+            if idle.values().map(Vec::len).sum::<usize>() >= MAX_IDLE_TOTAL {
+                return;
+            }
         }
         let bucket = idle.entry(held.key).or_default();
         if bucket.len() >= MAX_IDLE_PER_KEY {

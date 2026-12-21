@@ -1,20 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The store suite body (IF §14: C-STORE-INFO, C-STORE-COMMIT's SDK store cases). It admits the store image
-//! through [`Harness`], opens it through `Registry::open_store` (the real adapter, so encode, decode, the entry
-//! guard and zeroize run as in production) and drives the resulting `PersistenceBackend` with raw candidates.
-//!
-//! The slot-row cases come from `busbar_contract::persistence::conformance` (STORE-TRANSACTIONS §8
-//! item 18: 8.1, 8.2, 8.2b, 8.2c, 8.3, 8.4, and M17's `atomic` case for `FB_ATOMIC_COMMIT`); the cases
-//! written here are C13 and C20 plus the C-STORE-INFO checks. Every case runs on its own instance, so the
-//! `config` must open an empty dataset on every open
-//! (store-memory does; for a file-backed store write the instance name into the path with the literal token
-//! `{instance}`, which the suite replaces in `config` before each open; `{instance_index}` is the instance's
-//! ordinal in open order, from 1, for instances that share one server).
-//!
-//! The conformance module and the slot seal exist only under the `test-seal` feature (a plugin crate's
-//! dev-dependency opt-in, STH-ROWS D-7); without it the suite panics with that instruction.
+//! Store plugin conformance suite driving [`PersistenceBackend`] through `Registry::open_store`.
+//! Requires the dev-only `test-seal` feature; `{instance}` and `{instance_index}` tokens in
+//! `config` are substituted per case.
 
 use super::Source;
 use crate::fake_needs::FakeNeeds;

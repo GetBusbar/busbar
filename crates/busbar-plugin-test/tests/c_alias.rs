@@ -4,9 +4,6 @@
 //! C-ALIAS (ABI-MIN3-INTERFACE §14): `former_names` words, `NameConflict` and `module:` resolution (rounds 9, 11,
 //! 12). The plugins.yaml manifest job is X1's busbar-ci-checks `c-alias` (fleet.rs; tested by
 //! `c_alias_finds_a_header_missing_an_alias_or_a_former_name`).
-//!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
 
 use std::time::Duration;
 

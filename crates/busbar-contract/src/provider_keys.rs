@@ -34,7 +34,7 @@
 //! The loader reads this into `PlaneRegistration::provider_keys`; the kernel parses plane-owned
 //! provider values against these neutral shapes and carries the resulting values unread.
 
-use crate::json::{JsonContainerTrait as _, JsonValueTrait as _, Map, Value};
+use crate::json::{Map, Value};
 
 /// THE STATEMENT-EXTENSIONS KEY a plane states its provider-key descriptor under
 pub const EXT_PROVIDER_KEYS: &str = "provider_keys";
@@ -124,9 +124,9 @@ pub struct ProviderKeys {
 #[must_use]
 pub fn encode(keys: &ProviderKeys) -> Vec<u8> {
     let mut doc = Map::new();
-    doc.insert("catalog", table_value(&keys.catalog));
-    doc.insert("deployment", table_value(&keys.deployment));
-    doc.insert("entry", table_value(&keys.entry));
+    doc.insert("catalog".to_owned(), table_value(&keys.catalog));
+    doc.insert("deployment".to_owned(), table_value(&keys.deployment));
+    doc.insert("entry".to_owned(), table_value(&keys.entry));
     Value::from(doc).to_string().into_bytes()
 }
 
@@ -157,20 +157,23 @@ pub fn stated(extensions: &[u8]) -> Result<Option<ProviderKeys>, String> {
 fn table_value(t: &Table) -> Value {
     let mut out = Map::new();
     if let Some(name) = &t.name {
-        out.insert("name", name.as_str());
+        out.insert("name".to_owned(), Value::from(name.as_str()));
     }
-    out.insert("deny_unknown", t.deny_unknown);
-    out.insert("keys", t.keys.iter().map(key_value).collect::<Value>());
+    out.insert("deny_unknown".to_owned(), Value::from(t.deny_unknown));
+    out.insert(
+        "keys".to_owned(),
+        t.keys.iter().map(key_value).collect::<Value>(),
+    );
     Value::from(out)
 }
 
 fn key_value(k: &Key) -> Value {
     let mut out = Map::new();
-    out.insert("name", k.name.as_str());
-    out.insert("shape", shape_value(&k.shape));
-    out.insert("required", k.required);
+    out.insert("name".to_owned(), Value::from(k.name.as_str()));
+    out.insert("shape".to_owned(), shape_value(&k.shape));
+    out.insert("required".to_owned(), Value::from(k.required));
     if let Some(nullable) = k.nullable {
-        out.insert("nullable", nullable);
+        out.insert("nullable".to_owned(), Value::from(nullable));
     }
     Value::from(out)
 }
@@ -178,7 +181,7 @@ fn key_value(k: &Key) -> Value {
 fn shape_value(s: &Shape) -> Value {
     let one = |word: &str, v: Value| {
         let mut out = Map::new();
-        out.insert(word, v);
+        out.insert(word.to_owned(), v);
         Value::from(out)
     };
     match s {
@@ -207,7 +210,7 @@ fn members<'a>(
     };
     if let Some(other) = m
         .iter()
-        .map(|(k, _)| k)
+        .map(|(k, _)| k.as_str())
         .find(|k| Some(*k) != optional && !names.contains(k))
     {
         return Err(format!(
@@ -217,7 +220,7 @@ fn members<'a>(
     names
         .iter()
         .map(|n| {
-            m.get(n)
+            m.get(*n)
                 .ok_or_else(|| format!("`{at}` does not state `{n}`"))
         })
         .collect()
@@ -292,7 +295,7 @@ fn shape_of(v: &Value, at: &str) -> Result<Shape, String> {
     match v.as_object() {
         Some(m) if m.len() == 1 => {
             let (word, inner) = m.iter().next().ok_or_else(|| not_neutral(""))?;
-            match word {
+            match word.as_str() {
                 SHAPE_ONE_OF => one_of(inner, at).map(Shape::OneOf),
                 SHAPE_LIST => {
                     shape_of(inner, &format!("{at}.{SHAPE_LIST}")).map(|s| Shape::List(Box::new(s)))

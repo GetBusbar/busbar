@@ -68,10 +68,10 @@ fn every_refused_output_boundary_keeps_the_exact_prefix_and_io_classification() 
 
 #[test]
 fn facade_writes_exact_numbers_and_character_keys_without_changing_bytes() {
-    let value = json::parse_value(b"[-0,1.0,1e400,18446744073709551617]").expect("exact tree");
+    let value = json::parse_value(b"[-0,1.0,1e+400,18446744073709551617]").expect("exact tree");
     let mut out = Vec::new();
     json::to_writer(&mut out, &value).expect("raw numbers");
-    assert_eq!(out, b"[-0,1.0,1e400,18446744073709551617]");
+    assert_eq!(out, b"[-0,1.0,1e+400,18446744073709551617]");
     out.clear();
     let keys = std::collections::BTreeMap::from([('\0', 1), ('"', 2), ('\\', 3), ('雪', 4)]);
     json::to_writer(&mut out, &keys).expect("character keys");
@@ -121,6 +121,6 @@ impl Serialize for BadDisplay {
 #[test]
 fn formatting_only_failure_is_an_error_instead_of_a_panic() {
     let error = json::to_writer(std::io::sink(), &BadDisplay).expect_err("formatting failure");
-    assert_eq!(error.classify(), json::Category::TypeUnmatched);
+    assert_eq!(error.classify(), json::Category::Data);
     assert_eq!(error.to_string(), "error while formatting JSON value");
 }

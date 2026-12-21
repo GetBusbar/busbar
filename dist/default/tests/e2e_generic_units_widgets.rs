@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, Value};
 use e2e_support::{bearer, send, Deployment, Key, Node, Reply, WAIT};
 
 /// The variable `busbar-ci-checks test-libs` names the widgets plane image by.
@@ -604,7 +604,7 @@ fn metered_the_usage_view_shows_widgets_by_name_with_the_exact_count() {
         .unwrap_or_else(|| panic!("the row carries its classes: {row}"));
     for (name, _) in classes.iter() {
         assert!(
-            [WIDGETS, GADGETS].contains(&name),
+            [WIDGETS, GADGETS].contains(&name.as_str()),
             "the row names a class the plane never declared: {name} in {row}"
         );
     }
@@ -783,9 +783,8 @@ fn three_surfaces_accept_every_listed_unit_and_refuse_a_made_up_one() {
 }
 
 /// The core crates claim (7) reads, relative to this package's manifest.
-const CORE_CRATES: [&str; 7] = [
-    "busbar-errors",
-    "busbar-core",
+const CORE_CRATES: [&str; 6] = [
+    "busbar",
     "busbar-admin",
     "busbar-config",
     "busbar-host",

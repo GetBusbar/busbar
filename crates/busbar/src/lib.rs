@@ -40,7 +40,7 @@ pub fn version_text(build: Build, linked: &[Linked]) -> String {
     let names: Vec<&str> = linked.iter().map(|l| l.alias).collect();
     format!(
         "busbar {} (crypto: {}; module: {})\nbuild: {}\ndistribution: {} linked={} {}\n",
-        busbar_artifact_metadata::release::RELEASE,
+        busbar_artifact_verifier::metadata::release::RELEASE,
         busbar_crypto::BACKEND,
         busbar_crypto::module_version(),
         build.info,
@@ -51,7 +51,9 @@ pub fn version_text(build: Build, linked: &[Linked]) -> String {
 }
 
 /// Admits every linked image, in table order; the first refusal stops boot.
-pub fn admit_all(linked: &[Linked]) -> Result<Vec<busbar_host::Image>, busbar_errors::Refusal> {
+pub fn admit_all(
+    linked: &[Linked],
+) -> Result<Vec<busbar_host::Image>, busbar_host::errors::Refusal> {
     let images: Vec<_> = linked
         .iter()
         .zip(0u32..)
@@ -62,7 +64,7 @@ pub fn admit_all(linked: &[Linked]) -> Result<Vec<busbar_host::Image>, busbar_er
 }
 
 fn self_test_failed(error: busbar_crypto::Error) -> ! {
-    let why = busbar_errors::Refusal::new(9007, error.to_string());
+    let why = busbar_host::errors::Refusal::new(9007, error.to_string());
     eprintln!("[error] {why}");
     std::process::exit(1)
 }
@@ -130,19 +132,19 @@ mod tests {
                 .collect()
         };
         let lib = strip(include_str!("lib.rs"));
-        let main_at = lib.find("pubfnmain(").expect("busbar_core::main");
+        let main_at = lib.find("pubfnmain(").expect("busbar::main");
         let body_at = main_at
             + lib[main_at..]
                 .find("->ExitCode{")
-                .expect("busbar_core::main body");
+                .expect("busbar::main body");
         assert!(
             lib[body_at..]
                 .starts_with("->ExitCode{busbar_crypto::power_on::start(self_test_failed);"),
-            "busbar_core::main must start the crypto power-on self-test first"
+            "busbar::main must start the crypto power-on self-test first"
         );
         assert!(
             lib.contains("fnself_test_failed(error:busbar_crypto::Error)->!{"),
-            "busbar_core must define a diverging self_test_failed boot refusal"
+            "busbar must define a diverging self_test_failed boot refusal"
         );
         assert!(
             lib.contains(
@@ -150,7 +152,7 @@ mod tests {
                  ifletErr(error)=busbar_crypto::power_on::passed(){\
                  self_test_failed(error);"
             ),
-            "busbar_core::self_test_passed must join power_on::passed() and refuse on Err"
+            "busbar::self_test_passed must join power_on::passed() and refuse on Err"
         );
         let cli = strip(include_str!("cli.rs"));
         let run_at = cli.find("pub(crate)fnrun(").expect("cli::run");

@@ -53,9 +53,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{
-    self, json, JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _, Value,
-};
+use busbar_contract::json::{self, json, Value};
 use busbar_plugin_test::spec;
 
 use super::{Deployment, Key, Node, WAIT};
@@ -328,7 +326,7 @@ impl Schemas {
                 if name == "_meta" {
                     continue;
                 }
-                match properties.get(&name) {
+                match properties.get(name) {
                     Some(declared) => self.walk(
                         revision,
                         declared,
@@ -611,7 +609,7 @@ fn member_answer(speaks: &str, counter: &str, message: &Value) -> Option<Vec<Val
     let result = |mut result: Value| {
         if speaks == STATELESS {
             if let Some(object) = result.as_object_mut() {
-                object.insert("resultType", Value::from("complete"));
+                object.insert("resultType".to_owned(), Value::from("complete"));
             }
         }
         json!({ "jsonrpc": "2.0", "id": id.clone(), "result": result })
@@ -795,7 +793,7 @@ impl MemberState {
                 if seen.header("mcp-session-id").is_none() {
                     let refusal = json!({
                         "jsonrpc": "2.0",
-                        "id": message.get("id").cloned().unwrap_or_else(Value::new_null),
+                        "id": message.get("id").cloned().unwrap_or(Value::Null),
                         "error": { "code": -32600, "message": "Bad Request: No valid session ID provided" },
                     });
                     return write_answer(
@@ -1468,13 +1466,16 @@ impl Caller {
             let mut meta = params.get("_meta").cloned().unwrap_or_else(|| json!({}));
             if let Some(object) = meta.as_object_mut() {
                 object.insert(
-                    "io.modelcontextprotocol/protocolVersion",
+                    "io.modelcontextprotocol/protocolVersion".to_owned(),
                     Value::from(STATELESS),
                 );
-                object.insert("io.modelcontextprotocol/clientCapabilities", json!({}));
+                object.insert(
+                    "io.modelcontextprotocol/clientCapabilities".to_owned(),
+                    json!({}),
+                );
             }
             if let Some(object) = params.as_object_mut() {
-                object.insert("_meta", meta);
+                object.insert("_meta".to_owned(), meta);
             }
         }
         let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
@@ -1543,7 +1544,7 @@ const SERVED_FORMS: usize = 5;
 
 fn canonical(value: &Value) -> String {
     if let Some(map) = value.as_object() {
-        let mut members: Vec<(&str, &Value)> = map.iter().collect();
+        let mut members: Vec<(&str, &Value)> = map.iter().map(|(k, v)| (k.as_str(), v)).collect();
         members.sort_by(|a, b| a.0.cmp(b.0));
         let body: Vec<String> = members
             .into_iter()

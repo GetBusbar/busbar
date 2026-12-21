@@ -34,7 +34,6 @@ const ABI_PATHS: &[&str] = &[
     "crates/busbar-ffi/",
     "crates/busbar-crypto/",
     "crates/busbar-crypto-backend/",
-    "crates/busbar-artifact-metadata/",
     "crates/busbar-artifact-verifier/",
     "crates/busbar-seal/",
     "crates/busbar-contract/src/",
@@ -44,26 +43,19 @@ const ABI_PATHS: &[&str] = &[
 ];
 
 /// Each rc3 crate and the busbar crates it may depend on (RC3-DESIGN §1.1 layering).
-const LAYERS: [(&str, &[&str]); 6] = [
-    ("busbar-errors", &[]),
+const LAYERS: [(&str, &[&str]); 5] = [
     (
         "busbar-host",
         &[
-            "busbar-errors",
             "busbar-plugin-sdk",
             "busbar-crypto",
-            "busbar-artifact-metadata",
             "busbar-artifact-verifier",
         ],
     ),
-    (
-        "busbar-config",
-        &["busbar-errors", "busbar-host", "busbar-plugin-sdk"],
-    ),
+    ("busbar-config", &["busbar-host", "busbar-plugin-sdk"]),
     (
         "busbar-engine",
         &[
-            "busbar-errors",
             "busbar-host",
             "busbar-config",
             "busbar-plugin-sdk",
@@ -74,7 +66,6 @@ const LAYERS: [(&str, &[&str]); 6] = [
     (
         "busbar-admin",
         &[
-            "busbar-errors",
             "busbar-host",
             "busbar-config",
             "busbar-engine",
@@ -83,15 +74,14 @@ const LAYERS: [(&str, &[&str]); 6] = [
         ],
     ),
     (
-        "busbar-core",
+        "busbar",
         &[
-            "busbar-errors",
             "busbar-host",
             "busbar-config",
             "busbar-engine",
             "busbar-admin",
             "busbar-crypto",
-            "busbar-artifact-metadata",
+            "busbar-artifact-verifier",
         ],
     ),
 ];
@@ -411,7 +401,7 @@ fn same_plugins(root: &Path, findings: &mut Vec<String>) -> Result<(), String> {
 
 fn raw_alloc(root: &Path, findings: &mut Vec<String>) -> Result<(), String> {
     if !root.join("crates/busbar/src/main.rs").is_file()
-        && !root.join("crates/busbar-core/src/main.rs").is_file()
+        && !root.join("dist/default/src/main.rs").is_file()
     {
         return Ok(());
     }

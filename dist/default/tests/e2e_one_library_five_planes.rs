@@ -41,9 +41,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{
-    json, JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _, Value,
-};
+use busbar_contract::json::{json, Value};
 use common::upstream;
 
 /// The operator's admin token; [`ADMIN_TOKEN_SHA256`] is its digest.
@@ -84,7 +82,7 @@ fn canonical(value: &Value) -> String {
         members.sort_by(|a, b| a.0.cmp(b.0));
         let body: Vec<String> = members
             .into_iter()
-            .map(|(k, v)| format!("{}:{}", Value::from(k), canonical(v)))
+            .map(|(k, v)| format!("{}:{}", Value::from(k.as_str()), canonical(v)))
             .collect();
         format!("{{{}}}", body.join(","))
     } else if let Some(items) = value.as_array() {
@@ -1235,8 +1233,8 @@ fn the_plane_visible_settings_of_every_plane_hold_no_url_credential_reference_or
             }
             // A schema may name a member a plane accepts; only what the plane is shown is read here.
             if let Some(map) = description.as_object_mut() {
-                map.remove(&"config_schema");
-                map.remove(&"state_schema");
+                map.remove("config_schema");
+                map.remove("state_schema");
             }
             let shown = format!("{instance}{description}");
             for text in &forbidden {

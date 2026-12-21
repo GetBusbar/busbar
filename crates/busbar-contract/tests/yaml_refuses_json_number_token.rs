@@ -22,10 +22,9 @@ impl Serialize for Token {
     }
 }
 
-const TOKENS: [&str; 3] = [
-    "$sonic_rs::private::JsonNumber",
+const TOKENS: [&str; 2] = [
     "$serde_json::private::Number",
-    "$sonic_rs::LazyValue",
+    "$serde_json::private::RawValue",
 ];
 
 #[test]

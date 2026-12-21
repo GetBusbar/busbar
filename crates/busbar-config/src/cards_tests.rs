@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The resolved rate cards' identity: equal when rc1's structural comparison calls them equal (each plane's card
-//! and fees, rates exact), whatever the text's formatting, and different when any price or fee moves.
+//! Tests for canonical rate card identity and precision validation.
 
 const BASE: &str = "config_version: 1\nauth: {chain: [anonymous]}\n";
 
@@ -233,7 +232,7 @@ fn malformed_legacy_lanes_sum_names_utok_suffix_and_decimal_precision_boundaries
     let settled = crate::load::read(yaml).expect("settles");
     let decl = &["input", "output", "custom_utok"];
 
-    // H3: misspelled legacy key must NOT zero-fill declared classes, nor may non-legacy planes lift _utok.
+    // Misspelled legacy key must not zero-fill declared classes, and non-legacy planes must not lift `_utok`.
     let card_legacy = settled.rate_card_with_declared("pools", true, decl);
     assert!(
         card_legacy
@@ -250,8 +249,7 @@ fn malformed_legacy_lanes_sum_names_utok_suffix_and_decimal_precision_boundaries
         "non-legacy plane must not lift flat _utok lane"
     );
 
-    // L2 + M1: modern units preserve `_utok` verbatim and exact decimal string keeps nano precision,
-    // while imprecise bare float >= 9_007_199_254_740 is rejected.
+    // Modern units preserve `_utok` verbatim and decimal strings keep nano precision; imprecise floats >= 9_007_199_254_740 fail.
     let modern = card_legacy.lane("modern_utok").expect("modern_utok");
     assert!(
         modern
@@ -264,7 +262,7 @@ fn malformed_legacy_lanes_sum_names_utok_suffix_and_decimal_precision_boundaries
         "imprecise bare float rate must stay unpriced: {modern:?}"
     );
 
-    // M1: exact decimal string in expected_units rounds up without f64 loss; imprecise bare float is rejected.
+    // Decimal strings in expected_units round up without f64 loss; imprecise bare floats fail.
     let exp = settled.expected_units("pools");
     assert!(
         exp.iter()
@@ -276,7 +274,7 @@ fn malformed_legacy_lanes_sum_names_utok_suffix_and_decimal_precision_boundaries
         "imprecise bare float expected_units must be rejected: {exp:?}"
     );
 
-    // H3 + M1 + M6: validator rejects misspelled legacy key, declared sums in rate_card and expected_units, and imprecise bare floats.
+    // Validator rejects misspelled legacy keys, declared sums in rate_card/expected_units, and imprecise bare floats.
     let plane = crate::planes::Plane {
         term: "pools".into(),
         members: Vec::new(),
@@ -325,5 +323,67 @@ fn malformed_legacy_lanes_sum_names_utok_suffix_and_decimal_precision_boundaries
     assert!(
         card_legacy.lane("mixed_lane").is_some_and(|l| l.is_empty()),
         "mixed modern/legacy lane must stay unpriced"
+    );
+}
+
+#[test]
+fn lift_1_5_5_inherits_zero_cache_write_and_ttl_classes() {
+    let yaml = concat!(
+        "config_version: 1\n",
+        "auth: {chain: [anonymous]}\n",
+        "pools:\n",
+        "  rate_card:\n",
+        "    m_explicit:\n",
+        "      input_utok: 2\n",
+        "      cache_write_utok: 5\n",
+        "    m_zero:\n",
+        "      input_utok: 2\n",
+        "      cache_write_utok: 0\n",
+    );
+    let settled = crate::load::read(yaml).expect("settles");
+    let card = settled.rate_card("pools", true);
+    let m_exp = card.lane("m_explicit").expect("m_explicit");
+    assert_eq!(
+        m_exp
+            .iter()
+            .find(|(c, _)| c == "cache_write")
+            .map(|(_, r)| *r),
+        Some(5_000)
+    );
+    assert_eq!(
+        m_exp
+            .iter()
+            .find(|(c, _)| c == "cache_write_30m")
+            .map(|(_, r)| *r),
+        Some(5_000)
+    );
+    assert_eq!(
+        m_exp
+            .iter()
+            .find(|(c, _)| c == "cache_write_12h")
+            .map(|(_, r)| *r),
+        Some(5_000)
+    );
+    let m_zero = card.lane("m_zero").expect("m_zero");
+    assert_eq!(
+        m_zero
+            .iter()
+            .find(|(c, _)| c == "cache_write")
+            .map(|(_, r)| *r),
+        Some(2_000)
+    );
+    assert_eq!(
+        m_zero
+            .iter()
+            .find(|(c, _)| c == "cache_write_30m")
+            .map(|(_, r)| *r),
+        Some(2_000)
+    );
+    assert_eq!(
+        m_zero
+            .iter()
+            .find(|(c, _)| c == "cache_write_12h")
+            .map(|(_, r)| *r),
+        Some(2_000)
     );
 }

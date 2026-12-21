@@ -1,21 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The 1.6.0 interface growth, additive only (the PM's ABI ruling, 2 Dec). Nothing frozen moves: every first
-//! number and BASE fingerprint of `abi.frozen`, the BASE sections they hash and the released line
-//! `pins/core.pin` `2.0` (core 2.0's fingerprint) stay byte for byte. What grows goes through the two additive axes:
-//! - **core 2.1**, the core's second number (`CORE_MINOR`): the RECORD flag `REC_SEALED` (H-MCP-AUTHZ N1). The
-//!   generic section only gains its line and moves `BBC_GENERIC_CORE_MINOR` to 1; with those two lines taken
-//!   back it is the 2.0 section byte for byte, so a 2.0 image (released line `2.0`) keeps loading and a 2.1 one
-//!   stamps the 2.1 fingerprint, pinned on the `generic.minor` revision line. `REC_OP_MASK` (a mask helper with
-//!   no wire meaning) is not a contract item;
-//! - **plane revision 4**: the facts `F_MEMBER_REFUSAL` and `F_ASK_PENDING` and the channel `CH_WATCH`.
-//!   Revisions 2 and 3 keep their items;
-//! - **auth revision 2**: the login records `L_CHALLENGE` and `L_PRIOR_GRANT` and the style `STYLE_CHALLENGE`.
-//! - **hook revision 2** (packaged guardrails E2, owner ruling 1 Dec): the send stage `STAGE_SEND`, the send/output
-//!   facts and the view record `PRIOR_TAIL`.
-//!
-//! Each `.added` revision line of `abi.pin` (and `abi.frozen`) carries the additions hash the code computes.
+//! Additive ABI growth verification: frozen BASE fingerprints remain unchanged while core minor
+//! (`REC_SEALED`) and per-kind added sections (plane r4, auth r2, hook r2) pin their computed hashes.
 
 use busbar_plugin_sdk as abi;
 
@@ -306,11 +293,7 @@ fn auth_revision_2_adds_the_challenge_records_and_style() {
     }
 }
 
-/// Hook revision 2 (packaged guardrails, DESIGN v12 E2, owner ruling 1 Dec: in the rev-4 lock): the send stage
-/// STAGE_SEND, the send/output facts S_WIRE_FORMAT, S_RESEND, S_DEADLINE_MS, S_FINAL, S_GRANT (GRANT_RO /
-/// GRANT_RW), S_RELEASE_LEN, S_PATH, S_METHOD, S_MESSAGE_KIND (MESSAGE_TEXT / MESSAGE_BINARY) and S_HEAD_PATH,
-/// and the view record PRIOR_TAIL, all since 2. The retired keys 0x115 and 0x119 are not reused and no plane
-/// fact is added. The hook BASE section is untouched; the r2 line pins the computed additions hash.
+/// Hook revision 2 adds `STAGE_SEND`, send/output signal keys, and `PRIOR_TAIL` without modifying the BASE section.
 #[test]
 fn hook_revision_2_adds_the_send_and_output_items() {
     assert_eq!(versions::revision_of(KindCode::Hook), 2);

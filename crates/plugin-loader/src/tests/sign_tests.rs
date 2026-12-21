@@ -3,24 +3,20 @@
 
 use super::*;
 use busbar_contract::json;
-use busbar_contract::json::JsonValueMutTrait as _;
 
 fn test_key(seed: u8) -> SigningKey {
     SigningKey::from_bytes(&[seed; 32])
 }
 
-/// The canonical rendering of a statement naming `name`, `version` and `max_inflight` (kind and kind
-/// ABI zero, every list empty, every blob absent), by the writer the native renderer
-/// (`crate::native_statement::render`) renders with.
 fn sdk_statement_rendering(name: &str, version: &str, max_inflight: u32) -> Vec<u8> {
-    use busbar_artifact_metadata::rendering::{write, Read, ReadBlob};
+    use busbar_artifact_verifier::metadata::rendering::{write, Read, ReadBlob};
     let absent = || ReadBlob {
-        fmt: busbar_artifact_metadata::BLOB_ABSENT,
+        fmt: busbar_artifact_verifier::metadata::BLOB_ABSENT,
         flags: 0,
         bytes: Vec::new(),
     };
     write(&Read {
-        mechanism_version: busbar_artifact_metadata::versions::MECHANISM.raw(),
+        mechanism_version: busbar_artifact_verifier::metadata::versions::MECHANISM.raw(),
         kind: 0,
         kind_abi: 0,
         max_inflight,
@@ -301,8 +297,6 @@ fn the_high_water_mark_floors_a_configured_publisher_plugin() {
     m.version = "1.0.0".into();
     let m = sign(&vendor, m, artifact);
 
-    // Even under allow_untrusted: a trusted publisher's old signed release is a replay no
-    // opt-in relaxes.
     let mut pol = policy(
         Some(&release),
         &[("acme", &vendor.verifying_key(), &["acme-store-plugin"])],
@@ -685,7 +679,6 @@ fn version_ordering_is_numeric_not_lexical() {
     assert!(version_at_least("2.0.0", "1.99.99"));
     assert!(version_at_least("1.4.0", "1.4.0"), "equal clears the floor");
     assert!(!version_at_least("1.3.9", "1.4.0"));
-    // DES-359 r3 L11 (PM ruling 2026-11-17): a pre-release sorts below its release.
     assert!(!version_at_least("1.4.0-rc1", "1.4.0"));
     assert!(!version_at_least("not-a-version", "0.0.1"));
 }
@@ -776,7 +769,7 @@ fn unknown_manifest_field_fails_parse() {
     let mut v = json::to_value(&m).unwrap();
     v.as_object_mut()
         .unwrap()
-        .insert("surprise", json::json!(true));
+        .insert("surprise".to_owned(), json::json!(true));
     assert!(json::from_value::<Manifest>(&v).is_err());
 }
 
@@ -926,7 +919,6 @@ fn authored_floors_keep_the_malformed_floor_note_for_legacy_spellings() {
 
 #[test]
 fn validate_structure_accepts_only_the_one_abi_version_of_the_kind() {
-    // LINT-RULES R21: a binary loads exactly one version per kind, never a range.
     fn abi_2(_kind: &str) -> Option<u32> {
         Some(2)
     }
@@ -949,9 +941,6 @@ fn validate_structure_accepts_only_the_one_abi_version_of_the_kind() {
     }
 }
 
-/// The build embeds `BUSBAR_RELEASE_PUBKEY` through `parse_release_keys` (the root-key list:
-/// `<id>:p256:<hex>`, `<id>[:ed25519]:<hex>` or a bare ed25519 `<hex>`), so the mirror check parses
-/// the variable with that same helper, never with the bare-hex key parser.
 #[test]
 fn embedded_key_mirrors_the_build_env() {
     match option_env!("BUSBAR_RELEASE_PUBKEY") {
@@ -989,8 +978,6 @@ fn embedded_key_mirrors_the_build_env() {
     }
 }
 
-/// Both forms the build accepts parse through the build's own helper: the bare ed25519 hex and the
-/// named root list the release CI sets (`busbar-root-2026:p256:04<128 hex>`).
 #[test]
 fn the_build_key_helper_reads_bare_hex_and_the_root_list_form() {
     let ed = test_key(7).verifying_key();
@@ -1145,9 +1132,7 @@ fn weak_publisher_key_is_refused_at_parse() {
     );
 }
 
-/// `y = 2`, sign bit clear: canonical (`y < p`) and not small-order, but no point on edwards25519 has
-/// it. QE: a pinned key like this is refused when the configuration loads (boot, `--validate`), with
-/// the INVALID text it had before Q9b, not first at the first verify.
+// Canonical y = 2 (sign bit clear): not small-order, but has no corresponding point on edwards25519.
 const OFF_CURVE_PUBLIC_KEY_HEX: &str =
     "0200000000000000000000000000000000000000000000000000000000000000";
 
@@ -1639,7 +1624,6 @@ fn overflowing_min_version_components_refuse_a_real_signed_artifact() {
         "18446744073709551616.0.0"
     ));
     assert!(version_at_least("1.0.0", "0.18446744073709551616.0"));
-    // DES-359 r3 L11 (PM ruling 2026-11-17): a pre-release sorts below its release; build metadata never counts.
     assert!(!version_at_least("0001.0000.0000-rc1+build", "1.0.0"));
     assert!(version_at_least("0001.0000.0000+build", "1.0.0"));
     assert!(version_at_least(
@@ -1698,16 +1682,6 @@ fn release_root_lists_are_complete_unique_and_never_restore_retired_keys() {
     );
 }
 
-/// The golden signed busbar-auth-oidc manifest (fixtures/oidc-original-signed-manifest.json): its
-/// canonical bytes, in ordinary and preserve_order builds alike, are byte-identical to what the
-/// original signer signed (fixtures/oidc-original-signer-canonical.json, sha256 pinned), that
-/// signature verifies strictly over them under the signer's pinned public key, and a one-character
-/// change to a nested declaration breaks it. Every assertion runs in every lane; nothing is gated on
-/// the environment.
-///
-/// Follow-up: the archive oracle (the unchanged original archive through the tar reader, image
-/// binding and signature checker) returns as a pinned-sha fetch of the published busbar-auth-oidc
-/// 1.6.0 rc archive once that is published.
 #[test]
 fn nested_manifest_canonical_bytes_match_original_oidc_signer() {
     let manifest: Manifest = json::parse(include_bytes!(
@@ -1739,9 +1713,7 @@ fn nested_manifest_canonical_bytes_match_original_oidc_signer() {
         .is_err());
 }
 
-/// RFC 8032 §7.1 TEST 1 and TEST 2: the plugin-facing `SigningKey`/`VerifyingKey` derive the same
-/// public key and the same deterministic signature from a fixed seed on every ed25519-dalek major
-/// this crate has shipped on, so keys and signatures made before an upgrade stay byte-identical.
+// RFC 8032 §7.1 TEST 1 and TEST 2 known-answer vectors.
 #[test]
 fn signing_from_a_fixed_seed_matches_the_rfc_8032_known_answers() {
     for (seed, public, message, signature) in [
@@ -1780,10 +1752,6 @@ fn signing_from_a_fixed_seed_matches_the_rfc_8032_known_answers() {
     }
 }
 
-/// #359 SEC-L11 (DES-359 r3, B-R2): SemVer 2.0 precedence. A pre-release sorts below its release;
-/// identifiers compare left to right, numeric ones numerically without leading zeros or narrowing,
-/// numeric below alphanumeric; a shorter list is lower; build metadata never counts; an empty floor
-/// still clears.
 #[test]
 fn version_floors_follow_semver_precedence() {
     assert!(!version_at_least("1.6.0-rc.1", "1.6.0"));
@@ -1815,8 +1783,6 @@ fn version_floors_follow_semver_precedence() {
     );
 }
 
-/// #359 SEC-L11: a first-party rc release under an rc floor still loads, and under its release floor
-/// it does not.
 #[test]
 fn a_first_party_rc_build_clears_an_rc_floor_but_not_its_release_floor() {
     let release = test_key(1);
@@ -1982,7 +1948,7 @@ fn stated_reference_fields_are_retained_with_the_public_schema() {
     stated.extensions.bytes.extend_from_slice(value);
     let mut m = manifest("busbar-store-config", "config", "busbar");
     m.statement = Some(hex::encode(
-        busbar_artifact_metadata::rendering::write(&stated).unwrap(),
+        busbar_artifact_verifier::metadata::rendering::write(&stated).unwrap(),
     ));
     assert_eq!(
         m.stated().unwrap().unwrap().reference_fields().unwrap(),

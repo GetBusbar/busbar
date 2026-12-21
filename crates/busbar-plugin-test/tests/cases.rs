@@ -1,16 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The IF §14 conformance cases (ABI-MIN3-INTERFACE §14; WBS rule 10, W1-T1): one module per live case, each in
-//! its own `tests/<case>.rs`, compiled into this one test binary so the cases cost one link step in CI. A case
-//! file belongs to the task its ignore reasons name; that task fills and un-ignores its arms. Deleted or replaced
-//! cases have no file: C-TLS-UNVERIFIED, C-CANCEL-NOHOP, C-COLD-NONBLOCK, C-TLS-REFUSED (now C-TRANSPORT) and
-//! C-CARRIER-FOLD (now C-RETIRE); C-FIPS runs only in the private FIPS build, C-CONTENT-NOTEXT arrives with its
-//! 1.6.x producer, and C-FIPS-GATE is an arm of C-UNAVAILABLE. X1's CI-job cases are busbar-ci-checks tests, not
-//! arms here: C-DEV-EDGES (plugin_rules, rule 1b), C-NO-HOST-LINK (host_link), C-ALIAS's manifest job (fleet,
-//! c-alias), C-NO-LICENCE (a) (core_src, no-licence) and C-TRANSPORT test 11 (core_src, c-transport; plugin_rules,
-//! the fleet loopback lint).
-//! Rule 15: no `unsafe` in any case file.
+//! Integration test binary grouping per-case conformance modules (`#![forbid(unsafe_code)]`).
 #![forbid(unsafe_code)]
 
 /// Custom conformance registries share process-owned sinks, watchdog and instance IDs.
@@ -19,7 +10,6 @@ fn process_resources() -> &'static busbar_plugin_loader::process::ProcessResourc
     busbar_plugin_loader::test_host::shared_process().expect("test process resources")
 }
 
-// W1-H1: the raw-HOST, real-guard rig of the entry-guard and arena arms.
 #[path = "arena_rig.rs"]
 mod arena_rig;
 #[path = "bridge_fixture.rs"]

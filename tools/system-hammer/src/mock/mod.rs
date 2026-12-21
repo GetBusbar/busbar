@@ -24,8 +24,8 @@ use http::{HeaderValue, Request, Response, StatusCode};
 use http_body_util::BodyExt;
 use hyper::body::{Body, Frame, Incoming, SizeHint};
 use hyper_util::rt::{TokioExecutor, TokioIo};
+use serde_json::Value;
 use shaped::Shaped;
-use sonic_rs::Value;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::pin::Pin;
@@ -101,13 +101,16 @@ impl Stats {
         self.names.len().saturating_sub(1)
     }
     pub fn snapshot(&self) -> Value {
-        let mut m = sonic_rs::Object::new();
+        let mut m = serde_json::Map::new();
         for (name, count) in self.names.iter().zip(&self.counts) {
-            m.insert(name, count.load(Ordering::Relaxed));
+            m.insert(name.clone(), Value::from(count.load(Ordering::Relaxed)));
         }
-        m.insert("accept_errors", self.accept_errors.load(Ordering::Relaxed));
+        m.insert(
+            "accept_errors".to_owned(),
+            Value::from(self.accept_errors.load(Ordering::Relaxed)),
+        );
         if let Some(u) = self.unknown.lock().unwrap().clone() {
-            m.insert("unknown_last", u.as_str());
+            m.insert("unknown_last".to_owned(), Value::from(u));
         }
         Value::from(m)
     }
@@ -825,7 +828,6 @@ const MCP_PING_DESCRIPTION: &str = "Returns the label it was given.";
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sonic_rs::JsonValueTrait as _;
 
     #[test]
     fn far_end_bodies_are_not_built_per_request() {
@@ -843,8 +845,8 @@ mod tests {
         );
     }
 
-    fn parse(b: &[u8]) -> sonic_rs::Value {
-        sonic_rs::from_slice(b).expect("valid JSON")
+    fn parse(b: &[u8]) -> serde_json::Value {
+        serde_json::from_slice(b).expect("valid JSON")
     }
 
     const BASES: [&str; far_end::LISTENERS] = ["http://127.0.0.1:9", "https://127.0.0.1:9"];
@@ -880,14 +882,14 @@ mod tests {
     fn mcp_bodies_echo_the_id_around_valid_results() {
         let fe = far_ends();
         let mcp_body = |m: &str, id: &Value| rpc(&fe, "/mcp", m, id);
-        let id = sonic_rs::json!(7);
+        let id = serde_json::json!(7);
         let v = parse(&mcp_body("tools/call", &id).unwrap());
         assert_eq!(v["jsonrpc"], "2.0");
         assert_eq!(v["id"], 7);
         assert_eq!(v["result"]["content"][0]["text"], "ping: hammer");
         assert_eq!(v["result"]["isError"], false);
 
-        let id = sonic_rs::json!("req-\"q\"");
+        let id = serde_json::json!("req-\"q\"");
         let v = parse(&mcp_body("tools/list", &id).unwrap());
         assert_eq!(v["id"], "req-\"q\"");
         let tool = &v["result"]["tools"][0];
@@ -895,19 +897,19 @@ mod tests {
         assert_eq!(tool["description"], super::MCP_PING_DESCRIPTION);
         assert_eq!(tool["inputSchema"]["additionalProperties"], false);
 
-        let v = parse(&mcp_body("initialize", &sonic_rs::json!(1)).unwrap());
+        let v = parse(&mcp_body("initialize", &serde_json::json!(1)).unwrap());
         assert_eq!(v["result"]["serverInfo"]["name"], "hammer-mcp");
-        let v = parse(&mcp_body("ping", &sonic_rs::json!(2)).unwrap());
-        assert_eq!(v["result"], sonic_rs::json!({}));
-        let v = parse(&mcp_body("other", &sonic_rs::json!(3)).unwrap());
-        assert_eq!(v["result"], sonic_rs::json!({}));
+        let v = parse(&mcp_body("ping", &serde_json::json!(2)).unwrap());
+        assert_eq!(v["result"], serde_json::json!({}));
+        let v = parse(&mcp_body("other", &serde_json::json!(3)).unwrap());
+        assert_eq!(v["result"], serde_json::json!({}));
         assert!(mcp_body("notifications/initialized", &Value::default()).is_none());
     }
 
     #[test]
     fn a2a_body_echoes_the_id() {
         let fe = far_ends();
-        let id = sonic_rs::json!("a-1");
+        let id = serde_json::json!("a-1");
         let body = rpc(&fe, "/a2a", "message/send", &id).unwrap();
         let v = parse(&body);
         assert_eq!(v["id"], "a-1");

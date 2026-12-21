@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait, Value};
+use busbar_contract::json::{self, Value};
 
 use crate::repo_root;
 
@@ -211,7 +211,7 @@ fn the_counts_the_file_states_are_the_counts_of_its_cells() {
             .unwrap_or_else(|| panic!("counts.{name} is an object"));
         let stated: BTreeMap<&str, usize> = stated
             .iter()
-            .map(|(k, v)| (k, count_of(Some(v)).expect("a count")))
+            .map(|(k, v)| (k.as_str(), count_of(Some(v)).expect("a count")))
             .collect();
         assert_eq!(&stated, want, "counts.{name}");
     }

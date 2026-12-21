@@ -53,5 +53,5 @@ cases:
     requests:
       - path: /api/evaluate
         headers: { authorization: "Bearer {KEY}", content-type: application/json }
-        body: '{"model":"d-nano","input":{"amount":10}}'
+        body: '{"model":"d-nano","states":[{"id":"s1","questions":{"allow":"ok"}}]}'
         contains: allow

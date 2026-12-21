@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `POST /ledger/amend-rate-history`'s body, judged as rc1's verb judges it before the history is asked.
+//! Tests for `POST /ledger/amend-rate-history` request validation.
 
 use crate::rates::{correction, nanos};
 

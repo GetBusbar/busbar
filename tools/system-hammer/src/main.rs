@@ -532,7 +532,7 @@ fn main() {
         report::stem_part(&rep.binary.version, 64),
         report::stem_part(&rep.binary.git_sha, 10)
     );
-    match sonic_rs::to_string_pretty(&rep) {
+    match serde_json::to_string_pretty(&rep) {
         Ok(j) => match write_report(&a.out, &stem, &j, &table) {
             Ok((json_path, txt_path)) => {
                 eprintln!("report: {} and {}", json_path.display(), txt_path.display())

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{self, JsonValueTrait};
+use busbar_contract::json;
 use serde_json::Value;
 
 pub const ADMIN_TOKEN: &str = "chat-spend-admin";

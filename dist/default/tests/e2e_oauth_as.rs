@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::Value;
 use e2e_support::{bearer, send, Deployment, Node, Reply, ADMIN_TOKEN};
 
 const METADATA: &str = "/.well-known/oauth-authorization-server";

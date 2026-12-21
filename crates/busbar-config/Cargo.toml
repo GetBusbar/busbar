@@ -9,7 +9,6 @@ description = "rc3 core: config text to a validated value, and every mutation (b
 license = "Apache-2.0"
 
 [dependencies]
-busbar-errors = { path = "../busbar-errors" }
 # The `plugins:` block is read into the plugins directory's own policy value (busbar-host image/dir.rs).
 busbar-host = { path = "../busbar-host" }
 # The SDK's one YAML reader (`yaml`, feature `config`), pinned to 1.5.5's meaning.

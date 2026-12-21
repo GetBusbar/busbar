@@ -5,9 +5,6 @@
 //! (owner-approved, supersedes "FAULT and quarantine"): the panic fails only its call; the instance's breaker
 //! counts it and opens only on three in a row.
 //!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
-//!
 //! The sibling tests run every entry the branch routes through `driver::step` and its FAULT sink: describe,
 //! open (start step and resume), a sync kind method, an async kind method's start step and its resume. Each
 //! builds its own `Harness` first: the registry's fault sink attaches to the first registry in the process

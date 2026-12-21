@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! C-UNAVAILABLE (ABI-MIN3-INTERFACE §14): The facade's test-support stub backend: unsupported algs,
-//! `EXTERNAL_PLUGINS`, stamp crypto; C-FIPS-GATE's admit arm (round 13). C-FIPS-GATE's facade build arm is
-//! W0-H0B's contract test. W1-A2 runs the safe layer over a vtable answering what host_vt answers for an alg the
-//! backend's `supports` refuses (UNAVAILABLE, `Error::Unsupported`); the run through host_vt itself over the stub
-//! backend (busbar#262) is `unsupported_algs_through_host_vt_on_the_stub_backend`, on the scratch build in
-//! [`stub_host_vt`], which C-RANDOM and C-CRYPTO-SELFTEST share.
-//!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
+//! Tests unsupported-algorithm refusals (`UNAVAILABLE`), `EXTERNAL_PLUGINS` gating, and stub `host_vt` checks.
 
 use busbar_plugin_sdk::fail::{refused, Fail};
 use busbar_plugin_sdk::host::{

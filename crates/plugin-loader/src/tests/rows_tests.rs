@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `PluginRows::secret_slots` and `PluginRows::reference_slots` (security: they decide which settings
-//! are treated as secret references and which may hold a reference at all): exactly the paths the signed
-//! Statement of an ADMITTED dropped-in archive names; nothing for an archive whose Statement names none,
-//! nothing for an archive the scan did not admit, nothing for a name no row answers to.
+//! Tests for `PluginRows` secret/reference slot resolution and admitted describe schema precedence.
 
 use std::path::{Path, PathBuf};
 
@@ -17,8 +14,6 @@ use crate::test_native::{test_key, TEST_PUBLISHER};
 
 const SECRET_REFS: &[&str] = &["client_secret", "hosts.*.password"];
 
-/// The Statement rendering of a secret plugin `name` naming `secret_refs` and, when given, the
-/// `reference_fields` extension (a JSON list of settings paths).
 fn rendering(name: &str, secret_refs: &[&str], reference_fields: Option<&[u8]>) -> Vec<u8> {
     let extensions = reference_fields
         .map(|fields| encode(&[(EXT_REFERENCE_FIELDS, fields)]))
@@ -26,7 +21,6 @@ fn rendering(name: &str, secret_refs: &[&str], reference_fields: Option<&[u8]>) 
     super::rendered(KindCode::Secret, name, &[], secret_refs, &extensions)
 }
 
-/// A private scratch plugins directory for `tag`.
 pub(super) fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "busbar-rows-{tag}-{}-{}",
@@ -37,7 +31,6 @@ pub(super) fn scratch(tag: &str) -> PathBuf {
     dir
 }
 
-/// Write `manifest` signed by `key` over `lib`, packaged, as the archive `file` of `dir`.
 pub(super) fn drop_signed(
     dir: &Path,
     key: &SigningKey,
@@ -50,7 +43,6 @@ pub(super) fn drop_signed(
     std::fs::write(dir.join(file), archive).expect("drop the archive in");
 }
 
-/// Drop a signed archive `file` of the secret plugin `name` stating `stated` into `dir`.
 fn drop_in(dir: &Path, key: &SigningKey, file: &str, name: &str, stated: Vec<u8>) {
     let lib = format!("{name}: library bytes this test never opens").into_bytes();
     let manifest = Manifest {
@@ -66,7 +58,6 @@ fn drop_in(dir: &Path, key: &SigningKey, file: &str, name: &str, stated: Vec<u8>
     drop_signed(dir, key, file, manifest, &lib);
 }
 
-/// Trust [`TEST_PUBLISHER`]'s test key for exactly `names`.
 pub(super) fn trusting(names: &[&str]) -> TrustPolicy {
     let mut policy = TrustPolicy::default();
     policy.publishers.insert(
@@ -82,7 +73,6 @@ pub(super) fn trusting(names: &[&str]) -> TrustPolicy {
     policy
 }
 
-/// The rows of `dir`, asserting which names the scan admitted and which it skipped.
 fn admitted(dir: &Path, admitted: &[&str], skipped: &[&str]) -> crate::PluginRegistry {
     let reg =
         crate::scan_and_validate(dir, &trusting(admitted)).expect("the plugins directory scans");
@@ -199,9 +189,6 @@ fn reference_slots_are_the_reference_fields_the_statement_names() {
     std::fs::remove_dir_all(dir).expect("remove the scratch directory");
 }
 
-/// SECRET-SLOTS-DECL: a native image carries no Statement; the positions its slots answer are the
-/// D_SECRET_PATH and D_REF_PATH pointers its admitted describe declared, for exactly its bytes, as
-/// settings paths. An image no admission described declares nothing, so its references stay refused.
 #[test]
 fn a_native_images_slots_are_the_positions_its_describe_declared() {
     use busbar_plugin_sdk::records::tag;
@@ -239,9 +226,6 @@ fn a_native_images_slots_are_the_positions_its_describe_declared() {
     assert!(crate::cold::rows::declared("not a digest", tag::D_SECRET_PATH).is_empty());
 }
 
-/// HOOK-NATIVE-STATUS (#456, DES-NATIVE-HOOKS-PARITY §B.2(8)): an admitted image's settings schema is the live
-/// one its describe declared (D_SCHEMA), not the text its Statement or manifest carries; `GET /hooks/{name}/schema`
-/// and the kind describe read it from the row. An image no admission described keeps the stated schema.
 #[test]
 fn an_admitted_images_row_schema_is_the_schema_its_describe_declared() {
     let dir = scratch("described-schema");

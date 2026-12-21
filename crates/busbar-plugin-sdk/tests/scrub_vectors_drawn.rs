@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Aikido 59717000 (leaked_secret, `host_side/scrub.rs`): the URL, query and header scrub test
-//! (`c_scrub_masks_url_userinfo_credential_params_and_authorization`) feeds the scrubber credentials drawn at run
-//! time, never committed credential-shaped literals. Each userinfo password, credential-named query value and
-//! `Authorization`/`Proxy-Authorization` credential in its input is a `{..}` format argument.
+//! Ensures `host_side/scrub.rs` generates credential-shaped test vectors at runtime rather than committing literals.
 
 const SOURCE: &str = include_str!("../src/host_side/scrub.rs");
 const TEST_FN: &str = "fn c_scrub_masks_url_userinfo_credential_params_and_authorization()";

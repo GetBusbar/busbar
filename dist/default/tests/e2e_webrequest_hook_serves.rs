@@ -50,7 +50,6 @@ fn a_node_with_one_hook_boots_and_serves_a_request_through_it() {
 /// the `system` principal, and the log carries one BUSBAR-3165 line per build.
 #[test]
 fn a_hooks_private_reach_is_audited_once_at_boot_and_once_at_each_kept_reload() {
-    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
     use e2e_support::Deployment;
 
     const RESOURCE: &str = "hook:gate:reach=http://127.0.0.1:*";
@@ -215,7 +214,6 @@ fn a_catalog_entry_with_no_path_is_dialled_at_its_protocols_standard_path() {
 /// served request, and the request is served whatever the tap answers.
 #[test]
 fn a_webrequest_tap_is_posted_the_notify_op_for_a_served_request() {
-    use busbar_contract::json::JsonValueTrait as _;
     use e2e_support::Deployment;
 
     let upstream = Scripted::start(200, &chat_answer(3, 2));

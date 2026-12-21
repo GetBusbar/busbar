@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The deployment keyset (rc1's `root::keyset::bind_split` over `BootIdentity::stored_keyset` and `keep_keyset`): the
-//! one Ed25519 seed that signs the audit chain's certificate lines, kept by the configured store in rc1's own row,
-//! so a store rc1 kept reads here and this one reads on rc1: core's host-private namespace, instance `busbar.boot`,
-//! schema `busbar.keyset.v1`, key `deployment`, its value the seed as 64 lower-case hex digits (rc1's plain row), or
-//! rc1's at-rest envelope (`v1:aead:...`) when the row is sealed under the at-rest key `auth.signing_key` derives.
-//! The first node to ask mints the seed and keeps it with one conditional commit (absent, then put); every other node
-//! and every restart reads the one kept. The seed is held only in wiping buffers and the backend's key.
+//! Deployment Ed25519 keyset (`busbar.boot` / `busbar.keyset.v1` / `deployment`) signing audit notary
+//! certificates. Stored as 64 hex chars or `v1:aead:` sealed under `auth.signing_key`; seed stays in wiping buffers.
 
 use busbar_crypto::{ed25519, LocalSigner, Signer};
 use busbar_host::store::Durability;
@@ -17,16 +12,12 @@ use super::{absent, exact, put};
 use crate::journal::{Body, Class, Frame, Journal, Reader};
 use crate::store::{CoreStore, Outcome, Scope};
 
-/// rc1's `boot_identity::INSTANCE`, `KEYSET_SCHEMA` and `KEYSET_KEY`.
 const INSTANCE: &str = "busbar.boot";
 const KEYSET_SCHEMA: &str = "busbar.keyset.v1";
 const KEYSET_KEY: &[u8] = b"deployment";
-/// rc1's at-rest envelope head.
 const SEALED: &[u8] = b"v1:aead:";
-/// How often a commit that lost to another node's is read again before the bind gives up.
 const ATTEMPTS: usize = 8;
 const DIGITS: &[u8; 16] = b"0123456789abcdef";
-/// rc1's `KEYSET_NO_AT_REST_KEY` and `KEYSET_UNOPENABLE`.
 const NO_AT_REST_KEY: &str = "the deployment keyset is sealed under the at-rest key derived from auth.signing_key, and this node has no auth.signing_key: set the same auth.signing_key on every node that shares the store";
 const KEYSET_UNOPENABLE: &str = "the deployment keyset does not open under the at-rest key derived from this node's auth.signing_key: it was sealed under a different auth.signing_key. Every node that shares the store must use the same auth.signing_key";
 const KEYSET_META: [&str; 4] = ["deployment", "", KEYSET_SCHEMA, ""];
@@ -35,7 +26,6 @@ fn store_error(error: crate::store::StoreError) -> String {
     format!("the deployment keyset: the store answered {error:?}")
 }
 
-/// Seals `plain` under `at_rest_key` (`v1:aead:`) when configured on a durable store.
 fn seal(
     plain: SecureVec,
     at_rest_key: Option<&[u8]>,
@@ -49,7 +39,6 @@ fn seal(
     Ok(plain)
 }
 
-/// The seed as rc1 keeps it: 64 lower-case hex digits, in a wiping buffer.
 fn hex_of(seed: &[u8; 32]) -> Result<SecureVec, String> {
     let full = |_| "the deployment keyset buffer is full".to_owned();
     let mut out = SecureVec::with_capacity(64).map_err(full)?;
@@ -60,8 +49,7 @@ fn hex_of(seed: &[u8; 32]) -> Result<SecureVec, String> {
     Ok(out)
 }
 
-/// The signer of a kept row: opens `v1:aead:` under `at_rest_key`, or decodes a plain seed row
-/// (refused once the store's at-rest marker fences plaintext rows).
+// Opens a `v1:aead:` envelope or plaintext seed row; refuses plaintext once the at-rest fence is active.
 fn opened(
     row: &SecureVec,
     at_rest_key: Option<&[u8]>,
@@ -92,9 +80,7 @@ fn opened(
     LocalSigner::from_seed(seed).map_err(|_| invalid())
 }
 
-/// The deployment key `store` keeps (rc1's `bind_key` with a store and no sealed Bootstrap record yet): the kept
-/// seed, or one minted from the backend's CSPRNG and kept with one conditional commit; another node's that won the
-/// commit is read and used. `at_rest_key`: `auth.signing_key` bytes (rc1's `keyset_seal`).
+// Loads or CAS-mints the shared deployment keyset row; seals plaintext rows when `at_rest_key` is active.
 pub(super) async fn deployment(
     store: &CoreStore,
     at_rest_key: Option<&[u8]>,
@@ -172,7 +158,6 @@ pub(super) async fn deployment(
     Err("the deployment keyset row kept changing under its bind".to_owned())
 }
 
-/// The deployment key of a node with no store (rc1's helper with no Store): minted for this process, kept nowhere.
 pub(super) fn ephemeral() -> Result<LocalSigner, String> {
     let minted = ed25519::SigningKey::generate().map_err(|_| {
         "the operating system's random source gave no bytes, so the deployment keyset could not be minted"
@@ -182,16 +167,12 @@ pub(super) fn ephemeral() -> Result<LocalSigner, String> {
         .map_err(|_| "the deployment keyset could not be bound".to_owned())
 }
 
-/// rc1's KeysetMissing: the journal holds a Bootstrap sealing another keyset fingerprint.
 fn missing(fingerprint: &[u8; 32]) -> String {
     let hex = busbar_plugin_sdk::codec::hex_lower(fingerprint);
     format!("KeysetMissing: the journal the configured store keeps holds a Bootstrap sealing keyset fingerprint {hex}, and the store does not yield that fingerprint. Restore the store's deployment keyset, or boot against a store that holds it")
 }
 
-/// rc1's Bootstrap verdict over the node's `journal` (its verified `frames`) for the bound deployment `key` (`registry::bootstrap`): the
-/// newest Bootstrap frame's keyset fingerprint (SHA-256 of the public key) is this key's, or the bind is refused
-/// (KeysetMissing); with none, one is written (rc1's `bootstrap_body`: the fingerprint as bytes, the key id as text)
-/// at `wall` seconds.
+// Verifies the newest Bootstrap frame matches `key`'s SHA-256 fingerprint, or appends one if absent.
 pub(super) async fn bootstrap(
     journal: &Journal,
     frames: &[Frame],

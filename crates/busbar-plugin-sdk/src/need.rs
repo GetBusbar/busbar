@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Need steps: the wire, chain-scoped argument handles and the plugin-side Need API (IF §6.1, §6.2, §6.3). W1-A3:
-//! the Need futures write their NEED records into the polling chain's mail and read their NEED_RES from it
-//! (`bridge.rs`); every record they write or read is framed by `records.rs`.
+//! Async Need step wire protocol, `ChainBytes` handles, and plugin-side Need futures.
 
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
@@ -34,15 +32,10 @@ fn sum_lengths(mut lengths: impl Iterator<Item = usize>) -> Option<usize> {
     lengths.try_fold(0usize, usize::checked_add)
 }
 
-// ---- §6.1 Wire (inside `mechanism!`) ----
 mechanism! {
 
-/// One step request. Body = NeedRec, then arg0..arg3 bytes back to back (lengths in `lens`).
-/// `secret` = a SecretHandle (SECRET; the client cert for OPEN/STARTTLS/FETCH with TLS_MUTUAL), 0 = none.
-/// `trust` = a TrustHandle (OPEN/STARTTLS/FETCH: an operator CA, the dial's only root), 0 = none.
-/// Both are indices into the *calling instance's own* binding table (§12.7); there is no other way to name one.
-/// `flags` bits 16..=19 (OPEN, FETCH only; round 7) = the egress class the plugin states for this destination
-/// (`egress::*`, today's per-need `egress_class`, same numbers); zero on every other op. A value > 4 is INVALID.
+/// One Need step request header followed by `arg0..arg3` (`lens`), binding handles (`secret`, `trust`),
+/// and optional egress class in `flags` bits `16..=19` (`OPEN`/`FETCH` only; values > 4 are `INVALID`).
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct NeedRec {
@@ -54,7 +47,7 @@ pub struct NeedRec {
     pub trust: u32,
     pub lens: [u32; 4],
 }
-/// One step result, in Need order. Body = NeedResRec, then data0 and data1 (lengths in `lens`).
+/// One step result header followed by `data0` and `data1` (`lens`).
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct NeedResRec {
@@ -75,38 +68,22 @@ pub mod op {
     pub const FETCH: u32 = 6;
     pub const SECRET: u32 = 7;
     pub const RECORD: u32 = 8;
-    /// Round 29 (auth v4 provisioning, §8.3 `serve`): one kernel directory operation (`dir::*`).
+    /// Kernel directory operation (`dir::*`).
     pub const DIRECTORY: u32 = 9;
-    /// 1.6 growth: append bytes to a file destination granted to this instance (`{"$dest": n}` in its config).
-    /// Core owns the path, rotation and pruning by its own policy; the plugin never sees the path or a handle.
+    /// Append bytes to an operator-granted file destination (`{"$dest": n}`).
     pub const APPEND: u32 = 10;
-    /// DESIGN-REFINE section 23: run the one child request this instance's configuration grants (a generic core
-    /// service). `flags` = 0, `a` = `b` = `secret` = `trust` = 0, arg0 = the payload, args 1..=3 empty: the
-    /// plugin names no plane, route, member, credential or URL, and payload bytes change none of them. Answer:
-    /// `a` = the child route's status, data0 = the answer body. DENIED: no grant on this instance, asked
-    /// outside an invocation bound to a parent unit, the parent has no principal, or the child was refused at
-    /// approval; LIMIT: payload or answer over the grant's bytes, or the spend cap; TIMEOUT; UNAVAILABLE. A
-    /// second CHILD in the same parent unit answers the first one's result; the child never runs twice.
+    /// Executes the single child request granted by this instance's config (at most once per parent unit).
     pub const CHILD: u32 = 11;
-    /// The bound plane's credential operation. An asynchronous chain has no bound unit and answers DENIED.
+    /// Bound plane credential operation (async chains have no bound unit and receive `DENIED`).
     pub const CREDENTIAL: u32 = 12;
 }
 pub mod credential {
-    /// Arg0 is the delegate request JSON; every other argument and numeric field is zero.
+    /// Arg0 is the delegate request JSON; all other fields are zero.
     pub const MINT: u32 = 1;
-    /// Arg0 is the delegate id in UTF-8. The result carries no payload.
+    /// Arg0 is the UTF-8 delegate id; result has no payload.
     pub const REVOKE: u32 = 2;
 }
-/// Round 29: the DIRECTORY Need (dev's seven `directory.*` host services, busbar-contract abi/host/directory.rs at
-/// f6e2cf05d7, same numbers and caps, as one Need). NeedRec.flags = `op | kind << KIND_SHIFT | apply << APPLY_SHIFT
-/// | state << STATE_SHIFT | (PULL if the plugin pulled it)`; `a` = expected version (APPLY, DELETE; 0 = any) or scan
-/// limit (SCAN; 0 or > MAX_SCAN = MAX_SCAN); `b` = 0; `secret` = `trust` = 0. Args: 0 = id (GET, APPLY, DELETE),
-/// index name (LOOKUP) or group id (SCAN/COUNT of MEMBER; else empty); 1 = value (LOOKUP), cursor (SCAN, the last id
-/// seen; empty = first) or document (CREATE, APPLY with APPLY_DOCUMENT); 2 = nested PAIR* index name → value (CREATE,
-/// APPLY with APPLY_INDEXES); 3 = nested TEXT* member ids, each record's tag one of DM_ADD/DM_REMOVE/DM_REPLACE
-/// (APPLY on a GROUP). Result: a = `code | (index as u64) << 32`, b = version (GET, CREATE, APPLY) or count (COUNT;
-/// SCAN: rows); data0 = GET: nested ID text, DOC bytes, PAIR* indexes; LOOKUP and CREATE: the id; SCAN: nested PAIR*
-/// id → document (MEMBER: id → empty); data1 = `DirFacts` (exactly 16 bytes on every OK DIRECTORY).
+/// Directory operation codes, entity kinds, flags, nested tags (`0x0070..=0x0074`), outcomes, and caps.
 pub mod dir {
     pub const GET: u32 = 1;
     pub const LOOKUP: u32 = 2;
@@ -129,21 +106,18 @@ pub mod dir {
     pub const STATE_INACTIVE: u32 = 2;
     pub const STATE_SHIFT: u32 = 12;
     pub const PULL: u32 = 0x1_0000;
-    /// Nested-record tags used only inside DIRECTORY args and data0 (generic range 0x0070..=0x0074, which records.rs
-    /// `tag` reserves for them and nothing else): ID and DOC (TEXT and bytes shapes), the three member-change lists.
     pub const ID: u16 = 0x0070;
     pub const DOC: u16 = 0x0071;
     pub const DM_ADD: u16 = 0x0072;
     pub const DM_REMOVE: u16 = 0x0073;
     pub const DM_REPLACE: u16 = 0x0074;
-    /// Domain outcomes: an OK Need with this code in `a` (never a NeedErr). Nothing is written unless OK.
-    /// GUARD = core's mass-deprovision guard holds (an operator releases it; the plugin never can).
     pub const OK: u32 = 0;
     pub const NOT_FOUND: u32 = 1;
     pub const CONFLICT: u32 = 2;
     pub const PRECONDITION: u32 = 3;
     pub const TOO_MANY: u32 = 4;
     pub const INVALID: u32 = 5;
+    /// Core's mass-deprovision guard blocked the operation.
     pub const GUARD: u32 = 6;
     pub const MAX_INDEXES: u32 = 4;
     pub const MAX_ID: u32 = 64;
@@ -151,8 +125,7 @@ pub mod dir {
     pub const MAX_MEMBERS_PER_APPLY: u32 = 10_000;
     pub const MAX_SCAN: u32 = 500;
 }
-/// Round 29: DIRECTORY's data1. `state` = the record's state (GET/CREATE/APPLY on a SUBJECT), `more` = 1 when a SCAN
-/// has rows after the last one written, `active` = active subjects (COUNT of SUBJECT); 0 otherwise.
+/// Directory result metadata carried in `data1` (`state`, `more`, `active`).
 #[repr(C)]
 #[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
 pub struct DirFacts {
@@ -165,43 +138,26 @@ pub mod need_flag {
     pub const TLS_REQUIRED: u32 = 1;
     pub const TLS_MUTUAL: u32 = 2;
     pub const TLS_MASK: u32 = 0xF;
-    /// OPEN only: connect in plaintext, and the plugin will STARTTLS in band with exactly the SNI, ALPN,
-    /// `trust` and `secret` given on this OPEN. Part of the idle-connection key, so OPEN(TLS_INBAND) may come back REUSED
-    /// with TLS_DONE (an already-upgraded conn: skip the in-band negotiation). A STARTTLS whose parameters differ
-    /// from the OPEN's gets INVALID. Combine with TLS_MUTUAL semantics by setting `secret`.
+    /// Plaintext connect followed by in-band `STARTTLS` with matching SNI, ALPN, `trust`, and `secret`.
     pub const TLS_INBAND: u32 = 3;
-    // 0x10 is retired (round 1's UDP flag). Datagram I/O is core-owned, delivered to transports (§8.7).
-    /// CLOSE: protocol state is clean; the host may keep the connection idle for reuse.
+    // Bits 0x10 and 0x200 are permanently retired and rejected as INVALID.
+    /// Signals clean protocol state on `CLOSE` so the host may cache the connection for reuse.
     pub const REUSABLE: u32 = 0x100;
-    // 0x200 is retired (round 29, AGREED 133): round 24's TLS_UNVERIFIED is deleted. Every TLS conn core dials is
-    // verified; a Need with bit 0x200 is INVALID like any unknown bit (§10.3 decode table). Unverified store dials
-    // are refused at boot by the store's own `check` (§12.10 item 5).
     pub const REC_GET: u32 = 1;
     pub const REC_PUT: u32 = 2;
     pub const REC_CLAIM: u32 = 3;
     pub const REC_DEL: u32 = 4;
     pub const REC_LIST: u32 = 5;
-    /// arg0 = nested REC_PRED*, REC_PUT*, REC_DEL* (generic tags, §3): one atomic commit (§12.5). Result a =
-    /// commit::APPLIED or CONFLICT, b = 0-based index of the first failed predicate (CONFLICT only).
+    /// Atomic commit (`arg0`: nested `REC_PRED*`, `REC_PUT*`, `REC_DEL*`; `a`: `APPLIED` or `CONFLICT`).
     pub const REC_COMMIT: u32 = 6;
-    /// Core 2.1 (the core contract's second number 1; H-OUTBOUND-AUTHZ N1, kind-generic; a 2.0 image never states it).
-    /// RECORD GET, PUT and CLAIM only: core seals the value at rest (AES-256-CTR, then HMAC-SHA256 under keys
-    /// HKDF-SHA256-derived from core's at-rest key, label `busbar.records.sealed.v1`, the MAC bound to the
-    /// instance's namespace, scope and key) and opens it on a sealed GET. The plugin never holds the key. A sealed
-    /// GET of a plain record, or a plain GET/LIST/EQUALS of a sealed one, is INVALID; the bit on DEL, LIST or
-    /// COMMIT is INVALID. DENIED (permanent, never an outage) when the config names no `store:` or the node has no
-    /// at-rest key; UNAVAILABLE / TIMEOUT are transient.
+    /// Encrypts/authenticates `RECORD` `GET`/`PUT`/`CLAIM` values at rest using core's at-rest key.
     pub const REC_SEALED: u32 = 0x8;
-    /// OPEN/FETCH: the stated egress class lives in bits 16..=19 (`(class << EGRESS_SHIFT) & EGRESS_MASK`).
     pub const EGRESS_SHIFT: u32 = 16;
     pub const EGRESS_MASK: u32 = 0xF_0000;
 }
-/// Round 7. What the plugin says the destination IS (intent, not a verdict): busbar-contract
-/// abi/host/conn/connector.rs:15-23 EGRESS_*, same numbers, same meaning. Core's guard judges the destination
-/// under `guard::judged_class(stated, configured)` (§12.1); the plugin never learns the verdict's reason.
+/// Plugin-stated destination egress class (`NeedRec.flags` bits `16..=19`), evaluated by core's egress guard.
 pub mod egress {
     pub const DEFAULT: u32 = 0;
-    /// A dial to an entry of the core providers library (a named upstream data source, any kind).
     pub const PROVIDER: u32 = 1;
     pub const OPERATOR_INFRASTRUCTURE: u32 = 2;
     pub const OPEN_WEB: u32 = 3;
@@ -209,53 +165,36 @@ pub mod egress {
 }
 pub mod need_status {
     pub const OK: u32 = 0;
-    pub const DENIED: u32 = 1; // egress, custody or policy said no (never says who or why beyond a fixed text)
-    pub const UNAVAILABLE: u32 = 2; // DNS, connect or backend down
-    pub const TIMEOUT: u32 = 3; // host timeout for this step
-    pub const ABSENT: u32 = 4; // SECRET/RECORD not found
-    pub const TAKEN: u32 = 5; // RECORD CLAIM lost
-    pub const LIMIT: u32 = 6; // size, count or quota limit
-    pub const TLS: u32 = 7; // handshake or certificate failure
-    pub const CLOSED: u32 = 8; // peer reset or conn already closed
-    pub const SKIPPED: u32 = 9; // an earlier Need in the same step failed; this one did not run
-    pub const INVALID: u32 = 10; // malformed Need, unknown conn, or conn from another chain
+    pub const DENIED: u32 = 1;
+    pub const UNAVAILABLE: u32 = 2;
+    pub const TIMEOUT: u32 = 3;
+    pub const ABSENT: u32 = 4;
+    pub const TAKEN: u32 = 5;
+    pub const LIMIT: u32 = 6;
+    pub const TLS: u32 = 7;
+    pub const CLOSED: u32 = 8;
+    pub const SKIPPED: u32 = 9;
+    pub const INVALID: u32 = 10;
 }
 pub mod open_flag {
     pub const REUSED: u64 = 1;
     pub const TLS_RESUMED: u64 = 2;
-    /// OPEN(TLS_INBAND) returned a pooled conn on which STARTTLS already completed with the same parameters.
-    /// Round 29: an OPEN(TLS_INBAND) answer is either fresh (not REUSED: plaintext, the plugin upgrades in band) or
-    /// REUSED with TLS_DONE; REUSED without TLS_DONE never happens (round 24's plaintext-fallback pooling is deleted).
+    /// Pooled `OPEN(TLS_INBAND)` connection already upgraded via `STARTTLS`.
     pub const TLS_DONE: u64 = 4;
-    /// Round 19. Every OK OPEN's data1 is exactly this many bytes: the **pooled-conn id**, a u64 little-endian,
-    /// minted by core when the conn is dialled: non-zero, unique among the calling instance's conns and never
-    /// reused for the life of that instance, and carried unchanged through STARTTLS, CLOSE(REUSABLE) and every
-    /// REUSED OPEN (TLS_DONE included) that hands the same conn back. A fresh dial always gets a new id; core never
-    /// reports retirement. It names the server-side session (prepared statements, bind identity, session
-    /// variables), so a plugin keys its own bounded per-connection state on it (§6.1 rules). Any other data1
-    /// length on an OK OPEN is a host bug the shim answers with a BadRecords FAULT.
+    /// Length of the u64 LE pooled-connection id in `OPEN` `data1` (unique per dial for the instance's lifetime).
     pub const POOLED_ID_LEN: u32 = 8;
 }
 }
 
-// W0-ABI: the idle-connection key (§6.1) is C1's (busbar-core-connector, §13), not an abi item; it is not written here.
-
-// ---- §6.2 Chain-scoped argument handles ----
-
-/// An async argument (IF §6.2). busbar-ffi owns it: the check value, the `CURRENT` restore and the one read of
-/// host memory are the plugin boundary (UNSAFE-MIN r3.1), so this is its type under the frozen path.
+/// Chain-scoped async argument handle owned by `busbar-ffi`.
 pub use crate::ffi::ChainBytes;
-
-// ---- §6.3 Plugin-side Need API ----
 
 mod credential_intent;
 
-/// A secret position in this instance's config, as core wrote it: `{"$secret": n}` (§12.7). The plugin reads n
-/// with the config parser it already uses (jiter or sonic-rs, AGREED 223; abi has no JSON parser) and never sees
-/// the reference behind it. Core validated the object against SECRET_SCHEMA before `open`.
+/// Bound secret slot handle (`{"$secret": n}` in instance config).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct SecretHandle(pub u32);
-/// A trust-anchor position: `{"$trust": n}`, read the same way. `TrustHandle(0)` = policy roots only.
+/// Bound trust-anchor slot handle (`{"$trust": n}`; `TrustHandle(0)` uses policy roots only).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct TrustHandle(pub u32);
 impl TrustHandle {
@@ -265,8 +204,7 @@ impl TrustHandle {
 #[doc(inline)]
 pub use self::api as need;
 
-/// The plugin-side Need API. It is reached as `need::need` (the path plugins import); it is declared under
-/// another name only so that the module does not share its parent's name.
+/// Plugin-side Need API re-exported as `need::need`.
 #[doc(hidden)]
 pub mod api {
     use core::pin::Pin;
@@ -285,9 +223,7 @@ pub mod api {
         commit, tag,
     };
 
-    /// A host connection, scoped to the current chain. Not Copy. Dropping it without close is fine (host closes at chain end, round 16: whatever status ends the chain, §6.1).
-    /// `chain` is the plugin-side `ChainId` serial (§6.2), a plugin-local misuse check only; the host scopes conns by
-    /// its own `Caller::chain` (§10.3, round 15), and neither value is ever derived from the other.
+    /// Host connection handle scoped to one async chain (dropped connections are closed at chain end).
     pub struct Conn {
         id: u64,
         chain: u64,
@@ -300,25 +236,22 @@ pub mod api {
             alpn: &'a [&'a str],
             trust: TrustHandle,
         },
-        /// `cert` names a secret holding the PEM cert chain + key; never key material.
+        /// `cert` references a secret containing a PEM certificate chain and key.
         Mutual {
             sni: &'a str,
             alpn: &'a [&'a str],
             trust: TrustHandle,
             cert: SecretHandle,
         },
-        /// OPEN only (TLS_INBAND): plaintext now, `starttls` later with exactly these values (as `Required` or
-        /// `Mutual`). `Opened::tls_done` = a pooled conn already upgraded: skip SSLRequest/StartTLS.
+        /// Plaintext `OPEN` upgraded later via `starttls` with identical parameters; skip upgrade if `Opened::tls_done`.
         Inband {
             sni: &'a str,
             alpn: &'a [&'a str],
             trust: TrustHandle,
             cert: Option<SecretHandle>,
         },
-        // Round 29 (AGREED 133): round 24's `Unverified` arm is deleted; there is no unverified TLS.
     }
-    /// Round 19: `pooled` = the pooled-conn id (§6.1 `open_flag::POOLED_ID_LEN`, decoded from data1): the same value
-    /// on every REUSED OPEN of this conn, a new one on every dial. Key per-connection state on it (§6.1 rules).
+    /// Result of `open`, carrying the unique `pooled` id for keying per-connection plugin state.
     pub struct Opened {
         pub conn: Conn,
         pub reused: bool,
@@ -327,8 +260,7 @@ pub mod api {
         pub pooled: u64,
         pub alpn: Option<String>,
     }
-    /// What `starttls_bound` answers: the far end's channel binding (RFC 5929 section 4.1
-    /// `tls-server-end-point`, the leaf certificate hashed with its signature hash).
+    /// Result of `starttls_bound`: RFC 5929 section 4.1 `tls-server-end-point` channel binding.
     pub struct Upgraded {
         pub channel_binding: Vec<u8>,
     }
@@ -340,8 +272,7 @@ pub mod api {
         pub max_body: u64,
         pub trust: TrustHandle,
         pub cert: Option<SecretHandle>,
-        /// Round 7: the stated egress class (`crate::need::egress::*`), e.g. OPEN_WEB for a login plugin's discovery and
-        /// key-set fetch, DEFAULT for the token call of the same instance.
+        /// Stated egress class (`crate::need::egress::*`).
         pub egress: u32,
     }
     pub struct Fetched {
@@ -437,19 +368,11 @@ pub mod api {
         Skipped,
         Invalid,
     }
-    // From<NeedErr> for Fail: Denied -> refused(R_DENIED); Absent -> refused(R_NOT_FOUND); Taken -> refused(R_CONFLICT);
-    // Unavailable/Closed/Tls -> failed(F_UNAVAILABLE); Timeout -> failed(F_TIMEOUT); Limit -> failed(F_LIMIT);
-    // Skipped/Invalid -> failed(F_INTERNAL). Texts are fixed strings.
-
-    /// The future every step returns. Polling it outside a chain poll panics -> FAULT NeedOutsideAsync.
-    /// Round 13 (H6/I2): on the poll that writes its NEED it records `(ChainId, step, index)` = CURRENT's chain,
-    /// that chain's step counter (§6.4 step 4) and the NEED's index in the step. Every later poll checks
-    /// CURRENT.id == ChainId and CURRENT.step == step + 1 before it reads `inbox[index]` (a re-poll in the same
-    /// chain at the same step is Pending and writes nothing); anything else
-    /// (another chain, another instance, a resume of another image's chain, a poll two steps late) panics ->
-    /// FAULT StaleHandle and reads nothing. One TLS load and four compares; no RMW, no allocation (I5).
+    /// Future returned by every Need step.
+    ///
+    /// Polling outside a chain poll panics (`NeedOutsideAsync`); polling from a different chain or
+    /// mismatched step panics (`StaleHandle`).
     pub struct NeedFut<'a, T> {
-        /// What to write, and what the answer decodes into (`read_into`'s buffer, a batch's items).
         req: Req<'a>,
         at: At,
         decode: fn(&mut Req<'a>, &mut Results<'_>) -> Result<T, NeedErr>,
@@ -462,9 +385,7 @@ pub mod api {
         }
     }
 
-    /// `egress` = the stated class (`egress::*`; round 7): OPERATOR_INFRASTRUCTURE for a database, directory or
-    /// secret service, LOOPBACK_ALLOWED for a local collector, and so on. Out of range => INVALID. Round 24:
-    /// `dest` = `host:port`, or `unix:/abs/path` with `Tls::None` and OPERATOR_INFRASTRUCTURE (§12.1).
+    /// Opens a connection to `dest` (`host:port` or `unix:/abs/path`) under stated `egress` class.
     pub fn open<'a>(dest: &'a str, tls: Tls<'a>, egress: u32) -> NeedFut<'a, Opened> {
         NeedFut::new(
             Req::Open {
@@ -577,11 +498,7 @@ pub mod api {
     pub fn fetch<'a>(req: &'a Fetch<'a>) -> NeedFut<'a, Fetched> {
         NeedFut::new(Req::Fetch(req, false), fetched)
     }
-    /// FETCH, "status only, discard the body" (core 2.0, `vocab::net1::FETCH_STATUS_ONLY`): the engine reads
-    /// and discards the response body whatever its size and answers the status and headers with an empty
-    /// body. State `max_body: 0`: no limit applies, and a status-only FETCH that states one is refused
-    /// INVALID. For a sink that needs only "was it accepted": a receiver that
-    /// answers a large body is delivered once, not resent for ever against the answer limit.
+    /// Status-only `FETCH` (`FETCH_STATUS_ONLY`): discards response body; requires `max_body == 0`.
     pub fn fetch_status<'a>(req: &'a Fetch<'a>) -> NeedFut<'a, Fetched> {
         NeedFut::new(Req::Fetch(req, true), fetched)
     }
@@ -592,10 +509,7 @@ pub mod api {
         NeedFut::new(Req::Record(op), record_answer)
     }
 
-    /// Round 29: one kernel directory operation (§6.1 DIRECTORY; auth only, `serve`/`refresh` of an FB_PROVISION
-    /// image). `kind` = `dir::SUBJECT | GROUP | MEMBER` (MEMBER: SCAN and COUNT only, `scope` = the group id). Ids are
-    /// core-minted (CREATE answers it); index values are compared byte for byte (the plugin normalises them).
-    /// `pull: true` marks a record the plugin pulled itself (from `refresh`), false one a client pushed (`serve`).
+    /// Kernel directory operation (`dir::SUBJECT | GROUP | MEMBER`; auth provisioning images only).
     #[derive(Clone, Copy)]
     pub enum Dir<'a> {
         Get {
@@ -660,15 +574,12 @@ pub mod api {
         NeedFut::new(Req::Directory(op), directory_answer)
     }
 
-    /// What a CHILD answers (§6.1 `op::CHILD`): the child route's status and its answer body.
+    /// Result of `op::CHILD`: child route status and response body.
     pub struct ChildAnswer {
         pub status: u16,
         pub body: SecureVec,
     }
-    /// DESIGN-REFINE section 23: the one child request this instance's configuration grants, with `payload` as
-    /// its body. Core chooses the plane, route, member and credential from the grant alone, bills the caller and
-    /// runs it at most once per parent unit. NeedErr::Denied: no grant, no parent unit or principal, or refused
-    /// at approval; Limit: payload or answer over the grant, or the spend cap; Timeout; Unavailable.
+    /// Dispatches the single child request granted to this instance (runs at most once per parent unit).
     pub fn child(payload: &[u8]) -> NeedFut<'_, ChildAnswer> {
         NeedFut::new(Req::Child(payload), child_answer)
     }
@@ -738,9 +649,6 @@ pub mod api {
         }
     }
 
-    // ---- what a Need future holds ----
-
-    /// One request, with what its answer needs to decode.
     enum Req<'a> {
         Open {
             dest: super::Destination<'a>,
@@ -924,9 +832,6 @@ pub mod api {
         }
     }
 
-    // ---- writing NEED records into the chain's mail ----
-
-    /// Writes `req`'s NEED record(s) at the end of this step's NEEDs.
     fn send(req: &mut Req<'_>, mail: &mut Mail) -> Wrote {
         let start = mail.needs.len();
         let first = mail.count;
@@ -1479,9 +1384,6 @@ pub mod api {
         }
     }
 
-    // ---- reading NEED_RES records ----
-
-    /// This step's results from one future's first record on, and the chain serial its conns carry.
     struct Results<'b> {
         recs: Records<'b>,
         serial: u64,
@@ -1970,7 +1872,6 @@ pub mod api {
             }
         }
 
-        /// The §6.1 table, request side: op, flags, a/b, handles and every argument as core decodes them.
         #[test]
         fn requests_go_on_the_wire_as_the_table_says() {
             let alpn = ["h2", "http/1.1"];
@@ -2023,7 +1924,6 @@ pub mod api {
             );
             assert_eq!(args[3], b"grant");
 
-            // Status only (core 2.0): the one extra bit, beside the same TLS mode and egress class.
             let (rec, args) = written(&Req::Fetch(&fetch, true));
             assert_eq!(rec.op, op::FETCH);
             assert_eq!(
@@ -2160,7 +2060,6 @@ pub mod api {
             ));
         }
 
-        /// The §6.1 table, answer side, and a batch's per-item answers.
         #[test]
         fn answers_decode_as_the_table_says() {
             let mut w = Reply::new();
@@ -2219,8 +2118,6 @@ pub mod api {
             assert!(matches!(answers[2], Err(NeedErr::Skipped)));
         }
 
-        /// DESIGN-REFINE section 23: CHILD carries the payload alone (every other field 0, args 1..=3 empty) and
-        /// answers the child route's status and body, or the step's status as its error.
         #[test]
         fn need_child_goes_on_the_wire_alone_and_answers_status_and_body() {
             let (rec, args) = written(&Req::Child(b"classify"));
@@ -2316,9 +2213,6 @@ pub mod api {
             assert!(polled.is_err());
         }
 
-        /// H-OUTBOUND-AUTHZ N1: `Record::GetSealed` / `PutSealed` / `ClaimSealed` write the plain sub-op with the one
-        /// added bit `REC_SEALED` and otherwise exactly the plain Need's fields and arguments; their answers read as
-        /// the plain op's.
         #[test]
         fn a_sealed_record_need_is_the_plain_one_plus_rec_sealed() {
             assert_eq!(

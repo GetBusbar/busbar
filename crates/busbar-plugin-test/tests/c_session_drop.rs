@@ -3,9 +3,6 @@
 
 //! C-SESSION-DROP (ABI-MIN3-INTERFACE §14): Cancel and close drop every `Session`: drop counter == begin counter.
 //!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
-//!
 //! W1-A4: a transport-shaped kind declared here with `kind!`, its plugin with `plugin!`, driven through the
 //! host handles busbar-ffi owns (UNSAFE-MIN r3.1: `Instance`, `Session`), with no `unsafe`. Cancel is the
 //! session handle's `Drop`. Close is `Inst`'s field order (chains, sessions, then the plugin): a host whose

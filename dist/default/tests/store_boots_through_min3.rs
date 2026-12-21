@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
-use busbar_contract::json::{self, JsonValueMutTrait, JsonValueTrait};
+use busbar_contract::json;
 
 const ADMIN_TOKEN: &str = "store-min3-switch-admin";
 /// The obsolete 1.5.5 `license_key` value: a plain string, the only form a stamped config can carry at a
@@ -203,7 +203,7 @@ fn a_1_5_5_store_bag_converts_in_open_and_the_second_boot_writes_nothing() {
          {settled}\n{log}"
     );
     let mut expected = store["settings"].clone();
-    expected.as_object_mut().unwrap().remove(&"license_key");
+    expected.as_object_mut().unwrap().remove("license_key");
     assert_eq!(
         settled, expected,
         "only the obsolete field left the bag; every other setting is as the operator wrote it"
@@ -229,7 +229,7 @@ fn a_refused_reload_open_leaves_the_old_store_instance_serving() {
     store["settings"]
         .as_object_mut()
         .unwrap()
-        .remove(&"license_key");
+        .remove("license_key");
     write_config(&dir, data, admin, &store);
     let config = dir.join("config.yaml");
     let node = Node::boot(&dir, "serving");

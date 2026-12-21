@@ -164,7 +164,7 @@ pub mod markers {
 }
 
 /// The native plugin interface generation a plugin was built against.
-pub use busbar_artifact_metadata::versions::AbiVersion;
+pub use busbar_artifact_verifier::metadata::versions::AbiVersion;
 
 /// The base trait every plugin implements.
 pub trait Plugin: Send + Sync + 'static {
@@ -268,7 +268,7 @@ pub trait KernelSeal: sealed::KernelSealed {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TestKernelSeal;
 
-pub use busbar_artifact_metadata::plugin::valid_semver;
+pub use busbar_artifact_verifier::metadata::plugin::valid_semver;
 
 #[cfg(test)]
 #[path = "tests/kind_verb_tests.rs"]

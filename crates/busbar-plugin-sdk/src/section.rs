@@ -1,19 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE SECTION-MAP SPLIT a plane's top-level config section is read by: a pure, stateless helper.
+//! Stateless top-level plane config section splitter and reserved-key vocabulary.
 
 use serde::Deserialize as _;
 
-/// The CORE_CFG sections a plugin's `open` may hand back (IF §8.8): the sdk's own numbers (one alphabet).
+/// `CORE_CFG` section constants returned by plugin `open`.
 pub use crate::records::core_cfg;
 
-/// THE ONE LIST of words core owns inside every plane's root block (ARCH-PLAN D1): the two tables of
-/// `docs/configuration.md` ("Reserved at the top of every plane section", "Reserved settings Busbar
-/// owns") in their order. Every other key of the block is the plane's, handed to it unchanged and in
-/// order; core reads none of them. A registration may not take one of these names (`BUSBAR-3101`).
-/// A plane's member-set key is no word of this list: it is reserved in that plane's block because
-/// the plane declared it (`D_GROUP_PATH`, [`declared_path_key`]), never because core spells it.
+/// Core-owned keys reserved inside every plane's root block (registrations may not use them: `BUSBAR-3101`).
+/// A plane's member-set key is reserved dynamically from `D_GROUP_PATH` ([`declared_path_key`]).
 pub const PLANE_RESERVED_WORDS: &[&str] = &[
     REGISTRATION_HOOKS_KEY,
     UPSTREAM_CREDENTIALS_KEY,
@@ -33,48 +29,38 @@ pub const PLANE_RESERVED_WORDS: &[&str] = &[
     PLANE_EXPECTED_UNITS_KEY,
 ];
 
-/// Reserved host configuration keys at every plane section's top level: the head of
-/// [`PLANE_RESERVED_WORDS`] a section split takes off before its registrations.
+/// Top-level host keys stripped by a section split before deserializing registrations.
 pub const RESERVED_SECTION_KEYS: &[&str] = PLANE_RESERVED_WORDS.split_at(3).0;
 
-/// SDK rc.2 (money ruling): the operator's expectation per request of each ledger thing the plane declares
-/// (`expected_units: {<thing>: <count>}`): what core fills a hook's `CostTermRec.expected_units` and a budget
-/// reserve with. Core's, never part of the plane's settings; the plane states no expectation.
+/// Core-owned per-request expected-units map (`expected_units: {<class>: <count>}`) for budget reserves and hooks.
 pub const PLANE_EXPECTED_UNITS_KEY: &str = "expected_units";
 
-/// The `hooks:` word: at a block's top level the all-section attach list; inside one registration
-/// (at each `D_UPSTREAM_PATH` member) that registration's own attach list. Core consumes both.
+/// Core-owned hook attach list key (section-wide or per registration).
 pub const REGISTRATION_HOOKS_KEY: &str = "hooks";
 
-/// Core's per-route settings inside a plane block (`<term>.routes.<id>.auth_instances`, D6).
+/// Core-owned per-route settings key inside a plane block.
 pub const PLANE_ROUTES_KEY: &str = "routes";
 
-/// A plane block's transport acceptance (TRANSPORT-SECURITY-POLICY §4): core's, never the plane's.
+/// Core-owned insecure-transport policy key inside a plane block.
 pub const PLANE_INSECURE_TRANSPORT_KEY: &str = "insecure_transport";
 
 /// Host-only durable accounting policy, keyed by configured upstream member.
 pub const USAGE_OBSERVATIONS_KEY: &str = "usage_observations";
 
-/// Host-owned accounting configuration. The root validates member/class bindings;
-/// section parsers validate the same shape before excluding it from registrations.
+/// Host-owned durable accounting configuration validated before exclusion from registrations.
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UsageObservationPolicy {
-    /// Durable accounting namespace.
     pub accounting_namespace: String,
-    /// Declared usage classes charged by observations.
     pub classes: Vec<String>,
-    /// Additional configured members that may be charged.
     #[serde(default)]
     pub rated_subjects: Vec<String>,
-    /// Reservation held before dispatch, in nanos.
     pub reserve_nanos: u64,
-    /// Whether revisions must arrive in sequence.
     #[serde(default)]
     pub ordered_revisions: bool,
 }
 
-/// Read the host policy map without accepting null or sequence shorthand as an empty map.
+/// Parse `usage_observations` strictly as a mapping (rejecting null or sequence shorthand).
 pub fn usage_observation_policies(
     value: crate::yaml::Value,
 ) -> Result<std::collections::BTreeMap<String, UsageObservationPolicy>, String> {
@@ -84,22 +70,22 @@ pub fn usage_observation_policies(
     crate::yaml::from_value(value).map_err(|e| e.to_string())
 }
 
-/// The reserved `upstream_credentials:` word: how a member is credentialed (`own` or
+/// Reserved `upstream_credentials` key (`own`, `passthrough`, or `connection`).
 pub const UPSTREAM_CREDENTIALS_KEY: &str = "upstream_credentials";
 
-/// THE RESERVED `work` SUB-KEY of a plane's section (the member-set verbs design, lifted as a member set is): the bounds
+/// Reserved `work` sub-key bounding live/retained work handles for a plane section.
 pub const RESERVED_WORK_KEY: &str = "work";
 
-/// The most live work handles one instance holds, inside [`RESERVED_WORK_KEY`].
+/// Maximum live work handles per instance under [`RESERVED_WORK_KEY`].
 pub const WORK_MAX_LIVE_KEY: &str = "max_live";
 
-/// How long a settled work handle is retained, in seconds, inside [`RESERVED_WORK_KEY`].
+/// Settled work handle retention in seconds under [`RESERVED_WORK_KEY`].
 pub const WORK_RETAIN_S_KEY: &str = "retain_s";
 
-/// THE RESERVED PER-ENTRY `timeout:` of any plane's section: an entry's wall-clock bound on ONE attempt to reach it,
+/// Reserved per-entry wall-clock attempt timeout key.
 pub const ENTRY_TIMEOUT_KEY: &str = "timeout";
 
-/// [`ENTRY_TIMEOUT_KEY`] as written, in milliseconds: THE ONE READING of the value, the kernel's
+/// Parse an [`ENTRY_TIMEOUT_KEY`] duration string into non-zero milliseconds.
 pub fn entry_timeout_ms(written: &str) -> Result<u64, String> {
     let secs = crate::duration::parse_duration_secs(written)
         .map_err(|e| format!("`{ENTRY_TIMEOUT_KEY}:` {e}"))?;
@@ -113,9 +99,7 @@ pub fn entry_timeout_ms(written: &str) -> Result<u64, String> {
     Ok(secs.saturating_mul(1000))
 }
 
-/// The key of a plane's member-set or member path: the parent of a declared `/<key>/*` pointer
-/// (`D_UPSTREAM_PATH`, `D_GROUP_PATH`). The block words are the plane's, never core's: `None` for a
-/// pointer that is not one key deep.
+/// Extract `<key>` from a one-segment `/<key>/*` JSON pointer (`D_UPSTREAM_PATH` / `D_GROUP_PATH`).
 #[must_use]
 pub fn declared_path_key(pointer: &str) -> Option<&str> {
     pointer
@@ -124,10 +108,10 @@ pub fn declared_path_key(pointer: &str) -> Option<&str> {
         .filter(|key| !key.is_empty() && !key.contains('/') && *key != "*")
 }
 
-/// THE MEMBER-TARGET PATH of a need's `target_from` (a door plane's member
+/// Prefix for per-member `target_from` paths (`settings.*.<key>`).
 pub const MEMBER_TARGET_PREFIX: &str = "settings.*.";
 
-/// The registration key a member-target path names ([`MEMBER_TARGET_PREFIX`]); `None` for any
+/// Extract the registration key suffix from a `settings.*.<key>` path.
 #[must_use]
 pub fn member_target(target_from: &str) -> Option<&str> {
     target_from
@@ -135,37 +119,32 @@ pub fn member_target(target_from: &str) -> Option<&str> {
         .filter(|key| key.split('.').all(|part| !part.is_empty() && part != "*"))
 }
 
-/// THE MEMBER-PROGRAM PATH of a need's `target_from`: `settings.*`, where `*` stands for EACH registration of the section, names
+/// Per-member program path (`settings.*`) selecting each registration of the section.
 pub const MEMBER_PROGRAM: &str = "settings.*";
 
-/// THE OWNED-SECTION PATH of a need's `trust_from`: `owned.<section>.<key>[...]` names a value in one of the plane's OTHER OWNED
+/// Prefix for `trust_from` paths into another owned section (`owned.<section>.<key>`).
 pub const OWNED_PATH_PREFIX: &str = "owned.";
 
-/// The path inside the owned sections an owned-section path names ([`OWNED_PATH_PREFIX`]):
+/// Extract the relative path from an `owned.<section>.<key>` path.
 #[must_use]
 pub fn owned_path(path: &str) -> Option<&str> {
     path.strip_prefix(OWNED_PATH_PREFIX)
         .filter(|rest| !rest.is_empty() && rest.split('.').all(|segment| !segment.is_empty()))
 }
 
-/// One plane's top-level section, split into its two reserved knobs and its registrations.
-///
-/// Insertion-ordered, because catalogue construction and every operator-facing listing read it and a
-/// hash-ordered listing is a listing that changes between runs for no reason.
+/// Top-level plane config section split into reserved host knobs and insertion-ordered registrations.
 #[derive(Debug)]
 pub struct Section<T> {
-    /// The reserved `<section>.hooks:` all-plane attach list. LIST ⇒ ADDITIVE.
+    /// Reserved `<section>.hooks:` attach list (additive).
     pub hooks: Vec<String>,
-    /// The reserved `<section>.upstream_credentials:` all-plane default. SCALAR ⇒ OVERRIDE.
+    /// Reserved `<section>.upstream_credentials:` default (override).
     pub upstream_credentials: Option<crate::config::UpstreamCreds>,
-    /// The registrations — every key that is not one of [`RESERVED_SECTION_KEYS`].
+    /// Registrations (every key not in [`RESERVED_SECTION_KEYS`]).
     pub entries: indexmap::IndexMap<String, T>,
 }
 
-/// THE SECTION-MAP SPLIT: read one plane's top-level section into its two reserved knobs and its
-/// registrations, inside serde: every refusal is a `D::Error`. A plugin reading its settings through
-/// the JSON facade reads with [`read_section`] instead, because the facade answers a serde refusal in
-/// its fixed words only and so would mask each of these sentences (RULING E8).
+/// Split a plane's top-level config section during serde deserialization.
+/// Plugins reading JSON settings should use [`read_section`] to preserve specific error text without quoting values.
 pub fn split_section<'de, D, T>(
     deserializer: D,
     section: &'static str,
@@ -176,21 +155,12 @@ where
     D: serde::Deserializer<'de>,
     T: serde::de::DeserializeOwned,
 {
-    // Each member is read as serde_yaml read a `Value`: repeated keys refused, tags kept.
     let raw = indexmap::IndexMap::<String, crate::yaml::UntypedValue>::deserialize(deserializer)?;
     split(raw, section, noun, validate)
         .map_err(|refusal| serde::de::Error::custom(refusal.quoted(section)))
 }
 
-/// THE SECTION READ through the JSON facade (RULING E8 option 2): the shape first, then every rule of
-/// [`split_section`] and the plane's own `validate` OUTSIDE serde, so each refusal reaches the
-/// operator in its own words instead of the facade's fixed "JSON value does not match the expected
-/// type". No refusal quotes a value: a wrong shape names the key it was found under, never what was
-/// written there.
-///
-/// # Errors
-/// The facade's fixed text for a document that is not one JSON object; otherwise the first rule's
-/// own sentence.
+/// Parse and split a JSON plane section, validating outside serde so refusals name offending keys without quoting values.
 pub fn read_section<T>(
     text: &[u8],
     section: &'static str,
@@ -206,20 +176,13 @@ where
     split(raw, section, noun, validate).map_err(|refusal| refusal.unquoted(section, noun))
 }
 
-/// Why a section split refused, before it is worded for its reader.
 enum Refusal {
-    /// A sentence that quotes no value: a reserved name, the usage policy, the plane's own rule.
     Said(String),
-    /// The reserved `hooks:` is not a list of names.
     Hooks(String),
-    /// The reserved `upstream_credentials:` names no mode (`word`: the scalar written, if one was).
     Creds { word: Option<String>, error: String },
-    /// A registration whose value its type does not read: its name and why.
     Entry(String, EntryCause),
 }
 
-/// Why a registration was not read: serde's words for the quoted reading, and the key-naming part
-/// of them (never a written value) for the unquoted one.
 struct EntryCause {
     message: String,
     path: Option<String>,
@@ -235,10 +198,7 @@ impl EntryCause {
         }
     }
 
-    /// The part of the cause that names a key and quotes no value: the path to the refused
-    /// setting, and what the structured refusal names (an unknown or missing field, or only what
-    /// was expected of a wrong type or value). Never read from the message text, which quotes the
-    /// written value.
+    // Format key path and structured expected-type info without quoting written values.
     fn naming_keys(&self) -> String {
         let mut said = String::new();
         if let Some(path) = &self.path {
@@ -253,7 +213,7 @@ impl EntryCause {
 }
 
 impl Refusal {
-    /// The serde reading's words, the reason quoted as the reader wrote it (1.5.5's sentences).
+    // Serde refusal wording (includes error detail).
     fn quoted(self, section: &str) -> String {
         match self {
             Self::Said(said) => said,
@@ -262,8 +222,7 @@ impl Refusal {
                  names: {e}"
             ),
             Self::Creds { word, error } => {
-                // A scalar that names no mode keeps 1.5.5's sentence byte for byte; the
-                // enum's own list is not the operator-facing wording of this default.
+                // Keep operator-facing wording for unknown scalar modes rather than listing internal variants.
                 let why = word.map_or_else(
                     || error,
                     |word| format!("unknown variant `{word}`, expected `own` or `passthrough`"),
@@ -277,7 +236,6 @@ impl Refusal {
         }
     }
 
-    /// The facade reading's words: the key is named, no written value is quoted.
     fn unquoted(self, section: &str, noun: &str) -> String {
         match self {
             Self::Said(said) => said,
@@ -296,8 +254,6 @@ impl Refusal {
     }
 }
 
-/// The one split both readings share: the reserved words off the top, then each registration read
-/// and judged in order.
 fn split<T>(
     mut raw: indexmap::IndexMap<String, crate::yaml::UntypedValue>,
     section: &'static str,
@@ -369,17 +325,12 @@ where
 }
 
 crate::coded_text! {
-    /// The coded reserved-name refusal (`BUSBAR-3101`): names the offending word and the section
-    /// it is reserved in, and links the code's page, which lists every reserved name.
+    /// Coded reserved-name refusal (`BUSBAR-3101`).
     pub fn reserved_name(noun, name, section) => crate::diagnostic::CONFIG_RESERVED_NAME,
     RESERVED_NAME_TEXT = "a {noun} may not be named `{name}` (reserved in `{section}:`)"
 }
 
-/// THE SENTENCE an operator reads when they name a registration with a reserved word, written once
-/// for every reserved name: the section-level keys (`hooks`, `upstream_credentials`,
-/// `usage_observations`) and the core-owned settings (`breaker`, ...) alike. Owner decision
-/// 2026-11-12 (operator error codes): one coded sentence, `BUSBAR-3101`, linking the page that lists
-/// every reserved name; 1.5.5 spelled each reserved word's role inline.
+/// Format the coded `BUSBAR-3101` refusal for a registration colliding with a reserved name.
 #[must_use]
 pub fn reserved_name_refusal(section: &str, noun: &str, name: &str) -> String {
     reserved_name(noun, name, section).into()
@@ -440,9 +391,6 @@ mod tests {
         assert_eq!(parsed.entries.len(), 1);
     }
 
-    /// RULING E8 option 2: a section read through the JSON facade (a plugin's settings) judges its
-    /// rules after the parse, so each refusal reaches the operator in its own words, never as the
-    /// facade's fixed "JSON value does not match the expected type", and never quotes a value.
     #[test]
     fn a_section_read_through_the_json_facade_names_its_own_refusals() {
         const CANARY: &str = "canary-e8-split-section";
@@ -537,9 +485,6 @@ mod tests {
         assert_eq!(parsed.entries.len(), 1);
     }
 
-    /// A registration serde refuses is named down to the key (`unknown field `oauth``, the
-    /// wrong-typed setting's path), so the operator learns which key is wrong; the value written
-    /// there is never quoted.
     #[test]
     fn a_refused_registration_names_the_key_and_never_quotes_a_value() {
         const CANARY: &str = "canary-keynames-value";

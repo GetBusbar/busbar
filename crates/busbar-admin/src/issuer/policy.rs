@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Who may hold a `client_id` (rc1's `policy`, `confusables` and `issuer.clients`): open RFC 7591 registration that
-//! refuses a client naming itself as the deployment or asking for an unsafe redirect, and the operator-provisioned
-//! `private_key_jwt` clients the block declares.
+//! OAuth client registration policy (RFC 7591), confusable-name checks, and static `private_key_jwt` clients.
 
 use busbar_config::load::DocExt as _;
 use busbar_plugin_sdk::codec;
@@ -15,8 +13,7 @@ use oauth_as::jwt::{EcCurve, Jwk, JwsAlg};
 use oauth_as::registration::{RegistrationAttempt, RegistrationDecision, RegistrationPolicy};
 use oauth_as::scope::ScopeSet;
 
-/// rc1's open registration: any client may register, except one whose name reads as the deployment's, or one
-/// naming a redirect a browser could be sent off-site or in the clear by.
+/// Open RFC 7591 registration refusing deployment-impersonating names and unsafe redirects.
 pub(super) struct OpenRegistration;
 
 impl RegistrationPolicy for OpenRegistration {
@@ -30,8 +27,7 @@ impl RegistrationPolicy for OpenRegistration {
     }
 }
 
-/// Whether `name`'s skeleton (NFKD, confusables to their prototype, marks and invisibles dropped, lowercased)
-/// contains `busbar`.
+/// Returns whether `name`'s Unicode skeleton (NFKD, confusables mapped, marks/invisibles stripped, lowercased) contains `busbar`.
 pub(super) fn impersonates(name: &str) -> bool {
     use unicode_normalization::char::is_combining_mark;
     use unicode_normalization::UnicodeNormalization as _;
@@ -61,7 +57,7 @@ fn prototype(c: char) -> Option<&'static str> {
         .map(|(prototype, _)| *prototype)
 }
 
-/// A character that draws nothing (default-ignorable): skipped in a skeleton.
+/// Default-ignorable code points dropped when building a confusable skeleton.
 fn draws_nothing(c: char) -> bool {
     matches!(u32::from(c), 0x00AD | 0x034F | 0x061C | 0x115F..=0x1160 | 0x17B4..=0x17B5
         | 0x180B..=0x180F | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0x3164
@@ -69,8 +65,7 @@ fn draws_nothing(c: char) -> bool {
         | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
 }
 
-/// rc1's safe redirect: https anywhere, http only to a loopback IP (RFC 8252), never with userinfo; or a private-use
-/// scheme in reverse-domain form.
+/// Allows `https`, loopback `http` (RFC 8252) without userinfo, or reverse-domain private-use schemes.
 pub(super) fn safe_redirect(value: &str) -> bool {
     let Some((scheme, _)) = value.split_once(':') else {
         return false;
@@ -105,7 +100,6 @@ pub(super) fn safe_redirect(value: &str) -> bool {
         })
 }
 
-/// One `issuer.clients:` entry, judged.
 pub(super) struct Provisioned {
     client_id: String,
     redirect_uris: Vec<String>,
@@ -116,7 +110,7 @@ pub(super) struct Provisioned {
 
 const CLIENT_FIELDS: [&str; 4] = ["client_id", "redirect_uris", "device_authorization", "jwks"];
 
-/// `issuer.clients:` as written, each entry judged in rc1's words (`AsCfgError::StaticClient`).
+/// Parses and validates static `issuer.clients` entries.
 pub(super) fn clients(value: Option<&Value>) -> Result<Vec<Provisioned>, String> {
     let mut out: Vec<Provisioned> = Vec::new();
     let Some(entries) = value.filter(|v| !v.is_null()) else {
@@ -190,7 +184,6 @@ pub(super) fn clients(value: Option<&Value>) -> Result<Vec<Provisioned>, String>
     Ok(out)
 }
 
-/// An absolute `http(s)` URL with a host.
 fn absolute(uri: &str) -> bool {
     let scheme = uri.split_once("://").map(|(s, _)| s);
     matches!(scheme, Some("http" | "https"))
@@ -202,7 +195,7 @@ fn absolute(uri: &str) -> bool {
             == Some(false)
 }
 
-/// One PUBLIC key: EC P-256 for ES256 or RSA (2048 bits at least) for PS256, rc1's checks and words.
+/// Validates a public JWK: EC P-256 (ES256) or RSA >= 2048 bits (PS256).
 fn public_jwk(kty: &str, field: &dyn Fn(&str) -> Option<String>) -> Result<Jwk, &'static str> {
     let decoded = |name: &str| field(name).and_then(|v| codec::base64url_decode(v.as_bytes()));
     let kid = field("kid");
@@ -255,7 +248,7 @@ fn public_jwk(kty: &str, field: &dyn Fn(&str) -> Option<String>) -> Result<Jwk, 
     }
 }
 
-/// The provisioned clients as the library holds them: confidential `private_key_jwt`, granted at most `ceiling`.
+/// Converts validated `issuer.clients` entries into `private_key_jwt` clients capped by `ceiling`.
 pub(super) fn provisioned(clients: &[Provisioned], ceiling: &ScopeSet) -> Vec<Client> {
     clients
         .iter()
@@ -286,8 +279,7 @@ pub(super) fn provisioned(clients: &[Provisioned], ceiling: &ScopeSet) -> Vec<Cl
         .collect()
 }
 
-/// The confusables whose prototype can spell `busbar` (Unicode TR39 `confusables.txt`, rc1's table): each prototype
-/// and every source character that reads as it.
+/// Unicode TR39 `confusables.txt` mappings for characters that can spell `busbar`.
 const PROTOTYPES: [(&str, &str); 12] = [
     ("b", "\u{0184}\u{0392}\u{0412}\u{042C}\u{07D5}\u{13CF}\u{13F4}\u{1472}\u{15AF}\u{15F7}\u{212C}\u{2C82}\u{A4D0}\u{A557}\u{A7B4}\u{FF22}\u{FF42}\u{10282}\u{102A1}\u{10301}\u{1031C}\u{16EB6}\u{1CCD7}\u{1D207}\u{1D401}\u{1D41B}\u{1D435}\u{1D44F}\u{1D469}\u{1D483}\u{1D4B7}\u{1D4D1}\u{1D4EB}\u{1D505}\u{1D51F}\u{1D539}\u{1D553}\u{1D56D}\u{1D587}\u{1D5A1}\u{1D5BB}\u{1D5D5}\u{1D5EF}\u{1D609}\u{1D623}\u{1D63D}\u{1D657}\u{1D671}\u{1D68B}\u{1D6A9}\u{1D6E3}\u{1D71D}\u{1D757}\u{1D791}"),
     ("r", "\u{01A6}\u{024C}\u{0433}\u{13A1}\u{13D2}\u{1587}\u{1D26}\u{211B}\u{211C}\u{211D}\u{2C85}\u{A4E3}\u{AB47}\u{AB48}\u{AB81}\u{FF32}\u{FF52}\u{104B4}\u{16A19}\u{16F35}\u{1CCE7}\u{1D216}\u{1D411}\u{1D42B}\u{1D445}\u{1D45F}\u{1D479}\u{1D493}\u{1D4C7}\u{1D4E1}\u{1D4FB}\u{1D52F}\u{1D563}\u{1D57D}\u{1D597}\u{1D5B1}\u{1D5CB}\u{1D5E5}\u{1D5FF}\u{1D619}\u{1D633}\u{1D64D}\u{1D667}\u{1D681}\u{1D69B}"),

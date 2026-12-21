@@ -1,21 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The node's journal (rc1's `busbar-kernel-wal` codec and `persistence/journal.rs` custody), byte for byte, so a
-//! journal rc1 wrote reads here and one this writes reads on rc1.
+//! Per-node hash-chained journal (`busbar.journal4`) and binary frame codec.
 //!
-//! A frame is a fixed 160-byte header and its body: magic `BJRN`, layout version 1 (u16 LE), the class byte, a zero
-//! byte, then node, node_seq, lease epoch, policy epoch, wall and mono (u64 LE each), the body length (u32 LE), four
-//! zero bytes, the body's SHA-256, the predecessor's chain hash, and this frame's chain hash: SHA-256 over every
-//! header byte before it. A body is built field by field: text and bytes carry a u64 LE length, a number is 8 bytes
-//! LE, a ledger figure 16 bytes LE.
-//!
-//! The store keeps one node's journal in namespace `busbar.journal4` partitioned by the node (big-endian), at keys
-//! `busbar.journal4\0 ‖ node (BE) ‖ tag ‖ ordinal (BE)`: `R`<ordinal> the frames from 1, `H`@0 the head
-//! (`BBJHEAD1` ‖ count ‖ last node_seq ‖ last hash, LE), `O`@0 the owner (`BBJOWN01` ‖ writer epoch (LE) ‖ writer),
-//! `B`@0 the retention base. An append is ONE commit guarded by the head and owner it extends: the frames' rows
-//! (each absent before), the owner on the first, and the new head. A reader walks the frames from 1, verifying each
-//! frame's digests, its link and its sequence, to the head the store selected.
+//! Each frame is a 160-byte header (`BJRN` v1, class, node, seq, epochs, wall/mono, body len, body SHA-256,
+//! prev hash, chain hash) plus body. Keys in `partition(busbar.journal4, node BE)`: `R<seq>`, `H@0` (`BBJHEAD1`),
+//! `O@0` (`BBJOWN01`), `B@0` (`BBJBASE1`). Appends are single CAS commits guarded by head and owner.
 
 use std::sync::{Arc, Mutex};
 
@@ -25,19 +15,16 @@ use busbar_host::store::Durability;
 
 use crate::store::{partition, CoreStore, Outcome, StoreError};
 
-/// The fixed header's length, and where its fields sit.
 pub(crate) const HEADER: usize = 160;
 const MAGIC: &[u8; 4] = b"BJRN";
 const VERSION: u16 = 1;
 const AT_HASH: usize = 128;
-/// The journal owner namespace, and the head and owner rows' magic.
 const NAMESPACE: [u8; 16] = *b"busbar.journal4\0";
 const HEAD_MAGIC: &[u8; 8] = b"BBJHEAD1";
 const OWNER_MAGIC: &[u8; 8] = b"BBJOWN01";
-/// The most frames one append carries.
 const APPEND_MAX: usize = 256;
 
-/// What a frame is about: rc1's `RecordClass`, one pinned byte on the medium.
+/// On-disk journal frame record class (`#[repr(u8)]` wire discriminant).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Class {
@@ -57,7 +44,6 @@ pub enum Class {
     FleetOutage = 14,
 }
 
-/// Every class, by its byte less one.
 const CLASSES: [Class; 14] = [
     Class::Transaction,
     Class::Access,
@@ -81,7 +67,7 @@ impl Class {
     }
 }
 
-/// One frame of the chain (rc1's `JournalRecord`).
+/// One hash-chained journal frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Frame {
     pub class: Class,
@@ -119,7 +105,7 @@ fn header_bytes(c: Class, n: [u64; 6], len: u32, h: [&[u8; 32]; 3]) -> [u8; HEAD
 
 #[cfg(test)]
 impl Frame {
-    /// The frame of `class` carrying `body` as node `node`'s `node_seq`th, linked after `prev`, at `wall` seconds.
+    /// Builds and hashes a linked frame for `(node, node_seq)` after `prev`.
     pub fn link(
         class: Class,
         node: u64,
@@ -147,7 +133,6 @@ impl Frame {
 }
 
 impl Frame {
-    /// The header, its chain hash field as the frame holds it.
     fn header(&self) -> Option<[u8; HEADER]> {
         let s = self;
         let n = [
@@ -185,16 +170,14 @@ impl Frame {
     }
 
     impl_one! {
-        /// The chain hash this frame's header should carry: SHA-256 over every header byte before it.
         fn chain_digest(&self) -> [u8; 32] { let header = self.header().unwrap_or([0; HEADER]); busbar_crypto::sha256(header.get(..AT_HASH).unwrap_or_default()) }
-        /// The frame's bytes on the medium.
+        /// Encodes this frame to its on-disk bytes.
         pub fn encode(&self) -> Option<Vec<u8>> { let mut out = self.header()?.to_vec(); out.extend_from_slice(&self.body); Some(out) }
-        /// Whether the body hashes to the digest the frame carries and the header to its chain hash.
+        /// Verifies body SHA-256 and header chain digest.
         pub fn verified(&self) -> bool { self.body_hash == busbar_crypto::sha256(&self.body) && self.hash == self.chain_digest() }
     }
 
-    /// The frame `bytes` encode, when they are one (magic, version, class, length and reserved bytes checked; the
-    /// digests are [`Frame::verified`]'s).
+    /// Decodes a frame header and body (digest verification is separate via [`Frame::verified`]).
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let (header, body) = bytes.split_at_checked(HEADER)?;
         let reserved = header.get(7) == Some(&0) && header.get(60..64) == Some(&[0u8; 4][..]);
@@ -223,13 +206,10 @@ impl Frame {
     }
 }
 
-/// A body built field by field, in one of rc1's two framings: the journal's (`LE`: numbers in 8 little-endian bytes,
-/// text and bytes behind a u64 length; rc1's `BodyWriter`) or the audit bodies' (numbers big-endian, text and bytes
-/// behind a u32 big-endian length, an optional field behind a 0/1 number; rc1's audit `journal::Writer`).
+/// Length-framed binary body encoder (`LE = true` for journal bodies, `false` for BE audit bodies).
 #[derive(Debug, Default)]
 pub struct Framed<const LE: bool>(Vec<u8>);
 
-/// The journal's framing.
 pub type Body = Framed<true>;
 
 impl<const LE: bool> Framed<LE> {
@@ -264,12 +244,10 @@ impl<const LE: bool> Framed<LE> {
     }
 }
 
-/// The reading half of [`Framed`] (rc1's `BodyReader` and audit `Reader`): `None` on a body that is short or not what
-/// was asked.
+/// Length-framed binary body decoder corresponding to [`Framed`].
 #[derive(Debug, Clone)]
 pub struct Fields<'a, const LE: bool>(&'a [u8]);
 
-/// The journal's framing read back.
 pub type Reader<'a> = Fields<'a, true>;
 
 impl<'a, const LE: bool> Fields<'a, LE> {
@@ -278,10 +256,8 @@ impl<'a, const LE: bool> Fields<'a, LE> {
         fn take(&mut self, n: usize) -> Option<&'a [u8]> { let (head, rest) = self.0.split_at_checked(n)?; self.0 = rest; Some(head) }
         pub fn text(&mut self) -> Option<&'a str> { std::str::from_utf8(self.bytes()?).ok() }
         pub fn bytes32(&mut self) -> Option<[u8; 32]> { self.bytes()?.try_into().ok() }
-        /// The next text, without taking it.
         pub fn peek_text(&self) -> Option<&'a str> { self.clone().text() }
         pub fn done(&self) -> bool { self.0.is_empty() }
-        /// What is left to read.
         pub fn rest(&self) -> &'a [u8] { self.0 }
     }
 
@@ -320,7 +296,6 @@ impl<'a, const LE: bool> Fields<'a, LE> {
     }
 }
 
-/// The selected head: how many frames, the last one's node_seq and chain hash.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Head {
     count: u64,
@@ -352,8 +327,6 @@ impl Head {
     }
 }
 
-/// The newest audit line at or below a journal position (rc1's `AuditTail`): its chain seq, the node_seq of the
-/// frame that carries it, and its fingerprint. All zero before the first line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Tail {
     pub(crate) chain_seq: u64,
@@ -361,10 +334,7 @@ pub(crate) struct Tail {
     pub(crate) fp: [u8; 32],
 }
 
-/// The retention base `B`@0 of a journal on an Ephemeral store (rc1's `Base`): the head at the cut, the audit tail
-/// there, and the Bootstrap originals below it that readers above still name. `BBJBASE1` ‖ count ‖ sequence ‖ hash ‖
-/// the original-byte seal (zero: no seal yet) ‖ chain_seq ‖ node_seq ‖ fp ‖ kept (u32) ‖ each (u32 length ‖ frame),
-/// LE.
+// `B@0` retention base (`BBJBASE1` ‖ count ‖ seq ‖ hash ‖ seal ‖ chain_seq ‖ node_seq ‖ fp ‖ kept Bootstrap frames, LE).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Base {
     head: Head,
@@ -372,7 +342,6 @@ struct Base {
     kept: Vec<Vec<u8>>,
 }
 
-/// A base keeps at most this many originals, of at most this many bytes in all.
 const KEEP_MAX: usize = 4;
 #[cfg(test)]
 const KEEP_BYTES: usize = 8 * 1024;
@@ -404,8 +373,6 @@ impl Base {
         out
     }
 
-    /// A stored base of `node`'s journal: every kept original verifies as this node's, at or below the base, in
-    /// increasing node_seq order.
     #[cfg(test)]
     fn decode(node: u64, bytes: &[u8]) -> Option<Self> {
         let le4 =
@@ -450,8 +417,6 @@ impl Base {
     }
 }
 
-/// One row a journal commit carries beside the journal's own: its condition (`None`: none; `Some(None)`: absent;
-/// `Some(Some(bytes))`: exactly those bytes) and its write (`None`: delete).
 #[derive(Clone, Debug)]
 pub(crate) struct Row {
     pub(crate) namespace: [u8; 16],
@@ -460,8 +425,6 @@ pub(crate) struct Row {
     pub(crate) value: Option<Vec<u8>>,
 }
 
-/// What this process last selected: the head and its stored bytes, the owner row, the base and its stored bytes,
-/// how far below it the rows are deleted, and this process's Bootstrap originals (a future base keeps them).
 #[derive(Debug, Default)]
 struct Selected {
     head: Head,
@@ -476,22 +439,21 @@ impl Selected {
     impl_one! { fn below(&self) -> u64 { self.base.as_ref().map_or(0, |(base, _)| base.head.count) } }
 }
 
-/// One node's journal in the store.
+/// Per-node append-only journal backed by [`CoreStore`].
 #[derive(Debug)]
 pub struct Journal {
     store: Arc<CoreStore>,
     node: u64,
     namespace: [u8; 16],
     selected: Mutex<Selected>,
-    /// Held by the one task committing to the journal: whether the audit heads' tip must be read again first.
+    // Serializes commits; bool tracks whether audit heads tip must be reloaded before the next commit.
     driver: tokio::sync::Mutex<bool>,
 }
 
 impl_one! { fn store_error(error: StoreError) -> String { format!("the journal: the store answered {error:?}") } }
 
 impl Journal {
-    /// Node `node`'s journal in `store` (its head and owner read; a journal a retention cut has rebased is not read
-    /// here yet, and is refused).
+    /// Opens `node`'s journal in `store`, refusing rebased journals.
     pub async fn open(store: Arc<CoreStore>, node: u64) -> Result<Self, String> {
         if node == 0 {
             return Err("the journal: node 0 names no journal".to_owned());
@@ -556,7 +518,6 @@ impl Journal {
         pub(crate) fn has_pending_deletes(&self) -> bool { let selected = lock(&self.selected); selected.deleted < selected.below() }
     }
 
-    /// The journal's one driver, waited for in turn (a waiter dropped leaves nothing behind).
     pub(crate) async fn driver(&self) -> tokio::sync::MutexGuard<'_, bool> {
         self.driver.lock().await
     }
@@ -565,8 +526,7 @@ impl Journal {
         fn owner(&self) -> Vec<u8> { let (epoch, writer) = self.store.writer(); let mut out = Vec::with_capacity(32); out.extend_from_slice(OWNER_MAGIC); out.extend_from_slice(&epoch.to_le_bytes()); out.extend_from_slice(&writer); out }
     }
 
-    /// The frames at journal positions `from..from + count` that the store holds, each verified on its own (digests,
-    /// node, exact encoding): a range read's scan. A position past the head reads nothing.
+    /// Reads and verifies frames at `from..from + count` up to the selected head.
     pub async fn frames_at(&self, from: u64, count: u64) -> Result<Vec<Frame>, String> {
         let keys: Vec<Vec<u8>> = (from..from.saturating_add(count))
             .map(|at| self.key(b'R', at))
@@ -588,7 +548,7 @@ impl Journal {
         Ok(frames)
     }
 
-    /// Every frame, verified from the first to the selected head: digests, links and sequence.
+    /// Reads and verifies all frames from 1 through the selected head (digests, links, sequence).
     pub async fn frames(&self) -> Result<Vec<Frame>, String> {
         let head = lock(&self.selected).head;
         let mut frames: Vec<Frame> = Vec::new();
@@ -629,11 +589,7 @@ impl Journal {
         Ok(frames)
     }
 
-    /// Appends one frame per `(class, wall, body)`, in order, with the rows `extra` (the audit heads), as ONE commit
-    /// guarded by the head and owner this process selected; the new head is selected when it applies. A concurrent
-    /// writer's commit wins and this one is refused, nothing applied. A refused commit whose stored head is the head
-    /// after this run's first `k` frames (an earlier commit of them applied though its answer was lost) selects that
-    /// head: `Ok(k)` is how many of the run the journal holds (`extra` then did not apply).
+    // Appends frames and `extra` rows in one CAS commit; reconciles unseen prior commits and returns count committed.
     pub(crate) async fn append<B: AsRef<[u8]>>(
         &self,
         entries: &[(Class, u64, B)],
@@ -725,7 +681,6 @@ impl Journal {
         }
     }
 
-    /// A journal row of this node: `tag`@`ordinal`, its condition and its write.
     fn row(
         &self,
         tag: u8,
@@ -741,8 +696,6 @@ impl Journal {
         }
     }
 
-    /// One commit of `rows` guarded by the head row being exactly `stored` and the owner row exactly `owner` (each
-    /// absent for `None`): `Ok(false)` when another commit moved them.
     async fn commit(
         &self,
         rows: &[Row],
@@ -771,8 +724,6 @@ impl Journal {
         }
     }
 
-    /// Commits `rows` under this process's custody of the journal (its selected head and owner, exactly), apart
-    /// from any frame: the audit heads' backfill. `Ok(false)`: the journal moved, nothing applied.
     pub(crate) async fn guarded(&self, rows: &[Row]) -> Result<bool, String> {
         let (stored, owner) = {
             let selected = lock(&self.selected);
@@ -784,11 +735,7 @@ impl Journal {
         self.commit(rows, stored, owner).await
     }
 
-    /// THE CUT of an Ephemeral journal (rc1's `JournalCut`): moves the base to position `through` (whose audit tail
-    /// is `tail`), keeping this process's Bootstrap originals at or below it, then deletes the rows below the base,
-    /// [`APPEND_MAX`] a commit. Rows are deleted only once the base has moved past them; a cut interrupted between
-    /// the two finishes the deletes first next time. `Ok(false)`: nothing moved (not Ephemeral, or `through` is not
-    /// past the base and at or below the head).
+    // Advances Ephemeral retention base to `through` (preserving Bootstrap originals) before deleting rows below it.
     pub(crate) async fn cut(&self, through: u64, tail: Tail) -> Result<bool, String> {
         let (count, previous, deleted, originals) = {
             let selected = lock(&self.selected);
@@ -837,7 +784,6 @@ impl Journal {
         self.delete_below().await.map(|()| true)
     }
 
-    /// Deletes the rows still standing at or below the base.
     pub(crate) async fn delete_below(&self) -> Result<(), String> {
         loop {
             let (base, deleted) = {

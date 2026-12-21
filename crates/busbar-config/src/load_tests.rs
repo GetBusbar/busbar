@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! M17: which words of the llm plane's block are core's, as rc1 reads them (busbar-kernel config/prepass.rs
-//! `section_core_words`, off_path/plane_request_admission.rs `group_entries`).
+//! Tests for core-owned words lifted out of plane sections.
 
 fn legacy_plane() -> crate::Plane {
     crate::Plane {

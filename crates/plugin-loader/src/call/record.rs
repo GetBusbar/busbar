@@ -1,16 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The crossing recorder: one hook on the one crossing place (DESIGN-interface-revision G.1 item 7, F2).
+//! Process-wide ABI crossing recorder hook and secret-leak scanner.
 //!
-//! Every call of every kind is built by the sdk's packer (`call::kinds`) and invoked by `call` (the five functions of
-//! `call/mod.rs`), so this hook sees every byte the engine lets a plugin read (the head, every text,
-//! every blob, every pair of a lent list, every result a resumed chain is handed) and every answer that
-//! comes back. With no recorder installed a crossing pays one load and one untaken branch.
-//!
-//! `Crossings` is the recorder the security test `abi_crossings` installs: secrets are planted with the
-//! instances allowed to see them, and any planted secret found in a crossing toward another instance is a
-//! leak, kept with the place it was found.
+//! When no recorder is installed, crossings pay only one `OnceLock` load and an untaken branch.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -21,13 +14,11 @@ use busbar_plugin_sdk::types::{Bytes, KindCode, Pair, Status, Str};
 use super::ffi::Call;
 use super::layout::{self, Drift};
 
-/// The instance a crossing goes toward.
+/// Target instance metadata for a recorded ABI crossing.
 #[derive(Clone, Copy, Debug)]
 pub struct Who<'a> {
     pub kind: KindCode,
-    /// The verified stamp name of the image.
     pub plugin: &'a str,
-    /// The configured instance name.
     pub name: &'a str,
     pub instance: u64,
     pub slot: u32,
@@ -45,14 +36,14 @@ impl<'a> Who<'a> {
     }
 }
 
-/// Everything one call lets the plugin read.
+/// Inputs visible to the plugin on a single ABI crossing.
 pub struct Seen<'a> {
     pub session: u64,
     pub mono_ns: u64,
     pub head: &'a [u8],
     pub texts: &'a [Str<'a>],
     pub blobs: &'a [Bytes<'a>],
-    /// The pair list lent in one blob position, by content (the blob itself holds no content bytes).
+    /// Pair list lent via a blob slot (scanned by content because the blob carries only a pointer).
     pub list: &'a [Pair<'a>],
 }
 
@@ -69,23 +60,19 @@ impl<'a> Seen<'a> {
     }
 }
 
-/// The hook. Implementations run on the calling thread, inside the crossing, and must not call a plugin.
+/// Process-wide ABI crossing observer; runs synchronously on the calling thread and must not re-enter a plugin.
 pub trait Recorder: Send + Sync {
-    /// A call about to cross toward `who`, table entry `method`.
     fn toward(&self, who: &Who<'_>, method: u8, seen: &Seen<'_>);
-    /// The answer that came back: the terminal status and the answer block as the plugin wrote it.
     fn back(&self, who: &Who<'_>, method: u8, status: Status, answer: &[u8]);
-    /// The results a parked chain of `slot` is resumed with (the bytes of its Needs' answers).
     fn resumed(&self, slot: u32, results: &[u8]);
 }
 
 static HOOK: OnceLock<&'static dyn Recorder> = OnceLock::new();
 
-/// Install the process's recorder. Once; a second call changes nothing and answers false.
+/// Installs the process recorder once; subsequent calls return `false` without changing it.
 pub fn install(recorder: &'static dyn Recorder) -> bool {
     let first = HOOK.set(recorder).is_ok();
     if first {
-        // The host half taps every resume through the same recorder.
         busbar_plugin_sdk::host_side::driver::set_resume_tap(resume_tap);
     }
     first
@@ -126,9 +113,7 @@ fn toward_cold(
     hook.toward(&Who::of(inst), method, &Seen::of(session, call, list));
 }
 
-/// The `open` crossing: the bound configuration an image is opened with, shown before it crosses. It
-/// is made through the image's header, not a kind's table, so the method is the header entry
-/// (`ENTRY_OPEN`) and no row of the method table is held against it.
+/// Records the `open` header crossing before config bytes are handed to the plugin.
 #[inline(always)]
 pub(crate) fn toward_open(who: &Who<'_>, flags: u32, config: &[u8]) {
     busbar_contract::work_count::tally(busbar_contract::work_count::Work::Crossing);
@@ -158,8 +143,7 @@ fn open_cold(hook: &dyn Recorder, who: &Who<'_>, flags: u32, config: &[u8]) {
     );
 }
 
-/// A chain start, whose call record is built past the bolt: the same parts, by content. `blob` is the
-/// method's one byte argument, None for a method that takes no bytes.
+/// Records a chain start crossing using its raw head and optional blob argument.
 #[inline(always)]
 pub(crate) fn toward_start(
     inst: &Instance,
@@ -214,9 +198,7 @@ fn back_cold(hook: &dyn Recorder, inst: &Instance, method: u8, status: Status, a
     hook.back(&Who::of(inst), method, status, answer);
 }
 
-// ---- the recorder of `abi_crossings` ----
-
-/// Where in a crossing a planted secret was found.
+/// Location within a crossing where a planted secret was detected.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Place {
     Head,
@@ -224,14 +206,13 @@ pub enum Place {
     Blob(usize),
     PairName(usize),
     PairValue(usize),
-    /// In the results a chain was resumed with.
     Resume,
 }
 
-/// One planted secret found in a crossing toward an instance that does not own it.
+/// Recorded leak of a planted secret toward a non-owner instance.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Leak {
-    /// The label the secret was planted under (never the secret).
+    /// Label the secret was planted under (never the secret value).
     pub label: Box<str>,
     pub kind: KindCode,
     pub plugin: Box<str>,
@@ -242,34 +223,28 @@ pub struct Leak {
 
 struct Planted {
     label: Box<str>,
-    /// The secret in every form searched for: as given, and base64 (standard and URL-safe, unpadded
-    /// prefix) and lowercase hex of it, so a re-encoded copy is found too.
+    // Raw bytes plus lowercase hex and unpadded standard/URL-safe base64 stems.
     forms: Vec<Box<[u8]>>,
-    /// Instance names or image identities allowed to read it (the secret plugin that resolved it, the
-    /// auth plugin it was
-    /// minted by). Empty: no plugin may.
+    // Instance names or verified image identities allowed to see the secret; empty means none.
     owners: Vec<Box<str>>,
 }
 
-/// One slot seen: the slot, its kind, its plugin, then its instance name.
 type SeenSlot = (u32, KindCode, Box<str>, Box<str>);
 
-/// The scanning recorder.
+/// Crossing recorder that scans outbound bytes for planted secrets and method-table drift.
 #[derive(Default)]
 pub struct Crossings {
     planted: Mutex<Vec<Planted>>,
     leaks: Mutex<Vec<Leak>>,
-    /// Calls that were not the call their row of the method table states.
     drifts: Mutex<Vec<Drift>>,
-    /// The instance name of each slot seen, so a resume (which names only the slot) is attributed.
+    // Maps slot -> instance metadata so resume events (which only carry a slot) can be attributed.
     slots: Mutex<Vec<SeenSlot>>,
     crossings: AtomicU64,
-    /// Calls toward each kind, index `KindCode as usize - 1`.
     by_kind: [AtomicU64; 7],
     bytes: AtomicU64,
 }
 
-/// The shortest secret worth searching for: below this a match is chance, not a leak.
+/// Minimum byte length for a planted secret to avoid accidental substring matches.
 pub const SHORTEST: usize = 8;
 
 impl Crossings {
@@ -277,8 +252,7 @@ impl Crossings {
         Crossings::default()
     }
 
-    /// Plant `secret` under `label`; `owners` are the instance names that may read it. A secret shorter
-    /// than `SHORTEST` is refused (false): the test must plant long random values.
+    /// Plants `secret` under `label` for `owners`; returns `false` if shorter than `SHORTEST`.
     pub fn plant(&self, label: &str, secret: &[u8], owners: &[&str]) -> bool {
         if secret.len() < SHORTEST {
             return false;
@@ -302,7 +276,6 @@ impl Crossings {
         true
     }
 
-    /// Every leak found so far.
     pub fn leaks(&self) -> Vec<Leak> {
         self.leaks
             .lock()
@@ -310,7 +283,6 @@ impl Crossings {
             .clone()
     }
 
-    /// Every call so far that was not the call its row of the method table states.
     pub fn drifts(&self) -> Vec<Drift> {
         self.drifts
             .lock()
@@ -318,22 +290,18 @@ impl Crossings {
             .clone()
     }
 
-    /// Crossings scanned (calls toward a plugin plus resumes).
     pub fn crossings(&self) -> u64 {
         self.crossings.load(Ordering::Relaxed)
     }
 
-    /// Calls seen toward `kind`.
     pub fn toward_kind(&self, kind: KindCode) -> u64 {
         self.by_kind[kind as usize - 1].load(Ordering::Relaxed)
     }
 
-    /// Bytes scanned.
     pub fn bytes(&self) -> u64 {
         self.bytes.load(Ordering::Relaxed)
     }
 
-    /// How many secrets are planted.
     pub fn planted(&self) -> usize {
         self.planted
             .lock()
@@ -348,7 +316,6 @@ impl Crossings {
         }
         let planted = self.planted.lock().unwrap_or_else(PoisonError::into_inner);
         for secret in planted.iter() {
-            // An owner is named by its instance name or by its image's verified identity.
             if secret
                 .owners
                 .iter()
@@ -423,8 +390,7 @@ impl Recorder for Crossings {
     }
 
     fn back(&self, _who: &Who<'_>, _method: u8, _status: Status, _answer: &[u8]) {
-        // An answer comes from the plugin: it can hold only what the plugin was given or made. The
-        // custody question is what goes toward a plugin; answers are counted by the caller's own tests.
+        // Custody checks only inspect bytes sent toward a plugin, not plugin answers.
     }
 
     fn resumed(&self, slot: u32, results: &[u8]) {
@@ -473,8 +439,7 @@ fn hex(bytes: &[u8]) -> String {
 const B64_STANDARD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const B64_URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-/// The base64 of the whole 3-byte groups of `bytes`: the stem every encoding of a value that starts
-/// with `bytes` begins with, whatever follows it and however it is padded.
+// Encodes only complete 3-byte groups so the prefix matches regardless of trailing bytes or padding.
 fn base64_stem(bytes: &[u8], alphabet: &[u8; 64]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len() / 3 * 4);
     for group in bytes.as_chunks::<3>().0 {

@@ -1,188 +1,91 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE STATEMENT'S CANONICAL RENDERING: the one byte form of what a plugin states about itself,
-//! signed into its manifest by the packer and rebuilt and compared, byte for byte, when the plugin
-//! is admitted. Every reader that must not open the plugin reads the signed manifest's rendering.
-//!
-//! THE FORMAT. Deterministic, little-endian, no padding, and never a pointer:
-//!
-//! ```text
-//! magic            8 bytes  "BBSTMT04" ("BBSTMT03" omitted common units; "BBSTMT02" omitted need
-//!                           retention policy; "BBSTMT01" stated the tail's size alone)
-//! mechanism        u32      MECHANISM_VERSION the rendering was made under
-//! kind             u32
-//! kind_abi         u32
-//! max_inflight     u32
-//! name             str
-//! version          str
-//! families         list of { name str, help str, unit str, label_keys list of str, kind u8 }
-//! diag_ids         list of str
-//! kind_tail        u32      the tail's stated size; 0 = no tail
-//! kind_tail_facts  bytes    u32 length, then the kind tail's facts
-//! extensions       blob
-//! secret_refs      list of str
-//! settings_schema  blob
-//! marks            u64
-//! mark_words       list of { class u32, word str }
-//! rewrites         list of { class u32, from str, to str }
-//! sections         list of { name str, flags u32 }
-//! needs            list of { direction u32, egress_class u32, transport str, auth str,
-//!                            target_from str, trust_from str, details blob,
-//!                            keep_response_headers list of str, timeout_ms u64, keep_mode u32,
-//!                            deny_response_headers list of str }
-//! target_from      str
-//! trust_from       str
-//! answers          list of str
-//! claims           list of str
-//! measurement_classes list of { class str, family str }, at most 64
-//!
-//! str   = u32 length, then the bytes
-//! list  = u32 count, then each item
-//! blob  = u32 fmt, u32 flags, u32 length, then the bytes
-//! ```
+//! Deterministic little-endian canonical binary format for signed plugin statements (`BBSTMT04`).
 
-const MECHANISM_VERSION: u32 = crate::versions::MECHANISM.raw();
+const MECHANISM_VERSION: u32 = super::versions::MECHANISM.raw();
 
-/// The rendering's first eight bytes.
 pub const RENDERING_MAGIC: &[u8; 8] = b"BBSTMT04";
-
-/// The rendering before common unit declarations were signed.
 pub const RENDERING_MAGIC_WITHOUT_MEASUREMENTS: &[u8; 8] = b"BBSTMT03";
-
-/// The rendering before a need's response-header retention policy was recorded.
 pub const RENDERING_MAGIC_WITHOUT_NEED_RETENTION: &[u8; 8] = b"BBSTMT02";
-
-/// The rendering that recorded only the size of each kind tail.
 pub const RENDERING_MAGIC_TAIL_SIZE_ONLY: &[u8; 8] = b"BBSTMT01";
 
-/// A blob, read back: its format, its flags and its bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadBlob {
-    /// `BLOB_*`.
     pub fmt: u32,
-    /// `BLOB_SECRET`.
     pub flags: u32,
-    /// The bytes.
     pub bytes: Vec<u8>,
 }
 
-/// One metric family, read back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadFamily {
-    /// Its name.
     pub name: String,
-    /// Its help.
     pub help: String,
-    /// Its unit.
     pub unit: String,
-    /// Its label keys.
     pub label_keys: Vec<String>,
-    /// `FAMILY_*`.
     pub kind: u8,
 }
 
-/// One need, read back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadNeed {
-    /// `DIRECTION_*`.
     pub direction: u32,
-    /// Its egress class.
     pub egress_class: u32,
-    /// The transport claim.
     pub transport: String,
-    /// The auth style; empty = none.
     pub auth: String,
-    /// Where the target comes from; empty = the plugin names it.
     pub target_from: String,
-    /// Where the trust anchors come from; empty = the host's default.
     pub trust_from: String,
-    /// Its details.
     pub details: ReadBlob,
-    /// The response-header names kept under `KEEP_NAMED`, in declaration order.
     pub keep_response_headers: Vec<String>,
-    /// Its establish and reply-wait bound, milliseconds; `0` = the host's default.
     pub timeout_ms: u64,
-    /// The response-header retention policy, `KEEP_*`.
     pub keep_mode: u32,
-    /// The response-header names denied under `KEEP_ALL_EXCEPT_DENIED`, in declaration order.
     pub deny_response_headers: Vec<String>,
 }
 
-/// One immutable common unit declaration, read from the signed rendering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadMeasurementClass {
-    /// Raw class name.
     pub class: String,
-    /// Unit family, never a price or attribution selector.
     pub family: String,
 }
 
-/// A Statement read back from its rendering: every fact the rendering carries, owned.
+/// Owned representation of a decoded canonical Statement rendering.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Read {
-    /// The mechanism version it was rendered under.
     pub mechanism_version: u32,
-    /// Its kind, as its number.
     pub kind: u32,
-    /// Its kind's ABI version.
     pub kind_abi: u32,
-    /// The most calls one instance holds in flight.
     pub max_inflight: u32,
-    /// Its name.
     pub name: String,
-    /// Its version.
     pub version: String,
-    /// Its metric families.
     pub families: Vec<ReadFamily>,
-    /// Its diagnostic ids.
     pub diag_ids: Vec<String>,
-    /// Its kind tail's stated size; `0` = none.
     pub kind_tail_size: u32,
-    /// Its kind tail's facts, as rendered (`read_auth_tail` reads an auth
-    /// row's).
     pub kind_tail: Vec<u8>,
-    /// Its extensions.
     pub extensions: ReadBlob,
-    /// Its secret-reference settings keys.
     pub secret_refs: Vec<String>,
-    /// Its settings schema.
     pub settings_schema: ReadBlob,
-    /// Its flag marks.
     pub marks: u64,
-    /// Its word marks, `(class, word)`.
     pub mark_words: Vec<(u32, String)>,
-    /// Its rewrites, `(class, from, to)`.
     pub rewrites: Vec<(u32, String, String)>,
-    /// Its sections, `(name, flags)`.
     pub sections: Vec<(String, u32)>,
-    /// Its needs.
     pub needs: Vec<ReadNeed>,
-    /// Its settings target path.
     pub target_from: String,
-    /// Its settings trust path.
     pub trust_from: String,
-    /// Its declared answers.
     pub answers: Vec<String>,
-    /// The URL schemes it claims.
     pub claims: Vec<String>,
-    /// Signed common raw unit declarations, bounded at 64.
     pub measurement_classes: Vec<ReadMeasurementClass>,
 }
 
 impl Read {
     /// Public settings paths declared in the reference-fields extension.
     pub fn reference_fields(&self) -> Result<Vec<String>, String> {
-        crate::extensions::reference_fields(&self.extensions.bytes)
+        super::extensions::reference_fields(&self.extensions.bytes)
     }
 }
 
-/// Why a rendering could not be read back: the byte offset and what was expected there.
+/// Decode failure reporting byte offset and expected field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unreadable {
-    /// Where.
     pub at: usize,
-    /// What was expected.
     pub what: &'static str,
 }
 
@@ -235,7 +138,7 @@ impl In<'_> {
         let at = self.at;
         let len = self.u32(what)? as usize;
         let bytes = self.take(len, what)?;
-        if !crate::measurement::valid_name(bytes) {
+        if !super::measurement::valid_name(bytes) {
             return Err(Unreadable { at, what });
         }
         std::str::from_utf8(bytes)
@@ -259,10 +162,9 @@ impl In<'_> {
     }
 }
 
-/// The field that prevents a [`Read`] from being written.
+/// Field name that prevented serializing a [`Read`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unwritable {
-    /// The field.
     pub what: &'static str,
 }
 
@@ -377,13 +279,13 @@ pub fn write(r: &Read) -> Result<Vec<u8>, Unwritable> {
     let refused = Unwritable {
         what: "measurement_classes",
     };
-    if classes.len() > crate::measurement::MAX_MEASUREMENT_CLASSES {
+    if classes.len() > super::measurement::MAX_MEASUREMENT_CLASSES {
         return Err(refused);
     }
     o.count(classes.len(), "measurement_classes")?;
     for (at, c) in classes.iter().enumerate() {
-        if !crate::measurement::valid_name(c.class.as_bytes())
-            || !crate::measurement::valid_name(c.family.as_bytes())
+        if !super::measurement::valid_name(c.class.as_bytes())
+            || !super::measurement::valid_name(c.family.as_bytes())
             || classes[..at].iter().any(|prior| prior.class == c.class)
         {
             return Err(refused);
@@ -394,7 +296,7 @@ pub fn write(r: &Read) -> Result<Vec<u8>, Unwritable> {
     Ok(o.0)
 }
 
-/// THE RENDERING READ BACK: the inverse of the contract's rendering writer, for a reader that must not open the plugin.
+/// Decodes a canonical `BBSTMT04` statement rendering without loading the plugin.
 pub fn read(bytes: &[u8]) -> Result<Read, Unreadable> {
     let mut i = In { b: bytes, at: 0 };
     let magic = i.take(RENDERING_MAGIC.len(), "the magic")?;
@@ -495,7 +397,7 @@ pub fn read(bytes: &[u8]) -> Result<Read, Unreadable> {
     let claims = i.strs("claims")?;
     let count_at = i.at;
     let n = i.count("measurement_classes")?;
-    if n > crate::measurement::MAX_MEASUREMENT_CLASSES {
+    if n > super::measurement::MAX_MEASUREMENT_CLASSES {
         return Err(Unreadable {
             at: count_at,
             what: "at most 64 measurement classes",
@@ -556,7 +458,6 @@ mod tests {
 
     #[test]
     fn measurement_names_are_validated_on_the_input_slice_before_ownership() {
-        // SDK rc.2: a measurement name is a ledger thing, at most 64 bytes (`ledger::THING_MAX`).
         for (len, valid) in [(0, false), (64, true), (65, false), (256, false)] {
             let mut input = (len as u32).to_le_bytes().to_vec();
             input.resize(4 + len, b'a');

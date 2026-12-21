@@ -5,7 +5,7 @@
 //! ONE validator, the sdk's `ledger::valid_thing` (`[a-z0-9_.:]{1,64}`, `.` the qualifier separator), used by
 //! both sides. A name the ledger cannot state is refused in signed metadata too.
 
-use busbar_artifact_metadata::measurement::valid_name;
+use busbar_artifact_verifier::metadata::measurement::valid_name;
 use busbar_plugin_sdk::records::ledger::valid_thing;
 
 #[test]

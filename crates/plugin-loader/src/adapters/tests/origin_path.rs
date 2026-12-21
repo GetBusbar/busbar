@@ -1,14 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! UP_ORIGIN_PATH (plane revision 2, the first routine ADDED item after the interface move; 2A-sec DESIGN-RULING
-//! XD-MCP-4, 24 Nov 23:04): an empty record standing right after an exchange's H_PATH says that path is
-//! origin-relative. Core resolves it against the member's own origin, never under the member's url (a `2024-11-05`
-//! HTTP+SSE member's `endpoint` event names `/messages?sessionId=X` on the endpoint's origin, which joined under a
-//! member url `/mcp` is `/mcp/messages`, a 405). The path must be path-absolute: no scheme, no authority, no `//`,
-//! no `..` or `.` segment (spelled or percent-encoded), no backslash, no fragment, printable ASCII only. Any other
-//! path with the flag, the flag anywhere but right after its H_PATH, twice, or with a body is a plane fault. The
-//! record is named by number here, so the rule is stated before the word exists.
+//! Tests for plane `UP_ORIGIN_PATH` path-absolute validation and record placement rules.
 
 use crate::adapters::plane::{decode_answer, Call};
 use busbar_plugin_sdk::fail::FaultReason;
@@ -17,13 +10,9 @@ use busbar_plugin_sdk::records::{tag as g, RecErr, Records, Reply, Writer};
 use busbar_ports::codec::fallback_usage::Declaration;
 use busbar_ports::plane::PlaneOut;
 
-/// The origin-relative target flag (plane revision 2), by number.
 const UP_ORIGIN_PATH: u16 = 0x0205;
-
-/// The fault of a flag the loader refuses where it stands (its path not of the one form included).
 const MISPLACED: FaultReason = FaultReason::BadRecords(RecErr::Unknown(UP_ORIGIN_PATH));
 
-/// The upstream items a `call` answer hands on, as labels in answer order, or the fault that refused it.
 fn answer(call: Call, write: impl FnOnce(&mut Reply)) -> Result<Vec<String>, FaultReason> {
     let mut reply = Reply::new();
     write(&mut reply);
@@ -48,7 +37,6 @@ fn answer(call: Call, write: impl FnOnce(&mut Reply)) -> Result<Vec<String>, Fau
     Ok(items)
 }
 
-/// Opens exchange 1 (a further exchange) on the default carrier.
 fn opens_new(reply: &mut Reply) {
     reply
         .put_pod(
@@ -63,7 +51,6 @@ fn opens_new(reply: &mut Reply) {
         .unwrap();
 }
 
-/// A further exchange's POST to `path`, the flag right after its H_PATH, then its body.
 fn flagged_post(reply: &mut Reply, path: &str) {
     opens_new(reply);
     reply.put_text(g::H_METHOD, "POST").unwrap();
@@ -95,7 +82,6 @@ fn an_origin_relative_path_with_the_flag_right_after_it_is_handed_on() {
             "{path:?}: an origin-relative path with its flag decodes, the flag in its place"
         );
     }
-    // Exchange 0 (the `upstream` answer) may state it too.
     let zero = answer(Call::Upstream, |r| {
         r.put_text(g::H_METHOD, "POST").unwrap();
         r.put_text(g::H_PATH, "/messages?sessionId=s1").unwrap();

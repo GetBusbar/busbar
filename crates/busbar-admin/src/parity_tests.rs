@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The admin answers against `dist/default/openapi.json` (OpenAPI 1.6.0): `WhoamiView.verbs`/`rate`, the
-//! `Page_PluginView` list and its `?type=`, `RestartView` (`202`, `If-Match`), `ConfigSettingsView`, `HookView` on
-//! hook writes, hook-read ETags, `HookStatusView`, `OverlayResetView.reset`, `allow_caller_credential` on a key,
-//! `GET /operations/{key}`, `GET /config/tree`, `POST /commit-upgrade`, `POST /chain-break`, the hook attachment
-//! routes and `POST /plugins/{kind}/{name}/reopen`.
+//! OpenAPI response parity tests for admin endpoints.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64};
@@ -13,7 +9,7 @@ use std::sync::{Arc, RwLock};
 
 use busbar_engine::{Chain, Link, Node};
 use busbar_host::carriers::Request;
-use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_plugin_sdk::json::{self, Value};
 use busbar_plugin_sdk::records::{tag as g, Reply, Writer as _};
 use busbar_plugin_sdk::yaml;
 
@@ -113,7 +109,6 @@ fn who(principal: &str, scope: &str, verbs: Option<&[&str]>) -> Who {
     }
 }
 
-/// A request for `method` on `target` (below the admin mount), with `pairs` as headers.
 fn request(method: &str, target: &str, pairs: &[(&str, &str)], body: &[u8]) -> Request {
     let mut head = Reply::new();
     head.put_text(g::H_METHOD, method).expect("fits");
@@ -130,7 +125,6 @@ fn request(method: &str, target: &str, pairs: &[(&str, &str)], body: &[u8]) -> R
     }
 }
 
-/// `method` on `target` as `who`: the config-write door first, then the route table, as the listener serves it.
 fn call(
     admin: &Admin,
     who: &Who,
@@ -645,7 +639,6 @@ fn a_missing_precondition_is_told_precondition_required() {
     );
 }
 
-/// The members of the JSON object `view`, sorted.
 fn members(view: &Value, body: &str) -> Vec<String> {
     let object = view
         .as_object()
@@ -655,10 +648,6 @@ fn members(view: &Value, body: &str) -> Vec<String> {
     names
 }
 
-/// CRYPTO-SEAM §2.4, ADMIN-API-1.6 §10.1 (E-17; busbar-engine-fips `ci/release.sh` reads `state.crypto` here): the
-/// `core/process` instance states the linked crypto backend as `state.crypto`, exactly `{backend, module, api,
-/// validated_mode, validation}`, with a state schema naming the same five; `/info.crypto` carries the same values
-/// from the one computation (`validated_mode` only from `VALIDATION.is_some()`).
 #[test]
 fn core_process_states_the_linked_crypto_backend_and_info_states_the_same() {
     let admin = admin("");
@@ -711,9 +700,6 @@ fn core_process_states_the_linked_crypto_backend_and_info_states_the_same() {
     }
 }
 
-/// busbar-engine-fips smoke (`/plugins?type=store` marks the compiled-in `busbar-store-memory`): `GET /plugins` lists
-/// every admitted image, a compiled-in one as `loader: compiled-in` with no file, while `/info`'s
-/// `build.plugins_loaded` names only the dropped-in ones.
 #[test]
 fn plugins_lists_a_compiled_in_store_that_info_does_not_count_as_loaded() {
     let mut admin = admin("");
@@ -758,9 +744,6 @@ fn plugins_lists_a_compiled_in_store_that_info_does_not_count_as_loaded() {
     assert_eq!(names, ["hook-a", "store-b"], "{}", info.body);
 }
 
-/// BUSBAR-6022 (`plugins.trust.fips_strict: false` on a FIPS backend; rc1 `fips_plugins_contract`): every listed
-/// plugin carries the `fips` object `{status, compliant, notice}` its tier states, and each loaded plugin the backend
-/// does not verify is named by one `non_fips_plugin_loaded` warning on `/info`; a verified one by none.
 #[test]
 fn a_fips_backends_tiers_surface_on_the_plugin_rows_and_as_info_warnings() {
     let notice =

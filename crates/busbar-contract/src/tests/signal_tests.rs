@@ -4,7 +4,6 @@
 //! Tests for `crates/busbar-contract/src/signal.rs`.
 
 use super::*;
-use crate::json::JsonContainerTrait as _;
 
 /// Signal names accepted by configuration agree with their serialized spelling.
 #[test]
@@ -26,7 +25,6 @@ fn signal_names_match_serde() {
     assert_eq!(bits, (0..Signal::ALL.len() as u32).collect::<Vec<_>>());
 }
 
-/// An empty bag flattens to zero keys — the "declared nothing" wire delta is truly zero.
 #[test]
 fn empty_bag_serializes_as_empty_map() {
     let bag = SignalBag::new();
@@ -50,7 +48,6 @@ fn populated_bag_serializes_flat_scalars() {
     assert_eq!(bag.len(), 2);
 }
 
-/// A populated bag is NOT empty — the other half of `is_empty`'s contract (only the empty case was
 #[test]
 fn populated_bag_is_not_empty() {
     let mut bag = SignalBag::new();

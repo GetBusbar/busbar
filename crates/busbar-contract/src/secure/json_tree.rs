@@ -10,13 +10,13 @@
 //! text wiped at once. Secret memory stays in `SecureVec` (SECURE-TYPES): this is no fourth secret type.
 //!
 //! - Read ([`SecureJson::parse`]): the facade's borrowed native reader
-//!   ([`json::from_slice_borrowed_native`]) validates the whole document without building a sonic DOM and
+//!   ([`json::from_slice_borrowed_native`]) validates the whole document without building a JSON DOM and
 //!   hands every string, key and number lexeme borrowed from the input or from a `SecureVec` decode arena
 //!   (escapes), which the tree copies into its own arena (pre-sized to the input: decoded text is never
-//!   longer, so the arena does not grow while it reads). No sonic `Shared`, no padded copy, no deserializer
+//!   longer, so the arena does not grow while it reads). No shared DOM buffer, no padded copy, no deserializer
 //!   scratch; a refusal carries a static reason and an offset, never input. Stack cells of the parser and of
 //!   UTF-8 encoding are not covered (no allocation watch can see them); that is a stated gap.
-//! - Objects: members in key order (byte order, as the facade's `sort_keys` trees), one per key. An operator's
+//! - Objects: members in key order (byte order, as the facade's `BTreeMap` trees), one per key. An operator's
 //!   bag keeps the last of a repeated key ([`Duplicates::LastWins`], as `json::parse_value`); a plugin's
 //!   settled answer with a repeated key is refused ([`Duplicates::Refuse`]): fail closed, nothing hidden
 //!   behind a later member.
@@ -24,7 +24,7 @@
 //!   [`SecretText::expose`] is the one door to a `&str`, so a copy is a visible `expose().to_owned()`.
 //! - Write ([`SecureJson::write_into`]): compact JSON into a `SecureVec`, members in key order, numbers as their
 //!   lexemes (or through a caller's number spelling, [`SecureJson::write_with_numbers`]), strings through
-//!   [`super::push_json_string`]. There is no `Serialize`, no `Deserialize` and no conversion to a sonic tree.
+//!   [`super::push_json_string`]. There is no `Serialize`, no `Deserialize` and no conversion to a `json::Value` tree.
 //!
 //! This is the facade's one custody tree (DEP-3 seam, sdk `json` docs): never a general JSON tree, not a second
 //! codec; it reads through the facade's reader and writes only into custody.
@@ -37,7 +37,7 @@ use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use subtle::ConstantTimeEq as _;
 
 use super::{push_json_string, wipe, Overflow, SecureVec};
-use crate::json::{self, JsonContainerTrait as _, JsonType, JsonValueTrait as _};
+use crate::json::{self, JsonType, JsonValueTrait as _};
 
 /// What a repeated object key means when a document is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -931,15 +931,13 @@ impl<'t> View<'t> {
             (Node::Object(members), JsonType::Object) => other.as_object().is_some_and(|theirs| {
                 members.len() == theirs.len()
                     && members.iter().all(|(key, mine)| {
-                        theirs
-                            .get(&text_at(self.arena, *key))
-                            .is_some_and(|theirs| {
-                                View {
-                                    arena: self.arena,
-                                    node: mine,
-                                }
-                                .same_value(theirs)
-                            })
+                        theirs.get(text_at(self.arena, *key)).is_some_and(|theirs| {
+                            View {
+                                arena: self.arena,
+                                node: mine,
+                            }
+                            .same_value(theirs)
+                        })
                     })
             }),
             _ => false,

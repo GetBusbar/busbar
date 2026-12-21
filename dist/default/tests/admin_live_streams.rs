@@ -29,7 +29,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, Value};
 use e2e_support::{bearer, send, Deployment, Key, Node, Reply, ADMIN_TOKEN, WAIT};
 
 const AUDIT: &str = "/api/v1/admin/audit";

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! DESIGN-REFINE R6: one route writer in the SDK. It writes the three route items in the one legal shape,
-//! judged by the contract's own load rules first, so a plane cannot write a route the loader refuses.
+//! `vocab::route1` writer tests: validates route items against load rules before encoding.
 
 use busbar_plugin_sdk::plane::{self as p, tag as t};
 use busbar_plugin_sdk::records::{Records, Reply};

@@ -340,22 +340,22 @@
 # shipped 160632 -> 160584 / 160610 (RC3 60273 / 60500).
 # crate	lines
 
-busbar	18
-busbar-admin	9599
-busbar-artifact-metadata	788
-busbar-artifact-verifier	3974
-busbar-config	5549
-busbar-contract	20428
-busbar-core	1882
-busbar-crypto	3452
+# Core crate consolidation PR 1 + Loop 8 single-JSON serde_json swap (retiring external sonic-rs fork, faststr,
+# sonic-number, and sonic-simd via in-house #![forbid(unsafe_code)] RFC 8259 borrowed deserializer, Binary64Deserializer,
+# and SafeSerializer in busbar-plugin-sdk) + Loop 8 hot-path/RSS/hardening fixes; total 159834 -> 161966 (RC3 59901 / 60500).
+busbar	1882
+busbar-admin	9045
+busbar-artifact-verifier	4757
+busbar-config	5556
+busbar-contract	20424
+busbar-crypto	3453
 busbar-crypto-backend	1797
-busbar-engine	33371
-busbar-errors	48
-busbar-ffi	5153
-busbar-host	9824
+busbar-engine	33433
+busbar-ffi	5113
+busbar-host	9870
 busbar-kernel-breaker	1736
-busbar-plugin-sdk	39188
-busbar-ports	2733
+busbar-plugin-sdk	41124
+busbar-ports	2732
 busbar-seal	41
 plugin-loader	21003
-total	160584
+total	161966

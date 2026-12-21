@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plane-owned root blocks (RC3-DESIGN §1.1 `rules.rs`, its plane half): what each linked plane opens with,
-//! and what core judges in those blocks against what the planes declare in their describe (their root term,
-//! provider `protocol` words and member paths) and the hook images' strategy words. Core keeps no list of protocol
-//! words or sections of its own. [`crate::rules`] judges the document itself before any plane is known.
+//! Plane-owned root sections: member/set extraction, plugin settings bags, trust approvals, and plane validation.
 
 use crate::load::{coded, json_sorted, DocExt as _, Provider, Settled, CORE_WORDS};
 use std::fmt::Write as _;
@@ -103,9 +100,7 @@ impl std::fmt::Debug for Entry {
     }
 }
 
-/// One `trust.<term>.<registration>` approval as the trust book reads it (rc1's `approval_entry`): the authenticity
-/// root's key (`root.key`, an Ed25519 SubjectPublicKeyInfo in standard base64), the catalogue fingerprint the
-/// operator approved, and each item's approved `sha256:` digest (lower-case; an item written blank approves none).
+/// `trust.<term>.<registration>` approval entry (Ed25519 SPKI root key, catalogue fingerprint, item SHA-256 digests).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Approval {
     pub root: Option<String>,
@@ -179,32 +174,20 @@ pub(crate) fn hook_names_of(value: Option<&Value>) -> Vec<String> {
     }
     out
 }
-/// The ordering a member set may name with no hook (smooth weighted round robin, the default).
 const WEIGHTED: &str = "weighted";
-/// rc1's CONFIG_MEMBER_SET_HOOKS_INVALID, CONFIG_HOOK_INVALID, CONFIG_PROVIDER_PROTOCOL_UNKNOWN and
-/// CONFIG_PROVIDER_REFERENCE_UNKNOWN.
 const SET_HOOKS_INVALID: u16 = 3111;
-/// rc1's CONFIG_MEMBER_SET_MEMBERS_INVALID.
 const MEMBER_SET_MEMBERS_INVALID: u16 = 3105;
 const HOOK_INVALID: u16 = 3112;
 const PROTOCOL_UNKNOWN: u16 = 3126;
-/// rc1's CONFIG_MEMBER_SET_FIELD_UNKNOWN.
 const MEMBER_SET_FIELD_UNKNOWN: u16 = 3127;
 const REFERENCE_UNKNOWN: u16 = 3128;
-/// rc1's CONFIG_SECTION_INVALID.
 const SECTION_INVALID: u16 = 3129;
-/// rc1's CONFIG_RATE_CARD_INVALID.
 const RATE_CARD_INVALID: u16 = 3118;
-/// Core's credential word, at a registration and at a block's top.
 const CREDENTIALS: &str = "upstream_credentials";
-/// rc1's refusal of `passthrough` on a plane the provider catalog does not serve, less its closing remedy.
 const PASSTHROUGH: &str =
     "would send the caller's credential to this plane's upstream; this plane does not take a \
      caller's own upstream key. Use `own` (Busbar's credential)";
 
-/// rc1's `unnamed_lanes_detail`: the members a present rate card of `plane` leaves unnamed (`missing`, sorted), and
-/// the stub that prices each at zero for every class the plane declares but the fees core counts. The plane
-/// carrying 1.5.5's rate sheet keeps 1.5.5's sentence, its stub aligned.
 fn unnamed_lanes(plane: &crate::Priced, missing: &[String]) -> String {
     let zero: Vec<String> = plane
         .things
@@ -246,8 +229,6 @@ fn unnamed_lanes(plane: &crate::Priced, missing: &[String]) -> String {
     )
 }
 
-/// rc1's judgement of a block's `upstream_credentials` default on a plane the provider catalog does not serve: any
-/// mode but `own` would be honoured by nothing, so it is refused, never dropped.
 fn section_default(doc: &Value, term: &str) -> Option<String> {
     let mode = doc.get(term)?.get(CREDENTIALS).filter(|m| !m.is_null())?;
     let line = match mode.as_str() {
@@ -279,9 +260,9 @@ const ED25519_SPKI_HEAD: [u8; 12] = [
     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
 ];
 
-/// rc1's `approval_entry` judgement of one `trust.<term>.<name>` value at `at`: a mapping of `root` (`{mechanism,
-/// key}`, the key an Ed25519 SubjectPublicKeyInfo in standard base64), `fingerprint` and `items` (each a `sha256:`
-/// digest), every one optional and text where text is due; the first refusal in rc1's words.
+// Validates a `trust.<term>.<name>` approval mapping: optional `root`
+// (`{mechanism, key}` with base64 Ed25519 SPKI), optional `fingerprint`,
+// and optional `items` (`sha256:` digests).
 fn approval_shape(at: &str, value: &Value) -> Result<(), String> {
     let map = value
         .as_mapping()
@@ -349,10 +330,6 @@ fn approval_shape(at: &str, value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// rc1's `trust:` rules (its approvals reader and `min3_trust`): each `trust.<term>` is an admitted plane's block,
-/// each approval there names one of that block's registrations, and an approval holding `items` needs an
-/// authenticity root (its own `root`, or a key pin, operator CA or program pin on the registration). The first
-/// refusal per block, in name order; names the key, never a digest.
 fn trust(doc: &Value, planes: &[Plane], out: &mut Vec<String>) {
     let blocks = doc.map_of("trust");
     for (term, approvals) in blocks.into_iter().flatten() {
@@ -379,7 +356,6 @@ fn trust(doc: &Value, planes: &[Plane], out: &mut Vec<String>) {
             .filter_map(|(k, v)| Some((k.as_str()?, v)))
             .collect();
         named.sort_by_key(|entry| entry.0);
-        // rc1's approval reader (`approval_entry`): each approval's shape, in name order; the first refusal per block.
         let shaped = named.iter().find_map(|(name, approval)| {
             approval_shape(&format!("trust.{term}.{name}"), approval).err()
         });
@@ -562,13 +538,10 @@ fn parent_mut<'v>(block: &'v mut Value, pointer: &str) -> Option<&'v mut Vec<(Va
     }
 }
 
-/// The names a `hooks:` list holds.
-fn hooks(block: &Value) -> impl Iterator<Item = &str> {
-    block
-        .seq_of("hooks")
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
+impl_one! {
+    /// The names a `hooks:` list or stage map holds.
+    fn hooks(block: &Value) -> Vec<String> { hook_names_of(block.get("hooks")) }
+    fn bad_hook(at: &str, hook: &str) -> String { coded(HOOK_INVALID, format!("{at}.hooks: names `{hook}`, which is not defined in the top-level `hooks:` map. Define it there, or remove the reference.")) }
 }
 
 impl Settled {
@@ -994,9 +967,7 @@ impl Settled {
         planes.iter().map(|p| self.walks(p).members.len()).sum()
     }
 
-    /// rc1's heterogeneous-set advisory (BUSBAR-3010), one line per member set whose members reach more than one
-    /// provider protocol, in the declaring plane's word for a set (its term less the plural `s`). A member is named
-    /// by the key its plane's member path ends in, singular. Boot says each line once, before it serves or refuses.
+    /// Collects non-fatal boot advisories (heterogeneous member-set protocols, unreferenced providers, skipped exports).
     pub fn advisories(&self, planes: &[Plane]) -> Vec<String> {
         let doc = self.document();
         let mut out = Vec::new();
@@ -1071,15 +1042,10 @@ impl Settled {
                 }
             }
         }
-        // Each `export:` instance its `uninstalled` acceptance skips (rc1 says it where the configuration resolves).
         out.extend(crate::exports::judge(&doc, &mut Vec::new()));
         out
     }
 
-    /// rc1's `resolve_connection` rules for a registration at `at` (of `plane`, which the provider catalog does not
-    /// serve) naming the library entry `name`: the operator's document states the entry, and the entry belongs to
-    /// the plane declaring its protocol (an entry stating none, to a plane declaring exactly one word). The refusal
-    /// names the entry, its protocol and the blocks, never a value.
     fn reference(
         &self,
         doc: &Value,
@@ -1125,14 +1091,7 @@ impl Settled {
         })
     }
 
-    /// rc1's rules over the plane-owned blocks, each refusal one line: a block's `hooks:` names a defined hook; a
-    /// member set's `hooks:` names a defined hook, `weighted` or a word a hook image declares; a member names a
-    /// provider entry, whose protocol its plane speaks; and every provider a member reaches names a word some
-    /// linked plane declares (`words`: the hook images' strategy words).
-    /// rc1's BUSBAR-3118: a present rate card is AUTHORITATIVE and COMPLETE, so it names every configured member of
-    /// its plane (or prices them all with `*`); one it does not name is refused with a paste-ready zero stub of
-    /// every class the plane declares. A named lane may leave any class unpriced: every ledger thing is
-    /// price-optional (SDK rc.2), recorded and never billed.
+    /// Validates plane rate cards for lane coverage (every configured member or `*`) and unit limits.
     pub fn judge_rate_cards(&self, planes: &[Plane], priced: &[crate::Priced]) -> Vec<String> {
         let doc = self.document();
         let mut out = Vec::new();
@@ -1259,14 +1218,8 @@ impl Settled {
                 }
             }
             for hook in doc.get(term).into_iter().flat_map(hooks) {
-                if !defined.contains(&hook) {
-                    lines.push(coded(
-                        HOOK_INVALID,
-                        format!(
-                            "{term}.hooks: names `{hook}`, which is not defined in the top-level `hooks:` map. \
-                             Define it there, or remove the reference."
-                        ),
-                    ));
+                if !defined.contains(&hook.as_str()) {
+                    lines.push(bad_hook(term, &hook));
                 }
             }
             let block = self.written(&doc, plane);
@@ -1280,6 +1233,11 @@ impl Settled {
                         continue;
                     };
                     let at = format!("{term}.{path}.{name}");
+                    for hook in hooks(member) {
+                        if !defined.contains(&hook.as_str()) && !words.iter().any(|w| w == &hook) {
+                            lines.push(bad_hook(&at, &hook));
+                        }
+                    }
                     if let Err(why) = crate::outbound::provider(&at, member) {
                         lines.push(coded(SECTION_INVALID, why.text));
                     }
@@ -1446,8 +1404,8 @@ impl Settled {
                     }
                     for hook in hooks(entry) {
                         if hook != WEIGHTED
-                            && !defined.contains(&hook)
-                            && !words.iter().any(|w| w == hook)
+                            && !defined.contains(&hook.as_str())
+                            && !words.iter().any(|w| w == &hook)
                         {
                             lines.push(coded(
                                 SET_HOOKS_INVALID,
@@ -1768,6 +1726,61 @@ mod tests {
         };
         let walks = settled.walks(&plane);
         assert_eq!(walks.set_fallback, vec![Some("backup".to_owned())]);
+    }
+
+    #[test]
+    fn judge_planes_validates_object_map_and_member_hook_forms() {
+        let plane = Plane {
+            term: "pools".into(),
+            protocols: vec!["openai".into()],
+            members: vec!["/models/*".into()],
+            catalog: true,
+            legacy: true,
+            ..Plane::default()
+        };
+        let base = "config_version: 1\nproviders:\n  p:\n    protocol: openai\n    base_url: https://api.example\n    api_key: none\nhooks:\n  real_guard:\n    module: guard\n";
+        for (label, section) in [
+            (
+                "set object hook",
+                "pools:\n  models:\n    m1: { provider: p }\n  fast:\n    hooks: [{ name: ghost }]\n    members: [m1]\n",
+            ),
+            (
+                "set stage-map hook",
+                "pools:\n  models:\n    m1: { provider: p }\n  fast:\n    hooks: { pre: [ghost] }\n    members: [m1]\n",
+            ),
+            (
+                "member bare hook",
+                "pools:\n  models:\n    m1: { provider: p, hooks: [ghost] }\n",
+            ),
+            (
+                "member object hook",
+                "pools:\n  models:\n    m1: { provider: p, hooks: [{ name: ghost }] }\n",
+            ),
+            (
+                "section object hook",
+                "pools:\n  hooks: [{ name: ghost }]\n  models:\n    m1: { provider: p }\n",
+            ),
+            (
+                "section stage-map hook",
+                "pools:\n  hooks: { pre: [ghost] }\n  models:\n    m1: { provider: p }\n",
+            ),
+        ] {
+            let settled = crate::load::read(&format!("{base}{section}")).expect("settles");
+            let refused = settled.judge_planes(std::slice::from_ref(&plane), &[]);
+            assert!(
+                refused.iter().any(|r| r.contains("ghost")),
+                "{label} must refuse undefined hook `ghost`: {refused:?}"
+            );
+        }
+        let valid = crate::load::read(&format!(
+            "{base}pools:\n  hooks: [{{ name: real_guard }}]\n  models:\n    m1: {{ provider: p, hooks: {{ pre: [real_guard] }} }}\n  fast:\n    hooks: {{ post: [{{ name: real_guard }}] }}\n    members: [m1]\n"
+        ))
+        .expect("valid settles");
+        let refused = valid.judge_planes(&[plane], &[]);
+        assert!(
+            refused.is_empty(),
+            "defined hooks in object/map/member forms must be accepted: {refused:?}"
+        );
     }
 }
 

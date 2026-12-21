@@ -181,17 +181,17 @@ fn the_classifier_reads_this_crate_s_own_root() {
     let main = if compiled.exists() {
         compiled
     } else {
-        let rel = Path::new("crates/busbar-core/src/boot.rs");
+        let rel = Path::new("crates/busbar/src/boot.rs");
         if rel.exists() {
             rel.to_path_buf()
         } else {
-            Path::new("../../crates/busbar-core/src/boot.rs").to_path_buf()
+            Path::new("../../crates/busbar/src/boot.rs").to_path_buf()
         }
     };
     let lines = production_lines(&main);
     assert!(
         lines.len() > 50,
-        "crates/busbar-core/src/boot.rs classified to {} production lines. The scanning gates are \
+        "crates/busbar/src/boot.rs classified to {} production lines. The scanning gates are \
          reading nothing, and a scan that reads nothing passes everything.",
         lines.len()
     );

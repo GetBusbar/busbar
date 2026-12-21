@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! W1-A5: `decode_settled`'s grammar: INSTANCE, then an optional CONFIG and CORE_CFG*, stopping before a last
-//! export CUSTODY.
+//! `decode_settled` grammar tests: `INSTANCE`, optional `CONFIG`/`CORE_CFG*`, stopping before kind start facts.
 
 use crate::kinds::export::export::tag::CUSTODY;
 use crate::kinds::export::export::{CUSTODY_ACCEPTED, CustodyRec};
@@ -257,9 +256,7 @@ fn only_export_open_admits_a_trailing_custody_record() {
     );
 }
 
-/// INTERFACE-MOVE row 26: an auth open may end its answer with its AUTHORIZATION_ENDPOINT statement, after any
-/// CONFIG; the settled part stops before it (the auth decoder judges it). No other kind's open may: there the
-/// same number is another kind's record, and out of place.
+/// Only `KindCode::Auth` admits a trailing `AUTHORIZATION_ENDPOINT` start fact after `CONFIG`.
 #[test]
 fn only_an_auth_open_admits_a_trailing_authorization_statement() {
     use crate::auth::tag::AUTHORIZATION_ENDPOINT;

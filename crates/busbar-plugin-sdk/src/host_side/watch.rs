@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Watchdog words: the per-thread busy word table and its scanner (IF §10.6; W1-H1).
+//! Per-thread watchdog busy-word table and tick-based scanner.
 //!
-//! A thread claims one word on its first entry (one `compare_exchange` on the occupancy bitmap, the only RMW
-//! here outside thread exit) and releases it from a host-side TLS destructor. Every later `enter`/`leave` is
-//! one Relaxed store each, plus thread-local loads and stores. Nested entries (C-NESTED) keep the enclosing
-//! entry's word in a thread-local stack and `leave` stores it back, so the scanner sees the outer entry's word
-//! unchanged (its time keeps counting) once the nested one returns. The scanner counts ticks (one per `scan`
-//! call, every 100 ms) instead of reading a clock, so it is deterministic under test.
+//! Each thread claims one slot via CAS on first entry and releases it in a TLS destructor; subsequent
+//! `enter`/`leave` calls are Relaxed stores. Nested entries save and restore the enclosing word so outer
+//! entries keep accumulating ticks. The scanner counts ticks (one per `scan`, nominally 100 ms) without reading a clock.
 
 use core::cell::Cell;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -19,39 +16,27 @@ pub const ENTRY_DESCRIBE: u8 = 56;
 pub const ENTRY_OPEN: u8 = 57;
 pub const ENTRY_RESUME: u8 = 58;
 pub const ENTRY_CANCEL: u8 = 59;
-pub const ENTRY_CLOSE: u8 = 60; /* round 31: 61 (ENTRY_MIGRATE) retired */
-/// rc.2 HANDSHAKE: the generic lifecycle entries (header `health` and `drain`), the same for every kind.
+pub const ENTRY_CLOSE: u8 = 60;
+/// Generic lifecycle entries (`health` and `drain`).
 pub const ENTRY_HEALTH: u8 = 62;
 pub const ENTRY_DRAIN: u8 = 63;
 
-/// One `AtomicU64` per registered thread, Relaxed stores, no clock read (I5):
-/// bits 0..=23 slot, bits 24..=31 entry index, bits 32..=63 the word's entry sequence (never 0 while busy).
-/// 0 = idle. One word, so the scanner can never read a torn (slot, entry) pair.
-/// Round 12: the word table (registration rule below). Allocated once by `init`, never grown or shrunk.
-/// **Round 17 (I5, false sharing): each word owns its cache-line pair**, the same padding as `FreeHead` (§6.5):
-/// a worker's two Relaxed stores per crossing never take a line another thread writes. `WATCH_CAP` drops to
-/// 1,024 for that memory (1,024 × 128 B = 128 KiB), still 2x tokio's 512-thread blocking maximum plus workers.
+/// Per-thread busy word packed into one `AtomicU64` (0 = idle; bits 0..=23 slot, 24..=31 entry, 32..=63 sequence)
+/// so the scanner never observes a torn pair. Aligned to 128 bytes to prevent false sharing across cores.
 #[repr(C, align(128))]
 pub struct WatchWord(pub core::sync::atomic::AtomicU64);
 pub const WATCH_CAP: u32 = 1_024;
 
-/// Called once by `Registry::new` before any entry (a second call is a no-op). Allocates `WATCH_CAP`
-/// `WatchWord`s (128 KiB, one per 128-byte line pair), then, in a separate allocation the writers never store to
-/// on the hot path, `WATCH_CAP` `last_seq` u32s and `WATCH_CAP / 64` occupancy bitmap words, all zeroed
-/// (~132 KiB total). The bitmap and `last_seq` are touched only by claim/release (cold) and the scanner (reads).
+/// Initializes the global watch table once (idempotent). Keep hot `WatchWord`s separate from cold `last_seq`/bitmap.
 pub fn init() {
     let _ = table();
 }
 
-/// The thread behind one watch word, recorded when the thread claims the word and handed to the scan's
-/// report with the word it found stuck.
+/// Thread metadata captured when a watch word is claimed, reported if that word hangs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Held {
-    /// The thread's name; None for a thread started without one.
     pub thread_name: Option<Box<str>>,
-    /// The thread's id as the standard library numbers it (0 when it cannot be read).
     pub thread_id: u64,
-    /// The index of the thread's watch word.
     pub word: u32,
 }
 
@@ -300,16 +285,14 @@ pub fn leave() {
         }
     });
 }
-/// The current value of watch word `index` (`Held::word`), one Relaxed load; 0 when the word is idle or there
-/// is no such word. Cold: the loader's watchdog reads the word of an entry it reported hung, once per tick, to
-/// see that entry return (PLUGIN-FAULT-POLICY v3: the stuck call returning closes its instance at once).
+/// Returns the current raw watch word at `index` (0 if idle or out of range).
 pub fn word(index: u32) -> u64 {
     TABLE
         .get()
         .and_then(|table| table.words.get(index as usize))
         .map_or(0, |word| word.0.load(Ordering::Relaxed))
 }
-/// Live registrations (popcount of the occupancy bitmap). For C-WATCH-CHURN and `plugin_watch_threads`.
+/// Number of currently claimed watch words (`plugin_watch_threads`).
 pub fn live() -> u32 {
     TABLE.get().map_or(0, |table| {
         table
@@ -319,29 +302,17 @@ pub fn live() -> u32 {
             .sum()
     })
 }
-/// Entries that ran unwatched because the table was full (`plugin_watch_full_total`). W1-H1: the registry's
-/// watchdog thread turns a rise into the once-a-minute ERROR line §10.6 asks for (this module has no logger).
+/// Count of entries that ran unwatched because the table was full (`plugin_watch_full_total`).
 pub fn full_total() -> u64 {
     TABLE
         .get()
         .map_or(0, |table| table.full.load(Ordering::Relaxed))
 }
-/// Tracks each thread's observed entry and the slot epoch sampled when that entry first appears.
-/// Each subsequent scan of the same entry represents another nominal 100 ms. When the resulting
-/// age in milliseconds reaches the slot's microsecond ceiling (rounded up to milliseconds), the
-/// scanner reports the slot, epoch, entry and observed age once. Elapsed wall time also depends
-/// on when the entry first becomes visible to a scan and when the loader schedules later scans.
+/// Advances the scanner by one nominal 100 ms tick and reports each hung entry once when its age
+/// reaches `ceiling(slot, entry).0` microseconds (0 = never report).
 ///
-/// The registry's `SlotTable::watch_view` supplies the entry ceiling and slot epoch. Plugin
-/// migration runs under the open entry's ceiling. `SlotTable::hung` quarantines the owner of the
-/// reported epoch.
-/// Why the epoch is the owner's: the word is unchanged from first sight to report, so that one entry ran the whole
-/// time, so its lease was held the whole time (a lease is released only after the last entry under it returns,
-/// I10 (d)); the epoch read between those two loads is therefore the owner's (the epoch is bumped with Release
-/// only when the slot is re-allocated, after the previous lease's last `leave`).
-///
-/// W1-H1: one call is one 100 ms tick (`busy_ms` = ticks × 100), so the scan reads no clock at all. A ceiling
-/// of 0 (a slot with no row) is never reported.
+/// The epoch sampled on first sight belongs to the hung lease: while the word stays unchanged, the
+/// entry cannot have returned, so its slot cannot have been reallocated.
 pub fn scan(
     ceiling: impl Fn(u32 /*slot*/, u8 /*entry*/) -> (u32 /*ceiling µs*/, u32 /*epoch*/),
     mut report: impl FnMut(
@@ -427,9 +398,7 @@ pub fn scan_held(
         }
     }
 }
-/// The slot of the entry running on this thread (log attribution, §5), or None outside an entry. Round 24: reads
-/// `entry.rs`'s `OWNER` cell (§10.7), never the watch claim or word, so it is Some in every entry, watched or not
-/// ("Full table" below), and in a nested entry it names the nested entry's owner.
+/// Slot of the entry currently executing on this thread, read from `entry::owner()` so it works even if unwatched.
 pub fn current_slot() -> Option<u32> {
     crate::host_side::entry::owner()
 }
@@ -566,12 +535,7 @@ mod tests {
         .expect("thread");
     }
 
-    /// `cargo test` (ci/sdk/standalone.sh) runs this crate's tests as threads of one process, and
-    /// every entry outside this module (the driver, host_vt and digest_streams tests) claims a
-    /// word on its own thread without `serial()`: a word freed here could be claimed again before
-    /// it is read (dev pipeline 60557, "the claim bit is cleared at thread exit", left 1). So the
-    /// release is checked in a child process running this test alone, where no other thread
-    /// claims a word; the child must report exactly this one test passed.
+    // Run in an isolated child process because other test threads claim/free words concurrently without `serial()`.
     #[test]
     fn a_thread_exit_releases_its_word_and_keeps_the_sequence_with_the_index() {
         const ALONE: &str = "BUSBAR_SDK_WATCH_EXIT_ALONE";

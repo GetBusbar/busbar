@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The line a generation's build refuses with when one configured instance did not open (rc1's
-//! `config::open_refusal`): one writer and one reader, so a boot's line and an admin write's reading of it never drift.
+//! Shared formatter and parser for instance-open refusal lines across boot and admin writes.
 
-/// The words that open the line.
 const MARK: &str = "instance open refused: ";
 
 /// The refusal line of the instance `name` of kind `kind` (its kind word), which did not open: `text` is the open's

@@ -7,7 +7,7 @@
 //! hands the auth instance verbatim. `CORE_UPSTREAM_STYLES` turns an `upstreams.<name>.auth` core-vocabulary form
 //! into a binding (C-STYLE-VOCAB). Nothing here names a plugin, a vendor or a protocol word.
 
-use crate::json::{self, JsonContainerTrait as _};
+use crate::json;
 
 /// Style `bearer`: `Authorization: Bearer <credential>` (the `upstreams.<name>.auth: {bearer: ..}` form).
 pub const BEARER: &str = "bearer";
@@ -133,10 +133,6 @@ fn opt(out: &mut Vec<(String, String)>, key: &str, value: &Option<Box<str>>) {
     }
 }
 
-fn put(out: &mut Vec<(String, String)>, key: &str, value: String) {
-    out.push((key.to_owned(), value));
-}
-
 /// Whether `text` is one JSON object (what a stated binding's settings must be).
 #[must_use]
 pub fn is_settings_object(text: &str) -> bool {
@@ -152,17 +148,26 @@ impl Settings {
         let mut out = Vec::new();
         match self {
             Settings::Stated(text) => {
-                // `parse` keeps the document's order (`parse_value` key-orders every object); of duplicate
-                // keys the last is kept, at its own position, as `parse_value` keeps it.
-                if let Ok(value) = json::parse::<json::Value>(text.as_bytes()) {
-                    if let Some(map) = value.as_object() {
-                        let keys: Vec<&str> = map.iter().map(|(key, _)| key).collect();
-                        for (at, (key, value)) in map.iter().enumerate() {
-                            if keys[at + 1..].contains(&key) {
-                                continue;
-                            }
-                            if let Ok(text) = json::to_string(value) {
-                                put(&mut out, key, text);
+                #[rustfmt::skip]
+                struct DocOrderObject(Vec<(String, json::Value)>);
+                #[rustfmt::skip]
+                impl<'de> serde::Deserialize<'de> for DocOrderObject {
+                    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                        struct V;
+                        impl<'de> serde::de::Visitor<'de> for V {
+                            type Value = DocOrderObject;
+                            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("a JSON object") }
+                            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut m: A) -> Result<Self::Value, A::Error> { let mut e = Vec::new(); while let Some(kv) = m.next_entry::<String, json::Value>()? { e.push(kv); } Ok(DocOrderObject(e)) }
+                        }
+                        d.deserialize_map(V)
+                    }
+                }
+                if let Ok(DocOrderObject(entries)) = json::parse::<DocOrderObject>(text.as_bytes())
+                {
+                    for (at, (key, value)) in entries.iter().enumerate() {
+                        if !entries[at + 1..].iter().any(|(k, _)| k == key) {
+                            if let Ok(s) = json::to_string(value) {
+                                out.push((key.clone(), s));
                             }
                         }
                     }
@@ -178,14 +183,14 @@ impl Settings {
                 opt(&mut out, "subject", subject);
             }
             Settings::Empty => {}
-            Settings::ApiKey { header } => put(&mut out, "header", quote(header)),
+            Settings::ApiKey { header } => out.push(("header".to_owned(), quote(header))),
             Settings::TokenExchange {
                 token_url,
                 resource,
                 subject_token_type,
             } => {
-                put(&mut out, "token_url", quote(token_url));
-                put(&mut out, "resource", quote(resource));
+                out.push(("token_url".to_owned(), quote(token_url)));
+                out.push(("resource".to_owned(), quote(resource)));
                 opt(&mut out, "subject_token_type", subject_token_type);
             }
         }

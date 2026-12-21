@@ -25,7 +25,7 @@ use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, Value};
 use e2e_support::{Caller, Deployment, Key, Node, PROVIDER_SECRET, WAIT};
 use realtime_calls::{
     call, calls_deployment, connect, mint_ticket_as, mint_ticket_for, Provider, CALLS, CHANNEL,

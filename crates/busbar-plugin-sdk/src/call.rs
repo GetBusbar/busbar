@@ -1,26 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The positional codec of the one call shape (core 2.0, interface revision C.3).
+//! Positional codec for `Call { session, mono_ns, head, texts, blobs, pairs }`.
 //!
-//! Every method of every kind crosses as one `Call { session, mono_ns, head, texts, blobs, pairs }`. A method's
-//! typed arguments map onto the three positional fields by one rule, applied to its arguments in
-//! declaration order (a view argument contributes its fields in their declaration order):
-//!
-//! | Argument or view field | Goes to |
-//! |---|---|
-//! | `u32` | `head`, 4 bytes little-endian, at the next multiple of 4 |
-//! | `u64` | `head`, 8 bytes little-endian, at the next multiple of 8 |
-//! | `Str` | the next position of `texts` |
-//! | `Bytes` (sync), `ChainBytes` (async) | the next position of `blobs` |
-//! | `Slice<Pair>` | the next position of `blobs`: one blob lending the pair array (`Bytes::of_pairs`), marked a pair list in the call's pair mask (`Call::pairs_at`) |
-//! | `Slice<Bytes>` (last argument only) | every remaining position of `blobs` |
-//!
-//! The reader takes what it knows from the front of each field and never looks further, so a number
-//! appended to `head`, or a text or blob appended at the end, is invisible to an image built before it
-//! (an addition: the kind's second number). A reader that finds less than it knows answers FAULT.
-//! `kind!` emits both halves from the one method signature: the plugin-side read inside each shim adapter
-//! and the host-side `pack::<method>`; neither is written by hand, so they cannot disagree.
+//! Arguments map in declaration order: `u32`/`u64` aligned LE into `head`, `Str` into `texts`,
+//! `Bytes`/`ChainBytes`/`Slice<Pair>` into `blobs`, and trailing `Slice<Bytes>` into remaining `blobs`.
+//! Readers ignore trailing additions for forward compatibility; missing fields return `FAULT`.
 
 use crate::ffi::{Args, Call, ChainArgs};
 

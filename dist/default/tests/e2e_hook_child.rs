@@ -14,7 +14,7 @@ use crate::e2e_support;
 
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, Value};
 use e2e_support::{chat_answer, post_json, Deployment, Key, Node, Scripted, CHAT, WAIT};
 
 /// The decision units the scripted classifier reports for each call.

@@ -16,7 +16,7 @@
 
 use crate::e2e_support;
 
-use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, Value};
 use e2e_support::{
     abstain, chat_answer, llm, post_json, realtime, realtime_mint_answer, realtime_section, reject,
     unprompted_gate_hook, Deployment, Scripted, CHAT, WEBREQUEST_HOOK_IMAGE,

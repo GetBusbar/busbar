@@ -2,12 +2,12 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Principal-namespace transition CLI workflows (`--principal-transition`) and
-//! `release-engine` contract pin enforcement (`pins/*.pin`, matching `rc1` `RELEASE_KIND=rc|final`).
+//! `release-engine` contract pin enforcement (`pins/*.pin`, `RELEASE_KIND=rc|final`).
 
 use busbar_config::load::DocExt as _;
 use std::sync::Arc;
 
-use busbar_errors::quote as json_escape;
+use busbar_host::errors::quote as json_escape;
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 use crate::store::{CoreStore, PendingMode};
@@ -75,8 +75,7 @@ const fn is_bound_release() -> bool {
     }
 }
 
-/// Compile-time release-engine contract pin check (matching `rc1` `plugin-loader/src/released.rs`):
-/// bound only on `RELEASE_KIND=rc|final` builds; dev builds compile every feature cleanly.
+// Enforced at compile time only for `RELEASE_KIND=rc|final` builds; dev builds skip pin binding.
 #[cfg(feature = "release-engine")]
 const _: () = {
     use busbar_plugin_sdk::{fp, stamp, types::KindCode, versions};
@@ -119,7 +118,9 @@ const _: () = {
 
 /// Verifies every admitted image against compiled-in `pins/*.pin` release contract lines when
 /// built with `--features release-engine` and `RELEASE_KIND=rc|final`.
-pub fn verify_release_pins(images: &[busbar_host::Image]) -> Result<(), busbar_errors::Refusal> {
+pub fn verify_release_pins(
+    images: &[busbar_host::Image],
+) -> Result<(), busbar_host::errors::Refusal> {
     #[cfg(feature = "release-engine")]
     if is_bound_release() {
         use busbar_plugin_sdk::ffi::KindCode;
@@ -128,7 +129,7 @@ pub fn verify_release_pins(images: &[busbar_host::Image]) -> Result<(), busbar_e
                 include_str!(concat!("../../../pins/", $n, ".pin"))
             };
         }
-        let fail_pin = |msg| Err(busbar_errors::Refusal::new(9007, msg));
+        let fail_pin = |msg| Err(busbar_host::errors::Refusal::new(9007, msg));
         for img in images {
             let Some((ca, cm, cf, ka, km, kf)) = img.contract() else {
                 return fail_pin(format!(

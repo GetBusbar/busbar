@@ -4,9 +4,6 @@
 //! C-ZEROIZE-SYNC (ABI-MIN3-INTERFACE §14): Sync buffers and the arena read back zero after `Err(Full)`, a refusal
 //! and an OK (round 6).
 //!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
-//!
 //! W1-H1: the sync-buffer half is the pool's (`sync_bufs`); the arena half runs through the entry guard's
 //! outermost-exit reset around real sync entries (`entry::guard`).
 

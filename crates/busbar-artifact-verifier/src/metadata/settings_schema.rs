@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use busbar_plugin_sdk::json::JsonValueTrait;
-
 /// Maximum wire size of a plugin settings schema in a Statement or native describe.
 pub const MAX_SETTINGS_SCHEMA_BYTES: usize = 256 * 1024;
 
 /// Read the public schema from the canonical Statement, without opening a plugin.
 /// Absence is allowed; a present but malformed schema is an admission error.
-pub fn statement_schema(schema: &crate::rendering::ReadBlob) -> Result<Option<String>, String> {
-    if schema.fmt == crate::BLOB_ABSENT && schema.flags == 0 && schema.bytes.is_empty() {
+pub fn statement_schema(schema: &super::rendering::ReadBlob) -> Result<Option<String>, String> {
+    if schema.fmt == super::BLOB_ABSENT && schema.flags == 0 && schema.bytes.is_empty() {
         return Ok(None);
     }
-    if schema.fmt != crate::BLOB_JSON || schema.flags != 0 {
+    if schema.fmt != super::BLOB_JSON || schema.flags != 0 {
         return Err("Statement settings_schema must be public JSON".into());
     }
     if schema.bytes.len() > MAX_SETTINGS_SCHEMA_BYTES {

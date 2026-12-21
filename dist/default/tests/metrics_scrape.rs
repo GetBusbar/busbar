@@ -215,7 +215,6 @@ fn a_read_only_admin_key_is_served_the_scrape() {
 /// admin listener 503 with reason `telemetry_disabled`, and no exposition.
 #[test]
 fn telemetry_enabled_false_answers_the_scrape_503_telemetry_disabled() {
-    use busbar_contract::json::JsonValueTrait as _;
     let upstream = Scripted::start(200, &chat_answer(1, 1));
     let node = llm("metrics-scrape-telemetry-off", &upstream, None)
         .staged_release_image("export", PROMETHEUS_IMAGE)

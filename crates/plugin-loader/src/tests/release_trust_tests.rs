@@ -4,7 +4,7 @@
 use super::*;
 use crate::sign::{parse_release_keys, sha256_hex, FirstPartyKey};
 use busbar_contract::crypto::ecdsa_p256;
-use busbar_contract::json::{self, JsonValueMutTrait};
+use busbar_contract::json;
 
 pub(crate) enum TestSigner {
     P256(ecdsa_p256::KeyPair),
@@ -506,11 +506,6 @@ fn a_release_signed_by_a_revoked_signer_is_refused() {
     );
 }
 
-/// THREAT_MODEL.md:276-281 (T9 root lifecycle): a root-signed keys document can revoke delegated
-/// release signers but cannot revoke an embedded engine root. A keys document validly signed by a
-/// root that lists that root's own key id (and the other embedded root's) in `revoked_keyids`
-/// still vouches: root vouching never reads the keys document's revocations, which apply only to
-/// release-manifest signers.
 #[test]
 fn a_root_signed_keys_document_cannot_revoke_an_embedded_engine_root() {
     let w = World::new();
@@ -741,9 +736,6 @@ fn canonical_json_is_sorted_compact_and_matches_python() {
     );
 }
 
-/// Pins the canonical bytes written by the hand writer:
-/// byte-ordered keys at every depth, empty containers, `u64::MAX`, and `\` and `"` escaped in keys
-/// and values.
 #[test]
 fn canonical_json_bytes_are_pinned_before_the_crate_swap() {
     let v = json::json!({
@@ -760,21 +752,15 @@ fn canonical_json_bytes_are_pinned_before_the_crate_swap() {
     );
 }
 
-/// Escaped-byte order of keys differs from the
-/// Python (securesystemslib) order only for a key holding `"` or a key followed by a longer key
-/// that continues with a space or `!`. So such keys leave the canonical subset: refused and
-/// explained, never signed in an order a Python verifier would not reproduce. Named change, red on
-/// a writer that sorts raw bytes and accepted them.
 #[test]
 fn canonical_json_refuses_keys_whose_byte_order_differs_from_python() {
     for key in ["a b", "a!", "a\"", " ", "!"] {
         let mut map = json::Map::new();
-        map.insert(key, json::json!(1));
+        map.insert(key.to_owned(), json::json!(1));
         let err = wire::canonical(&json::Value::from(map))
             .expect_err("a key outside the canonical key set is refused");
         assert!(err.contains("key"), "{key:?}: {err}");
     }
-    // Values keep the whole printable-ASCII subset.
     assert_eq!(
         String::from_utf8(wire::canonical(&json::json!({"a": "x y!\""})).unwrap()).unwrap(),
         r#"{"a":"x y!\""}"#
@@ -801,9 +787,6 @@ fn times_are_utc_seconds_both_ways() {
     }
 }
 
-/// DEPENDENCY-LADDER C10 (time 0.3) pins the release-document time grammar before the hand
-/// parser goes: exactly `YYYY-MM-DDTHH:MM:SSZ`, upper-case `T` and `Z`, no sign, no fraction, no
-/// leap second, nothing before the epoch.
 #[test]
 fn release_times_keep_the_fixed_twenty_byte_grammar() {
     assert_eq!(
@@ -830,9 +813,6 @@ fn release_times_keep_the_fixed_twenty_byte_grammar() {
     }
 }
 
-/// DEPENDENCY-LADDER C10: a release time past 9999-12-31T23:59:59Z has no four-digit-year
-/// spelling, so it renders as that last second. Named change, red on the hand formatter, which
-/// wrote a five-digit year that `parse_time` then refused.
 #[test]
 fn release_times_render_saturated_past_the_last_four_digit_year() {
     assert_eq!(wire::format_time(253_402_300_799), "9999-12-31T23:59:59Z");
@@ -1036,10 +1016,6 @@ fn a_clock_before_the_epoch_reads_as_the_far_future_so_expiry_fails_closed() {
     );
 }
 
-/// SERDE-JSON-EXIT r2 (DEP-3, ARC-6): release trust reads its documents through
-/// `busbar_contract::json` and writes the canonical form by hand, so
-/// neither file of the module names serde_json. The same bytes stay signed: every canonical-form
-/// and signature test above runs unchanged on the new reader and writer.
 #[test]
 fn release_trust_names_no_serde_json() {
     for (file, text) in [
@@ -1070,8 +1046,6 @@ fn gate_claim() -> Attest {
     }
 }
 
-/// #260: the gate claim is signed in the target entry and read back exactly; the matched entry's
-/// claim, not another target's, is the one a verification returns.
 #[test]
 fn an_attested_target_round_trips_and_the_matched_entry_carries_its_claim() {
     let w = World::new();
@@ -1098,8 +1072,6 @@ fn an_attested_target_round_trips_and_the_matched_entry_carries_its_claim() {
     assert_eq!(v.attest, None);
 }
 
-/// A malformed claim is a malformed signed document on every build: unknown field, bad backend,
-/// empty gates, a gate name or commit outside its grammar.
 #[test]
 fn a_malformed_gate_claim_is_refused_as_a_malformed_release_manifest() {
     let good = wire::attest_value(&gate_claim());

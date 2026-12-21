@@ -5,8 +5,6 @@ use std::cell::{Cell, RefCell};
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// The fallible steps of the durable primitive, in order (the fault-injection axis of the class
-/// test), and the directory fsync every durable step ends with.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum FaultStep {
     Create,
@@ -14,20 +12,14 @@ pub(crate) enum FaultStep {
     Flush,
     Fsync,
     Rename,
-    /// The fsync of the directory holding an entry that was created, renamed or removed.
     DirSync,
 }
 
 thread_local! {
-    /// `(step, raw_os_errno)` — the next matching step on this thread returns that errno once.
+    /// One-shot `(step, raw_os_errno)` fault injected on the next matching step on this thread.
     static FAULT_INJECT: RefCell<Option<(FaultStep, i32)>> = const { RefCell::new(None) };
-    /// Every parent path the primitive fsync'd on this thread, in order. A Vec, not a single slot,
-    /// because `create_dir_all` fsyncs one parent per directory it creates and the ancestor walk is
-    /// the thing under test.
     static PARENT_FSYNCS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
-    /// One-shot: plant a decoy file at the NEXT write's exact temp path on this thread.
     static PLANT_DECOY: Cell<bool> = const { Cell::new(false) };
-    /// One-shot: plant a symlink to this path at the NEXT write's exact temp path on this thread.
     #[cfg(unix)]
     static PLANT_LINK: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plane answer's record readers (IF §8.6): the byte-level checks of one record and the shapes whose bytes
-//! are read here into plain values (TRUST, I_ISSUE_FOR_RESOURCE, CHANNEL, DEMUX, COMMIT). Core's walk calls them
-//! and maps what they read onto its own items; the refusal set is the interface's, one `RecErr` each.
+//! Byte-level validators and readers for plane answer records (`TRUST`, `I_ISSUE_FOR_RESOURCE`, `CHANNEL`, `DEMUX`, `COMMIT`).
 
 use crate::plane::{self as p, tag as t};
 use crate::records::{
@@ -12,8 +10,7 @@ use crate::records::{
 
 const DX_BITS: u32 = p::DX_RESIGHT | p::DX_OUTSTANDING | p::DX_BROADCAST | p::DX_FINAL;
 
-/// DATA-PUSH-HELD-TARGET: whether a PUSH record is the held push (its nested tail opens with PUSH_REF). An
-/// addressed push opens with H_METHOD. A record too short to tell is not held; its own decode refuses it.
+/// Returns true if `rec` is a held `PUSH` (nested tail starts with `PUSH_REF` rather than `H_METHOD`).
 pub fn held_push(rec: &Rec<'_>) -> bool {
     rec.tag == t::PUSH
         && rec
@@ -49,7 +46,7 @@ pub fn split(tail: &[u8], key_len: u32) -> Result<(&[u8], &[u8]), RecErr> {
     tail.split_at_checked(n).ok_or(RecErr::Size)
 }
 
-/// The bytes one record takes: head, body, zero padding to 8 (§3).
+/// Aligned wire size of a record with body length `len` (8-byte header + body, padded to 8).
 pub fn size(len: usize) -> usize {
     (8 + len).next_multiple_of(8)
 }
@@ -74,7 +71,7 @@ pub fn order(recs: Records<'_>, grammar: &[(u16, usize, usize)]) -> Result<(), R
     Ok(())
 }
 
-/// A cursor over a record's nested tail, for the optional-then-repeated shapes of §8.6.
+/// Cursor over a record's nested tail.
 pub struct Nested<'o> {
     bytes: &'o [u8],
 }
@@ -226,15 +223,8 @@ pub fn read_issue<'o>(rec: &Rec<'o>) -> Result<IssueRead<'o>, RecErr> {
     })
 }
 
-/// CHANNEL: ChanRec, then nested TEXT key (1..=128 bytes) and, for a held request (CARRIER_DEFAULT), the head
-/// H_METHOD, H_PATH, PAIR*.
-///
-/// IF reading: §8.6 says "ChanRec + key, then head records"; the key is the first nested record so the head can
-/// follow it in the same body.
-///
-/// E01 phase 2: a held request names no protocol carrier number. CARRIER_DEFAULT with a head is the member's own
-/// request/reply carrier: core's held-request channel (`core_carrier::HTTP`). 1.6.0: a plane stating a retired
-/// carrier number (1..=3) is refused, like any number other than CARRIER_DEFAULT and CARRIER_STDIO.
+/// Decodes `CHANNEL`: `ChanRec`, nested `TEXT` key (1..=128 bytes), and for `CARRIER_DEFAULT` either a hold tail (`CH_WATCH`) or `H_METHOD`/`H_PATH`/`PAIR*`.
+/// Only `CARRIER_DEFAULT` and `CARRIER_STDIO` are accepted; retired carrier numbers are refused.
 pub fn read_channel<'o>(rec: &Rec<'o>) -> Result<ChanRead<'o>, RecErr> {
     let (c, tail) = rec.pod_tail::<p::ChanRec>()?;
     let held = c.carrier == p::CARRIER_DEFAULT;
@@ -244,8 +234,7 @@ pub fn read_channel<'o>(rec: &Rec<'o>) -> Result<ChanRead<'o>, RecErr> {
             && c.framing <= p::CH_FRAME_SSE,
     )?;
     let watch = c.flags & p::CH_WATCH != 0;
-    // A hold (plane revision 4) is a held request's only, and never asks: CH_WATCH on stdio is a
-    // fault. Whether the answering image may state it at all is its revision's (`walk`).
+    // `CH_WATCH` is valid only on a held request (`CARRIER_DEFAULT`), never stdio.
     check(!watch || held)?;
     let mut n = Nested::new(tail);
     let key = n.bounded(g::TEXT, 128)?;
@@ -323,7 +312,7 @@ pub fn hold_upstream(head: Records<'_>) -> Option<&str> {
     utf8(name).ok()
 }
 
-/// The combinations §8.6 DemuxRec forbids (round 18).
+/// Validates `DemuxRec` flag and tail-length invariants.
 pub fn demux_rules(dx: &p::DemuxRec, tail: &[u8]) -> Result<(), RecErr> {
     let has = |bit: u32| dx.flags & bit != 0;
     check(dx.flags & !DX_BITS == 0 && dx._r == 0)?;
@@ -341,7 +330,7 @@ pub fn demux_rules(dx: &p::DemuxRec, tail: &[u8]) -> Result<(), RecErr> {
     }
 }
 
-/// COMMIT: REC_PRED* then REC_PUT*/REC_DEL*, each well formed (§12.5). The op count is core's (R_INVALID).
+/// Validates `COMMIT` ops: `REC_PRED*` before `REC_PUT*`/`REC_DEL*` (op-count limit is checked by core).
 pub fn commit_ops(ops: Records<'_>) -> Result<(), RecErr> {
     let mut mutating = false;
     for op in ops {
@@ -383,7 +372,7 @@ pub enum CopyFault {
     NoRoom,
 }
 
-/// Copies an argument that is already §8.8 records into `w`, record by record.
+/// Copies already-framed records from `arg` into `w`.
 pub fn copy_records(w: &mut impl Writer, arg: &[u8]) -> Result<(), CopyFault> {
     for rec in Records::new(arg) {
         let rec = rec.map_err(|_| CopyFault::NotRecords)?;

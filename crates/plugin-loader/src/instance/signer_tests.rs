@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! DES-NATIVE-FIRST-PARTY r3 §2.3, §2.6 and §5 L3, L4 (characterisation): one signer per image entry, read by
-//! verified identity, fail closed for an unknown identity; a dropped image claiming a linked identity is refused and
-//! inherits nothing.
+//! Tests for per-image signer attribution, identity collision refusal, and linked-only capabilities.
 
 use super::*;
 use crate::admit::Signer;
@@ -35,11 +33,10 @@ fn third_party() -> Signer {
             publisher: "acme".into(),
             first_party: false,
         },
-        proof: busbar_artifact_metadata::rows::Verification::default(),
+        proof: busbar_artifact_verifier::metadata::rows::Verification::default(),
     }
 }
 
-/// L3: no entry, no trust.
 #[test]
 fn images_first_party_of_an_unknown_identity_is_false() {
     let mut images = builder();
@@ -58,7 +55,6 @@ fn images_first_party_of_an_unknown_identity_is_false() {
     );
 }
 
-/// L4: a dropped image claiming a linked identity is refused `NameConflict`; the one entry stays the linked one.
 #[test]
 fn a_dropped_image_claiming_a_linked_identity_is_refused_and_inherits_nothing() {
     let mut images = builder();
@@ -75,7 +71,6 @@ fn a_dropped_image_claiming_a_linked_identity_is_refused_and_inherits_nothing() 
     assert!(images.first_party("x"));
 }
 
-/// A third party's entry is trusted but not first party; linked, first party and trusted come from one signer.
 #[test]
 fn linked_first_party_and_trusted_are_read_from_one_signer() {
     let mut images = builder();
@@ -97,8 +92,6 @@ fn secret_stating_resolves_offline() -> Described {
     }
 }
 
-/// W2 secret-offline (b): a dropped-in secret image stating D_RESOLVES_OFFLINE is refused at admission
-/// (`describe.resolves_offline`, naming the image); a linked one stating it is admitted.
 #[test]
 fn a_dropped_in_secret_image_stating_resolves_offline_is_refused_and_a_linked_one_admitted() {
     let mut images = builder();
@@ -131,13 +124,9 @@ fn a_dropped_in_secret_image_stating_resolves_offline_is_refused_and_a_linked_on
         .is_some_and(|d| d.resolves_offline()));
 }
 
-/// Boundary ruling (designer 2A-sec-A, 16:07, item 2): whether a value an image produces may name operator reach
-/// (R1 point 3) is a loader signer capability decided at admission and stored on the entry, apart from
-/// D_RESOLVES_OFFLINE. Every `Dropped` verdict answers false (an operator-trusted publisher, a release-key first
-/// party, an untrusted image the operator allowed); a compiled-in image answers true; an unknown identity false.
 #[test]
 fn only_a_compiled_in_image_may_name_operator_reach_and_no_dropped_verdict_may() {
-    let proof = busbar_artifact_metadata::rows::Verification::default;
+    let proof = busbar_artifact_verifier::metadata::rows::Verification::default;
     let dropped = [
         third_party(),
         Signer::Dropped {

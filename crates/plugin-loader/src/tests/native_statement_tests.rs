@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-use busbar_artifact_metadata::{
+use busbar_artifact_verifier::metadata::{
     rendering::{read, write, Read, ReadBlob, ReadFamily, ReadMeasurementClass, ReadNeed},
     settings_schema::statement_schema,
     BLOB_ABSENT, BLOB_JSON,
@@ -43,7 +43,7 @@ fn a_native_statement_states_the_stamps_identity_and_the_describes_schema() {
     let stated = read(&bytes).expect("the rendering reads back");
     assert_eq!(
         stated.mechanism_version,
-        busbar_artifact_metadata::versions::MECHANISM.raw()
+        busbar_artifact_verifier::metadata::versions::MECHANISM.raw()
     );
     assert_eq!(stated.kind, KindCode::Store as u32);
     assert_eq!(stated.kind_abi, 7);
@@ -160,7 +160,7 @@ fn every_fact() -> Read {
         bytes: bytes.to_vec(),
     };
     Read {
-        mechanism_version: busbar_artifact_metadata::versions::MECHANISM.raw(),
+        mechanism_version: busbar_artifact_verifier::metadata::versions::MECHANISM.raw(),
         kind: KindCode::Plane as u32,
         kind_abi: 3,
         max_inflight: 16,
@@ -176,9 +176,12 @@ fn every_fact() -> Read {
         diag_ids: vec!["BUSBAR-0001".into()],
         kind_tail_size: 24,
         kind_tail: vec![1, 2, 3, 4],
-        extensions: blob(busbar_artifact_metadata::BLOB_JSON, b"{}"),
+        extensions: blob(busbar_artifact_verifier::metadata::BLOB_JSON, b"{}"),
         secret_refs: vec!["/key".into()],
-        settings_schema: blob(busbar_artifact_metadata::BLOB_JSON, SCHEMA.as_bytes()),
+        settings_schema: blob(
+            busbar_artifact_verifier::metadata::BLOB_JSON,
+            SCHEMA.as_bytes(),
+        ),
         marks: 0x0102_0304_0506_0708,
         mark_words: vec![(1, "word".into())],
         rewrites: vec![(2, "from".into(), "to".into())],
@@ -190,7 +193,7 @@ fn every_fact() -> Read {
             auth: "bearer".into(),
             target_from: "/url".into(),
             trust_from: "/tls".into(),
-            details: blob(busbar_artifact_metadata::BLOB_JSON, b"[]"),
+            details: blob(busbar_artifact_verifier::metadata::BLOB_JSON, b"[]"),
             keep_response_headers: vec!["etag".into()],
             timeout_ms: 1500,
             keep_mode: 1,

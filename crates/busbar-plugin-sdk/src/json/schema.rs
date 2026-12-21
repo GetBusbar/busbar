@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `json::SchemaCheck`: a closed subset of JSON Schema 2020-12 over bytes (SERDE-JSON-EXIT §2).
+//! `json::SchemaCheck`: linear-time JSON Schema 2020-12 subset validator over raw JSON bytes.
 //!
-//! In-house, on the regex crate (linear-time matching): the shipped engine judges plugin-declared
-//! schemas (secret reference schemas, plane provider schemas) with no third-party JSON Schema
-//! engine in its graph (jsonschema's fancy-regex pins an unmaintained bit-set; owner ruling
-//! DEPENDENCY HEALTH). `compile` lists the subset; a schema using anything outside it is refused
-//! when it compiles, never accepted and checked by less than it says. Schema and instance are both
-//! read as a typed field reads them (`json::parse_typed`: `u64`, else `i64`, else finite binary64;
-//! the last of duplicate keys), so `1.0` is a number that is an integer, and `1e400` is no document.
+//! Built on `regex` (no backtracking engine); unsupported schema keywords or regex constructs fail closed
+//! at compile time. Both schema and instance are parsed via `json::parse_typed` (`u64`/`i64`/finite `f64`).
 
 mod compile;
 mod ecma;
@@ -17,7 +12,7 @@ mod eval;
 
 use compile::{Compiled, Mode};
 
-use super::{Error, JsonContainerTrait as _, JsonValueTrait as _, parse_typed};
+use super::{Error, parse_typed};
 
 /// The settings-profile keyword's name and the one profile busbar defines.
 const PROFILE: &str = "x-busbar-settings-profile";
@@ -50,7 +45,7 @@ impl SchemaCheck {
     /// `unsigned`, or a schema [`SchemaCheck::new`] refuses.
     pub fn with_settings_profile(schema: &[u8]) -> Result<Self, Error> {
         let document = parse_typed(schema)?;
-        let mode = match document.as_object().and_then(|root| root.get(&PROFILE)) {
+        let mode = match document.as_object().and_then(|root| root.get(PROFILE)) {
             None => Mode::Undeclared,
             Some(value) if value.as_str() == Some(INTEGER_TOKEN_V1) => Mode::Profile,
             Some(_) => return Err(Error::refused("unknown Busbar settings profile")),

@@ -44,10 +44,7 @@ fn an_unknown_key_is_named_with_its_path() {
         ),
     ] {
         let error = busbar_plugin_sdk::json::parse::<Patch>(text.as_bytes()).expect_err(text);
-        assert_eq!(
-            error.classify(),
-            busbar_plugin_sdk::json::Category::TypeUnmatched
-        );
+        assert_eq!(error.classify(), busbar_plugin_sdk::json::Category::Data);
         assert_eq!(
             error.message(),
             format!("{path}: unknown field `{key}`{LIMITS_EXPECTED}"),

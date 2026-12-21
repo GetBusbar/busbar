@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The cases a plugin's former test-kit tests become (`cases_more.rs`), run: the R131 source scan, file fixtures,
-//! observations on what core saw, port facts, export deliveries, auth logins and the transport message echo.
+//! Scenario runners for source scans, fixtures, core observations, deliveries, logins, and transport echoes.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -132,7 +131,7 @@ impl Drop for Fixtures {
     }
 }
 
-/// R131 over the plugin's source tree at `dir` (relative to the cases file's directory).
+/// Runs the source-unsafe scan over the plugin's source tree at `dir`.
 ///
 /// # Errors
 /// Each finding, or an unreadable tree.

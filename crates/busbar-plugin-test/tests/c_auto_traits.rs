@@ -6,9 +6,6 @@
 //! or L2's code. W1-T1's arms hold over today's types. `ChainGuard` is crate-private (W1-H1 asserts it through the driver future), and
 //! `Admitted` holds a `&'static Plugin` (raw pointers) until W1-L1's impls (UNSAFE-MIN), so those two arms wait.
 //! The macro side (A4) keeps these green when the real fields land.
-//!
-//! WBS rule 10: each ignored arm waits for the task that lands the last piece it needs; that task writes the
-//! arm's body and un-ignores it in its own MR (red first, then green). Arms of tasks merged before W1-T1 run now.
 
 use busbar_plugin_loader::instance::{InstanceSpec, Registry, SlotLease};
 use busbar_plugin_sdk::{auth, export, hook, plane, secret, store, transport};

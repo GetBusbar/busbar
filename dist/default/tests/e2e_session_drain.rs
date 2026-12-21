@@ -27,7 +27,7 @@ use std::io::{Read, Write};
 use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, Value};
 use e2e_support::{
     bearer, chat_answer, realtime, realtime_section, Deployment, Node, ADMIN_TOKEN, CHAT, WAIT,
     WS_TRANSPORT_IMAGE,

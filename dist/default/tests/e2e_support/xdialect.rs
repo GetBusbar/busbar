@@ -141,7 +141,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
-use busbar_contract::json::{self, json, JsonContainerTrait as _, JsonValueTrait as _, Map, Value};
+use busbar_contract::json::{self, json, JsonValueTrait as _, Map, Value};
 use busbar_plugin_test::spec::{
     self, Case, Cell, Expect, MessageKind, Mode, Refusal, Shapes, Side, Table, AT_ROUTE,
 };
@@ -409,6 +409,9 @@ impl Framing {
                     }
                     if rest.len() < 5 {
                         break Some("the stream ends inside a message prefix".to_owned());
+                    }
+                    if !matches!(rest[0], 0 | 1) {
+                        break Some(format!("invalid gRPC compression flag {}", rest[0]));
                     }
                     let len = be32(&rest[1..5]) as usize;
                     let Some(data) = rest.get(5..5 + len) else {
@@ -763,7 +766,7 @@ pub fn same(a: &Value, b: &Value) -> bool {
     if let (Some(x), Some(y)) = (a.as_object(), b.as_object()) {
         return x.len() == y.len()
             && x.iter()
-                .all(|(key, member)| y.get(&key).is_some_and(|other| same(member, other)));
+                .all(|(key, member)| y.get(key).is_some_and(|other| same(member, other)));
     }
     false
 }
@@ -789,7 +792,7 @@ fn expand(value: &Value, cell: &Cell) -> Value {
     if let Some(object) = value.as_object() {
         let mut out = Map::new();
         for (key, member) in object.iter() {
-            out.insert(key, expand(member, cell));
+            out.insert(key.clone(), expand(member, cell));
         }
         return Value::from(out);
     }
@@ -833,7 +836,7 @@ pub fn route_params(template: &str, path: &str) -> Option<Map> {
     template_matches(template, path, &mut params).then(|| {
         let mut out = Map::new();
         for (name, value) in params {
-            out.insert(&name, Value::from(value.as_str()));
+            out.insert(name, Value::from(value));
         }
         out
     })
@@ -866,10 +869,7 @@ fn query_object(query: &str) -> Map {
     let mut out = Map::new();
     for pair in query.split('&').filter(|pair| !pair.is_empty()) {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        out.insert(
-            &percent_decode(name),
-            Value::from(percent_decode(value).as_str()),
-        );
+        out.insert(percent_decode(name), Value::from(percent_decode(value)));
     }
     out
 }
@@ -878,16 +878,16 @@ fn query_object(query: &str) -> Map {
 fn envelope(route: Map, query: Map, body: Option<Value>, frames: Option<Vec<Value>>) -> Value {
     let mut out = Map::new();
     if !route.is_empty() {
-        out.insert("route", Value::from(route));
+        out.insert("route".to_owned(), Value::from(route));
     }
     if !query.is_empty() {
-        out.insert("query", Value::from(query));
+        out.insert("query".to_owned(), Value::from(query));
     }
     if let Some(body) = body {
-        out.insert("body", body);
+        out.insert("body".to_owned(), body);
     }
     if let Some(frames) = frames {
-        out.insert("frames", Value::from(frames));
+        out.insert("frames".to_owned(), Value::from(frames));
     }
     Value::from(out)
 }
@@ -913,12 +913,12 @@ const FORM_BOUNDARY: &str = "xdialect-form-boundary";
 fn form_envelope(route: Map, query: Map, form: Value) -> Value {
     let mut out = Map::new();
     if !route.is_empty() {
-        out.insert("route", Value::from(route));
+        out.insert("route".to_owned(), Value::from(route));
     }
     if !query.is_empty() {
-        out.insert("query", Value::from(query));
+        out.insert("query".to_owned(), Value::from(query));
     }
-    out.insert("form", form);
+    out.insert("form".to_owned(), form);
     Value::from(out)
 }
 
@@ -1019,7 +1019,7 @@ fn form_of(content_type: &str, body: &[u8]) -> Option<Value> {
             }
             None => Value::from(String::from_utf8_lossy(content)),
         };
-        form.insert(name.as_str(), member);
+        form.insert(name, member);
         rest = &rest[end + delimiter.len()..];
     }
     Some(Value::from(form))
@@ -1962,9 +1962,9 @@ pub fn documented(
         {
             let mut struck = Map::new();
             for (name, member) in members.iter() {
-                struck.insert(name, member.clone());
+                struck.insert(name.clone(), member.clone());
             }
-            struck.insert("api_version", Value::from("struck"));
+            struck.insert("api_version".to_owned(), Value::from("struck"));
             return shapes.check(protocol, op, kind, &Value::from(struck));
         }
     }
@@ -1989,7 +1989,7 @@ fn base64_embeddings_read(message: &Value) -> Option<Value> {
     for item in items.iter() {
         let mut read = Map::new();
         for (name, member) in item.as_object()?.iter() {
-            read.insert(name, member.clone());
+            read.insert(name.clone(), member.clone());
         }
         if let Some(text) = item["embedding"].as_str() {
             let bytes = base64::engine::general_purpose::STANDARD
@@ -2002,9 +2002,12 @@ fn base64_embeddings_read(message: &Value) -> Option<Value> {
                 .as_chunks::<4>()
                 .0
                 .iter()
-                .map(|f| Value::new_f64(f64::from(f32::from_le_bytes([f[0], f[1], f[2], f[3]]))))
+                .map(|f| {
+                    json::Number::from_f64(f64::from(f32::from_le_bytes([f[0], f[1], f[2], f[3]])))
+                        .map(Value::Number)
+                })
                 .collect::<Option<_>>()?;
-            read.insert("embedding", Value::from(vector));
+            read.insert("embedding".to_owned(), Value::from(vector));
             encoded = true;
         }
         data.push(Value::from(read));
@@ -2014,9 +2017,9 @@ fn base64_embeddings_read(message: &Value) -> Option<Value> {
     }
     let mut whole = Map::new();
     for (name, member) in message.as_object()?.iter() {
-        whole.insert(name, member.clone());
+        whole.insert(name.clone(), member.clone());
     }
-    whole.insert("data", Value::from(data));
+    whole.insert("data".to_owned(), Value::from(data));
     Some(Value::from(whole))
 }
 
@@ -3348,19 +3351,19 @@ fn rpc_status_json(bytes: &[u8]) -> Result<Value, String> {
     for field in wire_fields(bytes).map_err(bad)? {
         match field {
             WireField::Varint(1, code) => {
-                status.insert("code", Value::from(code));
+                status.insert("code".to_owned(), Value::from(code));
             }
             WireField::Bytes(2, text) => {
                 status.insert(
-                    "message",
-                    Value::from(wire_text(text, "the message").map_err(bad)?.as_str()),
+                    "message".to_owned(),
+                    Value::from(wire_text(text, "the message").map_err(bad)?),
                 );
             }
             WireField::Bytes(3, any) => details.push(any_json(any).map_err(bad)?),
             _ => {}
         }
     }
-    status.insert("details", Value::from(details));
+    status.insert("details".to_owned(), Value::from(details));
     Ok(Value::from(status))
 }
 
@@ -3376,16 +3379,22 @@ fn any_json(bytes: &[u8]) -> Result<Value, String> {
         }
     }
     let mut out = Map::new();
-    out.insert("@type", Value::from(kind.as_str()));
+    out.insert("@type".to_owned(), Value::from(kind.as_str()));
     if kind.ends_with("/google.rpc.ErrorInfo") {
         let mut metadata = Map::new();
         for field in wire_fields(value)? {
             match field {
                 WireField::Bytes(1, text) => {
-                    out.insert("reason", Value::from(wire_text(text, "a reason")?.as_str()));
+                    out.insert(
+                        "reason".to_owned(),
+                        Value::from(wire_text(text, "a reason")?),
+                    );
                 }
                 WireField::Bytes(2, text) => {
-                    out.insert("domain", Value::from(wire_text(text, "a domain")?.as_str()));
+                    out.insert(
+                        "domain".to_owned(),
+                        Value::from(wire_text(text, "a domain")?),
+                    );
                 }
                 WireField::Bytes(3, entry) => {
                     let (mut key, mut text) = (String::new(), String::new());
@@ -3396,22 +3405,18 @@ fn any_json(bytes: &[u8]) -> Result<Value, String> {
                             _ => {}
                         }
                     }
-                    metadata.insert(key.as_str(), Value::from(text.as_str()));
+                    metadata.insert(key, Value::from(text));
                 }
                 _ => {}
             }
         }
         if !metadata.is_empty() {
-            out.insert("metadata", Value::from(metadata));
+            out.insert("metadata".to_owned(), Value::from(metadata));
         }
     } else {
         out.insert(
-            "value",
-            Value::from(
-                base64::engine::general_purpose::STANDARD
-                    .encode(value)
-                    .as_str(),
-            ),
+            "value".to_owned(),
+            Value::from(base64::engine::general_purpose::STANDARD.encode(value)),
         );
     }
     Ok(Value::from(out))
@@ -4031,7 +4036,7 @@ fn outgoing(
         body: Vec::new(),
         session: Vec::new(),
         grpc: Vec::new(),
-        envelope: Value::new_null(),
+        envelope: Value::Null,
         messages: Vec::new(),
     };
     match transport {
@@ -4470,21 +4475,21 @@ fn never_created(caller: &Value, mode: &str) -> Result<Value, String> {
     }
     let mut written = Map::new();
     for (key, member) in spelling.iter() {
-        let member = if key == "path" {
+        let member = if key.as_str() == "path" {
             Value::from(ghost.as_str())
         } else {
             member.clone()
         };
-        written.insert(key, member);
+        written.insert(key.clone(), member);
     }
     let mut out = Map::new();
     for (key, member) in sides.iter() {
-        let member = if key == mode {
+        let member = if key.as_str() == mode {
             Value::from(written.clone())
         } else {
             member.clone()
         };
-        out.insert(key, member);
+        out.insert(key.clone(), member);
     }
     Ok(Value::from(out))
 }
@@ -4692,7 +4697,7 @@ fn bind(value: &Value, bindings: &BTreeMap<String, String>) -> Value {
     if let Some(object) = value.as_object() {
         let mut result = Map::new();
         for (key, member) in object.iter() {
-            result.insert(key, bind(member, bindings));
+            result.insert(key.clone(), bind(member, bindings));
         }
         return Value::from(result);
     }
@@ -5553,7 +5558,7 @@ impl<'t> Matrix<'t> {
         let upstream = case
             .upstream
             .get(&cell.upstream)
-            .map_or_else(Value::new, |spelling| expand(spelling, cell));
+            .map_or(Value::Null, |spelling| expand(spelling, cell));
         let mut faults: Vec<Fault> = Vec::new();
         for &run in runs {
             for fault in self.run(cell, case, &caller, &upstream, run) {
@@ -5732,8 +5737,8 @@ impl<'t> Matrix<'t> {
                 for (name, pointer) in captures.iter() {
                     if name.is_empty()
                         || name.contains(['{', '}'])
-                        || matches!(name, "caller" | "upstream")
-                        || bindings.contains_key(name)
+                        || matches!(name.as_str(), "caller" | "upstream")
+                        || bindings.contains_key(name.as_str())
                     {
                         return vec![Fault::case(
                             1,
@@ -5919,7 +5924,7 @@ impl<'t> Matrix<'t> {
         // Script the upstream's far end.
         let mut scripted_messages: Vec<Value> = Vec::new();
         let mut scripted_kind = MessageKind::Answer;
-        let mut scripted_env = Value::new_null();
+        let mut scripted_env = Value::Null;
         let mut upstream_content: Option<String> = None;
         // How long the far end holds the session after it accepts ([`SESSION_HOLD`]; check 6).
         let mut held = Duration::ZERO;
@@ -6389,11 +6394,19 @@ impl<'t> Matrix<'t> {
                 }
             }
             (Transport::Ws, _) => {
-                let frames: Vec<Value> = read
-                    .frames
-                    .iter()
-                    .filter_map(|f| json::parse_value(f).ok())
-                    .collect();
+                if run != Run::Failing && !read.complete {
+                    faults.push(Fault::product(3, "WebSocket session did not complete"));
+                }
+                let mut frames = Vec::with_capacity(read.frames.len());
+                for (at, raw) in read.frames.iter().enumerate() {
+                    match json::parse_value(raw) {
+                        Ok(v) => frames.push(v),
+                        Err(why) => faults.push(Fault::product(
+                            3,
+                            format!("WebSocket frame {at} is not valid JSON: {why}"),
+                        )),
+                    }
+                }
                 let env = json!({ "frames": frames.clone() });
                 (frames, MessageKind::Event, Some(env))
             }

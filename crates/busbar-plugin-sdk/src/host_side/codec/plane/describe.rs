@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plane describe rules that read record bytes or judge one record's own fields (IF §8.6): word grammars,
-//! one D_HEAD_SPAN item, the RouteRec rules. Each answers what the bytes say and refuses exactly what the
-//! interface refuses; a refusal is the describe field name the loader turns into its `DescribeInvalid`.
+//! Host-side plane describe validators: word grammars, `D_HEAD_SPAN`, `RouteRec`, and run lifetimes.
 
 use crate::plane::{self as p, tag as t};
 use crate::records::{Rec, RecErr, Records, U32Rec};
 
-/// `RouteRec.methods` bits. IF gap: the MIN-3 abi names no method bits; these are the kept encoding of
-/// busbar-contract abi/transport/route.rs (`METHOD_GET` = 1, `METHOD_POST` = 1 << 2), which K8C's path claims
-/// also read (§12.26).
+/// `RouteRec.methods` bitmask constants (`GET` = 1, `POST` = 1 << 2).
 pub const METHOD_GET: u32 = 1;
 pub const METHOD_POST: u32 = 1 << 2;
 const ROUTE_BITS: u32 =
@@ -133,7 +129,7 @@ pub fn route_media_ok(accepts: u32, flags: u32) -> bool {
     accepts == 1 && flags & !known == 0 && remote_mirrors
 }
 
-/// The RouteRec.flags rules of §8.6 (rounds 8, 10 and 13). The callers are judged by [`caller_rules`].
+/// Validates `RouteRec` flag and method invariants; caller classes are checked by [`caller_rules`].
 pub fn route_rules(r: &p::RouteRec) -> Result<(), &'static str> {
     if r.flags & !ROUTE_BITS != 0 || r.methods == 0 {
         return Err("describe.route");
@@ -157,8 +153,7 @@ pub fn route_rules(r: &p::RouteRec) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// The caller-class rules of a route (1.6.0, in place of the retired mask rules): a ROUTE_RECOVERY route
-/// and a ROUTE_ADMIN route are CALLER_HOLDER only (a verified principal; an operator on an admin route).
+/// Validates route caller-class rules: `ROUTE_RECOVERY` and `ROUTE_ADMIN` require `CALLER_HOLDER`.
 pub fn caller_rules(flags: u32, class: u32) -> Result<(), &'static str> {
     if flags & p::ROUTE_RECOVERY != 0 && class != p::CALLER_HOLDER {
         return Err("describe.route_recovery");
@@ -185,7 +180,7 @@ pub fn word_ok(w: &str, max: usize) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }
 
-/// A run lifetime a WORK_OPEN may state (INTERFACE-MOVE row 2): 1..=RUN_LIFETIME_MAX_S seconds.
+/// Validates a `WORK_OPEN` run lifetime (`1..=RUN_LIFETIME_MAX_S` seconds).
 pub fn run_lifetime_ok(seconds: u32) -> bool {
     (1..=p::RUN_LIFETIME_MAX_S).contains(&seconds)
 }

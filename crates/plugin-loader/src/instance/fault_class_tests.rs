@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! PLUGIN-FAULT-POLICY v3 N5: a malformed answer or a panic caught at the boundary is a `Transient` failure of
-//! that one call: it is refused, and `consecutive_n` (3) of them in a row open the instance's breaker. Integrity
-//! evidence (a forged or foreign token, an answer outside its buffer, a stale handle) is not the breaker: it latches the
-//! instance STOPPED, and only a new lease of a verified image (a restart, or a reload that opens it again) undoes it.
+//! Tests for transient vs integrity fault classification and non-reopenable `STOPPED` latching.
 
 use busbar_plugin_sdk::fail::FaultReason;
 
@@ -66,7 +63,6 @@ fn an_integrity_fault_stops_and_no_reopen_clears_it() {
         super::health_sink_tests::reports_for("n5-integrity"),
         vec![("hook", HealthState::Stopped, HealthCause::Integrity)]
     );
-    // No cooldown, no probe, no returning call lifts the latch.
     table.tend(unix_now() + 86_400);
     table.fault(lease.slot(), false, FaultReason::Panic);
     assert_eq!(
@@ -78,7 +74,6 @@ fn an_integrity_fault_stops_and_no_reopen_clears_it() {
         table.breaker(lease.slot()).expect("leased").state,
         "stopped"
     );
-    // Designer 2A B3: the operator's reopen never clears an integrity stop in place.
     assert_eq!(
         table.reopen(KindCode::Hook, "n5-integrity"),
         Reopen::Stopped,
@@ -119,7 +114,6 @@ fn a_panic_fails_only_its_call() {
         FaultReason::AwaitedForeign,
         FaultReason::NeedNotAllowed(4),
         FaultReason::OnceRule,
-        // Designer 2A-sec-B M8: never built by production code; a stale read is the plugin's caught panic.
         FaultReason::StaleHandle,
     ] {
         assert!(!integrity(class), "{class:?} is a transient fault");
@@ -127,18 +121,12 @@ fn a_panic_fails_only_its_call() {
     for class in [
         FaultReason::BadToken,
         FaultReason::BadInstance,
-        // A session TOKEN in an answer that may not carry one: a forged context.
         FaultReason::UnknownTag(busbar_plugin_sdk::records::tag::TOKEN),
     ] {
         assert!(integrity(class), "{class:?} is integrity evidence");
     }
 }
 
-/// Designer 2A B4: an answer written outside its buffer is integrity evidence. The plugin's lease reports more
-/// bytes than the block it was lent; every shim reads the answer as `buf.get(..len)` and charges the miss as
-/// `FaultReason::BadInstance` (call::on_fixed, busbar-plugin-sdk proxy::sync_fixed), which latches STOPPED. An
-/// answer that is merely too long or malformed inside its buffer (`BadRecords(Size)`, `BadRecords(Truncated)`) is
-/// a bad answer, not evidence: Transient.
 #[test]
 fn an_answer_outside_its_buffer_stops_the_instance() {
     let table = Arc::new(SlotTable::new());

@@ -30,17 +30,9 @@ use super::{
     trait_item_attrs, Outcome, TestModule,
 };
 
-const REQUIRED_BINARIES: [&str; 2] = [
-    "crates/busbar/src/main.rs",
-    "crates/busbar-core/src/main.rs",
-];
-const OPTIONAL_BINARIES: [&str; 1] = ["dist/default/src/main.rs"];
-const PROD_CRATES: [&str; 4] = [
-    "crates/busbar",
-    "crates/busbar-core",
-    "crates/busbar-ffi",
-    "dist/default",
-];
+const REQUIRED_BINARIES: [&str; 2] = ["crates/busbar/src/main.rs", "dist/default/src/main.rs"];
+const OPTIONAL_BINARIES: [&str; 0] = [];
+const PROD_CRATES: [&str; 3] = ["crates/busbar", "crates/busbar-ffi", "dist/default"];
 const FFI_TEST_ONLY_FILES: [&str; 2] = [
     "crates/busbar-ffi/src/test_alloc.rs",
     "crates/busbar-ffi/src/test_watch.rs",

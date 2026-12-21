@@ -19,7 +19,7 @@ use std::time::Instant;
 use std::io::Write as _;
 use std::sync::{Arc, Mutex};
 
-use busbar_contract::json::{json, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, Value};
 use e2e_support::{bearer, send, Deployment, Reply, WAIT};
 
 /// The OpenAI member's streamed answer: the text `ok`, a stop, the usage chunk, `[DONE]`.

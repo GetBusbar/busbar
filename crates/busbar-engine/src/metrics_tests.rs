@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The metric registry: rc1's family order, labels, values and windows, and the 87-row catalogue.
+//! Metric registry tests: family order, labels, values, windows, and the 87-row catalogue.
 
 use std::time::Duration;
 

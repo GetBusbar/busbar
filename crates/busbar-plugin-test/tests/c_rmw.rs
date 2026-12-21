@@ -3,9 +3,6 @@
 
 //! C-RMW (ABI-MIN3-INTERFACE §14): The counting configuration of `slots.rs`/`bridge.rs`/`scrub.rs` (rounds 8-17).
 //!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
-//!
 //! The slot-table share of the W1-A3 arm runs in busbar-ffi, where `slots.rs` lives: its atomics sit behind a
 //! counting wrapper in that crate's test build only (`slots::counting`; a release build keeps the std atomics),
 //! and the shims are driven through a plane and a transport fixture image there (GetBusbar/busbar#265):

@@ -1,38 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The one call record, the one entry type and the one table type (core contract 3.0, interface revision C.3).
-//!
-//! Every method of every kind crosses the boundary in the same shape: `Entry(inst, host, &Call, &mut RawOut)`.
-//! A kind's table is an array of `Entry`; the header says how many it holds. This crate knows no kind: it
-//! does not know what a method's `head`, `texts` or `blobs` mean, only how to lend them. A kind states the
-//! layout of each of its methods (busbar-plugin-sdk's `kind!`), and a field added later goes at the end of
-//! `head`, `texts` or `blobs`, where an older image never looks.
-//!
-//! `unsafe` here: the three entry fn-pointer aliases (`Entry`, `CancelFn`, `CloseFn`) and the one read of a
-//! pair-list blob (`Args::pairs`).
+//! Kind-agnostic call record, entry function pointers, and vtable layout.
 //!
 //! # Entry safety contract
 //!
-//! The function-pointer types cannot express the relationship between an opaque instance address, its
-//! image's table and a live host handle. Before calling an entry, the host must establish:
-//!
-//! - The function belongs to the same admitted image as `inst`; a non-null `inst` is the still-live,
-//!   correctly aligned allocation returned by that image's `Inst::into_instance`. The image stays mapped
-//!   throughout the call. Null is allowed only for the header entries `describe`, `open` and `resume`
-//!   (an open chain), and for `cancel` and `close`.
-//! - `call` and `out` satisfy their raw-view contracts for the entire call, and `call` follows the layout
-//!   the kind states for the method in that table position: every text is UTF-8, and every blob the call
-//!   marks a pair list (its `pairs` mask) is the borrowed array of `Pair` itself. A Rust host can mark
-//!   only that way (`Call::pairs_at` checks the blob is the list); the reader (`Args::pairs`) reads no
-//!   unmarked blob as pairs, whatever the layout says.
-//! - For an async start or a resume, every blob stays immutable and allocated until the chain retires;
-//!   `ChainBufs` owns that storage, and `Chain::drop` cancels before its buffers are freed.
-//! - A session or chain token (`Call::session`) has one active caller (I6), including cancellation and
-//!   the consuming end. The host's `Session` and `Chain` require exclusive borrows and are the only code
-//!   that puts a live token in a call; closing the instance cannot overlap any call.
-//!
-//! `host::invoke`, `cancel_raw` and `Instance::drop` are the call sites; `shim` implements the callee side.
+//! Callers of `Entry`, `CancelFn`, and `CloseFn` must guarantee:
+//! - The function belongs to the same admitted image as `inst`; non-null `inst` is a live `Inst` from that image.
+//! - `call` and `out` remain valid for the call, texts are UTF-8, and any blob marked in `Call::pairs` is a valid `&[Pair]`.
+//! - Async start/resume blobs stay immutable and allocated until the chain retires.
+//! - Each live session or chain token has at most one concurrent caller; `close` never overlaps any call.
 
 use core::ffi::c_void;
 use core::marker::PhantomData;
@@ -42,7 +19,7 @@ use crate::raw::{
 };
 
 mechanism! {
-/// The one call record. Passed by address, so a field appended later is never read by an older image.
+/// ABI call record passed by reference so appended fields are ignored by older plugins.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Call<'a> {
@@ -51,39 +28,28 @@ pub struct Call<'a> {
     head: Bytes<'a>,
     texts: Slice<'a, Str<'a>>,
     blobs: Slice<'a, Bytes<'a>>,
-    /// Bit `i` set: `blobs[i]` is a pair list, the borrowed `Pair` array itself (FFI-ARGS-PAIRS-UNSOUND).
-    /// Decided where the call is built; a blob past bit 63 is never a pair list.
+    /// Bit `i` marks `blobs[i]` as a valid `Pair` array (blobs >= 64 cannot be marked).
     pairs: u64,
 }
 
-/// The only entry type. Every table is an array of these; `describe`, `open` and `resume` are of it too.
+/// Generic plugin entry point shared by all vtable methods and `describe`/`open`/`resume`.
 // SAFETY: uphold this module's entry safety contract.
 pub type Entry = for<'a> unsafe extern "C" fn(*const c_void, &'static Host, &'a Call<'a>, &'a mut RawOut) -> Status;
-/// Drop a chain (bit 63 clear) or a session (bit 63 set); `inst` null = the open slab. Idempotent.
-// SAFETY: uphold this module's entry safety contract. Exclude concurrent calls for this token, even
-// when cancelling repeatedly; idempotence permits sequential stale calls, not concurrent live removal.
-// Keep chain buffers alive until this call returns. Null selects this image's open slab.
+/// Idempotently cancels a chain (bit 63 clear) or session (bit 63 set); null `inst` targets the open slab.
+// SAFETY: uphold the entry contract, serialize calls per token, and keep chain buffers alive until return.
 pub type CancelFn = unsafe extern "C" fn(*const c_void, Token) -> Status;
-/// Drop the instance with its chains and sessions, the plugin value last.
-// SAFETY: null is a no-op. Otherwise transfer the live allocation from this image's INSTANCE answer
-// exactly once, after all entries and handle borrows have ended. Nothing may access it after this call.
-// Keep the image mapped through all field destructors and the allocation's release (`drop_inst`).
+/// Drops the instance (chains, sessions, then plugin); null is a no-op.
+// SAFETY: transfer the live instance allocation once after all entries and borrows end while the image stays mapped.
 pub type CloseFn = unsafe extern "C" fn(*const c_void) -> Status;
 }
 
-/// Byte offset of `Call::session` (a private field), for the C header's static asserts.
+// Private field offsets for C header static assertions.
 pub const CALL_SESSION_AT: usize = core::mem::offset_of!(Call<'static>, session);
-/// Byte offset of `Call::mono_ns`.
 pub const CALL_MONO_NS_AT: usize = core::mem::offset_of!(Call<'static>, mono_ns);
-/// Byte offset of `Call::head`.
 pub const CALL_HEAD_AT: usize = core::mem::offset_of!(Call<'static>, head);
-/// Byte offset of `Call::texts`.
 pub const CALL_TEXTS_AT: usize = core::mem::offset_of!(Call<'static>, texts);
-/// Byte offset of `Call::blobs`.
 pub const CALL_BLOBS_AT: usize = core::mem::offset_of!(Call<'static>, blobs);
-/// Byte offset of `Call::pairs` (the pair-blob mask, appended last).
 pub const CALL_PAIRS_AT: usize = core::mem::offset_of!(Call<'static>, pairs);
-/// The size of the call record: 64 bytes of views, then the 8-byte pair mask.
 pub const CALL_SIZE: usize = 72;
 const _: () = assert!(
     size_of::<Call<'static>>() == CALL_SIZE && CALL_PAIRS_AT == 64,
@@ -91,7 +57,6 @@ const _: () = assert!(
 );
 
 impl<'a> Call<'a> {
-    /// A call with no fields: `describe`, and any method that takes none.
     pub const EMPTY: Call<'static> = Call {
         session: 0,
         mono_ns: 0,
@@ -100,9 +65,7 @@ impl<'a> Call<'a> {
         blobs: Slice::EMPTY,
         pairs: 0,
     };
-    /// A plain call (session 0). `mono_ns` is the host's one clock reading for the operation (0: none).
-    /// The session of a call is never chosen by the caller: the host's `Session` and `Chain` set it.
-    /// No blob is a pair list; the builder marks the ones that are with [`Call::pairs_at`].
+    /// Builds a sessionless call. Mark pair-list blobs with [`Call::pairs_at`].
     pub const fn new(
         mono_ns: u64,
         head: &'a [u8],
@@ -118,10 +81,7 @@ impl<'a> Call<'a> {
             pairs: 0,
         }
     }
-    /// The same call with blob `at` marked the pair list `list`. Marked only when that blob IS `list`
-    /// lent by `Bytes::of_pairs` (the same address and length), so a mark can never retype other bytes;
-    /// otherwise (no such blob, another blob, `at` past 63) the call is returned unmarked there and a
-    /// reader that wants pairs at `at` answers FAULT.
+    /// Marks blob `at` as a pair list only if its pointer and length match `list`.
     pub fn pairs_at(&self, at: usize, list: &'a [Pair<'a>]) -> Call<'a> {
         let lent = Bytes::of_pairs(list);
         let is_list = self
@@ -138,7 +98,6 @@ impl<'a> Call<'a> {
             ..*self
         }
     }
-    /// The same call on session or chain `token` (the host handles only).
     #[cfg(feature = "host")]
     pub(crate) const fn on(&self, token: Token) -> Call<'a> {
         Call {
@@ -150,7 +109,6 @@ impl<'a> Call<'a> {
             pairs: self.pairs,
         }
     }
-    /// The same call at another clock reading.
     pub const fn at(&self, mono_ns: u64) -> Call<'a> {
         Call {
             session: self.session,
@@ -161,38 +119,30 @@ impl<'a> Call<'a> {
             pairs: self.pairs,
         }
     }
-    /// The pair mask: bit `i` set when `blobs[i]` is a pair list.
     pub const fn pair_mask(&self) -> u64 {
         self.pairs
     }
-    /// Whether blob `at` was marked a pair list where the call was built.
     pub const fn is_pairs(&self, at: usize) -> bool {
         at < u64::BITS as usize && self.pairs & (1u64 << at) != 0
     }
-    /// The session or chain token; 0 for a plain call.
     pub const fn session(&self) -> u64 {
         self.session
     }
-    /// The host's one clock reading for this operation (monotonic nanoseconds; 0 = not given).
     pub const fn mono_ns(&self) -> u64 {
         self.mono_ns
     }
-    /// The method's numbers: one plain record, read by prefix.
     pub fn head(&self) -> &'a [u8] {
         self.head.get()
     }
-    /// The borrowed UTF-8 fields, by position.
     pub fn texts(&self) -> &'a [Str<'a>] {
         self.texts.get()
     }
-    /// The borrowed byte fields, by position.
     pub fn blobs(&self) -> &'a [Bytes<'a>] {
         self.blobs.get()
     }
 }
 
-/// What a kind's sync adapter reads a call through. Minted only by this crate's shims, inside an entry:
-/// `pairs` reads only a blob the call marks a pair list, which is what makes it a safe read.
+/// Safe synchronous call argument view constructed by entry shims.
 #[derive(Clone, Copy)]
 pub struct Args<'a> {
     call: &'a Call<'a>,
@@ -208,36 +158,28 @@ impl<'a> Args<'a> {
     pub fn head(&self) -> &'a [u8] {
         self.call.head()
     }
-    /// Text `at`, or None when the caller sent fewer.
     pub fn text(&self, at: usize) -> Option<Str<'a>> {
         self.call.texts().get(at).copied()
     }
-    /// Blob `at`, or None when the caller sent fewer.
     pub fn blob(&self, at: usize) -> Option<Bytes<'a>> {
         self.call.blobs().get(at).copied()
     }
-    /// The blobs from `at` on (a method's trailing list of byte fields); empty when there are none.
     pub fn blobs_from(&self, at: usize) -> Slice<'a, Bytes<'a>> {
         Slice::new(self.call.blobs().get(at..).unwrap_or(&[]))
     }
-    /// Blob `at` as the pair list the host marked it. None: missing, not marked a pair list where the
-    /// call was built (FFI-ARGS-PAIRS-UNSOUND: request bytes are never retyped as pairs), or not a
-    /// whole, aligned array.
+    /// Returns blob `at` as a `Pair` slice only when marked in `Call::pairs` and properly aligned.
     pub fn pairs(&self, at: usize) -> Option<Slice<'a, Pair<'a>>> {
         if !self.call.is_pairs(at) {
             return None;
         }
         let blob = self.blob(at)?;
-        // SAFETY: blob `at` is marked a pair list. A Rust host marks only through `Call::pairs_at`, which
-        // checks the blob is a `&'a [Pair<'a>]` lent by `Bytes::of_pairs` (same address and length); any
-        // other caller of the entry marks under the module contract (a marked blob is that array). An
-        // `Args` exists only inside an entry. `as_pairs` checks length and alignment itself.
+        // SAFETY: `Call::pairs` bit `at` is set only for blobs verified as `&'a [Pair<'a>]` (via
+        // `Call::pairs_at` or the entry contract); `as_pairs` also checks length and alignment.
         unsafe { blob.as_pairs() }
     }
 }
 
-/// What a kind's async adapter reads a call through: numbers now, bytes as chain-scoped handles. Texts
-/// are not offered: nothing borrowed from the call may outlive it.
+/// Async call argument view; blobs are wrapped in `ChainBytes` so borrowed call slices cannot escape.
 pub struct ChainArgs<'a> {
     call: &'a Call<'a>,
     id: &'a ChainId,
@@ -253,15 +195,13 @@ impl<'a> ChainArgs<'a> {
     pub fn head(&self) -> &'a [u8] {
         self.call.head()
     }
-    /// Blob `at` as the chain keeps it, or None when the caller sent fewer.
     pub fn blob(&self, at: usize) -> Option<ChainBytes> {
         let blob = *self.call.blobs().get(at)?;
         Some(ChainBytes::of(blob, self.id))
     }
 }
 
-/// One table position, built only by `shim`'s five constructors for image `M`. Nullable in C (a null is
-/// refused at admit). Not `Copy` or `Clone`: an entry cannot be lifted out of its table.
+/// Non-copyable vtable slot bound to image `M`.
 #[repr(transparent)]
 pub struct Slot<M>(Option<Entry>, PhantomData<fn() -> M>);
 
@@ -271,7 +211,7 @@ impl<M> Slot<M> {
     }
 }
 
-/// A kind table built for image `M`: `N` entries, every one `M`'s shim, in the kind's declaration order.
+/// Fixed-size kind vtable for image `M`.
 #[repr(transparent)]
 pub struct Table<M, const N: usize>([Slot<M>; N]);
 
@@ -279,11 +219,9 @@ impl<M, const N: usize> Table<M, N> {
     pub const fn new(slots: [Slot<M>; N]) -> Self {
         Table(slots)
     }
-    /// The first entry's address, for the header's `table`.
     pub(crate) const fn as_ptr(&self) -> *const Option<Entry> {
         self.0.as_ptr().cast()
     }
-    /// How many entries the table holds (the header's `entries`).
     pub const fn len(&self) -> usize {
         N
     }
@@ -296,13 +234,12 @@ mod sealed {
     pub trait Kind {}
 }
 
-/// One of the kind codes. Sealed: this crate implements it for `kind::*` only. It carries the code a
-/// stamp must name and nothing else: the table of every kind has the one layout.
+/// Sealed marker trait binding a plugin kind type to its `KindCode`.
 pub trait Kind: sealed::Kind + 'static {
     const CODE: KindCode;
 }
 
-/// The kind markers: the list of kind codes, and the only place this crate names a kind.
+/// Marker types for each plugin kind.
 pub mod kind {
     use super::{Kind, KindCode, sealed};
 
@@ -379,9 +316,6 @@ mod tests {
         assert!(Call::EMPTY.head().is_empty());
     }
 
-    /// FFI-ARGS-PAIRS-UNSOUND: a blob the host did not build as a pair list (request bytes) is never
-    /// retyped as pairs, even when it is aligned and a whole number of pairs long. The answer is only
-    /// tested for `None`; nothing is read through it.
     #[test]
     fn pairs_refuses_a_blob_the_host_did_not_mark_as_a_pair_list() {
         #[repr(C, align(8))]
@@ -400,9 +334,6 @@ mod tests {
         );
     }
 
-    /// FFI-ARGS-PAIRS-UNSOUND: a mark binds to the very list it names. Asking to mark a blob that is not
-    /// that list (other bytes, another list, a position the call does not have, a bit past 63) leaves
-    /// the call unmarked there, so the reader still refuses it.
     #[test]
     fn a_pair_mark_is_set_only_on_the_blob_that_is_the_list() {
         let pairs = [Pair {
@@ -431,13 +362,10 @@ mod tests {
         let args = Args::new(&call);
         assert_eq!(args.pairs(0).map(Slice::len), Some(1));
         assert!(args.pairs(1).is_none());
-        // The mark survives a new clock reading, and an unmarked call stays unmarked.
         assert_eq!(call.at(5).pair_mask(), 0b1);
         assert_eq!(Call::EMPTY.pair_mask(), 0);
     }
 
-    /// Move row 14: the record is 72 bytes, the five views where they were and the pair mask appended
-    /// at 64 (busbar_plugin.h's bb_call is asserted against these by C-HEADER, field by field).
     #[test]
     fn the_call_record_is_72_bytes_with_the_pair_mask_last() {
         assert_eq!(size_of::<Call<'static>>(), CALL_SIZE);

@@ -11,10 +11,10 @@
 //!   `tests/` tree. A file syn cannot parse is scanned line by line instead, so it is never skipped.
 //! - `spdx-headers`: every tracked `.rs` file and migration-corpus YAML carries `SPDX-License-Identifier:
 //!   Apache-2.0` near the top and none names another licence (#277, `spdx.rs`).
-//! - `no-serde-json`: JSON is sonic-rs through `busbar_contract::json` (DEP-3, #162): no first-party
-//!   Rust file or manifest under the first-party source trees (crates, dist, the repo's utility crates, testing) names serde_json, tests
-//!   included, outside the ratchet `ci/serde-json-w3.allow`, whose lines each name the slice that
-//!   removes them and may only shrink (`no_serde_json.rs`).
+//! - `no-sonic-rs`: JSON is `serde_json` through `busbar_plugin_sdk::json` / `busbar_contract::json`
+//!   (DEP-3): no first-party Rust file or manifest under the first-party source trees (crates, dist,
+//!   the repo's utility crates, testing) or root/fuzz manifests names `sonic_rs`, `sonic_number`,
+//!   `sonic_simd`, or `faststr`, tests included, with zero allowlist (`no_sonic_rs.rs`).
 //! - `one-codec`: the ABI is defined once, in the sdk; core restates none of its numbers or record layouts
 //!   and builds no call head by hand (owner ruling "one alphabet, one codec", `one_codec.rs`).
 //! - `raw-global-alloc`: production engine binaries install raw `tikv_jemallocator::Jemalloc` on
@@ -96,7 +96,7 @@ mod corev3_arch;
 mod migrate;
 mod migrate_overlay;
 mod migrate_size;
-mod no_serde_json;
+mod no_sonic_rs;
 mod no_stubs;
 mod one_codec;
 mod openapi;
@@ -115,7 +115,7 @@ const CHECKS: [&str; 25] = [
     "no-known-red",
     "no-stubs",
     "spdx-headers",
-    "no-serde-json",
+    "no-sonic-rs",
     "crypto-graph",
     "runtime-graph",
     "fleet-manifest",
@@ -260,7 +260,7 @@ fn main() -> ExitCode {
             "no-known-red" => known_red::no_known_red(&root),
             "no-stubs" => no_stubs::no_stubs(&root),
             "spdx-headers" => spdx::spdx_headers(&root),
-            "no-serde-json" => no_serde_json::no_serde_json(&root),
+            "no-sonic-rs" => no_sonic_rs::no_sonic_rs(&root),
             "crypto-graph" => crypto_graph_cli(&root, rest),
             "bundle-deny" => bundle_deny_cli(&root, rest),
             "runtime-graph" => runtime_graph::runtime_graph(&root),

@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The trust book's security rules (the trust review's findings): a sighting is the operator's act alone and is
-//! pinned to one member, a ruling outlives a generation (a revoke whatever the declaration, the rest over the same
-//! pin, the sightings with them), a sighting binds only the member in hand, a key naming two rows is ambiguous, and a
-//! signatures document is JSON.
+//! Trust book security invariant tests (operator-only sightings, cross-generation rulings, ambiguous keys, JSON validation).
 
 use super::*;
 use busbar_plugin_sdk::records::{Records, Reply, Writer as _};

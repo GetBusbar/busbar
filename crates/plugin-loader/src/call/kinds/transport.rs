@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Transport 2.0: `begin` opens a session; `ingest`, `emit`, `timer`, `datagram` and `event` run on it;
-//! `offer` is plain. Every call is the sdk's (`transport::pack`, `transport::slot`).
-//!
-//! `emit` is the one output call: a set of pieces in the fixed order HEAD, BODY, TRAILERS, END with one
-//! blob per piece that carries bytes, so a small answer is one crossing; `CONSUMED` (credit) and `CLOSE`
-//! carry no blob.
+//! Transport kind ABI call wrappers.
 
 use busbar_plugin_sdk::fail::CallError;
 use busbar_plugin_sdk::host_side::answer::Answer;
@@ -24,14 +19,12 @@ pub const DATAGRAM: u8 = slot::datagram as u8;
 pub const EVENT: u8 = slot::event as u8;
 pub const OFFER: u8 = slot::offer as u8;
 
-/// The byte-carrying pieces of one `emit`, in the contract's fixed order (defined beside the ports).
 pub use busbar_ports::transport::EmitParts as Pieces;
 
-/// The present pieces packed to the front, and how many there are.
 fn packed<'a>(parts: Pieces<'a>) -> ([Bytes<'a>; 4], usize) {
     let mut out: [Bytes<'a>; 4] = [Bytes::EMPTY; 4];
     let mut n = 0;
-    // E_REFUSE is sent alone, so at most four entries are ever present.
+    // E_REFUSE is mutually exclusive with the other four pieces, so at most 4 blobs are present.
     for piece in [
         parts.head,
         parts.body,
@@ -50,12 +43,9 @@ fn packed<'a>(parts: Pieces<'a>) -> ([Bytes<'a>; 4], usize) {
 
 super::proxy!(Transport);
 
-/// One live transport session (a connection) and its output state (defined beside the ports).
 pub use busbar_ports::transport::TransportSession as SessionHandle;
 
 impl Proxy {
-    /// Opens the connection's session. texts: alpn, sni, peer, local, local_fingerprint. blobs:
-    /// tls_peer_cert, leftover, head.
     pub fn begin<'o>(
         &self,
         buf: &'o mut HostOut,
@@ -85,9 +75,6 @@ impl Proxy {
     }
 }
 
-// The calls on a live transport session. Free functions: the session type is the ports crate's, so
-// this crate cannot add methods to it.
-
 pub fn ingest<'o>(
     session: &mut SessionHandle,
     buf: &'o mut HostOut,
@@ -99,8 +86,7 @@ pub fn ingest<'o>(
     })
 }
 
-/// One output call. `pieces` is the contract's piece set (its bits name which of `parts` are
-/// present, and CONSUMED or CLOSE); `credit` is the bytes of credit given with CONSUMED, else 0.
+/// Emits one or more output pieces (`HEAD`, `BODY`, `TRAILERS`, `END`, or `REFUSE`) plus optional flow credit.
 pub fn emit<'o>(
     session: &mut SessionHandle,
     buf: &'o mut HostOut,
@@ -132,7 +118,6 @@ pub fn timer<'o>(
     pack::timer(at.0, |call| call::on(&mut session.s, TIMER, call, &[], buf))
 }
 
-/// `blobs[0]` = `bytes`.
 pub fn datagram<'o>(
     session: &mut SessionHandle,
     buf: &'o mut HostOut,
@@ -146,7 +131,6 @@ pub fn datagram<'o>(
     })
 }
 
-/// `blobs[0]` = `arg`.
 pub fn event<'o>(
     session: &mut SessionHandle,
     buf: &'o mut HostOut,
@@ -184,8 +168,6 @@ mod tests {
         assert_eq!(packed(Pieces::default()).1, 0);
     }
 
-    /// The heads `emit` and the one-number methods cross with are the sdk packer's, at the sizes the method
-    /// table states (converted from the hand head records' sizes: the heads are the sdk's now).
     #[test]
     fn the_heads_are_the_sizes_the_method_table_states() {
         type Pack<'p> = dyn Fn(&mut dyn FnMut(&call::Call<'_>)) + 'p;

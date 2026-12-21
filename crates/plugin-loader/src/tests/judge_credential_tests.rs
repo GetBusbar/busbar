@@ -1,16 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! PLUG-NEEDS-2 r4 (P077, 1.6 growth `auth::tag::D_JUDGE_CREDENTIAL`): the pure config-time credential judgement.
-//! An auth image that states the item for a style is called, through the DRY_RUN `check` chain, with the binding's
-//! credential RESOLVED (its D_SECRET_PATH node bound as a D_REF_PATH node), and its refusal comes back with its own
-//! text. Core reads nothing of the credential: the binder resolves it, the image judges it. An image that states
-//! no such item is never called this way, and a describe that states it for a style the image does not declare,
-//! or twice for one style, is DescribeInvalid.
-//!
-//! The images are real linked auth images admitted through the loader's own `admit_linked`; the registry is the
-//! production one. The binder plays custody: a D_SECRET_PATH node becomes `{"$secret": 1}`, and a D_REF_PATH node
-//! holding the reference becomes the resolved value as a JSON string, exactly as the kernel binder writes them.
+//! Tests for auth `D_JUDGE_CREDENTIAL` config-time resolved credential validation.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -25,22 +16,16 @@ use busbar_ports::binder::{
 use crate::instance::{Ceilings, ImagesBuilder, InstanceSpec, OpenError, OpenPurpose, Registry};
 use crate::refusal::RefusalCode;
 
-/// The operator's reference, as the bag holds it before the binder runs.
 const REFERENCE: &str = r#"{"env":"JUDGE_KEY"}"#;
-/// The style the judging image states the item for, and the one the plain image declares.
 const JUDGED: &str = "judged-style";
 const PLAIN: &str = "plain-style";
-/// The judging image's refusal text (its own words; it never echoes the credential).
 const REFUSAL: &str = "credential: not a service-account key (a JSON object with client_email)";
-/// The one credential the judging image accepts.
 const GOOD: &str = "good-key";
 
-/// `check` calls of each image, and what the judging image's `check` saw at `/credential`.
 static JUDGE_CHECKS: AtomicUsize = AtomicUsize::new(0);
 static PLAIN_CHECKS: AtomicUsize = AtomicUsize::new(0);
 static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// What a bag holds at `/credential`, as text: the resolved string, or the bound node.
 fn credential_of(config: &[u8]) -> String {
     let text = String::from_utf8_lossy(config);
     let Some(at) = text.find("\"credential\":") else {
@@ -75,7 +60,6 @@ mod judge {
         async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
             Ok(Judge)
         }
-        /// A bound handle cannot be judged and is accepted; a resolved credential is judged.
         fn check(_h: &Host, config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
             JUDGE_CHECKS.fetch_add(1, Ordering::SeqCst);
             let seen = credential_of(config);
@@ -134,8 +118,6 @@ mod plain {
     busbar_plugin_sdk::plugin!(Auth, Plain, name: "plain-credential-auth");
 }
 
-/// The binder as custody: `/credential` bound as a secret becomes a handle; bound as a reference it is resolved to
-/// `value` (a JSON string). It records which way each bind asked for it.
 struct Custody {
     value: &'static str,
     asked: Mutex<Vec<&'static str>>,
@@ -233,7 +215,6 @@ impl ConfigBinder for Custody {
     }
 }
 
-/// One registry over both linked auth images, binding through `custody`.
 fn registry(custody: &Arc<Custody>) -> Registry {
     let process = crate::test_host::shared_process().expect("the process plugin resources");
     let mut images = ImagesBuilder::new(
@@ -352,7 +333,6 @@ fn an_image_that_states_no_judgement_is_never_called() {
         "the image was not called"
     );
 
-    // The judging image states the item for its own style only: another style is not judged.
     let before = JUDGE_CHECKS.load(Ordering::SeqCst);
     let (judged, _) = judge("not-a-key", "judge-credential-auth", PLAIN);
     assert!(

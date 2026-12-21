@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The store adapter: the kernel's `busbar_contract::persistence::PersistenceBackend` over the store kind's `Proxy`
-//! (IF §11.3), with the §8.8 encoders and decoders. `info` is read once at open and cached (round 6). An instance
-//! whose describe declared `store::F_BLOCKING_FILE` makes every entry as one job on core's store lane
-//! (`StoreLane`, round 11), never on a tokio worker; every other store runs inline (I5, B-CHAIN).
+//! Store adapter implementing `PersistenceBackend` over a native store plugin `Proxy`.
+//!
+//! Stores declaring `F_BLOCKING_FILE` execute on `StoreLane` (tokio blocking threads); all others run inline.
 
 use core::future::Future;
 use core::pin::pin;
@@ -35,11 +34,9 @@ use busbar_plugin_sdk::types::Status;
 use crate::instance::{ErrorBook, OpenError};
 use busbar_ports::codec::store::{self as codec, CommitVerdict, ScanOutcome};
 
-/// A store call's chain deadline when the operator set no `limits.timeout_ms` (today's store deadline).
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Core's store lane. No thread set of its own: tokio's blocking threads supply the threads; the per-instance
-/// `limits.max_inflight` (§12.22) bounds how many jobs one store has in flight.
+/// Runs blocking-file store calls on tokio's blocking threads (bounded by `limits.max_inflight`).
 #[derive(Clone)]
 pub(crate) struct StoreLane {
     rt: tokio::runtime::Handle,
@@ -50,9 +47,7 @@ impl StoreLane {
         Self { rt }
     }
 
-    /// Runs `job` on a blocking thread and awaits its `JoinHandle`. A panic that escaped the entry wrapper
-    /// (`JoinError`) is `CallError::Fault`. Dropping the returned future detaches the job, which runs to
-    /// completion and drops its answer (an unobserved commit, resolved by the kernel's readback).
+    /// Run `job` on a blocking thread; dropping the future detaches the job (resolved by kernel readback).
     pub(crate) fn run<R: Send + 'static>(
         &self,
         job: impl FnOnce() -> Result<R, CallError> + Send + 'static,
@@ -66,8 +61,7 @@ impl StoreLane {
     }
 }
 
-/// A lane job's one poll: an `F_BLOCKING_FILE` store has an empty Need row, so its chain ends in its first poll.
-/// Pending is impossible and is a FAULT, returned after the future (and its `ChainGuard`'s inline cancel) dropped.
+/// Poll a blocking-file store chain once; `Pending` is a fault since `F_BLOCKING_FILE` stores emit no NEEDs.
 pub(crate) fn once<R>(chain: impl Future<Output = R>) -> Result<R, CallError> {
     let mut chain = pin!(chain);
     match chain.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
@@ -76,23 +70,19 @@ pub(crate) fn once<R>(chain: impl Future<Output = R>) -> Result<R, CallError> {
     }
 }
 
-/// The lane for an instance whose describe facts carry `F_BLOCKING_FILE`, else none (inline).
 fn lane_for(facts: u64, rt: &tokio::runtime::Handle) -> Option<StoreLane> {
     (facts & wire::F_BLOCKING_FILE != 0).then(|| StoreLane::new(rt.clone()))
 }
 
-/// The store port over one opened instance. Every inline call borrows `state`; a lane call moves one `Arc` of
-/// it into its job (I5's stated lane pair).
+/// [`PersistenceBackend`] implementation over a native store plugin instance.
 pub struct StoreAdapter<N: Needs> {
     state: Arc<State<N>>,
 }
 
 struct State<N: Needs> {
-    /// None only inside `Drop`, which hands a lane instance's last proxy (and so its `close`) to the lane.
+    /// `None` only inside `Drop`, which moves a lane instance's proxy onto the lane to close it.
     proxy: Option<Proxy>,
     metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
-    /// SDK rc.2: the instance's ledger door (its D_LEDGER things). The store is core's own persistence: a call is
-    /// made for no request, so its rows are unattributed (`LedgerKey::NONE`).
     ledger: Option<std::sync::Arc<busbar_ports::ledger::InstanceLedger>>,
     needs: Arc<N>,
     info: BackendInfo,
@@ -100,22 +90,16 @@ struct State<N: Needs> {
     undeclared: AtomicBool,
     lane: Option<StoreLane>,
     seal: Box<dyn KernelSeal + Send + Sync>,
-    /// HOT-3 B: per method ([`Op::method`]), the bytes this instance's last request and answer held.
     sizes: [Sizes; 4],
 }
 
-/// HOT-3 B: one method's last request and answer lengths, so the next of each is lent a pooled block of the class
-/// that holds it (a store scan or a large read answers past 4 KiB every time; without this every such answer
-/// grew its block from 4 KiB, a zeroed allocation, a copy and a wipe, and the grown block was freed). Written only when
-/// the class changes (`note_size`), so a steady size is a read per call. Relaxed: a size from a concurrent call is
-/// as good a guess as this one's, and a wrong guess costs one grow (from the buffer store).
+/// Per-method request/answer size hints so pooled blocks start at the right size class without growing.
 #[derive(Default)]
 struct Sizes {
     request: AtomicUsize,
     answer: AtomicUsize,
 }
 
-/// One store request, owning what the kernel handed over, so a lane job can carry it.
 enum Op {
     Read(Arc<Read>),
     Scan(Arc<Scan>),
@@ -124,7 +108,6 @@ enum Op {
 }
 
 impl Op {
-    /// The method's index in [`State::sizes`].
     fn method(&self) -> usize {
         match self {
             Op::Read(_) => 0,
@@ -136,11 +119,7 @@ impl Op {
 }
 
 impl<N: Needs> StoreAdapter<N> {
-    /// Called by the registry right after INSTANCE and before `open_store` returns (inside the lane job for a lane
-    /// store). Before any call it refuses a store whose describe facts lack `FB_ATOMIC_COMMIT` (ruling 3,
-    /// BUSBAR-3180). Retains the store's kernel seal for candidate encoding, makes the one sync `info` call,
-    /// refuses a refused, failed or malformed answer and a durability that
-    /// disagrees with the describe facts, and picks the lane by `F_BLOCKING_FILE`.
+    /// Verify `FB_ATOMIC_COMMIT`, fetch and validate `info`, and select inline vs `StoreLane`.
     pub fn new(
         proxy: Proxy,
         needs: Arc<N>,
@@ -195,10 +174,7 @@ impl<N: Needs> StoreAdapter<N> {
         })
     }
 
-    /// PLUGIN-FAULT-POLICY v3: this store's background recovery probe, for the registry to register with its
-    /// slot table: one `clock` of the instance's own dataset, cheap and without effect, started by the core
-    /// flusher's tick once the open instance's cooldown has passed, so no request is ever a store's probe. It
-    /// holds the adapter weakly: a dropped store answers no verdict. `(slot, epoch, prober)`.
+    /// Background `clock` recovery prober holding a weak reference to this adapter.
     pub(crate) fn prober(&self) -> Option<(u32, u32, crate::instance::StoreProber)> {
         let inst: &Instance = self.state.proxy.as_ref()?.instance();
         let (slot, epoch) = (inst.slot, inst.epoch());
@@ -284,8 +260,6 @@ impl<N: Needs> PersistenceBackend for StoreAdapter<N> {
         }))
     }
 
-    /// M16: the instance's `max_out`, the buffer every request is encoded into; a candidate that does not fit is
-    /// refused `Overloaded` before it is sent (`exec`).
     fn max_commit_bytes(&self) -> Option<usize> {
         self.state
             .proxy
@@ -295,8 +269,6 @@ impl<N: Needs> PersistenceBackend for StoreAdapter<N> {
 }
 
 impl<N: Needs> State<N> {
-    /// The background clock probe, inline or as one lane job like every call of this store. The flusher holds
-    /// the instance's probe; the call passes the gate as that probe (`Proxy::clock_probe`).
     async fn probe(self: Arc<Self>) -> crate::instance::Probed {
         match &self.lane {
             None => self.probe_once().await,
@@ -309,8 +281,6 @@ impl<N: Needs> State<N> {
         }
     }
 
-    /// One `clock` of the instance's dataset: any answer is an answered probe, a FAULT was charged on the
-    /// FAULT path (it reopened the cell), anything else (its deadline) a failed one.
     async fn probe_once(&self) -> crate::instance::Probed {
         use crate::instance::Probed;
         let Some(proxy) = &self.proxy else {
@@ -334,8 +304,6 @@ impl<N: Needs> State<N> {
         }
     }
 
-    /// Inline, or as one lane job that encodes, drives, polls once and decodes on the lane thread; only the
-    /// decoded value crosses back.
     async fn call<T: Send + 'static>(
         self: &Arc<Self>,
         op: Op,
@@ -374,8 +342,6 @@ impl<N: Needs> State<N> {
             .map_err(|_| Failure::Overloaded)?;
         let mut drv = Driver::new(&*self.needs, caller(inst)).with_answer_hint(&sizes.answer);
         let answer = match op {
-            // The persistence port carries no clock reading: none is handed in, and a store that needs
-            // the time asks the host once.
             Op::Read(_) => proxy.read(&mut drv, Mono::NONE, req).await,
             Op::Scan(_) => proxy.scan(&mut drv, Mono::NONE, req).await,
             Op::Commit(..) => proxy.commit(&mut drv, Mono::NONE, req).await,
@@ -422,7 +388,6 @@ impl<N: Needs> State<N> {
 }
 
 impl<N: Needs> Drop for State<N> {
-    /// A lane instance's last proxy drops on the lane, so its `Drop for Instance` closes it there (§11.3).
     fn drop(&mut self) {
         if let (Some(lane), Some(proxy)) = (&self.lane, self.proxy.take()) {
             drop(lane.rt.spawn_blocking(move || drop(proxy)));
@@ -430,9 +395,6 @@ impl<N: Needs> Drop for State<N> {
     }
 }
 
-/// The request records of `op` in a pooled buffer growing up to the instance's `max_out` (§8.8 encoders), lent at
-/// the class that held this method's last request (`last`, HOT-3 B: a large commit or read is encoded without a
-/// grow); `last` then records this request's length when its class changed (`note_size`).
 fn request_at(
     max_out: usize,
     op: &Op,
@@ -451,7 +413,6 @@ fn request_at(
     Ok(req)
 }
 
-/// The request records of `op` as the first request of its method encodes them (no size seen yet).
 #[cfg(test)]
 fn request(
     max_out: usize,
@@ -461,7 +422,6 @@ fn request(
     request_at(max_out, op, seal, &AtomicUsize::new(0))
 }
 
-/// The chain's caller, borrowed from the instance (round 14: no refcount RMW); `Driver::new` mints `chain`.
 fn caller(inst: &Instance) -> Caller<'_> {
     let timeout = match inst.limits.timeout_ms {
         0 => DEFAULT_TIMEOUT,
@@ -482,8 +442,6 @@ fn caller(inst: &Instance) -> Caller<'_> {
     }
 }
 
-/// Before any byte is sent: the request names this instance's dataset, a continued scan states its generation
-/// unless it allows change, and (round 30) every commit passes `control::admit`, the one choke point.
 fn admit(info: &BackendInfo, op: &Op) -> Result<(), Failure> {
     let dataset = match op {
         Op::Read(r) => r.dataset,
@@ -503,7 +461,6 @@ fn admit(info: &BackendInfo, op: &Op) -> Result<(), Failure> {
     }
 }
 
-/// A store-authoritative observation must name the clock authority the instance's `info` stated (C-STORE-INFO).
 fn authority(info: &BackendInfo, seen: &ClockObservation, commit: bool) -> Result<(), Failure> {
     if seen.authority == info.clock_authority {
         Ok(())
@@ -551,7 +508,6 @@ fn info_answer(
     codec::decode_info(answer).map_err(|_| invalid("the store's `info` answer is malformed"))
 }
 
-/// Round 12: `info` answers DUR_EPHEMERAL exactly when the describe facts carry `FB_EPHEMERAL`.
 fn durability(facts: u64, info: &BackendInfo) -> Result<(), OpenError> {
     if (facts & wire::FB_EPHEMERAL != 0) == (info.durability == Durability::Ephemeral) {
         Ok(())
@@ -562,10 +518,7 @@ fn durability(facts: u64, info: &BackendInfo) -> Result<(), OpenError> {
     }
 }
 
-/// Ruling 3 (board M17, BUSBAR-3180): a store that does not declare `FB_ATOMIC_COMMIT` in its describe facts has not
-/// promised that one `commit` applies whole or not at all, so it is refused by that declared fact before any read
-/// or write: at `check` (`--validate`, `Registry::check_endpoints_with_refs`) and at open (`StoreAdapter::new`).
-/// `name` is the configured instance, `module` the store image's identity.
+/// Refuse stores that do not declare `FB_ATOMIC_COMMIT` (`BUSBAR-3180`).
 pub(crate) fn atomic_commit(facts: u64, name: &str, module: &str) -> Result<(), OpenError> {
     if facts & wire::FB_ATOMIC_COMMIT != 0 {
         return Ok(());
@@ -594,10 +547,6 @@ fn invalid(text: &str) -> OpenError {
 #[path = "store_tests.rs"]
 mod tests;
 
-/// HOT-3 B: what a large store answer costs in steady state. The image is a real linked store, admitted and opened
-/// through the registry as production opens one (`test_host::NativeStores`), and called through the
-/// `PersistenceBackend` the kernel holds. `grow` is counted on this thread (busbar-ffi's local counter); the
-/// buffer queues' allocations are process-wide, so the case runs in its own process of this test binary.
 #[cfg(test)]
 mod grow_tests {
     use super::*;

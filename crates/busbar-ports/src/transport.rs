@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The transport port (IF §11.3): the frozen trait the connector drives, implemented over the kind's proxy by
-//! `adapters::transport::TransportAdapter`.
+//! Host-side transport port driven by the connector.
 
 use crate::PortError;
 
-/// One live transport session (a connection) and its output state.
+/// Live transport session paired with its wire-contract validator.
 pub struct TransportSession {
     pub s: crate::KindSession<busbar_plugin_sdk::host_side::boundary::kind::Transport>,
-    /// The session's one validator of the output rules: what the engine asked of each stream and
-    /// what the session has written for it (rules L1 to L7 and L9).
     pub wire: busbar_plugin_sdk::wire::Wire,
 }
 
@@ -20,15 +17,13 @@ impl TransportSession {
     }
 }
 
-/// The byte-carrying pieces of one `emit`, in the contract's fixed order. `None`: the piece is not in
-/// this call. `end` is `Some(&[])` when E_END is in the set (END's entry is empty).
+/// Byte slices for `TransportPort::emit` in contract order (`end` is `Some(&[])` when `E_END` is set).
 #[derive(Clone, Copy, Default)]
 pub struct EmitParts<'a> {
     pub head: Option<&'a [u8]>,
     pub body: Option<&'a [u8]>,
     pub trailers: Option<&'a [u8]>,
     pub end: Option<&'a [u8]>,
-    /// E_REFUSE's one entry: core's own text. `None` unless the call is E_REFUSE.
     pub refuse: Option<&'a [u8]>,
 }
 
@@ -36,7 +31,7 @@ pub use busbar_plugin_sdk::host_side::codec::transport::{
     DeclaredScheme, TransportDeclares, TransportOut,
 };
 
-/// local_fingerprint: ROLE_DATAGRAM only (the connector's host DTLS certificate, session-description form), else "".
+/// Connection start parameters (`local_fingerprint` is populated only for `ROLE_DATAGRAM`).
 pub struct ConnIn<'a> {
     pub role: u32,
     pub flags: u32,
@@ -52,44 +47,33 @@ pub struct ConnIn<'a> {
 }
 
 pub trait TransportPort: Send + Sync + 'static {
-    /// 1.6 growth: the image's D_SCHEME declarations (empty for an image that states none).
     fn schemes(&self) -> &[DeclaredScheme] {
         &[]
     }
-    /// 1.6 growth: the image's D_UPGRADE_WORD declarations.
     fn upgrade_words(&self) -> &[Box<str>] {
         &[]
     }
-    /// 1.6 growth: the image declared D_MESSAGES (it frames messages, not a byte stream).
     fn messages(&self) -> bool {
         false
     }
-    /// 1.6 growth: the image's D_OWNED_HEAD fields, lowercase.
     fn owned_head(&self) -> &[Box<str>] {
         &[]
     }
-    /// 1.6 growth: the image declared D_IDLE (it takes the idle notice, `emit(0, E_IDLE)`); core sends the
-    /// notice to no other image.
     fn idle_notice(&self) -> bool {
         false
     }
-    /// The image declared D_FLUSH (it takes `emit(stream, E_FLUSH)` on a datagram session).
     fn flush_notice(&self) -> bool {
         false
     }
-    /// The image declared D_PACED (it takes E_PACED beside E_BODY on a datagram session).
     fn paced_notice(&self) -> bool {
         false
     }
-    /// Round 9: the cached `offer` answer for `role` (ROLE_SERVER or ROLE_CLIENT; any other role, or a side the
-    /// instance does not declare, is `&[]`). The connector's listener uses ROLE_SERVER for this instance's
-    /// listeners, its dial uses ROLE_CLIENT for this instance's upstreams; never one list for both.
+    /// Cached `offer` ALPN list per role (`ROLE_SERVER` or `ROLE_CLIENT`); never shared across roles.
     fn alpn(&self, role: u32) -> &[Box<str>];
-    /// Round 22: the cached ROLE_CLIENT `offer` PAIR* (empty for ROLE_SERVER and for a framer that states none).
-    /// K8/C1 merge each line the upstream head lacks before auth `outbound` (§8.7 `offer`).
+    /// Cached `ROLE_CLIENT` `offer` default header pairs merged before outbound auth.
     fn defaults(&self, role: u32) -> &[(Box<str>, Box<str>)];
     fn protocols(&self) -> &[Box<str>];
-    /// Validated initial stream-listener configuration slots from D_LISTENER_SLOT; never upgrade protocols.
+    /// Validated initial stream-listener configuration slots from `D_LISTENER_SLOT`; never upgrade protocols.
     fn listener_slots(&self) -> &[Box<str>];
     fn facts(&self) -> u64;
     fn begin(
@@ -103,17 +87,8 @@ pub trait TransportPort: Send + Sync + 'static {
         bytes: &[u8],
         sink: &mut dyn FnMut(TransportOut<'_>),
     ) -> Result<(), PortError>;
-    /// piece = E_*; E_REFUSE (round 9) is how core ends a stream refused when no plane renders it (§8.7):
-    /// arg = status | E_REFUSE_HEAD_SENT?, bytes = core text. K8/C1 call it wherever 1.5.5 called the framer's
-    /// `refuse` (connector framed_stream.rs:199-209, 233-245). Round 16: E_CLOSE (stream 0, arg = CR_*) wherever
-    /// 1.5.5 called the framer's `finish` (drain, revoke, timeout, capacity); the sink should then see only
-    /// Write/SendTo and at most one Close. StreamFull is valid only from `emit` and only for this call's stream (or
-    /// the stream it opened); StreamWritable only from ingest, timer, datagram and event (§8.7). The adapter only
-    /// decodes; the connector's session task, which knows which call it made, checks these rules and treats a
-    /// violation as FAULT BadRecords (quarantine + audit `plugin_fault`), so the check is charged to C1.
-    /// The one output call. `pieces` = the contract's piece set (E_HEAD | E_BODY | E_TRAILERS | E_END in
-    /// one call, or E_RESET, E_REFUSE, E_CLOSE, E_CONSUMED); `credit` = the bytes of credit given with
-    /// E_CONSUMED, else 0; `parts` = one entry per byte-carrying piece in the set.
+    /// Emits transport output pieces (`E_HEAD`, `E_BODY`, `E_TRAILERS`, `E_END`, `E_RESET`,
+    /// `E_REFUSE`, `E_CLOSE`, or `E_CONSUMED` with `credit`). Session task enforces `StreamFull`/`StreamWritable` rules.
     fn emit(
         &self,
         s: &mut TransportSession,
@@ -137,8 +112,6 @@ pub trait TransportPort: Send + Sync + 'static {
         bytes: &[u8],
         sink: &mut dyn FnMut(TransportOut<'_>),
     ) -> Result<(), PortError>;
-    /// ev = EV_PATH (path, flags, addr), EV_KEYING (path, profile, material), EV_RENDEZVOUS (description text);
-    /// the adapter encodes with transport::encode_path / encode_keying (§8.8).
     fn event(
         &self,
         s: &mut TransportSession,

@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! OPERATOR-INFRASTRUCTURE R1 at the loader seam, over the declared endpoint positions (INTERFACE-MOVE row 17): a
-//! private-reach CHECK endpoint is admitted only when a value the operator wrote at one of the image's `fetch`
-//! D_ENDPOINT_PATH positions names its host and port. A value anywhere else grants nothing; a `browser-redirect`
-//! position grants nothing; a value at a `fetch` position with no port is refused with the remedy. The refusal is
-//! BUSBAR-3164, never names the host, and is audited once per instance per window. The describe item itself is
-//! judged at admission (`decode_described`).
+//! Tests for operator-written private-reach endpoint authorization and settle guards.
 
 use super::operator_hosts::{
     audit_due, judge_operator_hosts, settled_unwritten_host, AUDIT_WINDOW,
@@ -46,12 +41,10 @@ fn path(purpose: Purpose, pointer: &str) -> EndpointPath {
     }
 }
 
-/// The `fetch` positions `pointers`.
 fn fetch(pointers: &[&str]) -> Vec<EndpointPath> {
     pointers.iter().map(|p| path(Purpose::Fetch, p)).collect()
 }
 
-/// Judged with `fetch` positions at the usual setting names of these tests.
 fn judge(config: &str, declared: &[DeclaredEndpoint]) -> Result<(), OpenError> {
     let paths = fetch(&[
         "/host",
@@ -73,7 +66,6 @@ fn judge_at(
     judge_operator_hosts(NAME, MODULE, config.as_bytes(), paths, secret, declared)
 }
 
-/// The refusal text; an admission or another error fails the test. The host is never in it; the code is.
 fn refusal_text(r: Result<(), OpenError>, host: &str) -> String {
     match r {
         Err(OpenError::Config { code, text, .. }) => {
@@ -93,8 +85,6 @@ fn refusal_text(r: Result<(), OpenError>, host: &str) -> String {
     }
 }
 
-/// R1-CHECK-ENDPOINTS point 1 and INTERFACE-MOVE row 17 (designer 2: "a value outside a declared path grants
-/// nothing"): the two examples of the review, and a host:port, all outside the declared positions.
 #[test]
 fn a_value_outside_a_declared_endpoint_path_grants_nothing() {
     let paths = fetch(&["/url"]);
@@ -116,7 +106,6 @@ fn a_value_outside_a_declared_endpoint_path_grants_nothing() {
         ),
         "corp.example",
     );
-    // The same value AT the declared position names it.
     assert!(judge_at(
         r#"{"url":"corp.example:25"}"#,
         &paths,
@@ -124,7 +113,6 @@ fn a_value_outside_a_declared_endpoint_path_grants_nothing() {
         &[tcp(egress::OPERATOR_INFRASTRUCTURE, "corp.example:25")],
     )
     .is_ok());
-    // An image that declares no endpoint position lets no value name a private-reach host.
     refusal_text(
         judge_at(
             r#"{"url":"db.internal:5432"}"#,
@@ -136,8 +124,6 @@ fn a_value_outside_a_declared_endpoint_path_grants_nothing() {
     );
 }
 
-/// Row 13 folded into row 17: a `browser-redirect` position names the origin a browser login is sent to; it
-/// grants no reach.
 #[test]
 fn a_browser_redirect_position_grants_no_reach() {
     let paths = [path(Purpose::BrowserRedirect, "/authorize_base")];
@@ -167,7 +153,6 @@ fn a_wildcard_position_names_every_member_and_element() {
         &declared,
     )
     .is_ok());
-    // A deeper or shallower position than the pattern names nothing.
     refusal_text(
         judge_at(
             r#"{"nodes":[{"addr":{"x":"a.internal:6379"}}],"pools":{"x":"b.internal:6379","y":"c.internal:6379"}}"#,
@@ -223,9 +208,6 @@ fn host_and_port_as_written_are_admitted() {
     .is_ok());
 }
 
-/// R1-CHECK-ENDPOINTS point 2: once the positions are declared, a value at a `fetch` position with no port is
-/// refused at check with the remedy, naming the setting, never the host. A bare word, a DNS name, an IP literal
-/// and a URL whose scheme has no default port all state no port.
 #[test]
 fn a_declared_endpoint_setting_without_a_port_is_refused_with_the_remedy() {
     for (written, host) in [
@@ -245,7 +227,6 @@ fn a_declared_endpoint_setting_without_a_port_is_refused_with_the_remedy() {
         assert!(text.contains("without a port"), "{written}: {text}");
         assert!(text.contains("host:port"), "{written}: the remedy: {text}");
     }
-    // An instance with no private-reach endpoint is not judged here at all.
     assert!(judge(
         r#"{"host":"db.internal"}"#,
         &[tcp(egress::DEFAULT, "db.internal:5432")]
@@ -275,7 +256,6 @@ fn a_plain_value_at_a_secret_position_does_not_count() {
         ),
         "db.internal",
     );
-    // A reference's own text never counts.
     refusal_text(
         judge(
             r#"{"url":{"env":"db.internal:5432"}}"#,
@@ -293,7 +273,6 @@ fn a_url_setting_counts_by_its_host_and_its_stated_or_default_port() {
         &declared
     )
     .is_ok());
-    // Boundary ruling 2A-sec-A 16:07 (1): only a web scheme states a default port; this one states none.
     refusal_text(
         judge(r#"{"dsn":"postgres://db.internal/app"}"#, &declared),
         "db.internal",
@@ -313,7 +292,6 @@ fn a_url_setting_counts_by_its_host_and_its_stated_or_default_port() {
         judge(r#"{"address":"https://vault.internal:8200"}"#, &fetch_ep),
         "vault.internal",
     );
-    // A URL with no port states its scheme's default, never "any port".
     refusal_text(
         judge(
             r#"{"address":"https://vault.internal"}"#,
@@ -323,9 +301,6 @@ fn a_url_setting_counts_by_its_host_and_its_stated_or_default_port() {
     );
 }
 
-/// Boundary ruling (designer 2A-sec-A, 16:07, item 1): a URL states its scheme's default port only for the four
-/// web schemes, http 80, https 443, ws 80, wss 443 (RFC 3986 / 6455, IANA), and the list is closed there. Any other
-/// scheme with no port states no port: it is refused with the remedy, "state the port".
 #[test]
 fn only_the_four_web_schemes_state_a_default_port() {
     for (scheme, port) in [("http", 80), ("https", 443), ("ws", 80), ("wss", 443)] {
@@ -376,7 +351,6 @@ fn only_the_four_web_schemes_state_a_default_port() {
             text.contains("state the port"),
             "{scheme}: the remedy: {text}"
         );
-        // With its port stated, the same URL names the endpoint.
         let stated = format!(r#"{{"url":"{scheme}://db.internal:{port}/x"}}"#);
         assert!(judge(&stated, &declared).is_ok(), "{stated}");
     }
@@ -458,7 +432,6 @@ fn a_number_is_not_a_host() {
     );
 }
 
-/// R1-CHECK-ENDPOINTS point 8: one trailing dot is stripped once on each side.
 #[test]
 fn a_trailing_dot_is_stripped_once_on_both_sides() {
     let declared = [tcp(egress::OPERATOR_INFRASTRUCTURE, "db.internal..:5432")];
@@ -469,7 +442,6 @@ fn a_trailing_dot_is_stripped_once_on_both_sides() {
     assert!(judge(r#"{"addr":"db.internal..:5432"}"#, &declared).is_ok());
 }
 
-/// R1-CHECK-ENDPOINTS point 7: one audit per instance per window; another instance is its own window.
 #[test]
 fn a_private_reach_refusal_is_audited_once_per_instance_per_window() {
     let mut audited = Vec::new();
@@ -480,10 +452,6 @@ fn a_private_reach_refusal_is_audited_once_per_instance_per_window() {
     assert!(audit_due(&mut audited, "store.a", t0 + AUDIT_WINDOW));
 }
 
-/// R1-CHECK-ENDPOINTS 3a in the row-17 form (one reading, `fetch_values`, used by the CHECK judgement and by
-/// settle): a settled write-back may not make an authority count under a declared `fetch` position unless the
-/// operator's own bag names that host and port at one. Moving a value is allowed; joining a bare host with a
-/// port, a new port or a new host is refused.
 #[test]
 fn a_settled_bag_may_not_name_a_host_the_operator_never_wrote_at_an_endpoint_position() {
     let paths = fetch(&["/url", "/host", "/nodes/*"]);
@@ -492,7 +460,6 @@ fn a_settled_bag_may_not_name_a_host_the_operator_never_wrote_at_an_endpoint_pos
         let settled = SecureJson::parse_settled(settled.as_bytes()).expect("a settled bag");
         settled_unwritten_host(operator.as_ref(), &settled, &paths, &[])
     };
-    // Unchanged; the same authority as a URL; moved to another position; or moved out of the declared positions.
     for settled in [
         r#"{"host":"db.internal:5432"}"#,
         r#"{"url":"postgres://db.internal:5432/x"}"#,
@@ -505,7 +472,6 @@ fn a_settled_bag_may_not_name_a_host_the_operator_never_wrote_at_an_endpoint_pos
             "{settled}"
         );
     }
-    // The withdrawn join: the operator's bare host and a separate port make no authority he named.
     assert_eq!(
         unwritten(
             r#"{"host":"db.internal","port":5432}"#,
@@ -514,7 +480,6 @@ fn a_settled_bag_may_not_name_a_host_the_operator_never_wrote_at_an_endpoint_pos
         .as_deref(),
         Some("/url")
     );
-    // A new port, or a host the operator's bag never named at an endpoint position: refused at its pointer.
     assert_eq!(
         unwritten(
             r#"{"url":"https://db.internal"}"#,
@@ -546,8 +511,6 @@ fn a_settled_bag_may_not_name_a_host_the_operator_never_wrote_at_an_endpoint_pos
     );
 }
 
-/// A store describe with the D_ENDPOINT_PATH `items` (purpose, `_r`, pointer) and an optional D_TRUST_PATH, judged
-/// as admission judges it.
 fn decode(
     items: &[(u32, u32, &str)],
     trust: Option<&str>,
@@ -579,8 +542,6 @@ fn decode(
     crate::chains::decode_described(KindCode::Store, Records::new(frame.as_bytes()))
 }
 
-/// The describe item, judged once at admission: the bound of 16, each pointer once, never `""`, never a trust
-/// position, a known purpose and a zero reserved field; a good one is read back with its purpose.
 #[test]
 fn the_endpoint_path_item_is_judged_at_admission() {
     let (f, b) = (endpoint_purpose::FETCH, endpoint_purpose::BROWSER_REDIRECT);
@@ -622,9 +583,6 @@ fn the_endpoint_path_item_is_judged_at_admission() {
     );
 }
 
-/// Designer 2A-move E1: the endpoint-path grammar is bounded at describe. The first token is literal; `*` stands
-/// in at most one token; at most 8 tokens and 256 bytes; no two declared paths overlap (one names a position the
-/// other may name, or one lies under the other), whatever their purposes.
 #[test]
 fn an_endpoint_path_has_a_literal_head_one_wildcard_at_most_and_never_overlaps_another() {
     let (f, b) = (endpoint_purpose::FETCH, endpoint_purpose::BROWSER_REDIRECT);
@@ -653,8 +611,6 @@ fn an_endpoint_path_has_a_literal_head_one_wildcard_at_most_and_never_overlaps_a
     }
 }
 
-/// A plane describe stating D_PUBLIC_URL_PATH `public_url` and the D_ENDPOINT_PATH `items` (purpose, pointer),
-/// judged as admission judges it.
 fn decode_plane(
     public_url: &str,
     items: &[(u32, &str)],
@@ -686,10 +642,6 @@ fn decode_plane(
     crate::chains::decode_described(KindCode::Plane, Records::new(frame.as_bytes()))
 }
 
-/// Designer 2A-move E6: core writes its own `public_url` at a plane's D_PUBLIC_URL_PATH, so admission refuses a
-/// D_ENDPOINT_PATH that overlaps that position (the same, one under the other, or meeting it through `*`; the
-/// rule two endpoint paths are held to), whatever its purpose. A core-written value is then never at a `fetch`
-/// position, and the settle check needs no exception for it.
 #[test]
 fn an_endpoint_path_overlapping_the_planes_public_url_path_is_refused_at_admission() {
     let (f, b) = (endpoint_purpose::FETCH, endpoint_purpose::BROWSER_REDIRECT);
@@ -720,8 +672,6 @@ fn an_endpoint_path_overlapping_the_planes_public_url_path_is_refused_at_admissi
     }
 }
 
-/// A plane describe stating the core-written positions `core` (tag, raw pointer bytes) and the D_ENDPOINT_PATH
-/// `items` (purpose, pointer), judged as admission judges it.
 fn decode_plane_core(
     core: &[(u16, &[u8])],
     items: &[(u32, &str)],
@@ -753,11 +703,6 @@ fn decode_plane_core(
     crate::chains::decode_described(KindCode::Plane, Records::new(frame.as_bytes()))
 }
 
-/// Designer 2A-move 17:19 RC1 (E6b, row 26 R10): core writes into a plane's bag at THREE positions before `check`
-/// and `open` (D_PUBLIC_URL_PATH, D_CALLER_UPSTREAMS_PATH, D_ROUTE_AUTH_PATH), so admission refuses a
-/// D_ENDPOINT_PATH overlapping any of them, by the one overlap function (`overlaps_endpoint_path`), whatever its
-/// purpose. A core pointer admission cannot read (not UTF-8, not an RFC 6901 member pointer, `""`) is REFUSED,
-/// never dropped from the comparison.
 #[test]
 fn an_endpoint_path_overlapping_any_core_written_position_is_refused_and_an_unreadable_core_pointer_too(
 ) {
@@ -811,9 +756,6 @@ fn an_endpoint_path_overlapping_any_core_written_position_is_refused_and_an_unre
     }
 }
 
-/// A describe of `kind` (its REQUIRED methods; an export also states M_RENDER, which D_SCOPES_PATH needs) stating
-/// the core-written positions `core` (tag, raw pointer bytes) and the D_ENDPOINT_PATH `items` (purpose, pointer),
-/// judged as admission judges it.
 fn decode_core(
     kind: KindCode,
     core: &[(u16, &[u8])],
@@ -846,10 +788,6 @@ fn decode_core(
     crate::chains::decode_described(kind, Records::new(frame.as_bytes()))
 }
 
-/// ROW26 j1 (designer 2A-move 20:28, at the join once PUBLIC-URL-ECHO f3390c4248 is merged): admission's overlap
-/// walks `instance::CORE_WRITTEN` (export D_SCOPES_PATH included) plus D_CALLER_UPSTREAMS_PATH, not its own
-/// three-tag match. Every position core writes into a bag before `check` and `open`, of whichever kind, refuses a
-/// D_ENDPOINT_PATH at, above or under it, and an unreadable pointer there, by the one overlap function.
 #[test]
 fn admission_overlap_walks_every_core_written_position_and_the_caller_upstreams() {
     let (f, b) = (endpoint_purpose::FETCH, endpoint_purpose::BROWSER_REDIRECT);
@@ -891,10 +829,6 @@ fn admission_overlap_walks_every_core_written_position_and_the_caller_upstreams(
     }
 }
 
-/// Designer 2A-move E2: a settled write-back may not put a secret reference at a declared `fetch` position
-/// unless the operator's own bag holds that same reference at one: the next boot would resolve it and grant
-/// whatever host it names. Moving the operator's reference is allowed; a new one, or a different one, is refused
-/// at its pointer. A reference outside the fetch positions names nothing.
 #[test]
 fn a_settled_bag_may_not_put_a_reference_at_a_fetch_position_the_operator_did_not() {
     let paths = fetch(&["/url", "/addr"]);
@@ -942,10 +876,6 @@ fn a_settled_bag_may_not_put_a_reference_at_a_fetch_position_the_operator_did_no
     }
 }
 
-/// G4-PRIVATE-IDP (designer 2A-move 15:38), the core half: an endpoint the plugin DISCOVERED (an issuer's
-/// metadata names the token, JWKS and authorization URLs) reaches a private address only when its host AND port
-/// equal an authority the operator wrote at a declared `fetch` position. The same host at another port, another
-/// host of the same domain, or an authority at a `browser-redirect` position grants nothing.
 #[test]
 fn a_discovered_endpoint_reaches_a_private_address_only_at_an_authority_the_operator_wrote() {
     let paths = vec![
@@ -968,7 +898,6 @@ fn a_discovered_endpoint_reaches_a_private_address_only_at_an_authority_the_oper
     refusal_text(discovered("idp.corp.internal:8443"), "idp.corp.internal");
     refusal_text(discovered("keys.corp.internal:443"), "keys.corp.internal");
     refusal_text(discovered("login.corp.internal:443"), "login.corp.internal");
-    // The operator states the discovered authorities himself: each one at a fetch position counts.
     assert!(judge_at(
         r#"{"issuer":"https://idp.corp.internal","jwks_url":"https://keys.corp.internal:8443/jwks"}"#,
         &paths,
@@ -981,11 +910,6 @@ fn a_discovered_endpoint_reaches_a_private_address_only_at_an_authority_the_oper
     .is_ok());
 }
 
-/// R1-CHECK-ENDPOINTS 3a against the shipped default, in the row-17 form (designer 2A-move E6): a plane's settled
-/// bag echoes core's `public_url` (the operator's own top-level setting, written by core at the plane's
-/// D_PUBLIC_URL_PATH) although the plane's own bag never wrote it. That position is never a declared `fetch`
-/// endpoint (admission refuses one overlapping it), so the settle check never judges it and needs no exception;
-/// every declared `fetch` position is still judged, core's value there included.
 fn introduced(operator: &str, settled: &str) -> Option<String> {
     let operator = SecureJson::parse(operator.as_bytes()).ok().unwrap();
     let settled = SecureJson::parse_settled(settled.as_bytes()).ok().unwrap();
@@ -1007,10 +931,6 @@ fn a_plane_echoing_core_public_url_at_its_public_url_position_is_not_judged() {
     }
 }
 
-/// PUBLIC-URL-ECHO-PERSISTED (F2), in the row-17 form: settle restores every core-written position to the
-/// operator's bag before this judge runs (`restore_core_values`), so the judge keeps no exception for core's
-/// value: core's `public_url` standing at a declared `fetch` position is a string the operator did not write,
-/// judged like any other. (The D_PUBLIC_URL_PATH position itself is no fetch position: designer 2A-move E6.)
 #[test]
 fn an_echoed_public_url_left_in_a_settled_bag_is_judged_like_any_other_string() {
     assert_eq!(
@@ -1055,10 +975,6 @@ fn a_settled_new_private_host_beside_the_echoed_public_url_is_still_refused() {
     );
 }
 
-/// PT1 MULTIHOST (reviewer 2A-sec 21:53: "If 1.5.5 served it and 1.6 refuses, that is a PT1 row"): 1.5.5's
-/// postgres store dialled every host of a comma host list (`postgres://u@a,b:5432/db`), and the 1.6 plugin
-/// declares each listed host as its own endpoint. The one reading names one (host, port) per listed host of the
-/// authority (after the last `@`), each judged exactly as a single host is.
 #[test]
 fn a_comma_host_list_names_each_listed_host_at_its_own_port() {
     let paths = fetch(&["/url"]);
@@ -1089,7 +1005,6 @@ fn a_comma_host_list_names_each_listed_host_at_its_own_port() {
         .is_ok(),
         "a:1 and b:2 are each named"
     );
-    // A declared endpoint the list does not name is still refused, the host never shown.
     refusal_text(
         judge_at(
             r#"{"url":"postgres://u@a.internal:5432,b.internal:5433/d"}"#,
@@ -1103,7 +1018,6 @@ fn a_comma_host_list_names_each_listed_host_at_its_own_port() {
         ),
         "c.internal",
     );
-    // A listed host with no port is the point 2 refusal, as for one host.
     let text = refusal_text(
         judge_at(
             r#"{"url":"postgres://u@a.internal:5432,b.internal/d"}"#,
@@ -1114,7 +1028,6 @@ fn a_comma_host_list_names_each_listed_host_at_its_own_port() {
         "b.internal",
     );
     assert!(text.contains("without a port"), "{text}");
-    // An entry that is not a valid host[:port] makes the whole value name nothing, as today.
     for written in [
         r#"{"url":"postgres://a.internal:5432,b.internal:99999/d"}"#,
         r#"{"url":"postgres://a.internal:5432,,b.internal:5433/d"}"#,
@@ -1122,7 +1035,6 @@ fn a_comma_host_list_names_each_listed_host_at_its_own_port() {
     ] {
         refusal_text(judge_at(written, &paths, &[], &both), "a.internal");
     }
-    // A comma inside the userinfo is no list.
     assert!(judge_at(
         r#"{"url":"postgres://u,x:p@a.internal:5432/d"}"#,
         &paths,
@@ -1132,8 +1044,6 @@ fn a_comma_host_list_names_each_listed_host_at_its_own_port() {
     .is_ok());
 }
 
-/// PT1 MULTIHOST, R1-CHECK-ENDPOINTS 3a: settle reads a comma host list by the same one reading, so a settled list
-/// may not add a host (or a port) the operator's list lacks; a list moved or narrowed adds nothing.
 #[test]
 fn a_settled_host_list_may_not_add_a_host_the_operators_list_lacks() {
     let paths = fetch(&["/url", "/host"]);

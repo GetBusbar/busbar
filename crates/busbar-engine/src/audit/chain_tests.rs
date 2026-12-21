@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The audit chain's journal bodies, pinned to rc1's (busbar-kernel-audit journal.rs, stamp.rs, notary_key.rs):
-//! fields framed big-endian (text and bytes behind a u32 length, numbers in 8 bytes), and a unit's line read back
-//! from its body to the same fingerprint and published text.
+//! Audit chain journal body encoding, page stamp, and published-line round-trip tests.
 
 use super::*;
 use crate::audit::Unit;
@@ -377,16 +375,12 @@ fn fused_link_unit_matches_unit_content_and_publish_byte_for_byte() {
         let mut unit = Unit {
             request_id: 100 + seq,
             arrived_ms: linked_ms - 15,
-            instance: if idx == 0 {
-                ADMIN.to_owned()
-            } else {
-                "llm".to_owned()
-            },
+            instance: if idx == 0 { ADMIN.into() } else { "llm".into() },
             key: key.map(str::to_owned),
             group: group.map(str::to_owned),
-            named: named.map(str::to_owned),
-            member: member.map(str::to_owned),
-            provider: provider.map(str::to_owned),
+            named: named.map(Arc::from),
+            member: member.map(Arc::from),
+            provider: provider.map(Arc::from),
             status,
             attempts,
             total_us: 420 + seq,
@@ -395,8 +389,8 @@ fn fused_link_unit_matches_unit_content_and_publish_byte_for_byte() {
             ..Unit::default()
         };
         if idx % 2 == 1 {
-            unit.classes.push(("input_tokens".to_owned(), 12_500_000));
-            unit.classes.push(("output_tokens".to_owned(), 3_000_000));
+            unit.classes.push(("input_tokens".into(), 12_500_000));
+            unit.classes.push(("output_tokens".into(), 3_000_000));
         }
         let sealed = Sealed {
             seq,
@@ -481,7 +475,7 @@ fn a_line_the_full_journal_refuses_never_resends_the_previous_position() {
 
 #[test]
 fn prune_live_use_evicts_expired_windows_and_audit_keys_page_includes_next_cursor() {
-    // M8: expired minute/day windows are pruned while active windows and lifetime 0 survive.
+    // Expired minute/day windows are pruned while active windows and lifetime 0 survive.
     let mut live_use = super::super::UseIndex::new();
     let u = super::super::money::Use {
         bucket: "g@minute".into(),
@@ -535,7 +529,7 @@ fn prune_live_use_evicts_expired_windows_and_audit_keys_page_includes_next_curso
         "lifetime window 0 must stay"
     );
 
-    // M7: audit_keys_page returns next_cursor field and honors after filter.
+    // `audit_keys_page` returns `next_cursor` and honors the `after` filter.
     let node = Node::default();
     crate::journal::fixture::run(bind(&node, 1_000, None)).expect("bind");
     let page = node.ledger().audit_keys_page(200, None);

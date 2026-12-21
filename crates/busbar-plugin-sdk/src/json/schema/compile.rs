@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, HashMap};
 use regex::Regex;
 
 use super::ecma;
-use crate::json::{JsonContainerTrait as _, JsonNumberTrait as _, JsonValueTrait as _, Value};
+use crate::json::{JsonValueTrait as _, Value};
 
 /// The one draft a schema may name.
 const DRAFT_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";
@@ -377,7 +377,7 @@ impl<'d> Compiler<'d> {
                     .ok_or("properties is an object of schemas")?;
                 for (name, member) in table.iter() {
                     let at = self.schema(member)?;
-                    keywords.properties.insert(name.to_owned(), at);
+                    keywords.properties.insert(name.clone(), at);
                 }
             }
             "patternProperties" => {
@@ -473,7 +473,7 @@ fn count(value: &Value) -> Result<u64, &'static str> {
 
 /// The keyword on an `integer` (or `integer`/`null`) schema, `signed` or `unsigned`.
 fn integer_token(object: &crate::json::Map, value: &Value) -> Result<IntegerToken, &'static str> {
-    let kind = object.get(&"type");
+    let kind = object.get("type");
     let nullable = if kind.and_then(|kind| kind.as_str()) == Some("integer") {
         false
     } else if let Some(kinds) = kind.and_then(|kind| kind.as_array()).filter(|kinds| {

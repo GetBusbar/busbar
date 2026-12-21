@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! MIGRATE-INTERFACE M3: the SDK's one migration ladder. A plugin's `open` brings its own settings bag to its
-//! current format (IF §7.2); [`run`] is the loop every plugin would otherwise write: read the bag's marker, run
-//! rung k, rung k+1 ... until current, and refuse with one wording for a bag newer than the plugin and for a bag
-//! older than the oldest it converts from. A helper, not an interface item: it has no number and core never sees it.
+//! Sequential settings-migration helper for plugin `open` implementations.
 
 use crate::fail::{Fail, failed, refused};
 
@@ -14,16 +11,8 @@ pub struct Rung {
     pub step: fn(&[u8]) -> Result<Vec<u8>, Fail>,
 }
 
-/// Runs the rungs over `bag` and returns the converted bag, or `None` when the bag is already current (nothing
-/// to write: the caller's `settled` writes nothing then).
-///
-/// `rungs` ascend by one from the oldest format the plugin converts from (`rungs[0].from`); the current format is
-/// `rungs.last().from + 1`, or 0 for no rungs. `read_marker` reads the bag's own format marker (0 = the 1.5.x
-/// shape, which carries none); an `Err` from it is the plugin's refusal of a bag it cannot read, passed through.
-///
-/// A marker above current refuses REFUSED R_VERSION, text starting `NEWER`; one below the oldest refuses
-/// R_VERSION naming the oldest format and saying to install the plugin version that still reads it. A rung
-/// whose answer does not read back as `from + 1` is a plugin bug: FAILED F_INTERNAL.
+/// Applies ascending migration `rungs` to `bag` until current, returning `Ok(None)` if already current.
+/// Refuses out-of-range markers with `R_VERSION`; returns `F_INTERNAL` if a rung fails to advance the marker.
 pub fn run(
     bag: &[u8],
     read_marker: impl Fn(&[u8]) -> Result<u32, Fail>,

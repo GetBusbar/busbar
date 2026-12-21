@@ -12,7 +12,7 @@
 //! crate version or a pre-release of it (`1.6.0-<identifiers>`) is a compile error, never a binary that claims
 //! another release.
 //!
-//! Ordering is SemVer 2.0 precedence ([`crate::semver`], the one comparator): 1.5.5 < 1.6.0-rc.1 < 1.6.0. A plugin
+//! Ordering is SemVer 2.0 precedence ([`super::semver`], the one comparator): 1.5.5 < 1.6.0-rc.1 < 1.6.0. A plugin
 //! stamp's engine bounds are plain `x.y.z` triples, and this engine compares itself against them as the release
 //! it is ([`engine_in_range`]): a pre-release of 1.6.0 is above every 1.5.x and below 1.6.0, so a plugin that
 //! states `engine_min: "1.6.0"` is not admitted by 1.6.0-rc.1.
@@ -30,7 +30,7 @@ pub const PRE_RELEASE: bool = RELEASE.len() != PACKAGE.len();
 
 const _: () = assert!(
     is_engine(PACKAGE, ENGINE),
-    "busbar-artifact-metadata's version is not busbar-plugin-sdk's engine version"
+    "busbar-artifact-verifier's version is not busbar-plugin-sdk's engine version"
 );
 
 /// The stamp itself is busbar-plugin-sdk's, the one definition a plugin's stamp uses too.

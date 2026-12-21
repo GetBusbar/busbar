@@ -22,7 +22,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-use busbar_contract::json::{json, JsonValueTrait as _};
+use busbar_contract::json::json;
 use e2e_support::{bearer, Deployment, Key, Node, Reply, ADMIN_TOKEN};
 
 /// One admin request with this bearer on its own connection. `None`: the node closed the

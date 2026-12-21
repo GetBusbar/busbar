@@ -39,7 +39,7 @@ fn a_lane_qualifier_is_never_a_plane_key() {
         )),
         "R29: busbar-engine snapshot defines Snapshot"
     );
-    for src in walk::production(&["crates/busbar-engine/src", "crates/busbar-core/src"]) {
+    for src in walk::production(&["crates/busbar-engine/src", "crates/busbar/src"]) {
         for item in walk::items(&src.file.items) {
             let syn::Item::Impl(i) = item else { continue };
             let Some((_, tr, _)) = &i.trait_ else {

@@ -3,9 +3,6 @@
 
 //! C-RETIRE (ABI-MIN3-INTERFACE §14): Retired carrier words (§8.7, round 12).
 //!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
-//!
 //! The source-scan arm (no `tcp`/`stdio` literal in the migration crates, no RETIRE constant in the abi) runs
 //! now. The two behavioural arms (an unstamped config with a `transport` instance refused before any write,
 //! config.yaml byte-identical; a CORE_CFG section 5 from a `migrate` refused CONFIG) need the unstamped-config

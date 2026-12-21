@@ -4,9 +4,6 @@
 //! C-STORE-LANE (ABI-MIN3-INTERFACE §14): An F_BLOCKING_FILE store on the lane: no worker blocked, ceilings, NEED
 //! refused, readback after drop.
 //!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
-//!
 //! The halves the booted `plugin!` store fixture carries (`fixtures/min3_store.rs`: the lane image declares
 //! F_BLOCKING_FILE, a 60 s commit ceiling, CEIL_OPEN 3,600 s and a scan ceiling above the lane range; the inline
 //! image is the same store without the fact) run now as the sibling tests below; the whole arm stays ignored for

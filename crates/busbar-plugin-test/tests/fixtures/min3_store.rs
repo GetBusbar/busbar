@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! MIN-3 store fixtures (C-SCRUB-CUT, C-FAIL-FACTS, C-STORE-INFO, C-STORE-LANE, C-WATCH-CEILING), written with
-//! `plugin!` like a shipped plugin (SDK-SAFE-TEST-HOST §3.4 G): the `Store` trait, `Open` and one `plugin!` line
-//! per image. No `unsafe`: the glue is `plugin!`'s output.
+//! Store plugin fixtures built with `plugin!` (`inline`, `lane`, and `stall` variants).
 //!
 //! One store body, [`Fixture`], behind three images, because describe facts are static (a describe cannot read a
 //! config): [`inline`] (FB_EPHEMERAL, every entry inline), [`lane`] (F_BLOCKING_FILE | FB_EPHEMERAL, so every
@@ -46,7 +44,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::ThreadId;
 use std::time::Duration;
 
-use busbar_contract::json::{self as facade, JsonValueTrait, Value};
+use busbar_contract::json::{self as facade, Value};
 use busbar_plugin_sdk::fail::refused::R_CONFIG;
 use busbar_plugin_sdk::fail::{fact, Fail};
 use busbar_plugin_sdk::host::{Host, HostExt};
@@ -138,10 +136,8 @@ pub fn counts(id: &str) -> Counts {
 
 /// A JSON non-negative integer, typed or kept as its lexeme.
 pub fn number(v: &Value) -> Option<u64> {
-    v.as_u64().or_else(|| {
-        v.as_raw_number()
-            .and_then(|n| n.as_str().parse::<u64>().ok())
-    })
+    v.as_u64()
+        .or_else(|| v.as_number().and_then(|n| n.as_str().parse::<u64>().ok()))
 }
 
 /// A planned REFUSED or FAILED answer.
@@ -486,11 +482,7 @@ pub mod stall {
     busbar_plugin_sdk::plugin!(Store, super::Fixture<2>, name: "fixture-store-stall");
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// Capture: the events core emits outside the plugin log sink (adapter warnings, `add`'s clamp line)
-// ---------------------------------------------------------------------------------------------------------
-
-/// One tracing event: its message and every other field as text (`?` fields as their `Debug`).
+/// Captured tracing event emitted outside the plugin log sink.
 #[derive(Clone, Debug, Default)]
 pub struct Captured {
     pub message: String,
@@ -618,13 +610,7 @@ pub fn json_str(text: &str) -> String {
     out
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// Booting: the harness with custody's scrub registration attached
-// ---------------------------------------------------------------------------------------------------------
-
-/// `plugin` admitted into a [`Harness`] whose `FakeNeeds` registers every SECRET it answers in the asking
-/// instance's scrub set (`Registry::scrub_of`, as the boot attaches it to custody), with the test kernel seal
-/// installed for store opens.
+/// Admits `plugin` into a [`Harness`] with custody scrub registration and the test kernel seal.
 pub fn booted(
     plugin: &'static busbar_plugin_sdk::plugin::Plugin,
     needs: busbar_plugin_test::fake_needs::FakeNeeds,

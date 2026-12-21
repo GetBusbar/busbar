@@ -3,9 +3,6 @@
 
 //! C-WATCH-CHURN (ABI-MIN3-INTERFACE §14): Watchdog registration churn, alignment and the full table (rounds 12,
 //! 17, 24).
-//!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
 
 use busbar_plugin_sdk::host::{enter, full_total, init, leave, live, WatchWord, WATCH_CAP};
 

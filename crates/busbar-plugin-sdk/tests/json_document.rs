@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! DESIGN-REFINE R7: `json::is_document`, the strict check a plugin runs on a JSON document.
+//! Strict JSON document validation tests (`json::is_document`).
 #![cfg(feature = "json")]
 
 use busbar_plugin_sdk::json::is_document;

@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! OUT-BUF-MAX-OUT-2 (designer 1B, 19:04): every writable window is min(cap, max_out), so the buffer bound
-//! `resource_facts` lends `select_resources` is floored at the 4 KiB first class: a FAIL record (<= 3,096
-//! bytes, records.rs `Full`) always fits, even under a `byte_limit` below 4 KiB. `byte_limit` is judged on
-//! the answer: an answer longer than it is refused F_LIMIT, as when the buffer itself stopped it.
-//!
-//! A real linked plane image and a real `PlaneAdapter`, as `plane_answer_differential_tests.rs` builds them.
+//! Tests that `select_resources` floors its output buffer at 4 KiB for `FAIL` records while enforcing smaller `byte_limit` caps.
 
 use super::*;
 
@@ -27,13 +22,9 @@ use busbar_plugin_sdk::Plane;
 use crate::instance::SlotRecord;
 
 const MAX_OUT: usize = 1 << 16;
-/// Under the 4 KiB floor, and under the FAIL record the image answers with.
 const BYTE_LIMIT: usize = 512;
-/// The image answers FAILED with a 2,000-byte detail: a FAIL record over `BYTE_LIMIT`, under 4 KiB.
 const LONG_FAIL: u64 = 1;
-/// The image answers OK with four 200-byte selections: an answer over `BYTE_LIMIT`, under 4 KiB.
 const OVER_LIMIT: u64 = 2;
-/// The image answers OK with one short selection, under `BYTE_LIMIT`.
 const SHORT: u64 = 3;
 const FAIL_DETAIL: usize = 2_000;
 
@@ -148,8 +139,6 @@ mod image {
     busbar_plugin_sdk::plugin!(Plane, Selector);
 }
 
-/// A fresh instance of the selecting image (max_out 64 KiB) and the adapter over it, with route 1 opted into
-/// the `pool` resource kind.
 fn adapter() -> PlaneAdapter<crate::chains::DeniedNeeds> {
     let process = crate::test_host::shared_process().expect("the process plugin resources");
     let lease = process.slots().alloc(
@@ -209,7 +198,6 @@ fn adapter() -> PlaneAdapter<crate::chains::DeniedNeeds> {
     )
 }
 
-/// `resource_facts` in SELECT mode on route 1 under `BYTE_LIMIT`, the image answering as `request_id` says.
 fn select(request_id: u64) -> Result<Vec<u8>, PortError> {
     let req = PlaneIn {
         route: 1,

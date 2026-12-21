@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! PLUGIN-FAULT-POLICY v3 N4: the state word LIVE / OPEN / PROBE / STOPPED mirrors one breaker cell per
-//! instance. A call that has not returned at its hard limit (the larger of 20 x its ceiling and 2 s) opens the
-//! instance; the stuck call returning closes it at once (the watchdog's next tick). The call gate stays one
-//! atomic load: the cell the gate reads holds the word and the ceiling row only, and a gate answers while every
-//! lock a transition takes is held.
+//! Tests for `SlotCell` state transitions, hang-open/close-on-return, and lock-free gate reads.
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -15,11 +11,9 @@ use busbar_plugin_sdk::host_side::watch::{enter, init, leave};
 use super::*;
 use crate::call::kinds;
 
-/// Slots below this are held by throwaway leases, so the case's word carries a slot no other registry of
-/// this test binary allocates (slots are dense from 0) and no other watchdog thread's table answers for it.
+// Allocate throwaway leases below this slot so parallel watchdog threads in the test binary do not collide.
 const FAR_SLOT: u32 = 4_352;
 
-/// Leaves the entry on drop, so a failed assertion cannot leave this thread's word busy.
 pub(super) struct Entered;
 
 impl Entered {
@@ -46,8 +40,6 @@ pub(super) fn record(kind: KindCode, name: &str) -> SlotRecord {
     }
 }
 
-/// An instance of `kind` whose row takes the default method ceilings (50 ms), leased at `FAR_SLOT` or above.
-/// The throwaway leases come back too.
 pub(super) fn far_lease(
     table: &Arc<SlotTable>,
     kind: KindCode,
@@ -73,7 +65,7 @@ fn a_hung_call_opens_and_the_returning_call_closes() {
     let epoch = lease.epoch();
     {
         let _verify = Entered::at(lease.slot(), kinds::auth::VERIFY);
-        // First sight, then 21 ticks of 100 ms: 2.1 s busy, past the 2 s hard limit of a 50 ms ceiling.
+        // 22 ticks at 100 ms exceeds the 2 s hard limit.
         for _ in 0..22 {
             crate::watchdog::scan_once(&table);
         }
@@ -91,7 +83,6 @@ fn a_hung_call_opens_and_the_returning_call_closes() {
             "while the call is still stuck the instance stays open"
         );
     }
-    // The stuck call returned: the next tick closes the instance, before any cooldown passes.
     crate::watchdog::scan_once(&table);
     assert!(
         lease.is_live(),
@@ -106,8 +97,6 @@ fn a_hung_call_opens_and_the_returning_call_closes() {
 
 #[test]
 fn the_hot_path_reads_one_atomic_and_takes_no_lock() {
-    // What the call gate reads is the slot cell, and the slot cell is the state word and the ceiling row:
-    // no lock, no breaker cell, no clock.
     assert_eq!(
         core::mem::size_of::<SlotCell>(),
         core::mem::size_of::<core::sync::atomic::AtomicU64>()
@@ -118,7 +107,6 @@ fn the_hot_path_reads_one_atomic_and_takes_no_lock() {
     let lease = table.alloc(record(KindCode::Hook, "n4-gate"), &[50_000; 64]);
     let cell = Arc::clone(lease.cell());
     let epoch = lease.epoch();
-    // Every lock a breaker transition takes is the table's: hold it, and the gate still answers.
     let held = table.hold_transitions();
     let (tx, rx) = mpsc::channel();
     let gate = {
@@ -143,8 +131,6 @@ fn the_hot_path_reads_one_atomic_and_takes_no_lock() {
     );
 }
 
-/// Designer 2A-sec-B M4: the stuck call returning closes only the opening its hang made. When a later probe failed
-/// and reopened the instance meanwhile, the return closes nothing: the instance waits out its new cooldown.
 #[test]
 fn a_stuck_call_returning_does_not_close_an_instance_reopened_since_its_hang() {
     let table = Arc::new(SlotTable::new());
@@ -184,8 +170,6 @@ fn a_stuck_call_returning_does_not_close_an_instance_reopened_since_its_hang() {
     );
 }
 
-/// `busbar_plugin_breaker_state` gives every state `breaker()` states its own documented value: `closing` (the
-/// lease is being released) is not exported as `open`.
 #[test]
 fn every_breaker_state_has_its_own_gauge_value() {
     let view = |state: &'static str| BreakerView {

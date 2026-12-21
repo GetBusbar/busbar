@@ -4,9 +4,6 @@
 //! C-STORE-INFO (ABI-MIN3-INTERFACE §14): `info` once after INSTANCE equals `PersistenceBackend::info()`;
 //! READ_DONE/COMMITTED authority equals `clock_authority`.
 //!
-//! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
-//! the arm's body and un-ignores it in its own MR (red first, then green).
-//!
 //! The core arm runs over the `plugin!` store fixture (`fixtures/min3_store.rs`, the inline image) opened through
 //! `Registry::open_store`. store-memory's own half (it reports DUR_EPHEMERAL and the kernel's in-memory warning
 //! fires) is its repo's suite; here core's side of it is pinned: an FB_EPHEMERAL image is one of

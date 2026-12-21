@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The admin read views against their `dist/default/openapi.json` schemas: `KeyView.state` tells a
-//! disabled key from an active one, and a hook reads as the flat `HookView` (its settings as key names
-//! alone, never their values).
+//! OpenAPI schema checks for `KeyView` and `HookView`.
 
 use busbar_engine::Keys;
-use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _, Value};
+use busbar_plugin_sdk::json::{self, Value};
 use busbar_plugin_sdk::yaml;
 
 use crate::control::hook_item_json;
@@ -147,7 +145,7 @@ fn a_bare_hook_reads_with_the_hook_view_defaults() {
         );
     }
     assert_eq!(view["kind"].as_str(), Some("tap"));
-    // No `module`: the runtime runs the plugin named after the hook (busbar-config `hook_of`).
+    // Without `module`, the runtime dispatches to the plugin named after the hook.
     assert_eq!(view["transport"]["kind"].as_str(), Some("plugin"));
     assert_eq!(view["transport"]["target"].as_str(), Some("bare"));
     assert_eq!(view["prompt"].as_str(), Some("no"));

@@ -1,19 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Phase 2 of the 1.6 growth (D9): a describe that states an item the growth replaced is refused, never
-//! read. Red until the retire phase puts those items on their kind's retired list.
+//! Tests that retired plane describe tags, auth masks, and carrier values are refused.
 
 use crate::adapters::plane::{decode_describe, DescribeInvalid};
 use busbar_plugin_sdk::plane::{self as p, tag as t};
 
-// The retired items by number: their names leave the contract in the retire phase, the numbers never do.
 const D_ROUTE_CRED_HEADER: u16 = 0x018E;
 const CAT_MODEL: u16 = 0x0115;
 const D_DIALECT: u16 = 0x0181;
 const D_DIALECT_AUTH: u16 = 0x0186;
 const D_ROUTE_CHALLENGE: u16 = 0x019B;
-// The old mask bits, PRINCIPAL and TICKET.
 const AUTH_PRINCIPAL: u32 = 1;
 const AUTH_TICKET: u32 = 8;
 use busbar_plugin_sdk::records::{Records, Reply, Writer};
@@ -92,14 +89,11 @@ fn a_describe_stating_any_retired_plane_tag_is_refused() {
             "{tag:#06x}"
         );
     }
-    // The model catalog item and the dialect items are among them once retired.
     for tag in [CAT_MODEL, D_DIALECT, D_DIALECT_AUTH, D_ROUTE_CHALLENGE] {
         assert!(p::RETIRED_TAGS.contains(&tag), "{tag:#06x} is retired");
     }
 }
 
-/// DESIGN-REVIEW E01-C12: the http carrier word is a framer's, not core's; a plane states T_PROTOCOL with
-/// CARRIER_DEFAULT. Red until the retire phase.
 #[test]
 fn carrier_http_refused() {
     use crate::adapters::plane::{decode_answer, Call, PlaneDescribe};

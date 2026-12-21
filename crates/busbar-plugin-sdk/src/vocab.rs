@@ -445,10 +445,7 @@ pub mod route1 {
         }
     }
 
-    /// The load rules of one route's money units (DESIGN-REFINE MONEY-DECLARED-UNITS point 5): the
-    /// route's stated admission moves money (`money` is its D_ROUTE_ADMISSION money word, `None` when
-    /// the route states none), and every name is a class `declared` holds, none twice. The engine's
-    /// loader and the conformance suite call this one function. `Ok`: the route id and its names.
+    /// Validates a route's declared money-unit charges: requires `money == Some(MONEY_UNIT)` and distinct declared class names.
     pub fn charges<'a>(
         body: &'a [u8],
         money: Option<u32>,

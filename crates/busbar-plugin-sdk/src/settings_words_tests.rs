@@ -86,7 +86,7 @@ fn a_credential_in_a_wrong_typed_field_is_not_echoed() {
 }
 
 #[test]
-fn a_credential_in_a_sonic_rs_type_error_is_not_echoed_by_value_or_fragment() {
+fn a_credential_in_a_json_type_error_is_not_echoed_by_value_or_fragment() {
     let text = format!(
         "invalid type: string \"{CREDENTIAL}\", expected u16 at line 1 column 29\n\n\t{{\"port\": \"{CREDENTIAL}\"}}\n\t.........^......."
     );
