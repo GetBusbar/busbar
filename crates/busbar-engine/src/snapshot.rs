@@ -649,26 +649,27 @@ impl Snapshot {
                 route.span = Some(name.clone());
             }
         }
-        // The admin verbs (ROUTE_ADMIN) are served on the admin listener, below its mount; a line route
-        // (ROUTE_LINE) is served on `--stdio`; neither is mounted on the HTTP data listener.
-        let admin: Vec<Route> = routes
-            .iter()
-            .filter(|r| r.flags & ROUTE_ADMIN != 0)
-            .cloned()
-            .collect();
-        let line_route: Option<Route> = routes.iter().find(|r| r.flags & ROUTE_LINE != 0).cloned();
-        routes.retain(|r| r.flags & (ROUTE_ADMIN | ROUTE_LINE) == 0);
         // Core reserves its issuer and delegated-credential paths on the data listener: any plane route claiming one
         // refuses boot, naming the plane and the path (`issuer_path_reserved`).
         let plane = crate::audit::instance_of(term);
-        for route in &routes {
-            let reserved = if route.pattern == "/auth/delegate"
-                || route.pattern.starts_with("/auth/delegate/")
-            {
+        for route in routes
+            .iter()
+            .filter(|r| r.flags & (ROUTE_ADMIN | ROUTE_LINE) == 0)
+        {
+            let norm = format!(
+                "/{}",
+                route
+                    .pattern
+                    .split('/')
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            );
+            let reserved = if norm == "/auth/delegate" || norm.starts_with("/auth/delegate/") {
                 Some("delegated credentials")
-            } else if route.pattern == crate::frozen_customer_text::WELL_KNOWN_AUTH_SERVER
+            } else if norm == crate::frozen_customer_text::WELL_KNOWN_AUTH_SERVER
                 || matches!(
-                    route.pattern.as_str(),
+                    norm.as_str(),
                     "/token"
                         | "/authorize"
                         | "/register"
@@ -707,6 +708,15 @@ impl Snapshot {
             }
             !unbound
         });
+        // The admin verbs (ROUTE_ADMIN) are served on the admin listener, below its mount; a line route
+        // (ROUTE_LINE) is served on `--stdio`; neither is mounted on the HTTP data listener.
+        let admin: Vec<Route> = routes
+            .iter()
+            .filter(|r| r.flags & ROUTE_ADMIN != 0)
+            .cloned()
+            .collect();
+        let line_route: Option<Route> = routes.iter().find(|r| r.flags & ROUTE_LINE != 0).cloned();
+        routes.retain(|r| r.flags & (ROUTE_ADMIN | ROUTE_LINE) == 0);
         use crate::frozen_customer_text as f;
         let fallback = busbar_config::Plane {
             term: LEGACY_TERM.to_owned(),

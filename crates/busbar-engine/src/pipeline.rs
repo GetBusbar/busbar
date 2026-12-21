@@ -218,7 +218,6 @@ pub(crate) struct WorkEntry {
 /// Instance-local durable run custody (`WORK_OPEN`, `WORK_FIND`, `WORK_SETTLE`, `RUN_USAGE`).
 #[derive(Debug, Default)]
 pub(crate) struct WorkBook {
-    seq: AtomicU64,
     runs: std::sync::Mutex<std::collections::HashMap<String, WorkEntry>>,
 }
 
@@ -244,15 +243,9 @@ impl WorkBook {
         group: Option<&str>,
         target: &str,
     ) -> Option<String> {
-        let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let subject = subject.filter(|s| !s.is_empty())?;
         let now_s = crate::authn::now_s();
-        let nanos = u64::try_from(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos()),
-        )
-        .unwrap_or(seq);
-        let reference = format!("{nanos:016x}{seq:016x}");
+        let reference = busbar_plugin_sdk::codec::hex_lower(&busbar_crypto::random::<16>().ok()?);
         let mut runs = self.runs.lock().ok()?;
         if runs.len() >= Self::MAX_RUNS {
             runs.retain(|_, e| e.expires_at_s > now_s);
@@ -266,7 +259,7 @@ impl WorkBook {
         runs.insert(
             reference.clone(),
             WorkEntry {
-                subject: subject.map(str::to_owned),
+                subject: Some(subject.to_owned()),
                 key: key.map(str::to_owned),
                 group: group.map(str::to_owned),
                 target: target.to_owned(),
@@ -279,10 +272,11 @@ impl WorkBook {
     }
 
     pub(crate) fn find(&self, reference: &str, subject: Option<&str>) -> Option<(u32, String)> {
+        let subject = subject.filter(|s| !s.is_empty())?;
         let now_s = crate::authn::now_s();
         let runs = self.runs.lock().ok()?;
         let entry = runs.get(reference)?;
-        if entry.expires_at_s <= now_s || entry.subject.as_deref() != subject {
+        if entry.expires_at_s <= now_s || entry.subject.as_deref() != Some(subject) {
             return None;
         }
         let state = if entry.settled {
@@ -294,6 +288,9 @@ impl WorkBook {
     }
 
     pub(crate) fn settle(&self, reference: &str, subject: Option<&str>) -> bool {
+        let Some(subject) = subject.filter(|s| !s.is_empty()) else {
+            return false;
+        };
         let now_s = crate::authn::now_s();
         let grace = now_s.saturating_add(Self::SETTLED_GRACE_S);
         let Ok(mut runs) = self.runs.lock() else {
@@ -302,7 +299,7 @@ impl WorkBook {
         let Some(entry) = runs.get_mut(reference) else {
             return false;
         };
-        if entry.expires_at_s <= now_s || entry.subject.as_deref() != subject {
+        if entry.expires_at_s <= now_s || entry.subject.as_deref() != Some(subject) {
             return false;
         }
         entry.settled = true;
@@ -322,7 +319,7 @@ impl WorkBook {
         if entry.expires_at_s <= now_s {
             return RunClaim::Expired;
         }
-        if entry.subject.as_deref() != subject {
+        if subject.filter(|s| !s.is_empty()).is_none() || entry.subject.as_deref() != subject {
             return RunClaim::SubjectMismatch;
         }
         if entry.usage_claimed {
@@ -964,7 +961,7 @@ impl Node {
         fn is_held(&self, principal: &Principal) -> bool { matches!((&self.holds, principal), (Some(holds), Principal::Identity { provider, subject, .. }) if holds.holds(provider, subject)) }
         fn key_entry_for(&self, principal: &Principal) -> Option<Arc<crate::authn::KeyEntry>> { match principal { Principal::Key { id, .. } | Principal::Delegate { id, .. } => self.keys.entry(id), _ => None } }
         /// RFC 8707: a core-signed key whose audience is not the route's, or a plugin-verified identity whose VF_AUDIENCE is not the audience its route states or whose VF_LIVE_UNTIL has passed, is refused.
-        fn refused_on(principal: &Principal, key: Option<&crate::authn::KeyEntry>, route: &Route) -> bool { match principal { Principal::Key { .. } | Principal::Delegate { .. } => key.and_then(|e| e.key.audience.as_deref()) != route.audience.as_deref(), Principal::Identity { facts, .. } => facts.live_until.is_some_and(|t| t <= crate::authn::now_s()) || (route.audience.is_some() && facts.audience != route.audience), Principal::Anonymous => false } }
+        fn refused_on(principal: &Principal, key: Option<&crate::authn::KeyEntry>, audience: Option<&str>) -> bool { match principal { Principal::Key { .. } | Principal::Delegate { .. } => key.and_then(|e| e.key.audience.as_deref()) != audience, Principal::Identity { facts, .. } => facts.live_until.is_some_and(|t| t <= crate::authn::now_s()) || (audience.is_some() && facts.audience.as_deref() != audience), Principal::Anonymous => false } }
         /// A token the door verified (as a bearer, or proven under its sender constraint), as the caller it names: refused unless it is bound to exactly the matched route's audience.
         fn issued(verified: VerifiedToken, matched: Option<(&Serving, &Route)>, minted_via: &mut Option<(String, String)>) -> Result<Principal, ()> { if verified.audience.as_deref() != matched.and_then(|(_, r)| r.audience.as_deref()) { return Err(()); } *minted_via = Some((verified.issuer, verified.client_id)); let facts = Facts { audience: verified.audience, bound: verified.bound, ..Facts::default() }; Ok(Principal::Identity { provider: "issuer".to_owned(), subject: verified.subject, operator: false, roles: verified.scopes, replay: None, facts }) }
     }
@@ -1418,7 +1415,7 @@ impl Node {
         }
         // The audience and VF_LIVE_UNTIL are judged before a one-time REPLAY is spent.
         let key_entry = self.key_entry_for(&principal);
-        if Self::refused_on(&principal, key_entry.as_deref(), route) {
+        if Self::refused_on(&principal, key_entry.as_deref(), route.audience.as_deref()) {
             return Err(wrong_aud());
         }
         if let Principal::Identity {
@@ -1874,6 +1871,24 @@ impl Node {
                 answer_core(out, 403, DISABLED, &[]);
                 return flush(out).await;
             }
+            let key_entry = self.key_entry_for(&principal);
+            let is_connect = method == "GET" && path == crate::connections::CONNECT_PATH;
+            let core_ep = (method == "DELETE" && path.starts_with(DELEGATE_PATH))
+                || (method == "POST"
+                    && (path == crate::token_exchange::PATH
+                        || path == crate::token_exchange::DELEGATE))
+                || ((method == "GET" || method == "HEAD") && path == "/stats");
+            let refused = if is_connect {
+                matches!(&principal, Principal::Identity { facts, .. } if facts.live_until.is_some_and(|t| t <= crate::authn::now_s()))
+            } else {
+                let aud = (!core_ep)
+                    .then(|| matched.and_then(|(_, r)| r.audience.as_deref()))
+                    .flatten();
+                Self::refused_on(&principal, key_entry.as_deref(), aud)
+            };
+            if refused {
+                return refuse_401(matched, (method, path), out, true).await;
+            }
             // Claim identity replay tokens before serving; `/auth/token` claims last after its own checks.
             if let Principal::Identity {
                 provider,
@@ -1928,11 +1943,13 @@ impl Node {
                 return flush(out).await;
             }
             // `GET /auth/connect?id=<opaque>`: verified caller consent entry for caller-connection seats.
-            if method == "GET" && path == crate::connections::CONNECT_PATH {
+            if is_connect {
                 let conns = self.connections.load_full();
-                if let Principal::Key { id, .. } | Principal::Delegate { id, .. } = &principal {
-                    let entry = self.keys.entry(id);
-                    let key_aud = entry.as_deref().and_then(|e| e.key.audience.as_deref());
+                if matches!(
+                    &principal,
+                    Principal::Key { .. } | Principal::Delegate { .. }
+                ) {
+                    let key_aud = key_entry.as_deref().and_then(|e| e.key.audience.as_deref());
                     let admitted = match conns.as_deref() {
                         Some(conns) => conns.admits_audience(key_aud),
                         None => key_aud.is_none(),
@@ -1963,10 +1980,6 @@ impl Node {
                 return flush(out).await;
             }
             if let Some((mut serving, mut route)) = matched {
-                let key_entry = self.key_entry_for(&principal);
-                if Self::refused_on(&principal, key_entry.as_deref(), route) {
-                    return refuse_401(Some((serving, route)), (method, path), out, true).await;
-                }
                 let id = self.next_request_id();
                 let is_anon = ticket_auth.is_none() && matches!(principal, Principal::Anonymous);
                 let grants = if let Some(ticket) = ticket_auth.as_ref() {

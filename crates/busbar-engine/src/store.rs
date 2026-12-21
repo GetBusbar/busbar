@@ -1190,11 +1190,11 @@ pub fn host_put_sync(
         let attempt = store
             .commit_attempt(&[op_write(&scope, &schema, &key, Some(&value))])
             .map_err(|e| format!("store commit build failed: {e:?}"))?;
-        store
-            .redrive(&attempt)
-            .await
-            .map(|_| ())
-            .map_err(|e| format!("store write failed: {e:?}"))
+        match store.redrive(&attempt).await {
+            Ok(Outcome::Applied) => Ok(()),
+            Ok(Outcome::Conflict) => Err("store write conflicted".to_owned()),
+            Err(e) => Err(format!("store write failed: {e:?}")),
+        }
     })
 }
 

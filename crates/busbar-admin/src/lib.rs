@@ -517,7 +517,7 @@ impl Admin {
         history.record_with(0, "system", "boot", init_hooks.clone(), control::global_hooks_of(&settled.source.0));
         let node_id = settled.node_id().or_else(|| busbar_crypto::random::<8>().ok().map(|b| format!("node_{}", hex(&b))));
         let init_chain = Arc::new(chain);
-        let active = (!config_only).then(|| control::load_persisted_admin_auth(&node, &verifiers).map(Arc::new)).flatten().unwrap_or_else(|| Arc::clone(&init_chain));
+        let active = if config_only { Arc::clone(&init_chain) } else { control::load_persisted_admin_auth(&node, &verifiers)?.map_or_else(|| Arc::clone(&init_chain), Arc::new) };
         drop(servings);
         let mut init_live = Live::from_settled(settled, boot_gen, 0);
         init_live.root_settings_json = root_json.into();
@@ -1195,23 +1195,31 @@ impl Exchange for Admin {
                     }
                 }
                 None => {
-                    let retired = self.retired_header.and_then(|r| {
-                        let has = header(head, r).is_some();
-                        if has {
+                    let retired = self.retired_header.filter(|&r| header(head, r).is_some());
+                    if let Some(r) = retired.filter(|_| header(head, "authorization").is_none()) {
+                        if self.budget.check("\0retired_header", budget::Class::Forbidden, now_secs())
+                            == (budget::Check::Denied { first: true })
+                        {
                             eprintln!(" WARN busbar: admin request presented retired header {r}");
+                            n.ledger()
+                                .admin_async("admin.retired_header", r, "rejected", "anonymous")
+                                .await;
                         }
-                        (has && header(head, "authorization").is_none()).then_some(r)
-                    });
-                    if let Some(r) = retired {
-                        n.ledger()
-                            .admin_async("admin.retired_header", r, "rejected", "anonymous")
-                            .await;
                         let msg = format!("{r} is retired; send the operator credential in Authorization: Bearer <token>");
                         Answer::refuse(401, "credential_invalid", msg)
-                    } else if let Some(reason) = n.keys().admin_cred_reason(head) {
-                        Answer::refuse(401, reason, "missing or invalid admin credential (Bearer)")
                     } else {
-                        Answer::new(401, "")
+                        if let Some(r) = retired {
+                            if self.budget.check("\0retired_header_auth", budget::Class::Forbidden, now_secs())
+                                == (budget::Check::Denied { first: true })
+                            {
+                                eprintln!(" WARN busbar: admin request presented retired header {r}");
+                            }
+                        }
+                        if let Some(reason) = n.keys().admin_cred_reason(head) {
+                            Answer::refuse(401, reason, "missing or invalid admin credential (Bearer)")
+                        } else {
+                            Answer::new(401, "")
+                        }
                     }
                 }
             };

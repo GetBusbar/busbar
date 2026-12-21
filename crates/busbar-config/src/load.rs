@@ -503,6 +503,7 @@ pub fn read_with(text: &str, catalog: &str, providers_path: PathBuf) -> Result<S
 impl_one! {
     pub(crate) fn coded(code: u16, text: String) -> String { Refusal::new(code, text).to_string() }
     pub(crate) fn refuse(why: String) -> Refusal { Refusal::new(BOOT_FATAL, format!("config.yaml: {why}")) }
+    fn line_of(text: &str, rest: &str, at: usize) -> usize { 1 + text.as_bytes().get(..text.len().saturating_sub(rest.len()).saturating_add(at)).map_or(0, |b| b.iter().filter(|&&c| c == b'\n').count()) }
 }
 
 /// Interpolates `${VAR}` placeholders, recording unset names and refusing values that could inject YAML structure.
@@ -514,8 +515,10 @@ pub fn interpolate(text: &str) -> Result<(String, Vec<String>), Refusal> {
         out.push_str(rest.get(..at).unwrap_or_default());
         let tail = rest.get(at + 2..).unwrap_or_default();
         let Some(end) = tail.find('}') else {
-            let why = format!("unclosed variable reference starting at '${{{tail}'");
-            return Err(refuse(why));
+            let line = line_of(text, rest, at);
+            return Err(refuse(format!(
+                "unclosed variable reference '${{' at line {line}"
+            )));
         };
         let name = tail.get(..end).unwrap_or_default();
         if name.is_empty() {

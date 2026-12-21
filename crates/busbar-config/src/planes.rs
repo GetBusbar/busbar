@@ -538,13 +538,10 @@ fn parent_mut<'v>(block: &'v mut Value, pointer: &str) -> Option<&'v mut Vec<(Va
     }
 }
 
-/// The names a `hooks:` list holds.
-fn hooks(block: &Value) -> impl Iterator<Item = &str> {
-    block
-        .seq_of("hooks")
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
+impl_one! {
+    /// The names a `hooks:` list or stage map holds.
+    fn hooks(block: &Value) -> Vec<String> { hook_names_of(block.get("hooks")) }
+    fn bad_hook(at: &str, hook: &str) -> String { coded(HOOK_INVALID, format!("{at}.hooks: names `{hook}`, which is not defined in the top-level `hooks:` map. Define it there, or remove the reference.")) }
 }
 
 impl Settled {
@@ -1221,14 +1218,8 @@ impl Settled {
                 }
             }
             for hook in doc.get(term).into_iter().flat_map(hooks) {
-                if !defined.contains(&hook) {
-                    lines.push(coded(
-                        HOOK_INVALID,
-                        format!(
-                            "{term}.hooks: names `{hook}`, which is not defined in the top-level `hooks:` map. \
-                             Define it there, or remove the reference."
-                        ),
-                    ));
+                if !defined.contains(&hook.as_str()) {
+                    lines.push(bad_hook(term, &hook));
                 }
             }
             let block = self.written(&doc, plane);
@@ -1242,6 +1233,11 @@ impl Settled {
                         continue;
                     };
                     let at = format!("{term}.{path}.{name}");
+                    for hook in hooks(member) {
+                        if !defined.contains(&hook.as_str()) && !words.iter().any(|w| w == &hook) {
+                            lines.push(bad_hook(&at, &hook));
+                        }
+                    }
                     if let Err(why) = crate::outbound::provider(&at, member) {
                         lines.push(coded(SECTION_INVALID, why.text));
                     }
@@ -1408,8 +1404,8 @@ impl Settled {
                     }
                     for hook in hooks(entry) {
                         if hook != WEIGHTED
-                            && !defined.contains(&hook)
-                            && !words.iter().any(|w| w == hook)
+                            && !defined.contains(&hook.as_str())
+                            && !words.iter().any(|w| w == &hook)
                         {
                             lines.push(coded(
                                 SET_HOOKS_INVALID,
