@@ -243,6 +243,126 @@ codegen-units = 1    # let LTO optimize across the whole crate graph (best codeg
 strip = true         # strip symbols from the shipped binary (much smaller; set RUST_BACKTRACE aside)
 # `panic` stays `unwind`: a request panic must unwind its task, not abort the gateway.
 
+# Two-tier release opt-level policy (enforced fail-closed by `busbar-ci-checks release-opt-level`):
+# every live runtime crate compiles at opt-level = 3; opt-level = "z" is restricted strictly to
+# cold boot/config/verification/control-plane crates verified off the data-plane request path.
+
+# Cold config loading, YAML parsing/serialization, and YAML error rendering (boot/reload/apply only).
+[profile.release.package.busbar-config]
+opt-level = "z" # cold: config parse, validation, and overlay composition at boot/reload/apply
+
+[profile.release.package.serde-saphyr]
+opt-level = "z" # cold: YAML 1.2 config parser/serializer at boot/reload/apply
+
+[profile.release.package.granit-parser]
+opt-level = "z" # cold: serde-saphyr YAML parser backend at boot/reload/apply
+
+[profile.release.package.annotate-snippets]
+opt-level = "z" # cold: serde-saphyr YAML diagnostic renderer on config errors
+
+[profile.release.package.anstyle]
+opt-level = "z" # cold: ANSI style dependency of annotate-snippets on config errors
+
+[profile.release.package.unicode-width]
+opt-level = "z" # cold: column-width tables for annotate-snippets on config errors
+
+[profile.release.package.encoding_rs]
+opt-level = "z" # cold: character encoding tables pulled by serde-saphyr at boot/reload
+
+[profile.release.package.encoding_rs_io]
+opt-level = "z" # cold: streaming decoder wrapper for serde-saphyr at boot/reload
+
+[profile.release.package.ciborium]
+opt-level = "z" # cold: untyped YAML Value tree used only under busbar-plugin-sdk::yaml
+
+[profile.release.package.ciborium-io]
+opt-level = "z" # cold: ciborium I/O trait dependency
+
+[profile.release.package.ciborium-ll]
+opt-level = "z" # cold: ciborium low-level encoder/decoder dependency
+
+[profile.release.package.half]
+opt-level = "z" # cold: f16 support dependency of ciborium-ll
+
+# Cold control-plane admin API and OAuth 2.1 issuer (off the data-plane request path).
+[profile.release.package.busbar-admin]
+opt-level = "z" # cold: operator admin API, OpenAPI doc, and control-plane mutations
+
+[profile.release.package.oauth-as]
+opt-level = "z" # cold: OAuth 2.1 issuer endpoints mounted only under busbar-admin
+
+# Cold boot-time plugin verification, archive unpack, and dlopen segment bounds checking.
+[profile.release.package.busbar-artifact-verifier]
+opt-level = "z" # cold: plugin tarball, manifest, and signature verification at boot/install
+
+[profile.release.package.tar]
+opt-level = "z" # cold: plugin archive unpacking under busbar-artifact-verifier
+
+[profile.release.package.flate2]
+opt-level = "z" # cold: gzip decode for embedded OpenAPI doc and plugin tarballs only
+
+[profile.release.package.miniz_oxide]
+opt-level = "z" # cold: flate2 pure-Rust deflate backend
+
+[profile.release.package.adler2]
+opt-level = "z" # cold: miniz_oxide Adler-32 checksum
+
+[profile.release.package.simd-adler32]
+opt-level = "z" # cold: miniz_oxide SIMD Adler-32 helper
+
+[profile.release.package.object]
+opt-level = "z" # cold: ELF/Mach-O/PE segment bounds check during plugin dlopen
+
+[profile.release.package.libloading]
+opt-level = "z" # cold: dynamic library loading during plugin boot
+
+# Cold boot-time X.509 trust anchor validation and DER/OID tables.
+[profile.release.package.x509-cert]
+opt-level = "z" # cold: CA trust-anchor decoding at boot/reload
+
+[profile.release.package.spki]
+opt-level = "z" # cold: x509-cert SubjectPublicKeyInfo ASN.1 decoding
+
+[profile.release.package.der]
+opt-level = "z" # cold: ASN.1 DER codec for trust anchors and session cert setup
+
+[profile.release.package.const-oid]
+opt-level = "z" # cold: OID table dependency of x509-cert/der
+
+[profile.release.package.flagset]
+opt-level = "z" # cold: ASN.1 bitflag dependency of der
+
+# Cold schema-compile regex AST parser (matching engine regex/regex-automata stays at opt-level 3).
+[profile.release.package.regex-syntax]
+opt-level = "z" # cold: regex AST/HIR compilation at schema load time only
+
+# Cold non-ASCII IDNA / Unicode confusable tables (ASCII hosts bypass these on a fast path).
+[profile.release.package.idna]
+opt-level = "z" # cold: UTS #46 punycode for non-ASCII URL hosts
+
+[profile.release.package.idna_adapter]
+opt-level = "z" # cold: unicode-rs IDNA backend adapter
+
+[profile.release.package.idna_mapping]
+opt-level = "z" # cold: UTS #46 non-ASCII mapping tables
+
+[profile.release.package.unicode-bidi]
+opt-level = "z" # cold: non-ASCII IDNA BiDi validation tables
+
+[profile.release.package.unicode-normalization]
+opt-level = "z" # cold: non-ASCII IDNA NFC and admin OAuth TR39 NFKD skeleton
+
+[profile.release.package.unicode-joining-type]
+opt-level = "z" # cold: non-ASCII IDNA Arabic joining-type tables
+
+# Cold boot-time Ed25519 pinned-key point decompression (AWS-LC performs all live signing/verify).
+[profile.release.package.curve25519-dalek]
+opt-level = "z" # cold: boot-time Ed25519 pinned-key validation only (QE-BOOT-KEYCHECK)
+
+# Cold YAML config path tracking (split off json feature; zero live request path use).
+[profile.release.package.serde_path_to_error]
+opt-level = "z" # cold: YAML config unknown-field path tracking at boot/reload only
+
 # Test builds run third-party code as the shipped build compiles it: optimised. Unoptimised, a SIMD
 # search (memchr under sseer and SseFrames) keeps each 32-byte vector it loads in a stack slot, so
 # a secret it searched stays in dead stack after every owner wiped its heap copy, which the Q24

@@ -213,11 +213,7 @@ pub struct PushHub {
     outbound: Arc<Outbound>,
 }
 
-impl std::fmt::Debug for PushHub {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PushHub").finish()
-    }
-}
+crate::opaque_debug!(PushHub => "PushHub");
 
 impl PushHub {
     impl_one! {

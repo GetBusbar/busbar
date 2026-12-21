@@ -376,6 +376,7 @@ dependencies = [
  "busbar-crypto",
  "busbar-engine",
  "busbar-hook-complexity",
+ "busbar-hook-guardrails-plugin",
  "busbar-hook-ranking",
  "busbar-host",
  "busbar-plane-agents",
@@ -459,6 +460,33 @@ dependencies = [
  "busbar-plugin-sdk",
  "serde",
  "smallvec",
+]
+
+[[package]]
+name = "busbar-hook-guardrails"
+version = "1.6.0"
+source = "git+https://github.com/GetBusbar/busbar-hook-guardrails?rev=4bef67bb73ae82122bbef6f2c2e539171cc67651#4bef67bb73ae82122bbef6f2c2e539171cc67651"
+dependencies = [
+ "aho-corasick",
+ "base64 0.22.1",
+ "memchr",
+ "regex-automata",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "smallvec",
+ "toml",
+ "unicode-normalization",
+ "url",
+]
+
+[[package]]
+name = "busbar-hook-guardrails-plugin"
+version = "1.6.0"
+source = "git+https://github.com/GetBusbar/busbar-hook-guardrails?rev=4bef67bb73ae82122bbef6f2c2e539171cc67651#4bef67bb73ae82122bbef6f2c2e539171cc67651"
+dependencies = [
+ "busbar-hook-guardrails",
+ "busbar-plugin-sdk",
 ]
 
 [[package]]
@@ -2526,6 +2554,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde_spanned"
+version = "1.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
+dependencies = [
+ "serde_core",
+]
+
+[[package]]
 name = "serde_urlencoded"
 version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2898,6 +2935,37 @@ dependencies = [
  "libc",
  "pin-project-lite",
  "tokio",
+]
+
+[[package]]
+name = "toml"
+version = "0.9.12+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cf92845e79fc2e2def6a5d828f0801e29a2f8acc037becc5ab08595c7d5e9863"
+dependencies = [
+ "serde_core",
+ "serde_spanned",
+ "toml_datetime",
+ "toml_parser",
+ "winnow 0.7.15",
+]
+
+[[package]]
+name = "toml_datetime"
+version = "0.7.5+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92e1cfed4a3038bc5a127e35a2d360f145e1f4b971b551a2ba5fd7aedf7e1347"
+dependencies = [
+ "serde_core",
+]
+
+[[package]]
+name = "toml_parser"
+version = "1.1.7+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
+dependencies = [
+ "winnow 1.0.5",
 ]
 
 [[package]]
@@ -3331,6 +3399,18 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+
+[[package]]
+name = "winnow"
+version = "0.7.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df79d97927682d2fd8adb29682d1140b343be4ac0f08fd68b7765d9c059d3945"
+
+[[package]]
+name = "winnow"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 
 [[package]]
 name = "wit-bindgen"

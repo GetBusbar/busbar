@@ -433,6 +433,19 @@ impl<'a, N: Needs> Driver<'a, N> {
                 |lease| start(req, lease),
             )
         };
+        self.run_started(max_out, sized, guard, first).await
+    }
+
+    #[inline(never)]
+    async fn run_started<'g, 'i, K: Kind>(
+        &'g self,
+        max_out: usize,
+        sized: usize,
+        mut guard: ChainGuard<'g, 'i, N, K>,
+        first: Option<First<'i, K>>,
+    ) -> Result<Finished<K>, CallError> {
+        let caller = &self.caller;
+        let hint = self.answer_hint;
         let (mut status, mut instance) = match first {
             None => return Err(CallError::Fault(FaultReason::BadInstance)),
             Some(First::Done(status, instance)) => (status, instance),

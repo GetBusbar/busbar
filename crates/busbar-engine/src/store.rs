@@ -149,9 +149,7 @@ pub struct RowSeal {
     mac: SecureVec,
 }
 
-impl std::fmt::Debug for RowSeal {
-    impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("RowSeal(..)") } }
-}
+crate::opaque_debug!(RowSeal => "RowSeal(..)");
 
 impl RowSeal {
     /// The seal under `label` of `at_rest_key` (at least 32 bytes).
@@ -1578,11 +1576,7 @@ pub struct PluginRecords {
     seal: Option<RowSeal>,
 }
 
-impl std::fmt::Debug for PluginRecords {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("PluginRecords")
-    }
-}
+crate::opaque_debug!(PluginRecords => "PluginRecords");
 
 fn unavailable<T>(_: T) -> RecordsDenied {
     RecordsDenied::Unavailable

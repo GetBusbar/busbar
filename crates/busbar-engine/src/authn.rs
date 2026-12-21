@@ -971,7 +971,6 @@ impl ReplayTable {
 }
 
 /// Virtual key table, token signer, delegate revocations, replay guard, and resource tickets.
-#[derive(Debug)]
 pub struct Keys {
     rows: Mutex<Vec<Key>>,
     index: arc_swap::ArcSwap<HashMap<String, Arc<KeyEntry>>>,

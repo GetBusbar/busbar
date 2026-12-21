@@ -275,6 +275,13 @@ impl Image {
         runtime.block_on(work)
     }
 
+    impl_one! {
+        fn register_scrub(opening: Option<&Opening>) -> Arc<Scrub> { let scrub = Arc::new(Scrub::new()); if let Some(op) = opening { for (i, secret) in op.secrets.iter().enumerate() { if let Ok(handle) = u32::try_from(i + 1) { scrub.register(handle, &[secret.as_slice()]); } } } scrub }
+        fn migration_refused(&self, name: &str, count: usize) -> Refusal { self.refused(name, format!("STORE: {count} recoverable credential(s) require `auth.signing_key` before migrating; configure `auth.signing_key` and boot again (nothing was written)")) }
+        fn build_parts(&self, name: &str, id: u64, scrub: Arc<Scrub>) -> InstanceParts { let (methods, facts) = self.masks(); InstanceParts { image: Arc::new(Mapped::Linked), identity: Arc::from(self.name.as_str()), name: Arc::from(name), id, slot: self.slot, cell: Arc::new(SlotCell::new(EPOCH, &[0; 64])), epoch: EPOCH, limits: InstanceLimits::default(), max_out: OUT_MAX, methods, facts, scrub, tether: Box::new(()) } }
+        fn extract_settled_cfg(answer: &busbar_plugin_sdk::host_side::OwnedAnswer) -> Option<Vec<u8>> { answer.answer().records().flatten().find(|r| r.tag == tag::CONFIG).map(|r| r.body.to_vec()) }
+    }
+
     fn opened<K: Kind>(
         &self,
         name: &str,
@@ -294,14 +301,7 @@ impl Image {
                 KindCode::Transport => None,
                 _ => opening.map(|opening| opening.bound(name, frozen.clone()).accepting(accept)),
             };
-            let scrub = Arc::new(Scrub::new());
-            if let Some(op) = opening {
-                for (i, secret) in op.secrets.iter().enumerate() {
-                    if let Ok(handle) = u32::try_from(i + 1) {
-                        scrub.register(handle, &[secret.as_slice()]);
-                    }
-                }
-            }
+            let scrub = Self::register_scrub(opening);
             let mask = |text: String| {
                 busbar_plugin_sdk::host_side::scrub::fail_text(&scrub, &text).into_owned()
             };
@@ -319,42 +319,15 @@ impl Image {
             if let Some(count) = migration.as_ref().and_then(|a| a.first_refused()) {
                 let _denied = MigrationScope::deny();
                 drop(opened);
-                return Err(self.refused(
-                    name,
-                    format!(
-                        "STORE: {count} recoverable credential(s) require `auth.signing_key` \
-                         before migrating; configure `auth.signing_key` and boot again (nothing \
-                         was written)"
-                    ),
-                ));
+                return Err(self.migration_refused(name, count));
             }
             let Finished { answer, instance } =
                 opened.map_err(|why| self.refused(name, mask(why)))?;
             let Some(live) = instance else {
                 return Err(self.refused(name, mask(said(&answer))));
             };
-            let settled_cfg = answer
-                .answer()
-                .records()
-                .flatten()
-                .find(|r| r.tag == tag::CONFIG)
-                .map(|r| r.body.to_vec());
-            let (methods, facts) = self.masks();
-            let parts = InstanceParts {
-                image: Arc::new(Mapped::Linked),
-                identity: Arc::from(self.name.as_str()),
-                name: Arc::from(name),
-                id,
-                slot: self.slot,
-                cell: Arc::new(SlotCell::new(EPOCH, &[0; 64])),
-                epoch: EPOCH,
-                limits: InstanceLimits::default(),
-                max_out: OUT_MAX,
-                methods,
-                facts,
-                scrub,
-                tether: Box::new(()),
-            };
+            let settled_cfg = Self::extract_settled_cfg(&answer);
+            let parts = self.build_parts(name, id, scrub);
             Ok((Instance::new::<K>(parts, live), frozen, settled_cfg))
         })
     }

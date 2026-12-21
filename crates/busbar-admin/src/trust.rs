@@ -243,12 +243,9 @@ pub(crate) struct IdempCfg<'a> {
 
 /// Shared async durable idempotency gate (used by trust, config, group, rate, and key mutations).
 /// Never holds `cfg.table` across Store I/O; coordinates concurrent in-flight keys per `(actor, key)`.
-pub(crate) async fn idemp_guard(
-    store: Option<&std::sync::Arc<busbar_engine::store::CoreStore>>,
-    cfg: IdempCfg<'_>,
-    (slot, skey, digest): ((String, String), [u8; 32], [u8; 32]),
-    run: impl std::future::Future<Output = (Answer, bool, bool, Option<u64>)>,
-) -> (Answer, Option<Held>, IdempOutcome) {
+pub(crate) async fn idemp_guard(store: Option<&std::sync::Arc<busbar_engine::store::CoreStore>>, cfg: IdempCfg<'_>, key: ((String, String), [u8; 32], [u8; 32]), run: impl std::future::Future<Output = (Answer, bool, bool, Option<u64>)>) -> (Answer, Option<Held>, IdempOutcome) { idemp_guard_inner(store, cfg, key, Box::pin(run)).await }
+
+async fn idemp_guard_inner(store: Option<&std::sync::Arc<busbar_engine::store::CoreStore>>, cfg: IdempCfg<'_>, (slot, skey, digest): ((String, String), [u8; 32], [u8; 32]), run: std::pin::Pin<Box<dyn std::future::Future<Output = (Answer, bool, bool, Option<u64>)> + '_>>) -> (Answer, Option<Held>, IdempOutcome) {
     const INST: &str = "busbar.idemp";
     const MISMATCH: &str = "this Idempotency-Key was already used with a different request";
     const IN_FLIGHT: &str = "a request with this Idempotency-Key is already in flight";
@@ -453,14 +450,11 @@ pub(crate) async fn idemp_guard(
 }
 }
 
+busbar_engine::impl_one! {
 /// Runs `decide` under `Idempotency-Key` replay protection when the header is present.
-pub(crate) async fn replayable(
-    by: &By<'_>,
-    verb: &str,
-    request: &Request,
-    decide: impl std::future::Future<Output = (Answer, bool)>,
-    replayed: fn(&By<'_>, &str, &Held),
-) -> Answer {
+pub(crate) async fn replayable(by: &By<'_>, verb: &str, request: &Request, decide: impl std::future::Future<Output = (Answer, bool)>, replayed: fn(&By<'_>, &str, &Held)) -> Answer { replayable_inner(by, verb, request, Box::pin(decide), replayed).await }
+
+async fn replayable_inner(by: &By<'_>, verb: &str, request: &Request, decide: std::pin::Pin<Box<dyn std::future::Future<Output = (Answer, bool)> + '_>>, replayed: fn(&By<'_>, &str, &Held)) -> Answer {
     // Validate raw header bytes before UTF-8 conversion so non-UTF-8 keys are rejected, not ignored.
     let Some(raw) = by.raw_operation else {
         return decide.await.0;
@@ -502,6 +496,7 @@ pub(crate) async fn replayable(
         replayed(by, verb, &first);
     }
     answer
+}
 }
 
 pub(crate) struct By<'a> {

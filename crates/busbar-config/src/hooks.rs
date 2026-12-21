@@ -107,8 +107,9 @@ fn parse_child_dispatch(v: &Value) -> Option<HookChildDispatch> {
     })
 }
 
-const HOOK_KEYS: &str = "module plugin settings kind mode tap phase phases stage stages prompt grant content \
-    user on_error on_empty timeout_ms priority signals output_window_bytes output_overlap_bytes expose_message \
+const HOOK_KEYS: &str =
+    "module plugin settings kind mode tap phase phases stage stages prompt grant content \
+    user on_error on_empty timeout_ms priority signals output_overlap_bytes expose_message \
     global groups private_reach insecure_transport child_dispatch";
 const STAGE_KEYS: [&str; 4] = ["stages", "stage", "phase", "phases"];
 const STAGES: &str =
@@ -147,14 +148,18 @@ pub(crate) fn judge(doc: &Value, out: &mut Vec<String>) {
                 ));
             }
         }
+        judge_guardrails(&at, name.as_str().unwrap_or_default(), def, out);
     }
 }
 
 impl_one! {
+    fn is_tap(def: &Value) -> bool { def.bool_of("tap").unwrap_or_else(|| def.get("mode").or_else(|| def.get("kind")).and_then(Value::as_str).is_some_and(|m| m == "tap" || m == "notify")) }
     fn parse_stages(def: &Value) -> Vec<HookStage> { let mut out = Vec::new(); for s in stage_words(def).into_iter().filter_map(|w| w.as_str().and_then(stage_of)) { if !out.contains(&s) { out.push(s); } } out }
+    fn judge_guardrails(at: &str, name: &str, def: &Value, out: &mut Vec<String>) { if def.get("module").or_else(|| def.get("plugin")).and_then(Value::as_str).unwrap_or(name) != "guardrails" { return; } let tap = is_tap(def); let (bad, want) = if tap { ("enforce", "monitor (kind: tap)") } else { ("monitor", "enforce (kind: gate)") }; if let Some(s) = def.get("settings") { if s.str_of("default_mode") == Some(bad) { out.push(format!("{at}.settings.default_mode: {bad} conflicts with {want}")); } for (rk, rv) in s.map_of("rules").into_iter().flatten() { if rv.str_of("mode") == Some(bad) { out.push(format!("{at}.settings.rules.{}.mode: {bad} conflicts with {want}", rk.as_str().unwrap_or_default())); } } } }
+    fn guardrails_default_mode(def: &Value, raw: String, tap: bool) -> String { if def.get("settings").and_then(|s| s.get("default_mode")).is_some() { return raw; } let mode = if tap { "monitor" } else { "enforce" }; if raw == "{}" { format!("{{\"default_mode\":\"{mode}\"}}") } else if let Some(rest) = raw.strip_prefix('{') { format!("{{\"default_mode\":\"{mode}\",{rest}") } else { raw } }
 }
 
-/// One `hooks.<name>` definition `def` as the runtime reads it (module default, output gate fail-closed).
+/// One `hooks.<name>` definition `def` as the runtime reads it (module default, send/output gate fail-closed).
 pub fn hook_of(name: &str, def: &Value) -> HookDef {
     let module = def
         .get("module")
@@ -162,7 +167,13 @@ pub fn hook_of(name: &str, def: &Value) -> HookDef {
         .and_then(Value::as_str)
         .unwrap_or(name)
         .to_owned();
-    let settings_json = settings_of(def);
+    let tap = is_tap(def);
+    let raw_settings = settings_of(def);
+    let settings_json = if module == "guardrails" {
+        guardrails_default_mode(def, raw_settings, tap)
+    } else {
+        raw_settings
+    };
     let grant = match def
         .get("grant")
         .or_else(|| def.get("prompt"))
@@ -174,23 +185,18 @@ pub fn hook_of(name: &str, def: &Value) -> HookDef {
         _ => HookGrant::None,
     };
     let stages = parse_stages(def);
-    let tap = def.bool_of("tap").unwrap_or_else(|| {
-        def.get("mode")
-            .or_else(|| def.get("kind"))
-            .and_then(Value::as_str)
-            .is_some_and(|m| m == "tap" || m == "notify")
-    });
-    let is_output_gate = stages.contains(&HookStage::Output) && !tap;
-    let on_error = if is_output_gate {
+    let on_error = if stages.contains(&HookStage::Output) && !tap {
         HookOnError::FailClosed
     } else {
         match def.str_of("on_error") {
-            Some("fail_open" | "open" | "allow" | "weighted" | "nothing") => HookOnError::FailOpen,
+            Some("fail_open" | "open" | "allow" | "pass" | "weighted" | "nothing") => {
+                HookOnError::FailOpen
+            }
             Some(_) => HookOnError::FailClosed,
-            None => match grant {
-                HookGrant::Rw => HookOnError::FailClosed,
-                HookGrant::None | HookGrant::Ro => HookOnError::FailOpen,
-            },
+            None if (stages.contains(&HookStage::Send) && !tap) || grant == HookGrant::Rw => {
+                HookOnError::FailClosed
+            }
+            None => HookOnError::FailOpen,
         }
     };
     let timeout_ms = def
@@ -351,5 +357,72 @@ mod tests {
             "non-list hooks.<name>.groups must be refused: {:?}",
             bad.refusals
         );
+    }
+
+    #[test]
+    fn send_gate_defaults_fail_closed_and_guardrails_enforces_tap_gate_symmetry() {
+        use super::HookOnError;
+        let ok = crate::load::read(
+            "config_version: 1\nauth: {chain: [anonymous]}\nhooks:\n\
+             \x20 guardrails: { kind: gate, stage: send, prompt: ro }\n\
+             \x20 shadow: { module: guardrails, kind: tap, stage: output, prompt: ro }\n\
+             \x20 open_send: { module: webrequest, kind: gate, stage: send, prompt: ro, on_error: pass }\n",
+        )
+        .expect("settles");
+        assert!(ok.refusals.is_empty(), "{:?}", ok.refusals);
+        let hooks = ok.hooks();
+        let gr = hooks.iter().find(|h| h.name == "guardrails").expect("gr");
+        assert_eq!(gr.module, "guardrails");
+        assert_eq!(gr.on_error, HookOnError::FailClosed);
+        assert!(gr.settings_json.contains("\"default_mode\":\"enforce\""));
+        let sh = hooks.iter().find(|h| h.name == "shadow").expect("shadow");
+        assert!(sh.tap);
+        assert!(sh.settings_json.contains("\"default_mode\":\"monitor\""));
+        let op = hooks.iter().find(|h| h.name == "open_send").expect("open");
+        assert_eq!(op.on_error, HookOnError::FailOpen);
+
+        for bad_cfg in [
+            "hooks:\n  g: { module: guardrails, kind: gate, stage: send, prompt: ro, settings: { default_mode: monitor } }\n",
+            "hooks:\n  g: { module: guardrails, kind: gate, stage: send, prompt: ro, settings: { rules: { pii.email: { mode: monitor } } } }\n",
+            "hooks:\n  t: { module: guardrails, kind: tap, stage: send, prompt: ro, settings: { default_mode: enforce } }\n",
+            "hooks:\n  t: { module: guardrails, kind: tap, stage: send, prompt: ro, settings: { rules: { pii.email: { mode: enforce } } } }\n",
+        ] {
+            let doc = format!("config_version: 1\nauth: {{chain: [anonymous]}}\n{bad_cfg}");
+            let s = crate::load::read(&doc).expect("settles");
+            assert!(
+                s.refusals.iter().any(|r| r.contains("conflicts with")),
+                "must refuse mismatched mode/kind: {bad_cfg} -> {:?}",
+                s.refusals
+            );
+        }
+    }
+
+    #[test]
+    fn universal_module_defaults_to_instance_key_across_all_named_maps() {
+        let doc = "config_version: 1\nplugins: { enabled: true }\n\
+            identity-providers:\n  oidc: {}\n  corp_sso: { module: oidc }\n\
+            auth: { chain: [oidc, corp_sso] }\n\
+            hooks:\n  guardrails: { kind: tap, stage: send, prompt: ro }\n  strict_pii: { module: guardrails, kind: gate, stage: send, prompt: ro }\n\
+            secrets:\n  env: {}\n  prod_vault: { module: vault }\n\
+            export:\n  otlp: { streams: [logs] }\n  audit_file: { module: file, streams: [audit] }\n";
+        let settled = crate::load::read(doc).expect("settles");
+        assert_eq!(settled.plugins.hooks, vec!["guardrails", "guardrails"]);
+        assert!(settled
+            .plugins
+            .identity
+            .contains(&("oidc".into(), "oidc".into())));
+        assert!(settled
+            .plugins
+            .identity
+            .contains(&("corp_sso".into(), "oidc".into())));
+        let hooks = settled.hooks();
+        assert_eq!(hooks[0].module, "guardrails");
+        assert_eq!(hooks[1].module, "guardrails");
+        let secrets = settled.secrets();
+        assert_eq!(secrets[0].module, "env");
+        assert_eq!(secrets[1].module, "vault");
+        let exports = settled.exports();
+        assert_eq!(exports[0].module, "otlp");
+        assert_eq!(exports[1].module, "file");
     }
 }

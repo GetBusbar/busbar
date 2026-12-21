@@ -66,6 +66,7 @@ mod dist_tests {
                 "plane-agents-door",
                 "hooks-ranking",
                 "hooks-complexity",
+                "hooks-guardrails",
                 "auth-admin-tokens",
                 "auth-header",
                 "auth-sigv4",

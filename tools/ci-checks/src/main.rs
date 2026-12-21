@@ -103,13 +103,14 @@ mod openapi;
 mod ratchets;
 mod raw_alloc;
 mod record_op_source;
+mod release_opt_level;
 mod spdx;
 mod test_libs;
 mod uncompiled_tests;
 mod verdict;
 
 /// Checks over core's own tree: with no argument every one runs.
-const CHECKS: [&str; 25] = [
+const CHECKS: [&str; 26] = [
     "no-getrandom",
     "sdk-self-contained",
     "no-known-red",
@@ -135,6 +136,7 @@ const CHECKS: [&str; 25] = [
     "no-uncompiled-tests",
     "one-codec",
     "raw-global-alloc",
+    "release-opt-level",
 ];
 /// Checks that take arguments (a plugin repo, files). Named first, the rest of the command line is theirs.
 const ARG_CHECKS: [&str; 21] = [
@@ -277,6 +279,7 @@ fn main() -> ExitCode {
             "no-uncompiled-tests" => uncompiled_tests::no_uncompiled_tests(&root),
             "one-codec" => one_codec::one_codec(&root),
             "raw-global-alloc" => raw_alloc::raw_global_alloc(&root),
+            "release-opt-level" => release_opt_level::release_opt_level(&root),
             "fleet-manifest" => fleet::fleet_manifest(&root),
             "sdk-self-contained" => sdk_crate::sdk_self_contained(&root),
             "c-alias" => fleet::c_alias(&root, rest),

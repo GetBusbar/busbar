@@ -13,6 +13,13 @@ macro_rules! impl_one {
     };
 }
 
+/// Implements an opaque constant-string `Debug` (prevents recursive `Debug` codegen on large internal state structs).
+#[macro_export]
+macro_rules! opaque_debug {
+    ($($T:ty => $name:literal),* $(,)?) => { $(impl ::std::fmt::Debug for $T { fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result { f.write_str($name) } })* };
+}
+opaque_debug!(audit::Ledger => "Ledger(..)", authn::Keys => "Keys(..)", trust::TrustBook => "TrustBook(..)");
+
 pub mod atrest;
 pub mod audit;
 pub mod authn;

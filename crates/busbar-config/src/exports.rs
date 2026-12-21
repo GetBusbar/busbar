@@ -112,7 +112,7 @@ pub(crate) fn judge(doc: &Value, refusals: &mut Vec<String>) -> Vec<String> {
     let instances = doc.map_of("export");
     for (name, def) in instances.into_iter().flatten() {
         let name = name.as_str().unwrap_or_default();
-        let module = def.str_of("module").map_or("", str::trim);
+        let module = def.str_of("module").map_or(name, str::trim);
         let refuse = |detail: String| Refusal::new(EXPORT_INVALID, detail).to_string();
         if def.bool_of("durable") == Some(true) {
             refusals.push(refuse(format!(

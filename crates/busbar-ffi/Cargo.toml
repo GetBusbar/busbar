@@ -30,8 +30,8 @@ zerocopy = { version = "0.8", features = ["derive"] }
 # Feature `loader`.
 libloading = { version = "0.9", optional = true }
 # Feature `loader` (H4): a read-only parse of the bytes the loader already holds (segments and the `busbar_plugin`
-# symbol).
-object = { version = "0.37", default-features = false, features = ["read", "std"], optional = true }
+# symbol). Only ELF, Mach-O, and PE are ever loaded as plugins; omit `archive` and `xcoff`.
+object = { version = "0.37", default-features = false, features = ["read_core", "elf", "macho", "pe", "unaligned", "std"], optional = true }
 # Features `loader` (unix: the RTLD_NOLOAD and RTLD_LAZY flags of the already-loaded probe) and `os` (macOS: the
 # ACL calls' C types).
 libc = { version = "0.2", optional = true }

@@ -425,6 +425,14 @@ pub fn chain<'i, P: 'static>(
 
 #[doc(hidden)]
 pub fn describe<T: Open>(required: u64, out: &mut crate::ffi::Out<'_>) -> Status {
+    describe_inner(required, out, T::describe)
+}
+
+fn describe_inner(
+    required: u64,
+    out: &mut crate::ffi::Out<'_>,
+    fill: fn(&mut Describe<'_>),
+) -> Status {
     let full = {
         let mut d = Describe {
             out: Out::from(out.reborrow()),
@@ -432,7 +440,7 @@ pub fn describe<T: Open>(required: u64, out: &mut crate::ffi::Out<'_>) -> Status
             methods: false,
             full: false,
         };
-        T::describe(&mut d);
+        fill(&mut d);
         if !d.methods {
             let required = d.required;
             d.methods(required);
@@ -468,17 +476,24 @@ pub fn open<T: Open>(
 }
 
 fn check<T: Open>(h: &'static Host, config: &[u8], out: &mut crate::ffi::Out<'_>) -> Status {
+    check_inner(h, config, out, T::check, T::check_settled)
+}
+
+fn check_inner(
+    h: &'static Host,
+    config: &[u8],
+    out: &mut crate::ffi::Out<'_>,
+    check_fn: fn(&'static Host, &[u8], &mut Endpoints<'_>) -> Result<(), Fail>,
+    settled_fn: fn(&'static Host, &[u8], &mut Out<'_>) -> Result<(), Full>,
+) -> Status {
     let (checked, bad) = {
         let mut ends = Endpoints {
             out: Out::from(out.reborrow()),
             count: 0,
             bad: None,
         };
-        let checked = crate::fail::in_check(|| T::check(h, config, &mut ends));
-        if checked.is_ok()
-            && ends.bad.is_none()
-            && T::check_settled(h, config, &mut ends.out).is_err()
-        {
+        let checked = crate::fail::in_check(|| check_fn(h, config, &mut ends));
+        if checked.is_ok() && ends.bad.is_none() && settled_fn(h, config, &mut ends.out).is_err() {
             ends.bad = Some("check's settled records do not fit the answer");
         }
         (checked, ends.bad)
@@ -492,6 +507,15 @@ fn check<T: Open>(h: &'static Host, config: &[u8], out: &mut crate::ffi::Out<'_>
 }
 
 fn narrate<T: Open>(h: &Host, request: &[u8], out: &mut crate::ffi::Out<'_>) -> Status {
+    narrate_inner(h, request, out, T::narrate)
+}
+
+fn narrate_inner(
+    h: &Host,
+    request: &[u8],
+    out: &mut crate::ffi::Out<'_>,
+    narrate_fn: fn(&Host, &[u8], Lanes<'_>, &mut BootLines<'_>) -> Result<(), Full>,
+) -> Status {
     let mut recs = Records::new(request);
     let config = match recs.next() {
         Some(Ok(rec)) if rec.tag == tag::CONFIG => rec.body,
@@ -509,15 +533,19 @@ fn narrate<T: Open>(h: &Host, request: &[u8], out: &mut crate::ffi::Out<'_>) -> 
         let mut lines = BootLines {
             out: Out::from(out.reborrow()),
         };
-        crate::fail::in_check(|| T::narrate(h, config, Lanes { recs: lanes }, &mut lines))
+        crate::fail::in_check(|| narrate_fn(h, config, Lanes { recs: lanes }, &mut lines))
     };
     bridge::answer_sync(out, written.map_err(Fail::from))
 }
 
 #[doc(hidden)]
 pub fn health<T: Open>(p: &T, h: &Host, out: &mut crate::ffi::Out<'_>) -> Status {
+    write_health(p.health(h), out)
+}
+
+fn write_health(health: Health, out: &mut crate::ffi::Out<'_>) -> Status {
     use crate::records::{HEALTH_DEGRADED, HEALTH_DOWN, HEALTH_OK, HEALTH_REASON_MAX, HealthRec};
-    let (state, reason) = match p.health(h) {
+    let (state, reason) = match health {
         Health::Ok => (HEALTH_OK, ""),
         Health::Degraded(why) => (HEALTH_DEGRADED, why),
         Health::Down(why) => (HEALTH_DOWN, why),
@@ -527,11 +555,13 @@ pub fn health<T: Open>(p: &T, h: &Host, out: &mut crate::ffi::Out<'_>) -> Status
         cut -= 1;
     }
     let rec = HealthRec { state, _r: 0 };
-    let written =
-        Out::from(out.reborrow()).put_pod_tail(tag::HEALTH, &rec, &reason.as_bytes()[..cut]);
-    match written {
-        Ok(()) => Status::OK,
-        Err(_) => bridge::answer_sync(out, Err(Fail::failed(failed::F_LIMIT))),
+    if Out::from(out.reborrow())
+        .put_pod_tail(tag::HEALTH, &rec, &reason.as_bytes()[..cut])
+        .is_ok()
+    {
+        Status::OK
+    } else {
+        bridge::answer_sync(out, Err(Fail::failed(failed::F_LIMIT)))
     }
 }
 
@@ -542,16 +572,17 @@ pub fn drain<T: Open>(
     args: crate::ffi::Args<'_>,
     _out: &mut crate::ffi::Out<'_>,
 ) -> Status {
-    let Some(deadline_ms) = args
-        .head()
-        .get(..8)
-        .and_then(|b| <[u8; 8]>::try_from(b).ok())
-        .map(u64::from_le_bytes)
-    else {
-        return Status::FAULT;
-    };
-    p.drain(h, deadline_ms);
-    Status::OK
+    match decode_drain_ms(args) {
+        Some(deadline_ms) => {
+            p.drain(h, deadline_ms);
+            Status::OK
+        }
+        None => Status::FAULT,
+    }
+}
+
+fn decode_drain_ms(args: crate::ffi::Args<'_>) -> Option<u64> {
+    Some(u64::from_le_bytes(args.head().get(..8)?.try_into().ok()?))
 }
 
 const BODY_AT: usize = size_of::<crate::records::RecHead>();

@@ -409,11 +409,26 @@ fn raw_alloc(root: &Path, findings: &mut Vec<String>) -> Result<(), String> {
     Ok(())
 }
 
+fn release_opt_level(root: &Path, findings: &mut Vec<String>) -> Result<(), String> {
+    if !root.join("Cargo.toml").is_file() || !root.join("dist/default/Cargo.toml").is_file() {
+        return Ok(());
+    }
+    findings.extend(super::release_opt_level::release_opt_level(root)?);
+    Ok(())
+}
+
 /// Every guard runs; one that cannot run is a finding too, so no guard hides another's findings.
 pub(crate) fn corev3_arch(root: &Path) -> Outcome {
     type Guard = fn(&Path, &mut Vec<String>) -> Result<(), String>;
     let mut findings = Vec::new();
-    let guards: [Guard; 5] = [budget, sources, same_plugins, abi_untouched, raw_alloc];
+    let guards: [Guard; 6] = [
+        budget,
+        sources,
+        same_plugins,
+        abi_untouched,
+        raw_alloc,
+        release_opt_level,
+    ];
     for guard in guards {
         if let Err(error) = guard(root, &mut findings) {
             findings.push(format!("corev3-arch: {error}"));
