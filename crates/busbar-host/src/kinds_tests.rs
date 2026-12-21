@@ -30,6 +30,47 @@ fn a_conn_hands_begin_every_fact_it_states() {
     );
     let plain = Conn::default().info();
     assert!(plain.alpn.is_empty() && plain.leftover.get().is_empty());
+    assert_eq!(plain.flags, 0);
+}
+
+#[test]
+fn conn_tls_flag_round_trips_and_distinguishes_empty_alpn_tls_from_h2c() {
+    use busbar_plugin_sdk::typed::transport::Conn as TypedConn;
+
+    assert_eq!(t::CONN_TLS, 8);
+    assert_eq!(
+        t::CONN_TLS & (t::CONN_ACCEPT | t::CONN_DIAL | t::CONN_UPGRADED),
+        0
+    );
+
+    let tls_no_alpn = Conn {
+        role: ROLE_SERVER,
+        flags: t::CONN_TLS,
+        ..Conn::default()
+    }
+    .info();
+    assert!(tls_no_alpn.alpn.is_empty());
+    assert!(TypedConn::of(&tls_no_alpn).tls());
+    assert!(!TypedConn::of(&tls_no_alpn).upgraded());
+
+    let upgraded_tls = Conn {
+        role: ROLE_SERVER,
+        flags: t::CONN_UPGRADED | t::CONN_TLS,
+        ..Conn::default()
+    }
+    .info();
+    assert!(TypedConn::of(&upgraded_tls).tls());
+    assert!(TypedConn::of(&upgraded_tls).upgraded());
+
+    let h2c = Conn {
+        role: ROLE_CLIENT,
+        flags: 0,
+        alpn: "h2",
+        ..Conn::default()
+    }
+    .info();
+    assert_eq!(TypedConn::of(&h2c).alpn(), "h2");
+    assert!(!TypedConn::of(&h2c).tls());
 }
 
 #[test]

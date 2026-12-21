@@ -102,7 +102,8 @@ mod legacy {
             if !conn.leftover.get().is_empty() {
                 out.put_pod_tail(tag::WIRE_PART, &hello, conn.leftover.get())?;
             }
-            let flags = conn.flags & (t::CONN_UPGRADED | t::CONN_ACCEPT | t::CONN_DIAL);
+            let flags =
+                conn.flags & (t::CONN_UPGRADED | t::CONN_ACCEPT | t::CONN_DIAL | t::CONN_TLS);
             out.put_pod(
                 tag::WAKE_AT,
                 &t::WakeAt {
@@ -456,7 +457,8 @@ mod typed {
             }
             let flags = u64::from(conn.upgraded()) * 4
                 + u64::from(conn.accepts())
-                + u64::from(conn.dials()) * 2;
+                + u64::from(conn.dials()) * 2
+                + u64::from(conn.tls()) * 8;
             out.wake_at(conn.mono_ns() + flags)?;
             Ok(conn.peer().len() as u32)
         }
@@ -700,7 +702,12 @@ fn script(run: impl Fn(&[Step<'_>]) -> String) -> String {
             parts: &[],
         },
         Step::Drop,
-        Step::Begin(conn(t::ROLE_CLIENT, t::CONN_UPGRADED, b"left")),
+        Step::Begin(conn(t::ROLE_SERVER, t::CONN_TLS, b"")),
+        Step::Begin(conn(
+            t::ROLE_CLIENT,
+            t::CONN_UPGRADED | t::CONN_TLS,
+            b"left",
+        )),
         Step::Begin(conn(t::ROLE_DATAGRAM, t::CONN_DIAL, b"")),
         Step::Datagram {
             path: 3,
