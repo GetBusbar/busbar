@@ -6074,4 +6074,47 @@ mod tests {
             .collect();
         assert_eq!(names, ["content-type", "x-ok"]);
     }
+
+    #[test]
+    fn plane_audit_queue_saturation_marks_billing_unavailable_instead_of_bad_gateway() {
+        struct NoOut;
+        impl crate::pipeline::SyncRespond for NoOut {
+            fn emit(&self, _pieces: u32, _arg: u32, _parts: &[&[u8]]) -> Result<(), String> {
+                Ok(())
+            }
+            fn cut(&self) {}
+            fn waited(&self, _upstream: Duration) {}
+            fn upgrade(&self) -> bool {
+                false
+            }
+            fn has_pending(&self) -> bool {
+                false
+            }
+            fn close(&self, _reason: u32) {}
+        }
+
+        let (store, _held) = crate::journal::fixture::store("plane-audit-503");
+        let ledger = crate::audit::Ledger::new(Vec::new(), Vec::new());
+        ledger.attach_journal_store(store).expect("attach");
+        ledger.set_notary_live_for_test(true);
+        while ledger.try_reserve_plane_row() == Ok(true) {}
+        assert_eq!(ledger.try_reserve_plane_row(), Err(()));
+
+        let state = Cell::new(crate::pipeline::AsyncState::Idle);
+        let mut client = ToClient::new(crate::pipeline::DynOut::new(&NoOut, &state));
+        client.extra_plane_slots = ExtraPlaneSlots(Some(&ledger), 0, 0);
+        client.take(PlaneOut::Audit {
+            verdict: p::AUDIT_REJECTED,
+            action: "tools/call",
+            resource: "echo",
+        });
+        assert!(
+            client.error.is_some(),
+            "saturated plane audit queue must fail closed"
+        );
+        assert!(
+            client.billing_unavailable,
+            "saturated plane audit queue must surface 503 durability_unavailable, not 502 bad_gateway"
+        );
+    }
 }

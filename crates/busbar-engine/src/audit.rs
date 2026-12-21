@@ -3946,4 +3946,44 @@ mod tests {
         assert_eq!(ledger.plane_audit.2.load(Ordering::Acquire), 0);
         assert!(ledger.plane_rows_drained());
     }
+
+    impl Ledger {
+        pub(crate) fn set_notary_live_for_test(&self, live: bool) {
+            self.notary_live.store(live, Ordering::Release);
+        }
+    }
+
+    #[test]
+    fn drain_intake_drains_over_256_plane_audit_rows_in_one_tick() {
+        let (store, _held) = crate::journal::fixture::store("plane-audit-batch-drain");
+        let ledger = Ledger::new(Vec::new(), Vec::new());
+        ledger.attach_journal_store(store).expect("attach");
+        ledger.notary_live.store(true, Ordering::Release);
+        for i in 0..300u64 {
+            ledger.seal(Unit {
+                instance: "plane-mcp".into(),
+                status: 200,
+                arrived_ms: now_ms(),
+                request_id: i + 1,
+                plane_audits: vec![(
+                    busbar_plugin_sdk::plane::AUDIT_APPLIED,
+                    "tools/call".into(),
+                    format!("tool-{i}"),
+                )],
+                ..Unit::default()
+            });
+        }
+        crate::journal::fixture::run(ledger.drain_intake());
+        assert!(
+            ledger.plane_rows_drained(),
+            "one notary drain tick must drain >256 queued plane audit rows"
+        );
+        assert_eq!(
+            ledger.audit_from("", 0, 400).expect("audit_from").len(),
+            300
+        );
+        let verified = ledger.verify();
+        assert!(verified.contains(r#""identity_holds":true"#), "{verified}");
+        assert!(verified.contains(r#""discrepancies":0"#), "{verified}");
+    }
 }
