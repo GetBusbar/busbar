@@ -31,7 +31,7 @@ mod marker_fixture {
                 value
                     .as_object_mut()
                     .ok_or_else(|| Fail::refused(refused::R_CONFIG))?
-                    .insert("seen", seen);
+                    .insert("seen".to_owned(), seen);
             }
             let echo = json::to_vec(&value).map_err(|_| Fail::refused(refused::R_CONFIG))?;
             Ok(Self(echo))

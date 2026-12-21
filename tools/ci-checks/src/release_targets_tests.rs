@@ -16,9 +16,7 @@ fn targets() -> Vec<json::Value> {
     doc.get("targets")
         .and_then(|t| t.as_array())
         .expect("targets array")
-        .iter()
-        .cloned()
-        .collect()
+        .to_vec()
 }
 
 fn str_of<'a>(r: &'a json::Value, key: &str) -> Option<&'a str> {
