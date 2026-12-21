@@ -355,6 +355,7 @@ pub(super) struct Latch {
     unsaved: AtomicU64,
     limit: AtomicU64,
     committed: AtomicU64,
+    commit_seq: AtomicU64,
     held: AtomicU64,
     stalled: AtomicBool,
 }
@@ -374,7 +375,7 @@ impl Latch {
         pub(super) fn progress(&self, now: u64) { self.committed.fetch_max(now, Ordering::AcqRel); }
         pub(super) fn stamp(&self, now: u64) { let _ = self.unsaved.compare_exchange(0, now.max(1), Ordering::AcqRel, Ordering::Acquire); }
         // Reads `now` only when unsaved or writer-held money exists.
-        pub(super) fn stalled_with(&self, unsaved: u64, now: impl FnOnce() -> u64) -> bool { if !self.live() { return false; } let since = match (unsaved, self.held.load(Ordering::Acquire)) { (0, 0) => return self.stalled.load(Ordering::Acquire), (0, h) => h, (u, 0) => u, (u, h) => u.min(h) }; if self.stalled.load(Ordering::Acquire) { return true; } let from = since.max(self.committed.load(Ordering::Acquire)); if now().saturating_sub(from) > self.limit.load(Ordering::Acquire) && !self.stalled.swap(true, Ordering::AcqRel) { crate::pipeline::warn("BUSBAR-2060: no money batch has committed for longer than the stall limit while money is unsaved; requests that would create money are refused"); } self.stalled.load(Ordering::Acquire) }
+        pub(super) fn stalled_with(&self, unsaved: u64, now: impl FnOnce() -> u64) -> bool { if !self.live() { return false; } let seq = self.commit_seq.load(Ordering::Acquire); let since = match (unsaved, self.held.load(Ordering::Acquire)) { (0, 0) => return self.stalled.load(Ordering::Acquire), (0, h) => h, (u, 0) => u, (u, h) => u.min(h) }; if self.stalled.load(Ordering::Acquire) { return true; } let from = since.max(self.committed.load(Ordering::Acquire)); if now().saturating_sub(from) > self.limit.load(Ordering::Acquire) && self.commit_seq.load(Ordering::Acquire) == seq { let was = self.stalled.swap(true, Ordering::SeqCst); if self.commit_seq.load(Ordering::SeqCst) != seq { self.stalled.store(false, Ordering::Release); return false; } else if !was { crate::pipeline::warn("BUSBAR-2060: no money batch has committed for longer than the stall limit while money is unsaved; requests that would create money are refused"); } } self.stalled.load(Ordering::Acquire) }
         pub(super) fn is_stalled(&self) -> bool { self.stalled_with(self.unsaved(), super::now_ms) }
     }
 
@@ -389,7 +390,8 @@ impl Latch {
     pub(super) fn committed(&self, now: u64) {
         self.held.store(0, Ordering::Release);
         self.committed.fetch_max(now, Ordering::AcqRel);
-        if self.stalled.swap(false, Ordering::AcqRel) {
+        self.commit_seq.fetch_add(1, Ordering::SeqCst);
+        if self.stalled.swap(false, Ordering::SeqCst) {
             crate::pipeline::warn(
                 "money batches commit again; money-bearing requests are admitted",
             );

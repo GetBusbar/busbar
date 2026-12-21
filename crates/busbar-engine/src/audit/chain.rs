@@ -43,6 +43,7 @@ const BOOT_FATAL: u16 = 9007;
 pub(super) struct Line {
     seq: u64,
     at: u64,
+    prev_hash: [u8; 32],
     hash: [u8; 32],
     wall: u64,
     text: Option<Arc<str>>,
@@ -259,6 +260,7 @@ impl Framer {
         Line {
             seq,
             at: 0,
+            prev_hash: *prev,
             hash,
             wall,
             text,
@@ -269,14 +271,11 @@ impl Framer {
 
 impl Chain {
     pub(super) fn event(&self, seq: u64, node: [u8; 16]) -> Option<crate::export::AuditEvent> {
-        let (line, prev) = (
-            self.line(seq)?,
-            seq.checked_sub(1).and_then(|p| self.line(p)),
-        );
+        let line = self.line(seq)?;
         Some(crate::export::AuditEvent {
             node,
             seq,
-            prev_hash: prev.map_or([0u8; 32], |l| l.hash),
+            prev_hash: line.prev_hash,
             hash: line.hash,
             line: line.rendered_text(),
         })
@@ -540,6 +539,7 @@ impl Chain {
         let line = Line {
             seq,
             at,
+            prev_hash: prev,
             hash,
             wall: linked_ms / 1000,
             text: Some(text),
@@ -1434,14 +1434,13 @@ impl Ledger {
     // Verifies held lines, delegation certificate, and page stamps for `GET /verify` without holding the lock across walks.
     pub(super) fn verify_chain(&self, findings: &mut Vec<String>) {
         self.stamp();
-        let (first, last, base, stamped, count) = {
+        let (first, last, base, stamped) = {
             let c = &self.state().chain;
             (
                 c.lines.front().map_or(1, |l| l.seq),
                 c.seq,
                 c.base,
                 c.stamped,
-                c.stamps.len(),
             )
         };
         if base > 0 {
@@ -1489,16 +1488,16 @@ impl Ledger {
                 "the notary key's certificate does not verify under the deployment key".to_owned(),
             );
         }
-        for at in 0..count {
-            let Some((stamp, end)) = ({
-                let state = self.state();
-                state.chain.stamps.get(at).cloned().map(|s| {
-                    let end = state.chain.line(s.to).map(|l| l.hash);
-                    (s, end)
-                })
-            }) else {
-                break;
-            };
+        let stamps: Vec<(Stamp, Option<[u8; 32]>)> = {
+            let state = self.state();
+            state
+                .chain
+                .stamps
+                .iter()
+                .map(|s| (s.clone(), state.chain.line(s.to).map(|l| l.hash)))
+                .collect()
+        };
+        for (stamp, end) in stamps {
             let (from, to) = (stamp.from, stamp.to);
             if busbar_crypto::verify(notary, &keys.preimage(self.node, &stamp), &stamp.signature)
                 .is_err()
@@ -1888,6 +1887,7 @@ fn line_from_body(body: &[u8], at: u64) -> Option<Line> {
         return (computed == hash).then(|| Line {
             seq,
             at,
+            prev_hash: prev,
             hash,
             wall: linked_ms / 1000,
             text: Some(Arc::from(text)),

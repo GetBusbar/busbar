@@ -1642,8 +1642,12 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
         }};
     }
     let mut wake = run_settle!(flow);
-    let (mut input, mut chunk, mut first_read) =
-        (InputBuf::default(), WipedVec(vec![0u8; READ]), true);
+    let (mut input, mut chunk, mut first_read, mut preface) = (
+        InputBuf::default(),
+        WipedVec(vec![0u8; READ]),
+        true,
+        Vec::new(),
+    );
     loop {
         if *stopped.borrow() || inbox.body_timed_out {
             return;
@@ -1678,16 +1682,41 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             return;
         };
         if n == 0 {
+            if !preface.is_empty() {
+                let _ = session.ingest(&preface, &mut out, &mut |_| {});
+            }
             let _ = session.ingest(&[], &mut out, &mut |_| {});
             let _ = write_batch(&mut tcp, &mut out, limits.write_timeout).await;
             return;
         }
+        let mut h1_prefix = Vec::new();
         if first_read {
-            first_read = false;
-            if !is_tls && chunk.get(..n).is_some_and(|b| b.starts_with(H2_PREFACE)) {
+            let raw = chunk.get(..n).unwrap_or_default();
+            let h2_init = if is_tls {
+                first_read = false;
+                None
+            } else if preface.is_empty() && raw.starts_with(H2_PREFACE) {
+                Some(raw)
+            } else if !preface.is_empty() || H2_PREFACE.starts_with(raw) {
+                preface.extend_from_slice(raw);
+                if preface.len() < H2_PREFACE.len() && H2_PREFACE.starts_with(&preface) {
+                    continue;
+                }
+                first_read = false;
+                if preface.starts_with(H2_PREFACE) {
+                    Some(preface.as_slice())
+                } else {
+                    h1_prefix = std::mem::take(&mut preface);
+                    None
+                }
+            } else {
+                first_read = false;
+                None
+            };
+            if let Some(init) = h2_init {
                 serve_conn_h2(
                     tcp,
-                    (session, out, inbox, Flow::default(), Some(&chunk[..n])),
+                    (session, out, inbox, Flow::default(), Some(init)),
                     (is_tls, security.clone(), limits, head_due),
                     exchange,
                     stopped,
@@ -1696,7 +1725,11 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
                 return;
             }
         }
-        let incoming = chunk.get(..n).unwrap_or_default();
+        let incoming = if h1_prefix.is_empty() {
+            chunk.get(..n).unwrap_or_default()
+        } else {
+            &h1_prefix
+        };
         let mut off = match input.stage(incoming) {
             Ok(off) => off,
             Err(why) => return warn("ingest", why),

@@ -1335,15 +1335,19 @@ fn run_case(
             }
         }
     }
-    let status = case_status(alive, out.ok, out.body_miss);
+    let total_body_miss =
+        out.body_miss + probe.body_miss + bg_out.as_ref().map_or(0, |b| b.body_miss);
+    let total_body_total =
+        out.body_total + probe.body_total + bg_out.as_ref().map_or(0, |b| b.body_total);
+    let status = case_status(alive, out.ok, total_body_miss);
     let note = if !alive {
         Some(format!("gateway died:\n{}", gw.log_tail(15)))
     } else if out.ok == 0 {
         Some("no request succeeded".to_string())
-    } else if out.body_miss > 0 {
+    } else if total_body_miss > 0 {
         Some(format!(
             "body_miss {}: answers without the expected `contains:` marker",
-            body_miss_text(out.body_miss, out.body_total)
+            body_miss_text(total_body_miss, total_body_total)
         ))
     } else {
         None
@@ -1358,8 +1362,8 @@ fn run_case(
         proto: format!("{:?}", c.proto).to_lowercase(),
         rps: out.rps(),
         ok: out.ok,
-        body_total: out.body_total,
-        body_miss: out.body_miss,
+        body_total: total_body_total,
+        body_miss: total_body_miss,
         errors: merged_errors(&out, &probe),
         first_error,
         latency_us: Pcts::of(&out.latency),

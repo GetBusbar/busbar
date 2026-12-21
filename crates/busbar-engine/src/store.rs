@@ -1696,10 +1696,10 @@ impl PluginRecords {
             }
             match page.next {
                 Some(next) => after = Some(next),
-                None => break,
+                None => return Ok(hits),
             }
         }
-        Ok(hits)
+        Err(RecordsDenied::Limit)
     }
 
     /// A PUT (unconditional) or a DELETE.

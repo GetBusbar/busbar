@@ -431,9 +431,6 @@ fn open_chains(
     if chains.data.is_empty() {
         return Err(boot_fatal(busbar_engine::authn::EMPTY_CHAIN));
     }
-    let refresh_s = settled.unknown_key_refresh_s();
-    busbar_engine::authn::UNKNOWN_KEY_REFRESH_S
-        .store(refresh_s, std::sync::atomic::Ordering::Relaxed);
     let acc = provider_accept(settled);
     let (data, mut said) = busbar_engine::Chain::open_granting(
         images,
@@ -554,18 +551,17 @@ fn validate_inner(built_in: &[Linked], argv: &Argv) -> Result<(), Refused> {
     let mut images = crate::admit_all(built_in)?;
     let preflight = busbar_host::image::dir::preflight(&settled.plugins, &images);
     if settled.plugins.enabled {
+        if let Err(why) = &preflight {
+            return Err(Refusal::new(PLUGIN_PREFLIGHT, why.clone()).into());
+        }
         let count = u32::try_from(images.len()).unwrap_or(0);
-        if let Ok(extra) = busbar_host::image::dir::load_ready(
+        let extra = busbar_host::image::dir::load_ready(
             &settled.plugins,
             count,
             &images,
             &busbar_host::image::dir::LoadFloors::default(),
-        ) {
-            images.extend(extra);
-        }
-        if let Err(why) = &preflight {
-            return Err(Refusal::new(PLUGIN_PREFLIGHT, why.clone()).into());
-        }
+        )?;
+        images.extend(extra);
     }
     let (planes, words) = declared(&images);
     let specs: Vec<busbar_config::Plane> = planes.iter().map(|(_, p)| p.clone()).collect();
@@ -839,29 +835,38 @@ fn prepare(
             "RUST_LOG is set and is ignored; use --log or `log:` in config.yaml",
         );
     }
-    if let Some(raw) = argv.log.as_deref() {
-        if !valid_log_filter(raw) {
+    let cli_log = argv.log.as_deref().filter(|raw| {
+        if valid_log_filter(raw) {
+            true
+        } else {
             log(
                 "WARN",
                 &format!(
                     "the log filter from --log is not used ({raw:?}); use a level or directive such as `info` or `busbar=debug`"
                 ),
             );
+            false
         }
-    }
-    let filter = argv.log.clone().or_else(|| settled.log());
-    let debug = filter
+    });
+    let filter = cli_log.map(str::to_owned).or_else(|| settled.log());
+    let lower = filter.as_deref().map(str::to_ascii_lowercase);
+    let debug = lower
         .as_deref()
         .is_some_and(|filter| filter.contains("debug") || filter.contains("trace"));
+    let quiet = lower
+        .as_deref()
+        .is_some_and(|filter| matches!(filter.trim(), "off" | "error" | "warn"));
     let workers = settled.workers().unwrap_or_else(carriers::workers);
-    log(
-        "INFO",
-        &format!(
-            "busbar starting version=\"{release}\" crypto_backend=\"{}\" crypto_module=\"{}\" data_workers={workers}",
-            busbar_crypto::BACKEND,
-            busbar_crypto::module_version()
-        ),
-    );
+    if !quiet {
+        log(
+            "INFO",
+            &format!(
+                "busbar starting version=\"{release}\" crypto_backend=\"{}\" crypto_module=\"{}\" data_workers={workers}",
+                busbar_crypto::BACKEND,
+                busbar_crypto::module_version()
+            ),
+        );
+    }
     // Boot reads strictly (rc1's EnvSubst::Strict): an unset interpolated variable refuses it.
     if let Some(name) = settled.unset.first() {
         return Err(boot_fatal(format!("config.yaml: unset environment variable: {name}")).into());
@@ -1141,6 +1146,10 @@ fn prepare(
         .storing(store.clone())
         .holding(holds);
     node.admit_trust()?;
+    busbar_engine::authn::UNKNOWN_KEY_REFRESH_S.store(
+        settled.unknown_key_refresh_s(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     // The issuer: its public paths answer before Authenticate while its preconditions hold.
     let door =
         busbar_admin::issuer::build(&settled, &node).map_err(|why| Refused::Config(vec![why]))?;
@@ -1282,7 +1291,7 @@ fn prepare(
             let admin = match opened.first() {
                 Some((_, transport)) => {
                     let (transport, images, store, opening, reload_node) = (Arc::clone(transport), Arc::clone(&images), store.clone(), opening.clone(), Arc::clone(&node));
-                    admin.rebuilding(move |settled| { let built = rebuild(&images, settled, &transport, store.as_ref(), &opening)?; audit_hook_private_reach(&reload_node, settled); Ok(built) })
+                    admin.rebuilding(move |settled| { let built = rebuild(&images, settled, &transport, store.as_ref(), &opening)?; busbar_engine::authn::UNKNOWN_KEY_REFRESH_S.store(settled.unknown_key_refresh_s(), std::sync::atomic::Ordering::Relaxed); audit_hook_private_reach(&reload_node, settled); Ok(built) })
                 }
                 None => admin,
             };
