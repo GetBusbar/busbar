@@ -155,7 +155,7 @@ fn boot_kind(tag: &str, kind: Kind, signer: Signer, pin: Pin, used: Use) -> Opti
             .as_object_mut()
             .expect("plugins config is an object")
             .insert(
-                &"fetch",
+                "fetch".to_owned(),
                 busbar_contract::json::json!([{
                     "url": format!("https://distribution-fixtures.example/{module}.tar.gz"),
                     "sha256": wrong,

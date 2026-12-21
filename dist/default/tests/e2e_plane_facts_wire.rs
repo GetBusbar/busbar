@@ -345,7 +345,7 @@ fn member_matches(rows: &[Value], expect: &Expected) -> Result<(), String> {
         }
     }
     for (class, _, _) in &expect.classes {
-        if !classes.contains_key(class) {
+        if !classes.contains_key(*class) {
             return Err(format!(
                 "member `{}` does not state class `{class}`: {row}",
                 expect.member

@@ -326,7 +326,7 @@ impl Schemas {
                 if name == "_meta" {
                     continue;
                 }
-                match properties.get(&name) {
+                match properties.get(name) {
                     Some(declared) => self.walk(
                         revision,
                         declared,

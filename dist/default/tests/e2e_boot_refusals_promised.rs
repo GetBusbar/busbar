@@ -655,7 +655,7 @@ fn plugins_block(dir: &Path, floors: &[(&str, &str)]) -> String {
     doc.as_object_mut()
         .expect("plugins config is an object")
         .insert(
-            &"min_versions",
+            "min_versions".to_owned(),
             busbar_contract::json::to_value(&min_versions).expect("min_versions"),
         );
     format!("plugins: {doc}\n")

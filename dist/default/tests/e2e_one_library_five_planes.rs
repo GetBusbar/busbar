@@ -82,7 +82,7 @@ fn canonical(value: &Value) -> String {
         members.sort_by(|a, b| a.0.cmp(b.0));
         let body: Vec<String> = members
             .into_iter()
-            .map(|(k, v)| format!("{}:{}", Value::from(k), canonical(v)))
+            .map(|(k, v)| format!("{}:{}", Value::from(k.as_str()), canonical(v)))
             .collect();
         format!("{{{}}}", body.join(","))
     } else if let Some(items) = value.as_array() {

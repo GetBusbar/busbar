@@ -604,7 +604,7 @@ fn metered_the_usage_view_shows_widgets_by_name_with_the_exact_count() {
         .unwrap_or_else(|| panic!("the row carries its classes: {row}"));
     for (name, _) in classes.iter() {
         assert!(
-            [WIDGETS, GADGETS].contains(&name),
+            [WIDGETS, GADGETS].contains(&name.as_str()),
             "the row names a class the plane never declared: {name} in {row}"
         );
     }

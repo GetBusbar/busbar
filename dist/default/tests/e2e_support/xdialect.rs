@@ -5737,8 +5737,8 @@ impl<'t> Matrix<'t> {
                 for (name, pointer) in captures.iter() {
                     if name.is_empty()
                         || name.contains(['{', '}'])
-                        || matches!(name, "caller" | "upstream")
-                        || bindings.contains_key(name)
+                        || matches!(name.as_str(), "caller" | "upstream")
+                        || bindings.contains_key(name.as_str())
                     {
                         return vec![Fault::case(
                             1,
