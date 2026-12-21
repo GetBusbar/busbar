@@ -196,7 +196,10 @@ impl Image {
         /// Returns `(core_abi, core_minor, core_layout, kind_abi, kind_minor, layout)` from the stamp.
         pub fn contract(&self) -> Option<(u32, u32, u64, u32, u32, u64)> { let s = Stamp::ref_from_bytes(&self.admitted.stamp().0[..]).ok()?; Some((s.core_abi, s.core_minor, s.core_layout, s.kind_abi, s.kind_minor, s.layout)) }
         /// Cached raw `describe` payload for this image.
-        pub fn describe_cached(&self) -> Result<&[u8], Status> { self.describe_cache.get_or_init(|| { let mut buf = vec![0u8; OUT_MAX]; guard_fixed(self.slot, ENTRY_DESCRIBE, &mut buf, |lease| match self.admitted.describe(&HOST, lease) { Status::OK => Ok(lease.with_answer(|b| Box::<[u8]>::from(b))), other => Err(other) }).unwrap_or(Err(Status::FAULT)) }).as_deref().map_err(|&status| status) }
+        pub fn describe_cached(&self) -> Result<&[u8], Status> { self.describe_cache.get_or_init(|| { let mut buf = vec![0u8; OUT_MAX]; self.describe_into(&mut buf) }).as_deref().map_err(|&status| status) }
+        /// Cached raw `describe` payload populated using a caller-owned reusable scratch buffer (`OUT_MAX`).
+        pub fn describe_cached_with(&self, scratch: &mut [u8]) -> Result<&[u8], Status> { self.describe_cache.get_or_init(|| self.describe_into(scratch)).as_deref().map_err(|&status| status) }
+        fn describe_into(&self, buf: &mut [u8]) -> Result<Box<[u8]>, Status> { let res = guard_fixed(self.slot, ENTRY_DESCRIBE, buf, |lease| match self.admitted.describe(&HOST, lease) { Status::OK => Ok(lease.with_answer(|b| Box::<[u8]>::from(b))), other => Err(other) }).unwrap_or(Err(Status::FAULT)); buf.fill(0); zeroize::optimization_barrier(&*buf); res }
         pub fn describe(&self) -> Result<Vec<u8>, Status> { self.describe_cached().map(<[u8]>::to_vec) }
     }
 

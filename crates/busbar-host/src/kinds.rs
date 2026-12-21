@@ -401,6 +401,9 @@ impl Session {
         /// `stream` (0 with E_HEAD dials a new stream on a client session: [`Event::Opened`] names it). `arg` is
         /// E_BODY's MSG_* flags, else E_HEAD's SH_* flags.
         pub fn emit(&mut self, stream: u64, pieces: u32, arg: u32, parts: &[&[u8]], out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let mut views = [Bytes::EMPTY; 4]; for (view, part) in views.iter_mut().zip(parts) { *view = Bytes::new(part); } let views = views.get(..parts.len().min(4)).unwrap_or_default(); let head: &[u8] = if pieces & t::E_HEAD != 0 { parts.first().copied().unwrap_or_default() } else { &[] }; let body = if pieces & t::E_BODY != 0 { parts.get(usize::from(pieces & t::E_HEAD != 0)).map_or(0, |b| b.len()) } else { 0 }; self.wire.asked(stream, pieces, u64::try_from(body).unwrap_or(u64::MAX), &[]); ensure_buf(&mut self.buf); let res = finish_call(self.handle.emit_deferred(&mut self.buf, stream, pieces, arg, 0, views), ("emit", self.handle.instance().as_ref()), Call::Emit { piece: pieces, stream, head }, &mut self.wire, out, on); trim_buf(&mut self.buf); res }
+        /// Synchronous plain-H1 vectored write path: attempts `write_slices` directly from the borrowed `HostOut`
+        /// `WirePart` slices when `out` is empty, copying only unwritten remainder bytes into wiped `out`.
+        pub fn emit_direct<W: FnOnce(&[std::io::IoSlice<'_>]) -> Result<usize, String>>(&mut self, stream: u64, pieces: u32, arg: u32, parts: &[&[u8]], out: &mut Vec<u8>, write_slices: W, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let mut views = [Bytes::EMPTY; 4]; for (view, part) in views.iter_mut().zip(parts) { *view = Bytes::new(part); } let views = views.get(..parts.len().min(4)).unwrap_or_default(); let head: &[u8] = if pieces & t::E_HEAD != 0 { parts.first().copied().unwrap_or_default() } else { &[] }; let body = if pieces & t::E_BODY != 0 { parts.get(usize::from(pieces & t::E_HEAD != 0)).map_or(0, |b| b.len()) } else { 0 }; self.wire.asked(stream, pieces, u64::try_from(body).unwrap_or(u64::MAX), &[]); ensure_buf(&mut self.buf); let res = self.handle.emit_deferred(&mut self.buf, stream, pieces, arg, 0, views).map_err(|e| format!("emit: {e:?}")).and_then(|ans| absorb_direct(("emit", self.handle.instance().as_ref()), ans, Call::Emit { piece: pieces, stream, head }, &mut self.wire, out, write_slices, on)); trim_buf(&mut self.buf); res }
     }
 }
 
@@ -473,6 +476,10 @@ fn absorb(
         }
     }
     Ok(flow)
+}
+
+impl_one! {
+    fn absorb_direct<W: FnOnce(&[std::io::IoSlice<'_>]) -> Result<usize, String>>(who: (&str, &Instance), answer: DeferredAnswer<'_>, call: Call<'_>, wire: &mut Wire, out: &mut Vec<u8>, write_slices: W, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let mut batch = decode_deferred(who, answer, call, wire)?; let (mut flow, mut parts, mut nparts, mut direct) = (Flow::default(), [&[][..]; 8], 0usize, out.is_empty()); while let Some(item) = batch.next() { match item { TransportOut::Session { multiplex, .. } => flow.multiplex = multiplex, TransportOut::WirePart { bytes, .. } if !bytes.is_empty() => if direct && nparts < parts.len() { parts[nparts] = bytes; nparts += 1; } else { if direct { for p in &parts[..nparts] { append_wiped(out, p); } nparts = 0; direct = false; } append_wiped(out, bytes); }, TransportOut::WirePart { .. } => {} TransportOut::WireEnd { how, .. } => flow.close |= how == t::END_SHUTDOWN, TransportOut::Close { .. } => flow.close = true, TransportOut::NoNewStreams => flow.no_new = true, TransportOut::WakeAt(at) => flow.wake = Some(at), TransportOut::Taken(n) => flow.taken = usize::try_from(n).unwrap_or(usize::MAX), TransportOut::StreamHead { stream, end_stream: end, head } => on(Event::Head { stream, end, head }), TransportOut::StreamBody { stream, flags, bytes } => on(Event::Body { stream, flags, bytes }), TransportOut::StreamTrailers { stream, pairs } => on(Event::Trailers { stream, pairs }), TransportOut::StreamEnd(stream) => on(Event::End(stream)), TransportOut::StreamReset { stream, .. } => on(Event::Reset(stream)), TransportOut::StreamOpened(stream) => on(Event::Opened(stream)), TransportOut::Upgrade { protocol } => on(Event::Upgrade(protocol)), TransportOut::Leftover(bytes) => on(Event::Leftover(bytes)), _ => {} } }; if direct && nparts > 0 { let mut iov = [std::io::IoSlice::new(&[]); 8]; for (dst, &src) in iov[..nparts].iter_mut().zip(&parts[..nparts]) { *dst = std::io::IoSlice::new(src); } let mut skip = write_slices(&iov[..nparts])?; for &p in &parts[..nparts] { if skip >= p.len() { skip -= p.len(); } else { append_wiped(out, &p[skip..]); skip = 0; } } } Ok(flow) }
 }
 
 /// A request head's method and target (H_METHOD, H_PATH), read from its records.
@@ -598,19 +605,25 @@ impl Plane {
     plane_fwd! {
         /// `request`: opens the request's session (none when the plane answered without one).
         fn request<'o>(&self, req: &PlaneReq<'_>, body: &[u8]) -> (Option<p::SessionHandle>, Answer<'o>);
+        fn request_deferred<'o>(&self, req: &PlaneReq<'_>, body: &[u8]) -> (Option<p::SessionHandle>, DeferredAnswer<'o>);
         /// `probe` (FB_PROBES): opens one health probe of `target`'s member; its answer states the probe request.
         fn probe<'o>(&self, target: &Target<'_>) -> (Option<p::SessionHandle>, Answer<'o>);
+        fn probe_deferred<'o>(&self, target: &Target<'_>) -> (Option<p::SessionHandle>, DeferredAnswer<'o>);
         /// `render` (sessionless): a core decision in the client's protocol, `what` RENDER_REFUSAL (arg = one REFUSAL)
         /// or RENDER_CATALOG (arg = CAT_MEMBER*).
         fn render<'o>(&self, req: &PlaneReq<'_>, what: u32, arg: &[u8]) -> Answer<'o>;
+        fn render_deferred<'o>(&self, req: &PlaneReq<'_>, what: u32, arg: &[u8]) -> DeferredAnswer<'o>;
         /// `demux`: pure routing of one inbound channel message.
         fn demux<'o>(&self, key: &str, msg: &[u8]) -> Answer<'o>;
+        fn demux_deferred<'o>(&self, key: &str, msg: &[u8]) -> DeferredAnswer<'o>;
     }
     plane_fwd! { sess
         /// `upstream`: encodes exchange 0 of one attempt.
         fn upstream<'o>(target: &Target<'_>) -> Answer<'o>;
+        fn upstream_deferred<'o>(target: &Target<'_>) -> DeferredAnswer<'o>;
         /// `rewrite`: hands a hook's rewritten conversation/content document back to the plane.
         fn rewrite<'o>(conversation: &[u8]) -> Answer<'o>;
+        fn rewrite_deferred<'o>(conversation: &[u8]) -> DeferredAnswer<'o>;
         /// `channel`: prepares a stdio command channel on a session.
         fn channel<'o>(target: &Target<'_>) -> Answer<'o>;
     }
@@ -641,6 +654,10 @@ impl Plane {
     }
 
     impl_one! {
+        pub fn piece_deferred<'o>(session: &mut p::SessionHandle, buf: &'o mut HostOut, from: u32, flags: u32, bytes: &[u8]) -> Result<DeferredAnswer<'o>, String> { Self::piece_on_deferred(session, buf, from, 0, flags, bytes) }
+        pub fn piece_on_deferred<'o>(session: &mut p::SessionHandle, buf: &'o mut HostOut, from: u32, exchange: u32, flags: u32, bytes: &[u8]) -> Result<DeferredAnswer<'o>, String> { session.piece_deferred(buf, from, exchange, flags, bytes).map_err(|e| format!("piece: {e:?}")) }
+        pub fn end_deferred(session: p::SessionHandle, buf: &mut HostOut) -> Result<DeferredAnswer<'_>, String> { session.end_deferred(buf).map_err(|e| format!("end: {e:?}")) }
+        pub fn charge_fault(&self, reason: busbar_plugin_sdk::fail::FaultReason) -> String { format!("the plane's answer is refused: {:?}", self.proxy.instance().charge(reason)) }
         /// Method bitmask declared by this plane image (`M_*` bits).
         pub fn methods(&self) -> u64 { self.proxy.instance().methods }
         /// `end`: the request is over; the session is consumed.
