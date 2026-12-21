@@ -245,7 +245,10 @@ pub(crate) struct IdempCfg<'a> {
 /// Never holds `cfg.table` across Store I/O; coordinates concurrent in-flight keys per `(actor, key)`.
 pub(crate) async fn idemp_guard(store: Option<&std::sync::Arc<busbar_engine::store::CoreStore>>, cfg: IdempCfg<'_>, key: ((String, String), [u8; 32], [u8; 32]), run: impl std::future::Future<Output = (Answer, bool, bool, Option<u64>)>) -> (Answer, Option<Held>, IdempOutcome) { idemp_guard_inner(store, cfg, key, Box::pin(run)).await }
 
-async fn idemp_guard_inner(store: Option<&std::sync::Arc<busbar_engine::store::CoreStore>>, cfg: IdempCfg<'_>, (slot, skey, digest): ((String, String), [u8; 32], [u8; 32]), run: std::pin::Pin<Box<dyn std::future::Future<Output = (Answer, bool, bool, Option<u64>)> + '_>>) -> (Answer, Option<Held>, IdempOutcome) {
+type IdempRun<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = (Answer, bool, bool, Option<u64>)> + 'a>>;
+
+async fn idemp_guard_inner(store: Option<&std::sync::Arc<busbar_engine::store::CoreStore>>, cfg: IdempCfg<'_>, (slot, skey, digest): ((String, String), [u8; 32], [u8; 32]), run: IdempRun<'_>) -> (Answer, Option<Held>, IdempOutcome) {
     const INST: &str = "busbar.idemp";
     const MISMATCH: &str = "this Idempotency-Key was already used with a different request";
     const IN_FLIGHT: &str = "a request with this Idempotency-Key is already in flight";

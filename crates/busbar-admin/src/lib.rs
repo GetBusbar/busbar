@@ -1084,7 +1084,7 @@ impl Admin {
 enum AdminAction<'a> {
     Whole(Opened),
     Metrics {
-        head: busbar_plugin_sdk::records::Reply,
+        head: Box<busbar_plugin_sdk::records::Reply>,
         payload: Vec<u8>,
     },
     Cut,
@@ -1242,7 +1242,7 @@ impl Admin {
             let (ct, body) = render_builtin_metrics(&fams, repr);
             pack_metrics(ct, body.into_bytes(), gzip)
         }
-        fn pack_answer(id: &str, answer: Answer) -> Opened { let body = if answer.status >= 400 { refusal(&answer, id) } else { answer.body.into_owned() }; let mut fields = vec![("cache-control".to_owned(), b"no-store".to_vec()), ("x-request-id".to_owned(), id.as_bytes().to_vec())]; if answer.status == 401 { fields.push(("www-authenticate".to_owned(), CHALLENGE.to_vec())); } if let Some(etag) = answer.etag { fields.push(("etag".to_owned(), String::from(etag).into_bytes())); } fields.extend(answer.fields.into_iter().map(|(n, v)| (n.to_owned(), v.into_bytes()))); Opened { status: answer.status, kind: JSON.to_vec(), fields, body } }
+        fn pack_answer(id: &str, answer: Answer) -> Opened { let body = if answer.status >= 400 { refusal(&answer, id) } else { answer.body.into_owned() }; let mut fields = vec![("cache-control".to_owned(), b"no-store".to_vec()), ("x-request-id".to_owned(), id.as_bytes().to_vec())]; if answer.status == 401 { fields.push(("www-authenticate".to_owned(), CHALLENGE.to_vec())); } fields.extend(answer.etag.map(|etag| ("etag".to_owned(), String::from(etag).into_bytes()))); fields.extend(answer.fields.into_iter().map(|(n, v)| (n.to_owned(), v.into_bytes()))); Opened { status: answer.status, kind: JSON.to_vec(), fields, body } }
         fn pack_error_answer(&self, answer: &Answer) -> Opened { let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed)); let body = refusal(answer, &id); let mut fields = vec![("x-request-id".to_owned(), id.into_bytes())]; if answer.status == 401 { fields.push(("www-authenticate".to_owned(), CHALLENGE.to_vec())); } Opened { status: answer.status, kind: JSON.to_vec(), fields, body } }
         fn pack_refusal(&self, status: u16) -> Opened { self.pack_error_answer(&Answer::new(status, "")) }
     }
@@ -1413,7 +1413,10 @@ fn pack_metrics(ct: &[u8], body: Vec<u8>, gzip: bool) -> AdminAction<'static> {
         wrote = wrote.and_then(|()| head.put_pair(g::PAIR, "content-encoding", b"gzip"));
     }
     match wrote {
-        Ok(()) => AdminAction::Metrics { head, payload },
+        Ok(()) => AdminAction::Metrics {
+            head: Box::new(head),
+            payload,
+        },
         Err(_) => {
             eprintln!(" WARN busbar: metrics head overflow");
             AdminAction::Cut
