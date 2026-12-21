@@ -968,9 +968,6 @@ opt-level = "s"
 [profile.release.package.busbar-artifact-verifier]
 opt-level = "s"
 
-[profile.release.package.busbar-artifact-metadata]
-opt-level = "s"
-
 [profile.release.package.oauth-as]
 opt-level = "s"
 

@@ -260,7 +260,6 @@ source = "git+https://github.com/GetBusbar/busbar-auth-admin-tokens?rev=b46e3aa8
 dependencies = [
  "busbar-plugin-sdk",
  "serde",
- "serde_json",
 ]
 
 [[package]]
