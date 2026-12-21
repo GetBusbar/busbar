@@ -29,8 +29,6 @@ credited once a fix is released.
 
 ### CVE identifiers and disclosure
 
-<!-- Source: DES-docs-policy r3 (adopted) §2 items 1-5, PM provisional answers applied. -->
-
 - **Who assigns.** The maintainer decides whether a confirmed vulnerability gets a CVE: one in a
   released version that has been or will be publicly disclosed. The CVE is requested through a
   GitHub Security Advisory, with GitHub as the CVE Numbering Authority. The reporter is told the
@@ -112,7 +110,7 @@ what is signed is the release artifacts: `SHA256SUMS` and the build provenance o
 cosign signature by the engine artifacts key ([`release/engine-artifacts.pub`](release/engine-artifacts.pub)),
 as do the container images, and first-party plugins carry a root-signed release seal. Verify with
 the recipes in [docs/verify.md](docs/verify.md). Release integrity rests on those signed artifacts, not on the tag. The `git` namespace line and
-the G-15 `verify-tag` note in [`release/allowed_signers`](release/allowed_signers) describe a planned tag gate that is not
+the `verify-tag` note in [`release/allowed_signers`](release/allowed_signers) describe a planned tag gate that is not
 yet enforced. Security fixes are always
 developed on `dev` first and flow forward through the normal release process, and they
 reach every supported line per the policy below.

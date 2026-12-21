@@ -38,9 +38,9 @@ The source of truth is `crates/busbar-plugin-abi/src/kinds/*.rs`; this page is t
 | `D_MOUNT` | 0x01B4 | TEXT 2..=128: `/` then `/`-separated segments of `[A-Za-z0-9._~-]`, none empty, `.` or `..`, no trailing `/` | (D6) The plane's mount: the path below core's `public_url` at which the instance is one protected resource. Core binds every route of the instance to the RFC 8707 resource indicator `<public_url><mount>` unless the operator wrote the instance's audience, and writes it for `{mount}` in a bound auth instance's `D_CHALLENGE`. No `public_url`: a route that reads a caller's credential is not mounted (never served unbound). A route challenge (D_ROUTE_CHALLENGE) naming another resource refuses the instance. Core serves the resource's RFC 9728 protected-resource metadata document itself, public, at `/.well-known/oauth-protected-resource<mount>` (`resource` = the bound audience; `authorization_servers` = core's issuer where a credential route's chain names `keys`; `bearer_methods_supported` = `["header"]`), and a credential route whose plane states no challenge is answered 401 with `Bearer resource_metadata="<public_url>/.well-known/oauth-protected-resource<mount>"`: the plane states neither the document route nor a challenge (a plane route on that path stays the plane's). The same holds for an operator-written audience under `public_url`. ≤ 1. Absent: the plane states no resource. Loader: `PlaneDescribe.mount` (field `describe.mount`). |
 | `D_HEAD_SPAN` | 0x01AD | nested: `HS_FIELD` 0x01AE TEXT `[a-z0-9-]{1,128}`, `HS_PREFIX`? 0x01AF TEXT 1..=128 bytes, `HS_SPAN`? 0x01B0 TEXT `[a-z][a-z0-9_]{0,31}`, `HS_ROUTE`+ 0x01B1 Pod `HeadRouteRec { route: u32, own: u32 }` | (OBS-HEADER-ENTRY) One head-field rule of the entry-span choice: the entry is chosen by head fields first, then the path (`docs/observability.md`, the request path's spans). Core reads the rules stated for an arrival's route in describe order; the first whose field the arrival carries (its first value starting with `HS_PREFIX`; absent = any value) decides: `HS_SPAN` (absent = no entry span), or where that route's `own` = 1 the route's own `D_ROUTE_SPAN`. No rule deciding, the route's `D_ROUTE_SPAN`. A rule's span records no field. Core reads no word of a field, prefix or name. ≤ 64; each `HS_ROUTE` a declared D_ROUTE, once per rule, `own` 0 or 1; `forward` / `forward_once` are DescribeInvalid. Absent: each route's `D_ROUTE_SPAN` alone. Loader: `PlaneDescribe.head_spans` (field `describe.head_span`). |
 | `D_ROUTE_MEDIA` | 0x01C9 | Pod `RouteMediaRec { route: u32, accepts: u32, flags: u32, _r: u32 }`, no tail | (Media sessions, a declared plane capability; D-MEDIA-GENERIC-PATH) The route opens media sessions. A session on it may state RENDEZVOUS `RV_ACCEPT` at most `accepts` times (1..=1), and `RV_REMOTE` only with `MS_REMOTE` 1, after an accept, for an exchange opened `CARRIER_DATAGRAM` whose opening is `mirror` = that accepted client exchange. `MS_MIRROR_ONLY` 2: the route's datagram legs open by `mirror` only. `MS_REMOTE` needs `MS_MIRROR_ONLY`; any other flag bit, `accepts` outside 1..=1, `_r` != 0, an undeclared route or a second item for one route is DescribeInvalid `describe.route_media`. A route without the item states no RENDEZVOUS, on every unit (default closed). Core writes `STREAM_KIND` only on a declared route. A media session is a unit of its route: admitted, metered, limited and audited as the route's units are. Loader: `PlaneDescribe.route_media`. |
-| `D_HEAD_READ` | 0x01CA | TEXT: a lowercase exact name `[a-z0-9-]{1,128}`, or such a name ending in exactly one `*` (a prefix; at least one byte before it) | (SECURITY, Z2-16) One client head field name this plane reads; repeatable, at most 64, none twice. A plane that states none is lent no client head field (fail closed); a field that is also a declared credential carrier is never lent. Off the grammar, a 65th item or a duplicate is DescribeInvalid `describe.head_read`. SDK `plane::head_read(d, name)`; loader `PlaneDescribe.head_read`; port `PlanePort::head_read()` (default empty). |
-| `D_ROUTE_ISSUES` | 0x01CB | Pod `U32Rec { value: route, _r: 0 }`, no tail | (SECURITY + money, RETRO-ISSUE-GATE G2) The units of a declared route issue a credential (`I_ISSUE_FOR_RESOURCE`). For a unit of such a route core judges, before money and before any dial, that the caller issues as itself (the route has a ticket desk; the identity is not ticket-admitted, not anonymous, not delegated) and reserves one ticket-quota place, released if no issue: a refusal is pre-money `R_NOT_TRUSTED`, audited, nothing dialled, nothing billed. An issue on a route that does not state the item is refused (reason `undeclared_route`). The per-resource grant is still judged at the issue. The route must be a data route (no `ROUTE_*` class bit) whose caller class is `CALLER_HOLDER`; an undeclared route, a class bit, another caller class, a second item for one route or `_r` != 0 is DescribeInvalid `describe.route_issues`. At most one per route. Absent: no route of the plane issues. SDK `plane::route_issues(d, route)`; loader `PlaneDescribe.issue_routes`; port `PlanePort::route_issues(route)` (default false). |
-| `D_REWRITE_KEY` | 0x01CF | TEXT: `[A-Za-z][A-Za-z0-9_-]{0,63}` | (SECURITY, PT2b F13G, Z2-35 old-key bypass) One top-level key a hook's REWRITE document may carry for this plane, a key its `rewrite` applies; repeatable, at most 16, none twice. Core hands the plane a REWRITE only when it is one JSON object whose every top-level key is stated here; any other REWRITE is the rewriting hook's failure (its fallbacks, then its `on_error`), counted `busbar_hook_rewrite_refused_total`, coded BUSBAR-6021, and never handed to the plane. A plane that states none is handed no REWRITE (fail closed). Off the grammar, a 17th item or a duplicate is DescribeInvalid `describe.rewrite_key`. BASE item (the plane fingerprint moves). SDK `plane::rewrite_key(d, key)`; loader `PlaneDescribe.rewrite_keys`; port `PlanePort::rewrite_keys()` (default empty). |
+| `D_HEAD_READ` | 0x01CA | TEXT: a lowercase exact name `[a-z0-9-]{1,128}`, or such a name ending in exactly one `*` (a prefix; at least one byte before it) | (security) One client head field name this plane reads; repeatable, at most 64, none twice. A plane that states none is lent no client head field (fail closed); a field that is also a declared credential carrier is never lent. Off the grammar, a 65th item or a duplicate is DescribeInvalid `describe.head_read`. SDK `plane::head_read(d, name)`; loader `PlaneDescribe.head_read`; port `PlanePort::head_read()` (default empty). |
+| `D_ROUTE_ISSUES` | 0x01CB | Pod `U32Rec { value: route, _r: 0 }`, no tail | (security and metering) The units of a declared route issue a credential (`I_ISSUE_FOR_RESOURCE`). For a unit of such a route core judges, before money and before any dial, that the caller issues as itself (the route has a ticket desk; the identity is not ticket-admitted, not anonymous, not delegated) and reserves one ticket-quota place, released if no issue: a refusal is pre-money `R_NOT_TRUSTED`, audited, nothing dialled, nothing billed. An issue on a route that does not state the item is refused (reason `undeclared_route`). The per-resource grant is still judged at the issue. The route must be a data route (no `ROUTE_*` class bit) whose caller class is `CALLER_HOLDER`; an undeclared route, a class bit, another caller class, a second item for one route or `_r` != 0 is DescribeInvalid `describe.route_issues`. At most one per route. Absent: no route of the plane issues. SDK `plane::route_issues(d, route)`; loader `PlaneDescribe.issue_routes`; port `PlanePort::route_issues(route)` (default false). |
+| `D_REWRITE_KEY` | 0x01CF | TEXT: `[A-Za-z][A-Za-z0-9_-]{0,63}` | (security) One top-level key a hook's REWRITE document may carry for this plane, a key its `rewrite` applies; repeatable, at most 16, none twice. Core hands the plane a REWRITE only when it is one JSON object whose every top-level key is stated here; any other REWRITE is the rewriting hook's failure (its fallbacks, then its `on_error`), counted `busbar_hook_rewrite_refused_total`, coded BUSBAR-6021, and never handed to the plane. A plane that states none is handed no REWRITE (fail closed). Off the grammar, a 17th item or a duplicate is DescribeInvalid `describe.rewrite_key`. BASE item (the plane fingerprint moves). SDK `plane::rewrite_key(d, key)`; loader `PlaneDescribe.rewrite_keys`; port `PlanePort::rewrite_keys()` (default empty). |
 
 ### Call records (new)
 | Name | Num | Shape | Meaning |
@@ -73,7 +73,7 @@ The source of truth is `crates/busbar-plugin-abi/src/kinds/*.rs`; this page is t
 - Carriers (E01-C12): kept core carriers DEFAULT 0, `CARRIER_DATAGRAM: u32 = 4` (formerly `CARRIER_RTC`), STDIO 5. `CARRIER_HTTP` 1, `CARRIER_GRPC` 2 and `CARRIER_WEBSOCKET` 3 are retired: a plane states `T_PROTOCOL` with CARRIER_DEFAULT.
 - Target.flags (DESIGN-REFINE section 13): `TGT_CALLER_OWNED: u32 = 2` beside `TGT_SIGHT` 1: core set it because this attempt presents the caller's own credential (upstream credentials passthrough, or an outbound binding in caller mode).
 
-### ADDED items, plane revision 4 (H-MCP-AUTHZ; PM ABI ruling: additive)
+### ADDED items, plane revision 4 (MCP outbound authorization; additive)
 - `F_MEMBER_REFUSAL: u32 = 0x20E` (`since = 4`; a protocol fact, FACT_TEXT 1..=1024 bytes, `plane::MEMBER_REFUSAL_MAX`):
   the member's `Bearer` challenge, stated in a `piece(FROM_UPSTREAM)` answer beside `ATTEMPT(…, FC_AUTH)` on a member
   401/403, at most once. Repeated `WWW-Authenticate` headers are joined and the `Bearer` challenge chosen; a challenge
@@ -82,7 +82,7 @@ The source of truth is `crates/busbar-plugin-abi/src/kinds/*.rs`; this page is t
   states it with `fact_text(plane::F_MEMBER_REFUSAL, text)`. Core reads it only for a STYLE_CALLER |
   STYLE_CHALLENGE member (IF §12.12 C1-C6); every other binding ignores it (C6).
 
-### ADDED item, plane revision 4 (F4 asks on output-gated routes; owner ruling R6.15 (ii), 1 Dec: one additive word)
+### ADDED item, plane revision 4 (asks on output-gated routes; additive)
 - `F_ASK_PENDING: u32 = 0x20F` (`since = 4`; a protocol fact, FACT number): the client output of this
   `piece` answer (FROM_UPSTREAM, or the FROM_CORE answer, e.g. P_COMMITTED, that writes an ask once its record
   exists) is an ask the caller must answer before the far end goes on (an MCP
@@ -155,7 +155,7 @@ async `frame` method, slot 5), `FRAME_LAST: u32 = 1`. Core never requires a cust
 through custody per call as `outbound` does. Until core frames held streams (A1-CORE-FRAME) the kernel refuses at boot any binding
 of a STYLE_FRAME style.
 
-### ADDED items, auth revision 2 (H-MCP-AUTHZ; PM ABI ruling: additive)
+### ADDED items, auth revision 2 (MCP outbound authorization; additive)
 Routine ADDED items (`added {}` in `kinds/auth.rs`): hashed into `auth::ADDITIONS_FP`, never `auth::FP`, so an
 image built at revision 1 keeps loading, is never sent them and cannot state them (floor 1).
 
@@ -202,7 +202,7 @@ Retired tags `C_MODEL` 0x0101, `B_POOL` 0x010B. Values `S_POOL` 0x10F, `S_INGRES
 `C_HAS_CONTEXT_MAX` 8, `C_HAS_COST` 16 (PT2b F5: retired with `CandidateRec.context_max` and `cost_per_mtok_micros`, on `hook::RETIRED_VALUES`; a capacity is a `C_TAG_PAIR` attribute, a price is the cost terms; `FB_WANTS_PROMPT` is renamed `FB_WANTS_CONTENT`, bit 1 kept), `USES_CONVERSATION`. Retired (never reused): `REQUEST_HAS_MAX_TOKENS` (RequestView.flags bit 0) and the `RequestView.max_tokens` member, with the C `RequestView` itself, which the 1.6.0 interface no longer carries (a hook reads the request through the hook kind's records and `S_*` signals); `PJ_MAX_TOKENS` 0x16 (on `fail::fact::RETIRED_VALUES`). Generic `CONVERSATION` (records 0x0030, vocab
 `conversation1`) and the PJ_* chat keys leave the interface.
 
-### ADDED items, hook revision 2 (packaged guardrails, DESIGN v12 E2/E11; owner ruling 1 Dec: in the rev-4 lock)
+### ADDED items, hook revision 2 (packaged guardrails; additive)
 Routine ADDED items (`added {}` in `kinds/hook.rs`): hashed into `hook::ADDITIONS_FP`, never `hook::FP`, so an
 image built at revision 1 keeps loading, is never sent them and is never bound as a send or output hook (floor 1).
 The keys skip the retired 0x115 and 0x119; there is no plane fact (a hook infers the format, in the SDK).
@@ -248,7 +248,7 @@ Typed: `Signal::{WIRE_FORMAT, RESEND, DEADLINE_MS, FINAL, GRANT, RELEASE_LEN, PA
   seals: `attributes` (an object, equal to `GET /records` `attributes`: each RECORD ATTRIBUTE, FK_CORE_SERVED /
   FK_CORE_NAMED, under its declared name) and `usage` (`{"classes":{<class>:<count as decimal text>}}`, equal to
   `GET /records` `usage.classes`). Fields `attributes` and `usage`; both in the `logs` default field set.
-- Retired (F10): stream ids 7 and 8 (`RETIRED_STREAMS`: 1.5.5's `prompts` and `completions`; an image naming either
+- Retired: stream ids 7 and 8 (`RETIRED_STREAMS`: 1.5.5's `prompts` and `completions`; an image naming either
   in D_STREAMS is DescribeInvalid, the numbers are never reused); the core fields `provider`, `units_in`, `units_out`,
   `request_items`, `content`, `end_reason` (bits unused). Superseded: the field Member; `D_DEST_PATH` 0x4000
   rotate/keep keys (path only).
@@ -263,7 +263,7 @@ Typed: `Signal::{WIRE_FORMAT, RESEND, DEADLINE_MS, FINAL, GRANT, RELEASE_LEN, PA
   cells after the table id in each R0_ROW key); one TEXT 1.5.5 reference name per column, in R0_ROW value order.
   A row with no head, a duplicate name, an unknown role, or a cell count differing from its head: refused BOUNDS,
   nothing imported (DESIGN-REFINE §1; supersedes ARCH-X08's proposed `R0_ROW_NAMES`).
-- `FB_ATOMIC_COMMIT: u64 = 0b100` — store `D_FACTS` bit (designer ruling 3, the money cold path). Declares that one
+- `FB_ATOMIC_COMMIT: u64 = 0b100` - store `D_FACTS` bit (atomic commit guarantee). Declares that one
   `commit` applies the slot row, every `FENCE`, the guard, every `PREDICATE` and every `MUTATION` together or none of
   them, on any error, timeout, cancellation or connection loss. Every `FENCE`, the guard and every `PREDICATE` are
   judged before the first `MUTATION` is written, and an answer that applies nothing (FENCED, STALE, OPID_CONFLICT,
@@ -330,8 +330,7 @@ TIMEOUT, UNAVAILABLE (no room for a nested unit, or the caller's admission is do
 (`ChildAnswer { status: u16, body: SecureVec }`). Host side: `Need::Child { payload }`, `Needs::child` (a host
 that serves no grant answers DENIED). In the `mechanism!` block: moves CORE_FP like APPEND did.
 
-`need::need_flag::REC_SEALED: u32 = 0x8` (H-MCP-AUTHZ N1; PM ABI ruling: additive, core 2.1; PT2b must
-carry it) — a generic, kind-generic RECORD bit: any kind whose row allows RECORD may set it. The RECORD flags word
+`need::need_flag::REC_SEALED: u32 = 0x8` (core 2.1, additive) - a generic, kind-generic RECORD bit: any kind whose row allows RECORD may set it. The RECORD flags word
 holds the sub-op in its low three bits (REC_GET 1 ..= REC_COMMIT 6; no mask constant is a contract item); REC_SEALED
 is the lowest free bit above them. It is valid on REC_GET, REC_PUT and REC_CLAIM only, each otherwise exactly the plain
 op's shape (same `a`/`b`, same arguments); on REC_DEL, REC_LIST, REC_COMMIT, alone, or beside an unknown bit it is
@@ -436,7 +435,7 @@ core writes CAT_MEMBER and RF_CONNECT_URL into the plane's `render` input.
   upgrade_words, messages, owned_head}` (default empty; the loader's adapter answers them from
   `codec::transport::decode_declares`, judged at open).
 
-## Core 2.2: host crypto for legacy database logins (owner, rc1 stage 2)
+## Core 2.2: host crypto for legacy database logins
 
 Three host algorithms, so a plugin's Oracle O5LOGON login runs on the Engine's crypto (the validated module
 in a FIPS build): `alg::PBKDF2_HMAC_SHA512` (33), `alg::AES_CBC_ENCRYPT` (100) and `alg::AES_CBC_DECRYPT`

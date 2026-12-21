@@ -7,7 +7,7 @@ ADV-1.6.0-4
 ## Classification
 
 Not a SECURITY.md-scoped vulnerability; a billing-accuracy defect in 1.5.x, fixed in 1.6.0 as a
-deliberate, owner-signed change (1.6.0 CHANGELOG, Changed: "a failed request's flat fee is
+deliberate change (1.6.0 CHANGELOG, Changed: "a failed request's flat fee is
 refunded from the window bucket it was charged to, even when that bucket has rolled into the next
 window"). Recorded as an advisory because the 1.5.x figure an operator read off a group's usage
 view could be one fee too high, and because the scenario was long treated as unmeasurable.
@@ -60,9 +60,9 @@ window the straddle rolled into, for the life of that window. Reachable only whe
 and a concurrent admission race across a window boundary, so rare in practice; a group budget near
 its cap could refuse a request it should have admitted.
 
-## Ruling
+## Resolution
 
-Owner ruling 2026-09-28: ship 1.6.0's behaviour (the refund reaches the bucket the charge
+1.6.0 ships the corrected behaviour (the refund reaches the bucket the charge
 reached), with the 1.6.0 figures above as the expected result.
 
 Separately, a key has no billing window of its own (its bucket is all-time, and a key's limits

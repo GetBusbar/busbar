@@ -59,8 +59,7 @@ its own. The files are kept 7 days.
 
 ## The root tests (dist/default)
 
-The bundle, `dist/default`, is assembled in the release candidate and not in the engine pipelines (owner
-ruling #25). The root `busbar-default` tests therefore run only there: on a push to `qa` or `qa-rehearsal`,
+The bundle, `dist/default`, is assembled in the release candidate and not in the engine pipelines. The root `busbar-default` tests therefore run only there: on a push to `qa` or `qa-rehearsal`,
 and on an rc or final tag. The jobs are `bundle`, `bundle-crypto-graph`, `bundle-lint`,
 `bundle-no-outbound-build`, `bundle-no-outbound`, `macos-root-build` and `macos-root` (two shards, JUnit
 `root-tests-<n>-<N>-run.xml`). `macos-verdict` then judges `root-tests` as well. A merge request or a push to
@@ -76,7 +75,7 @@ unless the gates passed. [docs/verify.md](verify.md) explains how to verify a re
 
 ## Conformance
 
-The engine's pipeline runs no third-party conformance suite (owner ruling #14): each plugin or plane runs its
+The engine's pipeline runs no third-party conformance suite: each plugin or plane runs its
 own against `engine-green`.
 
 The conformance catalog is [conformance/ci-coverage.json](../conformance/ci-coverage.json). Its scope is

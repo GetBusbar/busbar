@@ -842,8 +842,7 @@ Owner rule (5 Dec 2026), binding on every first-party plugin:
   algorithm number at all (`INVALID` on every host). The plugin must refuse that protocol mode with a clear
   error of its own (for example, "md5 password authentication is unavailable on a FIPS Engine; use SCRAM"),
   never fall back to its own code.
-- Enforced by busbar-ci `templates/plugin.yml` `.crypto-graph`; the contract is busbar-ci
-  `docs/PLUGIN-PINNING.md` section 10. Exceptions only by owner decision.
+- Enforced automatically in CI by the plugin dependency-graph check.
 
 ### Core 2.2 host algorithms (stamping follows use)
 

@@ -1,7 +1,5 @@
 # Contributing to Busbar
 
-<!-- Source: DES-docs-policy r3 (adopted; #180 item 10, #183 item 11), PM provisional answers applied. -->
-
 By contributing, you agree your contributions are licensed under the project's
 [Apache-2.0](LICENSE) license. How the project is run, and who decides, is in
 [GOVERNANCE.md](GOVERNANCE.md).
