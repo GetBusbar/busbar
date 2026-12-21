@@ -57,7 +57,7 @@ fn strings(value: &json::Value) -> BTreeSet<String> {
     match (value.as_str(), value.as_array()) {
         (Some(one), _) => BTreeSet::from([one.to_owned()]),
         (None, Some(items)) => items
-            .into_iter()
+            .iter()
             .filter_map(|item| item.as_str().map(str::to_owned))
             .collect(),
         _ => BTreeSet::new(),
@@ -132,12 +132,12 @@ impl<'a> Walk<'a> {
         let news: Vec<&json::Value> = new
             .get("parameters")
             .and_then(|v| v.as_array())
-            .map(|items| items.into_iter().collect())
+            .map(|items| items.iter().collect())
             .unwrap_or_default();
         let olds: Vec<&json::Value> = old
             .get("parameters")
             .and_then(|v| v.as_array())
-            .map(|items| items.into_iter().collect())
+            .map(|items| items.iter().collect())
             .unwrap_or_default();
         for was in &olds {
             let (place, name) = key(was);
@@ -266,7 +266,7 @@ impl<'a> Walk<'a> {
             new.get("enum").and_then(|v| v.as_array()),
         ) {
             for value in was {
-                if !now.into_iter().any(|candidate| candidate == value) {
+                if !now.iter().any(|candidate| candidate == value) {
                     self.out
                         .push(format!("{at}: enum value {} removed", text(value).trim()));
                 }
@@ -324,7 +324,7 @@ impl<'a> Walk<'a> {
                     .push(format!("{at}: {combinator} branches changed incompatibly"));
             }
             if let (Some(was), Some(now)) = (was, now) {
-                for (index, (was, now)) in was.into_iter().zip(now).enumerate() {
+                for (index, (was, now)) in was.iter().zip(now).enumerate() {
                     self.schema(&format!("{at}.{combinator}[{index}]"), was, now, dir);
                 }
             }

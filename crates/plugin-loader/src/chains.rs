@@ -793,6 +793,7 @@ fn visit(
 ///   cycle-checked), followed by core-referenced `roots` in dependency-first order;
 /// - 2b: the store instance (omitted when no store is configured);
 /// - 2c: all remaining instances grouped by kind in config order.
+///
 /// Core secret roots still open in 2a before any 2c instance even when no store is configured.
 /// Returns ordered `(instance_index, BootPhase)` pairs.
 pub(crate) fn plan_order(
