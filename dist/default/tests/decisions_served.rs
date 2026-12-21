@@ -298,6 +298,10 @@ fn a_booted_busbar_serves_post_v1_systemone() {
 const NANOJEV_REQUEST: &str = "{\"model\":\"nano-1\",\"states\":[{\"id\":\"s1\",\"state\":\"I was charged twice.\",\
 \"questions\":{\"billing\":{\"type\":\"boolean\",\"instructions\":\"Is this message about billing?\"}}}]}";
 
+/// The routed NanoJev upstream body with the routing-hint `model` stripped (NanoJev rejects any top-level key other than `states`).
+const NANOJEV_UPSTREAM_REQUEST: &str = "{\"states\":[{\"id\":\"s1\",\"state\":\"I was charged twice.\",\
+\"questions\":{\"billing\":{\"type\":\"boolean\",\"instructions\":\"Is this message about billing?\"}}}]}";
+
 /// The NanoJev far end's answer (the plane's `nanojev-predicate` xdialect case).
 const NANOJEV_SUCCESS: &str =
     "{\"schema_version\":\"openjev-toy-inference-v1\",\"execution\":{\"states\":1,\
@@ -387,8 +391,8 @@ fn a_booted_busbar_relays_post_api_evaluate_to_a_nanojev_model() {
     );
     assert_eq!(
         body.as_slice(),
-        NANOJEV_REQUEST.as_bytes(),
-        "the far end receives the caller's bytes"
+        NANOJEV_UPSTREAM_REQUEST.as_bytes(),
+        "the far end receives the routed NanoJev body with routing-hint model stripped"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
