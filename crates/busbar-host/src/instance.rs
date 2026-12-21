@@ -277,7 +277,7 @@ impl Image {
 
     impl_one! {
         fn register_scrub(opening: Option<&Opening>) -> Arc<Scrub> { let scrub = Arc::new(Scrub::new()); if let Some(op) = opening { for (i, secret) in op.secrets.iter().enumerate() { if let Ok(handle) = u32::try_from(i + 1) { scrub.register(handle, &[secret.as_slice()]); } } } scrub }
-        fn migration_refused(&self, name: &str, count: usize) -> Refusal { self.refused(name, format!("STORE: {count} recoverable credential(s) require `auth.signing_key` before migrating; configure `auth.signing_key` and boot again (nothing was written)")) }
+        fn migration_refused(&self, name: &str, count: u64) -> Refusal { self.refused(name, format!("STORE: {count} recoverable credential(s) require `auth.signing_key` before migrating; configure `auth.signing_key` and boot again (nothing was written)")) }
         fn build_parts(&self, name: &str, id: u64, scrub: Arc<Scrub>) -> InstanceParts { let (methods, facts) = self.masks(); InstanceParts { image: Arc::new(Mapped::Linked), identity: Arc::from(self.name.as_str()), name: Arc::from(name), id, slot: self.slot, cell: Arc::new(SlotCell::new(EPOCH, &[0; 64])), epoch: EPOCH, limits: InstanceLimits::default(), max_out: OUT_MAX, methods, facts, scrub, tether: Box::new(()) } }
         fn extract_settled_cfg(answer: &busbar_plugin_sdk::host_side::OwnedAnswer) -> Option<Vec<u8>> { answer.answer().records().flatten().find(|r| r.tag == tag::CONFIG).map(|r| r.body.to_vec()) }
     }

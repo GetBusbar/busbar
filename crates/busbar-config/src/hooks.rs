@@ -157,93 +157,23 @@ impl_one! {
     fn parse_stages(def: &Value) -> Vec<HookStage> { let mut out = Vec::new(); for s in stage_words(def).into_iter().filter_map(|w| w.as_str().and_then(stage_of)) { if !out.contains(&s) { out.push(s); } } out }
     fn judge_guardrails(at: &str, name: &str, def: &Value, out: &mut Vec<String>) { if def.get("module").or_else(|| def.get("plugin")).and_then(Value::as_str).unwrap_or(name) != "guardrails" { return; } let tap = is_tap(def); let (bad, want) = if tap { ("enforce", "monitor (kind: tap)") } else { ("monitor", "enforce (kind: gate)") }; if let Some(s) = def.get("settings") { if s.str_of("default_mode") == Some(bad) { out.push(format!("{at}.settings.default_mode: {bad} conflicts with {want}")); } for (rk, rv) in s.map_of("rules").into_iter().flatten() { if rv.str_of("mode") == Some(bad) { out.push(format!("{at}.settings.rules.{}.mode: {bad} conflicts with {want}", rk.as_str().unwrap_or_default())); } } } }
     fn guardrails_default_mode(def: &Value, raw: String, tap: bool) -> String { if def.get("settings").and_then(|s| s.get("default_mode")).is_some() { return raw; } let mode = if tap { "monitor" } else { "enforce" }; if raw == "{}" { format!("{{\"default_mode\":\"{mode}\"}}") } else if let Some(rest) = raw.strip_prefix('{') { format!("{{\"default_mode\":\"{mode}\",{rest}") } else { raw } }
-}
-
-/// One `hooks.<name>` definition `def` as the runtime reads it (module default, send/output gate fail-closed).
-pub fn hook_of(name: &str, def: &Value) -> HookDef {
-    let module = def
-        .get("module")
-        .or_else(|| def.get("plugin"))
-        .and_then(Value::as_str)
-        .unwrap_or(name)
-        .to_owned();
-    let tap = is_tap(def);
-    let raw_settings = settings_of(def);
-    let settings_json = if module == "guardrails" {
-        guardrails_default_mode(def, raw_settings, tap)
-    } else {
-        raw_settings
-    };
-    let grant = match def
-        .get("grant")
-        .or_else(|| def.get("prompt"))
-        .or_else(|| def.get("content"))
-        .and_then(Value::as_str)
-    {
-        Some("rw" | "read_write") => HookGrant::Rw,
-        Some("ro" | "read_only") => HookGrant::Ro,
-        _ => HookGrant::None,
-    };
-    let stages = parse_stages(def);
-    let on_error = if stages.contains(&HookStage::Output) && !tap {
-        HookOnError::FailClosed
-    } else {
-        match def.str_of("on_error") {
-            Some("fail_open" | "open" | "allow" | "pass" | "weighted" | "nothing") => {
-                HookOnError::FailOpen
-            }
-            Some(_) => HookOnError::FailClosed,
-            None if (stages.contains(&HookStage::Send) && !tap) || grant == HookGrant::Rw => {
-                HookOnError::FailClosed
-            }
-            None => HookOnError::FailOpen,
-        }
-    };
-    let timeout_ms = def
-        .u64_of("timeout_ms")
-        .filter(|&ms| ms > 0)
-        .unwrap_or(5_000);
-    let output_overlap_bytes = def
-        .u64_of("output_overlap_bytes")
-        .and_then(|v| usize::try_from(v).ok())
-        .unwrap_or(256);
-    let (global, expose_message) = (
-        def.bool_of("global").unwrap_or(false),
-        def.bool_of("expose_message").unwrap_or(false),
-    );
-    let list = |k| {
-        def.seq_of(k)
-            .into_iter()
-            .flatten()
-            .filter_map(|v| v.as_str().map(str::to_owned))
-            .collect()
-    };
-    let (groups, private_reach) = (list("groups"), list("private_reach"));
-    let accept = def
-        .get("insecure_transport")
-        .filter(|v| !v.is_null())
-        .and_then(|v| crate::rules::acceptance_at("", v).ok())
-        .unwrap_or(0);
-    let child_dispatch = def
-        .get("child_dispatch")
-        .filter(|v| !v.is_null())
-        .and_then(parse_child_dispatch);
-    HookDef {
-        name: name.to_owned(),
-        module,
-        settings_json,
-        on_error,
-        timeout_ms,
-        grant,
-        output_overlap_bytes,
-        stages,
-        tap,
-        global,
-        groups,
-        expose_message,
-        private_reach,
-        accept,
-        child_dispatch,
+    /// One `hooks.<name>` definition `def` as the runtime reads it (module default, send/output gate fail-closed).
+    pub fn hook_of(name: &str, def: &Value) -> HookDef {
+        let module = def.get("module").or_else(|| def.get("plugin")).and_then(Value::as_str).unwrap_or(name).to_owned();
+        let tap = is_tap(def);
+        let raw_settings = settings_of(def);
+        let settings_json = if module == "guardrails" { guardrails_default_mode(def, raw_settings, tap) } else { raw_settings };
+        let grant = match def.get("grant").or_else(|| def.get("prompt")).or_else(|| def.get("content")).and_then(Value::as_str) { Some("rw" | "read_write") => HookGrant::Rw, Some("ro" | "read_only") => HookGrant::Ro, _ => HookGrant::None };
+        let stages = parse_stages(def);
+        let on_error = if stages.contains(&HookStage::Output) && !tap { HookOnError::FailClosed } else { match def.str_of("on_error") { Some("fail_open" | "open" | "allow" | "pass" | "weighted" | "nothing") => HookOnError::FailOpen, Some(_) => HookOnError::FailClosed, None if (stages.contains(&HookStage::Send) && !tap) || grant == HookGrant::Rw => HookOnError::FailClosed, None => HookOnError::FailOpen } };
+        let timeout_ms = def.u64_of("timeout_ms").filter(|&ms| ms > 0).unwrap_or(5_000);
+        let output_overlap_bytes = def.u64_of("output_overlap_bytes").and_then(|v| usize::try_from(v).ok()).unwrap_or(256);
+        let (global, expose_message) = (def.bool_of("global").unwrap_or(false), def.bool_of("expose_message").unwrap_or(false));
+        let list = |k| def.seq_of(k).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+        let (groups, private_reach) = (list("groups"), list("private_reach"));
+        let accept = def.get("insecure_transport").filter(|v| !v.is_null()).and_then(|v| crate::rules::acceptance_at("", v).ok()).unwrap_or(0);
+        let child_dispatch = def.get("child_dispatch").filter(|v| !v.is_null()).and_then(parse_child_dispatch);
+        HookDef { name: name.to_owned(), module, settings_json, on_error, timeout_ms, grant, output_overlap_bytes, stages, tap, global, groups, expose_message, private_reach, accept, child_dispatch }
     }
 }
 

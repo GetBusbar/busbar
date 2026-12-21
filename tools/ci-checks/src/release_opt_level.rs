@@ -248,7 +248,7 @@ fn check_manifest(root: &Path, rel_path: &str, findings: &mut Vec<String>) -> Re
             }
             continue;
         }
-        let shown = opt.to_string();
+        let shown = format!("{opt:?}");
         findings.push(format!(
             "{rel_path}: [profile.release.package.{pkg}] sets disallowed opt-level = {} \
              (only `3` or reviewed cold `\"z\"` are permitted; `\"s\"`, `0`, `1`, `2` are banned)",
