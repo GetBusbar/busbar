@@ -95,6 +95,7 @@ pub struct Image {
     /// Release-keys document version carried by a first-party release seal, when present.
     pub keys_version: Option<u64>,
     pub(crate) admitted: Admitted,
+    pub(crate) describe_cache: std::sync::OnceLock<Result<Box<[u8]>, Status>>,
 }
 
 // A NUL-padded stamp text field.
@@ -170,6 +171,7 @@ pub fn admit(linked: Linked, slot: u32) -> Result<Image, Refusal> {
         trusted: true,
         keys_version: None,
         admitted,
+        describe_cache: std::sync::OnceLock::new(),
     })
 }
 
@@ -226,15 +228,25 @@ impl Image {
     /// The image's describe answer (cold): the bytes it wrote, or the status it returned.
     /// Every entry runs under the SDK entry guard (`guard_fixed`), which marks this slot as the running entry:
     /// host services (random, crypto, log) answer only inside one.
+    /// The image's describe answer, cached once as a compact slice (drops the 256 KiB scratch buffer).
+    pub fn describe_cached(&self) -> Result<&[u8], Status> {
+        self.describe_cache
+            .get_or_init(|| {
+                let mut buf = vec![0u8; OUT_MAX];
+                guard_fixed(self.slot, ENTRY_DESCRIBE, &mut buf, |lease| {
+                    match self.admitted.describe(&HOST, lease) {
+                        Status::OK => Ok(lease.with_answer(<[u8]>::into)),
+                        other => Err(other),
+                    }
+                })
+                .unwrap_or(Err(Status::FAULT))
+            })
+            .as_deref()
+            .map_err(|&status| status)
+    }
+
     pub fn describe(&self) -> Result<Vec<u8>, Status> {
-        let mut buf = vec![0u8; OUT_MAX];
-        guard_fixed(self.slot, ENTRY_DESCRIBE, &mut buf, |lease| {
-            match self.admitted.describe(&HOST, lease) {
-                Status::OK => Ok(lease.with_answer(<[u8]>::to_vec)),
-                other => Err(other),
-            }
-        })
-        .unwrap_or(Err(Status::FAULT))
+        self.describe_cached().map(<[u8]>::to_vec)
     }
 
     /// Opens an instance of kind `K` with `config` (the plugin's JSON settings) and drops it again: the whole
@@ -300,7 +312,7 @@ impl Image {
         use busbar_plugin_sdk::records::tag as g;
         use busbar_plugin_sdk::{hook::tag as ht, plane::tag as pt};
         let mut out = Declared::default();
-        let Ok(items) = self.describe() else {
+        let Ok(items) = self.describe_cached() else {
             return out;
         };
         for rec in Records::new(&items).flatten() {

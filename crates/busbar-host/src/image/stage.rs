@@ -301,5 +301,6 @@ pub(crate) fn open_and_admit(
         trusted,
         keys_version,
         admitted,
+        describe_cache: std::sync::OnceLock::new(),
     })
 }

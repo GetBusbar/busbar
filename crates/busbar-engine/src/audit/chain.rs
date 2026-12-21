@@ -87,7 +87,19 @@ struct Stamp {
     kind: &'static str,
     stamped_ms: u64,
     signature: Vec<u8>,
-    text: Arc<str>,
+    text: Option<Arc<str>>,
+}
+
+impl Stamp {
+    fn rendered_text(&self, node: u64, keys: Option<&Notary>) -> Arc<str> {
+        if let Some(t) = &self.text {
+            return Arc::clone(t);
+        }
+        keys.map_or_else(
+            || Arc::from(""),
+            |k| Arc::from(k.stamp_body(node, self).json(self.at)),
+        )
+    }
 }
 
 impl_one! {
@@ -1128,7 +1140,7 @@ impl Ledger {
             kind,
             stamped_ms: now_ms(),
             signature: Vec::new(),
-            text: Arc::from(""),
+            text: None,
         };
         let mut body = keys.stamp_body(self.node, &stamp);
         body.signature.reserve(64);
@@ -1148,7 +1160,6 @@ impl Ledger {
             return false;
         }
         stamp.at = at;
-        stamp.text = Arc::from(body.json(at));
         stamp.signature = body.signature;
         // With a journal only the newest stamps are held; the rest are read back by their position.
         if chain.stamps.len() >= chain.retained() {
@@ -1259,7 +1270,7 @@ impl Ledger {
                             "live"
                         },
                         stamped_ms: body.stamped_ms,
-                        text: Arc::from(body.json(at)),
+                        text: Some(Arc::from(body.json(at))),
                         signature: body.signature,
                     }),
                     None => page.plan.incomplete = true,
@@ -1490,15 +1501,20 @@ impl Ledger {
             out.push_str(r#""durable_from":null,"durable_from_known":false}"#);
         }
         let records = join(p.records.iter().map(|(_, text)| &**text));
-        let stamps = join(page.stamps.iter().map(|stamp| &*stamp.text));
+        let stamp_texts: Vec<Arc<str>> = page
+            .stamps
+            .iter()
+            .map(|stamp| stamp.rendered_text(self.node, keys))
+            .collect();
+        let stamps = join(stamp_texts.iter().map(|t| &**t));
         let cover = join(page.cover.iter().map(|text| &**text));
         let certs = keys
             .filter(|_| !page.stamps.is_empty())
             .map_or_else(String::new, |keys| keys.cert.text.to_string());
-        let anchor = page
-            .anchor
-            .as_ref()
-            .map_or_else(|| "null".to_owned(), |stamp| stamp.text.to_string());
+        let anchor = page.anchor.as_ref().map_or_else(
+            || "null".to_owned(),
+            |stamp| stamp.rendered_text(self.node, keys).to_string(),
+        );
         let _ = write!(
             out,
             r#","records":[{records}],"seal_row":null,"stamps":[{stamps}],"cover":[{cover}],"certs":[{certs}],"anchor":{anchor}"#
