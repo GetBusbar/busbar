@@ -133,10 +133,6 @@ fn opt(out: &mut Vec<(String, String)>, key: &str, value: &Option<Box<str>>) {
     }
 }
 
-fn put(out: &mut Vec<(String, String)>, key: &str, value: String) {
-    out.push((key.to_owned(), value));
-}
-
 /// Whether `text` is one JSON object (what a stated binding's settings must be).
 #[must_use]
 pub fn is_settings_object(text: &str) -> bool {
@@ -168,11 +164,10 @@ impl Settings {
                 }
                 if let Ok(DocOrderObject(entries)) = json::parse::<DocOrderObject>(text.as_bytes())
                 {
-                    let keys: Vec<&str> = entries.iter().map(|(key, _)| key.as_str()).collect();
                     for (at, (key, value)) in entries.iter().enumerate() {
-                        if !keys[at + 1..].contains(&key.as_str()) {
-                            if let Ok(text) = json::to_string(value) {
-                                put(&mut out, key, text);
+                        if !entries[at + 1..].iter().any(|(k, _)| k == key) {
+                            if let Ok(s) = json::to_string(value) {
+                                out.push((key.clone(), s));
                             }
                         }
                     }
@@ -188,14 +183,14 @@ impl Settings {
                 opt(&mut out, "subject", subject);
             }
             Settings::Empty => {}
-            Settings::ApiKey { header } => put(&mut out, "header", quote(header)),
+            Settings::ApiKey { header } => out.push(("header".to_owned(), quote(header))),
             Settings::TokenExchange {
                 token_url,
                 resource,
                 subject_token_type,
             } => {
-                put(&mut out, "token_url", quote(token_url));
-                put(&mut out, "resource", quote(resource));
+                out.push(("token_url".to_owned(), quote(token_url)));
+                out.push(("resource".to_owned(), quote(resource)));
                 opt(&mut out, "subject_token_type", subject_token_type);
             }
         }
