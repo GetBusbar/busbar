@@ -14,7 +14,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-mod conn;
+pub(crate) mod conn;
 
 use tokio::net::TcpStream;
 
@@ -1030,7 +1030,7 @@ impl Opening {
             outbound,
             records,
             directory: None,
-            conns: Arc::new(conn::ConnCache::default()),
+            conns: conn::ConnCache::shared(),
             secrets: Vec::new(),
             trust_handles: HashMap::new(),
             private_reach: Vec::new(),

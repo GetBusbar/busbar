@@ -57,7 +57,7 @@ struct Rolling {
     sum: f64,
 }
 
-impl_one! { fn sketch() -> DDSketch { DDSketch::new(Config::new(0.0001, 32_768, 1.0e-9)) } }
+impl_one! { fn sketch() -> DDSketch { DDSketch::new(Config::new(0.001, 4_096, 1.0e-9)) } }
 
 impl Rolling {
     fn add(&mut self, value: f64, at: Instant, width: Duration) {

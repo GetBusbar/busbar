@@ -814,13 +814,28 @@ fn audit_hook_private_reach(node: &busbar_engine::Node, settled: &busbar_config:
     }
 }
 
+struct Prepared {
+    node: Arc<busbar_engine::Node>,
+    admin: Option<Arc<busbar_admin::Admin>>,
+    listeners: Vec<Listener>,
+    admin_listeners: Vec<Listener>,
+    probers: Option<carriers::Running>,
+    exports: Arc<busbar_engine::export::ExportHub>,
+    notary: Option<carriers::Running>,
+    deregister_delay: Option<std::time::Duration>,
+    max_line: usize,
+    stdio: bool,
+    debug: bool,
+    workers: usize,
+}
+
 impl_one! {
-fn boot(
+fn prepare(
     built_in: &[Linked],
     build: crate::Build,
     argv: &Argv,
     mut preopened: Option<Arc<busbar_engine::store::CoreStore>>,
-) -> Result<u8, Refused> {
+) -> Result<Prepared, Refused> {
     retired_notices();
     let release = busbar_artifact_metadata::release::RELEASE;
     if argv.config_only {
@@ -1357,9 +1372,65 @@ fn boot(
         }
     }
     if let (Some(s), Some(tok)) = (store.as_ref(), boot_claim.take()) { busbar_admin::release_boot_claim(s, &tok); }
+    Ok(Prepared {
+        node,
+        admin,
+        listeners,
+        admin_listeners,
+        probers,
+        exports,
+        notary,
+        deregister_delay: settled.deregister_delay(),
+        max_line: settled.max_request_body().unwrap_or(32 * 1024 * 1024),
+        stdio: argv.stdio,
+        debug,
+        workers,
+    })
+}
+}
+
+fn boot(
+    built_in: &[Linked],
+    build: crate::Build,
+    argv: &Argv,
+    preopened: Option<Arc<busbar_engine::store::CoreStore>>,
+) -> Result<u8, Refused> {
+    // Run boot preparation on a short-lived thread so its stack HWM, jemalloc tcache,
+    // buffer magazines, and boot-only locals are reclaimed before the main thread blocks in serve().
+    let prepared: Result<Prepared, Refused> = std::thread::scope(|s| {
+        let handle = std::thread::Builder::new()
+            .name("busbar-boot".into())
+            .stack_size(8 << 20)
+            .spawn_scoped(s, move || {
+                let res = prepare(built_in, build, argv, preopened);
+                carriers::flush_local();
+                res
+            })
+            .map_err(|e| Refused::One(boot_fatal(format!("boot thread: {e}"))))?;
+        handle
+            .join()
+            .map_err(|_| Refused::One(boot_fatal("boot thread panicked")))?
+    });
+    serve(prepared?)
+}
+
+fn serve(prepared: Prepared) -> Result<u8, Refused> {
+    let Prepared {
+        node,
+        admin,
+        listeners,
+        admin_listeners,
+        probers,
+        exports,
+        notary,
+        deregister_delay,
+        max_line,
+        stdio,
+        debug,
+        workers,
+    } = prepared;
     let (mut running, mut admin_running) = (None, None);
-    let mut exit_code = if argv.stdio {
-        let max_line = settled.max_request_body().unwrap_or(32 * 1024 * 1024);
+    let mut exit_code = if stdio {
         busbar_engine::lines::serve_stdio(Arc::clone(&node), max_line)?
     } else {
         carriers::until_signal(|| {
@@ -1409,7 +1480,7 @@ fn boot(
     log("INFO", "shutdown signal received");
     log("INFO", "shutdown drain: phase=requests");
     node.stop();
-    if let Some(delay) = settled.deregister_delay() {
+    if let Some(delay) = deregister_delay {
         std::thread::sleep(delay);
     }
     for r in [&mut running, &mut admin_running].into_iter().flatten() {
@@ -1438,7 +1509,6 @@ fn boot(
     log("INFO", "shutdown drain: phase=retire");
     log("INFO", "busbar stopped");
     Ok(exit_code)
-}
 }
 
 fn parse_deployment_id(raw: &[u8]) -> Result<[u8; 16], Refusal> {

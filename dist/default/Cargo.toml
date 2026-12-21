@@ -26,6 +26,9 @@ busbar-host = { path = "../../crates/busbar-host" }
 busbar-engine = { path = "../../crates/busbar-engine" }
 busbar-plugin-sdk = { path = "../../crates/busbar-plugin-sdk", features = ["host"] }
 busbar-crypto = { path = "../../crates/busbar-crypto" }
+# No tracing subscriber or log logger is installed in the shipped rc3 binary; strip dead callsites in release builds.
+tracing = { workspace = true, features = ["release_max_level_off"] }
+log = { workspace = true, features = ["release_max_level_off"] }
 # The 15 linked plugins declared in [package.metadata.busbar.rc3] linked.
 busbar-store-memory = { workspace = true }
 busbar-secret-env = { workspace = true }
@@ -394,7 +397,6 @@ base64 = { workspace = true }
 bytes = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tracing = { workspace = true }
 opentelemetry-proto = { workspace = true }
 prost = { workspace = true }
 hex = { workspace = true }
@@ -962,4 +964,71 @@ opt-level = "s"
 opt-level = "s"
 
 [profile.release.package.busbar-plane-decisions]
+opt-level = "s"
+
+# Cold/boot/admin/config/WebRTC crates off the request hot path (provenance gate checks busbar-default only).
+[profile.release.package.busbar-admin]
+opt-level = "s"
+
+[profile.release.package.busbar-config]
+opt-level = "s"
+
+[profile.release.package.busbar-artifact-verifier]
+opt-level = "s"
+
+[profile.release.package.busbar-artifact-metadata]
+opt-level = "s"
+
+[profile.release.package.oauth-as]
+opt-level = "s"
+
+[profile.release.package.serde-saphyr]
+opt-level = "z"
+
+[profile.release.package.granit-parser]
+opt-level = "z"
+
+[profile.release.package.annotate-snippets]
+opt-level = "z"
+
+[profile.release.package.ciborium]
+opt-level = "s"
+
+[profile.release.package.x509-cert]
+opt-level = "z"
+
+[profile.release.package.der]
+opt-level = "z"
+
+[profile.release.package.spki]
+opt-level = "z"
+
+[profile.release.package.tar]
+opt-level = "z"
+
+[profile.release.package.unicode-normalization]
+opt-level = "s"
+
+[profile.release.package.curve25519-dalek]
+opt-level = "s"
+
+[profile.release.package.regex-syntax]
+opt-level = "z"
+
+[profile.release.package.str0m]
+opt-level = "s"
+
+[profile.release.package.str0m-proto]
+opt-level = "s"
+
+[profile.release.package.is]
+opt-level = "s"
+
+[profile.release.package.sctp-proto]
+opt-level = "s"
+
+[profile.release.package.dimpl]
+opt-level = "s"
+
+[profile.release.package.combine]
 opt-level = "s"

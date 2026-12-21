@@ -739,7 +739,11 @@ pub fn grow(raw: &mut RawOut, need: usize) -> bool {
         let recycler = RECYCLER.get();
         let mut next = grown_block(recycler, want, buf.len(), top.max_out);
         GROWN.set(GROWN.get().wrapping_add(1));
-        top.exposed = usize::MAX;
+        top.exposed = if next.len() <= POOLED_MAX {
+            usize::MAX
+        } else {
+            want
+        };
         if let (Some(dst), Some(src)) = (next.get_mut(..len), buf.get(..len)) {
             dst.copy_from_slice(src);
         }
@@ -758,16 +762,20 @@ pub fn grow(raw: &mut RawOut, need: usize) -> bool {
 /// the sizes [`grow`] grows to. busbar-plugin-sdk pins its own classes equal to these in a test.
 pub const CLASSES: [usize; 4] = [4 << 10, 64 << 10, 1 << 20, 16 << 20];
 
-/// The block [`grow`] moves into: the recycler's block of the smallest class that holds `want` when the recycler is
-/// installed and that class is within `max_out`; else its own zeroed allocation of [`grown_cap`], clamped to
-/// `max_out` (no recycler, past the largest class, or a `max_out` below the class).
+/// Largest class retained by the host buffer store (1 MiB). Larger blocks are never pooled, so `grow`
+/// sizes them via next-power-of-two instead of jumping straight to 16 MiB and only tail-wipes `[len, exposed)`.
+const POOLED_MAX: usize = CLASSES[2];
+
+/// The block [`grow`] moves into: the recycler's block of the smallest pooled class that holds `want` when
+/// the recycler is installed and that class is within `max_out`; else its own zeroed allocation of [`grown_cap`],
+/// clamped to `max_out` (no recycler, past 1 MiB, or a `max_out` below the class).
 fn grown_block(
     recycler: Option<&BlockRecycler>,
     want: usize,
     had: usize,
     max_out: usize,
 ) -> Vec<u8> {
-    let class = CLASSES
+    let class = CLASSES[..3]
         .iter()
         .copied()
         .find(|&class| class >= want && class <= max_out);
@@ -779,14 +787,19 @@ fn grown_block(
     vec![0u8; grown_cap(want, had).min(max_out)]
 }
 
-/// The block `grow` makes for `want` bytes out of one of `had`: the smallest class that holds `want`; past the
-/// largest class, double (as before HOT-3 B), so an answer over 16 MiB written in pieces is not copied per piece.
+/// The block `grow` makes for `want` bytes out of one of `had`: the smallest pooled class (`<= 1 MiB`)
+/// that holds `want`; past 1 MiB, next power of two (at least `2 * had`), avoiding a 16 MiB jump and
+/// multi-megabyte untouched-page faults for 1–8 MiB answers.
 fn grown_cap(want: usize, had: usize) -> usize {
-    CLASSES
+    CLASSES[..3]
         .iter()
         .copied()
         .find(|&class| class >= want)
-        .unwrap_or_else(|| want.max(had.saturating_mul(2)))
+        .unwrap_or_else(|| {
+            want.checked_next_power_of_two()
+                .unwrap_or(want)
+                .max(had.saturating_mul(2))
+        })
 }
 
 /// Where [`grow`] takes the block it grows into and gives the one it outgrew: the host's buffer store

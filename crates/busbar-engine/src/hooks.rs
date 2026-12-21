@@ -25,6 +25,7 @@ use busbar_plugin_sdk::host_side::codec::hook::{self as hcodec, ViewFact as Vf};
 use busbar_plugin_sdk::host_side::needs::NeedErr;
 use busbar_plugin_sdk::host_side::Caller;
 use busbar_plugin_sdk::records::{tag as g, Reply, Writer as _};
+use busbar_plugin_sdk::secure::SecureVec;
 
 const BOOT_FATAL: u16 = 9007;
 const TAP_QUEUE_CAP: usize = 4096;
@@ -106,7 +107,7 @@ impl_one! {
 struct TapJob {
     hook: Arc<Hook>,
     point: u32,
-    view: Vec<u8>,
+    view: SecureVec,
     timeout: Duration,
 }
 
@@ -148,7 +149,7 @@ fn grant_u64(grant: HookGrant) -> u64 {
     }
 }
 
-fn encode_view_bytes(hv: &hcodec::HookView<'_>, prior_tail: Option<&[u8]>) -> Option<Vec<u8>> {
+fn encode_view_bytes(hv: &hcodec::HookView<'_>, prior_tail: Option<&[u8]>) -> Option<SecureVec> {
     // Sized once for the content it carries (and the records around it): it never regrows per chunk.
     let content = [hv.conversation, hv.body, hv.identity, prior_tail];
     let mut view =
@@ -157,7 +158,7 @@ fn encode_view_bytes(hv: &hcodec::HookView<'_>, prior_tail: Option<&[u8]>) -> Op
     if let Some(tail) = prior_tail {
         hcodec::encode_prior_tail(&mut view, tail).ok()?;
     }
-    Some(view.as_bytes().to_vec())
+    Some(SecureVec::from(view.as_bytes()))
 }
 
 fn apply_order(eligible: &mut Vec<usize>, orig: &[usize], order: &[u32]) {
@@ -496,7 +497,7 @@ impl HookRuntime {
                 } else {
                     None
                 };
-            let view = custom_view.as_deref().unwrap_or(&base_view);
+            let view = custom_view.as_deref().unwrap_or(base_view.as_slice());
             let runner: Option<Arc<dyn ChildDispatch>> =
                 bound.child_dispatch.as_ref().zip(rv.child).map(|(g, ctx)| {
                     Arc::new(HookChildRunner::new(&bound.name, Arc::clone(g), ctx)) as _

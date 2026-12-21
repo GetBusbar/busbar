@@ -416,6 +416,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "log",
  "metrics",
  "opentelemetry-proto",
  "proc-macro2",
