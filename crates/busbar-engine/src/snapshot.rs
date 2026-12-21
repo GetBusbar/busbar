@@ -81,6 +81,8 @@ pub struct Member {
     /// The dial host and port.
     pub host: String,
     pub port: u16,
+    /// Precomputed `host_is_loopback(&host)` (populated at compile time; `None` falls back to live check).
+    pub is_loopback: Option<bool>,
     /// The head's authority: the host, with the scheme's default port elided.
     pub authority: String,
     /// The base URL's path, joined before the plane's H_PATH (no trailing `/`).
@@ -135,7 +137,9 @@ impl Member {
         if !(matches!(self.scheme.as_str(), "http" | "ws") || self.tls.is_none()) {
             return None;
         }
-        let loopback = busbar_plugin_sdk::net::host_is_loopback(&self.host);
+        let loopback = self
+            .is_loopback
+            .unwrap_or_else(|| busbar_plugin_sdk::net::host_is_loopback(&self.host));
         if self.accepts_plaintext && (!in_clear || loopback) {
             return None;
         }
@@ -776,6 +780,7 @@ impl Snapshot {
                     _ => None,
                 };
                 members.push(Member {
+                    is_loopback: Some(busbar_plugin_sdk::net::host_is_loopback(&origin.host)),
                     scheme: origin.scheme,
                     host: origin.host,
                     port: origin.port,
@@ -887,6 +892,7 @@ impl Snapshot {
                 } else {
                     entry.name.clone()
                 },
+                is_loopback: Some(busbar_plugin_sdk::net::host_is_loopback(&origin.host)),
                 scheme: origin.scheme,
                 host: origin.host,
                 port: origin.port,
@@ -1109,40 +1115,10 @@ impl Snapshot {
         self.head_read.is_empty() || self.head_read.iter().any(named)
     }
 
-    /// Resolves the entry span name for `route` and incoming request head records (`D_HEAD_SPAN` first,
-    /// then `D_ROUTE_SPAN`).
-    #[must_use]
-    pub fn entry_span<'a>(&'a self, route: &'a Route, head: Records<'_>) -> Option<&'a str> {
-        for rule in &self.head_spans {
-            let Some(&(_, own)) = rule.routes.iter().find(|(id, _)| *id == route.id) else {
-                continue;
-            };
-            let matched = head.flatten().any(|rec| {
-                if rec.tag != busbar_plugin_sdk::records::tag::PAIR {
-                    return false;
-                }
-                let Ok((name, val)) = rec.pair() else {
-                    return false;
-                };
-                if !name.eq_ignore_ascii_case(&rule.field) {
-                    return false;
-                }
-                rule.prefix
-                    .as_deref()
-                    .is_none_or(|p| val.starts_with(p.as_bytes()))
-            });
-            if matched {
-                return if own {
-                    route.span.as_deref()
-                } else {
-                    rule.span.as_deref()
-                };
-            }
-        }
-        route.span.as_deref()
-    }
-
     impl_one! {
+        /// Resolves the entry span name for `route` and incoming request head records (`D_HEAD_SPAN` first,
+        /// then `D_ROUTE_SPAN`), preserving exact `head_spans` rule precedence in a single pass over `head`.
+        #[must_use] pub fn entry_span<'a>(&'a self, route: &'a Route, head: Records<'_>) -> Option<&'a str> { if self.head_spans.is_empty() { return route.span.as_deref(); } let mut best: Option<(usize, bool)> = None; for rec in head.flatten() { if rec.tag != busbar_plugin_sdk::records::tag::PAIR { continue; } let Ok((name, val)) = rec.pair() else { continue; }; let limit = best.map_or(self.head_spans.len(), |(idx, _)| idx); for (idx, rule) in self.head_spans[..limit].iter().enumerate() { if !name.eq_ignore_ascii_case(&rule.field) || rule.prefix.as_deref().is_some_and(|p| !val.starts_with(p.as_bytes())) { continue; }; if let Some(&(_, own)) = rule.routes.iter().find(|(id, _)| *id == route.id) { best = Some((idx, own)); break; } }; if matches!(best, Some((0, _))) { break; } } match best { Some((_, true)) | None => route.span.as_deref(), Some((idx, false)) => self.head_spans[idx].span.as_deref() } }
         /// Resolves every member of `settled` (its provider entry and origin) with no plane: `--validate`'s check.
         pub fn check(settled: &Settled) -> Result<Self, Refusal> { Self::compile(settled, None, Records::new(&[])) }
         /// The route `method` and `path` (no query) match: the one with the most literal segments, and how many.
@@ -2665,6 +2641,7 @@ mod binding_tests {
             scheme: scheme.into(),
             host: "127.0.0.1".into(),
             port: 8080,
+            is_loopback: Some(true),
             authority: "127.0.0.1:8080".into(),
             prefix: String::new(),
             credential: None,

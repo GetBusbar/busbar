@@ -111,6 +111,7 @@ pub struct ExportHub {
     audit_replay: Arc<OnceLock<AuditReplay>>,
     stream_txs: Mutex<StreamSenders>,
     trace_txs: Mutex<TraceSenders>,
+    has_logs: AtomicBool,
     has_traces: AtomicBool,
     shutdown: watch::Sender<bool>,
     workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
@@ -716,6 +717,7 @@ impl ExportHub {
             }
         }
 
+        let has_logs = stream_txs.iter().any(|(s, _)| *s == x::STREAM_LOGS);
         let has_traces = !trace_txs.is_empty();
         Ok(Self {
             pull_scopes,
@@ -723,6 +725,7 @@ impl ExportHub {
             audit_replay,
             stream_txs: Mutex::new(stream_txs),
             trace_txs: Mutex::new(trace_txs),
+            has_logs: AtomicBool::new(has_logs),
             has_traces: AtomicBool::new(has_traces),
             shutdown,
             workers: Mutex::new(workers),
@@ -734,6 +737,9 @@ impl ExportHub {
         pub fn audit_sender(&self) -> Option<Arc<AuditSink>> { lock(&self.audit_tx).clone() }
         /// Lets the audit shipper read a held chain line back (set once, at boot), to fill an exporter's gap.
         pub fn replay_audit(&self, read: AuditReplay) { let _ = self.audit_replay.set(read); }
+        /// Whether at least one `STREAM_LOGS` exporter is active.
+        #[must_use]
+        pub fn has_logs(&self) -> bool { self.has_logs.load(Ordering::Relaxed) }
         /// Whether at least one trace (`STREAM_TRACES`) exporter is active.
         #[must_use]
         pub fn has_traces(&self) -> bool { self.has_traces.load(Ordering::Relaxed) }
@@ -821,6 +827,7 @@ impl ExportHub {
     /// Closes exporter queues and joins background flushers cleanly during shutdown.
     pub fn drain(&self) {
         let _ = self.shutdown.send(true);
+        self.has_logs.store(false, Ordering::Relaxed);
         self.has_traces.store(false, Ordering::Relaxed);
         lock(&self.audit_tx).take();
         lock(&self.stream_txs).clear();
@@ -930,5 +937,29 @@ mod tests {
             gap_fill(Some(&held), (8, 1 << 20), 6, 6).0.is_empty(),
             "no gap before the batch"
         );
+    }
+
+    #[test]
+    fn export_hub_has_logs_reflects_stream_logs_only() {
+        let hub = ExportHub {
+            pull_scopes: HashMap::new(),
+            audit_tx: Mutex::new(None),
+            audit_replay: Arc::new(OnceLock::new()),
+            stream_txs: Mutex::new(Vec::new()),
+            trace_txs: Mutex::new(Vec::new()),
+            has_logs: AtomicBool::new(false),
+            has_traces: AtomicBool::new(false),
+            shutdown: watch::channel(false).0,
+            workers: Mutex::new(Vec::new()),
+        };
+        assert!(!hub.has_logs(), "empty hub must report has_logs() == false");
+        assert!(
+            !hub.has_traces(),
+            "empty hub must report has_traces() == false"
+        );
+        hub.has_logs.store(true, Ordering::Release);
+        assert!(hub.has_logs());
+        hub.drain();
+        assert!(!hub.has_logs(), "drain must clear has_logs()");
     }
 }

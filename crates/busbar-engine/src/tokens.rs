@@ -248,21 +248,13 @@ impl Signer {
     /// Claims of a stored-key token (`bbk_`) signed by this signer (ignoring expiry) plus whether `exp <= now`.
     pub fn signed_key_claims(&self, token: &str, now: u64) -> Option<(KeyClaims, bool)> {
         let body = token.strip_prefix(KEY_PREFIX)?;
-        let doc = self
+        let payload = self
             .sets
             .iter()
-            .find_map(|set| signed(body, &set.verifying))?;
-        let text = |name: &str| doc.get(name).and_then(Value::as_str).map(str::to_owned);
-        let exp = doc.get("exp").and_then(Value::as_u64)?;
-        let valid = text("kid").as_deref() == Some(KID) && doc.get("t").is_none();
-        valid.then_some(())?;
-        let claims = KeyClaims {
-            sub: text("sub")?,
-            g: text("g"),
-            exp,
-            audience: text("a"),
-        };
-        Some((claims, exp <= now))
+            .find_map(|set| signed_bytes(body, &set.verifying))?;
+        let claims = parse_key_claims_json(&payload)?;
+        let expired = claims.exp <= now;
+        Some((claims, expired))
     }
 
     /// Verifies a delegated (`bbd_`) token: signature, kid, format, non-wildcard scopes, chain depth <= 2, no spend ceiling, and timestamps.
@@ -494,12 +486,24 @@ pub fn secret_of(key: &busbar_config::Key, field: &str) -> Result<[u8; 32], Stri
     })
 }
 
-/// The JSON payload of `body` (`<payload>.<signature>`, both base64url) when `key`'s signature over it verifies.
-fn signed(body: &str, key: &VerifyingKey) -> Option<Value> {
+/// Verifies `<payload>.<signature>` (strict unpadded base64url + Ed25519) and returns raw payload bytes.
+fn signed_bytes(body: &str, key: &VerifyingKey) -> Option<busbar_plugin_sdk::secure::SecureVec> {
     let (payload, signature) = body.split_once('.')?;
     let payload = strict(payload)?;
     let signature: [u8; 64] = strict(signature)?.get(..)?.try_into().ok()?;
     key.verify_strict(&payload, &signature).ok()?;
+    Some(payload)
+}
+
+impl_one! {
+    /// Strict L17-04-safe JSON claim parser for `bbk_` tokens (rejects YAML, trailing bytes, invalid
+    /// escapes, depth > 64, duplicate decoded keys at any depth, any `"t"` ticket key, and wrong `kid`).
+    fn parse_key_claims_json(raw: &[u8]) -> Option<KeyClaims> { use std::borrow::Cow; struct Cur<'a>(&'a [u8], usize); impl<'a> Cur<'a> { fn ws(&mut self) { while self.1 < self.0.len() && matches!(self.0[self.1], b' ' | b'\t' | b'\n' | b'\r') { self.1 += 1; } } fn peek(&self) -> Option<u8> { self.0.get(self.1).copied() } fn bump(&mut self, b: u8) -> bool { if self.peek() == Some(b) { self.1 += 1; true } else { false } } fn str_val(&mut self) -> Option<Cow<'a, str>> { if !self.bump(b'"') { return None; } let (start, mut esc) = (self.1, false); while self.1 < self.0.len() { let b = self.0[self.1]; if b < 0x20 { return None; }; if b == b'\\' { esc = true; self.1 += 2; continue; }; if b == b'"' { let slice = self.0.get(start - 1..=self.1)?; self.1 += 1; return if esc { busbar_plugin_sdk::json::parse_str::<String>(std::str::from_utf8(slice).ok()?).ok().map(Cow::Owned) } else { std::str::from_utf8(&self.0[start..self.1 - 1]).ok().map(Cow::Borrowed) }; } self.1 += 1; } None } fn u64_val(&mut self) -> Option<u64> { let start = self.1; if self.peek() == Some(b'0') { self.1 += 1; return (!self.peek().is_some_and(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E'))).then_some(0); } while self.peek().is_some_and(|b| b.is_ascii_digit()) { self.1 += 1; }; if self.1 == start || self.peek().is_some_and(|b| matches!(b, b'.' | b'e' | b'E')) { return None; } std::str::from_utf8(&self.0[start..self.1]).ok()?.parse().ok() } fn skip_val(&mut self, depth: u8) -> Option<()> { if depth > 64 { return None; } self.ws(); match self.peek()? { b'"' => self.str_val().map(|_| ()), b'{' => { self.1 += 1; self.ws(); if self.bump(b'}') { return Some(()); } let mut seen: Vec<Cow<'a, str>> = Vec::new(); loop { self.ws(); let k = self.str_val()?; if seen.contains(&k) { return None; } seen.push(k); self.ws(); if !self.bump(b':') { return None; } self.skip_val(depth + 1)?; self.ws(); if self.bump(b',') { continue; } return self.bump(b'}').then_some(()); } } b'[' => { self.1 += 1; self.ws(); if self.bump(b']') { return Some(()); } loop { self.skip_val(depth + 1)?; self.ws(); if self.bump(b',') { continue; } return self.bump(b']').then_some(()); } } b't' => self.0.get(self.1..)?.starts_with(b"true").then(|| self.1 += 4), b'f' => self.0.get(self.1..)?.starts_with(b"false").then(|| self.1 += 5), b'n' => self.0.get(self.1..)?.starts_with(b"null").then(|| self.1 += 4), b'-' | b'0'..=b'9' => { let start = self.1; while self.peek().is_some_and(|b| b.is_ascii_digit() || matches!(b, b'-' | b'+' | b'.' | b'e' | b'E')) { self.1 += 1; } busbar_plugin_sdk::json::parse_str::<busbar_plugin_sdk::json::Value>(std::str::from_utf8(&self.0[start..self.1]).ok()?).ok().map(|_| ()) } _ => None } } } let mut c = Cur(raw, 0); c.ws(); if !c.bump(b'{') { return None; } c.ws(); if c.bump(b'}') { return None; } let (mut kid_ok, mut sub, mut g, mut exp, mut audience) = (false, None, None, None, None); let mut seen: Vec<Cow<'_, str>> = Vec::with_capacity(8); loop { c.ws(); let k = c.str_val()?; if seen.contains(&k) { return None; } c.ws(); if !c.bump(b':') { return None; } c.ws(); match k.as_ref() { "t" => return None, "kid" => kid_ok = c.str_val()?.as_ref() == KID, "sub" => sub = Some(c.str_val()?.into_owned()), "g" => if c.peek() == Some(b'"') { g = Some(c.str_val()?.into_owned()); } else { c.skip_val(1)?; }, "a" => if c.peek() == Some(b'"') { audience = Some(c.str_val()?.into_owned()); } else { c.skip_val(1)?; }, "exp" => exp = Some(c.u64_val()?), _ => c.skip_val(1)? } seen.push(k); c.ws(); if c.bump(b',') { continue; }; if !c.bump(b'}') { return None; } break; } c.ws(); (c.1 == raw.len() && kid_ok).then_some(())?; Some(KeyClaims { sub: sub?, g, exp: exp?, audience }) }
+}
+
+/// The JSON payload of `body` (`<payload>.<signature>`, both base64url) when `key`'s signature over it verifies.
+fn signed(body: &str, key: &VerifyingKey) -> Option<Value> {
+    let payload = signed_bytes(body, key)?;
     let doc = yaml::from_str::<Value>(std::str::from_utf8(&payload).ok()?).ok()?;
     doc.is_mapping().then_some(doc)
 }

@@ -419,9 +419,11 @@ pub struct Ledger {
     last_admit_ms: AtomicU64,
     audit_sink: arc_swap::ArcSwapOption<crate::export::AuditSink>,
     exports: arc_swap::ArcSwapOption<crate::export::ExportHub>,
+    has_logs: AtomicBool,
     has_traces: AtomicBool,
     entries: ([u8; 8], std::sync::atomic::AtomicU32),
     records_notify: tokio::sync::Notify,
+    intake_notify: tokio::sync::Notify,
 }
 
 impl_one! {
@@ -622,7 +624,7 @@ impl Ledger {
         /// Attaches or clears the `STREAM_AUDIT` exporter sink (`ExportHub`).
         pub fn set_audit_sink(&self, sink: Option<Arc<crate::export::AuditSink>>) { self.audit_sink.store(sink); }
         /// Attaches or clears the telemetry [`crate::export::ExportHub`] (`STREAM_LOGS` / `STREAM_TRACES`).
-        pub fn set_exports(&self, hub: Option<Arc<crate::export::ExportHub>>) { self.has_traces.store(hub.as_deref().is_some_and(crate::export::ExportHub::has_traces), Ordering::Release); self.exports.store(hub); }
+        pub fn set_exports(&self, hub: Option<Arc<crate::export::ExportHub>>) { self.has_logs.store(hub.as_deref().is_some_and(crate::export::ExportHub::has_logs), Ordering::Release); self.has_traces.store(hub.as_deref().is_some_and(crate::export::ExportHub::has_traces), Ordering::Release); self.exports.store(hub); }
         /// True when at least one `STREAM_TRACES` exporter is currently attached.
         pub(crate) fn has_traces(&self) -> bool { self.has_traces.load(Ordering::Relaxed) }
         /// Sets the node's audit chain name (configured `node.id`, default `"admin"`).
@@ -1021,7 +1023,7 @@ impl Ledger {
     impl_one! {
         fn intake_shard(&self) -> &Mutex<Vec<IntakeItem>> { static NEXT: AtomicUsize = AtomicUsize::new(0); thread_local! { static IDX: usize = NEXT.fetch_add(1, Ordering::Relaxed); } &self.intake.0[IDX.with(|&i| i) % self.intake.0.len()].0 }
         /// Drains all per-worker intake shards into `state`, reusing drain/preparation buffers across seal ticks.
-        pub(super) fn flush_intake(&self) { if self.intake_len.load(Ordering::Acquire) == 0 && !self.intake_draining.load(Ordering::Acquire) { return; } let mut bufs = lock(&self.intake_drain); self.intake_draining.store(true, Ordering::Release); bufs.batch.clear(); for shard in &self.intake.0 { let mut q = lock(&shard.0); if !q.is_empty() { self.intake_len.fetch_sub(q.len(), Ordering::AcqRel); bufs.batch.append(&mut q); if q.capacity() > 256 { q.shrink_to(256); } } } if !bufs.batch.is_empty() { self.seal_batch(&mut bufs); }; if bufs.batch.capacity() > 512 { bufs.batch.shrink_to(256); }; if bufs.prepared.capacity() > 512 { bufs.prepared.shrink_to(256); } self.intake_draining.store(false, Ordering::Release); }
+        pub(super) fn flush_intake(&self) { if self.intake_len.load(Ordering::Acquire) == 0 && !self.intake_draining.load(Ordering::Acquire) { return; } let mut bufs = lock(&self.intake_drain); self.intake_draining.store(true, Ordering::Release); bufs.batch.clear(); for shard in &self.intake.0 { let mut q = lock(&shard.0); if !q.is_empty() { self.intake_len.fetch_sub(q.len(), Ordering::AcqRel); bufs.batch.append(&mut q); if q.capacity() > 4096 { q.shrink_to(512); } } } if !bufs.batch.is_empty() { self.seal_batch(&mut bufs); }; if bufs.batch.capacity() > 4096 { bufs.batch.shrink_to(512); }; if bufs.prepared.capacity() > 4096 { bufs.prepared.shrink_to(512); } self.intake_draining.store(false, Ordering::Release); }
     }
 
     /// The notary's drain: the queued units sealed, then plane audit rows journaled off the request path.
@@ -1112,8 +1114,17 @@ impl Ledger {
         let declared = &snap.attributes;
         bufs.prepared.clear();
         bufs.prepared.reserve(bufs.batch.len());
-        let need_attrs =
-            !self.records_discard.load(Ordering::Relaxed) || self.exports.load().is_some();
+        let (keep_records, hub) = (
+            !self.records_discard.load(Ordering::Relaxed),
+            self.exports.load(),
+        );
+        let (has_logs, has_traces) = (
+            hub.as_deref()
+                .is_some_and(crate::export::ExportHub::has_logs),
+            hub.as_deref()
+                .is_some_and(crate::export::ExportHub::has_traces),
+        );
+        let need_attrs = keep_records || has_logs || has_traces;
         for (mut unit, linked_ms, _) in bufs.batch.drain(..) {
             if need_attrs {
                 for attribute in declared
@@ -1237,7 +1248,7 @@ impl Ledger {
         let store = self.latch.live();
         let reg = crate::metrics::registry();
         let record_metrics = !reg.is_off();
-        let (hub, mut emitted) = (self.exports.load(), Vec::new());
+        let mut emitted = Vec::new();
         let mut state = self.state();
         for (unit, chained_ms, fee_count, costs, era, buckets) in bufs.prepared.drain(..) {
             let mut sealed = Sealed {
@@ -1339,14 +1350,13 @@ impl Ledger {
                 };
                 sealed.chain_seq = chain_seq;
                 sealed.chain_hash = chain_hash;
-                let keep = !self.records_discard.load(Ordering::Relaxed);
-                let emit = hub.is_some() && sealed.unit.instance != ADMIN;
-                if keep || emit {
+                let emit = (has_logs || has_traces) && sealed.unit.instance != ADMIN;
+                if keep_records || emit {
                     let sealed = Arc::new(sealed);
                     if emit {
                         emitted.push(Arc::clone(&sealed));
                     }
-                    if keep {
+                    if keep_records {
                         if state.sealed.len() >= RECORDS_MAX {
                             state.sealed.pop_front();
                         }
@@ -1367,24 +1377,34 @@ impl Ledger {
         }
         drop(state);
         if let Some(hub) = hub.as_deref().filter(|_| !emitted.is_empty()) {
-            let (staged, book) = (lock(&self.staged), read(&self.prices));
-            // Rendered off the ledger lock: the correlation id written first, then the record (its opening brace cut).
-            for sealed in &emitted {
-                let mut line = String::with_capacity(832);
-                let _ = write!(
-                    line,
-                    r#"{{"correlation_id":"r_{:016x}","#,
-                    sealed.unit.request_id
+            if has_logs {
+                let ((staged, book), mut line) = (
+                    (lock(&self.staged), read(&self.prices)),
+                    String::with_capacity(832),
                 );
-                let at = line.len();
-                self.record(&mut line, sealed, &book, &staged);
-                if line.as_bytes().get(at) == Some(&b'{') {
-                    line.remove(at);
-                    hub.emit_stream(busbar_plugin_sdk::export::STREAM_LOGS, line.into_bytes());
+                // Rendered off the ledger lock: the correlation id written first, then the record (its opening brace cut).
+                for sealed in &emitted {
+                    line.clear();
+                    let _ = write!(
+                        line,
+                        r#"{{"correlation_id":"r_{:016x}","#,
+                        sealed.unit.request_id
+                    );
+                    let at = line.len();
+                    self.record(&mut line, sealed, &book, &staged);
+                    if line.as_bytes().get(at) == Some(&b'{') {
+                        line.remove(at);
+                        hub.emit_stream(
+                            busbar_plugin_sdk::export::STREAM_LOGS,
+                            line.as_bytes().to_vec(),
+                        );
+                    }
+                    if has_traces {
+                        emit_unit_traces(hub, &sealed.unit);
+                    }
                 }
-                if hub.has_traces() {
-                    emit_unit_traces(hub, &sealed.unit);
-                }
+            } else if has_traces {
+                emitted.iter().for_each(|s| emit_unit_traces(hub, &s.unit));
             }
         }
         self.records_notify.notify_waiters();
@@ -1405,7 +1425,7 @@ impl Ledger {
         /// Audit (step 10): the unit is priced and sealed.
         pub fn seal(&self, unit: Unit) { self.seal_with_slots(unit, 0); }
         /// Audit (step 10) transferring `held_slots` pre-reserved plane-audit slots atomically into intake.
-        pub(crate) fn seal_with_slots(&self, unit: Unit, held_slots: usize) { if self.audit_headless.load(Ordering::Relaxed) { self.release_plane_slots(held_slots); return; } let linked_ms = if unit.arrived_ms != 0 { unit.arrived_ms.saturating_add(unit.total_us / 1000) } else { now_ms() }; if !self.notary_live.load(Ordering::Acquire) { self.release_plane_slots(held_slots); self.seal_one(unit, linked_ms); return; } let needed = if self.journal_has_store() { unit.plane_audits.len() } else { 0 }; let accounted = if needed == 0 { self.release_plane_slots(held_slots); Some(0) } else if needed <= held_slots { self.release_plane_slots(held_slots - needed); lock(&self.plane_audit.0).pending_intake_rows += needed; Some(needed) } else if try_add_plane_slots(&self.plane_audit.2, needed - held_slots) { lock(&self.plane_audit.0).pending_intake_rows += needed; Some(needed) } else { self.release_plane_slots(held_slots); None }; let Some(accounted) = accounted else { self.seal_one(unit, linked_ms); return; }; let overflow = { let mut q = lock(self.intake_shard()); q.push((unit, linked_ms, accounted)); self.intake_len.fetch_add(1, Ordering::AcqRel) + 1 >= INTAKE_MAX }; if overflow { self.flush_intake(); } }
+        pub(crate) fn seal_with_slots(&self, unit: Unit, held_slots: usize) { if self.audit_headless.load(Ordering::Relaxed) { self.release_plane_slots(held_slots); return; } let linked_ms = if unit.arrived_ms != 0 { unit.arrived_ms.saturating_add(unit.total_us / 1000) } else { now_ms() }; if !self.notary_live.load(Ordering::Acquire) { self.release_plane_slots(held_slots); self.seal_one(unit, linked_ms); return; } let needed = if self.journal_has_store() { unit.plane_audits.len() } else { 0 }; let accounted = if needed == 0 { self.release_plane_slots(held_slots); Some(0) } else if needed <= held_slots { self.release_plane_slots(held_slots - needed); lock(&self.plane_audit.0).pending_intake_rows += needed; Some(needed) } else if try_add_plane_slots(&self.plane_audit.2, needed - held_slots) { lock(&self.plane_audit.0).pending_intake_rows += needed; Some(needed) } else { self.release_plane_slots(held_slots); None }; let Some(accounted) = accounted else { self.seal_one(unit, linked_ms); return; }; let next_len = { let mut q = lock(self.intake_shard()); q.push((unit, linked_ms, accounted)); self.intake_len.fetch_add(1, Ordering::AcqRel) + 1 }; if next_len >= INTAKE_MAX { self.flush_intake(); } else if next_len == 256 { self.intake_notify.notify_one(); } }
     }
 
     /// `GET /records?wait=<1..=30>`: waits up to `wait_secs` for a matching sealed record to appear.

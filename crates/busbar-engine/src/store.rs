@@ -541,23 +541,10 @@ impl CoreStore {
         })
     }
 
-    /// One atomic commit at native addresses: `conditions` (namespace, key, the value it must hold, or `None` for
-    /// absent) all hold and `writes` (namespace, key, the value, or `None` to delete) all apply, or none does.
-    pub(crate) async fn commit_raw(
-        &self,
-        conditions: &[RawRow<'_>],
-        writes: &[RawRow<'_>],
-    ) -> Result<Outcome, StoreError> {
-        let owned = |rows: &[RawRow<'_>]| -> Vec<Row> {
-            rows.iter()
-                .map(|(n, k, v)| (*n, k.clone(), v.map(|v| SecureVec::from(v.to_vec()))))
-                .collect()
-        };
-        let attempt = self.attempt(owned(conditions), owned(writes))?;
-        self.settle(&attempt).await
-    }
-
     impl_one! {
+        /// One atomic commit at native addresses: `conditions` (namespace, key, the value it must hold, or `None` for
+        /// absent) all hold and `writes` (namespace, key, the value, or `None` to delete) all apply, or none does.
+        pub(crate) async fn commit_raw(&self, conditions: &[RawRow<'_>], writes: &[RawRow<'_>]) -> Result<Outcome, StoreError> { let attempt = self.attempt(Vec::new(), Vec::new())?; let predicates: Vec<Condition<'_>> = conditions.iter().map(|(namespace, key, expected)| Condition { namespace: *namespace, key, expected: *expected }).collect(); let mutations: Vec<Mutation<'_>> = writes.iter().map(|(namespace, key, value)| match value { Some(value) => Mutation::Put { namespace: *namespace, key, value }, None => Mutation::Delete { namespace: *namespace, key } }).collect(); let mut last = StoreError::Unavailable(String::new()); for _ in 0..=REDRIVES { match self.store.commit(&attempt.head, &predicates, &mutations).await { Ok(verdict) => return outcome_of(verdict), Err(Failure::Unknown(why)) => last = StoreError::Unavailable(why), Err(other) => return Err(other.into()) } } Err(last) }
         /// Raw namespaces written during `Ledger::notarize` for store-transition rollback.
         pub fn notary_namespaces(node: u64) -> Vec<[u8; 16]> { let mut nss = vec![*b"busbar.prices1\0\0", *b"busbar.moneywm1\0", partition(b"busbar.audhead1\0", &[&node.to_be_bytes()]), partition(b"busbar.journal4\0", &[&node.to_be_bytes()])]; if let Ok(sc) = Scope::host_private("busbar.boot") { for sch in ["busbar.keyset.v1", crate::atrest::AT_REST_KID_SCHEMA, "busbar.node.v1"] { if let Ok((ns, _)) = sc.frame(sch) { nss.push(ns); } } } nss }
         /// Snapshots all raw rows across `nss` for store-transition rollback.

@@ -167,12 +167,25 @@ impl SecretCustody {
     pub fn open(images: &[Image], settled: &Settled, opening: &Opening) -> Result<Self, Refusal> {
         validate_secret_images(images).map_err(fatal)?;
         let (mut sources, mut ttls) = (HashMap::new(), HashMap::new());
+        let referenced =
+            |w: &str| settled.source.0.contains(w) || settled.providers_source.0.contains(w);
         for img in images
             .iter()
             .filter(|i| i.kind == KindCode::Secret && (i.bundled || i.first_party))
         {
             let meta = Secret::describe_meta(img)?;
-            if !meta.resolves_offline {
+            if !meta.resolves_offline
+                || !(settled.source.0.is_empty()
+                    || referenced(img.alias.as_ref())
+                    || referenced(&img.name)
+                    || (img.alias.as_ref() == "env" && referenced("${"))
+                    || meta.sugars.iter().any(|s| referenced(&s.word))
+                    || settled.secrets().iter().any(|s| img.answers_to(&s.module))
+                    || settled
+                        .module_auth_secrets()
+                        .iter()
+                        .any(|(_, m, _)| img.answers_to(m)))
+            {
                 continue;
             }
             let opened = Arc::new(Secret::open(
