@@ -969,7 +969,7 @@ is refused. One host that speaks two dialects is two entries. The full key table
 
 ### Other changes from 1.5.5
 
-These changes were recorded as owner rulings or adopted designs. Each is a difference you can
+These changes reflect deliberate behavioral updates from 1.5.5. Each is a difference you can
 see after the upgrade. Nothing here is carried back by an alias, a deprecated spelling or a
 compatibility flag: 1.6.0 removes a 1.5.5 surface rather than keeping it beside the new one. The
 [changelog](../CHANGELOG.md) lists the remaining behavior changes release by release.
@@ -1042,9 +1042,8 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   `ldap:<dn>`: a 1.6 sign-in does not match a 1.5.5 subject. 1.5.5 self-serve keys stay valid
   until revoked. Each user is issued a new key at their first 1.6 sign-in. To keep one principal
   across the change, use the cold [principal transition](operations/principal-transition.md) with
-  a DN to `entryUUID` or `objectGUID` export taken before the upgrade. Install the LDAP plugin
-  built from `busbar-auth-ldap` commit `29fc047ba7` (the commit this release's
-  `scripts/ci-product-pins.json` pins) alongside 1.6.0; an older LDAP plugin build does not
+  a DN to `entryUUID` or `objectGUID` export taken before the upgrade. Install the 1.6.x
+  `busbar-auth-ldap` plugin release alongside 1.6.0; an older LDAP plugin build does not
   produce this subject form.
 - **Operator plugins are first-party only.** `plugins.trust.operator` is reserved; a
   configuration that sets it is refused with a named error.
@@ -1102,8 +1101,7 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
 #### Configuration reading
 
 - **YAML is read as YAML 1.2.** A NEL character (U+0085) is content, not a line break, and an
-  alias bomb is refused even inside a field that is otherwise ignored. 1.5.5 differed on both;
-  the owner accepted the differences.
+  alias bomb is refused even inside a field that is otherwise ignored. 1.5.5 differed on both.
 - **A configuration refusal begins with its diagnostic code and ends with a link.** Each line
   reads `BUSBAR-NNNN: <what is wrong>. See <link>`, under a header that carries its own code (for
   example `BUSBAR-3131` on an export definition, under `BUSBAR-3015`). Update scripts that match

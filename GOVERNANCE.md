@@ -1,8 +1,5 @@
 # Project governance
 
-<!-- Source: DES-docs-policy r3 (adopted; #179 items 7-9, #175 item 1) with the PM's provisional
-     answers applied as the design records. Key custody is not described here: see docs/verify.md. -->
-
 Busbar is maintained by one person, Matthew Jackson. This page records how the project is run
 today. It describes practice, not aspiration: where something is missing, it says so.
 
