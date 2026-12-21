@@ -377,16 +377,12 @@ fn fused_link_unit_matches_unit_content_and_publish_byte_for_byte() {
         let mut unit = Unit {
             request_id: 100 + seq,
             arrived_ms: linked_ms - 15,
-            instance: if idx == 0 {
-                ADMIN.to_owned()
-            } else {
-                "llm".to_owned()
-            },
+            instance: if idx == 0 { ADMIN.into() } else { "llm".into() },
             key: key.map(str::to_owned),
             group: group.map(str::to_owned),
-            named: named.map(str::to_owned),
-            member: member.map(str::to_owned),
-            provider: provider.map(str::to_owned),
+            named: named.map(Arc::from),
+            member: member.map(Arc::from),
+            provider: provider.map(Arc::from),
             status,
             attempts,
             total_us: 420 + seq,
@@ -395,8 +391,8 @@ fn fused_link_unit_matches_unit_content_and_publish_byte_for_byte() {
             ..Unit::default()
         };
         if idx % 2 == 1 {
-            unit.classes.push(("input_tokens".to_owned(), 12_500_000));
-            unit.classes.push(("output_tokens".to_owned(), 3_000_000));
+            unit.classes.push(("input_tokens".into(), 12_500_000));
+            unit.classes.push(("output_tokens".into(), 3_000_000));
         }
         let sealed = Sealed {
             seq,

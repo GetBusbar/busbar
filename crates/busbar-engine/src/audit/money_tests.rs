@@ -93,12 +93,12 @@ fn a_units_money_is_its_metering_cells() {
         seq: 1,
         unit: Unit {
             key: key.map(str::to_owned),
-            instance: "llm".to_owned(),
-            member: Some("chat".to_owned()),
-            provider: Some("openai".to_owned()),
+            instance: "llm".into(),
+            member: Some("chat".into()),
+            provider: Some("openai".into()),
             group: Some("g".to_owned()),
             arrived_ms: 86_400_000 + 5_000,
-            classes: vec![("input".to_owned(), 3_000_000), ("output".to_owned(), 0)],
+            classes: vec![("input".into(), 3_000_000), ("output".into(), 0)],
             end,
             money: true,
             ..Unit::default()
@@ -227,9 +227,9 @@ fn a_units_budget_cells_are_its_requests_fee_and_classes_in_each_bucket() {
     let sealed = Sealed {
         seq: 1,
         unit: Unit {
-            instance: "llm".to_owned(),
-            member: Some("chat".to_owned()),
-            classes: vec![("input".to_owned(), 3_000_000)],
+            instance: "llm".into(),
+            member: Some("chat".into()),
+            classes: vec![("input".into(), 3_000_000)],
             money: true,
             ..Unit::default()
         },
@@ -385,16 +385,16 @@ fn session_fees_write_separate_per_session_cells_and_price_at_session_fee_minor(
         seq: 1,
         unit: Unit {
             arrived_ms: 90_000_000,
-            instance: "llm".to_owned(),
-            member: Some("chat".to_owned()),
-            provider: Some("openai".to_owned()),
+            instance: "llm".into(),
+            member: Some("chat".into()),
+            provider: Some("openai".into()),
             key: Some("vk_1".to_owned()),
             group: Some("g".to_owned()),
             money: true,
             status: 200,
             session_fees: 1,
             request_fees: Some(1),
-            classes: vec![("input".to_owned(), 3_000_000)],
+            classes: vec![("input".into(), 3_000_000)],
             ..Unit::default()
         },
         fee_count: 2,
