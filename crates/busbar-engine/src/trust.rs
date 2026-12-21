@@ -174,7 +174,7 @@ pub enum Undecided {
 }
 
 /// Per-plane trust book holding counterparty sightings, approvals, and quarantines.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct TrustBook {
     label: String,
     parties: Mutex<BTreeMap<String, Party>>,

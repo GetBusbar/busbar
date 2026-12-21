@@ -314,155 +314,30 @@ const NAMED_PATH_MAX: usize = 256;
 /// The most bytes of serde's `, expected ...` list kept after the key (the type's own field names).
 const EXPECTED_MAX: usize = 512;
 
-/// Map a path-tracked `serde_json` failure into [`Error`]. An unknown key's refusal is retold
-/// naming the key and its document path (escaped and bounded); every other refusal stays
-/// input-free. Non-generic so `parse`/`parse_str`/`parse_foreign` share one cold error path.
-#[cold]
-fn map_tracked_error(native: serde_json::Error, track: serde_path_to_error::Track) -> Error {
-    if native.classify() != Category::Data {
-        return Error::from(native);
-    }
-    let text = native.to_string();
-    if !text.starts_with(UNKNOWN_FIELD) {
-        return Error::from(native);
-    }
-    let tracked = track.path();
-    let path: Vec<&serde_path_to_error::Segment> = tracked.iter().collect();
-    let named = named_key(&text, &path).or_else(|| named_key(&text, &[]));
-    Error {
-        native,
-        facade_reason: false,
-        named_key: named,
-    }
-}
+macro_rules! sdk_one { ($($i:item)*) => { $($i)* }; }
 
-/// ``<path>: unknown field `<key>`<expected>`` from serde's refusal `text` (its position suffix is
-/// dropped) and the tracked `path`. `None` when `text` is not that refusal.
-fn named_key(text: &str, path: &[&serde_path_to_error::Segment]) -> Option<String> {
-    use serde_path_to_error::Segment;
-    let body = text.strip_prefix(UNKNOWN_FIELD)?;
-    // The tracker read the key when the type refused it, so it is the path's last step; serde's
-    // text quotes it verbatim (a key may hold a backtick, so the text alone cannot delimit it).
-    let tracked_key = match path.split_last() {
-        Some((Segment::Map { key }, parents)) => body
-            .strip_prefix(key.as_str())
-            .and_then(|after| after.strip_prefix('`'))
-            .map(|after| (key.as_str(), parents, after)),
-        _ => None,
-    };
-    let (key, parents, after) = match tracked_key {
-        Some(found) => found,
-        None => {
-            // A key the tracker did not reach (read from a buffer): it ends where serde's own
-            // wording resumes.
-            let end = ["`, expected ", "`, there are no fields"]
-                .iter()
-                .filter_map(|marker| body.find(marker))
-                .min()?;
-            (&body[..end], path, &body[end + 1..])
-        }
-    };
-    let rest = after
-        .split_once(" at line ")
-        .map_or(after, |(rest, _)| rest);
-    let expected = if (rest.starts_with(", expected ") || rest == ", there are no fields")
-        && rest.len() <= EXPECTED_MAX
-        && rest.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
-    {
-        rest
-    } else {
-        ""
-    };
-    let key = escaped_key(key);
-    let mut shown = String::new();
-    for segment in parents {
-        match segment {
-            Segment::Seq { index } => {
-                shown.push('[');
-                shown.push_str(&index.to_string());
-                shown.push(']');
-            }
-            Segment::Map { key } => push_step(&mut shown, &escaped_key(key)),
-            Segment::Enum { variant } => push_step(&mut shown, &escaped_key(variant)),
-            Segment::Unknown => push_step(&mut shown, "?"),
-        }
-    }
-    push_step(&mut shown, &key);
-    // Escaped text is ASCII, so any byte offset is a character boundary.
-    if shown.len() > NAMED_PATH_MAX {
-        let keep = NAMED_PATH_MAX - "...".len();
-        shown = format!("...{}", &shown[shown.len() - keep..]);
-    }
-    Some(format!("{shown}: {UNKNOWN_FIELD}{key}`{expected}"))
-}
-
-/// Append one named step to a path, `.`-separated.
-fn push_step(path: &mut String, step: &str) {
-    if !path.is_empty() {
-        path.push('.');
-    }
-    path.push_str(step);
-}
-
-/// A caller-typed key as a refusal prints it: printable ASCII as written, a backtick as `\u{60}`,
-/// everything else (controls, quotes, backslash, any non-ASCII) as Rust's `escape_default` spells
-/// it; at most [`NAMED_KEY_MAX`] bytes, a longer key cut there and marked `...`.
-fn escaped_key(key: &str) -> String {
-    let mut out = String::new();
-    for c in key.chars() {
-        let piece: String = if c == '`' {
-            "\\u{60}".to_owned()
-        } else {
-            c.escape_default().collect()
-        };
-        if out.len() + piece.len() > NAMED_KEY_MAX {
-            out.push_str("...");
-            break;
-        }
-        out.push_str(&piece);
-    }
-    out
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message())?;
-        if self.line() != 0 {
-            write!(f, " at line {} column {}", self.line(), self.column())?;
-        }
-        Ok(())
-    }
-}
-
-impl fmt::Debug for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self, f)
-    }
-}
-
-impl std::error::Error for Error {}
-
-impl serde::de::Error for Error {
-    fn custom<T: fmt::Display>(message: T) -> Self {
-        Self::from(<serde_json::Error as serde::de::Error>::custom(message))
-    }
-}
-
-impl serde::ser::Error for Error {
-    fn custom<T: fmt::Display>(message: T) -> Self {
-        Self::from(<serde_json::Error as serde::ser::Error>::custom(message))
-    }
-}
-
-/// The refusal of a document nested deeper than [`MAX_JSON_DEPTH`], checked before any parser
-/// recurses into it.
-fn too_deep(bytes: &[u8]) -> Result<(), Error> {
-    if exceeds_max_depth(bytes, MAX_JSON_DEPTH) {
-        return Err(Error::refused(format_args!(
-            "JSON nesting exceeds {MAX_JSON_DEPTH}"
-        )));
-    }
-    Ok(())
+sdk_one! {
+    enum JsonStep { Obj(Option<String>), Arr(usize) }
+    /// Byte offset in `text` for a 1-based `line` and byte `column` as reported by `serde_json`.
+    fn offset_of(text: &str, line: usize, column: usize) -> Option<usize> { if line == 0 { return None; } let bytes = text.as_bytes(); let mut start = 0usize; for _ in 1..line { start += memchr::memchr(b'\n', &bytes[start..])? + 1; } let end = start.checked_add(column)?; (end <= bytes.len()).then_some(end) }
+    /// Reconstruct the enclosing JSON object/array path at byte offset `end` inside `text`.
+    fn path_at(text: &str, end: usize) -> Vec<JsonStep> { let bytes = text.as_bytes(); let end = end.min(bytes.len()); let (mut stack, mut i) = (Vec::new(), 0usize); while i < end { match bytes[i] { b'{' => { stack.push(JsonStep::Obj(None)); i += 1; } b'}' | b']' => { stack.pop(); i += 1; } b'[' => { stack.push(JsonStep::Arr(0)); i += 1; } b',' => { match stack.last_mut() { Some(JsonStep::Arr(idx)) => *idx += 1, Some(JsonStep::Obj(key)) => *key = None, None => {} } i += 1; } b'"' => { let start = i; i += 1; while i < end { match bytes[i] { b'\\' => i = (i + 2).min(end), b'"' => { i += 1; break; } _ => i += 1 } } if let Some(JsonStep::Obj(slot @ None)) = stack.last_mut() && i > start + 1 && bytes[i - 1] == b'"' && text.is_char_boundary(start) && text.is_char_boundary(i) && let Ok(key) = serde_json::from_str::<String>(&text[start..i]) { *slot = Some(key); } } _ => i += 1 } } stack }
+    /// Map a `serde_json` failure into [`Error`], reconstructing unknown-field path on this cold path.
+    #[cold]
+    fn map_parse_error(native: serde_json::Error, text: &str) -> Error { if native.classify() != Category::Data { return Error::from(native); } let err_text = native.to_string(); if !err_text.starts_with(UNKNOWN_FIELD) { return Error::from(native); } let path = offset_of(text, native.line(), native.column()).map(|end| path_at(text, end)).unwrap_or_default(); let named = named_key(&err_text, &path).or_else(|| named_key(&err_text, &[])); Error { native, facade_reason: false, named_key: named } }
+    /// ``<path>: unknown field `<key>`<expected>`` from serde's refusal `text` and reconstructed `path`.
+    fn named_key(text: &str, path: &[JsonStep]) -> Option<String> { let body = text.strip_prefix(UNKNOWN_FIELD)?; let tracked = match path.split_last() { Some((JsonStep::Obj(Some(key)), parents)) => body.strip_prefix(key.as_str()).and_then(|a| a.strip_prefix('`')).map(|a| (key.as_str(), parents, a)), _ => None }; let (key, parents, after) = match tracked { Some(found) => found, None => { let end = ["`, expected ", "`, there are no fields"].iter().filter_map(|m| body.find(m)).min()?; (&body[..end], path, &body[end + 1..]) } }; let rest = after.split_once(" at line ").map_or(after, |(r, _)| r); let expected = if (rest.starts_with(", expected ") || rest == ", there are no fields") && rest.len() <= EXPECTED_MAX && rest.bytes().all(|b| b.is_ascii_graphic() || b == b' ') { rest } else { "" }; let key = escaped_key(key); let mut shown = String::new(); for seg in parents { match seg { JsonStep::Arr(idx) => { shown.push('['); shown.push_str(&idx.to_string()); shown.push(']'); } JsonStep::Obj(Some(k)) => push_step(&mut shown, &escaped_key(k)), JsonStep::Obj(None) => push_step(&mut shown, "?") } } push_step(&mut shown, &key); if shown.len() > NAMED_PATH_MAX { let keep = NAMED_PATH_MAX - "...".len(); shown = format!("...{}", &shown[shown.len() - keep..]); } Some(format!("{shown}: {UNKNOWN_FIELD}{key}`{expected}")) }
+    fn push_step(path: &mut String, step: &str) { if !path.is_empty() { path.push('.'); } path.push_str(step); }
+    fn escaped_key(key: &str) -> String { let mut out = String::new(); for c in key.chars() { let piece: String = if c == '`' { "\\u{60}".to_owned() } else { c.escape_default().collect() }; if out.len() + piece.len() > NAMED_KEY_MAX { out.push_str("..."); break; } out.push_str(&piece); } out }
+    impl fmt::Display for Error { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(&self.message())?; if self.line() != 0 { write!(f, " at line {} column {}", self.line(), self.column())?; } Ok(()) } }
+    impl fmt::Debug for Error { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Display::fmt(self, f) } }
+    impl std::error::Error for Error {}
+    impl serde::de::Error for Error { fn custom<T: fmt::Display>(message: T) -> Self { Self::from(<serde_json::Error as serde::de::Error>::custom(message)) } }
+    impl serde::ser::Error for Error { fn custom<T: fmt::Display>(message: T) -> Self { Self::from(<serde_json::Error as serde::ser::Error>::custom(message)) } }
+    fn too_deep(bytes: &[u8]) -> Result<(), Error> { if exceeds_max_depth(bytes, MAX_JSON_DEPTH) { return Err(Error::refused(format_args!("JSON nesting exceeds {MAX_JSON_DEPTH}"))); } Ok(()) }
+    fn prepare_bytes(bytes: &[u8]) -> Result<&str, Error> { too_deep(bytes)?; std::str::from_utf8(bytes).map_err(|_| Error::refused("invalid UTF-8 in JSON")) }
+    fn prepare_foreign_bytes(bytes: &[u8]) -> Result<&str, Error> { if u32::try_from(bytes.len()).is_err() { return Err(Error::refused("JSON documents above 4 GiB are not read")); } prepare_bytes(bytes) }
+    fn finish_utf8(bytes: Vec<u8>) -> Result<String, Error> { String::from_utf8(bytes).map_err(|_| Error::refused("serialized JSON is not valid UTF-8")) }
 }
 
 /// Read one JSON document into `T`, numbers kept as their lexemes (a `T` that holds a [`Value`]
@@ -472,9 +347,7 @@ fn too_deep(bytes: &[u8]) -> Result<(), Error> {
 /// Invalid JSON, invalid UTF-8, trailing bytes, nesting beyond [`MAX_JSON_DEPTH`], or a document
 /// `T` refuses.
 pub fn parse<'de, T: Deserialize<'de>>(bytes: &'de [u8]) -> Result<T, Error> {
-    too_deep(bytes)?;
-    let text = std::str::from_utf8(bytes).map_err(|_| Error::refused("invalid UTF-8 in JSON"))?;
-    parse_str_checked(text)
+    parse_str_checked(prepare_bytes(bytes)?)
 }
 
 /// [`parse`] for text.
@@ -490,9 +363,7 @@ fn parse_str_checked<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, Erro
     let mut de = serde_json::Deserializer::from_str(text);
     // Nesting was already bounded to MAX_JSON_DEPTH (128) above; serde_json's default limit is 127.
     de.disable_recursion_limit();
-    let mut track = serde_path_to_error::Track::new();
-    let value = T::deserialize(serde_path_to_error::Deserializer::new(&mut de, &mut track))
-        .map_err(|native| map_tracked_error(native, track))?;
+    let value = T::deserialize(&mut de).map_err(|native| map_parse_error(native, text))?;
     de.end()?;
     Ok(value)
 }
@@ -514,8 +385,7 @@ pub fn parse_value(bytes: &[u8]) -> Result<Value, Error> {
 /// As [`parse`], and a number no typed field can hold (beyond `f64`, such as `1e400`), which is
 /// refused rather than rounded.
 pub fn parse_typed(bytes: &[u8]) -> Result<Value, Error> {
-    too_deep(bytes)?;
-    let text = std::str::from_utf8(bytes).map_err(|_| Error::refused("invalid UTF-8 in JSON"))?;
+    let text = prepare_bytes(bytes)?;
     let mut de = serde_json::Deserializer::from_str(text);
     de.disable_recursion_limit();
     let TypedValue(value) = TypedValue::deserialize(binary64::Binary64Deserializer::new(&mut de))?;
@@ -609,19 +479,11 @@ pub fn from_value<T: DeserializeOwned>(value: &Value) -> Result<T, Error> {
 /// Invalid JSON or UTF-8, trailing bytes, nesting beyond [`MAX_JSON_DEPTH`], a document larger
 /// than 4 GiB, or a document `T` refuses.
 pub fn parse_foreign<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
-    if u32::try_from(bytes.len()).is_err() {
-        return Err(Error::refused("JSON documents above 4 GiB are not read"));
-    }
-    too_deep(bytes)?;
-    let text = std::str::from_utf8(bytes).map_err(|_| Error::refused("invalid UTF-8 in JSON"))?;
+    let text = prepare_foreign_bytes(bytes)?;
     let mut de = serde_json::Deserializer::from_str(text);
     de.disable_recursion_limit();
-    let mut track = serde_path_to_error::Track::new();
-    let value = T::deserialize(serde_path_to_error::Deserializer::new(
-        binary64::Binary64Deserializer::new(&mut de),
-        &mut track,
-    ))
-    .map_err(|native| map_tracked_error(native, track))?;
+    let value = T::deserialize(binary64::Binary64Deserializer::new(&mut de))
+        .map_err(|native| map_parse_error(native, text))?;
     de.end()?;
     Ok(value)
 }
@@ -641,8 +503,7 @@ pub fn to_vec<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, Error> {
 /// # Errors
 /// As [`to_vec`].
 pub fn to_string<T: Serialize + ?Sized>(value: &T) -> Result<String, Error> {
-    let bytes = to_vec(value)?;
-    String::from_utf8(bytes).map_err(|_| Error::refused("serialized JSON is not valid UTF-8"))
+    finish_utf8(to_vec(value)?)
 }
 
 /// [`to_vec`], indented two spaces per level (serde's pretty layout).
@@ -660,8 +521,7 @@ pub fn to_vec_pretty<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, Error>
 /// # Errors
 /// As [`to_vec_pretty`].
 pub fn to_string_pretty<T: Serialize + ?Sized>(value: &T) -> Result<String, Error> {
-    let bytes = to_vec_pretty(value)?;
-    String::from_utf8(bytes).map_err(|_| Error::refused("serialized JSON is not valid UTF-8"))
+    finish_utf8(to_vec_pretty(value)?)
 }
 
 /// [`to_vec`] into any writer without serializer-owned heap staging of strings.
@@ -1166,6 +1026,43 @@ pub fn past_string_body(bytes: &[u8], body: usize) -> Option<usize> {
     }
 }
 
+/// One-pass exact-value deserializer preserving arbitrary-precision numbers while treating
+/// literal `"$serde_json::private::Number"` object keys as ordinary string keys.
+mod exact_value {
+    use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
+    use serde_json::{Map, Number, Value};
+    use std::fmt;
+    sdk_one! {
+        const NUMBER_TOKEN: &str = "$serde_json::private::Number";
+        pub(super) fn parse(text: &str) -> Result<Value, serde_json::Error> { let mut de = serde_json::Deserializer::from_str(text); de.disable_recursion_limit(); let value = ExactSeed.deserialize(&mut de)?; de.end()?; Ok(value) }
+        struct ExactSeed;
+        impl<'de> DeserializeSeed<'de> for ExactSeed { type Value = Value; fn deserialize<D: de::Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> { d.deserialize_any(ExactVisitor) } }
+        struct ExactVisitor;
+        impl<'de> Visitor<'de> for ExactVisitor {
+            type Value = Value;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("any valid JSON value") }
+            fn visit_bool<E>(self, v: bool) -> Result<Value, E> { Ok(Value::Bool(v)) }
+            fn visit_i64<E>(self, v: i64) -> Result<Value, E> { Ok(Value::Number(v.into())) }
+            fn visit_u64<E>(self, v: u64) -> Result<Value, E> { Ok(Value::Number(v.into())) }
+            fn visit_f64<E>(self, v: f64) -> Result<Value, E> { Ok(Number::from_f64(v).map_or(Value::Null, Value::Number)) }
+            fn visit_str<E>(self, v: &str) -> Result<Value, E> { Ok(Value::String(v.to_owned())) }
+            fn visit_string<E>(self, v: String) -> Result<Value, E> { Ok(Value::String(v)) }
+            fn visit_unit<E>(self) -> Result<Value, E> { Ok(Value::Null) }
+            fn visit_none<E>(self) -> Result<Value, E> { Ok(Value::Null) }
+            fn visit_some<D: de::Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> { ExactSeed.deserialize(d) }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> { let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0)); while let Some(item) = seq.next_element_seed(ExactSeed)? { items.push(item); } Ok(Value::Array(items)) }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> { let mut object = Map::new(); match map.next_key_seed(KeySeed)? { None => return Ok(Value::Object(object)), Some(Key::NumberToken) => { let lexeme: String = map.next_value()?; return lexeme.parse::<Number>().map(Value::Number).map_err(de::Error::custom); } Some(Key::Literal(key)) => { let value = map.next_value_seed(ExactSeed)?; object.insert(key, value); } } while let Some(key) = map.next_key_seed(LiteralKeySeed)? { let value = map.next_value_seed(ExactSeed)?; object.insert(key, value); } Ok(Value::Object(object)) }
+        }
+        enum Key { Literal(String), NumberToken }
+        struct KeySeed;
+        impl<'de> DeserializeSeed<'de> for KeySeed { type Value = Key; fn deserialize<D: de::Deserializer<'de>>(self, d: D) -> Result<Key, D::Error> { d.deserialize_newtype_struct("busbar::sdk::json::Key", KeyVisitor) } }
+        struct KeyVisitor;
+        impl<'de> Visitor<'de> for KeyVisitor { type Value = Key; fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("an object key") } fn visit_newtype_struct<D: de::Deserializer<'de>>(self, d: D) -> Result<Key, D::Error> { LiteralKeySeed.deserialize(d).map(Key::Literal) } fn visit_str<E: de::Error>(self, v: &str) -> Result<Key, E> { Ok(if v == NUMBER_TOKEN { Key::NumberToken } else { Key::Literal(v.to_owned()) }) } }
+        struct LiteralKeySeed;
+        impl<'de> DeserializeSeed<'de> for LiteralKeySeed { type Value = String; fn deserialize<D: de::Deserializer<'de>>(self, d: D) -> Result<String, D::Error> { <String as de::Deserialize>::deserialize(d) } }
+    }
+}
+
 /// Read the same exact-number, last-key-wins tree with an additional caller depth bound.
 /// The facade's global depth ceiling remains in force.
 pub fn parse_value_bounded(bytes: &[u8], max_depth: usize) -> Result<Value, Error> {
@@ -1182,9 +1079,5 @@ pub fn parse_value_bounded(bytes: &[u8], max_depth: usize) -> Result<Value, Erro
         )));
     }
     let text = std::str::from_utf8(bytes).map_err(|_| Error::refused("invalid UTF-8 in JSON"))?;
-    let mut de = serde_json::Deserializer::from_str(text);
-    de.disable_recursion_limit();
-    let value = Value::deserialize(&mut de)?;
-    de.end()?;
-    Ok(value)
+    Ok(exact_value::parse(text)?)
 }

@@ -155,8 +155,9 @@ pub(crate) fn read(doc: &Value) -> Result<Plugins, Refusal> {
     let identity: Vec<(String, String)> = map(doc.get("identity-providers"))
         .iter()
         .filter_map(|(n, d)| {
-            let m = text(d, "module").unwrap_or_default();
-            Some((n.as_str()?.to_owned(), m.trim().to_owned()))
+            let name = n.as_str()?;
+            let m = text(d, "module").unwrap_or_else(|| name.to_owned());
+            Some((name.to_owned(), m.trim().to_owned()))
         })
         .collect();
     // A chain member names an identity provider (its module answers) or a module itself.
@@ -172,7 +173,11 @@ pub(crate) fn read(doc: &Value) -> Result<Plugins, Refusal> {
         .collect();
     let hooks = map(doc.get("hooks"))
         .iter()
-        .filter_map(|(_, h)| text(h, "module").or_else(|| text(h, "plugin")))
+        .filter_map(|(n, h)| {
+            text(h, "module")
+                .or_else(|| text(h, "plugin"))
+                .or_else(|| n.as_str().map(str::to_owned))
+        })
         .collect();
     let mut fetch = Vec::new();
     if let Some(raw_fetch) = block.and_then(|b| b.get("fetch")).filter(|v| !v.is_null()) {

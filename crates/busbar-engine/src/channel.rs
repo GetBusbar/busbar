@@ -70,9 +70,7 @@ pub(crate) struct SignalHub {
     subs: Mutex<HashMap<Vec<u8>, Vec<SignalSub>>>,
 }
 
-impl std::fmt::Debug for SignalHub {
-    impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("SignalHub(..)") } }
-}
+crate::opaque_debug!(SignalHub => "SignalHub(..)");
 
 impl SignalHub {
     pub(crate) fn register(self: &Arc<Self>, key: Vec<u8>, subject: Option<&str>) -> SignalGuard {
@@ -182,9 +180,7 @@ pub(crate) struct ChannelHub {
     entries: Mutex<HashMap<ChanKey, ChannelEntry>>,
 }
 
-impl std::fmt::Debug for ChannelHub {
-    impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("ChannelHub(..)") } }
-}
+crate::opaque_debug!(ChannelHub => "ChannelHub(..)");
 
 impl_one! { fn kill_child(child_arc: Option<Arc<Mutex<Option<Child>>>>) { if let Some(mut c) = child_arc.and_then(|a| a.lock().ok()?.take()) { let _ = c.kill(); let _ = c.wait(); } } }
 

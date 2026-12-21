@@ -142,3 +142,21 @@ fn bounded_value_reports_the_caller_limit_when_both_are_exceeded() {
         format!("JSON nesting exceeds {caller_limit}")
     );
 }
+
+#[test]
+fn bounded_value_preserves_literal_serde_number_marker_keys() {
+    let solo = br#"{"$serde_json::private::Number":"27"}"#;
+    let v_solo = parse_value_bounded(solo, MAX_JSON_DEPTH).expect("solo marker key parses");
+    assert!(v_solo.is_object(), "must stay an object, not a Number");
+    assert_eq!(
+        v_solo
+            .get("$serde_json::private::Number")
+            .and_then(|v| v.as_str()),
+        Some("27")
+    );
+
+    let multi = br#"{"$serde_json::private::Number":"27","other":true}"#;
+    let v_multi = parse_value_bounded(multi, MAX_JSON_DEPTH).expect("multi marker key parses");
+    assert!(v_multi.is_object());
+    assert_eq!(v_multi.get("other").and_then(|v| v.as_bool()), Some(true));
+}

@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use busbar_config::Settled;
-use busbar_engine::pipeline::{whole, TOO_LARGE, UNAVAILABLE};
+use busbar_engine::pipeline::{whole, Opened, TOO_LARGE, UNAVAILABLE};
 use busbar_engine::{Chain, Link, Node, Outcome, Principal, Serving};
 use busbar_host::carriers::{Exchange, Request, Respond};
 use busbar_host::errors::quote;
@@ -296,7 +296,6 @@ impl Who {
 }
 
 /// Opened auth plugin verifier available for `PUT /admin-auth` chain composition.
-#[derive(Debug)]
 struct Verifier {
     name: String,
     auth: Arc<Auth>,
@@ -354,15 +353,9 @@ pub type Rebuild =
 
 struct Rebuilder(Box<Rebuild>);
 
-impl std::fmt::Debug for Rebuilder {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Rebuilder")
-    }
-}
-
 /// The configuration in force: its text, its provider library, `GET /config`'s members, and its paired
 /// durable generation + process-local version (published as one immutable `Arc<Live>` snapshot).
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Live {
     generation: u64,
     version: u64,
@@ -405,7 +398,6 @@ impl Live {
 }
 
 /// Admin listener HTTP handler and runtime configuration state.
-#[derive(Debug)]
 pub struct Admin {
     node: Arc<Node>,
     chain: RwLock<Arc<Chain>>,
@@ -474,11 +466,7 @@ pub struct BootOverlayContext {
 
 type ValidatorFn = Box<dyn Fn(&Settled) -> Vec<String> + Send + Sync>;
 struct Validator(ValidatorFn);
-impl std::fmt::Debug for Validator {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Validator(..)")
-    }
-}
+busbar_engine::opaque_debug!(Admin => "Admin(..)", Live => "Live(..)", Verifier => "Verifier(..)", Rebuilder => "Rebuilder", Validator => "Validator(..)");
 
 impl Admin {
     busbar_engine::impl_one! {
@@ -1093,240 +1081,177 @@ impl Admin {
     }
 }
 
+enum AdminAction<'a> {
+    Whole(Opened),
+    Metrics {
+        head: Box<busbar_plugin_sdk::records::Reply>,
+        payload: Vec<u8>,
+    },
+    Cut,
+    Stream {
+        id: String,
+        feed: Box<streams::Feed>,
+    },
+    Verb {
+        id: String,
+        answer: Box<Answer>,
+        who: Box<Who>,
+        method: &'a str,
+        route: &'a str,
+    },
+}
+
 impl Exchange for Admin {
     busbar_engine::impl_one! {
-    async fn serve<R: Respond>(&self, request: &Request, out: &mut R) {
-        let head = Records::new(&request.head);
-        let (method, target) = method_and_target(head);
-        let path = target.split_once('?').map_or(target, |(path, _)| path);
-        let route = path
-            .strip_prefix(MOUNT)
-            .filter(|rest| rest.is_empty() || rest.starts_with('/'));
-        if let Some((status, body)) = self.node.probe(method, path) {
-            whole(out, status, TEXT, body, &[]);
-        } else if request.budget_exhausted {
-            whole(
-                out,
-                503,
-                JSON,
-                UNAVAILABLE,
-                &[("cache-control", b"no-store"), ("retry-after", b"1")],
-            );
-        } else if request.over {
-            whole(out, 413, JSON, TOO_LARGE, &[("cache-control", b"no-store")]);
-        } else if let Some(owner) = self
-            .issuer
-            .as_deref()
-            .filter(|_| path == issuer::CONSENT_PATH || path == issuer::OPERATOR_DEVICE_PATH)
-        {
-            // Consent/device routes perform durable writes (including GET session/form/PAR) and hold the shared write lock.
-            match self.who_req(request) {
-                Some(who) if who.scope == "full" && who.permits(method, path) => {
-                    let _s = self.admin_auth_lock.lock().await;
-                    match self.revalidate_write(request, &who, method, path) {
-                        Ok(fw) if fw.scope == "full" && fw.permits(method, path) => {}
-                        _ => { self.write_refusal(out, 403); return; }
-                    }
-                    let opened = owner.operator(method, target, request).await;
-                    let opened = opened.unwrap_or_else(issuer::not_found);
-                    let f: Vec<_> = opened
-                        .fields
-                        .iter()
-                        .map(|(n, v)| (n.as_str(), v.as_slice()))
-                        .collect();
-                    whole(out, opened.status, &opened.kind, &opened.body, &f);
-                }
-                who => self.write_refusal(out, if who.is_some() { 403 } else { 401 }),
-            }
-        } else if let Some(route) = route {
-            let who = self.who_req(request);
-            let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed));
-            let n = &self.node;
-            let mut answer = match &who {
-                Some(who) => {
-                    if let Some(refused) = self.denied(who, method, route) {
-                        if (method, route) == ("POST", "/config/rollback") {
-                            let mo = Self::request_audit_meta(method, target, &request.body, head);
-                            let res = control::rollback_audit_resource(&request.body);
-                            n.ledger().admin_config_meta_async("config.rollback", &res, "rejected", &who.principal, None, (mo.0.as_deref(), mo.1.as_deref(), mo.2.as_deref(), mo.3)).await;
-                        }
-                        refused
-                    } else if let Some((refused, first)) = self.spend(who, method, route, path) {
-                        if first && is_key_mutation(method, route) {
-                            self.audit_key_rejected(who, method, route);
-                        } else if (method, route) == ("POST", "/config/rollback") {
-                            let mo = Self::request_audit_meta(method, target, &request.body, head);
-                            let res = control::rollback_audit_resource(&request.body);
-                            n.ledger().admin_config_meta_async("config.rollback", &res, "rejected", &who.principal, None, (mo.0.as_deref(), mo.1.as_deref(), mo.2.as_deref(), mo.3)).await;
-                        }
-                        refused
-                    } else {
-                        let (m, r, q) = (method, route, request);
-                        let is_mut = !matches!(m, "GET" | "HEAD");
-                        let is_tr = m == "POST" && (r == "/trust/approve" || r == "/trust/revoke" || r == "/ledger/amend-rate-history" || (!r.starts_with("/config") && !r.starts_with("/keys") && !r.starts_with("/groups") && !r.starts_with("/hooks") && !r.starts_with("/overlay") && !r.starts_with("/plugins") && !r.starts_with("/auth") && r != "/admin-auth" && r != "/restart" && r != "/commit-upgrade" && r != "/chain-break"));
-                        let mut a = if is_tr {
-                            let _s = self.admin_auth_lock.lock().await;
-                            match self.revalidate_write(q, who, m, r) {
-                                Ok(fw) => {
-                                    let p = (fw.principal.as_str(), fw.scope == "full");
-                                    match Box::pin(trust::route(n, p, m, r, q)).await {
-                                        Some(ans) => Some(ans),
-                                        None => Box::pin(rates::route(n, p, m, r, q)).await,
-                                    }
-                                }
-                                Err(refused) => Some(refused),
-                            }
-                        } else if !is_mut {
-                            let p = (who.principal.as_str(), who.scope == "full");
-                            match Box::pin(trust::route(n, p, m, r, q)).await {
-                                Some(ans) => Some(ans),
-                                None => Box::pin(rates::route(n, p, m, r, q)).await,
-                            }
-                        } else { None };
-                        if a.is_none() {
-                            a = Box::pin(self.config_write_checked(who, m, r, q, true)).await;
-                        }
-                        let answer = match a {
-                            Some(x) => x,
-                            None => Box::pin(self.route_async_checked(who, m, r, q, true)).await,
-                        };
-                        self.meter_groups();
-                        answer
-                    }
-                }
-                None => {
-                    let retired = self.retired_header.filter(|&r| header(head, r).is_some());
-                    if let Some(r) = retired.filter(|_| header(head, "authorization").is_none()) {
-                        if self.budget.check("\0retired_header", budget::Class::Forbidden, now_secs())
-                            == (budget::Check::Denied { first: true })
-                        {
-                            eprintln!(" WARN busbar: admin request presented retired header {r}");
-                            n.ledger()
-                                .admin_async("admin.retired_header", r, "rejected", "anonymous")
-                                .await;
-                        }
-                        let msg = format!("{r} is retired; send the operator credential in Authorization: Bearer <token>");
-                        Answer::refuse(401, "credential_invalid", msg)
-                    } else {
-                        if let Some(r) = retired {
-                            if self.budget.check("\0retired_header_auth", budget::Class::Forbidden, now_secs())
-                                == (budget::Check::Denied { first: true })
-                            {
-                                eprintln!(" WARN busbar: admin request presented retired header {r}");
-                            }
-                        }
-                        if let Some(reason) = n.keys().admin_cred_reason(head) {
-                            Answer::refuse(401, reason, "missing or invalid admin credential (Bearer)")
-                        } else {
-                            Answer::new(401, "")
-                        }
-                    }
-                }
-            };
-            let unserved =
-                answer.status == 404 && answer.refusal.is_none() && answer.body.is_empty();
-            if unserved && who.as_ref().is_some_and(|w| w.scope == "full") {
-                let is_mut = !matches!(method, "GET" | "HEAD");
-                let _s = if is_mut { Some(self.admin_auth_lock.lock().await) } else { None };
-                if let Some(refused) = is_mut.then(|| who.as_ref().and_then(|w| self.revalidate_write(request, w, method, route).err())).flatten() {
-                    answer = refused;
-                } else if Box::pin(self.node.admin_verb(method, route, request, out)).await {
-                    if let Err(why) = out.flush().await { eprintln!(" WARN busbar: admin answer not written: {why}"); }
-                    return;
+        async fn serve<R: Respond>(&self, request: &Request, out: &mut R) {
+            match Box::pin(self.dispatch(request)).await {
+                AdminAction::Whole(opened) => emit_opened(out, &opened),
+                AdminAction::Metrics { head, payload } => emit_metrics(out, head.as_bytes(), &payload),
+                AdminAction::Cut => out.cut(),
+                AdminAction::Stream { id, feed } => return streams::serve(&self.node, *feed, &id, out).await,
+                AdminAction::Verb { id, answer, who, method, route } => {
+                    let mut answer = *answer;
+                    let is_mut = !matches!(method, "GET" | "HEAD");
+                    let _s = if is_mut { Some(self.admin_auth_lock.lock().await) } else { None };
+                    if let Some(refused) = is_mut.then(|| self.revalidate_write(request, &who, method, route).err()).flatten() { answer = refused; }
+                    else if Box::pin(self.node.admin_verb(method, route, request, out)).await { if let Err(why) = out.flush().await { eprintln!(" WARN busbar: admin answer not written: {why}"); } return; }
+                    emit_opened(out, &Self::pack_answer(&id, answer));
                 }
             }
-            if let Some(feed) = answer.stream.take() {
-                return streams::serve(&self.node, *feed, &id, out).await;
-            }
-            let body = if answer.status >= 400 {
-                Cow::Owned(refusal(&answer, &id))
-            } else {
-                answer.body
-            };
-            let mut extra = vec![
-                ("cache-control", b"no-store".as_slice()),
-                ("x-request-id", id.as_bytes()),
-            ];
-            if answer.status == 401 {
-                extra.push(("www-authenticate", CHALLENGE));
-            }
-            if let Some(etag) = &answer.etag {
-                extra.push(("etag", etag.as_bytes()));
-            }
-            extra.extend(answer.fields.iter().map(|(n, v)| (*n, v.as_bytes())));
-            whole(out, answer.status, JSON, &body, &extra);
-        } else if method == "GET"
-            && (path == "/metrics"
-                || path == "/metrics/hooks"
-                || self.exports.as_deref().is_some_and(|h| h.has_scope(path)))
-        {
-            self.serve_metrics(request, path, out);
-        } else if (method == "GET" && path.starts_with("/metrics/"))
-            || issuer::owns_path(path)
-            || path.starts_with("/.well-known/")
-        {
-            self.write_refusal(out, 404);
-        } else {
-            self.write_refusal(out, 401);
+            if let Err(why) = out.flush().await { eprintln!(" WARN busbar: admin answer not written: {why}"); }
         }
-        if let Err(why) = out.flush().await {
-            eprintln!(" WARN busbar: admin answer not written: {why}");
-        }
-    }
     }
 }
 
 impl Admin {
-    fn serve_metrics<R: Respond>(&self, request: &Request, path: &str, out: &mut R) {
-        let head = Records::new(&request.head);
-        let Some(who) = self.who_req(request) else {
-            return self.write_refusal(out, 401);
-        };
-        if !who.permits("GET", path) {
-            return self.write_refusal(out, 403);
-        }
-        if rlock(&self.live).telemetry_disabled {
-            let a = Answer::refuse(503, "telemetry_disabled", "telemetry is disabled");
-            return self.write_answer(out, &a);
-        }
-        let repr = negotiate_metrics(header(head, "accept"));
-        let gzip = accepts_gzip(header(head, "accept-encoding"));
-        if repr != MetricsRepr::Json {
-            if let Some(res) = self.exports.as_deref().and_then(|h| h.render_scope(path)) {
-                return match res {
-                    Ok((ct, b)) if repr == MetricsRepr::OpenMetrics && !ct.contains("json") => {
-                        let om = text_to_openmetrics(&String::from_utf8_lossy(&b));
-                        write_metrics_response(out, OPENMETRICS_CT, om.as_bytes(), gzip);
+    busbar_engine::impl_one! {
+        /// Non-generic admin request router compiled once inside `busbar-admin`.
+        #[inline(never)]
+        async fn dispatch<'a>(&self, request: &'a Request) -> AdminAction<'a> {
+            let head = Records::new(&request.head);
+            let (method, target) = method_and_target(head);
+            let path = target.split_once('?').map_or(target, |(path, _)| path);
+            let route = path.strip_prefix(MOUNT).filter(|rest| rest.is_empty() || rest.starts_with('/'));
+            if let Some((status, body)) = self.node.probe(method, path) {
+                AdminAction::Whole(Opened { status, kind: TEXT.to_vec(), fields: Vec::new(), body: body.to_owned() })
+            } else if request.budget_exhausted {
+                AdminAction::Whole(Opened { status: 503, kind: JSON.to_vec(), fields: vec![("cache-control".to_owned(), b"no-store".to_vec()), ("retry-after".to_owned(), b"1".to_vec())], body: UNAVAILABLE.to_owned() })
+            } else if request.over {
+                AdminAction::Whole(Opened { status: 413, kind: JSON.to_vec(), fields: vec![("cache-control".to_owned(), b"no-store".to_vec())], body: TOO_LARGE.to_owned() })
+            } else if let Some(owner) = self.issuer.as_deref().filter(|_| path == issuer::CONSENT_PATH || path == issuer::OPERATOR_DEVICE_PATH) {
+                // Consent/device routes perform durable writes (including GET session/form/PAR) and hold the shared write lock.
+                match self.who_req(request) {
+                    Some(who) if who.scope == "full" && who.permits(method, path) => {
+                        let _s = self.admin_auth_lock.lock().await;
+                        match self.revalidate_write(request, &who, method, path) {
+                            Ok(fw) if fw.scope == "full" && fw.permits(method, path) => {}
+                            _ => return AdminAction::Whole(self.pack_refusal(403)),
+                        }
+                        AdminAction::Whole(Box::pin(owner.operator(method, target, request)).await.unwrap_or_else(issuer::not_found))
                     }
-                    Ok((ct, b)) => write_metrics_response(out, ct.as_bytes(), &b, gzip),
-                    Err(why) => {
-                        let q = quote(&why);
-                        let m = format!(r#"{{"error":{{"code":"export_failed","message":{q}}}}}"#);
-                        whole(out, 500, JSON, &m, &[]);
+                    who => AdminAction::Whole(self.pack_refusal(if who.is_some() { 403 } else { 401 })),
+                }
+            } else if let Some(route) = route {
+                let who = self.who_req(request);
+                let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed));
+                let n = &self.node;
+                let mut answer = match &who {
+                    Some(who) => {
+                        if let Some(refused) = self.denied(who, method, route) {
+                            if (method, route) == ("POST", "/config/rollback") {
+                                let mo = Self::request_audit_meta(method, target, &request.body, head);
+                                let res = control::rollback_audit_resource(&request.body);
+                                n.ledger().admin_config_meta_async("config.rollback", &res, "rejected", &who.principal, None, (mo.0.as_deref(), mo.1.as_deref(), mo.2.as_deref(), mo.3)).await;
+                            }
+                            refused
+                        } else if let Some((refused, first)) = self.spend(who, method, route, path) {
+                            if first && is_key_mutation(method, route) { self.audit_key_rejected(who, method, route); }
+                            else if (method, route) == ("POST", "/config/rollback") {
+                                let mo = Self::request_audit_meta(method, target, &request.body, head);
+                                let res = control::rollback_audit_resource(&request.body);
+                                n.ledger().admin_config_meta_async("config.rollback", &res, "rejected", &who.principal, None, (mo.0.as_deref(), mo.1.as_deref(), mo.2.as_deref(), mo.3)).await;
+                            }
+                            refused
+                        } else {
+                            let (m, r, q) = (method, route, request);
+                            let is_mut = !matches!(m, "GET" | "HEAD");
+                            let is_tr = m == "POST" && (r == "/trust/approve" || r == "/trust/revoke" || r == "/ledger/amend-rate-history" || (!r.starts_with("/config") && !r.starts_with("/keys") && !r.starts_with("/groups") && !r.starts_with("/hooks") && !r.starts_with("/overlay") && !r.starts_with("/plugins") && !r.starts_with("/auth") && r != "/admin-auth" && r != "/restart" && r != "/commit-upgrade" && r != "/chain-break"));
+                            let mut a = if is_tr {
+                                let _s = self.admin_auth_lock.lock().await;
+                                match self.revalidate_write(q, who, m, r) {
+                                    Ok(fw) => {
+                                        let p = (fw.principal.as_str(), fw.scope == "full");
+                                        match Box::pin(trust::route(n, p, m, r, q)).await { Some(ans) => Some(ans), None => Box::pin(rates::route(n, p, m, r, q)).await }
+                                    }
+                                    Err(refused) => Some(refused),
+                                }
+                            } else if !is_mut {
+                                let p = (who.principal.as_str(), who.scope == "full");
+                                match Box::pin(trust::route(n, p, m, r, q)).await { Some(ans) => Some(ans), None => Box::pin(rates::route(n, p, m, r, q)).await }
+                            } else { None };
+                            if a.is_none() { a = Box::pin(self.config_write_checked(who, m, r, q, true)).await; }
+                            let answer = match a { Some(x) => x, None => Box::pin(self.route_async_checked(who, m, r, q, true)).await };
+                            self.meter_groups();
+                            answer
+                        }
+                    }
+                    None => {
+                        let retired = self.retired_header.filter(|&r| header(head, r).is_some());
+                        if let Some(r) = retired.filter(|_| header(head, "authorization").is_none()) {
+                            if self.budget.check("\0retired_header", budget::Class::Forbidden, now_secs()) == (budget::Check::Denied { first: true }) {
+                                eprintln!(" WARN busbar: admin request presented retired header {r}");
+                                n.ledger().admin_async("admin.retired_header", r, "rejected", "anonymous").await;
+                            }
+                            Answer::refuse(401, "credential_invalid", format!("{r} is retired; send the operator credential in Authorization: Bearer <token>"))
+                        } else {
+                            if let Some(r) = retired { if self.budget.check("\0retired_header_auth", budget::Class::Forbidden, now_secs()) == (budget::Check::Denied { first: true }) { eprintln!(" WARN busbar: admin request presented retired header {r}"); } }
+                            if let Some(reason) = n.keys().admin_cred_reason(head) { Answer::refuse(401, reason, "missing or invalid admin credential (Bearer)") } else { Answer::new(401, "") }
+                        }
                     }
                 };
+                if answer.status == 404 && answer.refusal.is_none() && answer.body.is_empty() {
+                    if let Some(who) = who.filter(|w| w.scope == "full") { return AdminAction::Verb { id, answer: Box::new(answer), who: Box::new(who), method, route }; }
+                }
+                if let Some(feed) = answer.stream.take() { return AdminAction::Stream { id, feed }; }
+                AdminAction::Whole(Self::pack_answer(&id, answer))
+            } else if method == "GET" && (path == "/metrics" || path == "/metrics/hooks" || self.exports.as_deref().is_some_and(|h| h.has_scope(path))) {
+                self.dispatch_metrics(request, path)
+            } else if (method == "GET" && path.starts_with("/metrics/")) || issuer::owns_path(path) || path.starts_with("/.well-known/") {
+                AdminAction::Whole(self.pack_refusal(404))
+            } else {
+                AdminAction::Whole(self.pack_refusal(401))
             }
         }
-        let mut fams = busbar_engine::metrics::registry().default_families();
-        if path == "/metrics/hooks" {
-            fams.retain(|f| f.name.starts_with("busbar_hook_"));
+        fn dispatch_metrics(&self, request: &Request, path: &str) -> AdminAction<'static> {
+            let head = Records::new(&request.head);
+            let Some(who) = self.who_req(request) else { return AdminAction::Whole(self.pack_refusal(401)); };
+            if !who.permits("GET", path) { return AdminAction::Whole(self.pack_refusal(403)); }
+            if rlock(&self.live).telemetry_disabled { return AdminAction::Whole(self.pack_error_answer(&Answer::refuse(503, "telemetry_disabled", "telemetry is disabled"))); }
+            let repr = negotiate_metrics(header(head, "accept"));
+            let gzip = accepts_gzip(header(head, "accept-encoding"));
+            if repr != MetricsRepr::Json {
+                if let Some(res) = self.exports.as_deref().and_then(|h| h.render_scope(path)) {
+                    return match res {
+                        Ok((ct, b)) if repr == MetricsRepr::OpenMetrics && !ct.contains("json") => pack_metrics(OPENMETRICS_CT, text_to_openmetrics(&String::from_utf8_lossy(&b)).into_bytes(), gzip),
+                        Ok((ct, b)) => pack_metrics(ct.as_bytes(), b, gzip),
+                        Err(why) => AdminAction::Whole(Opened { status: 500, kind: JSON.to_vec(), fields: Vec::new(), body: format!(r#"{{"error":{{"code":"export_failed","message":{}}}}}"#, quote(&why)) }),
+                    };
+                }
+            }
+            let mut fams = busbar_engine::metrics::registry().default_families();
+            if path == "/metrics/hooks" { fams.retain(|f| f.name.starts_with("busbar_hook_")); }
+            let (ct, body) = render_builtin_metrics(&fams, repr);
+            pack_metrics(ct, body.into_bytes(), gzip)
         }
-        let (ct, body) = render_builtin_metrics(&fams, repr);
-        write_metrics_response(out, ct, body.as_bytes(), gzip);
+        fn pack_answer(id: &str, answer: Answer) -> Opened { let body = if answer.status >= 400 { refusal(&answer, id) } else { answer.body.into_owned() }; let mut fields = vec![("cache-control".to_owned(), b"no-store".to_vec()), ("x-request-id".to_owned(), id.as_bytes().to_vec())]; if answer.status == 401 { fields.push(("www-authenticate".to_owned(), CHALLENGE.to_vec())); } fields.extend(answer.etag.map(|etag| ("etag".to_owned(), String::from(etag).into_bytes()))); fields.extend(answer.fields.into_iter().map(|(n, v)| (n.to_owned(), v.into_bytes()))); Opened { status: answer.status, kind: JSON.to_vec(), fields, body } }
+        fn pack_error_answer(&self, answer: &Answer) -> Opened { let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed)); let body = refusal(answer, &id); let mut fields = vec![("x-request-id".to_owned(), id.into_bytes())]; if answer.status == 401 { fields.push(("www-authenticate".to_owned(), CHALLENGE.to_vec())); } Opened { status: answer.status, kind: JSON.to_vec(), fields, body } }
+        fn pack_refusal(&self, status: u16) -> Opened { self.pack_error_answer(&Answer::new(status, "")) }
     }
+}
 
-    fn write_answer<R: Respond>(&self, out: &mut R, answer: &Answer) {
-        let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed));
-        let body = refusal(answer, &id);
-        let rid = ("x-request-id", id.as_bytes());
-        let all = [rid, ("www-authenticate", CHALLENGE)];
-        let n = usize::from(answer.status == 401) + 1;
-        whole(out, answer.status, JSON, &body, &all[..n]);
-    }
-
-    fn write_refusal<R: Respond>(&self, out: &mut R, status: u16) {
-        self.write_answer(out, &Answer::new(status, ""));
-    }
+busbar_engine::impl_one! {
+    fn emit_opened<R: Respond>(out: &mut R, o: &Opened) { let f: Vec<_> = o.fields.iter().map(|(n, v)| (n.as_str(), v.as_slice())).collect(); whole(out, o.status, &o.kind, &o.body, &f); }
+    fn emit_metrics<R: Respond>(out: &mut R, head: &[u8], payload: &[u8]) { use busbar_plugin_sdk::transport as t; let sent = out.emit(t::E_HEAD, 0, &[head]).and_then(|()| { for piece in payload.chunks(64 * 1024) { out.emit(t::E_BODY, 0, &[piece])?; } out.emit(t::E_END, 0, &[&[]]) }); if let Err(why) = sent { eprintln!(" WARN busbar: {why}"); out.cut(); } }
 }
 
 const OPENMETRICS_CT: &[u8] = b"application/openmetrics-text; version=1.0.0; charset=utf-8";
@@ -1476,11 +1401,9 @@ fn gzip_stored(input: &[u8]) -> Vec<u8> {
     out
 }
 
-fn write_metrics_response<R: Respond>(out: &mut R, ct: &[u8], body: &[u8], gzip: bool) {
+fn pack_metrics(ct: &[u8], body: Vec<u8>, gzip: bool) -> AdminAction<'static> {
     use busbar_plugin_sdk::records::{Reply, U32Rec, Writer as _};
-    use busbar_plugin_sdk::transport as t;
-    let gz = gzip.then(|| gzip_stored(body));
-    let payload = gz.as_deref().unwrap_or(body);
+    let payload = if gzip { gzip_stored(&body) } else { body };
     let (len, mut head) = (payload.len().to_string(), Reply::new());
     let mut wrote = head
         .put_pod(g::H_STATUS, &U32Rec { value: 200, _r: 0 })
@@ -1490,18 +1413,15 @@ fn write_metrics_response<R: Respond>(out: &mut R, ct: &[u8], body: &[u8], gzip:
     if gzip {
         wrote = wrote.and_then(|()| head.put_pair(g::PAIR, "content-encoding", b"gzip"));
     }
-    let sent = wrote
-        .map_err(|_| "metrics head overflow".to_owned())
-        .and_then(|()| {
-            out.emit(t::E_HEAD, 0, &[head.as_bytes()])?;
-            for piece in payload.chunks(64 * 1024) {
-                out.emit(t::E_BODY, 0, &[piece])?;
-            }
-            out.emit(t::E_END, 0, &[&[]])
-        });
-    if let Err(why) = sent {
-        eprintln!(" WARN busbar: {why}");
-        out.cut();
+    match wrote {
+        Ok(()) => AdminAction::Metrics {
+            head: Box::new(head),
+            payload,
+        },
+        Err(_) => {
+            eprintln!(" WARN busbar: metrics head overflow");
+            AdminAction::Cut
+        }
     }
 }
 

@@ -1,0 +1,48 @@
+# Reviewed cold boot/config/verification/control-plane crates allowed to use `opt-level = "z"`.
+# Adding a crate here requires verifying zero hot data-plane request usage.
+# Cold config loading, YAML parsing/serialization, and YAML error rendering.
+busbar-config
+serde-saphyr
+serde_path_to_error
+granit-parser
+annotate-snippets
+anstyle
+unicode-width
+encoding_rs
+encoding_rs_io
+ciborium
+ciborium-io
+ciborium-ll
+half
+# Cold control-plane admin API and OAuth 2.1 issuer.
+busbar-admin
+oauth-as
+# Cold boot-time plugin verification, archive unpack, and dlopen bounds check.
+busbar-artifact-verifier
+tar
+flate2
+miniz_oxide
+adler2
+simd-adler32
+object
+libloading
+# Cold boot-time X.509 trust anchor validation and DER/OID tables.
+x509-cert
+spki
+der
+const-oid
+flagset
+# Cold boot-time secret source plugins (`{ env: VAR }`, `{ file: PATH }`).
+busbar-secret-env
+busbar-secret-file
+# Cold schema-compile regex AST parser (matching stays at opt-level 3).
+regex-syntax
+# Cold non-ASCII IDNA / Unicode confusable tables (ASCII hosts take a fast path).
+idna
+idna_adapter
+idna_mapping
+unicode-bidi
+unicode-normalization
+unicode-joining-type
+# Cold boot-time Ed25519 pinned-key decompression (AWS-LC does all live signing/verify).
+curve25519-dalek

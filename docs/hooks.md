@@ -556,32 +556,18 @@ core releases them. The plugin reads those bytes in their own wire format: the L
 Chat and Responses, Anthropic Messages, Gemini, Bedrock Converse and event streams, Cohere), MCP, A2A
 and plain text, plain and streamed.
 
-Each guardrail is set to monitor or enforce, and the mode decides which kind of hook carries it:
+Each guardrail hook runs in strict 1:1 mode-to-kind symmetry (`tap` = monitor, `gate` = enforce; mixing modes in one hook is refused at boot):
 
 | Mode | Runs as | What it does | When it cannot screen |
 |---|---|---|---|
-| Monitor | a **tap** on `send` or `output` | Gets a copy after release and counts findings. It never blocks, delays or changes traffic. | Drops its copy and counts it |
-| Enforce | a **gate** on `send` or `output` | Inline: masks, strips or blocks before the bytes go on. Declared with `on_error: reject`. | Fails closed: the call is refused |
+| Monitor | a **tap** (`kind: tap`) on `send` or `output` | Gets a copy after release off-path and counts findings (`would_block`, `logged`, `alerted`). Never blocks, delays or changes traffic. | Drops its copy and counts it |
+| Enforce | a **gate** (`kind: gate`) on `send` or `output` | Inline detect + block before bytes go on. Defaults to `on_error: reject` (fail closed). | Fails closed: the call is refused |
 
-A gate carries only the guardrails that enforce `block`, `mask` or `strip`. Monitor-mode guardrails
-and the `log` and `alert` actions go in the same scope's taps, so moving a guardrail between monitor
-and enforce moves it between the tap and the gate.
+To shadow-audit some rules while blocking others, mount two hook instances (one `kind: tap` off-path and one `kind: gate` inline). When `module:` is omitted on a named hook (for example `hooks: { guardrails: { ... } }`), it defaults to the instance key; specify `module: guardrails` to mount multiple named instances.
 
-**Grants.** A tap is always `prompt: ro`. A gate's grant follows what it enforces:
+**Grants and FIPS.** In 1.6.0, guardrails operates in detect + block / shadow-audit mode and requires `prompt: ro` on both taps and gates. Both Standard and FIPS builds link or load guardrails using host-delegated FIPS SHA-256 (`crypto = "host"`, zero embedded crypto crates).
 
-- **Send gate:** `prompt: rw` if any guardrail in it masks or strips, or blocks on a guardrail that
-  can mask (PII, secrets, URL, keywords, custom regex). Those blocks need `rw` because a block on a
-  match in earlier turns of the conversation (history) is downgraded to a mask: blocking it would
-  refuse every later request. Blocks on guardrails that cannot mask (`agent.tool-acl`,
-  `content.size`, `content.params-limit`) need only `ro`.
-- **Output gate:** `prompt: rw` only for mask or strip. A block needs no rewrite, and `rw` would
-  strip `content-length` and `etag` from the response.
-- Otherwise `prompt: ro`.
-
-On these two stages a gate takes `prompt: ro` or `rw` and states `on_error: reject` and `timeout_ms`;
-a tap takes `prompt: ro` only. Console writes the plugin's settings (a `pack`, a `default_mode` and
-per-guardrail `rules`) and builds each scope's tap and gate instances. The FIPS image refuses
-dropped-in plugins, so the guardrails plugin does not run there.
+On `send` and `output`, a gate takes `prompt: ro`, defaults to fail-closed (`on_error: reject`), and honors `timeout_ms`; a tap takes `prompt: ro` and runs off-path. Console writes the plugin's settings (`pack`, `default_mode` derived from `kind` when omitted, and per-guardrail `rules`) and builds separate tap and gate instances.
 
 ## Managing hooks over the API
 

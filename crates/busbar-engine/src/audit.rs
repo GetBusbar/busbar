@@ -376,7 +376,7 @@ impl<'a> SheetSource<'a> {
 }
 
 /// The node's money and audit: the rate cards, the group limits and the sealed units.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Ledger {
     /// Atomic pricing generation (cards, sums, attributes, things, expected_units, set_members).
     pricing: RwLock<Arc<PricingSnapshot>>,

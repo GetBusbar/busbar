@@ -299,11 +299,7 @@ impl BearerLease {
     }
 }
 
-impl std::fmt::Debug for BearerLease {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("BearerLease(..)")
-    }
-}
+crate::opaque_debug!(BearerLease => "BearerLease(..)");
 
 impl PartialEq for BearerLease {
     fn eq(&self, other: &Self) -> bool {

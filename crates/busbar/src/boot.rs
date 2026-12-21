@@ -1395,20 +1395,10 @@ fn prepare(
         }
     }
     if let (Some(s), Some(tok)) = (store.as_ref(), boot_claim.take()) { busbar_admin::release_boot_claim(s, &tok); }
-    Ok(Prepared {
-        node,
-        admin,
-        listeners,
-        admin_listeners,
-        probers,
-        exports,
-        notary,
-        deregister_delay: settled.deregister_delay(),
-        max_line: settled.max_request_body().unwrap_or(32 * 1024 * 1024),
-        stdio: argv.stdio,
-        debug,
-        workers,
-    })
+    let (deregister_delay, max_line) = (settled.deregister_delay(), settled.max_request_body().unwrap_or(32 * 1024 * 1024));
+    drop(settled);
+    carriers::flush_local();
+    Ok(Prepared { node, admin, listeners, admin_listeners, probers, exports, notary, deregister_delay, max_line, stdio: argv.stdio, debug, workers })
 }
 }
 

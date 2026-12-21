@@ -1178,7 +1178,7 @@ fn try_write_now_fast_path_preserves_pending_flush_under_timeout() {
 fn evict_expired_reclaims_stale_upstream_cache_and_tightens_stash_caps() {
     assert_eq!(BODY_STASH_MAX_BYTES, 64 * 1024);
     assert_eq!(READ_STASH_MAX_BUFS, 4);
-    assert_eq!(CACHE_IDLE_TTL, Duration::from_secs(30));
+    assert_eq!(CACHE_IDLE_TTL, Duration::from_secs(10));
 
     let mut cache = UpstreamCache::new(|alive: &mut bool| *alive);
     let key = (1, "idle.test", 443, 0, crate::egress::Reach::Public);
@@ -1394,7 +1394,7 @@ fn carriers_set_conn_tls_on_serve_upgrade_and_upstream_dial() {
             head_start: Instant::now(),
         };
         rt.block_on(serve_conn(
-            server,
+            ConnStream::Duplex(server),
             meta,
             (Arc::clone(&tr), Arc::from([])),
             Arc::new(NoopExchange),
@@ -1429,7 +1429,8 @@ fn carriers_set_conn_tls_on_serve_upgrade_and_upstream_dial() {
         )
         .expect("initial session");
         let _ = take_seen();
-        let (mut tcp, _client) = tokio::io::duplex(64);
+        let (tcp, _client) = tokio::io::duplex(64);
+        let mut tcp = ConnStream::Duplex(tcp);
         let mut stopped = stop_rx.clone();
         let mut sleep = {
             let _enter = rt.enter();

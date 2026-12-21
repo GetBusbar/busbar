@@ -195,9 +195,7 @@ struct JournalWorker {
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
-impl std::fmt::Debug for JournalWorker {
-    impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("JournalWorker") } }
-}
+crate::opaque_debug!(JournalWorker => "JournalWorker");
 
 impl Drop for JournalWorker {
     impl_one! { fn drop(&mut self) { self.queue.close(); if let Some(h) = self.handle.take() { if !self.timed_out.load(Ordering::Acquire) { let _ = h.join(); } } } }

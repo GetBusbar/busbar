@@ -528,22 +528,36 @@ impl<'de> DeserializeSeed<'de> for NumberOrRaw {
     }
 }
 
-fn visit_binary64<'de, V: Visitor<'de>, E: de::Error>(
-    lexeme: &str,
-    visitor: V,
-) -> Result<V::Value, E> {
+enum ParsedNum {
+    U(u64),
+    I(i64),
+    F(f64),
+}
+
+fn parse_binary64(lexeme: &str) -> Option<ParsedNum> {
     if let Ok(unsigned) = lexeme.parse::<u64>() {
-        return visitor.visit_u64(unsigned);
+        return Some(ParsedNum::U(unsigned));
     }
     if lexeme != "-0"
         && let Ok(signed) = lexeme.parse::<i64>()
     {
-        return visitor.visit_i64(signed);
+        return Some(ParsedNum::I(signed));
     }
-    let float = lexeme
+    lexeme
         .parse::<f64>()
         .ok()
         .filter(|value| value.is_finite())
-        .ok_or_else(|| E::custom("JSON number out of range"))?;
-    visitor.visit_f64(float)
+        .map(ParsedNum::F)
+}
+
+fn visit_binary64<'de, V: Visitor<'de>, E: de::Error>(
+    lexeme: &str,
+    visitor: V,
+) -> Result<V::Value, E> {
+    match parse_binary64(lexeme) {
+        Some(ParsedNum::U(unsigned)) => visitor.visit_u64(unsigned),
+        Some(ParsedNum::I(signed)) => visitor.visit_i64(signed),
+        Some(ParsedNum::F(float)) => visitor.visit_f64(float),
+        None => Err(E::custom("JSON number out of range")),
+    }
 }

@@ -149,7 +149,6 @@ type InternedSnapshot = (Box<[MemberArc]>, Box<[Arc<str>]>);
 
 /// What one plane's routes are served with: its snapshot, the plane instance and the transport upstreams dial on,
 /// and the walk's live state (each member's spent lifetime budget, each member set's next turn).
-#[derive(Debug)]
 pub struct Serving {
     pub snapshot: Snapshot,
     pub plane: Arc<Plane>,
@@ -216,7 +215,7 @@ pub(crate) struct WorkEntry {
 }
 
 /// Instance-local durable run custody (`WORK_OPEN`, `WORK_FIND`, `WORK_SETTLE`, `RUN_USAGE`).
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct WorkBook {
     runs: std::sync::Mutex<std::collections::HashMap<String, WorkEntry>>,
 }
@@ -705,7 +704,7 @@ type Pricing = (
 );
 
 /// Pre-resolved authorization state for `Principal::Anonymous`, updated on `Node::rebind`.
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct AnonState {
     grants: Grants,
     group: Option<String>,
@@ -759,7 +758,7 @@ impl CompiledRouter {
 }
 
 /// Snapshot slice of active plane servings stored inside [`ArcSwap`], with compiled route index.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct ServingSet {
     servings: Vec<Serving>,
     router: CompiledRouter,
@@ -785,7 +784,7 @@ struct WorkerSnap {
 }
 
 /// The serving node's state the pipeline reads.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Node {
     /// The door answered before Authenticate (the issuer), when one is open.
     door: Option<Arc<dyn Door>>,
@@ -836,8 +835,9 @@ pub struct Node {
     id_epoch: NodeEpoch,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct NodeEpoch(std::sync::OnceLock<u64>);
+crate::opaque_debug!(Node => "Node(..)", Serving => "Serving(..)", ServingSet => "ServingSet(..)", AnonState => "AnonState(..)", WorkBook => "WorkBook(..)");
 
 thread_local! { static WORKER_SNAP_CACHE: RefCell<Option<(u64, u64, Rc<WorkerSnap>)>> = const { RefCell::new(None) }; }
 impl_one! { impl Drop for NodeEpoch { fn drop(&mut self) { if let Some(&ep) = self.0.get() { let _ = WORKER_SNAP_CACHE.try_with(|c| { if c.borrow().as_ref().is_some_and(|(e, _, _)| *e == ep) { *c.borrow_mut() = None; } }); } } } }

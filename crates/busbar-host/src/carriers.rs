@@ -82,8 +82,9 @@ impl_one! {
     /// Returns the process-wide 256 MiB request body buffer budget.
     #[must_use]
     pub fn global_body_budget() -> &'static BodyBudget { &GLOBAL_BODY_BUDGET }
-    /// The workers the data plane runs: one per core.
-    pub fn workers() -> usize { std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get) }
+    /// The workers the data plane runs: one per core, clamped to any Linux cgroup CPU quota.
+    pub fn workers() -> usize { let host = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get); cgroup_cpu_quota().map_or(host, |q| host.min(q)).max(1) }
+    fn cgroup_cpu_quota() -> Option<usize> { #[cfg(target_os = "linux")] { if let Ok(s) = std::fs::read_to_string("/sys/fs/cgroup/cpu.max") { let mut p = s.split_whitespace(); if let (Some(q), Some(per)) = (p.next().and_then(|v| v.parse::<u64>().ok()), p.next().and_then(|v| v.parse::<u64>().ok())) { if per > 0 && q > 0 { return usize::try_from(q.div_ceil(per)).ok().map(|n| n.max(1)); } } } else if let (Ok(qs), Ok(ps)) = (std::fs::read_to_string("/sys/fs/cgroup/cpu/cpu.cfs_quota_us"), std::fs::read_to_string("/sys/fs/cgroup/cpu/cpu.cfs_period_us")) { if let (Ok(q), Ok(per)) = (qs.trim().parse::<u64>(), ps.trim().parse::<u64>()) { if q > 0 && per > 0 { return usize::try_from(q.div_ceil(per)).ok().map(|n| n.max(1)); } } } } None }
     fn alpn_str(raw: Option<&[u8]>, fallback: &str) -> String { raw.and_then(|p| std::str::from_utf8(p).ok()).unwrap_or(fallback).to_owned() }
     fn new_timer() -> Timer { Box::pin(tokio::time::sleep(Duration::ZERO)) }
     pub fn request_shutdown() { SHUTDOWN_TRIGGER.notify_waiters(); }
@@ -1073,8 +1074,8 @@ fn take_ws_event(
 }
 
 /// One request's answer on an accepted connection.
-struct Answer<'c, S> {
-    tcp: &'c mut S,
+struct Answer<'c> {
+    tcp: &'c mut ConnStream,
     write_timeout: Option<Duration>,
     batch_started: Option<Instant>,
     session: &'c mut Session,
@@ -1181,7 +1182,7 @@ fn feed_chunks(
     }
 }
 
-impl<S> Answer<'_, S> {
+impl Answer<'_> {
     impl_one! { fn next_msg(&mut self) -> Option<Msg> { self.msg_queue.pop_front().or_else(|| self.ws_closed.then_some(Msg::Closed)).or_else(|| self.ws_gone.then_some(Msg::Gone)) } }
 
     fn ingest_ws_chunk(&mut self, n: usize) {
@@ -1228,7 +1229,7 @@ impl_one! {
     }
 }
 
-impl<S: AsyncRead + AsyncWrite + Unpin> Respond for Answer<'_, S> {
+impl Respond for Answer<'_> {
     fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> {
         let (mut up_proto, mut leftover) = (None::<String>, WipedVec::default());
         let flow = with_stamped_head(self.security, self.tls, pieces, parts, |effective| {
@@ -1476,6 +1477,26 @@ impl AsyncWrite for TlsConn {
     }
 }
 
+/// Accepted server byte stream: plain TCP inline (zero heap alloc) or boxed TLS.
+enum ConnStream {
+    Plain(TcpStream),
+    Tls(Box<TlsConn>),
+    #[cfg(test)]
+    Duplex(tokio::io::DuplexStream),
+}
+
+impl AsyncRead for ConnStream {
+    impl_one! { fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut tokio::io::ReadBuf<'_>) -> Poll<std::io::Result<()>> { match self.get_mut() { Self::Plain(s) => Pin::new(s).poll_read(cx, buf), Self::Tls(s) => Pin::new(&mut **s).poll_read(cx, buf), #[cfg(test)] Self::Duplex(s) => Pin::new(s).poll_read(cx, buf) } } }
+}
+
+impl AsyncWrite for ConnStream {
+    impl_one! {
+        fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> { match self.get_mut() { Self::Plain(s) => Pin::new(s).poll_write(cx, buf), Self::Tls(s) => Pin::new(&mut **s).poll_write(cx, buf), #[cfg(test)] Self::Duplex(s) => Pin::new(s).poll_write(cx, buf) } }
+        fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> { match self.get_mut() { Self::Plain(s) => Pin::new(s).poll_flush(cx), Self::Tls(s) => Pin::new(&mut **s).poll_flush(cx), #[cfg(test)] Self::Duplex(s) => Pin::new(s).poll_flush(cx) } }
+        fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> { match self.get_mut() { Self::Plain(s) => Pin::new(s).poll_shutdown(cx), Self::Tls(s) => Pin::new(&mut **s).poll_shutdown(cx), #[cfg(test)] Self::Duplex(s) => Pin::new(s).poll_shutdown(cx) } }
+    }
+}
+
 /// One accepted connection: secured first when its listener terminates TLS (a handshake that fails, or does not
 /// finish within the bound, ends the connection before any byte reaches the transport), then served.
 async fn conn<E: Exchange>(
@@ -1501,7 +1522,7 @@ async fn conn<E: Exchange>(
     };
     let Some(tls) = door.tls else {
         return serve_conn(
-            tcp,
+            ConnStream::Plain(tcp),
             meta(None, "", false, accepted_at),
             (door.transport, door.upgrades),
             exchange,
@@ -1529,7 +1550,7 @@ async fn conn<E: Exchange>(
             .and_then(|certs| certs.first())
             .map(|c| Arc::<[u8]>::from(c.as_ref()));
         serve_conn(
-            TlsConn(secured),
+            ConnStream::Tls(Box::new(TlsConn(secured))),
             meta(peer_cert, &alpn, true, handshake_done),
             (door.transport, door.upgrades),
             exchange,
@@ -1552,8 +1573,8 @@ struct ServeConnMeta<'a> {
 }
 
 /// One connection's bytes: its session begins, then every read is ingested and every request it frames answered.
-async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
-    mut tcp: S,
+async fn serve_conn<E: Exchange>(
+    mut tcp: ConnStream,
     meta_in: ServeConnMeta<'_>,
     (transport, upgrades): (Arc<Transport>, Upgrades),
     exchange: Arc<E>,
@@ -1850,8 +1871,8 @@ impl Respond for H2Answer {
 
 /// Concurrent HTTP/2 connection driver on the worker's `LocalSet`: each completed stream runs in its own
 /// local task while the driver continuously ingests peer frames and flushes outbound bytes without head-of-line stalls.
-async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
-    tcp: S,
+async fn serve_conn_h2<E: Exchange>(
+    tcp: ConnStream,
     (session, out, mut inbox, flow, initial): (Session, WipedVec, Inbox, Flow, Option<&[u8]>),
     (is_tls, security, limits, mut head_due): (
         bool,
@@ -2095,8 +2116,8 @@ type Timer = Pin<Box<tokio::time::Sleep>>;
 
 /// After one session call: its bytes are written and the requests it completed answered in order. `None`: the
 /// connection is over (closed here). `Some(wake)`: it waits for its next read or for its WAKE_AT time.
-async fn settle<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
-    (tcp, session, out): (&mut S, &mut Session, &mut Vec<u8>),
+async fn settle<E: Exchange>(
+    (tcp, session, out): (&mut ConnStream, &mut Session, &mut Vec<u8>),
     (inbox, exchange, stopped, sleep): (&mut Inbox, &E, &mut watch::Receiver<bool>, &mut Timer),
     (upgrades, peer, local, alpn, tls, security, due): ConnMeta<'_>,
     flow: Flow,
@@ -2275,7 +2296,7 @@ const CACHE_MAX: usize = 1024;
 const CACHE_EMPTY_MAX: usize = 32;
 const CACHE_SWEEP_INTERVAL: Duration = Duration::from_secs(1);
 const CACHE_SWEEP_BUDGET: usize = 16;
-const CACHE_IDLE_TTL: Duration = Duration::from_secs(30);
+const CACHE_IDLE_TTL: Duration = Duration::from_secs(10);
 const UPSTREAM_READ: usize = 8 * 1024;
 
 type CacheKey = (usize, String, u16, u64, crate::egress::Reach);
@@ -2396,7 +2417,7 @@ impl Upstream {
     impl_one! {
         /// Returns a clean, reusable upstream connection to this worker's keep-alive cache under `reach`.
         pub fn release_judged(mut self, t: &Transport, h: &str, p: u16, tls: Option<&crate::tls::Client>, r: crate::egress::Reach) { if self.reusable() { self.shrink_idle(); UPSTREAM_CACHE.with(|c| c.borrow_mut().put(cache_ref(t, h, p, tls, r), self)); } }
-        fn shrink_idle(&mut self) { return_read_buf(std::mem::take(&mut self.chunk.0), std::mem::take(&mut self.chunk_hwm)); self.session.release_buf(); if self.out.capacity() > 4096 { self.out = WipedVec::default(); }; if self.pending_events.capacity() > 0 { self.pending_events = Vec::new(); } }
+        fn shrink_idle(&mut self) { return_read_buf(std::mem::take(&mut self.chunk.0), std::mem::take(&mut self.chunk_hwm)); self.session.release_buf(); if self.out.capacity() > 1024 { self.out = WipedVec::default(); }; if self.pending_events.capacity() > 0 { self.pending_events = Vec::new(); } }
     }
 
     impl_one! {

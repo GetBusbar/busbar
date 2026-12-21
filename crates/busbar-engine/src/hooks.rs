@@ -691,20 +691,28 @@ impl HookRuntime {
     pub async fn gate_output(
         &self,
         (attached, group): (&[&str], Option<&str>),
-        wire_format: &str,
+        (wire_format, content_type, path): (&str, &str, &str),
         prior_tail: &[u8],
         body: &mut Vec<u8>,
         final_window: bool,
     ) -> Result<(), HookReject> {
+        let mime = if content_type.is_empty() {
+            wire_format
+        } else {
+            content_type
+        };
         for bound in self
             .output_gates
             .iter()
             .filter(|b| in_scope(b, attached, group))
         {
+            let ms = u64::try_from(bound.timeout.as_millis()).unwrap_or(5000);
             let mut sigs = vec![
                 (h::S_STAGE, Vf::U(h::STAGE_OUTPUT)),
                 (h::S_GRANT, Vf::U(grant_u64(bound.grant))),
                 (h::S_WIRE_FORMAT, Vf::Text(wire_format)),
+                (h::S_PATH, Vf::Text(path)),
+                (h::S_DEADLINE_MS, Vf::U(ms)),
                 (
                     h::S_RELEASE_LEN,
                     Vf::U(u64::try_from(body.len()).unwrap_or(0)),
@@ -713,26 +721,19 @@ impl HookRuntime {
             if final_window {
                 sigs.push((h::S_FINAL, Vf::U(1)));
             }
-            Self::run_content_gate(bound, &sigs, wire_format, body, Some(prior_tail), "output")
-                .await?;
+            Self::run_content_gate(bound, &sigs, mime, body, Some(prior_tail), "output").await?;
         }
         if let Some(tx) = &self.tap_tx {
             let mut sigs = vec![
                 (h::S_STAGE, Vf::U(h::STAGE_OUTPUT)),
                 (h::S_GRANT, Vf::U(h::GRANT_RO)),
                 (h::S_WIRE_FORMAT, Vf::Text(wire_format)),
+                (h::S_PATH, Vf::Text(path)),
             ];
             if final_window {
                 sigs.push((h::S_FINAL, Vf::U(1)));
             }
-            emit_taps(
-                tx,
-                &self.output_taps,
-                (attached, group),
-                &sigs,
-                body,
-                wire_format,
-            );
+            emit_taps(tx, &self.output_taps, (attached, group), &sigs, body, mime);
         }
         Ok(())
     }
