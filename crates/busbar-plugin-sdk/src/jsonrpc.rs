@@ -6,7 +6,7 @@
 //! Refuses `"id": null` on requests (JSON-RPC 2.0 section 4 footnote [1] discourages null ids
 //! because section 5 reserves null for unattributable errors) and correlates responses against `sent_id`.
 
-use crate::json::{JsonContainerTrait as _, JsonValueTrait as _, Value};
+use crate::json::{JsonValueTrait as _, Value};
 
 /// JSON-RPC 2.0 parse error code.
 pub const PARSE_ERROR: i64 = -32700;
