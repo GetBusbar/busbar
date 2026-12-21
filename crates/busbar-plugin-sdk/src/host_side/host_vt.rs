@@ -362,8 +362,10 @@ pub mod vt {
         if entry::deny_service() {
             0
         } else {
-            let cached = WORKER_MONO_NS.with(core::cell::Cell::get);
-            if cached != 0 { cached } else { mono_ns() }
+            contain(0, || {
+                let cached = WORKER_MONO_NS.with(core::cell::Cell::get);
+                if cached != 0 { cached } else { mono_ns() }
+            })
         }
     }
 
