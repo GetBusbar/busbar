@@ -1394,7 +1394,7 @@ fn carriers_set_conn_tls_on_serve_upgrade_and_upstream_dial() {
             head_start: Instant::now(),
         };
         rt.block_on(serve_conn(
-            server,
+            ConnStream::Duplex(server),
             meta,
             (Arc::clone(&tr), Arc::from([])),
             Arc::new(NoopExchange),
@@ -1429,7 +1429,8 @@ fn carriers_set_conn_tls_on_serve_upgrade_and_upstream_dial() {
         )
         .expect("initial session");
         let _ = take_seen();
-        let (mut tcp, _client) = tokio::io::duplex(64);
+        let (tcp, _client) = tokio::io::duplex(64);
+        let mut tcp = ConnStream::Duplex(tcp);
         let mut stopped = stop_rx.clone();
         let mut sleep = {
             let _enter = rt.enter();

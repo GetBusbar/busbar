@@ -826,3 +826,57 @@ fn raw_global_alloc_rejects_wrapping_allocators_and_prod_global_alloc_impls() {
         "expected Zeroizing struct finding: {findings:?}"
     );
 }
+
+#[test]
+fn the_real_tree_passes_release_opt_level() {
+    let findings = super::release_opt_level::release_opt_level(&repo_root())
+        .expect("release-opt-level scans real tree");
+    assert!(findings.is_empty(), "{}", findings.join("\n"));
+}
+
+#[test]
+fn release_opt_level_rejects_s_hot_z_unlisted_z_and_missing_comment() {
+    let root = raw_alloc_scratch("opt-level-bad");
+    raw_alloc_put(
+        &root,
+        "Cargo.toml",
+        "[profile.release]\nopt-level = \"s\"\n\n[profile.release.package.busbar-engine]\nopt-level = \"z\" # forbidden\n\n[profile.release.package.serde-saphyr]\nopt-level = \"z\"\n",
+    );
+    raw_alloc_put(
+        &root,
+        "dist/default/Cargo.toml",
+        "[profile.release]\nopt-level = 3\n\n[profile.release.package.busbar-plane-tools]\nopt-level = \"s\"\n\n[profile.release.package.unreviewed-crate]\nopt-level = \"z\" # unlisted\n",
+    );
+    let findings =
+        super::release_opt_level::release_opt_level(&root).expect("scan bad opt-level tree");
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.starts_with("Cargo.toml:") && f.contains("opt-level = 3")),
+        "expected base opt-level = 3 finding: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("busbar-engine") && f.contains("runtime/hot-path")),
+        "expected hot-path deny finding: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("serde-saphyr") && f.contains("comment")),
+        "expected missing reason comment finding: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("busbar-plane-tools") && f.contains("disallowed opt-level")),
+        "expected banned opt-level = s finding: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("unreviewed-crate") && f.contains("COLD_Z_ALLOWLIST")),
+        "expected allowlist finding: {findings:?}"
+    );
+}
