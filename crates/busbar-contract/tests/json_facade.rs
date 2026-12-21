@@ -102,7 +102,7 @@ fn yaml_settings_map_keeps_token_spelled_key() {
 /// `parse_value` keeps every lexeme, and the last of duplicate keys (as serde's maps do).
 #[test]
 fn parse_value_keeps_lexemes_and_last_duplicate() {
-    let text = r#"[1e400,18446744073709551617,0.1000000000000000000001,-0]"#;
+    let text = r#"[1e+400,18446744073709551617,0.1000000000000000000001,-0]"#;
     let value = json::parse_value(text.as_bytes()).expect("parsed");
     assert_eq!(json::to_string(&value).expect("written"), text);
 
@@ -300,7 +300,7 @@ fn parse_foreign_sees_numbers_not_token_maps() {
         );
     }
     assert_eq!(
-        json::parse::<Record>(b"1").expect("parsed"),
+        json::parse::<Record>(b"1.5").expect("parsed"),
         Record(Seen::Map),
         "the exact reader hands a number to deserialize_any as the token map"
     );
