@@ -22,6 +22,7 @@ use busbar_host::Image;
 use busbar_plugin_sdk::codec::hex_lower;
 use busbar_plugin_sdk::ffi::KindCode;
 use busbar_plugin_sdk::records::{tag as g, Records};
+use busbar_plugin_sdk::secure::SecureVec;
 use busbar_plugin_sdk::types::{Bytes, Pair, Str};
 
 /// rc1's one answer to a caller that is not verified (admission row 2), on every route and on none.
@@ -356,7 +357,7 @@ impl Chain {
                         Ok(secret) => secret,
                         Err(()) => {
                             resync_failed.set(true);
-                            Vec::new()
+                            SecureVec::new()
                         }
                     };
                     let mut verdict = auth.verify(&asked, &lookup);
@@ -1132,7 +1133,7 @@ impl Keys {
         /// The secret of the live credential of `kind` with public id `id` (rc1's ISSUED_WANTED lookup): empty when no
         /// standing key owns one, through the same path.
         #[cfg(test)]
-        pub fn issued_secret(&self, kind: &str, id: &str) -> Vec<u8> { self.try_issued_secret(kind, id).unwrap_or_default() }
+        pub fn issued_secret(&self, kind: &str, id: &str) -> Vec<u8> { self.try_issued_secret(kind, id).map(|s| s.as_slice().to_vec()).unwrap_or_default() }
         /// Flushes in-memory key table snapshot, resyncing from Store when attached (preserves replay protection).
         pub fn flush_caches(&self) { if locked(&self.store).is_some() { self.mark_dirty(); let _ = self.resync_if_dirty(); } }
         /// The key `id`.
@@ -1723,7 +1724,7 @@ impl Keys {
         /// Mints a key (with optional core-issued credential `issue`) and optional atomic admin audit row.
         pub fn mint_audited(&self, mint: Mint, issue: Option<(&str, &busbar_plugin_sdk::host_side::codec::auth::IssuedShape)>, audit: Option<KeyAudit<'_>>) -> Result<MintOutcome, String> { self.mint_audited_guarded(mint, issue, audit, None, None) }
         /// [`Self::mint_audited`] with an additional read-only Store precondition and optional provisioned config generation (M11).
-        pub fn mint_audited_guarded(&self, mint: Mint, issue: Option<(&str, &busbar_plugin_sdk::host_side::codec::auth::IssuedShape)>, audit: Option<KeyAudit<'_>>, guard: Option<st::HostCasGuard<'_>>, config_generation: Option<u64>) -> Result<MintOutcome, String> { let drawn = match issue { Some((kind, shape)) => { let mut public_id = shape.id_prefix.to_string(); public_id.push_str(&draw(&shape.id_alphabet, shape.id_len.saturating_sub(public_id.len()))?); Some((kind, public_id, draw(&shape.secret_alphabet, shape.secret_len)?)) } None => None }; let (key, token) = self.build_key(mint)?; let cred = drawn.as_ref().map(|(kind, public_id, secret)| Issued { key: key.id.clone(), kind: (*kind).to_owned(), public_id: public_id.clone(), secret: SecureVec(secret.clone().into_bytes()) }); let res = format!("key:{}", key.id); self.mutate_guarded(audit.map(|(l, a)| (l, "key.create", res.as_str(), a, config_generation)), guard, |rows, _, issued| { rows.push(key.clone()); if let Some(c) = &cred { issued.push(c.clone()); } Ok(((), true)) })?; Ok((key, token, drawn.map(|(_, id, sec)| (id, sec)))) }
+        pub fn mint_audited_guarded(&self, mint: Mint, issue: Option<(&str, &busbar_plugin_sdk::host_side::codec::auth::IssuedShape)>, audit: Option<KeyAudit<'_>>, guard: Option<st::HostCasGuard<'_>>, config_generation: Option<u64>) -> Result<MintOutcome, String> { let drawn = match issue { Some((kind, shape)) => { let mut public_id = shape.id_prefix.to_string(); public_id.push_str(&draw(&shape.id_alphabet, shape.id_len.saturating_sub(public_id.len()))?); Some((kind, public_id, draw(&shape.secret_alphabet, shape.secret_len)?)) } None => None }; let (key, token) = self.build_key(mint)?; let cred = drawn.as_ref().map(|(kind, public_id, secret)| Issued { key: key.id.clone(), kind: (*kind).to_owned(), public_id: public_id.clone(), secret: SecureVec::from(secret.as_bytes()) }); let res = format!("key:{}", key.id); self.mutate_guarded(audit.map(|(l, a)| (l, "key.create", res.as_str(), a, config_generation)), guard, |rows, _, issued| { rows.push(key.clone()); if let Some(c) = &cred { issued.push(c.clone()); } Ok(((), true)) })?; Ok((key, token, drawn.map(|(_, id, sec)| (id, sec)))) }
     }
 
     /// [`Self::verify`], with what the token was verified at.
@@ -2002,7 +2003,7 @@ impl Keys {
 
     /// Returns the secret of the live credential of `kind` with public id `id`, or `Err(())` when
     /// a required store resync failed (callers must fail closed rather than verifying against empty bytes).
-    pub(crate) fn try_issued_secret(&self, kind: &str, id: &str) -> Result<Vec<u8>, ()> {
+    pub(crate) fn try_issued_secret(&self, kind: &str, id: &str) -> Result<SecureVec, ()> {
         if self.resync_if_dirty().is_err() {
             return Err(());
         }
@@ -2011,7 +2012,7 @@ impl Keys {
             .get(id)
             .and_then(|list| list.iter().find(|i| i.kind == kind))
         else {
-            return Ok(Vec::new());
+            return Ok(SecureVec::new());
         };
         if self
             .index
@@ -2019,9 +2020,9 @@ impl Keys {
             .get(&found.key)
             .is_some_and(|e| e.key.stands(now_s()))
         {
-            Ok(found.secret.0.clone())
+            Ok(found.secret.clone())
         } else {
-            Ok(Vec::new())
+            Ok(SecureVec::new())
         }
     }
 
@@ -2318,14 +2319,6 @@ const SELF_OTHER_PROVIDER: &str = "BUSBAR-4043: your self-serve key is on hold: 
      sign-in provider; sign in with that provider, or ask your Busbar administrator to delete it. See \
      https://getbusbar.com/docs/1.6/errors/BUSBAR-4043";
 
-/// Wiped-on-drop byte buffer for issued credential secrets.
-#[derive(Clone)]
-struct SecureVec(Vec<u8>);
-
-impl Drop for SecureVec {
-    impl_one! { fn drop(&mut self) { self.0.fill(0); } }
-}
-
 /// One credential core issued for a key. Its secret is never printed.
 #[derive(Clone)]
 struct Issued {
@@ -2408,7 +2401,7 @@ fn encode_state(
         let sealer = sealer.ok_or_else(|| {
             "issued credential cannot be persisted without auth.signing_key".to_owned()
         })?;
-        let env = sealer.seal_credential([&c.key, "", &c.kind, &c.public_id], &c.secret.0)?;
+        let env = sealer.seal_credential([&c.key, "", &c.kind, &c.public_id], &c.secret)?;
         iss.push(json::json!([c.key, c.kind, c.public_id, env]));
     }
     json::to_vec(&json::json!({"keys": keys, "revoked": rev, "issued": iss}))
@@ -2556,24 +2549,20 @@ fn decode_state(
             let raw_secret = req_str(Some(sec), "issued secret")?;
             let secret = if raw_secret.starts_with(crate::atrest::AEAD) {
                 let meta = [key.as_str(), "", kind.as_str(), public_id.as_str()];
-                let opened = sealers
+                sealers
                     .iter()
                     .find_map(|s| s.open_credential(meta, &raw_secret))
                     .ok_or_else(|| {
                         "issued credential cannot be opened under configured auth.signing_key"
                             .to_owned()
-                    })?;
-                SecureVec(opened.as_slice().to_vec())
+                    })?
             } else if fenced {
                 return Err(
                     "plaintext issued credential refused after at-rest sealing fence".to_owned(),
                 );
             } else {
-                let bytes = busbar_plugin_sdk::codec::hex_decode(raw_secret.as_bytes())
+                busbar_plugin_sdk::codec::hex_decode(raw_secret.as_bytes())
                     .ok_or_else(|| "corrupt issued hex".to_owned())?
-                    .as_slice()
-                    .to_vec();
-                SecureVec(bytes)
             };
             Ok(Issued {
                 key,
@@ -3056,7 +3045,7 @@ mod replay_and_adoption_tests {
         assert_eq!(dec_rev, revoked);
         assert_eq!(dec_iss.len(), 1);
         assert_eq!(dec_iss[0].public_id, pub_id);
-        assert_eq!(dec_iss[0].secret.0, sec.as_bytes());
+        assert_eq!(dec_iss[0].secret.as_slice(), sec.as_bytes());
         assert!(decode_state(b"{not-json", &[], false).is_err());
         assert!(
             decode_state(

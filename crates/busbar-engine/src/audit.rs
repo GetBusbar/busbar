@@ -247,7 +247,7 @@ type StreamRows = Vec<(u64, String, String)>;
 type UsagePrices<'a> = (
     &'a prices::Book,
     Option<&'a prices::Book>,
-    &'a [prices::Entry],
+    &'a [Arc<prices::Entry>],
     &'a [(String, RateCard)],
     &'a [Attribute],
 );
@@ -379,7 +379,7 @@ struct Tree {
 }
 
 impl_one! {
-    type ExpectedRow = (String, String, u64); type ExpectedHistory = Vec<(u64, Vec<ExpectedRow>)>; type HoldPinned = (Arc<PricingSnapshot>, Option<prices::Entry>); type HoldMeta<'a> = (u64, Option<&'a HoldPinned>, Option<&'a [String]>); type HoldVecs<'a> = (&'a mut Vec<String>, &'a mut Vec<(String, u64, u128)>, &'a mut Vec<u64>, &'a mut Vec<(String, u64)>); type RepriceTarget<'a> = (&'a mut Vec<(String, u64, u128)>, &'a mut Vec<u64>, HoldMeta<'a>);
+    type ExpectedRow = (String, String, u64); type ExpectedHistory = Vec<(u64, Vec<ExpectedRow>)>; type HoldPinned = (Arc<PricingSnapshot>, Option<Arc<prices::Entry>>); type HoldMeta<'a> = (u64, Option<&'a HoldPinned>, Option<&'a [String]>); type HoldVecs<'a> = (&'a mut Vec<String>, &'a mut Vec<(String, u64, u128)>, &'a mut Vec<u64>, &'a mut Vec<(String, u64)>); type RepriceTarget<'a> = (&'a mut Vec<(String, u64, u128)>, &'a mut Vec<u64>, HoldMeta<'a>);
     /// Atomic pricing generation published together so concurrent admissions never see torn rates/estimates/candidates (M3).
     #[derive(Clone, Debug, Default)]
     struct PricingSnapshot { cards: Vec<(String, RateCard)>, sums: Vec<UnitSum>, attributes: Vec<Attribute>, things: Vec<(String, String)>, expected: Vec<ExpectedRow>, expected_history: ExpectedHistory, set_members: Vec<(String, String, Vec<String>)> }
@@ -457,7 +457,7 @@ pub struct Ledger {
     rated: Mutex<Option<(Vec<u8>, String)>>,
     /// The entries this node resolved and has not activated yet, oldest first (rc1's own pending entries): units sealed
     /// from a swap on carry the newest one's era.
-    staged: Mutex<Vec<prices::Entry>>,
+    staged: Mutex<Vec<Arc<prices::Entry>>>,
     /// Highest arrival timestamp (`ms`) observed by a monetary admission so same-millisecond reloads never retroactively reprice it.
     last_admit_ms: AtomicU64,
     /// Optional non-blocking `STREAM_AUDIT` sink (`ExportHub`), lock-free on hot path.
@@ -475,7 +475,7 @@ pub struct Ledger {
 impl_one! {
     /// A unit's place under its groups' `concurrent` limits, given back when dropped.
     #[derive(Debug)]
-    pub struct Hold<'l> { ledger: &'l Ledger, held: Vec<String>, reserved: Vec<(String, u64, u128)>, pinned: Vec<u64>, admit_sec: u64, floor: u128, attached: bool, pricing: Option<(Arc<PricingSnapshot>, Option<prices::Entry>)>, charges: Option<Vec<String>>, admitted: Vec<(String, u64)>, plane_reserved: usize }
+    pub struct Hold<'l> { ledger: &'l Ledger, held: Vec<String>, reserved: Vec<(String, u64, u128)>, pinned: Vec<u64>, admit_sec: u64, floor: u128, attached: bool, pricing: Option<(Arc<PricingSnapshot>, Option<Arc<prices::Entry>>)>, charges: Option<Vec<String>>, admitted: Vec<(String, u64)>, plane_reserved: usize }
 }
 
 impl Hold<'_> {
@@ -506,7 +506,7 @@ impl Hold<'_> {
 impl_one! {
     /// Owned form of [`Hold`] for detached/media sessions that outlive their HTTP request.
     #[derive(Debug)]
-    pub struct OwnedHold { ledger: Arc<Ledger>, held: Vec<String>, reserved: Vec<(String, u64, u128)>, pinned: Vec<u64>, #[cfg(feature = "dtls")] admit_sec: u64, #[cfg(feature = "dtls")] floor: u128, #[cfg(feature = "dtls")] pricing: Option<(Arc<PricingSnapshot>, Option<prices::Entry>)>, #[cfg(feature = "dtls")] charges: Option<Vec<String>>, #[cfg(feature = "dtls")] admitted: Vec<(String, u64)>, plane_reserved: usize, extra_plane_slots: usize }
+    pub struct OwnedHold { ledger: Arc<Ledger>, held: Vec<String>, reserved: Vec<(String, u64, u128)>, pinned: Vec<u64>, #[cfg(feature = "dtls")] admit_sec: u64, #[cfg(feature = "dtls")] floor: u128, #[cfg(feature = "dtls")] pricing: Option<(Arc<PricingSnapshot>, Option<Arc<prices::Entry>>)>, #[cfg(feature = "dtls")] charges: Option<Vec<String>>, #[cfg(feature = "dtls")] admitted: Vec<(String, u64)>, plane_reserved: usize, extra_plane_slots: usize }
 }
 
 impl OwnedHold {
@@ -865,7 +865,7 @@ impl Ledger {
                         }
                     } else if refreshed {
                         if let Some(first) = staged.first_mut() {
-                            prices::rebase(first, &book);
+                            prices::rebase(Arc::make_mut(first), &book);
                         }
                         self.rates_dirty.store(true, Ordering::Release);
                         return Err("rate card history moved; rebased for retry".to_owned());
@@ -886,7 +886,7 @@ impl Ledger {
     impl_one! {
         /// Stages the entry rate sheet `sheet` (resolved by `actor`) adds after the newest staged one, or after the history: its era is the one units sealed from now carry (rc1's activation barrier).
         fn stage(&self, book: &prices::Book, sheet: Vec<u8>, actor: &str) { self.stage_locked(&mut lock(&self.staged), book, sheet, actor, now_ms()); }
-        fn stage_locked(&self, staged: &mut Vec<prices::Entry>, book: &prices::Book, sheet: Vec<u8>, actor: &str, at_ms: u64) { let key = self.entry_key(book); let after = staged.last().map(|last| { let mut b = prices::Book::default(); b.entries.push(last.clone()); b.generation = book.generation; b }); if let Some(entry) = prices::change(after.as_ref().unwrap_or(book), &sheet, key, self.node, actor, at_ms) { staged.push(entry); self.rates_dirty.store(true, Ordering::Release); } }
+        fn stage_locked(&self, staged: &mut Vec<Arc<prices::Entry>>, book: &prices::Book, sheet: Vec<u8>, actor: &str, at_ms: u64) { let key = self.entry_key(book); let after = staged.last().map(|last| { let mut b = prices::Book::default(); b.entries.push(Arc::clone(last)); b.generation = book.generation; b }); if let Some(entry) = prices::change(after.as_ref().unwrap_or(book), &sheet, key, self.node, actor, at_ms) { staged.push(Arc::new(entry)); self.rates_dirty.store(true, Ordering::Release); } }
     }
 
     impl_one! {
@@ -1133,15 +1133,15 @@ impl Ledger {
     }
 
     fn entry_at<'a>(
-        staged: &'a [prices::Entry],
+        staged: &'a [Arc<prices::Entry>],
         book: &'a prices::Book,
         at_ms: u64,
-    ) -> Option<&'a prices::Entry> {
+    ) -> Option<&'a Arc<prices::Entry>> {
         staged
             .iter()
             .rev()
             .find(|e| !e.voided && e.from <= at_ms && e.until.is_none_or(|u| at_ms < u))
-            .or_else(|| book.at(at_ms))
+            .or_else(|| book.at_arc(at_ms))
     }
 
     impl_one! {
@@ -1187,7 +1187,8 @@ impl Ledger {
             // a selected historical entry explicitly lacks a sheet for this plane, and lock sealed request fees.
             let arrival_entry = Self::entry_at(&staged, &prices_book, price_ms);
             let era = arrival_entry.map(|e| (e.from, e.key));
-            let (fee_count, costs) = seal_arrival_price(&mut unit, arrival_entry, cards);
+            let (fee_count, costs) =
+                seal_arrival_price(&mut unit, arrival_entry.map(Arc::as_ref), cards);
             let buckets = if unit.key.is_some() || unit.group.is_some() {
                 budget_buckets(
                     &tree.groups,
@@ -1647,7 +1648,7 @@ impl Ledger {
     }
 
     impl_one! {
-        fn record(&self, out: &mut String, sealed: &Sealed, book: &prices::Book, staged: &[prices::Entry]) { let unit = &sealed.unit; let era_key = unit.money.then_some(sealed.era_key).flatten(); let sealed_rate_ver = era_key.as_ref().map(|k| body::hex(k)); let fallback = || (sealed.fee_count, sealed.costs.as_ref().map(|(_, t)| *t), sealed_rate_ver.as_ref().filter(|_| sealed.costs.is_some()).cloned(), sealed.costs.is_some()); let (fee_count, spend_total, priced_by, is_priced) = if let Some(key) = era_key { let ver = format!("{}{}", prices::VERSION_PREFIX, prices::id(&key)); match lookup_sheet(book, staged, &ver, sealed.era_wall, &unit.instance) { SheetLookup::Sheet(sheet, key) => { let (_, costs) = price_with_sheet(Some(sheet), unit); (sealed.fee_count, costs.as_ref().map(|(_, t)| *t), costs.as_ref().map(|_| body::hex(&key)), costs.is_some()) } SheetLookup::UnpricedPlane(_) => (sealed.fee_count, None, None, false), SheetLookup::NoHistory => fallback() } } else { fallback() }; let body = self.record_body(sealed, sealed.chain_seq, fee_count, spend_total, sealed_rate_ver.as_deref(), priced_by.as_deref(), is_priced); let _ = write!(out, r#"{body},"hash":"{}"}}"#, body::hex(&sealed.chain_hash)); }
+        fn record(&self, out: &mut String, sealed: &Sealed, book: &prices::Book, staged: &[Arc<prices::Entry>]) { let unit = &sealed.unit; let era_key = unit.money.then_some(sealed.era_key).flatten(); let sealed_rate_ver = era_key.as_ref().map(|k| body::hex(k)); let fallback = || (sealed.fee_count, sealed.costs.as_ref().map(|(_, t)| *t), sealed_rate_ver.as_ref().filter(|_| sealed.costs.is_some()).cloned(), sealed.costs.is_some()); let (fee_count, spend_total, priced_by, is_priced) = if let Some(key) = era_key { let ver = format!("{}{}", prices::VERSION_PREFIX, prices::id(&key)); match lookup_sheet(book, staged, &ver, sealed.era_wall, &unit.instance) { SheetLookup::Sheet(sheet, key) => { let (_, costs) = price_with_sheet(Some(sheet), unit); (sealed.fee_count, costs.as_ref().map(|(_, t)| *t), costs.as_ref().map(|_| body::hex(&key)), costs.is_some()) } SheetLookup::UnpricedPlane(_) => (sealed.fee_count, None, None, false), SheetLookup::NoHistory => fallback() } } else { fallback() }; let body = self.record_body(sealed, sealed.chain_seq, fee_count, spend_total, sealed_rate_ver.as_deref(), priced_by.as_deref(), is_priced); let _ = write!(out, r#"{body},"hash":"{}"}}"#, body::hex(&sealed.chain_hash)); }
     }
 
     impl_one! {
@@ -1964,7 +1965,7 @@ enum SheetLookup<'a> {
 
 fn lookup_sheet<'a>(
     book: &'a prices::Book,
-    staged: &'a [prices::Entry],
+    staged: &'a [Arc<prices::Entry>],
     version: &str,
     wall: u64,
     instance: &str,
@@ -1988,7 +1989,7 @@ fn lookup_sheet<'a>(
 
 impl_one! {
     fn seal_arrival_price(unit: &mut Unit, arrival_entry: Option<&prices::Entry>, cards: &[(String, RateCard)]) -> (u32, Option<(Vec<u128>, u128)>) { if !unit.money { return (0, Some((vec![0; unit.classes.len()], 0))); } else if let Some(entry) = arrival_entry { return match entry.rate_sheet(&unit.instance) { Some(sheet) => { let (req_fee, fc, cs) = price_with_req_sheet(Some(sheet), unit); unit.request_fees = Some(req_fee); (fc, cs) } None => { let req_fee = unit.request_fees.unwrap_or(0); unit.request_fees = Some(req_fee); (req_fee.saturating_add(unit.session_fees), None) } }; } let (req_fee, fc, cs) = price_with_req(cards, unit); unit.request_fees = Some(req_fee); (fc, cs) }
-    fn price_usage_cell(book: &prices::Book, full_book: Option<&prices::Book>, staged: &[prices::Entry], cards: &[(String, RateCard)], cell: &money::Cell, wall: u64, n: u128, max_key: &mut Option<[u8; 20]>) -> Result<(u128, u128), (&'static str, String)> { let (instance, member, _) = cell.member(); check_memberless(instance, member, &cell.counter, n)?; let bounded = full_book.is_some(); let mut bump = |k: [u8; 20]| *max_key = Some(max_key.map_or(k, |p| p.max(k))); let unpriced = |msg: String| if n > 0 && !matches!(cell.counter, money::Counter::Requests) { Err(("unpriced_class", msg)) } else { Ok((0, 0)) }; let known_beyond = full_book.is_some_and(|fb| fb.has_version(&cell.version) || cell.version.strip_prefix(prices::VERSION_PREFIX).is_some_and(|w| staged.iter().any(|e| e.id == w))); match lookup_sheet(book, if bounded { &[] } else { staged }, &cell.version, wall, instance) { SheetLookup::Sheet(sheet, k) => { bump(k); try_price_scaled(sheet, instance, member, &cell.counter, n, false) } SheetLookup::UnpricedPlane(k) => { bump(k); if bounded { unpriced(format!("historical rate card at as_of has no sheet for `{instance}`")) } else { Ok((0, 0)) } } SheetLookup::NoHistory if cell.version.starts_with(prices::VERSION_PREFIX) && !known_beyond => Err(("price_history_corrupt", format!("missing historical rate card `{}`", cell.version))), SheetLookup::NoHistory if bounded => match book.resolve_at_ref(wall, instance) { Some((Some(sheet), k)) => { bump(k); try_price_scaled(sheet, instance, member, &cell.counter, n, false) } Some((None, k)) => { bump(k); unpriced(format!("historical rate card at as_of has no sheet for `{instance}`")) } None => unpriced(format!("historical rate card at as_of has no entry for `{instance}`")) }, SheetLookup::NoHistory => try_price_cards_scaled(cards, instance, member, &cell.counter, n) } }
+    fn price_usage_cell(book: &prices::Book, full_book: Option<&prices::Book>, staged: &[Arc<prices::Entry>], cards: &[(String, RateCard)], cell: &money::Cell, wall: u64, n: u128, max_key: &mut Option<[u8; 20]>) -> Result<(u128, u128), (&'static str, String)> { let (instance, member, _) = cell.member(); check_memberless(instance, member, &cell.counter, n)?; let bounded = full_book.is_some(); let mut bump = |k: [u8; 20]| *max_key = Some(max_key.map_or(k, |p| p.max(k))); let unpriced = |msg: String| if n > 0 && !matches!(cell.counter, money::Counter::Requests) { Err(("unpriced_class", msg)) } else { Ok((0, 0)) }; let known_beyond = full_book.is_some_and(|fb| fb.has_version(&cell.version) || cell.version.strip_prefix(prices::VERSION_PREFIX).is_some_and(|w| staged.iter().any(|e| e.id == w))); match lookup_sheet(book, if bounded { &[] } else { staged }, &cell.version, wall, instance) { SheetLookup::Sheet(sheet, k) => { bump(k); try_price_scaled(sheet, instance, member, &cell.counter, n, false) } SheetLookup::UnpricedPlane(k) => { bump(k); if bounded { unpriced(format!("historical rate card at as_of has no sheet for `{instance}`")) } else { Ok((0, 0)) } } SheetLookup::NoHistory if cell.version.starts_with(prices::VERSION_PREFIX) && !known_beyond => Err(("price_history_corrupt", format!("missing historical rate card `{}`", cell.version))), SheetLookup::NoHistory if bounded => match book.resolve_at_ref(wall, instance) { Some((Some(sheet), k)) => { bump(k); try_price_scaled(sheet, instance, member, &cell.counter, n, false) } Some((None, k)) => { bump(k); unpriced(format!("historical rate card at as_of has no sheet for `{instance}`")) } None => unpriced(format!("historical rate card at as_of has no entry for `{instance}`")) }, SheetLookup::NoHistory => try_price_cards_scaled(cards, instance, member, &cell.counter, n) } }
     fn price_with_req_sheet(sheet: Option<&RateCard>, unit: &Unit) -> (u32, u32, Option<(Vec<u128>, u128)>) { if !unit.money { return (0, 0, Some((vec![0; unit.classes.len()], 0))); } let req_fee = unit.request_fees.unwrap_or_else(|| u32::from((matches!(unit.end, End::Completed | End::CallerGone) || (matches!(unit.end, End::Refused(_)) && unit.attempts > 0)) && unit.status < 400 && sheet.is_some_and(|s| s.fee_minor > 0))); let sess_fee = unit.session_fees; let fee_count = req_fee.saturating_add(sess_fee); let fee = |n: u32, m: u128| u128::from(n).saturating_mul(m).saturating_mul(NANOS_PER_MINOR); let fee_total = sheet.map_or(0, |c| fee(req_fee, c.fee_minor).saturating_add(fee(sess_fee, c.session_fee_minor))); let Some(s) = sheet else { return (req_fee, fee_count, None); }; if s.invalid_fees { return (req_fee, fee_count, None); } let has_nonzero = unit.classes.iter().any(|(_, m)| *m > 0); let Some(lane) = unit.member.as_deref().and_then(|m| s.lane(m)) else { return (req_fee, fee_count, (!has_nonzero).then(|| (vec![0; unit.classes.len()], fee_total))); }; let (mut costs, mut total, mut rem) = (Vec::with_capacity(unit.classes.len()), fee_total, 0u128); for (c, m) in &unit.classes { if *m == 0 { costs.push(0); continue; } let Some(&(_, rate)) = lane.iter().find(|(k, _)| k.as_str() == c.as_ref()) else { return (req_fee, fee_count, None); }; let n = u128::from(*m); let (q, rp) = ((n / MICROS).saturating_mul(rate), (n % MICROS).saturating_mul(rate)); let sc = (q.saturating_add(rp / MICROS), rp % MICROS); costs.push(sc.0); add_scaled(&mut total, &mut rem, sc); } (req_fee, fee_count, Some((costs, total))) }
     fn price_with_req(cards: &[(String, RateCard)], unit: &Unit) -> (u32, u32, Option<(Vec<u128>, u128)>) { let sheet = cards.iter().find(|(i, _)| i.as_str() == unit.instance.as_ref()).map(|(_, s)| s); price_with_req_sheet(sheet, unit) }
     fn price_with_sheet(sheet: Option<&RateCard>, unit: &Unit) -> (u32, Option<(Vec<u128>, u128)>) { let (_, fc, costs) = price_with_req_sheet(sheet, unit); (fc, costs) }
@@ -2105,7 +2106,7 @@ impl_one! {
 
 fn use_sheet<'a>(
     book: &'a prices::Book,
-    staged: &'a [prices::Entry],
+    staged: &'a [Arc<prices::Entry>],
     cards: &'a [(String, RateCard)],
     cell: &money::Use,
     instance: &str,
@@ -2140,8 +2141,9 @@ impl_one! {
 impl_one! {
     fn check_memberless(instance: &str, member: &str, counter: &money::Counter, n: u128) -> Result<(), (&'static str, String)> { if n > 0 && member.is_empty() { if let money::Counter::Unit(class) = counter { if !matches!(class.as_str(), "per_request" | "per_session") { return Err(("unpriced_class", format!("memberless class `{class}` on `{instance}` cannot be priced"))); } } } Ok(()) }
     fn add_scaled(whole: &mut u128, rem: &mut u128, (q, r): (u128, u128)) { let s = *rem + r; *whole = whole.saturating_add(q).saturating_add(s / MICROS); *rem = s % MICROS; }
-    fn billable_fee(book: &prices::Book, staged: &[prices::Entry], cards: &[(String, RateCard)], cell: &money::Use, require_sheet: bool) -> Result<u128, (&'static str, String)> { let (wall, ver) = match cell.era.split_once('@') { Some((day, v)) => (day.parse::<u64>().unwrap_or(0).saturating_mul(1000), v), None => (cell.window.saturating_mul(1000), cell.era.as_str()) }; if let Some(id) = ver.strip_prefix(prices::VERSION_PREFIX) { let Some(e) = book.resolve_entry(ver, wall).or_else(|| staged.iter().find(|e| e.id == id)) else { return Err(("price_history_corrupt", format!("missing historical rate card `{ver}`"))); }; return e.flat_fee().ok_or(("price_history_corrupt", format!("corrupt flat fee in rate card `{ver}`"))); }; if let Some(e) = book.at(wall) { return e.flat_fee().ok_or(("price_history_corrupt", "corrupt flat fee in historical rate card".into())); }; if cards.is_empty() { return if require_sheet { Err(("unpriced_class", "no rate card to price legacy billable usage".into())) } else { Ok(0) }; }; if cards.iter().any(|(_, s)| s.invalid_fees) { return Err(("unpriced_class", "rate card has invalid authored fees".into())); }; let first = cards[0].1.fee_minor; if cards.iter().all(|(_, s)| s.fee_minor == first) { Ok(first) } else { Err(("unpriced_class", "ambiguous rate card fee for legacy billable usage".into())) } }
-    fn try_use_sum_priced(state: &State, bucket: &str, window: u64, with_live: bool, book: &prices::Book, staged: &[prices::Entry], cards: &[(String, RateCard)], require_sheet: bool) -> Result<u128, (&'static str, String)> { let (mut sum, mut rem) = (0u128, 0u128); let mut cache: std::collections::HashMap<(&str, &str), Option<&RateCard>> = std::collections::HashMap::new(); for map in [Some(&state.budgets), with_live.then_some(&state.live_use)].into_iter().flatten() { if let Some(cells) = map.get(bucket).and_then(|w| w.get(&window)) { for (cell, &n) in cells { let (i, m) = cell.member(); check_memberless(i, m, &cell.counter, n)?; let sheet = if let Some(&cached) = cache.get(&(cell.era.as_str(), i)) { cached } else { let resolved = use_sheet(book, staged, cards, cell, i)?; cache.insert((cell.era.as_str(), i), resolved); resolved }; if let Some(s) = sheet { add_scaled(&mut sum, &mut rem, try_price_scaled(s, i, m, &cell.counter, n, require_sheet)?); } else if n > 0 && cell.counter == money::Counter::Billable && i.is_empty() { let fee = billable_fee(book, staged, cards, cell, require_sheet)?; add_scaled(&mut sum, &mut rem, (n.saturating_mul(fee).saturating_mul(NANOS_PER_MINOR), 0)); } else if require_sheet && n > 0 && !matches!(cell.counter, money::Counter::Requests) { return Err(("unpriced_class", format!("no rate card for `{i}` to price usage"))); } } } } Ok(sum) }
+    fn billable_fee(book: &prices::Book, staged: &[Arc<prices::Entry>], cards: &[(String, RateCard)], cell: &money::Use, require_sheet: bool) -> Result<u128, (&'static str, String)> { let (wall, ver) = match cell.era.split_once('@') { Some((day, v)) => (day.parse::<u64>().unwrap_or(0).saturating_mul(1000), v), None => (cell.window.saturating_mul(1000), cell.era.as_str()) }; if let Some(id) = ver.strip_prefix(prices::VERSION_PREFIX) { let Some(e) = book.resolve_entry(ver, wall).or_else(|| staged.iter().find(|e| e.id == id).map(Arc::as_ref)) else { return Err(("price_history_corrupt", format!("missing historical rate card `{ver}`"))); }; return e.flat_fee().ok_or(("price_history_corrupt", format!("corrupt flat fee in rate card `{ver}`"))); }; if let Some(e) = book.at(wall) { return e.flat_fee().ok_or(("price_history_corrupt", "corrupt flat fee in historical rate card".into())); }; if cards.is_empty() { return if require_sheet { Err(("unpriced_class", "no rate card to price legacy billable usage".into())) } else { Ok(0) }; }; if cards.iter().any(|(_, s)| s.invalid_fees) { return Err(("unpriced_class", "rate card has invalid authored fees".into())); }; let first = cards[0].1.fee_minor; if cards.iter().all(|(_, s)| s.fee_minor == first) { Ok(first) } else { Err(("unpriced_class", "ambiguous rate card fee for legacy billable usage".into())) } }
+    type EraCard<'a> = (&'a str, &'a str, Option<&'a RateCard>);
+    fn try_use_sum_priced(state: &State, bucket: &str, window: u64, with_live: bool, book: &prices::Book, staged: &[Arc<prices::Entry>], cards: &[(String, RateCard)], require_sheet: bool) -> Result<u128, (&'static str, String)> { let (mut sum, mut rem) = (0u128, 0u128); let (mut last, mut extra): (Option<EraCard<'_>>, Vec<EraCard<'_>>) = (None, Vec::new()); for map in [Some(&state.budgets), with_live.then_some(&state.live_use)].into_iter().flatten() { if let Some(cells) = map.get(bucket).and_then(|w| w.get(&window)) { for (cell, &n) in cells { let (i, m) = cell.member(); check_memberless(i, m, &cell.counter, n)?; let era = cell.era.as_str(); let sheet = if let Some((_, _, ls)) = last.filter(|&(le, li, _)| le == era && li == i) { ls } else if let Some(&(_, _, ls)) = extra.iter().find(|&&(le, li, _)| le == era && li == i) { last = Some((era, i, ls)); ls } else { let resolved = use_sheet(book, staged, cards, cell, i)?; if let Some(prev) = last.replace((era, i, resolved)) { if extra.is_empty() { extra.push(prev); } extra.push((era, i, resolved)); } resolved }; if let Some(s) = sheet { add_scaled(&mut sum, &mut rem, try_price_scaled(s, i, m, &cell.counter, n, require_sheet)?); } else if n > 0 && cell.counter == money::Counter::Billable && i.is_empty() { let fee = billable_fee(book, staged, cards, cell, require_sheet)?; add_scaled(&mut sum, &mut rem, (n.saturating_mul(fee).saturating_mul(NANOS_PER_MINOR), 0)); } else if require_sheet && n > 0 && !matches!(cell.counter, money::Counter::Requests) { return Err(("unpriced_class", format!("no rate card for `{i}` to price usage"))); } } } } Ok(sum) }
     fn try_price_cards_scaled(cards: &[(String, RateCard)], instance: &str, member: &str, counter: &money::Counter, n: u128) -> Result<(u128, u128), (&'static str, String)> { check_memberless(instance, member, counter, n)?; match cards.iter().find(|(at, _)| at == instance) { Some((_, s)) => try_price_scaled(s, instance, member, counter, n, false), None => Ok((0, 0)) } }
     /// Exact fixed-point pricing `(whole_nanos, rem_over_micros)` that rejects both missing lanes and missing reached classes.
     fn try_price_scaled(sheet: &RateCard, instance: &str, member: &str, counter: &money::Counter, n: u128, strict: bool) -> Result<(u128, u128), (&'static str, String)> { check_memberless(instance, member, counter, n)?; if sheet.invalid_fees && n > 0 && !matches!(counter, money::Counter::Requests) { return Err(("unpriced_class", format!("rate card for `{instance}` has invalid authored fees"))); } let base_fee = if sheet.fee_minor > 0 { sheet.fee_minor } else { sheet.session_fee_minor }; match counter { money::Counter::Requests => Ok((0, 0)), money::Counter::Billable => Ok((n.saturating_mul(base_fee).saturating_mul(NANOS_PER_MINOR), 0)), money::Counter::Unit(class) if member.is_empty() && matches!(class.as_str(), "per_request" | "per_session") => { let fee = if class == "per_session" { sheet.session_fee_minor } else { sheet.fee_minor }; let rate = fee.saturating_mul(NANOS_PER_MINOR); let q = (n / MICROS).saturating_mul(rate); let rp = (n % MICROS).saturating_mul(rate); Ok((q.saturating_add(rp / MICROS), rp % MICROS)) } money::Counter::Unit(class) => { if n == 0 || (!strict && sheet.lanes.is_empty() && sheet.fee_minor == 0 && sheet.session_fee_minor == 0) { return Ok((0, 0)); } let Some(lane) = sheet.lane(member) else { return Err(("unpriced_class", format!("rate card for `{instance}` has no lane for `{member}`"))); }; let Some(&(_, rate)) = lane.iter().find(|(c, _)| c == class) else { return Err(("unpriced_class", format!("rate card for `{instance}` lane `{member}` has no price for class `{class}`"))); }; let q = (n / MICROS).saturating_mul(rate); let rp = (n % MICROS).saturating_mul(rate); Ok((q.saturating_add(rp / MICROS), rp % MICROS)) } } }

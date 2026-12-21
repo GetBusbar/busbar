@@ -48,7 +48,8 @@ impl<K: Deref<Target = Keys>> Stand<K> {
     }
 
     /// Resolves, with the reason, once the key no longer stands; pending while it does.
-    pub(crate) async fn lost(&mut self) -> &'static str {
+    pub(crate) async fn lost(&self) -> &'static str {
+        let mut changes = self.changes.clone();
         loop {
             if let Some(why) = self.judged(now_s()) {
                 return why;
@@ -63,7 +64,7 @@ impl<K: Deref<Target = Keys>> Stand<K> {
                 })
             });
             tokio::select! {
-                changed = self.changes.changed() => {
+                changed = changes.changed() => {
                     if changed.is_err() {
                         // The table is gone: only the deadline is left to wait on.
                         until(wait).await;

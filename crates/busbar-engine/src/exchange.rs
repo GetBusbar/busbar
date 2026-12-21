@@ -962,7 +962,7 @@ async fn exchange<'m>(
                 }
                 () = tokio::time::sleep(ttl_rem) => None,
                 () = wait_line_stop(&mut line_stop) => None,
-                _ = wait_lost(&mut standing) => {
+                _ = wait_lost(standing.as_ref()) => {
                     client.out.cut();
                     None
                 }
@@ -2582,7 +2582,7 @@ async fn walk_members(
                 req,
                 req_body,
             };
-            let mut standing = client.standing.take();
+            let standing = client.standing.take();
             let attempt = exchanges(
                 serving,
                 session,
@@ -2590,7 +2590,7 @@ async fn walk_members(
                 meta,
                 buf,
                 client,
-                &mut standing,
+                standing.as_ref(),
             );
             let outcome = match start_walk {
                 Walk::Set(_) if seconds != u64::MAX => {
@@ -2780,7 +2780,7 @@ async fn drain_core_pieces(
     lookups: &mut Vec<(u32, u32, Vec<u8>)>,
     entitles: &mut Vec<(u32, String)>,
 ) -> Result<Vec<(u32, Vec<u8>)>, String> {
-    let caller = client.caller();
+    let caller = (!lookups.is_empty()).then(|| client.caller()).flatten();
     let mut pieces: Vec<(u32, Vec<u8>)> = client
         .failed
         .drain(..)
@@ -2861,7 +2861,7 @@ async fn exchanges(
     meta: AttemptMeta<'_>,
     buf: &mut HostOut,
     client: &mut ToClient<'_>,
-    standing: &mut Option<crate::standing::Standing<'_>>,
+    standing: Option<&crate::standing::Standing<'_>>,
 ) -> Result<Tried, String> {
     let AttemptMeta {
         answered,
@@ -2959,7 +2959,7 @@ async fn exchanges(
                     None
                 }
             };
-            if let (Some(why), Some(st)) = (cut, standing.as_ref()) {
+            if let (Some(why), Some(st)) = (cut, standing) {
                 return Ok(revoked(st, why, client, status));
             }
             let mut relay = Relay::new(att_ex, None, (serving, &member.upstream));
@@ -2988,9 +2988,8 @@ async fn exchanges(
             return Err("the plane opened more upstream exchanges than one attempt may".into());
         }
         // Standing is judged before every dial and send, the first and each retry's.
-        if let Some((why, standing)) = standing
-            .as_ref()
-            .and_then(|standing| standing.now_lost().map(|why| (why, standing)))
+        if let Some((why, standing)) =
+            standing.and_then(|standing| standing.now_lost().map(|why| (why, standing)))
         {
             return Ok(revoked(standing, why, client, status));
         }
@@ -3253,6 +3252,9 @@ async fn exchanges(
             let (mut client_upgraded, mut client_closed) = (false, false);
             let poll_budget = client.unit.money && client.unit.group.is_some();
             let head_deadline = tokio::time::Instant::now() + client.head_timeout;
+            let mut head_sleep = pin!(tokio::time::sleep_until(head_deadline));
+            let has_standing = standing.is_some();
+            let mut lost = pin!(wait_lost(standing));
             // D_SESSION_CEILING_S: the longest an upgraded session of this plane lives, counted from its request.
             let ceiling = serving.snapshot.session_ceiling_s.and_then(|s| {
                 tokio::time::Instant::from_std(since).checked_add(Duration::from_secs(s))
@@ -3308,7 +3310,7 @@ async fn exchanges(
                     }
                     let step = tokio::select! {
                         biased;
-                        why = wait_lost(standing) => Step::Lost(why),
+                        why = &mut lost, if has_standing => Step::Lost(why),
                         () = wait_wake(wake_at) => Step::Timer,
                         () = tokio::time::sleep_until(ceiling.unwrap_or(head_deadline)), if client_upgraded && ceiling.is_some() => Step::BudgetTick,
                         () = tokio::time::sleep(Duration::from_millis(200)), if poll_budget => Step::BudgetTick,
@@ -3328,11 +3330,9 @@ async fn exchanges(
                             )
                             .await;
                             let st = cur_status(&relay);
-                            return Ok(standing
-                                .as_ref()
-                                .map_or(Tried::Served { status: st }, |s| {
-                                    revoked(s, why, client, st)
-                                }));
+                            return Ok(standing.map_or(Tried::Served { status: st }, |s| {
+                                revoked(s, why, client, st)
+                            }));
                         }
                         Step::Timer => {
                             relay.ups.sess.wake_at = None;
@@ -3468,7 +3468,7 @@ async fn exchanges(
                 }
                 let mut deferred: Vec<UpEvent> = Vec::new();
                 let (mut need_settle, mut coalesced_end) = (false, false);
-                let (need_head, has_standing) = (!relay.headed, standing.is_some());
+                let need_head = !relay.headed;
                 let read = {
                     let mut on_event = |event: Event<'_>| {
                         dispatch_up_event(
@@ -3489,9 +3489,9 @@ async fn exchanges(
                     } else {
                         tokio::select! {
                             biased;
-                            why = wait_lost(standing), if has_standing => { cut = Some(why); Ok(false) }
+                            why = &mut lost, if has_standing => { cut = Some(why); Ok(false) }
                             read = up.read(&mut on_event) => read,
-                            () = tokio::time::sleep_until(head_deadline), if need_head => { head_timed_out = true; Ok(false) }
+                            () = &mut head_sleep, if need_head => { head_timed_out = true; Ok(false) }
                         }
                     }
                 };
@@ -3502,7 +3502,7 @@ async fn exchanges(
                     ));
                     break;
                 }
-                if let (Some(why), Some(st)) = (cut, standing.as_ref()) {
+                if let (Some(why), Some(st)) = (cut, standing) {
                     return Ok(revoked(st, why, client, cur_status(&relay)));
                 }
                 if head_timed_out && !relay.ended {
@@ -3531,10 +3531,10 @@ async fn exchanges(
                     client.record_flush();
                 }
                 if !defer_final && client.out.has_pending() {
-                    let flushed = if standing.is_some() {
+                    let flushed = if has_standing {
                         let res = tokio::select! {
                             flushed = client.flush() => flushed,
-                            why = wait_lost(standing) => { cut = Some(why); Ok(()) }
+                            why = &mut lost => { cut = Some(why); Ok(()) }
                         };
                         client.out.cancel_sync().await;
                         res
@@ -3555,7 +3555,7 @@ async fn exchanges(
                         }
                     }
                     flushed?;
-                } else if let Some(st) = standing.as_ref() {
+                } else if let Some(st) = standing {
                     if let Some(why) = st.now_lost() {
                         return Ok(revoked(st, why, client, cur_status(&relay)));
                     }
@@ -3813,7 +3813,7 @@ async fn apply_ups(
                     }
                     tokio::select! {
                         () = tokio::time::sleep(step) => client.flush().await?,
-                        why = wait_lost(&mut client.standing) => return Err(format!("the caller's standing ended: {why}")),
+                        why = wait_lost(client.standing.as_ref()) => return Err(format!("the caller's standing ended: {why}")),
                     }
                 }
                 wake_now = true;
@@ -4892,6 +4892,9 @@ impl ToClient<'_> {
     /// Applies the queued STOREs and DELETEs in order (through the store when one is open); the keys of those not
     /// applied are told to the plane at its next answer (P_STORE_FAILED).
     async fn settle(&mut self) {
+        if self.writes.is_empty() {
+            return;
+        }
         if self.error.is_some() {
             self.writes.clear();
             return;
@@ -5197,7 +5200,7 @@ async fn signed(serving: &Serving, member: &Member, ex: &UpEx) -> Result<SignedO
 }
 
 impl_one! {
-    async fn wait_lost(standing: &mut Option<crate::standing::Standing<'_>>) -> &'static str { match standing.as_mut() { Some(st) => st.lost().await, None => std::future::pending().await } }
+    async fn wait_lost(standing: Option<&crate::standing::Standing<'_>>) -> &'static str { match standing { Some(st) => st.lost().await, None => std::future::pending().await } }
     async fn wait_line_stop(stop: &mut Option<tokio::sync::watch::Receiver<bool>>) { match stop.as_mut() { Some(rx) => { let _ = rx.wait_for(|&v| v).await; } None => std::future::pending().await } }
     async fn wait_wake(wake_at: Option<u64>) { match wake_at { Some(at) => { let mono = busbar_plugin_sdk::host_side::host_vt::vt::mono(); tokio::time::sleep(Duration::from_nanos(at.saturating_sub(mono))).await; } None => std::future::pending().await } }
     const fn msg_to_piece(flags: u32) -> u32 { (if flags & t::MSG_TEXT != 0 { p::P_TEXT } else { 0 }) | (if flags & t::MSG_BINARY != 0 { p::P_BINARY } else { 0 }) | (if flags & t::MSG_FIN != 0 { p::P_FIN } else { 0 }) }

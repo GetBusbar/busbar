@@ -35,7 +35,7 @@ use busbar_plugin_sdk::secret::{self as s, Proxy as SecretProxy};
 use busbar_plugin_sdk::transport::{self as t, ConnInfo, Proxy, SessionHandle};
 use busbar_plugin_sdk::types::{Bytes, Pair, Str};
 use busbar_plugin_sdk::versions::{additions_of, Additions};
-use busbar_plugin_sdk::{auth as a, fail::refused::R_DENIED, wire::Wire};
+use busbar_plugin_sdk::{auth as a, fail::refused::R_DENIED, secure::SecureVec, wire::Wire};
 
 use crate::egress::{Accept, Endpoint};
 use crate::image::{Image, OUT_MAX, PLUGIN_REFUSED};
@@ -879,12 +879,12 @@ impl Auth {
     /// `verify` (sync, pure compute) of one request head: `headers` are the head's lines as received. An ISSUED_WANTED
     /// answer is served once, and only for an instance granted its issued kind: `lookup(kind, id)` is the credential's
     /// secret (empty when no live credential has that id), handed back on a second call; anything else refuses.
-    pub fn verify(&self, asked: &AuthIn<'_>, lookup: &dyn Fn(&str, &str) -> Vec<u8>) -> Verdict {
-        let mut secret = Vec::new();
+    pub fn verify(&self, asked: &AuthIn<'_>, lookup: &dyn Fn(&str, &str) -> SecureVec) -> Verdict {
+        let mut secret = SecureVec::new();
         let mut flags = 0;
         loop {
             let verdict = self.verify_once(asked, &secret, flags);
-            secret.fill(0);
+            secret.clear();
             match verdict {
                 Once::Wanted(id) => match self.granted_kind().filter(|_| flags == 0) {
                     Some(kind) => {
