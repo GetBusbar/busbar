@@ -1143,4 +1143,51 @@ mod tests {
     #[test]
     fn concurrent_audit_checked_async_does_not_deadlock_active_plane_drain_on_local_set() { let ledger = Arc::new(Ledger::default()); let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().expect("rt"); let local = tokio::task::LocalSet::new(); local.block_on(&rt, async { let l_drain = Arc::clone(&ledger); let l_read = Arc::clone(&ledger); let (started_tx, started_rx) = tokio::sync::oneshot::channel(); let (release_tx, release_rx) = tokio::sync::oneshot::channel(); let drain_task = tokio::task::spawn_local(async move { let _guard = super::super::PlaneDrainGuard { queue: &l_drain.plane_audit, rows: vec![("applied", "plane.test".into(), "res:1".into(), "sys".into(), "req-1".into(), "llm".into(), 1)], done: 1 }; { let mut q = lock(&l_drain.plane_audit.0); q.active_drains += 1; q.in_flight_rows += 1; } l_drain.plane_audit.2.fetch_add(1, Ordering::AcqRel); let _ = started_tx.send(()); let _ = release_rx.await; }); started_rx.await.expect("drain active"); let read_task = tokio::task::spawn_local(async move { tokio::time::timeout(std::time::Duration::from_secs(2), l_read.audit_checked_async("limit=10")).await.expect("audit_checked_async must not deadlock LocalSet") }); tokio::time::sleep(std::time::Duration::from_millis(30)).await; let _ = release_tx.send(()); drain_task.await.expect("drain join"); assert!(read_task.await.expect("read join").is_ok()); }); }
     }
+
+    #[test]
+    fn cancelled_stable_retry_append_does_not_duplicate_durable_row() {
+        let (store, held) = crate::journal::fixture::store("cancelled-stable-retry");
+        let ledger = Arc::new(Ledger::new(Vec::new(), Vec::new()));
+        ledger.attach_journal_store(store).expect("attach");
+        let (arrived, go) = lock(&held).hold();
+        let op_id = ledger.next_audit_op_id();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("rt");
+        let l2 = Arc::clone(&ledger);
+        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
+        let t = std::thread::spawn(move || {
+            rt.block_on(async move {
+                let row = AdminRow {
+                    action: "tools/call",
+                    resource: "echo",
+                    outcome: "applied",
+                    actor: "plane",
+                    ..AdminRow::default()
+                };
+                tokio::select! {
+                    _ = l2.append(&row, Some(op_id)) => {}
+                    _ = cancel_rx => {}
+                }
+            });
+        });
+        arrived.recv().expect("commit reached store");
+        cancel_tx.send(()).expect("cancel caller");
+        t.join().expect("caller exited");
+        go.send(()).expect("release store commit");
+        let row = AdminRow {
+            action: "tools/call",
+            resource: "echo",
+            outcome: "applied",
+            actor: "plane",
+            ..AdminRow::default()
+        };
+        crate::journal::fixture::run(ledger.append(&row, Some(op_id))).expect("retry succeeds");
+        assert_eq!(
+            ledger.audit_from("", 0, 10).expect("audit_from").len(),
+            1,
+            "cancelled stable-retry append must not duplicate durable audit row"
+        );
+    }
 }

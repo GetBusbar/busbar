@@ -404,3 +404,64 @@ fn stored_prices_reject_invalid_planes_lanes_and_negative_fees() {
     assert!(Stored::parse(br#"{"per_request_fee":-1,"planes":{}}"#).is_none());
     assert!(Stored::parse(br#"{"planes":{"llm":{"fees":{"per_request":-5}}}}"#).is_none());
 }
+
+#[test]
+fn legacy_flat_rate_card_is_decoded_for_pricing() {
+    let raw = br#"{"rate_card":{"gpt-4":{"units":{"input":2,"output":6}}},"per_request_fee":7,"planes":{}}"#;
+    let sheet = Stored::parse(raw).expect("valid flat sheet").bytes();
+    let e = change(&Book::default(), &sheet, [1; 20], 1, "op", 1_000).expect("entry");
+    let val = e.value();
+    let loaded = Book::load(&[
+        ([b"E".as_slice(), &e.key].concat(), val.clone()),
+        ([b"S".as_slice(), &e.key].concat(), status(&val)),
+    ])
+    .expect("load flat entry");
+    let (card, _) = loaded
+        .resolve_at_ref(1_500, "llm")
+        .expect("flat entry covers timestamp");
+    let card = card.expect("flat rate card must resolve for legacy history pricing");
+    assert_eq!(card.fee_minor, 7);
+    let lane = card.lane("gpt-4").expect("gpt-4 lane");
+    assert_eq!(
+        lane.iter().find(|(c, _)| c == "input").map(|(_, r)| *r),
+        Some(2_000)
+    );
+}
+
+#[test]
+fn rebasing_competing_opening_promotes_author_to_change() {
+    let s1 = Stored::parse(br#"{"rate_card":null,"per_request_fee":0,"planes":{"llm":{"rate_card":{"m":{"units":{"input":1}}}}}}"#)
+        .expect("s1")
+        .bytes();
+    let s2 = Stored::parse(br#"{"rate_card":null,"per_request_fee":0,"planes":{"llm":{"rate_card":{"m":{"units":{"input":9}}}}}}"#)
+        .expect("s2")
+        .bytes();
+    let winner = change(&Book::default(), &s1, [1; 20], 1, "op1", 1_000).expect("winner");
+    let mut loser = change(&Book::default(), &s2, [2; 20], 2, "op2", 2_000).expect("loser");
+    assert_eq!(winner.author, Author::Opening);
+    assert_eq!(loser.author, Author::Opening);
+    let v1 = winner.value();
+    let book = Book::load(&[
+        ([b"E".as_slice(), &winner.key].concat(), v1.clone()),
+        ([b"S".as_slice(), &winner.key].concat(), status(&v1)),
+    ])
+    .expect("book with winner");
+    rebase(&mut loser, &book);
+    assert_eq!(
+        loser.author,
+        Author::Change,
+        "rebased competing opening must become Change so Book::load does not void it"
+    );
+    let v2 = loser.value();
+    let both = Book::load(&[
+        ([b"E".as_slice(), &winner.key].concat(), v1.clone()),
+        ([b"S".as_slice(), &winner.key].concat(), status(&v1)),
+        ([b"E".as_slice(), &loser.key].concat(), v2.clone()),
+        ([b"S".as_slice(), &loser.key].concat(), status(&v2)),
+    ])
+    .expect("load both");
+    assert!(
+        !both.entries[1].voided,
+        "rebased competing opening must stay active after Book::load"
+    );
+}

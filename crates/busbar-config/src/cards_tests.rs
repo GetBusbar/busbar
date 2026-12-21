@@ -327,3 +327,65 @@ fn malformed_legacy_lanes_sum_names_utok_suffix_and_decimal_precision_boundaries
         "mixed modern/legacy lane must stay unpriced"
     );
 }
+
+#[test]
+fn lift_1_5_5_inherits_zero_cache_write_and_ttl_classes() {
+    let yaml = concat!(
+        "config_version: 1\n",
+        "auth: {chain: [anonymous]}\n",
+        "pools:\n",
+        "  rate_card:\n",
+        "    m_explicit:\n",
+        "      input_utok: 2\n",
+        "      cache_write_utok: 5\n",
+        "    m_zero:\n",
+        "      input_utok: 2\n",
+        "      cache_write_utok: 0\n",
+    );
+    let settled = crate::load::read(yaml).expect("settles");
+    let card = settled.rate_card("pools", true);
+    let m_exp = card.lane("m_explicit").expect("m_explicit");
+    assert_eq!(
+        m_exp
+            .iter()
+            .find(|(c, _)| c == "cache_write")
+            .map(|(_, r)| *r),
+        Some(5_000)
+    );
+    assert_eq!(
+        m_exp
+            .iter()
+            .find(|(c, _)| c == "cache_write_30m")
+            .map(|(_, r)| *r),
+        Some(5_000)
+    );
+    assert_eq!(
+        m_exp
+            .iter()
+            .find(|(c, _)| c == "cache_write_12h")
+            .map(|(_, r)| *r),
+        Some(5_000)
+    );
+    let m_zero = card.lane("m_zero").expect("m_zero");
+    assert_eq!(
+        m_zero
+            .iter()
+            .find(|(c, _)| c == "cache_write")
+            .map(|(_, r)| *r),
+        Some(2_000)
+    );
+    assert_eq!(
+        m_zero
+            .iter()
+            .find(|(c, _)| c == "cache_write_30m")
+            .map(|(_, r)| *r),
+        Some(2_000)
+    );
+    assert_eq!(
+        m_zero
+            .iter()
+            .find(|(c, _)| c == "cache_write_12h")
+            .map(|(_, r)| *r),
+        Some(2_000)
+    );
+}

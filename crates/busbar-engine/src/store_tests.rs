@@ -521,3 +521,50 @@ mod admission_and_format {
         );
     }
 }
+
+#[test]
+fn resumed_claim_with_different_effect_returns_already_claimed() {
+    use super::{host_get, Op, Scope, StoreError};
+    let (store, held) = crate::journal::fixture::store("resumed-claim-diff-effect");
+    let scope = Scope::host_private("claim-test").expect("scope");
+    let exp = 1_800_000_100;
+    crate::audit::lock(&held).lose = 3;
+    let a = crate::journal::fixture::run(store.redeem(
+        "owner",
+        "kind",
+        "tok-1",
+        exp,
+        &[Op::Put {
+            scope: &scope,
+            schema: "s",
+            key: b"kA",
+            value: b"vA",
+        }],
+    ));
+    assert!(
+        matches!(a, Err(StoreError::Unavailable(_))),
+        "caller A must end uncertain with parked attempt: {a:?}"
+    );
+    let b = crate::journal::fixture::run(store.redeem(
+        "owner",
+        "kind",
+        "tok-1",
+        exp,
+        &[Op::Put {
+            scope: &scope,
+            schema: "s",
+            key: b"kB",
+            value: b"vB",
+        }],
+    ))
+    .expect("caller B resolves");
+    assert!(
+        matches!(b, Claim::AlreadyClaimed),
+        "resumed claim belonging to caller A's effect must not acknowledge caller B: {b:?}"
+    );
+    assert_eq!(
+        crate::journal::fixture::run(host_get(&store, "claim-test", "s", b"kB")).expect("get kB"),
+        None,
+        "caller B's effect must not be written"
+    );
+}
