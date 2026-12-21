@@ -1094,8 +1094,8 @@ enum AdminAction<'a> {
     },
     Verb {
         id: String,
-        answer: Answer,
-        who: Who,
+        answer: Box<Answer>,
+        who: Box<Who>,
         method: &'a str,
         route: &'a str,
     },
@@ -1109,7 +1109,8 @@ impl Exchange for Admin {
                 AdminAction::Metrics { head, payload } => emit_metrics(out, head.as_bytes(), &payload),
                 AdminAction::Cut => out.cut(),
                 AdminAction::Stream { id, feed } => return streams::serve(&self.node, *feed, &id, out).await,
-                AdminAction::Verb { id, mut answer, who, method, route } => {
+                AdminAction::Verb { id, answer, who, method, route } => {
+                    let mut answer = *answer;
                     let is_mut = !matches!(method, "GET" | "HEAD");
                     let _s = if is_mut { Some(self.admin_auth_lock.lock().await) } else { None };
                     if let Some(refused) = is_mut.then(|| self.revalidate_write(request, &who, method, route).err()).flatten() { answer = refused; }
@@ -1209,7 +1210,7 @@ impl Admin {
                     }
                 };
                 if answer.status == 404 && answer.refusal.is_none() && answer.body.is_empty() {
-                    if let Some(who) = who.filter(|w| w.scope == "full") { return AdminAction::Verb { id, answer, who, method, route }; }
+                    if let Some(who) = who.filter(|w| w.scope == "full") { return AdminAction::Verb { id, answer: Box::new(answer), who: Box::new(who), method, route }; }
                 }
                 if let Some(feed) = answer.stream.take() { return AdminAction::Stream { id, feed }; }
                 AdminAction::Whole(Self::pack_answer(&id, answer))
