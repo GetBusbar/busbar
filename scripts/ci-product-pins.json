@@ -269,12 +269,12 @@
     {
       "repo": "busbar-hook-webrequest",
       "url": "https://github.com/GetBusbar/busbar-hook-webrequest",
-      "commit": "52ae6ad4bc904ad169e06a4924c0f95e441a17de",
+      "commit": "f76e746ff92fec90665ca932880f125281fced1b",
       "package": "busbar-hook-webrequest-plugin",
       "kind": "hook",
       "alias": "webrequest",
       "image": "libbusbar_hook_webrequest_plugin.so",
-      "lock_sha256": "f9f660c4a68f82f7230d087aca677fc098056cc5a0544cbb74b521246a3bdee7",
+      "lock_sha256": "659761f76719b009f448fb1af54015dd33a24d6516c25240f22613caf8f2ca97",
       "former_names": [
         "busbar-webrequest"
       ],
