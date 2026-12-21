@@ -10,7 +10,7 @@
 //!    string `"z"` (`"s"`, `0`, `1`, `2`, and any other value are banned).
 //! 3. No live runtime or hot-path crate (core engine/host/SDK/FFI/crypto, any plane/transport/
 //!    hook/auth/store plugin, or hot networking/TLS/JSON/matching crates) may ever be set to `"z"`.
-//! 4. Every crate set to `"z"` MUST appear on the reviewed [`COLD_Z_ALLOWLIST`] AND carry an
+//! 4. Every crate set to `"z"` MUST appear on the reviewed `ci/size/cold-z-allowlist.tsv` AND carry an
 //!    inline or header reason comment in the manifest.
 
 use std::path::Path;
@@ -95,55 +95,16 @@ const HOT_DENY_PREFIXES: &[&str] = &[
 ];
 
 /// Reviewed cold boot/config/verification/control-plane crates allowed to use `opt-level = "z"`.
-/// Adding a crate here requires verifying zero hot data-plane request usage.
-const COLD_Z_ALLOWLIST: &[&str] = &[
-    // Cold config loading, YAML parsing/serialization, and YAML error rendering.
-    "busbar-config",
-    "serde-saphyr",
-    "serde_path_to_error",
-    "granit-parser",
-    "annotate-snippets",
-    "anstyle",
-    "unicode-width",
-    "encoding_rs",
-    "encoding_rs_io",
-    "ciborium",
-    "ciborium-io",
-    "ciborium-ll",
-    "half",
-    // Cold control-plane admin API and OAuth 2.1 issuer.
-    "busbar-admin",
-    "oauth-as",
-    // Cold boot-time plugin verification, archive unpack, and dlopen bounds check.
-    "busbar-artifact-verifier",
-    "tar",
-    "flate2",
-    "miniz_oxide",
-    "adler2",
-    "simd-adler32",
-    "object",
-    "libloading",
-    // Cold boot-time X.509 trust anchor validation and DER/OID tables.
-    "x509-cert",
-    "spki",
-    "der",
-    "const-oid",
-    "flagset",
-    // Cold boot-time secret source plugins (`{ env: VAR }`, `{ file: PATH }`).
-    "busbar-secret-env",
-    "busbar-secret-file",
-    // Cold schema-compile regex AST parser (matching stays at opt-level 3).
-    "regex-syntax",
-    // Cold non-ASCII IDNA / Unicode confusable tables (ASCII hosts take a fast path).
-    "idna",
-    "idna_adapter",
-    "idna_mapping",
-    "unicode-bidi",
-    "unicode-normalization",
-    "unicode-joining-type",
-    // Cold boot-time Ed25519 pinned-key decompression (AWS-LC does all live signing/verify).
-    "curve25519-dalek",
-];
+/// Stored in `ci/size/cold-z-allowlist.tsv` so core Rust source holds zero plugin identifiers.
+const COLD_Z_ALLOWLIST_TSV: &str = include_str!("../../../ci/size/cold-z-allowlist.tsv");
+
+fn is_cold_z_allowed(pkg: &str) -> bool {
+    COLD_Z_ALLOWLIST_TSV
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .any(|line| line == pkg)
+}
 
 fn is_hot_denied(pkg: &str) -> bool {
     HOT_DENY_EXACT.contains(&pkg)
@@ -234,10 +195,10 @@ fn check_manifest(root: &Path, rel_path: &str, findings: &mut Vec<String>) -> Re
                     "{rel_path}: [profile.release.package.{pkg}] sets opt-level = \"z\", \
                      but `{pkg}` is a runtime/hot-path crate and must stay at opt-level = 3"
                 ));
-            } else if !COLD_Z_ALLOWLIST.contains(&pkg) {
+            } else if !is_cold_z_allowed(pkg) {
                 findings.push(format!(
                     "{rel_path}: [profile.release.package.{pkg}] sets opt-level = \"z\", \
-                     but `{pkg}` is not on COLD_Z_ALLOWLIST in release_opt_level.rs"
+                     but `{pkg}` is not on COLD_Z_ALLOWLIST in ci/size/cold-z-allowlist.tsv"
                 ));
             }
             if !has_reason_comment(&text, pkg) {

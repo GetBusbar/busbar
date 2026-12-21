@@ -293,7 +293,7 @@ mod tests {
     fn send_gate_defaults_fail_closed_and_guardrails_enforces_tap_gate_symmetry() {
         use super::HookOnError;
         let ok = crate::load::read(
-            "config_version: 1\nauth: {chain: [anonymous]}\nhooks:\n\
+            "config_version: 1\nlisten: 127.0.0.1:8080\nauth: {chain: [anonymous]}\nhooks:\n\
              \x20 guardrails: { kind: gate, stage: send, prompt: ro }\n\
              \x20 shadow: { module: guardrails, kind: tap, stage: output, prompt: ro }\n\
              \x20 open_send: { module: webrequest, kind: gate, stage: send, prompt: ro, on_error: pass }\n",
