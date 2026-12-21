@@ -10,8 +10,8 @@ use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::{borrow::Cow, fs::OpenOptions, io::Write as _};
 
+use crate::errors::Refusal;
 use busbar_artifact_verifier::sign::{self, Manifest};
-use busbar_errors::Refusal;
 use busbar_plugin_sdk::ffi::os::worker::{run_on, Job};
 use busbar_plugin_sdk::ffi::{image::ImageError, loader::Opened};
 use busbar_plugin_sdk::stamp::Stamp;

@@ -11,7 +11,7 @@
 //! folder `abi/` (`abi::measurement`, re-exported by `abi::plane`); the class-name rules are the
 //! artifact metadata crate's, re-exported.
 
-pub use busbar_artifact_metadata::measurement::*;
+pub use busbar_artifact_verifier::metadata::measurement::*;
 
 /// Legacy plane-only estimate; rejected by common measurement batches.
 pub const UNITS_ESTIMATED: u32 = 0;

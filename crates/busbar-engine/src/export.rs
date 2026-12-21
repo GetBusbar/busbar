@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use busbar_config::{ExportDest, Settled};
-use busbar_errors::Refusal;
 use busbar_host::egress::Accept;
+use busbar_host::errors::Refusal;
 use busbar_host::kinds::{AuditDeliverOut, DeliverOut, Export};
 use busbar_host::needs::Opening;
 use busbar_host::Image;

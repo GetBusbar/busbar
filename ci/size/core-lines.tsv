@@ -340,22 +340,20 @@
 # shipped 160632 -> 160584 / 160610 (RC3 60273 / 60500).
 # crate	lines
 
-busbar	18
-busbar-admin	9599
-busbar-artifact-metadata	788
-busbar-artifact-verifier	3974
-busbar-config	5549
+# Core crate consolidation PR 1: fold busbar-core into busbar, busbar-errors into busbar-host, busbar-artifact-metadata into busbar-artifact-verifier; total 160584 -> 159834.
+busbar	1808
+busbar-admin	9034
+busbar-artifact-verifier	4759
+busbar-config	5548
 busbar-contract	20428
-busbar-core	1882
 busbar-crypto	3452
 busbar-crypto-backend	1797
-busbar-engine	33371
-busbar-errors	48
-busbar-ffi	5153
-busbar-host	9824
+busbar-engine	33300
+busbar-ffi	5104
+busbar-host	9870
 busbar-kernel-breaker	1736
-busbar-plugin-sdk	39188
+busbar-plugin-sdk	39221
 busbar-ports	2733
 busbar-seal	41
 plugin-loader	21003
-total	160584
+total	159834

@@ -15,7 +15,7 @@ use std::task::{Context, Poll};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use busbar_errors::Refusal;
+use crate::errors::Refusal;
 use busbar_plugin_sdk::host_side::vt;
 use busbar_plugin_sdk::records::{tag as g, Records, Reply, U32Rec, Writer as _};
 use busbar_plugin_sdk::secure::SecureVec;

@@ -6,7 +6,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use busbar_errors::{quote, Refusal};
+use crate::errors::{quote, Refusal};
 use busbar_plugin_sdk::ffi::KindCode;
 use busbar_plugin_sdk::records::Records;
 use busbar_plugin_sdk::secure::SecureVec;

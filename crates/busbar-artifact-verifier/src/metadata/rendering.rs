@@ -3,7 +3,7 @@
 
 //! Deterministic little-endian canonical binary format for signed plugin statements (`BBSTMT04`).
 
-const MECHANISM_VERSION: u32 = crate::versions::MECHANISM.raw();
+const MECHANISM_VERSION: u32 = super::versions::MECHANISM.raw();
 
 pub const RENDERING_MAGIC: &[u8; 8] = b"BBSTMT04";
 pub const RENDERING_MAGIC_WITHOUT_MEASUREMENTS: &[u8; 8] = b"BBSTMT03";
@@ -78,7 +78,7 @@ pub struct Read {
 impl Read {
     /// Public settings paths declared in the reference-fields extension.
     pub fn reference_fields(&self) -> Result<Vec<String>, String> {
-        crate::extensions::reference_fields(&self.extensions.bytes)
+        super::extensions::reference_fields(&self.extensions.bytes)
     }
 }
 
@@ -138,7 +138,7 @@ impl In<'_> {
         let at = self.at;
         let len = self.u32(what)? as usize;
         let bytes = self.take(len, what)?;
-        if !crate::measurement::valid_name(bytes) {
+        if !super::measurement::valid_name(bytes) {
             return Err(Unreadable { at, what });
         }
         std::str::from_utf8(bytes)
@@ -279,13 +279,13 @@ pub fn write(r: &Read) -> Result<Vec<u8>, Unwritable> {
     let refused = Unwritable {
         what: "measurement_classes",
     };
-    if classes.len() > crate::measurement::MAX_MEASUREMENT_CLASSES {
+    if classes.len() > super::measurement::MAX_MEASUREMENT_CLASSES {
         return Err(refused);
     }
     o.count(classes.len(), "measurement_classes")?;
     for (at, c) in classes.iter().enumerate() {
-        if !crate::measurement::valid_name(c.class.as_bytes())
-            || !crate::measurement::valid_name(c.family.as_bytes())
+        if !super::measurement::valid_name(c.class.as_bytes())
+            || !super::measurement::valid_name(c.family.as_bytes())
             || classes[..at].iter().any(|prior| prior.class == c.class)
         {
             return Err(refused);
@@ -397,7 +397,7 @@ pub fn read(bytes: &[u8]) -> Result<Read, Unreadable> {
     let claims = i.strs("claims")?;
     let count_at = i.at;
     let n = i.count("measurement_classes")?;
-    if n > crate::measurement::MAX_MEASUREMENT_CLASSES {
+    if n > super::measurement::MAX_MEASUREMENT_CLASSES {
         return Err(Unreadable {
             at: count_at,
             what: "at most 64 measurement classes",

@@ -17,11 +17,11 @@ workspace = true
 
 [[bin]]
 name = "busbar"
-path = "../../crates/busbar-core/src/main.rs"
+path = "src/main.rs"
 
 [dependencies]
 # The rc3 core crates + ABI/crypto.
-busbar-core = { path = "../../crates/busbar-core" }
+busbar = { path = "../../crates/busbar", default-features = false }
 busbar-host = { path = "../../crates/busbar-host" }
 busbar-engine = { path = "../../crates/busbar-engine" }
 busbar-plugin-sdk = { path = "../../crates/busbar-plugin-sdk", features = ["host"] }
@@ -58,11 +58,11 @@ tikv-jemallocator = { workspace = true, features = ["disable_initial_exec_tls"] 
 # DTLS (busbar-crypto `dtls`): the root crates turn it on, never a library crate. A private backend
 # without DTLS items builds with `--no-default-features`.
 default = ["dtls"]
-dtls = ["busbar-core/dtls", "busbar-crypto/dtls"]
+dtls = ["busbar/dtls", "busbar-crypto/dtls"]
 # The harness build (never shipped): HARNESS-SIGN's first-party key hook and `--store-kit`.
-test-harness = ["busbar-core/test-harness"]
+test-harness = ["busbar/test-harness"]
 # An engine built for release (opt-in; RELEASE-ENGINE): admits only released contract lines from pins/.
-release-engine = ["busbar-core/release-engine"]
+release-engine = ["busbar/release-engine"]
 # Compatibility flag passed by busbar-ci root test archive invocations.
 openapi-schema = []
 crossing-witness = []
@@ -95,7 +95,7 @@ hooks-ranking = "busbar-hook-ranking"
 
 # Core's source, which this distribution compiles: build.rs, src/main.rs and the root modules.
 [package.metadata.busbar.core]
-dir = "../../crates/busbar-core"
+dir = "../../crates/busbar"
 
 # ── THE LINKED PLUGINS (K1, #2 rule (1)) ─────────────────────────────────────────────────────────────
 # The composition root's source names no plugin: WHICH plugins a build links is this data. build.rs

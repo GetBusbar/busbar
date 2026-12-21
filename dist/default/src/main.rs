@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The `busbar` binary (rc3): `dist/default/Cargo.toml` compiles this file with `crates/busbar-core/build.rs`
+//! The `busbar` binary (rc3): `dist/default/Cargo.toml` compiles this file with `dist/default/build.rs`
 //! as its build script, which writes `LINKED` from that manifest's `[package.metadata.busbar.rc3]` table. This
 //! source names no plugin.
 
@@ -19,7 +19,7 @@ include!(concat!(env!("OUT_DIR"), "/linked.rs"));
 fn main() -> std::process::ExitCode {
     let rest = std::env::args_os().skip(1);
     let args: Vec<String> = rest.map(|a| a.to_string_lossy().into_owned()).collect();
-    busbar_core::main(LINKED, BUILD, &args)
+    busbar::main(LINKED, BUILD, &args)
 }
 
 #[cfg(test)]
@@ -30,7 +30,7 @@ mod dist_tests {
     /// describes itself, and opens and closes an instance.
     #[test]
     fn the_linked_store_loads_through_the_abi() {
-        let images = busbar_core::admit_all(super::LINKED).expect("every linked image is admitted");
+        let images = busbar::admit_all(super::LINKED).expect("every linked image is admitted");
         let store = images
             .iter()
             .find(|i| i.alias == "store-memory")
@@ -80,7 +80,7 @@ mod dist_tests {
     fn the_listen_transport_frames_a_probe_and_its_answer() {
         use busbar_host::kinds::{method_and_target, Conn, Event, Session, Transport, ROLE_SERVER};
         use busbar_plugin_sdk::records::Records;
-        let images = busbar_core::admit_all(super::LINKED).expect("every linked image is admitted");
+        let images = busbar::admit_all(super::LINKED).expect("every linked image is admitted");
         let image = busbar_host::carriers::supplier(&images, "listen")
             .expect("one transport serves `listen`");
         let transport = Transport::open(image, "listen").expect("the transport opens");
@@ -149,7 +149,7 @@ mod dist_tests {
         use busbar_plugin_sdk::host_side::codec::plane::usage::Declaration;
         use busbar_plugin_sdk::plane::{self as p, PlaneReq, Target};
         use busbar_plugin_sdk::types::{Bytes, Pair, Slice, Str};
-        let images = busbar_core::admit_all(super::LINKED).expect("every linked image is admitted");
+        let images = busbar::admit_all(super::LINKED).expect("every linked image is admitted");
         let image = images
             .iter()
             .find(|i| i.is_plane())
@@ -248,7 +248,7 @@ mod dist_tests {
     #[test]
     fn a_worker_answers_healthz_over_a_socket() {
         use std::io::{Read as _, Write as _};
-        let images = busbar_core::admit_all(super::LINKED).expect("every linked image is admitted");
+        let images = busbar::admit_all(super::LINKED).expect("every linked image is admitted");
         let image = busbar_host::carriers::supplier(&images, "listen").expect("a listen transport");
         let transport = std::sync::Arc::new(
             busbar_host::kinds::Transport::open(image, "listen").expect("the transport opens"),

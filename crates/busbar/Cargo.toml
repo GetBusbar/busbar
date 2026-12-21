@@ -4,7 +4,7 @@ version = "1.6.0"
 publish = false
 edition = "2021"
 rust-version = "1.97"
-description = "Unbundled Busbar core binary (rc3): every plugin arrives dropped into plugins/."
+description = "Busbar core library and unbundled binary (rc3): CLI, boot order, shutdown."
 repository = "https://github.com/GetBusbar/busbar"
 license = "Apache-2.0"
 
@@ -19,18 +19,21 @@ name = "busbar"
 path = "src/main.rs"
 
 [dependencies]
-busbar-core = { path = "../busbar-core" }
-busbar-crypto = { path = "../busbar-crypto", default-features = false }
 busbar-host = { path = "../busbar-host" }
+busbar-config = { path = "../busbar-config" }
+busbar-engine = { path = "../busbar-engine" }
+busbar-admin = { path = "../busbar-admin" }
+busbar-artifact-verifier = { path = "../busbar-artifact-verifier" }
+busbar-crypto = { path = "../busbar-crypto", default-features = false }
 
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
 tikv-jemallocator = { workspace = true }
 
 [features]
 default = ["dtls"]
-dtls = ["busbar-core/dtls", "busbar-crypto/dtls"]
-test-harness = ["busbar-core/test-harness"]
-release-engine = ["busbar-core/release-engine"]
+dtls = ["busbar-engine/dtls", "busbar-crypto/dtls"]
+test-harness = ["busbar-host/test-harness"]
+release-engine = ["busbar-engine/release-engine"]
 
 [lints]
 workspace = true

@@ -94,7 +94,7 @@ impl_one! {
     pub fn sealed_envelope(expires_at: u64, sealed: &[u8]) -> SecureVec { pack_envelope(2, expires_at, sealed) }
     /// Encodes a claim value (`1 ‖ expires_at BE`).
     pub fn claim_value(expires_at: u64) -> Vec<u8> { let mut value = vec![1]; value.extend_from_slice(&expires_at.to_be_bytes()); value }
-    fn failed(what: &str, e: &StoreError) -> busbar_errors::Refusal { busbar_errors::Refusal::new(9007, format!("{what}: {e:?}")) }
+    fn failed(what: &str, e: &StoreError) -> busbar_host::errors::Refusal { busbar_host::errors::Refusal::new(9007, format!("{what}: {e:?}")) }
     fn host_scope(instance: &str) -> Result<Scope, String> { Scope::host_private(instance).map_err(|e| format!("scope: {e:?}")) }
 }
 
@@ -950,7 +950,7 @@ fn store_image<'i>(
 pub fn check(
     images: &[busbar_host::Image],
     settled: &busbar_config::Settled,
-) -> Result<Vec<String>, busbar_errors::Refusal> {
+) -> Result<Vec<String>, busbar_host::errors::Refusal> {
     let (module, settings) = settled.store();
     let accept = busbar_host::egress::Accept(settled.accept(&["store"]));
     store_image(images, &module).map_or(Ok(Vec::new()), |image| {
@@ -965,9 +965,9 @@ const FORMAT_KEY: &[u8] = b"active";
 const STEP_KEY: &[u8] = b"step";
 const RECORD_FORMAT: u32 = 1;
 
-fn check_manifest(bytes: &[u8], dataset: [u8; 16]) -> Result<(), busbar_errors::Refusal> {
+fn check_manifest(bytes: &[u8], dataset: [u8; 16]) -> Result<(), busbar_host::errors::Refusal> {
     let bad = |k: &str| {
-        Err(busbar_errors::Refusal::new(
+        Err(busbar_host::errors::Refusal::new(
             9007,
             format!("Store format admission refused: {k}; core did not write a format manifest"),
         ))
@@ -1018,7 +1018,7 @@ fn check_manifest(bytes: &[u8], dataset: [u8; 16]) -> Result<(), busbar_errors::
     Ok(())
 }
 
-async fn admit_format(store: &CoreStore) -> Result<(), busbar_errors::Refusal> {
+async fn admit_format(store: &CoreStore) -> Result<(), busbar_host::errors::Refusal> {
     let (key, step) = (FORMAT_KEY.to_vec(), STEP_KEY.to_vec());
     for _ in 0..3 {
         let rows = store
@@ -1030,7 +1030,7 @@ async fn admit_format(store: &CoreStore) -> Result<(), busbar_errors::Refusal> {
             .await
             .map_err(|e| failed("Store format admission failed", &e))?;
         if rows.get(1).and_then(Option::as_deref).is_some() {
-            return Err(busbar_errors::Refusal::new(
+            return Err(busbar_host::errors::Refusal::new(
                 9029,
                 "Store format admission refused: one of the 1.6.0 pre-release builds wrote this \
                  store; its records are not a format this release reads. Recreate the store and \
@@ -1039,7 +1039,7 @@ async fn admit_format(store: &CoreStore) -> Result<(), busbar_errors::Refusal> {
             ));
         }
         if rows.get(2).and_then(Option::as_deref).is_some() {
-            return Err(busbar_errors::Refusal::new(
+            return Err(busbar_host::errors::Refusal::new(
                 9025,
                 "Store format migration is in progress (`busbar.recfmt1/step` present); wait for \
                  the active migrator to finish",
@@ -1048,7 +1048,7 @@ async fn admit_format(store: &CoreStore) -> Result<(), busbar_errors::Refusal> {
         let imp = store.scan_raw(IMPORT_NS, b"", None).await;
         let imp = imp.map_err(|e| failed("Store 1.5.5 import check failed", &e))?;
         if !imp.rows.is_empty() {
-            return Err(busbar_errors::Refusal::new(
+            return Err(busbar_host::errors::Refusal::new(
                 9007,
                 format!(
                     "Store contains {} unimported 1.5.5 record(s) in `busbar.import.r0`; refusing \
@@ -1080,7 +1080,7 @@ async fn admit_format(store: &CoreStore) -> Result<(), busbar_errors::Refusal> {
             Err(e) => return Err(failed("Store format init failed", &e)),
         }
     }
-    Err(busbar_errors::Refusal::new(
+    Err(busbar_host::errors::Refusal::new(
         9007,
         "Store format admission conflicted after retries",
     ))
@@ -1091,7 +1091,7 @@ pub fn open_with(
     images: &[busbar_host::Image],
     settled: &busbar_config::Settled,
     opening: Option<&busbar_host::needs::Opening>,
-) -> Result<Option<Arc<CoreStore>>, busbar_errors::Refusal> {
+) -> Result<Option<Arc<CoreStore>>, busbar_host::errors::Refusal> {
     let (module, settings) = settled.store();
     let Some(image) = store_image(images, &module) else {
         crate::pipeline::warn(&format!(
@@ -1104,16 +1104,17 @@ pub fn open_with(
     let store = Store::open_with(image, settings.as_bytes(), opening, accept, recoverable)?;
     let core = Arc::new(
         CoreStore::new(store)
-            .map_err(|e| busbar_errors::Refusal::new(9007, format!("store: {e:?}")))?,
+            .map_err(|e| busbar_host::errors::Refusal::new(9007, format!("store: {e:?}")))?,
     );
     let core_c = Arc::clone(&core);
     std::thread::spawn(move || {
-        let rt = busbar_host::rt::current_thread()
-            .map_err(|e| busbar_errors::Refusal::new(9007, format!("store runtime failed: {e}")))?;
+        let rt = busbar_host::rt::current_thread().map_err(|e| {
+            busbar_host::errors::Refusal::new(9007, format!("store runtime failed: {e}"))
+        })?;
         rt.block_on(admit_format(&core_c))
     })
     .join()
-    .map_err(|_| busbar_errors::Refusal::new(9007, "store worker panicked"))??;
+    .map_err(|_| busbar_host::errors::Refusal::new(9007, "store worker panicked"))??;
     Ok(Some(core))
 }
 
@@ -1980,7 +1981,7 @@ pub type Opened = (
 pub fn opening(
     images: &[busbar_host::Image],
     settled: &busbar_config::Settled,
-) -> Result<Opened, busbar_errors::Refusal> {
+) -> Result<Opened, busbar_host::errors::Refusal> {
     opening_with(images, settled, None)
 }
 
@@ -1989,7 +1990,7 @@ pub fn opening_with(
     images: &[busbar_host::Image],
     settled: &busbar_config::Settled,
     preopened: Option<Arc<CoreStore>>,
-) -> Result<Opened, busbar_errors::Refusal> {
+) -> Result<Opened, busbar_host::errors::Refusal> {
     let image = busbar_host::carriers::supplier(images, "listen")?;
     let transport = Arc::new(busbar_host::kinds::Transport::open(image, "listen")?);
     let outbound = Arc::new(settled.outbound.clone());

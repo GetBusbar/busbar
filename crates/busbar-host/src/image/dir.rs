@@ -631,7 +631,7 @@ pub fn load_ready(
     start_slot: u32,
     admitted: &[Image],
     floors: &LoadFloors,
-) -> Result<Vec<Image>, busbar_errors::Refusal> {
+) -> Result<Vec<Image>, crate::errors::Refusal> {
     admit_ready(
         p,
         start_slot,
@@ -647,15 +647,15 @@ pub fn check_ready(
     p: &Plugins,
     admitted: &[Image],
     floors: &LoadFloors,
-) -> Result<Vec<Manifest>, busbar_errors::Refusal> {
+) -> Result<Vec<Manifest>, crate::errors::Refusal> {
     admit_ready(p, 0, admitted, floors, None).map(|(_, mans)| mans)
 }
 
 impl_one! {
-    type AdmitImage = fn(&[u8], &Manifest, u32, bool, bool, Option<u64>) -> Result<Image, busbar_errors::Refusal>;
-    fn admit_ready(p: &Plugins, start_slot: u32, admitted: &[Image], floors: &LoadFloors, admit: Option<AdmitImage>) -> Result<(Vec<Image>, Vec<Manifest>), busbar_errors::Refusal> {
+    type AdmitImage = fn(&[u8], &Manifest, u32, bool, bool, Option<u64>) -> Result<Image, crate::errors::Refusal>;
+    fn admit_ready(p: &Plugins, start_slot: u32, admitted: &[Image], floors: &LoadFloors, admit: Option<AdmitImage>) -> Result<(Vec<Image>, Vec<Manifest>), crate::errors::Refusal> {
         if !p.enabled { return Ok((Vec::new(), Vec::new())); }
-        let fail = |why: String| busbar_errors::Refusal::new(crate::image::PLUGIN_REFUSED, why);
+        let fail = |why: String| crate::errors::Refusal::new(crate::image::PLUGIN_REFUSED, why);
         let pol = policy_with(p, &floors.high_water, floors.release_keys_floor, false).map_err(&fail)?;
         let found = scan(&p.dir, &pol).map_err(&fail)?;
         let conflict_msgs: Vec<String> = conflicts(&found).into_iter().map(|(msg, _)| msg).collect();

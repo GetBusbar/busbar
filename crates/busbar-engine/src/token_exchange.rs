@@ -7,8 +7,8 @@
 //! (never a `bbk_`/`bbd_` credential or anonymous principal); `/auth/delegate` mints a stateless narrowed `bbd_`
 //! token under `auth.policy.delegated_mint`.
 
-use busbar_errors::quote;
 use busbar_host::carriers::Respond;
+use busbar_host::errors::quote;
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 use crate::authn::{now_s, Principal, SelfMint, CHALLENGE, CHALLENGE_REJECTED, UNVERIFIED};

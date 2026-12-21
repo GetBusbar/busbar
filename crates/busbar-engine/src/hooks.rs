@@ -10,9 +10,9 @@ use std::{
 };
 
 use busbar_config::{HookChildDispatch, HookDef, HookGrant, HookOnError, HookStage, Settled};
-use busbar_errors::Refusal;
 use busbar_host::carriers::{Request, Respond};
 use busbar_host::egress::Accept;
+use busbar_host::errors::Refusal;
 use busbar_host::kinds::Hook;
 use busbar_host::needs::{Answer, ChildDispatch, Opening};
 use busbar_host::Image;

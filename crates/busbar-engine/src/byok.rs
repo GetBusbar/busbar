@@ -8,7 +8,7 @@
 //! and is never passed to the plane, logged, audited, or echoed.
 
 use busbar_config::{Member as ChainMember, Settled};
-use busbar_errors::Refusal;
+use busbar_host::errors::Refusal;
 
 use crate::snapshot::{Caller, Member, Set};
 

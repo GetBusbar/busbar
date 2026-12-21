@@ -9,7 +9,6 @@ description = "rc3 core: the six locked steps, money, audit and stored formats (
 license = "Apache-2.0"
 
 [dependencies]
-busbar-errors = { path = "../busbar-errors" }
 busbar-config = { path = "../busbar-config" }
 busbar-host = { path = "../busbar-host" }
 # The plane kind's request, target and answer codec (`host_side::codec::plane`): the one decoder of a plane answer.

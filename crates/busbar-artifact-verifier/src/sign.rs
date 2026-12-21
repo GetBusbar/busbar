@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+use crate::metadata::rows::{lookup_known_non_fips, FipsClassification, FipsStatus};
+use crate::metadata::{rendering, settings_schema::statement_schema};
 use crate::verification::{VerificationError, Verifier};
-use busbar_artifact_metadata::rows::{lookup_known_non_fips, FipsClassification, FipsStatus};
-use busbar_artifact_metadata::{rendering, settings_schema::statement_schema};
 use busbar_crypto::{self as crypto, ed25519};
 use busbar_plugin_sdk::json::{
     self as json, JsonContainerTrait, JsonValueMutTrait, JsonValueTrait,
@@ -432,7 +432,7 @@ pub struct Manifest {
     #[serde(default, skip_serializing_if = "Declares::is_empty")]
     pub declares: Declares,
     /// THE STATEMENT, as its canonical rendering in lowercase hex
-    /// ([`rendering`](busbar_artifact_metadata::rendering)): rendered from the plugin's door
+    /// ([`rendering`](crate::metadata::rendering)): rendered from the plugin's door
     /// by busbar-plugin-pack and SIGNED with everything else, so every reader that must not open the
     /// plugin (`--validate`, `--list-plugins`) reads the plugin's facts from here, and the loader
     /// compares it with the door's own Statement byte for byte when it admits the plugin. Absent
@@ -510,7 +510,7 @@ impl Manifest {
     }
 }
 
-pub use busbar_artifact_metadata::observe::{DiagnosticDecl, SeriesDecl};
+pub use crate::metadata::observe::{DiagnosticDecl, SeriesDecl};
 
 /// A manifest's `declares` section — the statements a plugin makes ABOUT ITSELF that the host
 /// grants or refuses at open, never trusts as-is (the export ABI's minor, `EXPORT_ABI_MINOR`).
@@ -518,13 +518,13 @@ pub use busbar_artifact_metadata::observe::{DiagnosticDecl, SeriesDecl};
 #[serde(deny_unknown_fields, default)]
 pub struct Declares {
     /// The metric series the plugin emits (S1, the first-party metric namespace): granted to a
-    /// first-party plugin only — see [`busbar_artifact_metadata::observe::SeriesDecl`].
+    /// first-party plugin only — see [`crate::metadata::observe::SeriesDecl`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub metrics: Vec<busbar_artifact_metadata::observe::SeriesDecl>,
+    pub metrics: Vec<crate::metadata::observe::SeriesDecl>,
     /// The `BUSBAR-NNNN` diagnostics the plugin raises: registered into the host's catalogue
-    /// for a first-party plugin — see [`busbar_artifact_metadata::observe::DiagnosticDecl`].
+    /// for a first-party plugin — see [`crate::metadata::observe::DiagnosticDecl`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub diagnostics: Vec<busbar_artifact_metadata::observe::DiagnosticDecl>,
+    pub diagnostics: Vec<crate::metadata::observe::DiagnosticDecl>,
     /// The SETTINGS KEYS that name a destination the host opens for the plugin (S4, the
     /// destination handle): the host resolves each against the operator's settings at open, and
     /// the plugin's host ops name the key, never a path.
@@ -690,7 +690,7 @@ impl HookNeeds {
     }
 }
 
-pub use busbar_artifact_metadata::rows::NeedLevel;
+pub use crate::metadata::rows::NeedLevel;
 
 /// How a plugin was permitted to load when it is NOT signed by a trusted key - the operator's
 /// EXPLICIT opt-in (never a silent default).
@@ -796,7 +796,7 @@ pub struct PublisherTrust {
     pub keys: Vec<PublisherKey>,
 }
 
-pub use busbar_artifact_metadata::rows::Verification;
+pub use crate::metadata::rows::Verification;
 
 /// Publisher name, exact allowed artifact names, and (public key hex, revoked) records.
 pub type PublisherInput<'a> = (&'a str, &'a [String], Vec<(&'a str, bool)>);
@@ -1420,12 +1420,12 @@ fn signature_ok_guarded(
 
 /// `have` ≥ `floor` by SemVer 2.0 precedence (the one comparator, DES-359 r3 L11); an empty floor is no floor.
 pub fn version_at_least(have: &str, floor: &str) -> bool {
-    busbar_artifact_metadata::semver::version_at_least(have, floor)
+    crate::metadata::semver::version_at_least(have, floor)
 }
 
 fn floor_note(floor: &str, authored: bool) -> &'static str {
     let valid = if authored {
-        floor.is_empty() || busbar_artifact_metadata::semver::valid_authored(floor)
+        floor.is_empty() || crate::metadata::semver::valid_authored(floor)
     } else {
         // Readable stored floors compare equal to themselves, even with legacy suffixes.
         version_at_least(floor, floor)
@@ -1449,7 +1449,7 @@ pub fn valid_name(s: &str) -> bool {
 }
 
 pub fn valid_semver(v: &str) -> bool {
-    busbar_artifact_metadata::plugin::valid_semver(v)
+    crate::metadata::plugin::valid_semver(v)
 }
 
 pub fn validate_structure(
@@ -1549,7 +1549,7 @@ fn validate_native_manifest(
 }
 
 /// THE NATIVE STATEMENT RENDERING: the canonical Statement rendering
-/// ([`busbar_artifact_metadata::rendering`]) of a native (MIN-3) image whose verified stamp is
+/// ([`crate::metadata::rendering`]) of a native (MIN-3) image whose verified stamp is
 /// `stamp` and whose describe states the settings schema `schema` (public JSON; empty when the
 /// describe states none). Name, version, kind and kind ABI are the stamp's; what the native ABI
 /// does not state (sections, claims, needs, families, secret references, extensions, answers) is
@@ -1562,19 +1562,19 @@ pub fn native_statement(
     stamp: &busbar_plugin_sdk::stamp::Stamp,
     schema: &[u8],
 ) -> Result<Vec<u8>, String> {
-    use busbar_artifact_metadata::rendering::{write, Read, ReadBlob};
+    use crate::metadata::rendering::{write, Read, ReadBlob};
     let blob = |fmt: u32, bytes: &[u8]| ReadBlob {
         fmt,
         flags: 0,
         bytes: bytes.to_vec(),
     };
     let settings_schema = if schema.is_empty() {
-        blob(busbar_artifact_metadata::BLOB_ABSENT, &[])
+        blob(crate::metadata::BLOB_ABSENT, &[])
     } else {
-        blob(busbar_artifact_metadata::BLOB_JSON, schema)
+        blob(crate::metadata::BLOB_JSON, schema)
     };
     let stated = Read {
-        mechanism_version: busbar_artifact_metadata::versions::MECHANISM.raw(),
+        mechanism_version: crate::metadata::versions::MECHANISM.raw(),
         kind: stamp.kind,
         kind_abi: stamp.kind_abi,
         max_inflight: 0,
@@ -1584,7 +1584,7 @@ pub fn native_statement(
         diag_ids: Vec::new(),
         kind_tail_size: 0,
         kind_tail: Vec::new(),
-        extensions: blob(busbar_artifact_metadata::BLOB_ABSENT, &[]),
+        extensions: blob(crate::metadata::BLOB_ABSENT, &[]),
         secret_refs: Vec::new(),
         settings_schema,
         marks: 0,
@@ -2353,8 +2353,7 @@ pub(crate) fn evaluate_against_with_fips_evidence(
             .unwrap_or("");
         // An authored pin must also be a well-formed authored version (DES-359 r3 L11); a stored
         // high-water mark is read as it was written.
-        let unreadable_pin =
-            pinned.is_some() && !busbar_artifact_metadata::semver::valid_authored(floor);
+        let unreadable_pin = pinned.is_some() && !crate::metadata::semver::valid_authored(floor);
         if !floor.is_empty() && (unreadable_pin || !version_at_least(&manifest.version, floor)) {
             let why = if pinned.is_some() {
                 "the PINNED rollback floor"
@@ -2384,8 +2383,7 @@ pub(crate) fn evaluate_against_with_fips_evidence(
         match &trusted_or_untrusted {
             Ok(_)
                 if version_at_least(&manifest.version, floor)
-                    && (floor.is_empty()
-                        || busbar_artifact_metadata::semver::valid_authored(floor)) => {}
+                    && (floor.is_empty() || crate::metadata::semver::valid_authored(floor)) => {}
             Ok(_) => {
                 return Err(Rejected::new(
                     RejectKind::AntiDowngrade,

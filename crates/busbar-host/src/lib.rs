@@ -17,6 +17,7 @@ pub mod egress;
 #[cfg(test)]
 #[path = "egress_tests.rs"]
 mod egress_tests;
+pub mod errors;
 pub mod image;
 mod instance;
 pub mod kinds;

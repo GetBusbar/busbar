@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use busbar_config::Member;
-use busbar_errors::Refusal;
+use busbar_host::errors::Refusal;
 use busbar_host::kinds::{Auth, AuthIn, Facts, Verdict};
 use busbar_host::Image;
 use busbar_plugin_sdk::codec::hex_lower;

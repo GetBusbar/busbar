@@ -6,7 +6,7 @@
 use crate::load::{document, settings_of, DocExt as _, Settled};
 use std::path::PathBuf;
 
-use busbar_errors::Refusal;
+use busbar_host::errors::Refusal;
 use busbar_plugin_sdk::{export as x, yaml::prelude::*};
 
 const EXPORT_INVALID: u16 = 3131;

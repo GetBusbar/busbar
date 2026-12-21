@@ -85,7 +85,10 @@ impl Grants {
         self.0
             .iter()
             .map(|(term, names)| {
-                let quoted: Vec<String> = names.iter().map(|n| busbar_errors::quote(n)).collect();
+                let quoted: Vec<String> = names
+                    .iter()
+                    .map(|n| busbar_host::errors::quote(n))
+                    .collect();
                 let field = if term == CALLER {
                     busbar_config::CALLER_GRANT.to_owned()
                 } else {

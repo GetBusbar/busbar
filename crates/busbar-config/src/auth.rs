@@ -4,7 +4,7 @@
 //! Parsing and validation of `auth:` chains (`auth.chain`, `auth.admin_auth`), role bindings, and minting policy.
 
 use crate::load::DocExt as _;
-use busbar_errors::Refusal;
+use busbar_host::errors::Refusal;
 use busbar_plugin_sdk::yaml::prelude::*;
 
 use crate::load::{document, json, Settled};

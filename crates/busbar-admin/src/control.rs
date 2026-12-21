@@ -25,8 +25,11 @@ use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 use crate::{hex, object, quote, rlock, wlock, Admin, Answer, Instance, Live, Who};
 
-type BodyParser =
-    fn(&str, &str, std::path::PathBuf) -> Result<busbar_config::Settled, busbar_errors::Refusal>;
+type BodyParser = fn(
+    &str,
+    &str,
+    std::path::PathBuf,
+) -> Result<busbar_config::Settled, busbar_host::errors::Refusal>;
 
 /// The built-in key verifier's chain name.
 const KEYS: &str = "keys";

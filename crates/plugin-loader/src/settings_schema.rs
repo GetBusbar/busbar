@@ -5,8 +5,8 @@ use busbar_contract::settings_public::credential_name;
 pub use busbar_contract::settings_public::SECRET_NAME_HINTS;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-pub use busbar_artifact_metadata::settings_schema::statement_schema;
-use busbar_artifact_metadata::settings_schema::MAX_SETTINGS_SCHEMA_BYTES;
+pub use busbar_artifact_verifier::metadata::settings_schema::statement_schema;
+use busbar_artifact_verifier::metadata::settings_schema::MAX_SETTINGS_SCHEMA_BYTES;
 
 /// The rules an authoritative settings schema meets, whatever carries it (a Statement's settings_schema, a
 /// MIN-3 describe's D_SCHEMA: IF r29 l.2764, core's D_SCHEMA validator): at most 262144 bytes of UTF-8 JSON

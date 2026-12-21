@@ -6,7 +6,7 @@
 use crate::load::{document, DocExt as _, Key, Settled};
 use busbar_plugin_sdk::yaml::prelude::*;
 
-use busbar_errors::Refusal;
+use busbar_host::errors::Refusal;
 
 const MAX_WORKERS: usize = 128;
 

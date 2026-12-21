@@ -10,7 +10,7 @@ use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use busbar_errors::Refusal;
+use busbar_host::errors::Refusal;
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 const BOOT_FATAL: u16 = 9007;

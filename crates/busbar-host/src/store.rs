@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use busbar_errors::Refusal;
+use crate::errors::Refusal;
 use busbar_plugin_sdk::ffi::{KindCode, Status};
 use busbar_plugin_sdk::host_side::codec::store as codec;
 use busbar_plugin_sdk::host_side::entry::StoreMigrationAdmission;

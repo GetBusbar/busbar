@@ -11,8 +11,8 @@ use std::{
 };
 
 use busbar_config::{Key, Settled};
-use busbar_errors::Refusal;
 use busbar_host::egress::Accept;
+use busbar_host::errors::Refusal;
 use busbar_host::kinds::Secret;
 use busbar_host::needs::Opening;
 use busbar_host::tls;
@@ -298,14 +298,17 @@ impl SecretCustody {
         let (src, body): (&str, String) = match key {
             Key::None => return Ok(None),
             Key::Text(text) => return Ok(Some(SecureVec::from(text.as_bytes()))),
-            Key::Env(var) => ("env", format!(r#"{{"key":{}}}"#, busbar_errors::quote(var))),
+            Key::Env(var) => (
+                "env",
+                format!(r#"{{"key":{}}}"#, busbar_host::errors::quote(var)),
+            ),
             Key::Module {
                 module,
                 settings_json,
             } => (module.as_str(), settings_json.clone()),
             Key::File(path) => {
                 let path_str = path.to_string_lossy();
-                let settings = format!(r#"{{"path":{}}}"#, busbar_errors::quote(&path_str));
+                let settings = format!(r#"{{"path":{}}}"#, busbar_host::errors::quote(&path_str));
                 let raw = self
                     .resolve("file", settings.as_bytes(), CallStack::default())
                     .await

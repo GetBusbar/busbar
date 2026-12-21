@@ -191,10 +191,10 @@ pub mod plugin_settings;
 pub mod secret_fields;
 /// HOST-SIDE: the version this engine reports, stamped at build from the release tag (RC1-VERSION-STRINGS); owned
 /// by the artifact metadata crate beside the one comparator that orders it.
-pub use busbar_artifact_metadata::release;
+pub use busbar_artifact_verifier::metadata::release;
 /// SemVer 2.0 precedence for plugin version floors (#359 SEC-L11); owned by the artifact metadata
 /// crate so the standalone artifact verifier compares floors with the same one comparator.
-pub use busbar_artifact_metadata::semver;
+pub use busbar_artifact_verifier::metadata::semver;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub use busbar_plugin_sdk::section;
 /// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.

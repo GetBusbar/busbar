@@ -12,8 +12,8 @@ use std::sync::{atomic::Ordering, Arc};
 use std::time::Duration;
 
 use busbar_crypto::{approve_signer, DelegatedSigner, LocalSigner, Signer};
-use busbar_errors::Refusal;
 use busbar_host::carriers::{self, Running};
+use busbar_host::errors::Refusal;
 
 #[cfg(test)]
 use super::{decimal, target};

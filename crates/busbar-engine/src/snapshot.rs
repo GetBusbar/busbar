@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use busbar_config::{Key as CfgKey, Settled};
-use busbar_errors::Refusal;
 use busbar_host::egress::Accept;
+use busbar_host::errors::Refusal;
 use busbar_host::mint::{self, declares, Minter};
 use busbar_host::Image;
 use busbar_plugin_sdk::auth::tag::D_OUTBOUND_STYLE as OUTBOUND_STYLE;
@@ -1412,7 +1412,7 @@ fn project_provider(
     let pairs: Vec<String> = extra
         .iter()
         .filter(|(k, _)| key_matches(schema_keys, k))
-        .map(|(k, v)| format!("{}:{v}", busbar_errors::quote(k)))
+        .map(|(k, v)| format!("{}:{v}", busbar_host::errors::quote(k)))
         .collect();
     format!("{{{}}}", pairs.join(","))
 }

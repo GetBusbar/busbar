@@ -20,7 +20,7 @@ use std::io::{ErrorKind, Read, Write as _};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use busbar_errors::Refusal;
+use busbar_config::errors::Refusal;
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 /// rc1's BOOT_FATAL_ERROR, the code a refused upgrade write stops boot with.

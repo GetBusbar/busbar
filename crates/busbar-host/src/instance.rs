@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use busbar_errors::Refusal;
+use crate::errors::Refusal;
 use busbar_plugin_sdk::ffi::vt::Call;
 use busbar_plugin_sdk::ffi::{
     CryptoReq, CryptoRet, Ctx, DeploymentId, Host as FfiHost, HostFns, Kind, KindCode, RawOut,

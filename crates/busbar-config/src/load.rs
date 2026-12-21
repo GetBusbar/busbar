@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use busbar_errors::Refusal;
+use busbar_host::errors::Refusal;
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 pub const ENV: &str = "BUSBAR_CONFIG";
@@ -808,7 +808,7 @@ fn json_inner(value: &Value, out: &mut String, sorted: bool) {
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         Value::Integer(i) => out.push_str(&i128::from(*i).to_string()),
         Value::Float(f) if f.is_finite() => out.push_str(&f.to_string()),
-        Value::Text(text) => busbar_errors::quote_into(out, text),
+        Value::Text(text) => busbar_host::errors::quote_into(out, text),
         Value::Tag(_, inner) => json_inner(inner, out, sorted),
         Value::Array(items) => {
             out.push('[');
@@ -839,7 +839,7 @@ fn json_inner(value: &Value, out: &mut String, sorted: bool) {
             }
             for (n, (k, v)) in entries.iter().enumerate() {
                 out.push_str(if n > 0 { "," } else { "" });
-                busbar_errors::quote_into(out, k);
+                busbar_host::errors::quote_into(out, k);
                 out.push(':');
                 json_inner(v, out, sorted);
             }

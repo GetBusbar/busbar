@@ -5,8 +5,8 @@
 
 use std::{borrow::Cow, collections::BTreeMap, sync::Mutex, sync::PoisonError};
 
+use crate::errors::Refusal;
 use busbar_artifact_verifier::sign;
-use busbar_errors::Refusal;
 use busbar_plugin_sdk::ffi::host::OpenAnswer;
 use busbar_plugin_sdk::ffi::image::Admitted;
 use busbar_plugin_sdk::ffi::{Host, Kind, KindCode, LinkedPlugin, Status};

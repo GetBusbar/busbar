@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 
 use busbar_crypto::ed25519::{SigningKey, VerifyingKey};
 use busbar_crypto::HmacSha256Key;
-use busbar_errors::quote_into;
+use busbar_host::errors::quote_into;
 use busbar_plugin_sdk::codec::{base64url_decode, hex_lower, push_base64url};
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
@@ -224,7 +224,7 @@ impl Signer {
         let payload = match audience {
             Some(aud) => format!(
                 r#"{{"sub":"{sub}","exp":{exp},"kid":"{KID}","g":"{g}","a":{}}}"#,
-                busbar_errors::quote(aud)
+                busbar_host::errors::quote(aud)
             ),
             None => format!(r#"{{"sub":"{sub}","exp":{exp},"kid":"{KID}","g":"{g}"}}"#),
         };

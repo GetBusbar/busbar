@@ -879,7 +879,7 @@ impl Node {
         /// The data chain every request is authenticated by from now on (an apply or reload).
         pub fn rechain(&self, chain: Chain) { self.chain.store(Arc::new(chain)); self.generation.fetch_add(1, Ordering::Release); }
         /// Replays persisted trust rulings and quarantines from the store before serving; fails closed if unreadable.
-        pub fn admit_trust(&self) -> Result<(), busbar_errors::Refusal> { let servings = self.servings.load_full(); let staged = busbar_host::carriers::complete(self.stage_trust(&servings))?.map_err(|why| busbar_errors::Refusal::new(9007, why))?; self.commit_trust(&staged); Ok(()) }
+        pub fn admit_trust(&self) -> Result<(), busbar_host::errors::Refusal> { let servings = self.servings.load_full(); let staged = busbar_host::carriers::complete(self.stage_trust(&servings))?.map_err(|why| busbar_host::errors::Refusal::new(9007, why))?; self.commit_trust(&staged); Ok(()) }
         /// Replays `staged` trust rows into every active trust book after publication.
         pub fn commit_trust(&self, staged: &StagedTrust) { for serving in self.servings.load().iter() { let read_at = staged.read_at(&serving.snapshot.term); serving.trust.replay(&staged.rows, read_at); } }
         /// Emits coalesced `destination_unverified` audit rows whose suppression window elapsed (or all on `drain`).
@@ -1579,10 +1579,10 @@ impl Node {
                     out,
                     r#"{{"{}":{},"provider":{},"availability":{},"breaker_state":{},"ok":{ok},"err":{err},"client_fault":0,"inflight":{inflight},"usable":{usable},"dead":false,"dead_reason":"","cooldown_remaining_s":{cooldown},"streak":{streak},"budget":{budget},"at_capacity":false,"recovery_hint_ms":null,"available":"unbounded"}}"#,
                     fct::STATS_MEMBER_KEY,
-                    busbar_errors::quote(&member.name),
-                    busbar_errors::quote(&member.provider),
-                    busbar_errors::quote(availability),
-                    busbar_errors::quote(breaker_state),
+                    busbar_host::errors::quote(&member.name),
+                    busbar_host::errors::quote(&member.provider),
+                    busbar_host::errors::quote(availability),
+                    busbar_host::errors::quote(breaker_state),
                 );
             }
         }
@@ -1597,7 +1597,7 @@ impl Node {
                 if !std::mem::replace(&mut first, false) {
                     out.push(',');
                 }
-                let _ = write!(out, "{}:[", busbar_errors::quote(&set.name));
+                let _ = write!(out, "{}:[", busbar_host::errors::quote(&set.name));
                 for (i, &idx) in set.members.iter().enumerate() {
                     if i > 0 {
                         out.push(',');
@@ -1607,7 +1607,7 @@ impl Node {
                         .members
                         .get(idx)
                         .map_or("", |m| m.name.as_str());
-                    out.push_str(&busbar_errors::quote(name));
+                    out.push_str(&busbar_host::errors::quote(name));
                 }
                 out.push(']');
             }
@@ -1745,10 +1745,10 @@ impl Node {
                 let body = protected_resource_audience(&snap.servings, suffix).map(|(aud, servers)| {
                     let issuer = door.and_then(|d| d.issues_for(&aud)).filter(|_| servers.is_empty());
                     let named = servers.iter().map(String::as_str).chain(issuer);
-                    let named: Vec<String> = named.map(busbar_errors::quote).collect();
+                    let named: Vec<String> = named.map(busbar_host::errors::quote).collect();
                     format!(
                         r#"{{"resource":{},"authorization_servers":[{}],"bearer_methods_supported":["header"]}}"#,
-                        busbar_errors::quote(&aud),
+                        busbar_host::errors::quote(&aud),
                         named.join(","),
                     )
                 });

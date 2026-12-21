@@ -18,7 +18,6 @@ bench = false
 [dependencies]
 busbar-config = { path = "../../crates/busbar-config" }
 busbar-crypto = { path = "../../crates/busbar-crypto", default-features = false }
-busbar-errors = { path = "../../crates/busbar-errors" }
 busbar-plugin-sdk = { path = "../../crates/busbar-plugin-sdk", features = ["config", "codec"] }
 
 [lints]

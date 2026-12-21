@@ -1073,7 +1073,7 @@ fn refuse_exhausted((plane, session, buf, client): (&Plane, &mut SessionHandle, 
     let rendered = exhausted((plane, session, buf, client), (status, code, over.text.as_str(), None));
     if (rendered.is_err() || !client.has_response()) && !client.began && client.error.is_none() {
         client.clear_pending_response();
-        let body = format!(r#"{{"error":{{"code":"{reason}","message":{}}}}}"#, busbar_errors::quote(&over.text));
+        let body = format!(r#"{{"error":{{"code":"{reason}","message":{}}}}}"#, busbar_host::errors::quote(&over.text));
         let retry_bytes = over.retry_s.map(|s| s.to_string().into_bytes());
         let extra: Vec<_> = retry_bytes.as_deref().map(|b| ("retry-after", b)).into_iter().collect();
         answer_core(&mut client.out, status, &body, &extra);
@@ -2184,7 +2184,7 @@ fn refuse_limit(
     }
     let fb = format!(
         r#"{{"error":{{"code":"{reason}","message":{}}}}}"#,
-        busbar_errors::quote(&over.text)
+        busbar_host::errors::quote(&over.text)
     );
     render_refusal(
         serving,
@@ -2233,7 +2233,7 @@ fn reject_hook(
         client.clear_pending_response();
         let body = format!(
             r#"{{"error":{{"code":"hook_rejected","message":{}}}}}"#,
-            busbar_errors::quote(&reject.message)
+            busbar_host::errors::quote(&reject.message)
         );
         let rid =
             (client.unit.request_id != 0).then(|| format!("r_{:016x}", client.unit.request_id));

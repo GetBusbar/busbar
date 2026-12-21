@@ -73,9 +73,10 @@
 # Folded in: the idle upstream cache drops a peer-closed connection (a non-blocking read at take and put) and the request head carries
 # the dialled transport's default lines: 60,421 / 60,500.
 # Engine 2a consolidated (release-gate hardening + impl_one!/rustfmt compaction + zeroizing global allocator + lean cleanups): 60,273 / 60,500.
-busbar-errors	48
-busbar-core	1882
-busbar-admin	9599
+# Core crate consolidation PR 1: fold busbar-errors (48) into busbar-host (9824 -> 9872) and busbar-core (1882) into busbar
+# (1980 including build.rs, funded by -98 unused headroom from busbar-admin 9599 -> 9501); budget sum unchanged at 60,273 / 60,500 (actual 59,675).
+busbar	1980
+busbar-admin	9501
 busbar-config	5549
-busbar-host	9824
+busbar-host	9872
 busbar-engine	33371

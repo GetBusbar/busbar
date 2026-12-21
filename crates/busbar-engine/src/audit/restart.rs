@@ -109,7 +109,7 @@ fn parse_kept(bytes: &[u8]) -> Option<String> {
 }
 
 fn unreadable(path: &std::path::Path, why: &str) -> String {
-    busbar_errors::Refusal::new(
+    busbar_host::errors::Refusal::new(
         1049,
         format!(
             "the node identity {} {why}; boot refuses to start rather than mint a second identity for this node",
@@ -157,7 +157,7 @@ fn stable_identity(configured: Option<&str>) -> Result<String, String> {
         Err(e) => return Err(unreadable(&path, &format!("could not be read: {e}"))),
     };
     match configured {
-        Some(id) if id != kept => Err(busbar_errors::Refusal::new(
+        Some(id) if id != kept => Err(busbar_host::errors::Refusal::new(
             1059,
             format!("node.id is `{id}` but the node identity {} kept in this node's data directory is `{kept}`; boot refuses to start rather than run this node under another identity or rewrite the kept one. Remove node.id (or set it to `{kept}`) to boot as this node, or point BUSBAR_DATA_DIR at the data directory of node `{id}`", path.display()),
         ).to_string()),

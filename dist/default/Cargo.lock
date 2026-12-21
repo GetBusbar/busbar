@@ -197,13 +197,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
+name = "busbar"
+version = "1.6.0"
+dependencies = [
+ "busbar-admin",
+ "busbar-artifact-verifier",
+ "busbar-config",
+ "busbar-crypto",
+ "busbar-engine",
+ "busbar-host",
+ "tikv-jemallocator",
+]
+
+[[package]]
 name = "busbar-admin"
 version = "1.6.0"
 dependencies = [
  "busbar-config",
  "busbar-crypto",
  "busbar-engine",
- "busbar-errors",
  "busbar-host",
  "busbar-plugin-sdk",
  "flate2",
@@ -229,19 +241,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "busbar-artifact-metadata"
-version = "1.6.0"
-dependencies = [
- "busbar-plugin-sdk",
- "serde",
- "time",
-]
-
-[[package]]
 name = "busbar-artifact-verifier"
 version = "1.6.0"
 dependencies = [
- "busbar-artifact-metadata",
  "busbar-crypto",
  "busbar-plugin-sdk",
  "flate2",
@@ -302,7 +304,6 @@ dependencies = [
 name = "busbar-config"
 version = "1.6.0"
 dependencies = [
- "busbar-errors",
  "busbar-host",
  "busbar-plugin-sdk",
 ]
@@ -312,7 +313,7 @@ name = "busbar-contract"
 version = "1.6.0"
 dependencies = [
  "base64 0.22.1",
- "busbar-artifact-metadata",
+ "busbar-artifact-verifier",
  "busbar-crypto",
  "busbar-plugin-sdk",
  "busbar-seal",
@@ -333,19 +334,6 @@ dependencies = [
  "time",
  "tracing",
  "zeroize",
-]
-
-[[package]]
-name = "busbar-core"
-version = "1.6.0"
-dependencies = [
- "busbar-admin",
- "busbar-artifact-metadata",
- "busbar-config",
- "busbar-crypto",
- "busbar-engine",
- "busbar-errors",
- "busbar-host",
 ]
 
 [[package]]
@@ -380,13 +368,13 @@ name = "busbar-default"
 version = "1.6.0"
 dependencies = [
  "base64 0.22.1",
+ "busbar",
  "busbar-auth-admin-tokens",
  "busbar-auth-header",
  "busbar-auth-oauth",
  "busbar-auth-sigv4",
  "busbar-config",
  "busbar-contract",
- "busbar-core",
  "busbar-crypto",
  "busbar-engine",
  "busbar-hook-complexity",
@@ -446,17 +434,12 @@ dependencies = [
  "arc-swap",
  "busbar-config",
  "busbar-crypto",
- "busbar-errors",
  "busbar-host",
  "busbar-plugin-sdk",
  "dimpl",
  "sketches-ddsketch",
  "tokio",
 ]
-
-[[package]]
-name = "busbar-errors"
-version = "1.6.0"
 
 [[package]]
 name = "busbar-ffi"
@@ -495,7 +478,6 @@ dependencies = [
  "arc-swap",
  "busbar-artifact-verifier",
  "busbar-crypto",
- "busbar-errors",
  "busbar-plugin-sdk",
  "rustix",
  "rustls",
@@ -604,7 +586,6 @@ name = "busbar-plugin-loader"
 version = "1.6.0"
 dependencies = [
  "arc-swap",
- "busbar-artifact-metadata",
  "busbar-artifact-verifier",
  "busbar-contract",
  "busbar-ffi",

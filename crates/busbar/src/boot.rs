@@ -5,9 +5,9 @@
 
 use std::sync::Arc;
 
-use busbar_errors::Refusal;
 use busbar_host::carriers::{self, Listener};
 use busbar_host::egress::Accept;
+use busbar_host::errors::Refusal;
 use busbar_host::kinds::{Plane, Transport};
 use busbar_host::{Image, Linked};
 
@@ -823,7 +823,7 @@ fn prepare(
     mut preopened: Option<Arc<busbar_engine::store::CoreStore>>,
 ) -> Result<Prepared, Refused> {
     retired_notices();
-    let release = busbar_artifact_metadata::release::RELEASE;
+    let release = busbar_artifact_verifier::metadata::release::RELEASE;
     if argv.config_only {
         log("WARN", OVERLAY_IGNORED);
     }
@@ -1278,7 +1278,7 @@ fn prepare(
     let eff_prov = live_overlay_providers.unwrap_or_else(|| settled.providers_source.0.clone());
     let root_for_verify = live_overlay_root.as_deref().unwrap_or("{}").to_owned();
     let mut boot_reg: busbar_admin::BootRegistration = (None, None);
-    let admin_res: Result<Option<Arc<busbar_admin::Admin>>, busbar_errors::Refusal> = if admin_listeners.is_empty() {
+    let admin_res: Result<Option<Arc<busbar_admin::Admin>>, busbar_host::errors::Refusal> = if admin_listeners.is_empty() {
         if node.store().is_some() {
             let guard = (!argv.config_only).then_some((expected_overlay_cfg.as_deref(), expected_boot_gen.as_deref()));
             busbar_admin::recover_groups_with(&node, &settled.source.0, &eff_prov, &root_for_verify, guard, tx_guard.as_deref(), allow_digest_replace, argv.config_only).map_err(boot_fatal).map(|reg| { boot_reg = reg; None })

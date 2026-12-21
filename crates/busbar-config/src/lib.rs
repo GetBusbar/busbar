@@ -16,6 +16,7 @@ mod cards;
 mod exports;
 mod hooks;
 mod launch;
+pub use busbar_host::errors;
 pub mod load;
 // The config crate owns decoding. Share the shape-checked wire table with its consumers
 // without introducing an engine dependency or a second copy of the compatibility labels.

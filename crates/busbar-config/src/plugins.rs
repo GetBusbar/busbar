@@ -4,7 +4,7 @@
 //! Parses `plugins:` policy and referenced module names into `busbar_host::image::dir::Plugins`.
 
 use crate::load::refuse;
-use busbar_errors::Refusal;
+use busbar_host::errors::Refusal;
 use busbar_host::image::dir::{Plugins, DEFAULT_DIR};
 use busbar_host::image::fetch::FetchSpec;
 use busbar_plugin_sdk::yaml::prelude::*;

@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use busbar_errors::Refusal;
+use busbar_config::errors::Refusal;
 use busbar_plugin_sdk::{
     net,
     yaml::{self, prelude::*},

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockReadGuard};
 
 use busbar_config::{Group, Limit, Metric, Per, RateCard};
-use busbar_errors::quote;
+use busbar_host::errors::quote;
 
 mod amend;
 mod body;

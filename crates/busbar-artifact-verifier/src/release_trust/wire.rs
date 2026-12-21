@@ -524,7 +524,7 @@ pub fn parse_time(s: &str) -> Result<u64, String> {
 }
 
 pub fn format_time(t: u64) -> String {
-    busbar_artifact_metadata::civil::rfc3339_from_secs(t)
+    crate::metadata::civil::rfc3339_from_secs(t)
 }
 
 pub const SEAL_PREFIX: &str = "seal:";

@@ -28,7 +28,7 @@ use crate::sign::{
     TrustPolicy, Verdict, HOST_IDENTITY,
 };
 use crate::tarball;
-use busbar_artifact_metadata::rows::FipsClassification;
+use busbar_artifact_verifier::metadata::rows::FipsClassification;
 use busbar_contract::plugin_settings::sugar_words::kind;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -496,7 +496,7 @@ fn examine(path: &Path, policy: &TrustPolicy) -> FileOutcome {
             };
             let settings_schema = match configuration_statement.as_deref() {
                 Some(statement) => {
-                    match busbar_artifact_metadata::settings_schema::statement_schema(
+                    match busbar_artifact_verifier::metadata::settings_schema::statement_schema(
                         &statement.settings_schema,
                     ) {
                         Ok(schema) => schema.or_else(|| unpacked.manifest.settings_schema.clone()),

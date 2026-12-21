@@ -12,7 +12,7 @@ pub mod upgrade;
 
 use std::path::Path;
 
-use busbar_errors::Refusal;
+use busbar_config::errors::Refusal;
 
 /// Upgrades an unstamped 1.5.5 `config.yaml` on disk in place, sealing its rollback copy
 /// under `BUSBAR_MIGRATION_RECOVERY_KEY_FILE`. Returns the migration report lines and whether

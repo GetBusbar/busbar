@@ -13,8 +13,8 @@ pub mod trust;
 pub mod wire;
 
 /// A plugin kind's native interface generation: the one ABI version type
-/// ([`busbar_artifact_metadata::versions::AbiVersion`]), equal or not equal and nothing else (LINT-RULES R21).
-pub use busbar_artifact_metadata::versions::AbiVersion;
+/// ([`busbar_artifact_verifier::metadata::versions::AbiVersion`]), equal or not equal and nothing else (LINT-RULES R21).
+pub use busbar_artifact_verifier::metadata::versions::AbiVersion;
 
 /// The fact keys the kernel reserves for a transport, and the transport settings.
 pub use registry::{

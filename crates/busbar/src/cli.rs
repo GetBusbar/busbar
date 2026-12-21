@@ -5,7 +5,7 @@
 
 use std::{fmt::Write as _, io::Write as _, process::ExitCode};
 
-use busbar_errors::Refusal;
+use busbar_host::errors::Refusal;
 use busbar_host::Linked;
 
 use crate::Build;
@@ -163,7 +163,7 @@ impl Argv {
 }
 
 pub(crate) fn help() -> String {
-    let release = busbar_artifact_metadata::release::RELEASE;
+    let release = busbar_artifact_verifier::metadata::release::RELEASE;
     let source = env!("CARGO_PKG_REPOSITORY");
     format!("busbar {release}\n\n{} {source}\n", HELP.trim_end())
 }
@@ -485,7 +485,7 @@ mod tests {
         let help = help();
         assert!(help.starts_with(&format!(
             "busbar {}\n\nUSAGE:\n",
-            busbar_artifact_metadata::release::RELEASE
+            busbar_artifact_verifier::metadata::release::RELEASE
         )));
         assert!(help.contains("\n    --config-only       boot from the config file alone"));
         assert!(help.contains("(the Store overlay is left untouched)\n\nENDPOINTS (once running"));

@@ -6,6 +6,7 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 /// The same shared JSON facade used by release documents and manifest serialization.
 pub use busbar_plugin_sdk::json;
+pub mod metadata;
 pub mod refusal;
 pub mod release_trust;
 pub mod scan;
@@ -86,7 +87,7 @@ mod abi_tests {
 
     /// A minimal Statement rendering (secret kind, no lists, no blobs) stamped `mechanism`.
     fn rendering(mechanism: u32) -> Vec<u8> {
-        let mut b = busbar_artifact_metadata::rendering::RENDERING_MAGIC.to_vec();
+        let mut b = crate::metadata::rendering::RENDERING_MAGIC.to_vec();
         let u32s = |b: &mut Vec<u8>, words: &[u32]| {
             for w in words {
                 b.extend_from_slice(&w.to_le_bytes());

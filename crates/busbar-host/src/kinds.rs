@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use busbar_errors::Refusal;
+use crate::errors::Refusal;
 use busbar_plugin_sdk::export::{self as x, Proxy as ExportProxy};
 use busbar_plugin_sdk::ffi::{KindCode, Status};
 use busbar_plugin_sdk::hook::{self as h, Proxy as HookProxy};

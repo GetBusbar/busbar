@@ -31,7 +31,7 @@ pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
     )
 }
 
-pub use busbar_artifact_metadata::civil::rfc3339_from_secs;
+pub use busbar_artifact_verifier::metadata::civil::rfc3339_from_secs;
 
 #[cfg(test)]
 #[path = "tests/civil_tests.rs"]

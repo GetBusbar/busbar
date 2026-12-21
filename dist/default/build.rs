@@ -99,7 +99,7 @@ fn main() {
         "cargo:rustc-env=BUSBAR_LINKED_SECTIONS={}",
         enabled_sections.join(" ")
     );
-    let core_dir = std::path::Path::new(&dir).join("../../crates/busbar-core");
+    let core_dir = std::path::Path::new(&dir).join("../../crates/busbar");
     let core_dir = std::fs::canonicalize(&core_dir).unwrap_or(core_dir);
     println!("cargo:rustc-env=BUSBAR_CORE_DIR={}", core_dir.display());
 
@@ -167,7 +167,7 @@ fn main() {
             "/// The linked plugins, in manifest order.\n\
              static LINKED: &[::busbar_host::Linked] = &[\n{rows}];\n\
              /// The build facts `--version` and `--build-info` print.\n\
-             const BUILD: ::busbar_core::Build = ::busbar_core::Build {{\n\
+             const BUILD: ::busbar::Build = ::busbar::Build {{\n\
                  info: concat!(\n\
                      \"profile=\", env!(\"BUSBAR_BUILD_PROFILE\"),\n\
                      \" opt-level=\", env!(\"BUSBAR_BUILD_OPT_LEVEL\"),\n\

@@ -8,7 +8,7 @@
 //! defined here, moved out of the old plugin interface folder `abi/` (`abi::mechanism::extensions`);
 //! the readers are the artifact metadata crate's, re-exported.
 
-pub use busbar_artifact_metadata::extensions::*;
+pub use busbar_artifact_verifier::metadata::extensions::*;
 
 /// Encode entries in order, skipping entries whose key or value length exceeds its wire width.
 #[must_use]

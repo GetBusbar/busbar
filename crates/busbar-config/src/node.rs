@@ -3,7 +3,7 @@
 
 //! Top-level `node:` section validation (`node.id`).
 
-use busbar_errors::Refusal;
+use busbar_host::errors::Refusal;
 use busbar_plugin_sdk::yaml::prelude::*;
 
 use crate::Settled;

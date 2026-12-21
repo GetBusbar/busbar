@@ -262,7 +262,7 @@ fn admin_mtls(doc: &Value, out: &mut Vec<String>) {
         && !matches!(doc.get("admin_require_mtls"), Some(Value::Bool(false)))
     {
         out.push(
-            busbar_errors::Refusal::new(
+            busbar_host::errors::Refusal::new(
                 3130,
                 format!(
                     "admin_listen '{admin}' is network-exposed but the admin plane has no mTLS \

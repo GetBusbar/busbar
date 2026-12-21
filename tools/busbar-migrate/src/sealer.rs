@@ -10,7 +10,7 @@ use std::{
     path::Path,
 };
 
-use busbar_errors::Refusal;
+use busbar_config::errors::Refusal;
 use busbar_plugin_sdk::codec::{base64url_decode, base64url_encode, hex_lower};
 use busbar_plugin_sdk::secure::SecureVec;
 

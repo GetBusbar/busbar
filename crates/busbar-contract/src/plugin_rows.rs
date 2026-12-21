@@ -6,7 +6,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
-pub use busbar_artifact_metadata::rows::{
+pub use busbar_artifact_verifier::metadata::rows::{
     lookup_known_non_fips, FipsClassification, FipsStatus, NeedLevel,
 };
 
@@ -37,7 +37,7 @@ pub enum Trust {
     },
 }
 
-pub use busbar_artifact_metadata::rows::Verification;
+pub use busbar_artifact_verifier::metadata::rows::Verification;
 
 /// Where an admitted image came from, stated once by the loader when it builds the row (rule 4: one form).
 /// Readers report it through the words below and branch on nothing else (core-boundary S11 one-arrival).

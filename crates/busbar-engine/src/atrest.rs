@@ -8,7 +8,7 @@ use std::io::{ErrorKind, Read};
 use std::{fs::File, path::Path};
 
 use busbar_config::stamp::{directory, fatal, io_refusal};
-use busbar_errors::Refusal;
+use busbar_host::errors::Refusal;
 use busbar_plugin_sdk::codec::{base64url_decode, base64url_encode, hex_lower};
 use busbar_plugin_sdk::secure::SecureVec;
 

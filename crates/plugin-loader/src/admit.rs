@@ -15,7 +15,7 @@ use std::sync::{Mutex, OnceLock};
 use busbar_plugin_sdk::ffi::image::{Admitted as Header, ImageError};
 use busbar_plugin_sdk::ffi::{LinkedPlugin, Plugin};
 
-use busbar_artifact_metadata::release;
+use busbar_artifact_verifier::metadata::release;
 use busbar_plugin_sdk::host_side::driver::Image;
 #[cfg(any(unix, windows))]
 use busbar_plugin_sdk::host_side::driver::LoadedImage;
@@ -39,7 +39,7 @@ pub enum Signer {
     Linked,
     Dropped {
         verdict: crate::sign::Verdict,
-        proof: busbar_artifact_metadata::rows::Verification,
+        proof: busbar_artifact_verifier::metadata::rows::Verification,
     },
 }
 

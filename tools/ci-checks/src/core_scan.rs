@@ -33,16 +33,14 @@ use super::{is_test, rel, rust_files, sorted_entries, Outcome};
 fn scanned(name: &str) -> bool {
     matches!(
         name,
-        "busbar-errors"
+        "busbar"
             | "busbar-host"
             | "busbar-config"
             | "busbar-engine"
             | "busbar-admin"
-            | "busbar-core"
             | "plugin-loader"
             | "busbar-plugin-sdk"
             | "busbar-contract"
-            | "busbar-artifact-metadata"
             | "busbar-artifact-verifier"
     )
 }
