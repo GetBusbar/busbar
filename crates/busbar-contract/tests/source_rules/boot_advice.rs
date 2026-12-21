@@ -12,7 +12,6 @@ use proc_macro2::{Delimiter, TokenTree};
 use crate::walk;
 
 const CORE_SRC: &[&str] = &[
-    "crates/busbar-core/src",
     "crates/busbar-admin/src",
     "crates/busbar-config/src",
     "crates/busbar-host/src",

@@ -783,9 +783,8 @@ fn three_surfaces_accept_every_listed_unit_and_refuse_a_made_up_one() {
 }
 
 /// The core crates claim (7) reads, relative to this package's manifest.
-const CORE_CRATES: [&str; 7] = [
-    "busbar-errors",
-    "busbar-core",
+const CORE_CRATES: [&str; 6] = [
+    "busbar",
     "busbar-admin",
     "busbar-config",
     "busbar-host",

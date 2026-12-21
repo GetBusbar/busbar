@@ -33,7 +33,7 @@ fn third_party() -> Signer {
             publisher: "acme".into(),
             first_party: false,
         },
-        proof: busbar_artifact_metadata::rows::Verification::default(),
+        proof: busbar_artifact_verifier::metadata::rows::Verification::default(),
     }
 }
 
@@ -126,7 +126,7 @@ fn a_dropped_in_secret_image_stating_resolves_offline_is_refused_and_a_linked_on
 
 #[test]
 fn only_a_compiled_in_image_may_name_operator_reach_and_no_dropped_verdict_may() {
-    let proof = busbar_artifact_metadata::rows::Verification::default;
+    let proof = busbar_artifact_verifier::metadata::rows::Verification::default;
     let dropped = [
         third_party(),
         Signer::Dropped {

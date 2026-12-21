@@ -29,7 +29,7 @@ const FILES: &[&str] = &[
     "crates/busbar-engine/src/tokens.rs",
     "crates/busbar-config/src/auth.rs",
     "crates/busbar-config/src/rules.rs",
-    "crates/busbar-core/src/boot.rs",
+    "crates/busbar/src/boot.rs",
 ];
 
 /// The planes and their plane-only section keys (`tools:` is MCP's, `agents:` A2A's). `pools` is

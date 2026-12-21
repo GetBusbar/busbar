@@ -13,7 +13,6 @@ use crate::walk;
 
 /// Core's crates: a config type a plugin owns is that plugin's to keep.
 const CORE_SRC: &[&str] = &[
-    "crates/busbar-core/src",
     "crates/busbar-admin/src",
     "crates/busbar-config/src",
     "crates/busbar-host/src",

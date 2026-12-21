@@ -688,10 +688,10 @@ fn the_real_tree_passes_raw_global_alloc() {
 fn raw_global_alloc_accepts_raw_jemalloc_and_system_and_ignores_tests_benches_and_tools() {
     let root = raw_alloc_scratch("clean");
     raw_alloc_put(&root, "crates/busbar/src/main.rs", VALID_PROD_MAIN);
-    raw_alloc_put(&root, "crates/busbar-core/src/main.rs", VALID_PROD_MAIN);
+    raw_alloc_put(&root, "dist/default/src/main.rs", VALID_PROD_MAIN);
     raw_alloc_put(
         &root,
-        "crates/busbar-core/src/lib.rs",
+        "crates/busbar/src/lib.rs",
         "#[cfg(test)]\nmod tests {\n    unsafe impl std::alloc::GlobalAlloc for S {}\n}\n",
     );
     raw_alloc_put(
@@ -721,7 +721,7 @@ fn raw_global_alloc_accepts_raw_jemalloc_and_system_and_ignores_tests_benches_an
     );
     raw_alloc_put(
         &root,
-        "crates/busbar-core/benches/probe.rs",
+        "crates/busbar/benches/probe.rs",
         "#[global_allocator]\nstatic A: Probe = Probe;\nunsafe impl std::alloc::GlobalAlloc for Probe {}\n",
     );
     raw_alloc_put(
@@ -748,13 +748,8 @@ fn raw_global_alloc_rejects_wrapping_allocators_and_prod_global_alloc_impls() {
     );
     raw_alloc_put(
         &root,
-        "crates/busbar-core/src/main.rs",
-        "#[cfg(not(target_env = \"msvc\"))]\n#[global_allocator]\nstatic GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;\nfn main() {}\n",
-    );
-    raw_alloc_put(
-        &root,
         "dist/default/src/main.rs",
-        "#[cfg(not(target_env = \"msvc\"))]\n#[global_allocator]\nstatic GLOBAL: Custom = Custom;\n#[cfg(target_env = \"msvc\")]\n#[global_allocator]\nstatic GLOBAL: std::alloc::System = std::alloc::System;\nfn main() {}\n",
+        "#[cfg(not(target_env = \"msvc\"))]\n#[global_allocator]\nstatic GLOBAL: Custom = Custom;\nfn main() {}\n",
     );
     raw_alloc_put(
         &root,
@@ -790,9 +785,9 @@ fn raw_global_alloc_rejects_wrapping_allocators_and_prod_global_alloc_impls() {
     );
     assert!(
         findings.iter().any(|f| {
-            f.starts_with("crates/busbar-core/src/main.rs:") && f.contains("std::alloc::System")
+            f.starts_with("dist/default/src/main.rs:") && f.contains("std::alloc::System")
         }),
-        "expected missing MSVC System finding in crates/busbar-core/src/main.rs: {findings:?}"
+        "expected missing MSVC System finding in dist/default/src/main.rs: {findings:?}"
     );
     assert!(
         findings

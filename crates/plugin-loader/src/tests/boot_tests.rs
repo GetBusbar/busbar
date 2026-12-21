@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use busbar_artifact_metadata::rendering::{write, ReadBlob};
+use busbar_artifact_verifier::metadata::rendering::{write, ReadBlob};
 use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::plugin_settings::sugar_words::{SECTION_CONSUMED, SECTION_DECLARING};
 
@@ -86,7 +86,7 @@ fn octets(bytes: &[u8]) -> ReadBlob {
 
 fn stated(kind: KindCode, name: &str) -> Read {
     Read {
-        mechanism_version: busbar_artifact_metadata::versions::MECHANISM.raw(),
+        mechanism_version: busbar_artifact_verifier::metadata::versions::MECHANISM.raw(),
         kind: kind as u32,
         kind_abi: 0,
         max_inflight: 1,
@@ -96,9 +96,9 @@ fn stated(kind: KindCode, name: &str) -> Read {
         diag_ids: Vec::new(),
         kind_tail_size: 0,
         kind_tail: Vec::new(),
-        extensions: empty_blob(busbar_artifact_metadata::BLOB_ABSENT),
+        extensions: empty_blob(busbar_artifact_verifier::metadata::BLOB_ABSENT),
         secret_refs: Vec::new(),
-        settings_schema: empty_blob(busbar_artifact_metadata::BLOB_ABSENT),
+        settings_schema: empty_blob(busbar_artifact_verifier::metadata::BLOB_ABSENT),
         marks: 0,
         mark_words: Vec::new(),
         rewrites: Vec::new(),
@@ -970,7 +970,7 @@ fn a_claim_conflict_names_both_files() {
             publisher: crate::test_native::TEST_PUBLISHER.into(),
             first_party: false,
         },
-        proof: busbar_artifact_metadata::rows::Verification::default(),
+        proof: busbar_artifact_verifier::metadata::rows::Verification::default(),
     };
     for (owner, owner_signer, owner_file) in [
         ("compiled-owner", Signer::Linked, "linked"),
@@ -1015,7 +1015,7 @@ fn a_need_that_states_details_is_refused_and_a_zero_one_is_admitted() {
     let with_format = vec![need_with_details("scheme-a", empty_blob(BLOB_OCTETS))];
     let zero = vec![need_with_details(
         "scheme-a",
-        empty_blob(busbar_artifact_metadata::BLOB_ABSENT),
+        empty_blob(busbar_artifact_verifier::metadata::BLOB_ABSENT),
     )];
     let admitted = |needs: Vec<ReadNeed>| {
         Candidate::from_rendering(

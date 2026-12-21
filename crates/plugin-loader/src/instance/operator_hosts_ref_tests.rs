@@ -657,7 +657,7 @@ fn a_reference_through_a_dropped_in_secret_source_names_no_host() {
             publisher: "acme".into(),
             first_party: false,
         },
-        proof: busbar_artifact_metadata::rows::Verification::default(),
+        proof: busbar_artifact_verifier::metadata::rows::Verification::default(),
     };
     let (refused, resolves) = run(dropped);
     match refused {

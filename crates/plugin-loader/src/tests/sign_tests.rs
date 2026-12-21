@@ -10,14 +10,14 @@ fn test_key(seed: u8) -> SigningKey {
 }
 
 fn sdk_statement_rendering(name: &str, version: &str, max_inflight: u32) -> Vec<u8> {
-    use busbar_artifact_metadata::rendering::{write, Read, ReadBlob};
+    use busbar_artifact_verifier::metadata::rendering::{write, Read, ReadBlob};
     let absent = || ReadBlob {
-        fmt: busbar_artifact_metadata::BLOB_ABSENT,
+        fmt: busbar_artifact_verifier::metadata::BLOB_ABSENT,
         flags: 0,
         bytes: Vec::new(),
     };
     write(&Read {
-        mechanism_version: busbar_artifact_metadata::versions::MECHANISM.raw(),
+        mechanism_version: busbar_artifact_verifier::metadata::versions::MECHANISM.raw(),
         kind: 0,
         kind_abi: 0,
         max_inflight,
@@ -1949,7 +1949,7 @@ fn stated_reference_fields_are_retained_with_the_public_schema() {
     stated.extensions.bytes.extend_from_slice(value);
     let mut m = manifest("busbar-store-config", "config", "busbar");
     m.statement = Some(hex::encode(
-        busbar_artifact_metadata::rendering::write(&stated).unwrap(),
+        busbar_artifact_verifier::metadata::rendering::write(&stated).unwrap(),
     ));
     assert_eq!(
         m.stated().unwrap().unwrap().reference_fields().unwrap(),

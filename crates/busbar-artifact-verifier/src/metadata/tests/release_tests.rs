@@ -5,7 +5,7 @@
 //! 1.6.0-rc.1) reports 1.6.0-rc.1, and 1.5.5 < 1.6.0-rc.1 < 1.6.0 wherever this engine is compared.
 
 use super::*;
-use crate::semver::version_at_least;
+use crate::metadata::semver::version_at_least;
 
 const fn v(major: u16, minor: u16, patch: u16) -> EngineVersion {
     EngineVersion {
