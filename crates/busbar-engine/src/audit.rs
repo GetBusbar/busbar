@@ -1081,9 +1081,14 @@ impl Ledger {
         pub(super) fn flush_intake(&self) { if self.intake_len.load(Ordering::Acquire) == 0 && !self.intake_draining.load(Ordering::Acquire) { return; } let mut bufs = lock(&self.intake_drain); self.intake_draining.store(true, Ordering::Release); bufs.batch.clear(); for shard in &self.intake.0 { let mut q = lock(&shard.0); if !q.is_empty() { self.intake_len.fetch_sub(q.len(), Ordering::AcqRel); bufs.batch.append(&mut q); if q.capacity() > 256 { q.shrink_to(256); } } } if !bufs.batch.is_empty() { self.seal_batch(&mut bufs); }; if bufs.batch.capacity() > 512 { bufs.batch.shrink_to(256); }; if bufs.prepared.capacity() > 512 { bufs.prepared.shrink_to(256); } self.intake_draining.store(false, Ordering::Release); }
     }
 
-    /// The notary's drain: the queued units sealed, then one batch of plane audit rows journaled off the request path.
+    /// The notary's drain: the queued units sealed, then plane audit rows journaled off the request path.
     pub(super) async fn drain_intake(&self) {
-        let _ = self.drain_intake_step().await;
+        for _ in 0..16 {
+            let (ok, count) = self.drain_intake_step().await;
+            if !ok || count == 0 || lock(&self.plane_audit.0).queued.is_empty() {
+                break;
+            }
+        }
     }
 
     /// Returns `(ok, persisted_count)`: `ok` is `true` when the batch succeeded (or queue was empty).
@@ -1111,13 +1116,18 @@ impl Ledger {
             rows,
             done: 0,
         };
-        while guard.done < guard.rows.len() {
-            let row = &guard.rows[guard.done];
-            if let Err(why) = self.try_admin_op_async(&plane_row(row), Some(row.6)).await {
-                eprintln!(" WARN busbar: plane audit persist deferred: {why}");
-                return (false, guard.done);
-            }
-            guard.done += 1;
+        let (persisted, err) = {
+            let batch: Vec<(AdminRow<'_>, Option<u64>)> = guard
+                .rows
+                .iter()
+                .map(|r| (plane_row(r), Some(r.6)))
+                .collect();
+            self.try_admin_ops_batch_async(&batch).await
+        };
+        guard.done = persisted;
+        if let Some(why) = err {
+            eprintln!(" WARN busbar: plane audit persist deferred: {why}");
+            return (false, guard.done);
         }
         (true, guard.done)
     }
