@@ -1,23 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The migrate suite body (IF §14, round 31). Owned by migrate kind work: this is the only file it edits. There is
-//! no `migrate` ABI method: a plugin migrates inside its `open`, so every step below is an `open_<kind>` through
-//! the registry (bind, inline steps, `decode_settled`, `unbind_refs`), driven by [`super::harness::Harness`].
-//!
-//! The cases, in order:
-//! 1. Open the case's `bag` as its kind with explicit purpose and limits. `Settled { config, core_cfg }`: the open
-//!    succeeds; the settled CONFIG equals `config` (canonical JSON compare; `None` = unchanged bag: an equal echo, or
-//!    no CONFIG, which a conversion settles as the bag, #432) and CORE_CFG fragments equal `core_cfg`. `Refused(code)`: the open
-//!    fails REFUSED `code`, nothing is settled and the plugin wrote nothing.
-//! 2. Fixed point: open the settled CONFIG (or the bag when none came back) again. It must open, answer either
-//!    no CONFIG or an equal JSON-tree echo, no CORE_CFG, and write nothing (current data costs one marker read
-//!    and no write; a read is not countable through `FakeNeeds`, a write is: `records()` is unchanged).
-//! 3. Newer: the canonical settings with their version marker raised must answer REFUSED R_VERSION whose text
-//!    starts `NEWER`, with no instance and nothing written. The marker is found generically, as the first of the
-//!    conventional numeric version keys at the top level of the canonical settings; a plugin that keeps its
-//!    version elsewhere (in its data, not its settings) has no settings-level case here and its own crate test
-//!    covers it.
+//! Settings migration suite: checks initial open settlement, canonical fixed point, and `NEWER` refusal.
 
 use super::Source;
 use busbar_contract::json::{

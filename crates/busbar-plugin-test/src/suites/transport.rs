@@ -1,19 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The transport suite body (IF §14). Owned by transport kind work: this is the only file it edits (plus the
-//! `tests/` cases that call it). Drives the plugin with [`super::harness::Harness`].
-//!
-//! Cases covered (IF §14, L9's suite): describe, `check` and `open` through the registry; C-ALPN (the cached
-//! `offer` per role, none for a role the instance does not declare, the case's ALPN among the offer); the scripted
-//! `begin` + (ROLE_CLIENT) `emit(E_HEAD)` on stream 0 + `ingest` cases (stream count, C-TOKEN-PAD through the
-//! adapter's decode, C-MSG-FLAGS shape); EOF; C-TRANSPORT-REFUSE (`emit(E_REFUSE)` before and after a head, a status outside 400..=599 REFUSED R_INVALID, no
-//! head, body, upgrade or open in the answer); C-TRANSPORT-CLOSE (`emit(E_CLOSE)` for every reason answers only
-//! parts (WIRE_PART, WIRE_SEALED, the WIRE_END of a stream the close ends) or SendTo and at most one Close);
-//! C-TRANSPORT-SESSION (`begin` states SESSION exactly once and no other call states it; STREAM_BUSY only
-//! answers the `emit` that asked to open a stream); C-TRANSPORT-BACKPRESSURE (STREAM_FULL only from `emit`, STREAM_WRITABLE
-//! only from ingest, timer, datagram and event; neither in a refuse or close answer); C-DTLS-FP (a datagram
-//! `begin` is handed a fingerprint); C-SESSION-DROP (every session is dropped, none is leaked).
+//! Transport plugin conformance suite driven through [`super::harness::Harness`].
 
 use std::collections::BTreeSet;
 

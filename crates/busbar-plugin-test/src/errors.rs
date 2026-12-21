@@ -1,22 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! C-ERRORS (ABI-MIN3-INTERFACE §14 round 34; PLUGIN-ERROR-CODES §2.7): a plugin repository's
-//! `docs/diagnostics.json` held against its binary. [`diagnostics`] checks the file on its own (row grammar,
-//! ascending numbers, slugs, the `code` spelling); [`same_numbers`] holds its non-retired numbers against
-//! describe's D_ERRORS and every number the suite saw on an ERROR record or a `log_error` call. A repository with
-//! no D_ERRORS and no `docs/diagnostics.json` passes trivially.
+//! Validation of a plugin's `docs/diagnostics.json` against its `D_ERRORS` declarations.
 
 use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
-/// The disk-lane fault numbers (IF 12.21) a file-writing export plugin declares in its D_ERRORS.
 pub use busbar_contract::services::codes::{
     DISK_FAULT_APPEND, DISK_FAULT_OPEN, DISK_FAULT_RENAME, DISK_FAULT_RETENTION, DISK_FAULT_SHIFT,
 };
 
-/// The highest number a plugin may declare (§3 D_ERRORS).
 const MAX_NUMBER: u64 = 9_999;
 
-/// `[a-z0-9]+(-[a-z0-9]+)*`.
 fn kebab(slug: &str) -> bool {
     !slug.is_empty()
         && !slug.starts_with('-')
@@ -27,11 +20,7 @@ fn kebab(slug: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// Checks `docs/diagnostics.json` (a JSON array of `{code, number, plugin, slug, title, summary, action, since,
-/// retired}` rows) for the plugin whose stamp name is `stamp`, and answers its non-retired numbers in order.
-/// Rows are strictly ascending by `number` in 1..=9999, slugs are unique kebab case, `title`, `summary`, `action`
-/// and `since` are non-empty, `plugin` is `stamp`, `code` is `BUSBAR-<stamp>-<NNNN>` and `retired` is a boolean
-/// (absent = false). The first fault is the error, naming the row.
+/// Validates `docs/diagnostics.json` for `stamp` and returns non-retired diagnostic numbers in order.
 pub fn diagnostics(file: &[u8], stamp: &str) -> Result<Vec<u16>, String> {
     let value = json::parse_value(file).map_err(|e| format!("diagnostics.json: {e}"))?;
     let rows = value
@@ -88,8 +77,7 @@ pub fn diagnostics(file: &[u8], stamp: &str) -> Result<Vec<u16>, String> {
     Ok(live)
 }
 
-/// The file's non-retired numbers equal describe's D_ERRORS (both ascending), and every number seen on an ERROR
-/// record or a `log`/`log_error` call during the suite is declared.
+/// Verifies non-retired numbers in `file` match `declared` (`D_ERRORS`) and cover all `seen` numbers.
 pub fn same_numbers(file: &[u16], declared: &[u16], seen: &[u32]) -> Result<(), String> {
     if file != declared {
         return Err(format!(

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Native message-stream conformance (WS-NATIVE-SUBJECT r2).
-//! This is a bounded host target, not the production listener or a protocol implementation.
-//! Signed packages use the production parser and admission boundary, with explicit trust and build identity.
+//! Bounded native message-stream conformance target (not a production listener).
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{ErrorKind, Read, Write};

@@ -1,16 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plane suite body (IF §14). It plays core for a plane plugin: it admits the image, opens one instance,
-//! checks the describe surface and the two renders, then drives each [`PlaneCase`] through the port exactly as
-//! the kernel's session task does (request, the core's FROM_CORE answers, `upstream`, scripted FROM_UPSTREAM
-//! pieces, `end`) and compares the final client status.
-//!
-//! The core side it plays: LOOKUP (the case's `lookups` plus whatever the plane STOREd), STORE, DELETE, ENTITLE
-//! (a grant scripted with `FakeNeeds::grant` is granted), JUDGE (always DEST_ALLOWED), ATTEMPT RETRY (the walk calls `upstream` again, at most [`MAX_ATTEMPTS`] times) and the exchanges
-//! the plane opens (`UpNew`), each answered from `upstream[n]`. An intent this driver does not serve (SIGN,
-//! RENDEZVOUS, TRUST, COMMIT, WORK, CHANNEL, ...) fails the case loudly rather than being
-//! answered wrongly: those arms are the dedicated `tests/c_*.rs` cases.
+//! Plane plugin conformance suite driving [`PlaneCase`] exchanges through [`PlanePort`].
 
 use std::collections::BTreeMap;
 
@@ -627,8 +618,6 @@ mod driver_tests {
         }
         assert_eq!(next_exchange(&pending, &mut index, 0), None);
     }
-
-    // ---- PD-LIM2TA: the plane suite's attempt bound (MAX_ATTEMPTS) at and over its boundary ----
 
     #[test]
     fn lim_max_attempts_plane_suite_at_limit_accepted() {

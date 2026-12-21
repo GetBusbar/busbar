@@ -1,22 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The shared suite harness (IF §14, MIN3 SDK suites). It admits a plugin image into a
-//! `Registry` over the real `HOST` static and a [`MemBinder`], opens instances with given
-//! settings, hands back the kind's port to drive, and collects what the plugin did: the records it wrote
-//! (RECORD), the OPEN/FETCH needs it made, the log lines it emitted and every refusal an open answered.
+//! Shared in-process plugin test harness backed by `Registry<FakeNeeds>` and [`MemBinder`].
 //!
-//! The registry arms (C-ALIAS, C-BLIND, C-ERRORS, C-ADMIT-UNLOAD) admit more than one image into one registry
-//! ([`Harness::admit_all`]) and open any of them by its `module:` word
-//! ([`Harness::spec_for`]); an image the caller admitted itself (a dropped-in one, through the loader's `admit`)
-//! comes in through [`Harness::admit_admitted`].
-//!
-//! The plugin runs in-process on the SDK safe test host; nothing here is `unsafe`.
-//!
-//! One caveat the registry owns: the entry fault sink and the log sink are process-wide and attach to the
-//! first `Registry` built in a process (`install_sinks`). Log capture is therefore exact when each suite runs
-//! in its own process (nextest's default); a second harness in the same process sees its calls but may miss its
-//! log lines.
+//! Note: entry fault and log sinks attach once process-wide to the first `Registry` built.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -53,10 +40,6 @@ use tracing::field::{Field, Visit};
 use tracing::{span, Event, Metadata, Subscriber};
 
 use crate::fake_needs::{FakeNeeds, Seen};
-
-// ---------------------------------------------------------------------------------------------------------
-// MemBinder
-// ---------------------------------------------------------------------------------------------------------
 
 const SECRET: &str = "$secret";
 const TRUST: &str = "$trust";
@@ -801,22 +784,13 @@ impl ConfigBinder for MemBinder {
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// Log capture
-// ---------------------------------------------------------------------------------------------------------
-
-/// One line a plugin logged (`host.log`), as the registry's log sink attributed and scrubbed it.
+/// Scrubbed plugin log line captured from `host.log`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LogLine {
-    /// 1 error, 2 warn, 3 info, 4 debug, 5 trace.
     pub level: u32,
-    /// The instance's kind code (`KindCode as u32`).
     pub kind: u32,
-    /// The configured instance name.
     pub instance: String,
-    /// The resolved `BUSBAR-<plugin>-<nnnn>` code, empty when the line named none.
     pub code: String,
-    /// The line, after scrubbing every value the instance's scrub set holds (I14).
     pub message: String,
 }
 
@@ -921,16 +895,10 @@ impl Subscriber for Tap {
     fn exit(&self, _: &span::Id) {}
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// Harness
-// ---------------------------------------------------------------------------------------------------------
-
-/// One record the plugin holds (RECORD, IF §12.5), in the namespace core gave it.
+/// Plugin-stored `RECORD` entry scoped to `(plugin, instance)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredRecord {
-    /// The verified plugin identity.
     pub plugin: String,
-    /// The configured instance name.
     pub instance: String,
     pub key: Vec<u8>,
     pub value: Vec<u8>,

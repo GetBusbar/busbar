@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The cases a plugin's former test-kit tests become (format `busbar.conformance.cases/1`, additions): the R131
-//! source scan (`[source]`), file fixtures and the wipe canary (`[[files]]`, `{canary}`, `{file:<name>}`),
-//! observations a case asserts on what core saw (`observe`: log lines, undeclared error numbers, scrub
-//! registrations, records, settled write-backs, OPEN/FETCH destinations, declared endpoints, the exact bytes of
-//! every FETCH request, and the wipe proof), port facts (`port`), export deliveries (`[[deliver]]`), auth logins
-//! (`[[login]]`) and the transport message echo (`[[echo]]`). Data only, like the rest of the file.
+//! Extended conformance case schema (`[source]`, `[[files]]`, `observe`, `port`, `[[deliver]]`, `[[login]]`, `[[echo]]`).
 
 use super::{
     code, index, join, opt_bool, opt_bytes, opt_str, opt_u32, opt_u64, pairs, req, req_str,
@@ -23,7 +18,7 @@ pub const CANARY: &str = "{canary}";
 
 #[derive(Default)]
 pub struct More {
-    /// `[source] dir`: the plugin's source tree, relative to the cases file's directory (R131 scan).
+    /// Plugin source tree path relative to the cases file directory.
     pub source: Option<String>,
     pub files: Vec<FileFixture>,
     pub deliver: Vec<Deliver>,

@@ -1,22 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The hook suite body (IF §14). Owned by the hook author: this is the only file it edits (plus the `tests/`
-//! cases that call it). Drive the plugin with [`super::harness::Harness`].
-//!
-//! The cases, in order:
-//! - admit and describe: the stamp names the hook kind, exactly one of `on` / `on_io` is declared, D_POINTS names
-//!   only the three decision points and every D_WORD word is well formed, at most 8, and needs POINT_ROUTE;
-//! - open: a malformed config is refused (never a panic), a good one opens, two instances of one image are
-//!   independent, and `points` / `facts` agree with describe;
-//! - on: for every served point, over request-stage views, a candidate view (presence bits clear and set, tier,
-//!   tags, capacity attributes, priced and unpriced cost terms, budgets), the S_ROUTING_POLICY word of every
-//!   D_WORD, every stage tap
-//!   (S_STAGE, S_STAGE_MEMBER) and the prompt/body/identity parts the hook asked for (FB_*): the answer is a
-//!   legal verdict (C-REFUSAL-MAP: a failure is a Refused or Failed, never a fault; reject status in range;
-//!   ORDER indices in range and distinct; RESTRICT and REWRITE only with their verb);
-//! - C-COST-TERMS / C_HAS_*: a view with an unpriced class and a candidate with no latency sample never makes the
-//!   hook fault, and a `fastest` hook never ranks the no-sample member first.
+//! Hook plugin conformance suite driven through [`super::harness::Harness`].
 
 use super::Source;
 use busbar_plugin_sdk::hook::{
@@ -105,7 +90,6 @@ const fn bit(point: u32) -> u32 {
     1 << point
 }
 
-/// Describe: the shape rules of §8.4. Returns the D_WORD words.
 fn describe_cases(h: &Harness) -> Vec<String> {
     let d = h
         .registry()
@@ -166,7 +150,6 @@ fn describe_cases(h: &Harness) -> Vec<String> {
     words
 }
 
-/// Open: bad config refused, good config opens.
 fn open_cases(h: &Harness, config: &[u8]) {
     let bad = h.open_hook("hook-bad", b"\xff\xfe not json");
     assert!(bad.is_err(), "a config that is not JSON must be refused");
@@ -174,10 +157,6 @@ fn open_cases(h: &Harness, config: &[u8]) {
     h.check("hook-check", config)
         .unwrap_or_else(|e| panic!("hook suite: check refused the suite's own config: {e:?}"));
 }
-
-// ---------------------------------------------------------------------------------------------------------
-// Views
-// ---------------------------------------------------------------------------------------------------------
 
 struct OwnedCost {
     class: &'static str,
@@ -462,10 +441,6 @@ fn views(words: &[String], point: u32, facts: u64) -> Vec<Case> {
     out
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// Calls and answers
-// ---------------------------------------------------------------------------------------------------------
-
 fn cx() -> CallCx {
     CallCx {
         deadline: std::time::Instant::now() + std::time::Duration::from_secs(10),
@@ -554,7 +529,6 @@ fn check_answer(point: u32, case: &Case, answer: &Result<HookAnswer, PortError>)
     }
 }
 
-/// C-COST-TERMS and the C_HAS_* rule: the member with no latency sample is never ranked first by `fastest`.
 fn no_sample_member_cases(h: &Harness, port: &dyn HookPort, words: &[String]) {
     let mut c = base(POINT_ROUTE, port.facts());
     let mut no_sample = candidate(0, 0, false);
