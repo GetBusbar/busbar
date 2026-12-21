@@ -235,7 +235,7 @@ impl Image {
                 let mut buf = vec![0u8; OUT_MAX];
                 guard_fixed(self.slot, ENTRY_DESCRIBE, &mut buf, |lease| {
                     match self.admitted.describe(&HOST, lease) {
-                        Status::OK => Ok(lease.with_answer(<[u8]>::into)),
+                        Status::OK => Ok(lease.with_answer(Box::<[u8]>::from)),
                         other => Err(other),
                     }
                 })
