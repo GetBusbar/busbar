@@ -836,14 +836,20 @@ pub struct Node {
     /// Node-level caller-connection custody (`/auth/connect` and public consent callback routes).
     connections: ArcSwap<Option<Arc<crate::connections::Connections>>>,
     /// Per-node unique epoch (>= 1) isolating thread-local caches and request-id batches across nodes.
-    id_epoch: std::sync::OnceLock<u64>,
+    id_epoch: NodeEpoch,
 }
+
+#[derive(Debug, Default)]
+struct NodeEpoch(std::sync::OnceLock<u64>);
+
+thread_local! { static WORKER_SNAP_CACHE: RefCell<Option<(u64, u64, Rc<WorkerSnap>)>> = const { RefCell::new(None) }; }
+impl_one! { impl Drop for NodeEpoch { fn drop(&mut self) { if let Some(&ep) = self.0.get() { let _ = WORKER_SNAP_CACHE.try_with(|c| { if c.borrow().as_ref().is_some_and(|(e, _, _)| *e == ep) { *c.borrow_mut() = None; } }); } } } }
 
 impl Node {
     impl_one! {
-        fn epoch(&self) -> u64 { static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1); *self.id_epoch.get_or_init(|| NEXT_EPOCH.fetch_add(1, Ordering::Relaxed)) }
+        fn epoch(&self) -> u64 { static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1); *self.id_epoch.0.get_or_init(|| NEXT_EPOCH.fetch_add(1, Ordering::Relaxed)) }
         /// Loads the current `(servings, chain, anon)` generation from a per-worker `Rc` cache (zero global `Arc` RMW on hit; never holds an `ArcSwap` guard across `.await`).
-        fn worker_snap(&self) -> Rc<WorkerSnap> { thread_local! { static CACHE: RefCell<Option<(u64, u64, Rc<WorkerSnap>)>> = const { RefCell::new(None) }; } let ep = self.epoch(); let gen = self.generation.load(Ordering::Acquire); if let Some(snap) = CACHE.with(|c| c.borrow().as_ref().filter(|(e, g, _)| *e == ep && *g == gen).map(|(_, _, s)| Rc::clone(s))) { return snap; } let snap = Rc::new(WorkerSnap { servings: self.servings.load_full(), chain: self.chain.load_full(), anon: self.anon.load_full() }); if self.generation.load(Ordering::Acquire) == gen { let _old = CACHE.with(|c| c.borrow_mut().replace((ep, gen, Rc::clone(&snap)))); } snap }
+        fn worker_snap(&self) -> Rc<WorkerSnap> { let ep = self.epoch(); let gen = self.generation.load(Ordering::Acquire); if let Some(snap) = WORKER_SNAP_CACHE.try_with(|c| c.borrow().as_ref().filter(|(e, g, _)| *e == ep && *g == gen).map(|(_, _, s)| Rc::clone(s))).ok().flatten() { return snap; } let snap = Rc::new(WorkerSnap { servings: self.servings.load_full(), chain: self.chain.load_full(), anon: self.anon.load_full() }); if self.generation.load(Ordering::Acquire) == gen { let _ = WORKER_SNAP_CACHE.try_with(|c| { let _old = c.borrow_mut().replace((ep, gen, Rc::clone(&snap))); }); } snap }
     }
 
     /// Allocates a globally unique request id using per-thread stride-256 batching.
