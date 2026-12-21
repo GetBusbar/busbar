@@ -1375,7 +1375,6 @@ fn carriers_set_conn_tls_on_serve_upgrade_and_upstream_dial() {
     let peer: SocketAddr = "127.0.0.1:41234".parse().expect("peer addr");
     let security = PreparedSecurity::default();
     let limits = ConnLimits::default();
-    let (_stop_tx, stop_rx) = watch::channel(false);
     let rt = crate::rt::current_thread().expect("runtime");
 
     // 1. serve_conn: TLS with empty ALPN sets CONN_TLS; cleartext leaves it clear.
@@ -1398,7 +1397,7 @@ fn carriers_set_conn_tls_on_serve_upgrade_and_upstream_dial() {
             meta,
             (Arc::clone(&tr), Arc::from([])),
             Arc::new(NoopExchange),
-            stop_rx.clone(),
+            LocalStop::new(),
         ));
         assert_eq!(
             take_seen(),
@@ -1431,7 +1430,7 @@ fn carriers_set_conn_tls_on_serve_upgrade_and_upstream_dial() {
         let _ = take_seen();
         let (tcp, _client) = tokio::io::duplex(64);
         let mut tcp = ConnStream::Duplex(tcp);
-        let mut stopped = stop_rx.clone();
+        let stopped = LocalStop::new();
         let mut sleep = {
             let _enter = rt.enter();
             new_timer()
@@ -1452,14 +1451,10 @@ fn carriers_set_conn_tls_on_serve_upgrade_and_upstream_dial() {
             alpn: "",
             tls,
             security: &security,
-            stopped: &mut stopped,
+            stopped: &stopped,
             sleep: &mut sleep,
             upgraded: false,
-            msg_queue: VecDeque::new(),
-            msg_input: InputBuf::default(),
-            msg_chunk: WipedVec::default(),
-            ws_closed: false,
-            ws_gone: false,
+            ws: None,
         };
         answer
             .emit(t::E_HEAD, 0, &[switching.as_bytes()])
@@ -1506,4 +1501,90 @@ fn carriers_set_conn_tls_on_serve_upgrade_and_upstream_dial() {
             "Upstream::over cleartext h2c must not set CONN_TLS"
         );
     });
+}
+
+#[test]
+fn local_stop_never_loses_wakeup_and_read_or_wake_enforces_deadline() {
+    let rt = crate::rt::current_thread().expect("runtime");
+    tokio::task::LocalSet::new().block_on(&rt, async {
+        // Trigger before wait must return immediately (no lost wakeup).
+        let stop = LocalStop::new();
+        stop.trigger();
+        assert!(stop.is_stopped());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), stop.wait())
+                .await
+                .is_ok(),
+            "LocalStop::wait must return immediately when already triggered"
+        );
+
+        // Trigger after wait starts must wake immediately.
+        let stop2 = LocalStop::new();
+        let s2 = stop2.clone();
+        let waiter = tokio::task::spawn_local(async move {
+            s2.wait().await;
+        });
+        tokio::task::yield_now().await;
+        stop2.trigger();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), waiter)
+                .await
+                .is_ok(),
+            "LocalStop::wait must wake when triggered"
+        );
+
+        // read_or_wake must fire Deadline when target is already elapsed even if stream is always ready.
+        let (mut srv, mut cli) = tokio::io::duplex(64);
+        tokio::io::AsyncWriteExt::write_all(&mut cli, b"always-ready")
+            .await
+            .expect("write");
+        let mut chunk = [0u8; 64];
+        let mut sleep = new_timer();
+        let past = tokio::time::Instant::now()
+            .checked_sub(Duration::from_millis(1))
+            .unwrap_or_else(tokio::time::Instant::now);
+        let step = read_or_wake(&mut srv, &mut chunk, None, Some(past), &mut sleep).await;
+        assert!(
+            matches!(step, ReadStep::Deadline),
+            "read_or_wake must enforce deadline before non-blocking try_read"
+        );
+    });
+}
+
+#[test]
+fn with_stamped_head_fallback_stamps_nosniff_and_hsts_on_refusals() {
+    use busbar_plugin_sdk::records::{tag as g, Fixed, Records, U32Rec, Writer as _};
+    let mut raw = [0u8; 256];
+    let mut w = Fixed::new(&mut raw);
+    w.put_pod(g::H_STATUS, &U32Rec { value: 403, _r: 0 })
+        .expect("status");
+    w.put_pair(g::PAIR, "content-type", b"application/json")
+        .expect("ct");
+    let head = w.as_bytes();
+    let sec = PreparedSecurity::new(&SecurityHeaders {
+        hsts: Some(Arc::from("max-age=31536000; includeSubDomains")),
+        nosniff: true,
+    });
+    let mut captured = Vec::new();
+    with_stamped_head(&sec, true, t::E_HEAD, &[head], |parts| {
+        captured = parts[0].to_vec();
+        Ok::<(), String>(())
+    })
+    .expect("stamp");
+    let pairs: Vec<(String, String)> = Records::new(&captured)
+        .flatten()
+        .filter_map(|r| r.pair().ok())
+        .map(|(k, v)| {
+            (
+                k.to_ascii_lowercase(),
+                String::from_utf8_lossy(v).into_owned(),
+            )
+        })
+        .collect();
+    assert!(pairs
+        .iter()
+        .any(|(k, v)| k == "x-content-type-options" && v == "nosniff"));
+    assert!(pairs
+        .iter()
+        .any(|(k, v)| k == "strict-transport-security" && v.contains("max-age=31536000")));
 }
