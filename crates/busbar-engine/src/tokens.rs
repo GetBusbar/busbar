@@ -706,4 +706,32 @@ mod delegate_mint_tests {
             Err(TOO_LARGE)
         );
     }
+
+    #[test]
+    fn signed_key_claims_rejects_non_json_yaml_and_duplicate_keys() {
+        let secret = [7u8; 32];
+        let signer = Signer::of_secret(&secret).expect("signer");
+        let raw_key = SigningKey::from_seed(&secret).expect("key");
+        let sign_raw = |payload: &[u8]| {
+            let sig = raw_key.sign(payload);
+            let mut tok = String::from(KEY_PREFIX);
+            push_base64url(&mut tok, payload);
+            tok.push('.');
+            push_base64url(&mut tok, &sig);
+            tok
+        };
+        let yaml_only = sign_raw(b"kid: k1\nsub: key_1\nexp: 9999999999\n");
+        assert_eq!(
+            signer.signed_key_claims(&yaml_only, 1_000),
+            None,
+            "bbk_ token claims must require strict JSON, never YAML"
+        );
+        let dup_escaped =
+            sign_raw(br#"{"kid":"k1","sub":"key_1","exp":9999999999,"ex\u0070":9999999999}"#);
+        assert_eq!(
+            signer.signed_key_claims(&dup_escaped, 1_000),
+            None,
+            "bbk_ token claims must reject escaped duplicate keys (L17-04)"
+        );
+    }
 }

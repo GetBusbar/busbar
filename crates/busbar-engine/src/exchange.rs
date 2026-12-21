@@ -6084,4 +6084,21 @@ mod tests {
             "saturated plane audit queue must surface 503 durability_unavailable, not 502 bad_gateway"
         );
     }
+
+    #[test]
+    fn upstream_head_strips_all_multiple_connection_nominations() {
+        let given = head(&[
+            ("connection", "x-hop-a"),
+            ("connection", "x-hop-b"),
+            ("x-hop-a", "secret-a"),
+            ("x-hop-b", "secret-b"),
+            ("x-keep", "ok"),
+        ]);
+        let piece = upstream_head(Records::new(given.as_bytes()));
+        let names: Vec<&str> = Records::new(piece.as_bytes())
+            .flatten()
+            .filter_map(|rec| rec.pair().ok().map(|(n, _)| n))
+            .collect();
+        assert_eq!(names, ["x-keep"]);
+    }
 }
