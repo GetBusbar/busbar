@@ -418,11 +418,11 @@ fn sealed_oauth_store_hashes_keys_and_encrypts_all_cells() {
         let tokens_map = body_obj.get("tokens").expect("tokens map");
         let refresh_map = body_obj.get("refresh").expect("refresh map");
         let codes_map = body_obj.get("codes").expect("codes map");
-        assert!(tokens_map.get(&digest(access_secret)).is_some());
+        assert!(tokens_map.get(digest(access_secret)).is_some());
         assert!(tokens_map.get(access_secret).is_none());
-        assert!(refresh_map.get(&digest(refresh_secret)).is_some());
+        assert!(refresh_map.get(digest(refresh_secret)).is_some());
         assert!(refresh_map.get(refresh_secret).is_none());
-        assert!(codes_map.get(&digest(code_secret)).is_some());
+        assert!(codes_map.get(digest(code_secret)).is_some());
         assert!(codes_map.get(code_secret).is_none());
 
         // Full read/take/sweep round-trip works through the sealed store.
