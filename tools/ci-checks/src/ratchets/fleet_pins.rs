@@ -32,6 +32,8 @@ use crate::Outcome;
 
 /// The manifest whose git dependencies are the engine's plugin pins.
 pub(crate) const PIN_MANIFEST: &str = "dist/default/Cargo.toml";
+/// The distribution lockfile that must match [`PIN_MANIFEST`] verbatim.
+pub(crate) const PIN_LOCK: &str = "dist/default/Cargo.lock";
 /// The plugin checks each pinned repository passes as pinned.
 pub(crate) const CHECKS: [&str; 3] = ["plugin-rules", "plugin-boundary", "no-host-link"];
 /// The engine's git URL spellings patched when a plugin's manifests name none.
@@ -61,6 +63,18 @@ impl PluginPin {
 
 fn short(rev: &str) -> &str {
     rev.get(..12).unwrap_or(rev)
+}
+
+fn is_full_sha(rev: &str) -> bool {
+    rev.len() == 40
+        && rev
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn normalize_git_url(url: &str) -> &str {
+    let url = url.trim_end_matches('/');
+    url.strip_suffix(".git").unwrap_or(url)
 }
 
 /// `busbar-<name>` when `url` is a `GetBusbar/busbar-*` repository (`.git` and a trailing `/` aside).
@@ -102,18 +116,18 @@ fn dependency_tables(doc: &toml_edit::Table) -> Vec<&dyn toml_edit::TableLike> {
     tables
 }
 
-/// The plugin pins of the engine's distribution manifest, and a finding per repository pinned at
-/// more than one rev. A manifest that pins no plugin is refused (the list is never silently empty).
+/// The plugin pins of the engine's distribution manifest, and a finding per repository pinned by
+/// branch/tag, at a non-40-char rev, or at more than one rev. A manifest that pins no plugin is
+/// refused (the list is never silently empty).
 pub(crate) fn plugin_pins(manifest: &str) -> Result<(Vec<PluginPin>, Vec<String>), String> {
     let doc = toml_edit::ImDocument::parse(manifest)
         .map_err(|error| format!("{PIN_MANIFEST}: {error}"))?;
     // repo -> (the URL first seen, rev -> the engine's packages from it)
     let mut by_repo: BTreeMap<String, (String, BTreeMap<String, Vec<String>>)> = BTreeMap::new();
+    let mut findings = Vec::new();
     for table in dependency_tables(&doc) {
         for (name, spec) in table.iter() {
-            let git = spec.get("git").and_then(toml_edit::Item::as_str);
-            let rev = spec.get("rev").and_then(toml_edit::Item::as_str);
-            let (Some(git), Some(rev)) = (git, rev) else {
+            let Some(git) = spec.get("git").and_then(toml_edit::Item::as_str) else {
                 continue;
             };
             let Some(repo) = plugin_repo(git) else {
@@ -123,6 +137,32 @@ pub(crate) fn plugin_pins(manifest: &str) -> Result<(Vec<PluginPin>, Vec<String>
                 .get("package")
                 .and_then(toml_edit::Item::as_str)
                 .unwrap_or(name);
+            let mut has_ref_violation = false;
+            if let Some(branch) = spec.get("branch").and_then(toml_edit::Item::as_str) {
+                findings.push(format!(
+                    "dist-pins: {PIN_MANIFEST} pins {package} ({repo}) by branch `{branch}`: pin a 40-char commit rev instead"
+                ));
+                has_ref_violation = true;
+            }
+            if let Some(tag) = spec.get("tag").and_then(toml_edit::Item::as_str) {
+                findings.push(format!(
+                    "dist-pins: {PIN_MANIFEST} pins {package} ({repo}) by tag `{tag}`: pin a 40-char commit rev instead"
+                ));
+                has_ref_violation = true;
+            }
+            let Some(rev) = spec.get("rev").and_then(toml_edit::Item::as_str) else {
+                if !has_ref_violation {
+                    findings.push(format!(
+                        "dist-pins: {PIN_MANIFEST} pins {package} ({repo}) without a `rev`: pin a 40-char commit rev"
+                    ));
+                }
+                continue;
+            };
+            if !is_full_sha(rev) {
+                findings.push(format!(
+                    "dist-pins: {PIN_MANIFEST} pins {package} ({repo}) at non-40-hex rev `{rev}`"
+                ));
+            }
             let crates = by_repo
                 .entry(repo.to_owned())
                 .or_insert_with(|| (git.to_owned(), BTreeMap::new()))
@@ -134,12 +174,12 @@ pub(crate) fn plugin_pins(manifest: &str) -> Result<(Vec<PluginPin>, Vec<String>
             }
         }
     }
-    if by_repo.is_empty() {
+    if by_repo.is_empty() && findings.is_empty() {
         return Err(format!(
             "{PIN_MANIFEST} pins no GetBusbar/busbar-* plugin repository by rev"
         ));
     }
-    let (mut pins, mut findings) = (Vec::new(), Vec::new());
+    let mut pins = Vec::new();
     for (repo, (url, revs)) in by_repo {
         if revs.len() > 1 {
             let each: Vec<String> = revs
@@ -162,6 +202,82 @@ pub(crate) fn plugin_pins(manifest: &str) -> Result<(Vec<PluginPin>, Vec<String>
         }
     }
     Ok((pins, findings))
+}
+
+/// Offline guard holding [`PIN_MANIFEST`] and [`PIN_LOCK`] in lockstep for every first-party
+/// `GetBusbar/busbar-*` plugin: no `branch =` / `tag =` / short rev in the manifest, no `?branch=`
+/// or `?tag=` in the lockfile, every locked plugin matches the manifest's exact URL and 40-char
+/// `rev`, and every pinned repository appears in the lockfile.
+pub(crate) fn dist_lock_pin_findings(manifest: &str, lock: &str) -> Result<Vec<String>, String> {
+    let (pins, mut findings) = plugin_pins(manifest)?;
+    let packages = super::forks::lock_sources(lock, PIN_LOCK)?;
+    let mut expected: BTreeMap<String, (String, BTreeSet<String>)> = BTreeMap::new();
+    for pin in &pins {
+        expected
+            .entry(pin.repo.clone())
+            .or_insert_with(|| (normalize_git_url(&pin.url).to_owned(), BTreeSet::new()))
+            .1
+            .insert(pin.rev.clone());
+    }
+    let mut locked_repos: BTreeSet<String> = BTreeSet::new();
+    for (name, source) in &packages {
+        let Some(rest) = source.strip_prefix("git+") else {
+            continue;
+        };
+        let (url_and_query, commit) = rest.split_once('#').unwrap_or((rest, ""));
+        let (raw_url, query) = match url_and_query.split_once('?') {
+            Some((url, query)) => (url, Some(query)),
+            None => (url_and_query, None),
+        };
+        let Some(repo) = plugin_repo(raw_url) else {
+            continue;
+        };
+        locked_repos.insert(repo.to_owned());
+        let Some((want_url, want_revs)) = expected.get(repo) else {
+            findings.push(format!(
+                "dist-pins: {PIN_LOCK} resolves `{name}` from unpinned plugin repo {repo} (`{source}`)"
+            ));
+            continue;
+        };
+        if normalize_git_url(raw_url) != want_url.as_str() {
+            findings.push(format!(
+                "dist-pins: {PIN_LOCK} resolves `{name}` from `{raw_url}`, but {PIN_MANIFEST} pins `{want_url}`"
+            ));
+        }
+        let rev_query = query.and_then(|q| q.strip_prefix("rev="));
+        match rev_query {
+            Some(qrev) if is_full_sha(qrev) && qrev == commit => {
+                if !want_revs.contains(commit) {
+                    findings.push(format!(
+                        "dist-pins: {PIN_LOCK} resolves `{name}` ({repo}) at `{commit}`, but {PIN_MANIFEST} pins {want_revs:?} (manifest/lock drift)"
+                    ));
+                }
+            }
+            _ => {
+                findings.push(format!(
+                    "dist-pins: {PIN_LOCK} resolves `{name}` ({repo}) from `{source}`, not an exact 40-hex `?rev=<sha>#<sha>` pin"
+                ));
+            }
+        }
+    }
+    for (repo, (_, want_revs)) in &expected {
+        if !locked_repos.contains(repo) {
+            findings.push(format!(
+                "dist-pins: {PIN_MANIFEST} pins {repo} at {want_revs:?}, but {PIN_LOCK} resolves no package from {repo}"
+            ));
+        }
+    }
+    Ok(findings)
+}
+
+/// `dist-pins` (offline): holds `dist/default/Cargo.toml` and `dist/default/Cargo.lock` to exact
+/// 40-char commit pins with zero branch/tag pins or manifest/lock drift.
+pub(crate) fn dist_pins(root: &Path) -> Outcome {
+    let manifest = std::fs::read_to_string(root.join(PIN_MANIFEST))
+        .map_err(|error| format!("{PIN_MANIFEST}: {error}"))?;
+    let lock = std::fs::read_to_string(root.join(PIN_LOCK))
+        .map_err(|error| format!("{PIN_LOCK}: {error}"))?;
+    dist_lock_pin_findings(&manifest, &lock)
 }
 
 /// The engine URL spellings a plugin's manifests use: `https://<host>/GetBusbar/busbar`, `<host>` either host of
@@ -572,7 +688,10 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Outcome {
     }
     let manifest = std::fs::read_to_string(root.join(PIN_MANIFEST))
         .map_err(|error| format!("{PIN_MANIFEST}: {error}"))?;
-    let (pins, mut findings) = plugin_pins(&manifest)?;
+    let lock = std::fs::read_to_string(root.join(PIN_LOCK))
+        .map_err(|error| format!("{PIN_LOCK}: {error}"))?;
+    let (pins, _) = plugin_pins(&manifest)?;
+    let mut findings = dist_lock_pin_findings(&manifest, &lock)?;
     println!(
         "fleet-compile: {} plugin repositories pinned by {PIN_MANIFEST}",
         pins.len()

@@ -110,7 +110,7 @@ mod uncompiled_tests;
 mod verdict;
 
 /// Checks over core's own tree: with no argument every one runs.
-const CHECKS: [&str; 26] = [
+const CHECKS: [&str; 27] = [
     "no-getrandom",
     "sdk-self-contained",
     "no-known-red",
@@ -137,6 +137,7 @@ const CHECKS: [&str; 26] = [
     "one-codec",
     "raw-global-alloc",
     "release-opt-level",
+    "dist-pins",
 ];
 /// Checks that take arguments (a plugin repo, files). Named first, the rest of the command line is theirs.
 const ARG_CHECKS: [&str; 21] = [
@@ -280,6 +281,7 @@ fn main() -> ExitCode {
             "one-codec" => one_codec::one_codec(&root),
             "raw-global-alloc" => raw_alloc::raw_global_alloc(&root),
             "release-opt-level" => release_opt_level::release_opt_level(&root),
+            "dist-pins" => ratchets::dist_pins(&root),
             "fleet-manifest" => fleet::fleet_manifest(&root),
             "sdk-self-contained" => sdk_crate::sdk_self_contained(&root),
             "c-alias" => fleet::c_alias(&root, rest),
