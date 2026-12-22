@@ -704,7 +704,7 @@ impl DatagramLeg {
             }
         }
         if let Some(wake) = self.wake_at {
-            if vt::mono() >= wake {
+            if busbar_plugin_sdk::host_side::refresh_mono_ns() >= wake {
                 self.wake_at = None;
                 let actions = self.timer_sync()?;
                 self.apply_actions(actions, &mut None, events).await?;
@@ -1621,7 +1621,7 @@ async fn drive_held_call(mut call: HeldCall) {
         }
 
         if let Some(wake) = wake_at {
-            if vt::mono() >= wake {
+            if busbar_plugin_sdk::host_side::refresh_mono_ns() >= wake {
                 wake_at = None;
                 let mut buf = Plane::buffer();
                 if let Ok(ans) =
