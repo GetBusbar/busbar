@@ -527,7 +527,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-agents"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=6a2a192c2d994b9fc95acbf3aba2e1cb4a0f8300#6a2a192c2d994b9fc95acbf3aba2e1cb4a0f8300"
+source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=43478d94bcb4594cb9108c6b85ce228a40d2355a#43478d94bcb4594cb9108c6b85ce228a40d2355a"
 dependencies = [
  "agui-sdk",
  "base64 0.22.1",
@@ -545,7 +545,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-decisions"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-decisions?rev=14a629b0191a0465be41648307588b2a26f1cff3#14a629b0191a0465be41648307588b2a26f1cff3"
+source = "git+https://github.com/GetBusbar/busbar-plane-decisions?rev=7a1a9a0a675be9b32a2d029ba4256bcebdd85358#7a1a9a0a675be9b32a2d029ba4256bcebdd85358"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-sdk",
