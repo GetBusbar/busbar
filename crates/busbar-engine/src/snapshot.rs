@@ -553,21 +553,31 @@ impl Snapshot {
                     }
                 }
                 pt::D_ROUTE_CHARGES => {
-                    if let Some((head, mut tail)) = rec.body.split_at_checked(4) {
-                        let id = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
-                        let mut names = Vec::new();
-                        while let Some((&len, rest)) = tail.split_first() {
-                            let Some((name, after)) = rest.split_at_checked(usize::from(len))
-                            else {
-                                break;
-                            };
-                            if let Ok(text) = std::str::from_utf8(name) {
-                                names.push(text.to_owned());
-                            }
-                            tail = after;
-                        }
-                        charges.push((id, names));
+                    let Some((head, mut tail)) = rec.body.split_at_checked(4) else {
+                        return Err(Refusal::new(
+                            BOOT_FATAL,
+                            "malformed D_ROUTE_CHARGES record: missing route id",
+                        ));
+                    };
+                    let id = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
+                    let mut names = Vec::new();
+                    while let Some((&len, rest)) = tail.split_first() {
+                        let Some((name, after)) = rest.split_at_checked(usize::from(len)) else {
+                            return Err(Refusal::new(
+                                BOOT_FATAL,
+                                format!("malformed D_ROUTE_CHARGES record for route {id}: truncated class name"),
+                            ));
+                        };
+                        let Ok(text) = std::str::from_utf8(name) else {
+                            return Err(Refusal::new(
+                                BOOT_FATAL,
+                                format!("malformed D_ROUTE_CHARGES record for route {id}: invalid UTF-8 class name"),
+                            ));
+                        };
+                        names.push(text.to_owned());
+                        tail = after;
                     }
+                    charges.push((id, names));
                 }
                 pt::D_MOUNT => {
                     if let Ok(text) = rec.text() {

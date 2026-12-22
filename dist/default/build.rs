@@ -144,12 +144,12 @@ fn main() {
     }
 
     // Emit build-provenance env defaults. `scripts/build-provenance-gate.sh` (as RUSTC_WRAPPER)
-    // replaces LTO, CODEGEN_UNITS, RECEIPT, PACKAGE, MANIFEST, SOURCE_COMMIT, SOURCE_CLEAN on the
-    // final `busbar` binary compilation invocation after Cargo resolves profiles/config/env.
+    // replaces OPT_LEVEL, DEBUG_ASSERTIONS, LTO, CODEGEN_UNITS, RECEIPT, PACKAGE, MANIFEST,
+    // SOURCE_COMMIT, SOURCE_CLEAN on the final `busbar` binary compilation invocation after Cargo
+    // resolves profiles/config/env.
     let pgo = emit_build_provenance();
 
     let package = std::env::var("CARGO_PKG_NAME").expect("CARGO_PKG_NAME");
-    let debug_assertions = std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some();
     std::fs::write(
         out_dir.join("common_test_sources.rs"),
         "// @generated from package.metadata.busbar.test-common-sources.\n",
@@ -172,7 +172,7 @@ fn main() {
                      \"profile=\", env!(\"BUSBAR_BUILD_PROFILE\"),\n\
                      \" opt-level=\", env!(\"BUSBAR_BUILD_OPT_LEVEL\"),\n\
                      \" lto=\", env!(\"BUSBAR_BUILD_LTO\"),\n\
-                     \" debug-assertions={debug_assertions}\",\n\
+                     \" debug-assertions=\", env!(\"BUSBAR_BUILD_DEBUG_ASSERTIONS\"),\n\
                      \" pgo={pgo}\",\n\
                      \" target=\", env!(\"BUSBAR_BUILD_TARGET\"),\n\
                      \" target-cpu=\", env!(\"BUSBAR_BUILD_TARGET_CPU\"),\n\
@@ -212,6 +212,7 @@ fn emit_build_provenance() -> bool {
             .filter_map(|o| match o.split_once('=') {
                 Some((key, value)) if key == name => Some(value),
                 None if *o == "lto" && name == "lto" => Some("fat"),
+                None if *o == "debug-assertions" && name == "debug-assertions" => Some("true"),
                 _ => None,
             })
             .collect();
@@ -239,11 +240,22 @@ fn emit_build_provenance() -> bool {
     ] {
         println!("cargo:rustc-env=BUSBAR_BUILD_{key}=unverified");
     }
+    let opt_level = flag("opt-level").unwrap_or_else(|| env("OPT_LEVEL"));
+    let debug_assertions = match flag("debug-assertions").as_deref() {
+        Some("y" | "yes" | "on" | "true") => "true",
+        Some("n" | "no" | "off" | "false") => "false",
+        Some(_) => "unknown",
+        None => {
+            if std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some() {
+                "true"
+            } else {
+                "false"
+            }
+        }
+    };
     println!("cargo:rustc-env=BUSBAR_BUILD_PROFILE={}", env("PROFILE"));
-    println!(
-        "cargo:rustc-env=BUSBAR_BUILD_OPT_LEVEL={}",
-        env("OPT_LEVEL")
-    );
+    println!("cargo:rustc-env=BUSBAR_BUILD_OPT_LEVEL={opt_level}");
+    println!("cargo:rustc-env=BUSBAR_BUILD_DEBUG_ASSERTIONS={debug_assertions}");
     println!("cargo:rustc-env=BUSBAR_BUILD_TARGET={}", env("TARGET"));
     println!(
         "cargo:rustc-env=BUSBAR_BUILD_TARGET_CPU={}",

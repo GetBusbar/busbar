@@ -72,7 +72,7 @@ const LIMIT_MAX: usize = 1000;
 const NANOS_PER_MINOR: u128 = 10_000_000;
 const MICROS: u128 = 1_000_000;
 const DAY_S: u64 = 86_400;
-const CHAIN_MAX: usize = 32;
+const CHAIN_MAX: usize = busbar_config::MAX_GROUP_DEPTH;
 const SCHEMA: &str = "busbar.unit_record.v1";
 const ADMIN: &str = "admin";
 

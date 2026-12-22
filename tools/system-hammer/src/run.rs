@@ -1335,10 +1335,16 @@ fn run_case(
             }
         }
     }
-    let total_body_miss =
-        out.body_miss + probe.body_miss + bg_out.as_ref().map_or(0, |b| b.body_miss);
-    let total_body_total =
-        out.body_total + probe.body_total + bg_out.as_ref().map_or(0, |b| b.body_total);
+    let (total_body_miss, total_body_total) = aggregate_body_checks(&[
+        (out.body_miss, out.body_total),
+        (probe.body_miss, probe.body_total),
+        direct
+            .as_ref()
+            .map_or((0, 0), |d| (d.body_miss, d.body_total)),
+        bg_out
+            .as_ref()
+            .map_or((0, 0), |b| (b.body_miss, b.body_total)),
+    ]);
     let status = case_status(alive, out.ok, total_body_miss);
     let note = if !alive {
         Some(format!("gateway died:\n{}", gw.log_tail(15)))
@@ -1394,6 +1400,13 @@ fn run_case(
         }),
         mock_hits: Value::from(hits),
     }
+}
+
+/// Sums checked-body `(miss, total)` pairs across main load, gateway probe, direct probe, and background load.
+fn aggregate_body_checks(parts: &[(u64, u64)]) -> (u64, u64) {
+    parts
+        .iter()
+        .fold((0, 0), |(miss, total), &(m, t)| (miss + m, total + t))
 }
 
 /// A case is FAILED when the gateway died, nothing succeeded, or any checked body missed its
@@ -1545,6 +1558,17 @@ mod tests {
                 format!("{}/{}", out.body_miss, out.body_total)
             );
         });
+    }
+
+    #[test]
+    fn direct_probe_body_miss_fails_case_verdict() {
+        let (miss, total) = aggregate_body_checks(&[(0, 100), (0, 10), (1, 10), (0, 0)]);
+        assert_eq!((miss, total), (1, 120));
+        assert_eq!(
+            case_status(true, 100, miss),
+            "failed",
+            "direct probe body_miss must fail the case verdict"
+        );
     }
 
     fn service(yaml: &str) -> DockerService {

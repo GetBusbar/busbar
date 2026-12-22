@@ -566,8 +566,12 @@ pub(super) async fn prune_shared(store: &CoreStore, now: u64) -> Result<u64, Str
 }
 
 fn index_time(key: &[u8], value: &[u8]) -> Option<u64> {
-    let time = u64::from_be_bytes((*components(key, b'P')?.first()?).try_into().ok()?);
-    (value == index_value(time)).then_some(time)
+    let parts = components(key, b'P')?;
+    let [raw] = parts.as_slice() else {
+        return None;
+    };
+    let time = u64::from_be_bytes((*raw).try_into().ok()?);
+    (key == index_key(time) && value == index_value(time)).then_some(time)
 }
 
 async fn family(
@@ -825,21 +829,33 @@ impl<'s> Writer<'s> {
                 next,
             })),
             Err(StoreError::Busy) => {
-                self.keep(deltas);
+                self.keep(deltas)?;
                 Ok(None)
             }
             Err(other) => {
-                self.keep(deltas);
+                let _ = self.keep(deltas);
                 Err(store_error(other))
             }
         }
     }
 
-    fn keep(&mut self, deltas: BTreeMap<Row, i128>) {
-        for (cell, delta) in deltas {
-            let slot = self.carry.entry(cell).or_default();
-            *slot = slot.saturating_add(delta);
+    fn keep(&mut self, deltas: BTreeMap<Row, i128>) -> Result<(), &'static str> {
+        for (cell, delta) in &deltas {
+            if self
+                .carry
+                .get(cell)
+                .copied()
+                .unwrap_or(0)
+                .checked_add(*delta)
+                .is_none()
+            {
+                return Err("a pending ledger delta leaves the exact count range");
+            }
         }
+        for (cell, delta) in deltas {
+            *self.carry.entry(cell).or_default() += delta;
+        }
+        Ok(())
     }
 
     // Rehydrates evicted own-node rows before `batch()` computes cumulative replacements.
@@ -882,12 +898,14 @@ impl<'s> Writer<'s> {
         if self.terminal {
             return Tick::Terminal;
         }
-        self.keep(
+        if let Err(why) = self.keep(
             take()
                 .into_iter()
                 .filter(|(_, delta)| *delta != 0)
                 .collect(),
-        );
+        ) {
+            return self.stop(why);
+        }
         let mut committed = false;
         loop {
             if self.held.is_none() {
@@ -971,11 +989,13 @@ impl<'s> Writer<'s> {
         } else {
             self.unexplained += 1;
             if self.unexplained >= 2 {
-                self.keep(deltas);
+                let _ = self.keep(deltas);
                 return self.stop("a batch was refused twice with the money watermark unchanged");
             }
         }
-        self.keep(deltas);
+        if let Err(why) = self.keep(deltas) {
+            return self.stop(why);
+        }
         Tick::Held
     }
 

@@ -19,10 +19,14 @@ read_codegen_option() {
     lto) RUSTC_LTO=fat ;;
     lto=*) RUSTC_LTO="${1#lto=}" ;;
     codegen-units=*) RUSTC_CODEGEN_UNITS="${1#codegen-units=}" ;;
+    opt-level=*) RUSTC_OPT_LEVEL="${1#opt-level=}" ;;
+    debug-assertions) RUSTC_DEBUG_ASSERTIONS=true ;;
+    debug-assertions=*) RUSTC_DEBUG_ASSERTIONS="${1#debug-assertions=}" ;;
   esac
 }
 read_rustc_arguments() {
-  RUSTC_LTO=unknown RUSTC_CODEGEN_UNITS=unknown RUSTC_CRATE='' RUSTC_BIN=false RUSTC_TEST=false
+  RUSTC_LTO=unknown RUSTC_CODEGEN_UNITS=unknown RUSTC_OPT_LEVEL='' RUSTC_DEBUG_ASSERTIONS=''
+  RUSTC_CRATE='' RUSTC_BIN=false RUSTC_TEST=false
   while [ "$#" -gt 0 ]; do
     case "$1" in
       -C)
@@ -47,6 +51,18 @@ read_rustc_arguments() {
   case "$RUSTC_LTO" in
     yes|true) RUSTC_LTO=fat ;;
     no|false) RUSTC_LTO=off ;;
+  esac
+  [ -n "$RUSTC_OPT_LEVEL" ] || RUSTC_OPT_LEVEL=0
+  case "$RUSTC_DEBUG_ASSERTIONS" in
+    y|yes|on|true) RUSTC_DEBUG_ASSERTIONS=true ;;
+    n|no|off|false) RUSTC_DEBUG_ASSERTIONS=false ;;
+    '')
+      if [ "$RUSTC_OPT_LEVEL" = 0 ]; then
+        RUSTC_DEBUG_ASSERTIONS=true
+      else
+        RUSTC_DEBUG_ASSERTIONS=false
+      fi ;;
+    *) RUSTC_DEBUG_ASSERTIONS=unknown ;;
   esac
 }
 
@@ -77,6 +93,8 @@ rustc_wrapper() {
       fi
       # build.rs supplies unverified defaults, overriding caller-forged env values. Only this
       # final compiler invocation replaces them, after Cargo has resolved profiles/config/env.
+      export BUSBAR_BUILD_OPT_LEVEL="$RUSTC_OPT_LEVEL"
+      export BUSBAR_BUILD_DEBUG_ASSERTIONS="$RUSTC_DEBUG_ASSERTIONS"
       export BUSBAR_BUILD_LTO="$RUSTC_LTO"
       export BUSBAR_BUILD_CODEGEN_UNITS="$RUSTC_CODEGEN_UNITS"
       export BUSBAR_BUILD_RECEIPT=rustc-argv
@@ -272,13 +290,19 @@ selftest() {
       echo "SELFTEST FAILED: accepted missing $fixture"; return 1
     fi
   done
-  # An earlier -C lto in the argv (a root table's) never decides: only the final rustc value counts.
-  read_rustc_arguments --crate-name busbar --crate-type bin -C lto=fat -Ccodegen-units=1 -Clto=thin
-  [ "$RUSTC_LTO" = thin ] && [ "$RUSTC_CODEGEN_UNITS" = 1 ] && [ "$RUSTC_CRATE" = busbar ] && [ "$RUSTC_BIN" = true ] \
+  # An earlier -C lto/opt-level/debug-assertions in argv never decides: only the final rustc value counts.
+  read_rustc_arguments --crate-name busbar --crate-type bin -C opt-level=3 -C lto=fat -Ccodegen-units=1 -Clto=thin -Copt-level=0 -Cdebug-assertions
+  [ "$RUSTC_LTO" = thin ] && [ "$RUSTC_CODEGEN_UNITS" = 1 ] && [ "$RUSTC_OPT_LEVEL" = 0 ] && [ "$RUSTC_DEBUG_ASSERTIONS" = true ] && [ "$RUSTC_CRATE" = busbar ] && [ "$RUSTC_BIN" = true ] \
     || { echo 'SELFTEST FAILED: final Cargo overrides not read'; return 1; }
-  read_rustc_arguments --crate-name=busbar --crate-type=bin -Clto=thin -C lto -Ccodegen-units=16 -C codegen-units=1 -Clinker-plugin-lto=thin
-  [ "$RUSTC_LTO" = fat ] && [ "$RUSTC_CODEGEN_UNITS" = 1 ] \
+  read_rustc_arguments --crate-name=busbar --crate-type=bin -Copt-level=3 -Cdebug-assertions=yes -C debug-assertions=no -Clto=thin -C lto -Ccodegen-units=16 -C codegen-units=1 -Clinker-plugin-lto=thin
+  [ "$RUSTC_LTO" = fat ] && [ "$RUSTC_CODEGEN_UNITS" = 1 ] && [ "$RUSTC_OPT_LEVEL" = 3 ] && [ "$RUSTC_DEBUG_ASSERTIONS" = false ] \
     || { echo 'SELFTEST FAILED: exact option names/last value not honored'; return 1; }
+  read_rustc_arguments --crate-name=busbar --crate-type=bin -Copt-level=3
+  [ "$RUSTC_OPT_LEVEL" = 3 ] && [ "$RUSTC_DEBUG_ASSERTIONS" = false ] \
+    || { echo 'SELFTEST FAILED: default debug-assertions for opt-level=3 not false'; return 1; }
+  read_rustc_arguments --crate-name=busbar --crate-type=bin
+  [ "$RUSTC_OPT_LEVEL" = 0 ] && [ "$RUSTC_DEBUG_ASSERTIONS" = true ] \
+    || { echo 'SELFTEST FAILED: default opt-level=0/debug-assertions=true not derived'; return 1; }
   read_rustc_arguments --crate-name proc_macro_fixture --crate-type proc-macro -C lto=off
   [ "$RUSTC_BIN" = false ] || { echo 'SELFTEST FAILED: proc macro treated as final binary'; return 1; }
   read_rustc_arguments --crate-name busbar --crate-type bin --test -C lto=fat
@@ -289,7 +313,8 @@ selftest() {
   trap 'rm -rf "$st_work"' RETURN
   cat > "$st_work/rustc" <<'SPY'
 #!/usr/bin/env bash
-printf '%s\n' "lto=${BUSBAR_BUILD_LTO-unset}" "units=${BUSBAR_BUILD_CODEGEN_UNITS-unset}" \
+printf '%s\n' "opt=${BUSBAR_BUILD_OPT_LEVEL-unset}" "da=${BUSBAR_BUILD_DEBUG_ASSERTIONS-unset}" \
+  "lto=${BUSBAR_BUILD_LTO-unset}" "units=${BUSBAR_BUILD_CODEGEN_UNITS-unset}" \
   "receipt=${BUSBAR_BUILD_RECEIPT-unset}" "source=${BUSBAR_BUILD_SOURCE_COMMIT-unset}"
 printf 'arg=%s\n' "$@"
 SPY
@@ -297,10 +322,20 @@ SPY
   output="$(CARGO_PKG_NAME=busbar-default CARGO_MANIFEST_DIR="$ROOT/dist/default" \
     BUSBAR_PROVENANCE_SOURCE="$(source_commit)" \
     BUSBAR_BUILD_RECEIPT=unverified BUSBAR_BUILD_LTO=unverified \
-    rustc_wrapper "$st_work/rustc" --crate-name busbar --crate-type bin -Clto=fat -C codegen-units=1 -L 'path with spaces')"
-  for fixture in lto=fat units=1 receipt=rustc-argv "source=$(source_commit)" 'arg=path with spaces'; do
+    BUSBAR_BUILD_OPT_LEVEL=3 BUSBAR_BUILD_DEBUG_ASSERTIONS=false \
+    rustc_wrapper "$st_work/rustc" --crate-name busbar --crate-type bin -Copt-level=3 -Cdebug-assertions=no -Clto=fat -C codegen-units=1 -L 'path with spaces')"
+  for fixture in opt=3 da=false lto=fat units=1 receipt=rustc-argv "source=$(source_commit)" 'arg=path with spaces'; do
     if ! printf '%s\n' "$output" | grep -qxF "$fixture"; then
       echo "SELFTEST FAILED: final compiler receipt/argv omitted $fixture"; return 1
+    fi
+  done
+  output="$(CARGO_PKG_NAME=busbar-default CARGO_MANIFEST_DIR="$ROOT/dist/default" \
+    BUSBAR_PROVENANCE_SOURCE="$(source_commit)" \
+    BUSBAR_BUILD_OPT_LEVEL=3 BUSBAR_BUILD_DEBUG_ASSERTIONS=false \
+    rustc_wrapper "$st_work/rustc" --crate-name busbar --crate-type bin -Copt-level=3 -Copt-level=0 -Cdebug-assertions=yes -Clto=fat -Ccodegen-units=1)"
+  for fixture in opt=0 da=true; do
+    if ! printf '%s\n' "$output" | grep -qxF "$fixture"; then
+      echo "SELFTEST FAILED: wrapper failed to override profile opt-level/debug-assertions with $fixture"; return 1
     fi
   done
   if output="$(CARGO_PKG_NAME=busbar-default CARGO_MANIFEST_DIR="$ROOT/dist/default" \

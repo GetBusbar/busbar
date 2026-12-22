@@ -181,10 +181,10 @@ const LEFTOVERS: [&str; 3] = [".busbar-new.", ".1.5.5.busbar-new.", ".catalog.bu
 const RETRY: std::time::Duration = std::time::Duration::from_millis(250);
 const BOUND: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// rc1's 5L: `<config>.busbar-lock` (0600, never removed, never read), held exclusively; two busbars upgrading one
-/// directory serialise here. Held, a dead holder's leftovers are removed. Dropping it releases the lock.
-fn lock(config: &Path) -> Result<File, Refusal> {
-    let path = sibling(config, ".busbar-lock");
+/// rc1's 5L: `<target>.busbar-lock` (0600, never removed, never read), held exclusively; two busbars upgrading one
+/// target serialise here. Dropping it releases the lock.
+fn acquire_lock(target: &Path) -> Result<File, Refusal> {
+    let path = sibling(target, ".busbar-lock");
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -218,30 +218,44 @@ fn lock(config: &Path) -> Result<File, Refusal> {
             }
         }
     }
-    sweep(config);
     Ok(file)
 }
 
-/// Removes a dead holder's temporaries (each leftover name ending in a pid).
-fn sweep(config: &Path) {
-    let name = config.file_name().unwrap_or_default().to_string_lossy();
-    let Ok(entries) = fs::read_dir(directory(config)) else {
+fn lock(config: &Path) -> Result<File, Refusal> {
+    let file = acquire_lock(config)?;
+    sweep_for(
+        config,
+        &config.file_name().unwrap_or_default().to_string_lossy(),
+    );
+    Ok(file)
+}
+
+/// Exclusive lock coordinating publication of a shared generated provider catalog (`providers.busbar-1.6.yaml`).
+fn lock_catalog(cat_path: &Path) -> Result<File, Refusal> {
+    let file = acquire_lock(cat_path)?;
+    sweep_for(
+        cat_path,
+        &cat_path.file_name().unwrap_or_default().to_string_lossy(),
+    );
+    Ok(file)
+}
+
+/// Removes a dead holder's temporaries for `prefix` (each leftover name ending in a pid).
+fn sweep_for(target: &Path, prefix: &str) {
+    let Ok(entries) = fs::read_dir(directory(target)) else {
         return;
     };
     for entry in entries.flatten() {
         let file = entry.file_name();
         let leftover = file.to_str().is_some_and(|file| {
-            [name.as_ref(), "providers.busbar-1.6.yaml"]
-                .iter()
-                .filter_map(|prefix| file.strip_prefix(prefix))
-                .any(|rest| {
-                    LEFTOVERS.iter().any(|tail| {
-                        rest.strip_prefix(tail).is_some_and(|pid| {
-                            pid.starts_with(|c: char| matches!(c, '1'..='9'))
-                                && pid.parse::<u32>().is_ok()
-                        })
+            file.strip_prefix(prefix).is_some_and(|rest| {
+                LEFTOVERS.iter().any(|tail| {
+                    rest.strip_prefix(tail).is_some_and(|pid| {
+                        pid.starts_with(|c: char| matches!(c, '1'..='9'))
+                            && pid.parse::<u32>().is_ok()
                     })
                 })
+            })
         });
         if leftover {
             let _ = fs::remove_file(entry.path());
@@ -999,16 +1013,24 @@ pub fn write_back_committed<S: Seal>(
     if let Some((overlay, bytes)) = &overlay {
         absent_or_equal(&sealer, &OVERLAY, &sibling(overlay, ".1.5.5"), bytes)?;
     }
-    if let Some((_, cat_path, cat_text)) = &staged_catalog {
-        if let Ok(existing) = fs::read(cat_path) {
-            if existing != cat_text.as_bytes() {
-                return Err(fatal(format!(
-                    "CATALOG: {} already exists with different content; nothing was written",
-                    cat_path.display()
-                )));
+    let _cat_lock = match &staged_catalog {
+        Some((_, cat_path, cat_text)) => {
+            let guard = lock_catalog(cat_path)?;
+            match fs::read(cat_path) {
+                Ok(existing) if existing != cat_text.as_bytes() => {
+                    return Err(fatal(format!(
+                        "CATALOG: {} already exists with different content; nothing was written",
+                        cat_path.display()
+                    )));
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(io_refusal(cat_path, "cannot read", &e)),
             }
+            Some(guard)
         }
-    }
+        None => None,
+    };
     seal_lifted_credentials(&mut new, config, &sealer)?;
     let stamped = crate::edit::patch(&text, &old, &new, Some(FORMAT))
         .map_err(|why| fatal(format!("VERIFY: {why}; nothing was written")))?;
@@ -1030,17 +1052,34 @@ pub fn write_back_committed<S: Seal>(
         return Err(refusal);
     }
     if let Some((src_path, cat_path, cat_text)) = &staged_catalog {
-        let fresh_cat = match create_like(src_path, cat_path, cat_text.as_bytes()) {
-            Ok(p) => p,
-            Err(refusal) => {
+        let need_write = match fs::read(cat_path) {
+            Ok(existing) if existing == cat_text.as_bytes() => false,
+            Ok(_) => {
+                let _ = fs::remove_file(&fresh);
+                return Err(fatal(format!(
+                    "CATALOG: {} already exists with different content; nothing was written",
+                    cat_path.display()
+                )));
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => true,
+            Err(e) => {
+                let _ = fs::remove_file(&fresh);
+                return Err(io_refusal(cat_path, "cannot read", &e));
+            }
+        };
+        if need_write {
+            let fresh_cat = match create_like(src_path, cat_path, cat_text.as_bytes()) {
+                Ok(p) => p,
+                Err(refusal) => {
+                    let _ = fs::remove_file(&fresh);
+                    return Err(refusal);
+                }
+            };
+            if let Err(refusal) = replace(&fresh_cat, cat_path) {
+                let _ = fs::remove_file(&fresh_cat);
                 let _ = fs::remove_file(&fresh);
                 return Err(refusal);
             }
-        };
-        if let Err(refusal) = replace(&fresh_cat, cat_path) {
-            let _ = fs::remove_file(&fresh_cat);
-            let _ = fs::remove_file(&fresh);
-            return Err(refusal);
         }
     }
     replace(&fresh, config)?;
@@ -1373,8 +1412,11 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn relative_busbar_providers_env_resolves_beside_config() {
+        let _env_guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         struct PassSeal;
         impl Seal for PassSeal {
             fn seal(&self, _: &Archive, _: &str, plain: &[u8]) -> Result<Vec<u8>, Refusal> {
@@ -1425,6 +1467,92 @@ mod tests {
         assert!(
             matches!(res, Ok(Wrote::Stamped)),
             "relative BUSBAR_PROVIDERS beside config.yaml must resolve cleanly: {res:?}"
+        );
+    }
+
+    #[test]
+    fn shared_catalog_publication_is_coordinated_by_catalog_lock() {
+        let _env_guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        struct PassSeal;
+        impl Seal for PassSeal {
+            fn seal(&self, _: &Archive, _: &str, plain: &[u8]) -> Result<Vec<u8>, Refusal> {
+                Ok(plain.to_vec())
+            }
+            fn holds(&self, _: &Archive, _: &str, sealed: &[u8], plain: &[u8]) -> bool {
+                sealed == plain
+            }
+            fn open(&self, _: &Archive, _: &str, sealed: &[u8]) -> Result<Vec<u8>, Refusal> {
+                Ok(sealed.to_vec())
+            }
+            fn digest(&self, _: &[u8]) -> String {
+                String::from("deadbeef")
+            }
+        }
+        let dir =
+            std::env::temp_dir().join(format!("busbar-stamp-cat-lock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let cfg_a = dir.join("a.yaml");
+        let cfg_b = dir.join("b.yaml");
+        let cat_a = dir.join("prov-a.yaml");
+        let cat_b = dir.join("prov-b.yaml");
+        let key = dir.join("recovery.key");
+        let raw_a = "listen: 127.0.0.1:0\nproviders_file: prov-a.yaml\nproviders:\n  acme:\n    api_key: { env: ACME_KEY }\nmodels:\n  m:\n    provider: acme\n";
+        let raw_b = "listen: 127.0.0.1:0\nproviders_file: prov-b.yaml\nproviders:\n  beta:\n    api_key: { env: BETA_KEY }\nmodels:\n  m:\n    provider: beta\n";
+        fs::write(&cfg_a, raw_a).expect("write a");
+        fs::write(&cfg_b, raw_b).expect("write b");
+        fs::write(
+            &cat_a,
+            "acme:\n  protocol: openai\n  base_url: https://a.example/v1\n  notes: legacy-a\n",
+        )
+        .expect("write cat a");
+        fs::write(
+            &cat_b,
+            "beta:\n  protocol: openai\n  base_url: https://b.example/v1\n  notes: legacy-b\n",
+        )
+        .expect("write cat b");
+        fs::write(&key, [7u8; 32]).expect("write key");
+
+        let prior_key = std::env::var_os(RECOVERY_KEY_ENV);
+        std::env::set_var(RECOVERY_KEY_ENV, &key);
+        let doc_a = busbar_config::load::document(raw_a).expect("doc a");
+        let rs_a = read_set(&cfg_a, raw_a, &doc_a);
+        let doc_b = busbar_config::load::document(raw_b).expect("doc b");
+        let rs_b = read_set(&cfg_b, raw_b, &doc_b);
+
+        let (cfg_a2, cfg_b2) = (cfg_a.clone(), cfg_b.clone());
+        let h_a =
+            std::thread::spawn(move || write_back(&cfg_a2, false, &rs_a, |_, _| Ok(PassSeal)));
+        let h_b =
+            std::thread::spawn(move || write_back(&cfg_b2, false, &rs_b, |_, _| Ok(PassSeal)));
+        let res_a = h_a.join().expect("join a");
+        let res_b = h_b.join().expect("join b");
+
+        match prior_key {
+            Some(v) => std::env::set_var(RECOVERY_KEY_ENV, v),
+            None => std::env::remove_var(RECOVERY_KEY_ENV),
+        }
+        // Exactly one migration must succeed and the conflicting second migration must fail with CATALOG conflict,
+        // without overwriting the first migration's published providers.busbar-1.6.yaml!
+        let (ok_count, err_count) = (
+            usize::from(matches!(res_a, Ok(Wrote::Stamped)))
+                + usize::from(matches!(res_b, Ok(Wrote::Stamped))),
+            usize::from(res_a.is_err()) + usize::from(res_b.is_err()),
+        );
+        let shared = fs::read_to_string(dir.join("providers.busbar-1.6.yaml")).unwrap_or_default();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(
+            ok_count, 1,
+            "exactly one conflicting migration must win: a={res_a:?}, b={res_b:?}"
+        );
+        assert_eq!(
+            err_count, 1,
+            "conflicting second migration must fail closed: a={res_a:?}, b={res_b:?}"
+        );
+        assert!(
+            (matches!(res_a, Ok(Wrote::Stamped)) && shared.contains("https://a.example/v1"))
+                || (matches!(res_b, Ok(Wrote::Stamped)) && shared.contains("https://b.example/v1")),
+            "published shared catalog must match the winning migration: {shared}"
         );
     }
 }
