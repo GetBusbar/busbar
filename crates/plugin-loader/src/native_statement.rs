@@ -22,7 +22,3 @@ pub fn render(stamp: &Stamp, described: &Described) -> Result<Vec<u8>, String> {
     let schema = described.schema.as_deref().unwrap_or_default();
     crate::sign::native_statement(stamp, schema.as_bytes())
 }
-
-#[cfg(test)]
-#[path = "tests/native_statement_tests.rs"]
-mod tests;

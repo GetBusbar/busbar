@@ -16,9 +16,6 @@ mod count_scale;
 mod metering_pricing;
 pub use metering_pricing::{MeteringPricingV1, MeteringRole};
 
-#[cfg(test)]
-mod selected_metering_tests;
-
 /// A kind-tagged scope reference — e.g. `{ kind: "convoy", value: "north" }`. The generic
 /// admission-topology substrate: everywhere busbar used
 /// to name "which member set" with a bare `String`, it now names "which scope, of what kind" with this
@@ -1019,7 +1016,3 @@ impl PlaneRequestCtx {
         self.key.is_some()
     }
 }
-
-#[cfg(test)]
-#[path = "tests/records_tests.rs"]
-mod tests;

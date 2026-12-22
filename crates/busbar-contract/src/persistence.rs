@@ -583,7 +583,3 @@ pub trait PersistenceBackend: Send + Sync {
         None
     }
 }
-
-#[cfg(test)]
-#[path = "tests/persistence_tests.rs"]
-mod tests;

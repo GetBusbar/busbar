@@ -336,7 +336,7 @@ code-execution foothold. **Mitigation:**
 - **Plugin fetch** (`plugins.fetch`) runs only when plugins are enabled, never under `--validate`;
   it requires https on every host, refuses redirects and metadata hosts, caps the download, checks
   an optional sha256 pin before writing, and the result still passes the signature check above
-  (`crates/plugin-loader/src/fetch.rs`).
+  (`crates/busbar-host/src/image/fetch.rs`).
 - **Plane isolation on nested calls.** A plane cannot reach another plane's routes by nesting,
   not even an unauthenticated one: a nested unit is served only on a route its own plane instance
   claims. A cross-plane nest is refused before anything runs or is charged, logged as BUSBAR-7113

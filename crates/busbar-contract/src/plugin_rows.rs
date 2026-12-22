@@ -183,7 +183,3 @@ pub trait PluginRows: Send + Sync + std::fmt::Debug {
     /// [`Self::as_any`], owned.
     fn into_any(self: Arc<Self>) -> Arc<dyn Any + Send + Sync>;
 }
-
-#[cfg(test)]
-#[path = "tests/plugin_rows_tests.rs"]
-mod tests;

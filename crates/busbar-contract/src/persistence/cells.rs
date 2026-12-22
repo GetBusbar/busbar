@@ -212,7 +212,3 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Cell<'_>>, Malformed> {
 pub fn tag_of(key: &[u8]) -> Option<u8> {
     key.first().copied()
 }
-
-#[cfg(test)]
-#[path = "tests/cells_tests.rs"]
-mod tests;

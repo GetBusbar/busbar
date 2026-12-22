@@ -26,7 +26,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 ///   DISCLOSURE change and belongs in release notes as one.
 ///
 /// ONE TYPE, BOTH LANES: the discriminant is the stream's id, the number the export kind's D_STREAMS
-/// and `deliver` carry it as ([`ExportStream::from_id`]); the serde token is [`ExportStream::as_token`].
+/// and `deliver` carry it as (wire stream id); the serde token is [`ExportStream::as_token`].
 /// F10: ids 7 and 8 (two 1.5.5 content streams of one plane) are retired, named by no stream and never
 /// reused, so the ids are not positions in [`ExportStream::ALL`].
 ///
@@ -85,15 +85,6 @@ impl ExportStream {
             ExportStream::Identity => "identity",
             ExportStream::Content => "content",
         }
-    }
-
-    /// The stream an export id names: `None` for an id past the vocabulary and for a retired one (F10:
-    /// 7 and 8), which no stream ever holds again.
-    pub fn from_id(id: u32) -> Option<ExportStream> {
-        ExportStream::ALL
-            .iter()
-            .copied()
-            .find(|s| u32::from(*s as u8) == id)
     }
 
     /// Parse a config/wire token into a stream. `None` for anything not in the frozen vocabulary —

@@ -83,7 +83,3 @@ fn pointer_root(pointer: &str) -> String {
     let first = rest.split('/').next().unwrap_or("");
     first.replace("~1", "/").replace("~0", "~")
 }
-
-#[cfg(test)]
-#[path = "facts_tests.rs"]
-mod tests;

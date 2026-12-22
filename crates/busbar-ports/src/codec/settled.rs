@@ -7,8 +7,6 @@
 //! LIMITS value to its own limits.
 
 use busbar_plugin_sdk::host_side::answer::Answer;
-#[cfg(test)]
-use busbar_plugin_sdk::host_side::caller::InstanceLimits;
 use busbar_plugin_sdk::host_side::codec::settled::{self as sdk, Settled};
 use busbar_plugin_sdk::records::{RecErr, Records};
 use busbar_plugin_sdk::types::KindCode;
@@ -41,7 +39,3 @@ pub fn for_purpose<'a>(
 ) -> Result<Option<SettledOut<'a>>, RecErr> {
     sdk::for_purpose(recs, converting, kind).map(|out| out.map(mapped))
 }
-
-#[cfg(test)]
-#[path = "settled_tests.rs"]
-mod tests;

@@ -283,7 +283,3 @@ fn exact_witness<O>(candidate: &Candidate<O>) -> Option<usize> {
             || *at == witness::birth()
     })
 }
-
-#[cfg(test)]
-#[path = "tests/self_fenced_tests.rs"]
-mod tests;

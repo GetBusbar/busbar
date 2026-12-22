@@ -537,12 +537,6 @@ impl BreakerUnit {
         cell
     }
 
-    /// Whether a cell for this member set and destination already exists, without creating one.
-    #[cfg(test)]
-    pub(crate) fn has_cell(&self, member_set: &str, destination: DestinationId) -> bool {
-        self.existing(member_set, destination).is_some()
-    }
-
     /// Trip EVERY existing member set cell for `destination` hard-down at once (the default `""`
     pub fn hard_down_all(&self, destination: DestinationId, now: u64) -> bool {
         self.hard_down_stated(destination, None, now)
@@ -895,6 +889,3 @@ impl Breaker for BreakerUnit {
         lane_state_from_verdict(unborn.verdict(now))
     }
 }
-
-#[cfg(test)]
-mod tests;

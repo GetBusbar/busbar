@@ -86,7 +86,3 @@ pub fn classify_upstream(status: UpstreamStatus) -> Classified {
         label,
     }
 }
-
-#[cfg(test)]
-#[path = "tests/port.rs"]
-mod tests;

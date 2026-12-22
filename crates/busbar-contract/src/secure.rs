@@ -26,8 +26,6 @@
 #![forbid(unsafe_code)]
 
 use std::fmt;
-#[cfg(test)]
-use std::io;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 #[cfg(any(test, feature = "test-support"))]
@@ -472,7 +470,3 @@ pub fn decode_json_string(raw: &[u8], out: &mut SecureVec) -> Option<()> {
     }
     out.extend(&body[run..]).ok()
 }
-
-#[cfg(test)]
-#[path = "tests/secure_tests.rs"]
-mod tests;

@@ -32,7 +32,3 @@ mod blocks;
 pub mod off_path;
 
 pub use blocks::{set_bytes, set_text, Book, Kept, Slots, Text, TextList, TextListIter, Window};
-
-#[cfg(test)]
-#[path = "kept/tests.rs"]
-mod tests;

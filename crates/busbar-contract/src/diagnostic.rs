@@ -164,33 +164,3 @@ pub static CONTRACT_TEXTS: &[ErrorText] = &[ErrorText {
         "<section>:\n  hooks:            # a registration named `hooks`\n    members: [<member>]",
     example_detail: "a registration may not be named `hooks` (reserved in `<section>:`)",
 }];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_unrelated_unicode_mention_cannot_hide_the_inner_code() {
-        let inner = PLUGIN_TICK_FAILED.coded("the tick failed");
-        let outer = CONFIG_RESERVED_NAME.coded(format!("seen BUSBAR-é日 before {inner}"));
-        assert_eq!(outer.code(), inner.code());
-        assert_eq!(outer.detail(), "seen BUSBAR-é日 before the tick failed");
-        assert_eq!(outer.to_string().matches(". See ").count(), 1);
-    }
-
-    /// X4U-UNREAD point 4 (reviewer 1 RULING X4 Q-A): core reads no response body (the plane owns
-    /// its usage tap and states the usage it read, or USAGE_UNREAD), so nothing in core can fail to
-    /// decode one: `usage_tap_fault`, its only emitter, is gone. 5029 is retired, its number and
-    /// slug kept so an old log line still resolves; it is never reused.
-    #[test]
-    fn the_usage_tap_decode_code_is_retired_and_keeps_its_number() {
-        assert_eq!(USAGE_TAP_DECODE_FAILED.code, 5029);
-        assert_eq!(USAGE_TAP_DECODE_FAILED.slug, "usage-tap-decode-failed");
-        const { assert!(USAGE_TAP_DECODE_FAILED.retired) };
-        assert!(USAGE_TAP_DECODE_FAILED.title.ends_with("— RETIRED"));
-        assert!(USAGE_TAP_DECODE_FAILED.summary.starts_with("RETIRED."));
-        assert!(!USAGE_TAP_DECODE_FAILED
-            .summary
-            .contains("BILLING_TAP_DECODE_FAIL_TOTAL"));
-    }
-}

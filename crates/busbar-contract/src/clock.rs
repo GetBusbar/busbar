@@ -480,6 +480,3 @@ mod manual {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

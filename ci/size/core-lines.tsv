@@ -343,19 +343,19 @@
 # Core crate consolidation PR 1 + Loop 8 single-JSON serde_json swap (retiring external sonic-rs fork, faststr,
 # sonic-number, and sonic-simd via in-house #![forbid(unsafe_code)] RFC 8259 borrowed deserializer, Binary64Deserializer,
 # and SafeSerializer in busbar-plugin-sdk) + Loop 8 hot-path/RSS/hardening fixes; total 159834 -> 161966 (RC3 59901 / 60500).
-busbar	1882
-busbar-admin	9045
-busbar-artifact-verifier	4757
-busbar-config	5556
-busbar-contract	20424
+busbar	1864
+busbar-admin	9226
+busbar-artifact-verifier	4761
+busbar-config	5545
+busbar-contract	16624
 busbar-crypto	3453
 busbar-crypto-backend	1797
-busbar-engine	33433
-busbar-ffi	5113
-busbar-host	9870
+busbar-engine	33380
+busbar-ffi	5038
+busbar-host	9737
 busbar-kernel-breaker	1736
-busbar-plugin-sdk	41124
-busbar-ports	2732
+busbar-plugin-sdk	41567
+busbar-ports	2735
 busbar-seal	41
-plugin-loader	21003
-total	161966
+plugin-loader	18805
+total	156309

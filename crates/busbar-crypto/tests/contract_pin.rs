@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[path = "../../busbar-kernel/tests/arch/git_history.rs"]
+#[path = "../../../tools/ci-checks/src/git_history.rs"]
 mod git_history;
 
 use quote::ToTokens;

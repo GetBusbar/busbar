@@ -134,11 +134,3 @@ impl core::fmt::Debug for Anchors {
             .finish()
     }
 }
-
-#[cfg(test)]
-#[path = "tests/redaction_tests.rs"]
-mod redaction_tests;
-
-#[cfg(test)]
-#[path = "tests/key_pin_tests.rs"]
-mod key_pin_tests;

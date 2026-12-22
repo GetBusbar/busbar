@@ -4,5 +4,4 @@
 //! The byte wipes, the private wiping encoder buffer and the conditional record shapes.
 
 pub mod plane;
-pub(crate) mod secret_bytes;
 pub mod wipe;

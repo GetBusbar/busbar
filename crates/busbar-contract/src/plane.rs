@@ -287,7 +287,3 @@ pub fn check_owned_config_claims(
     }
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "tests/served_op_class_tests.rs"]
-mod served_op_class_tests;

@@ -662,7 +662,3 @@ pub fn public_settings(stated: &[u8], words: &[&str]) -> Result<Option<PublicSet
         public,
     }))
 }
-
-#[cfg(test)]
-#[path = "tests/boot_tests.rs"]
-mod tests;

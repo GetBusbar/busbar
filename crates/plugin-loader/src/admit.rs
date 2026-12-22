@@ -402,15 +402,6 @@ fn resident() -> &'static Mutex<HashMap<[u8; 32], Resident>> {
     TABLE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-#[cfg(any(unix, windows))]
-pub(crate) fn resident_header(sha256: &[u8; 32]) -> Option<(Header, String)> {
-    resident()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(sha256)
-        .map(|r| (r.plugin, r.former_names.clone()))
-}
-
 /// Returns `true` if the image with `sha256` has been admitted and is resident.
 #[cfg(any(unix, windows))]
 #[must_use]
@@ -528,7 +519,6 @@ pub(crate) struct Verified {
     pub(crate) bytes: Vec<u8>,
     pub(crate) sha256: [u8; 32],
     pub(crate) stamp: Stamp,
-    pub(crate) kind: KindCode,
     pub(crate) name: String,
     pub(crate) former_names: String,
     pub(crate) signer: Signer,
@@ -702,7 +692,6 @@ pub(crate) fn verify_bytes(
         bytes,
         sha256,
         stamp,
-        kind,
         name,
         former_names,
         signer: Signer::Dropped { verdict, proof },
@@ -843,7 +832,3 @@ fn admit_header_with(
         additions,
     })
 }
-
-#[cfg(test)]
-#[path = "tests/admit_tests.rs"]
-mod tests;

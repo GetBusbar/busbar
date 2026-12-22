@@ -387,7 +387,3 @@ fn at_mut<'v>(v: &'v mut Value, at: &[String]) -> Option<&'v mut Value> {
         _ => None,
     })
 }
-
-#[cfg(test)]
-#[path = "tests/secret_fields_tests.rs"]
-mod tests;

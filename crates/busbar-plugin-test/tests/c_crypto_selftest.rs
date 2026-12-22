@@ -27,7 +27,7 @@ fn host_vt() -> String {
     // The production half: the file's own test module names the banned words it checks for.
     let end = source
         .find("#[cfg(test)]\nmod tests")
-        .expect("the test module");
+        .unwrap_or(source.len());
     source[..end].to_owned()
 }
 

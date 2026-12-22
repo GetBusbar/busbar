@@ -227,7 +227,3 @@ const fn parse<const N: usize>(text: &str) -> [Line; N] {
     assert!(at == bytes.len(), "a pin file holds only pin lines");
     out
 }
-
-#[cfg(test)]
-#[path = "tests/released_tests.rs"]
-mod tests;

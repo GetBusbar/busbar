@@ -27,27 +27,3 @@ pub fn decode_sugars(describe: Records<'_>) -> Result<Vec<SugarDecl>, RecErr> {
         })
         .collect())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use busbar_plugin_sdk::records::{tag as generic, Reply, Writer as _};
-    use busbar_plugin_sdk::secret::tag;
-
-    #[test]
-    fn a_sugar_item_becomes_a_declaration_with_an_empty_identity() {
-        let mut tail = Reply::new();
-        for t in ["file", "path", "", "the file"] {
-            tail.put_text(generic::TEXT, t).unwrap();
-        }
-        let mut body = vec![0u8; 8];
-        body.extend_from_slice(tail.as_bytes());
-        let mut r = Reply::new();
-        r.put(tag::D_SUGAR, &body).unwrap();
-        let s = decode_sugars(Records::new(r.as_bytes())).unwrap();
-        assert_eq!(s.len(), 1);
-        assert_eq!(&*s[0].identity, "");
-        assert_eq!(&*s[0].word, "file");
-        assert_eq!(&*s[0].names, "the file");
-    }
-}

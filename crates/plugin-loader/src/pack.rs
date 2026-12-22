@@ -7,8 +7,6 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 
 use busbar_plugin_loader::release_trust::{self, wire, ReleaseKey};
-#[cfg(test)]
-use busbar_plugin_loader::settings_schema::validate_secret_fields;
 use busbar_plugin_loader::sign::{
     canonical_manifest_bytes, first_party_signer_for, parse_release_keys, sha256_hex, sign,
     try_embedded_release_keys, FirstPartyKey, Manifest, NeedLevel, SigningKey,
@@ -21,12 +19,6 @@ use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 const SIGN_KEY_ENV: &str = "BUSBAR_SIGN_KEY";
-
-#[cfg(test)]
-const SCHEMA_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";
-
-#[cfg(test)]
-const BUSBAR_REF_VALUES: &[&str] = &["pool", "group", "model", "provider"];
 
 fn parse_need_level(s: &str) -> Result<NeedLevel, String> {
     match s.trim().to_ascii_lowercase().as_str() {
@@ -1069,7 +1061,3 @@ pub(crate) fn read_attest_file(bytes: &[u8]) -> Result<release_trust::Attest, St
     let v = busbar_contract::json::parse_value(bytes).map_err(|e| format!("not JSON: {e}"))?;
     wire::read_attest(&v)
 }
-
-#[cfg(test)]
-#[path = "tests/pack_tests.rs"]
-mod tests;

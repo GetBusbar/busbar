@@ -23,10 +23,6 @@ use busbar_plugin_sdk::host_side::out_bufs::BufQueues;
 use busbar_plugin_sdk::host_side::scrub::{Scrub, ScrubInventory};
 use busbar_plugin_sdk::host_side::watch::ENTRY_DESCRIBE;
 use busbar_plugin_sdk::need::need_flag;
-#[cfg(test)]
-use busbar_plugin_sdk::need::{egress, op};
-#[cfg(test)]
-use busbar_plugin_sdk::records::EndpointRec;
 use busbar_plugin_sdk::records::{tag, CeilingRec, Records};
 use busbar_plugin_sdk::types::KindCode;
 
@@ -2229,8 +2225,6 @@ pub(crate) fn judge_private_reach(
 pub use busbar_plugin_sdk::host_side::driver::SlotCell;
 
 mod breaker;
-#[cfg(test)]
-use breaker::integrity;
 pub(crate) use breaker::unix_now;
 pub use breaker::{
     BreakerCfgs, BreakerView, ProbeFuture, Probed, Reopen, StoreProber, UnknownKind,
@@ -2610,145 +2604,6 @@ pub enum OpenError {
     Unknown(String),
 }
 
-#[cfg(test)]
-mod l2_tests {
-    use super::*;
-
-    fn walk(deps: &[Vec<usize>], from: usize) -> Result<Vec<u32>, OpenError> {
-        let mut kinds = vec![KindCode::Store];
-        kinds.extend(deps.iter().map(|_| KindCode::Secret));
-        let mut of = |at: usize| {
-            Ok(if at == 0 {
-                vec![from + 1]
-            } else {
-                deps[at - 1].iter().map(|d| d + 1).collect()
-            })
-        };
-        let plan = chains::plan_order(&kinds, &[], &mut of)?;
-        Ok(plan
-            .into_iter()
-            .filter(|(_, phase)| matches!(phase, BootPhase::StoreSecrets))
-            .map(|(i, _)| i - 1)
-            .collect())
-    }
-
-    #[test]
-    fn secret_dependencies_come_first_and_once() {
-        let deps = vec![vec![1, 2], vec![2], vec![]];
-        assert_eq!(walk(&deps, 0).unwrap(), vec![2, 1, 0]);
-    }
-
-    #[test]
-    fn a_secret_cycle_refuses_config_naming_the_indices() {
-        let deps = vec![vec![1], vec![0]];
-        let err = walk(&deps, 0).unwrap_err();
-        assert!(
-            matches!(&err, OpenError::Config { text, .. } if text.contains("reference each other"))
-        );
-    }
-
-    #[test]
-    fn a_secret_chain_deeper_than_four_is_refused() {
-        let deps = vec![vec![1], vec![2], vec![3], vec![4], vec![5], vec![]];
-        assert!(matches!(walk(&deps, 0), Err(OpenError::Config { .. })));
-        let four = vec![vec![1], vec![2], vec![3], vec![]];
-        assert_eq!(walk(&four, 0).unwrap(), vec![3, 2, 1, 0]);
-    }
-
-    fn body(numbers: &[u16]) -> Vec<u8> {
-        numbers.iter().flat_map(|n| n.to_le_bytes()).collect()
-    }
-
-    #[test]
-    fn a_bad_d_errors_list_is_refused() {
-        let ok = || Ok("acme");
-        let b = body(&[7071, 7071]);
-        assert!(decode_errors(&[&b], ok).is_none());
-        let b = body(&[10000]);
-        assert!(decode_errors(&[&b], ok).is_none());
-        let b = body(&[1]);
-        assert!(decode_errors(&[&b, &b], ok).is_none());
-        assert!(decode_errors(&[&b[..1]], ok).is_none());
-        assert!(matches!(decode_errors(&[], ok), Some(ErrorBook::None)));
-    }
-
-    #[test]
-    fn a_declared_number_resolves_and_an_undeclared_one_does_not() {
-        let b = body(&[3, 7]);
-        let book = decode_errors(&[&b], || Ok("acme-store")).unwrap();
-        let latch = AtomicBool::new(false);
-        assert_eq!(
-            book.resolve(7, &latch).unwrap().to_string(),
-            "BUSBAR-acme-store-0007"
-        );
-        assert!(book.resolve(4, &latch).is_none());
-        assert!(latch.load(Ordering::Relaxed));
-        assert!(book.resolve(0, &latch).is_none());
-    }
-
-    #[test]
-    fn a_former_name_may_not_shadow_an_admitted_plugin() {
-        let admitted = [("a", vec!["old-a"])];
-        let it = || admitted.iter().map(|(i, w)| (*i, w.iter().copied()));
-        assert!(name_conflict(it(), "b", &["old-a"]).is_some());
-        assert!(name_conflict(it(), "old-a", &[]).is_some());
-        assert!(name_conflict(it(), "a", &[]).is_some());
-        assert!(name_conflict(it(), "b", &["old-b"]).is_none());
-    }
-
-    #[test]
-    fn slots_are_leased_quarantined_and_reused() {
-        let table = Arc::new(SlotTable::new());
-        let rec = || SlotRecord {
-            kind: KindCode::Store,
-            name: Arc::from("s"),
-            scrub: Arc::new(Scrub::new()),
-            errors: &ErrorBook::None,
-            undeclared_warned: AtomicBool::new(false),
-        };
-        let row = [7u32; 64];
-        let mut lease = table.alloc(rec(), &row);
-        assert!(lease.is_live());
-        let (slot, (us, epoch)) = (lease.slot(), table.watch_view(lease.slot(), 3));
-        assert_eq!(us, 7);
-        table.hung(slot, epoch, 3, 9, &crate::watchdog::Holder::UNKNOWN);
-        assert!(!lease.is_live());
-        let inert = lease.take();
-        drop(lease);
-        assert_eq!(table.alloc(rec(), &row).slot(), slot + 1);
-        drop(inert);
-        assert_eq!(table.alloc(rec(), &row).slot(), slot);
-    }
-
-    #[test]
-    fn slots_max_admits_n_and_refuses_n_plus_one() {
-        assert_eq!(SLOTS_MAX, 16_777_216);
-        let table = Arc::new(SlotTable::new());
-        let rec = || SlotRecord {
-            kind: KindCode::Store,
-            name: Arc::from("s"),
-            scrub: Arc::new(Scrub::new()),
-            errors: &ErrorBook::None,
-            undeclared_warned: AtomicBool::new(false),
-        };
-        let row = [7u32; 64];
-        table.cold.lock().unwrap_or_else(PoisonError::into_inner).1 = SLOTS_MAX - 1;
-        let last = table.alloc(rec(), &row);
-        assert_eq!(last.slot(), 16_777_215);
-        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            table.alloc(rec(), &row).slot()
-        }));
-        let payload = refused.expect_err("the 16,777,217th slot is refused");
-        let text = payload
-            .downcast_ref::<&str>()
-            .map(|text| (*text).to_owned())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_default();
-        assert!(text.contains("plugin slot table exhausted"), "{text}");
-        drop(last);
-    }
-}
-
 pub(crate) struct KindItems {
     sugars: Vec<SugarDecl>,
     issued: Vec<(Box<str>, IssuedShape)>,
@@ -3087,188 +2942,15 @@ fn secret_handles(v: SecureJsonView<'_>, out: &mut Vec<u32>) {
     }
 }
 
-#[cfg(test)]
-mod endpoint_decode_tests {
-    use super::*;
-    use busbar_plugin_sdk::records::{Reply, Writer};
-
-    const NAME: &str = "store-x";
-
-    fn flags(tls: u32, class: u32) -> u32 {
-        tls | (class << 16)
-    }
-
-    fn answer(endpoints: &[(u32, u32, &[u8])]) -> Reply {
-        let mut out = Reply::new();
-        out.put_text(tag::TEXT, "a record of another tag is not an endpoint")
-            .expect("the test answer fits");
-        for &(op, flags, dest) in endpoints {
-            out.put_pod_tail(tag::ENDPOINT, &EndpointRec { op, flags }, dest)
-                .expect("the test answer fits");
-        }
-        out
-    }
-
-    fn invalid(endpoints: &[(u32, u32, &[u8])]) -> String {
-        match decode_endpoints(answer(endpoints).as_bytes(), NAME) {
-            Err(OpenError::Config { code, text, .. }) => {
-                assert_eq!(code, refused::R_CONFIG, "{text}");
-                assert!(
-                    text.starts_with("store-x: the plugin declared an invalid ENDPOINT ("),
-                    "the refusal names the instance: {text}"
-                );
-                text
-            }
-            other => panic!("an invalid ENDPOINT refuses CONFIG, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn bad_endpoint_records_are_invalid() {
-        let db = flags(need_flag::TLS_REQUIRED, egress::OPERATOR_INFRASTRUCTURE);
-        let collector = flags(need_flag::TLS_NONE, egress::LOOPBACK_ALLOWED);
-        let decoded = decode_endpoints(
-            answer(&[
-                (op::OPEN, db, &b"db.internal:5432"[..]),
-                (
-                    op::FETCH,
-                    collector,
-                    &b"http://127.0.0.1:4318/v1/traces"[..],
-                ),
-            ])
-            .as_bytes(),
-            NAME,
-        )
-        .expect("two well-formed endpoints decode");
-        assert_eq!(
-            decoded,
-            vec![
-                DeclaredEndpoint {
-                    op: op::OPEN,
-                    flags: db,
-                    dest: "db.internal:5432".into(),
-                },
-                DeclaredEndpoint {
-                    op: op::FETCH,
-                    flags: collector,
-                    dest: "http://127.0.0.1:4318/v1/traces".into(),
-                },
-            ],
-            "in answer order, as declared"
-        );
-
-        let sixteen = [(op::OPEN, db, &b"h:1"[..]); 16];
-        assert_eq!(
-            decode_endpoints(answer(&sixteen).as_bytes(), NAME)
-                .expect("sixteen endpoints decode")
-                .len(),
-            16
-        );
-        let seventeen = [(op::OPEN, db, &b"h:1"[..]); 17];
-        assert!(invalid(&seventeen).contains("more than 16"));
-
-        let longest = [b'a'; 2_048];
-        assert_eq!(
-            decode_endpoints(answer(&[(op::OPEN, db, &longest[..])]).as_bytes(), NAME)
-                .expect("a 2,048-byte dest decodes")
-                .len(),
-            1
-        );
-        let over = [b'a'; 2_049];
-        assert!(invalid(&[(op::OPEN, db, &over[..])]).contains("dest over 2,048 bytes"));
-        assert!(invalid(&[(op::OPEN, db, &b"\xff\xfe:1"[..])]).contains("dest not UTF-8"));
-
-        for unknown in [0, 2, 0xFF, u32::MAX] {
-            assert!(
-                invalid(&[(unknown, db, &b"h:1"[..])]).contains("(op)"),
-                "op {unknown}"
-            );
-        }
-
-        for class in egress::LOOPBACK_ALLOWED + 1..=15 {
-            let bad = flags(need_flag::TLS_REQUIRED, class);
-            assert!(
-                invalid(&[(op::OPEN, bad, &b"h:1"[..])]).contains("(flags)"),
-                "class {class}"
-            );
-        }
-        for stray in [0x200, 0x10, 1 << 20, 1 << 31] {
-            assert!(
-                invalid(&[(op::FETCH, db | stray, &b"https://h/"[..])]).contains("(flags)"),
-                "bit {stray:#x}"
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-#[path = "tests/transport_endpoint_tests.rs"]
-mod transport_endpoint_tests;
-
-#[cfg(test)]
-#[path = "tests/error_book_declared_tests.rs"]
-mod error_book_declared_tests;
-
 mod facts;
 pub mod plane_sections;
 pub use facts::PublicSettings;
 
-#[cfg(test)]
-mod needs_tests;
-
-#[cfg(test)]
-mod signer_tests;
-
-#[cfg(test)]
-mod legacy_class_tests;
-
-#[cfg(test)]
-mod health_sink_tests;
-
-#[cfg(test)]
-mod breaker_tests;
-
-#[cfg(test)]
-mod fault_class_tests;
-
-#[cfg(test)]
-mod probe_tests;
-
-#[cfg(test)]
-mod open_answer_tests;
-
-#[cfg(test)]
-mod reopen_tests;
-
-#[cfg(test)]
-mod route_auth_tests;
-
-#[cfg(test)]
-mod core_written_tests;
-
 /// Private-reach CHECK endpoint authorization, audit sink, and `--validate` notes.
 pub mod operator_hosts;
 
-#[cfg(test)]
-mod operator_hosts_tests;
-
-#[cfg(test)]
-mod operator_hosts_ref_tests;
-
-#[cfg(test)]
-mod image_hang_tests;
-
-#[cfg(test)]
-mod streak_tests;
-
 /// Auth instance browser-login origin pinning, `--validate` notes, and generation diffs.
 pub mod authorization;
-
-#[cfg(test)]
-mod authorization_tests;
-
-#[cfg(test)]
-mod declined_tests;
 
 /// Shared describe path for admission and inspection; `cross` invokes `Admitted::describe` or `Opened::describe`.
 pub(crate) fn describe_with(

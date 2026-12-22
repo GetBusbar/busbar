@@ -14,20 +14,7 @@ use busbar_plugin_test::abi_scan::r131;
 const CRATES: &[&str] = &["busbar-engine", "busbar-contract"];
 
 /// Files not in R131's path list, relative to `crates/`, each with why.
-const LEFT_OUT: &[(&str, &str)] = &[
-    // W3-D-CONTRACT's rule-13 serial handoff files (WBS rule 13): not ported, not deleted now.
-    (
-        "busbar-contract/tests/architecture_surface.rs",
-        "W3-D-CONTRACT handoff (WBS rule 13)",
-    ),
-    // Modules of the plane_driver suite above; they swap an ops slot and read raw host-trait
-    // arguments, which needs the HostView and swapped-slot rows (not built).
-    // Port waits for the plugin-facing rows of core MR !2305 (Watch::armed_here and ::block, cpu::thread_ns).
-    (
-        "busbar-contract/tests/bounded_allocations.rs",
-        "needs Watch::armed_here (!2305)",
-    ),
-];
+const LEFT_OUT: &[(&str, &str)] = &[];
 
 #[test]
 fn r131_holds_over_the_kernel_and_contract_integration_tests() {

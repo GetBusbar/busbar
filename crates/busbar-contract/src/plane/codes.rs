@@ -197,7 +197,7 @@ pub struct RecordRetention {
     /// Index into the plane's record kinds.
     pub kind: u32,
     /// `RETENTION_AGE` |
-    /// [`RETENTION_TERMINAL_ONLY`](crate::host_records::RETENTION_TERMINAL_ONLY).
+    /// `RETENTION_TERMINAL_ONLY`.
     pub rule: u32,
 }
 

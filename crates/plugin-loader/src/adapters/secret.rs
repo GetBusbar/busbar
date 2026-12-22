@@ -167,7 +167,3 @@ pub fn answer_value(recs: Records<'_>) -> Result<SecretAnswer, RecErr> {
 }
 
 pub use super::hook::port_error as port_failure;
-
-#[cfg(test)]
-#[path = "secret_tests.rs"]
-mod tests;

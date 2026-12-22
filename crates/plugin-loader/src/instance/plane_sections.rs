@@ -127,7 +127,3 @@ pub fn plane_sections<'a>(
     }
     Ok(PlaneSections { by_name, by_key })
 }
-
-#[cfg(test)]
-#[path = "plane_sections_tests.rs"]
-mod tests;

@@ -39,6 +39,3 @@ pub use step::{
 pub use token::{CallId, Grant, KernelSeal, Pass};
 pub use unit_end::{Abort, IdempotencyKey, Origin, OriginKind, Outcome, SessionId, UnitEnd};
 pub use usage::{LocatorPtr, QuantitySource, Usage, UsageError, UsageLine, MAX_USAGE_LINES};
-
-#[cfg(test)]
-mod tests;

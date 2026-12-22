@@ -24,13 +24,11 @@ const CHECKED: &[&str] = &[
     "plane.rs",
     "crates/busbar-plugin-sdk/src/jsonrpc.rs",
     "export_calls.rs",
-    "operation.rs",
     "crates/busbar-plugin-sdk/src/media.rs",
     "grammar.rs",
     "crates/busbar-plugin-sdk/src/net.rs",
     "services.rs",
     "crates/busbar-plugin-sdk/src/section.rs",
-    "header.rs",
     "export_stream.rs",
     "kept/off_path.rs",
     "kinds/codes.rs",
@@ -40,8 +38,6 @@ const CHECKED: &[&str] = &[
     "caps/usage.rs",
     "secret.rs",
     "records.rs",
-    "host_records.rs",
-    "host_records/conditional.rs",
 ];
 
 /// `(file, name, why)`: names that stay without a core caller, or whose owner has not cut them
@@ -93,11 +89,6 @@ const ALLOW: &[(&str, &str, &str)] = &[
         "MEMBER_PROGRAM",
         "named by a doc link in conn.rs, which another task holds",
     ),
-    (
-        "header.rs",
-        "is_legal_header_value",
-        "named in a busbar-auth-header doc comment",
-    ),
     // Security and caps files: cut by their own tasks (C17 T3), not this one.
     ("secret_ref.rs", "resolve_template", "C17 T3"),
     ("secret_ref.rs", "reference_for_role", "C17 T3"),
@@ -112,9 +103,6 @@ const ALLOW: &[(&str, &str, &str)] = &[
     ("records.rs", "tokens_for", "C17 T4"),
     ("records.rs", "total_where", "C17 T4"),
     ("records.rs", "is_governed", "C17 T4"),
-    ("host_records.rs", "RETENTION_TERMINAL_ONLY", "C17 T4"),
-    ("host_records/conditional.rs", "encode_result", "C17 T4"),
-    ("host_records/conditional.rs", "read_result", "C17 T4"),
     // Frozen rc1 ABI surface preserved byte-identical across rc3 cutover.
     (
         "caps/hold.rs",
@@ -150,6 +138,11 @@ const ALLOW: &[(&str, &str, &str)] = &[
         "caps/usage.rs",
         "estimate",
         "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "crates/busbar-plugin-sdk/src/net.rs",
+        "UNRESERVED_KEPT",
+        "plugin interface",
     ),
     (
         "crates/busbar-plugin-sdk/src/net.rs",
@@ -249,11 +242,6 @@ const ALLOW: &[(&str, &str, &str)] = &[
     (
         "grammar.rs",
         "is_anonymous",
-        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
-    ),
-    (
-        "header.rs",
-        "is_header_name_token",
         "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
     ),
     (

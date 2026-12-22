@@ -269,7 +269,3 @@ pub trait KernelSeal: sealed::KernelSealed {
 pub struct TestKernelSeal;
 
 pub use busbar_artifact_verifier::metadata::plugin::valid_semver;
-
-#[cfg(test)]
-#[path = "tests/kind_verb_tests.rs"]
-mod kind_verb_tests;

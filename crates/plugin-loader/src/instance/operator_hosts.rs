@@ -148,32 +148,6 @@ pub fn take_reach_notes() -> Vec<ReachNote> {
     core::mem::take(&mut *NOTES.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
-#[cfg(test)]
-pub(super) fn judge_operator_hosts(
-    name: &str,
-    module: &str,
-    config: &[u8],
-    paths: &[EndpointPath],
-    secret: &[&str],
-    declared: &[DeclaredEndpoint],
-) -> Result<(), OpenError> {
-    let secret: Vec<Vec<String>> = secret.iter().filter_map(|p| tokens(p)).collect();
-    let mut open = gated(declared);
-    if open.is_empty() {
-        return Ok(());
-    }
-    let doc = SecureJson::parse(config).ok();
-    if let Some(doc) = &doc {
-        plain(doc.view(), paths, &secret, &mut open, &mut Vec::new())
-            .map_err(|setting| refusal(name, module, Some(&setting)))?;
-    }
-    if open.is_empty() {
-        Ok(())
-    } else {
-        Err(refusal(name, module, None))
-    }
-}
-
 fn gated(declared: &[DeclaredEndpoint]) -> Vec<(Host, u16)> {
     declared
         .iter()

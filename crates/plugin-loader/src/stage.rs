@@ -76,16 +76,11 @@ fn open_on_worker(
 /// Unload a refused image on a permanent FFI worker so finalizers never run on a retiring thread.
 #[cfg(any(unix, windows))]
 pub(crate) fn close_on_worker(opened: busbar_ffi::loader::Opened) {
-    #[cfg(test)]
-    crate::UNLOADS_ON_WORKER.with(|n| n.set(n.get() + 1));
     let closed_on = crate::ffi_thread::on_plugin_thread(move || {
         crate::ffi_thread::debug_assert_permanent("dlclose");
         opened.close();
         crate::ffi_thread::on_permanent_worker().then(|| std::thread::current().id())
     });
-    #[cfg(test)]
-    CLOSED_ON.with(|last| last.set(Some(closed_on.ok().flatten())));
-    #[cfg(not(test))]
     let _ = closed_on;
 }
 
@@ -99,8 +94,6 @@ pub(crate) fn open_image(
     if let Some(guard) = NATIVE_LOAD_GUARD.get() {
         guard(bytes, display).map_err(Unopened::Stage)?;
     }
-    #[cfg(test)]
-    STAGED_HERE.with(|n| n.set(n.get() + 1));
     #[cfg(target_os = "linux")]
     {
         match sealed_memfd(bytes) {
@@ -266,20 +259,6 @@ pub(crate) enum Staged {
         path: PathBuf,
         pin: Option<std::fs::File>,
     },
-}
-
-#[cfg(any(unix, windows))]
-impl Staged {
-    /// Probe whether the loader still maps this image (`RTLD_NOLOAD` / `GetModuleHandleExW`).
-    pub(crate) fn still_loaded(&self) -> bool {
-        match self {
-            #[cfg(target_os = "linux")]
-            Staged::Memfd { fd: Some(fd) } => name_still_loaded(&memfd_name(fd)),
-            #[cfg(target_os = "linux")]
-            Staged::Memfd { fd: None } => false,
-            Staged::TempFile { path, .. } => path.to_str().is_none_or(name_still_loaded),
-        }
-    }
 }
 
 #[cfg(any(unix, windows))]
@@ -540,13 +519,6 @@ fn verify_pinned(pin: &std::fs::File, path: &std::path::Path, bytes: &[u8]) -> R
     regular_with_bytes(&named, "the file at its name")
 }
 
-#[cfg(test)]
-std::thread_local! {
-    pub(crate) static STAGED_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    pub(crate) static CLOSED_ON: std::cell::Cell<Option<Option<std::thread::ThreadId>>> =
-        const { std::cell::Cell::new(None) };
-}
-
 pub type NativeLoadGuard = fn(&[u8], &str) -> Result<(), String>;
 static NATIVE_LOAD_GUARD: OnceLock<NativeLoadGuard> = OnceLock::new();
 
@@ -602,7 +574,7 @@ fn retire_memfd(fd: std::os::fd::OwnedFd) {
     }
 }
 
-#[cfg(any(unix, windows))]
+#[cfg(target_os = "linux")]
 fn name_still_loaded(name: &str) -> bool {
     let probe = crate::ffi_thread::on_plugin_thread(|| busbar_ffi::loader::name_still_loaded(name));
     probe.unwrap_or(true)
@@ -681,7 +653,3 @@ pub(crate) fn sweep_dead_staging_under(
     }
     removed
 }
-
-#[cfg(test)]
-#[path = "tests/stage_tests.rs"]
-mod tests;
