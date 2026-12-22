@@ -409,6 +409,7 @@ pub(crate) fn wipe(s: &mut [u8]) {
 /// that can stage secret bytes into caller-saved vector registers (e.g. aarch64 q0..q7 during lazy unwind).
 #[inline(never)]
 pub fn copy_bytes(into: &mut [u8], from: &[u8]) {
+    copied(into.len().min(from.len()));
     for (to, byte) in into.iter_mut().zip(from) {
         *to = std::hint::black_box(*byte);
     }
@@ -417,30 +418,25 @@ pub fn copy_bytes(into: &mut [u8], from: &[u8]) {
 /// Move `v[head..end]` to `v[..end - head]` one byte at a time (see [`copy_bytes`]). Front to back, so
 /// an overlapping move (`head < end - head`) reads each byte before it is overwritten.
 #[inline(never)]
-fn shift_front(v: &mut [u8], head: usize, end: usize) {
+pub fn shift_front(v: &mut [u8], head: usize, end: usize) {
+    copied(end.saturating_sub(head));
     for at in head..end {
         v[at - head] = std::hint::black_box(v[at]);
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static REFUSE_GROWTH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+macro_rules! sec_one { ($($i:item)*) => { $($i)* }; }
+sec_one! {
+    #[cfg(any(test, feature = "test-support"))] thread_local! { static COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+    #[cfg(any(test, feature = "test-support"))] fn copied(n: usize) { COPIED.with(|c| c.set(c.get().saturating_add(n))); }
+    #[cfg(not(any(test, feature = "test-support")))] const fn copied(_: usize) {}
+    /// Bytes moved via [`copy_bytes`] or [`shift_front`] on this thread (test observation only).
+    #[cfg(any(test, feature = "test-support"))] #[must_use] pub fn copied_bytes() -> usize { COPIED.with(std::cell::Cell::get) }
+    #[cfg(any(test, feature = "test-support"))] pub fn reset_copied_bytes() { COPIED.with(|c| c.set(0)); }
+    #[cfg(any(test, feature = "test-support"))] thread_local! { static REFUSE_GROWTH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; static MOVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+    #[cfg(any(test, feature = "test-support"))] fn moved(n: usize) { MOVED.with(|m| m.set(m.get() + n)); }
+    #[cfg(not(any(test, feature = "test-support")))] const fn moved(_: usize) {}
 }
-
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    /// Live bytes moved by compaction or growth on this thread (the amortisation proof).
-    static MOVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn moved(n: usize) {
-    MOVED.with(|m| m.set(m.get() + n));
-}
-
-#[cfg(not(any(test, feature = "test-support")))]
-const fn moved(_: usize) {}
 
 /// Test hook: while `refuse` is set on this thread, every [`SecureVec`] growth fails with
 /// [`Overflow`], as an allocator failure would.

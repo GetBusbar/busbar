@@ -593,13 +593,10 @@ impl<W: Writer> HeadWrite for W {
     }
 }
 
-#[inline]
-fn stream_rec(stream: u64, flags: u32) -> wire::StreamHead {
-    wire::StreamHead {
-        stream,
-        flags,
-        _r: 0,
-    }
+macro_rules! ta_one { ($($i:item)*) => { $($i)* }; }
+ta_one! {
+    #[inline] fn stream_rec(stream: u64, flags: u32) -> wire::StreamHead { wire::StreamHead { stream, flags, _r: 0 } }
+    #[inline] fn put_wire_part<W: Writer>(w: &mut W, plain: bool, parts: &[&[u8]]) -> Result<(), Full> { if plain { w.put_parts_plain(tag::WIRE_PART, parts) } else { w.put_parts(tag::WIRE_PART, parts) } }
 }
 
 /// The answer records a transport writes: `Wire` (this answer) and `Backlog` (a later one).
@@ -640,10 +637,11 @@ pub trait Sink {
         let mut fixed = [0u8; 16];
         fixed[..8].copy_from_slice(&stream.to_le_bytes());
         fixed[8..12].copy_from_slice(&class.to_le_bytes());
+        let plain = class == end::PAYLOAD;
         match pieces {
-            [one] => self.__w().put_parts(tag::WIRE_PART, &[&fixed, *one]),
-            [a, b] => self.__w().put_parts(tag::WIRE_PART, &[&fixed, *a, *b]),
-            [a, b, c] => self.__w().put_parts(tag::WIRE_PART, &[&fixed, *a, *b, *c]),
+            [one] => put_wire_part(self.__w(), plain, &[&fixed, *one]),
+            [a, b] => put_wire_part(self.__w(), plain, &[&fixed, *a, *b]),
+            [a, b, c] => put_wire_part(self.__w(), plain, &[&fixed, *a, *b, *c]),
             many => {
                 let mut all: [&[u8]; 8] = [&[]; 8];
                 if many.len() >= all.len() {
@@ -651,7 +649,7 @@ pub trait Sink {
                 }
                 all[0] = &fixed;
                 all[1..=many.len()].copy_from_slice(many);
-                self.__w().put_parts(tag::WIRE_PART, &all[..=many.len()])
+                put_wire_part(self.__w(), plain, &all[..=many.len()])
             }
         }
     }

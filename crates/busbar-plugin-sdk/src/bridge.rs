@@ -296,6 +296,13 @@ impl RawWrite for crate::ffi::Out<'_> {
         let appended = crate::ffi::Out::append(self, bytes);
         debug_assert!(appended, "append inside the room the last `room` made");
     }
+    fn append_secret(&mut self, bytes: &[u8]) {
+        let appended = crate::ffi::Out::append_secret(self, bytes);
+        debug_assert!(
+            appended,
+            "append_secret inside the room the last `room` made"
+        );
+    }
     fn patch(&mut self, at: usize, bytes: &[u8]) {
         let patched = crate::ffi::Out::patch(self, at, bytes);
         debug_assert!(patched, "patch inside what was written");

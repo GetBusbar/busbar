@@ -170,6 +170,10 @@ pub trait RecordPut {
     type Full;
     /// One record: `tag`, then the parts as its body.
     fn put_parts(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Self::Full>;
+    /// Proven-public non-secret record (e.g. `WIRE_PAYLOAD`); defaults to [`Self::put_parts`].
+    fn put_parts_plain(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Self::Full> {
+        self.put_parts(tag, parts)
+    }
 }
 
 impl WirePart {
@@ -183,7 +187,11 @@ impl WirePart {
     /// Writes one WIRE_PART. `bytes` is not empty and at most [`PART_MAX`] (the caller cuts).
     pub fn put<W: RecordPut>(&self, w: &mut W, bytes: &[u8]) -> Result<(), W::Full> {
         debug_assert!(!bytes.is_empty() && bytes.len() <= PART_MAX);
-        w.put_parts(tag::WIRE_PART, &[&self.fixed(), bytes])
+        if self.class == WIRE_PAYLOAD {
+            w.put_parts_plain(tag::WIRE_PART, &[&self.fixed(), bytes])
+        } else {
+            w.put_parts(tag::WIRE_PART, &[&self.fixed(), bytes])
+        }
     }
     /// Reads a WIRE_PART body: the label and the bytes.
     pub fn read(body: &[u8]) -> Result<(WirePart, &[u8]), Bad> {

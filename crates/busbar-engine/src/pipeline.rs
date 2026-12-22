@@ -119,9 +119,9 @@ impl_one! {
     impl Drop for LaneLease<'_> { fn drop(&mut self) { self.lane.hot.inflight.fetch_sub(1, Ordering::AcqRel); if self.probe { self.lane.release_probe(self.gen); } } }
     /// Settles the attempt's outcome on the breaker. The half-open probe's closes or reopens it; an attempt older than
     /// the last transition closes nothing, and its failure moves only a closed breaker.
-    impl LaneLease<'_> { fn settle(self, ok: bool, breaker: Breaker, now: u64) { let lane = self.lane; if ok { lane.hot.add_ok(); if !lane.has_failures.load(Ordering::Acquire) { return; } }
+    impl LaneLease<'_> { fn settle_with(self, ok: bool, breaker: Breaker, now: impl FnOnce() -> u64) { let lane = self.lane; if ok { lane.hot.add_ok(); if !lane.has_failures.load(Ordering::Acquire) { return; } }
         let _moving = crate::lock_of(&lane.transition); let current = self.gen == lane.trip_gen.load(Ordering::Acquire); let probe = self.probe && current;
-        if ok { if current { lane.recover(); } } else if probe || lane.cooldown_until_ms.load(Ordering::Acquire) == 0 { lane.record(probe, breaker, now); } else { lane.err.fetch_add(1, Ordering::Relaxed); } } }
+        if ok { if current { lane.recover(); } } else if probe || lane.cooldown_until_ms.load(Ordering::Acquire) == 0 { lane.record(probe, breaker, now()); } else { lane.err.fetch_add(1, Ordering::Relaxed); } } #[cfg(test)] fn settle(self, ok: bool, breaker: Breaker, now: u64) { self.settle_with(ok, breaker, || now); } }
 }
 
 /// Live per-lane routing status snapshot for admin views.
@@ -144,19 +144,21 @@ impl LaneStats {
         /// A success closes the breaker (the caller holds `transition`): no failure streak, no cooldown, no backoff, no probe.
         fn recover(&self) { if !self.has_failures.load(Ordering::Acquire) { return; } self.streak.store(0, Ordering::Release); self.benched.store(0, Ordering::Release); if self.cooldown_until_ms.swap(0, Ordering::AcqRel) != 0 { self.trip_gen.fetch_add(1, Ordering::AcqRel); } self.probing.store(false, Ordering::Release); self.has_failures.store(false, Ordering::Release); }
         /// Whether the breaker admits an attempt at `now`: closed, or past its cooldown with no half-open probe in flight.
+        fn admits_now(&self) -> bool { let until = self.cooldown_until_ms.load(Ordering::Acquire); until == 0 || (lane_now_ms() >= until && !self.probing.load(Ordering::Acquire)) }
         fn admits(&self, now: u64) -> bool { let until = self.cooldown_until_ms.load(Ordering::Acquire); until == 0 || (now >= until && !self.probing.load(Ordering::Acquire)) }
         fn has_room(&self, cap: Option<u64>) -> bool { cap.is_none_or(|cap| (self.hot.inflight.load(Ordering::Acquire) as u64) < cap) }
         /// Gives up the half-open probe won at `gen`, unless the breaker moved since (the token is no longer that probe's).
         fn release_probe(&self, gen: u64) { let _moving = crate::lock_of(&self.transition); if self.trip_gen.load(Ordering::Acquire) == gen { self.probing.store(false, Ordering::Release); } }
-        /// Admits one attempt at `now` under `cap`: any on a closed breaker, one probe on a breaker past its cooldown, none before.
-        fn enter(&self, cap: Option<u64>, now: u64) -> Option<LaneLease<'_>> {
+        /// Admits one attempt under `cap`: any on a closed breaker, one probe on a breaker past its cooldown, none before.
+        fn enter_with(&self, cap: Option<u64>, now: impl FnOnce() -> u64) -> Option<LaneLease<'_>> {
             // The generation is read before the deadline a trip publishes first, so no attempt passes for newer than it is.
             let (mut gen, mut probe) = (self.trip_gen.load(Ordering::Acquire), false);
             // Past the cooldown, the probe is claimed under the lock: a verdict that moved the breaker meanwhile is seen.
-            if self.cooldown_until_ms.load(Ordering::Acquire) != 0 { if !self.admits(now) { return None; } let _moving = crate::lock_of(&self.transition); if !self.admits(now) { return None; } gen = self.trip_gen.load(Ordering::Acquire); probe = self.cooldown_until_ms.load(Ordering::Acquire) != 0; self.probing.store(probe, Ordering::Release); }
+            if self.cooldown_until_ms.load(Ordering::Acquire) != 0 { let now = now(); if !self.admits(now) { return None; } let _moving = crate::lock_of(&self.transition); if !self.admits(now) { return None; } gen = self.trip_gen.load(Ordering::Acquire); probe = self.cooldown_until_ms.load(Ordering::Acquire) != 0; self.probing.store(probe, Ordering::Release); }
             // `fetch_update` is the compare-exchange loop: it counts the attempt only while under the cap.
             let entered = match cap { None => { self.hot.inflight.fetch_add(1, Ordering::AcqRel); true } Some(cap) => self.hot.inflight.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| ((n as u64) < cap).then(|| n + 1)).is_ok() };
             if entered { return Some(LaneLease { lane: self, gen, probe }); }; if probe { self.release_probe(gen); } None }
+        #[cfg(test)] fn enter(&self, cap: Option<u64>, now: u64) -> Option<LaneLease<'_>> { self.enter_with(cap, || now) }
         /// Counts one failure (the caller holds `transition`). The lane is benched at the threshold, or at once when it is
         /// the half-open `probe`'s; the probe's token is freed only once the new cooldown stands.
         fn record(&self, probe: bool, (trip, base, max): Breaker, now: u64) { self.err.fetch_add(1, Ordering::Relaxed); self.has_failures.store(true, Ordering::Release); let streak = self.streak.fetch_add(1, Ordering::AcqRel) + 1; if !probe && (streak < trip || now < self.cooldown_until_ms.load(Ordering::Acquire)) { return; }
@@ -579,16 +581,16 @@ impl Serving {
         /// Whether member `at` may be walked: within its lifetime budget and `max_concurrent`, not down by its active probe, not benched.
         pub(crate) fn lane_usable(&self, at: usize) -> bool { self.within_budget(at) && self.lane_open(at) && self.lanes.get(at).is_none_or(|lane| lane.has_room(self.lane_cap(at)) && !lane.unhealthy.load(Ordering::Acquire)) }
         /// Whether member `at`'s circuit breaker is closed, or past its cooldown with its one half-open probe free to take.
-        pub(crate) fn lane_open(&self, at: usize) -> bool { self.lanes.get(at).is_none_or(|lane| lane.admits(lane_now_ms())) }
+        pub(crate) fn lane_open(&self, at: usize) -> bool { self.lanes.get(at).is_none_or(LaneStats::admits_now) }
         /// Whether member `at` counts toward the node's readiness: [`Self::lane_usable`], but a lane full or being probed is still up.
-        fn lane_ready(&self, at: usize) -> bool { self.within_budget(at) && self.lanes.get(at).is_none_or(|lane| lane_now_ms() >= lane.cooldown_until_ms.load(Ordering::Acquire) && !lane.unhealthy.load(Ordering::Acquire)) }
+        fn lane_ready(&self, at: usize) -> bool { self.within_budget(at) && self.lanes.get(at).is_none_or(|lane| { let until = lane.cooldown_until_ms.load(Ordering::Acquire); (until == 0 || lane_now_ms() >= until) && !lane.unhealthy.load(Ordering::Acquire) }) }
         /// Live lane routing status for admin routing views.
         pub fn lane_status(&self, at: usize, set_cap: Option<u64>, node_avail: Option<u64>) -> LaneStatus { let mcap = self.snapshot.members.get(at).and_then(|m| m.max_concurrent); let eff_cap = match (mcap, set_cap) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }; let avail_of = |inf: u64| match (eff_cap.map(|c| c.saturating_sub(inf)), node_avail) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }; let Some(l) = self.lanes.get(at) else { return LaneStatus { usable: self.within_budget(at), cooldown_s: 0, available_concurrency: avail_of(0), inflight: 0, latency_us: None, ok: 0, err: 0, dead: !self.within_budget(at), trips: 0, last_trip_ms: None }; }; let u = l.cooldown_until_ms.load(Ordering::Acquire); let cd = u.saturating_sub(lane_now_ms()).div_ceil(1000); let ewma = l.hot.ewma_latency_us.0.load(Ordering::Relaxed); let ts = l.last_trip_s.load(Ordering::Relaxed); let inf = l.hot.inflight.load(Ordering::Relaxed); LaneStatus { usable: self.lane_usable(at), cooldown_s: cd, available_concurrency: avail_of(inf as u64), inflight: inf, latency_us: (ewma > 0).then_some(ewma), ok: l.hot.total_ok(), err: l.err.load(Ordering::Relaxed), dead: l.unhealthy.load(Ordering::Acquire) || !self.within_budget(at), trips: l.trips.load(Ordering::Relaxed), last_trip_ms: (ts > 0).then_some(ts.saturating_mul(1000)) } }
         /// Records one upstream attempt's duration in microseconds into the lane's EWMA latency (sampled 1-in-16 once seeded).
         pub(crate) fn record_lane_latency(&self, at: usize, us: u64) { if let Some(l) = self.lanes.get(at) { let p = l.hot.ewma_latency_us.0.load(Ordering::Relaxed); if p != 0 && !HotLane::ewma_sample() { return; } let s = us.max(1); l.hot.ewma_latency_us.0.store(if p == 0 { s } else { p.saturating_mul(3).saturating_add(s) / 4 }, Ordering::Relaxed); } }
         /// Enters one attempt on member `at`, atomically under its `max_concurrent` and its breaker; `None`: walk past it.
         /// The lease goes to [`Self::leave_lane_with`] or [`Self::leave_lane_neutral`]; dropping it is the latter.
-        pub(crate) fn try_enter_lane(&self, at: usize) -> Option<LaneLease<'_>> { self.lanes.get(at)?.enter(self.lane_cap(at), lane_now_ms()) }
+        pub(crate) fn try_enter_lane(&self, at: usize) -> Option<LaneLease<'_>> { self.lanes.get(at)?.enter_with(self.lane_cap(at), lane_now_ms) }
         pub(crate) fn member_arc(&self, at: usize) -> Option<&MemberArc> { self.member_arcs.get(at) }
         pub(crate) fn intern_set_name(&self, name: &str) -> Arc<str> { self.set_arcs.iter().find(|s| s.as_ref() == name).cloned().unwrap_or_else(|| Arc::from(name)) }
         pub(crate) fn intern_walk_name(&self, name: &str) -> std::borrow::Cow<'_, str> { self.snapshot.sets.iter().find(|s| s.name == name).map(|s| s.name.as_str()).or_else(|| self.snapshot.members.iter().find(|m| m.name == name).map(|m| m.name.as_str())).map_or_else(|| std::borrow::Cow::Owned(name.to_owned()), std::borrow::Cow::Borrowed) }
@@ -691,7 +693,7 @@ impl Serving {
         /// Records completion of one attempt on member `at`, updating its circuit breaker: at the failure threshold the
         /// lane is benched for the base cooldown, doubled each trip without a success, up to the maximum. A failure that
         /// lands while it is already benched moves neither; the half-open probe's benches it again at once.
-        pub(crate) fn leave_lane_with(&self, at: usize, lease: LaneLease<'_>, ok: bool, breaker: Breaker) { debug_assert!(self.lanes.get(at).is_some_and(|lane| std::ptr::eq(lane, lease.lane))); lease.settle(ok, breaker, lane_now_ms()); }
+        pub(crate) fn leave_lane_with(&self, at: usize, lease: LaneLease<'_>, ok: bool, breaker: Breaker) { debug_assert!(self.lanes.get(at).is_some_and(|lane| std::ptr::eq(lane, lease.lane))); lease.settle_with(ok, breaker, lane_now_ms); }
     }
 }
 

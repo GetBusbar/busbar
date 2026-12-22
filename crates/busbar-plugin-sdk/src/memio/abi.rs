@@ -15,4 +15,7 @@ impl<W: Writer> RecordPut for W {
     fn put_parts(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Full> {
         Writer::put_parts(self, tag, parts)
     }
+    fn put_parts_plain(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Full> {
+        Writer::put_parts_plain(self, tag, parts)
+    }
 }

@@ -14,7 +14,7 @@ ffi:
   path: crates/busbar-ffi
   # Every `unsafe` token in the crate (tests and doc code included) plus every allow/expect(unsafe_code).
   # It never rises (against the merge base and the target tip) and only falls.
-  total: 140
+  total: 141
   # The only files the crate may hold, each with its own pinned count: no file is added, and unsafe
   # cannot move between files without the owner's approval of this file.
   files:
@@ -29,6 +29,7 @@ ffi:
     src/image.rs: { tokens: 3, reason: "the admitted header view, the stamp view, the entry-table view" }
     src/loader.rs: { tokens: 5, reason: "feature loader: Library::new (dlopen), Library::get (the symbol resolve), the opened header view, the admitted header view ('static once admit leaks the library), the RTLD_NOLOAD already-loaded probe (moved from plugin-loader stage.rs)" }
     src/os/mod.rs: { tokens: 0, reason: "feature os: the module list; no unsafe" }
+    src/os/linux_mem.rs: { tokens: 1, reason: "feature os (Linux): one libc::madvise(MADV_DONTNEED) on verified clean, immutable, page-aligned file-backed executable/RO mappings of /proc/self/exe excluding PT_GNU_RELRO and PF_W segments" }
     src/os/worker.rs: { tokens: 5, reason: "the borrowing closure's hand-off to a permanent worker (moved from plugin-loader ffi_thread.rs): the trampoline's fn-pointer type, Send for Job, the one trampoline call, the trampoline's definition and its slot view" }
     src/os/mac_acl.rs: { tokens: 7, reason: "macOS extended ACLs (moved from plugin-loader durable_documents.rs): the foreign declarations, the free, acl_get_fd_np, acl_to_text, the text view, acl_init/acl_from_text, acl_set_fd_np" }
     src/os/win_file.rs: { tokens: 13, reason: "Windows file identity, descriptors and handle rename (moved from plugin-loader durable_documents.rs): the zeroed info record and its query, the descriptor length query and read, the control read, the component pointer, SetSecurityInfo, the rename record's three field writes, its name field address, the name copy and SetFileInformationByHandle" }
@@ -73,6 +74,13 @@ ffi:
       feature: zero-alloc
       ruling: "owner, 17 Dec 2026: build the zeroizing global allocator wrapper and retire the http, h2 and hyper forks"
       reason: "the binaries' zeroizing global allocator (Zeroizing over jemalloc, System on MSVC) replaces the forks' per-crate zeroize features after upstream closed hyperium/http#901 #902, h2#1033 #1034 and hyper#4306 #4307; 15 product tokens, 21 in its tests"
+    - from: 140
+      to: 141
+      file: src/os/linux_mem.rs
+      tokens: 1
+      feature: os
+      ruling: "owner, 22 Dec 2026: R1 boot-only MADV_DONTNEED on clean file-backed executable/RO pages"
+      reason: "one documented Linux-only libc::madvise(MADV_DONTNEED) call in busbar-ffi::os::linux_mem over verified clean, immutable, page-aligned file-backed mappings of /proc/self/exe after readiness, excluding writable, anonymous, dirty, and PT_GNU_RELRO pages"
 # E1: every other tracked .rs file holding an escape token (unsafe, a linker identifier, an extern block,
 # an allow/expect/warn of unsafe_code, an OUT_DIR include, a build.rs writing .rs), with its exact count
 # and the package that deletes it. Rows are never added or raised; the whole map is deleted at the end

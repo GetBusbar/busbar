@@ -106,6 +106,8 @@ pub(super) struct Chain {
     dropping: bool,
     spans: VecDeque<(u64, u64, u64)>,
     journal_base: u64,
+    cut_tails: VecDeque<Tail>,
+    cut_tails_from: u64,
     heads: Option<super::heads::Current>,
     scratch: Writer,
     frame: Writer,
@@ -292,6 +294,22 @@ impl Chain {
     pub(super) fn push(&mut self, line: Line) {
         self.seq = line.seq;
         self.head = line.hash;
+        if line.at != 0 {
+            if self.cut_tails_from == 0 {
+                self.cut_tails_from = line.at;
+            }
+            self.cut_tails.push_back(Tail {
+                chain_seq: line.seq,
+                node_seq: line.at,
+                fp: line.hash,
+            });
+            let max_cached = ((RETAIN_TAIL + CUT_BATCH) as usize).saturating_mul(2);
+            if self.cut_tails.len() > max_cached {
+                if let Some(evicted) = self.cut_tails.pop_front() {
+                    self.cut_tails_from = evicted.node_seq.saturating_add(1);
+                }
+            }
+        }
         // The journal keeps every line: the ring holds the newest. Without one, a line past the retention is cut.
         if self.lines.len() >= self.retained() {
             if let Some(cut) = self.lines.pop_front() {
@@ -608,7 +626,10 @@ impl Ledger {
         while journal.sequence() < at {
             if *stale {
                 let tip = super::heads::reload(journal.store(), self.node).await?;
-                self.state().chain.heads = tip;
+                let mut state = self.state();
+                state.chain.heads = tip;
+                state.chain.cut_tails.clear();
+                state.chain.cut_tails_from = 0;
                 *stale = false;
             }
             let (rows, next) = self.state().chain.group_with_heads(self.node, &mut run);
@@ -660,31 +681,51 @@ impl Ledger {
                 return false;
             }
         }
-        let floor = self.state().chain.stamped_at;
         let base = journal.base();
-        let through = floor.min(journal.sequence().saturating_sub(RETAIN_TAIL));
+        let (through, cached_tail) = {
+            let chain = &self.state().chain;
+            let through = chain
+                .stamped_at
+                .min(journal.sequence().saturating_sub(RETAIN_TAIL));
+            let tail = if through >= base.saturating_add(CUT_BATCH)
+                && chain.cut_tails_from != 0
+                && through >= chain.cut_tails_from
+            {
+                let pos = chain.cut_tails.partition_point(|t| t.node_seq <= through);
+                pos.checked_sub(1)
+                    .and_then(|i| chain.cut_tails.get(i).copied())
+            } else {
+                None
+            };
+            (through, tail)
+        };
         if through < base.saturating_add(CUT_BATCH) {
             return true;
         }
-        // The audit tail at the cut: the newest line journaled at or below it (every stamp follows a line).
-        let from = through.saturating_sub(SCAN_POSITIONS - 1);
-        let frames = match journal.frames_at(from, through + 1 - from).await {
-            Ok(frames) => frames,
-            Err(why) => {
-                warn(&format!(
-                    "the audit journal could not scan for cut tail: {why}"
-                ));
-                return false;
+        // The audit tail at the cut: cached in memory on active chains, or scanned from store after restart/stale driver.
+        let tail = match cached_tail {
+            Some(tail) => Some(tail),
+            None => {
+                let from = through.saturating_sub(SCAN_POSITIONS - 1);
+                let frames = match journal.frames_at(from, through + 1 - from).await {
+                    Ok(frames) => frames,
+                    Err(why) => {
+                        warn(&format!(
+                            "the audit journal could not scan for cut tail: {why}"
+                        ));
+                        return false;
+                    }
+                };
+                frames.iter().rev().find_map(|frame| {
+                    let line = line_from_body(&frame.body, frame.node_seq)?;
+                    Some(Tail {
+                        chain_seq: line.seq,
+                        node_seq: frame.node_seq,
+                        fp: line.hash,
+                    })
+                })
             }
         };
-        let tail = frames.iter().rev().find_map(|frame| {
-            let line = line_from_body(&frame.body, frame.node_seq)?;
-            Some(Tail {
-                chain_seq: line.seq,
-                node_seq: frame.node_seq,
-                fp: line.hash,
-            })
-        });
         let Some(tail) = tail else {
             return true;
         };
@@ -693,6 +734,18 @@ impl Ledger {
                 let mut state = self.state();
                 state.chain.base = tail.chain_seq;
                 state.chain.journal_base = through;
+                while state
+                    .chain
+                    .cut_tails
+                    .front()
+                    .is_some_and(|t| t.node_seq <= through)
+                {
+                    state.chain.cut_tails.pop_front();
+                }
+                if state.chain.cut_tails_from != 0 {
+                    state.chain.cut_tails_from =
+                        state.chain.cut_tails_from.max(through.saturating_add(1));
+                }
                 while state
                     .chain
                     .spans

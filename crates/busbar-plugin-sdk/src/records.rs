@@ -547,6 +547,10 @@ pub trait Writer {
     fn put(&mut self, tag: u16, body: &[u8]) -> Result<(), Full>;
     /// One atomic record from borrowed body segments, without collecting or copying them first.
     fn put_parts(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Full>;
+    /// One atomic record for proven-public non-secret payloads (e.g. `WIRE_PAYLOAD`); defaults to [`Self::put_parts`].
+    fn put_parts_plain(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Full> {
+        self.put_parts(tag, parts)
+    }
     /// A POD prefix followed by nested records. Full or unwind wipes and rolls back the whole outer record.
     fn put_pod_nested<T: Pod>(
         &mut self,
@@ -637,6 +641,8 @@ const fn secret_tag(tag: u16) -> bool {
             | crate::auth::tag::L_PRIOR_GRANT
             | crate::store::tag::VALUE
             | crate::transport::tag::EVENT_KEYING
+            // STREAM_HEAD shares 0x0101 with auth::STATE; STREAM_TRAILERS shares 0x0104 with auth::GRANT_UPDATE.
+            | crate::transport::tag::WIRE_PART
     )
 }
 
@@ -646,9 +652,7 @@ pub(crate) trait RawWrite {
     fn room(&mut self, need: usize) -> Result<(), Full>;
     fn append(&mut self, bytes: &[u8]);
     /// Byte-wise custody copy via `secure::copy_bytes`, marking the sink for drop-time wiping.
-    fn append_secret(&mut self, bytes: &[u8]) {
-        self.append(bytes);
-    }
+    fn append_secret(&mut self, bytes: &[u8]);
     fn patch(&mut self, at: usize, bytes: &[u8]);
     /// Zeroes `[len, written)` and resets the end offset to `len`.
     fn truncate(&mut self, len: usize);
@@ -769,44 +773,13 @@ pub(crate) fn put_u32s_in(
 }
 
 /// One whole record from `parts` (the body, back to back), or Full with nothing written.
-#[inline]
-pub(crate) fn put_parts<W: RawWrite + ?Sized>(
-    w: &mut W,
-    tag: u16,
-    parts: &[&[u8]],
-) -> Result<(), Full> {
-    put_parts_iter(w, tag, parts.iter().copied())
-}
+macro_rules! rec_one { ($($i:item)*) => { $($i)* }; }
 
-#[inline]
-pub(crate) fn put_parts_iter<'a, W: RawWrite + ?Sized>(
-    w: &mut W,
-    tag: u16,
-    parts: impl Iterator<Item = &'a [u8]> + Clone,
-) -> Result<(), Full> {
-    let len = parts
-        .clone()
-        .try_fold(0usize, |len, part| len.checked_add(part.len()))
-        .ok_or(Full)?;
-    let head = RecHead {
-        tag,
-        _r: 0,
-        len: u32::try_from(len).map_err(|_| Full)?,
-    };
-    let size = record_size(len).ok_or(Full)?;
-    w.room(size)?;
-    w.append(head.as_bytes());
-    if secret_tag(tag) {
-        for part in parts {
-            w.append_secret(part);
-        }
-    } else {
-        for part in parts {
-            w.append(part);
-        }
-    }
-    w.append(&ZEROS[..size - HEAD - len]);
-    Ok(())
+rec_one! {
+    #[inline] pub(crate) fn put_parts<W: RawWrite + ?Sized>(w: &mut W, tag: u16, parts: &[&[u8]]) -> Result<(), Full> { put_parts_mode(w, tag, parts.iter().copied(), secret_tag(tag)) }
+    #[inline] pub(crate) fn put_parts_plain<W: RawWrite + ?Sized>(w: &mut W, tag: u16, parts: &[&[u8]]) -> Result<(), Full> { put_parts_mode(w, tag, parts.iter().copied(), false) }
+    #[inline] pub(crate) fn put_parts_iter<'a, W: RawWrite + ?Sized>(w: &mut W, tag: u16, parts: impl Iterator<Item = &'a [u8]> + Clone) -> Result<(), Full> { put_parts_mode(w, tag, parts, secret_tag(tag)) }
+    #[inline] fn put_parts_mode<'a, W: RawWrite + ?Sized>(w: &mut W, tag: u16, parts: impl Iterator<Item = &'a [u8]> + Clone, secret: bool) -> Result<(), Full> { let len = parts.clone().try_fold(0usize, |len, part| len.checked_add(part.len())).ok_or(Full)?; let head = RecHead { tag, _r: 0, len: u32::try_from(len).map_err(|_| Full)? }; let size = record_size(len).ok_or(Full)?; w.room(size)?; w.append(head.as_bytes()); if secret { for part in parts { w.append_secret(part); } } else { for part in parts { w.append(part); } } w.append(&ZEROS[..size - HEAD - len]); Ok(()) }
 }
 
 /// Atomically appends all bytes of `records` after verifying room so `Full` leaves `w` untouched.
@@ -936,6 +909,7 @@ macro_rules! raw_writer_methods {
     ($self:ident => $w:expr) => {
         fn put_records(&mut $self, r: &crate::records::Reply) -> Result<(), crate::records::Full> { crate::records::put_records_in($w, r) }
         fn put_parts(&mut $self, tag: u16, p: &[&[u8]]) -> Result<(), crate::records::Full> { crate::records::put_parts($w, tag, p) }
+        fn put_parts_plain(&mut $self, tag: u16, p: &[&[u8]]) -> Result<(), crate::records::Full> { crate::records::put_parts_plain($w, tag, p) }
         fn put_pod_nested<T: crate::records::Pod>(&mut $self, tag: u16, prefix: &T, fill: impl FnOnce(&mut crate::records::Nested<'_>) -> Result<(), crate::records::Full>) -> Result<(), crate::records::Full> { crate::records::put_prefixed_nested_in($w, tag, prefix.as_bytes(), fill) }
         fn put(&mut $self, tag: u16, body: &[u8]) -> Result<(), crate::records::Full> { crate::records::put_parts($w, tag, &[body]) }
         fn put_u32s(&mut $self, tag: u16, fill: impl FnOnce(&mut crate::records::U32s<'_>) -> Result<(), crate::records::Full>) -> Result<(), crate::records::Full> { crate::records::put_u32s_in($w, tag, fill) }
@@ -1006,6 +980,13 @@ impl RawWrite for Out<'_> {
         // shrank its buffer mid-entry, which the debug build refuses.
         let appended = self.sink.append(bytes);
         debug_assert!(appended, "append inside the room the last `room` made");
+    }
+    fn append_secret(&mut self, bytes: &[u8]) {
+        let appended = self.sink.append_secret(bytes);
+        debug_assert!(
+            appended,
+            "append_secret inside the room the last `room` made"
+        );
     }
     fn patch(&mut self, at: usize, bytes: &[u8]) {
         let patched = self.sink.patch(at, bytes);
