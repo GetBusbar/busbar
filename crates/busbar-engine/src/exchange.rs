@@ -3811,19 +3811,22 @@ async fn apply_ups(
         let mut wake_now = ups
             .sess
             .wake_at
-            .is_some_and(|at| at <= busbar_plugin_sdk::host_side::host_vt::vt::mono());
+            .is_some_and(|at| at <= busbar_plugin_sdk::host_side::refresh_mono_ns());
         if !has_immediate && !wake_now && !client.ended && !ctx.defer_wake && ctx.is_idle() {
             if let Some(at) = ups.sess.wake_at {
                 // Sleeps to the plane's deadline in steps of at most 30 s, each step re-checking what is left and
                 // writing what was framed (a caller gone fails it); a lost standing ends the wait.
                 loop {
-                    let left = at.saturating_sub(busbar_plugin_sdk::host_side::host_vt::vt::mono());
+                    let left = at.saturating_sub(busbar_plugin_sdk::host_side::refresh_mono_ns());
                     let step = Duration::from_nanos(left).min(Duration::from_secs(30));
                     if left == 0 {
                         break;
                     }
                     tokio::select! {
-                        () = tokio::time::sleep(step) => client.flush().await?,
+                        () = tokio::time::sleep(step) => {
+                            busbar_plugin_sdk::host_side::refresh_mono_ns();
+                            client.flush().await?;
+                        }
                         why = wait_lost(client.standing.as_ref()) => return Err(format!("the caller's standing ended: {why}")),
                     }
                 }
@@ -5221,7 +5224,7 @@ async fn signed(serving: &Serving, member: &Member, ex: &UpEx) -> Result<SignedO
 impl_one! {
     async fn wait_lost(standing: Option<&crate::standing::Standing<'_>>) -> &'static str { match standing { Some(st) => st.lost().await, None => std::future::pending().await } }
     async fn wait_line_stop(stop: &mut Option<tokio::sync::watch::Receiver<bool>>) { match stop.as_mut() { Some(rx) => { let _ = rx.wait_for(|&v| v).await; } None => std::future::pending().await } }
-    async fn wait_wake(wake_at: Option<u64>) { match wake_at { Some(at) => { let mono = busbar_plugin_sdk::host_side::host_vt::vt::mono(); tokio::time::sleep(Duration::from_nanos(at.saturating_sub(mono))).await; } None => std::future::pending().await } }
+    async fn wait_wake(wake_at: Option<u64>) { match wake_at { Some(at) => { let mono = busbar_plugin_sdk::host_side::refresh_mono_ns(); tokio::time::sleep(Duration::from_nanos(at.saturating_sub(mono))).await; busbar_plugin_sdk::host_side::refresh_mono_ns(); } None => std::future::pending().await } }
     const fn msg_to_piece(flags: u32) -> u32 { (if flags & t::MSG_TEXT != 0 { p::P_TEXT } else { 0 }) | (if flags & t::MSG_BINARY != 0 { p::P_BINARY } else { 0 }) | (if flags & t::MSG_FIN != 0 { p::P_FIN } else { 0 }) }
 }
 
