@@ -65,7 +65,7 @@ struct AlignedAtomicUsize(AtomicUsize);
 
 #[repr(align(128))]
 #[derive(Debug, Default)]
-struct AlignedAtomicU64(AtomicU64);
+pub(crate) struct AlignedAtomicU64(pub(crate) AtomicU64);
 
 const OK_SHARDS: usize = 16;
 
