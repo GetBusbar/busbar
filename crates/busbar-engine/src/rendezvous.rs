@@ -212,23 +212,22 @@ impl DtlsState {
                 }
                 dimpl::Output::Connected => {
                     self.connected = true;
-                    while let Some(front) = self.pending_app.front() {
-                        match self.dtls.send_application_data(front) {
-                            Ok(n) if n > 0 => {
-                                self.pending_app.pop_front();
-                            }
-                            _ => break,
-                        }
-                    }
+                    self.flush_pending_app();
                 }
                 dimpl::Output::PeerCert(der) => {
                     self.cert_checked = true;
                     self.cert_ok = verify_peer_cert(self.alg, der, &self.expected_fp);
                     if !self.cert_ok {
-                        out.rejected = true;
-                    } else if let Some(k) = self.pending_keying.take() {
+                        // Nothing polled with a rejected certificate is transmitted, delivered or exported.
+                        return DtlsPolled {
+                            rejected: true,
+                            ..DtlsPolled::default()
+                        };
+                    }
+                    if let Some(k) = self.pending_keying.take() {
                         out.keying = Some(k);
                     }
+                    self.flush_pending_app();
                 }
                 dimpl::Output::KeyingMaterial(mat, profile) => {
                     if let Some(code) = srtp_profile_code(profile) {
@@ -242,7 +241,9 @@ impl DtlsState {
                         }
                     }
                 }
-                dimpl::Output::ApplicationData(plain) => out.app_data.push(plain.to_vec()),
+                dimpl::Output::ApplicationData(plain) if self.peer_verified() => {
+                    out.app_data.push(plain.to_vec());
+                }
                 dimpl::Output::CloseNotify => out.closed = true,
                 _ => {}
             }
@@ -250,8 +251,28 @@ impl DtlsState {
         out
     }
 
+    /// Application data passes, either way, only once the handshake is complete and the peer's fingerprint matched.
+    fn peer_verified(&self) -> bool {
+        self.connected && self.cert_checked && self.cert_ok
+    }
+
+    /// Sends the queued application data, in order, once [`Self::peer_verified`].
+    fn flush_pending_app(&mut self) {
+        if !self.peer_verified() {
+            return;
+        }
+        while let Some(front) = self.pending_app.front() {
+            match self.dtls.send_application_data(front) {
+                Ok(n) if n > 0 => {
+                    self.pending_app.pop_front();
+                }
+                _ => break,
+            }
+        }
+    }
+
     fn send_app(&mut self, bytes: &[u8]) -> DtlsPolled {
-        let sent = self.connected && self.pending_app.is_empty();
+        let sent = self.peer_verified() && self.pending_app.is_empty();
         let sent = sent && matches!(self.dtls.send_application_data(bytes), Ok(n) if n > 0);
         let held = self.pending_app.iter().map(Vec::len).sum::<usize>() + bytes.len();
         if !sent && self.pending_app.len() < MAX_PENDING_APP.0 && held <= MAX_PENDING_APP.1 {
@@ -820,18 +841,18 @@ impl DatagramLeg {
         polled: DtlsPolled,
     ) -> Result<Vec<Action>, String> {
         let mut out = Vec::new();
-        for pkt in polled.packets {
-            let _ = self.socket.send_to(&pkt, addr).await;
-            if let Some(p) = self.paths.iter_mut().find(|p| p.id == path_id) {
-                p.sent = true;
-            }
-        }
         if polled.rejected {
             if let Some(p) = self.paths.iter_mut().find(|p| p.id == path_id) {
                 p.dtls = None;
             }
             out.extend(self.path_event_actions(path_id, t::PATH_REJECTED, &addr.to_string())?);
             return Ok(out);
+        }
+        for pkt in polled.packets {
+            let _ = self.socket.send_to(&pkt, addr).await;
+            if let Some(p) = self.paths.iter_mut().find(|p| p.id == path_id) {
+                p.sent = true;
+            }
         }
         if let Some((profile, material)) = polled.keying {
             let mut arg = Reply::new();

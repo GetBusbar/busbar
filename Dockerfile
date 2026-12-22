@@ -70,11 +70,13 @@ EOF_KEEP
 # /plugins, as documented in the header.
 WORKDIR /
 
-# Only BUSBAR_CONFIG is set. The catalog resolves as providers.yaml beside the resolved config
+# BUSBAR_CONFIG names the config. The catalog resolves as providers.yaml beside the resolved config
 # (/etc/busbar/providers.yaml here) unless `providers_file:` or `--providers` names another one.
 # BUSBAR_PROVIDERS is a retired 1.5.x launch input that 1.6.0 serving never reads, so the image does
 # not set it; docs/migration-1.6.md covers migrating a 1.5.x container that relied on it.
 ENV BUSBAR_CONFIG=/etc/busbar/config.yaml
+# AWS-LC allocates through glibc malloc, not jemalloc: cap its arenas, one per thread by default.
+ENV MALLOC_ARENA_MAX=2
 
 EXPOSE 8080
 USER 65532:65532

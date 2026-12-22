@@ -246,6 +246,19 @@ pub fn split_commas(toks: &[Tok]) -> Vec<Vec<Tok>> {
     out
 }
 
+/// Splits a list of value expressions at top-level commas. `<<` and `>>` are shifts here, never brackets;
+/// groups are single tokens.
+fn split_values(toks: &[Tok]) -> Vec<Vec<Tok>> {
+    let mut out: Vec<Vec<Tok>> = toks
+        .split(|t| is_punct(Some(t), ","))
+        .map(<[Tok]>::to_vec)
+        .collect();
+    if out.last().is_some_and(Vec::is_empty) {
+        out.pop();
+    }
+    out
+}
+
 /// Attributes at `i`: returns (repr, align) and moves `i` past them.
 fn attrs(toks: &[Tok], i: &mut usize) -> (Repr, Option<u64>, Option<String>) {
     let mut repr = Repr::Rust;
@@ -407,7 +420,7 @@ fn items_into(toks: &[Tok], scope: &[String], out: &mut Items) -> Result<(), Str
                     return Err(format!("enum {name} without a body"));
                 };
                 let mut variants = Vec::new();
-                for v in split_commas(body) {
+                for v in split_values(body) {
                     let mut at = 0;
                     attrs(&v, &mut at);
                     let vname = ident(v.get(at))
@@ -826,7 +839,7 @@ fn kind(body: &[Tok]) -> Result<Kind, String> {
                 i += 2;
             }
             (Some("retired"), Some(Tok::Group('{', b))) => {
-                k.retired = split_commas(b);
+                k.retired = split_values(b);
                 i += 2;
             }
             (Some("added"), Some(Tok::Group('{', b))) => {

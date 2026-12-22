@@ -89,7 +89,8 @@ impl HotLane {
     }
 }
 
-/// Lock-free runtime state of one member lane (health probe verdict, breaker cooldown, live counters).
+/// Runtime state of one member lane (health probe verdict, breaker cooldown, live counters): read lock-free, and a
+/// healthy lane's attempts never lock. Only a breaker transition takes `transition`.
 #[repr(align(128))]
 #[derive(Debug, Default)]
 pub(crate) struct LaneStats {
@@ -102,7 +103,25 @@ pub(crate) struct LaneStats {
     pub benched: AtomicU64,
     pub trips: AtomicU64,
     pub last_trip_s: AtomicU64,
+    /// The breaker's generation: bumped by each trip and by the recovery that ends one. An outcome moves the
+    /// breaker only in the generation its attempt entered at.
+    pub trip_gen: AtomicU64,
+    /// The single half-open probe of a lane past its cooldown is in flight.
+    pub probing: AtomicBool,
+    transition: std::sync::Mutex<()>,
     pub hot: HotLane,
+}
+
+impl_one! {
+    /// One attempt admitted on a lane ([`Serving::try_enter_lane`]): its in-flight slot, the breaker generation it entered at, and
+    /// whether it is the half-open probe. Dropped unsettled (a cancelled attempt included), it frees both and moves no breaker.
+    #[must_use] pub(crate) struct LaneLease<'a> { lane: &'a LaneStats, pub(crate) gen: u64, pub(crate) probe: bool }
+    impl Drop for LaneLease<'_> { fn drop(&mut self) { self.lane.hot.inflight.fetch_sub(1, Ordering::AcqRel); if self.probe { self.lane.release_probe(self.gen); } } }
+    /// Settles the attempt's outcome on the breaker. The half-open probe's closes or reopens it; an attempt older than
+    /// the last transition closes nothing, and its failure moves only a closed breaker.
+    impl LaneLease<'_> { fn settle(self, ok: bool, breaker: Breaker, now: u64) { let lane = self.lane; if ok { lane.hot.add_ok(); if !lane.has_failures.load(Ordering::Acquire) { return; } }
+        let _moving = crate::lock_of(&lane.transition); let current = self.gen == lane.trip_gen.load(Ordering::Acquire); let probe = self.probe && current;
+        if ok { if current { lane.recover(); } } else if probe || lane.cooldown_until_ms.load(Ordering::Acquire) == 0 { lane.record(probe, breaker, now); } else { lane.err.fetch_add(1, Ordering::Relaxed); } } }
 }
 
 /// Live per-lane routing status snapshot for admin views.
@@ -122,30 +141,27 @@ pub struct LaneStatus {
 
 impl LaneStats {
     impl_one! {
-        /// A success closes the breaker: no failure streak, no cooldown, no backoff (single clean read when healthy).
-        fn recover(&self) { if !self.has_failures.load(Ordering::Acquire) { return; } self.has_failures.store(false, Ordering::Release); for c in [&self.streak, &self.cooldown_until_ms, &self.benched] { if c.load(Ordering::Acquire) != 0 { c.store(0, Ordering::Release); } } }
-    }
-
-    fn record(&self, ok: bool, (trip, base, max): Breaker, now: u64) {
-        if ok {
-            self.hot.add_ok();
-            return self.recover();
-        }
-        self.err.fetch_add(1, Ordering::Relaxed);
-        let streak = self.streak.fetch_add(1, Ordering::AcqRel) + 1;
-        let until = &self.cooldown_until_ms;
-        let prev = until.load(Ordering::Acquire);
-        if streak >= trip && now >= prev {
-            let doubled = base.saturating_mul(1 << self.benched.load(Ordering::Relaxed).min(20));
-            let next = now.saturating_add(doubled.min(max.max(1)).saturating_mul(1000));
-            let (won, lost) = (Ordering::AcqRel, Ordering::Relaxed);
-            if until.compare_exchange(prev, next, won, lost).is_ok() {
-                self.benched.fetch_add(1, Ordering::Relaxed);
-                self.trips.fetch_add(1, Ordering::Relaxed);
-                self.last_trip_s.store(now / 1000, Ordering::Relaxed);
-            }
-        }
-        self.has_failures.store(true, Ordering::Release);
+        /// A success closes the breaker (the caller holds `transition`): no failure streak, no cooldown, no backoff, no probe.
+        fn recover(&self) { if !self.has_failures.load(Ordering::Acquire) { return; } self.streak.store(0, Ordering::Release); self.benched.store(0, Ordering::Release); if self.cooldown_until_ms.swap(0, Ordering::AcqRel) != 0 { self.trip_gen.fetch_add(1, Ordering::AcqRel); } self.probing.store(false, Ordering::Release); self.has_failures.store(false, Ordering::Release); }
+        /// Whether the breaker admits an attempt at `now`: closed, or past its cooldown with no half-open probe in flight.
+        fn admits(&self, now: u64) -> bool { let until = self.cooldown_until_ms.load(Ordering::Acquire); until == 0 || (now >= until && !self.probing.load(Ordering::Acquire)) }
+        fn has_room(&self, cap: Option<u64>) -> bool { cap.is_none_or(|cap| (self.hot.inflight.load(Ordering::Acquire) as u64) < cap) }
+        /// Gives up the half-open probe won at `gen`, unless the breaker moved since (the token is no longer that probe's).
+        fn release_probe(&self, gen: u64) { let _moving = crate::lock_of(&self.transition); if self.trip_gen.load(Ordering::Acquire) == gen { self.probing.store(false, Ordering::Release); } }
+        /// Admits one attempt at `now` under `cap`: any on a closed breaker, one probe on a breaker past its cooldown, none before.
+        fn enter(&self, cap: Option<u64>, now: u64) -> Option<LaneLease<'_>> {
+            // The generation is read before the deadline a trip publishes first, so no attempt passes for newer than it is.
+            let (mut gen, mut probe) = (self.trip_gen.load(Ordering::Acquire), false);
+            // Past the cooldown, the probe is claimed under the lock: a verdict that moved the breaker meanwhile is seen.
+            if self.cooldown_until_ms.load(Ordering::Acquire) != 0 { if !self.admits(now) { return None; } let _moving = crate::lock_of(&self.transition); if !self.admits(now) { return None; } gen = self.trip_gen.load(Ordering::Acquire); probe = self.cooldown_until_ms.load(Ordering::Acquire) != 0; self.probing.store(probe, Ordering::Release); }
+            // `fetch_update` is the compare-exchange loop: it counts the attempt only while under the cap.
+            let entered = match cap { None => { self.hot.inflight.fetch_add(1, Ordering::AcqRel); true } Some(cap) => self.hot.inflight.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| ((n as u64) < cap).then(|| n + 1)).is_ok() };
+            if entered { return Some(LaneLease { lane: self, gen, probe }); }; if probe { self.release_probe(gen); } None }
+        /// Counts one failure (the caller holds `transition`). The lane is benched at the threshold, or at once when it is
+        /// the half-open `probe`'s; the probe's token is freed only once the new cooldown stands.
+        fn record(&self, probe: bool, (trip, base, max): Breaker, now: u64) { self.err.fetch_add(1, Ordering::Relaxed); self.has_failures.store(true, Ordering::Release); let streak = self.streak.fetch_add(1, Ordering::AcqRel) + 1; if !probe && (streak < trip || now < self.cooldown_until_ms.load(Ordering::Acquire)) { return; }
+            let doubled = base.saturating_mul(1 << self.benched.fetch_add(1, Ordering::Relaxed).min(20)); self.cooldown_until_ms.store(now.saturating_add(doubled.min(max.max(1)).saturating_mul(1000)), Ordering::Release);
+            self.trips.fetch_add(1, Ordering::Relaxed); self.last_trip_s.store(now / 1000, Ordering::Relaxed); self.trip_gen.fetch_add(1, Ordering::AcqRel); self.probing.store(false, Ordering::Release); }
     }
 }
 
@@ -173,7 +189,7 @@ pub struct Serving {
     spent: Vec<AtomicU64>,
     /// Of `spent`, the slots reserved by attempts still in flight (not carried into the next generation).
     pending: Vec<AtomicU64>,
-    turns: Vec<AtomicUsize>,
+    turns: Vec<SetTurn>,
     set_plans: Vec<SetPlan>,
     member_arcs: Box<[MemberArc]>,
     set_arcs: Box<[Arc<str>]>,
@@ -196,8 +212,6 @@ pub struct Serving {
     pub(crate) has_send_hooks: bool,
     pub(crate) has_output_hooks: bool,
     pub(crate) has_project_hooks: bool,
-    /// Last served member index hint for `RQ_INLINE_TARGET` single-ask request formatting.
-    pub(crate) inline_hint: AtomicUsize,
     /// Held push targets and outbound webhook delivery hub (`PUSH_TARGET` / `I_PUSH` / `P_PUSH`).
     pub(crate) push: Option<Arc<crate::push::PushHub>>,
     /// Shared long-lived upstream channels (`CHANNEL` / `CH_READY` / `DEMUX` / `EX_MSG`).
@@ -441,6 +455,12 @@ impl Iterator for Ordered<'_> {
 }
 
 impl_one! {
+    /// One set's round robin: the next turn to draw, and a drawn turn no walk spent (plus one; 0: none).
+    #[derive(Debug, Default)] struct SetTurn { next: AtomicUsize, spare: AtomicUsize }
+    /// A drawn turn of set `at`: spent by the walk it leads, else handed back on drop, so a request that walks nothing moves no rotation.
+    #[derive(Debug)] pub(crate) struct LeadTurn<'a> { slot: Option<&'a SetTurn>, at: usize, turn: usize }
+    impl LeadTurn<'_> { fn spend(mut self) -> usize { self.slot = None; self.turn } }
+    impl Drop for LeadTurn<'_> { fn drop(&mut self) { if let Some(slot) = self.slot { slot.spare.store(self.turn.wrapping_add(1), Ordering::Relaxed); } } }
     fn compile_set_plan(set: &crate::snapshot::Set) -> SetPlan { let count = set.members.len(); if count <= 1 || !set.explicit_weights { return SetPlan::Fixed; } let first_w = set.weights.first().copied().unwrap_or(1); if !set.weights.iter().any(|&w| w != first_w) { return SetPlan::Equal; } let total = set.weights.iter().copied().sum::<u64>().max(1); let mut acc = 0u64; let cum_weights: Box<[u64]> = set.weights.iter().map(|&w| { acc = acc.saturating_add(w); acc }).collect(); let mut by_weight: Vec<usize> = (0..count).collect(); by_weight.sort_by(|&a, &b| { let wa = set.weights.get(a).copied().unwrap_or(1); let wb = set.weights.get(b).copied().unwrap_or(1); wb.cmp(&wa).then_with(|| a.cmp(&b)) }); SetPlan::Weighted { total, cum_weights, by_weight: by_weight.into_boxed_slice() } }
 }
 
@@ -448,7 +468,7 @@ impl Serving {
     pub fn new(snapshot: Snapshot, plane: Arc<Plane>, transport: Arc<Transport>) -> Self {
         let spent = snapshot.members.iter().map(|_| AtomicU64::new(0)).collect();
         let pending = snapshot.members.iter().map(|_| AtomicU64::new(0)).collect();
-        let turns = snapshot.sets.iter().map(|_| AtomicUsize::new(0)).collect();
+        let turns = snapshot.sets.iter().map(|_| SetTurn::default()).collect();
         let set_plans = snapshot.sets.iter().map(compile_set_plan).collect();
         let (member_arcs, set_arcs) = Self::intern_snapshot(&snapshot);
         let lanes = snapshot
@@ -485,7 +505,6 @@ impl Serving {
             has_send_hooks: false,
             has_output_hooks: false,
             has_project_hooks: false,
-            inline_hint: AtomicUsize::new(0),
             push: None,
             channels: Arc::new(crate::channel::ChannelHub::default()),
             signals: Arc::new(crate::channel::SignalHub::default()),
@@ -544,16 +563,20 @@ impl Serving {
         /// Returns `None` when the member's cap is exhausted; otherwise returns a guard that releases
         /// the slot on drop (failure, non-2xx, or cancellation) unless [`BudgetGuard::keep`] is called.
         pub(crate) fn reserve_budget(&self, at: usize) -> Option<BudgetGuard<'_>> { let Some(max) = self.snapshot.members.get(at).and_then(|m| m.max_requests) else { return Some(BudgetGuard { slot: None }); }; reserve_slot(self.spent.get(at)?, self.pending.get(at)?, max) }
-        /// Whether member `at` may be walked: within its lifetime budget, not down by its active probe, not benched.
-        pub(crate) fn lane_usable(&self, at: usize) -> bool { self.within_budget(at) && self.lane_open(at) && self.lanes.get(at).is_none_or(|lane| !lane.unhealthy.load(Ordering::Acquire)) }
-        /// Whether member `at`'s circuit breaker is closed or past its cooldown (ready for a half-open trial).
-        pub(crate) fn lane_open(&self, at: usize) -> bool { let Some(lane) = self.lanes.get(at) else { return true; }; let until = lane.cooldown_until_ms.load(Ordering::Acquire); until == 0 || lane_now_ms() >= until }
+        fn lane_cap(&self, at: usize) -> Option<u64> { self.snapshot.members.get(at).and_then(|m| m.max_concurrent) }
+        /// Whether member `at` may be walked: within its lifetime budget and `max_concurrent`, not down by its active probe, not benched.
+        pub(crate) fn lane_usable(&self, at: usize) -> bool { self.within_budget(at) && self.lane_open(at) && self.lanes.get(at).is_none_or(|lane| lane.has_room(self.lane_cap(at)) && !lane.unhealthy.load(Ordering::Acquire)) }
+        /// Whether member `at`'s circuit breaker is closed, or past its cooldown with its one half-open probe free to take.
+        pub(crate) fn lane_open(&self, at: usize) -> bool { self.lanes.get(at).is_none_or(|lane| lane.admits(lane_now_ms())) }
+        /// Whether member `at` counts toward the node's readiness: [`Self::lane_usable`], but a lane full or being probed is still up.
+        fn lane_ready(&self, at: usize) -> bool { self.within_budget(at) && self.lanes.get(at).is_none_or(|lane| lane_now_ms() >= lane.cooldown_until_ms.load(Ordering::Acquire) && !lane.unhealthy.load(Ordering::Acquire)) }
         /// Live lane routing status for admin routing views.
         pub fn lane_status(&self, at: usize, set_cap: Option<u64>, node_avail: Option<u64>) -> LaneStatus { let mcap = self.snapshot.members.get(at).and_then(|m| m.max_concurrent); let eff_cap = match (mcap, set_cap) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }; let avail_of = |inf: u64| match (eff_cap.map(|c| c.saturating_sub(inf)), node_avail) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }; let Some(l) = self.lanes.get(at) else { return LaneStatus { usable: self.within_budget(at), cooldown_s: 0, available_concurrency: avail_of(0), inflight: 0, latency_us: None, ok: 0, err: 0, dead: !self.within_budget(at), trips: 0, last_trip_ms: None }; }; let u = l.cooldown_until_ms.load(Ordering::Acquire); let cd = u.saturating_sub(lane_now_ms()).div_ceil(1000); let ewma = l.hot.ewma_latency_us.0.load(Ordering::Relaxed); let ts = l.last_trip_s.load(Ordering::Relaxed); let inf = l.hot.inflight.load(Ordering::Relaxed); LaneStatus { usable: self.lane_usable(at), cooldown_s: cd, available_concurrency: avail_of(inf as u64), inflight: inf, latency_us: (ewma > 0).then_some(ewma), ok: l.hot.total_ok(), err: l.err.load(Ordering::Relaxed), dead: l.unhealthy.load(Ordering::Acquire) || !self.within_budget(at), trips: l.trips.load(Ordering::Relaxed), last_trip_ms: (ts > 0).then_some(ts.saturating_mul(1000)) } }
         /// Records one upstream attempt's duration in microseconds into the lane's EWMA latency (sampled 1-in-16 once seeded).
         pub(crate) fn record_lane_latency(&self, at: usize, us: u64) { if let Some(l) = self.lanes.get(at) { let p = l.hot.ewma_latency_us.0.load(Ordering::Relaxed); if p != 0 && !HotLane::ewma_sample() { return; } let s = us.max(1); l.hot.ewma_latency_us.0.store(if p == 0 { s } else { p.saturating_mul(3).saturating_add(s) / 4 }, Ordering::Relaxed); } }
-        /// Marks one in-flight attempt on member `at`.
-        pub(crate) fn enter_lane(&self, at: usize) { if let Some(lane) = self.lanes.get(at) { lane.hot.inflight.fetch_add(1, Ordering::Relaxed); } }
+        /// Enters one attempt on member `at`, atomically under its `max_concurrent` and its breaker; `None`: walk past it.
+        /// The lease goes to [`Self::leave_lane_with`] or [`Self::leave_lane_neutral`]; dropping it is the latter.
+        pub(crate) fn try_enter_lane(&self, at: usize) -> Option<LaneLease<'_>> { self.lanes.get(at)?.enter(self.lane_cap(at), lane_now_ms()) }
         pub(crate) fn member_arc(&self, at: usize) -> Option<&MemberArc> { self.member_arcs.get(at) }
         pub(crate) fn intern_set_name(&self, name: &str) -> Arc<str> { self.set_arcs.iter().find(|s| s.as_ref() == name).cloned().unwrap_or_else(|| Arc::from(name)) }
         pub(crate) fn intern_walk_name(&self, name: &str) -> std::borrow::Cow<'_, str> { self.snapshot.sets.iter().find(|s| s.name == name).map(|s| s.name.as_str()).or_else(|| self.snapshot.members.iter().find(|m| m.name == name).map(|m| m.name.as_str())).map_or_else(|| std::borrow::Cow::Owned(name.to_owned()), std::borrow::Cow::Borrowed) }
@@ -629,25 +652,34 @@ impl Serving {
 
     impl_one! {
         /// Like [`Self::order`], placing the deterministic sticky-affinity member first when `sticky` is `Some`.
-        pub(crate) fn order_sticky<'a>(&'a self, walk: Walk<'a>, sticky: Option<&str>) -> Ordered<'a> { let (Some(key), Walk::Set(set)) = (sticky.filter(|k| !k.is_empty()), walk) else { return self.order(walk); }; let count = set.members.len(); if count <= 1 { return self.order(walk); } let mut h: u64 = 0xcbf2_9ce4_8422_2325; for &b in key.as_bytes() { h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3); } Ordered::Rotated { members: &set.members, start: usize::try_from(h % u64::try_from(count).unwrap_or(1)).unwrap_or(0), offset: 0 } }
+        pub(crate) fn order_sticky<'a>(&'a self, walk: Walk<'a>, sticky: Option<&str>, lead: &mut Option<LeadTurn<'_>>) -> Ordered<'a> { let (Some(key), Walk::Set(set)) = (sticky.filter(|k| !k.is_empty()), walk) else { return self.order(walk, lead); }; let count = set.members.len(); if count <= 1 { return self.order(walk, lead); } let mut h: u64 = 0xcbf2_9ce4_8422_2325; for &b in key.as_bytes() { h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3); } Ordered::Rotated { members: &set.members, start: usize::try_from(h % u64::try_from(count).unwrap_or(1)).unwrap_or(0), offset: 0 } }
     }
 
     impl_one! {
         /// The members `walk` tries, in order: one member alone; a set's members from its next turn on (equal weights
         /// take turns; unequal weights order higher weight first, matching smooth weighted round robin's first pick).
         /// Uses precomputed per-set routing plans for zero-allocation iteration across all routing modes.
-        pub(crate) fn order<'a>(&'a self, walk: Walk<'a>) -> Ordered<'a> { let set = match walk { Walk::Member(at) => return Ordered::One(Some(at)), Walk::Set(set) => set }; let count = set.members.len(); if count <= 1 { return Ordered::One(set.members.first().copied()); } let idx = self.snapshot.sets.iter().position(|s| std::ptr::eq(s, set)); match idx.and_then(|at| self.set_plans.get(at)) { None | Some(SetPlan::Fixed) => Ordered::Rotated { members: &set.members, start: 0, offset: 0 }, Some(SetPlan::Equal) => { let turn = idx.and_then(|at| self.turns.get(at)).map_or(0, |t| t.fetch_add(1, Ordering::Relaxed)); Ordered::Rotated { members: &set.members, start: turn % count, offset: 0 } } Some(SetPlan::Weighted { total, cum_weights, by_weight }) => { let turn = idx.and_then(|at| self.turns.get(at)).map_or(0, |t| t.fetch_add(1, Ordering::Relaxed)); let slot = u64::try_from(turn).unwrap_or(0) % *total; let lead = cum_weights.iter().position(|&acc| slot < acc).unwrap_or(0); Ordered::Weighted { members: &set.members, by_weight, lead: Some(lead), skip: lead, pos: 0 } } } }
+        pub(crate) fn order<'a>(&'a self, walk: Walk<'a>, lead: &mut Option<LeadTurn<'_>>) -> Ordered<'a> { let at = self.set_index(walk); let drawn = lead.take().filter(|t| Some(t.at) == at).or_else(|| self.draw_turn(walk)); self.order_at(walk, drawn.map_or(0, LeadTurn::spend)) }
+        fn set_index(&self, walk: Walk<'_>) -> Option<usize> { match walk { Walk::Set(set) => self.snapshot.sets.iter().position(|s| std::ptr::eq(s, set)), Walk::Member(_) => None } }
+        /// Draws the turn `walk` starts on (none for a walk that takes no turns), a handed-back one first.
+        pub(crate) fn draw_turn(&self, walk: Walk<'_>) -> Option<LeadTurn<'_>> { let at = self.set_index(walk)?; if matches!(self.set_plans.get(at), None | Some(SetPlan::Fixed)) { return None; } let slot = self.turns.get(at)?; let spare = if slot.spare.load(Ordering::Relaxed) == 0 { 0 } else { slot.spare.swap(0, Ordering::Relaxed) }; let turn = if spare == 0 { slot.next.fetch_add(1, Ordering::Relaxed) } else { spare - 1 }; Some(LeadTurn { slot: Some(slot), at, turn }) }
+        fn order_at<'a>(&'a self, walk: Walk<'a>, turn: usize) -> Ordered<'a> { let set = match walk { Walk::Member(at) => return Ordered::One(Some(at)), Walk::Set(set) => set }; let count = set.members.len(); if count <= 1 { return Ordered::One(set.members.first().copied()); } match self.set_index(walk).and_then(|at| self.set_plans.get(at)) { None | Some(SetPlan::Fixed) => Ordered::Rotated { members: &set.members, start: 0, offset: 0 }, Some(SetPlan::Equal) => Ordered::Rotated { members: &set.members, start: turn % count, offset: 0 }, Some(SetPlan::Weighted { total, cum_weights, by_weight }) => { let slot = u64::try_from(turn).unwrap_or(0) % *total; let lead = cum_weights.iter().position(|&acc| slot < acc).unwrap_or(0); Ordered::Weighted { members: &set.members, by_weight, lead: Some(lead), skip: lead, pos: 0 } } } }
+        /// The member `walk` tries first on `lead`, as the walk itself picks it.
+        pub(crate) fn first_usable(&self, walk: Walk<'_>, lead: Option<&LeadTurn<'_>>) -> Option<usize> { self.order_at(walk, lead.map_or(0, |l| l.turn)).find(|&at| self.lane_usable(at)) }
+        /// The walk a plane is expected to name next: the last one this worker forwarded here, else the first.
+        pub(crate) fn expected_walk(&self) -> Option<Walk<'_>> { let (who, last) = WALK_HINT.get(); let at = if who == std::ptr::from_ref(self) as usize { last } else { 0 }; let sets = &self.snapshot.sets; sets.get(at).map(Walk::Set).or_else(|| at.checked_sub(sets.len()).filter(|&m| m < self.snapshot.members.len()).map(Walk::Member)) }
+        pub(crate) fn note_walk(&self, walk: Walk<'_>) { let at = match walk { Walk::Set(_) => self.set_index(walk).unwrap_or(0), Walk::Member(m) => self.snapshot.sets.len() + m }; WALK_HINT.set((std::ptr::from_ref(self) as usize, at)); }
     }
 
     impl_one! {
         /// Records the outcome of an active health probe on member `at`.
-        pub(crate) fn set_probe(&self, at: usize, ok: bool) { if let Some(lane) = self.lanes.get(at) { lane.unhealthy.store(!ok, Ordering::Release); if ok { lane.recover(); } else { lane.streak.fetch_add(1, Ordering::Relaxed); lane.has_failures.store(true, Ordering::Release); } } }
+        pub(crate) fn set_probe(&self, at: usize, ok: bool) { if let Some(lane) = self.lanes.get(at) { let _moving = crate::lock_of(&lane.transition); if ok { lane.recover(); } else { lane.streak.fetch_add(1, Ordering::Relaxed); lane.has_failures.store(true, Ordering::Release); } lane.unhealthy.store(!ok, Ordering::Release); } }
         // Releases lane `at` without moving breaker state (caller fault/disconnect or caller-binding auth refusal).
-        pub(crate) fn leave_lane_neutral(&self, at: usize) { if let Some(lane) = self.lanes.get(at) { lane.hot.inflight.fetch_sub(1, Ordering::Relaxed); } }
+        pub(crate) fn leave_lane_neutral(&self, at: usize, lease: LaneLease<'_>) { debug_assert!(self.lanes.get(at).is_some_and(|lane| std::ptr::eq(lane, lease.lane))); drop(lease); }
         /// Records completion of one attempt on member `at`, updating its circuit breaker: at the failure threshold the
         /// lane is benched for the base cooldown, doubled each trip without a success, up to the maximum. A failure that
-        /// lands while it is already benched moves neither.
-        pub(crate) fn leave_lane_with(&self, at: usize, ok: bool, breaker: Breaker) { let Some(lane) = self.lanes.get(at) else { return; }; lane.hot.inflight.fetch_sub(1, Ordering::Relaxed); if ok { lane.hot.add_ok(); lane.recover(); } else { lane.record(false, breaker, lane_now_ms()); } }
+        /// lands while it is already benched moves neither; the half-open probe's benches it again at once.
+        pub(crate) fn leave_lane_with(&self, at: usize, lease: LaneLease<'_>, ok: bool, breaker: Breaker) { debug_assert!(self.lanes.get(at).is_some_and(|lane| std::ptr::eq(lane, lease.lane))); lease.settle(ok, breaker, lane_now_ms()); }
     }
 }
 
@@ -860,6 +892,8 @@ struct NodeEpoch(std::sync::OnceLock<u64>);
 crate::opaque_debug!(Node => "Node(..)", Serving => "Serving(..)", ServingSet => "ServingSet(..)", AnonState => "AnonState(..)", WorkBook => "WorkBook(..)");
 
 thread_local! { static WORKER_SNAP_CACHE: RefCell<Option<(u64, u64, Rc<WorkerSnap>)>> = const { RefCell::new(None) }; }
+// The walk this worker last forwarded, by serving address: its sets by index, then its members. Only ever a guess.
+thread_local! { static WALK_HINT: Cell<(usize, usize)> = const { Cell::new((0, 0)) }; }
 impl_one! { impl Drop for NodeEpoch { fn drop(&mut self) { if let Some(&ep) = self.0.get() { let _ = WORKER_SNAP_CACHE.try_with(|c| { if c.borrow().as_ref().is_some_and(|(e, _, _)| *e == ep) { *c.borrow_mut() = None; } }); } } } }
 
 impl Node {
@@ -1538,7 +1572,7 @@ impl Node {
         let has_members = servings.iter().any(|s| !s.snapshot.members.is_empty());
         let any_usable = servings
             .iter()
-            .any(|s| (0..s.snapshot.members.len()).any(|at| s.lane_usable(at)));
+            .any(|s| (0..s.snapshot.members.len()).any(|at| s.lane_ready(at)));
         if has_members && !any_usable {
             reasons.push("no_usable_lanes");
         }
@@ -2799,6 +2833,157 @@ mod tests {
         assert_eq!(lane.streak.load(Ordering::Acquire), 0);
         assert_eq!(lane.benched.load(Ordering::Acquire), 0);
         assert_eq!(lane.trips.load(Ordering::Acquire), 2);
+    }
+
+    /// A lane the default breaker tripped at 100 ms: benched until 15 100 ms.
+    fn tripped() -> LaneStats {
+        let lane = LaneStats::default();
+        for _ in 0..3 {
+            let lease = lane.enter(None, 100).expect("a closed breaker admits");
+            assert!(!lease.probe);
+            lease.settle(false, busbar_config::BREAKER, 100);
+        }
+        assert_eq!(lane.cooldown_until_ms.load(Ordering::Acquire), 15_100);
+        lane
+    }
+
+    #[test]
+    fn max_concurrent_refuses_entry_past_the_cap_and_admits_again_after_leave() {
+        let lane = LaneStats::default();
+        let first = lane.enter(Some(2), 100).expect("first");
+        let second = lane.enter(Some(2), 100).expect("second");
+        assert!(!lane.has_room(Some(2)));
+        assert!(lane.enter(Some(2), 100).is_none(), "the cap is hard");
+        assert_eq!(lane.hot.inflight.load(Ordering::Acquire), 2);
+        first.settle(true, busbar_config::BREAKER, 100);
+        assert!(lane.has_room(Some(2)));
+        let third = lane.enter(Some(2), 100).expect("a settled slot is free");
+        drop(second);
+        drop(third);
+        assert_eq!(lane.hot.inflight.load(Ordering::Acquire), 0);
+        assert!(lane.enter(Some(0), 100).is_none(), "0 admits none");
+        assert!(lane.enter(None, 100).is_some());
+    }
+
+    #[test]
+    fn max_concurrent_holds_under_concurrent_entry() {
+        let (lane, gate) = (LaneStats::default(), std::sync::Barrier::new(16));
+        let leases: Vec<_> = std::thread::scope(|s| {
+            let enter = || {
+                gate.wait();
+                lane.enter(Some(3), 100)
+            };
+            let threads: Vec<_> = (0..16).map(|_| s.spawn(enter)).collect();
+            threads
+                .into_iter()
+                .filter_map(|t| t.join().expect("join"))
+                .collect()
+        });
+        assert_eq!(leases.len(), 3);
+        assert_eq!(lane.hot.inflight.load(Ordering::Acquire), 3);
+    }
+
+    #[test]
+    fn a_lane_past_its_cooldown_admits_exactly_one_probe_until_it_settles() {
+        let (lane, gate) = (tripped(), std::sync::Barrier::new(16));
+        assert!(lane.enter(None, 15_099).is_none(), "still cooling");
+        let mut leases: Vec<_> = std::thread::scope(|s| {
+            let enter = || {
+                gate.wait();
+                lane.enter(None, 15_100)
+            };
+            let threads: Vec<_> = (0..16).map(|_| s.spawn(enter)).collect();
+            threads
+                .into_iter()
+                .filter_map(|t| t.join().expect("join"))
+                .collect()
+        });
+        assert_eq!(leases.len(), 1, "one probe, no thundering herd");
+        assert!(!lane.admits(15_100));
+        let probe = leases.pop().expect("the probe");
+        assert!(probe.probe);
+        probe.settle(true, busbar_config::BREAKER, 15_200);
+        assert_eq!(lane.cooldown_until_ms.load(Ordering::Acquire), 0);
+        assert_eq!(lane.benched.load(Ordering::Acquire), 0);
+        assert!(!lane.probing.load(Ordering::Acquire));
+        let (a, b) = (lane.enter(None, 15_200), lane.enter(None, 15_200));
+        assert!(a.is_some_and(|l| !l.probe) && b.is_some_and(|l| !l.probe));
+    }
+
+    #[test]
+    fn a_failed_probe_benches_the_lane_again_for_twice_as_long_and_frees_the_probe() {
+        let lane = tripped();
+        let probe = lane.enter(None, 15_100).expect("the probe");
+        probe.settle(false, busbar_config::BREAKER, 15_100);
+        assert_eq!(lane.cooldown_until_ms.load(Ordering::Acquire), 45_100);
+        assert_eq!(lane.trips.load(Ordering::Acquire), 2);
+        assert_eq!(lane.trip_gen.load(Ordering::Acquire), 2);
+        assert!(!lane.probing.load(Ordering::Acquire));
+        assert_eq!(lane.hot.inflight.load(Ordering::Acquire), 0);
+        assert!(lane.enter(None, 45_099).is_none());
+        assert!(lane.enter(None, 45_100).is_some_and(|l| l.probe));
+    }
+
+    #[test]
+    fn a_probe_that_ends_neutral_frees_the_probe_and_moves_no_breaker() {
+        let lane = tripped();
+        let probe = lane.enter(None, 15_100).expect("the probe");
+        assert!(lane.enter(None, 15_100).is_none());
+        drop(probe);
+        assert_eq!(lane.cooldown_until_ms.load(Ordering::Acquire), 15_100);
+        assert_eq!(lane.benched.load(Ordering::Acquire), 1);
+        assert_eq!(lane.trips.load(Ordering::Acquire), 1);
+        assert!(lane.enter(None, 15_100).is_some_and(|l| l.probe));
+    }
+
+    #[test]
+    fn a_probe_refused_by_the_cap_frees_the_probe() {
+        let lane = LaneStats::default();
+        let slow = lane.enter(Some(4), 100).expect("enters before the trip");
+        for _ in 0..3 {
+            let lease = lane.enter(Some(4), 100).expect("closed");
+            lease.settle(false, busbar_config::BREAKER, 100);
+        }
+        assert!(lane.enter(Some(1), 15_100).is_none(), "the slot is held");
+        assert!(!lane.probing.load(Ordering::Acquire));
+        drop(slow);
+        assert!(lane.enter(Some(1), 15_100).is_some_and(|l| l.probe));
+    }
+
+    #[test]
+    fn an_outcome_from_before_the_trip_neither_closes_nor_extends_it() {
+        let lane = LaneStats::default();
+        let [late_ok, late_err] = [(); 2].map(|()| lane.enter(None, 100).expect("closed"));
+        for _ in 0..3 {
+            let lease = lane.enter(None, 100).expect("closed");
+            lease.settle(false, busbar_config::BREAKER, 100);
+        }
+        late_ok.settle(true, busbar_config::BREAKER, 200);
+        assert_eq!(lane.hot.total_ok(), 1, "it still counts as served");
+        assert_eq!(lane.cooldown_until_ms.load(Ordering::Acquire), 15_100);
+        assert_eq!(lane.benched.load(Ordering::Acquire), 1);
+        assert_eq!(lane.streak.load(Ordering::Acquire), 3);
+        assert!(lane.enter(None, 200).is_none(), "the lane stays benched");
+        // Past the cooldown, a late failure must not bench the lane again under its probe.
+        let probe = lane.enter(None, 15_100).expect("the probe");
+        late_err.settle(false, busbar_config::BREAKER, 15_100);
+        assert_eq!(lane.cooldown_until_ms.load(Ordering::Acquire), 15_100);
+        assert_eq!(lane.err.load(Ordering::Acquire), 4);
+        assert!(lane.probing.load(Ordering::Acquire));
+        probe.settle(true, busbar_config::BREAKER, 15_200);
+        assert_eq!(lane.cooldown_until_ms.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn a_probe_outlived_by_a_recovery_is_an_ordinary_attempt() {
+        let lane = tripped();
+        let probe = lane.enter(None, 15_100).expect("the probe");
+        // An active health probe closes the breaker while the half-open attempt is still in flight.
+        lane.recover();
+        assert!(!lane.probing.load(Ordering::Acquire));
+        probe.settle(false, busbar_config::BREAKER, 15_200);
+        assert_eq!(lane.cooldown_until_ms.load(Ordering::Acquire), 0);
+        assert_eq!(lane.streak.load(Ordering::Acquire), 1);
     }
 
     #[test]

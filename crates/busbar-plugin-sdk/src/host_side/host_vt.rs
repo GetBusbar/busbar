@@ -3,9 +3,11 @@
 
 //! Process-wide `Host` vtable implementation (panic containment, per-thread zeroing crypto arena, fault counters, deployment ID, and log sink).
 //!
-//! `reset_arena` must only run at the outermost entry exit so no lent `RawLent` escapes its entry and all lent bytes are wiped.
+//! The arena is wiped at the outermost entry exit, or as the last `Host::scoped` call enclosing that exit ends, so
+//! no lent `RawLent` is rewritten while it can still be read and all lent bytes are wiped.
 
 use core::cell::RefCell;
+use core::marker::PhantomData;
 use core::panic::AssertUnwindSafe;
 use core::sync::atomic::Ordering::Relaxed;
 use core::sync::atomic::{AtomicU32, AtomicU64};
@@ -120,9 +122,13 @@ std::thread_local! {
     static ARENA_LENT: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
-/// Wipe and reset this thread's crypto arena at the outermost entry exit.
-/// Must never be called while a `Host::scoped` call is still live on this thread.
-pub fn reset_arena() {
+/// Wipes and resets this thread's crypto arena at the outermost entry exit, or, when a `Host::scoped` call
+/// encloses that exit, as the outermost such call ends.
+pub(crate) fn reset_arena() {
+    ffi_host::once_unscoped(wipe_arena);
+}
+
+fn wipe_arena() {
     if !ARENA_LENT
         .try_with(|lent| lent.replace(false))
         .unwrap_or(true)
@@ -572,29 +578,37 @@ extern "C" fn host_service<C: HostCrypto>(
             }
         }
         crate::host::core_service::HMAC_PARTS => hmac_parts_body::<C>(call, out),
-        crate::plane::SVC_HOLD_BODY => crate::host_side::lend::hold(call, out),
-        crate::plane::SVC_RELEASE_BODY => crate::host_side::lend::release(call),
         _ => crate::ffi::Status::FAULT,
     })
+}
+
+/// What [`host`]'s table serves: [`host_service`], and holds of this thread's `lend::Offer`.
+struct Served<C>(PhantomData<C>);
+
+impl<C: HostCrypto> ffi_host::lend::Lender for Served<C> {
+    const SERVICE: ffi_host::lend::Service = host_service::<C>;
+    fn offered() -> Option<ffi_host::lend::Owner> {
+        crate::host_side::lend::offer()
+    }
+    fn contain(body: impl FnOnce()) {
+        contain((), body);
+    }
 }
 
 /// The host table over core's crypto bodies `C`: core holds the one process-wide `static` it builds with this.
 /// Store recovery authority comes from the current open operation.
 pub const fn host<C: HostCrypto>() -> Host {
-    Host::new(
-        0,
-        HostFns {
-            now: Some(host_now),
-            mono: Some(host_mono),
-            random: Some(host_random::<C>),
-            crypto: Some(host_crypto::<C>),
-            log: Some(host_log),
-            log_level: Some(host_log_level),
-            grow: Some(host_grow),
-            deployment: Some(host_deployment),
-            service: Some(host_service::<C>),
-        },
-    )
+    ffi_host::lend::table::<Served<C>>(HostFns {
+        now: Some(host_now),
+        mono: Some(host_mono),
+        random: Some(host_random::<C>),
+        crypto: Some(host_crypto::<C>),
+        log: Some(host_log),
+        log_level: Some(host_log_level),
+        grow: Some(host_grow),
+        deployment: Some(host_deployment),
+        service: None,
+    })
 }
 
 /// The sdk's own tests' crypto bodies: deterministic, no crypto at all (core's real bodies and their published

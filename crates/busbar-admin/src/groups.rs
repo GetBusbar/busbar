@@ -462,7 +462,17 @@ impl Groups {
         expected_gen: Option<u64>,
         mut op: impl FnMut(&mut BTreeMap<String, Group>) -> Result<MutOut, Answer>,
     ) -> (Answer, Option<u64>) {
-        self.mutate_cas_guarded(rows, expected_gen, None, None, |cand, _| op(cand))
+        self.mutate_cas_guarded(rows, expected_gen, None, None, |cand, _| {
+            let out = op(cand)?;
+            // A move deepens every descendant, so judge the overlay groups the durable decoder will.
+            let broken = cand
+                .iter()
+                .find_map(|(n, g)| tree_error(cand, n, g).filter(|_| !self.base(n)));
+            match broken {
+                Some(why) if matches!(out, MutOut::Apply(..)) => Err(Answer::bad("invalid_tree", why)),
+                _ => Ok(out),
+            }
+        })
     }
 
     fn mutate_cas_guarded(
@@ -756,7 +766,11 @@ fn plan_in(
     if !rows.contains_key(parent) {
         return Err(Answer::bad("invalid_tree", format!("cannot auto-provision `{group}`: its `parent: {parent}` does not exist in the top-level groups block; name an existing team/org group")));
     }
-    Ok(true)
+    let leaf = Group {
+        parent: Some(parent.to_owned()),
+        ..Group::default()
+    };
+    tree_error(rows, group, &leaf).map_or(Ok(true), |why| Err(Answer::bad("invalid_tree", why)))
 }
 
 /// Why installing `group` as `name` would break the tree: a parent no group answers, or a cycle.

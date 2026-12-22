@@ -3,7 +3,7 @@
 
 //! Synchronous hand-off of a borrowing closure to a long-lived worker thread.
 
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 /// Type-erased borrowing closure queued for execution by [`run_on`].
 pub struct Job {
@@ -12,8 +12,9 @@ pub struct Job {
     done: SyncSender<()>,
 }
 
-// SAFETY: `run_on` blocks on `done` until `Job::run` finishes or the `Job` is dropped unrun,
-// so the stack slot at `data` remains live and exclusively owned by this `Job` across the transfer.
+// SAFETY: `run_on`, the only constructor, requires `F: Send` and `R: Send`, and blocks on `done` (on
+// return and on unwind) until `Job::run` finishes or the `Job` is dropped unrun, so the stack slot at
+// `data` remains live and exclusively owned by this `Job` across the transfer.
 unsafe impl Send for Job {}
 
 impl Job {
@@ -40,20 +41,46 @@ unsafe fn trampoline<F: FnOnce() -> R, R>(p: *mut ()) {
     }
 }
 
-/// Dispatches `f` via `send` and blocks until execution completes or the `Job` is dropped unrun.
-pub fn run_on<F: FnOnce() -> R, R>(send: impl FnOnce(Job), f: F) -> std::thread::Result<R> {
+/// Waits on drop until the worker finishes or drops the `Job`, so an unwind cannot skip the wait.
+struct Completion(Receiver<()>);
+
+impl Drop for Completion {
+    fn drop(&mut self) {
+        let _ = self.0.recv();
+    }
+}
+
+/// Dispatches `f` via `send` and blocks until execution completes or the `Job` is dropped unrun,
+/// even when `send` unwinds.
+///
+/// `f` may borrow from the caller, but it and its result cross threads, so both must be `Send`:
+///
+/// ```compile_fail,E0277
+/// let shared = std::rc::Rc::new(1);
+/// let _ = busbar_ffi::os::worker::run_on(drop, || drop(shared));
+/// ```
+///
+/// ```compile_fail,E0277
+/// let _ = busbar_ffi::os::worker::run_on(drop, || std::rc::Rc::new(1));
+/// ```
+pub fn run_on<F: FnOnce() -> R + Send, R: Send>(
+    send: impl FnOnce(Job),
+    f: F,
+) -> std::thread::Result<R> {
     let mut slot = Slot {
         f: Some(f),
         r: None,
     };
     let (done_tx, done_rx) = sync_channel::<()>(1);
+    // Declared after `slot`, so an unwind out of `send` waits here before `slot` is destroyed.
+    let completion = Completion(done_rx);
     send(Job {
         run: trampoline::<F, R>,
         data: (&raw mut slot).cast(),
         done: done_tx,
     });
     // Blocks until the worker finishes or drops `done_tx`, ensuring `slot` is no longer aliased.
-    let _ = done_rx.recv();
+    drop(completion);
     slot.r.take().unwrap_or_else(|| {
         Err(Box::new("the job was dropped unrun") as Box<dyn std::any::Any + Send>)
     })

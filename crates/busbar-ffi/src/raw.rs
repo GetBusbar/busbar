@@ -504,8 +504,8 @@ impl<'e> RawLent<'e> {
         if self.len == 0 {
             return &[];
         }
-        // SAFETY: `Arena::lend` appends into a fixed-cap arena reset only after the outermost entry
-        // exits, and `'e` is scoped to one `Host::scoped` call inside that entry.
+        // SAFETY: `Arena::lend` appends into a fixed-cap arena, and `'e` is scoped to one `Host::scoped` call;
+        // the host resets that arena through `host::once_unscoped`, so only after every such call has ended.
         unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
     }
     pub fn len(self) -> usize {
@@ -528,6 +528,10 @@ impl<'e> CryptoRet<'e> {
 
 const HOST_ENTRIES: u32 = 9;
 
+/// Context word of a table whose HOLD retains the lent memory until RELEASE, as `Host::retaining` promises.
+/// Plugins built apart from the host read it, so it never changes; it is odd, so no aligned context pointer equals it.
+const RETAINING_CTX: usize = 0x484f_4c45;
+
 impl Host {
     pub const fn size(&self) -> u32 {
         self.size
@@ -535,7 +539,28 @@ impl Host {
     pub const fn count(&self) -> u32 {
         self.count
     }
+    /// Builds a table that is not trusted to retain memory: [`HeldBytes::hold`] refuses it and callers copy.
+    ///
+    /// # Panics
+    /// If `ctx` is the word reserved for retaining tables.
     pub const fn new(ctx: usize, fns: HostFns) -> Host {
+        assert!(
+            ctx != RETAINING_CTX,
+            "busbar-ffi: this context word is reserved for retaining hosts"
+        );
+        Host::with_ctx(ctx, fns)
+    }
+    /// Builds a table [`HeldBytes::hold`] trusts to retain memory.
+    ///
+    /// # Retention contract
+    /// `fns.service` answers `SERVICE_HOLD` with OK and an eight-byte handle only after it holds an owner that keeps
+    /// the whole lent span allocated and immutable until `SERVICE_RELEASE` of that handle. Crate-private because safe
+    /// code cannot be held to it: `host::lend::table` is the one caller and serves both ids itself.
+    #[cfg(feature = "host")]
+    pub(crate) const fn retaining(fns: HostFns) -> Host {
+        Host::with_ctx(RETAINING_CTX, fns)
+    }
+    const fn with_ctx(ctx: usize, fns: HostFns) -> Host {
         Host {
             size: size_of::<Host>() as u32,
             count: HOST_ENTRIES,
@@ -548,6 +573,8 @@ impl Host {
     }
     /// Runs `f` with a freshly branded `Ctx<'e>` so lent host outputs cannot escape the call.
     pub fn scoped<R>(&self, f: impl for<'e> FnOnce(Ctx<'e>) -> R) -> R {
+        #[cfg(feature = "host")]
+        let _live = crate::host::LiveScope::enter();
         f(Ctx {
             word: self.ctx,
             _e: PhantomData,
@@ -666,8 +693,10 @@ pub struct HeldBytes {
 
 impl HeldBytes {
     /// Requests the host to retain `blob` past the current call; returns `None` if unsupported or refused.
+    ///
+    /// The handle outlives the borrow of `blob`, so only a table under `Host::retaining`'s contract is asked.
     pub fn hold(host: &'static Host, blob: Bytes<'_>) -> Option<HeldBytes> {
-        if blob.len == 0 {
+        if blob.len == 0 || host.ctx != RETAINING_CTX {
             return None;
         }
         let service = host.fns.service?;

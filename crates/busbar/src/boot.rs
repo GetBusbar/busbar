@@ -832,7 +832,7 @@ fn boot(
             .stack_size(8 << 20)
             .spawn_scoped(s, move || {
                 let res = prepare(built_in, build, argv, preopened);
-                carriers::flush_local();
+                carriers::flush_all();
                 res
             })
             .map_err(|e| Refused::One(boot_fatal(format!("boot thread: {e}"))))?;
@@ -1399,7 +1399,6 @@ fn prepare(
     if let (Some(s), Some(tok)) = (store.as_ref(), boot_claim.take()) { busbar_admin::release_boot_claim(s, &tok); }
     let (deregister_delay, max_line) = (settled.deregister_delay(), settled.max_request_body().unwrap_or(32 * 1024 * 1024));
     drop(settled);
-    carriers::flush_local();
     Ok(Prepared { node, admin, listeners, admin_listeners, probers, exports, notary, deregister_delay, max_line, stdio: argv.stdio, debug, workers })
 }
 }

@@ -92,11 +92,11 @@ fn acquire(workers: &'static Mutex<Workers>) -> Lease {
     crate::cold::ffi_thread::grow(workers)
 }
 
-pub(crate) fn on_plugin_thread<F: FnOnce() -> R, R>(f: F) -> std::thread::Result<R> {
+pub(crate) fn on_plugin_thread<F: FnOnce() -> R + Send, R: Send>(f: F) -> std::thread::Result<R> {
     on_plugin_thread_in(workers(), f)
 }
 
-fn on_plugin_thread_in<F: FnOnce() -> R, R>(
+fn on_plugin_thread_in<F: FnOnce() -> R + Send, R: Send>(
     workers: &'static Mutex<Workers>,
     f: F,
 ) -> std::thread::Result<R> {

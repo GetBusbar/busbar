@@ -72,6 +72,8 @@ pub struct Member {
     pub name: String,
     /// The provider entry it is served by (a registration: its own name).
     pub provider: String,
+    /// Whether `provider` names a provider entry; false for a registration, whose own name may equal one's.
+    pub provider_backed: bool,
     /// The provider entry's protocol word.
     pub protocol: String,
     /// Configured upstream name visible to the plane (`catalog-<n>` for catalog destinations, else registration name).
@@ -124,6 +126,13 @@ pub struct Member {
 }
 
 impl Member {
+    /// The provider entry it is served by; `None` for a registration, whatever its name.
+    fn backing<'s>(&self, settled: &'s Settled) -> Option<&'s busbar_config::Provider> {
+        settled
+            .provider(&self.provider)
+            .filter(|_| self.provider_backed)
+    }
+
     pub(crate) fn egress_reach(&self) -> busbar_host::egress::Reach {
         use busbar_host::egress::Reach as R;
         match (self.private_reach, self.accepts_plaintext) {
@@ -894,6 +903,7 @@ impl Snapshot {
             members.push(Member {
                 name: entry.name.clone(),
                 provider: provider.name.clone(),
+                provider_backed: true,
                 protocol: provider.protocol.clone(),
                 // A registration naming a library entry is still the registration (its own name); only the catalog
                 // serves `catalog-<n>` destinations.
@@ -1013,8 +1023,8 @@ impl Snapshot {
         // Entries whose `auth:` names an authored `identity-providers` instance bind to that instance directly.
         let mut authored: Vec<(String, String, String, Option<String>)> = Vec::new();
         for member in &members {
-            let Some(word) = settled
-                .provider(&member.provider)
+            let Some(word) = member
+                .backing(settled)
                 .and_then(|provider| provider.style.clone())
                 .or_else(|| member.mints.clone())
             else {
@@ -1495,6 +1505,13 @@ pub fn stdio_refusal(images: &[busbar_host::Image], settled: &Settled) -> Option
     None
 }
 
+/// What an opened minter is shared by: provider entries and authored instances are named apart.
+#[derive(PartialEq, Eq)]
+enum MinterKey<'s> {
+    Provider(&'s str),
+    Authored(&'s str),
+}
+
 /// Each member's minting binding (by member index; `None` for a member that mints nothing), opened over `images` on
 /// `transport` with the outbound store's trust and optional [`crate::secrets::SecretCustody`].
 pub fn minters_with(
@@ -1511,7 +1528,7 @@ pub fn minters_with(
         return Err(Refusal::new(BOOT_FATAL, refused.join("; ")));
     }
     let outbound = Arc::new(settled.outbound.clone());
-    let mut opened: Vec<(&str, Arc<Minter>)> = Vec::new();
+    let mut opened: Vec<(MinterKey<'_>, Arc<Minter>)> = Vec::new();
     let mut out = Vec::with_capacity(snapshot.members.len());
     let open_minter = |spec: mint::Spec<'_>| {
         Minter::open(
@@ -1528,11 +1545,13 @@ pub fn minters_with(
             out.push(None);
             continue;
         };
-        let Some(provider) = settled.provider(&member.provider) else {
+        let Some(provider) = member.backing(settled) else {
             if let Some((name, module, config, word)) =
                 snapshot.authored.iter().find(|(n, _, _, _)| n == style)
             {
-                if let Some((_, minter)) = opened.iter().find(|(p, _)| *p == name.as_str()) {
+                if let Some((_, minter)) =
+                    opened.iter().find(|(k, _)| *k == MinterKey::Authored(name))
+                {
                     out.push(Some(Arc::clone(minter)));
                     continue;
                 }
@@ -1564,7 +1583,7 @@ pub fn minters_with(
                     ..Default::default()
                 };
                 let minter = open_minter(spec)?;
-                opened.push((name, Arc::clone(&minter)));
+                opened.push((MinterKey::Authored(name), Arc::clone(&minter)));
                 out.push(Some(minter));
             } else if let Some(connection) = member.connection.as_deref() {
                 let inst_name = format!("{}-{}-connection", snapshot.term, member.name);
@@ -1583,7 +1602,10 @@ pub fn minters_with(
             }
             continue;
         };
-        if let Some((_, minter)) = opened.iter().find(|(p, _)| *p == provider.name) {
+        if let Some((_, minter)) = opened
+            .iter()
+            .find(|(k, _)| *k == MinterKey::Provider(&provider.name))
+        {
             out.push(Some(Arc::clone(minter)));
             continue;
         }
@@ -1672,7 +1694,7 @@ pub fn minters_with(
             private_reach: provider.token_private_reach.clone(),
         };
         let minter = open_minter(spec)?;
-        opened.push((&provider.name, Arc::clone(&minter)));
+        opened.push((MinterKey::Provider(&provider.name), Arc::clone(&minter)));
         out.push(Some(minter));
     }
     Ok(out)
@@ -1981,8 +2003,7 @@ pub fn judge_bindings(
     // authored instance -> (provider, fill) per member reaching it.
     let mut reached: Vec<(String, String, Option<String>)> = Vec::new();
     for member in &snapshot.members {
-        let (Some(style), Some(provider)) = (&member.mints, settled.provider(&member.provider))
-        else {
+        let (Some(style), Some(provider)) = (&member.mints, member.backing(settled)) else {
             continue;
         };
         let bound = Bound::of(snapshot, member, provider, style);
@@ -2646,6 +2667,7 @@ mod binding_tests {
         let member = |scheme: &str, accepts_plaintext: bool, private_reach: bool| Member {
             name: "m".into(),
             provider: "p".into(),
+            provider_backed: true,
             protocol: "p".into(),
             upstream: "catalog-0".into(),
             scheme: scheme.into(),

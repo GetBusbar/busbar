@@ -360,6 +360,8 @@ impl HookRuntime {
         pub fn has_output_work(&self, attached: &[&str]) -> bool { self.output_gates.iter().any(|b| is_active(b, attached)) || self.output_taps.iter().any(|b| is_active(b, attached)) }
         #[must_use]
         pub fn has_notify_work(&self, attached: &[&str]) -> bool { self.notify_taps.iter().any(|b| is_active(b, attached)) }
+        /// Refuses a request its plane cannot rewrite when a fail-closed rewrite hook is in scope for it.
+        pub(crate) fn unrewritable(&self, (attached, group): (&[&str], Option<&str>)) -> Result<(), HookReject> { let required = self.route_gates.iter().find(|b| in_scope(b, attached, group) && b.on_error == HookOnError::FailClosed && b.grant == HookGrant::Rw && (b.hook.meta().points & (1 << h::POINT_REWRITE) != 0)); required.map_or(Ok(()), |b| Err(reject(Some(&b.name), 503, "plane does not support required request rewrite"))) }
         #[must_use]
         pub fn max_output_overlap(&self, attached: &[&str]) -> usize { self.output_gates.iter().filter(|b| is_active(b, attached)).map(|h| h.output_overlap_bytes).max().unwrap_or(0) }
     }

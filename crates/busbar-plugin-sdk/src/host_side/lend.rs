@@ -8,25 +8,16 @@
 //! that one call it sets an [`Offer`] on the calling thread: the owner of the memory the body lies in. A
 //! plane that wants the body past the call asks HOLD with the blob it was lent; the host answers OK with a
 //! handle only when that blob lies wholly inside the offered owner's bytes, and then keeps one more
-//! reference to the owner in [`HELD`] until RELEASE of that handle (the plane's `HeldBytes` drop). So the
+//! reference to the owner until RELEASE of that handle (the plane's `HeldBytes` drop). So the
 //! plane keeps no copy and the memory cannot go away under it. Outside an offer (every other call, every
-//! other thread) HOLD is REFUSED and the plane copies, as before.
+//! other thread) HOLD is REFUSED and the plane copies, as before. The hold ledger itself is
+//! `crate::ffi::host::lend`, beside the unborrowed read it makes sound; this file holds the offer.
 
 use core::cell::RefCell;
-use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::Arc;
 
-use crate::ffi::{Call, RawOut, Status};
-
-/// Memory core may lend past a call: immutable bytes behind a refcount (core's request snapshot).
-pub trait Lendable: Send + Sync + 'static {
-    /// The bytes, the same address and content for as long as any reference to the owner lives.
-    fn lent(&self) -> &[u8];
-}
-
-/// One reference to lendable memory.
-pub type Owner = Arc<dyn Lendable>;
+use crate::ffi::host::lend::within;
+pub use crate::ffi::host::lend::{Lendable, Owner, held_count};
 
 std::thread_local! {
     static OFFER: RefCell<Option<Owner>> = const { RefCell::new(None) };
@@ -54,17 +45,6 @@ impl Drop for Offer {
     }
 }
 
-/// Whether `span` lies wholly inside `owner`'s bytes (address range, never content).
-fn within(owner: &dyn Lendable, addr: usize, len: usize) -> bool {
-    let bytes = owner.lent();
-    let start = bytes.as_ptr().addr();
-    len != 0
-        && addr >= start
-        && addr
-            .checked_add(len)
-            .is_some_and(|end| end <= start.saturating_add(bytes.len()))
-}
-
 /// Whether `body` lies inside this thread's current offer: core sets `plane::RQ_BODY_HELD` on the
 /// request exactly then.
 pub fn offered(body: &[u8]) -> bool {
@@ -76,91 +56,9 @@ pub fn offered(body: &[u8]) -> bool {
     })
 }
 
-/// One held blob: the owner reference that keeps it alive, and the span it was held for.
-struct Held {
-    _owner: Owner,
-    addr: usize,
-    len: usize,
-}
-
-const SHARDS: usize = 64;
-
-/// Every live hold, by handle, in shards so the request path's HOLD and RELEASE rarely share a lock.
-static HELD: LazyLock<Vec<Mutex<HashMap<u64, Held>>>> =
-    LazyLock::new(|| (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect());
-static NEXT: AtomicU64 = AtomicU64::new(1);
-
-fn shard(handle: u64) -> &'static Mutex<HashMap<u64, Held>> {
-    let at = usize::try_from(handle % SHARDS as u64).unwrap_or(0);
-    &HELD[at]
-}
-
-/// How many holds are live (tests, and a gauge's reading).
-pub fn held_count() -> usize {
-    HELD.iter()
-        .map(|s| s.lock().unwrap_or_else(PoisonError::into_inner).len())
-        .sum()
-}
-
-/// HOLD: blob 0 inside the current offer → OK + the handle; otherwise REFUSED; a call without a blob or
-/// an answer block without room for the handle is FAULT.
-pub(crate) fn hold(call: &Call<'_>, out: &mut RawOut) -> Status {
-    let Some(blob) = call.blobs().first() else {
-        return Status::FAULT;
-    };
-    let bytes = blob.get();
-    let (addr, len) = (bytes.as_ptr().addr(), bytes.len());
-    let owner = OFFER.with(|offer| {
-        offer
-            .borrow()
-            .as_ref()
-            .filter(|owner| within(&***owner, addr, len))
-            .map(Arc::clone)
-    });
-    let Some(owner) = owner else {
-        return Status::REFUSED;
-    };
-    let handle = NEXT.fetch_add(1, Relaxed);
-    if !crate::ffi::host::answer(out, &handle.to_le_bytes()) {
-        return Status::FAULT;
-    }
-    shard(handle)
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(
-            handle,
-            Held {
-                _owner: owner,
-                addr,
-                len,
-            },
-        );
-    Status::OK
-}
-
-/// RELEASE: head = the handle; blob 0 = the held span. OK when that handle holds exactly that span (the
-/// owner reference is dropped); FAULT otherwise, and nothing is released.
-pub(crate) fn release(call: &Call<'_>) -> Status {
-    let handle = call
-        .head()
-        .get(..8)
-        .and_then(|head| head.try_into().ok())
-        .map(u64::from_le_bytes);
-    let (Some(handle), Some(blob)) = (handle, call.blobs().first()) else {
-        return Status::FAULT;
-    };
-    let bytes = blob.get();
-    let (addr, len) = (bytes.as_ptr().addr(), bytes.len());
-    let mut held = shard(handle).lock().unwrap_or_else(PoisonError::into_inner);
-    match held.get(&handle) {
-        Some(entry) if entry.addr == addr && entry.len == len => {
-            let gone = held.remove(&handle);
-            drop(held);
-            drop(gone);
-            Status::OK
-        }
-        _ => Status::FAULT,
-    }
+/// This thread's current offer, which HOLD ([`crate::ffi::host::lend`]) keeps a reference to.
+pub(crate) fn offer() -> Option<Owner> {
+    OFFER.with(|offer| offer.borrow().as_ref().map(Arc::clone))
 }
 
 #[cfg(test)]

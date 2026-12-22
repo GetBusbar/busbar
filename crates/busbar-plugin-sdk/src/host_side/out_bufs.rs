@@ -307,17 +307,12 @@ impl BufQueues {
             drops: AtomicU64::new(0),
         }
     }
-    /// Drops all blocks cached in this thread's magazines and sync buffers, and drains idle blocks
-    /// from the shared queues so an idle worker returns freed pages to the allocator.
+    /// Frees every block this thread caches: its magazines and its sync buffers. The shared queues, which
+    /// every worker draws from, are left alone ([`BufQueues::flush_shared`]).
     pub fn flush_local() {
-        let _ = LOCAL.try_with(|cell| {
-            if let Ok(mut local) = cell.try_borrow_mut() {
-                for mag in &mut local.mags {
-                    while mag.pop().is_some() {}
-                    mag.low = 0;
-                }
-                local.ops = 0;
-            }
+        let _ = Local::with(|local| {
+            local.mags = [const { Mag::EMPTY }; 4];
+            local.ops = 0;
         });
         let _ = SYNC.try_with(|cell| {
             if let Ok(mut sync) = cell.try_borrow_mut() {
@@ -329,6 +324,9 @@ impl BufQueues {
                 }
             }
         });
+    }
+    /// Frees every idle block of the process-wide shared queues. For boot teardown, before any worker serves.
+    pub fn flush_shared() {
         if let Some(global) = GLOBAL.get() {
             for class in 0..global.queues.len() {
                 while global.pop_shared(class).is_some() {}
@@ -1389,5 +1387,13 @@ mod tests {
         })
         .join()
         .expect("the thread ran");
+    }
+
+    #[test]
+    fn flush_shared_pops_every_shared_class() {
+        let _ = BufQueues::global();
+        let before = shared_ops().0;
+        BufQueues::flush_shared();
+        assert!(shared_ops().0 >= before + 3, "one pop or more per class");
     }
 }
