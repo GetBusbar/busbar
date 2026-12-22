@@ -880,3 +880,66 @@ fn release_opt_level_rejects_s_hot_z_unlisted_z_and_missing_comment() {
         "expected allowlist finding: {findings:?}"
     );
 }
+
+#[test]
+fn release_opt_level_rejects_multiline_string_spoof_and_malformed_package_tables() {
+    let root = raw_alloc_scratch("opt-level-spoof");
+    raw_alloc_put(
+        &root,
+        "Cargo.toml",
+        r#"[package]
+name = "spoof"
+description = """
+# spoofed reason
+[profile.release.package.serde-saphyr]
+opt-level = "z" # spoofed inline
+"""
+
+[profile.release]
+opt-level = 3
+
+[profile.release.package.serde-saphyr]
+opt-level = "z"
+"#,
+    );
+    raw_alloc_put(
+        &root,
+        "dist/default/Cargo.toml",
+        "[profile.release]\nopt-level = 3\npackage = \"not-a-table\"\n",
+    );
+    let findings =
+        super::release_opt_level::release_opt_level(&root).expect("scan spoofed opt-level tree");
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.contains("serde-saphyr") && f.contains("comment")),
+        "multiline string text must not satisfy reason comment requirement: {findings:?}"
+    );
+    assert!(
+        findings
+            .iter()
+            .any(|f| f.starts_with("dist/default/Cargo.toml:")
+                && f.contains("[profile.release.package] must be a table")),
+        "non-table profile.release.package must be refused: {findings:?}"
+    );
+
+    let root2 = raw_alloc_scratch("opt-level-bad-entry");
+    raw_alloc_put(
+        &root2,
+        "Cargo.toml",
+        "[profile.release]\nopt-level = 3\n\n[profile.release.package]\nserde-saphyr = \"z\"\n",
+    );
+    raw_alloc_put(
+        &root2,
+        "dist/default/Cargo.toml",
+        "[profile.release]\nopt-level = 3\n",
+    );
+    let findings2 =
+        super::release_opt_level::release_opt_level(&root2).expect("scan malformed entry");
+    assert!(
+        findings2
+            .iter()
+            .any(|f| f.contains("[profile.release.package.serde-saphyr] must be a table")),
+        "non-table package override entry must be refused: {findings2:?}"
+    );
+}

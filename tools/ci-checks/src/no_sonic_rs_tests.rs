@@ -103,3 +103,40 @@ fn any_first_party_sonic_rs_use_is_refused() {
         ]
     );
 }
+
+#[test]
+fn raw_identifiers_legacy_tables_src_target_dirs_and_empty_roots_are_caught() {
+    // Raw identifiers like r#sonic_rs must be caught.
+    assert_eq!(
+        rust_uses("use r#sonic_rs::Value;\nlet _ = r#faststr::FastStr::new(\"\");\n"),
+        [1, 2]
+    );
+    // Legacy Cargo dependency table spellings must be checked.
+    let legacy =
+        "[dev_dependencies]\nsonic-rs = \"0.5\"\n[build_dependencies]\nfaststr = \"0.2\"\n";
+    assert_eq!(manifest_uses(legacy).expect("legacy manifest"), [2, 4]);
+    // Legitimate first-party `src/target/` module directory is scanned, while crate-root `target/` is skipped.
+    let root = scratch("src-target");
+    put(&root, "crates/a/Cargo.toml", "[package]\nname = \"a\"\n");
+    put(
+        &root,
+        "crates/a/src/target/mod.rs",
+        "pub fn bad() { let _ = sonic_rs::to_vec(&1); }\n",
+    );
+    put(
+        &root,
+        "crates/a/target/debug/gen.rs",
+        "pub fn ignored() { let _ = sonic_rs::to_vec(&1); }\n",
+    );
+    let findings = no_sonic_rs(&root).expect("scan src/target");
+    assert_eq!(
+        findings,
+        ["crates/a/src/target/mod.rs:1: names banned sonic-rs stack; JSON is busbar_plugin_sdk::json (serde_json, DEP-3)"]
+    );
+    // Empty root with no manifests or source trees must error instead of silently returning clean.
+    let empty = scratch("empty-root");
+    assert!(
+        no_sonic_rs(&empty).is_err(),
+        "empty scan root must fail instead of returning clean"
+    );
+}

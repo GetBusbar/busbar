@@ -61,6 +61,7 @@ pub(crate) type BootGuard<'a> = (Option<&'a [u8]>, Option<&'a [u8]>);
 type NotaryNamespace = ([u8; 16], Vec<(Vec<u8>, Vec<u8>)>);
 type NotarySnap = Vec<NotaryNamespace>;
 type DecodedTransition = (String, u64, OptBytes4, OptBytes3, NotarySnap);
+type DecodedTransitionPhase = (String, u64, OptBytes4, OptBytes3, NotarySnap, bool);
 
 busbar_engine::impl_one! {
     fn store_now_ms(store: &Arc<CoreStore>) -> Result<u64, String> { busbar_engine::store::run_sync(store, |s| async move { s.now().await.map(|t| t.saturating_mul(1000)).map_err(|e| format!("store clock: {e:?}")) }) }
@@ -68,18 +69,20 @@ busbar_engine::impl_one! {
     fn dec_opt_hex(v: &json::Value, k: &str) -> Option<Option<Vec<u8>>> { match v.get(k)? { x if x.is_null() => Some(None), x => Some(Some(busbar_plugin_sdk::codec::hex_decode(x.as_str()?.as_bytes())?.as_slice().to_vec())) } }
     fn encode_notary(snap: &[NotaryNamespace]) -> String { format!("[{}]", snap.iter().map(|(ns, rows)| format!("[{},[{}]]", quote(&crate::hex(ns)), rows.iter().map(|(k, v)| format!("[{},{}]", quote(&crate::hex(k)), quote(&crate::hex(v)))).collect::<Vec<_>>().join(","))).collect::<Vec<_>>().join(",")) }
     fn decode_notary(v: &json::Value) -> Option<NotarySnap> { let Some(arr) = v.get("notary") else { return Some(Vec::new()); }; let mut out = Vec::new(); for item in arr.as_array()? { let pair = item.as_array()?; if pair.len() != 2 { return None; } let ns: [u8; 16] = busbar_plugin_sdk::codec::hex_decode(pair[0].as_str()?.as_bytes())?.as_slice().try_into().ok()?; let mut rows = Vec::new(); for row in pair[1].as_array()? { let kv = row.as_array()?; if kv.len() != 2 { return None; } rows.push((busbar_plugin_sdk::codec::hex_decode(kv[0].as_str()?.as_bytes())?.as_slice().to_vec(), busbar_plugin_sdk::codec::hex_decode(kv[1].as_str()?.as_bytes())?.as_slice().to_vec())); } out.push((ns, rows)); } Some(out) }
-    fn encode_tx(tid_hex: &str, exp_ms: u64, prev: [Option<&[u8]>; 4], stg: [Option<&[u8]>; 3], notary: &[NotaryNamespace]) -> Vec<u8> { format!(r#"{{"tid":{},"exp_ms":{exp_ms},"gen":{},"dig":{},"grp":{},"cfg":{},"sgen":{},"sdig":{},"sgrp":{},"notary":{}}}"#, quote(tid_hex), opt_hex(prev[0]), opt_hex(prev[1]), opt_hex(prev[2]), opt_hex(prev[3]), opt_hex(stg[0]), opt_hex(stg[1]), opt_hex(stg[2]), encode_notary(notary)).into_bytes() }
-    fn decode_tx(raw: &[u8]) -> Option<DecodedTransition> { let v = json::parse_value(raw).ok()?; let prev = [dec_opt_hex(&v, "gen")?, dec_opt_hex(&v, "dig")?, dec_opt_hex(&v, "grp")?, dec_opt_hex(&v, "cfg")?]; let stg = [dec_opt_hex(&v, "sgen")?, dec_opt_hex(&v, "sdig")?, dec_opt_hex(&v, "sgrp")?]; Some((v.get("tid")?.as_str()?.to_owned(), v.get("exp_ms")?.as_u64()?, prev, stg, decode_notary(&v)?)) }
+    fn encode_tx(tid_hex: &str, exp_ms: u64, prev: [Option<&[u8]>; 4], stg: [Option<&[u8]>; 3], notary: &[NotaryNamespace]) -> Vec<u8> { encode_tx_phase(tid_hex, exp_ms, prev, stg, notary, false) }
+    fn encode_tx_phase(tid_hex: &str, exp_ms: u64, prev: [Option<&[u8]>; 4], stg: [Option<&[u8]>; 3], notary: &[NotaryNamespace], staging: bool) -> Vec<u8> { format!(r#"{{"tid":{},"exp_ms":{exp_ms},"staging":{staging},"gen":{},"dig":{},"grp":{},"cfg":{},"sgen":{},"sdig":{},"sgrp":{},"notary":{}}}"#, quote(tid_hex), opt_hex(prev[0]), opt_hex(prev[1]), opt_hex(prev[2]), opt_hex(prev[3]), opt_hex(stg[0]), opt_hex(stg[1]), opt_hex(stg[2]), encode_notary(notary)).into_bytes() }
+    fn decode_tx(raw: &[u8]) -> Option<DecodedTransition> { let (tid, exp, prev, stg, notary, _) = decode_tx_phase(raw)?; Some((tid, exp, prev, stg, notary)) }
+    fn decode_tx_phase(raw: &[u8]) -> Option<DecodedTransitionPhase> { let v = json::parse_value(raw).ok()?; let prev = [dec_opt_hex(&v, "gen")?, dec_opt_hex(&v, "dig")?, dec_opt_hex(&v, "grp")?, dec_opt_hex(&v, "cfg")?]; let stg = [dec_opt_hex(&v, "sgen")?, dec_opt_hex(&v, "sdig")?, dec_opt_hex(&v, "sgrp")?]; let staging = v.get("staging").and_then(json::Value::as_bool).unwrap_or(false); Some((v.get("tid")?.as_str()?.to_owned(), v.get("exp_ms")?.as_u64()?, prev, stg, decode_notary(&v)?, staging)) }
     fn parse_boot_claims(raw: Option<&[u8]>, now_ms: u64) -> BTreeMap<String, u64> { let mut out = BTreeMap::new(); if let Some(b) = raw { if let Ok(v) = json::parse_value(b) { if let Some(obj) = v.as_object() { for (k, val) in obj.iter() { if let Some(exp) = val.as_u64().filter(|&e| e > now_ms) { out.insert(k.to_owned(), exp); } } } } } out }
     fn encode_boot_claims(claims: &BTreeMap<String, u64>) -> Vec<u8> { format!("{{{}}}", claims.iter().map(|(k, v)| format!("{}:{v}", quote(k))).collect::<Vec<_>>().join(",")).into_bytes() }
     /// Releases this node's transient boot claim from `store` once its notary lease is registered or boot fails (`H1`).
     pub fn release_boot_claim(store: &Arc<CoreStore>, token: &str) { let Ok(now_ms) = store_now_ms(store) else { return; }; for _ in 0..16 { let Ok(cur) = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, BOOT_CLAIMS_KEY) else { return; }; let mut claims = parse_boot_claims(cur.as_deref(), now_ms); if claims.remove(token).is_none() { return; } let enc = encode_boot_claims(&claims); if matches!(host_cas_guarded_sync(store, &[], &[(OVERLAY_INSTANCE, OVERLAY_SCHEMA, BOOT_CLAIMS_KEY, cur.as_deref(), enc.as_slice())]), Ok(true)) { return; } } }
     /// Rolls back an expired/crashed Store transition conditioned on exact fence + intermediate state atomically with notary/rate-card namespaces (`H10`).
-    pub(crate) fn recover_expired_transition(store: &Arc<CoreStore>, raw: &[u8]) -> Result<bool, String> { let Some((_, exp_ms, prev, stg, prev_notary)) = decode_tx(raw) else { return Err("corrupt store transition fence in destination store".to_owned()); }; let now_ms = store_now_ms(store)?; if now_ms < exp_ms { return Ok(false); } let raw_v = raw.to_vec(); busbar_engine::store::run_sync(store, move |s| async move { let (gs, os) = (Scope::host_private(GEN_INSTANCE).map_err(|e| format!("{e:?}"))?, Scope::host_private(OVERLAY_INSTANCE).map_err(|e| format!("{e:?}"))?); if s.get(&os, OVERLAY_SCHEMA, TRANSITION_PENDING_KEY).await.map_err(|e| format!("{e:?}"))?.as_deref() != Some(raw_v.as_slice()) { return Ok(true); } let mut ops = vec![Op::Exact { scope: &os, schema: OVERLAY_SCHEMA, key: TRANSITION_PENDING_KEY, value: &raw_v }, Op::Delete { scope: &os, schema: OVERLAY_SCHEMA, key: TRANSITION_PENDING_KEY }]; for (sc, sch, k, cur) in [(&gs, GEN_SCHEMA, GEN_KEY, stg[0].as_deref()), (&os, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY, stg[1].as_deref()), (&os, OVERLAY_SCHEMA, GROUPS_KEY, stg[2].as_deref()), (&os, OVERLAY_SCHEMA, b"config".as_slice(), prev[3].as_deref())] { ops.push(match cur { Some(v) => Op::Exact { scope: sc, schema: sch, key: k, value: v }, None => Op::Absent { scope: sc, schema: sch, key: k } }); } for (sc, sch, k, p) in [(&gs, GEN_SCHEMA, GEN_KEY, prev[0].as_deref()), (&os, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY, prev[1].as_deref()), (&os, OVERLAY_SCHEMA, GROUPS_KEY, prev[2].as_deref()), (&os, OVERLAY_SCHEMA, b"config".as_slice(), prev[3].as_deref())] { ops.push(match p { Some(v) => Op::Put { scope: sc, schema: sch, key: k, value: v }, None => Op::Delete { scope: sc, schema: sch, key: k } }); } match s.restore_raw_ns_ops(&prev_notary, &ops).await.map_err(|e| format!("failed to roll back destination notary state: {e:?}"))? { Outcome::Applied => Ok(true), Outcome::Conflict => if s.get(&os, OVERLAY_SCHEMA, TRANSITION_PENDING_KEY).await.map_err(|e| format!("{e:?}"))?.as_deref() != Some(raw_v.as_slice()) { Ok(true) } else { Err("expired store transition recovery conflicted with unexpected destination records".to_owned()) } } }) }
+    pub(crate) fn recover_expired_transition(store: &Arc<CoreStore>, raw: &[u8]) -> Result<bool, String> { let Some((_, exp_ms, prev, stg, prev_notary, staging)) = decode_tx_phase(raw) else { return Err("corrupt store transition fence in destination store".to_owned()); }; let now_ms = store_now_ms(store)?; if now_ms < exp_ms { return Ok(false); } let raw_v = raw.to_vec(); busbar_engine::store::run_sync(store, move |s| async move { let (gs, os) = (Scope::host_private(GEN_INSTANCE).map_err(|e| format!("{e:?}"))?, Scope::host_private(OVERLAY_INSTANCE).map_err(|e| format!("{e:?}"))?); if s.get(&os, OVERLAY_SCHEMA, TRANSITION_PENDING_KEY).await.map_err(|e| format!("{e:?}"))?.as_deref() != Some(raw_v.as_slice()) { return Ok(true); }; if staging { let ops = [Op::Exact { scope: &os, schema: OVERLAY_SCHEMA, key: TRANSITION_PENDING_KEY, value: &raw_v }, Op::Delete { scope: &os, schema: OVERLAY_SCHEMA, key: TRANSITION_PENDING_KEY }]; return match s.commit(&ops).await.map_err(|e| format!("failed to clear expired staging fence: {e:?}"))? { Outcome::Applied => Ok(true), Outcome::Conflict => if s.get(&os, OVERLAY_SCHEMA, TRANSITION_PENDING_KEY).await.map_err(|e| format!("{e:?}"))?.as_deref() != Some(raw_v.as_slice()) { Ok(true) } else { Err("expired staging transition recovery conflicted".to_owned()) } }; } let mut ops = vec![Op::Exact { scope: &os, schema: OVERLAY_SCHEMA, key: TRANSITION_PENDING_KEY, value: &raw_v }, Op::Delete { scope: &os, schema: OVERLAY_SCHEMA, key: TRANSITION_PENDING_KEY }]; for (sc, sch, k, cur) in [(&gs, GEN_SCHEMA, GEN_KEY, stg[0].as_deref()), (&os, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY, stg[1].as_deref()), (&os, OVERLAY_SCHEMA, GROUPS_KEY, stg[2].as_deref()), (&os, OVERLAY_SCHEMA, b"config".as_slice(), prev[3].as_deref())] { ops.push(match cur { Some(v) => Op::Exact { scope: sc, schema: sch, key: k, value: v }, None => Op::Absent { scope: sc, schema: sch, key: k } }); } for (sc, sch, k, p) in [(&gs, GEN_SCHEMA, GEN_KEY, prev[0].as_deref()), (&os, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY, prev[1].as_deref()), (&os, OVERLAY_SCHEMA, GROUPS_KEY, prev[2].as_deref()), (&os, OVERLAY_SCHEMA, b"config".as_slice(), prev[3].as_deref())] { ops.push(match p { Some(v) => Op::Put { scope: sc, schema: sch, key: k, value: v }, None => Op::Delete { scope: sc, schema: sch, key: k } }); } match s.restore_raw_ns_ops(&prev_notary, &ops).await.map_err(|e| format!("failed to roll back destination notary state: {e:?}"))? { Outcome::Applied => Ok(true), Outcome::Conflict => if s.get(&os, OVERLAY_SCHEMA, TRANSITION_PENDING_KEY).await.map_err(|e| format!("{e:?}"))?.as_deref() != Some(raw_v.as_slice()) { Ok(true) } else { Err("expired store transition recovery conflicted with unexpected destination records".to_owned()) } } }) }
     /// Verifies `CONFIG_DIGEST_KEY` in `store` still matches this node's published config identity after lease registration (`H1`).
     pub fn verify_boot_digest(store: &Arc<CoreStore>, desired_source: &str, providers: &str, root_settings_json: &str) -> Result<(), String> { let want = config_identity(desired_source, providers, root_settings_json); let got = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY).map_err(|e| format!("failed to verify boot config digest: {e}"))?; if got.as_deref() != Some(want.as_bytes()) { return Err("authoritative config digest changed concurrently before lease registration; retry".to_owned()); } Ok(()) }
-    /// Begins a two-phase crash-recoverable Store transition on destination `store`, snapshotting all notary and rate-card namespaces (`H10`).
-    pub fn begin_store_transition(store: &Arc<CoreStore>, node_num: u64) -> Result<TransitionState, String> { let nss = CoreStore::notary_namespaces(node_num); for _ in 0..8 { if let Some(pend) = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, TRANSITION_PENDING_KEY).map_err(|e| format!("failed to read transition fence: {e}"))? { if recover_expired_transition(store, &pend)? { continue; } return Err("store transition already pending on destination store; retry".to_owned()); } let prev_gen = host_get_sync(store, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(|e| format!("failed to snapshot destination generation: {e}"))?; let prev_dig = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY).map_err(|e| format!("failed to snapshot destination digest: {e}"))?; let prev_grp = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY).map_err(|e| format!("failed to snapshot destination groups: {e}"))?; let prev_cfg = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, b"config").map_err(|e| format!("failed to snapshot destination config: {e}"))?; let nss_c = nss.clone(); let prev_notary = busbar_engine::store::run_sync(store, move |s| async move { s.snapshot_raw_ns(&nss_c).await.map_err(|e| format!("failed to snapshot destination notary state: {e:?}")) })?; let exp_ms = store_now_ms(store)?.saturating_add(TRANSITION_TTL_MS); let tid = crate::hex(&busbar_crypto::random::<16>().map_err(|_| "CSPRNG unavailable for transition fence".to_owned())?); let prev_r = [prev_gen.as_deref(), prev_dig.as_deref(), prev_grp.as_deref(), prev_cfg.as_deref()]; let stg_r = [prev_gen.as_deref(), prev_dig.as_deref(), prev_grp.as_deref()]; let payload = encode_tx(&tid, exp_ms, prev_r, stg_r, &prev_notary); let guards = [(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, prev_gen.as_deref()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY, prev_dig.as_deref()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY, prev_grp.as_deref()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, b"config".as_slice(), prev_cfg.as_deref())]; if host_cas_guarded_sync(store, &guards, &[(OVERLAY_INSTANCE, OVERLAY_SCHEMA, TRANSITION_PENDING_KEY, None, payload.as_slice())]).map_err(|e| format!("failed to stage store transition fence: {e}"))? { let staged = [prev_gen.clone(), prev_dig.clone(), prev_grp.clone()]; return Ok(TransitionState { payload, prev: [prev_gen, prev_dig, prev_grp, prev_cfg], staged, prev_notary }); } } Err("destination store changed concurrently while staging store transition; retry".to_owned()) }
+    /// Begins a two-phase crash-recoverable Store transition on destination `store`, acquiring the fence BEFORE snapshotting notary and rate-card namespaces (`H10`).
+    pub fn begin_store_transition(store: &Arc<CoreStore>, node_num: u64) -> Result<TransitionState, String> { let nss = CoreStore::notary_namespaces(node_num); for _ in 0..8 { if let Some(pend) = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, TRANSITION_PENDING_KEY).map_err(|e| format!("failed to read transition fence: {e}"))? { if recover_expired_transition(store, &pend)? { continue; } return Err("store transition already pending on destination store; retry".to_owned()); } let prev_gen = host_get_sync(store, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(|e| format!("failed to snapshot destination generation: {e}"))?; let prev_dig = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY).map_err(|e| format!("failed to snapshot destination digest: {e}"))?; let prev_grp = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY).map_err(|e| format!("failed to snapshot destination groups: {e}"))?; let prev_cfg = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, b"config").map_err(|e| format!("failed to snapshot destination config: {e}"))?; let exp_ms = store_now_ms(store)?.saturating_add(TRANSITION_TTL_MS); let tid = crate::hex(&busbar_crypto::random::<16>().map_err(|_| "CSPRNG unavailable for transition fence".to_owned())?); let prev_r = [prev_gen.as_deref(), prev_dig.as_deref(), prev_grp.as_deref(), prev_cfg.as_deref()]; let stg_r = [prev_gen.as_deref(), prev_dig.as_deref(), prev_grp.as_deref()]; let staging_payload = encode_tx_phase(&tid, exp_ms, prev_r, stg_r, &[], true); let guards = [(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, prev_gen.as_deref()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY, prev_dig.as_deref()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY, prev_grp.as_deref()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, b"config".as_slice(), prev_cfg.as_deref())]; if !host_cas_guarded_sync(store, &guards, &[(OVERLAY_INSTANCE, OVERLAY_SCHEMA, TRANSITION_PENDING_KEY, None, staging_payload.as_slice())]).map_err(|e| format!("failed to stage store transition fence: {e}"))? { continue; } let clear_staging = |sp: &[u8]| { let sp_v = sp.to_vec(); let _ = busbar_engine::store::run_sync(store, move |s| async move { let os = Scope::host_private(OVERLAY_INSTANCE).map_err(|e| format!("{e:?}"))?; let _ = s.commit(&[Op::Exact { scope: &os, schema: OVERLAY_SCHEMA, key: TRANSITION_PENDING_KEY, value: &sp_v }, Op::Delete { scope: &os, schema: OVERLAY_SCHEMA, key: TRANSITION_PENDING_KEY }]).await; Ok::<_, String>(()) }); }; let nss_c = nss.clone(); let prev_notary = match busbar_engine::store::run_sync(store, move |s| async move { s.snapshot_raw_ns(&nss_c).await.map_err(|e| format!("failed to snapshot destination notary state: {e:?}")) }) { Ok(snap) => snap, Err(e) => { clear_staging(&staging_payload); return Err(e); } }; let payload = encode_tx(&tid, exp_ms, prev_r, stg_r, &prev_notary); if host_cas_guarded_sync(store, &guards, &[(OVERLAY_INSTANCE, OVERLAY_SCHEMA, TRANSITION_PENDING_KEY, Some(staging_payload.as_slice()), payload.as_slice())]).map_err(|e| { clear_staging(&staging_payload); format!("failed to finalize store transition fence: {e}") })? { let staged = [prev_gen.clone(), prev_dig.clone(), prev_grp.clone()]; return Ok(TransitionState { payload, prev: [prev_gen, prev_dig, prev_grp, prev_cfg], staged, prev_notary }); } clear_staging(&staging_payload); } Err("destination store changed concurrently while staging store transition; retry".to_owned()) }
     /// Finalizes a Store transition atomically: verifies `CONFIG_DIGEST_KEY` and all prior high-water/origin/floor preconditions, clears `TRANSITION_PENDING_KEY`, and writes any staged deployment ID, plugin pins, and release-keys floor in one Store commit (`H10`/`H26`).
     pub fn commit_store_transition(store: &Arc<CoreStore>, st: &TransitionState, pending_dep_id: Option<[u8; 16]>, hw_updates: &[HighWaterUpdate], keys_floor: Option<(u64, u64)>, expected_digest: Option<&str>) -> Result<(), String> { let (payload, hw_own, want_dig) = (st.payload.clone(), hw_updates.to_vec(), expected_digest.map(|s| s.as_bytes().to_vec())); busbar_engine::store::run_sync(store, move |s| async move { let (os, ds, ps) = (Scope::host_private(OVERLAY_INSTANCE).map_err(|e| format!("{e:?}"))?, Scope::host_private("busbar.deployment.v1").map_err(|e| format!("{e:?}"))?, Scope::host_private("plugins").map_err(|e| format!("{e:?}"))?); let kf_prev = keys_floor.and_then(|(old, _)| (old > 0).then(|| old.to_string().into_bytes())); let kf_next = keys_floor.map(|(_, new)| new.to_string().into_bytes()); let mut ops = vec![Op::Exact { scope: &os, schema: OVERLAY_SCHEMA, key: TRANSITION_PENDING_KEY, value: &payload }, Op::Delete { scope: &os, schema: OVERLAY_SCHEMA, key: TRANSITION_PENDING_KEY }]; ops.extend(want_dig.as_ref().map(|wd| Op::Exact { scope: &os, schema: OVERLAY_SCHEMA, key: CONFIG_DIGEST_KEY, value: wd })); if let Some(ref dep) = pending_dep_id { ops.push(Op::Absent { scope: &ds, schema: "id", key: b"id" }); ops.push(Op::Put { scope: &ds, schema: "id", key: b"id", value: dep.as_slice() }); } for (name, phw, ver, porig, fp) in &hw_own { ops.push(match phw.as_deref() { Some(p) => Op::Exact { scope: &ps, schema: "high_water", key: name.as_bytes(), value: p.as_bytes() }, None => Op::Absent { scope: &ps, schema: "high_water", key: name.as_bytes() } }); ops.push(match porig.as_deref() { Some(p) => Op::Exact { scope: &ps, schema: "pin_origin", key: name.as_bytes(), value: p }, None => Op::Absent { scope: &ps, schema: "pin_origin", key: name.as_bytes() } }); ops.push(Op::Put { scope: &ps, schema: "high_water", key: name.as_bytes(), value: ver.as_bytes() }); ops.push(Op::Put { scope: &ps, schema: "pin_origin", key: name.as_bytes(), value: if *fp { b"first_party" } else { b"third_party" } }); } if let Some(ref kn) = kf_next { ops.push(match kf_prev.as_deref() { Some(p) => Op::Exact { scope: &ps, schema: "keys_floor", key: b"release", value: p }, None => Op::Absent { scope: &ps, schema: "keys_floor", key: b"release" } }); ops.push(Op::Put { scope: &ps, schema: "keys_floor", key: b"release", value: kn }); } match s.commit(&ops).await.map_err(|e| format!("{e:?}"))? { Outcome::Applied => Ok(()), Outcome::Conflict => Err("store transition fence, digest, deployment id, or floor changed concurrently; retry".to_owned()) } }) }
     /// Rolls back destination `store` notary/rate-card namespaces atomically with transition fence, generation, digest, groups, and config (`H10`).
@@ -107,6 +110,8 @@ pub(crate) struct Group {
     limits: Vec<String>,
     /// The `child_default` template's limits, when the group sets one.
     child_default: Option<Vec<String>>,
+    /// Creation instance token for auto-provisioned leaves so stale rollbacks cannot delete independently recreated groups.
+    rev: Option<u64>,
 }
 
 impl Default for Group {
@@ -116,7 +121,22 @@ impl Default for Group {
             enabled: true,
             limits: Vec::new(),
             child_default: None,
+            rev: None,
         }
+    }
+}
+
+fn next_group_rev() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    let rand = busbar_crypto::random::<8>()
+        .map(u64::from_le_bytes)
+        .unwrap_or(0);
+    let v = (rand ^ seq.rotate_left(17)).wrapping_add(seq);
+    if v == 0 {
+        1
+    } else {
+        v
     }
 }
 
@@ -142,8 +162,8 @@ impl Group {
     }
 
     busbar_engine::impl_one! {
-        fn encode_json(&self) -> String { let mut out = format!(r#"{{"parent":{},"enabled":{},"limits":[{}],"child_default":"#, crate::opt_quote(self.parent.as_deref()), self.enabled, self.limits.join(",")); match &self.child_default { Some(t) => { let _ = write!(out, "[{}]", t.join(",")); } None => out.push_str("null") } out.push('}'); out }
-        fn decode_json(v: &json::Value) -> Option<Self> { let _ = v.as_object()?; let parent = match v.get("parent") { None => None, Some(p) if p.is_null() => None, Some(p) => Some(p.as_str()?.to_owned()) }; let enabled = v.get("enabled")?.as_bool()?; let read_lims = |arr: &json::Value| -> Option<Vec<String>> { arr.as_array()?.iter().map(|x| { let s = json::to_string(x).ok()?; busbar_config::Limit::of_view(&s)?; Some(s) }).collect() }; let limits = read_lims(v.get("limits")?)?; let child_default = match v.get("child_default") { None => None, Some(c) if c.is_null() => None, Some(c) => Some(read_lims(c)?) }; Some(Self { parent, enabled, limits, child_default }) }
+        fn encode_json(&self) -> String { let mut out = format!(r#"{{"parent":{},"enabled":{},"limits":[{}],"child_default":"#, crate::opt_quote(self.parent.as_deref()), self.enabled, self.limits.join(",")); match &self.child_default { Some(t) => { let _ = write!(out, "[{}]", t.join(",")); } None => out.push_str("null") } if let Some(rev) = self.rev { let _ = write!(out, r#","rev":{rev}"#); } out.push('}'); out }
+        fn decode_json(v: &json::Value) -> Option<Self> { let _ = v.as_object()?; let parent = match v.get("parent") { None => None, Some(p) if p.is_null() => None, Some(p) => Some(p.as_str()?.to_owned()) }; let enabled = v.get("enabled")?.as_bool()?; let read_lims = |arr: &json::Value| -> Option<Vec<String>> { arr.as_array()?.iter().map(|x| { let s = json::to_string(x).ok()?; busbar_config::Limit::of_view(&s)?; Some(s) }).collect() }; let limits = read_lims(v.get("limits")?)?; let child_default = match v.get("child_default") { None => None, Some(c) if c.is_null() => None, Some(c) => Some(read_lims(c)?) }; let rev = match v.get("rev") { None => None, Some(r) if r.is_null() => None, Some(r) => Some(r.as_u64()?) }; Some(Self { parent, enabled, limits, child_default, rev }) }
     }
 }
 
@@ -547,7 +567,7 @@ impl Groups {
         fn base(&self, name: &str) -> bool { crate::lock_of(&self.base).0.iter().any(|b| b == name) }
         fn into_parts(self) -> (BTreeMap<String, Group>, BaseGroups) { (self.rows.into_inner().unwrap_or_else(PoisonError::into_inner), self.base.into_inner().unwrap_or_else(PoisonError::into_inner)) }
         fn check_clear_allowed(&self, live_keys: &[busbar_engine::authn::Key], removed: &[&str]) -> Result<(), Answer> { let pins = crate::lock_of(&self.pins); for &name in removed { let p = pins.get(name).map_or(0, |(n, _)| *n); let b = live_keys.iter().filter(|k| !k.revoked && k.deleted_at.is_none() && k.group.as_deref() == Some(name)).count(); if p + b > 0 { return Err(Answer::conflict("bound_keys", format!("cannot clear groups overlay: group `{name}` still has {} bound or pinned key(s)", p + b))); } } Ok(()) }
-        pub(crate) fn clear_overlay_durable(&self, keys: &Keys, source: &str, expected_gen: Option<u64>) -> Result<(bool, u64), Answer> { let (next_rows, next_base) = Self::from_config(source).into_parts(); let (mut rows, mut base) = (self.rows(), crate::lock_of(&self.base)); let local_digest = crate::lock_of(&self.local_digest).clone(); let Some(ref store) = self.store else { if *rows == next_rows && *base == next_base { let g = self.generation(); return if expected_gen.is_some_and(|e| g != e) { Err(stale_gen()) } else { Ok((false, g)) }; } let removed: Vec<&str> = rows.keys().filter(|k| !next_base.0.iter().any(|b| b == *k)).map(String::as_str).collect(); let (auth_keys, _) = keys.authoritative_table_snapshot().map_err(store_unavail)?; self.check_clear_allowed(&auth_keys, &removed)?; let gen = self.bump_local_gen(expected_gen)?; (*rows, *base) = (next_rows, next_base); self.rows_gen.fetch_max(gen, Ordering::AcqRel); self.rows_dirty.store(true, Ordering::Release); self.publish_generation(gen); return Ok((true, gen)); }; for _ in 0..32 { let gen_cur = host_get_sync(store, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(store_unavail)?; let stored = parse_generation(gen_cur.as_deref()).map_err(store_unavail)?; if expected_gen.is_some_and(|e| stored != e) { return Err(stale_gen()); } let dig_cur = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY).map_err(store_unavail)?; if dig_cur.as_deref().is_some_and(|d| d != local_digest.as_bytes()) { return Err(stale_cfg()); } let grp_cur = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY).map_err(store_unavail)?; let raw_non_empty = grp_cur.as_deref().map(raw_overlay_non_empty).transpose().map_err(store_unavail)?.unwrap_or(false); let mut auth_rows = next_rows.clone(); if let Some(ref raw) = grp_cur { decode_overlay_into(raw, &next_base.0, &mut auth_rows).map_err(store_unavail)?; } let empty_ov = !raw_non_empty; if empty_ov { let gen_after = host_get_sync(store, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(store_unavail)?; if gen_after != gen_cur { continue; } else if *rows != next_rows || *base != next_base { (*rows, *base) = (next_rows, next_base); self.rows_gen.fetch_max(stored, Ordering::AcqRel); self.rows_dirty.store(true, Ordering::Release); } self.publish_generation(stored); return Ok((false, stored)); } let removed: Vec<&str> = auth_rows.keys().filter(|k| !next_base.0.iter().any(|b| b == *k)).map(String::as_str).collect(); let (auth_keys, table_raw) = keys.authoritative_table_snapshot().map_err(store_unavail)?; self.check_clear_allowed(&auth_keys, &removed)?; let next = stored.max(self.committed_gen.load(Ordering::Acquire)).saturating_add(1); let nb = next.to_string().into_bytes(); let ob = encode_overlay(&next_rows, &next_base.0); let mut guards: Vec<HostCasGuard<'_>> = vec![(OVERLAY_INSTANCE, OVERLAY_SCHEMA, TRANSITION_PENDING_KEY, None), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY, dig_cur.as_deref())]; guards.extend(table_raw.as_ref().map(|r| ("busbar.keys", "keys.v1", b"table".as_slice(), r.as_deref()))); if host_cas_guarded_sync(store, &guards, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY, grp_cur.as_deref(), ob.as_slice())]).map_err(cas_err)? { (*rows, *base) = (next_rows, next_base); self.rows_gen.fetch_max(next, Ordering::AcqRel); self.rows_dirty.store(true, Ordering::Release); self.publish_generation(next); return Ok((true, next)); } } Err(store_unavail("CAS conflict after retries")) }
+        pub(crate) fn clear_overlay_durable(&self, keys: &Keys, source: &str, expected_gen: Option<u64>) -> Result<(bool, u64), Answer> { let (next_rows, next_base) = Self::from_config(source).into_parts(); let (mut rows, mut base) = (self.rows(), crate::lock_of(&self.base)); let local_digest = crate::lock_of(&self.local_digest).clone(); let Some(ref store) = self.store else { if *rows == next_rows && *base == next_base { let g = self.generation(); return if expected_gen.is_some_and(|e| g != e) { Err(stale_gen()) } else { Ok((false, g)) }; } let removed: Vec<&str> = rows.keys().filter(|k| !next_base.0.iter().any(|b| b == *k)).map(String::as_str).collect(); let (auth_keys, _) = keys.authoritative_table_snapshot().map_err(store_unavail)?; self.check_clear_allowed(&auth_keys, &removed)?; let gen = self.bump_local_gen(expected_gen)?; (*rows, *base) = (next_rows, next_base); crate::lock_of(&self.pending_rollbacks).clear(); self.rows_gen.fetch_max(gen, Ordering::AcqRel); self.rows_dirty.store(true, Ordering::Release); self.publish_generation(gen); return Ok((true, gen)); }; for _ in 0..32 { let gen_cur = host_get_sync(store, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(store_unavail)?; let stored = parse_generation(gen_cur.as_deref()).map_err(store_unavail)?; if expected_gen.is_some_and(|e| stored != e) { return Err(stale_gen()); } let dig_cur = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY).map_err(store_unavail)?; if dig_cur.as_deref().is_some_and(|d| d != local_digest.as_bytes()) { return Err(stale_cfg()); } let grp_cur = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY).map_err(store_unavail)?; let raw_non_empty = grp_cur.as_deref().map(raw_overlay_non_empty).transpose().map_err(store_unavail)?.unwrap_or(false); let mut auth_rows = next_rows.clone(); if let Some(ref raw) = grp_cur { decode_overlay_into(raw, &next_base.0, &mut auth_rows).map_err(store_unavail)?; } let empty_ov = !raw_non_empty; if empty_ov { let gen_after = host_get_sync(store, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(store_unavail)?; if gen_after != gen_cur { continue; } else if *rows != next_rows || *base != next_base { (*rows, *base) = (next_rows, next_base); crate::lock_of(&self.pending_rollbacks).clear(); self.rows_gen.fetch_max(stored, Ordering::AcqRel); self.rows_dirty.store(true, Ordering::Release); } self.publish_generation(stored); return Ok((false, stored)); } let removed: Vec<&str> = auth_rows.keys().filter(|k| !next_base.0.iter().any(|b| b == *k)).map(String::as_str).collect(); let (auth_keys, table_raw) = keys.authoritative_table_snapshot().map_err(store_unavail)?; self.check_clear_allowed(&auth_keys, &removed)?; let next = stored.max(self.committed_gen.load(Ordering::Acquire)).saturating_add(1); let nb = next.to_string().into_bytes(); let ob = encode_overlay(&next_rows, &next_base.0); let mut guards: Vec<HostCasGuard<'_>> = vec![(OVERLAY_INSTANCE, OVERLAY_SCHEMA, TRANSITION_PENDING_KEY, None), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY, dig_cur.as_deref())]; guards.extend(table_raw.as_ref().map(|r| ("busbar.keys", "keys.v1", b"table".as_slice(), r.as_deref()))); if host_cas_guarded_sync(store, &guards, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY, grp_cur.as_deref(), ob.as_slice())]).map_err(cas_err)? { (*rows, *base) = (next_rows, next_base); crate::lock_of(&self.pending_rollbacks).clear(); self.rows_gen.fetch_max(next, Ordering::AcqRel); self.rows_dirty.store(true, Ordering::Release); self.publish_generation(next); return Ok((true, next)); } } Err(store_unavail("CAS conflict after retries")) }
         pub(crate) fn route_query(&self, keys: &Keys, method: &str, route: &str, query: &str, body: &[u8]) -> Option<Answer> { if route == "/groups" { return match method { "GET" | "HEAD" => Some(self.list(query)), "POST" => Some(self.create(body, None, &[]).0), _ => None }; } let name = route.strip_prefix("/groups/").filter(|n| !n.contains('/'))?; match method { "GET" | "HEAD" => Some(self.rows().get(name).map_or_else(|| not_found(name), |g| Answer::new(200, g.view(name)))), "PUT" => Some(self.replace(name, body, None, &[]).0), "PATCH" => Some(self.patch(name, body, None, &[]).0), "DELETE" => Some(self.delete(keys, name, None).0), _ => None } }
         pub(crate) fn route_write_checked(&self, keys: &Keys, method: &str, route: &str, body: &[u8], expected_gen: Option<u64>, known_sets: &[&str]) -> Option<(Answer, Option<u64>)> { if route == "/groups" && method == "POST" { return Some(self.create(body, expected_gen, known_sets)); } let name = route.strip_prefix("/groups/").filter(|n| !n.contains('/'))?; match method { "PUT" => Some(self.replace(name, body, expected_gen, known_sets)), "PATCH" => Some(self.patch(name, body, expected_gen, known_sets)), "DELETE" => Some(self.delete(keys, name, expected_gen)), _ => None } }
         fn list(&self, query: &str) -> Answer { const PREFIX: &str = "k1.groups.."; let (limit, cursor) = match crate::parse_page_query(query, PREFIX, 200, &[]) { Ok(v) => v, Err(e) => return e }; let rows = self.rows(); let page: Vec<(&String, &Group)> = rows.iter().filter(|(n, _)| cursor.as_deref().is_none_or(|a| n.as_str() > a)).take(limit.saturating_add(1)).collect(); crate::finish_keyset_page(page, limit, PREFIX, |(n, _)| (*n).clone(), |(n, g)| g.view(n)) }
@@ -576,12 +596,12 @@ impl Groups {
     }
 
     busbar_engine::impl_one! {
-        fn create(&self, body: &[u8], expected_gen: Option<u64>, known_sets: &[&str]) -> (Answer, Option<u64>) { let Some(doc) = object(body) else { return (malformed("group", "expected a JSON object"), None); }; if let Some(k) = doc.as_mapping().into_iter().flatten().filter_map(|(k, _)| k.as_str()).find(|&k| k != "name" && k != "config") { return (malformed("group", &format!("unknown field `{k}`, expected `name` or `config`")), None); } let Some(name) = doc.get("name").and_then(Value::as_str) else { return (malformed("group", "missing field `name`"), None); }; if name.is_empty() || name.contains('/') { return (malformed("group", "invalid group `name`"), None); } let Some(config) = doc.get("config") else { return (malformed("group", "missing field `config`"), None); }; let group = match Group::read_with_sets(config, known_sets) { Ok(g) => g, Err(why) => return (malformed("group", &why), None) }; if self.base(name) { return (base_owned(name), None); } let mut rows = self.rows(); self.mutate_cas_locked(&mut rows, expected_gen, |cand| { if let Some(why) = tree_error(cand, name, &group) { return Err(Answer::refuse(400, "invalid_tree", why)); } let status = if cand.contains_key(name) { 200 } else { 201 }; let view = group.view(name); cand.insert(name.to_owned(), group.clone()); Ok(MutOut::Apply(status, view)) }) }
-        fn replace(&self, name: &str, body: &[u8], expected_gen: Option<u64>, known_sets: &[&str]) -> (Answer, Option<u64>) { if self.base(name) { return (base_owned(name), None); } let Some(doc) = object(body) else { return (malformed("group", "expected a JSON object"), None); }; let config = match doc.as_mapping().map(Vec::as_slice) { Some([(k, c)]) if k.as_str() == Some("config") => c, Some([]) => return (malformed("group", "missing field `config`"), None), _ => return (malformed("group", "expected exactly the field `config`"), None) }; let group = match Group::read_with_sets(config, known_sets) { Ok(g) => g, Err(why) => return (malformed("group", &why), None) }; let mut rows = self.rows(); self.mutate_cas_locked(&mut rows, expected_gen, |cand| { if !cand.contains_key(name) { return Err(not_found(name)); } else if let Some(why) = tree_error(cand, name, &group) { return Err(Answer::refuse(400, "invalid_tree", why)); } let view = group.view(name); cand.insert(name.to_owned(), group.clone()); Ok(MutOut::Apply(200, view)) }) }
+        fn create(&self, body: &[u8], expected_gen: Option<u64>, known_sets: &[&str]) -> (Answer, Option<u64>) { let Some(doc) = object(body) else { return (malformed("group", "expected a JSON object"), None); }; if let Some(k) = doc.as_mapping().into_iter().flatten().filter_map(|(k, _)| k.as_str()).find(|&k| k != "name" && k != "config") { return (malformed("group", &format!("unknown field `{k}`, expected `name` or `config`")), None); } let Some(name) = doc.get("name").and_then(Value::as_str) else { return (malformed("group", "missing field `name`"), None); }; if name.is_empty() || name.contains('/') { return (malformed("group", "invalid group `name`"), None); } let Some(config) = doc.get("config") else { return (malformed("group", "missing field `config`"), None); }; let group = match Group::read_with_sets(config, known_sets) { Ok(g) => g, Err(why) => return (malformed("group", &why), None) }; if self.base(name) { return (base_owned(name), None); } let mut rows = self.rows(); let out = self.mutate_cas_locked(&mut rows, expected_gen, |cand| { if let Some(why) = tree_error(cand, name, &group) { return Err(Answer::refuse(400, "invalid_tree", why)); } let status = if cand.contains_key(name) { 200 } else { 201 }; let view = group.view(name); cand.insert(name.to_owned(), group.clone()); Ok(MutOut::Apply(status, view)) }); if out.0.status < 300 { crate::lock_of(&self.pending_rollbacks).remove(name); } out }
+        fn replace(&self, name: &str, body: &[u8], expected_gen: Option<u64>, known_sets: &[&str]) -> (Answer, Option<u64>) { if self.base(name) { return (base_owned(name), None); } let Some(doc) = object(body) else { return (malformed("group", "expected a JSON object"), None); }; let config = match doc.as_mapping().map(Vec::as_slice) { Some([(k, c)]) if k.as_str() == Some("config") => c, Some([]) => return (malformed("group", "missing field `config`"), None), _ => return (malformed("group", "expected exactly the field `config`"), None) }; let group = match Group::read_with_sets(config, known_sets) { Ok(g) => g, Err(why) => return (malformed("group", &why), None) }; let mut rows = self.rows(); let out = self.mutate_cas_locked(&mut rows, expected_gen, |cand| { if !cand.contains_key(name) { return Err(not_found(name)); } else if let Some(why) = tree_error(cand, name, &group) { return Err(Answer::refuse(400, "invalid_tree", why)); } let view = group.view(name); cand.insert(name.to_owned(), group.clone()); Ok(MutOut::Apply(200, view)) }); if out.0.status < 300 { crate::lock_of(&self.pending_rollbacks).remove(name); } out }
     }
 
     busbar_engine::impl_one! {
-        fn patch(&self, name: &str, body: &[u8], expected_gen: Option<u64>, known_sets: &[&str]) -> (Answer, Option<u64>) { if self.base(name) { return (base_owned(name), None); } let refused = |why: &str| (malformed("group patch", why), None); let Some(doc) = object(body) else { return refused("expected a JSON object"); }; let (mut fields, mut clear) = (Vec::new(), Vec::new()); for (key, value) in doc.as_mapping().into_iter().flatten() { match key.as_str().unwrap_or_default() { "clear" if !value.is_null() => { let Some(words) = value.as_sequence() else { return refused("`clear` must be an array"); }; for word in words { match word.as_str() { Some(w @ ("parent" | "child_default")) => clear.push(w), _ => return refused("`clear` names `parent` or `child_default`") } } } _ if value.is_null() => {} _ => fields.push((key.clone(), value.clone())) } } for &word in &clear { if fields.iter().any(|(k, _)| k.as_str() == Some(word)) { return refused(&format!("field `{word}` cannot be both set to a non-null value and named in `clear`")); } } let patch = match Group::read_with_sets(&Value::Map(fields.clone()), known_sets) { Ok(patch) => patch, Err(why) => return refused(why.as_str()) }; let mut rows = self.rows(); self.mutate_cas_locked(&mut rows, expected_gen, |cand| { let Some(mut merged) = cand.get(name).cloned() else { return Err(not_found(name)); }; for (key, _) in &fields { match key.as_str().unwrap_or_default() { "parent" => merged.parent.clone_from(&patch.parent), "enabled" => merged.enabled = patch.enabled, "limits" => merged.limits.clone_from(&patch.limits), _ => merged.child_default.clone_from(&patch.child_default) } } for word in &clear { if *word == "parent" { merged.parent = None; } else { merged.child_default = None; } } if let Some(why) = tree_error(cand, name, &merged) { return Err(Answer::refuse(400, "invalid_tree", why)); } let view = merged.view(name); cand.insert(name.to_owned(), merged); Ok(MutOut::Apply(200, view)) }) }
+        fn patch(&self, name: &str, body: &[u8], expected_gen: Option<u64>, known_sets: &[&str]) -> (Answer, Option<u64>) { if self.base(name) { return (base_owned(name), None); } let refused = |why: &str| (malformed("group patch", why), None); let Some(doc) = object(body) else { return refused("expected a JSON object"); }; let (mut fields, mut clear) = (Vec::new(), Vec::new()); for (key, value) in doc.as_mapping().into_iter().flatten() { match key.as_str().unwrap_or_default() { "clear" if !value.is_null() => { let Some(words) = value.as_sequence() else { return refused("`clear` must be an array"); }; for word in words { match word.as_str() { Some(w @ ("parent" | "child_default")) => clear.push(w), _ => return refused("`clear` names `parent` or `child_default`") } } } _ if value.is_null() => {} _ => fields.push((key.clone(), value.clone())) } } for &word in &clear { if fields.iter().any(|(k, _)| k.as_str() == Some(word)) { return refused(&format!("field `{word}` cannot be both set to a non-null value and named in `clear`")); } } let patch = match Group::read_with_sets(&Value::Map(fields.clone()), known_sets) { Ok(patch) => patch, Err(why) => return refused(why.as_str()) }; let mut rows = self.rows(); let out = self.mutate_cas_locked(&mut rows, expected_gen, |cand| { let Some(mut merged) = cand.get(name).cloned() else { return Err(not_found(name)); }; merged.rev = None; for (key, _) in &fields { match key.as_str().unwrap_or_default() { "parent" => merged.parent.clone_from(&patch.parent), "enabled" => merged.enabled = patch.enabled, "limits" => merged.limits.clone_from(&patch.limits), _ => merged.child_default.clone_from(&patch.child_default) } } for word in &clear { if *word == "parent" { merged.parent = None; } else { merged.child_default = None; } } if let Some(why) = tree_error(cand, name, &merged) { return Err(Answer::refuse(400, "invalid_tree", why)); } let view = merged.view(name); cand.insert(name.to_owned(), merged); Ok(MutOut::Apply(200, view)) }); if out.0.status < 300 { crate::lock_of(&self.pending_rollbacks).remove(name); } out }
     }
 
     /// `DELETE /groups/{name}`: 204; refused while a live key is bound to it or another group names it as parent.
@@ -590,7 +610,7 @@ impl Groups {
             return (base_owned(name), None);
         }
         let mut rows = self.rows();
-        self.mutate_cas_guarded(&mut rows, expected_gen, Some(keys), None, |cand, auth| {
+        let out = self.mutate_cas_guarded(&mut rows, expected_gen, Some(keys), None, |cand, auth| {
             if !cand.contains_key(name) {
                 return Err(not_found(name));
             }
@@ -616,7 +636,11 @@ impl Groups {
             }
             cand.remove(name);
             Ok(MutOut::Apply(204, String::new()))
-        })
+        });
+        if out.0.status < 300 {
+            crate::lock_of(&self.pending_rollbacks).remove(name);
+        }
+        out
     }
 
     busbar_engine::impl_one! {
@@ -662,6 +686,7 @@ impl Groups {
                     let created_group = Group {
                         parent: Some(p.to_owned()),
                         limits: template.unwrap_or_default(),
+                        rev: Some(next_group_rev()),
                         ..Group::default()
                     };
                     provisioned_group = Some(created_group.clone());
@@ -744,11 +769,19 @@ fn tree_error(rows: &BTreeMap<String, Group>, name: &str, group: &Group) -> Opti
         return Some(format!("group `{name}` names unknown parent `{parent}`"));
     }
     let mut at = Some(parent);
+    let mut depth = 1usize;
     for _ in 0..=rows.len() {
         let cur = at?;
         if cur == name {
             let why = format!("group `{name}`: its parent chain loops back to itself");
             return Some(why);
+        }
+        depth += 1;
+        if depth > busbar_config::MAX_GROUP_DEPTH {
+            return Some(format!(
+                "group `{name}`: parent chain exceeds maximum depth of {}",
+                busbar_config::MAX_GROUP_DEPTH
+            ));
         }
         at = rows.get(cur).and_then(|g| g.parent.as_deref());
     }
@@ -1269,6 +1302,111 @@ groups:
             kept.as_deref(),
             Some(&b"finalized-row"[..]),
             "committed notary row must survive stale rollback"
+        );
+    }
+
+    #[test]
+    fn queued_rollback_does_not_delete_independently_recreated_group() {
+        let groups = Groups::from_config("groups:\n  team-a: {}\n");
+        let keys = Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok());
+        let pin = groups
+            .acquire_for_mint("leaf", Some("team-a"))
+            .expect("provision leaf");
+        // Drop pin without commit/rollback so cleanup is queued in pending_rollbacks.
+        drop(pin);
+        assert!(!crate::lock_of(&groups.pending_rollbacks).is_empty());
+        // Delete and recreate `leaf` with identical parent/limits.
+        let del = groups
+            .route(&keys, "DELETE", "/groups/leaf", b"")
+            .expect("delete route");
+        assert_eq!(del.status, 204);
+        let recreated = groups
+            .route(
+                &keys,
+                "POST",
+                "/groups",
+                br#"{"name":"leaf","config":{"parent":"team-a"}}"#,
+            )
+            .expect("create route");
+        assert_eq!(recreated.status, 201);
+        // Even if a stale rollback entry is still queued (simulating peer delete+recreate),
+        // the instance revision differs so drain_pending_rollbacks must NOT delete `leaf`.
+        crate::lock_of(&groups.pending_rollbacks).insert(
+            "leaf".to_owned(),
+            Group {
+                parent: Some("team-a".to_owned()),
+                rev: Some(999_999),
+                ..Group::default()
+            },
+        );
+        let drained = groups.drain_pending_rollbacks(&keys);
+        assert!(
+            drained.is_empty(),
+            "stale rollback must not delete recreated group"
+        );
+        assert!(
+            groups.exists("leaf"),
+            "recreated group must survive stale rollback"
+        );
+    }
+
+    #[test]
+    fn expired_staging_transition_recovery_clears_fence_without_touching_notary() {
+        let (store, _held) = crate::issuer::shared_tests::fixture::store("staging-tx-recovery");
+        // Seed a notary row first.
+        busbar_engine::store::run_sync(&store, |s| async move {
+            let boot_sc = Scope::host_private("busbar.boot").expect("boot scope");
+            assert_eq!(
+                s.commit(&[Op::Put {
+                    scope: &boot_sc,
+                    schema: "busbar.node.v1",
+                    key: b"existing",
+                    value: b"keep-me",
+                }])
+                .await
+                .expect("put"),
+                Outcome::Applied
+            );
+            Ok::<_, String>(())
+        })
+        .expect("seed notary");
+        // Write an expired phase-1 staging fence with empty notary snapshot.
+        let staging = encode_tx_phase(
+            "stage1",
+            0,
+            [None, None, None, None],
+            [None, None, None],
+            &[],
+            true,
+        );
+        assert!(host_cas_guarded_sync(
+            &store,
+            &[],
+            &[(
+                OVERLAY_INSTANCE,
+                OVERLAY_SCHEMA,
+                TRANSITION_PENDING_KEY,
+                None,
+                staging.as_slice()
+            )]
+        )
+        .expect("write staging fence"));
+        assert!(recover_expired_transition(&store, &staging).expect("recover staging"));
+        assert_eq!(
+            host_get_sync(
+                &store,
+                OVERLAY_INSTANCE,
+                OVERLAY_SCHEMA,
+                TRANSITION_PENDING_KEY
+            )
+            .expect("read fence"),
+            None
+        );
+        assert_eq!(
+            host_get_sync(&store, "busbar.boot", "busbar.node.v1", b"existing")
+                .expect("read existing"),
+            Some(b"keep-me".to_vec()),
+            "staging fence recovery must never clobber existing notary state"
         );
     }
 }

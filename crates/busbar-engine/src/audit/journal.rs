@@ -313,19 +313,19 @@ impl JournalCore {
     }
 
     impl_one! {
-    async fn reconcile_pending_for_shutdown(&self) -> Result<(), String> { let pending_ids: Vec<u64> = lock(&self.pending_writes).keys().copied().collect(); if let Some(store) = (!pending_ids.is_empty()).then(|| lock(&self.store).clone()).flatten() { let i = AUDIT_STORE_INSTANCE; for pid in pending_ids { let Some(p) = lock(&self.pending_writes).get(&pid).cloned() else { continue }; match st::host_get(&store, i, &p.schema, &p.key).await { Ok(Some(existing)) if existing == p.bytes => { self.commit_staged(p.prev_seq, &p.prev_hash, p.row, p.hash, true, None); lock(&self.pending_writes).remove(&pid); }
+    async fn reconcile_pending_for_shutdown(&self) -> Result<(), String> { let mut pending_ids: Vec<(u64, u64)> = lock(&self.pending_writes).iter().map(|(&id, p)| (p.row.seq, id)).collect(); pending_ids.sort_unstable(); if let Some(store) = (!pending_ids.is_empty()).then(|| lock(&self.store).clone()).flatten() { let i = AUDIT_STORE_INSTANCE; for (_, pid) in pending_ids { let Some(p) = lock(&self.pending_writes).get(&pid).cloned() else { continue }; match st::host_get(&store, i, &p.schema, &p.key).await { Ok(Some(existing)) if existing == p.bytes => { self.commit_staged(p.prev_seq, &p.prev_hash, p.row, p.hash, true, None); lock(&self.pending_writes).remove(&pid); }
                     Ok(Some(_)) => { self.mark_dirty(); return Err("audit journal shutdown found superseded pending write".to_owned()); } Ok(None) => match st::host_cas(&store, i, &p.schema, &p.key, None, &p.bytes).await { Ok(true) => { self.commit_staged(p.prev_seq, &p.prev_hash, p.row, p.hash, true, None); lock(&self.pending_writes).remove(&pid); } Ok(false) => { self.mark_dirty(); return Err("audit journal shutdown pending write conflicted".to_owned()); } Err(why) => { self.mark_dirty(); return Err(why); } }, Err(why) => return Err(why), } } } else if !pending_ids.is_empty() { lock(&self.pending_writes).clear(); }
         if !lock(&self.pending_writes).is_empty() { return Err("audit journal shutdown ended with unconfirmed pending writes".to_owned()); }
         if let Some(err) = lock(&self.unresolved_err).clone() { return Err(err); } Ok(()) } async fn append_serialized( &self, row: &AdminRow<'_>, logical_id: Option<u64>, ) -> Result<(u64, u64, String), String> { let (at_ms, store) = match self.begin_write(row)? { Ok(pair) => pair, Err(receipt) => return Ok(receipt), }; let stable_retry = logical_id.is_some(); let op_id = logical_id.unwrap_or_else(|| self.alloc_op_id()); if stable_retry { if let Some(receipt) = { lock(&self.reconciled_receipts).remove(&op_id) } { return Ok(receipt); } } let i = AUDIT_STORE_INSTANCE;
-        let pending_ids: Vec<u64> = lock(&self.pending_writes).keys().copied().collect(); let mut matched_receipt = None; for pid in pending_ids { let Some(p) = lock(&self.pending_writes).get(&pid).cloned() else { continue }; match st::host_get(&store, i, &p.schema, &p.key).await { Ok(Some(existing)) if existing == p.bytes => { let receipt = (p.row.seq, p.at_ms, p.hash.clone()); self.commit_staged(p.prev_seq, &p.prev_hash, p.row, p.hash, true, None); lock(&self.pending_writes).remove(&pid); if pid == op_id { matched_receipt = Some(receipt); } else if p.stable_retry { lock(&self.reconciled_receipts).insert(pid, receipt); } }
-                Ok(Some(_)) => { lock(&self.pending_writes).remove(&pid); self.mark_dirty(); if pid != op_id { self.record_unresolved("audit journal found superseded pending write"); } } Ok(None) if pid == op_id || p.stable_retry => { match st::host_cas(&store, i, &p.schema, &p.key, None, &p.bytes).await { Ok(true) => { let receipt = (p.row.seq, p.at_ms, p.hash.clone()); self.commit_staged(p.prev_seq, &p.prev_hash, p.row, p.hash, true, None); lock(&self.pending_writes).remove(&pid); if pid == op_id { matched_receipt = Some(receipt); } else { lock(&self.reconciled_receipts).insert(pid, receipt); } }
-                        Ok(false) => { lock(&self.pending_writes).remove(&pid); self.mark_dirty(); if pid != op_id { self.record_unresolved("audit journal pending write conflicted"); } } Err(why) => { self.mark_dirty(); if !stable_retry { self.record_unresolved("audit journal pending reconcile CAS failed"); } return Err(why); } } } Ok(None) => { lock(&self.pending_writes).remove(&pid); self.record_unresolved("audit journal pending write was not persisted"); } Err(why) => { if !stable_retry { self.record_unresolved("audit journal pending reconcile read failed"); } return Err(why); } } }
+        let mut pending_ids: Vec<(u64, u64)> = lock(&self.pending_writes).iter().map(|(&id, p)| (p.row.seq, id)).collect(); pending_ids.sort_unstable(); let (mut matched_receipt, mut chain_broken) = (None, false); for (_, pid) in pending_ids { let Some(p) = lock(&self.pending_writes).get(&pid).cloned() else { continue }; if chain_broken { lock(&self.pending_writes).remove(&pid); self.mark_dirty(); if pid != op_id && !p.stable_retry { self.record_unresolved("audit journal dropped dependent pending write after predecessor conflict"); } continue; } match st::host_get(&store, i, &p.schema, &p.key).await { Ok(Some(existing)) if existing == p.bytes => { let receipt = (p.row.seq, p.at_ms, p.hash.clone()); self.commit_staged(p.prev_seq, &p.prev_hash, p.row, p.hash, true, None); lock(&self.pending_writes).remove(&pid); if pid == op_id { matched_receipt = Some(receipt); } else if p.stable_retry { lock(&self.reconciled_receipts).insert(pid, receipt); } }
+                Ok(Some(_)) => { lock(&self.pending_writes).remove(&pid); self.mark_dirty(); chain_broken = true; if pid != op_id { self.record_unresolved("audit journal found superseded pending write"); } } Ok(None) if pid == op_id || p.stable_retry => { match st::host_cas(&store, i, &p.schema, &p.key, None, &p.bytes).await { Ok(true) => { let receipt = (p.row.seq, p.at_ms, p.hash.clone()); self.commit_staged(p.prev_seq, &p.prev_hash, p.row, p.hash, true, None); lock(&self.pending_writes).remove(&pid); if pid == op_id { matched_receipt = Some(receipt); } else { lock(&self.reconciled_receipts).insert(pid, receipt); } }
+                        Ok(false) => { lock(&self.pending_writes).remove(&pid); self.mark_dirty(); chain_broken = true; if pid != op_id { self.record_unresolved("audit journal pending write conflicted"); } } Err(why) => { self.mark_dirty(); if !stable_retry { self.record_unresolved("audit journal pending reconcile CAS failed"); } return Err(why); } } } Ok(None) => { lock(&self.pending_writes).remove(&pid); chain_broken = true; self.record_unresolved("audit journal pending write was not persisted"); } Err(why) => { if !stable_retry { self.record_unresolved("audit journal pending reconcile read failed"); } return Err(why); } } }
         if let Some(receipt) = matched_receipt { return Ok(receipt); } let mut unsure = DirtyOnDrop(self, true); for _ in 0..8 { if let Err(why) = self.resync_if_dirty_async().await { if !stable_retry { self.record_unresolved("audit journal resync failed"); } return Err(why); } let s = self.stage_audit_row(row, at_ms, true)?; lock(&self.pending_writes).insert(op_id, PendingWrite { at_ms, prev_seq: s.prev_seq, prev_hash: s.prev_hash.clone(), schema: s.schema.clone(), key: s.key, bytes: s.bytes.clone(), row: s.row.clone(), hash: s.hash.clone(), stable_retry, }); match st::host_cas(&store, i, &s.schema, &s.key, None, &s.bytes).await {
                 Ok(true) => { let receipt = (s.row.seq, at_ms, s.hash.clone()); s.commit(); lock(&self.pending_writes).remove(&op_id); unsure.1 = false; return Ok(receipt); } Ok(false) => { lock(&self.pending_writes).remove(&op_id); let seq = s.row.seq; match s.resync_if_present_async(&store).await { Ok(true) => {} Ok(false) => { if !stable_retry { self.record_unresolved("audit journal seq conflicted and missing"); } return Err(format!("audit journal seq {seq} conflicted but is missing")); } Err(why) => { if !stable_retry { self.record_unresolved("audit journal conflict resync failed"); } return Err(why); } } }
                 Err(why) => match st::host_get(&store, i, &s.schema, &s.key).await { Ok(Some(existing)) if existing == s.bytes => { let receipt = (s.row.seq, at_ms, s.hash.clone()); s.commit(); lock(&self.pending_writes).remove(&op_id); unsure.1 = false; return Ok(receipt); } Ok(Some(existing)) => { lock(&self.pending_writes).remove(&op_id); if let Err(e) = s.apply_existing(Some(existing)) { if !stable_retry { self.record_unresolved("audit journal conflict apply failed"); } return Err(e); } }
                     Ok(None) => { lock(&self.pending_writes).remove(&op_id); unsure.1 = false; if !stable_retry { self.record_unresolved("audit journal write failed and was not persisted"); } return Err(why); } Err(_) => return Err(why), }, } }
         if !stable_retry { self.record_unresolved("audit journal write conflict after retries"); } Err("audit journal write conflict after retries".to_owned()) }
-    async fn append_batch_serialized(&self, batch: &[(OwnedAdminRow, Option<u64>)]) -> BatchOutcome { const CHUNK: usize = 64; let mut receipts = Vec::new(); if batch.is_empty() { return (0, None, receipts); } let Some(store) = lock(&self.store).clone() else { let mut done = 0usize; for (row, op_id) in batch { match self.append_serialized(&row.as_ref(), *op_id).await { Ok(rcpt) => { if let Some(id) = *op_id { receipts.push((id, rcpt)); } done += 1; } Err(why) => return (done, Some(why), receipts), } } return (done, None, receipts); }; let mut done = 0usize; while done < batch.len() { let rem = &batch[done..]; let can_batch = rem.len() > 1 && lock(&self.pending_writes).is_empty() && lock(&self.reconciled_receipts).is_empty(); if !can_batch { for (row, op_id) in rem { match self.append_serialized(&row.as_ref(), *op_id).await { Ok(rcpt) => { if let Some(id) = *op_id { receipts.push((id, rcpt)); } done += 1; } Err(why) => return (done, Some(why), receipts), } } return (done, None, receipts); } let chunk = &rem[..rem.len().min(CHUNK)]; if chunk.iter().any(|(r, _)| validate_audit_data(&r.data).is_err()) { for (row, op_id) in rem { match self.append_serialized(&row.as_ref(), *op_id).await { Ok(rcpt) => { if let Some(id) = *op_id { receipts.push((id, rcpt)); } done += 1; } Err(why) => return (done, Some(why), receipts), } } return (done, None, receipts); } else if let Err(why) = self.resync_if_dirty_async().await { return (done, Some(why), receipts); } let at_ms = now_ms(); let chain = self.chain_name(); let schema = format!("{AUDIT_STORE_SCHEMA}.{chain}"); let (start_seq, start_hash) = { let g = self.rows(); (g.1, g.2.clone()) }; let mut staged = Vec::with_capacity(chunk.len()); let (mut prev_seq, mut prev_hash) = (start_seq, start_hash.clone()); for (owned, op_id) in chunk { let oid = op_id.unwrap_or_else(|| self.alloc_op_id()); let (row, hash) = build_row(chain.clone(), prev_seq + 1, &prev_hash, &owned.as_ref(), at_ms); let bytes = match encode_stored_row(&row) { Ok(b) => b, Err(why) => return (done, Some(why), receipts), }; let key = row.seq.to_be_bytes(); let next_hash = hash.clone(); staged.push(StagedBatchRow { op_id: oid, stable_retry: op_id.is_some(), prev_seq, prev_hash, key, bytes, row, hash }); prev_seq += 1; prev_hash = next_hash; } { let mut pw = lock(&self.pending_writes); for s in &staged { pw.insert(s.op_id, PendingWrite { at_ms, prev_seq: s.prev_seq, prev_hash: s.prev_hash.clone(), schema: schema.clone(), key: s.key, bytes: s.bytes.clone(), row: s.row.clone(), hash: s.hash.clone(), stable_retry: s.stable_retry }); } } let writes: Vec<st::HostCasWrite<'_>> = staged.iter().map(|s| (AUDIT_STORE_INSTANCE, schema.as_str(), s.key.as_slice(), None, s.bytes.as_slice())).collect(); match st::host_cas_batch(&store, &writes).await { Ok(true) => { for s in &staged { if s.stable_retry { receipts.push((s.op_id, (s.row.seq, at_ms, s.hash.clone()))); } } self.clear_pending_batch(&staged); self.commit_staged_batch(start_seq, &start_hash, staged); done += chunk.len(); } Ok(false) => { self.clear_pending_batch(&staged); self.mark_dirty(); for (row, op_id) in rem { match self.append_serialized(&row.as_ref(), *op_id).await { Ok(rcpt) => { if let Some(id) = *op_id { receipts.push((id, rcpt)); } done += 1; } Err(why) => return (done, Some(why), receipts), } } return (done, None, receipts); } Err(why) => match st::host_get(&store, AUDIT_STORE_INSTANCE, &schema, &staged[0].key).await { Ok(Some(existing)) if existing == staged[0].bytes => { for s in &staged { if s.stable_retry { receipts.push((s.op_id, (s.row.seq, at_ms, s.hash.clone()))); } } self.clear_pending_batch(&staged); self.commit_staged_batch(start_seq, &start_hash, staged); done += chunk.len(); } Ok(Some(_)) => { self.clear_pending_batch(&staged); self.mark_dirty(); for (row, op_id) in rem { match self.append_serialized(&row.as_ref(), *op_id).await { Ok(rcpt) => { if let Some(id) = *op_id { receipts.push((id, rcpt)); } done += 1; } Err(why) => return (done, Some(why), receipts), } } return (done, None, receipts); } Ok(None) => { self.clear_pending_batch(&staged); return (done, Some(why), receipts); } Err(_) => { self.mark_dirty(); return (done, Some(why), receipts); } } } } (done, None, receipts) }
+    async fn append_batch_serialized(&self, batch: &[(OwnedAdminRow, Option<u64>)]) -> BatchOutcome { const CHUNK: usize = 64; let mut receipts = Vec::new(); if batch.is_empty() { return (0, None, receipts); } let Some(store) = lock(&self.store).clone() else { let mut done = 0usize; for (row, op_id) in batch { match self.append_serialized(&row.as_ref(), *op_id).await { Ok(rcpt) => { if let Some(id) = *op_id { receipts.push((id, rcpt)); } done += 1; } Err(why) => return (done, Some(why), receipts), } } return (done, None, receipts); }; let mut done = 0usize; while done < batch.len() { let rem = &batch[done..]; let can_batch = rem.len() > 1 && lock(&self.pending_writes).is_empty() && lock(&self.reconciled_receipts).is_empty(); if !can_batch { for (row, op_id) in rem { match self.append_serialized(&row.as_ref(), *op_id).await { Ok(rcpt) => { if let Some(id) = *op_id { receipts.push((id, rcpt)); } done += 1; } Err(why) => return (done, Some(why), receipts), } } return (done, None, receipts); } let chunk = &rem[..rem.len().min(CHUNK)]; if chunk.iter().any(|(r, _)| validate_audit_data(&r.data).is_err()) { for (row, op_id) in rem { match self.append_serialized(&row.as_ref(), *op_id).await { Ok(rcpt) => { if let Some(id) = *op_id { receipts.push((id, rcpt)); } done += 1; } Err(why) => return (done, Some(why), receipts), } } return (done, None, receipts); } else if let Err(why) = self.resync_if_dirty_async().await { return (done, Some(why), receipts); } let at_ms = now_ms(); let chain = self.chain_name(); let schema = format!("{AUDIT_STORE_SCHEMA}.{chain}"); let (start_seq, start_hash) = { let g = self.rows(); (g.1, g.2.clone()) }; let mut staged = Vec::with_capacity(chunk.len()); let (mut prev_seq, mut prev_hash) = (start_seq, start_hash.clone()); for (owned, op_id) in chunk { let oid = op_id.unwrap_or_else(|| self.alloc_op_id()); let (row, hash) = build_row(chain.clone(), prev_seq + 1, &prev_hash, &owned.as_ref(), at_ms); let bytes = match encode_stored_row(&row) { Ok(b) => b, Err(why) => return (done, Some(why), receipts), }; let key = row.seq.to_be_bytes(); let next_hash = hash.clone(); staged.push(StagedBatchRow { op_id: oid, stable_retry: op_id.is_some(), prev_seq, prev_hash, key, bytes, row, hash }); prev_seq += 1; prev_hash = next_hash; } { let mut pw = lock(&self.pending_writes); for s in &staged { pw.insert(s.op_id, PendingWrite { at_ms, prev_seq: s.prev_seq, prev_hash: s.prev_hash.clone(), schema: schema.clone(), key: s.key, bytes: s.bytes.clone(), row: s.row.clone(), hash: s.hash.clone(), stable_retry: s.stable_retry }); } } let writes: Vec<st::HostCasWrite<'_>> = staged.iter().map(|s| (AUDIT_STORE_INSTANCE, schema.as_str(), s.key.as_slice(), None, s.bytes.as_slice())).collect(); match st::host_cas_batch(&store, &writes).await { Ok(true) => { for s in &staged { if s.stable_retry { receipts.push((s.op_id, (s.row.seq, at_ms, s.hash.clone()))); } } self.clear_pending_batch(&staged); self.commit_staged_batch(start_seq, &start_hash, staged); done += chunk.len(); } Ok(false) => { self.clear_pending_batch(&staged); self.mark_dirty(); for (row, op_id) in rem { match self.append_serialized(&row.as_ref(), *op_id).await { Ok(rcpt) => { if let Some(id) = *op_id { receipts.push((id, rcpt)); } done += 1; } Err(why) => return (done, Some(why), receipts), } } return (done, None, receipts); } Err(why) => { let (mut all_match, mut any_present, mut read_err) = (true, false, false); for s in &staged { match st::host_get(&store, AUDIT_STORE_INSTANCE, &schema, &s.key).await { Ok(Some(existing)) if existing == s.bytes => { any_present = true; } Ok(Some(_)) => { all_match = false; any_present = true; break; } Ok(None) => { all_match = false; } Err(_) => { all_match = false; read_err = true; break; } } } if all_match { for s in &staged { if s.stable_retry { receipts.push((s.op_id, (s.row.seq, at_ms, s.hash.clone()))); } } self.clear_pending_batch(&staged); self.commit_staged_batch(start_seq, &start_hash, staged); done += chunk.len(); } else if read_err { self.mark_dirty(); return (done, Some(why), receipts); } else if any_present { self.clear_pending_batch(&staged); self.mark_dirty(); for (row, op_id) in rem { match self.append_serialized(&row.as_ref(), *op_id).await { Ok(rcpt) => { if let Some(id) = *op_id { receipts.push((id, rcpt)); } done += 1; } Err(why) => return (done, Some(why), receipts), } } return (done, None, receipts); } else { self.clear_pending_batch(&staged); return (done, Some(why), receipts); } } } } (done, None, receipts) }
     fn prune_remote_caches(&self) { let mut map = lock(&self.remote_chains); if map.len() > 64 { let stale = std::time::Duration::from_secs(60); map.retain(|_, c| c.refreshed_at.elapsed() < stale); while map.len() > 128 { let oldest_key = map.iter().min_by_key(|(_, c)| c.refreshed_at).map(|(k, _)| k.clone()); let Some(k) = oldest_key else { break }; map.remove(&k); } let mut locks = lock(&self.remote_locks); locks.retain(|k, v| map.contains_key(k) || Arc::strong_count(v) > 1); } }
     async fn load_chain_snapshot_async(&self, chain: &str, after: u64) -> Result<RemoteSnapshot, String> { if chain == self.chain_name() { let guard = self.rows(); let start = guard.0.partition_point(|r| r.seq <= after); let mut slice = Vec::with_capacity(guard.0.len().saturating_sub(start) + usize::from(start > 0)); if start > 0 { if let Some(front) = guard.0.front() { slice.push(Arc::new(front.clone())); } } slice.extend(guard.0.iter().skip(start).cloned().map(Arc::new)); if slice.is_empty() { return Ok(RemoteSnapshot::default()); } return Ok(RemoteSnapshot { chunks: Arc::from([Arc::from(slice)]), head_offset: 0 }); }
         let Some(store) = lock(&self.store).clone() else { return Ok(RemoteSnapshot::default()); }; let ttl = std::time::Duration::from_millis(250); if let Some(c) = lock(&self.remote_chains).get(chain).filter(|c| c.refreshed_at.elapsed() < ttl) { return Ok(c.snapshot()); } let gate = Arc::clone(lock(&self.remote_locks).entry(chain.to_owned()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))); let _refresh = gate.lock().await; let prev_digest = { let map = lock(&self.remote_chains); if let Some(c) = map.get(chain) { if c.refreshed_at.elapsed() < ttl { return Ok(c.snapshot()); } Some(c.chain_digest.clone()) } else { None } };
@@ -1256,5 +1256,109 @@ mod tests {
             ),
             "rejected caller channel must not stay open"
         );
+    }
+
+    #[test]
+    fn pending_batch_recovery_does_not_persist_stale_predecessor_after_peer_supersedes_first_row() {
+        let (store, _held) = crate::journal::fixture::store("journal-pending-batch-pred");
+        let ledger = Ledger::default();
+        ledger
+            .journal
+            .attach_store(Arc::clone(&store))
+            .expect("attach");
+        let chain = ledger.journal.chain_name();
+        let schema = format!("{AUDIT_STORE_SCHEMA}.{chain}");
+        let r1 = AdminRow {
+            action: "key.create",
+            resource: "key:r1",
+            outcome: "applied",
+            actor: "op",
+            ..AdminRow::default()
+        };
+        let r2 = AdminRow {
+            action: "key.create",
+            resource: "key:r2",
+            outcome: "applied",
+            actor: "op",
+            ..AdminRow::default()
+        };
+        let peer = AdminRow {
+            action: "key.create",
+            resource: "key:peer",
+            outcome: "applied",
+            actor: "peer",
+            ..AdminRow::default()
+        };
+        let (row1, hash1) = build_row(chain.clone(), 1, GENESIS, &r1, 1000);
+        let (row2, hash2) = build_row(chain.clone(), 2, &hash1, &r2, 1000);
+        let (peer_row, _) = build_row(chain.clone(), 1, GENESIS, &peer, 1000);
+        let bytes1 = encode_stored_row(&row1).expect("enc1");
+        let bytes2 = encode_stored_row(&row2).expect("enc2");
+        let peer_bytes = encode_stored_row(&peer_row).expect("enc peer");
+        // Peer occupies seq 1 while both staged batch rows remain in pending_writes.
+        assert!(st::host_cas_batch_sync(
+            &store,
+            &[(
+                AUDIT_STORE_INSTANCE,
+                schema.as_str(),
+                &1u64.to_be_bytes(),
+                None,
+                peer_bytes.as_slice(),
+            )],
+        )
+        .expect("peer write"));
+        {
+            let mut pw = lock(&ledger.journal.core.pending_writes);
+            pw.insert(
+                10,
+                PendingWrite {
+                    at_ms: 1000,
+                    prev_seq: 0,
+                    prev_hash: GENESIS.to_owned(),
+                    schema: schema.clone(),
+                    key: 1u64.to_be_bytes(),
+                    bytes: bytes1,
+                    row: row1,
+                    hash: hash1.clone(),
+                    stable_retry: true,
+                },
+            );
+            pw.insert(
+                11,
+                PendingWrite {
+                    at_ms: 1000,
+                    prev_seq: 1,
+                    prev_hash: hash1,
+                    schema: schema.clone(),
+                    key: 2u64.to_be_bytes(),
+                    bytes: bytes2,
+                    row: row2,
+                    hash: hash2,
+                    stable_retry: true,
+                },
+            );
+        }
+        // Appending a new row (or retrying op 11) must NOT write the stale-predecessor seq 2 row!
+        let r3 = AdminRow {
+            action: "key.create",
+            resource: "key:r3",
+            outcome: "applied",
+            actor: "op",
+            ..AdminRow::default()
+        };
+        let (seq, _, _) =
+            crate::journal::fixture::run(ledger.journal.core.append_serialized(&r3, Some(11)))
+                .expect("append after superseded batch");
+        assert_eq!(
+            seq, 2,
+            "resynced append must chain cleanly at seq 2 after peer"
+        );
+        // Verify full durable chain replays cleanly from Store without hash mismatch!
+        let replayed = Ledger::default();
+        replayed
+            .journal
+            .attach_store(Arc::clone(&store))
+            .expect("durable chain must replay cleanly with valid predecessor hashes");
+        assert!(replayed.verify().contains(r#""ok":true"#));
     }
 }

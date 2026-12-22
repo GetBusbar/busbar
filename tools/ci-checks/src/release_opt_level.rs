@@ -113,39 +113,52 @@ fn is_hot_denied(pkg: &str) -> bool {
             .any(|prefix| pkg.starts_with(prefix))
 }
 
-fn has_reason_comment(text: &str, pkg: &str) -> bool {
-    let bare = format!("[profile.release.package.{pkg}]");
-    let quoted = format!("[profile.release.package.\"{pkg}\"]");
-    let lines: Vec<&str> = text.lines().collect();
-    for (idx, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
-        if trimmed != bare && trimmed != quoted {
-            continue;
-        }
-        // Accept a non-empty comment immediately above the section header.
-        if idx > 0 {
-            let prev = lines[idx - 1].trim();
-            if let Some(comment) = prev.strip_prefix('#') {
-                if !comment.trim().is_empty() {
-                    return true;
-                }
-            }
-        }
-        // Or an inline comment on the `opt-level = "z"` line inside the section.
-        for body in lines.iter().skip(idx + 1) {
-            let b = body.trim();
-            if b.starts_with('[') {
-                break;
-            }
-            if b.starts_with("opt-level") {
-                if let Some((_, comment)) = b.split_once('#') {
-                    if !comment.trim().is_empty() {
-                        return true;
-                    }
-                }
-            }
-        }
+fn has_trailing_comment(text: &str, byte_end: usize) -> bool {
+    let rest = text.get(byte_end..).unwrap_or("");
+    let line_tail = rest.split('\n').next().unwrap_or("");
+    line_tail
+        .trim_start()
+        .strip_prefix('#')
+        .is_some_and(|c| !c.trim().is_empty())
+}
+
+fn has_preceding_comment(text: &str, byte_start: usize) -> bool {
+    let prefix = text.get(..byte_start).unwrap_or("");
+    let Some(nl) = prefix.rfind('\n') else {
         return false;
+    };
+    let prev_start = prefix[..nl].rfind('\n').map_or(0, |i| i + 1);
+    let prev_line = prefix[prev_start..nl].trim();
+    prev_line
+        .strip_prefix('#')
+        .is_some_and(|c| !c.trim().is_empty())
+}
+
+fn has_reason_comment(
+    text: &str,
+    pkg_key_span: Option<std::ops::Range<usize>>,
+    entry: &Item,
+    opt_key_span: Option<std::ops::Range<usize>>,
+    opt_item: &Item,
+) -> bool {
+    if opt_item
+        .span()
+        .is_some_and(|s| has_trailing_comment(text, s.end))
+    {
+        return true;
+    }
+    if entry.is_inline_table()
+        && entry
+            .span()
+            .is_some_and(|s| has_trailing_comment(text, s.end))
+    {
+        return true;
+    }
+    if pkg_key_span.is_some_and(|s| has_preceding_comment(text, s.start)) {
+        return true;
+    }
+    if opt_key_span.is_some_and(|s| has_preceding_comment(text, s.start)) {
+        return true;
     }
     false
 }
@@ -176,14 +189,23 @@ fn check_manifest(root: &Path, rel_path: &str, findings: &mut Vec<String>) -> Re
             "{rel_path}: [profile.release] must set `opt-level = 3`"
         )),
     }
-    let Some(packages) = release.get("package").and_then(Item::as_table_like) else {
+    let Some(packages_item) = release.get("package") else {
+        return Ok(());
+    };
+    let Some(packages) = packages_item.as_table_like() else {
+        findings.push(format!(
+            "{rel_path}: [profile.release.package] must be a table"
+        ));
         return Ok(());
     };
     for (pkg, entry) in packages.iter() {
         let Some(table) = entry.as_table_like() else {
+            findings.push(format!(
+                "{rel_path}: [profile.release.package.{pkg}] must be a table"
+            ));
             continue;
         };
-        let Some(opt) = table.get("opt-level") else {
+        let Some((opt_key, opt)) = table.get_key_value("opt-level") else {
             continue;
         };
         if opt.as_integer() == Some(3) {
@@ -201,7 +223,8 @@ fn check_manifest(root: &Path, rel_path: &str, findings: &mut Vec<String>) -> Re
                      but `{pkg}` is not on COLD_Z_ALLOWLIST in ci/size/cold-z-allowlist.tsv"
                 ));
             }
-            if !has_reason_comment(&text, pkg) {
+            let pkg_key_span = packages.get_key_value(pkg).and_then(|(k, _)| k.span());
+            if !has_reason_comment(&text, pkg_key_span, entry, opt_key.span(), opt) {
                 findings.push(format!(
                     "{rel_path}: [profile.release.package.{pkg}] sets opt-level = \"z\" \
                      without an inline or header `# <reason>` comment"
