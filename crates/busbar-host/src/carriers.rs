@@ -1779,7 +1779,7 @@ async fn serve_conn<E: Exchange>(
                     (session, out, inbox, Flow::default(), Some(init)),
                     (is_tls, security.clone(), limits, head_due),
                     exchange,
-                    stopped,
+                    stopped.clone(),
                 )
                 .await;
                 return;
