@@ -590,3 +590,48 @@ fn resumed_claim_with_different_effect_returns_already_claimed() {
         "caller B's effect must not be written"
     );
 }
+
+#[test]
+fn restore_raw_ns_ops_guards_unchanged_rows_and_restores_cleanly() {
+    use super::Outcome;
+    let (store, _held) = crate::journal::fixture::store("restore-raw-ns-guards");
+    let ns_a = *b"busbar.testnsA\0\0";
+    let ns_b = *b"busbar.testnsB\0\0";
+    crate::journal::fixture::run(async {
+        assert_eq!(
+            store
+                .commit_raw(
+                    &[],
+                    &[
+                        (ns_a, b"same".to_vec(), Some(b"v1".as_slice())),
+                        (ns_b, b"mut".to_vec(), Some(b"orig".as_slice())),
+                    ],
+                )
+                .await
+                .expect("seed"),
+            Outcome::Applied
+        );
+        let snap = store.snapshot_raw_ns(&[ns_a, ns_b]).await.expect("snap");
+        // Mutate ns_b and insert an extra key into ns_a.
+        assert_eq!(
+            store
+                .commit_raw(
+                    &[],
+                    &[
+                        (ns_b, b"mut".to_vec(), Some(b"dirty".as_slice())),
+                        (ns_a, b"extra".to_vec(), Some(b"temp".as_slice())),
+                    ],
+                )
+                .await
+                .expect("mutate"),
+            Outcome::Applied
+        );
+        // Restore must revert ns_b and remove ns_a/extra cleanly.
+        assert_eq!(
+            store.restore_raw_ns_ops(&snap, &[]).await.expect("restore"),
+            Outcome::Applied
+        );
+        let after = store.snapshot_raw_ns(&[ns_a, ns_b]).await.expect("after");
+        assert_eq!(after, snap);
+    });
+}

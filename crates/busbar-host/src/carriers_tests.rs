@@ -556,13 +556,22 @@ fn background_reports_error_when_task_panics_on_first_poll() {
 fn admin_reserve_succeeds_when_all_workers_hold_full_leases_and_caps_small_bodies() {
     const WORKERS: usize = 8;
     let budget: &'static BodyBudget = Box::leak(Box::new(BodyBudget::new(BODY_BUDGET_BYTES)));
-    let leased_ready = Arc::new(std::sync::Barrier::new(WORKERS + 1));
-    let release_workers = Arc::new(std::sync::Barrier::new(WORKERS + 1));
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), &'static str>>();
+    let release = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
     let mut handles = Vec::with_capacity(WORKERS);
     for _ in 0..WORKERS {
-        let ready = Arc::clone(&leased_ready);
-        let done = Arc::clone(&release_workers);
+        let tx = ready_tx.clone();
+        let rel = Arc::clone(&release);
         handles.push(std::thread::spawn(move || {
+            struct PanicNotify(Option<std::sync::mpsc::Sender<Result<(), &'static str>>>);
+            impl Drop for PanicNotify {
+                fn drop(&mut self) {
+                    if let Some(tx) = self.0.take() {
+                        let _ = tx.send(Err("worker panicked before readiness"));
+                    }
+                }
+            }
+            let mut guard = PanicNotify(Some(tx));
             let mut inbox = Inbox {
                 budget: Some(budget),
                 budget_reserve: BODY_BUDGET_ADMIN_RESERVE,
@@ -585,11 +594,40 @@ fn admin_reserve_succeeds_when_all_workers_hold_full_leases_and_caps_small_bodie
             inbox.release_held(req.body.len());
             inbox.recycle(req);
             // Worker now holds a full 1 MiB idle lease carved out of the 224 MiB non-admin pool.
-            ready.wait();
-            done.wait();
+            if let Some(tx) = guard.0.take() {
+                let _ = tx.send(Ok(()));
+            }
+            let mut done = rel.0.lock().unwrap_or_else(|e| e.into_inner());
+            while !*done {
+                done = rel.1.wait(done).unwrap_or_else(|e| e.into_inner());
+            }
         }));
     }
-    leased_ready.wait();
+    drop(ready_tx);
+    struct WorkerCleanup {
+        release: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+        handles: Vec<std::thread::JoinHandle<()>>,
+    }
+    impl Drop for WorkerCleanup {
+        fn drop(&mut self) {
+            *self.release.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            self.release.1.notify_all();
+            for handle in self.handles.drain(..) {
+                let _ = handle.join();
+            }
+        }
+    }
+    let mut cleanup = WorkerCleanup {
+        release: Arc::clone(&release),
+        handles,
+    };
+    for _ in 0..WORKERS {
+        match ready_rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(Ok(())) => {}
+            Ok(Err(why)) => panic!("worker failed before readiness: {why}"),
+            Err(e) => panic!("timed out waiting for worker readiness: {e}"),
+        }
+    }
     let total_leased = WORKERS * WORKER_LEASE_BYTES;
     assert_eq!(
         budget.used(),
@@ -703,8 +741,9 @@ fn admin_reserve_succeeds_when_all_workers_hold_full_leases_and_caps_small_bodie
     budget.release(filler);
     assert_eq!(budget.used(), total_leased);
 
-    release_workers.wait();
-    for handle in handles {
+    *cleanup.release.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    cleanup.release.1.notify_all();
+    for handle in cleanup.handles.drain(..) {
         handle.join().expect("worker join");
     }
     assert_eq!(
@@ -712,6 +751,40 @@ fn admin_reserve_succeeds_when_all_workers_hold_full_leases_and_caps_small_bodie
         0,
         "worker exit must return all leased bytes to the global pool"
     );
+}
+
+#[test]
+fn worker_handoff_exits_cleanly_when_sender_dropped_before_join() {
+    struct NoopExchange;
+    impl Exchange for NoopExchange {
+        async fn serve<R: Respond>(&self, _: &Request, _: &mut R) {}
+    }
+    let (tx, rx) = tokio::sync::mpsc::channel::<Accepted>(4);
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let active_counts: Arc<[AtomicUsize]> = vec![AtomicUsize::new(0)].into();
+    let listeners_open = Arc::new(AtomicUsize::new(1));
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let ex = Arc::new(NoopExchange);
+    let lo = Arc::clone(&listeners_open);
+    let handle = std::thread::spawn(move || {
+        worker_handoff(rx, 0, active_counts, ex, stop_rx, lo, ready_tx);
+    });
+    assert!(ready_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("worker ready")
+        .is_ok());
+    // Dropping handoff sender before abort join prevents startup rollback deadlock.
+    drop(tx);
+    let _ = stop_tx.send(true);
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = handle.join();
+        let _ = done_tx.send(());
+    });
+    done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("worker_handoff must exit promptly once sender is dropped and stop is signaled");
+    assert_eq!(listeners_open.load(Ordering::Acquire), 0);
 }
 
 #[test]
