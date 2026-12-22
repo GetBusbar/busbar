@@ -606,10 +606,13 @@ fn conflicts(loadable: &[LoadablePlugin]) -> Vec<Conflict> {
     errors
 }
 
+/// The build that replaces `old`. `verdict` is a loadable `old`'s own, `None` for an outdated one. A
+/// trusted build yields only to its own publisher under the same trust root; any other claimant of
+/// its name stays loadable beside it, for [`conflicts`] to refuse.
 fn superseder<'a>(
     old: &Manifest,
     file: &str,
-    stated: bool,
+    verdict: Option<&Verdict>,
     outcomes: &'a [FileOutcome],
 ) -> Option<&'a LoadablePlugin> {
     outcomes.iter().find_map(|o| match o {
@@ -617,7 +620,9 @@ fn superseder<'a>(
             if q.file != file
                 && matches!(crate::sign::native_stamp(&q.lib_bytes), Ok(None))
                 && q.manifest.kind == old.kind
-                && (!stated || q.manifest.statement.is_some())
+                && (verdict.is_none() || q.manifest.statement.is_some())
+                && (!matches!(verdict, Some(Verdict::Trusted { .. }))
+                    || verdict == Some(&q.verdict))
                 && (q.manifest.name == old.name || q.manifest.former_names.contains(&old.name))
                 && crate::sign::version_at_least(&q.manifest.version, &old.version) =>
         {
@@ -631,17 +636,14 @@ fn supersede(outcomes: Vec<FileOutcome>) -> Vec<FileOutcome> {
     let reasons: Vec<Option<String>> = outcomes
         .iter()
         .map(|o| {
-            let (file, old, stated) = match o {
-                FileOutcome::Outdated { file, manifest, .. } => (file, manifest, false),
-                FileOutcome::Loadable(p)
-                    if p.manifest.statement.is_none()
-                        && matches!(crate::sign::native_stamp(&p.lib_bytes), Ok(None)) =>
-                {
-                    (&p.file, &p.manifest, true)
+            let (file, old, verdict) = match o {
+                FileOutcome::Outdated { file, manifest, .. } => (file, manifest, None),
+                FileOutcome::Loadable(p) if p.manifest.statement.is_none() && !p.native => {
+                    (&p.file, &p.manifest, Some(&p.verdict))
                 }
                 _ => return None,
             };
-            superseder(old, file, stated, &outcomes).map(|q| {
+            superseder(old, file, verdict, &outcomes).map(|q| {
                 format!(
                     "superseded by {} {} ({}): this is an older build of the same plugin, made for \
                      an earlier busbar, so it is not loaded; remove it from the plugins directory",

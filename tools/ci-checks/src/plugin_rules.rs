@@ -28,7 +28,8 @@ use std::path::{Path, PathBuf};
 use busbar_contract::json;
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
-use syn::Item;
+use syn::visit::{self, Visit};
+use syn::{Item, UseTree};
 
 use super::{host_link, is_test, item_attrs, rel, supply, Outcome};
 
@@ -107,6 +108,29 @@ fn deps_of<'a>(packages: &[&'a json::Value], name: &str) -> Vec<&'a json::Value>
         .collect()
 }
 
+/// The core-only sdk features the package's own `[features]` table turns on through its sdk edge `dep`, as
+/// (package feature, sdk feature): `<dep>/<feature>` or `<dep>?/<feature>`, `<dep>` being the edge's rename if any.
+fn forwarded_core_features<'a>(
+    package: &'a json::Value,
+    dep: &'a json::Value,
+) -> Vec<(&'a str, &'a str)> {
+    let local = dep["rename"].as_str().unwrap_or(SDK);
+    let mut out = Vec::new();
+    for (name, enables) in package["features"].as_object().into_iter().flatten() {
+        for enabled in enables.as_array().into_iter().flatten() {
+            let Some((target, feature)) = enabled.as_str().and_then(|e| e.split_once('/')) else {
+                continue;
+            };
+            if target.strip_suffix('?').unwrap_or(target) == local
+                && CORE_ONLY_FEATURES.contains(&feature)
+            {
+                out.push((name.as_str(), feature));
+            }
+        }
+    }
+    out
+}
+
 /// Rules 1a, 1b and 3 over `cargo metadata --no-deps` of a plugin repo.
 pub(crate) fn dep_findings(meta: &json::Value) -> Vec<String> {
     let packages: Vec<&json::Value> = meta["packages"].as_array().into_iter().flatten().collect();
@@ -157,6 +181,11 @@ pub(crate) fn dep_findings(meta: &json::Value) -> Vec<String> {
                 {
                     findings.push(format!(
                         "{pname}: enables {SDK}/{feature} on a normal or build edge; a plugin takes no core or test feature (§15 rule 3)"
+                    ));
+                }
+                for (name, feature) in forwarded_core_features(package, dep) {
+                    findings.push(format!(
+                        "{pname}: its feature `{name}` enables {SDK}/{feature}; a plugin takes no core or test feature (§15 rule 3)"
                     ));
                 }
             } else if is_plugin_crate(dname) {
@@ -253,6 +282,47 @@ pub(crate) fn production_tokens(source: &str) -> Vec<Tok> {
     out
 }
 
+/// The lines of the production `use` items that import `std::fs`, `tokio::fs` or `std::os::<target>::fs`.
+#[derive(Default)]
+struct FsImports(BTreeSet<usize>);
+
+impl<'ast> Visit<'ast> for FsImports {
+    fn visit_item(&mut self, item: &'ast Item) {
+        if !is_test(item_attrs(item)) {
+            visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        fs_imports(&item.tree, &[], &mut self.0);
+    }
+}
+
+/// `path` is what encloses `tree`: every member of a group is read under the group's own path.
+fn fs_imports(tree: &UseTree, path: &[String], out: &mut BTreeSet<usize>) {
+    let ident = match tree {
+        UseTree::Path(node) => &node.ident,
+        UseTree::Name(node) => &node.ident,
+        UseTree::Rename(node) => &node.ident,
+        UseTree::Group(group) => {
+            for member in &group.items {
+                fs_imports(member, path, out);
+            }
+            return;
+        }
+        UseTree::Glob(_) => return,
+    };
+    let enclosing: Vec<&str> = path.iter().map(String::as_str).collect();
+    if *ident == "fs" && matches!(enclosing.as_slice(), ["std" | "tokio"] | ["std", "os", _]) {
+        out.insert(ident.span().start().line);
+    }
+    if let UseTree::Path(node) = tree {
+        let mut inner = path.to_vec();
+        inner.push(ident.to_string());
+        fs_imports(&node.tree, &inner, out);
+    }
+}
+
 /// The lines of a source file's production code that touch the file system (rule 9's sites).
 pub(crate) fn fs_lines(source: &str) -> BTreeSet<usize> {
     let toks = production_tokens(source);
@@ -271,6 +341,14 @@ pub(crate) fn fs_lines(source: &str) -> BTreeSet<usize> {
         };
         if hit {
             lines.insert(tok.line);
+        }
+    }
+    // The tokens lose a group's path after its first member (`std::{io, fs}`): the `use` trees keep it.
+    if let Ok(file) = syn::parse_file(source) {
+        if !is_test(&file.attrs) {
+            let mut imports = FsImports::default();
+            imports.visit_file(&file);
+            lines.append(&mut imports.0);
         }
     }
     lines

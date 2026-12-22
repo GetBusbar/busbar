@@ -46,12 +46,14 @@ fn crypto<'e>(ctx: Ctx<'e>, alg: u32, data: &[u8], aux: &[u8]) -> CryptoRet<'e> 
     )
 }
 
-/// `plain` sealed in an entry of its own: nonce(12) || ciphertext || tag(16).
-fn sealed(ctx: Ctx<'_>, plain: &[u8]) -> Vec<u8> {
+/// `plain` sealed in an entry and a scope of its own: nonce(12) || ciphertext || tag(16).
+fn sealed(plain: &[u8]) -> Vec<u8> {
     guarded(|| {
-        let sealed = crypto(ctx, alg::AEAD_SEAL, plain, b"");
-        assert_eq!(sealed.status, status::OK);
-        sealed.out.get().to_vec()
+        HOST.scoped(|ctx| {
+            let sealed = crypto(ctx, alg::AEAD_SEAL, plain, b"");
+            assert_eq!(sealed.status, status::OK);
+            sealed.out.get().to_vec()
+        })
     })
 }
 
@@ -63,19 +65,20 @@ fn open<'e>(ctx: Ctx<'e>, sealed: &[u8]) -> CryptoRet<'e> {
 
 /// On a worker thread, inside one entry, an `aead_open` of a 900 KiB sealed blob after a 64 KiB one lands right
 /// after it in the same block, with the 64 KiB plaintext intact (nothing was moved or freed: the arena was
-/// allocated once at its cap and never grows), and an output past the cap is LIMIT with `out` EMPTY; a later
-/// entry's first output starts at that same block's start. When the worker exits, the arena's block is freed all
-/// zero.
+/// allocated once at its cap and never grows), and an output past the cap is LIMIT with `out` EMPTY. Both outputs
+/// stay whole after the outermost exit while the scope that encloses the entry is live; the first entry after that
+/// scope starts at that same block's start. When the worker exits, the arena's block is freed all zero: that later
+/// entry lent 64 KiB, so the 900 KiB past it were zeroed as the enclosing scope ended.
 #[test]
 fn the_arena_never_reallocates_and_frees_zero_on_thread_exit() {
     let small_plain = vec![0x5A_u8; 64 << 10];
     let big_plain = vec![0xC3_u8; 900 << 10];
     let freed = WATCH.armed(b"", || {
         std::thread::spawn(move || {
-            HOST.scoped(|ctx| {
-                let small = sealed(ctx, &small_plain);
-                let big = sealed(ctx, &big_plain);
-                let base = guarded(|| {
+            let small = sealed(&small_plain);
+            let big = sealed(&big_plain);
+            let base = HOST.scoped(|ctx| {
+                let (first, second) = guarded(|| {
                     let first = open(ctx, &small);
                     assert_eq!(first.status, status::OK);
                     let second = open(ctx, &big);
@@ -94,12 +97,18 @@ fn the_arena_never_reallocates_and_frees_zero_on_thread_exit() {
                     let over = random(ctx, room + 1);
                     assert_eq!((over.status, over.out.is_empty()), (status::LIMIT, true));
                     assert_eq!(a, small_plain.as_slice(), "intact after LIMIT");
-                    a.as_ptr()
+                    (first, second)
                 });
-                let again = guarded(|| open(ctx, &small).out.get().as_ptr());
-                assert_eq!(again, base, "the arena is the same block, started over");
-                WATCH.block(base, ARENA_CAP);
+                let (a, b) = (first.out.get(), second.out.get());
+                assert!(
+                    a == small_plain.as_slice() && b == big_plain.as_slice(),
+                    "both outputs are whole after the exit, while their scope is live"
+                );
+                a.as_ptr()
             });
+            let again = guarded(|| HOST.scoped(|ctx| open(ctx, &small).out.get().as_ptr()));
+            assert_eq!(again, base, "the arena is the same block, started over");
+            WATCH.block(base, ARENA_CAP);
         })
         .join()
         .expect("the worker");

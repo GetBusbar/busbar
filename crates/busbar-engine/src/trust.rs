@@ -1084,16 +1084,21 @@ impl TrustBook {
             let expected = json::parse_value(declared_json(&s.declared).as_bytes())
                 .ok()
                 .and_then(|v| json::to_string(&v).ok());
+            let approved = text("approved");
+            let demoted = row.get("demoted").and_then(|v| v.as_bool()) == Some(true);
+            // An operator's counterparty revocation outlives a changed declaration, as `readmit_into` keeps it.
+            let null = |name: &str| row.get(name).is_some_and(|v| v.is_null());
+            let decider = row.get("decided_by").and_then(|by| member(by, "kind"));
+            let revocation =
+                null("item") && null("approved") && !demoted && decider == Some("principal");
             // A counterparty decided since the read keeps that decision; one the read did not know starts at epoch 0.
             if read_at
                 .get(&party)
                 .map_or(s.epoch != 0, |at| *at != s.epoch)
-                || declared != expected
+                || (declared != expected && !revocation)
             {
                 continue;
             }
-            let approved = text("approved");
-            let demoted = row.get("demoted").and_then(|v| v.as_bool()) == Some(true);
             match (item, approved) {
                 (Some(item), at) if demoted => {
                     if s.approval(&item) == at.as_deref() {

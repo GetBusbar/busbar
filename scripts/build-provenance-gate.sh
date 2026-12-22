@@ -13,15 +13,18 @@ source_commit() {
   env -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE git -C "$ROOT" rev-parse --verify HEAD
 }
 
-# Parse both rustc spellings, preserving last-option-wins semantics and exact option names.
+# Parse the short and long rustc spellings, preserving last-option-wins semantics and exact option
+# names. rustc treats underscores and hyphens in codegen option names as equivalent.
 read_codegen_option() {
-  case "$1" in
+  local name="${1%%=*}" option
+  option="${name//_/-}${1#"$name"}"
+  case "$option" in
     lto) RUSTC_LTO=fat ;;
-    lto=*) RUSTC_LTO="${1#lto=}" ;;
-    codegen-units=*) RUSTC_CODEGEN_UNITS="${1#codegen-units=}" ;;
-    opt-level=*) RUSTC_OPT_LEVEL="${1#opt-level=}" ;;
+    lto=*) RUSTC_LTO="${option#lto=}" ;;
+    codegen-units=*) RUSTC_CODEGEN_UNITS="${option#codegen-units=}" ;;
+    opt-level=*) RUSTC_OPT_LEVEL="${option#opt-level=}" ;;
     debug-assertions) RUSTC_DEBUG_ASSERTIONS=true ;;
-    debug-assertions=*) RUSTC_DEBUG_ASSERTIONS="${1#debug-assertions=}" ;;
+    debug-assertions=*) RUSTC_DEBUG_ASSERTIONS="${option#debug-assertions=}" ;;
   esac
 }
 read_rustc_arguments() {
@@ -29,11 +32,12 @@ read_rustc_arguments() {
   RUSTC_CRATE='' RUSTC_BIN=false RUSTC_TEST=false
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      -C)
+      -C|--codegen)
         shift
         [ "$#" -gt 0 ] || return 1
         read_codegen_option "$1" ;;
       -C*) read_codegen_option "${1#-C}" ;;
+      --codegen=*) read_codegen_option "${1#--codegen=}" ;;
       --crate-name)
         shift
         [ "$#" -gt 0 ] || return 1
@@ -67,7 +71,7 @@ read_rustc_arguments() {
 }
 
 rustc_wrapper() {
-  local compiler="$1" manifest_dir status source clean
+  local compiler="$1" manifest_dir status source clean argument
   shift
   # Cargo nests a workspace wrapper between this wrapper and rustc. A downstream wrapper could
   # change argv after our receipt, so refuse it rather than claiming its eventual compiler inputs.
@@ -75,6 +79,15 @@ rustc_wrapper() {
     rustc|rustc.exe|*/rustc|*/rustc.exe|*\\rustc.exe) ;;
     *) echo "build-provenance-gate: expected rustc, found another wrapper: $compiler" >&2; return 1 ;;
   esac
+  # rustc expands @file at any argv position. It can hide codegen options or the crate identity
+  # itself, so refuse it for the whole shipped package rather than certify unread inputs.
+  if [ "${CARGO_PKG_NAME:-}" = busbar-default ]; then
+    for argument in "$@"; do
+      case "$argument" in
+        @*) echo "build-provenance-gate: cannot verify rustc response file: $argument" >&2; return 1 ;;
+      esac
+    done
+  fi
   read_rustc_arguments "$@"
   # Build scripts, proc macros, dependencies and rustc probes receive the original argv/env.
   if [ "$RUSTC_CRATE" = busbar ] && [ "$RUSTC_BIN" = true ] && [ "$RUSTC_TEST" = false ] \
@@ -267,7 +280,8 @@ assert_line() {
 }
 
 selftest() {
-  local sha=1111111111111111111111111111111111111111 good bad fixture st_work output
+  local sha=1111111111111111111111111111111111111111 good bad fixture st_work output form
+  local -a alternate
   good="profile=release opt-level=3 lto=fat codegen-units=1 debug-assertions=false pgo=false receipt=rustc-argv package=busbar-default manifest=dist/default/Cargo.toml source-clean=true source-commit=$sha"
   assert_line "$good" release false "$sha" >/dev/null || { echo 'SELFTEST FAILED: control rejected'; return 1; }
   assert_line "${good/pgo=false/pgo=true}" release true "$sha" >/dev/null \
@@ -338,6 +352,65 @@ SPY
       echo "SELFTEST FAILED: wrapper failed to override profile opt-level/debug-assertions with $fixture"; return 1
     fi
   done
+  # Every codegen spelling rustc accepts must decide the receipt in argv order.
+  for fixture in opt-level=0 opt_level=0 debug-assertions=yes debug_assertions lto=off \
+    codegen-units=16 codegen_units=16; do
+    case "$fixture" in
+      opt*) bad='0 false fat 1' ;;
+      debug*) bad='3 true fat 1' ;;
+      lto*) bad='3 false off 1' ;;
+      codegen*) bad='3 false fat 16' ;;
+    esac
+    for form in short separated attached; do
+      case "$form" in
+        short) alternate=("-C$fixture") ;;
+        separated) alternate=(--codegen "$fixture") ;;
+        attached) alternate=("--codegen=$fixture") ;;
+      esac
+      read_rustc_arguments --crate-name busbar --crate-type bin -Copt-level=3 -Cdebug-assertions=no -Clto=fat -Ccodegen-units=1 "${alternate[@]}"
+      if [ "$RUSTC_OPT_LEVEL $RUSTC_DEBUG_ASSERTIONS $RUSTC_LTO $RUSTC_CODEGEN_UNITS" != "$bad" ]; then
+        echo "SELFTEST FAILED: receipt ignored final codegen option: ${alternate[*]}"; return 1
+      fi
+    done
+  done
+  # The wrapper must forward those spellings unchanged, and its receipt must fail the release gate.
+  for fixture in '--codegen opt_level=0' '--codegen=debug_assertions=yes' '--codegen lto=off' '--codegen=codegen-units=16'; do
+    read -r -a alternate <<< "$fixture"
+    output="$(CARGO_PKG_NAME=busbar-default CARGO_MANIFEST_DIR="$ROOT/dist/default" \
+      BUSBAR_PROVENANCE_SOURCE="$(source_commit)" \
+      rustc_wrapper "$st_work/rustc" --crate-name busbar --crate-type bin -Copt-level=3 -Cdebug-assertions=no -Clto=fat -Ccodegen-units=1 "${alternate[@]}")"
+    if [[ "$output" != *"$(printf 'arg=%s\n' -Ccodegen-units=1 "${alternate[@]}")" ]]; then
+      echo "SELFTEST FAILED: compiler argv changed: $fixture"; return 1
+    fi
+    bad="$(printf '%s\n' "$output" | sed -n -e 's/^opt=/opt-level=/p' -e 's/^da=/debug-assertions=/p' \
+      -e 's/^lto=/&/p' -e 's/^units=/codegen-units=/p' -e 's/^receipt=/&/p' | tr '\n' ' ')"
+    if assert_line "profile=release $bad pgo=false package=busbar-default manifest=dist/default/Cargo.toml source-clean=true source-commit=$sha" release false "$sha" >/dev/null; then
+      echo "SELFTEST FAILED: release gate accepted weakened codegen: $fixture"; return 1
+    fi
+  done
+  read_rustc_arguments --crate-name busbar --crate-type bin -Copt-level=0 -Cdebug-assertions=yes -Clto=thin -Ccodegen-units=16 \
+    --codegen opt_level=3 --codegen=debug_assertions=no --codegen lto=fat -C codegen_units=1
+  bad="profile=release opt-level=$RUSTC_OPT_LEVEL lto=$RUSTC_LTO codegen-units=$RUSTC_CODEGEN_UNITS debug-assertions=$RUSTC_DEBUG_ASSERTIONS pgo=false receipt=rustc-argv package=busbar-default manifest=dist/default/Cargo.toml source-clean=true source-commit=$sha"
+  assert_line "$bad" release false "$sha" >/dev/null \
+    || { echo 'SELFTEST FAILED: compliant final alternate spellings rejected'; return 1; }
+  # rustc expands @file at any argv position, so it can hide codegen options or the crate identity.
+  printf '%s\n' -Copt-level=0 > "$st_work/args"
+  for form in whole trailing value; do
+    case "$form" in
+      whole) alternate=("@$st_work/args") ;;
+      trailing) alternate=(--crate-name busbar --crate-type bin -Copt-level=3 -Clto=fat -Ccodegen-units=1 "@$st_work/args") ;;
+      value) alternate=(--crate-name busbar --crate-type bin -Copt-level=3 -Clto=fat -Ccodegen-units=1 -C "@$st_work/args") ;;
+    esac
+    if output="$(CARGO_PKG_NAME=busbar-default CARGO_MANIFEST_DIR="$ROOT/dist/default" \
+      BUSBAR_PROVENANCE_SOURCE="$(source_commit)" \
+      rustc_wrapper "$st_work/rustc" "${alternate[@]}" 2>&1)"; then
+      echo "SELFTEST FAILED: unverified response file accepted ($form)"; return 1
+    fi
+  done
+  output="$(CARGO_PKG_NAME=dependency-fixture rustc_wrapper "$st_work/rustc" "@$st_work/args")"
+  if [[ "$output" != *$'\n'"arg=@$st_work/args" ]]; then
+    echo 'SELFTEST FAILED: dependency response file changed'; return 1
+  fi
   if output="$(CARGO_PKG_NAME=busbar-default CARGO_MANIFEST_DIR="$ROOT/dist/default" \
     BUSBAR_PROVENANCE_SOURCE=not-the-current-source \
     rustc_wrapper "$st_work/rustc" --crate-name busbar --crate-type bin -Clto=fat -Ccodegen-units=1 2>&1)"; then

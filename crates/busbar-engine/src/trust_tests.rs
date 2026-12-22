@@ -368,6 +368,34 @@ fn declaring(card: u8) -> Approval {
 }
 
 #[test]
+fn a_kept_counterparty_revocation_outlives_a_changed_declaration_and_a_restart() {
+    let fact = Fact {
+        party: "billing".to_owned(),
+        item: None,
+        approved: None,
+        demoted: false,
+        declared: approval(Some(&digest_text(1))),
+    };
+    let kept = ruling_json("a2a", &fact, Decider::Principal("admin"), 10, None);
+    let book = TrustBook::labelled("a2a", &[("billing".to_owned(), declaring(7))]);
+    book.replay(
+        &[(ruling_key("a2a", "billing", None), kept.into_bytes())],
+        &book.epochs(),
+    );
+    let subject = book.subjects().pop().expect("one counterparty");
+    assert!(
+        subject.revoked,
+        "a restart under another declaration never undoes a revoke"
+    );
+    assert_eq!(book.destination("billing"), DISTRUST_NOT_APPROVED);
+    assert_eq!(
+        book.serves("billing", Some(("card", Some([7; 32])))),
+        DISTRUST_NOT_APPROVED,
+        "a configured item approval serves nothing of a revoked counterparty"
+    );
+}
+
+#[test]
 fn a_counterparty_is_due_until_its_catalogue_is_sighted_and_when_the_clock_goes_back() {
     let book = TrustBook::labelled("a2a", &[("billing".to_owned(), approval(None))]);
     assert!(book.due("billing", 1_000), "never sighted");

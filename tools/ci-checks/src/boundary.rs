@@ -150,6 +150,32 @@ const FFI: &str = "busbar-ffi";
 const MIRROR: &str = "https://github.com/GetBusbar/";
 /// S9: an engine crate no plugin graph may hold at all.
 const NEVER_IN_PLUGIN: [&str; 1] = ["busbar-ports"];
+/// S9: the engine's own crates, retired names included. None is ever a plugin repository's own: a lock row of one
+/// without a source is a vendored or path copy.
+const ENGINE_CRATES: [&str; 22] = [
+    super::plugin_rules::SDK,
+    FFI,
+    "busbar",
+    "busbar-admin",
+    "busbar-artifact-verifier",
+    "busbar-config",
+    "busbar-contract",
+    "busbar-core-connector",
+    "busbar-crypto",
+    "busbar-crypto-backend",
+    "busbar-engine",
+    "busbar-host",
+    "busbar-kernel",
+    "busbar-kernel-breaker",
+    "busbar-plugin-abi",
+    "busbar-plugin-bench",
+    "busbar-plugin-conformance",
+    "busbar-plugin-loader",
+    "busbar-plugin-test",
+    "busbar-ports",
+    "busbar-seal",
+    "plugin-loader",
+];
 /// S10: the manifest need that grants file access.
 const FS_NEED: &str = "filesystem";
 /// S9: the suffix of an authorization-server crate (`-<alias>-as`), which no auth repo carries for a
@@ -2059,7 +2085,8 @@ fn git_repo(source: &str) -> Option<(String, String)> {
 /// S9's source rule for one locked package: GetBusbar on the `MIRROR` is never a source (any case), and the
 /// engine is one only as `busbar-plugin-sdk` from [`ENGINE_GIT`](super::plugin_rules::ENGINE_GIT) at
 /// `?tag=sdk-v<the package's version>#<full commit>`, plus busbar-ffi beneath it (the one-unsafe-crate ruling,
-/// SDK-CRATE-DESIGN §10) from the sdk's very source at the sdk's version. Which commit the tag names is
+/// SDK-CRATE-DESIGN §10) from the sdk's very source at the sdk's version. Those two names are held to that whatever
+/// their source is, a registry or another repository included. Which commit the tag names is
 /// busbar-release's `source-guard` (it asks the forge); this reads the lock alone.
 fn engine_source_finding(
     package: &LockPackage,
@@ -2068,7 +2095,15 @@ fn engine_source_finding(
 ) -> Option<String> {
     use super::plugin_rules::{ENGINE_GIT, SDK, SDK_TAG_PREFIX};
     let name = &package.name;
-    let url = source.strip_prefix("git+")?;
+    let reserved = name == SDK || name == FFI;
+    let Some(url) = source.strip_prefix("git+") else {
+        return reserved.then(|| {
+            format!(
+                "{name} {} comes from {source}; its only source is git+{ENGINE_GIT} by its {SDK_TAG_PREFIX} tag",
+                package.version
+            )
+        });
+    };
     let place = url.split(['?', '#']).next().unwrap_or(url);
     let mirror = MIRROR.split_once("://").map_or(MIRROR, |(_, rest)| rest);
     if place
@@ -2079,13 +2114,13 @@ fn engine_source_finding(
             "{name} comes from {source}; the mirror ({MIRROR}) is never a source"
         ));
     }
-    if git_repo(source).is_none_or(|(repo, _)| !repo.eq_ignore_ascii_case("busbar")) {
+    if !reserved && git_repo(source).is_none_or(|(repo, _)| !repo.eq_ignore_ascii_case("busbar")) {
         return None;
     }
     if name == FFI {
         let Some(sdk) = sdk else {
             return Some(format!(
-                "{FFI} comes from the engine ({source}) with no {SDK} to stand beside"
+                "{FFI} comes from {source} with no {SDK} to stand beside"
             ));
         };
         if sdk.source.as_deref() != Some(source) || sdk.version != package.version {
@@ -2122,9 +2157,10 @@ fn engine_source_finding(
 /// S9 over a plugin repo's `Cargo.lock`; `own_repo` is `busbar-<kind>-<name>`.
 pub(crate) fn lock_findings(lock: &str, own_repo: &str) -> Vec<String> {
     let packages = parse_lock(lock);
+    // The repository's own crates have no source; neither has a vendored engine crate, which is never its own.
     let own: BTreeSet<&str> = packages
         .iter()
-        .filter(|p| p.source.is_none())
+        .filter(|p| p.source.is_none() && !ENGINE_CRATES.contains(&p.name.as_str()))
         .map(|p| p.name.as_str())
         .collect();
     // The sdk the lock resolved from a source: busbar-ffi travels with it.
@@ -2136,6 +2172,13 @@ pub(crate) fn lock_findings(lock: &str, own_repo: &str) -> Vec<String> {
     for package in &packages {
         let at = format!("Cargo.lock:{}", package.line);
         if package.source.is_none() {
+            if ENGINE_CRATES.contains(&package.name.as_str()) {
+                findings.push(format!(
+                    "{at}: {} has no source: a vendored or path copy of an engine crate is never the \
+                     repository's own (S9 plugin-deps)",
+                    package.name
+                ));
+            }
             for dep in &package.deps {
                 let engine = dep.starts_with("busbar-") || dep == "plugin-loader";
                 if engine

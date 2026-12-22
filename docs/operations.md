@@ -168,7 +168,8 @@ start) when the configuration states it, with `BUSBAR_WORKER_THREADS` winning ov
 process may use** (`available_parallelism`, which follows the process's CPU affinity and cpuset
 and, on Linux, the container's CPU limit). Each worker carries a
 thread stack and, on glibc, its own malloc arena, so idle memory grows slowly with the count; for a
-footprint-sensitive sidecar set `advanced.worker_threads` to 1 or 2. The workers
+footprint-sensitive sidecar set `advanced.worker_threads` to 1 or 2. The container image sets
+`MALLOC_ARENA_MAX=2`; set it in the service environment when you run the release binary directly. The workers
 are threads named `busbar-core-0` … `busbar-core-N-1`, and `ss -tlnp` shows N listen sockets on the
 data port.
 

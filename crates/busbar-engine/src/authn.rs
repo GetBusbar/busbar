@@ -221,7 +221,8 @@ impl Chain {
         stamp
     }
 
-    /// The admin door's walk: an issued credential's replay claim is won on this thread.
+    /// The admin door's walk: an issued credential's replay claim is won on this thread. It cannot await a key refresh:
+    /// one KEYS_STALE starts runs detached, and the caller is unverified until it lands.
     pub fn authenticate_for(
         &self,
         head: Records<'_>,
@@ -231,13 +232,13 @@ impl Chain {
         keys: &Keys,
         signer: Option<&Option<crate::tokens::Signer>>,
     ) -> Outcome {
-        let mut claim = None;
-        let outcome = self.walk(head, body, peer, tls_peer_cert, keys, signer, &mut claim);
-        match claim {
-            Some((scope, key, ttl, kind, subject)) => {
+        let mut waits = None;
+        let outcome = self.walk(head, body, peer, tls_peer_cert, keys, signer, &mut waits);
+        match waits {
+            Some(Waits::Claim(scope, key, ttl, kind, subject)) => {
                 claimed(keys, keys.claim_replay(scope, &key, ttl), kind, &subject)
             }
-            None => outcome,
+            _ => outcome,
         }
     }
 
@@ -251,15 +252,18 @@ impl Chain {
         keys: &Keys,
         signer: Option<&Option<crate::tokens::Signer>>,
     ) -> Outcome {
-        let mut claim = None;
-        let outcome = self.walk(head, body, peer, tls_peer_cert, keys, signer, &mut claim);
-        match claim {
-            Some((_, _, _, kind, subject)) => key_outcome(keys, keys.issued_owner(kind, &subject)),
-            None => outcome,
+        let mut waits = None;
+        let outcome = self.walk(head, body, peer, tls_peer_cert, keys, signer, &mut waits);
+        match waits {
+            Some(Waits::Claim(_, _, _, kind, subject)) => {
+                key_outcome(keys, keys.issued_owner(kind, &subject))
+            }
+            _ => outcome,
         }
     }
 
-    /// The data path's walk: an issued credential's replay claim awaits the Store, never blocking a worker.
+    /// The data path's walk: an issued credential's replay claim awaits the Store, and a KEYS_STALE refresh its
+    /// answer (then the chain is walked once more), never blocking a worker.
     pub async fn authenticate_async(
         &self,
         head: Records<'_>,
@@ -268,21 +272,28 @@ impl Chain {
         tls_peer_cert: &[u8],
         keys: &Keys,
     ) -> Outcome {
-        let mut claim = None;
-        let outcome = self.walk(head, body, peer, tls_peer_cert, keys, None, &mut claim);
-        match claim {
-            Some((scope, key, ttl, kind, subject)) => claimed(
+        let mut waits = None;
+        let mut outcome = self.walk(head, body, peer, tls_peer_cert, keys, None, &mut waits);
+        let refreshed = match &mut waits {
+            Some(Waits::Refresh(done)) => matches!(done.await, Ok(true)),
+            _ => false,
+        };
+        if refreshed {
+            waits = None;
+            outcome = self.walk(head, body, peer, tls_peer_cert, keys, None, &mut waits);
+        }
+        match waits {
+            Some(Waits::Claim(scope, key, ttl, kind, subject)) => claimed(
                 keys,
                 keys.claim_replay_async(scope, &key, ttl).await,
                 kind,
                 &subject,
             ),
-            None => outcome,
+            _ => outcome,
         }
     }
 
-    /// Walks the chain; an issued credential's verdict leaves the replay claim it waits on in `claim`, with the
-    /// `(kind, subject)` whose owning key is resolved only once that claim is won.
+    /// Walks the chain, never blocking: what its verdict waits on, if anything, is left in `waits`.
     fn walk<'c>(
         &'c self,
         head: Records<'_>,
@@ -291,7 +302,7 @@ impl Chain {
         tls_peer_cert: &[u8],
         keys: &Keys,
         signer: Option<&Option<crate::tokens::Signer>>,
-        claim: &mut Option<(&'c str, Vec<u8>, u64, &'c str, String)>,
+        waits: &mut Option<Waits<'c>>,
     ) -> Outcome {
         if matches!(self.0.as_slice(), [Link::Anonymous]) {
             return Outcome::Verified(Principal::Anonymous);
@@ -357,11 +368,7 @@ impl Chain {
                             SecureVec::new()
                         }
                     };
-                    let mut verdict = auth.verify(&asked, &lookup);
-                    // KEYS_STALE: one rate-limited refresh, then the same verify once more.
-                    if verdict == Verdict::KeysStale && refresh_stale(auth) {
-                        verdict = auth.verify(&asked, &lookup);
-                    }
+                    let verdict = auth.verify(&asked, &lookup);
                     if resync_failed.get() {
                         crate::pipeline::warn(&format!(
                             "auth `{name}` failed closed: key store resync unavailable"
@@ -377,7 +384,7 @@ impl Chain {
                             let Some((key, ttl)) = replay else {
                                 return key_outcome(keys, keys.issued_owner(kind, &subject));
                             };
-                            *claim = Some((name.as_str(), key, ttl, kind, subject));
+                            *waits = Some(Waits::Claim(name.as_str(), key, ttl, kind, subject));
                             return Outcome::Unavailable;
                         }
                         // Auth plugins may never assert subjects in core's reserved namespaces (`vk_`, `user:`, `group:`).
@@ -402,8 +409,10 @@ impl Chain {
                             })
                         }
                         Verdict::NotMine => {}
-                        Verdict::Rejected | Verdict::KeysStale => {
-                            return Outcome::Unverified { presented: true }
+                        Verdict::Rejected => return Outcome::Unverified { presented: true },
+                        Verdict::KeysStale => {
+                            *waits = refresh_stale(auth).map(Waits::Refresh);
+                            return Outcome::Unverified { presented: true };
                         }
                         Verdict::Unavailable(why) => {
                             crate::pipeline::warn(&format!("auth `{name}` could not judge: {why}"));
@@ -571,31 +580,24 @@ crate::impl_one! {
     pub fn register_carriers<S: AsRef<str>>(names: &[S]) { let _g = CARRIERS_LOCK.lock().unwrap_or_else(PoisonError::into_inner); let cur = CARRIERS_SNAP.load(); let fresh: Vec<String> = names.iter().map(AsRef::as_ref).filter(|n| !cur.iter().any(|c| c == n)).map(str::to_owned).collect(); if !fresh.is_empty() { let mut next = Vec::with_capacity(cur.len() + fresh.len()); next.extend(cur.iter().cloned()); next.extend(fresh); CARRIERS_SNAP.store(Arc::new(CarrierList(next.into_boxed_slice()))); CARRIERS_GEN.fetch_add(1, Ordering::Release); } }
 }
 
-/// One `refresh` of `auth` after a KEYS_STALE verify: single-flight per instance and at most once per
-/// [`UNKNOWN_KEY_REFRESH_S`]; whether it ran and answered OK (a declined one leaves the verdict a rejection).
-fn refresh_stale(auth: &Auth) -> bool {
-    let (now, last) = (now_s(), auth.refreshed_at.load(Ordering::Acquire));
-    let cooling =
-        last != 0 && now < last.saturating_add(UNKNOWN_KEY_REFRESH_S.load(Ordering::Relaxed));
-    if cooling
-        || auth
-            .refreshed_at
-            .compare_exchange(last, now, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-    {
-        return false;
+impl_one! {
+    /// What a walk's verdict waits on: an issued credential's replay claim (its scope, key and ttl, then the `(kind, subject)`
+    /// whose owning key is resolved only once it is won), or the refresh a KEYS_STALE verify started.
+    enum Waits<'c> { Claim(&'c str, Vec<u8>, u64, &'c str, String), Refresh(tokio::sync::oneshot::Receiver<bool>) }
+    /// `Auth::refreshed_at` while a refresh is in flight: no interval is past it, so none starts beside it.
+    const REFRESHING: u64 = u64::MAX;
+    /// The one refresh in flight on an instance; however it ends, the instance is stamped with the second it began.
+    struct Refreshing(Arc<Auth>, u64);
+    impl Drop for Refreshing { fn drop(&mut self) { self.0.refreshed_at.store(self.1, Ordering::Release); } }
+    /// Starts one `refresh` of `auth` after a KEYS_STALE verify on its own thread, never the caller's: single-flight per
+    /// instance and at most once per [`UNKNOWN_KEY_REFRESH_S`] (`None` when declined). Whether it answered OK is sent to
+    /// the receiver; it runs to its end though the caller is gone.
+    fn refresh_stale(auth: &Arc<Auth>) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+        let (now, last) = (now_s(), auth.refreshed_at.load(Ordering::Acquire)); if last != 0 && now < last.saturating_add(UNKNOWN_KEY_REFRESH_S.load(Ordering::Relaxed)) { return None; }
+        auth.refreshed_at.compare_exchange(last, REFRESHING, Ordering::AcqRel, Ordering::Acquire).ok()?; let flight = Refreshing(Arc::clone(auth), now); let (told, done) = tokio::sync::oneshot::channel();
+        let run = move || { let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10); let fresh = busbar_host::rt::current_thread().is_ok_and(|rt| rt.block_on(flight.0.refresh(&busbar_host::needs::Host, deadline)).is_ok()); drop(flight); let _ = told.send(fresh); };
+        std::thread::Builder::new().name("busbar-keys".to_owned()).spawn(run).ok().map(|_| done)
     }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    std::thread::scope(|s| {
-        s.spawn(move || {
-            busbar_host::rt::current_thread().is_ok_and(|rt| {
-                rt.block_on(auth.refresh(&busbar_host::needs::Host, deadline))
-                    .is_ok()
-            })
-        })
-        .join()
-        .unwrap_or(false)
-    })
 }
 
 /// What [`Chain::authenticate_for`] and [`Chain::respond`] read off a request head.
@@ -2802,6 +2804,156 @@ mod review_tests {
             matches!(&walked, Outcome::Verified(Principal::Key { id, .. }) if *id == key.id),
             "{walked:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod keys_stale_tests {
+    use super::*;
+    use busbar_plugin_sdk::records::{Reply, Writer as _};
+
+    /// A verifier whose keys are stale until its refresh lands; the refresh parks its thread until released.
+    mod fx {
+        use busbar_plugin_sdk::auth::{self, AuthReq};
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+        use busbar_plugin_sdk::records::{tag as g, Out, Reply, Writer as _};
+        use busbar_plugin_sdk::Auth;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        pub(super) static RELEASED: AtomicBool = AtomicBool::new(false);
+        pub(super) static FRESH: AtomicBool = AtomicBool::new(false);
+        pub(super) static REFRESHES: AtomicUsize = AtomicUsize::new(0);
+
+        pub(super) struct StaleAuth;
+
+        impl Open for StaleAuth {
+            async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                Ok(Self)
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+            fn describe(d: &mut Describe<'_>) {
+                d.methods(auth::M_VERIFY | auth::M_REFRESH);
+                d.schema(r#"{"type":"object"}"#);
+            }
+        }
+
+        impl Auth for StaleAuth {
+            fn verify(&self, _h: &Host, _req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
+                if !FRESH.load(Ordering::SeqCst) {
+                    return Err(Fail::refused(auth::KEYS_STALE));
+                }
+                out.put_text(g::ID_SUBJECT, "alice")?;
+                Ok(())
+            }
+
+            async fn refresh(&self, _h: &'static Host) -> Result<Reply, Fail> {
+                REFRESHES.fetch_add(1, Ordering::SeqCst);
+                for _ in 0..1500 {
+                    if RELEASED.load(Ordering::SeqCst) {
+                        FRESH.store(true, Ordering::SeqCst);
+                        return Ok(Reply::new());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                Err(Fail::refused(auth::KEYS_STALE))
+            }
+        }
+
+        busbar_plugin_sdk::plugin!(Auth, StaleAuth, name: "engine-fixture-keys-stale");
+    }
+
+    /// The fixture's switches are the process's: one test at a time holds them.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    fn stale_chain() -> Chain {
+        fx::RELEASED.store(false, Ordering::SeqCst);
+        fx::FRESH.store(false, Ordering::SeqCst);
+        fx::REFRESHES.store(0, Ordering::SeqCst);
+        let linked = busbar_host::Linked {
+            alias: "engine-fixture-keys-stale",
+            plugin: &fx::PLUGIN,
+        };
+        let image = busbar_host::admit(linked, 0).expect("admit stale fixture");
+        let member = Member::Provider {
+            name: "idp".to_owned(),
+            module: "engine-fixture-keys-stale".to_owned(),
+            settings: Some("{}".to_owned().into()),
+        };
+        let (chain, _) = Chain::open(&[image], &[member], None, None, &|_| 0).expect("open chain");
+        chain
+    }
+
+    fn auth_of(chain: &Chain) -> &Arc<Auth> {
+        match chain.0.as_slice() {
+            [Link::Plugin { auth, .. }] => auth,
+            other => panic!("expected one plugin link, got {other:?}"),
+        }
+    }
+
+    fn in_flight(auth: &Auth) -> bool {
+        auth.refreshed_at.load(Ordering::Acquire) == REFRESHING
+    }
+
+    fn bearer() -> Reply {
+        let mut head = Reply::new();
+        head.put_pair(g::PAIR, "authorization", b"Bearer opaque")
+            .expect("fits");
+        head
+    }
+
+    fn is_alice(outcome: &Outcome) -> bool {
+        matches!(outcome, Outcome::Verified(Principal::Identity { subject, .. }) if subject == "alice")
+    }
+
+    #[test]
+    fn a_stale_key_refresh_never_blocks_its_caller_and_is_single_flight() {
+        let _serial = locked(&SERIAL);
+        let (chain, keys, head) = (stale_chain(), Keys::default(), bearer());
+        let judge = || chain.authenticate(Records::new(head.as_bytes()), &keys);
+        for _ in 0..8 {
+            assert_eq!(judge(), Outcome::Unverified { presented: true });
+        }
+        // Every caller has its answer while the one refresh they started is still parked.
+        assert!(in_flight(auth_of(&chain)), "a caller waited");
+        fx::RELEASED.store(true, Ordering::SeqCst);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while in_flight(auth_of(&chain)) {
+            assert!(std::time::Instant::now() < until, "never ended");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(fx::REFRESHES.load(Ordering::SeqCst), 1);
+        assert!(is_alice(&judge()), "refreshed keys judge it");
+        // Stale again within the interval: declined.
+        fx::FRESH.store(false, Ordering::SeqCst);
+        assert_eq!(judge(), Outcome::Unverified { presented: true });
+        assert!(!in_flight(auth_of(&chain)));
+        assert_eq!(fx::REFRESHES.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_data_path_awaits_a_stale_key_refresh_without_stalling_its_worker() {
+        let _serial = locked(&SERIAL);
+        let (chain, keys, head) = (stale_chain(), Keys::default(), bearer());
+        let records = Records::new(head.as_bytes());
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        let (outcome, beside) = rt.block_on(async {
+            let judged = chain.authenticate_async(records, &[], "", &[], &keys);
+            // Only a worker the walk gave back can run this and release the refresh it awaits.
+            let sibling = async {
+                let beside = in_flight(auth_of(&chain));
+                fx::RELEASED.store(true, Ordering::SeqCst);
+                beside
+            };
+            tokio::join!(judged, sibling)
+        });
+        assert!(beside, "the worker was held until the refresh ended");
+        assert!(is_alice(&outcome), "{outcome:?}");
+        assert_eq!(fx::REFRESHES.load(Ordering::SeqCst), 1);
     }
 }
 

@@ -123,6 +123,10 @@ required-features = ["conformance"]
 name = "kind_auto_traits"
 required-features = ["host"]
 
+[[test]]
+name = "arena_reset_surface"
+required-features = ["host"]
+
 # The JSON facade's own tests (they came with it from busbar-json).
 [[test]]
 name = "json_body"

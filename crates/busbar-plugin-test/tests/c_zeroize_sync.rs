@@ -5,7 +5,7 @@
 //! and an OK (round 6).
 //!
 //! W1-H1: the sync-buffer half is the pool's (`sync_bufs`); the arena half runs through the entry guard's
-//! outermost-exit reset around real sync entries (`entry::guard`).
+//! outermost-exit reset around real sync entries (`entry::guard`), held off while a loan's scope is live.
 
 use busbar_plugin_sdk::fail::refused;
 use busbar_plugin_sdk::host::sync_bufs;
@@ -46,66 +46,56 @@ fn sync_buffers_read_back_zero_after_full_a_refusal_and_an_ok() {
 }
 
 /// The arena half (round 6, I11): an `aead_open`, a `pbkdf2_sha256` and an `hmac`, each made by a sync entry through
-/// the raw `HOST` table inside the real `entry::guard`, answer the right bytes inside the entry, and each output
-/// reads back all zero once that entry has returned (the outermost exit's reset).
+/// the raw `HOST` table inside the real `entry::guard`, answer the right bytes. Each output stays whole after the
+/// entry's exit while the scope that holds it is live, and once that scope has ended the next entry's output starts
+/// where the first one did. The zeroing itself is read from the allocation watch
+/// (tests/c_zeroize_grow_arena.rs), never through an ended loan.
 #[test]
-fn the_arena_reads_back_zero_after_each_sync_entry() {
+fn the_arena_starts_over_once_the_scope_around_each_sync_entry_ends() {
     use crate::arena_rig::{self as rig, JEFE_DATA, JEFE_KEY};
     use busbar_plugin_loader::host_fns::HOST;
-    use busbar_plugin_sdk::host::{alg, crypto_status as status};
+    use busbar_plugin_sdk::host::{alg, crypto_status as status, CryptoRet, Ctx};
 
     const SLOT: u32 = 0x00D0_0001;
+
+    /// One sync entry inside an enclosing scope: its output is `want` in the entry and after its exit. Where the
+    /// output started.
+    fn entry(code: u8, want: &[u8], call: impl for<'e> FnOnce(Ctx<'e>) -> CryptoRet<'e>) -> usize {
+        HOST.scoped(|ctx| {
+            let ret = rig::guarded(SLOT, code, || {
+                let ret = call(ctx);
+                assert_eq!(ret.status, status::OK);
+                assert_eq!(ret.out.get(), want, "entry {code}, inside");
+                ret
+            })
+            .expect("the entry ran");
+            assert_eq!(ret.out.get(), want, "entry {code}, after its exit");
+            rig::at(ret)
+        })
+    }
+
     let key = [7u8; 32];
     rig::fresh(move || {
-        HOST.scoped(|ctx| {
-            let sealed = rig::guarded(SLOT, 1, || {
+        let sealed = rig::guarded(SLOT, 1, || {
+            HOST.scoped(|ctx| {
                 let sealed = rig::seal(ctx, &key, SECRET);
                 assert_eq!(sealed.status, status::OK);
                 sealed.out.get().to_vec()
             })
-            .expect("the seal entry");
+        })
+        .expect("the seal entry");
 
-            let opened = rig::guarded(SLOT, 2, || {
-                let opened = rig::open(ctx, &key, &sealed);
-                assert_eq!(opened.status, status::OK);
-                assert_eq!(opened.out.get(), SECRET, "aead_open inside the entry");
-                opened
-            })
-            .expect("the aead_open entry");
-            assert!(
-                zero(opened.out.get()),
-                "the aead_open output after its entry"
-            );
-
-            let derived = rig::guarded(SLOT, 3, || {
-                let derived =
-                    rig::crypto(ctx, alg::PBKDF2_HMAC_SHA256, b"password", b"salt", b"", 1);
-                assert_eq!(derived.status, status::OK);
-                assert_eq!(
-                    derived.out.get(),
-                    rig::pbkdf2_one().as_slice(),
-                    "pbkdf2 inside the entry"
-                );
-                derived
-            })
-            .expect("the pbkdf2 entry");
-            assert!(
-                zero(derived.out.get()),
-                "the pbkdf2_sha256 output after its entry"
-            );
-
-            let mac = rig::guarded(SLOT, 4, || {
-                let mac = rig::hmac(ctx, JEFE_KEY, JEFE_DATA);
-                assert_eq!(mac.status, status::OK);
-                assert_eq!(
-                    mac.out.get(),
-                    rig::jefe_mac().as_slice(),
-                    "hmac inside the entry"
-                );
-                mac
-            })
-            .expect("the hmac entry");
-            assert!(zero(mac.out.get()), "the hmac output after its entry");
+        let opened = entry(2, SECRET, |ctx| rig::open(ctx, &key, &sealed));
+        let derived = entry(3, &rig::pbkdf2_one(), |ctx| {
+            rig::crypto(ctx, alg::PBKDF2_HMAC_SHA256, b"password", b"salt", b"", 1)
         });
+        let mac = entry(4, &rig::jefe_mac(), |ctx| {
+            rig::hmac(ctx, JEFE_KEY, JEFE_DATA)
+        });
+        assert_eq!(
+            (derived, mac),
+            (opened, opened),
+            "each scope's end started the arena over"
+        );
     });
 }

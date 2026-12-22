@@ -1356,3 +1356,81 @@ fn core_scan_s9_github_is_refused_whatever_its_case() {
         .iter()
         .any(|f| f.contains("is never a source")));
 }
+
+#[test]
+fn core_scan_s9_takes_the_sdk_and_ffi_from_no_registry_or_other_repository() {
+    let a = "a".repeat(40);
+    let canonical = sdk_source("1.6.0-rc.2", 'a');
+    let sdk = sdk_row("1.6.0-rc.2", &canonical);
+    for source in [
+        "registry+https://github.com/rust-lang/crates.io-index".to_owned(),
+        "sparse+https://index.crates.io/".to_owned(),
+        format!("git+https://git.example.invalid/other/engine.git?tag=sdk-v1.6.0-rc.2#{a}"),
+        format!("git+https://github.com/GetBusbar/helper.git?tag=sdk-v1.6.0-rc.2#{a}"),
+    ] {
+        for (name, lock) in [
+            (
+                "busbar-plugin-sdk",
+                format!("{PLANE_X}{}", sdk_row("1.6.0-rc.2", &source)),
+            ),
+            (
+                "busbar-ffi",
+                format!("{PLANE_X}{sdk}\n{}", ffi_row("1.6.0-rc.2", &source)),
+            ),
+        ] {
+            let found = lock_findings(&lock, "busbar-plane-x");
+            assert!(
+                found.iter().any(
+                    |f| f.contains(&format!("{name} 1.6.0-rc.2 comes from {source}"))
+                        && f.contains("S9 plugin-deps")
+                ),
+                "{name} {source}: {found:#?}"
+            );
+        }
+    }
+    // Packages that are not the engine's keep their sources; the canonical pair passes.
+    let ok = format!(
+        "{PLANE_X}{sdk}\n{}\n[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n[[package]]\nname = \"helper\"\nversion = \"1.0.0\"\nsource = \"git+https://git.example.invalid/other/helper.git?rev={a}#{a}\"\n",
+        ffi_row("1.6.0-rc.2", &canonical)
+    );
+    let found = lock_findings(&ok, "busbar-plane-x");
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+#[test]
+fn core_scan_s9_a_vendored_engine_crate_is_not_the_repos_own() {
+    // A path or vendored package has no source in the lock, as the repo's own crates have none.
+    let local = |name: &str| format!("[[package]]\nname = \"{name}\"\nversion = \"1.6.0-rc.2\"\n");
+    let canonical = sdk_source("1.6.0-rc.2", 'a');
+    let sdk = format!(
+        "{}dependencies = [\n \"busbar-ffi\",\n]\n",
+        sdk_row("1.6.0-rc.2", &canonical)
+    );
+    let ffi = ffi_row("1.6.0-rc.2", &canonical);
+    for (name, rest) in [
+        ("busbar-plugin-sdk", String::new()),
+        ("busbar-ffi", sdk.clone()),
+        ("busbar-kernel", format!("{sdk}\n{ffi}")),
+    ] {
+        let lock = format!("{PLANE_X}{rest}\n{}", local(name));
+        let found = lock_findings(&lock, "busbar-plane-x");
+        assert!(
+            found
+                .iter()
+                .any(|f| f.contains(&format!("{name} has no source"))
+                    && f.contains("S9 plugin-deps")),
+            "{name}: {found:#?}"
+        );
+    }
+    // The plugin and its own helper have no source either, and pass beside the canonical pair.
+    let ok = format!(
+        "{}{sdk}\n{ffi}\n{}",
+        PLANE_X.replace(
+            " \"busbar-plugin-sdk\",\n",
+            " \"busbar-helper\",\n \"busbar-plugin-sdk\",\n"
+        ),
+        local("busbar-helper")
+    );
+    let found = lock_findings(&ok, "busbar-plane-x");
+    assert!(found.is_empty(), "{found:#?}");
+}

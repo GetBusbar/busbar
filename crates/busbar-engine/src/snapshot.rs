@@ -72,6 +72,8 @@ pub struct Member {
     pub name: String,
     /// The provider entry it is served by (a registration: its own name).
     pub provider: String,
+    /// Whether `provider` names a provider entry; false for a registration, whose own name may equal one's.
+    pub provider_backed: bool,
     /// The provider entry's protocol word.
     pub protocol: String,
     /// Configured upstream name visible to the plane (`catalog-<n>` for catalog destinations, else registration name).
@@ -124,6 +126,13 @@ pub struct Member {
 }
 
 impl Member {
+    /// The provider entry it is served by; `None` for a registration, whatever its name.
+    fn backing<'s>(&self, settled: &'s Settled) -> Option<&'s busbar_config::Provider> {
+        settled
+            .provider(&self.provider)
+            .filter(|_| self.provider_backed)
+    }
+
     pub(crate) fn egress_reach(&self) -> busbar_host::egress::Reach {
         use busbar_host::egress::Reach as R;
         match (self.private_reach, self.accepts_plaintext) {
@@ -894,6 +903,7 @@ impl Snapshot {
             members.push(Member {
                 name: entry.name.clone(),
                 provider: provider.name.clone(),
+                provider_backed: true,
                 protocol: provider.protocol.clone(),
                 // A registration naming a library entry is still the registration (its own name); only the catalog
                 // serves `catalog-<n>` destinations.
@@ -1013,8 +1023,8 @@ impl Snapshot {
         // Entries whose `auth:` names an authored `identity-providers` instance bind to that instance directly.
         let mut authored: Vec<(String, String, String, Option<String>)> = Vec::new();
         for member in &members {
-            let Some(word) = settled
-                .provider(&member.provider)
+            let Some(word) = member
+                .backing(settled)
                 .and_then(|provider| provider.style.clone())
                 .or_else(|| member.mints.clone())
             else {
@@ -1495,6 +1505,13 @@ pub fn stdio_refusal(images: &[busbar_host::Image], settled: &Settled) -> Option
     None
 }
 
+/// What an opened minter is shared by: provider entries and authored instances are named apart.
+#[derive(PartialEq, Eq)]
+enum MinterKey<'s> {
+    Provider(&'s str),
+    Authored(&'s str),
+}
+
 /// Each member's minting binding (by member index; `None` for a member that mints nothing), opened over `images` on
 /// `transport` with the outbound store's trust and optional [`crate::secrets::SecretCustody`].
 pub fn minters_with(
@@ -1511,7 +1528,7 @@ pub fn minters_with(
         return Err(Refusal::new(BOOT_FATAL, refused.join("; ")));
     }
     let outbound = Arc::new(settled.outbound.clone());
-    let mut opened: Vec<(&str, Arc<Minter>)> = Vec::new();
+    let mut opened: Vec<(MinterKey<'_>, Arc<Minter>)> = Vec::new();
     let mut out = Vec::with_capacity(snapshot.members.len());
     let open_minter = |spec: mint::Spec<'_>| {
         Minter::open(
@@ -1528,11 +1545,13 @@ pub fn minters_with(
             out.push(None);
             continue;
         };
-        let Some(provider) = settled.provider(&member.provider) else {
+        let Some(provider) = member.backing(settled) else {
             if let Some((name, module, config, word)) =
                 snapshot.authored.iter().find(|(n, _, _, _)| n == style)
             {
-                if let Some((_, minter)) = opened.iter().find(|(p, _)| *p == name.as_str()) {
+                if let Some((_, minter)) =
+                    opened.iter().find(|(k, _)| *k == MinterKey::Authored(name))
+                {
                     out.push(Some(Arc::clone(minter)));
                     continue;
                 }
@@ -1564,7 +1583,7 @@ pub fn minters_with(
                     ..Default::default()
                 };
                 let minter = open_minter(spec)?;
-                opened.push((name, Arc::clone(&minter)));
+                opened.push((MinterKey::Authored(name), Arc::clone(&minter)));
                 out.push(Some(minter));
             } else if let Some(connection) = member.connection.as_deref() {
                 let inst_name = format!("{}-{}-connection", snapshot.term, member.name);
@@ -1583,7 +1602,10 @@ pub fn minters_with(
             }
             continue;
         };
-        if let Some((_, minter)) = opened.iter().find(|(p, _)| *p == provider.name) {
+        if let Some((_, minter)) = opened
+            .iter()
+            .find(|(k, _)| *k == MinterKey::Provider(&provider.name))
+        {
             out.push(Some(Arc::clone(minter)));
             continue;
         }
@@ -1672,7 +1694,7 @@ pub fn minters_with(
             private_reach: provider.token_private_reach.clone(),
         };
         let minter = open_minter(spec)?;
-        opened.push((&provider.name, Arc::clone(&minter)));
+        opened.push((MinterKey::Provider(&provider.name), Arc::clone(&minter)));
         out.push(Some(minter));
     }
     Ok(out)
@@ -1981,8 +2003,7 @@ pub fn judge_bindings(
     // authored instance -> (provider, fill) per member reaching it.
     let mut reached: Vec<(String, String, Option<String>)> = Vec::new();
     for member in &snapshot.members {
-        let (Some(style), Some(provider)) = (&member.mints, settled.provider(&member.provider))
-        else {
+        let (Some(style), Some(provider)) = (&member.mints, member.backing(settled)) else {
             continue;
         };
         let bound = Bound::of(snapshot, member, provider, style);
@@ -2646,6 +2667,7 @@ mod binding_tests {
         let member = |scheme: &str, accepts_plaintext: bool, private_reach: bool| Member {
             name: "m".into(),
             provider: "p".into(),
+            provider_backed: true,
             protocol: "p".into(),
             upstream: "catalog-0".into(),
             scheme: scheme.into(),
@@ -2925,5 +2947,200 @@ pools:
             ok_valid.routes[0].charges.as_deref(),
             Some(&["input".to_owned()][..])
         );
+    }
+}
+
+#[cfg(test)]
+mod minter_tests {
+    use super::*;
+    use busbar_plugin_sdk::auth;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{Out, Reply, Writer as _};
+
+    const HEADER: &str = "x-fixture-binding";
+
+    /// An outbound auth whose minted header names the binding it was opened with (its config's `settings.scope`).
+    struct MintingAuth(String);
+
+    impl Open for MintingAuth {
+        async fn open(_h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
+            let scope = config.with(|bytes| {
+                let doc = json::parse_value(bytes).ok()?;
+                let scope = doc.get("settings").and_then(|s| s.get("scope"))?;
+                scope.as_str().map(str::to_owned)
+            });
+            Ok(Self(scope.unwrap_or_default()))
+        }
+        fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+        fn describe(d: &mut Describe<'_>) {
+            d.schema(r#"{"type":"object"}"#);
+            d.methods(auth::M_OUTBOUND);
+            d.item_text(OUTBOUND_STYLE, "fixture-mint");
+            d.item_text(OUTBOUND_STYLE, "caller-connection");
+        }
+    }
+
+    impl busbar_plugin_sdk::Auth for MintingAuth {
+        async fn outbound(&self, _h: &'static Host, _req: ChainBytes) -> Result<Reply, Fail> {
+            let mut reply = Reply::new();
+            reply
+                .put_pair(auth::tag::SET_HEADER, HEADER, self.0.as_bytes())
+                .map_err(Fail::from)?;
+            reply.put_fact(auth::F_CACHE_S, 600).map_err(Fail::from)?;
+            Ok(reply)
+        }
+    }
+
+    mod minting_fx {
+        use super::*;
+        busbar_plugin_sdk::plugin!(Auth, MintingAuth, name: "engine-fixture-minting");
+    }
+
+    struct IdleTransport;
+
+    impl Open for IdleTransport {
+        async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+            Ok(Self)
+        }
+        fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+    }
+
+    impl busbar_plugin_sdk::Transport for IdleTransport {
+        type Session = IdleTransport;
+        fn begin(
+            &self,
+            _h: &Host,
+            _conn: &busbar_plugin_sdk::transport::ConnInfo<'_>,
+            _out: &mut Out<'_>,
+        ) -> Result<Self::Session, Fail> {
+            Ok(IdleTransport)
+        }
+    }
+
+    mod transport_fx {
+        use super::*;
+        busbar_plugin_sdk::plugin!(Transport, IdleTransport, name: "engine-fixture-idle-transport");
+    }
+
+    /// A compiled non-catalog plane's members, each with the minter `minters_with` opened for it.
+    struct Opened(Vec<(Member, Option<Arc<Minter>>)>);
+
+    impl Opened {
+        /// Opens `members` (the `fixtures:` block's lines) beside provider `provider` and authored instance `corp`.
+        fn of(provider: &str, members: &str) -> Self {
+            let settled = busbar_config::load::read(&format!(
+                "config_version: 1\nidentity-providers:\n  corp:\n    module: engine-fixture-minting\n    settings:\n      \
+                 style: fixture-mint\n      settings: {{ scope: authored }}\nproviders:\n  {provider}:\n    \
+                 protocol: alpha\n    base_url: \"https://provider.example\"\n    auth: fixture-mint\n    \
+                 scope: provider\nfixtures:\n{members}"
+            ))
+            .expect("settles");
+            let plane = busbar_config::Plane {
+                term: "fixtures".to_owned(),
+                members: vec!["/*".to_owned()],
+                ..busbar_config::Plane::default()
+            };
+            let snapshot =
+                Snapshot::compile(&settled, Some(&plane), Records::new(&[])).expect("compiles");
+            let auth = busbar_host::admit(
+                busbar_host::Linked {
+                    alias: "engine-fixture-minting",
+                    plugin: &minting_fx::PLUGIN,
+                },
+                0,
+            )
+            .expect("auth fixture admitted");
+            let transport = busbar_host::admit(
+                busbar_host::Linked {
+                    alias: "engine-fixture-idle-transport",
+                    plugin: &transport_fx::PLUGIN,
+                },
+                1,
+            )
+            .expect("transport fixture admitted");
+            let transport = Arc::new(
+                busbar_host::kinds::Transport::open(&transport, "listen").expect("transport opens"),
+            );
+            let minters = minters_with(&[auth], &settled, &snapshot, &transport, None, None, None)
+                .expect("the bindings open");
+            Self(snapshot.members.into_iter().zip(minters).collect())
+        }
+
+        fn at(&self, name: &str) -> (&Member, &Arc<Minter>) {
+            let (member, minter) = self
+                .0
+                .iter()
+                .find(|(member, _)| member.name == name)
+                .expect("a compiled member");
+            (member, minter.as_ref().expect("a minting member"))
+        }
+
+        /// The binding `name`'s minted header names.
+        fn minted(&self, name: &str) -> String {
+            let (_, minter) = self.at(name);
+            let target = ("POST", "https://upstream.example");
+            let lines =
+                busbar_host::carriers::complete(minter.lines(target, "fixtures", name, name))
+                    .expect("a runtime")
+                    .expect("mints");
+            let (_, value) = lines
+                .iter()
+                .find(|(field, _)| &**field == HEADER)
+                .expect("the fixture header");
+            String::from_utf8_lossy(value.as_slice()).into_owned()
+        }
+    }
+
+    #[test]
+    fn a_registration_named_as_a_provider_keeps_its_own_binding() {
+        for (auth, own) in [
+            ("{ connection: { scope: connection } }", "connection"),
+            ("corp", "authored"),
+        ] {
+            // The provider's minter is opened before the registration's, then not at all.
+            for backed in ["  backed: { provider: shared }\n", ""] {
+                let opened = Opened::of(
+                    "shared",
+                    &format!(
+                        "{backed}  shared: {{ url: \"https://registration.example\", auth: {auth} }}\n"
+                    ),
+                );
+                assert_eq!(opened.at("shared").0.host, "registration.example");
+                assert_eq!(opened.minted("shared"), own, "after `{backed}`");
+                if !backed.is_empty() {
+                    assert_eq!(opened.at("backed").0.host, "provider.example");
+                    assert_eq!(opened.minted("backed"), "provider");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_provider_and_an_authored_instance_of_one_name_never_share_a_minter() {
+        let backed = "  backed: { provider: corp }\n  backed-too: { provider: corp }\n";
+        let inline = "  inline: { url: \"https://a.example\", auth: corp }\n  \
+                      inline-too: { url: \"https://b.example\", auth: corp }\n";
+        for members in [format!("{backed}{inline}"), format!("{inline}{backed}")] {
+            let opened = Opened::of("corp", &members);
+            for (name, own) in [
+                ("backed", "provider"),
+                ("backed-too", "provider"),
+                ("inline", "authored"),
+                ("inline-too", "authored"),
+            ] {
+                assert_eq!(opened.minted(name), own, "`{name}` of\n{members}");
+            }
+            let same = |a: &str, b: &str| Arc::ptr_eq(opened.at(a).1, opened.at(b).1);
+            assert!(!same("backed", "inline"), "two bindings, one minter");
+            assert!(same("backed", "backed-too"), "one provider, one minter");
+            assert!(same("inline", "inline-too"), "one instance, one minter");
+        }
     }
 }

@@ -52,7 +52,7 @@ fn format_image_error(err: &ImageError) -> String {
     }
 }
 
-fn on_worker<F: FnOnce() -> R, R>(f: F) -> Result<R, String> {
+fn on_worker<F: FnOnce() -> R + Send, R: Send>(f: F) -> Result<R, String> {
     let tx = WORKER.get_or_init(|| {
         let (tx, rx) = mpsc::sync_channel::<Job>(0);
         let _ = std::thread::Builder::new()

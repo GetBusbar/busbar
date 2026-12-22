@@ -7,15 +7,13 @@
 use std::ops::Deref;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tokio::sync::watch;
-
 use crate::authn::{now_s, Admission, Held, Keys};
 
+#[derive(Clone)]
 pub(crate) struct Stand<K> {
     keys: K,
     admitted: Admission,
     exp: Option<u64>,
-    changes: watch::Receiver<u64>,
     pub(crate) walked: Option<(String, String)>,
 }
 
@@ -42,7 +40,7 @@ impl<K: Deref<Target = Keys>> Stand<K> {
 
     /// Resolves with the revocation reason once the key no longer stands.
     pub(crate) async fn lost(&self) -> &'static str {
-        let mut changes = self.changes.clone();
+        let mut changes = self.keys.changes();
         loop {
             if let Some(why) = self.judged(now_s()) {
                 return why;
@@ -72,7 +70,6 @@ impl<'k> Standing<'k> {
     pub(crate) fn admit(keys: &'k Keys, id: &str, held: &Held, ids: &[String]) -> Option<Self> {
         Some(Self {
             admitted: keys.admission(id, held, ids)?,
-            changes: keys.changes(),
             keys,
             exp: Some(held.exp),
             walked: None,
@@ -85,7 +82,6 @@ impl<'k> Standing<'k> {
             keys,
             admitted: self.admitted,
             exp: self.exp,
-            changes: self.changes,
             walked: self.walked,
         }
     }

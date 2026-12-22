@@ -982,6 +982,12 @@ impl<'a> Ctx<'a> {
                         Value::Int(n) => next = n,
                         _ => return Err(format!("{section}: enum {} value", e.name)),
                     }
+                    if at != value.len() {
+                        return Err(format!(
+                            "{section}: {}: trailing tokens in an enum value",
+                            from.path.join("::")
+                        ));
+                    }
                 }
                 let text =
                     c_value(&Ty::Prim(e.repr.clone()), &Value::Int(next)).ok_or("enum value")?;
@@ -1074,6 +1080,12 @@ impl<'a> Ctx<'a> {
             match self.expr(&from, r, &mut at, 0)? {
                 Value::Int(v) => retired.push(format!("0x{v:04X}")),
                 _ => return Err(format!("{name}: a retired tag that is not a number")),
+            }
+            if at != r.len() {
+                return Err(format!(
+                    "{}: trailing tokens in a retired tag",
+                    from.path.join("::")
+                ));
             }
         }
         put(

@@ -286,6 +286,50 @@ pub fn teardown_active() -> bool {
     TEARDOWN.try_with(Cell::get).unwrap_or(true)
 }
 
+std::thread_local! {
+    /// `Host::scoped` calls now live on this thread.
+    static SCOPES: Cell<usize> = const { Cell::new(0) };
+    /// What [`once_unscoped`] held back until the last of them ends.
+    static UNSCOPED: Cell<Option<fn()>> = const { Cell::new(None) };
+}
+
+/// One live `Host::scoped` call: bytes lent under its brand may still be borrowed until this drops.
+pub(crate) struct LiveScope {
+    _thread: PhantomData<std::rc::Rc<()>>,
+}
+
+impl LiveScope {
+    pub(crate) fn enter() -> Self {
+        SCOPES.set(SCOPES.get() + 1);
+        Self {
+            _thread: PhantomData,
+        }
+    }
+}
+
+impl Drop for LiveScope {
+    fn drop(&mut self) {
+        let left = SCOPES.get() - 1;
+        SCOPES.set(left);
+        if left == 0
+            && let Some(run) = UNSCOPED.take()
+        {
+            run();
+        }
+    }
+}
+
+/// Runs `run` once no `Host::scoped` call is live on this thread: now, or as the outermost one ends (on return
+/// and on unwind). Reuse of an [`Arena`] waits here, so no loan is rewritten while its brand lives. One `run` is
+/// held at a time; a later one replaces it.
+pub fn once_unscoped(run: fn()) {
+    if SCOPES.get() == 0 {
+        run();
+    } else {
+        UNSCOPED.set(Some(run));
+    }
+}
+
 struct Teardown {
     previous: Option<bool>,
     _thread: PhantomData<std::rc::Rc<()>>,
@@ -658,6 +702,157 @@ pub fn answer(raw: &mut RawOut, bytes: &[u8]) -> bool {
     crate::raw::Out::new(raw, &NO_GROW).append(bytes)
 }
 
+/// The host's side of a held call blob (`SERVICE_HOLD` / `SERVICE_RELEASE`).
+///
+/// A plugin reads a `HeldBytes` with no borrow behind it, so the retention contract of `Host::retaining` is met here
+/// and not left to the safe crate that builds the table: `table` serves both ids itself, and `HELD` keeps one
+/// reference to the owner of the span from before the OK until RELEASE.
+pub mod lend {
+    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::collections::HashMap;
+    use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+
+    use crate::raw::{Ctx, Host, HostFns, RawOut, SERVICE_HOLD, SERVICE_RELEASE, Status};
+    use crate::vt::Call;
+
+    /// Memory core may lend past a call: immutable bytes behind a refcount (core's request snapshot).
+    pub trait Lendable: Send + Sync + 'static {
+        /// The bytes, the same address and content for as long as any reference to the owner lives. They are a
+        /// shared borrow of the owner, so one kept reference keeps them valid whatever a safe implementation does.
+        fn lent(&self) -> &[u8];
+    }
+
+    /// One reference to lendable memory.
+    pub type Owner = Arc<dyn Lendable>;
+
+    /// A host service entry ([`HostFns::service`]).
+    pub type Service =
+        for<'e, 'a, 'o> extern "C" fn(Ctx<'e>, u64, &'a Call<'a>, &'o mut RawOut) -> Status;
+
+    /// What the host behind a [`table`] supplies.
+    pub trait Lender {
+        /// Serves every id but HOLD and RELEASE.
+        const SERVICE: Service;
+        /// The owner this thread lends for the running call.
+        fn offered() -> Option<Owner>;
+        /// Runs `body`, catching its panic: nothing may unwind into the plugin.
+        fn contain(body: impl FnOnce());
+    }
+
+    /// The host table over `fns` whose HOLD and RELEASE are served here; `fns.service` is replaced.
+    pub const fn table<L: Lender>(mut fns: HostFns) -> Host {
+        fns.service = Some(service::<L>);
+        Host::retaining(fns)
+    }
+
+    extern "C" fn service<L: Lender>(
+        ctx: Ctx<'_>,
+        id: u64,
+        call: &Call<'_>,
+        out: &mut RawOut,
+    ) -> Status {
+        // Set only by a body that ran to its end, so a `contain` that skips it cannot answer OK.
+        let mut status = Status::FAULT;
+        match id {
+            SERVICE_HOLD => L::contain(|| status = hold(L::offered(), call, out)),
+            SERVICE_RELEASE => L::contain(|| status = release(call)),
+            _ => return (L::SERVICE)(ctx, id, call, out),
+        }
+        status
+    }
+
+    /// Whether `span` lies wholly inside `owner`'s bytes (address range, never content).
+    pub fn within(owner: &dyn Lendable, addr: usize, len: usize) -> bool {
+        let bytes = owner.lent();
+        let start = bytes.as_ptr().addr();
+        len != 0
+            && addr >= start
+            && addr
+                .checked_add(len)
+                .is_some_and(|end| end <= start.saturating_add(bytes.len()))
+    }
+
+    /// One held blob: the owner reference that keeps it alive, and the span it was held for.
+    struct Held {
+        _owner: Owner,
+        addr: usize,
+        len: usize,
+    }
+
+    const SHARDS: usize = 64;
+
+    /// Every live hold, by handle, in shards so the request path's HOLD and RELEASE rarely share a lock.
+    static HELD: LazyLock<Vec<Mutex<HashMap<u64, Held>>>> =
+        LazyLock::new(|| (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect());
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+
+    fn shard(handle: u64) -> &'static Mutex<HashMap<u64, Held>> {
+        let at = usize::try_from(handle % SHARDS as u64).unwrap_or(0);
+        &HELD[at]
+    }
+
+    /// How many holds are live (tests, and a gauge's reading).
+    pub fn held_count() -> usize {
+        HELD.iter()
+            .map(|s| s.lock().unwrap_or_else(PoisonError::into_inner).len())
+            .sum()
+    }
+
+    /// HOLD: OK + the handle when blob 0 lies inside `owner`, the current offer; otherwise REFUSED; a call without a
+    /// blob or an answer block without room for the handle is FAULT.
+    fn hold(owner: Option<Owner>, call: &Call<'_>, out: &mut RawOut) -> Status {
+        let Some(blob) = call.blobs().first() else {
+            return Status::FAULT;
+        };
+        let bytes = blob.get();
+        let (addr, len) = (bytes.as_ptr().addr(), bytes.len());
+        let Some(owner) = owner.filter(|owner| within(&**owner, addr, len)) else {
+            return Status::REFUSED;
+        };
+        let handle = NEXT.fetch_add(1, Relaxed);
+        if !super::answer(out, &handle.to_le_bytes()) {
+            return Status::FAULT;
+        }
+        shard(handle)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                handle,
+                Held {
+                    _owner: owner,
+                    addr,
+                    len,
+                },
+            );
+        Status::OK
+    }
+
+    /// RELEASE: head = the handle; blob 0 = the held span. OK when that handle holds exactly that span (the
+    /// owner reference is dropped); FAULT otherwise, and nothing is released.
+    fn release(call: &Call<'_>) -> Status {
+        let handle = call
+            .head()
+            .get(..8)
+            .and_then(|head| head.try_into().ok())
+            .map(u64::from_le_bytes);
+        let (Some(handle), Some(blob)) = (handle, call.blobs().first()) else {
+            return Status::FAULT;
+        };
+        let bytes = blob.get();
+        let (addr, len) = (bytes.as_ptr().addr(), bytes.len());
+        let mut held = shard(handle).lock().unwrap_or_else(PoisonError::into_inner);
+        match held.get(&handle) {
+            Some(entry) if entry.addr == addr && entry.len == len => {
+                let gone = held.remove(&handle);
+                drop(held);
+                drop(gone);
+                Status::OK
+            }
+            _ => Status::FAULT,
+        }
+    }
+}
+
 /// Grows the top `ACTIVE` output buffer by `need` up to `max_out`, zeroing and recycling the old block.
 pub fn grow(raw: &mut RawOut, need: usize) -> bool {
     ACTIVE.with_borrow_mut(|stack| {
@@ -963,7 +1158,8 @@ impl<K: Kind> Instance<K> {
             Some(tok) => Started::Need(Chain {
                 owner: Owner::Instance(self),
                 tok,
-                bufs,
+                _args: bufs,
+                results: ChainBufs::new(),
             }),
             None => Started::Done(Status::FAULT),
         }
@@ -1149,7 +1345,10 @@ enum Owner<'i, K: Kind> {
 pub struct Chain<'i, K: Kind> {
     owner: Owner<'i, K>,
     tok: Token,
-    bufs: ChainBufs,
+    // Start arguments, kept until the chain retires.
+    _args: ChainBufs,
+    // The latest resume's results only.
+    results: ChainBufs,
 }
 
 pub enum Started<'i, K: Kind> {
@@ -1175,7 +1374,8 @@ impl<K: Kind> Chain<'_, K> {
         }
     }
 
-    /// Resumes the chain with `results`, retaining the buffer until chain retirement.
+    /// Resumes the chain with `results`, retaining them until the next resume returns or the chain
+    /// retires; the previous step's results are zeroed and freed once this resume returns.
     pub fn resume(&mut self, results: Vec<u8>, lease: &mut OutLease) -> Resumed<K> {
         let (header, inst, host) = self.parts();
         let Some(resume) = header.entries().2 else {
@@ -1185,12 +1385,14 @@ impl<K: Kind> Chain<'_, K> {
         if self.tok == 0 {
             return Resumed::Done(Status::FAULT, None);
         }
-        let at = self.bufs.push(results);
-        let blobs = [self.bufs.get(at)];
+        let prior = core::mem::take(&mut self.results);
+        let at = self.results.push(results);
+        let blobs = [self.results.get(at)];
         let call = Call::new(0, &[], &[], &blobs).on(self.tok);
-        // SAFETY: `resume` belongs to `header`, `inst` is null or live, `&mut self` grants exclusive
-        // token access, and `results` remains retained in `self.bufs` until the chain retires.
+        // SAFETY: `resume` belongs to `header`, `inst` is null or live, `&mut self` grants exclusive token
+        // access, start arguments stay in `_args`, and `prior` outlives the poll that replaces its handle.
         let status = unsafe { resume(inst, host, &call, lease.arm()) };
+        drop(prior);
         if status == Status::NEED {
             return Resumed::Need;
         }
@@ -1257,7 +1459,8 @@ impl Admitted {
                 Some(tok) => OpenAnswer::Chain(Chain {
                     owner: Owner::Image { image: *self, host },
                     tok,
-                    bufs,
+                    _args: bufs,
+                    results: ChainBufs::new(),
                 }),
                 None => OpenAnswer::Done(Status::FAULT, None),
             };
@@ -1692,6 +1895,27 @@ mod call_tests {
         chain.resume(Vec::new(), &mut lease())
     }
 
+    #[test]
+    fn a_resumed_chain_keeps_its_arguments_and_only_its_latest_results() {
+        const STEPS: u32 = 64;
+        const RESULT: usize = 4 << 10;
+        let inst = instance();
+        let mut chain = start(&inst, STEPS + 1);
+        for step in 0..STEPS {
+            let resumed = chain.resume(vec![0xA5; RESULT], &mut lease());
+            assert!(matches!(resumed, Resumed::Need), "step {step} parks");
+            let ChainBufs { first, rest, .. } = &chain.results;
+            let held: usize = first.iter().chain(rest).map(Vec::len).sum();
+            assert_eq!(held, RESULT, "step {step} released the one before it");
+        }
+        let mut out = lease();
+        assert!(matches!(
+            chain.resume(Vec::new(), &mut out),
+            Resumed::Done(Status::OK, None)
+        ));
+        assert_eq!(echo(&out), Some(5), "the start argument still reads");
+    }
+
     fn drops() -> (u32, u32) {
         (SESSION_DROPS.get(), CHAIN_DROPS.get())
     }
@@ -1718,7 +1942,8 @@ mod call_tests {
         let mut forged = Chain {
             owner: Owner::Instance(&*inst),
             tok: session.token(),
-            bufs: ChainBufs::new(),
+            _args: ChainBufs::new(),
+            results: ChainBufs::new(),
         };
         assert!(matches!(
             resume(&mut forged),

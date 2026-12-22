@@ -4,12 +4,14 @@
 //! Plugin instance lifecycle: describe facts, dry-run `CHECK`, and `open` chain execution.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::errors::Refusal;
+use busbar_plugin_sdk::fail::FaultReason;
 use busbar_plugin_sdk::ffi::vt::Call;
 use busbar_plugin_sdk::ffi::{
     CryptoReq, CryptoRet, Ctx, DeploymentId, Host as FfiHost, HostFns, Kind, KindCode, RawOut,
@@ -20,7 +22,7 @@ use busbar_plugin_sdk::host_side::driver::{
     Driver, Finished, First, Image as Mapped, Instance, InstanceParts, NeedRow, SlotCell,
 };
 use busbar_plugin_sdk::host_side::entry::{guard_fixed, MigrationScope, StoreMigrationAdmission};
-use busbar_plugin_sdk::host_side::watch::{ENTRY_CLOSE, ENTRY_OPEN};
+use busbar_plugin_sdk::host_side::watch::{self, ENTRY_CLOSE, ENTRY_OPEN};
 use busbar_plugin_sdk::host_side::{BufQueues, CallStack, Caller, InstanceLimits, Needs, Scrub};
 use busbar_plugin_sdk::plugin::OPEN_DRY_RUN;
 use busbar_plugin_sdk::records::{tag, MaskRec, Records};
@@ -37,6 +39,43 @@ const EPOCH: u32 = 1;
 pub type Opened = (Arc<Instance>, Box<[Endpoint]>, Option<Vec<u8>>);
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+static SLOTS: Mutex<BTreeMap<u32, SlotEntry>> = Mutex::new(BTreeMap::new());
+
+impl_one! {
+    // Instance slots sit above every image's own slot and inside the watch word's 24 bits; no synchronous entry may
+    // hold its thread for `HUNG_US`.
+    const SLOT_BASE: u32 = 1 << 16; const HUNG_US: u32 = 30_000_000;
+    // The faults in one cooldown window that open a slot, that window, and the most verbose plugin log level (warn).
+    const FAULTS_MAX: u32 = 3; const COOLDOWN_MS: u64 = 2_000; const LOG_MAX: u32 = 2;
+    /// What the process sinks know of one open instance. The SDK proxies serve a slot only while `cell` is LIVE.
+    struct SlotEntry { cell: Arc<SlotCell>, scrub: Arc<Scrub>, label: String, streak: u32, until_ms: u64, stuck: Vec<(u32, u64)> }
+    impl SlotEntry {
+        /// Integrity evidence stops the slot for good; a panic, or the last fault a window allows, opens it for a cooldown.
+        fn fault(&mut self, reason: FaultReason, now: u64) { if matches!(reason, FaultReason::BadToken | FaultReason::BadInstance | FaultReason::UnknownTag(tag::TOKEN)) { self.cell.stop(EPOCH); return; } self.streak = if now < self.until_ms { self.streak.saturating_add(1) } else { 1 }; self.until_ms = now + COOLDOWN_MS; if reason == FaultReason::Panic || self.streak >= FAULTS_MAX { self.cell.shift(EPOCH, SlotCell::LIVE, SlotCell::OPEN); } }
+        /// Serves an open slot again once its cooldown is over and every hung call returned (its watch word moved on).
+        fn settle(&mut self, now: u64) -> Option<String> { self.scrub.reclaim(); self.stuck.retain(|&(word, seen)| seen != 0 && watch::word(word) == seen); if now < self.until_ms || !self.stuck.is_empty() || !self.cell.shift(EPOCH, SlotCell::OPEN, SlotCell::LIVE) { return None; } self.until_ms = now + COOLDOWN_MS; Some(self.label.clone()) }
+    }
+    /// An instance's hold on its slot: the last thing the instance drops, after its `close` returned.
+    struct SlotLease { slot: u32, cell: Arc<SlotCell> }
+    impl Drop for SlotLease { fn drop(&mut self) { for from in [SlotCell::LIVE, SlotCell::OPEN, SlotCell::STOPPED] { self.cell.shift(EPOCH, from, SlotCell::CLOSING); } let _gone = crate::lock_of(&SLOTS).remove(&self.slot); busbar_plugin_sdk::host_side::digest_streams::close_slot(self.slot); } }
+    /// Leases a free slot, with the instance id it belongs to.
+    fn lease_slot(kind: KindCode, name: &str, scrub: &Arc<Scrub>) -> (SlotLease, u64) { ensure_sinks(); let label = format!("{} `{name}`", crate::image::kind_str(kind)); let cell = Arc::new(SlotCell::new(EPOCH, &[HUNG_US; 64])); let mut slots = crate::lock_of(&SLOTS); let id = loop { let id = NEXT_ID.fetch_add(1, Ordering::Relaxed); if !slots.contains_key(&slot_of(id)) { break id; } }; slots.insert(slot_of(id), SlotEntry { cell: Arc::clone(&cell), scrub: Arc::clone(scrub), label, streak: 0, until_ms: 0, stuck: Vec::new() }); (SlotLease { slot: slot_of(id), cell }, id) }
+    fn slot_of(id: u64) -> u32 { SLOT_BASE + (id % u64::from((1 << 24) - SLOT_BASE)) as u32 }
+    fn now_ms() -> u64 { u64::try_from(busbar_plugin_sdk::host_side::mono_epoch().elapsed().as_millis()).unwrap_or(u64::MAX) }
+    // A sink may run while a dropped session unwinds, so a closed stderr must not panic (as `eprintln!` would).
+    fn say(line: std::fmt::Arguments<'_>) { let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!(" {line}\n")); }
+    /// One watchdog pass, every 100 ms: opens the slots of hung entries and serves the recovered ones again.
+    fn tick(now: u64) { watch::scan_held(|slot, entry| crate::lock_of(&SLOTS).get(&slot).map_or((0, 0), |e| (e.cell.ceilings_us().get(usize::from(entry)).map_or(0, |us| us.load(Ordering::Relaxed)), EPOCH)), |slot, _, entry, busy_ms, held| hung(slot, entry, busy_ms, held.word, now)); let back: Vec<String> = crate::lock_of(&SLOTS).values_mut().filter_map(|e| e.settle(now)).collect(); for label in back { say(format_args!("INFO busbar: plugin {label} is served again after its cooldown")); } }
+    // A hung `open` is only reported: nothing is served from it yet, and a long store migration is no fault.
+    fn hung(slot: u32, entry: u8, busy_ms: u64, word: u32, now: u64) { let said = crate::lock_of(&SLOTS).get_mut(&slot).map(|e| { if entry != ENTRY_OPEN { e.until_ms = now + COOLDOWN_MS; e.stuck.push((word, watch::word(word))); e.cell.shift(EPOCH, SlotCell::LIVE, SlotCell::OPEN); } e.label.clone() }); if let Some(label) = said { say(format_args!("ERROR busbar: plugin {label} has held a thread for {busy_ms} ms in entry {entry}")); } }
+    fn fault_sink(slot: u32, image_owned: bool, reason: FaultReason) { let now = now_ms(); let said = crate::lock_of(&SLOTS).get_mut(&slot).map(|e| { if !image_owned { e.fault(reason, now); } (e.label.clone(), e.cell.serving(EPOCH)) }); if let Some((label, serving)) = said { say(format_args!("ERROR busbar: plugin {label} broke the plugin contract ({reason:?}); {}", if serving { "it is still served" } else { "its calls are refused" })); } }
+    /// The line shown for a plugin's log call: its secrets masked, on one line. An unattributed line is dropped.
+    fn log_line(slot: Option<u32>, level: u32, error: u32, msg: &str) -> Option<String> { if !(1..=LOG_MAX).contains(&level) { return None; } let (scrub, label) = crate::lock_of(&SLOTS).get(&slot?).map(|e| (Arc::clone(&e.scrub), e.label.clone()))?; let shown = busbar_plugin_sdk::host_side::scrub::fail_text(&scrub, msg).replace(char::is_control, " "); Some(format!("{} busbar: plugin {label} [{error}]: {shown}", if level == 1 { "ERROR" } else { "WARN" })) }
+    fn log_sink(slot: Option<u32>, level: u32, error: u32, msg: &str) { if let Some(line) = log_line(slot, level, error, msg) { say(format_args!("{line}")); } }
+    /// Installs the SDK's watch table and process sinks once, and starts the thread that scans for hung entries.
+    fn ensure_sinks() { use busbar_plugin_sdk::host_side as hs; static ONCE: std::sync::Once = std::sync::Once::new(); ONCE.call_once(|| { watch::init(); hs::set_fault_sink(fault_sink); hs::set_refusal_sink(|slot, reason| fault_sink(slot, false, reason)); hs::set_log_sink(log_sink); hs::set_log_level(LOG_MAX); let scan = || loop { tick(now_ms()); std::thread::sleep(Duration::from_millis(100)); }; if let Err(e) = std::thread::Builder::new().name("busbar-watchdog".into()).spawn(scan) { say(format_args!("ERROR busbar: the plugin watchdog did not start: {e}")); } }); }
+}
 
 impl Image {
     impl_one! { pub fn masks(&self) -> (u64, u64) { self.describe().map_or((0, 0), |items| masks(&items)) } }
@@ -140,7 +179,7 @@ impl Image {
         on_own_runtime(move || async move {
             let frozen = self.dry_checked::<K>(name, config, secrets, accept).await?;
             let bound = opening.bound(name, frozen).accepting(accept);
-            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let (_lease, id) = lease_slot(self.kind, name, &Self::register_scrub(Some(opening)));
             let Finished { answer, instance } = self
                 .chain::<K, _>(name, config, &bound, false, id, None)
                 .await
@@ -148,7 +187,7 @@ impl Image {
             let Some(live) = instance else {
                 return Err(self.declined(&answer.answer(), secrets));
             };
-            guard_fixed(self.slot, ENTRY_CLOSE, &mut [], |_| drop(live));
+            guard_fixed(slot_of(id), ENTRY_CLOSE, &mut [], |_| drop(live));
             Ok(())
         })
     }
@@ -278,7 +317,7 @@ impl Image {
     impl_one! {
         fn register_scrub(opening: Option<&Opening>) -> Arc<Scrub> { let scrub = Arc::new(Scrub::new()); if let Some(op) = opening { for (i, secret) in op.secrets.iter().enumerate() { if let Ok(handle) = u32::try_from(i + 1) { scrub.register(handle, &[secret.as_slice()]); } } } scrub }
         fn migration_refused(&self, name: &str, count: u64) -> Refusal { self.refused(name, format!("STORE: {count} recoverable credential(s) require `auth.signing_key` before migrating; configure `auth.signing_key` and boot again (nothing was written)")) }
-        fn build_parts(&self, name: &str, id: u64, scrub: Arc<Scrub>) -> InstanceParts { let (methods, facts) = self.masks(); InstanceParts { image: Arc::new(Mapped::Linked), identity: Arc::from(self.name.as_str()), name: Arc::from(name), id, slot: self.slot, cell: Arc::new(SlotCell::new(EPOCH, &[0; 64])), epoch: EPOCH, limits: InstanceLimits::default(), max_out: OUT_MAX, methods, facts, scrub, tether: Box::new(()) } }
+        fn build_parts(&self, name: &str, id: u64, scrub: Arc<Scrub>, lease: SlotLease) -> InstanceParts { let (methods, facts) = self.masks(); InstanceParts { image: Arc::new(Mapped::Linked), identity: Arc::from(self.name.as_str()), name: Arc::from(name), id, slot: lease.slot, cell: Arc::clone(&lease.cell), epoch: EPOCH, limits: InstanceLimits::default(), max_out: OUT_MAX, methods, facts, scrub, tether: Box::new(lease) } }
         fn extract_settled_cfg(answer: &busbar_plugin_sdk::host_side::OwnedAnswer) -> Option<Vec<u8>> { answer.answer().records().flatten().find(|r| r.tag == tag::CONFIG).map(|r| r.body.to_vec()) }
     }
 
@@ -305,7 +344,7 @@ impl Image {
             let mask = |text: String| {
                 busbar_plugin_sdk::host_side::scrub::fail_text(&scrub, &text).into_owned()
             };
-            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let (lease, id) = lease_slot(self.kind, name, &scrub);
             let opened = match &bound {
                 Some(b) => {
                     self.chain::<K, _>(name, config, b, false, id, migration.clone())
@@ -327,7 +366,7 @@ impl Image {
                 return Err(self.refused(name, mask(said(&answer))));
             };
             let settled_cfg = Self::extract_settled_cfg(&answer);
-            let parts = self.build_parts(name, id, scrub);
+            let parts = self.build_parts(name, id, scrub, lease);
             Ok((Instance::new::<K>(parts, live), frozen, settled_cfg))
         })
     }
@@ -385,7 +424,7 @@ impl Image {
             kind: K::CODE,
             name,
             instance: instance_id,
-            slot: self.slot,
+            slot: slot_of(instance_id),
             chain: 0,
             deadline: Instant::now() + OPEN_DEADLINE,
             stack: CallStack::default(),
@@ -594,9 +633,242 @@ pub(crate) fn masks(items: &[u8]) -> (u64, u64) {
     masks
 }
 
+/// A linked transport that takes whatever it is fed, and panics when fed `panic`.
+#[cfg(test)]
+pub(crate) mod test_stub {
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{Out, U32Rec, Writer as _};
+    use busbar_plugin_sdk::transport::{self as t, tag, ConnInfo};
+    use busbar_plugin_sdk::types::{Bytes, Slice};
+    use busbar_plugin_sdk::Transport;
+
+    pub(crate) struct Stub;
+
+    impl Open for Stub {
+        async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+            Ok(Self)
+        }
+
+        fn check(_h: &'static Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+
+        fn describe(d: &mut Describe<'_>) {
+            d.methods(t::M_BEGIN | t::M_INGEST | t::M_EMIT | t::M_OFFER)
+                .facts(t::FB_SERVER | t::FB_CLIENT)
+                .schema(r#"{"type":"object"}"#);
+        }
+    }
+
+    impl Transport for Stub {
+        type Session = ();
+
+        fn begin(&self, _h: &Host, _conn: &ConnInfo<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
+            out.put_pod(
+                tag::SESSION,
+                &t::SessionRec {
+                    flags: 0,
+                    stream_window: 0,
+                    conn_window: 0,
+                    _r: 0,
+                },
+            )?;
+            Ok(())
+        }
+
+        fn ingest(
+            &self,
+            _h: &Host,
+            _s: &mut (),
+            bytes: Bytes<'_>,
+            out: &mut Out<'_>,
+        ) -> Result<(), Fail> {
+            assert_ne!(bytes.get(), b"panic", "the stub panics on request");
+            let value = u32::try_from(bytes.get().len()).unwrap_or(u32::MAX);
+            out.put_pod(tag::TAKEN, &U32Rec { value, _r: 0 })?;
+            Ok(())
+        }
+
+        fn emit(
+            &self,
+            _h: &Host,
+            _s: &mut (),
+            _stream: u64,
+            _pieces: u32,
+            _arg: u32,
+            _credit: u64,
+            _parts: Slice<'_, Bytes<'_>>,
+            _out: &mut Out<'_>,
+        ) -> Result<(), Fail> {
+            Ok(())
+        }
+
+        fn offer(&self, _h: &Host, _role: u32, _out: &mut Out<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+    }
+
+    busbar_plugin_sdk::plugin!(Transport, Stub, name: "host-test-stub");
+
+    /// The stub, opened as `name` the way boot opens every transport.
+    pub(crate) fn opened(name: &str) -> crate::kinds::Transport {
+        let linked = crate::Linked {
+            alias: "host-test-stub",
+            plugin: &PLUGIN,
+        };
+        let image = crate::admit(linked, 0).expect("admit the stub");
+        crate::kinds::Transport::open(&image, name).expect("open the stub")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kinds::{Conn, Session, Transport, ROLE_CLIENT};
+    use busbar_plugin_sdk::fail::CallError;
+
+    fn entry<T>(slot: u32, see: impl FnOnce(&mut SlotEntry) -> T) -> T {
+        let mut slots = crate::lock_of(&SLOTS);
+        see(slots.get_mut(&slot).expect("a leased slot"))
+    }
+
+    fn begin(transport: &Transport) -> Result<Session, String> {
+        let conn = Conn {
+            role: ROLE_CLIENT,
+            ..Conn::default()
+        };
+        let (session, _) = Session::begin(transport, &conn, &mut Vec::new(), &mut |_| {})?;
+        Ok(session)
+    }
+
+    #[test]
+    fn a_panicking_plugin_is_refused_until_its_cooldown_ends() {
+        let transport = test_stub::opened("panics");
+        let inst = Arc::clone(transport.proxy().instance());
+        let mut session = begin(&transport).expect("a live slot serves");
+        assert!(inst.is_live());
+        let fed = session.ingest(b"panic", &mut Vec::new(), &mut |_| {});
+        assert!(fed.is_err(), "the panic is the call's error");
+        entry(inst.slot, |e| {
+            // Held open, so the running watchdog cannot recover the slot under the assertions.
+            e.until_ms = u64::MAX;
+            assert!(!e.cell.serving(EPOCH), "one panic opens the slot");
+        });
+        let Err(refused) = begin(&transport) else {
+            panic!("an open slot served a call");
+        };
+        assert!(refused.contains("Quarantined"), "{refused}");
+        entry(inst.slot, |e| {
+            e.until_ms = 5;
+            assert!(e.settle(4).is_none(), "the cooldown is not over");
+            assert!(e.settle(5).is_some(), "the cooldown is over");
+        });
+        drop(begin(&transport).expect("a recovered slot serves"));
+    }
+
+    #[test]
+    fn integrity_evidence_stops_an_instance_for_good_through_either_sink() {
+        let paths: [fn(&Instance, FaultReason) -> CallError; 2] =
+            [Instance::fault, Instance::charge];
+        for charge in paths {
+            for reason in [
+                FaultReason::BadToken,
+                FaultReason::BadInstance,
+                FaultReason::UnknownTag(tag::TOKEN),
+            ] {
+                let transport = test_stub::opened("forges");
+                let inst = Arc::clone(transport.proxy().instance());
+                assert_eq!(charge(&inst, reason), CallError::Fault(reason));
+                entry(inst.slot, |e| {
+                    assert_eq!(e.cell.state(EPOCH), Some(SlotCell::STOPPED));
+                    assert!(e.settle(u64::MAX - COOLDOWN_MS).is_none());
+                });
+                assert!(begin(&transport).is_err(), "a stopped slot refuses");
+            }
+        }
+    }
+
+    #[test]
+    fn lesser_faults_open_a_slot_only_when_they_come_in_a_row() {
+        let (lease, _) = lease_slot(KindCode::Auth, "streak", &Arc::new(Scrub::new()));
+        let soft = FaultReason::BadStatus(9);
+        entry(lease.slot, |e| {
+            e.fault(soft, 10_000);
+            e.fault(soft, 10_001);
+            assert!(e.cell.serving(EPOCH), "two in a row are served through");
+            let past = 10_001 + COOLDOWN_MS;
+            e.fault(soft, past);
+            e.fault(soft, past + 1);
+            assert!(e.cell.serving(EPOCH), "a quiet window restarts the count");
+            e.fault(soft, past + 2);
+            assert!(!e.cell.serving(EPOCH), "the third in a row opens the slot");
+        });
+    }
+
+    #[test]
+    fn a_fault_of_an_open_chain_never_quarantines_the_slot() {
+        let (lease, _) = lease_slot(KindCode::Store, "opening", &Arc::new(Scrub::new()));
+        fault_sink(lease.slot, true, FaultReason::Panic);
+        assert!(lease.cell.serving(EPOCH));
+        fault_sink(lease.slot, false, FaultReason::Panic);
+        assert!(!lease.cell.serving(EPOCH));
+    }
+
+    #[test]
+    fn a_hung_entry_keeps_its_slot_open_until_it_returns() {
+        let (lease, _) = lease_slot(KindCode::Hook, "hangs", &Arc::new(Scrub::new()));
+        watch::enter(lease.slot, 3);
+        let word = (0..watch::WATCH_CAP)
+            .find(|&word| watch::word(word) & 0x00FF_FFFF == u64::from(lease.slot))
+            .expect("this thread's watch word");
+        hung(lease.slot, ENTRY_OPEN, 30_000, word, now_ms());
+        assert!(lease.cell.serving(EPOCH), "a slow open is only reported");
+        hung(lease.slot, 3, 30_000, word, now_ms());
+        entry(lease.slot, |e| {
+            assert!(!e.cell.serving(EPOCH), "a hung call opens the slot");
+            let late = e.until_ms + 1;
+            assert!(e.settle(late).is_none(), "the call still holds its thread");
+            watch::leave();
+            assert!(e.settle(late).is_some(), "the call returned");
+        });
+    }
+
+    #[test]
+    fn a_logged_line_masks_the_instance_secrets_and_stays_one_line() {
+        let scrub = Arc::new(Scrub::new());
+        scrub.register(1, &[b"s3cr3t-value"]);
+        let (lease, _) = lease_slot(KindCode::Auth, "logs", &scrub);
+        let slot = lease.slot;
+        let said = "bad token s3cr3t-value\nfrom idp";
+        let line = log_line(Some(slot), 2, 7, said).expect("a line");
+        assert_eq!(
+            line,
+            "WARN busbar: plugin auth `logs` [7]: bad token *** from idp"
+        );
+        let line = log_line(Some(slot), 1, 0, "down").expect("a line");
+        assert!(line.starts_with("ERROR "), "{line}");
+        assert_eq!(log_line(Some(slot), LOG_MAX + 1, 0, "chatter"), None);
+        assert_eq!(log_line(None, 1, 0, "whose line is this"), None);
+        drop(lease);
+        assert_eq!(log_line(Some(slot), 1, 0, "s3cr3t-value"), None);
+    }
+
+    #[test]
+    fn each_instance_holds_its_own_watched_slot_until_it_closes() {
+        let (first, second) = (test_stub::opened("one"), test_stub::opened("two"));
+        let slot = first.proxy().instance().slot;
+        assert_ne!(slot, second.proxy().instance().slot);
+        let cell = entry(slot, |e| Arc::clone(&e.cell));
+        let watched = |us: &std::sync::atomic::AtomicU32| us.load(Ordering::Relaxed) != 0;
+        assert!(cell.ceilings_us().iter().all(watched));
+        drop(first);
+        assert!(!crate::lock_of(&SLOTS).contains_key(&slot));
+        assert_eq!(cell.state(EPOCH), Some(SlotCell::CLOSING));
+        assert!(second.proxy().instance().is_live());
+    }
 
     #[test]
     fn an_open_from_a_runtime_runs_to_its_end_on_an_opener_thread() {
