@@ -65,7 +65,7 @@ impl Told {
                     self.retry = true;
                 }
             }
-            PlaneOut::Finish => self.finished = true,
+            PlaneOut::Finish | PlaneOut::FinishClosed => self.finished = true,
             PlaneOut::Rendezvous { .. } => self.unserved.push("RENDEZVOUS"),
             PlaneOut::Trust { .. } | PlaneOut::TrustVerify { .. } | PlaneOut::Sight { .. } => {
                 self.unserved.push("TRUST")

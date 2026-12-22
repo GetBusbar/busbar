@@ -858,6 +858,20 @@ crate::kind! {
             tags {
                 /// Empty marker immediately after `H_PATH` indicating an origin-relative path validated by `origin_path_ok`.
                 UP_ORIGIN_PATH = 0x0205, since = 2, absent = not_stated;
+                /// Opt-in describe flag (empty body): plane handles `RQ_INLINE_TARGET` + `CANDIDATE_TARGET`
+                /// in `request` and coalesced `P_HEAD | P_BODY` framing in `piece`.
+                D_SINGLE_ASK = 0x01D0, since = 4, absent = not_stated;
+                /// Empty marker in `request` (inline upstream) or `upstream`: upstream exchange 0 request body
+                /// is byte-identical to the client request body (skips FFI body copy and host `memcmp`).
+                UP_BODY_UNCHANGED = 0x0206, since = 4, absent = not_stated;
+                /// Empty marker in `piece(FROM_UPSTREAM)`: client response body is byte-identical to the
+                /// upstream response body slice handed to this `piece` call (skips FFI body copy).
+                CL_BODY_UNCHANGED = 0x0207, since = 4, absent = not_stated;
+                /// Host-written candidate target record inside `PlaneReq.identity` when `RQ_INLINE_TARGET` is set.
+                CANDIDATE_TARGET = 0x0208, since = 4, absent = not_stated;
+                /// Empty terminal marker in `request` or `piece`: all final records have been emitted and
+                /// the session slot is retired inside this call (skips `end` and `cancel`).
+                FINISH_CLOSED = 0x0209, since = 4, absent = not_stated;
             }
             consts {
                 /// Forward want (`FACT_TEXT`): restrict walk candidates to members served by the named configured provider.
@@ -868,6 +882,8 @@ crate::kind! {
                 CH_WATCH: u32 = 4, since = 4;
                 /// `FACT` (`1` = pending, `0`/absent = none): flushes the held output-gate window immediately so a relayed caller-ask reaches the client.
                 F_ASK_PENDING: u32 = 0x20F, since = 4;
+                /// `PlaneReq.flags`: `PlaneReq.identity` carries a `CANDIDATE_TARGET` record for single-ask inline upstream formatting.
+                RQ_INLINE_TARGET: u32 = 32, since = 4;
             }
         }
         /// Handle an inbound client request (or recovery/line request); answer with local response, `FORWARD` + wants, or core intents.
@@ -954,6 +970,177 @@ crate::kind! {
             pub const CH_WATCH_SINCE: u32 = ADDED_CONST_SINCE[2];
             pub const CH_BODY_MAX: usize = 65_536;
             pub const F_ASK_PENDING_SINCE: u32 = ADDED_CONST_SINCE[3];
+            pub const RQ_INLINE_TARGET_SINCE: u32 = ADDED_CONST_SINCE[4];
+
+            /// Emit `D_SINGLE_ASK` to opt into single-ask request (`RQ_INLINE_TARGET`) and
+            /// coalesced response (`P_HEAD | P_BODY | P_END`) framing.
+            pub fn single_ask(d: &mut crate::plugin::Describe<'_>) {
+                d.item(tag::D_SINGLE_ASK, &[]);
+            }
+
+            /// Zero-alloc borrowed view of a host-provided `CANDIDATE_TARGET` record carried in
+            /// `PlaneReq.identity` when `RQ_INLINE_TARGET` is set.
+            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+            pub struct CandidateTarget<'a> {
+                pub attempt: u32,
+                pub flags: u32,
+                pub protocol: &'a str,
+                pub member: &'a str,
+                pub base_path: &'a str,
+                pub upstream: &'a str,
+                pub provider: &'a str,
+                params_raw: &'a [u8],
+                params_count: u16,
+            }
+
+            impl<'a> CandidateTarget<'a> {
+                /// Borrowed iterator over the candidate target's `(name, value)` parameters.
+                pub fn params(&self) -> CandidateParams<'a> {
+                    CandidateParams {
+                        rest: self.params_raw,
+                        remaining: usize::from(self.params_count),
+                    }
+                }
+            }
+
+            /// Exact-size iterator over parameters inside a validated [`CandidateTarget`].
+            #[derive(Clone, Debug)]
+            pub struct CandidateParams<'a> {
+                rest: &'a [u8],
+                remaining: usize,
+            }
+
+            impl<'a> Iterator for CandidateParams<'a> {
+                type Item = (&'a str, &'a [u8]);
+                fn next(&mut self) -> Option<Self::Item> {
+                    if self.remaining == 0 {
+                        return None;
+                    }
+                    let nlen = usize::from(u16::from_le_bytes(self.rest.get(..2)?.try_into().ok()?));
+                    let vlen = usize::try_from(u32::from_le_bytes(self.rest.get(2..6)?.try_into().ok()?)).ok()?;
+                    let rest = self.rest.get(6..)?;
+                    let (name_b, rest) = rest.split_at_checked(nlen)?;
+                    let (val, rest) = rest.split_at_checked(vlen)?;
+                    let name = core::str::from_utf8(name_b).ok()?;
+                    self.rest = rest;
+                    self.remaining -= 1;
+                    Some((name, val))
+                }
+                fn size_hint(&self) -> (usize, Option<usize>) {
+                    (self.remaining, Some(self.remaining))
+                }
+            }
+
+            impl ExactSizeIterator for CandidateParams<'_> {}
+
+            /// Encodes `target` as a `CANDIDATE_TARGET` record into `w` (24-byte LE header +
+            /// UTF-8 field slices + optional length-prefixed param pairs).
+            pub fn encode_candidate_target(
+                w: &mut impl crate::records::Writer,
+                target: &Target<'_>,
+            ) -> Result<(), crate::records::Full> {
+                use crate::records::Full;
+                let protocol = target.protocol.get().as_bytes();
+                let member = target.member.get().as_bytes();
+                let base_path = target.base_path.get().as_bytes();
+                let upstream = target.upstream.get().as_bytes();
+                let provider = target.provider.get().as_bytes();
+                let params = target.params.get();
+                let mut hdr = [0u8; 24];
+                hdr[0..4].copy_from_slice(&target.attempt.to_le_bytes());
+                hdr[4..8].copy_from_slice(&target.flags.to_le_bytes());
+                hdr[8..10].copy_from_slice(&u16::try_from(protocol.len()).map_err(|_| Full)?.to_le_bytes());
+                hdr[10..12].copy_from_slice(&u16::try_from(member.len()).map_err(|_| Full)?.to_le_bytes());
+                hdr[12..14].copy_from_slice(&u16::try_from(base_path.len()).map_err(|_| Full)?.to_le_bytes());
+                hdr[14..16].copy_from_slice(&u16::try_from(upstream.len()).map_err(|_| Full)?.to_le_bytes());
+                hdr[16..20].copy_from_slice(&u32::try_from(provider.len()).map_err(|_| Full)?.to_le_bytes());
+                hdr[20..22].copy_from_slice(&u16::try_from(params.len()).map_err(|_| Full)?.to_le_bytes());
+                if params.is_empty() {
+                    return w.put_parts(
+                        tag::CANDIDATE_TARGET,
+                        &[&hdr, protocol, member, base_path, upstream, provider],
+                    );
+                }
+                let mut pbuf = Vec::new();
+                for pair in params {
+                    let nb = pair.name.get().as_bytes();
+                    let vb = pair.value.get();
+                    pbuf.extend_from_slice(&u16::try_from(nb.len()).map_err(|_| Full)?.to_le_bytes());
+                    pbuf.extend_from_slice(&u32::try_from(vb.len()).map_err(|_| Full)?.to_le_bytes());
+                    pbuf.extend_from_slice(nb);
+                    pbuf.extend_from_slice(vb);
+                }
+                w.put_parts(
+                    tag::CANDIDATE_TARGET,
+                    &[&hdr, protocol, member, base_path, upstream, provider, &pbuf],
+                )
+            }
+
+            /// Decodes a `CANDIDATE_TARGET` record body into a zero-alloc [`CandidateTarget`].
+            pub fn decode_candidate_target(bytes: &[u8]) -> Option<CandidateTarget<'_>> {
+                let hdr = bytes.get(..24)?;
+                let attempt = u32::from_le_bytes(hdr[0..4].try_into().ok()?);
+                let flags = u32::from_le_bytes(hdr[4..8].try_into().ok()?);
+                let protocol_len = usize::from(u16::from_le_bytes(hdr[8..10].try_into().ok()?));
+                let member_len = usize::from(u16::from_le_bytes(hdr[10..12].try_into().ok()?));
+                let base_path_len = usize::from(u16::from_le_bytes(hdr[12..14].try_into().ok()?));
+                let upstream_len = usize::from(u16::from_le_bytes(hdr[14..16].try_into().ok()?));
+                let provider_len = usize::try_from(u32::from_le_bytes(hdr[16..20].try_into().ok()?)).ok()?;
+                let params_count = u16::from_le_bytes(hdr[20..22].try_into().ok()?);
+                let reserved = u16::from_le_bytes(hdr[22..24].try_into().ok()?);
+                if reserved != 0 {
+                    return None;
+                }
+                let rest = &bytes[24..];
+                let (protocol_b, rest) = rest.split_at_checked(protocol_len)?;
+                let (member_b, rest) = rest.split_at_checked(member_len)?;
+                let (base_path_b, rest) = rest.split_at_checked(base_path_len)?;
+                let (upstream_b, rest) = rest.split_at_checked(upstream_len)?;
+                let (provider_b, params_raw) = rest.split_at_checked(provider_len)?;
+                let protocol = core::str::from_utf8(protocol_b).ok()?;
+                let member = core::str::from_utf8(member_b).ok()?;
+                let base_path = core::str::from_utf8(base_path_b).ok()?;
+                let upstream = core::str::from_utf8(upstream_b).ok()?;
+                let provider = core::str::from_utf8(provider_b).ok()?;
+                let mut check = params_raw;
+                for _ in 0..params_count {
+                    let nlen = usize::from(u16::from_le_bytes(check.get(..2)?.try_into().ok()?));
+                    let vlen = usize::try_from(u32::from_le_bytes(check.get(2..6)?.try_into().ok()?)).ok()?;
+                    let rem = check.get(6..)?;
+                    let (nb, rem) = rem.split_at_checked(nlen)?;
+                    core::str::from_utf8(nb).ok()?;
+                    let (_, rem) = rem.split_at_checked(vlen)?;
+                    check = rem;
+                }
+                if !check.is_empty() {
+                    return None;
+                }
+                Some(CandidateTarget {
+                    attempt,
+                    flags,
+                    protocol,
+                    member,
+                    base_path,
+                    upstream,
+                    provider,
+                    params_raw,
+                    params_count,
+                })
+            }
+
+            /// Splits a `piece(FROM_UPSTREAM)` payload carrying `P_HEAD` into `(head_records, body)`.
+            /// When `P_BODY` is also set, `bytes` is framed as `[head_len: u32 LE][head_records][body]`;
+            /// when `P_BODY` is unset, `bytes` is `head_records` directly and `body` is empty.
+            pub fn split_head_body(flags: u32, bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+                if flags & P_HEAD == 0 {
+                    return None;
+                }
+                if flags & P_BODY == 0 {
+                    return Some((bytes, &[]));
+                }
+                let head_len = usize::try_from(u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?)).ok()?;
+                bytes.get(4..)?.split_at_checked(head_len)
+            }
 
             /// Validate an origin-relative path (`UP_ORIGIN_PATH`): starts with `/`, printable ASCII,
             /// no `\`, `#`, `//`, `..`, dot segments (including `%2e`), or encoded `%2f`/`%5c` in path.
@@ -1247,6 +1434,17 @@ crate::kind! {
                     crate::host_side::proxy::sync_deferred(&inst, crate::host_side::proxy::entry(M_END), buf, |lease| {
                         pack::end(crate::host_side::proxy::now(), |call| session.end(slot::end, call, lease))
                     })
+                }
+
+                /// Consumes the handle without calling `end` or `cancel`, after the plugin already
+                /// retired the session slot inside `request` or `piece` via `FINISH_CLOSED`.
+                pub fn retire(mut self) {
+                    self.session.retire();
+                }
+
+                /// Marks the handle retired in place so a subsequent `Drop` skips `cancel`.
+                pub fn mark_retired(&mut self) {
+                    self.session.retire();
                 }
             }
         }

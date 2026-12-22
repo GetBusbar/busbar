@@ -43,6 +43,9 @@ pub trait Image: Sized + 'static {
     type Session: Send + 'static;
     type Reply: 'static;
     type Inbox: Send + 'static;
+    /// True only for `KindCode::Plane` images; lets entry shims detect wire `FINISH_CLOSED`
+    /// records directly so raw writers omitting `Out::mark_session_closed` cannot leak slots.
+    const SUPPORTS_FINISH_CLOSED: bool = false;
     /// Global slot table for sessionless `open` chains (`inst == null`).
     fn global() -> &'static Slots<ChainBox<Self::Reply, Self::Inbox>>;
     fn describe(h: &'static Host, out: &mut Out<'_>) -> Status;
@@ -208,6 +211,31 @@ fn plain_call<M: Image, const S: usize>(
     }
 }
 
+const TAG_PLANE_FINISH_CLOSED: u16 = 0x0209;
+
+fn bytes_have_finish_closed(mut bytes: &[u8]) -> bool {
+    while bytes.len() >= 8 {
+        let tag = u16::from_ne_bytes([bytes[0], bytes[1]]);
+        let reserved = u16::from_ne_bytes([bytes[2], bytes[3]]);
+        let Ok(len) = usize::try_from(u32::from_ne_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]))
+        else {
+            return false;
+        };
+        let rest = &bytes[8..];
+        if rest.len() < len {
+            return false;
+        }
+        if tag == TAG_PLANE_FINISH_CLOSED && reserved == 0 && len == 0 {
+            return true;
+        }
+        let Some(padded) = len.checked_add(7).map(|n| n & !7) else {
+            return false;
+        };
+        bytes = rest.get(padded..).unwrap_or(&[]);
+    }
+    false
+}
+
 /// # Safety
 /// Uphold `vt`'s entry safety contract; caller owns the returned session token and retains `inst`.
 unsafe extern "C" fn opens_entry<M: Image, const S: usize>(
@@ -220,17 +248,37 @@ unsafe extern "C" fn opens_entry<M: Image, const S: usize>(
     let Some(i) = (unsafe { enter::<M>(inst) }) else {
         return Status::FAULT;
     };
-    let mut out = Out::new(out, h);
+    let mut closed = false;
+    let mut out = Out::with_close(out, h, &mut closed);
     let _clock = Clock::enter(call.mono_ns());
-    contain(
-        || match M::begin::<S>(i.plugin(), h, Args::new(call), &mut out) {
-            Ok(session) => match i.sessions().insert_raw(session) {
-                Some((index, generation)) => M::opened(pack(true, index, generation), &mut out),
-                None => Status::FAULT,
-            },
+    contain(|| {
+        let opened = M::begin::<S>(i.plugin(), h, Args::new(call), &mut out);
+        match opened {
+            Ok(session) => {
+                let retired = out.is_session_closed()
+                    || (M::SUPPORTS_FINISH_CLOSED
+                        && out
+                            .written_bytes()
+                            .get(16..)
+                            .is_some_and(bytes_have_finish_closed));
+                if retired {
+                    drop(session);
+                    // Drop the 16-byte reserved TOKEN prefix written by `plugin::opener` so the
+                    // host sees `Status::OK` with no session token and skips `end`/`cancel`.
+                    out.drop_reserved_prefix(16);
+                    Status::OK
+                } else {
+                    match i.sessions().insert_raw(session) {
+                        Some((index, generation)) => {
+                            M::opened(pack(true, index, generation), &mut out)
+                        }
+                        None => Status::FAULT,
+                    }
+                }
+            }
             Err(status) => status,
-        },
-    )
+        }
+    })
 }
 
 /// # Safety
@@ -245,18 +293,30 @@ unsafe extern "C" fn on_session_entry<M: Image, const S: usize>(
     let Some(i) = (unsafe { enter::<M>(inst) }) else {
         return Status::FAULT;
     };
-    let mut out = Out::new(out, h);
+    let mut closed = false;
+    let mut out = Out::with_close(out, h, &mut closed);
     let _clock = Clock::enter(call.mono_ns());
     contain(|| {
         let (session, index, generation) = unpack(call.session());
         if !session {
             return Status::FAULT;
         }
-        // Exclusive token ownership is enforced by the host's `&mut Session` handle.
-        let Some(s) = i.sessions().get_mut_raw(index, generation) else {
-            return Status::FAULT;
+        let status = {
+            // Exclusive token ownership is enforced by the host's `&mut Session` handle.
+            let Some(s) = i.sessions().get_mut_raw(index, generation) else {
+                return Status::FAULT;
+            };
+            M::on::<S>(i.plugin(), h, s, Args::new(call), &mut out)
         };
-        M::on::<S>(i.plugin(), h, s, Args::new(call), &mut out)
+        let retired = if M::SUPPORTS_FINISH_CLOSED {
+            bytes_have_finish_closed(out.written_bytes())
+        } else {
+            out.is_session_closed()
+        };
+        if status == Status::OK && retired {
+            drop(i.sessions().remove_raw(index, generation));
+        }
+        status
     })
 }
 

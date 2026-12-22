@@ -340,11 +340,27 @@ impl RawOut {
 pub struct Out<'call> {
     raw: &'call mut RawOut,
     host: &'static Host,
+    closed: Option<&'call mut bool>,
 }
 
 impl<'call> Out<'call> {
     pub(crate) fn new(raw: &'call mut RawOut, host: &'static Host) -> Self {
-        Out { raw, host }
+        Out {
+            raw,
+            host,
+            closed: None,
+        }
+    }
+    pub(crate) fn with_close(
+        raw: &'call mut RawOut,
+        host: &'static Host,
+        closed: &'call mut bool,
+    ) -> Self {
+        Out {
+            raw,
+            host,
+            closed: Some(closed),
+        }
     }
     pub fn host(&self) -> &'static Host {
         self.host
@@ -353,7 +369,19 @@ impl<'call> Out<'call> {
         Out {
             raw: &mut *self.raw,
             host: self.host,
+            closed: self.closed.as_deref_mut(),
         }
+    }
+    /// Marks the active session as retired by this call (`FINISH_CLOSED`) so the entry shim
+    /// drops the session slot before returning `Status::OK` (skipping a separate `end`/`cancel` call).
+    pub fn mark_session_closed(&mut self) {
+        if let Some(closed) = self.closed.as_deref_mut() {
+            *closed = true;
+        }
+    }
+    /// True if [`Self::mark_session_closed`] was invoked on this output handle or a reborrow.
+    pub(crate) fn is_session_closed(&self) -> bool {
+        self.closed.as_deref().copied().unwrap_or(false)
     }
     pub fn written(&self) -> usize {
         self.raw.len
@@ -423,6 +451,24 @@ impl<'call> Out<'call> {
             core::hint::black_box(&*cut);
         }
         self.raw.len = len;
+    }
+    /// Removes a leading `prefix`-byte reservation (e.g. an unused opener `TOKEN` slot),
+    /// shifting the remaining answer to offset 0 and zeroing the discarded tail.
+    pub(crate) fn drop_reserved_prefix(&mut self, prefix: usize) {
+        let old = self.raw.len;
+        if prefix == 0 || prefix > old {
+            return;
+        }
+        let rest = old - prefix;
+        if let Some(buf) = self.view().get_mut(..old) {
+            buf.copy_within(prefix..old, 0);
+            buf[rest..old].fill(0);
+            core::hint::black_box(&buf[rest..old]);
+        }
+        self.raw.len = rest;
+    }
+    pub(crate) fn written_bytes(&mut self) -> &[u8] {
+        self.view()
     }
     fn view(&mut self) -> &mut [u8] {
         if self.raw.len == 0 || self.raw.ptr.is_null() || self.raw.len > self.raw.cap {

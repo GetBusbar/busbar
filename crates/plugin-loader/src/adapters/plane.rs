@@ -114,6 +114,8 @@ pub struct PlaneDescribe {
     pub route_charges: Vec<(u32, Arc<[Box<str>]>)>,
     pub mount: Option<Box<str>>,
     pub ending: bool,
+    /// Opt-in flag (`D_SINGLE_ASK`) enabling single-ask request (`RQ_INLINE_TARGET`) and coalesced response framing.
+    pub single_ask: bool,
     pub metric_labels: Vec<(Box<str>, Box<str>)>,
     pub unit_sums: Vec<UnitSumInfo>,
     /// Client headers readable by the plane; empty fails closed (no headers lent).
@@ -525,6 +527,11 @@ pub fn decode_describe(
             t::D_ENDING => {
                 if !rec.body.is_empty() || std::mem::replace(&mut d.ending, true) {
                     return Err(DescribeInvalid("describe.ending"));
+                }
+            }
+            t::D_SINGLE_ASK => {
+                if !rec.body.is_empty() || std::mem::replace(&mut d.single_ask, true) {
+                    return Err(DescribeInvalid("describe.single_ask"));
                 }
             }
             t::D_HELD_PUSH => {
@@ -1339,13 +1346,23 @@ impl<N: Needs> PlaneAdapter<N> {
         answer: &Answer<'_>,
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
+        self.finish_with_flags(call, 0, answer, sink)
+    }
+
+    fn finish_with_flags(
+        &self,
+        call: Call,
+        piece_flags: u32,
+        answer: &Answer<'_>,
+        sink: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<(), PortError> {
         tally_answer(true);
         self.failure(answer)?;
         let demux = self.proxy.instance().methods & p::M_DEMUX != 0;
         decode_recording(
             call,
             demux,
-            self.declaration()?,
+            self.declaration()?.with_piece_flags(piece_flags),
             answer.records(),
             sink,
             &mut |observation| self.record_metric(observation),
@@ -1366,14 +1383,26 @@ impl<N: Needs> PlaneAdapter<N> {
         answer: DeferredAnswer<'_>,
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
+        self.finish_deferred_with_flags(call, 0, answer, sink)
+    }
+
+    fn finish_deferred_with_flags(
+        &self,
+        call: Call,
+        piece_flags: u32,
+        answer: DeferredAnswer<'_>,
+        sink: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<(), PortError> {
         let answer = match answer {
-            DeferredAnswer::Walked(answer) => return self.finish(call, &answer, sink),
+            DeferredAnswer::Walked(answer) => {
+                return self.finish_with_flags(call, piece_flags, &answer, sink)
+            }
             DeferredAnswer::Unwalked(answer) => answer,
         };
         tally_answer(false);
         let demux = self.proxy.instance().methods & p::M_DEMUX != 0;
         let declaration = match self.declaration() {
-            Ok(declaration) => declaration,
+            Ok(declaration) => declaration.with_piece_flags(piece_flags),
             // The envelope judged the answer first in the call layer's order: its refusal outranks.
             Err(error) => {
                 return Err(match answer.envelope_fault() {
@@ -1706,8 +1735,17 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
                 .proxy
                 .request_as(out, NOW, &req, body, Envelope::Deferred)
                 .map_err(PortError::Call)?;
-            self.finish_deferred(Call::Request, answer, sink)?;
-            session.ok_or_else(no_token)
+            let mut closed = false;
+            self.finish_deferred(Call::Request, answer, &mut |item| {
+                closed |= matches!(item, PlaneOut::FinishClosed);
+                sink(item);
+            })?;
+            match session {
+                Some(_) if closed => Err(self.charged(FaultReason::BadRecords(RecErr::Reserved))),
+                Some(s) => Ok(s),
+                None if closed => Ok(self.proxy.retired_session()),
+                None => Err(no_token()),
+            }
         })
     }
 
@@ -1718,6 +1756,9 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
         let max_out = self.live()?;
+        if s.is_retired() {
+            return Err(PortError::Call(CallError::Fault(FaultReason::BadInstance)));
+        }
         let view = target(tgt);
         sync_out(max_out, |out| {
             let envelope = self.envelope_for(s);
@@ -1744,7 +1785,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
                 error: None,
             });
         }
-        if !Arc::ptr_eq(self.proxy.instance(), s.instance()) {
+        if !Arc::ptr_eq(self.proxy.instance(), s.instance()) || s.is_retired() {
             return Err(PortError::Call(CallError::Fault(FaultReason::BadInstance)));
         }
         let view = target(tgt);
@@ -1764,12 +1805,15 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
         let max_out = self.live()?;
+        if s.is_retired() {
+            return Err(PortError::Call(CallError::Fault(FaultReason::BadInstance)));
+        }
         sync_out(max_out, |out| {
             let envelope = self.envelope_for(s);
             let answer =
                 session_calls::piece_as(s, out, NOW, from, exchange, flags, bytes, envelope)
                     .map_err(PortError::Call)?;
-            self.finish_deferred(Call::Piece(from), answer, sink)
+            self.finish_deferred_with_flags(Call::Piece(from), flags, answer, sink)
         })
     }
 
@@ -1783,14 +1827,14 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         out: &mut [u8],
     ) -> Result<usize, PortError> {
         self.live()?;
-        if !Arc::ptr_eq(self.proxy.instance(), s.instance()) {
+        if !Arc::ptr_eq(self.proxy.instance(), s.instance()) || s.is_retired() {
             return Err(PortError::Call(CallError::Fault(FaultReason::BadInstance)));
         }
         let (answer, len) = session_calls::piece_fixed(s, out, NOW, from, exchange, flags, bytes)
             .map_err(PortError::Call)?;
         // Same whole-answer validation and failure translation as pooled piece. No effect escapes
         // until the caller classifies the validated fixed backing and admits its complete answer.
-        self.finish(Call::Piece(from), &answer, &mut |_| {})?;
+        self.finish_with_flags(Call::Piece(from), flags, &answer, &mut |_| {})?;
         Ok(len)
     }
 
@@ -1810,7 +1854,8 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         }
         let answer = Answer::parse(Status::OK, bytes)
             .map_err(|reason| PortError::Call(CallError::Fault(reason)))?;
-        self.finish(Call::Piece(from), &answer, sink)
+        // `piece_fixed` already validated `flags` on these bytes; allow `CL_BODY_UNCHANGED` on replay.
+        self.finish_with_flags(Call::Piece(from), p::P_BODY, &answer, sink)
     }
 
     fn rewrite(
@@ -1820,6 +1865,9 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
         let max_out = self.live()?;
+        if s.is_retired() {
+            return Err(PortError::Call(CallError::Fault(FaultReason::BadInstance)));
+        }
         if !rewrite_fits(
             self.describe.content_type.is_some(),
             max_out,
@@ -1841,6 +1889,12 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
 
     fn end(&self, s: PlaneSession, sink: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), PortError> {
         let max_out = self.live()?;
+        if s.is_retired() {
+            if !Arc::ptr_eq(self.proxy.instance(), s.instance()) {
+                return Err(PortError::Call(CallError::Fault(FaultReason::BadInstance)));
+            }
+            return Ok(());
+        }
         sync_out(max_out, |out| {
             let envelope = self.envelope_for(&s);
             let answer = session_calls::end_as(s, out, NOW, envelope).map_err(PortError::Call)?;
@@ -3376,6 +3430,299 @@ mod tests {
                 "end"
             ]
         );
+    }
+
+    #[test]
+    fn single_ask_finish_closed_up_body_unchanged_and_cl_body_unchanged_rules() {
+        use busbar_plugin_sdk::host_side::codec::plane::answer::{
+            decode_answer as sdk_decode, Silent,
+        };
+
+        let check_call = |call: Call, flags: u32, r: &Reply| {
+            sdk_decode(
+                call,
+                true,
+                Declaration::legacy().with_piece_flags(flags),
+                Records::new(r.as_bytes()),
+                &mut |_| {},
+                &mut Silent,
+            )
+        };
+
+        // 1. FINISH_CLOSED allows terminal client response + best-effort STORE/DELETE/SIGNAL.
+        let mut ok_term = Reply::new();
+        respond(&mut ok_term, 200);
+        ok_term.put(t::BODY, b"ok").unwrap();
+        ok_term.put(t::END, b"").unwrap();
+        ok_term
+            .put_pod_tail(
+                t::STORE,
+                &p::StoreRec {
+                    flags: p::LK_CALLER,
+                    key_len: 1,
+                    ttl_s: 60,
+                },
+                b"kv",
+            )
+            .unwrap();
+        ok_term
+            .put_pod_tail(t::SIGNAL, &p::SignalRec { flags: 0, _r: 0 }, b"sig")
+            .unwrap();
+        ok_term.put(t::FINISH_CLOSED, b"").unwrap();
+        assert_eq!(check_call(Call::Request, 0, &ok_term), Ok(()));
+        assert_eq!(
+            check_call(Call::Piece(p::FROM_UPSTREAM), p::P_END, &ok_term),
+            Ok(())
+        );
+
+        // 2. FINISH_CLOSED MUST reject session-requiring records (COMMIT, UP_NEW, CH_READY,
+        // EX_MSG, WAKE_AT, SIGHT, unheld PUSH, held PUSH, ISSUE, CREDENTIAL, MEMBER_SET_HEALTH).
+        let with_fc = |fill: &dyn Fn(&mut Reply)| {
+            let mut r = Reply::new();
+            respond(&mut r, 200);
+            r.put(t::END, b"").unwrap();
+            fill(&mut r);
+            r.put(t::FINISH_CLOSED, b"").unwrap();
+            r
+        };
+        let bad_cases: [(&str, Reply); 11] = [
+            (
+                "COMMIT",
+                with_fc(&|r| {
+                    let mut ops = Reply::new();
+                    ops.put_pod_tail(
+                        g::REC_DEL,
+                        &busbar_plugin_sdk::records::RecDelRec { flags: 0, _r: 0 },
+                        b"k",
+                    )
+                    .unwrap();
+                    r.put_pod_tail(t::COMMIT, &p::CommitRec { check: 1, _r: 0 }, ops.as_bytes())
+                        .unwrap();
+                }),
+            ),
+            (
+                "UP_NEW",
+                with_fc(&|r| {
+                    r.put_pod(
+                        t::UP_NEW,
+                        &p::UpNew {
+                            exchange: 1,
+                            carrier: p::CARRIER_DEFAULT,
+                            outbound: p::OUTBOUND_DEFAULT,
+                            _r: 0,
+                        },
+                    )
+                    .unwrap();
+                }),
+            ),
+            (
+                "CH_READY",
+                with_fc(&|r| {
+                    r.put_pod(t::CH_READY, &U32Rec { value: 1, _r: 0 }).unwrap();
+                }),
+            ),
+            (
+                "EX_MSG",
+                with_fc(&|r| {
+                    r.put_pod_tail(
+                        t::EX_MSG,
+                        &p::ExMsg {
+                            exchange: 1,
+                            flags: p::MSG_TEXT,
+                            stream: 0,
+                        },
+                        b"hi",
+                    )
+                    .unwrap();
+                }),
+            ),
+            (
+                "WAKE_AT",
+                with_fc(&|r| {
+                    r.put_pod(t::WAKE_AT, &p::WakeAt { mono_ns: 100 }).unwrap();
+                }),
+            ),
+            (
+                "SIGHT",
+                with_fc(&|r| {
+                    let mut body = Reply::new();
+                    body.put_text(t::TR_PARTY, "upstream-a").unwrap();
+                    body.put(t::TR_CATALOG, &[7u8; 32]).unwrap();
+                    r.put_pod_tail(t::SIGHT, &p::SightRec { flags: 0, _r: 0 }, body.as_bytes())
+                        .unwrap();
+                }),
+            ),
+            (
+                "PUSH_ADDRESSED",
+                with_fc(&|r| {
+                    let mut body = Reply::new();
+                    body.put_text(g::H_METHOD, "POST").unwrap();
+                    body.put_text(t::PUSH_URL, "https://example.com/hook")
+                        .unwrap();
+                    body.put(t::BODY, b"{}").unwrap();
+                    r.put_pod_tail(t::PUSH, &p::PushRec { ttl_s: 30 }, body.as_bytes())
+                        .unwrap();
+                }),
+            ),
+            (
+                "PUSH_HELD",
+                with_fc(&|r| {
+                    let mut body = Reply::new();
+                    body.put_text(t::PUSH_REF, "ref-1").unwrap();
+                    body.put(t::BODY, b"{}").unwrap();
+                    r.put_pod_tail(t::PUSH, &p::PushRec { ttl_s: 30 }, body.as_bytes())
+                        .unwrap();
+                }),
+            ),
+            (
+                "ISSUE",
+                with_fc(&|r| {
+                    let mut body = Reply::new();
+                    body.put_text(t::IR_RESOURCE, "kind:res-a").unwrap();
+                    r.put_pod_tail(
+                        t::I_ISSUE_FOR_RESOURCE,
+                        &p::IssueRec {
+                            check: 1,
+                            flags: 0,
+                            ttl_s: 60,
+                        },
+                        body.as_bytes(),
+                    )
+                    .unwrap();
+                }),
+            ),
+            (
+                "CREDENTIAL",
+                with_fc(&|r| {
+                    r.put_pod_tail(
+                        t::CREDENTIAL,
+                        &p::CredentialRec {
+                            check: 1,
+                            flags: busbar_plugin_sdk::need::credential::MINT,
+                        },
+                        b"arg",
+                    )
+                    .unwrap();
+                }),
+            ),
+            (
+                "MEMBER_SET_HEALTH",
+                with_fc(&|r| {
+                    r.put_pod_tail(
+                        t::MEMBER_SET_HEALTH,
+                        &p::MemberSetRec { check: 1, _r: 0 },
+                        b"pool-a",
+                    )
+                    .unwrap();
+                }),
+            ),
+        ];
+        for (label, reply) in bad_cases {
+            assert_eq!(
+                check_call(Call::Piece(p::FROM_UPSTREAM), p::P_END, &reply),
+                Err(bad(t::FINISH_CLOSED)),
+                "FINISH_CLOSED must reject {label}"
+            );
+        }
+
+        // 3. UP_BODY_UNCHANGED resets across UP_NEW and requires exchange 0.
+        let mut fanout_ok = Reply::new();
+        fanout_ok.put_text(g::H_METHOD, "POST").unwrap();
+        fanout_ok.put_text(g::H_PATH, "/v1/a").unwrap();
+        fanout_ok.put(t::UP_BODY_UNCHANGED, b"").unwrap();
+        fanout_ok
+            .put_pod(
+                t::UP_NEW,
+                &p::UpNew {
+                    exchange: 1,
+                    carrier: p::CARRIER_DEFAULT,
+                    outbound: p::OUTBOUND_DEFAULT,
+                    _r: 0,
+                },
+            )
+            .unwrap();
+        fanout_ok.put_text(g::H_METHOD, "POST").unwrap();
+        fanout_ok.put_text(g::H_PATH, "/v1/b").unwrap();
+        fanout_ok.put(t::UP_BODY, b"fanout-body").unwrap();
+        assert_eq!(
+            check_call(Call::Upstream, 0, &fanout_ok),
+            Ok(()),
+            "UP_NEW exchange 1 must be allowed to emit UP_BODY after exchange 0 UP_BODY_UNCHANGED"
+        );
+
+        let mut fanout_bad = Reply::new();
+        fanout_bad.put_text(g::H_METHOD, "GET").unwrap();
+        fanout_bad.put_text(g::H_PATH, "/v1/a").unwrap();
+        fanout_bad
+            .put_pod(
+                t::UP_NEW,
+                &p::UpNew {
+                    exchange: 1,
+                    carrier: p::CARRIER_DEFAULT,
+                    outbound: p::OUTBOUND_DEFAULT,
+                    _r: 0,
+                },
+            )
+            .unwrap();
+        fanout_bad.put_text(g::H_METHOD, "POST").unwrap();
+        fanout_bad.put_text(g::H_PATH, "/v1/b").unwrap();
+        fanout_bad.put(t::UP_BODY_UNCHANGED, b"").unwrap();
+        assert_eq!(
+            check_call(Call::Upstream, 0, &fanout_bad),
+            Err(bad(t::UP_BODY_UNCHANGED)),
+            "UP_BODY_UNCHANGED must be rejected on UP_NEW exchange != 0"
+        );
+
+        let mut up_msg_then_unchanged = Reply::new();
+        up_msg_then_unchanged
+            .put_pod_tail(
+                t::UP_MSG,
+                &p::MsgRec {
+                    flags: p::MSG_TEXT,
+                    _r: 0,
+                },
+                b"m",
+            )
+            .unwrap();
+        up_msg_then_unchanged
+            .put(t::UP_BODY_UNCHANGED, b"")
+            .unwrap();
+        assert_eq!(
+            check_call(Call::Upstream, 0, &up_msg_then_unchanged),
+            Err(bad(t::UP_BODY_UNCHANGED))
+        );
+
+        // 4. CL_BODY_UNCHANGED must be gated on P_BODY flag.
+        let mut cl_unchanged = Reply::new();
+        respond(&mut cl_unchanged, 200);
+        cl_unchanged.put(t::CL_BODY_UNCHANGED, b"").unwrap();
+        cl_unchanged.put(t::END, b"").unwrap();
+        for ok_flags in [
+            p::P_BODY,
+            p::P_BODY | p::P_END,
+            p::P_HEAD | p::P_BODY,
+            p::P_HEAD | p::P_BODY | p::P_END,
+        ] {
+            assert_eq!(
+                check_call(Call::Piece(p::FROM_UPSTREAM), ok_flags, &cl_unchanged),
+                Ok(()),
+                "CL_BODY_UNCHANGED must pass when P_BODY is set ({ok_flags:#x})"
+            );
+        }
+        for bad_flags in [
+            0,
+            p::P_HEAD,
+            p::P_HEAD | p::P_END,
+            p::P_END,
+            p::P_TEXT | p::P_FIN,
+            p::P_TRAILERS,
+        ] {
+            assert_eq!(
+                check_call(Call::Piece(p::FROM_UPSTREAM), bad_flags, &cl_unchanged),
+                Err(bad(t::CL_BODY_UNCHANGED)),
+                "CL_BODY_UNCHANGED must fault when P_BODY is absent ({bad_flags:#x})"
+            );
+        }
     }
 
     #[test]

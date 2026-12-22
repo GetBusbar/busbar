@@ -1019,6 +1019,34 @@ impl Inbox {
                 });
                 self.resets.push(stream);
             }
+            Event::Whole {
+                stream,
+                end,
+                head,
+                body,
+            } => {
+                self.take_inner(
+                    Event::Head {
+                        stream,
+                        end: false,
+                        head,
+                    },
+                    now,
+                );
+                if !body.is_empty() {
+                    self.take_inner(
+                        Event::Body {
+                            stream,
+                            flags: 0,
+                            bytes: body,
+                        },
+                        now,
+                    );
+                }
+                if end {
+                    self.take_inner(Event::End(stream), now);
+                }
+            }
             Event::Trailers { .. } | Event::Opened(_) | Event::Upgrade(_) | Event::Leftover(_) => {}
         }
     }
@@ -2521,7 +2549,10 @@ impl Upstream {
         async fn emit_open(&mut self, bits: u32, parts: &[&[u8]]) -> Result<(), String> { self.ended = false; self.stream = 0; let mut opened = None; let flow = if let UpstreamWire::Plain(tcp) = &self.tcp { if self.out.is_empty() { self.session.emit_direct(0, bits, 0, parts, &mut self.out, |iov| try_write_vectored_plain(tcp, iov), &mut |e| { if let Event::Opened(stream) = e { opened = Some(stream); } }).inspect_err(|_| self.closed = true)? } else { self.session.emit(0, bits, 0, parts, &mut self.out, &mut |e| { if let Event::Opened(stream) = e { opened = Some(stream); } })? } } else { self.session.emit(0, bits, 0, parts, &mut self.out, &mut |e| { if let Event::Opened(stream) = e { opened = Some(stream); } })? }; self.apply_flow(flow); self.stream = opened.ok_or("the upstream dial opened no stream")?; if self.out.is_empty() { Ok(()) } else { self.flush_out().await } }
         async fn emit_on(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> { let flow = self.session.emit(self.stream, pieces, arg, parts, &mut self.out, &mut |_| {})?; self.apply_flow(flow); self.flush_out().await }
         /// Reads once bounded by `deadline`, reusing this upstream's internal `Sleep` timer (`Ok(None)` on deadline).
-        pub async fn read_until<F: FnMut(Event<'_>) + ?Sized>(&mut self, deadline: Option<tokio::time::Instant>, on: &mut F) -> Result<Option<bool>, String> { let more = self.read_step(deadline, on).await?; if !self.out.is_empty() { self.flush_out().await?; } Ok(more) }
+        pub async fn read_until<F: FnMut(Event<'_>) + ?Sized>(&mut self, deadline: Option<tokio::time::Instant>, on: &mut F) -> Result<Option<bool>, String> { self.read_until_coalesced(deadline, false, on).await }
+        /// Coalescing counterpart of [`Self::read_until`]: when `coalesce` is true, adjacent `Head + Body [+ End]`
+        /// items for this stream arrive as a single [`Event::Whole`].
+        pub async fn read_until_coalesced<F: FnMut(Event<'_>) + ?Sized>(&mut self, deadline: Option<tokio::time::Instant>, coalesce: bool, on: &mut F) -> Result<Option<bool>, String> { let more = self.read_step_inner(deadline, coalesce, on).await?; if !self.out.is_empty() { self.flush_out().await?; } Ok(more) }
     }
 
     impl_one! {
@@ -2536,156 +2567,17 @@ impl Upstream {
         async fn flush_out(&mut self) -> Result<(), String> { if self.out.is_empty() { return Ok(()); }; if let Some(res) = try_write_now(&mut self.tcp, &mut self.out) { return res.inspect_err(|_| self.closed = true); } write(&mut self.tcp, &mut self.out).await.inspect_err(|_| self.closed = true) }
     }
 
-    /// Sends `E_CLOSE` with `reason` (CR_*) on stream 0 and closes the connection.
-    pub async fn close(&mut self, reason: u32) {
-        let _ = self
-            .session
-            .emit(0, t::E_CLOSE, reason, &[], &mut self.out, &mut |_| {});
-        self.closed = true;
-        let _ = self.flush_out().await;
-    }
-
-    /// Resets the open upstream stream (`E_RESET`) without `E_END` (for `UP_CUT`).
-    pub async fn cut(&mut self) {
-        if self.stream != 0 {
-            let _ = self
-                .session
-                .emit(self.stream, t::E_RESET, 0, &[], &mut self.out, &mut |_| {});
-        }
-        self.closed = true;
-        let _ = self.flush_out().await;
-    }
-
-    /// Reads one chunk and returns owned [`UpEvent`]s without borrowing caller/relay state during the await.
-    /// Cancellation-safe under `tokio::select!`: events are buffered on `self` before any write flush.
-    pub async fn read_events(&mut self) -> Result<(bool, Vec<UpEvent>), String> {
-        if !self.out.is_empty() {
-            self.flush_out().await?;
-        }
-        if !self.pending_events.is_empty() {
-            return Ok((
-                !self.ended && !self.closed,
-                std::mem::take(&mut self.pending_events),
-            ));
-        }
-        let mut events = Vec::new();
-        let more = self
-            .read_step(None, &mut |event| match event {
-                Event::Head { end, head, .. } => events.push(UpEvent::Head {
-                    end,
-                    head: head.rest().to_vec(),
-                }),
-                Event::Body { flags, bytes, .. } => events.push(UpEvent::Body {
-                    flags,
-                    bytes: bytes.to_vec(),
-                }),
-                Event::Trailers { pairs, .. } => {
-                    events.push(UpEvent::Trailers(pairs.rest().to_vec()));
-                }
-                Event::End(_) => events.push(UpEvent::End),
-                Event::Reset(_) => events.push(UpEvent::Reset),
-                Event::Opened(_) | Event::Upgrade(_) | Event::Leftover(_) => {}
-            })
-            .await?
-            .unwrap_or(false);
-        self.pending_events = events;
-        if !self.out.is_empty() {
-            self.flush_out().await?;
-        }
-        Ok((more, std::mem::take(&mut self.pending_events)))
-    }
-
-    /// Reads once (or runs the session's `timer` once its WAKE_AT passes first) and hands the session's events to
-    /// `on`. False once the answer ended or the far end closed.
-    pub async fn read<F: FnMut(Event<'_>) + ?Sized>(&mut self, on: &mut F) -> Result<bool, String> {
-        let more = self.read_step(None, on).await?.unwrap_or(false);
-        if !self.out.is_empty() {
-            self.flush_out().await?;
-        }
-        Ok(more)
-    }
-
-    async fn read_step<F: FnMut(Event<'_>) + ?Sized>(
-        &mut self,
-        deadline: Option<tokio::time::Instant>,
-        on: &mut F,
-    ) -> Result<Option<bool>, String> {
-        if self.chunk.is_empty() {
-            self.chunk = take_read_buf();
-        }
-        let read = read_or_wake(
-            &mut self.tcp,
-            &mut self.chunk,
-            self.wake,
-            deadline,
-            &mut self.sleep,
-        )
-        .await;
-        let stream = self.stream;
-        let (mut ended, mut reset) = (self.ended, false);
-        let mut credits = 0u64;
-        let mut seen = |event: Event<'_>| {
-            if let Event::Body {
-                stream: s, bytes, ..
-            } = &event
-            {
-                if *s == stream {
-                    credits = credits.saturating_add(bytes.len() as u64);
-                }
-            }
-            if matches!(event, Event::End(s) | Event::Reset(s) if s == stream)
-                || matches!(event, Event::Head { stream: s, end: true, .. } if s == stream)
-            {
-                ended = true;
-            }
-            reset |= matches!(event, Event::Reset(s) if s == stream);
-            on(event);
-        };
-        let read = match read {
-            ReadStep::Deadline => return Ok(None),
-            ReadStep::Wake => {
-                self.wake = None;
-                let flow = self.session.timer(&mut self.out, &mut seen)?;
-                self.ended = ended;
-                self.closed |= flow.close || flow.no_new || reset;
-                self.wake = flow.wake;
-                return Ok(Some(!self.ended && !flow.close));
-            }
-            ReadStep::Read(r) => r,
-        };
-        let n = read.map_err(|e| {
-            self.closed = true;
-            format!("read: {e}")
-        })?;
-        if n == 0 {
-            self.closed = true;
-            let _ = self.session.ingest(&[], &mut self.out, &mut seen)?;
-            self.ended = ended;
-            return Ok(Some(false));
-        }
-        self.chunk_hwm = self.chunk_hwm.max(n);
-        let mut closed = false;
-        let (session, out, wake) = (&mut self.session, &mut *self.out, &mut self.wake);
-        feed_chunks(
-            &mut self.input,
-            self.chunk.get(..n).unwrap_or_default(),
-            |slice| {
-                let flow = session.ingest(slice, out, &mut seen)?;
-                *wake = flow.wake;
-                closed |= flow.close || flow.no_new;
-                Ok::<usize, String>(flow.taken)
-            },
-        )?;
-        if n == self.chunk.len() && self.chunk.len() < 64 * 1024 {
-            self.chunk = WipedVec(vec![0u8; (self.chunk.len() * 2).min(64 * 1024)]);
-            self.chunk_hwm = 0;
-        }
-        if credits > 0 {
-            self.session.consumed(stream, credits, &mut self.out);
-        }
-        self.ended = ended;
-        self.closed |= closed || reset;
-        Ok(Some(!self.ended))
+    impl_one! {
+        /// Sends `E_CLOSE` with `reason` (CR_*) on stream 0 and closes the connection.
+        pub async fn close(&mut self, reason: u32) { let _ = self.session.emit(0, t::E_CLOSE, reason, &[], &mut self.out, &mut |_| {}); self.closed = true; let _ = self.flush_out().await; }
+        /// Resets the open upstream stream (`E_RESET`) without `E_END` (for `UP_CUT`).
+        pub async fn cut(&mut self) { if self.stream != 0 { let _ = self.session.emit(self.stream, t::E_RESET, 0, &[], &mut self.out, &mut |_| {}); } self.closed = true; let _ = self.flush_out().await; }
+        /// Reads one chunk and returns owned [`UpEvent`]s without borrowing caller/relay state during the await.
+        pub async fn read_events(&mut self) -> Result<(bool, Vec<UpEvent>), String> { if !self.out.is_empty() { self.flush_out().await?; }; if !self.pending_events.is_empty() { return Ok((!self.ended && !self.closed, std::mem::take(&mut self.pending_events))); } let mut events = Vec::new(); let more = self.read_step(None, &mut |event| match event { Event::Head { end, head, .. } => events.push(UpEvent::Head { end, head: head.rest().to_vec() }), Event::Whole { end, head, body, .. } => { events.push(UpEvent::Head { end: false, head: head.rest().to_vec() }); if !body.is_empty() { events.push(UpEvent::Body { flags: 0, bytes: body.to_vec() }); }; if end { events.push(UpEvent::End); } } Event::Body { flags, bytes, .. } => events.push(UpEvent::Body { flags, bytes: bytes.to_vec() }), Event::Trailers { pairs, .. } => events.push(UpEvent::Trailers(pairs.rest().to_vec())), Event::End(_) => events.push(UpEvent::End), Event::Reset(_) => events.push(UpEvent::Reset), Event::Opened(_) | Event::Upgrade(_) | Event::Leftover(_) => {} }).await?.unwrap_or(false); self.pending_events = events; if !self.out.is_empty() { self.flush_out().await?; } Ok((more, std::mem::take(&mut self.pending_events))) }
+        /// Reads once (or runs the session's `timer` once its WAKE_AT passes first) and hands the session's events to `on`. False once the answer ended or the far end closed.
+        pub async fn read<F: FnMut(Event<'_>) + ?Sized>(&mut self, on: &mut F) -> Result<bool, String> { let more = self.read_step(None, on).await?.unwrap_or(false); if !self.out.is_empty() { self.flush_out().await?; } Ok(more) }
+        async fn read_step<F: FnMut(Event<'_>) + ?Sized>(&mut self, deadline: Option<tokio::time::Instant>, on: &mut F) -> Result<Option<bool>, String> { self.read_step_inner(deadline, false, on).await }
+        async fn read_step_inner<F: FnMut(Event<'_>) + ?Sized>(&mut self, deadline: Option<tokio::time::Instant>, coalesce: bool, on: &mut F) -> Result<Option<bool>, String> { if self.chunk.is_empty() { self.chunk = take_read_buf(); } let read = read_or_wake(&mut self.tcp, &mut self.chunk, self.wake, deadline, &mut self.sleep).await; let stream = self.stream; let (mut ended, mut reset) = (self.ended, false); let mut credits = 0u64; let mut seen = |event: Event<'_>| { match &event { Event::Body { stream: s, bytes, .. } if *s == stream => credits = credits.saturating_add(bytes.len() as u64), Event::Whole { stream: s, end, body, .. } if *s == stream => { credits = credits.saturating_add(body.len() as u64); if *end { ended = true; } } _ => {} } if matches!(event, Event::End(s) | Event::Reset(s) if s == stream) || matches!(event, Event::Head { stream: s, end: true, .. } if s == stream) { ended = true; } reset |= matches!(event, Event::Reset(s) if s == stream); on(event); }; let read = match read { ReadStep::Deadline => return Ok(None), ReadStep::Wake => { self.wake = None; let flow = self.session.timer(&mut self.out, &mut seen)?; self.ended = ended; self.closed |= flow.close || flow.no_new || reset; self.wake = flow.wake; return Ok(Some(!self.ended && !flow.close)); } ReadStep::Read(r) => r }; let n = read.map_err(|e| { self.closed = true; format!("read: {e}") })?; if n == 0 { self.closed = true; let _ = self.session.ingest(&[], &mut self.out, &mut seen)?; self.ended = ended; return Ok(Some(false)); } self.chunk_hwm = self.chunk_hwm.max(n); let mut closed = false; let (session, out, wake) = (&mut self.session, &mut *self.out, &mut self.wake); feed_chunks(&mut self.input, self.chunk.get(..n).unwrap_or_default(), |slice| { let flow = if coalesce { session.ingest_coalesced(slice, out, &mut seen)? } else { session.ingest(slice, out, &mut seen)? }; *wake = flow.wake; closed |= flow.close || flow.no_new; Ok::<usize, String>(flow.taken) })?; if n == self.chunk.len() && self.chunk.len() < 64 * 1024 { self.chunk = WipedVec(vec![0u8; (self.chunk.len() * 2).min(64 * 1024)]); self.chunk_hwm = 0; }; if credits > 0 { self.session.consumed(stream, credits, &mut self.out); } self.ended = ended; self.closed |= closed || reset; Ok(Some(!self.ended)) }
     }
 }
 

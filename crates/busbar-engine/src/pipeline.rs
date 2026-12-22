@@ -196,6 +196,8 @@ pub struct Serving {
     pub(crate) has_send_hooks: bool,
     pub(crate) has_output_hooks: bool,
     pub(crate) has_project_hooks: bool,
+    /// Last served member index hint for `RQ_INLINE_TARGET` single-ask request formatting.
+    pub(crate) inline_hint: AtomicUsize,
     /// Held push targets and outbound webhook delivery hub (`PUSH_TARGET` / `I_PUSH` / `P_PUSH`).
     pub(crate) push: Option<Arc<crate::push::PushHub>>,
     /// Shared long-lived upstream channels (`CHANNEL` / `CH_READY` / `DEMUX` / `EX_MSG`).
@@ -483,6 +485,7 @@ impl Serving {
             has_send_hooks: false,
             has_output_hooks: false,
             has_project_hooks: false,
+            inline_hint: AtomicUsize::new(0),
             push: None,
             channels: Arc::new(crate::channel::ChannelHub::default()),
             signals: Arc::new(crate::channel::SignalHub::default()),

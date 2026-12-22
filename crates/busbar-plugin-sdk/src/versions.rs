@@ -52,8 +52,9 @@ pub const HOOK_REVISION: u32 = 2;
 pub const EXPORT_REVISION: u32 = 1;
 /// Plane revision 2: UP_ORIGIN_PATH (2A-sec ruling), the first routine ADDED item. Plane revision 3:
 /// the want W_PROVIDER (2A-sec ruling, 25 Nov). Plane revision 4: the fact F_MEMBER_REFUSAL (H-OUTBOUND-AUTHZ),
-/// the hold role CH_WATCH (F2 §C.1) and the fact F_ASK_PENDING (F4 asks on
-/// output-gated routes, owner ruling R6.15 (ii)).
+/// the hold role CH_WATCH (F2 §C.1), the fact F_ASK_PENDING (F4 asks on output-gated routes, owner ruling R6.15 (ii)),
+/// and the single-ask plane contract items D_SINGLE_ASK, UP_BODY_UNCHANGED, CL_BODY_UNCHANGED, CANDIDATE_TARGET,
+/// FINISH_CLOSED, and RQ_INLINE_TARGET (owner ruling OWNER-SINGLE-ASK-ABI-2026-12-21).
 pub const PLANE_REVISION: u32 = 4;
 pub const TRANSPORT_REVISION: u32 = 1;
 
@@ -846,6 +847,7 @@ mod tests {
         assert_eq!(crate::plane::F_MEMBER_REFUSAL_SINCE, 4);
         assert_eq!(crate::plane::CH_WATCH_SINCE, 4);
         assert_eq!(crate::plane::F_ASK_PENDING_SINCE, 4);
+        assert_eq!(crate::plane::RQ_INLINE_TARGET_SINCE, 4);
         for (revision, states) in [(1, false), (2, false), (3, true), (4, true)] {
             let at = additions_of(KindCode::Plane, revision);
             assert_eq!(at.revision(), revision);
@@ -857,6 +859,10 @@ mod tests {
             assert_eq!(at.revision() >= crate::plane::CH_WATCH_SINCE, revision >= 4);
             assert_eq!(
                 at.revision() >= crate::plane::F_ASK_PENDING_SINCE,
+                revision >= 4
+            );
+            assert_eq!(
+                at.revision() >= crate::plane::RQ_INLINE_TARGET_SINCE,
                 revision >= 4
             );
         }
@@ -897,14 +903,46 @@ mod tests {
         assert_eq!(hook_2.iter().collect::<Vec<_>>(), [tail]);
         assert_eq!(hook_2.strict_unknown().count(), 0);
         assert_eq!(Additions::NONE.revision(), 0);
-        assert_eq!(added_of(KindCode::Plane), &[origin]);
+        let single_ask_added = [
+            origin,
+            Added {
+                tag: crate::plane::tag::D_SINGLE_ASK,
+                since: 4,
+                absent: Absent::NotStated,
+            },
+            Added {
+                tag: crate::plane::tag::UP_BODY_UNCHANGED,
+                since: 4,
+                absent: Absent::NotStated,
+            },
+            Added {
+                tag: crate::plane::tag::CL_BODY_UNCHANGED,
+                since: 4,
+                absent: Absent::NotStated,
+            },
+            Added {
+                tag: crate::plane::tag::CANDIDATE_TARGET,
+                since: 4,
+                absent: Absent::NotStated,
+            },
+            Added {
+                tag: crate::plane::tag::FINISH_CLOSED,
+                since: 4,
+                absent: Absent::NotStated,
+            },
+        ];
+        assert_eq!(added_of(KindCode::Plane), &single_ask_added);
         let at_1 = additions_of(KindCode::Plane, 1);
         assert!(at_1.is_empty() && !at_1.knows(origin.tag));
         let at_2 = additions_of(KindCode::Plane, 2);
         assert_eq!(at_2.iter().collect::<Vec<_>>(), [origin]);
         assert!(at_2.knows(origin.tag));
+        assert!(!at_2.knows(crate::plane::tag::D_SINGLE_ASK));
         assert_eq!(at_2.when_absent(origin.tag), Absent::NotStated);
         assert_eq!(at_2.strict_unknown().count(), 0);
+        let at_4 = additions_of(KindCode::Plane, 4);
+        assert_eq!(at_4.iter().collect::<Vec<_>>(), single_ask_added);
+        assert!(at_4.knows(crate::plane::tag::FINISH_CLOSED));
     }
 
     /// d2A R2 (15:28): `knows` answers true only for a BASE tag of the image's own kind. A tag the kind

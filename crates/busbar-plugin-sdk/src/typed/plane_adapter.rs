@@ -75,6 +75,17 @@ impl<'a> Req<'a> {
     pub fn ticket_record(&self) -> &'a [u8] {
         self.r.ticket_record.get()
     }
+    /// Host-provided primary candidate target for single-ask inline upstream formatting
+    /// (present only when `RQ_INLINE_TARGET` is set in `flags` and the plane declared `D_SINGLE_ASK`).
+    pub fn candidate_target(&self) -> Option<wire::CandidateTarget<'a>> {
+        if self.r.flags & wire::RQ_INLINE_TARGET == 0 {
+            return None;
+        }
+        Records::new(self.r.identity.get())
+            .flatten()
+            .find(|r| r.tag == tag::CANDIDATE_TARGET)
+            .and_then(|r| wire::decode_candidate_target(r.body))
+    }
 }
 
 /// One upstream attempt (or probe target) core chose.
@@ -152,6 +163,15 @@ pub struct Piece<'a> {
     pub bytes: &'a [u8],
 }
 
+impl<'a> Piece<'a> {
+    /// Splits a `FROM_UPSTREAM` piece carrying `P_HEAD` into `(head_records, body)`.
+    /// When `P_BODY` is also set (coalesced single-ask response), `bytes` is framed as
+    /// `[head_len: u32 LE][head_records][body]`; otherwise `body` is empty.
+    pub fn head_and_body(&self) -> Option<(&'a [u8], &'a [u8])> {
+        wire::split_head_body(self.flags, self.bytes)
+    }
+}
+
 /// The argument of an `admin` call, readable for as long as the call runs.
 pub struct Arg(ChainBytes);
 
@@ -164,6 +184,17 @@ impl Arg {
 /// The answer buffer of one call: the host's own block.
 pub struct Out<'w, 'o> {
     w: &'w mut records::Out<'o>,
+}
+
+impl Out<'_, '_> {
+    /// Emits `FINISH_CLOSED` and marks the live session as retired inside this call (`request` or `piece`),
+    /// so the entry shim drops the session slot before returning `Status::OK` and the host skips `end`/`cancel`.
+    #[inline]
+    pub fn finish_closed(&mut self) -> Result<(), Full> {
+        self.w.put(tag::FINISH_CLOSED, &[])?;
+        self.w.mark_session_closed();
+        Ok(())
+    }
 }
 
 /// An answer staged before it is sent (a commit's operations, a held response, an admin answer).
@@ -206,7 +237,7 @@ impl Staged {
                 tag::OUTPUT => {}
                 tag::OUTPUT_UNREAD => seen.unread = true,
                 t => {
-                    seen.payload |= t == tag::BODY || t == tag::MSG;
+                    seen.payload |= t == tag::BODY || t == tag::CL_BODY_UNCHANGED || t == tag::MSG;
                     seen.ended |= t == tag::END;
                     out.w().put(t, rec.body)?;
                 }
@@ -216,7 +247,7 @@ impl Staged {
     }
 }
 
-/// What `Staged::screened_into` copied: whether a payload (BODY, MSG) or an END went out, whether an OUTPUT_UNREAD
+/// What `Staged::screened_into` copied: whether a payload (BODY, CL_BODY_UNCHANGED, MSG) or an END went out, whether an OUTPUT_UNREAD
 /// was held back, and the OUTPUT documents held back, in order.
 pub struct Screened<'s> {
     pub payload: bool,
@@ -263,6 +294,8 @@ sink! {
     fn pair(name: &str, value: &[u8]) |w| w.put_pair(rtag::PAIR, name, value);
     fn body(bytes: &[u8]) |w| w.put(tag::BODY, bytes);
     fn body_parts(parts: &[&[u8]]) |w| w.put_parts(tag::BODY, parts);
+    /// Client response body is byte-identical to the upstream body slice handed to this `piece` call.
+    fn body_unchanged() |w| w.put(tag::CL_BODY_UNCHANGED, &[]);
     /// One framed message (MSG_* flags).
     fn msg(flags: u32, bytes: &[u8]) |w| w.put_pod_tail(tag::MSG, &wire::MsgRec { flags, _r: 0 }, bytes);
     fn trailers() |w| w.put(tag::TRAILERS, &[]);
@@ -278,6 +311,8 @@ sink! {
     fn up_body(bytes: &[u8]) |w| w.put(tag::UP_BODY, bytes);
     /// One UP_BODY record of its `parts` (a body with one span replaced, no copy).
     fn up_body_parts(parts: &[&[u8]]) |w| w.put_parts(tag::UP_BODY, parts);
+    /// Upstream exchange 0 request body is byte-identical to the client request body.
+    fn up_body_unchanged() |w| w.put(tag::UP_BODY_UNCHANGED, &[]);
     fn up_end() |w| w.put(tag::UP_END, &[]);
     fn up_cut() |w| w.put(tag::UP_CUT, &[]);
     /// Start upstream exchange `exchange` (then `method`, `path`, `pair`s, `up_body`).
@@ -754,6 +789,8 @@ pub trait Items {
     fn tick_s(&mut self, seconds: u64) -> &mut Self;
     fn retain_max(&mut self, records: u64) -> &mut Self;
     fn ending(&mut self) -> &mut Self;
+    /// D_SINGLE_ASK: opt into single-ask request (`RQ_INLINE_TARGET`) and coalesced response (`P_HEAD | P_BODY | P_END`).
+    fn single_ask(&mut self) -> &mut Self;
     fn registration_default_protocol(&mut self, word: &str) -> &mut Self;
     /// D_FORMATS: the settings and data formats written and the oldest converted, and whether `check` settles and
     /// the plugin narrates. One item.
@@ -928,6 +965,9 @@ impl Items for Describe<'_> {
     }
     fn ending(&mut self) -> &mut Self {
         self.item(tag::D_ENDING, &[])
+    }
+    fn single_ask(&mut self) -> &mut Self {
+        self.item(tag::D_SINGLE_ASK, &[])
     }
     fn registration_default_protocol(&mut self, word: &str) -> &mut Self {
         self.item_text(tag::D_REGISTRATION_DEFAULT_PROTOCOL, word)
@@ -1161,6 +1201,7 @@ pub mod surface {
         Out, PRED_ABSENT, PRED_EQUALS, PRED_PRESENT, Piece, REC_CALLER, Req, Sink, Staged, Target,
     };
     pub use crate::fail::Fail;
+    pub use crate::plane::{CandidateParams, CandidateTarget};
     /// The most operations one COMMIT carries.
     pub use crate::records::commit::MAX_OPS;
     /// The ledger words: millionths per unit, and why a count is unread (`Sink::ledger_unread`).
@@ -1332,5 +1373,20 @@ mod chain_state_tests {
         ));
         let fail = Fail::from(AnswerErr { lookup: Some(4) });
         assert_eq!(fail.code(), crate::fail::refused::R_INVALID);
+    }
+
+    #[test]
+    fn screened_into_counts_cl_body_unchanged_as_payload() {
+        let mut staged = Staged::new();
+        staged.respond(200, 0).expect("respond");
+        staged.body_unchanged().expect("body_unchanged");
+        staged.end().expect("end");
+        let mut dst = Staged::new();
+        let seen = staged.screened_into(&mut dst).expect("screened_into");
+        assert!(
+            seen.payload,
+            "CL_BODY_UNCHANGED must set Screened::payload so output screening sees it"
+        );
+        assert!(seen.ended);
     }
 }

@@ -500,10 +500,17 @@ impl<'o> TransportBatch<'o> {
     /// Borrow the next unconsumed item without advancing.
     #[must_use]
     pub fn peek(&self) -> Option<&TransportOut<'o>> {
-        if self.pos < self.inline_len {
-            self.inline.get(self.pos).and_then(Option::as_ref)
+        self.peek_at(0)
+    }
+
+    /// Borrow the unconsumed item `offset` positions ahead without advancing (`0` = next).
+    #[must_use]
+    pub fn peek_at(&self, offset: usize) -> Option<&TransportOut<'o>> {
+        let inline_rem = self.inline_len.saturating_sub(self.pos);
+        if offset < inline_rem {
+            self.inline.get(self.pos + offset).and_then(Option::as_ref)
         } else {
-            self.overflow.front()
+            self.overflow.get(offset - inline_rem)
         }
     }
 

@@ -30,6 +30,8 @@ pub struct Declaration<'a> {
     who: Option<(&'a str, &'a core::sync::atomic::AtomicU64)>,
     /// Added plane items admitted for the answering image's stamped revision.
     additions: Additions,
+    /// `piece` call flags (`P_*`), used to gate `CL_BODY_UNCHANGED` on `P_BODY`.
+    piece_flags: u32,
 }
 
 impl<'a> Declaration<'a> {
@@ -43,6 +45,7 @@ impl<'a> Declaration<'a> {
             want_keys: &[],
             who: None,
             additions: ENGINE_ADDITIONS,
+            piece_flags: 0,
         }
     }
 
@@ -58,6 +61,7 @@ impl<'a> Declaration<'a> {
             want_keys: &[],
             who: None,
             additions: ENGINE_ADDITIONS,
+            piece_flags: 0,
         })
     }
 
@@ -110,6 +114,20 @@ impl<'a> Declaration<'a> {
     /// The ADDED plane items the answering image may state ([`Self::with_additions`]).
     pub const fn additions(self) -> Additions {
         self.additions
+    }
+
+    /// Attaches the `piece` call's `P_*` flags so answer validation can gate `CL_BODY_UNCHANGED` on `P_BODY`.
+    #[must_use]
+    pub const fn with_piece_flags(self, piece_flags: u32) -> Self {
+        Self {
+            piece_flags,
+            ..self
+        }
+    }
+
+    /// The `piece` call's `P_*` flags attached via [`Self::with_piece_flags`] (0 when not a piece call).
+    pub const fn piece_flags(self) -> u32 {
+        self.piece_flags
     }
 
     /// Whether `name` is a capacity name (D_WANT_KEY) this plane declared.

@@ -1103,6 +1103,13 @@ impl Registry {
                 .map_or(busbar_plugin_sdk::versions::Additions::NONE, |entry| {
                     entry.additions
                 });
+            if describe.single_ask && !additions.knows(busbar_plugin_sdk::plane::tag::D_SINGLE_ASK)
+            {
+                return Err(OpenError::Unknown(format!(
+                    "{}: the plane's describe: describe.single_ask",
+                    spec.name
+                )));
+            }
             let metrics = metric_sink(KindCode::Plane, spec.name, &opened.described.metrics)?;
             self.remember(&spec, KindCode::Plane, &needs, &refs, None);
             let port: Arc<dyn PlanePort> = Arc::new(
