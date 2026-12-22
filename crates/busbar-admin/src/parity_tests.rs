@@ -188,9 +188,11 @@ fn has_all(view: &Value, fields: &[&str], body: &str) {
 #[test]
 fn compact_openapi_serves_the_exact_document_and_keeps_verb_lookup() {
     use crate::openapi::OPENAPI_GZ;
-    assert!(OPENAPI_GZ.len() < 192 * 1024, "{} bytes", OPENAPI_GZ.len());
+    assert!(OPENAPI_GZ.len() < 140 * 1024, "{} bytes", OPENAPI_GZ.len());
     assert_eq!(&OPENAPI_GZ[..8], &[0x1f, 0x8b, 8, 0, 0, 0, 0, 0]);
     let original = include_bytes!("../../../dist/default/openapi.json");
+    let expected =
+        busbar_plugin_sdk::json::parse_value(original).expect("committed openapi.json parses");
     let admin = admin("");
     let reader = who("op", "read-only", None);
     assert!(crate::OPENAPI_OPS
@@ -200,9 +202,12 @@ fn compact_openapi_serves_the_exact_document_and_keeps_verb_lookup() {
         let answer = call(&admin, &reader, method, "/openapi.json", &[], b"");
         assert_eq!(answer.status, 200);
         assert!(
-            answer.body.as_bytes() == original,
-            "{method} changed the document"
+            answer.body.len() < original.len(),
+            "{method} should serve minified OpenAPI"
         );
+        let served = busbar_plugin_sdk::json::parse_value(answer.body.as_bytes())
+            .expect("served openapi.json parses");
+        assert_eq!(served, expected, "{method} changed the document");
     }
 }
 
