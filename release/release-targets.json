@@ -139,10 +139,10 @@
     },
     {
       "_variant_comment": [
-        "THE ARM64 LINUX PAIR (PLATFORMS P3, OQ-3 A). This unsuffixed row keeps the 1.5.5 asset name and",
-        "its meaning: the armv8.0 BASELINE, which runs on every arm64 Linux host (Raspberry Pi 4 class",
-        "Cortex-A72, Graviton1). The arm64 image packages these bytes, so `latest` never SIGILLs a",
-        "1.5.5 image user. `baseline: true` is the one parameter that differs from the -armv8.1 row,",
+        "THE ARM64 LINUX PAIR (PLATFORMS P3). This unsuffixed row keeps the 1.5.5 asset name and",
+        "its meaning: the armv8.0 BASELINE, which runs on every arm64 Linux host (Raspberry Pi 3/4 class",
+        "Cortex-A72/A53, Graviton1). It remains the standalone default tarball and feeds the separate",
+        ":<version>-armv8.0 Docker tag. `baseline: true` is the one parameter that differs from the -armv8.1 row,",
         "read by busbar-release build (the release tooling), same one-pipeline rule as `pgo`, never a second build step."
       ],
       "target": "aarch64-unknown-linux-gnu",
@@ -159,16 +159,17 @@
       "plugin_asset": "busbar-store-sqlite-1.0.4-aarch64-unknown-linux-gnu.tar.gz",
       "kind": "binary",
       "published": true,
-      "packaged_into": "image-linux-arm64"
+      "packaged_into": ""
     },
     {
       "_variant_comment": [
         "THE armv8.1+ BUILD (+lse: native atomic instructions instead of outline-atomics helper calls,",
         "12.1% of self-time on an arm64 server profile). Every 2016+ arm64 server/desktop core has",
-        "LSE (Graviton2+, Ampere, Neoverse, Apple, Raspberry Pi 5). Published as an extra beside the",
-        "baseline and never packaged into the image. `triple` is the rust triple cargo builds (shared",
-        "with the baseline); `target` stays unique because it names the asset",
-        "(busbar-<target>.<archive>), the receipts and the verify-matrix leg."
+        "LSE (Graviton2+, Ampere, Neoverse, Axion, Cobalt, Apple Silicon, Raspberry Pi 5). Published as",
+        "an extra archive beside the baseline and packaged as the default linux/arm64 Docker image",
+        "(:<version>, :latest). `triple` is the rust triple cargo builds (shared with the baseline);",
+        "`target` stays unique because it names the asset (busbar-<target>.<archive>), the receipts",
+        "and the verify-matrix leg."
       ],
       "target": "aarch64-unknown-linux-gnu-armv8.1",
       "triple": "aarch64-unknown-linux-gnu",
@@ -184,7 +185,7 @@
       "plugin_asset": "busbar-store-sqlite-1.0.4-aarch64-unknown-linux-gnu.tar.gz",
       "kind": "binary",
       "published": true,
-      "packaged_into": ""
+      "packaged_into": "image-linux-arm64"
     },
     {
       "target": "x86_64-apple-darwin",
