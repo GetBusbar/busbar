@@ -998,32 +998,61 @@ pub fn exceeds_max_depth(bytes: &[u8], max: usize) -> bool {
     false
 }
 
-/// String-body bytes [`past_string_body`] looks at one by one before it searches.
-const SHORT_STRING: usize = 16;
+/// Maximum prefix length scanned by 8-byte SWAR before switching to SIMD `memchr2`.
+const SWAR_STRING_LIMIT: usize = 64;
 
 /// One past the closing quote of the JSON string whose body starts at `body` (just after its
 /// opening quote), or `None` when the input ends first. A backslash skips the byte after it.
-/// The first [`SHORT_STRING`] bytes are looked at one by one (most keys and short values end
-/// there, where a `memchr2` call costs more than it saves); past them `memchr2` finds the next
-/// quote or backslash, so a long string body is not walked a byte at a time.
+/// Scans 8-byte SWAR words for short and medium strings (keys and short values) and switches
+/// to `memchr2` past [`SWAR_STRING_LIMIT`] bytes so long strings use full SIMD width.
 #[must_use]
 pub fn past_string_body(bytes: &[u8], body: usize) -> Option<usize> {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    const QUOTE: u64 = 0x2222_2222_2222_2222;
+    const SLASH: u64 = 0x5C5C_5C5C_5C5C_5C5C;
+
     let mut i = body;
-    let short_end = body.saturating_add(SHORT_STRING);
-    while i < short_end {
-        match bytes.get(i)? {
+    let swar_end = body.saturating_add(SWAR_STRING_LIMIT);
+    while i < swar_end {
+        let Some(chunk) = bytes.get(i..i.saturating_add(8)) else {
+            break;
+        };
+        let Ok(arr) = <[u8; 8]>::try_from(chunk) else {
+            break;
+        };
+        let w = u64::from_le_bytes(arr);
+        let q = w ^ QUOTE;
+        let s = w ^ SLASH;
+        let hit = ((q.wrapping_sub(LO) & !q) | (s.wrapping_sub(LO) & !s)) & HI;
+        if hit == 0 {
+            i += 8;
+            continue;
+        }
+        let off = (hit.trailing_zeros() >> 3) as usize;
+        let at = i + off;
+        if arr[off] == b'"' {
+            return Some(at + 1);
+        }
+        i = at + 2;
+    }
+    if i >= swar_end {
+        loop {
+            i += memchr::memchr2(b'"', b'\\', bytes.get(i..)?)?;
+            if bytes.get(i) == Some(&b'"') {
+                return Some(i + 1);
+            }
+            i += 2;
+        }
+    }
+    while let Some(&b) = bytes.get(i) {
+        match b {
             b'"' => return Some(i + 1),
             b'\\' => i += 2,
             _ => i += 1,
         }
     }
-    loop {
-        i += memchr::memchr2(b'"', b'\\', bytes.get(i..)?)?;
-        if bytes.get(i) == Some(&b'"') {
-            return Some(i + 1);
-        }
-        i += 2;
-    }
+    None
 }
 
 /// One-pass exact-value deserializer preserving arbitrary-precision numbers while treating

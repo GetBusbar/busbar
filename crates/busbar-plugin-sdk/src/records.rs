@@ -979,6 +979,11 @@ impl Out<'_> {
     pub fn has_room(&self, need: usize) -> bool {
         self.sink.has_room(need)
     }
+    /// Ensures room for `need` additional bytes, growing the host buffer if needed.
+    #[inline]
+    pub fn room(&mut self, need: usize) -> Result<(), Full> {
+        RawWrite::room(self, need)
+    }
 }
 impl RawWrite for Out<'_> {
     fn written(&self) -> usize {

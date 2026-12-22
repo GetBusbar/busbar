@@ -459,6 +459,18 @@ fn event(ev: u32, arg: &[u8]) -> Result<Event<'_>, Fail> {
 pub struct Wire<'w, 'o> {
     out: &'w mut Out<'o>,
 }
+impl Wire<'_, '_> {
+    /// True if the host output buffer currently has room for `need` additional bytes without growing.
+    #[inline]
+    pub fn has_room(&self, need: usize) -> bool {
+        self.out.has_room(need)
+    }
+    /// Ensures room for `need` additional bytes, growing the host output buffer if needed.
+    #[inline]
+    pub fn room(&mut self, need: usize) -> Result<(), Full> {
+        self.out.room(need)
+    }
+}
 /// Answer records a transport keeps for a later answer (owned; appended whole with `Sink::append`).
 #[derive(Default)]
 pub struct Backlog(Reply);
@@ -1020,4 +1032,85 @@ macro_rules! __typed_transport {
             }
         }
     };
+}
+
+#[cfg(all(test, feature = "host"))]
+mod wire_room_tests {
+    use super::*;
+    use crate::ffi::host::{OpenAnswer, OutLease};
+    use crate::ffi::image::Admitted;
+    use crate::ffi::kind as marker;
+    use crate::host_side::host_vt::{TestCrypto, host as test_host};
+    use crate::typed::Plugin;
+
+    static TEST_HOST: Host = test_host::<TestCrypto>();
+
+    struct RoomProbeTransport;
+
+    impl Plugin for RoomProbeTransport {
+        const SCHEMA: &'static str = "{}";
+        fn open(_cx: Ctx<'static>, _settings: &[u8]) -> Result<Self, Fail> {
+            Ok(Self)
+        }
+    }
+
+    impl Transport for RoomProbeTransport {
+        type Session = ();
+
+        fn declare(d: &mut Declare<'_, '_>) {
+            d.methods(Methods::BEGIN | Methods::OFFER)
+                .sides(Sides::SERVER);
+        }
+
+        fn begin(
+            &self,
+            _cx: Ctx<'_>,
+            _conn: &Conn<'_>,
+            out: &mut Wire<'_, '_>,
+        ) -> Result<(), Fail> {
+            out.session(false, 0, 0).map_err(|_| Fail::unsupported())
+        }
+
+        fn offer(&self, _cx: Ctx<'_>, _role: Role, out: &mut Wire<'_, '_>) -> Result<(), Fail> {
+            // Initial lease is 64 bytes with max 256 bytes.
+            assert!(out.has_room(64));
+            assert!(!out.has_room(65));
+            // Reserve 160 bytes: must grow via host_grow without mutating committed records.
+            out.room(160).map_err(|_| Fail::unsupported())?;
+            assert!(out.has_room(160));
+            // Exceeding max_out (256) returns Err(Full) without corrupting subsequent writes.
+            assert!(out.room(512).is_err());
+            out.alpn("http/1.1").map_err(|_| Fail::unsupported())?;
+            Ok(())
+        }
+    }
+
+    crate::typed_plugin!(Transport, RoomProbeTransport);
+
+    #[test]
+    fn wire_has_room_and_room_grow_without_probe_writes() {
+        let img = Admitted::linked(&PLUGIN).expect("linked transport");
+        let mut open_lease = OutLease::new(vec![0; 256], 256).expect("open lease");
+        let OpenAnswer::Done(status, Some(inst)) =
+            img.open::<marker::Transport>(&TEST_HOST, Vec::new(), 0, &mut open_lease)
+        else {
+            panic!("transport open failed");
+        };
+        assert_eq!(status, crate::ffi::Status::OK);
+
+        // Offer with 64-byte initial capacity and 256-byte max exercises both has_room and room grow.
+        let mut lease = OutLease::new(vec![0; 64], 256).expect("offer lease");
+        let status = wire::pack::offer(0, wire::ROLE_SERVER, |call| {
+            inst.call(wire::slot::offer, call, &mut lease)
+        });
+        assert_eq!(status, crate::ffi::Status::OK);
+        let records = lease.with_answer(|raw| {
+            Records::new(raw)
+                .filter_map(Result::ok)
+                .filter(|r| r.tag == tag::ALPN)
+                .filter_map(|r| r.text().ok().map(str::to_owned))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(records, vec!["http/1.1".to_owned()]);
+    }
 }
