@@ -474,15 +474,15 @@ pipeline; only the CPU generation they target differs:
 
 | Build | ISA floor | Use it on | Binary asset | Container image |
 | --- | --- | --- | --- | --- |
-| Baseline | ARMv8.0 | Every arm64 Linux host, including Raspberry Pi 4 / Pi 400 / CM4 and other Cortex-A72/A53-class boards | `busbar-aarch64-unknown-linux-gnu.tar.gz` (the 1.5.5 asset name) | `getbusbar/busbar` (the multi-arch manifest's `linux/arm64` entry) |
-| ARMv8.1 | ARMv8.1 (LSE) | AWS Graviton2+, Ampere, Google Axion, NVIDIA Grace, Raspberry Pi 5, Apple Silicon under Linux | `busbar-aarch64-unknown-linux-gnu-armv8.1.tar.gz` | none: run the archive |
+| ARMv8.1 | ARMv8.1 (LSE) | AWS Graviton2+, Ampere, Google Axion, Azure Cobalt, NVIDIA Grace, Raspberry Pi 5, Apple Silicon under Linux | `busbar-aarch64-unknown-linux-gnu-armv8.1.tar.gz` | `getbusbar/busbar` (the default multi-arch manifest's `linux/arm64` entry) |
+| Baseline | ARMv8.0 | Every arm64 Linux host, including Raspberry Pi 3 / 4 / Pi 400 / CM4 and other Cortex-A72/A53-class boards | `busbar-aarch64-unknown-linux-gnu.tar.gz` (the 1.5.5 asset name) | `getbusbar/busbar:<version>-armv8.0` |
 
 **Why two:** ARMv8.1 added native atomic read-modify-write instructions (LSE). Built for the
 ARMv8.0 baseline, atomic operations go through helper-function calls, measured at about 12% of
-self-time under concurrent load on an ARM server. A multi-arch image cannot carry two `linux/arm64`
-variants under one tag, so the image carries the baseline, which runs everywhere
-(`release/release-targets.json`). On LSE hardware, run the `-armv8.1` archive for the extra
-throughput.
+self-time under concurrent load on an ARM server. The default `linux/arm64` container image ships
+the ARMv8.1 (`+lse`) build (`release/release-targets.json`) so cloud and modern ARM64 hosts get
+native LSE throughput out of the box. For ARMv8.0-only hosts without LSE, pull
+`getbusbar/busbar:<version>-armv8.0` or download the unsuffixed baseline archive.
 
 **Symptoms of the wrong choice:** the `-armv8.1` build on an ARMv8.0 board dies at once with
 `SIGILL` / "illegal instruction"; use the baseline. The baseline on modern hardware runs correctly
