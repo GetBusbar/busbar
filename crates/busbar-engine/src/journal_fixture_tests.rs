@@ -84,36 +84,40 @@ impl Open for Fixture {
 impl Fixture {
     fn evaluate(&self, request: &[u8]) -> Result<u32, Fail> {
         let commit = decode_commit(Records::new(request)).map_err(|_| down())?;
-        let CommitSlot::Slotted { slot, seq } = commit.head.slot else {
-            return Err(down());
-        };
         let mut kept = lock(&self.0);
-        let code = match kept.verdicts.get(&(slot, seq)) {
-            Some(code) => *code,
-            None => {
-                let held = commit.predicates.iter().all(|c| {
-                    let row = kept.rows.get(&(c.namespace, c.key.to_vec()));
-                    holds(c.tag, c.expected, row.map(Vec::as_slice))
-                });
-                if held {
-                    for m in &commit.mutations {
-                        let at = (m.namespace, m.key.to_vec());
-                        if m.tag == wire::MUTATION_PUT {
-                            kept.rows.insert(at, m.value.to_vec());
-                        } else {
-                            kept.rows.remove(&at);
-                        }
+        let apply = |kept: &mut Kept| {
+            let held = commit.predicates.iter().all(|c| {
+                let row = kept.rows.get(&(c.namespace, c.key.to_vec()));
+                holds(c.tag, c.expected, row.map(Vec::as_slice))
+            });
+            if held {
+                for m in &commit.mutations {
+                    let at = (m.namespace, m.key.to_vec());
+                    if m.tag == wire::MUTATION_PUT {
+                        kept.rows.insert(at, m.value.to_vec());
+                    } else {
+                        kept.rows.remove(&at);
                     }
-                    if !commit.mutations.is_empty() {
-                        kept.generation = kept.generation.saturating_add(1);
-                    }
-                    wire::COMMIT_APPLIED
-                } else {
-                    wire::COMMIT_CONDITION_CONFLICT
                 }
+                if !commit.mutations.is_empty() {
+                    kept.generation = kept.generation.saturating_add(1);
+                }
+                wire::COMMIT_APPLIED
+            } else {
+                wire::COMMIT_CONDITION_CONFLICT
             }
         };
-        kept.verdicts.insert((slot, seq), code);
+        let code = match commit.head.slot {
+            CommitSlot::Slotted { slot, seq } => {
+                let code = match kept.verdicts.get(&(slot, seq)) {
+                    Some(code) => *code,
+                    None => apply(&mut kept),
+                };
+                kept.verdicts.insert((slot, seq), code);
+                code
+            }
+            CommitSlot::SelfFenced => apply(&mut kept),
+        };
         if kept.lose > 0 {
             kept.lose -= 1;
             return Err(down());
