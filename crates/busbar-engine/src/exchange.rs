@@ -6174,4 +6174,23 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn wait_wake_refreshes_cached_mono_ns_after_sleep() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+        rt.block_on(async {
+            let start = busbar_plugin_sdk::host_side::refresh_mono_ns();
+            let target = start.saturating_add(15_000_000);
+            wait_wake(Some(target)).await;
+            let after = busbar_plugin_sdk::host_side::host_vt::vt::mono();
+            busbar_plugin_sdk::host_side::clear_mono_cache();
+            assert!(
+                after >= target,
+                "wait_wake must refresh cached WORKER_MONO_NS so plane P_TIMER sees elapsed time (after={after}, target={target})"
+            );
+        });
+    }
 }
