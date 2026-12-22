@@ -1356,4 +1356,29 @@ mod tests {
         assert!(s.lock().retired.is_empty());
         assert_eq!(READER_FREES.load(Ordering::Relaxed), 0);
     }
+
+    /// The usual URL encoder keeps `-`, `.`, `_` and `~`: that spelling of a secret is masked too.
+    #[test]
+    fn fix1_scrub_masks_the_rfc3986_percent_form() {
+        let s = Scrub::new();
+        s.register(1, &[b"abc-def/ghi+jkl"]);
+        assert_eq!(s.text("x abc-def%2Fghi%2Bjkl y"), "x *** y");
+        assert!(s.holds("x abc-def%2Fghi%2Bjkl y"));
+    }
+
+    /// A secret inside a JSON string, or dumped as uppercase hex, is masked.
+    #[test]
+    fn fix1_scrub_masks_the_json_escaped_and_uppercase_hex_forms() {
+        for (secret, escaped) in [
+            ("p\"q\\r-s/t+u", r#"p\"q\\r-s/t+u"#),
+            ("line-one\nline-two", r"line-one\nline-two"),
+        ] {
+            let s = Scrub::new();
+            s.register(1, &[secret.as_bytes()]);
+            let hex: String = secret.bytes().map(|b| format!("{b:02X}")).collect();
+            for form in [escaped, hex.as_str()] {
+                assert_eq!(s.text(&format!("x {form} y")), "x *** y", "{form}");
+            }
+        }
+    }
 }

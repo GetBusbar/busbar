@@ -1555,4 +1555,155 @@ mod tests {
             "published shared catalog must match the winning migration: {shared}"
         );
     }
+
+    #[test]
+    fn fix1_null_sections_take_the_moved_values() {
+        let mut empty: Value = yaml::from_str(
+            "pools:\nmodels: {m: {provider: p}}\nper_request_fee: 5\nrate_card: {m: {input_utok: 2}}\n",
+        )
+        .expect("parse");
+        written_moves(&mut empty);
+        let pools = empty.get("pools").expect("pools");
+        assert!(
+            pools.get("models").and_then(|m| m.get("m")).is_some(),
+            "{pools:?}"
+        );
+        let fee = pools.get("fees").and_then(|f| f.get("per_request"));
+        assert_eq!(fee.and_then(Value::as_u64), Some(5), "{pools:?}");
+        assert!(
+            pools.get("rate_card").and_then(|c| c.get("m")).is_some(),
+            "{pools:?}"
+        );
+        let mut fees: Value =
+            yaml::from_str("pools: {fees: null}\nper_request_fee: 5\n").expect("parse");
+        written_moves(&mut fees);
+        let fee = fees
+            .get("pools")
+            .and_then(|p| p.get("fees"))
+            .and_then(|f| f.get("per_request"));
+        assert_eq!(fee.and_then(Value::as_u64), Some(5), "{fees:?}");
+    }
+
+    /// Keeps every archive as its plain bytes.
+    struct Fix1Seal;
+    impl Seal for Fix1Seal {
+        fn seal(&self, _: &Archive, _: &str, plain: &[u8]) -> Result<Vec<u8>, Refusal> {
+            Ok(plain.to_vec())
+        }
+        fn holds(&self, _: &Archive, _: &str, sealed: &[u8], plain: &[u8]) -> bool {
+            sealed == plain
+        }
+        fn open(&self, _: &Archive, _: &str, sealed: &[u8]) -> Result<Vec<u8>, Refusal> {
+            Ok(sealed.to_vec())
+        }
+        fn digest(&self, _: &[u8]) -> String {
+            String::from("d")
+        }
+    }
+
+    /// `run` in a fresh directory, with the recovery key's variable set.
+    fn fix1_keyed<T>(tag: &str, run: impl FnOnce(&Path) -> T) -> T {
+        let _env_guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("busbar-stamp-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let prior = std::env::var_os(RECOVERY_KEY_ENV);
+        std::env::set_var(RECOVERY_KEY_ENV, dir.join("recovery.key"));
+        let out = run(&dir);
+        match prior {
+            Some(v) => std::env::set_var(RECOVERY_KEY_ENV, v),
+            None => std::env::remove_var(RECOVERY_KEY_ENV),
+        }
+        let _ = fs::remove_dir_all(&dir);
+        out
+    }
+
+    #[test]
+    fn fix1_an_overlay_held_by_a_crash_before_its_marker_is_folded() {
+        let (res, config, marked, held_left) = fix1_keyed("held-overlay", |dir| {
+            let cfg = dir.join("config.yaml");
+            let raw = "listen: 127.0.0.1:0\nproviders:\n  acme:\n    api_key: { env: ACME_KEY }\nmodels:\n  m:\n    provider: acme\n";
+            fs::write(&cfg, raw).expect("write cfg");
+            let overlay = dir.join("busbar-overlay.json");
+            let folding = dir.join("busbar-overlay.json.busbar-folding");
+            fs::write(
+                &folding,
+                "{\"root\": {\"limits\": {\"max_inbound_concurrent\": 77}}}",
+            )
+            .expect("write the held overlay");
+            let doc = busbar_config::load::document(raw).expect("doc");
+            let read = read_set(&cfg, raw, &doc);
+            let res = write_back(&cfg, false, &read, |_, _| Ok(Fix1Seal));
+            (
+                res,
+                fs::read_to_string(&cfg).unwrap_or_default(),
+                crate::upgrade::marker(&overlay),
+                folding.exists(),
+            )
+        });
+        assert!(matches!(res, Ok(Wrote::Stamped)), "{res:?}");
+        assert!(config.contains("max_inbound_concurrent: 77"), "{config}");
+        assert!(marked, "the folded marker is at the overlay's path");
+        assert!(!held_left, "the held overlay is retired");
+    }
+
+    #[test]
+    fn fix1_a_refused_restore_leaves_no_staged_overlay() {
+        let (res, left) = fix1_keyed("restore-staged", |dir| {
+            let cfg = dir.join("config.yaml");
+            let state = dir.join("state");
+            fs::create_dir_all(&state).expect("state dir");
+            let overlay = state.join("ov.json");
+            fs::write(&cfg, "config_version: 1\n").expect("write cfg");
+            fs::write(dir.join("config.yaml.1.5.5"), "listen: 127.0.0.1:0\n").expect("backup");
+            fs::write(state.join("ov.json.1.5.5"), "{}").expect("overlay backup");
+            fs::write(
+                dir.join("config.yaml.1.5.5.overlay-index"),
+                format!("d\npresent\nd\n{}", overlay.display()),
+            )
+            .expect("index");
+            // A directory where config.yaml's replacement is staged: that write is refused.
+            fs::create_dir_all(dir.join(format!("config.yaml.busbar-new.{}", std::process::id())))
+                .expect("obstacle");
+            let res = restore_original(&cfg, |_, _| Ok(Fix1Seal));
+            let left = fs::read_dir(&state).expect("state").flatten();
+            let left: Vec<PathBuf> = left
+                .map(|entry| entry.path())
+                .filter(|path| path.to_string_lossy().contains(".busbar-new."))
+                .collect();
+            (res, left)
+        });
+        assert!(res.is_err(), "the staged config.yaml cannot be written");
+        assert!(left.is_empty(), "the opened overlay is left at {left:?}");
+    }
+
+    #[test]
+    fn fix1_a_templated_credential_is_not_sealed() {
+        let (doc, names) = fix1_keyed("templated", |dir| {
+            let cfg = dir.join("config.yaml");
+            let mut doc: Value = yaml::from_str(
+                "identity-providers:\n  ldap:\n    settings: {credential: \"${LDAP_PW}\"}\n  plain:\n    settings: {credential: literal}\n",
+            )
+            .expect("parse");
+            seal_lifted_credentials(&mut doc, &cfg, &Fix1Seal).expect("sealed");
+            let names: Vec<String> = fs::read_dir(dir)
+                .expect("dir")
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect();
+            (doc, names)
+        });
+        let credential = |id: &str| {
+            doc.get("identity-providers")
+                .and_then(|i| i.get(id))
+                .and_then(|p| p.get("settings"))
+                .and_then(|s| s.get("credential"))
+        };
+        assert_eq!(
+            credential("ldap").and_then(Value::as_str),
+            Some("${LDAP_PW}")
+        );
+        assert!(credential("plain").and_then(|c| c.get("file")).is_some());
+        assert!(!names.iter().any(|n| n.contains("ldap")), "{names:?}");
+    }
 }

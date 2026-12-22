@@ -652,4 +652,81 @@ mod tests {
         let findings = scan_tree(&root).expect("scan");
         assert!(findings.is_empty(), "{}", findings.join("\n"));
     }
+
+    #[test]
+    fn fix1_calls_inside_macro_bodies_are_scanned() {
+        const DATA: &str = "crates/busbar-engine/src/pipeline.rs";
+        for hop in [
+            "impl_one! { fn f() { tokio::task::spawn_blocking(|| 1); } }",
+            "impl X { impl_one! { pub fn f(&self) { self.rt.block_on(self.g()); } } }",
+            "async fn f() { tokio::select! { _ = a => { h.block_on(b); } } }",
+        ] {
+            let found = scan_data_source(DATA, hop);
+            assert_eq!(found.len(), 1, "{hop}: {found:?}");
+        }
+        for hop in [
+            "impl_one! { fn f() { on_plugin_thread(|| ()); } }",
+            "async fn f() { tokio::select! { _ = a => { on_plugin_thread(|| ()); } } }",
+            "impl_one! { fn f(vt: &Vt) -> u32 { (vt.resume)(1) } }",
+        ] {
+            let found = scan_source(HOST, hop);
+            assert_eq!(found.len(), 1, "{hop}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn fix1_only_the_guard_closure_on_its_own_thread_is_guarded() {
+        for raw in [
+            "fn f() { entry::guard((vt.slot)(1), 1, None, |out| 0); }",
+            "fn f() { entry::guard(o, 1, None, |out| h.spawn_blocking(move || (vt.f)(out))); }",
+        ] {
+            let found = scan_source(HOST, raw);
+            assert_eq!(found.len(), 1, "{raw}: {found:?}");
+            assert!(found[0].contains("a raw vtable call"), "{found:?}");
+        }
+    }
+
+    #[test]
+    fn fix1_an_optional_vtable_slot_call_is_a_raw_call() {
+        for call in [
+            "(vt.f.unwrap())(1)",
+            "(vt.f.expect(\"x\"))(1)",
+            "(vt.f?)(1)",
+        ] {
+            let found = scan_source(HOST, &format!("fn f() {{ {call}; }}"));
+            assert_eq!(found.len(), 1, "{call}: {found:?}");
+            let guarded = format!("fn f() {{ entry::guard(o, 1, None, |out| {call}); }}");
+            assert!(scan_source(HOST, &guarded).is_empty(), "{call}");
+        }
+    }
+
+    #[test]
+    fn fix1_the_hop_allow_list_names_the_shipped_loader() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert!(root.join(STAGE).is_file(), "{STAGE} does not exist");
+        assert!(
+            SCOPE.iter().any(|scope| STAGE.starts_with(*scope)),
+            "{STAGE} is not scanned"
+        );
+        assert_eq!(
+            scan_source(STAGE, "fn sweep() { on_worker(|| ()); }").len(),
+            1
+        );
+        assert!(scan_source(STAGE, "fn open_and_admit() { on_worker(|| ()); }").is_empty());
+    }
+
+    #[test]
+    fn fix1_every_data_path_exemption_names_a_scanned_file() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for (file, function, _) in DATA_ALLOW {
+            assert!(
+                root.join(file).is_file(),
+                "{file} ({function}) does not exist"
+            );
+            assert!(
+                DATA_PATH.iter().any(|scope| file.starts_with(*scope)),
+                "{file} ({function}) is not scanned"
+            );
+        }
+    }
 }

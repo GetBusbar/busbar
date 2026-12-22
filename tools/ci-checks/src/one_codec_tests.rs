@@ -130,6 +130,40 @@ fn a_file_that_does_not_lex_is_a_finding() {
 }
 
 #[test]
+fn fix1_every_signed_integer_type_is_compared() {
+    for ty in ["i8", "i16", "i128", "isize"] {
+        let row = format!("pub const SDK_TAG_NAME: {ty} = 3;");
+        let found = file_findings("core.rs", &row, &alphabet(&row));
+        assert_eq!(found.len(), 1, "{ty}: {found:?}");
+        assert_eq!(int_value(&format!("3{ty}")), Some(3), "{ty}");
+    }
+}
+
+#[test]
+fn fix1_a_source_module_named_target_is_scanned() {
+    let root = std::env::temp_dir().join(format!("busbar-one-codec-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let row = "pub const SDK_TAG_NAME: u32 = 3;\n";
+    for (path, text) in [
+        ("crates/busbar-plugin-sdk/src/lib.rs", row),
+        ("crates/a/Cargo.toml", "[package]\nname = \"a\"\n"),
+        ("crates/a/src/target/mod.rs", row),
+        ("crates/a/target/debug/gen.rs", row),
+    ] {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("dirs");
+        std::fs::write(file, text).expect("file");
+    }
+    let found = one_codec(&root).expect("the scratch tree scans");
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("crates/a/src/target/mod.rs:1: "),
+        "{found:?}"
+    );
+}
+
+#[test]
 fn integer_literals_read_in_every_base() {
     assert_eq!(int_value("0x0040"), Some(64));
     assert_eq!(int_value("0xFFFF_0001"), Some(0xFFFF_0001));

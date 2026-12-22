@@ -304,3 +304,18 @@ unsafe impl GlobalAlloc for Watch {
         unsafe { System.dealloc(ptr, layout) }
     }
 }
+
+#[cfg(test)]
+mod fix1_red_tests {
+    use super::*;
+
+    #[test]
+    fn fix1_a_block_the_sweep_could_not_read_counts_as_dirty() {
+        crate::test_alloc::prepare_os_copy();
+        assert_eq!(super::sweep(1, 16, b"canary"), (true, true), "unmapped");
+        assert_eq!(super::sweep(1, 16, b""), (true, false), "no canary to miss");
+        let wiped = core::hint::black_box([0u8; 64]);
+        let read = super::sweep(wiped.as_ptr().addr(), wiped.len(), b"canary");
+        assert_eq!(read, (false, false), "a block that was read and is zero");
+    }
+}

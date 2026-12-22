@@ -236,3 +236,171 @@ fn request_combinator_suffixes_respect_direction() {
         assert_eq!(changes(&two, &one).is_empty(), narrower);
     }
 }
+
+/// BASE with the schema of one string property replaced: `id` is in the response only, `name` in
+/// the request only.
+fn fix1_with(field: &str, schema: &str) -> String {
+    let from = format!(r#""{field}":{{"type":"string"}}"#);
+    assert_eq!(BASE.matches(&from).count(), 1, "{from}");
+    BASE.replace(&from, &format!(r#""{field}":{schema}"#))
+}
+
+/// (the property, its old schema, its new schema, whether the change breaks)
+fn fix1_check(rows: &[(&str, &str, &str, bool)]) {
+    for (field, old, new, breaks) in rows {
+        let found = changes(&fix1_with(field, old), &fix1_with(field, new));
+        assert_eq!(!found.is_empty(), *breaks, "{field} {old} {new}: {found:?}");
+        assert!(found.iter().all(|c| c.contains(field)), "{found:?}");
+    }
+}
+
+#[test]
+fn fix1_a_whole_schema_removed_or_added_is_found() {
+    let response = BASE.replace(r##"{"schema":{"$ref":"#/components/schemas/A"}}"##, "{}");
+    let found = changes(BASE, &response);
+    assert_eq!(found, ["get /a: response 200: schema removed"]);
+    let request = BASE.replace(r##"{"schema":{"$ref":"#/components/schemas/In"}}"##, "{}");
+    let found = changes(&request, BASE);
+    assert_eq!(found, ["post /a: request body: schema added"]);
+    assert_eq!(changes(BASE, &request), Vec::<String>::new());
+    let parameter = BASE.replace(r#","schema":{"type":"integer"}"#, "");
+    let found = changes(&parameter, BASE);
+    assert_eq!(found, ["get /a: parameter limit: schema added"]);
+}
+
+#[test]
+fn fix1_a_type_change_is_judged_by_direction() {
+    let (string, integer) = (r#"{"type":"string"}"#, r#"{"type":"integer"}"#);
+    let nullable = r#"{"type":["string","null"]}"#;
+    fix1_check(&[
+        ("id", string, nullable, true),
+        ("id", string, "{}", true),
+        ("id", nullable, string, false),
+        ("id", "{}", string, false),
+        ("id", string, integer, true),
+        ("name", "{}", string, true),
+        ("name", string, "{}", false),
+        ("name", string, nullable, false),
+        ("name", nullable, string, true),
+        ("name", string, integer, true),
+    ]);
+}
+
+#[test]
+fn fix1_an_enum_added_to_a_request_is_found() {
+    let (free, closed) = (r#"{"type":"string"}"#, r#"{"type":"string","enum":["a"]}"#);
+    fix1_check(&[
+        ("note", free, closed, true),
+        ("note", closed, free, false),
+        ("id", free, closed, false),
+    ]);
+    let limit = BASE.replace(r#"{"type":"integer"}"#, r#"{"type":"integer","enum":[1]}"#);
+    let found = changes(BASE, &limit);
+    assert_eq!(found, ["get /a: parameter limit: enum restriction added"]);
+}
+
+#[test]
+fn fix1_additional_properties_are_compared() {
+    let map = r#"{"additionalProperties":{"properties":{"v":{"type":"string"}}}}"#;
+    let retyped = r#"{"additionalProperties":{"properties":{"v":{"type":"integer"}}}}"#;
+    let emptied = r#"{"additionalProperties":{"properties":{}}}"#;
+    let shut = r#"{"additionalProperties":false}"#;
+    let any = r#"{"additionalProperties":true}"#;
+    fix1_check(&[
+        ("id", map, emptied, true),
+        ("id", map, retyped, true),
+        ("id", map, "{}", true),
+        ("id", map, any, true),
+        ("id", map, map, false),
+        ("id", any, map, false),
+        ("name", "{}", shut, true),
+        ("name", map, shut, true),
+        ("name", any, map, true),
+        ("name", map, retyped, true),
+        ("name", shut, shut, false),
+        ("name", shut, map, false),
+        ("name", map, any, false),
+    ]);
+}
+
+#[test]
+fn fix1_referenced_bodies_and_responses_are_compared() {
+    let document = |body: &str, response: &str, shared: &str| {
+        r##"{"paths":{"/r":{"post":{"requestBody":BODY,"responses":{"200":ANSWER}}}},
+"components":{"requestBodies":{"B":SHARED},"responses":{"R":SHARED}}}"##
+            .replace("BODY", body)
+            .replace("ANSWER", response)
+            .replace("SHARED", shared)
+    };
+    let (body, response) = (
+        r##"{"$ref":"#/components/requestBodies/B"}"##,
+        r##"{"$ref":"#/components/responses/R"}"##,
+    );
+    let full =
+        r#"{"content":{"application/json":{"schema":{"properties":{"p":{"type":"string"}}}}}}"#;
+    let less = full.replace(r#""p":{"type":"string"}"#, "");
+    let referenced = document(body, response, full);
+    assert_eq!(
+        changes(&referenced, &document(body, response, &less)),
+        [
+            "post /r: request body: property p removed",
+            "post /r: response 200: property p removed"
+        ]
+    );
+    let inline = document(full, full, full);
+    assert_eq!(changes(&inline, &referenced), Vec::<String>::new());
+}
+
+#[test]
+fn fix1_a_chained_schema_reference_is_followed_to_its_end() {
+    let chain = r##"{"paths":{"/t":{"get":{"responses":{"200":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/A"}}}}}}}},
+"components":{"schemas":{"A":{"$ref":"#/components/schemas/B"},"B":{"properties":{"v":{"type":"string"}}}}}}"##;
+    let found = changes(chain, &chain.replace(r#""string""#, r#""integer""#));
+    assert_eq!(
+        found,
+        ["get /t: response 200.v: type changed from string to integer"]
+    );
+    let cycle = chain.replace(
+        r#""B":{"properties":{"v":{"type":"string"}}}"#,
+        r##""B":{"$ref":"#/components/schemas/A"}"##,
+    );
+    assert_ne!(cycle, chain);
+    assert_eq!(changes(&cycle, &cycle), Vec::<String>::new());
+}
+
+#[test]
+fn fix1_a_base_without_paths_is_a_finding() {
+    for base in ["{}", r#"{"paths":{}}"#] {
+        assert!(!changes(base, BASE).is_empty(), "{base}");
+    }
+}
+
+#[test]
+fn fix1_path_item_parameters_are_compared() {
+    let one = r#"{"name":"q","in":"query"}"#;
+    let must = r#"{"name":"q","in":"query","required":true}"#;
+    let shared = |list: &str| {
+        format!(r#"{{"paths":{{"/p":{{"parameters":[{list}],"get":{{"responses":{{}}}}}}}}}}"#)
+    };
+    let own = |list: &str| {
+        format!(r#"{{"paths":{{"/p":{{"get":{{"parameters":[{list}],"responses":{{}}}}}}}}}}"#)
+    };
+    assert_eq!(
+        changes(&shared(one), &shared("")),
+        ["get /p: parameter q (query) removed"]
+    );
+    assert_eq!(
+        changes(&shared(one), &shared(must)),
+        ["get /p: parameter q became required"]
+    );
+    assert_eq!(
+        changes(&shared(""), &shared(must)),
+        ["get /p: new parameter q is required"]
+    );
+    assert_eq!(changes(&shared(one), &own(one)), Vec::<String>::new());
+    assert_eq!(changes(&own(one), &shared(one)), Vec::<String>::new());
+    let components = format!(r#"{{"components":{{"parameters":{{"Q":{one}}}}},"paths""#);
+    let referenced =
+        own(r##"{"$ref":"#/components/parameters/Q"}"##).replacen(r#"{"paths""#, &components, 1);
+    assert_eq!(changes(&own(one), &referenced), Vec::<String>::new());
+}

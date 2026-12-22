@@ -286,3 +286,57 @@ pub fn patch(text: &str, old: &Value, new: &Value, stamp: Option<u64>) -> Result
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `text` patched to read as `next`.
+    fn patched(text: &str, next: &str) -> String {
+        let old: Value = yaml::from_str(text).expect("the old document");
+        let new: Value = yaml::from_str(next).expect("the new document");
+        patch(text, &old, &new, None).expect("patched")
+    }
+
+    #[test]
+    fn an_equal_document_keeps_its_bytes() {
+        for text in ["a: 1\n# c\nb: {c: 2}\n", "a: 1\r\n\r\nb: 2\r\n"] {
+            assert_eq!(patched(text, text), text);
+        }
+    }
+
+    #[test]
+    fn fix1_a_crlf_document_stays_crlf() {
+        let text = "# head\r\nkept: 1 # note\r\nb:\r\n  # why\r\n  x: 1\r\n  z: 2\r\n";
+        let old: Value = yaml::from_str(text).expect("the old document");
+        let new: Value = yaml::from_str("kept: 1\nb: {x: 1, z: 3}\n").expect("the new document");
+        let out = patch(text, &old, &new, None).expect("patched");
+        assert_eq!(
+            out,
+            "# head\r\nkept: 1 # note\r\nb:\r\n  # why\r\n  x: 1\r\n  z: 3\r\n"
+        );
+    }
+
+    #[test]
+    fn fix1_a_comment_on_a_section_head_keeps_the_section_patched() {
+        let text = "providers: # prod\n  # keep me\n  a: {x: 1}\n  b: {x: 2}\n";
+        let old: Value = yaml::from_str(text).expect("the old document");
+        let new: Value =
+            yaml::from_str("providers: {a: {x: 1}, b: {x: 3}}\n").expect("the new document");
+        let out = patch(text, &old, &new, None).expect("patched");
+        assert_eq!(
+            out,
+            "providers: # prod\n  # keep me\n  a: {x: 1}\n  b: {x: 3}\n"
+        );
+    }
+
+    #[test]
+    fn fix1_text_that_reads_as_a_number_is_quoted() {
+        for text in ["0x1F", "0o17", ".inf", ".nan", ".INF"] {
+            let mut out = String::from("k: ");
+            flow(&Value::Text(text.to_owned()), &mut out);
+            let read: Value = yaml::from_str(&out).expect("parse");
+            assert_eq!(read.get("k").and_then(Value::as_str), Some(text), "{out}");
+        }
+    }
+}

@@ -557,4 +557,146 @@ mod tests {
             other => panic!("{other:?}"),
         }
     }
+
+    #[test]
+    fn fix1_a_hook_answer_the_ledger_refuses_records_no_metric() {
+        use crate::chains::DeniedNeeds;
+        use crate::host_fns::HOST;
+        use crate::instance::SlotRecord;
+        use busbar_plugin_sdk::ffi::host::{OpenAnswer, OutLease};
+        use busbar_plugin_sdk::ffi::image::Admitted;
+        use busbar_plugin_sdk::hook;
+        use busbar_plugin_sdk::host_side::caller::{CallStack, InstanceLimits};
+        use busbar_plugin_sdk::host_side::driver::{Image, Instance, InstanceParts};
+        use busbar_plugin_sdk::records::metric::MX_COUNTER;
+        use busbar_plugin_sdk::types::KindCode;
+        use busbar_ports::metric::{MetricDecl, Recorder, Scope};
+
+        /// Abstains with one good sample and one ledger row the image never declared.
+        mod billing {
+            use busbar_plugin_sdk::fail::Fail;
+            use busbar_plugin_sdk::hook;
+            use busbar_plugin_sdk::host::Host;
+            use busbar_plugin_sdk::need::ChainBytes;
+            use busbar_plugin_sdk::plugin::{Endpoints, Open};
+            use busbar_plugin_sdk::records::{metric::MX_ADD, Out, Writer};
+            use busbar_plugin_sdk::types::Bytes;
+            use busbar_plugin_sdk::Hook;
+
+            pub struct Billing;
+
+            impl Open for Billing {
+                async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                    Ok(Billing)
+                }
+                fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                    Ok(())
+                }
+            }
+
+            impl Hook for Billing {
+                fn on(
+                    &self,
+                    _h: &Host,
+                    _point: u32,
+                    _view: Bytes<'_>,
+                    out: &mut Out<'_>,
+                ) -> Result<(), Fail> {
+                    let verdict = hook::Verdict {
+                        verb: hook::VERB_ABSTAIN,
+                        reject_status: 0,
+                    };
+                    out.put_pod(hook::tag::VERDICT, &verdict)?;
+                    out.put_metric(1, MX_ADD, 1.0, &[])?;
+                    out.put_ledger("connections", 1)?;
+                    Ok(())
+                }
+            }
+
+            busbar_plugin_sdk::plugin!(Hook, Billing, name: "loader-fix1-billing-hook");
+        }
+
+        const MAX_OUT: usize = 1 << 16;
+        let process = crate::test_host::shared_process().expect("the process plugin resources");
+        let lease = process.slots().alloc(
+            SlotRecord {
+                kind: KindCode::Hook,
+                name: Arc::from("billing"),
+                scrub: Arc::new(Scrub::new()),
+                errors: &ErrorBook::None,
+                undeclared_warned: AtomicBool::new(false),
+            },
+            &crate::watchdog::describe_row(),
+        );
+        let admitted = Admitted::linked(&billing::PLUGIN).expect("the linked hook image admits");
+        let mut out = OutLease::new(vec![0; 4096], MAX_OUT).expect("a free ACTIVE slot");
+        let OpenAnswer::Done(Status::OK, Some(live)) =
+            admitted.open::<hook::Marker>(&HOST, b"{}".to_vec(), 0, &mut out)
+        else {
+            panic!("open answers OK with INSTANCE");
+        };
+        drop(out);
+        let inst = Instance::new(
+            InstanceParts {
+                image: Arc::new(Image::Linked),
+                identity: Arc::from(env!("CARGO_PKG_NAME")),
+                name: Arc::from("billing"),
+                id: 1,
+                slot: lease.slot(),
+                cell: Arc::clone(lease.cell()),
+                epoch: lease.epoch(),
+                limits: InstanceLimits::default(),
+                max_out: MAX_OUT,
+                methods: hook::M_ON,
+                facts: 0,
+                scrub: Arc::new(Scrub::new()),
+                tether: Box::new(lease),
+            },
+            live,
+        );
+        let recorder = Recorder::new(|_, _, reason| panic!("audited a metric refusal: {reason}"));
+        let decl = MetricDecl {
+            id: 1,
+            kind: MX_COUNTER,
+            name: "ranked_total",
+            label_keys: &[],
+        };
+        let metrics = recorder.declare(KindCode::Hook, "billing", &[decl]);
+        let adapter = HookAdapter::new(
+            Proxy::bind(inst).expect("a hook instance"),
+            Arc::new(DeniedNeeds),
+            1 << hook::POINT_ROUTE,
+            &ErrorBook::None,
+        )
+        .recording(Some(metrics.expect("a valid declaration")));
+        let cx = CallCx {
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(10),
+            request_id: 1,
+            stack: CallStack::default(),
+            mono_ns: 0,
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
+        };
+        let view = HookView {
+            signals: &[],
+            fields: &[],
+            candidates: &[],
+            budgets: &[],
+            conversation: None,
+            content_type: None,
+            body: None,
+            identity: None,
+        };
+        let HookCall::Done(answer) = adapter.on(cx, hook::POINT_ROUTE, &view) else {
+            panic!("an image without `on_io` answers in place");
+        };
+        assert!(
+            matches!(answer, Err(PortError::Call(CallError::Fault(_)))),
+            "an undeclared ledger row faults the call: {answer:?}"
+        );
+        let families = recorder.snapshot(Scope::Hooks);
+        assert!(
+            families.iter().all(|family| family.samples.is_empty()),
+            "a refused answer left a sample: {families:?}"
+        );
+    }
 }

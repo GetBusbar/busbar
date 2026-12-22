@@ -301,3 +301,31 @@ pub(crate) fn open_and_admit(
         describe_cache: std::sync::OnceLock::new(),
     })
 }
+
+#[cfg(test)]
+mod fix1_tests {
+    use super::*;
+
+    #[test]
+    fn fix1_a_stamp_for_another_target_is_refused_before_the_library_is_opened() {
+        let linked = crate::Linked {
+            alias: "host-test-stub",
+            plugin: &crate::instance::test_stub::PLUGIN,
+        };
+        let stub = crate::admit(linked, 0).expect("admit the stub");
+        // A whole stamp, stated for another target, in bytes no loader can open.
+        let mut bytes = stub.admitted.stamp().0.to_vec();
+        bytes[184..216].fill(0);
+        bytes[184..196].copy_from_slice(b"other-target");
+        let manifest = Manifest {
+            name: stub.name.clone(),
+            alias: "stub".to_owned(),
+            kind: stub.kind.word().to_owned(),
+            version: stub.version.clone(),
+            ..Manifest::default()
+        };
+        let opened = open_and_admit(&bytes, &manifest, 0, false, false, None);
+        let why = opened.expect_err("another target's image").text;
+        assert!(why.contains("it was built for another target"), "{why}");
+    }
+}

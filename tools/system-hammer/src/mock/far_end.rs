@@ -494,4 +494,20 @@ mod tests {
         assert_eq!(t["u"], "https://127.0.0.1:10/");
         assert!(String::from_utf8_lossy(&plain).starts_with("{\"a\":1,"));
     }
+
+    /// Entra and Azure Key Vault share one tenant token path: the scope asked for tells them apart.
+    #[test]
+    fn fix1_a_tenant_token_request_is_answered_by_its_scope() {
+        let fe = FarEnds::load(BASES).unwrap();
+        let path = "/11111111-2222-3333-4444-555555555555/oauth2/v2.0/token";
+        for (host, token) in [
+            ("graph.microsoft.com", "hammer-graph-app-token"),
+            ("vault.azure.net", "hammer-akv-token"),
+        ] {
+            let body = format!("scope=https%3A%2F%2F{host}%2F.default");
+            let route = fe.find(&Method::POST, path, body.as_bytes()).unwrap();
+            let v: Value = serde_json::from_slice(&route.answer(b"", false).body).unwrap();
+            assert_eq!(v["access_token"], token, "{host}");
+        }
+    }
 }

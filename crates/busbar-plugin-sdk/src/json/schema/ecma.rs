@@ -267,3 +267,31 @@ fn hex(chars: &[char], from: usize, len: usize) -> Option<&[char]> {
     let digits = chars.get(from..from + len)?;
     digits.iter().all(char::is_ascii_hexdigit).then_some(digits)
 }
+
+#[cfg(test)]
+mod fix1_class_range_tests {
+    use super::super::EcmaPattern;
+
+    /// Whether the pattern matches each one-character text exactly when it is in `members`.
+    fn judge(pattern: &str, members: &str) {
+        let compiled = EcmaPattern::new(pattern).expect(pattern);
+        for c in "059-abmqyz&".chars() {
+            assert_eq!(
+                compiled.is_match(&c.to_string()),
+                members.contains(c),
+                "{pattern} against {c:?}"
+            );
+        }
+    }
+
+    /// Annex B: the atom after a set escape's `-` ended that range, so it opens no range of its own.
+    #[test]
+    fn fix1_a_dash_after_a_set_range_is_a_literal() {
+        judge(r"^[\d-a-z]$", "059-az");
+        judge(r"^[\d-a-m-z]$", "059-amqyz");
+        // Controls: an ordinary range, a trailing dash, and a range opened after a complete one.
+        judge("^[a-z]$", "abmqyz");
+        judge(r"^[\d-]$", "059-");
+        judge(r"^[\d-ab-q]$", "059-abmq");
+    }
+}

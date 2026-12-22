@@ -1170,4 +1170,14 @@ mod tests {
             );
         }
     }
+
+    /// Every accept loop of the mock counts its failures: none handles `accept()` by hand.
+    #[test]
+    fn fix1_every_accept_loop_counts_its_errors() {
+        let prod = include_str!("mod.rs").split("mod tests {").next().unwrap();
+        let accepts = prod.matches("listener.accept().await").count();
+        let counted = prod.matches("accepted(listener.accept().await").count();
+        assert!(accepts > 0);
+        assert_eq!(accepts, counted);
+    }
 }

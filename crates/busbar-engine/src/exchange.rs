@@ -8682,4 +8682,26 @@ hooks:
             "the ask a caller's message raised is answered before its close is read"
         );
     }
+
+    #[test]
+    fn fix1_messages_held_for_the_output_gate_are_bounded() {
+        let sent = Sent::default();
+        let state = Cell::new(crate::pipeline::AsyncState::Idle);
+        let mut client = ToClient::new(crate::pipeline::DynOut::new(&sent, &state));
+        client.output_gate_buf = Some(Vec::new());
+        let bytes = vec![b'x'; 1 << 20];
+        for _ in 0..16 {
+            client.take(PlaneOut::Msg {
+                flags: t::MSG_TEXT,
+                bytes: &bytes,
+            });
+        }
+        assert!(client.error.is_none(), "16 MiB is within the bound");
+        client.take(PlaneOut::Msg {
+            flags: t::MSG_TEXT,
+            bytes: &bytes,
+        });
+        assert!(client.error.is_some(), "17 MiB is held");
+        assert!(sent.emits.borrow().is_empty(), "no byte leaves");
+    }
 }

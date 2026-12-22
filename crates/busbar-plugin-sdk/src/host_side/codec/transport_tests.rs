@@ -171,6 +171,15 @@ mod offer {
         assert_eq!(decode(&nine, ROLE_CLIENT).err(), Some(RecErr::Size));
     }
 
+    /// A NUL in a default line's value is refused as CR and LF are: no header value may carry it.
+    #[test]
+    fn fix1_a_default_value_with_a_nul_is_refused() {
+        for value in [&b"a\0b"[..], b"\0", b"a\0"] {
+            let out = answer(|w| w.put_pair(generic::PAIR, "accept", value));
+            assert_eq!(decode(&out, ROLE_CLIENT).err(), Some(RecErr::Size));
+        }
+    }
+
     #[test]
     fn an_alpn_after_a_default_line_is_bad_records() {
         let out = answer(|w| {

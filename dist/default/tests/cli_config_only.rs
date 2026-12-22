@@ -155,6 +155,21 @@ fn config_only_boots_and_serves_the_files_configuration() {
 }
 
 #[test]
+fn fix1_a_non_utf8_argument_is_a_usage_error() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let dir = fixture_dir("non-utf8");
+    let out = command(&dir)
+        .arg("--config")
+        .arg(std::ffi::OsStr::from_bytes(b"/tmp/busbar-fix1-\xff.yaml"))
+        .output()
+        .expect("run busbar");
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(EXIT_USAGE), "{error}");
+    assert!(error.contains("not valid UTF-8"), "{error}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_removed_flags_are_usage_errors_naming_config_only_before_any_listener() {
     let dir = fixture_dir("removed");
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());

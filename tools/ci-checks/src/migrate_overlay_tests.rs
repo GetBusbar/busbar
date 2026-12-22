@@ -56,6 +56,21 @@ fn a_planted_global_hooks_literal_is_found() {
     assert_eq!(lines, vec![2]);
 }
 
+#[test]
+fn fix1_overlay_words_in_list_style_attributes_are_found() {
+    let key = "struct A { #[serde(rename = \"global_hooks\")] h: u8 }";
+    assert_eq!(
+        word_sites(key, &[HOOK_KEY], false),
+        [(1, HOOK_KEY.to_owned())]
+    );
+    let variable = "struct A { #[arg(env = \"BUSBAR_CONFIG_OVERLAY\")] x: u8 }";
+    assert_eq!(
+        word_sites(variable, &WORDS, true),
+        [(1, "BUSBAR_CONFIG_OVERLAY".to_owned())]
+    );
+    assert!(word_sites(&format!("#[cfg(test)] {variable}"), &WORDS, true).is_empty());
+}
+
 /// (f2), (o7) the real page carries the one-boot sentence and the authenticated rollback instruction, and says no
 /// stamped boot refuses an overlay.
 #[test]

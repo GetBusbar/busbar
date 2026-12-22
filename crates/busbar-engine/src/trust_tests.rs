@@ -443,7 +443,7 @@ fn every_drift_is_counted_and_a_recovery_before_the_drift_is_disbelieved() {
 }
 
 #[test]
-fn a_sighting_stops_at_an_item_it_may_not_hold() {
+fn a_sighting_skips_only_the_item_it_may_not_hold() {
     let book = TrustBook::labelled("a2a", &[("billing".to_owned(), approval(None))]);
     let long = "n".repeat(MAX_NAMED + 1);
     let taken = book.sight_at(
@@ -459,7 +459,7 @@ fn a_sighting_stops_at_an_item_it_may_not_hold() {
         .into_iter()
         .map(|(n, ..)| n)
         .collect();
-    assert_eq!(names, ["a"]);
+    assert_eq!(names, ["a", "b"]);
     assert!(!book.sight_at("stranger", None, &[], 10));
 }
 
@@ -534,4 +534,246 @@ fn a_sighting_stated_at_the_end_is_recorded_only_for_a_reply_read_whole() {
     stated().ended(&book, "billing", true).expect("ended");
     assert_eq!(book.state("billing").1, Some([1; 32]));
     assert_eq!(book.state("billing").2.len(), 1);
+}
+
+/// The kept trust rows of `core`, by key.
+fn fix1_rows(core: &CoreStore) -> BTreeMap<Vec<u8>, String> {
+    let rows = crate::journal::fixture::run(kept_rows(core)).expect("the kept rows");
+    rows.into_iter()
+        .map(|(key, row)| (key, String::from_utf8(row).expect("a JSON row")))
+        .collect()
+}
+
+/// A book kept by `core` whose `billing` is pinned and approved at digest 1.
+fn fix1_pinned(core: &Arc<CoreStore>) -> TrustBook {
+    let pin = digest_text(1);
+    let book = TrustBook::labelled("a2a", &[("billing".to_owned(), approval(Some(&pin)))]);
+    book.attach(core);
+    book.sight_at("billing", Some([1; 32]), &[], 10);
+    book.rule("billing", None, Ruling::Approve, Some(&pin))
+        .expect("approved");
+    book
+}
+
+#[test]
+fn fix1_an_older_flush_never_lands_over_a_newer_one() {
+    use crate::journal::fixture::{run, store};
+    let (core, held) = store("fix1-trust-flush-order");
+    let book = Arc::new(fix1_pinned(&core));
+    book.sight_at("billing", Some([2; 32]), &[], 20);
+    run(book.flush());
+    book.sight_at("billing", Some([1; 32]), &[], 30);
+    let (arrived, go) = crate::lock_of(&held).hold();
+    let older = Arc::clone(&book);
+    let first = std::thread::spawn(move || run(older.flush()));
+    arrived.recv().expect("the recovery's delete is in flight");
+    book.sight_at("billing", Some([3; 32]), &[], 40);
+    let newer = Arc::clone(&book);
+    let second = std::thread::spawn(move || run(newer.flush()));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    go.send(()).expect("the delete goes on");
+    first.join().expect("the older flush");
+    second.join().expect("the newer flush");
+    assert_eq!(book.serves("billing", None), DISTRUST_QUARANTINED);
+    assert!(
+        fix1_rows(&core).contains_key(&quarantine_key("a2a", "billing")),
+        "the live quarantine is kept"
+    );
+}
+
+#[test]
+fn fix1_a_decision_supersedes_a_queued_demotion() {
+    use crate::journal::fixture::{run, store};
+    let (core, _held) = store("fix1-trust-queued-demotion");
+    let book = TrustBook::labelled("a2a", &[("billing".to_owned(), approval(None))]);
+    book.attach(&core);
+    let approve = |byte: u8| {
+        let seen = digest_text(byte);
+        let key = ("billing", Some("card"));
+        run(book.decide(key, Ruling::Approve, Some(&seen), ("admin", None))).expect("approved");
+    };
+    book.sight_at("billing", None, &[("card", [7; 32])], 10);
+    approve(7);
+    book.sight_at("billing", None, &[("card", [8; 32])], 20);
+    approve(8);
+    run(book.flush());
+    let rows = fix1_rows(&core);
+    let row = rows
+        .get(&ruling_key("a2a", "billing", Some("card")))
+        .expect("the ruling is kept");
+    assert!(
+        row.contains(r#""demoted":false"#),
+        "the older demotion replaced the decision: {row}"
+    );
+}
+
+#[test]
+fn fix1_an_approval_supersedes_a_queued_quarantine() {
+    use crate::journal::fixture::{run, store};
+    let (core, _held) = store("fix1-trust-queued-quarantine");
+    let book = fix1_pinned(&core);
+    book.sight_at("billing", Some([2; 32]), &[], 20);
+    let seen = digest_text(2);
+    let key = ("billing", None);
+    run(book.decide(key, Ruling::Approve, Some(&seen), ("admin", None))).expect("approved");
+    run(book.flush());
+    assert_eq!(book.serves("billing", None), DISTRUST_NONE);
+    assert!(
+        !fix1_rows(&core).contains_key(&quarantine_key("a2a", "billing")),
+        "a restart would quarantine what the operator approved"
+    );
+}
+
+#[test]
+fn fix1_a_catalogue_that_moved_under_its_approval_stays_quarantined() {
+    use crate::journal::fixture::{run, store};
+    let (core, _held) = store("fix1-trust-moved");
+    let book = fix1_pinned(&core);
+    book.sight_at("billing", Some([2; 32]), &[], 20);
+    let seen = digest_text(2);
+    let fact = book
+        .plan("billing", None, Ruling::Approve, Some(&seen))
+        .expect("planned");
+    book.sight_at("billing", Some([3; 32]), &[], 30);
+    book.apply(&fact).expect("applied");
+    assert_eq!(
+        book.serves("billing", None),
+        DISTRUST_QUARANTINED,
+        "a catalogue nobody reviewed is never served"
+    );
+    run(book.flush());
+    assert!(
+        fix1_rows(&core).contains_key(&quarantine_key("a2a", "billing")),
+        "the quarantine outlives a restart"
+    );
+    let seen = digest_text(3);
+    book.rule("billing", None, Ruling::Approve, Some(&seen))
+        .expect("approved as sighted");
+    assert_eq!(book.serves("billing", None), DISTRUST_NONE);
+}
+
+#[test]
+fn fix1_an_item_revocation_outlives_a_changed_declaration() {
+    let book = TrustBook::labelled("a2a", &[("billing".to_owned(), approval(None))]);
+    book.sight_at("billing", None, &[("card", [7; 32])], 10);
+    let seen = digest_text(7);
+    book.rule("billing", Some("card"), Ruling::Revoke, Some(&seen))
+        .expect("revoked");
+    let moved = Approval {
+        mechanism: Some("other".to_owned()),
+        ..declaring(7)
+    };
+    book.readmit(&[("billing".to_owned(), moved)]);
+    assert_eq!(
+        book.serves("billing", Some(("card", Some([7; 32])))),
+        DISTRUST_NOT_APPROVED,
+        "a reload under another declaration never undoes an item's revoke"
+    );
+}
+
+#[test]
+fn fix1_a_kept_item_revocation_replays_under_another_declaration() {
+    let fact = Fact {
+        party: "billing".to_owned(),
+        item: Some("card".to_owned()),
+        approved: None,
+        demoted: false,
+        declared: approval(Some(&digest_text(1))),
+    };
+    let kept = ruling_json("a2a", &fact, Decider::Principal("admin"), 10, None);
+    let book = TrustBook::labelled("a2a", &[("billing".to_owned(), declaring(7))]);
+    book.replay(
+        &[(
+            ruling_key("a2a", "billing", Some("card")),
+            kept.into_bytes(),
+        )],
+        &book.epochs(),
+    );
+    assert_eq!(
+        book.serves("billing", Some(("card", Some([7; 32])))),
+        DISTRUST_NOT_APPROVED,
+        "a restart under another declaration never undoes an item's revoke"
+    );
+}
+
+#[test]
+fn fix1_an_item_it_may_not_hold_hides_no_drift_after_it() {
+    let book = TrustBook::labelled("a2a", &[("billing".to_owned(), declaring(1))]);
+    let long = "n".repeat(MAX_NAMED + 1);
+    let items = [(long.as_str(), [2; 32]), ("card", [2; 32])];
+    assert!(!book.sight_at("billing", None, &items, 10));
+    assert_eq!(
+        book.serves("billing", Some(("card", None))),
+        DISTRUST_CHANGED
+    );
+}
+
+#[test]
+fn fix1_a_demoted_operator_approval_stays_demoted_after_a_restart() {
+    use crate::journal::fixture::{run, store};
+    let (core, _held) = store("fix1-trust-demoted-approval");
+    let parties = [("billing".to_owned(), approval(None))];
+    let book = TrustBook::labelled("a2a", &parties);
+    book.attach(&core);
+    book.sight_at("billing", None, &[("card", [1; 32])], 10);
+    let seen = digest_text(1);
+    let key = ("billing", Some("card"));
+    run(book.decide(key, Ruling::Approve, Some(&seen), ("admin", None))).expect("approved");
+    book.sight_at("billing", None, &[("card", [2; 32])], 20);
+    run(book.flush());
+    let rows = run(kept_rows(&core)).expect("the kept rows");
+    let restarted = TrustBook::labelled("a2a", &parties);
+    restarted.replay(&rows, &restarted.epochs());
+    assert_eq!(
+        restarted.serves("billing", Some(("card", Some([1; 32])))),
+        DISTRUST_CHANGED,
+        "the restart forgot the approval its demotion was of"
+    );
+}
+
+#[test]
+fn fix1_a_quarantine_read_before_an_approval_never_undoes_it() {
+    let (core, _held) = crate::journal::fixture::store("fix1-trust-stale-quarantine");
+    let book = fix1_pinned(&core);
+    book.sight_at("billing", Some([2; 32]), &[], 20);
+    let read_at = book.epochs();
+    let row = quarantine_json("a2a", "billing", 0).into_bytes();
+    let seen = digest_text(2);
+    book.rule("billing", None, Ruling::Approve, Some(&seen))
+        .expect("approved");
+    book.replay(&[(quarantine_key("a2a", "billing"), row)], &read_at);
+    assert_eq!(book.serves("billing", None), DISTRUST_NONE);
+}
+
+#[test]
+fn fix1_a_flapping_counterparty_crowds_out_no_other_owed_row() {
+    use crate::journal::fixture::{run, store};
+    let (core, held) = store("fix1-trust-flapping");
+    let pin = digest_text(1);
+    let parties = [
+        ("billing".to_owned(), approval(Some(&pin))),
+        ("other".to_owned(), declaring(1)),
+    ];
+    let book = TrustBook::labelled("a2a", &parties);
+    book.attach(&core);
+    book.sight_at("billing", Some([1; 32]), &[], 10);
+    book.rule("billing", None, Ruling::Approve, Some(&pin))
+        .expect("approved");
+    for at in 0..2_100_u64 {
+        book.sight_at("billing", Some([2; 32]), &[], 20 + 2 * at);
+        book.sight_at("billing", Some([1; 32]), &[], 21 + 2 * at);
+    }
+    book.sight_at("other", None, &[("card", [2; 32])], 9_000);
+    crate::lock_of(&held).lose = u32::MAX;
+    run(book.flush());
+    {
+        let mut kept = crate::lock_of(&held);
+        kept.lose = 0;
+        kept.rows.clear();
+    }
+    run(book.flush());
+    assert!(
+        fix1_rows(&core).contains_key(&ruling_key("a2a", "other", Some("card"))),
+        "the demotion is still owed once the store is back"
+    );
 }

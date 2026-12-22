@@ -1214,4 +1214,103 @@ mod tests {
             std::io::ErrorKind::TimedOut
         );
     }
+
+    struct Fix1Script(std::collections::VecDeque<&'static [u8]>);
+
+    impl Read for Fix1Script {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let part = self.0.pop_front().unwrap_or_default();
+            buf[..part.len()].copy_from_slice(part);
+            Ok(part.len())
+        }
+    }
+
+    impl Write for Fix1Script {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn fix1_a_chunked_response_ends_at_its_terminating_chunk_only() {
+        let cases: [([&'static [u8]; 2], &[u8]); 2] = [
+            // A header block that ends in `0`, then the whole body.
+            (
+                [
+                    b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nx-ratelimit-remaining: 0\r\n\r\n",
+                    b"2\r\nok\r\n0\r\n\r\n",
+                ],
+                b"\r\n\r\n2\r\nok\r\n0\r\n\r\n",
+            ),
+            // Chunk data that reads like the terminating chunk at the end of a read.
+            (
+                [
+                    b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n5\r\n0\r\n\r\n",
+                    b"\r\n0\r\n\r\n",
+                ],
+                b"5\r\n0\r\n\r\n\r\n0\r\n\r\n",
+            ),
+        ];
+        for (reads, ending) in cases {
+            let mut wire = Fix1Script(reads.into());
+            let mut buf = Vec::new();
+            let (status, first) = response(&mut wire, &mut buf);
+            assert_eq!(status, 200);
+            assert!(first.is_some(), "a body byte was seen");
+            assert!(buf.ends_with(ending), "{}", String::from_utf8_lossy(&buf));
+        }
+    }
+
+    #[test]
+    fn fix1_a_huge_content_length_does_not_end_the_stub() {
+        let dir = std::env::temp_dir().join(format!("perf-bar-fix1-stub-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("any.reply"), "200 OK\n\nok\n").unwrap();
+        let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let args = [port.to_string(), "1".into(), dir.display().to_string()];
+        std::thread::spawn(move || stub(&args).map_err(|fault| fault.to_string()));
+        let connect = || {
+            for _ in 0..200 {
+                if let Ok(tcp) = TcpStream::connect((Ipv4Addr::LOCALHOST, port)) {
+                    tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                    return tcp;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("the stub does not listen");
+        };
+        let mut huge = connect();
+        huge.write_all(b"POST / HTTP/1.1\r\ncontent-length: 18446744073709551615\r\n\r\n")
+            .unwrap();
+        assert_eq!(huge.read(&mut [0u8; 1]).unwrap(), 0, "the stub closes it");
+        let mut next = connect();
+        next.write_all(HEALTHZ).unwrap();
+        assert_eq!(response(&mut next, &mut Vec::new()).0, 200);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fix1_an_engine_is_not_started_on_a_held_port() {
+        let dir = std::env::temp_dir().join(format!("perf-bar-fix1-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let held = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let port = held.local_addr().unwrap().port().to_string();
+        for (name, text) in [("bin", "true"), ("port", port.as_str()), ("config.yaml", "")] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let rendered = Rendered {
+            work: dir.join("work"),
+            admin_secret: String::new(),
+            admin_sha256: String::new(),
+            stub_port: 0,
+        };
+        let started = rendered.start(&dir, "config.yaml").is_ok();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!started, "another process holds port {port}");
+    }
 }

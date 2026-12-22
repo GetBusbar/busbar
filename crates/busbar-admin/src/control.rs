@@ -908,4 +908,19 @@ mod tests {
             400
         );
     }
+
+    #[test]
+    fn fix1_a_patch_over_the_operation_cap_is_refused_before_its_pointers_are_judged() {
+        let mut ptrs: Vec<Value> = (0..OVERLAY_MAX_OPS)
+            .map(|i| Value::Text(format!("/k{i}")))
+            .collect();
+        ptrs.push(Value::Text(format!("/k{}/x", OVERLAY_MAX_OPS - 1)));
+        let patch = Value::Map(vec![(Value::Text("remove".into()), Value::Array(ptrs))]);
+        let mut doc = Value::Map(Vec::new());
+        let refused =
+            apply_pointer_patch(&mut doc, &patch, false, None, None, &[], (false, false), 1)
+                .expect_err("over the cap");
+        let why = refused.refusal.map(|r| r.1).unwrap_or_default();
+        assert!(why.contains("4096 operations limit"), "{why}");
+    }
 }

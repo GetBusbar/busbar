@@ -1389,4 +1389,20 @@ mod chain_state_tests {
         );
         assert!(seen.ended);
     }
+
+    /// The records of an answer can hold an issued credential, so their `Debug` states the length alone.
+    #[test]
+    fn fix1_answers_debug_shows_no_record_bytes() {
+        let issued = wire::IssuedRec {
+            check: 1,
+            status: 0,
+            expires_at_s: 9,
+        };
+        let mut ans = Reply::new();
+        ans.put_pod_tail(tag::I_ISSUED, &issued, b"s3cr3t")
+            .expect("fits");
+        let shown = format!("{:?}", Answers::new(ans.as_bytes()));
+        assert_eq!(shown, format!("Answers({} bytes)", ans.as_bytes().len()));
+        assert!(!shown.contains("115, 51, 99"), "{shown}");
+    }
 }

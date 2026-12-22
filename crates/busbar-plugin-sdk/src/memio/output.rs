@@ -373,4 +373,31 @@ mod tests {
         assert_eq!(out.dropped(1), Some(5));
         assert_eq!(out.end(5, Ended::Failed(0)), Some((1, END_FAILED, 0)));
     }
+
+    /// A RESET after hyper finished the message, before its last byte is out: the end mark still says failed.
+    #[test]
+    fn fix1_a_reset_after_hyper_finished_ends_failed() {
+        let mut out = Output::new();
+        out.open(1);
+        out.told(1);
+        out.handed(1);
+        out.given(1, 2);
+        out.wrote(1, WIRE_PAYLOAD, 2);
+        out.finished(1);
+        out.engine_reset(1);
+        assert_eq!(out.end(1, Ended::Flush), Some((1, END_FAILED, 0)));
+        assert_eq!(out.open_streams(), 0);
+    }
+
+    /// A stream the engine was never told of leaves no end mark; one it knows still ends failed.
+    #[test]
+    fn fix1_an_untold_stream_leaves_no_end_mark() {
+        let mut out = Output::new();
+        out.open(1);
+        out.open(2);
+        out.told(2);
+        out.fail_open();
+        assert_eq!(ends(&mut out), [(2, END_FAILED, 0)]);
+        assert_eq!(out.open_streams(), 0);
+    }
 }

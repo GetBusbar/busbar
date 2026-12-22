@@ -1782,6 +1782,138 @@ mod tests {
             "defined hooks in object/map/member forms must be accepted: {refused:?}"
         );
     }
+
+    #[test]
+    fn fix1_a_hooks_value_that_would_drop_a_hook_is_refused() {
+        for shape in ["ghost", "7", "[7]", "[{nme: x}]", "{pre: {a: b}}"] {
+            for text in [
+                format!("decisions:\n  hooks: {shape}\n"),
+                format!("decisions:\n  models:\n    v: {{hooks: {shape}}}\n"),
+                format!("pools:\n  s: {{hooks: {shape}, members: [{{model: m}}]}}\n"),
+            ] {
+                let refused = judged(&text);
+                assert!(
+                    refused.iter().any(|r| r.contains("hooks: expected a list")),
+                    "{text}: {refused:?}"
+                );
+            }
+        }
+        let fine = judged("decisions:\n  hooks: []\n  models:\n    v: {hooks: null}\n");
+        assert!(fine.is_empty(), "{fine:?}");
+    }
+
+    #[test]
+    fn fix1_a_command_word_that_is_not_text_is_refused_by_its_place() {
+        let command = |block: &str| {
+            judged(&format!(
+                "decisions:\n  models:\n    v: {{command: {block}}}\n"
+            ))
+        };
+        for (bad, place) in [
+            ("{argv: [run, 8080]}", "decisions.models.v.command.argv[1]"),
+            ("{argv: run}", "decisions.models.v.command.argv"),
+            (
+                "{argv: [run], env: {PORT: 8080}}",
+                "decisions.models.v.command.env.PORT",
+            ),
+            (
+                "{argv: [run], env: {TOKEN: {env: X}}}",
+                "decisions.models.v.command.env.TOKEN",
+            ),
+        ] {
+            let refused = command(bad);
+            assert!(
+                refused.iter().any(|r| r.contains(place)),
+                "{bad}: {refused:?}"
+            );
+        }
+        let fine = command("{argv: [run, \"8080\"], env: {PORT: \"8080\"}}");
+        assert!(fine.is_empty(), "{fine:?}");
+    }
+
+    #[test]
+    fn fix1_a_weights_value_below_one_or_not_a_number_is_refused() {
+        let weights = |value: &str| {
+            judged(&format!(
+                "pools:\n  s: {{weights: {{a: {value}}}, members: [a]}}\n"
+            ))
+        };
+        for bad in ["0", "-1", "\"3\"", "heavy"] {
+            let refused = weights(bad);
+            assert!(
+                refused
+                    .iter()
+                    .any(|r| r.contains("BUSBAR-3105") && r.contains("'a'")),
+                "{bad}: {refused:?}"
+            );
+        }
+        let fine = weights("3");
+        assert!(fine.is_empty(), "{fine:?}");
+    }
+
+    #[test]
+    fn fix1_an_object_member_anywhere_in_a_set_makes_its_weights_explicit() {
+        let config = crate::load::read(
+            "decisions:\n  last: {members: [a, {name: b}]}\n  first: {members: [{name: b}, a]}\n  \
+             bare: {members: [a, b]}\n",
+        )
+        .expect("settles");
+        assert_eq!(
+            config.walks(&decisions()).set_explicit_weights,
+            [true, true, false]
+        );
+    }
+
+    #[test]
+    fn fix1_an_outbound_root_counts_only_for_the_host_it_matches() {
+        let h = "ab".repeat(32);
+        let unrooted = |entry: &str| {
+            let refused = judged(&format!(
+                "decisions:\n  models:\n    v: {{url: \"https://up.example/x\"}}\noutbound:\n  tls:\n    \
+                 destinations:\n      - {entry}\ntrust:\n  decisions:\n    v:\n      items:\n        tool: \
+                 \"sha256:{h}\"\n"
+            ));
+            refused.iter().any(|r| r.contains("no authenticity root"))
+        };
+        let pin = format!("pin_spki: \"sha256:{h}\"");
+        assert!(unrooted(&format!("{{match: other.example, {pin}}}")));
+        assert!(unrooted("{match: up.example}"));
+        assert!(!unrooted(&format!("{{match: up.example, {pin}}}")));
+    }
+
+    #[test]
+    fn fix1_a_null_section_still_adopts_its_legacy_roots() {
+        let config = crate::load::read("pools:\nmodels:\n  m: {provider: p}\n").expect("settles");
+        assert_eq!(config.walks(&llm()).members.len(), 1);
+    }
+
+    #[test]
+    fn fix1_a_mixed_set_of_bare_or_name_members_is_advised() {
+        let config = crate::load::read(
+            "providers:\n  a: {protocol: anthropic}\n  o: {protocol: openai}\n\
+             models:\n  ma: {provider: a}\n  mo: {provider: o}\n\
+             pools:\n  mixed: {members: [ma, {name: mo}]}\n",
+        )
+        .expect("settles");
+        let advised = config.advisories(&[llm()]);
+        assert!(
+            advised.iter().any(|a| a.contains("pool=mixed")),
+            "{advised:?}"
+        );
+    }
+
+    #[test]
+    fn fix1_a_limit_nothing_reads_is_advised_by_name() {
+        let config = crate::load::read(
+            "limits: {idle_conn_timeout_secs: 5, hard_down_cooldown_secs: 5, upstream_request_timeout_secs: 5}\n",
+        )
+        .expect("settles");
+        let advised = config.advisories(&[]).join("\n");
+        for inert in ["idle_conn_timeout_secs", "hard_down_cooldown_secs"] {
+            assert!(advised.contains(&format!("limits.{inert} ")), "{advised}");
+        }
+        assert!(!advised.contains("upstream_request_timeout_secs"));
+    }
 }
 
 #[cfg(test)]

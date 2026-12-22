@@ -3722,3 +3722,315 @@ mod role_binding_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod fix1_serving_tests {
+    use super::*;
+
+    mod idle_transport {
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plugin::{Endpoints, Open};
+        use busbar_plugin_sdk::records::Out;
+        use busbar_plugin_sdk::transport::ConnInfo;
+        use busbar_plugin_sdk::Transport;
+
+        pub struct Idle;
+
+        impl Open for Idle {
+            async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                Ok(Idle)
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+        }
+
+        impl Transport for Idle {
+            type Session = Idle;
+
+            fn begin(
+                &self,
+                _h: &Host,
+                _conn: &ConnInfo<'_>,
+                _out: &mut Out<'_>,
+            ) -> Result<Idle, Fail> {
+                Ok(Idle)
+            }
+        }
+
+        busbar_plugin_sdk::plugin!(Transport, Idle, name: "engine-fix1-idle-transport");
+    }
+
+    mod idle_plane {
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plane::{self as p, tag as pt, PlaneReq, Target};
+        use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+        use busbar_plugin_sdk::records::Out;
+        use busbar_plugin_sdk::types::Bytes;
+        use busbar_plugin_sdk::Plane;
+
+        pub struct Idle;
+        pub struct Sess;
+
+        impl Open for Idle {
+            async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                Ok(Idle)
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+            fn describe(d: &mut Describe<'_>) {
+                d.methods(p::M_REQUEST | p::M_UPSTREAM | p::M_PIECE | p::M_END)
+                    .schema(r#"{"type":"object"}"#)
+                    .item_text(pt::D_ROOT_TERM, "pools");
+            }
+        }
+
+        impl Plane for Idle {
+            type Session = Sess;
+
+            fn request(
+                &self,
+                _h: &Host,
+                _req: &PlaneReq<'_>,
+                _body: Bytes<'_>,
+                _out: &mut Out<'_>,
+            ) -> Result<Sess, Fail> {
+                Ok(Sess)
+            }
+
+            fn upstream(
+                &self,
+                _h: &Host,
+                _s: &mut Sess,
+                _target: &Target<'_>,
+                _out: &mut Out<'_>,
+            ) -> Result<(), Fail> {
+                Ok(())
+            }
+
+            fn piece(
+                &self,
+                _h: &Host,
+                _s: &mut Sess,
+                _from: u32,
+                _exchange: u32,
+                _flags: u32,
+                _bytes: Bytes<'_>,
+                _out: &mut Out<'_>,
+            ) -> Result<(), Fail> {
+                Ok(())
+            }
+
+            fn end(&self, _h: &Host, _s: Sess, _out: &mut Out<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+        }
+
+        busbar_plugin_sdk::plugin!(Plane, Idle, name: "engine-fix1-idle-plane");
+    }
+
+    /// A serving of the plane `pools`, whose route 1 walks the kind `pool`.
+    fn serving(member: crate::snapshot::Member) -> Serving {
+        let linked = busbar_host::Linked {
+            alias: "engine-fix1-idle-transport",
+            plugin: &idle_transport::PLUGIN,
+        };
+        let image = busbar_host::admit(linked, 0).expect("admit transport");
+        let transport = Transport::open(&image, "idle-tr").expect("open transport");
+        let linked = busbar_host::Linked {
+            alias: "engine-fix1-idle-plane",
+            plugin: &idle_plane::PLUGIN,
+        };
+        let image = busbar_host::admit(linked, 0).expect("admit plane");
+        let accept = busbar_host::egress::Accept::default();
+        let plane = Plane::open(&image, "idle-pl", b"{}", None, accept).expect("open plane");
+        let snapshot = Snapshot {
+            term: "pools".into(),
+            kinds: vec![(1, "pool".into())],
+            members: vec![member],
+            ..Snapshot::default()
+        };
+        Serving::new(snapshot, plane, Arc::new(transport))
+    }
+
+    fn ticket_for(keys: &Keys, resource: &str) -> String {
+        let names = vec!["a".to_owned(), "b".to_owned()];
+        let spec = crate::authn::TicketSpec {
+            subject: "alice".into(),
+            provider: None,
+            grants: Grants::stated([
+                ("allowed_pools", names),
+                ("allow_caller_credential", vec!["byok".to_owned()]),
+            ]),
+            group: None,
+            key: Some("vk_1".into()),
+            plane: "pools".into(),
+            resource: resource.into(),
+            record: Vec::new(),
+            once: false,
+            ttl_s: 60,
+        };
+        keys.issue_ticket(spec).expect("issued").0
+    }
+
+    #[test]
+    fn fix1_a_ticket_for_an_undeclared_kind_or_an_ungranted_name_is_refused() {
+        let serving = serving(crate::snapshot::Member::default());
+        let keys = Keys::default();
+        let permits = |resource: &str| {
+            let token = ticket_for(&keys, resource);
+            keys.take_ticket_for(&token, |t| ticket_permits(t, &serving, "/v1/x"))
+                .is_some()
+        };
+        assert!(permits("pools:a") && permits("pool:a") && permits("path:/v1"));
+        assert!(!permits("widget:a"), "a kind the plane never declared");
+        assert!(!permits("pool:c"), "a name its issuer was never granted");
+    }
+
+    #[test]
+    fn fix1_a_redeemed_ticket_reaches_only_the_name_it_was_issued_for() {
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        let serving = serving(crate::snapshot::Member::default());
+        let route = Route {
+            id: 1,
+            ..Route::default()
+        };
+        let node = Node::default();
+        let token = ticket_for(node.keys(), "pool:a");
+        let (mut ticket, mut minted) = (None, None);
+        let matched = Some((&serving, &route));
+        let who = rt.block_on(node.recover_bearer(
+            &token,
+            matched,
+            "/v1/x",
+            None,
+            &mut ticket,
+            &mut minted,
+        ));
+        assert!(matches!(who, Ok(Some(Principal::Identity { .. }))));
+        let grants = ticket.expect("a ticket").grants;
+        assert!(grants.permits("pools", "a"));
+        assert!(grants.permits(crate::grants::CALLER, "byok"));
+        assert!(!grants.permits("pools", "b"), "the issuer's other names");
+    }
+
+    #[test]
+    fn fix1_a_line_session_is_judged_by_its_routes_own_auth_chain() {
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        let binding = busbar_config::Binding {
+            member: "anonymous".to_owned(),
+            role: "*".to_owned(),
+            grants: vec![("allowed_pools".to_owned(), vec!["*".to_owned()])],
+            group: None,
+            admin_scope: None,
+        };
+        let node = Node::default()
+            .authenticating(Chain(vec![crate::authn::Link::Anonymous]))
+            .granting(&[binding]);
+        let route = Route {
+            id: 1,
+            ..Route::default()
+        };
+        let admitted = |serving: &Serving| {
+            let session = node.authenticate_line(serving, &route, None, "ENV", "pools");
+            rt.block_on(session).is_ok()
+        };
+        let open = serving(crate::snapshot::Member::default());
+        assert!(admitted(&open), "the node's own chain admits anonymous");
+        let keyed = Arc::new(Chain(vec![crate::authn::Link::Keys]));
+        let closed = serving(crate::snapshot::Member::default()).route_chaining(vec![(1, keyed)]);
+        assert!(!admitted(&closed), "the route's chain admits only keys");
+    }
+
+    #[test]
+    fn fix1_a_reload_keeps_an_in_flight_reservation_inside_the_cap() {
+        let capped = || {
+            serving(crate::snapshot::Member {
+                name: "m".into(),
+                max_requests: Some(1),
+                ..crate::snapshot::Member::default()
+            })
+        };
+        let node = Node::new(vec![capped()]);
+        let old = node.servings();
+        let in_flight = old[0].reserve_budget(0).expect("the one slot");
+        node.swap(vec![capped()]);
+        let new = node.servings();
+        assert!(
+            new[0].reserve_budget(0).is_none(),
+            "the attempt in flight across the reload holds the only slot"
+        );
+        drop(in_flight);
+        let last = new[0].reserve_budget(0).expect("its refund is seen");
+        last.keep();
+        assert!(!new[0].within_budget(0));
+    }
+
+    #[test]
+    fn fix1_one_subject_cannot_fill_the_work_book_for_the_rest() {
+        let book = WorkBook::default();
+        for i in 0..WorkBook::MAX_RUNS / 16 {
+            let opened = book.open(Some("alice"), None, None, &format!("t{i}"));
+            assert!(opened.is_some(), "run {i} is within the subject's share");
+        }
+        assert!(book.open(Some("alice"), None, None, "over").is_none());
+        assert!(book.open(Some("bob"), None, None, "t").is_some());
+    }
+
+    #[test]
+    fn fix1_a_client_message_read_as_its_future_is_dropped_is_not_lost() {
+        struct Once(bool);
+        impl Respond for Once {
+            fn emit(&mut self, _: u32, _: u32, _: &[&[u8]]) -> Result<(), String> {
+                Ok(())
+            }
+            async fn flush(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            async fn message(&mut self) -> Msg {
+                if std::mem::replace(&mut self.0, true) {
+                    return Msg::Closed;
+                }
+                let (flags, bytes) = (t::MSG_TEXT | t::MSG_FIN, b"first".to_vec());
+                Msg::Message { flags, bytes }
+            }
+            fn cut(&mut self) {}
+        }
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        let (mut sink, got) = (Once(false), Cell::new(None));
+        let cell = RefCell::new(Wrapped::new(&mut sink, None));
+        let state = Cell::new(AsyncState::Idle);
+        let mut out = DynOut::new(&cell, &state);
+        rt.block_on(async {
+            let inner = std::pin::pin!(async {
+                let mut polls = 0;
+                // Ready on its second poll, exactly when the message was read but not yet taken.
+                let second = std::future::poll_fn(|_| {
+                    polls += 1;
+                    if polls > 1 {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                });
+                let taken = tokio::select! {
+                    biased;
+                    () = second => false,
+                    _ = out.message() => true,
+                };
+                assert!(!taken);
+                out.cancel_sync().await;
+                got.set(Some(out.message().await));
+            });
+            drive_loop(&cell, &state, inner).await;
+        });
+        let flags = t::MSG_TEXT | t::MSG_FIN;
+        let bytes = b"first".to_vec();
+        assert_eq!(got.into_inner(), Some(Msg::Message { flags, bytes }));
+    }
+}

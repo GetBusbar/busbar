@@ -849,6 +849,70 @@ mod tests {
             refused[0]
         );
     }
+
+    #[test]
+    fn fix1_only_a_credential_of_the_admin_chain_can_mint() {
+        let ops = ["admin-tokens", "busbar-auth-admin-tokens"];
+        let judge = |doc: &str| settled(&format!("config_version: 1\n{doc}")).judge_mint_path(&ops);
+        let operator =
+            "identity-providers:\n  root: { module: admin-tokens, settings: { sha256: \"ab\" } }\n";
+        for refused in [
+            format!("{operator}auth:\n  chain: [keys]\n  admin_auth: [keys]\n"),
+            "identity-providers:\n  corp: { module: oidc, max_admin_scope: full }\nauth:\n  chain: [keys]\n  \
+             admin_auth: [keys]\n"
+                .to_owned(),
+            "identity-providers:\n  root: { module: admin-tokens, settings: {} }\nauth:\n  chain: [keys]\n  \
+             admin_auth: [root, keys]\n"
+                .to_owned(),
+        ] {
+            assert_eq!(judge(&refused).len(), 1, "{refused}");
+        }
+        for accepted in [
+            format!("{operator}auth:\n  chain: [keys]\n"),
+            format!("{operator}auth:\n  chain: [keys]\n  admin_auth: [root]\n"),
+            "identity-providers:\n  corp: { module: oidc, max_admin_scope: full }\nauth:\n  chain: [keys]\n  \
+             admin_auth: [corp]\n"
+                .to_owned(),
+        ] {
+            assert!(judge(&accepted).is_empty(), "{accepted}");
+        }
+    }
+
+    #[test]
+    fn fix1_a_provider_token_is_kept_beside_its_settings() {
+        let settings = |entry: &str| {
+            let doc = format!(
+                "config_version: 1\nidentity-providers:\n  ops: {{ module: admin-tokens, {entry} }}\nauth:\n  \
+                 chain: []\n  admin_auth: [ops]\n"
+            );
+            match settled(&doc).chains().admin.first() {
+                Some(Member::Provider { settings, .. }) => settings.as_deref().map(str::to_owned),
+                _ => None,
+            }
+        };
+        assert_eq!(
+            settings("token: op, settings: { realm: x }").as_deref(),
+            Some(r#"{"realm":"x","token":"op"}"#)
+        );
+        assert_eq!(
+            settings("token: op, settings: {}").as_deref(),
+            Some(r#"{"token":"op"}"#)
+        );
+        assert_eq!(
+            settings("token: op, settings: { token: own }").as_deref(),
+            Some(r#"{"token":"own"}"#)
+        );
+    }
+
+    #[test]
+    fn fix1_a_team_is_read_trimmed_and_a_blank_one_is_none() {
+        let doc = "config_version: 1\nauth:\n  role_bindings:\n    okta:\n      eng: { group: \" team-a \" }\n      \
+                   ops: { group: \"\" }\n";
+        assert_eq!(
+            settled(doc).minting().teams,
+            vec![("okta".to_owned(), "eng".to_owned(), "team-a".to_owned())]
+        );
+    }
 }
 
 /// A signing secret's reference: `{env: NAME}` or `{file: PATH}`; anything else (an inline value, a module form) is
@@ -941,5 +1005,17 @@ mod passthrough_tests {
         assert_eq!(settled.passthrough_sets("pools"), vec!["byok".to_owned()]);
         assert_eq!(settled.caller_grants(), vec!["byok".to_owned()]);
         assert!(settled.passthrough_sets("tools").is_empty());
+    }
+
+    #[test]
+    fn fix1_a_secure_string_is_dropped_through_the_wiping_type() {
+        let source = include_str!("auth.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap_or_default();
+        let body = production
+            .split("impl Drop for SecureString")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .unwrap_or_default();
+        assert!(body.contains("Wiped::new("), "{body}");
     }
 }

@@ -563,6 +563,42 @@ fn an_issued_credential_reads_back_and_a_refusal_carries_no_text_and_no_expiry()
     );
 }
 
+/// A declined attempt dials nothing, so an upstream header beside the decline is refused in either order.
+#[test]
+fn fix1_a_declined_upstream_answer_states_no_header() {
+    use super::answer::{Call, Silent, decode_answer, misplaced};
+    use super::usage::Declaration;
+    let decline = plane::AttemptRec {
+        verdict: plane::ATT_DECLINE,
+        class: 0,
+        retry_after_s: 0,
+    };
+    let judge = |headers: &[bool]| {
+        let mut w = Reply::new();
+        for &header in headers {
+            let put = if header {
+                w.put_pair(generic::PAIR, "x-key", b"v")
+            } else {
+                w.put_pod_tail(tag::ATTEMPT, &decline, b"")
+            };
+            put.expect("fits");
+        }
+        decode_answer(
+            Call::Upstream,
+            false,
+            Declaration::legacy(),
+            Records::new(w.as_bytes()),
+            &mut |_| {},
+            &mut Silent,
+        )
+    };
+    assert_eq!(judge(&[false]), Ok(()), "a decline alone");
+    assert_eq!(judge(&[true]), Ok(()), "a header alone");
+    for both in [[false, true], [true, false]] {
+        assert_eq!(judge(&both), Err(misplaced(tag::FORWARD)), "{both:?}");
+    }
+}
+
 /// One RUN_USAGE body: its nested records, in the order given.
 fn run_usage_body(records: &[(u16, &[u8])]) -> Reply {
     let mut w = Reply::new();

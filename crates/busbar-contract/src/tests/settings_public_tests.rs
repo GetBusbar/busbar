@@ -4,6 +4,22 @@
 use super::*;
 
 #[test]
+fn fix1_every_spelling_of_a_private_or_api_key_is_credential_like() {
+    for name in [
+        "privateKey",
+        "private-key",
+        "private_key",
+        "api-key",
+        "X-Api-Key",
+    ] {
+        assert!(credential_name(name), "{name} is credential-like");
+    }
+    for name in ["url", "timeout_ms", "key-name"] {
+        assert!(!credential_name(name), "{name} is an ordinary setting");
+    }
+}
+
+#[test]
 fn only_a_root_property_marked_public_is_public() {
     let schema = serde_json::json!({
         "type": "object",

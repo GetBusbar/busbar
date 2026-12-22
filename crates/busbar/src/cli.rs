@@ -503,4 +503,29 @@ mod tests {
         assert!(!guide.contains(key.trim_end()));
         assert!(guide.starts_with("\n# ed25519 signing key") && guide.ends_with("virtual key.\n"));
     }
+
+    #[test]
+    fn fix1_the_guide_writes_the_key_file_for_its_owner_alone() {
+        let (_, guide, _) = signing_key();
+        let line = guide
+            .lines()
+            .find(|line| line.contains("--generate-signing-key >"))
+            .expect("the guide writes the key to a file");
+        assert!(line.contains("umask 077"), "{line}");
+    }
+
+    #[test]
+    fn fix1_a_word_after_a_command_that_takes_none_is_refused() {
+        let build = Build {
+            info: "",
+            package: "busbar",
+            retired_header: None,
+            plane_names: &[],
+        };
+        let args = ["--print-metadata-blocklist", "--confg"].map(str::to_owned);
+        assert_eq!(
+            format!("{:?}", run(&[], build, &args)),
+            format!("{:?}", ExitCode::from(USAGE))
+        );
+    }
 }

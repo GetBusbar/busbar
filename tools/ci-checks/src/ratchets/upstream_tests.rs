@@ -160,6 +160,46 @@ fn pull_request_urls_and_github_answers() {
     );
 }
 
+#[test]
+fn fix1_build_metadata_does_not_order_versions() {
+    assert!(version_reaches("0.11.0+x", "0.11.0"));
+    assert!(version_reaches("0.11.0", "0.11.0+x"));
+    assert!(!version_reaches("0.11.0-rc.1+x", "0.11.0"));
+}
+
+#[test]
+fn fix1_pending_needs_its_reason() {
+    let found = |citation: &str| {
+        let manifest = format!(
+            "[patch.crates-io]\n# upstream: {citation}\nfoo = {{ git = \"https://g/foo\", rev = \"1\" }}\n"
+        );
+        citation_findings(&fork_rows(&manifest, "Cargo.toml")).len()
+    };
+    assert_eq!(found("pending"), 1);
+    assert_eq!(found("pendingfoo"), 1);
+    assert_eq!(found("pending why"), 0);
+}
+
+#[test]
+fn fix1_a_fork_row_in_any_toml_spelling_is_read() {
+    for manifest in [
+        "[patch.crates-io.foo]\ngit = \"https://g/foo\"\nrev = \"1\"\n",
+        "[patch.\"crates-io\"]\nfoo = { git = \"https://g/foo\", rev = \"1\" }\n",
+        "[patch.crates-io] # note\nfoo = { git = \"https://g/foo\", rev = \"1\" }\n",
+        "[patch.crates-io]\nfoo = { git=\"https://g/foo\", rev=\"1\" }\n",
+        "[patch.crates-io]\nfoo = { git = 'https://g/foo', rev = '1' }\n",
+    ] {
+        let rows = fork_rows(manifest, "Cargo.toml");
+        assert_eq!(rows.len(), 1, "{manifest}: {rows:?}");
+        assert_eq!(rows[0].name, "foo", "{manifest}");
+        assert_eq!(rows[0].source, "https://g/foo", "{manifest}");
+        assert_eq!(citation_findings(&rows).len(), 1, "{manifest}");
+    }
+    // A manifest that does not parse is reported, never read as one with no fork.
+    let broken = fork_rows("[patch.crates-io\n", "Cargo.toml");
+    assert_eq!(citation_findings(&broken).len(), 1, "{broken:?}");
+}
+
 /// Core's own manifests: every fork row cites its upstream pull request, or says why none exists yet.
 #[test]
 fn every_fork_row_of_core_cites_its_upstream() {

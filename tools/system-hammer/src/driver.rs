@@ -836,6 +836,21 @@ mod tests {
         }
     }
 
+    /// `plan` as 10 arrivals that are all sent and measured however slow the machine is. The connections
+    /// are opened after `start` is fixed, so on a loaded runner a closed loop can find its whole 100 ms
+    /// window gone before the first send; an open loop sends every arrival scheduled in the window, late or
+    /// not. The timeout is only a backstop against a hang.
+    fn ten_arrivals(addr: SocketAddr, connections: usize) -> Plan {
+        let mut p = plan(addr, Proto::H1, "/");
+        p.shape = Shape::Open {
+            rate: 100.0,
+            connections,
+        };
+        p.warmup = Duration::ZERO;
+        p.timeout = Duration::from_secs(30);
+        p
+    }
+
     fn ctx(plan: Plan, reqs: Vec<Prepared>, windows: usize) -> Ctx {
         Ctx {
             plan,
@@ -1255,5 +1270,65 @@ mod tests {
             first.unwrap().contains("login form"),
             "the reason is reported"
         );
+    }
+
+
+    /// A connect failure belongs to the window its request was scheduled in, not to the one the
+    /// failure was seen in.
+    #[tokio::test]
+    async fn fix1_a_connect_failure_of_a_warmup_arrival_is_not_a_measured_error() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = closed.local_addr().unwrap();
+        drop(closed);
+        let mut p = plan(addr, Proto::H1, "/");
+        p.start = Instant::now() - Duration::from_secs(2);
+        p.warmup = Duration::from_secs(1);
+        p.measure = Duration::from_secs(2);
+        p.timeout = Duration::from_millis(100);
+        let reqs = prepare(&p).unwrap();
+        let mut c = ctx(p, reqs, 2);
+        // One arrival, scheduled at the start of the warmup.
+        c.permits = Some(Arc::new(Semaphore::new(1)));
+        c.rate = 1.0;
+        let c = Arc::new(c);
+        let local = worker(Arc::clone(&c), None, 0).await;
+        assert!(c.first_error.get().is_some(), "the connect failed");
+        assert!(local.errors.is_empty(), "{:?}", local.errors);
+    }
+
+    #[test]
+    fn fix1_a_late_pacer_releases_every_arrival_due_before_the_end() {
+        let sem = Arc::new(Semaphore::new(0));
+        let (now, ms) = (Instant::now(), Duration::from_millis);
+        let (start, end) = (now - ms(100), now - ms(1));
+        pace(Arc::clone(&sem), start, end, 100.0, &AtomicBool::new(false));
+        let released = sem.available_permits();
+        assert!(released >= 10, "{released}");
+    }
+
+    /// An open-loop run whose pacer only starts after the end still sends every scheduled arrival.
+    #[tokio::test]
+    async fn fix1_a_late_open_loop_run_sends_every_arrival_scheduled_before_the_end() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let svc =
+                        hyper::service::service_fn(|_req: Request<hyper::body::Incoming>| async {
+                            Ok::<_, std::convert::Infallible>(http::Response::new(Full::new(
+                                Bytes::from_static(b"ok"),
+                            )))
+                        });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), svc)
+                        .await;
+                });
+            }
+        });
+        let mut p = ten_arrivals(addr, 2);
+        p.start = Instant::now() - Duration::from_millis(300);
+        let (out, first) = run(p).await;
+        assert_eq!(out.ok, 10, "{:?} {first:?}", out.errors);
     }
 }

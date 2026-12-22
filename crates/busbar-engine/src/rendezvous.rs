@@ -2618,4 +2618,56 @@ mod dtls_peer_verification_tests {
             "application data was delivered before the peer certificate was verified"
         );
     }
+
+    /// More queued records than one transmit queue holds all leave, in order, and later sends are not held behind them.
+    #[test]
+    fn fix1_a_queue_longer_than_the_transmit_queue_leaves_whole_and_in_order() {
+        let Handshake {
+            mut gateway,
+            mut far,
+            _certs,
+        } = handshake(true);
+        let sent: Vec<Vec<u8>> = (0u8..40).map(|n| vec![n; 1000]).collect();
+        gateway.pending_app.extend(sent.iter().cloned());
+        let polled = gateway.poll();
+        assert!(
+            gateway.pending_app.is_empty(),
+            "{} queued records never left",
+            gateway.pending_app.len()
+        );
+        let mut heard = Vec::new();
+        for packet in &polled.packets {
+            feed(&mut far, std::slice::from_ref(packet));
+            heard.extend(far.poll().app_data);
+        }
+        assert_eq!(heard.len(), 41, "every record arrives");
+        assert_eq!(heard[0], QUEUED);
+        assert_eq!(&heard[1..], &sent[..], "in the order they were sent");
+        assert_eq!(app_records(&gateway.send_app(b"next").packets), 1);
+    }
+}
+
+#[cfg(test)]
+mod fix1_held_end_tests {
+    use super::{finalize_held_end, End, Unit};
+
+    /// A held call that broke, or never reached a provider, is not recorded as completed.
+    #[test]
+    fn fix1_a_held_call_cut_by_a_fault_is_not_recorded_as_completed() {
+        for (reason, end) in [
+            ("completed", End::Completed),
+            ("client_gone", End::Completed),
+            ("deadline", End::Completed),
+            ("error", End::Failed),
+            ("upstream_error", End::Failed),
+            ("dial_failed", End::Failed),
+            ("liveness", End::Failed),
+            ("unforwarded", End::Failed),
+            ("no_route", End::Refused("no_route")),
+        ] {
+            let mut unit = Unit::default();
+            finalize_held_end(&mut unit, &mut None, (reason, true));
+            assert_eq!(unit.end, end, "a call closed for {reason}");
+        }
+    }
 }

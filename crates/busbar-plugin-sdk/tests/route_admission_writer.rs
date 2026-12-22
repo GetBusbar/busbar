@@ -123,6 +123,22 @@ fn money_without_a_principal_is_refused_and_nothing_is_written() {
     assert!(out.as_bytes().is_empty());
 }
 
+/// An admin route is an operator's: only the HOLDER class may state it.
+#[test]
+fn fix1_an_admin_route_is_only_a_holders() {
+    let admin = RouteRec {
+        flags: route1::ROUTE_ADMIN,
+        ..route()
+    };
+    let free = admission(SCOPE_NONE, MONEY_NONE);
+    let mut out = Reply::new();
+    let got = route1::write_route(&mut out, &admin, "/x", &free, "", p::CALLER_SIGNED, has());
+    assert_eq!(got, Err(WriteFault::Rule(RouteFault::OperatorAdmin)));
+    assert!(out.as_bytes().is_empty());
+    let got = route1::write_route(&mut out, &admin, "/x", &free, "", p::CALLER_HOLDER, has());
+    assert_eq!(got, Ok(()));
+}
+
 #[test]
 fn public_is_refused_where_scope_or_money_apply() {
     let mut out = Reply::new();

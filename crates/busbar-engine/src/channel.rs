@@ -1499,4 +1499,306 @@ mod tests {
         drop(hub);
         assert!(weak.upgrade().is_none());
     }
+
+    mod fix1_plane {
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plane::{self as p, tag as pt, PlaneReq, Target};
+        use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+        use busbar_plugin_sdk::records::Out;
+        use busbar_plugin_sdk::types::Bytes;
+        use busbar_plugin_sdk::Plane;
+
+        pub struct IdlePlane;
+        pub struct Sess;
+
+        impl Open for IdlePlane {
+            async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                Ok(IdlePlane)
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+            fn describe(d: &mut Describe<'_>) {
+                d.methods(p::M_REQUEST | p::M_UPSTREAM | p::M_PIECE | p::M_END)
+                    .schema(r#"{"type":"object"}"#)
+                    .item_text(pt::D_ROOT_TERM, "fix1chan");
+            }
+        }
+
+        impl Plane for IdlePlane {
+            type Session = Sess;
+
+            fn request(
+                &self,
+                _h: &Host,
+                _req: &PlaneReq<'_>,
+                _body: Bytes<'_>,
+                _out: &mut Out<'_>,
+            ) -> Result<Sess, Fail> {
+                Ok(Sess)
+            }
+
+            fn upstream(
+                &self,
+                _h: &Host,
+                _s: &mut Sess,
+                _target: &Target<'_>,
+                _out: &mut Out<'_>,
+            ) -> Result<(), Fail> {
+                Ok(())
+            }
+
+            fn piece(
+                &self,
+                _h: &Host,
+                _s: &mut Sess,
+                _from: u32,
+                _exchange: u32,
+                _flags: u32,
+                _bytes: Bytes<'_>,
+                _out: &mut Out<'_>,
+            ) -> Result<(), Fail> {
+                Ok(())
+            }
+
+            fn end(&self, _h: &Host, _s: Sess, _out: &mut Out<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+        }
+
+        busbar_plugin_sdk::plugin!(Plane, IdlePlane, name: "engine-fix1-chan-plane");
+    }
+
+    mod fix1_transport {
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plugin::{Endpoints, Open};
+        use busbar_plugin_sdk::records::Out;
+        use busbar_plugin_sdk::transport::ConnInfo;
+        use busbar_plugin_sdk::Transport;
+
+        pub struct IdleTransport;
+
+        impl Open for IdleTransport {
+            async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                Ok(Self)
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+        }
+
+        impl Transport for IdleTransport {
+            type Session = IdleTransport;
+            fn begin(
+                &self,
+                _h: &Host,
+                _conn: &ConnInfo<'_>,
+                _out: &mut Out<'_>,
+            ) -> Result<Self::Session, Fail> {
+                Ok(IdleTransport)
+            }
+        }
+
+        busbar_plugin_sdk::plugin!(Transport, IdleTransport, name: "engine-fix1-chan-transport");
+    }
+
+    /// What a channel runs on: a plane and a transport that do nothing.
+    fn fix1_runtime() -> (Arc<Plane>, Arc<Transport>, Arc<SignalHub>) {
+        let linked = busbar_host::Linked {
+            alias: "engine-fix1-chan-plane",
+            plugin: &fix1_plane::PLUGIN,
+        };
+        let image = busbar_host::admit(linked, 0).expect("the plane is admitted");
+        let accept = busbar_host::egress::Accept::default();
+        let plane = Plane::open(&image, "fix1-plane", b"{}", None, accept).expect("plane opens");
+        let linked = busbar_host::Linked {
+            alias: "engine-fix1-chan-transport",
+            plugin: &fix1_transport::PLUGIN,
+        };
+        let image = busbar_host::admit(linked, 0).expect("the transport is admitted");
+        let transport = Transport::open(&image, "fix1-transport").expect("transport opens");
+        (plane, Arc::new(transport), Arc::new(SignalHub::default()))
+    }
+
+    #[test]
+    fn fix1_the_first_attacher_of_a_watched_channel_greets_it() {
+        let runtime = fix1_runtime();
+        let hub = Arc::new(ChannelHub::default());
+        let key: ChanKey = ("up".into(), "k".into(), None);
+        let _rx = insert_test_entry(&hub, key.clone(), 1, 1);
+        // As a CH_WATCH opens it: heard, watched, never greeted.
+        hub.with_entry(&key, 1, |entry| {
+            entry.slots.clear();
+            let _ = entry.ready_tx.send(None);
+        })
+        .expect("the watched entry");
+        let member = Member {
+            upstream: "up".into(),
+            ..Member::default()
+        };
+        let ask = ChannelAsk {
+            exchange: 1,
+            carrier: p::CARRIER_DEFAULT,
+            flags: 0,
+            framing: p::CH_FRAME_SSE,
+            key: "k".into(),
+            head: Vec::new(),
+        };
+        let due = std::time::Duration::from_secs(2);
+        complete(async {
+            let first = hub.attach(runtime.clone(), &member, &[], None, &ask);
+            let first = tokio::time::timeout(due, first)
+                .await
+                .expect("nobody else greets a watched channel")
+                .expect("attached");
+            assert!(first.greet, "its first normal attacher greets");
+            first.mark_ready(b"hello");
+            let second = hub.attach(runtime.clone(), &member, &[], None, &ask);
+            let second = tokio::time::timeout(due, second)
+                .await
+                .expect("the channel is ready")
+                .expect("attached");
+            assert!(!second.greet, "a channel is greeted once");
+            assert_eq!(second.ready_tail, b"hello");
+        })
+        .expect("a runtime");
+    }
+
+    #[test]
+    fn fix1_an_api_key_never_opens_a_channel_in_the_clear() {
+        let hub = Arc::new(ChannelHub::default());
+        let member = Member {
+            scheme: "http".into(),
+            host: "upstream.example".into(),
+            port: 80,
+            authority: "upstream.example".into(),
+            is_loopback: Some(false),
+            accepts_plaintext: true,
+            ..Member::default()
+        };
+        let mut head = Reply::new();
+        head.put_pair(g::PAIR, "x-api-key", b"sk-live")
+            .expect("fits");
+        let key: ChanKey = ("up".into(), "k".into(), None);
+        let spawned = hub.spawn_http(
+            fix1_runtime(),
+            (key, 1, p::CH_FRAME_SSE),
+            (&member, &[], head.as_bytes()),
+        );
+        assert_eq!(
+            spawned.err().as_deref(),
+            Some("plaintext upstream with credential refused")
+        );
+    }
+
+    #[tokio::test]
+    async fn fix1_a_message_for_a_channel_with_no_writer_is_refused() {
+        let hub = Arc::new(ChannelHub::default());
+        let key: ChanKey = ("up".into(), "k".into(), None);
+        let _rx = insert_test_entry(&hub, key.clone(), 1, 0);
+        let mut held = hub
+            .with_entry(&key, 1, |entry| {
+                entry.serial = true;
+                Attachment::from_entry(&hub, key.clone(), entry, 1, (false, false), Vec::new())
+            })
+            .expect("the entry");
+        assert!(
+            held.send(p::MSG_ASK, b"{}").await.is_err(),
+            "a message nobody can carry is not reported sent"
+        );
+        let left = hub.with_entry(&key, 1, |entry| {
+            (entry.ask_line.len(), entry.serial_sem.available_permits())
+        });
+        assert_eq!(left, Some((0, 1)), "it holds up no later ask");
+    }
+
+    #[test]
+    fn fix1_an_ndjson_message_is_one_line() {
+        assert_eq!(
+            frame_outbound(p::CH_FRAME_NDJSON, b"{\n\"a\":1\r\n}\n\n"),
+            b"{ \"a\":1  }\n"
+        );
+    }
+
+    #[test]
+    fn fix1_a_refused_streams_body_is_never_delivered() {
+        for framing in [p::CH_FRAME_NONE, p::CH_FRAME_NDJSON] {
+            let mut head = Reply::new();
+            head.put_pod(g::H_STATUS, &U32Rec { value: 503, _r: 0 })
+                .expect("fits");
+            let mut state = HttpReadState {
+                framing,
+                ..HttpReadState::default()
+            };
+            let mut delivered = Vec::new();
+            let refused = Event::Head {
+                stream: 1,
+                end: false,
+                head: Records::new(head.as_bytes()),
+            };
+            state.on_event(refused, &mut delivered);
+            let page = Event::Body {
+                stream: 1,
+                flags: 0,
+                bytes: b"{\"error\":\"busy\"}\n",
+            };
+            state.on_event(page, &mut delivered);
+            assert!(delivered.is_empty(), "an error page is no message");
+            assert!(state.failed_msg.is_some());
+        }
+    }
+
+    #[test]
+    fn fix1_a_whole_ndjson_body_delivers_its_unterminated_last_line() {
+        let read = |last: Event<'_>| {
+            let mut state = HttpReadState {
+                framing: p::CH_FRAME_NDJSON,
+                ..HttpReadState::default()
+            };
+            let mut delivered = Vec::new();
+            let body = Event::Body {
+                stream: 1,
+                flags: 0,
+                bytes: b"{\"a\":1}\n{\"b\":2}",
+            };
+            state.on_event(body, &mut delivered);
+            state.on_event(last, &mut delivered);
+            assert!(state.ended);
+            delivered
+        };
+        assert_eq!(read(Event::Reset(1)), [b"{\"a\":1}".to_vec()]);
+        assert_eq!(
+            read(Event::End(1)),
+            [b"{\"a\":1}".to_vec(), b"{\"b\":2}".to_vec()]
+        );
+    }
+
+    #[test]
+    fn fix1_a_per_caller_broadcast_with_no_subject_reaches_sessions_with_none() {
+        let hub = Arc::new(SignalHub::default());
+        let mut unnamed = hub.register(b"topic".to_vec(), None);
+        let mut alice = hub.register(b"topic".to_vec(), Some("alice"));
+        hub.broadcast(b"topic", b"news", Some(""));
+        assert!(alice.rx.try_recv().is_err(), "another caller's session");
+        assert!(unnamed.rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn fix1_a_bare_cr_ends_an_sse_line() {
+        let mut framer = SseFramer::default();
+        let mut out = Vec::new();
+        framer
+            .push(b"data: a\r\rdata: b\r\r", &mut out)
+            .expect("fits");
+        assert_eq!(out, [b"a".to_vec(), b"b".to_vec()]);
+        out.clear();
+        for piece in [&b"data: c\r"[..], b"\ndata: d\r", b"\n\r", b"\n"] {
+            framer.push(piece, &mut out).expect("fits");
+        }
+        assert_eq!(out, [b"c\nd".to_vec()], "a split CRLF is one line end");
+    }
 }

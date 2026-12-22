@@ -141,3 +141,15 @@ pub(super) async fn registering<F: std::future::Future>(
     };
     REGISTERING.scope(answering, answer).await
 }
+
+#[cfg(test)]
+mod fix1_source_tests {
+    use super::Source;
+
+    #[test]
+    fn fix1_only_a_near_peer_is_taken_as_a_proxy() {
+        let of = |peer: [u8; 4]| Source::of(Some(peer.into()), true);
+        assert_eq!(of([203, 0, 113, 7]), Source::V4([203, 0, 113, 7]));
+        assert_eq!(of([10, 0, 0, 1]), Source::Unattributed);
+    }
+}

@@ -118,6 +118,20 @@ fn metadata_lists_name_exact_hosts_and_carve_outs_are_retired() {
 }
 
 #[test]
+fn fix1_a_metadata_denylist_that_is_not_a_list_of_text_is_refused() {
+    for bad in ["metadata.internal", "[metadata.internal, 7]", "{a: b}"] {
+        one(
+            &format!("security: {{blocked_metadata_hosts: {bad}}}\n"),
+            "BUSBAR-3122: security.blocked_metadata_hosts must be a list of host strings",
+        );
+    }
+    for fine in ["null", "[]", "[metadata.internal]"] {
+        let refused = refused(&format!("security: {{blocked_metadata_hosts: {fine}}}\n"));
+        assert!(refused.is_empty(), "{fine}: {refused:?}");
+    }
+}
+
+#[test]
 fn a_blank_store_module_is_refused() {
     one(
         "store: {module: \" \"}\n",

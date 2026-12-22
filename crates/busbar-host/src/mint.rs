@@ -446,3 +446,103 @@ pub fn declares(image: &Image, tag: u16, word: &str) -> bool {
                 .any(|rec| rec.tag == tag && rec.text().is_ok_and(|text| text == word))
         })
 }
+
+#[cfg(test)]
+mod fix1_tests {
+    use super::*;
+    use busbar_plugin_sdk::auth as a;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{Reply, Writer as _};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const SLOW: &str = "fix1-slow";
+    const ONCE: &str = "fix1-once";
+    static SLOW_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static ONCE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    /// `SLOW` refuses after more than `MIN_INTERVAL`; `ONCE` mints one 2 s credential, then refuses.
+    struct Mints {
+        slow: bool,
+    }
+
+    impl Open for Mints {
+        async fn open(_h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
+            let word = SLOW.as_bytes();
+            let slow = config.with(|bytes| bytes.windows(word.len()).any(|at| at == word));
+            Ok(Self { slow })
+        }
+        fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+        fn describe(d: &mut Describe<'_>) {
+            d.methods(a::M_OUTBOUND);
+            d.schema(r#"{"type":"object"}"#);
+            d.item_text(a::tag::D_OUTBOUND_STYLE, SLOW);
+            d.item_text(a::tag::D_OUTBOUND_STYLE, ONCE);
+        }
+    }
+
+    impl busbar_plugin_sdk::Auth for Mints {
+        async fn outbound(&self, _h: &'static Host, _req: ChainBytes) -> Result<Reply, Fail> {
+            if self.slow {
+                SLOW_CALLS.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(MIN_INTERVAL + Duration::from_millis(200));
+                return Err(Fail::refused(a::BAD_CREDENTIAL));
+            }
+            if ONCE_CALLS.fetch_add(1, Ordering::SeqCst) > 0 {
+                return Err(Fail::refused(a::BAD_CREDENTIAL));
+            }
+            let mut reply = Reply::new();
+            reply.put_pair(a::tag::SET_HEADER, "authorization", b"Bearer first")?;
+            reply.put_fact(a::F_CACHE_S, 2)?;
+            Ok(reply)
+        }
+    }
+
+    busbar_plugin_sdk::plugin!(Auth, Mints, name: "fix1-mints");
+
+    fn minter(style: &str) -> Minter {
+        let linked = crate::Linked {
+            alias: "fix1-mints",
+            plugin: &PLUGIN,
+        };
+        let images = [crate::admit(linked, 0).expect("admit the stub")];
+        let spec = Spec {
+            provider: style,
+            style,
+            ..Spec::default()
+        };
+        let transport = Arc::new(crate::instance::test_stub::opened(style));
+        Minter::open(&images, spec, transport, Arc::default(), None).expect("open the minter")
+    }
+
+    async fn held(minter: &Minter) -> Result<usize, u32> {
+        let target = ("POST", "https://api.example/");
+        let lines = minter.lines(target, "plane", "member", "upstream").await;
+        lines.map(|lines| lines.len())
+    }
+
+    #[tokio::test]
+    async fn fix1_requests_waiting_on_a_slow_failed_mint_do_not_mint_again() {
+        let minter = minter(SLOW);
+        let refused = Err(a::BAD_CREDENTIAL);
+        let all = tokio::join!(held(&minter), held(&minter), held(&minter));
+        assert_eq!(all, (refused, refused, refused));
+        assert_eq!(SLOW_CALLS.load(Ordering::SeqCst), 1, "one mint for all");
+    }
+
+    #[tokio::test]
+    async fn fix1_a_failed_refresh_keeps_the_credential_until_it_expires() {
+        let minter = minter(ONCE);
+        assert_eq!(held(&minter).await, Ok(1));
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(held(&minter).await, Ok(1), "the held credential is valid");
+        assert_eq!(held(&minter).await, Ok(1), "and stays held");
+        assert_eq!(ONCE_CALLS.load(Ordering::SeqCst), 2, "one failed refresh");
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        assert_eq!(held(&minter).await, Err(a::BAD_CREDENTIAL), "it expired");
+    }
+}

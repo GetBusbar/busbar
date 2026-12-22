@@ -546,3 +546,66 @@ fn pending_delta_overflow_terminates_writer_instead_of_saturating() {
         assert!(writer.is_terminal());
     });
 }
+
+#[test]
+fn fix1_a_batch_whose_total_overflows_keeps_its_deltas_to_name() {
+    let (store, _held) = crate::journal::fixture::store("fix1-money-total-overflow");
+    crate::journal::fixture::run(async {
+        let mut writer = Writer::open(&store, 9).await.expect("open writer");
+        let full = Row::Meter(cell(Counter::Requests));
+        let other = Row::Meter(cell(Counter::Billable));
+        writer.own.insert(full.clone(), i128::MAX);
+        let deltas = BTreeMap::from([(full, 1), (other, 5)]);
+        let sent = deltas.clone();
+        assert_eq!(writer.tick(|| sent).await, Tick::Terminal);
+        assert_eq!(writer.carry, deltas, "stop names what is still carried");
+    });
+}
+
+#[test]
+fn fix1_an_overflowing_delta_does_not_lose_the_others_of_its_tick() {
+    let (store, _held) = crate::journal::fixture::store("fix1-money-keep-others");
+    crate::journal::fixture::run(async {
+        let mut writer = Writer::open(&store, 9).await.expect("open writer");
+        let full = Row::Meter(cell(Counter::Requests));
+        let other = Row::Meter(cell(Counter::Billable));
+        writer.carry.insert(full.clone(), i128::MAX - 5);
+        let sent = BTreeMap::from([(full, 10), (other.clone(), 3)]);
+        assert_eq!(writer.tick(|| sent).await, Tick::Terminal);
+        assert_eq!(writer.carry.get(&other), Some(&3));
+    });
+}
+
+#[test]
+fn fix1_prune_shared_deletes_a_large_window_in_bounded_commits() {
+    let (store, held) = crate::journal::fixture::store("fix1-money-prune-chunks");
+    let window = 60u64;
+    let namespace = partition(&SHARED_USAGE, &[&window.to_be_bytes()]);
+    let value = br#"{"version":1,"record":{"requests":1,"billable_requests":0,"lanes":[]}}"#;
+    crate::journal::fixture::run(async {
+        let index = [(SHARED_USAGE, index_key(window), Some(index_value(window)))];
+        let index = index
+            .iter()
+            .map(|(ns, key, value)| (*ns, key.clone(), value.as_deref()))
+            .collect::<Vec<_>>();
+        store.commit_raw(&[], &index).await.expect("the index row");
+        let rows = (0..=CHUNK_ROWS)
+            .map(|n| {
+                let bucket = format!("g{n}");
+                let parts: [&[u8]; 3] = [&SHARED_USAGE, bucket.as_bytes(), &window.to_be_bytes()];
+                (namespace, framed(b'U', &parts), Some(value.as_slice()))
+            })
+            .collect::<Vec<_>>();
+        for chunk in rows.chunks(64) {
+            store.commit_raw(&[], chunk).await.expect("usage rows");
+        }
+        let before = crate::audit::lock(&held).generation;
+        assert_eq!(
+            prune_shared(&store, HORIZON_S + 1_000).await,
+            Ok(CHUNK_ROWS as u64 + 1)
+        );
+        assert_eq!(crate::audit::lock(&held).generation - before, 2);
+        let left = scan(&store, namespace, b"U").await.expect("reads");
+        assert!(left.is_empty());
+    });
+}

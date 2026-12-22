@@ -787,4 +787,85 @@ mod tests {
         assert_eq!(reach, Reach::Private);
         assert!(judged("10.0.0.5", 6379, reach).await.is_ok());
     }
+
+    mod fix1_inband {
+        use super::*;
+        use busbar_plugin_sdk::auth as a;
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::{need, ChainBytes, TrustHandle};
+        use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+        use busbar_plugin_sdk::records::Reply;
+
+        static DEST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        static SAID: Mutex<Vec<Result<(), need::NeedErr>>> = Mutex::new(Vec::new());
+
+        /// Writes 65 bytes on one in-band connection, then 8 and 8 bytes on another, all before STARTTLS.
+        struct Writes;
+
+        impl Open for Writes {
+            async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                Ok(Self)
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+            fn describe(d: &mut Describe<'_>) {
+                d.methods(a::M_OUTBOUND);
+                d.schema(r#"{"type":"object"}"#);
+            }
+        }
+
+        impl busbar_plugin_sdk::Auth for Writes {
+            async fn outbound(&self, _h: &'static Host, _req: ChainBytes) -> Result<Reply, Fail> {
+                let dest = DEST.get().expect("a listener").as_str();
+                let tls = need::Tls::Inband {
+                    sni: "127.0.0.1",
+                    alpn: &[],
+                    trust: TrustHandle::NONE,
+                    cert: None,
+                };
+                let long = need::open(dest, tls, egress::LOOPBACK_ALLOWED).await;
+                let long = long.map_err(|_| Fail::failed(1))?;
+                let over = need::write(&long.conn, &[0u8; 65]).await;
+                let short = need::open(dest, tls, egress::LOOPBACK_ALLOWED).await;
+                let short = short.map_err(|_| Fail::failed(2))?;
+                let first = need::write(&short.conn, &[0u8; 8]).await;
+                let second = need::write(&short.conn, &[0u8; 8]).await;
+                *crate::lock_of(&SAID) = vec![over, first, second];
+                Ok(Reply::new())
+            }
+        }
+
+        busbar_plugin_sdk::plugin!(Auth, Writes, name: "fix1-inband");
+
+        #[tokio::test]
+        async fn fix1_an_inband_connection_sends_one_short_request_before_starttls() {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let at = listener.local_addr().expect("a local address").to_string();
+            let dest = DEST.get_or_init(|| at);
+            let flags =
+                need_flag::TLS_INBAND | (egress::LOOPBACK_ALLOWED << need_flag::EGRESS_SHIFT);
+            let frozen = Endpoint::of(op::OPEN, flags, dest).expect("valid OPEN endpoint");
+            let linked = crate::Linked {
+                alias: "fix1-inband",
+                plugin: &PLUGIN,
+            };
+            let image = crate::admit(linked, 0).expect("admit the stub");
+            let auth = crate::kinds::Auth::open(&image, "inband", b"{}", None, Accept(0))
+                .expect("open the stub");
+            let transport = Arc::new(crate::instance::test_stub::opened("fix1-inband"));
+            let outbound = Arc::new(Outbound::default());
+            let bound = crate::needs::Opening::new(transport, outbound, None)
+                .bound("inband", Box::new([frozen]));
+            let until = Instant::now() + Duration::from_secs(10);
+            let target = ("POST", "https://api.example/");
+            let asked = auth.outbound(&bound, target, 0, until).await;
+            assert_eq!(asked.map(drop), Ok(()), "both connections open");
+            let denied = Err(need::NeedErr::Denied);
+            assert_eq!(*crate::lock_of(&SAID), [denied, Ok(()), denied]);
+        }
+    }
 }

@@ -394,4 +394,24 @@ mod tests {
         ))
         .is_err());
     }
+
+    #[test]
+    fn fix1_an_outbound_tls_block_of_another_shape_or_with_an_unknown_key_is_refused() {
+        for bad in [
+            "{root: none}",
+            "{destination: []}",
+            "[x]",
+            "true",
+            "bundled",
+        ] {
+            let refused = read(&doc(&format!("outbound:\n  tls: {bad}\n"))).expect_err(bad);
+            assert!(refused.text.contains("outbound.tls"), "{}", refused.text);
+        }
+        for fine in ["null", "{}", "{roots: none, trust_anchors: [CA]}"] {
+            assert!(
+                read(&doc(&format!("outbound:\n  tls: {fine}\n"))).is_ok(),
+                "{fine}"
+            );
+        }
+    }
 }

@@ -1480,4 +1480,16 @@ mod tests {
         clear_mono_cache();
         assert!(vt::mono() >= live.saturating_sub(1));
     }
+
+    /// A crypto output can be a key, a plaintext or a MAC: its `Debug` states the length, never a byte.
+    #[test]
+    fn fix1_crypto_out_debug_shows_no_output_bytes() {
+        let out = CryptoOut::written(4, |out| {
+            out.copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+            Ok(())
+        });
+        let shown = format!("{out:?}");
+        assert!(!shown.contains("222, 173, 190, 239"), "{shown}");
+        assert!(shown.contains("4 bytes"), "{shown}");
+    }
 }

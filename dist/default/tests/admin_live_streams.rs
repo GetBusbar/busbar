@@ -584,3 +584,191 @@ fn a_cursor_at_the_cap_in_the_header_passes_the_admin_listener_over_http2() {
     });
     assert_the_read_answered_malformed_cursor("HTTP/2", status, &body);
 }
+
+/// A key PATCH reads an omitted member as "unchanged", so no member may state a default (a client
+/// that fills `null` in would unbind the group and clear the expiry and the labels).
+#[test]
+fn fix1_openapi_key_patch_states_no_defaults() {
+    let doc: serde_json::Value =
+        serde_json::from_slice(include_bytes!("../openapi.json")).expect("the document is JSON");
+    let members = &doc["components"]["schemas"]["UpdateKeyReq"]["properties"];
+    for field in ["enabled", "expires_at", "group", "labels"] {
+        assert!(members[field].is_object(), "`{field}` is documented");
+        assert!(
+            members[field].get("default").is_none(),
+            "an omitted `{field}` leaves the key unchanged: {}",
+            members[field]
+        );
+    }
+    assert_eq!(members["enabled"]["type"], "boolean");
+}
+
+/// The descriptions and request schemas say what the engine serves and admits.
+#[test]
+fn fix1_openapi_schemas_and_texts_match_the_wire() {
+    let doc: serde_json::Value =
+        serde_json::from_slice(include_bytes!("../openapi.json")).expect("the document is JSON");
+    let schemas = &doc["components"]["schemas"];
+    let ops: Vec<&serde_json::Value> = doc["paths"]
+        .as_object()
+        .expect("paths")
+        .values()
+        .flat_map(|item| item.as_object().expect("a path item").values())
+        .collect();
+    let op = |id: &str| {
+        ops.iter()
+            .copied()
+            .find(|op| op["operationId"] == id)
+            .unwrap_or_else(|| panic!("no operation {id}"))
+    };
+    let says = |text: &serde_json::Value, what: &str| {
+        text.as_str()
+            .unwrap_or_else(|| panic!("a text that can say {what:?}"))
+            .contains(what)
+    };
+
+    let marks = &doc["info"]["x-busbar-marks"]["money"];
+    assert!(says(marks, "UnitRecord.spend_micros"), "{marks}");
+    let hash = &schemas["AuditEntry"]["properties"]["hash"]["description"];
+    assert!(says(hash, "`chain` is not covered by `hash`"), "{hash}");
+    let usage = &schemas["GroupUsageView"]["description"];
+    assert!(!says(usage, "CURRENT rate card"), "{usage}");
+
+    for id in ["GetAuditStream", "GetRecordsStream"] {
+        let resume = op(id)["parameters"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|param| param["name"] == "Last-Event-ID")
+            .unwrap_or_else(|| panic!("{id} takes Last-Event-ID"));
+        assert!(
+            says(&resume["description"], "400 `malformed_cursor`"),
+            "{id}: {resume}"
+        );
+    }
+
+    let filter = op("GetKindsKindInstancesIdViewsView")["parameters"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|param| param["name"] == "filter")
+        .expect("a view read takes `filter`");
+    assert_eq!(filter["schema"]["type"], "array", "`filter` is repeatable");
+    assert_eq!(filter["explode"], true, "`filter` is repeated, not joined");
+
+    let group = &op("PostGroups")["requestBody"]["content"]["application/json"]["schema"];
+    assert_eq!(group["additionalProperties"], false, "{group}");
+    let settings =
+        &op("PatchHooksNameSettings")["requestBody"]["content"]["application/json"]["schema"];
+    assert!(
+        settings.get("additionalProperties").is_none(),
+        "a closed object with no members of its own admits no body: {settings}"
+    );
+    let branches = settings["oneOf"].as_array().expect("two request modes");
+    assert_eq!(branches.len(), 2);
+    for branch in branches {
+        assert_eq!(branch["additionalProperties"], false, "{branch}");
+    }
+
+    let rotate = &op("PostKeysIdRotate")["responses"]["400"]["description"];
+    assert!(!says(rotate, "expires_in"), "a rotate takes no expiry: {rotate}");
+}
+
+/// Every operation documents the refusals, the preconditions and the replay answers it serves.
+#[test]
+fn fix1_openapi_operations_document_their_refusals() {
+    let doc: serde_json::Value =
+        serde_json::from_slice(include_bytes!("../openapi.json")).expect("the document is JSON");
+    let ops: Vec<&serde_json::Value> = doc["paths"]
+        .as_object()
+        .expect("paths")
+        .values()
+        .flat_map(|item| item.as_object().expect("a path item").values())
+        .collect();
+    // Each defect is collected, so one run names every operation that is wrong.
+    let mut wrong: Vec<String> = Vec::new();
+    let mut seen = 0;
+    for op in ops {
+        let Some(id) = op["operationId"].as_str() else {
+            continue;
+        };
+        let answers = &op["responses"];
+        let text = |status: &str| answers[status]["description"].as_str().unwrap_or("");
+        let param = |name: &str| {
+            op["parameters"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|param| param["name"] == name)
+        };
+
+        if answers["401"].is_object() && answers["403"].is_null() && id != "GetWhoami" {
+            wrong.push(format!("{id}: no 403"));
+        }
+        if ["still in flight", "rate class is exhausted"]
+            .iter()
+            .any(|clause| text("403").contains(clause))
+        {
+            wrong.push(format!("{id}: the 403 states a 409 or a 429"));
+        }
+        let if_match = param("If-Match");
+        let refuses = format!("{} {}", text("400"), text("409"));
+        if if_match.is_none() && refuses.contains("stale `If-Match`") {
+            wrong.push(format!("{id}: refuses an `If-Match` it does not declare"));
+        }
+        let conditional = if_match
+            .and_then(|param| param["description"].as_str())
+            .is_some_and(|text| text.contains("require_if_match"));
+        if conditional && answers["428"].is_null() {
+            wrong.push(format!("{id}: no 428"));
+        }
+        if param("Idempotency-Key").is_some_and(|param| param["schema"]["maxLength"] != 128) {
+            wrong.push(format!("{id}: an unbounded Idempotency-Key"));
+        }
+        let replays = [
+            "PutAdminAuth",
+            "PostConfigApply",
+            "PostConfigReload",
+            "PostGroups",
+            "PostHooks",
+            "PutHooksNameAttachmentsTarget",
+            "DeleteOverlaySection",
+            "PostCommitUpgrade",
+            "PostLedgerAmendRateHistory",
+            "PostKeys",
+            "PostKeysIdRotate",
+            "PostTrustApprove",
+            "PostTrustRevoke",
+            "PostTermNameApprove",
+        ];
+        if replays.contains(&id) {
+            seen += 1;
+            if !text("409").contains("`idempotency_mismatch`")
+                || !text("409").contains("`idempotency_in_flight`")
+                || answers["409"]["headers"]["Retry-After"].is_null()
+            {
+                wrong.push(format!("{id}: the 409 omits the replay refusals"));
+            }
+        }
+        let tagged = [
+            "GetConfigTree",
+            "PatchKeysId",
+            "PutHooksNameAttachmentsTarget",
+            "DeleteHooksNameAttachmentsTarget",
+        ];
+        if tagged.contains(&id) {
+            seen += 1;
+            if answers["200"]["headers"]["ETag"].is_null() {
+                wrong.push(format!("{id}: the 200 omits its ETag"));
+            }
+        }
+        if id == "PostChainBreak" {
+            seen += 1;
+            if !text("409").contains("`state_conflict`") {
+                wrong.push(format!("{id}: the 409 every break is answered is absent"));
+            }
+        }
+    }
+    assert_eq!(seen, 19, "every operation named above is in the document");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

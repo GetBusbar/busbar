@@ -519,6 +519,22 @@ fn challenge_placeholders() {
     assert!(!auth::challenge_ok(&"a".repeat(257)));
 }
 
+/// A challenge goes out in a header value: a control or non-ASCII byte refuses the template.
+#[test]
+fn fix1_challenge_refuses_bytes_a_header_value_cannot_carry() {
+    for bad in [
+        "Bearer\r\nX-Injected: 1",
+        "Bearer\n",
+        "Bearer\0",
+        "Bearer\t",
+        "Bearer\x7f",
+        "Bearer \u{e9}",
+    ] {
+        assert!(!auth::challenge_ok(bad), "{bad:?}");
+    }
+    assert!(auth::challenge_ok("Bearer realm=\"{public_url}~ \""));
+}
+
 /// Store legacy table head tag (`R0_HEAD`) is distinct from all other `R0_*` tags.
 #[test]
 fn store_legacy_head() {

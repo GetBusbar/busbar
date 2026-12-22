@@ -401,4 +401,26 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn fix1_a_seal_key_in_use_survives_a_flood_of_new_keys() {
+        let key = [0x37u8; 32];
+        let first = cached_seal_gcm(&key).expect("first gcm");
+        for i in 0u32..1100 {
+            let mut k = [0x5au8; 32];
+            k[..4].copy_from_slice(&i.to_le_bytes());
+            assert!(
+                cached_seal_gcm(&k).is_ok(),
+                "AEAD_SEAL cache must evict past 1024 keys instead of returning LIMIT"
+            );
+            if i % 100 == 0 {
+                assert!(cached_seal_gcm(&key).is_ok());
+            }
+        }
+        let last = cached_seal_gcm(&key).expect("last gcm");
+        assert!(
+            std::sync::Arc::ptr_eq(&first, &last),
+            "a key still in use must keep its Gcm (and its nonce counter)"
+        );
+    }
 }

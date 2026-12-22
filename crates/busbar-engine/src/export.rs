@@ -962,4 +962,169 @@ mod tests {
         hub.drain();
         assert!(!hub.has_logs(), "drain must clear has_logs()");
     }
+
+    mod fix1_sink {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use busbar_plugin_sdk::export as x;
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+        use busbar_plugin_sdk::records::{Reply, Writer};
+        use busbar_plugin_sdk::Export;
+
+        pub static DELIVERIES: AtomicUsize = AtomicUsize::new(0);
+
+        /// Takes every logs batch, and no audit stream.
+        pub struct LogsSink;
+
+        impl Open for LogsSink {
+            async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                Ok(LogsSink)
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+            fn describe(d: &mut Describe<'_>) {
+                d.schema(r#"{"type":"object"}"#);
+                d.methods(x::M_DELIVER);
+                d.item(x::tag::D_STREAMS, &[x::STREAM_LOGS as u8]);
+            }
+        }
+
+        impl Export for LogsSink {
+            async fn deliver(
+                &self,
+                _h: &'static Host,
+                _stream: u32,
+                _delivery: u64,
+                _attempt: u32,
+                lines: u32,
+                _batch: ChainBytes,
+            ) -> Result<Reply, Fail> {
+                DELIVERIES.fetch_add(1, Ordering::SeqCst);
+                let accepted = u64::from(lines);
+                let mut reply = Reply::new();
+                reply
+                    .put_pod(x::tag::ACK, &x::Ack { accepted })
+                    .map_err(Fail::from)?;
+                Ok(reply)
+            }
+        }
+
+        busbar_plugin_sdk::plugin!(Export, LogsSink, name: "engine-fix1-export");
+    }
+
+    mod fix1_transport {
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plugin::{Endpoints, Open};
+        use busbar_plugin_sdk::records::Out;
+        use busbar_plugin_sdk::transport::ConnInfo;
+        use busbar_plugin_sdk::Transport;
+
+        pub struct IdleTransport;
+
+        impl Open for IdleTransport {
+            async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                Ok(Self)
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+        }
+
+        impl Transport for IdleTransport {
+            type Session = IdleTransport;
+            fn begin(
+                &self,
+                _h: &Host,
+                _conn: &ConnInfo<'_>,
+                _out: &mut Out<'_>,
+            ) -> Result<Self::Session, Fail> {
+                Ok(IdleTransport)
+            }
+        }
+
+        busbar_plugin_sdk::plugin!(Transport, IdleTransport, name: "engine-fix1-export-transport");
+    }
+
+    /// `rest` settled beside one installed logs sink, `engine-fix1-export`.
+    fn fix1_settled(rest: &str) -> (Image, Settled) {
+        let linked = busbar_host::Linked {
+            alias: "engine-fix1-export",
+            plugin: &fix1_sink::PLUGIN,
+        };
+        let image = busbar_host::admit(linked, 0).expect("the sink is admitted");
+        let yaml = format!("config_version: 1\nplugins: {{ enabled: true }}\n{rest}");
+        (image, busbar_config::load::read(&yaml).expect("settles"))
+    }
+
+    fn fix1_open((image, settled): (Image, Settled)) -> Result<ExportHub, Refusal> {
+        let linked = busbar_host::Linked {
+            alias: "engine-fix1-export-transport",
+            plugin: &fix1_transport::PLUGIN,
+        };
+        let carrier = busbar_host::admit(linked, 0).expect("the transport is admitted");
+        let transport = busbar_host::kinds::Transport::open(&carrier, "fix1-export-transport")
+            .expect("the transport opens");
+        let outbound = Arc::new(settled.outbound.clone());
+        let opening = Opening::new(Arc::new(transport), outbound, None);
+        ExportHub::open(&[image], &settled, &opening, None)
+    }
+
+    const FIX1_NOT_AUDIT: &str = "export:\n  e: { module: engine-fix1-export }\naudit: { to: e }\n";
+    const FIX1_MISSING: &str =
+        "export:\n  e: { module: engine-fix1-export }\naudit: { to: elsewhere }\n";
+
+    #[test]
+    fn fix1_validate_refuses_an_audit_destination_that_takes_no_audit() {
+        for (yaml, named) in [
+            (FIX1_NOT_AUDIT, "export.e:"),
+            (FIX1_MISSING, "export.elsewhere:"),
+        ] {
+            let (image, settled) = fix1_settled(yaml);
+            let refused = ExportHub::check(&[image], &settled);
+            assert!(
+                refused
+                    .iter()
+                    .any(|r| r.contains(named) && r.contains("audit.to")),
+                "{yaml}: {refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn fix1_boot_refuses_an_audit_destination_that_takes_no_audit() {
+        for yaml in [FIX1_NOT_AUDIT, FIX1_MISSING] {
+            let opened = fix1_open(fix1_settled(yaml));
+            assert!(opened.is_err(), "no audit line would ever ship: {yaml}");
+        }
+    }
+
+    #[test]
+    fn fix1_validate_refuses_a_stream_the_plugin_does_not_take() {
+        let (image, settled) =
+            fix1_settled("export:\n  e: { module: engine-fix1-export, streams: [traces] }\n");
+        let refused = ExportHub::check(&[image], &settled);
+        assert!(
+            refused.iter().any(|r| r.contains("stream id")),
+            "boot refuses what `--validate` passed: {refused:?}"
+        );
+    }
+
+    #[test]
+    fn fix1_a_steady_trickle_ships_before_its_batch_is_full() {
+        let yaml = "export:\n  e: { module: engine-fix1-export, streams: [logs] }\n";
+        let hub = fix1_open(fix1_settled(yaml)).expect("the hub opens");
+        for _ in 0..60 {
+            hub.emit_stream(x::STREAM_LOGS, b"{}".to_vec());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let shipped = fix1_sink::DELIVERIES.load(Ordering::SeqCst);
+        hub.drain();
+        assert!(shipped > 0, "the batch waited for a pause that never came");
+    }
 }

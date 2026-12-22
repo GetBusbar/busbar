@@ -1030,4 +1030,22 @@ mod tests {
             "pin_only must be ANDed across matching destinations so a broad rule cannot weaken CA checks"
         );
     }
+
+    #[test]
+    fn fix1_a_trailing_dot_destination_still_applies_its_pins() {
+        assert!(matches("api.example.com.", "api.example.com"));
+        assert!(matches("api.example.com.", "api.example.com."));
+        let outbound = Outbound {
+            destinations: vec![Destination {
+                matches: "api.example.com.".into(),
+                trust: Trust {
+                    pins: vec![[1; 32]],
+                    ..Trust::default()
+                },
+                include_roots: true,
+            }],
+            ..Outbound::default()
+        };
+        assert_eq!(outbound.trust("api.example.com").pins, [[1; 32]]);
+    }
 }

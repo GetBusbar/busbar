@@ -560,4 +560,35 @@ mod tests {
         assert!(!rec.plant("pin", b"1234", &[]));
         assert_eq!(rec.planted(), 0);
     }
+
+    #[test]
+    fn fix1_a_secret_encoded_behind_a_prefix_is_found_at_every_alignment() {
+        let rec = Crossings::new();
+        rec.plant("provider-key", KEY, &[]);
+        for (sent, prefix) in [&b"u:"[..], b"us:", b"use:"].into_iter().enumerate() {
+            let encoded = base64_stem(&[prefix, KEY].concat(), B64_STANDARD);
+            let blobs = [Bytes::new(encoded.as_slice())];
+            let call = Call::new(0, &[], &[], &blobs);
+            rec.toward(&transport(), 1, &Seen::of(0, &call, &[]));
+            assert_eq!(rec.leaks().len(), sent + 1, "behind {} bytes", prefix.len());
+        }
+    }
+
+    #[test]
+    fn fix1_a_resume_is_attributed_to_the_latest_plugin_on_a_reused_slot() {
+        let rec = Crossings::new();
+        rec.plant("provider-key", KEY, &["plugin-a"]);
+        for plugin in ["plugin-a", "plugin-b"] {
+            let who = Who {
+                plugin,
+                ..transport()
+            };
+            let call = Call::new(0, &[], &[], &[]);
+            rec.toward(&who, 1, &Seen::of(0, &call, &[]));
+        }
+        rec.resumed(9, KEY);
+        let leaks = rec.leaks();
+        assert_eq!(leaks.len(), 1, "plugin-b holds the slot now");
+        assert_eq!(&*leaks[0].plugin, "plugin-b");
+    }
 }

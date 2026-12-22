@@ -162,6 +162,26 @@ fn c_alias_finds_a_header_missing_an_alias_or_a_former_name() {
         .any(|f| f.contains("excluded repo must have no manifest entry")));
 }
 
+#[test]
+fn fix1_c_alias_refuses_malformed_unknown_and_empty_headers() {
+    let yaml = "plugins:\n  - repo: busbar-secret-vault\n    alias: vault\n";
+    let malformed = alias_findings(yaml, "busbar-secret-vault vault\n");
+    assert!(
+        malformed.iter().any(|f| f.contains("malformed line")),
+        "{malformed:?}"
+    );
+    let unknown = alias_findings(yaml, "busbar-secret-other: vault\n");
+    assert!(
+        unknown.iter().any(|f| f.contains("busbar-secret-other")),
+        "{unknown:?}"
+    );
+    let file = std::env::temp_dir().join(format!("busbar-c-alias-empty-{}", std::process::id()));
+    std::fs::write(&file, "# repo: a comment is no header line\n").expect("headers file");
+    let outcome = super::fleet::c_alias(&repo_root(), &[file.display().to_string()]);
+    let _ = std::fs::remove_file(&file);
+    assert!(outcome.is_err(), "{outcome:?}");
+}
+
 /// The closure and exact inventory of the engine's registered fleet.
 #[test]
 fn the_real_fleet_manifest_is_the_min3_closure() {
@@ -433,6 +453,19 @@ fn the_cdylib_packages_are_the_ones_with_a_cdylib_target() {
     )
     .expect("json");
     assert_eq!(cdylib_packages(&meta), ["a-plugin"]);
+}
+
+#[test]
+fn fix1_no_host_link_refuses_a_workspace_without_a_cdylib() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/crypto-graph");
+    let found = super::host_link::no_host_link(&[root.display().to_string()])
+        .expect("cargo reads the fixture workspace");
+    assert!(
+        found
+            .iter()
+            .any(|f| f.contains("no package builds a cdylib")),
+        "{found:?}"
+    );
 }
 
 // ---- plugin rules ----------------------------------------------------------------------------------------------

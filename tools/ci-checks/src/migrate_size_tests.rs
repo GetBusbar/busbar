@@ -182,6 +182,32 @@ fn a_forbidden_dependency_beneath_the_migrator_fails_separation() {
     assert!(separation_deps(&clean, &forbidden).is_empty());
 }
 
+#[test]
+fn fix1_linked_rows_with_toml_comments_are_read() {
+    for dist in [
+        "[package.metadata.busbar.linked] # note\nx = \"busbar-foo\" # note\n",
+        "[package.metadata.busbar.always-on]\nx = \"busbar-foo\" # note\n",
+    ] {
+        let linked: Vec<String> = linked_crates(dist).into_iter().collect();
+        assert_eq!(linked, ["busbar-foo"], "{dist}");
+    }
+}
+
+#[test]
+fn fix1_a_lock_without_the_migrator_fails_separation() {
+    let lock = LOCK.replace("name = \"busbar-migrate\"", "name = \"renamed\"");
+    let findings = separation_deps(&lock, &forbidden_deps(&linked_crates(DIST)));
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].contains("busbar-migrate"), "{findings:?}");
+}
+
+#[test]
+fn fix1_an_overlay_word_in_a_list_style_attribute_is_found() {
+    let field = "struct A { #[arg(env = \"BUSBAR_CONFIG_OVERLAY\")] x: u8 }";
+    assert_eq!(overlay_word_sites(field), vec![1]);
+    assert!(overlay_word_sites(&format!("#[cfg(test)] {field}")).is_empty());
+}
+
 /// (4) The real lock: `busbar-migrate` reaches no forbidden crate.
 #[test]
 fn the_real_migrator_has_no_forbidden_dependency() {

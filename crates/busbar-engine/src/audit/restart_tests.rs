@@ -263,3 +263,46 @@ fn lines_after_the_final_page_or_no_page_or_a_forged_page_are_breaks() {
     };
     assert_eq!(at.reason, "stamp");
 }
+
+#[test]
+fn fix1_audit_records_with_no_line_that_reads_are_a_break() {
+    let mut book = Book::new();
+    book.line(2_000);
+    book.stamp(2, "live", "h", 2_100);
+    let broken = |at: u64, reason| {
+        Walked::Break(BreakAt {
+            last_good: 0,
+            unsealed_to: 1,
+            journal_from: at,
+            journal_to: at,
+            reason,
+        })
+    };
+    let key = book.deployment.public_key();
+    assert_eq!(walk(&book.frames[2..], 7, "h", key), broken(3, "stamp"));
+    let cut = book.frames[1].body[..4 + LINK_TAG.len()].to_vec();
+    let frame = Frame::link(Class::Transaction, 7, 1, 2, cut, [0; 32]);
+    assert_eq!(walk(&[frame], 7, "h", key), broken(1, "decode"));
+    assert_eq!(walk(&[], 7, "h", key), Walked::Nothing { through: 0 });
+}
+
+#[test]
+fn fix1_a_node_whose_identity_claim_was_taken_over_stops_renewing() {
+    let (store, _held) = crate::journal::fixture::store("fix1-restart-claim");
+    crate::journal::fixture::run(async {
+        let node = Registry::register(&store, 7, "h", Some("fix1-node"))
+            .await
+            .expect("registers");
+        assert_eq!(node.renew().await, Ok(()));
+        let taker = Assignment {
+            id: 8,
+            epoch: 1,
+            writer: [9; 16],
+        }
+        .bytes();
+        let claim = key("claim:", b"fix1-node");
+        let ops = [put(&node.scope, SCHEMA, &claim, &taker)];
+        store.commit(&ops).await.expect("the claim is taken over");
+        assert!(node.renew().await.is_err());
+    });
+}

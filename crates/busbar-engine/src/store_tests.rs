@@ -108,6 +108,8 @@ mod admission_and_format {
         recover: Option<u64>,
         built: u32,
         force_conflict: bool,
+        /// Every commit holding a delete conflicts.
+        refuse_deletes: bool,
     }
 
     static CASES: Mutex<BTreeMap<String, Arc<Mutex<State>>>> = Mutex::new(BTreeMap::new());
@@ -235,9 +237,11 @@ mod admission_and_format {
                     seq,
                 );
                 let mut state = lock_of(&self.0);
+                let deletes = commit.mutations.iter().any(|m| m.tag != wire::MUTATION_PUT);
+                let refused = state.force_conflict || (state.refuse_deletes && deletes);
                 let code = match state.verdicts.get(&key) {
                     Some(c) => *c,
-                    None if state.force_conflict => wire::COMMIT_CONDITION_CONFLICT,
+                    None if refused => wire::COMMIT_CONDITION_CONFLICT,
                     None => {
                         let ok = commit.predicates.iter().all(|c| {
                             let row = state.rows.get(&(c.namespace, c.key.to_vec()));
@@ -542,6 +546,81 @@ mod admission_and_format {
             "host_put_sync must return Err when commit returns Outcome::Conflict"
         );
     }
+
+    #[test]
+    fn a_failed_eviction_is_retried_by_the_next_retained_write() {
+        use busbar_plugin_sdk::plane::LK_RETAIN as KEEP;
+        let img = image();
+        let state = Arc::new(Mutex::new(State::default()));
+        lock_of(&CASES).insert("retain-evict".into(), Arc::clone(&state));
+        let settled = settled_for("retain-evict", None);
+        let store = crate::store::open_with(std::slice::from_ref(&img), &settled, None)
+            .expect("store opens")
+            .expect("core store");
+        let precs = Arc::new(crate::store::PluginRecords::new(store, None));
+        let records = crate::records::Records::in_store(precs, "p", "i").retaining(Some(1));
+        crate::journal::fixture::run(async {
+            assert!(records.put(KEEP, 0, b"a", b"v", None).await);
+            lock_of(&state).refuse_deletes = true;
+            assert!(records.put(KEEP, 0, b"b", b"v", None).await);
+            assert_eq!(records.find(0, 1, b"a", None).await.len(), 1);
+            lock_of(&state).refuse_deletes = false;
+            assert!(records.put(KEEP, 0, b"c", b"v", None).await);
+            assert!(records.find(0, 1, b"a", None).await.is_empty());
+            assert!(records.find(0, 1, b"b", None).await.is_empty());
+            assert_eq!(records.find(0, 1, b"c", None).await.len(), 1);
+        });
+    }
+}
+
+#[test]
+fn fix1_more_than_64_commits_are_in_flight_at_once() {
+    let (store, _held) = crate::journal::fixture::store("fix1-store-slots");
+    let held: Vec<_> = (0..64)
+        .map(|_| store.commit_attempt(&[]).expect("a slot"))
+        .collect();
+    let next = store.commit_attempt(&[]);
+    assert!(next.is_ok(), "{next:?} beside {}", held.len());
+}
+
+#[test]
+fn fix1_uncertain_claims_leave_slots_to_ordinary_commits() {
+    use super::{Op, Outcome, Scope, StoreError};
+    let (store, held) = crate::journal::fixture::store("fix1-store-uncertain");
+    let scope = Scope::host_private("fix1").expect("scope");
+    let exp = 1_800_000_100;
+    crate::journal::fixture::run(async {
+        crate::audit::lock(&held).lose = u32::MAX;
+        for i in 0..64 {
+            let token = format!("t{i}");
+            let lost = store.redeem("owner", "kind", &token, exp, &[]).await;
+            assert!(matches!(lost, Err(StoreError::Unavailable(_))), "{lost:?}");
+        }
+        crate::audit::lock(&held).lose = 0;
+        let put = Op::Put {
+            scope: &scope,
+            schema: "s",
+            key: b"k",
+            value: b"v",
+        };
+        assert_eq!(store.commit(&[put]).await, Ok(Outcome::Applied));
+        let first = store.redeem("owner", "kind", "t0", exp, &[]).await;
+        assert_eq!(first, Ok(Claim::Claimed), "its kept attempt still resolves");
+    });
+}
+
+#[test]
+fn fix1_a_configured_store_that_is_not_admitted_refuses_the_open() {
+    let read = |store: &str| {
+        let auth = "auth:\n  chain: [anonymous]\n";
+        let yaml = format!("config_version: 1\n{store}{auth}");
+        busbar_config::load::read(&yaml).expect("parse test config")
+    };
+    let named = read("store:\n  module: ghost\n  settings:\n    id: \"x\"\n");
+    let refused = super::open_with(&[], &named, None).expect_err("a named store is required");
+    assert!(refused.to_string().contains("ghost"), "{refused}");
+    let unnamed = super::open_with(&[], &read(""), None).expect("no store is asked for");
+    assert!(unnamed.is_none());
 }
 
 #[test]

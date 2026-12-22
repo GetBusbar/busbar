@@ -1362,3 +1362,116 @@ mod tests {
         assert!(replayed.verify().contains(r#""ok":true"#));
     }
 }
+
+#[cfg(test)]
+mod fix1_red_tests {
+    use super::*;
+
+    // Lists `chain` in `store` with `n` linked rows and no live lease, as a retired node leaves it.
+    fn seed_retired(store: &Arc<CoreStore>, chain: &str, n: u64) {
+        let spec = Ledger::admin_row("key.create", "key:k", "applied", "op");
+        let schema = format!("{AUDIT_STORE_SCHEMA}.{chain}");
+        let (mut prev, mut seeded) = (GENESIS.to_owned(), Vec::new());
+        for seq in 1..=n {
+            let (row, hash) = build_row(chain.to_owned(), seq, &prev, &spec, 1_000);
+            let bytes = encode_stored_row(&row).expect("encode");
+            seeded.push((seq.to_be_bytes(), bytes));
+            prev = hash;
+        }
+        for chunk in seeded.chunks(64) {
+            let mut writes: Vec<st::HostCasWrite<'_>> = Vec::new();
+            for (key, row) in chunk {
+                writes.push((AUDIT_STORE_INSTANCE, &schema, key, None, row));
+            }
+            assert!(st::host_cas_batch_sync(store, &writes).expect("seed rows"));
+        }
+        register_chain_sync(store, chain).expect("list chain");
+    }
+
+    fn cursor_of(page: &str) -> String {
+        json::parse_value(page.as_bytes())
+            .expect("page json")
+            .get("next_cursor")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned)
+            .expect("next_cursor")
+    }
+
+    #[test]
+    fn chain_reads_share_rows_instead_of_copying_them() {
+        let ledger = Ledger::default();
+        ledger.admin("key.create", "key:1", "applied", "op");
+        let first = ledger.journal.load_chain_rows("admin").expect("first");
+        let again = ledger.journal.load_chain_rows("admin").expect("again");
+        assert_eq!(
+            first[0].text.as_ptr(),
+            again[0].text.as_ptr(),
+            "a chain read must share each row, not copy its text"
+        );
+    }
+
+    #[test]
+    fn async_audit_reads_reuse_the_cached_remote_chain() {
+        let (store, held) = crate::journal::fixture::store("fix1-async-page-cache");
+        let ledger = Ledger::default();
+        ledger
+            .attach_journal_store(Arc::clone(&store))
+            .expect("attach");
+        seed_retired(&store, "peer", 3);
+        let scans = || {
+            let before = lock(&held).first_page_scans;
+            let read = ledger.audit_checked_async("chain=peer&order=asc");
+            let page = crate::journal::fixture::run(read).expect("page");
+            assert_eq!(page.matches(r#""action":"key.create""#).count(), 3);
+            lock(&held).first_page_scans - before
+        };
+        let (cold, warm) = (scans(), scans());
+        assert!(
+            warm < cold,
+            "a read inside the cache window must not rescan the chain: {cold} then {warm}"
+        );
+    }
+
+    #[test]
+    fn fleet_asc_page_over_512_retired_rows_returns_a_resumable_cursor() {
+        let (store, _held) = crate::journal::fixture::store("fix1-retired-capacity");
+        let ledger = Ledger::default();
+        ledger.set_cursor_keys(Some(&[[17u8; 32]]));
+        ledger
+            .attach_journal_store(Arc::clone(&store))
+            .expect("attach");
+        seed_retired(&store, "retired", 600);
+        let page = ledger
+            .audit_checked("order=asc&limit=1000")
+            .expect("600 retired rows must page");
+        assert_eq!(page.matches(r#""action":"key.create""#).count(), 600);
+        let cursor = cursor_of(&page);
+        let resumed = ledger
+            .audit_checked(&format!("order=asc&limit=1000&cursor={cursor}"))
+            .expect("resume");
+        assert!(resumed.contains(r#""items":[]"#), "{resumed}");
+        assert!(resumed.contains(r#""late_rows":"0""#), "{resumed}");
+        assert!(resumed.contains(r#""missing":false"#), "{resumed}");
+    }
+
+    #[test]
+    fn front_eviction_behind_a_single_chain_cursor_is_not_a_changed_prefix() {
+        let ledger = Ledger::default();
+        for i in 0..5 {
+            ledger.admin("key.create", &format!("key:{i}"), "applied", "op");
+        }
+        let page = ledger
+            .audit_checked("chain=admin&order=asc")
+            .expect("page 1");
+        let cursor = cursor_of(&page);
+        assert!(ledger.journal.rows().0.pop_front().is_some());
+        ledger.admin("key.update", "key:new", "applied", "op");
+        let resumed = ledger
+            .audit_checked(&format!("chain=admin&order=asc&cursor={cursor}"))
+            .expect("resume");
+        assert!(resumed.contains(r#""missing":false"#), "{resumed}");
+        assert!(resumed.contains(r#""late_rows":"0""#), "{resumed}");
+        assert!(!resumed.contains("key.create"), "{resumed}");
+        assert_eq!(resumed.matches(r#""action":"key.update""#).count(), 1);
+    }
+}

@@ -374,6 +374,33 @@ mod tests {
         assert!(t.encrypt(b"session").is_some());
         assert!(!t.failing.load(Ordering::Relaxed), "recovered");
     }
+
+    /// Runs itself again as a child process, whose standard error is what an operator reads.
+    #[test]
+    fn fix1_a_key_failure_reaches_standard_error() {
+        const CHILD: &str = "BUSBAR_TEST_FIX1_TICKET_FAILURE";
+        if std::env::var_os(CHILD).is_some() {
+            let (inner, t) = sealed(&Manual::new());
+            inner.fail.store(true, Ordering::Relaxed);
+            assert_eq!(t.encrypt(b"session"), None);
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tls::tickets::tests::fix1_a_key_failure_reaches_standard_error",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "the child failed: {out:?}");
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            text.contains("TLS session tickets are failing"),
+            "a failing key left nothing on standard error: {text:?}"
+        );
+    }
 }
 
 // The funded-output tests' ticket producer is a test double of `ProducesTickets`, so it is kept

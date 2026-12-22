@@ -281,6 +281,73 @@ fn the_list_may_only_shrink() {
     );
 }
 
+#[test]
+fn fix1_a_shallow_clone_cannot_vouch_for_the_list() {
+    let root = scratch("shallow");
+    let list = "ci/known-failures.txt";
+    std::fs::write(root.join(list), "a::x\n").expect("list");
+    git_init(&root);
+    let head = Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .expect("git runs");
+    let base = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+    std::fs::write(root.join(list), "a::x\nb::y\n").expect("grow");
+    git(&root, &["commit", "-q", "-am", "grow"]);
+    let url = format!("file://{}", root.display());
+    git(&root, &["clone", "-q", "--depth", "1", &url, "shallow"]);
+    let got = history(&root.join("shallow"), list, &base);
+    assert!(
+        got.as_ref().is_err_and(|e| e.contains("shallow")),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn fix1_a_merge_that_restores_an_id_is_an_addition() {
+    let root = scratch("merge");
+    let list = "ci/known-failures.txt";
+    let head = |root: &Path| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .expect("git runs");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    std::fs::write(root.join(list), "a::x\nb::y\n").expect("list");
+    git_init(&root);
+    let base = head(&root);
+    git(&root, &["checkout", "-q", "-b", "side"]);
+    std::fs::write(root.join("other.txt"), "x\n").expect("other");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "side"]);
+    git(&root, &["checkout", "-q", "-"]);
+    std::fs::write(root.join(list), "a::x\n").expect("shrink");
+    git(&root, &["commit", "-q", "-am", "shrink"]);
+    git(&root, &["merge", "-q", "--no-commit", "--no-ff", "side"]);
+    std::fs::write(root.join(list), "a::x\nb::y\n").expect("restore");
+    git(&root, &["commit", "-q", "-am", "merge"]);
+    let got = history(&root, list, &base).expect("history reads");
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(
+        got[0].contains(&head(&root)) && got[0].ends_with("b::y"),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn fix1_a_report_cut_off_between_cases_is_not_a_report() {
+    let cut = "<testsuites><testsuite><testcase name=\"a\" classname=\"b\"/>";
+    assert!(cases(cut).is_err());
+    assert!(cases(&format!("{cut}</testsuite>")).is_err());
+    let whole = "<testsuite><testcase name=\"a\" classname=\"b\"/></testsuite>\n";
+    assert_eq!(cases(whole).expect("a bare suite parses").len(), 1);
+}
+
 /// nextest's own store layout, with no copy step in CI: one profile per partition (`ci-<job>-<i>-<n>`,
 /// `.config/nextest.toml`), so each partition's report is `<store>/ci-<job>-<i>-<n>/junit.xml`, and the
 /// partitions of a pipeline sit side by side under the store directory as GitLab extracts them.

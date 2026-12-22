@@ -369,3 +369,29 @@ mod tests {
         assert_eq!(toks[5], Tok::Lit(Lit::Str("A\n".into())));
     }
 }
+
+#[cfg(test)]
+mod fix1_red_tests {
+    use super::*;
+
+    #[test]
+    fn fix1_a_truncated_escape_is_an_error_not_a_panic() {
+        for src in ["\"\\x4", "\"\\x", "\"\\u{41", "\"\\u", "\"\\u41}\""] {
+            assert!(lex(src).is_err(), "{src}");
+        }
+    }
+
+    #[test]
+    fn fix1_a_float_exponent_is_one_token() {
+        for src in ["1e-3", "1.5e-3", "1E+3", "1e3"] {
+            assert_eq!(lex(src).unwrap(), [Tok::Lit(Lit::Float(src.into()))]);
+        }
+        let int = |s: &str| Tok::Lit(Lit::Int(s.into()));
+        let minus = Tok::Punct("-".into());
+        assert_eq!(
+            lex("1usize-3").unwrap(),
+            [int("1usize"), minus.clone(), int("3")]
+        );
+        assert_eq!(lex("0x1e-3").unwrap(), [int("0x1e"), minus, int("3")]);
+    }
+}

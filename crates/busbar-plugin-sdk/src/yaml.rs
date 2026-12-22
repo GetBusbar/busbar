@@ -3504,4 +3504,48 @@ mod mapping_regressions {
             ])
         );
     }
+
+    /// An integer past 64 bits is written in digits, so it reads back as the integer it was.
+    #[test]
+    fn fix1_wide_integers_are_written_in_digits() {
+        for (tree, digits) in [
+            (Value::from(u128::MAX), u128::MAX.to_string()),
+            (
+                Value::from(u128::from(u64::MAX) + 1),
+                "18446744073709551616".to_owned(),
+            ),
+            (Value::from(i128::MIN), i128::MIN.to_string()),
+        ] {
+            let nested = Value::Map(vec![(Value::from("n"), tree.clone())]);
+            for value in [tree, nested] {
+                let text = to_string(&value).unwrap();
+                assert!(text.contains(&digits), "{text}");
+                assert_eq!(from_str::<Value>(&text).unwrap(), value, "{text}");
+            }
+        }
+    }
+
+    /// Looking for a repeated key costs the same for integer keys as for text keys, not a walk of every
+    /// key before it.
+    #[test]
+    fn fix1_distinct_integer_keys_read_in_linear_time() {
+        const KEYS: usize = 100_000;
+        let timed = |prefix: &str| {
+            use std::fmt::Write as _;
+            let mut text = String::new();
+            for key in 0..KEYS {
+                writeln!(text, "{prefix}{key}: 1").unwrap();
+            }
+            let start = std::time::Instant::now();
+            let tree: Value = from_str(&text).unwrap();
+            assert_eq!(tree.as_map().map(Vec::len), Some(KEYS));
+            start.elapsed()
+        };
+        let texts = timed("k");
+        let integers = timed("");
+        assert!(
+            integers < texts * 8,
+            "integer keys took {integers:?}, text keys {texts:?}"
+        );
+    }
 }

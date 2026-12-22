@@ -1252,4 +1252,83 @@ mod tests {
         let snap = stats.snapshot();
         assert_eq!(snap["ldap"], 3, "bind, search and unbind each counted");
     }
+
+    /// A filter with any part too deep, cut short or unparseable matches nothing, under a NOT too.
+    #[test]
+    fn fix1_an_unreadable_filter_matches_nothing() {
+        let dir = Directory::corp();
+        let cut = vec![0xa3_u8, 0x20, 0x04];
+        let mask = extensible(BIT_AND, "userAccountControl", "abc");
+        let filters = [
+            (0..33).fold(eq("uid", "alice"), |f, _| all_of(0xa2, &[f])),
+            all_of(0xa0, &[eq("uid", "alice"), cut.clone()]),
+            all_of(0xa0, &[cut]),
+            all_of(0xa2, std::slice::from_ref(&mask)),
+            mask,
+        ];
+        for (n, filter) in filters.iter().enumerate() {
+            let r = ask(&dir, &search_request(17, BASE, 2, filter, &[], None));
+            assert_eq!(dns(&r), Vec::<String>::new(), "filter {n}");
+        }
+    }
+
+    /// Only a paged request gets a paged answer, not one with some other control (ManageDsaIT).
+    #[test]
+    fn fix1_another_control_gets_no_paged_results_control() {
+        let mut oid = Vec::new();
+        put(&mut oid, OCTET_STRING, b"2.16.840.1.113730.3.4.2");
+        let control = all_of(SEQUENCE, &[oid]);
+        let find = search_request(18, BASE, 2, &eq("uid", "alice"), &[], Some(&control));
+        let r = ask(&Directory::corp(), &find);
+        let done = r.last().expect("done");
+        assert_eq!((done.1, result_code(&done.2)), (SEARCH_DONE, RC_SUCCESS));
+        assert!(done.3.is_empty(), "{:02x?}", done.3);
+    }
+
+    /// A connection searches only while its last bind succeeded; the RootDSE stays anonymous.
+    #[tokio::test]
+    async fn fix1_a_search_needs_a_successful_bind() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let dir = Arc::new(Directory::corp());
+            connection(s, dir, Arc::new(Stats::default()), 0).await;
+        });
+        let find = |id: i64| search_request(id, BASE, 2, &eq("uid", "alice"), &[], None);
+        let bind = |id: i64, pw: &str| bind_request(id, "cn=svc,dc=corp,dc=example", pw);
+        let requests = [
+            search_request(1, "", 0, &extensible_present("objectClass"), &[], None),
+            find(2),
+            bind(3, "wrong"),
+            find(4),
+            bind(5, "svc-pw"),
+            find(6),
+            bind(7, "wrong"),
+            find(8),
+            message(9, UNBIND_REQUEST, b""),
+        ];
+        let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+        c.write_all(&requests.concat()).await.unwrap();
+        let mut got = Vec::new();
+        c.read_to_end(&mut got).await.unwrap();
+        let mut seen = Vec::new();
+        for (id, tag, op, _) in frames(&got) {
+            let code = (tag != SEARCH_ENTRY).then(|| result_code(&op));
+            seen.push((id, code));
+        }
+        let want = [
+            (1, None),
+            (1, Some(0)),
+            (2, Some(50)),
+            (3, Some(49)),
+            (4, Some(50)),
+            (5, Some(0)),
+            (6, None),
+            (6, Some(0)),
+            (7, Some(49)),
+            (8, Some(50)),
+        ];
+        assert_eq!(seen, want);
+    }
 }

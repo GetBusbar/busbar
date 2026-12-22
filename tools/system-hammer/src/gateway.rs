@@ -624,4 +624,21 @@ mod tests {
         assert_eq!(seen.len(), 4);
         assert!(p.ports.iter().all(|&port| port != 0));
     }
+
+    /// A descendant that holds the output pipes never outlives the helper's bound.
+    #[cfg(unix)]
+    #[test]
+    fn fix1_a_descendant_holding_the_pipes_does_not_unbound_a_helper() {
+        for (script, limit, within_s) in [
+            ("sleep 20 & wait", Duration::from_millis(200), 5),
+            ("sleep 20 & exit 0", Duration::from_secs(5), 10),
+        ] {
+            let started = Instant::now();
+            let out = bounded_output(Command::new("sh").args(["-c", script]), limit);
+            let took = started.elapsed();
+            assert!(took < Duration::from_secs(within_s), "{script}: {took:?}");
+            let kind = out.unwrap_err().kind();
+            assert_eq!(kind, std::io::ErrorKind::TimedOut, "{script}");
+        }
+    }
 }

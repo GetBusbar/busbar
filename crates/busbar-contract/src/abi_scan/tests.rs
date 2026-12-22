@@ -170,6 +170,61 @@ fn dependency_sources_under_a_repository_local_cargo_home_are_not_scanned() {
 }
 
 #[test]
+fn fix1_an_escaped_quote_literal_hides_no_later_token() {
+    let src = format!("const Q: [char; 2] = ['\\'','\"'];\n{UNSAFE_FN}");
+    let t = Tree::new("escaped-quote", &[("c/tests/q.rs", src.as_str())]);
+    assert_eq!(t.findings(), [("c/tests/q.rs".to_string(), Rule::Unsafe)]);
+}
+
+#[test]
+fn fix1_a_negated_platform_cfg_beside_test_is_still_test_only() {
+    let t = Tree::new(
+        "negated-cfg",
+        &[
+            (
+                "c/src/lib.rs",
+                "#[cfg(all(test, not(windows)))]\nmod x;\n#[cfg(not(windows))]\nmod y;\n",
+            ),
+            ("c/src/x.rs", UNSAFE_FN),
+            ("c/src/y.rs", UNSAFE_FN),
+        ],
+    );
+    assert_eq!(t.findings(), [("c/src/x.rs".to_string(), Rule::Unsafe)]);
+}
+
+#[test]
+fn fix1_a_file_level_cfg_test_gates_the_file_and_its_children() {
+    let src = format!("#![cfg(test)]\nmod child;\n{UNSAFE_FN}");
+    let t = Tree::new(
+        "inner-cfg",
+        &[
+            ("c/src/lib.rs", "mod x;\n"),
+            ("c/src/x.rs", src.as_str()),
+            ("c/src/x/child.rs", UNSAFE_FN),
+        ],
+    );
+    assert_eq!(
+        t.findings(),
+        [
+            ("c/src/x/child.rs".to_string(), Rule::Unsafe),
+            ("c/src/x.rs".to_string(), Rule::Unsafe),
+        ]
+    );
+}
+
+#[test]
+fn fix1_a_src_bin_target_is_a_crate_root() {
+    let t = Tree::new(
+        "src-bin",
+        &[
+            ("c/src/bin/tool.rs", "#[cfg(test)]\nmod t;\nfn main() {}\n"),
+            ("c/src/bin/t.rs", UNSAFE_FN),
+        ],
+    );
+    assert_eq!(t.findings(), [("c/src/bin/t.rs".to_string(), Rule::Unsafe)]);
+}
+
+#[test]
 fn invalid_source_reports_the_path_and_an_incomplete_scan() {
     let t = Tree::new("invalid-source", &[("c/tests/example.rs", "")]);
     let path = t.0.join("c/tests/example.rs");

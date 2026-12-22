@@ -61,6 +61,19 @@ fn budget_rows_over_the_ceiling_fail_the_build() {
 }
 
 #[test]
+fn fix1_a_check_without_arguments_refuses_extra_names() {
+    for name in ["core-lines", "loc-report"] {
+        let output = run(&[name, "no-getrandom"], None);
+        let text = text(&output);
+        assert!(!output.status.success(), "{name}: {text}");
+        assert!(
+            text.contains("takes no arguments") && text.contains("no-getrandom"),
+            "{name}: {text}"
+        );
+    }
+}
+
+#[test]
 fn the_filter_names_every_scoreboard_row() {
     let output = run(&["corev3-filter", "mr/rw-rc3-core"], None);
     let text = text(&output);

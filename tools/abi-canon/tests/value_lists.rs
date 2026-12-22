@@ -144,3 +144,75 @@ fn a_retired_tag_with_trailing_tokens_is_refused() {
         "{text}"
     );
 }
+
+/// One mechanism block holding `items`.
+fn fix1_block(items: &str) -> Found {
+    found(&format!("mechanism! {{ {items} }}"))
+}
+
+#[test]
+fn fix1_an_unmodelled_repr_is_refused() {
+    let read = |repr: &str| {
+        let block = format!("mechanism! {{ #[repr({repr})] pub struct S {{ pub a: u32 }} }}");
+        scan(&toks(&block), &mut Found::default())
+    };
+    for repr in ["C, packed", "C, packed(2)"] {
+        let refused = read(repr).expect_err("a packed layout is not modelled");
+        assert!(refused.contains("packed"), "{refused}");
+    }
+    for repr in ["C", "C, align(8)", "transparent"] {
+        assert_eq!(read(repr), Ok(()), "{repr}");
+    }
+}
+
+#[test]
+fn fix1_an_operator_that_needs_the_operand_width_is_refused_on_a_negative() {
+    for item in [
+        "pub const X: u32 = !0u32 >> 4;",
+        "pub const X: u64 = !0u32 as u64;",
+    ] {
+        assert!(render(&fix1_block(item)).is_err(), "{item}");
+    }
+    let text = section(
+        &fix1_block("pub const A: u32 = !0; pub const B: u64 = A as u64; pub const M: u32 = !0x3;"),
+        "generic",
+    );
+    for line in [
+        "#define BBC_GENERIC_B ((uint64_t)0xFFFFFFFFull)\n",
+        "#define BBC_GENERIC_M ((uint32_t)0xFFFFFFFCu)\n",
+    ] {
+        assert!(text.contains(line), "{line}{text}");
+    }
+}
+
+#[test]
+fn fix1_a_nested_expression_with_trailing_tokens_is_refused() {
+    for item in [
+        "pub const X: bool = (1 == 2);",
+        "pub const X: [u8; 2] = [1 == 1; 2];",
+        "#[repr(C)] pub struct S { pub a: u32 } pub const X: S = S { a: 1 == 2 };",
+    ] {
+        let refused = render(&fix1_block(item)).expect_err(item);
+        assert!(refused.contains("trailing tokens"), "{item}: {refused}");
+    }
+    for item in [
+        "pub const X: u32 = (1 << 4) + 2;",
+        "pub const X: [u8; 2] = [0; 2];",
+    ] {
+        assert!(render(&fix1_block(item)).is_ok(), "{item}");
+    }
+}
+
+#[test]
+fn fix1_a_const_renders_its_own_value_beside_a_scoped_namesake() {
+    let text = section(
+        &fix1_block("pub mod alg { pub const NONE: u32 = 7; } pub const NONE: u32 = 1;"),
+        "generic",
+    );
+    for line in [
+        "#define BBC_GENERIC_NONE ((uint32_t)0x1u)\n",
+        "#define BBC_GENERIC_ALG_NONE ((uint32_t)0x7u)\n",
+    ] {
+        assert!(text.contains(line), "{line}{text}");
+    }
+}

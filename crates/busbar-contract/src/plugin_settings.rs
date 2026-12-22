@@ -1792,4 +1792,33 @@ mod template_admission_tests {
             assert!(settings.reference_modules(&paths, &sources).is_err());
         }
     }
+
+    #[test]
+    fn fix1_a_reader_that_hands_over_a_map_reads_an_ordinary_settings_object() {
+        struct Wrapped(Settings);
+        struct Reader;
+        impl<'de> Visitor<'de> for Reader {
+            type Value = Wrapped;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a settings map")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Wrapped, A::Error> {
+                Settings::deserialize(de::value::MapAccessDeserializer::new(map)).map(Wrapped)
+            }
+        }
+        impl<'de> Deserialize<'de> for Wrapped {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                deserializer.deserialize_map(Reader)
+            }
+        }
+        for raw in [r#"{"a":{"b":1},"c":[true]}"#, "{}"] {
+            let read = serde_json::from_str::<Wrapped>(raw)
+                .map_err(|e| e.to_string())
+                .unwrap_or_else(|e| panic!("{raw}: {e}"));
+            assert_eq!(
+                serde_json::to_value(read.0.writing()).unwrap(),
+                serde_json::from_str::<Value>(raw).unwrap()
+            );
+        }
+    }
 }

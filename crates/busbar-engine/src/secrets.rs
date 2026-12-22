@@ -670,3 +670,92 @@ fn visit_pointer(
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod fix1_red_tests {
+    use super::*;
+
+    mod fix1 {
+        use busbar_plugin_sdk::fail::{failed, Fail};
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+        use busbar_plugin_sdk::records::Reply;
+
+        use super::super::*;
+
+        /// A secret source that does not resolve offline, with a trust anchor of its own at `/ca`.
+        struct Remote;
+
+        impl Open for Remote {
+            async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                Ok(Self)
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+            fn describe(d: &mut Describe<'_>) {
+                d.schema(r#"{"type":"object"}"#);
+                d.trust_path("/ca");
+            }
+        }
+
+        impl busbar_plugin_sdk::Secret for Remote {
+            async fn resolve(&self, _h: &'static Host, _r: ChainBytes) -> Result<Reply, Fail> {
+                Err(Fail::failed_because(failed::F_UNAVAILABLE, "never asked"))
+            }
+        }
+
+        mod remote_fx {
+            use super::*;
+            busbar_plugin_sdk::plugin!(Secret, Remote, name: "fix1-remote-secret");
+        }
+
+        fn image() -> Image {
+            let linked = busbar_host::Linked {
+                alias: "fix1-remote-secret",
+                plugin: &remote_fx::PLUGIN,
+            };
+            busbar_host::admit(linked, 0).expect("admitted")
+        }
+
+        fn signed_by(key: &str) -> Settled {
+            let auth = format!("auth:\n  chain: [anonymous]\n  signing_key: {key}\n");
+            busbar_config::load::read(&format!("config_version: 1\n{auth}")).expect("settles")
+        }
+
+        #[test]
+        fn fix1_check_refuses_a_module_boot_opens_no_source_for() {
+            let settled = signed_by("{ module: fix1-remote-secret, settings: { path: a } }");
+            let refusals = SecretCustody::check(&[image()], &settled);
+            assert!(
+                refusals.iter().any(|r| r.contains("auth.signing_key")),
+                "{refusals:?}"
+            );
+        }
+
+        #[test]
+        fn fix1_check_reads_a_signing_key_file_as_bytes() {
+            let name = format!("busbar-fix1-signing-{}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            let settled = signed_by(&format!("{{ file: \"{}\" }}", path.display()));
+            std::fs::write(&path, [0xFFu8; 32]).expect("a raw key");
+            let raw = SecretCustody::check(&[], &settled);
+            std::fs::write(&path, b" \n").expect("a blank key");
+            let blank = SecretCustody::check(&[], &settled);
+            let _ = std::fs::remove_file(&path);
+            assert_eq!(raw, Vec::<String>::new());
+            assert_eq!(blank.len(), 1, "a blank file is still refused");
+        }
+
+        #[test]
+        fn fix1_validate_binds_a_module_trust_anchor() {
+            let config = r#"{"ca":{"module":"fix1-remote-secret","settings":{"path":"a"}}}"#;
+            let bound = SecretCustody::bind_check(&image(), config).map_err(|r| r.text);
+            assert!(
+                bound.as_ref().is_ok_and(|bag| bag.contains("$trust")),
+                "{bound:?}"
+            );
+        }
+    }
+}

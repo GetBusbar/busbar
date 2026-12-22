@@ -101,6 +101,30 @@ fn the_shipped_docker_config_validates_and_boots_and_healthz_answers() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn fix1_every_documented_named_volume_is_seeded_for_the_image_uid() {
+    let dockerfile = include_str!("../../../Dockerfile");
+    let mut volumes = 0;
+    for recipe in dockerfile.lines().filter(|l| l.starts_with('#')) {
+        let words: Vec<&str> = recipe.split_whitespace().collect();
+        for pair in words.windows(2).filter(|pair| pair[0] == "-v") {
+            let (name, path) = pair[1].split_once(':').expect("-v <source>:<path>");
+            if name.contains('/') {
+                continue; // a bind mount
+            }
+            volumes += 1;
+            let seed = format!(" {path}/.keep");
+            assert!(
+                dockerfile
+                    .lines()
+                    .any(|l| l.starts_with("COPY --chown=65532:65532 ") && l.ends_with(&seed)),
+                "the named volume `{name}` at {path} first-mounts root-owned"
+            );
+        }
+    }
+    assert_eq!(volumes, 2, "the header recipe's named volumes");
+}
+
 fn http_get(port: u16, path: &str, token: &str, accept: Option<&str>) -> (u16, String) {
     use std::io::{Read as _, Write as _};
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect admin");

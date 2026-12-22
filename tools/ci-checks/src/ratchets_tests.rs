@@ -1215,3 +1215,27 @@ fn the_fleet_fails_per_plugin_and_goes_on() {
         assert_eq!(fleet.done, fetched, "{case}");
     }
 }
+
+#[test]
+fn fix1_a_multi_line_problem_stays_in_its_table_row() {
+    let mut fleet = FakeFleet {
+        check_hits: vec![("busbar-a", "plugin-rules", "a\r\nb\tc")],
+        ..FakeFleet::default()
+    };
+    let (_, rows) = run_fleet(&[pin("busbar-a")], &mut fleet);
+    assert!(!rows[0].3.contains(['\n', '\r', '\t']), "{:?}", rows[0].3);
+}
+
+#[test]
+fn fix1_a_renamed_patch_row_pins_its_package() {
+    let manifest =
+        "[patch.crates-io]\nfoo2 = { package = \"foo\", git = \"https://g/foo\", rev = \"abc\" }\n";
+    let file = lock_file(
+        "Cargo.lock",
+        lock(&[("foo", REGISTRY.to_owned())]),
+        Some(manifest.to_owned()),
+    );
+    let findings = drift(&[file]).expect("the files parse").findings;
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].contains("foo resolves"), "{findings:?}");
+}

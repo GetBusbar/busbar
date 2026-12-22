@@ -644,4 +644,250 @@ mod guard_tests {
             .expect("allowed once 1st entry falls outside window");
         assert_eq!(w3.len(), 16, "expired entry pruned and new entry recorded");
     }
+
+    mod fix1_members {
+        use std::collections::BTreeMap;
+        use std::time::{Duration, Instant};
+
+        use busbar_host::egress::Accept;
+        use busbar_plugin_sdk::auth as a;
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::ffi::KindCode;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::host_side::driver::{Driver, NeedRow};
+        use busbar_plugin_sdk::host_side::needs::{
+            ConnId, FetchNeed, Needs, OpenNeed, RecordNeed, TlsMode,
+        };
+        use busbar_plugin_sdk::host_side::{BufQueues, CallStack};
+        use busbar_plugin_sdk::need::{api, ChainBytes};
+        use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+        use busbar_plugin_sdk::Auth;
+
+        use super::*;
+
+        struct DirOnly(EngineDirectory);
+
+        impl Needs for DirOnly {
+            async fn open(
+                &self,
+                _: &Caller<'_>,
+                _: OpenNeed<'_>,
+                _: &mut NeedOut<'_>,
+            ) -> Result<(), NeedErr> {
+                Err(NeedErr::Denied)
+            }
+            async fn starttls(
+                &self,
+                _: &Caller<'_>,
+                _: ConnId,
+                _: TlsMode<'_>,
+                _: &mut NeedOut<'_>,
+            ) -> Result<(), NeedErr> {
+                Err(NeedErr::Denied)
+            }
+            async fn write(
+                &self,
+                _: &Caller<'_>,
+                _: ConnId,
+                _: &[u8],
+                _: &mut NeedOut<'_>,
+            ) -> Result<(), NeedErr> {
+                Err(NeedErr::Denied)
+            }
+            async fn read(
+                &self,
+                _: &Caller<'_>,
+                _: ConnId,
+                _: u32,
+                _: &mut NeedOut<'_>,
+            ) -> Result<(), NeedErr> {
+                Err(NeedErr::Denied)
+            }
+            async fn close(&self, _: &Caller<'_>, _: ConnId, _: bool) {}
+            async fn fetch(
+                &self,
+                _: &Caller<'_>,
+                _: FetchNeed<'_>,
+                _: &mut NeedOut<'_>,
+            ) -> Result<(), NeedErr> {
+                Err(NeedErr::Denied)
+            }
+            async fn secret(
+                &self,
+                _: &Caller<'_>,
+                _: u32,
+                _: &mut NeedOut<'_>,
+            ) -> Result<(), NeedErr> {
+                Err(NeedErr::Denied)
+            }
+            async fn record(
+                &self,
+                _: &Caller<'_>,
+                _: RecordNeed<'_>,
+                _: &mut NeedOut<'_>,
+            ) -> Result<(), NeedErr> {
+                Err(NeedErr::Denied)
+            }
+            async fn directory(
+                &self,
+                cx: &Caller<'_>,
+                n: DirNeed<'_>,
+                res: &mut NeedOut<'_>,
+            ) -> Result<(), NeedErr> {
+                self.0.apply(cx, n, res).await
+            }
+            fn release(&self, _: &Caller<'_>) {}
+        }
+
+        /// What each played instance (named by its config) read back, as (count, listed) pairs.
+        type SeenMap = BTreeMap<Vec<u8>, Vec<(u64, usize)>>;
+        static SEEN: Mutex<SeenMap> = Mutex::new(BTreeMap::new());
+
+        struct Player(Vec<u8>);
+
+        impl Open for Player {
+            async fn open(_h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
+                Ok(Self(config.with(|c| c.to_vec())))
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+            fn describe(d: &mut Describe<'_>) {
+                d.methods(a::M_REFRESH);
+                d.facts(a::FB_PROVISION);
+                d.schema(r#"{"type":"object"}"#);
+            }
+        }
+
+        async fn create(kind: u32, state: u32) -> String {
+            let made = api::directory(api::Dir::Create {
+                kind,
+                state,
+                pull: false,
+                document: b"{}",
+                indexes: &[],
+            });
+            made.await.expect("create").id
+        }
+
+        async fn change(group: &str, add: &[&str], remove: &[&str]) {
+            let changed = api::directory(api::Dir::Apply {
+                kind: dir::GROUP,
+                id: group,
+                expected_version: 0,
+                apply: 0,
+                state: 0,
+                document: b"",
+                indexes: &[],
+                add,
+                remove,
+                replace: &[],
+            });
+            assert_eq!(changed.await.expect("apply").code, dir::OK);
+        }
+
+        async fn delete(kind: u32, id: &str) {
+            let deleted = api::directory(api::Dir::Delete {
+                kind,
+                id,
+                expected_version: 0,
+            });
+            assert_eq!(deleted.await.expect("delete").code, dir::OK);
+        }
+
+        impl Player {
+            async fn note(&self, group: &str) {
+                let kind = dir::MEMBER;
+                let count = api::directory(api::Dir::Count { kind, scope: group });
+                let count = count.await.expect("count").count;
+                let listed = api::directory(api::Dir::Scan {
+                    kind,
+                    scope: group,
+                    after: "",
+                    limit: 10,
+                });
+                let listed = listed.await.expect("scan").rows.len();
+                crate::lock_of(&SEEN)
+                    .entry(self.0.clone())
+                    .or_default()
+                    .push((count, listed));
+            }
+        }
+
+        impl Auth for Player {
+            async fn refresh(&self, _h: &'static Host) -> Result<Reply, Fail> {
+                let one = create(dir::SUBJECT, dir::STATE_ACTIVE).await;
+                let two = create(dir::SUBJECT, dir::STATE_ACTIVE).await;
+                let group = create(dir::GROUP, 0).await;
+                let (kind, id) = (dir::GROUP, group.as_str());
+                let got = api::directory(api::Dir::Get { kind, id });
+                let got = got.await.expect("get");
+                assert_eq!((got.id.as_str(), got.document.as_slice()), (id, &b"{}"[..]));
+                change(&group, &[&one, &two], &[]).await;
+                change(&group, &[&two], &[]).await;
+                self.note(&group).await;
+                change(&group, &[], &[&two]).await;
+                self.note(&group).await;
+                change(&group, &[&two], &[]).await;
+                delete(dir::SUBJECT, &two).await;
+                self.note(&group).await;
+                delete(dir::GROUP, &group).await;
+                self.note(&group).await;
+                Ok(Reply::new())
+            }
+        }
+
+        mod player_fx {
+            use super::*;
+            busbar_plugin_sdk::plugin!(Auth, Player, name: "fix1-directory-player");
+        }
+
+        /// The members read back after: adds, a remove, the deletion of a member, the deletion of the group.
+        fn play(name: &str) -> Vec<(u64, usize)> {
+            let (store, _held) = crate::journal::fixture::store(name);
+            let policies = HashMap::from([("scim".into(), ProvisioningPolicy::default())]);
+            let directory = EngineDirectory::new(store, policies, Arc::default());
+            let linked = busbar_host::Linked {
+                alias: "fix1-directory-player",
+                plugin: &player_fx::PLUGIN,
+            };
+            let image = busbar_host::admit(linked, 0).expect("admitted");
+            let config = format!(r#"{{"play":"{name}"}}"#).into_bytes();
+            let (inst, _) = image
+                .open::<a::Marker>("scim", &config, None, Accept::default())
+                .expect("opens");
+            let proxy = a::Proxy::bind(Arc::clone(&inst)).expect("an auth proxy");
+            let needs = DirOnly(directory);
+            let caller = Caller {
+                plugin: &inst.identity,
+                kind: KindCode::Auth,
+                name: &inst.name,
+                instance: inst.id,
+                slot: inst.slot,
+                chain: 1,
+                deadline: Instant::now() + Duration::from_secs(10),
+                stack: CallStack::default(),
+                out_of_process: false,
+                mono_ns: 0,
+                limits: inst.limits,
+            };
+            let row = NeedRow::of(KindCode::Auth, false).with_directory();
+            let mut driver = Driver::new(&needs, caller).with_row(row);
+            crate::journal::fixture::run(async {
+                let out = BufQueues::global().acquire(busbar_host::image::OUT_MAX);
+                proxy.refresh(&mut driver, out).await.expect("plays");
+            });
+            crate::lock_of(&SEEN).remove(&config).expect("played")
+        }
+
+        #[test]
+        fn fix1_a_groups_member_count_is_its_member_rows() {
+            assert_eq!(play("fix1-dir-count")[..2], [(2, 2), (1, 1)]);
+        }
+
+        #[test]
+        fn fix1_a_deleted_member_or_group_leaves_no_membership() {
+            assert_eq!(play("fix1-dir-delete")[2..], [(1, 1), (0, 0)]);
+        }
+    }
 }

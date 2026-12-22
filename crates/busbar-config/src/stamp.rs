@@ -194,3 +194,68 @@ impl_one! {
         replace(&fresh, config_path).map(|()| Some(out))
     }
 }
+
+#[cfg(test)]
+mod fix1_red_tests {
+    use super::*;
+
+    /// The config file's text after `settled` is written back over `config`.
+    fn written_back(name: &str, config: &str, settled: &str) -> String {
+        let dir = std::env::temp_dir().join(format!("busbar-fix1-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create the directory");
+        let path = dir.join("config.yaml");
+        fs::write(&path, config).expect("write the config");
+        write_back_store_settings(&path, settled.as_bytes(), None).expect("writes back");
+        let after = fs::read_to_string(&path).expect("read the config");
+        let _ = fs::remove_dir_all(&dir);
+        after
+    }
+
+    #[test]
+    fn fix1_a_template_in_a_list_is_never_written_resolved() {
+        std::env::set_var("FIX1_STAMP_TOKEN", "resolved-secret");
+        let same = written_back(
+            "list",
+            "store:\n  module: kv\n  settings:\n    nodes: [{url: u, token: \"${FIX1_STAMP_TOKEN}\"}]\n    ttl: 1\n",
+            r#"{"nodes":[{"url":"u","token":"resolved-secret"}],"ttl":2}"#,
+        );
+        assert!(!same.contains("resolved-secret"), "{same}");
+        assert!(same.contains("${FIX1_STAMP_TOKEN}"), "{same}");
+        assert!(same.contains(r#""ttl":2"#), "{same}");
+        let longer = written_back(
+            "longer",
+            "store:\n  module: kv\n  settings:\n    tokens: [\"${FIX1_STAMP_TOKEN}\"]\n    ttl: 1\n",
+            r#"{"tokens":["added","resolved-secret"],"ttl":2}"#,
+        );
+        assert!(!longer.contains("resolved-secret"), "{longer}");
+        assert!(longer.contains("${FIX1_STAMP_TOKEN}"), "{longer}");
+    }
+
+    #[test]
+    fn fix1_a_write_back_keeps_what_an_unquoted_template_reads_as() {
+        std::env::set_var("FIX1_STAMP_FLAG", "false");
+        let after = written_back(
+            "flag",
+            "store:\n  module: kv\n  settings:\n    verify: ${FIX1_STAMP_FLAG}\n    ttl: 1\n",
+            r#"{"verify":false,"ttl":2}"#,
+        );
+        let (text, _) = crate::load::interpolate(&after).expect("interpolates");
+        let doc = crate::load::document(&text).expect("a mapping");
+        let settings = doc.get("store").and_then(|store| store.get("settings"));
+        let verify = settings.and_then(|settings| settings.get("verify"));
+        assert_eq!(verify, Some(&Value::Bool(false)), "{after}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fix1_a_directory_fsync_failure_does_not_say_nothing_was_written() {
+        let path = std::env::temp_dir().join("busbar-fix1-no-such-directory/config.yaml");
+        let refused = sync_parent(&path).expect_err("no such directory");
+        assert!(
+            !refused.text.contains("nothing was written"),
+            "{}",
+            refused.text
+        );
+    }
+}

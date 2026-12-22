@@ -97,6 +97,67 @@ fn native_former_names_enforce_alias_and_count() {
 }
 
 #[test]
+fn fix1_a_native_plugin_whose_alias_is_its_name_needs_no_former_name() {
+    let mut manifest = Manifest {
+        name: "fixture-store".into(),
+        alias: "fixture-store".into(),
+        kind: "store".into(),
+        version: "1.6.0".into(),
+        publisher: "fixture-publisher".into(),
+        ..Manifest::default()
+    };
+    assert!(validate_identity_for(&manifest, "busbar", true)
+        .expect("the alias is the name")
+        .is_none());
+
+    manifest.former_names = vec!["fixture-store".into()];
+    assert_eq!(
+        validate_identity_for(&manifest, "busbar", true).unwrap_err(),
+        "manifest former name 'fixture-store' repeats another name of the plugin"
+    );
+
+    manifest.alias = "fixture".into();
+    manifest.former_names = vec!["old-fixture".into()];
+    let error = validate_identity_for(&manifest, "busbar", true).unwrap_err();
+    assert!(
+        error.contains("must contain the alias exactly once"),
+        "{error}"
+    );
+}
+
+#[test]
+fn fix1_reference_fields_refuse_a_blob_that_is_not_whole_entries() {
+    use crate::metadata::extensions::{reference_fields, EXT_REFERENCE_FIELDS};
+
+    let mut blob = u16::try_from(EXT_REFERENCE_FIELDS.len())
+        .expect("a short key")
+        .to_le_bytes()
+        .to_vec();
+    blob.extend_from_slice(EXT_REFERENCE_FIELDS.as_bytes());
+    let value = br#"["region"]"#;
+    blob.extend_from_slice(
+        &u32::try_from(value.len())
+            .expect("a short value")
+            .to_le_bytes(),
+    );
+    blob.extend_from_slice(value);
+    assert_eq!(reference_fields(&blob), Ok(vec!["region".to_string()]));
+    assert_eq!(reference_fields(&[]), Ok(Vec::new()));
+
+    assert!(
+        reference_fields(&blob[..blob.len() - 1]).is_err(),
+        "a cut entry must not read as absent"
+    );
+    let mut trailing = blob.clone();
+    trailing.push(0);
+    assert!(reference_fields(&trailing).is_err(), "a byte past the end");
+    // An entry whose value claims to run past the end hides the one behind it.
+    let mut hidden = vec![1, 0, b'x', 0xFF, 0xFF, 0, 0];
+    hidden.extend_from_slice(&blob);
+    assert!(reference_fields(&hidden).is_err(), "a hidden entry");
+}
+
+#[test]
 fn trust_configuration_reports_invalid_embedded_roots_even_with_opt_in() {
     let floors = BTreeMap::new();
     let input = TrustInput {

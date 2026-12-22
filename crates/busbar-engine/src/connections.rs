@@ -965,4 +965,25 @@ mod tests {
         }
         assert!(!crate::token_exchange::reserved_subject("alice"));
     }
+
+    #[test]
+    fn fix1_an_empty_grant_forgets_the_challenged_reauthorizations() {
+        let (c, _, _, _) = custody("conn-fix1-empty-grant", 9);
+        let (plugin, instance, subject, upstream) = IDS;
+        let challenge = "Bearer error=\"insufficient_scope\", scope=\"tools:write\"";
+        run(async {
+            assert!(
+                c.put_grant(plugin, instance, subject, upstream, b"g1")
+                    .await
+            );
+            for _ in 0..3 {
+                assert_eq!(c.challenges_spent(IDS, challenge, true).await, Some(false));
+            }
+            assert_eq!(c.challenges_spent(IDS, challenge, false).await, Some(true));
+            let deleted = c.put_grant(plugin, instance, subject, upstream, b"");
+            assert!(deleted.await);
+            assert_eq!(grant(&c).await, Some(None));
+            assert_eq!(c.challenges_spent(IDS, challenge, false).await, Some(false));
+        });
+    }
 }

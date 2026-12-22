@@ -729,4 +729,38 @@ groups:
             "33-level hierarchy must be refused: {r33:?}"
         );
     }
+
+    #[test]
+    fn fix1_a_view_whose_of_is_not_text_is_no_limit() {
+        for bad in ["5", "\"\"", "{}", "[\"points\"]", "true"] {
+            let view = format!(r#"{{"metric":"budget","of":{bad},"amount":10,"per":"day"}}"#);
+            assert_eq!(Limit::of_view(&view), None, "{view}");
+        }
+        assert_eq!(
+            Limit::of_view(r#"{"metric":"budget","of":null,"amount":10,"per":"day"}"#),
+            Some(Limit::new(Metric::Budget, 10, Some(Per::Day)))
+        );
+    }
+
+    #[test]
+    fn fix1_a_group_that_would_be_skipped_is_refused() {
+        let judge = |text: &str| {
+            let mut out = Vec::new();
+            judge_groups(&document(text).expect("yaml"), &mut out);
+            out
+        };
+        for bad in [
+            "groups:\n  42:\n    limits:\n      - { requests: 1, per: day }\n",
+            "groups: [a]\n",
+            "groups: a\n",
+        ] {
+            assert!(!judge(bad).is_empty(), "must refuse: {bad}");
+        }
+        for fine in [
+            "groups:\n",
+            "groups:\n  \"42\":\n    limits:\n      - { requests: 1, per: day }\n",
+        ] {
+            assert!(judge(fine).is_empty(), "must accept: {fine}");
+        }
+    }
 }

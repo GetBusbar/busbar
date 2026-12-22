@@ -1982,4 +1982,29 @@ mod tests {
             "a commit past the bound is refused"
         );
     }
+
+    /// A session cancelled outside any other entry is an outermost entry: what it was lent is wiped at its
+    /// exit, so the next one starts the thread's crypto arena over.
+    #[test]
+    fn fix1_a_session_cancel_resets_the_crypto_arena() {
+        use crate::host_side::host_vt::{HOST, TestCrypto, vt};
+        std::thread::spawn(|| {
+            let lent_at = || {
+                let mut at = 0;
+                session_cancel(7, &mut || {
+                    at = HOST.scoped(|ctx| {
+                        let lent = vt::random::<TestCrypto>(ctx, 32);
+                        assert_eq!(lent.out.get().len(), 32);
+                        lent.out.get().as_ptr().addr()
+                    });
+                    Status::OK
+                });
+                at
+            };
+            let first = lent_at();
+            assert_eq!(lent_at(), first, "the second cancel reuses the wiped arena");
+        })
+        .join()
+        .expect("test thread");
+    }
 }

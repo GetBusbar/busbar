@@ -1926,3 +1926,58 @@ mod tests {
         assert!(crate::failed_cases(&results).is_empty());
     }
 }
+
+#[cfg(test)]
+mod fix1_red_tests {
+    use super::*;
+
+    /// The text of this file's top-level function `name`.
+    fn fix1_body(name: &str) -> &'static str {
+        let src = include_str!("run.rs");
+        let at = src.find(&format!("\nfn {name}(")).unwrap();
+        src[at..].split("\n}\n").next().unwrap()
+    }
+
+    /// A container that runs is cleaned up even when its port or its readiness never comes.
+    #[test]
+    fn fix1_cleanup_is_registered_before_the_readiness_wait() {
+        let body = fix1_body("start_docker");
+        let at = |needle: &str| body.find(needle).unwrap();
+        assert!(at("&svc.cleanup") < at("[\"port\", &id"));
+        assert!(at("&svc.cleanup") < at("svc.ready_log"));
+    }
+
+    /// The background load and the direct probe count in the case's CPU, verdict and errors.
+    #[test]
+    fn fix1_a_case_reports_its_background_and_direct_loads() {
+        let body = fix1_body("run_case");
+        assert!(!body.contains("out.ok.max(1)"));
+        assert!(body.contains("dead_background(bg_out.as_ref())"));
+        assert!(body.contains("merged_errors(&out, &probe, direct.as_ref())"));
+    }
+
+    /// Another plugin whose name starts the same is not the plugin, and two versions are an error.
+    #[test]
+    fn fix1_a_plugin_is_exactly_one_tarball() {
+        let root = std::env::temp_dir().join(format!("hammer-exact-{}", std::process::id()));
+        let skip = |case: &str, files: &[&str]| {
+            let dir = root.join(case);
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in files {
+                std::fs::write(dir.join(f), b"").unwrap();
+            }
+            plugins_skip(&["busbar-store-sqlite".to_owned()], Some(dir.as_path()))
+        };
+        let versions = [
+            "busbar-store-sqlite-1.5.0-x86_64.tar.gz",
+            "busbar-store-sqlite-1.6.0-x86_64.tar.gz",
+        ];
+        let other = skip("other", &["busbar-store-sqlite-extra-1.6.0-x86_64.tar.gz"]);
+        let two = skip("two", &versions);
+        std::fs::remove_dir_all(&root).unwrap();
+        let why = other.unwrap().expect("the plugin is not packed");
+        assert!(why.contains("busbar-store-sqlite not in"), "{why}");
+        let e = two.unwrap_err();
+        assert!(versions.iter().all(|v| e.contains(v)), "{e}");
+    }
+}

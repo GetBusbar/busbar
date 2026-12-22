@@ -202,6 +202,19 @@ fn a_response_that_does_not_name_the_request_that_was_sent_is_not_that_requests_
     }
 }
 
+/// The far end writes the id a refusal repeats, so only its first characters are repeated.
+#[test]
+fn fix1_an_uncorrelated_refusal_bounds_the_far_ends_id() {
+    let id = "k".repeat(100 * 1024);
+    let e = reply_err(
+        json::json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+        sent(json::json!(1)),
+    );
+    assert_eq!(e.kind, NotAnAnswerKind::Uncorrelated);
+    assert!(e.reason.len() < 4096, "{} bytes", e.reason.len());
+    assert!(e.reason.contains("`id` \"kkk"), "{}", e.reason);
+}
+
 /// The control the case above is worthless without: a response that DOES name the request is served,
 #[test]
 fn a_response_naming_the_request_that_was_sent_is_read_and_its_payload_survives() {

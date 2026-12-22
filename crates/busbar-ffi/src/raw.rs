@@ -968,4 +968,17 @@ mod tests {
             drop(body);
         }
     }
+
+    #[test]
+    fn fix1_an_answer_cut_back_no_longer_closes_the_session_it_marked() {
+        let mut block = [0u8; 32];
+        let mut raw = RawOut::over(&mut block);
+        let mut closed = false;
+        let mut out = Out::with_close(&mut raw, &TEST_HOST, &mut closed);
+        assert!(out.append(b"finish closed"));
+        out.mark_session_closed();
+        assert!(out.is_session_closed());
+        out.truncate(0);
+        assert!(!out.is_session_closed(), "the mark outlived its answer");
+    }
 }

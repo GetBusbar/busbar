@@ -1539,4 +1539,42 @@ groups:
             assert_eq!(parents(&reload()), under, "{method}");
         }
     }
+
+    #[test]
+    fn fix1_group_limit_refuses_non_string_qualifiers() {
+        let (groups, keys) = (Groups::default(), Keys::default());
+        for (name, limit) in [
+            ("bad-of", r#"{"budget":1000,"of":5,"per":"day"}"#),
+            ("bad-exhaust", r#"{"requests":10,"on_exhaust":1}"#),
+        ] {
+            let body = format!(r#"{{"name":"{name}","config":{{"limits":[{limit}]}}}}"#);
+            let res = groups
+                .route(&keys, "POST", "/groups", body.as_bytes())
+                .expect("a group route");
+            assert_eq!(res.status, 400, "{limit}: {}", res.body);
+            assert!(!groups.exists(name), "{limit} must create nothing");
+        }
+    }
+
+    #[test]
+    fn fix1_group_names_longer_than_the_cap_are_refused() {
+        let (groups, keys) = (
+            Groups::from_config("groups:\n  root: {}\n"),
+            Keys::default(),
+        );
+        let create = |name: &str| {
+            let body = format!(r#"{{"name":"{name}","config":{{}}}}"#);
+            status(
+                groups
+                    .route(&keys, "POST", "/groups", body.as_bytes())
+                    .expect("a group route"),
+            )
+        };
+        let (long, longest) = ("g".repeat(MAX_NAME + 1), "g".repeat(MAX_NAME));
+        assert_eq!(create(&long), 400);
+        assert_eq!(create(&longest), 201);
+        let refused = groups.provision(&long, "root").err().map(|a| a.status);
+        assert_eq!(refused, Some(400));
+        assert!(!groups.exists(&long));
+    }
 }

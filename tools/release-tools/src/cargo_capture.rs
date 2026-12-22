@@ -201,4 +201,32 @@ mod tests {
         assert!(parse(&["build", "--locked", "--features=a", "--features", "b"]).is_err());
         assert!(parse(&["build", "--locked", "--target="]).is_err());
     }
+
+    #[test]
+    fn fix1_selections_the_metadata_would_miss_are_refused() {
+        let parse = |args: &[&str]| {
+            metadata_options(
+                &["build", "--locked"]
+                    .iter()
+                    .chain(args)
+                    .map(|s| s.to_string())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        for refused in [
+            &["-F", "extra"][..],
+            &["-Fextra"],
+            &["-vF", "extra"],
+            &["-m", "x/Cargo.toml"],
+            &["-Zunstable-options"],
+            &["-C", "x"],
+            &["--config", "net.offline=true"],
+            &["--config=net.offline=true"],
+        ] {
+            assert!(parse(refused).is_err(), "{refused:?}");
+        }
+        for kept in [&["-p", "example", "-r", "-j", "4"][..], &["-j4", "-vv"]] {
+            assert!(parse(kept).is_ok(), "{kept:?}");
+        }
+    }
 }

@@ -68,6 +68,44 @@ fn descriptor_echo_retains_complete_invocation_route_generation_binding() {
 }
 
 #[test]
+fn fix1_a_forward_member_with_a_control_character_is_refused() {
+    use busbar_plugin_sdk::resource_admission::{
+        Forward, Invalid, Resource, decode_inventory, write_resource,
+    };
+    for (member, clean) in [
+        ("openai/gpt", true),
+        ("openai/gpt\r\nx", false),
+        ("openai/gpt\0", false),
+        ("openai/gpt\u{85}", false),
+    ] {
+        let resource = Resource {
+            scope: Scope {
+                kind: "pool",
+                value: "chat",
+            },
+            forwards: vec![Forward {
+                descriptor: 1,
+                group: "g",
+                member,
+                upstream: "u",
+                protocol: "",
+                upstream_name: "",
+                method: "POST",
+                target: "/v1",
+            }],
+        };
+        let mut out = Reply::new();
+        write_resource(&mut out, &resource).unwrap();
+        let read = decode_inventory(out.as_bytes(), 4096);
+        if clean {
+            assert_eq!(read, Ok(vec![resource]));
+        } else {
+            assert_eq!(read, Err(Invalid), "{member:?}");
+        }
+    }
+}
+
+#[test]
 fn selection_answer_is_bounded_before_decoding() {
     assert!(decode_selection(&vec![0; 16 * 1024 + 1]).is_err());
     let mut out = Reply::new();

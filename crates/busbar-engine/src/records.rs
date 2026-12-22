@@ -333,4 +333,169 @@ mod tests {
         assert!(!records.store(LK_CALLER, 0, b"k", b"v", None));
         assert!(!records.store(LK_CHAIN, 0, b"k", b"v", None));
     }
+
+    fn fix1_stored(
+        id: &str,
+    ) -> (
+        Arc<crate::store::PluginRecords>,
+        crate::journal::fixture::Held,
+    ) {
+        let (core, held) = crate::journal::fixture::store(id);
+        let precs = crate::store::PluginRecords::new(core, Some(&[7; 32]));
+        (Arc::new(precs), held)
+    }
+
+    async fn fix1_kept(records: &Records, key: &[u8]) -> bool {
+        !records.find(0, 1, key, None).await.is_empty()
+    }
+
+    #[test]
+    fn fix1_an_unreadable_row_hides_no_other_of_its_batch() {
+        let (precs, _held) = fix1_stored("fix1-records-sealed");
+        let records = Records::in_store(Arc::clone(&precs), "p", "i");
+        crate::journal::fixture::run(async {
+            assert!(records.put(0, 0, b"a", b"v", None).await);
+            let sealed = (&b"s"[..], 0, true);
+            let wrote = precs.write(("p", "i"), None, b"b", Some(sealed)).await;
+            assert_eq!(wrote, Ok(()));
+            let asked = [(0, 1, b"a".to_vec()), (0, 1, b"b".to_vec())];
+            let found = format!("{:?}", records.find_many(&asked, None).await);
+            assert!(found.contains("[[([97], [118])], []]"), "{found}");
+        });
+    }
+
+    #[test]
+    fn fix1_a_store_that_does_not_answer_is_no_miss() {
+        let (precs, held) = fix1_stored("fix1-records-outage");
+        let records = Records::in_store(precs, "p", "i");
+        crate::journal::fixture::run(async {
+            assert!(records.put(0, 0, b"a", b"v", None).await);
+            crate::audit::lock(&held).reads.extend([true; 16]);
+            let asked = [(0, 1, b"a".to_vec()), (0, 1, b"b".to_vec())];
+            let found = format!("{:?}", records.find_many(&asked, None).await);
+            assert!(found.starts_with("Err"), "{found}");
+        });
+    }
+
+    #[test]
+    fn fix1_the_retain_cap_counts_records_an_earlier_process_wrote() {
+        use busbar_plugin_sdk::plane::LK_RETAIN as KEEP;
+        let (precs, _held) = fix1_stored("fix1-records-restart");
+        crate::journal::fixture::run(async {
+            let first = Records::in_store(Arc::clone(&precs), "p", "i").retaining(Some(2));
+            assert!(first.put(KEEP, 0, b"t1", b"v", None).await);
+            assert!(first.put(KEEP, 0, b"t2", b"v", None).await);
+            let second = Records::in_store(Arc::clone(&precs), "p", "i").retaining(Some(2));
+            assert!(second.put(KEEP, 0, b"t3", b"v", None).await);
+            assert!(!fix1_kept(&second, b"t1").await, "the oldest goes");
+            assert!(fix1_kept(&second, b"t2").await);
+            assert!(fix1_kept(&second, b"t3").await);
+        });
+    }
+
+    #[test]
+    fn fix1_racing_retained_writes_stay_within_the_cap() {
+        use busbar_plugin_sdk::plane::LK_RETAIN as KEEP;
+        let (precs, held) = fix1_stored("fix1-records-race");
+        let records = Records::in_store(precs, "p", "i").retaining(Some(1));
+        let (arrived, go) = crate::audit::lock(&held).hold();
+        let (done, finished) = std::sync::mpsc::channel();
+        let (one, two) = (records.clone(), records.clone());
+        let a = std::thread::spawn(move || {
+            crate::journal::fixture::run(one.put(KEEP, 0, b"a", b"v", None))
+        });
+        arrived.recv().expect("the first write reached the store");
+        let b = std::thread::spawn(move || {
+            let stored = crate::journal::fixture::run(two.put(KEEP, 0, b"b", b"v", None));
+            let _ = done.send(());
+            stored
+        });
+        let _ = finished.recv_timeout(Duration::from_millis(500));
+        go.send(()).expect("the first write is let go");
+        assert!(a.join().expect("a"));
+        assert!(b.join().expect("b"));
+        let (a, b) = crate::journal::fixture::run(async {
+            (
+                fix1_kept(&records, b"a").await,
+                fix1_kept(&records, b"b").await,
+            )
+        });
+        assert!(a != b, "exactly one is kept: a {a}, b {b}");
+    }
+
+    #[test]
+    fn fix1_a_refused_retained_write_evicts_nothing() {
+        use busbar_plugin_sdk::plane::LK_RETAIN as KEEP;
+        let (precs, _held) = fix1_stored("fix1-records-refused");
+        let records = Records::in_store(precs, "p", "i").retaining(Some(2));
+        crate::journal::fixture::run(async {
+            assert!(records.put(KEEP, 0, b"t1", b"v", None).await);
+            assert!(records.put(KEEP, 0, b"t2", b"v", None).await);
+            assert!(!records.put(KEEP, 0, &[b'k'; 1025], b"v", None).await);
+            assert!(fix1_kept(&records, b"t1").await);
+            assert!(fix1_kept(&records, b"t2").await);
+        });
+    }
+
+    #[tokio::test]
+    async fn fix1_a_deleted_or_plainly_rewritten_record_leaves_the_retain_order() {
+        use busbar_plugin_sdk::plane::LK_RETAIN as KEEP;
+        let records = Records::default().retaining(Some(2));
+        assert!(records.put(KEEP, 0, b"t1", b"v", None).await);
+        assert!(records.put(KEEP, 0, b"t2", b"v", None).await);
+        assert!(records.remove(0, b"t2", None).await);
+        assert!(records.put(KEEP, 0, b"t3", b"v", None).await);
+        assert!(
+            fix1_kept(&records, b"t1").await,
+            "a deleted one holds no place"
+        );
+
+        let records = Records::default().retaining(Some(2));
+        assert!(records.put(KEEP, 0, b"r", b"v", None).await);
+        assert!(records.put(0, 0, b"r", b"w", None).await);
+        for key in [&b"x"[..], b"y", b"z"] {
+            assert!(records.put(KEEP, 0, key, b"v", None).await);
+        }
+        assert!(
+            fix1_kept(&records, b"r").await,
+            "a plain record is never evicted"
+        );
+    }
+
+    #[tokio::test]
+    async fn fix1_an_expired_retained_record_goes_before_a_live_older_one() {
+        use busbar_plugin_sdk::plane::LK_RETAIN as KEEP;
+        let records = Records::default().retaining(Some(2));
+        assert!(records.put(KEEP, 0, b"a", b"v", None).await);
+        assert!(records.put(KEEP, 1, b"b", b"v", None).await);
+        tokio::time::sleep(Duration::from_millis(2_100)).await;
+        assert!(records.put(KEEP, 0, b"c", b"v", None).await);
+        assert!(fix1_kept(&records, b"a").await, "a live record was evicted");
+        assert!(fix1_kept(&records, b"c").await);
+    }
+
+    #[tokio::test]
+    async fn fix1_a_retain_max_of_zero_refuses_the_write() {
+        use busbar_plugin_sdk::plane::LK_RETAIN as KEEP;
+        let records = Records::default().retaining(Some(0));
+        assert!(!records.put(KEEP, 0, b"a", b"v", None).await);
+        assert!(!fix1_kept(&records, b"a").await);
+    }
+
+    #[test]
+    fn fix1_records_in_memory_are_bounded_by_size() {
+        let records = Records::default();
+        assert!(!records.store(0, 0, b"big", &vec![0; 64 * 1024 + 1], None));
+        assert!(!records.store(0, 0, &[b'k'; 1025], b"v", None));
+        let value = vec![0; 64 * 1024];
+        let stored = (0..4_200u32)
+            .take_while(|i| records.store(0, 0, &i.to_be_bytes(), &value, None))
+            .count();
+        assert!((4_000..4_200).contains(&stored), "{stored} were stored");
+        assert!(records.delete(0, &0u32.to_be_bytes(), None));
+        assert!(
+            records.store(0, 0, b"next", &value, None),
+            "a delete makes room"
+        );
+    }
 }

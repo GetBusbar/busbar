@@ -104,6 +104,36 @@ fn any_first_party_sonic_rs_use_is_refused() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn fix1_a_symlink_in_a_first_party_tree_is_refused() {
+    let outside = scratch("symlink-outside");
+    put(&outside, "codec/mod.rs", "use sonic_rs::Value;\n");
+    for (name, target) in [("codec.rs", "codec/mod.rs"), ("codec", "codec")] {
+        let root = scratch("symlink");
+        put(&root, "crates/a/src/lib.rs", "mod codec;\n");
+        let link = root.join("crates/a/src").join(name);
+        std::os::unix::fs::symlink(outside.join(target), &link).expect("symlink");
+        let refused = no_sonic_rs(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|e| e.starts_with(&format!("crates/a/src/{name}: symlink"))),
+            "{refused:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&outside);
+}
+
+#[test]
+fn fix1_replace_rows_are_found() {
+    let manifest = "[replace]\n\"sonic-rs:0.5.0\" = { git = \"https://x/y\" }\n\
+                    \"serde:1.0.0\" = { path = \"s\" }\n\
+                    \"https://x/index#faststr@0.2.0\" = { path = \"f\" }\n";
+    assert_eq!(manifest_uses(manifest).expect("manifest"), [2, 4]);
+}
+
 #[test]
 fn raw_identifiers_legacy_tables_src_target_dirs_and_empty_roots_are_caught() {
     // Raw identifiers like r#sonic_rs must be caught.

@@ -3507,3 +3507,156 @@ mod replay_and_adoption_tests {
         assert!(keys.verify(&tok4).is_none());
     }
 }
+
+#[cfg(test)]
+mod fix1_tests {
+    use super::*;
+    use busbar_plugin_sdk::records::{Reply, Writer as _};
+
+    /// A verifier of core-issued credentials: the credential id is the request's path, its replay claim one key.
+    mod fx {
+        use busbar_plugin_sdk::auth::{self, AuthReq, IssuedShapeRec, ReplayRec};
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+        use busbar_plugin_sdk::records::{tag as g, Full, Nested, Out, Writer as _};
+        use busbar_plugin_sdk::Auth;
+
+        pub(super) const KIND: &str = "fix1-key";
+
+        fn shape_texts(w: &mut Nested<'_>) -> Result<(), Full> {
+            for text in ["AKIA", "ABCDEFGH", "ABCDEFGH"] {
+                w.put_text(g::TEXT, text)?;
+            }
+            Ok(())
+        }
+
+        pub(super) struct IssuedAuth;
+
+        impl Open for IssuedAuth {
+            async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                Ok(Self)
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+            fn describe(d: &mut Describe<'_>) {
+                d.methods(auth::M_VERIFY);
+                d.schema(r#"{"type":"object"}"#);
+                d.item_text(auth::tag::D_ISSUED_KIND, KIND);
+                let shape = IssuedShapeRec {
+                    id_len: 20,
+                    secret_len: 40,
+                };
+                d.item_pod_nested(auth::tag::D_ISSUED_SHAPE, &shape, shape_texts);
+            }
+        }
+
+        impl Auth for IssuedAuth {
+            fn verify(&self, _h: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
+                out.put_text(g::ID_SUBJECT, req.path.get().trim_start_matches('/'))?;
+                out.put_pod_tail(auth::tag::REPLAY, &ReplayRec { ttl_s: 60 }, b"jti")?;
+                Ok(())
+            }
+        }
+
+        busbar_plugin_sdk::plugin!(Auth, IssuedAuth, name: "engine-fixture-fix1-issued");
+    }
+
+    fn signed() -> Keys {
+        Keys::signed_by(crate::tokens::Signer::of_secret(&[7; 32]).ok())
+    }
+
+    #[test]
+    fn fix1_one_subjects_replay_claims_do_not_lock_out_its_provider() {
+        let linked = busbar_host::Linked {
+            alias: "engine-fixture-fix1-issued",
+            plugin: &fx::PLUGIN,
+        };
+        let image = busbar_host::admit(linked, 0).expect("admit the fixture");
+        let member = Member::Provider {
+            name: "idp".to_owned(),
+            module: "engine-fixture-fix1-issued".to_owned(),
+            settings: Some("{}".to_owned().into()),
+        };
+        let granted = [("idp".to_owned(), vec![fx::KIND.to_owned()])];
+        let (chain, _) = Chain::open_granting(&[image], &[member], &granted, None, None, &|_| 0)
+            .expect("open chain");
+        let shape = busbar_plugin_sdk::host_side::codec::auth::IssuedShape {
+            id_prefix: "AKIA".into(),
+            id_len: 20,
+            id_alphabet: "ABCDEFGH".into(),
+            secret_len: 40,
+            secret_alphabet: "ABCDEFGH".into(),
+        };
+        let keys = signed();
+        let (key, _, (public_id, _)) = keys
+            .mint_issuing(Mint::default(), fx::KIND, &shape)
+            .expect("mints");
+        for i in 0..32_768u32 {
+            let won = keys.claim_replay("idp", &i.to_be_bytes(), 60);
+            assert_eq!(won, Some(true));
+        }
+        let mut head = Reply::new();
+        head.put_text(g::H_PATH, &format!("/{public_id}"))
+            .expect("fits");
+        let judge = || chain.authenticate(Records::new(head.as_bytes()), &keys);
+        let judged = judge();
+        assert!(
+            matches!(&judged, Outcome::Verified(Principal::Key { id, .. }) if *id == key.id),
+            "{judged:?}"
+        );
+        assert_eq!(
+            judge(),
+            Outcome::Unverified { presented: true },
+            "a replay is still refused"
+        );
+    }
+
+    #[test]
+    fn fix1_a_table_still_dirty_after_its_resyncs_is_an_error() {
+        let (store, held) = crate::journal::fixture::store("fix1-authn-dirty");
+        let keys = Arc::new(signed());
+        keys.attach_store(store).expect("attach");
+        // Every store read dirties the table again, so no resync can settle it.
+        let dirtied = Arc::clone(&keys);
+        locked(&held).on_read = Some(Box::new(move || dirtied.mark_dirty()));
+        keys.mark_dirty();
+        let blocking = keys.resync_if_dirty();
+        let awaited = crate::journal::fixture::run(keys.resync_if_dirty_async());
+        locked(&held).on_read = None;
+        assert!(blocking.is_err(), "Ok over a dirty table");
+        assert!(awaited.is_err(), "async: Ok over a dirty table");
+        assert_eq!(keys.resync_if_dirty(), Ok(()));
+    }
+
+    #[test]
+    fn fix1_a_rotated_token_expires_with_its_key() {
+        let keys = signed();
+        let at = now_s() + 600;
+        let mint = Mint {
+            exp: Some(at),
+            ..Mint::default()
+        };
+        let (key, _) = keys.mint(mint).expect("mints");
+        let (_, token) = keys.rotate(&key.id).expect("rotates").expect("a key");
+        let (_, _, held) = keys.verified(&token).expect("verifies");
+        assert_eq!(held.exp, at);
+    }
+
+    #[test]
+    fn fix1_no_verifier_is_handed_a_core_token() {
+        let mut head = Reply::new();
+        head.put_pair(g::PAIR, "authorization", b"Bearer opaque")
+            .expect("fits");
+        for name in KEY_FIELDS {
+            head.put_pair(g::PAIR, name, b"bbk_a.b").expect("fits");
+        }
+        let read = parse_head(Records::new(head.as_bytes()), true);
+        assert!(read.presented);
+        assert_eq!(read.core_key, None, "the bearer is the credential");
+        let names: Vec<_> = read.headers.iter().map(|p| p.name.get()).collect();
+        assert_eq!(names, ["authorization"]);
+    }
+}

@@ -307,4 +307,20 @@ mod tests {
         .is_err());
         assert!(crate::load::read("plugins:\n  trust:\n    fips_strict: \"yes\"\n").is_err());
     }
+
+    #[test]
+    fn fix1_a_fetch_digest_that_is_not_a_hex_string_is_refused_never_dropped() {
+        let fetch = |sha: &str| {
+            crate::load::read(&format!(
+                "plugins:\n  fetch:\n    - {{url: \"https://cdn.example/p.tar.gz\", sha256: {sha}}}\n"
+            ))
+        };
+        for bad in ["{env: SHA}", "[a]", "1234", "null", "\"\"", "\"abc\""] {
+            let refused = fetch(bad).expect_err(bad);
+            assert!(refused.text.contains("sha256"), "{}", refused.text);
+        }
+        let sha = "ab".repeat(32);
+        let settled = fetch(&format!("\"{sha}\"")).expect("a quoted digest");
+        assert_eq!(settled.plugins.fetch[0].sha256, Some(sha));
+    }
 }

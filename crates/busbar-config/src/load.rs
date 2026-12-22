@@ -1153,4 +1153,86 @@ mod tests {
             "refusal should report the line number of the unclosed reference: {msg}"
         );
     }
+
+    #[test]
+    fn fix1_a_refused_private_reach_entry_never_echoes_its_value() {
+        std::env::set_var("FIX1_LOAD_CANARY", "ftp://canary-secret.example");
+        let settled = read(
+            "providers:\n  p:\n    base_url: \"https://a.example\"\n    api_key: none\n    \
+             private_reach: [\"${FIX1_LOAD_CANARY}\"]\n",
+        )
+        .expect("settles");
+        let refused = settled.refusals.join("\n");
+        assert!(
+            refused.contains("providers.p.private_reach[0]"),
+            "{refused}"
+        );
+        assert!(!refused.contains("canary-secret"), "{refused}");
+    }
+
+    #[test]
+    fn fix1_a_variable_cannot_add_yaml_structure() {
+        std::env::set_var("FIX1_LOAD_KEYS", "a, injected: true");
+        std::env::set_var("FIX1_LOAD_ITEMS", "a, b");
+        std::env::set_var("FIX1_LOAD_URL", "http://127.0.0.1:9, allow_private: true");
+        for (text, name) in [
+            ("x: {k: ${FIX1_LOAD_KEYS}}\n", "FIX1_LOAD_KEYS"),
+            ("x: [${FIX1_LOAD_ITEMS}]\n", "FIX1_LOAD_ITEMS"),
+            (
+                "providers: {p: {protocol: openai, api_key: none, base_url: ${FIX1_LOAD_URL}}}\n",
+                "FIX1_LOAD_URL",
+            ),
+        ] {
+            let refused = interpolate(text).expect_err(text).to_string();
+            assert!(refused.contains(name), "{refused}");
+            assert!(!refused.contains("injected"), "{refused}");
+        }
+        std::env::set_var("FIX1_LOAD_PORT", "8080");
+        std::env::set_var("FIX1_LOAD_DN", "cn=svc,dc=corp,dc=example");
+        std::env::set_var("FIX1_LOAD_QUERY", "https://a.example/v1?x=1&y=2");
+        let (text, unset) = interpolate(
+            "port: ${FIX1_LOAD_PORT}\ndn: \"${FIX1_LOAD_DN}\"\nurl: ${FIX1_LOAD_QUERY}\n",
+        )
+        .expect("plain values interpolate");
+        assert!(unset.is_empty(), "{unset:?}");
+        let doc = document(&text).expect("a mapping");
+        assert_eq!(doc.u64_of("port"), Some(8080));
+        assert_eq!(doc.str_of("dn"), Some("cn=svc,dc=corp,dc=example"));
+        assert_eq!(doc.str_of("url"), Some("https://a.example/v1?x=1&y=2"));
+    }
+
+    #[test]
+    fn fix1_an_unclosed_reference_before_a_later_brace_is_refused_without_the_text_between() {
+        for text in [
+            "a: 1\nbad: ${UNCLOSED\nkey: sk-live-secret\nother: {env: X}\n",
+            "a: 1\nbad: {x: ${UNCLOSED, key: sk-live-secret}\n",
+        ] {
+            let refused = interpolate(text).expect_err(text).to_string();
+            assert!(!refused.contains("sk-live-secret"), "{refused}");
+            assert!(refused.contains("line 2"), "{refused}");
+        }
+    }
+
+    #[test]
+    fn fix1_a_blank_inline_key_is_blank_and_refused() {
+        for blank in ["", "  "] {
+            let key = Key::Text(blank.into());
+            assert_eq!(key.value(), None);
+            assert!(key.is_blank());
+        }
+        let settled = read_with(
+            "config_version: 1\nauth: {chain: [anonymous]}\n",
+            "p:\n  protocol: openai\n  base_url: \"https://a.example\"\n  api_key: \"\"\n",
+            PathBuf::from(PROVIDERS_FILE),
+        )
+        .expect("settles");
+        assert!(
+            settled
+                .refusals
+                .iter()
+                .any(|r| r.contains("providers.p.api_key")),
+            "{:?}",
+            settled.refusals
+        );
+    }
 }

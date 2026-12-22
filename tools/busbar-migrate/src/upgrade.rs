@@ -1011,4 +1011,156 @@ mod tests {
             .expect("edit::patch round-trips stripped empty security section");
         assert!(!patched.contains("allow_all_metadata"));
     }
+
+    #[test]
+    fn fix1_a_zero_write_rate_takes_the_input_rate() {
+        let mut card = doc("rate_card:\n  m: {input_utok: 2.5, cache_write_utok: 0}\n");
+        plan(&mut card, None, false).expect("planned");
+        crate::stamp::written_moves(&mut card);
+        let units = card
+            .get("pools")
+            .and_then(|p| p.get("rate_card"))
+            .and_then(|c| c.get("m"))
+            .and_then(|m| m.get("units"))
+            .expect("the lane's units");
+        for class in ["cache_write", "cache_write_30m", "cache_write_12h"] {
+            assert_eq!(
+                units.get(class).and_then(Value::as_f64),
+                Some(2.5),
+                "{class}: {units:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn fix1_a_root_section_whose_home_is_taken_is_refused() {
+        for text in [
+            "pools: {models: {members: []}}\nmodels: {m: {provider: p}}\n",
+            "pools: {rate_card: {m: {units: {input: 1}}}}\nrate_card: {m: {input_utok: 2}}\n",
+            "pools: {fees: {per_request: 1}}\nper_request_fee: 5\n",
+            "pools: []\nmodels: {m: {provider: p}}\n",
+        ] {
+            let mut both = doc(text);
+            assert!(plan(&mut both, None, false).is_err(), "planned: {text}");
+        }
+    }
+
+    #[test]
+    fn fix1_a_url_credential_is_percent_decoded() {
+        let mut url = doc("providers:\n  p:\n    base_url: https://us%40er:p%40ss%3A1@host/v1\n");
+        plan(&mut url, None, false).expect("planned");
+        let settings = url
+            .get("identity-providers")
+            .and_then(|i| i.get("p-basic"))
+            .and_then(|b| b.get("settings"))
+            .expect("the lifted binding");
+        assert_eq!(
+            settings.get("credential").and_then(Value::as_str),
+            Some("p@ss:1")
+        );
+        assert_eq!(
+            settings
+                .get("settings")
+                .and_then(|s| s.get("user"))
+                .and_then(Value::as_str),
+            Some("us@er")
+        );
+        assert_eq!(
+            url.get("providers")
+                .and_then(|p| p.get("p"))
+                .and_then(|p| p.get("base_url"))
+                .and_then(Value::as_str),
+            Some("https://host/v1")
+        );
+    }
+
+    #[test]
+    fn fix1_a_url_credential_is_never_dropped() {
+        let url = "providers: {p: {base_url: \"https://user:pw-9@host/v1\"}}\n";
+        let mut taken = doc(&format!(
+            "{url}identity-providers: {{p-basic: {{module: ldap}}}}\n"
+        ));
+        let refusal = plan(&mut taken, None, false)
+            .expect_err("the name is taken")
+            .to_string();
+        assert!(refusal.contains("p-basic"), "{refusal}");
+        assert!(!refusal.contains("pw-9"), "{refusal}");
+        let mut null = doc(&format!("{url}identity-providers:\n"));
+        plan(&mut null, None, false).expect("planned");
+        assert!(null
+            .get("identity-providers")
+            .and_then(|i| i.get("p-basic"))
+            .is_some());
+        let mut list = doc(&format!("{url}identity-providers: []\n"));
+        assert!(plan(&mut list, None, false).is_err());
+    }
+
+    /// `plan` of `config` beside the overlay text `overlay`, in a directory of its own.
+    fn fix1_folded(tag: &str, config: &str, overlay: &str) -> Result<Value, Refusal> {
+        let dir =
+            std::env::temp_dir().join(format!("busbar-migrate-fold-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        std::fs::write(dir.join("ov.json"), overlay).expect("overlay");
+        let mut planned = doc(&format!("config: {{overlay: {{file: ov.json}}}}\n{config}"));
+        let result = plan(&mut planned, Some(&dir.join("config.yaml")), false);
+        let _ = std::fs::remove_dir_all(&dir);
+        result.map(|_| planned)
+    }
+
+    #[test]
+    fn fix1_an_overlay_that_is_not_json_is_refused() {
+        let json = "{\"root\": {\"limits\": {\"max_inbound_concurrent\": 7}}}";
+        let strict = fix1_folded("json", "", json).expect("strict JSON folds");
+        assert!(strict.get("limits").is_some());
+        let refusal = fix1_folded("yaml", "", &format!("# a comment\n{json}\n"))
+            .expect_err("1.5.5 did not read YAML")
+            .to_string();
+        assert!(refusal.contains("not valid JSON"), "{refusal}");
+    }
+
+    #[test]
+    fn fix1_overlay_global_hooks_are_never_dropped() {
+        let overlay = "{\"global_hooks\": [\"guard\"]}";
+        for (n, config) in ["pools:\n", "pools: {hooks: null}\n"].iter().enumerate() {
+            let folded =
+                fix1_folded(&format!("null{n}"), config, overlay).expect("a null section fills");
+            let hooks = folded.get("pools").and_then(|p| p.get("hooks"));
+            assert_eq!(
+                hooks,
+                Some(&Value::Array(vec![Value::Text("guard".into())])),
+                "{config}"
+            );
+        }
+        for (n, config) in ["pools: []\n", "pools: {hooks: guard}\n"]
+            .iter()
+            .enumerate()
+        {
+            assert!(
+                fix1_folded(&format!("clash{n}"), config, overlay).is_err(),
+                "{config}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fix1_an_overlay_that_cannot_be_inspected_is_refused() {
+        let dir =
+            std::env::temp_dir().join(format!("busbar-migrate-inspect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        std::os::unix::fs::symlink("loop", dir.join("loop")).expect("a link to itself");
+        let config = dir.join("config.yaml");
+        let mut looped = doc("config: {overlay: {file: loop/x.json}}\n");
+        let refused = plan(&mut looped, Some(&config), false);
+        let mut missing = doc("config: {overlay: {file: none.json}}\n");
+        let absent = plan(&mut missing, Some(&config), false);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(refused.is_err(), "{refused:?}");
+        assert!(absent
+            .expect("no overlay")
+            .iter()
+            .any(|line| line.contains("absent")));
+    }
 }

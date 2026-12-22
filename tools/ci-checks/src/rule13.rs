@@ -813,6 +813,74 @@ impl Registry {
         );
     }
 
+    #[test]
+    fn fix1_libloading_imported_whole_is_found() {
+        let file = "crates/busbar-ffi/src/x.rs";
+        for planted in [
+            "use libloading::*;\nfn f(p: &OsStr) { let _ = Library::new(p); }\n",
+            "use libloading as ll;\nfn f(p: &OsStr) { let _ = unsafe { ll::Library::new(p) }; }\n",
+            "extern crate libloading as ll;\nfn f(p: &OsStr) { let _ = ll::Library::new(p); }\n",
+            "use libloading::os::unix as u;\nfn f() { let _ = u::Library::open(None, 0); }\n",
+            "use libloading::os::unix;\nfn f() { let _ = unsafe { unix::Library::open(None, 0) }; }\n",
+            "use libloading::{self as ll, Error};\n",
+        ] {
+            let findings = found(&[(file, planted)], file, "by name or full path");
+            assert_eq!(findings.len(), 1, "{planted}: {findings:?}");
+        }
+        // The files that may hold a `Library` name it by the same rule.
+        for file in [STAGE, IMAGE_TABLE, DOOR] {
+            found(
+                &[(file, "use libloading::*;\n")],
+                file,
+                "by name or full path",
+            );
+        }
+        assert_eq!(
+            unload_findings(&tree(&[(file, "use libloading::Error;\n")])),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn fix1_an_unload_inside_a_macro_is_found() {
+        for (file, planted, what) in [
+            (
+                "crates/busbar-ffi/src/x.rs",
+                "fn f(h: *mut c_void) { assert_eq!(unsafe { libc::dlclose(h) }, 0); }\n",
+                "`dlclose`",
+            ),
+            (
+                "crates/plugin-loader/src/registry.rs",
+                "macro_rules! m { ($l:expr) => { crate::stage::dlclose_on_worker($l) } }\n",
+                "`dlclose_on_worker`",
+            ),
+        ] {
+            let findings = found(&[(file, planted)], file, what);
+            assert_eq!(findings.len(), 1, "{findings:?}");
+        }
+    }
+
+    #[test]
+    fn fix1_an_opened_handle_is_followed_from_its_opener() {
+        let open = "let o = busbar_ffi::loader::Opened::open(p, b).unwrap();";
+        let planted = format!("fn quiet(p: &OsStr, b: &[u8]) {{ {open} o.close(); }}\n");
+        found(&[(STAGE, &planted)], STAGE, "close");
+        let planted = format!("fn quiet(p: &OsStr, b: &[u8]) {{ {open} drop(o); }}\n");
+        found(&[(STAGE, &planted)], STAGE, "drop");
+        for opener in ["open_image(b, \"x\")", "open_staged_file(b)"] {
+            let planted =
+                format!("fn quiet(b: &[u8]) -> R {{ let (o, s) = {opener}?; drop(o); Ok(s) }}\n");
+            found(&[(STAGE, &planted)], STAGE, "drop");
+        }
+    }
+
+    #[test]
+    fn fix1_a_file_that_does_not_parse_is_found_anywhere() {
+        for file in [DOOR, "crates/busbar/src/a.rs"] {
+            found(&[(file, "fn broken( {")], file, "syn could not parse");
+        }
+    }
+
     /// The `Opened` form of exit (b) (admit steps 8-9): `close_on_worker` alone may close one.
     #[test]
     fn an_opened_handle_closes_only_in_close_on_worker() {

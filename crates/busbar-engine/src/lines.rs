@@ -515,3 +515,18 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
         (None, None) => 0,
     }
 }
+
+#[cfg(test)]
+mod fix1_tests {
+    use super::next_line_sync;
+
+    #[test]
+    fn fix1_a_line_of_blanks_is_bounded_too() {
+        let blanks = " ".repeat(1 << 20);
+        let read = next_line_sync(&mut blanks.as_bytes(), 16).map_err(|e| e.kind());
+        assert_eq!(read, Err(std::io::ErrorKind::InvalidData));
+        let read = next_line_sync(&mut &b"0123456789abcdef \r\n"[..], 16);
+        let read = read.map_err(|e| e.kind());
+        assert_eq!(read, Ok(Some(b"0123456789abcdef".to_vec())));
+    }
+}

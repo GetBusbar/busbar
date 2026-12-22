@@ -342,4 +342,11 @@ mod tests {
             assert!(materialize(url, body, &ceiling).is_err());
         }
     }
+
+    #[test]
+    fn fix1_a_percent_escape_is_never_part_of_a_document_url() {
+        assert!(!is_document_url("https://host.example/a/%2e%2e/doc"));
+        assert!(!is_document_url("https://host.example/%2E/doc"));
+        assert!(is_document_url("https://host.example/a/doc.json"));
+    }
 }

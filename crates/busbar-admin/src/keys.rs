@@ -797,6 +797,50 @@ mod review_tests {
         assert_eq!(patched.status, 400);
         assert_eq!(keys.list()[0].expires_at, Some(at));
     }
+
+    #[test]
+    fn fix1_mint_refuses_fields_it_does_not_apply() {
+        let (keys, groups) = (
+            Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok()),
+            Groups::default(),
+        );
+        for body in [
+            r#"{"name":"k","enabled":false}"#,
+            r#"{"name":"k","notes":"x"}"#,
+            r#"{"name":"k","metadata":{}}"#,
+        ] {
+            assert_eq!(mint(&keys, &groups, body.as_bytes()).status, 400, "{body}");
+        }
+        assert!(keys.list().is_empty());
+    }
+
+    #[test]
+    fn fix1_mint_refuses_a_misspelled_admin_field() {
+        let (keys, groups) = (
+            Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok()),
+            Groups::default(),
+        );
+        let body = br#"{"name":"k","admin":{"scope":"full","verb":["get_keys"]}}"#;
+        assert_eq!(mint(&keys, &groups, body).status, 400);
+        assert!(keys.list().is_empty());
+    }
+
+    #[test]
+    fn fix1_a_rotation_moves_the_key_etag() {
+        let (keys, groups) = (
+            Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok()),
+            Groups::default(),
+        );
+        assert_eq!(mint(&keys, &groups, br#"{"name":"k"}"#).status, 201);
+        let id = keys.list()[0].id.clone();
+        let before = key_etag(&keys.list()[0]);
+        let rotated =
+            route(&keys, &groups, "POST", &format!("/keys/{id}/rotate"), b"").expect("a key route");
+        assert_eq!(rotated.status, 200);
+        assert_ne!(key_etag(&keys.list()[0]), before);
+        let stale = check_key_if_match(&keys, &id, Some(&before), false).expect_err("stale");
+        assert_eq!(stale.status, 409);
+    }
 }
 
 #[cfg(test)]
