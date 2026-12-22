@@ -160,3 +160,51 @@ fn bounded_value_preserves_literal_serde_number_marker_keys() {
     assert!(v_multi.is_object());
     assert_eq!(v_multi.get("other").and_then(|v| v.as_bool()), Some(true));
 }
+
+#[test]
+fn past_string_body_swar_matches_byte_scan_on_boundaries_and_all_byte_values() {
+    let mut non_special = Vec::with_capacity(254);
+    for b in 0u8..=255 {
+        if b != b'"' && b != b'\\' {
+            non_special.push(b);
+        }
+    }
+    for len in 0..=80usize {
+        let mut buf = non_special[..len].to_vec();
+        buf.push(b'"');
+        for start in 0..=buf.len() + 1 {
+            assert_eq!(
+                past_string_body(&buf, start),
+                string_by_bytes(&buf, start),
+                "plain len={len} start={start}"
+            );
+        }
+        assert_eq!(past_string_body(&non_special[..len], 0), None);
+        let mut trailing_slash = non_special[..len].to_vec();
+        trailing_slash.push(b'\\');
+        assert_eq!(
+            past_string_body(&trailing_slash, 0),
+            string_by_bytes(&trailing_slash, 0),
+            "trailing slash len={len}"
+        );
+        let mut escaped = non_special[..len].to_vec();
+        escaped.extend_from_slice(br#"\"tail""#);
+        for start in 0..=escaped.len() {
+            assert_eq!(
+                past_string_body(&escaped, start),
+                string_by_bytes(&escaped, start),
+                "escaped quote len={len} start={start}"
+            );
+        }
+        let mut escaped_slash = non_special[..len].to_vec();
+        escaped_slash.extend_from_slice(br#"\\""#);
+        for start in 0..=escaped_slash.len() {
+            assert_eq!(
+                past_string_body(&escaped_slash, start),
+                string_by_bytes(&escaped_slash, start),
+                "escaped slash len={len} start={start}"
+            );
+        }
+    }
+    assert_eq!(past_string_body(br#"abc""#, usize::MAX), None);
+}
