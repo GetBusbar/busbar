@@ -121,7 +121,7 @@ fn the_base_row_is_rc1s_and_keeps_only_this_nodes_originals_below_it() {
 
 #[test]
 fn packed_segment_row_roundtrips_and_verifies_on_reopen_and_cut() {
-    let (_held, store) = fixture::store("journal-v2-segment");
+    let (store, _held) = fixture::store("journal-v2-segment");
     let journal = fixture::run(Journal::open(Arc::clone(&store), 7)).expect("open");
     // Append a 3-entry group: packed into 1 v2 segment row at R1 covering node_seq 1..=3.
     let batch = [
