@@ -174,6 +174,12 @@ pub(super) enum Swap<R> {
     Retire(R, bool),
 }
 
+enum SwapAction {
+    Write,
+    Keep,
+    Retire(bool),
+}
+
 impl<R> Swap<R> {
     fn when(changed: bool, r: R) -> Self {
         if changed {
@@ -270,14 +276,12 @@ impl Kept {
             .ok_or_else(|| StorageError::new("oauth_as store: sealed cell failed authentication"))
     }
 
-    fn encode_sealed<T: Serialize>(
+    fn seal_plain(
         &self,
         schema: &str,
         id: &str,
-        what: &str,
-        value: &T,
+        mut plain: Vec<u8>,
     ) -> Result<Vec<u8>, StorageError> {
-        let mut plain = encode(what, value)?;
         let out = self
             .sealer
             .seal_credential([INSTANCE, schema, id, "cell"], &plain)
@@ -285,6 +289,17 @@ impl Kept {
             .map_err(|e| StorageError::new(format!("oauth_as store: seal failed: {e}")));
         plain.fill(0);
         out
+    }
+
+    fn encode_sealed<T: Serialize>(
+        &self,
+        schema: &str,
+        id: &str,
+        what: &str,
+        value: &T,
+    ) -> Result<Vec<u8>, StorageError> {
+        let plain = encode(what, value)?;
+        self.seal_plain(schema, id, plain)
     }
 
     fn push_guarded(
@@ -298,6 +313,18 @@ impl Kept {
         rows.push(Row::Put(schema, id.to_owned(), value));
     }
 
+    fn open_live_sealed(
+        &self,
+        schema: &str,
+        id: &str,
+        raw: Option<&[u8]>,
+    ) -> Result<Option<SecureVec>, StorageError> {
+        let Some(live) = raw.map(body).transpose()?.flatten() else {
+            return Ok(None);
+        };
+        self.open_cell(schema, id, live).map(Some)
+    }
+
     fn live_of_sealed<T: DeserializeOwned>(
         &self,
         schema: &str,
@@ -305,10 +332,9 @@ impl Kept {
         what: &str,
         raw: Option<&[u8]>,
     ) -> Result<Option<T>, StorageError> {
-        let Some(live) = raw.map(body).transpose()?.flatten() else {
+        let Some(plain) = self.open_live_sealed(schema, id, raw)? else {
             return Ok(None);
         };
-        let plain = self.open_cell(schema, id, live)?;
         decode(what, plain.as_slice()).map(Some)
     }
 
@@ -387,18 +413,18 @@ impl Kept {
             .map_or_else(T::default, |c| c.b))
     }
 
-    /// Compare-and-swap on cell `name`/`id`, writing bucket indexes and optional family barrier guards atomically.
-    async fn cas<T, R>(
+    /// Compare-and-swap on a non-bucket cell `name`/`id` (one async state machine per cell type `T`,
+    /// never monomorphized per caller closure or return type).
+    async fn cas_cell<T>(
         &self,
         name: &str,
         id: &str,
         family: Option<&str>,
         now: u64,
-        mut f: impl FnMut(&mut T, u64) -> Result<Swap<R>, StorageError> + Send,
-    ) -> Result<Option<R>, StorageError>
+        f: &mut (dyn FnMut(&mut T, u64) -> Result<SwapAction, StorageError> + Send),
+    ) -> Result<bool, StorageError>
     where
         T: Serialize + DeserializeOwned + Default + Send + 'static,
-        R: Send,
     {
         let family_id = family.map(digest);
         for attempt in 0..SWAP_ATTEMPTS {
@@ -406,7 +432,7 @@ impl Kept {
             if let Some(family_id) = &family_id {
                 let (raw, bar) = self.cell::<FamilyBar>("family", family_id).await?;
                 if bar.is_some_and(|c| c.b.times.is_some()) {
-                    return Ok(None);
+                    return Ok(false);
                 }
                 rows.push(Row::Guard(atomic("family"), family_id.clone(), raw));
             }
@@ -415,16 +441,16 @@ impl Kept {
                 Some(c) => (c.v, c.at, c.e, c.b),
                 None => (0, 0, String::new(), T::default()),
             };
-            let (answer, retire) = match f(&mut value, at)? {
-                Swap::Keep(r) => return Ok(Some(r)),
-                Swap::Write(r) => (r, false),
-                Swap::Retire(r, changed) => {
+            let retire = match f(&mut value, at)? {
+                SwapAction::Keep => return Ok(true),
+                SwapAction::Write => false,
+                SwapAction::Retire(changed) => {
                     if v != 0 && now.saturating_sub(at) > RETIRE_AFTER_SECS {
-                        (r, true)
+                        true
                     } else if changed && v != 0 {
-                        (r, false)
+                        false
                     } else {
-                        return Ok(Some(r));
+                        return Ok(true);
                     }
                 }
             };
@@ -445,20 +471,126 @@ impl Kept {
             } else {
                 self.encode_sealed(&schema, id, name, &cell)?
             };
-            Self::push_guarded(&mut rows, schema.clone(), id, raw.clone(), written);
-            if let Some(bucket) = (&value as &dyn std::any::Any).downcast_ref::<Bucket>() {
-                let prev: Option<Cell<Bucket>> =
-                    self.live_of_sealed(&schema, id, name, raw.as_deref())?;
-                self.indexes(&mut rows, bucket, prev.map(|c| c.b), now)
-                    .await?;
-            }
+            Self::push_guarded(&mut rows, schema, id, raw, written);
             if self.commit(&rows).await? {
-                return Ok(Some(answer));
+                return Ok(true);
             }
             tokio::time::sleep(Duration::from_millis(u64::from(attempt.min(20)))).await;
         }
         Err(StorageError::new(format!(
             "oauth_as store: {name}: no version won in {SWAP_ATTEMPTS} attempts"
+        )))
+    }
+
+    async fn cas<T, R>(
+        &self,
+        name: &str,
+        id: &str,
+        family: Option<&str>,
+        now: u64,
+        mut f: impl FnMut(&mut T, u64) -> Result<Swap<R>, StorageError> + Send,
+    ) -> Result<Option<R>, StorageError>
+    where
+        T: Serialize + DeserializeOwned + Default + Send + 'static,
+        R: Send,
+    {
+        let mut answer = None;
+        let applied = self
+            .cas_cell::<T>(
+                name,
+                id,
+                family,
+                now,
+                &mut |value, at| match f(value, at)? {
+                    Swap::Keep(r) => {
+                        answer = Some(r);
+                        Ok(SwapAction::Keep)
+                    }
+                    Swap::Write(r) => {
+                        answer = Some(r);
+                        Ok(SwapAction::Write)
+                    }
+                    Swap::Retire(r, changed) => {
+                        answer = Some(r);
+                        Ok(SwapAction::Retire(changed))
+                    }
+                },
+            )
+            .await?;
+        Ok(if applied { answer } else { None })
+    }
+
+    /// Non-generic compare-and-swap on a `Bucket` cell, writing bucket indexes and optional family
+    /// barrier guards atomically. Sharing one concrete async state machine avoids monomorphizing
+    /// the CAS loop, retry backoff, and index maintenance across every caller closure and return type.
+    async fn cas_bucket(
+        &self,
+        client_id: &str,
+        family: Option<&str>,
+        now: u64,
+        f: &mut (dyn FnMut(&mut Bucket, u64) -> Result<SwapAction, StorageError> + Send),
+    ) -> Result<bool, StorageError> {
+        let id = digest(client_id);
+        let family_id = family.map(digest);
+        for attempt in 0..SWAP_ATTEMPTS {
+            let mut rows = Vec::new();
+            if let Some(family_id) = &family_id {
+                let (raw, bar) = self.cell::<FamilyBar>("family", family_id).await?;
+                if bar.is_some_and(|c| c.b.times.is_some()) {
+                    return Ok(false);
+                }
+                rows.push(Row::Guard(atomic("family"), family_id.clone(), raw));
+            }
+            let (raw, cell) = self.cell::<Bucket>("bucket", &id).await?;
+            let (v, at, epoch, mut value) = match cell {
+                Some(c) => (c.v, c.at, c.e, c.b),
+                None => (0, 0, String::new(), Bucket::default()),
+            };
+            if value.id != client_id {
+                client_id.clone_into(&mut value.id);
+            }
+            let retire = match f(&mut value, at)? {
+                SwapAction::Keep => return Ok(true),
+                SwapAction::Write => false,
+                SwapAction::Retire(changed) => {
+                    if v != 0 && now.saturating_sub(at) > RETIRE_AFTER_SECS {
+                        true
+                    } else if changed && v != 0 {
+                        false
+                    } else {
+                        return Ok(true);
+                    }
+                }
+            };
+            let next = v
+                .checked_add(1)
+                .ok_or_else(|| err("cell version exhausted"))?;
+            let epoch = if v == 0 { nonce()? } else { epoch };
+            let schema = atomic("bucket");
+            let cell = Cell {
+                v: next,
+                b: &value,
+                at: now,
+                id: id.clone(),
+                e: epoch,
+            };
+            let written = if retire {
+                tombstone()?
+            } else {
+                self.encode_sealed(&schema, &id, "bucket", &cell)?
+            };
+            Self::push_guarded(&mut rows, schema.clone(), &id, raw.clone(), written);
+            let prev: Option<Cell<Bucket>> =
+                self.live_of_sealed(&schema, &id, "bucket", raw.as_deref())?;
+            self.indexes(&mut rows, &value, prev.map(|c| c.b), now)
+                .await?;
+            if self.commit(&rows).await? {
+                return Ok(true);
+            }
+            tokio::time::sleep(Duration::from_millis(u64::from(attempt.min(20)))).await;
+        }
+        Err(StorageError::new(format!(
+            "oauth_as store: bucket: no version won in {SWAP_ATTEMPTS} attempts"
         )))
     }
 
@@ -573,30 +705,61 @@ impl Kept {
         now: u64,
         mut f: impl FnMut(&mut Bucket, u64) -> Result<Swap<R>, StorageError> + Send,
     ) -> Result<Option<R>, StorageError> {
-        self.cas(
-            "bucket",
-            &digest(client_id),
-            family,
-            now,
-            |b: &mut Bucket, at| {
-                if b.id != client_id {
-                    client_id.clone_into(&mut b.id);
+        let mut answer = None;
+        let applied = self
+            .cas_bucket(client_id, family, now, &mut |b, at| match f(b, at)? {
+                Swap::Keep(r) => {
+                    answer = Some(r);
+                    Ok(SwapAction::Keep)
                 }
-                f(b, at)
-            },
-        )
-        .await
+                Swap::Write(r) => {
+                    answer = Some(r);
+                    Ok(SwapAction::Write)
+                }
+                Swap::Retire(r, changed) => {
+                    answer = Some(r);
+                    Ok(SwapAction::Retire(changed))
+                }
+            })
+            .await?;
+        Ok(if applied { answer } else { None })
+    }
+
+    async fn update_bucket_now(
+        &self,
+        client_id: &str,
+        f: &mut (dyn FnMut(&mut Bucket, u64) -> Result<SwapAction, StorageError> + Send),
+    ) -> Result<(), StorageError> {
+        let now = self.now().await?;
+        if self.cas_bucket(client_id, None, now, f).await? {
+            Ok(())
+        } else {
+            Err(StorageError::new("oauth_as store: unexpected family guard"))
+        }
     }
 
     async fn update_now<R: Send>(
         &self,
         client_id: &str,
-        f: impl FnMut(&mut Bucket, u64) -> Result<Swap<R>, StorageError> + Send,
+        mut f: impl FnMut(&mut Bucket, u64) -> Result<Swap<R>, StorageError> + Send,
     ) -> Result<R, StorageError> {
-        let now = self.now().await?;
-        self.update(client_id, None, now, f)
-            .await?
-            .ok_or_else(|| StorageError::new("oauth_as store: unexpected family guard"))
+        let mut answer = None;
+        self.update_bucket_now(client_id, &mut |b, at| match f(b, at)? {
+            Swap::Keep(r) => {
+                answer = Some(r);
+                Ok(SwapAction::Keep)
+            }
+            Swap::Write(r) => {
+                answer = Some(r);
+                Ok(SwapAction::Write)
+            }
+            Swap::Retire(r, changed) => {
+                answer = Some(r);
+                Ok(SwapAction::Retire(changed))
+            }
+        })
+        .await?;
+        answer.ok_or_else(|| StorageError::new("oauth_as store: missing swap answer"))
     }
 
     async fn index(&self, ix: &str, key: &str, client: &str, now: u64) -> Result<(), StorageError> {

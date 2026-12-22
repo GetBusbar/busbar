@@ -22,8 +22,10 @@ fn table_size(entries: u32) -> Option<usize> {
 struct Segments(Vec<(usize, usize)>);
 
 impl Segments {
-    fn of(bytes: &[u8], entry: usize) -> Result<Segments, ImageError> {
-        let file = object::File::parse(bytes).map_err(|_| ImageError::Parse)?;
+    fn from_object<'data, O: Object<'data>>(
+        file: &O,
+        entry: usize,
+    ) -> Result<Segments, ImageError> {
         let exports = file.exports().map_err(|_| ImageError::Parse)?;
         let symbol = exports
             .iter()
@@ -38,6 +40,37 @@ impl Segments {
                 })
                 .collect(),
         ))
+    }
+
+    fn of(bytes: &[u8], entry: usize) -> Result<Segments, ImageError> {
+        // Parse only the host OS native executable format so LTO dead-code-eliminates foreign
+        // format parsers (Mach-O, PE/COFF, 32-bit ELF) from 64-bit Linux binaries.
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        {
+            let file = object::read::elf::ElfFile64::<object::Endianness>::parse(bytes)
+                .map_err(|_| ImageError::Parse)?;
+            Self::from_object(&file, entry)
+        }
+        #[cfg(all(target_os = "macos", target_pointer_width = "64"))]
+        {
+            let file = object::read::macho::MachOFile64::<object::Endianness>::parse(bytes)
+                .map_err(|_| ImageError::Parse)?;
+            Self::from_object(&file, entry)
+        }
+        #[cfg(all(target_os = "windows", target_pointer_width = "64"))]
+        {
+            let file = object::read::pe::PeFile64::parse(bytes).map_err(|_| ImageError::Parse)?;
+            Self::from_object(&file, entry)
+        }
+        #[cfg(not(any(
+            all(target_os = "linux", target_pointer_width = "64"),
+            all(target_os = "macos", target_pointer_width = "64"),
+            all(target_os = "windows", target_pointer_width = "64"),
+        )))]
+        {
+            let file = object::File::parse(bytes).map_err(|_| ImageError::Parse)?;
+            Self::from_object(&file, entry)
+        }
     }
     /// `[addr, addr + len)` lies inside one segment and `addr` is `align`-aligned.
     fn check(
