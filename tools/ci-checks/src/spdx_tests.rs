@@ -6,7 +6,7 @@
 use super::repo_root;
 use super::spdx::{header_finding, in_scope, spdx_headers};
 
-#[path = "../../../crates/busbar-kernel/tests/arch/git_history.rs"]
+#[path = "git_history.rs"]
 mod git_history;
 
 #[test]

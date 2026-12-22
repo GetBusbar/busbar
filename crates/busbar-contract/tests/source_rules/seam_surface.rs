@@ -16,14 +16,7 @@ use crate::walk;
 const SRC: &str = "crates/busbar-contract/src";
 
 /// Core's own modules: their types are not part of the plugin interface.
-const HOST_SIDE: &[&str] = &[
-    "auth",
-    "auth_calls",
-    "conn",
-    "host_records",
-    "observation",
-    "services",
-];
+const HOST_SIDE: &[&str] = &["conn", "services"];
 
 /// Core's names for another crate's definitions: re-exports only.
 const HOST_REEXPORTS: &[&str] = &["rendering"];
