@@ -3342,6 +3342,105 @@ pub(crate) mod tests {
             "unauthenticated retired_header flood must be capped to 1 audit row per window: {page}"
         );
     }
+
+    #[test]
+    fn hook_edit_after_temporary_apply_does_not_persist_temporary_provider_catalog() {
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        let (store, _held) = crate::issuer::shared_tests::fixture::store("hook-edit-temp-cat");
+        let cfg = WriteConfig::new("log: info\n");
+        let base_yaml = cfg.source.as_str();
+        let boot_prov = r#"{"acme":{"protocol":"openai","base_url":"https://boot.example/v1"}}"#;
+        let settled =
+            busbar_config::load::read_with(base_yaml, boot_prov, PathBuf::new()).expect("settled");
+        let signer = busbar_engine::tokens::Signer::of_secret(&[7; 32]).expect("signer");
+        let node = Arc::new(
+            Node::default()
+                .storing(Some(Arc::clone(&store)))
+                .signing(signer),
+        );
+        let boot_ctx = BootOverlayContext {
+            disk_boot_source: base_yaml.to_owned(),
+            disk_boot_providers: Some(boot_prov.to_owned()),
+            effective_providers: Some(boot_prov.to_owned()),
+            root_settings_json: None,
+            expected_overlay_cfg: None,
+            expected_boot_gen: None,
+            transition_guard: None,
+            allow_digest_replace: true,
+        };
+        let a = Admin::try_new_boot(
+            node,
+            Chain(vec![Link::Keys]),
+            &settled,
+            "1.6.0",
+            false,
+            Some(boot_ctx),
+        )
+        .expect("boot admin")
+        .rebuilding(|cand| {
+            let _ = busbar_engine::tokens::Signer::configured(cand).map_err(|e| vec![e])?;
+            Ok((
+                Vec::new(),
+                busbar_engine::Chain(Vec::new()),
+                Chain(vec![Link::Keys]),
+            ))
+        });
+        let (_, tok) = mint(&a, Some("full"));
+
+        // 1) Persist a durable providers_patch.
+        let (st, put_b) = test_call(
+            &a,
+            &rt,
+            &tok,
+            "PUT",
+            "/api/v1/admin/config/settings",
+            br#"{"providers_patch":{"set":{"/acme/base_url":"https://durable.example/v1"}}}"#,
+        );
+        assert_eq!(st, 200, "{put_b}");
+
+        // 2) Apply a TEMPORARY provider catalog via /config/apply (persisted: false).
+        let cfg_doc: busbar_plugin_sdk::yaml::Value =
+            busbar_plugin_sdk::yaml::from_str(base_yaml).expect("parse base");
+        let mut cfg_json = String::new();
+        busbar_config::load::json(&cfg_doc, &mut cfg_json);
+        let apply_body = format!(
+            r#"{{"config":{cfg_json},"providers":{{"acme":{{"protocol":"openai","base_url":"https://temporary.example/v1"}}}}}}"#
+        );
+        let (st, app_b) = test_call(
+            &a,
+            &rt,
+            &tok,
+            "POST",
+            "/api/v1/admin/config/apply",
+            apply_body.as_bytes(),
+        );
+        assert_eq!(st, 200, "{app_b}");
+
+        // 3) Perform an unrelated hook edit (goes through apply_doc_with).
+        let (st, hook_b) = test_call(
+            &a,
+            &rt,
+            &tok,
+            "POST",
+            "/api/v1/admin/hooks",
+            br#"{"name":"audit-tap","config":{"module":"m","settings":{"a":1}}}"#,
+        );
+        assert_eq!(st, 201, "{hook_b}");
+
+        // 4) Durable overlay in Store MUST still carry durable.example, NEVER temporary.example!
+        let persisted = control::load_persisted_config_overlay(&store, base_yaml)
+            .expect("load persisted overlay")
+            .expect("overlay present");
+        let dur_prov = persisted.1.expect("durable providers present");
+        assert!(
+            dur_prov.contains("https://durable.example/v1"),
+            "durable provider catalog lost: {dur_prov}"
+        );
+        assert!(
+            !dur_prov.contains("https://temporary.example/v1"),
+            "hook edit must NOT persist temporary /config/apply provider catalog: {dur_prov}"
+        );
+    }
 }
 #[cfg(test)]
 mod budget_tests;

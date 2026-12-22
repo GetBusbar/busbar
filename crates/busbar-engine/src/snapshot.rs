@@ -2856,4 +2856,64 @@ pools:
             snap.said
         );
     }
+
+    #[test]
+    fn malformed_route_charges_records_are_refused_atomically() {
+        let cfg = busbar_config::load::read("config_version: 1\n").expect("settles");
+        let build_with = |charges_body: &[u8]| {
+            let mut d = Reply::new();
+            d.put_pod_tail(
+                pt::D_ROUTE,
+                &RouteRec {
+                    route: 1,
+                    methods: 1,
+                    flags: 0,
+                    auth: 0,
+                },
+                b"/v1/chat",
+            )
+            .expect("route");
+            d.put_pod(
+                pt::D_ROUTE_ADMISSION,
+                &RouteAdmissionRec {
+                    route: 1,
+                    scope: 0,
+                    money: MONEY_UNIT,
+                    callers: 0,
+                },
+            )
+            .expect("admission");
+            d.put(pt::D_ROUTE_CHARGES, charges_body).expect("charges");
+            Snapshot::compile(&cfg, None, Records::new(d.as_bytes()))
+        };
+        // Short header (< 4 bytes) must fail.
+        assert!(build_with(&[1, 0]).is_err(), "short header must be refused");
+        // Truncated class name (len = 5, only 2 bytes follow) must fail.
+        let mut trunc = 1u32.to_le_bytes().to_vec();
+        trunc.extend_from_slice(&[5, b'a', b'b']);
+        assert!(
+            build_with(&trunc).is_err(),
+            "truncated class name must be refused"
+        );
+        // Invalid UTF-8 class name must fail.
+        let mut bad_utf8 = 1u32.to_le_bytes().to_vec();
+        bad_utf8.extend_from_slice(&[2, 0xff, 0xfe]);
+        assert!(
+            build_with(&bad_utf8).is_err(),
+            "invalid UTF-8 class name must be refused"
+        );
+        // Valid empty D_ROUTE_CHARGES (4-byte route id only) still clears money cleanly.
+        let ok_empty = build_with(&1u32.to_le_bytes()).expect("valid empty charges");
+        assert!(!ok_empty.routes[0].money);
+        assert_eq!(ok_empty.routes[0].charges.as_deref(), Some(&[][..]));
+        // Valid class list succeeds.
+        let mut valid = 1u32.to_le_bytes().to_vec();
+        valid.extend_from_slice(&[5, b'i', b'n', b'p', b'u', b't']);
+        let ok_valid = build_with(&valid).expect("valid charges");
+        assert!(ok_valid.routes[0].money);
+        assert_eq!(
+            ok_valid.routes[0].charges.as_deref(),
+            Some(&["input".to_owned()][..])
+        );
+    }
 }

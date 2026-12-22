@@ -1257,4 +1257,108 @@ mod tests {
             "rejected caller channel must not stay open"
         );
     }
+
+    #[test]
+    fn pending_batch_recovery_does_not_persist_stale_predecessor_after_peer_supersedes_first_row() {
+        let (store, _held) = crate::journal::fixture::store("journal-pending-batch-pred");
+        let ledger = Ledger::default();
+        ledger
+            .journal
+            .attach_store(Arc::clone(&store))
+            .expect("attach");
+        let chain = ledger.journal.chain_name();
+        let schema = format!("{AUDIT_STORE_SCHEMA}.{chain}");
+        let r1 = AdminRow {
+            action: "key.create",
+            resource: "key:r1",
+            outcome: "applied",
+            actor: "op",
+            ..AdminRow::default()
+        };
+        let r2 = AdminRow {
+            action: "key.create",
+            resource: "key:r2",
+            outcome: "applied",
+            actor: "op",
+            ..AdminRow::default()
+        };
+        let peer = AdminRow {
+            action: "key.create",
+            resource: "key:peer",
+            outcome: "applied",
+            actor: "peer",
+            ..AdminRow::default()
+        };
+        let (row1, hash1) = build_row(chain.clone(), 1, GENESIS, &r1, 1000);
+        let (row2, hash2) = build_row(chain.clone(), 2, &hash1, &r2, 1000);
+        let (peer_row, _) = build_row(chain.clone(), 1, GENESIS, &peer, 1000);
+        let bytes1 = encode_stored_row(&row1).expect("enc1");
+        let bytes2 = encode_stored_row(&row2).expect("enc2");
+        let peer_bytes = encode_stored_row(&peer_row).expect("enc peer");
+        // Peer occupies seq 1 while both staged batch rows remain in pending_writes.
+        assert!(st::host_cas_batch_sync(
+            &store,
+            &[(
+                AUDIT_STORE_INSTANCE,
+                schema.as_str(),
+                &1u64.to_be_bytes(),
+                None,
+                peer_bytes.as_slice(),
+            )],
+        )
+        .expect("peer write"));
+        {
+            let mut pw = lock(&ledger.journal.core.pending_writes);
+            pw.insert(
+                10,
+                PendingWrite {
+                    at_ms: 1000,
+                    prev_seq: 0,
+                    prev_hash: GENESIS.to_owned(),
+                    schema: schema.clone(),
+                    key: 1u64.to_be_bytes(),
+                    bytes: bytes1,
+                    row: row1,
+                    hash: hash1.clone(),
+                    stable_retry: true,
+                },
+            );
+            pw.insert(
+                11,
+                PendingWrite {
+                    at_ms: 1000,
+                    prev_seq: 1,
+                    prev_hash: hash1,
+                    schema: schema.clone(),
+                    key: 2u64.to_be_bytes(),
+                    bytes: bytes2,
+                    row: row2,
+                    hash: hash2,
+                    stable_retry: true,
+                },
+            );
+        }
+        // Appending a new row (or retrying op 11) must NOT write the stale-predecessor seq 2 row!
+        let r3 = AdminRow {
+            action: "key.create",
+            resource: "key:r3",
+            outcome: "applied",
+            actor: "op",
+            ..AdminRow::default()
+        };
+        let (seq, _, _) =
+            crate::journal::fixture::run(ledger.journal.core.append_serialized(&r3, Some(11)))
+                .expect("append after superseded batch");
+        assert_eq!(
+            seq, 2,
+            "resynced append must chain cleanly at seq 2 after peer"
+        );
+        // Verify full durable chain replays cleanly from Store without hash mismatch!
+        let replayed = Ledger::default();
+        replayed
+            .journal
+            .attach_store(Arc::clone(&store))
+            .expect("durable chain must replay cleanly with valid predecessor hashes");
+        assert!(replayed.verify().contains(r#""ok":true"#));
+    }
 }

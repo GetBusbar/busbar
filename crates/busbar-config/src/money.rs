@@ -641,4 +641,89 @@ groups:
             "empty resolved sets must refuse member_set"
         );
     }
+
+    #[test]
+    fn judge_groups_rejects_malformed_limits_multi_metrics_missing_parents_depth_and_enabled() {
+        // Malformed limits: non-sequence, non-mapping item, missing metric, amount without of.
+        for bad in [
+            "groups:\n  g:\n    limits: { requests: 10 }\n",
+            "groups:\n  g:\n    limits:\n      - not_a_mapping\n",
+            "groups:\n  g:\n    limits:\n      - { per: day }\n",
+            "groups:\n  g:\n    limits:\n      - { amount: 100, per: day }\n",
+            "groups:\n  g:\n    child_default:\n      limits: { requests: 5 }\n",
+            "groups:\n  g:\n    child_default: bad\n",
+        ] {
+            let d = document(bad).expect("yaml");
+            let mut r = Vec::new();
+            judge_groups(&d, &mut r);
+            assert!(!r.is_empty(), "must refuse malformed limits: {bad}");
+        }
+
+        // Multiple metrics including declared units and amount.
+        for bad in [
+            "groups:\n  g:\n    limits:\n      - { requests: 10, unit_points: 20, per: day }\n",
+            "groups:\n  g:\n    limits:\n      - { unit_a: 10, unit_b: 20, per: day }\n",
+            "groups:\n  g:\n    limits:\n      - { requests: 10, amount: 20, of: tokens, per: day }\n",
+            "groups:\n  g:\n    limits:\n      - { budget: 10, amount: 20, of: usd, per: day }\n",
+        ] {
+            let d = document(bad).expect("yaml");
+            let mut r = Vec::new();
+            judge_groups(&d, &mut r);
+            assert!(!r.is_empty(), "must refuse multiple metrics: {bad}");
+        }
+
+        // Missing parent and non-string parent.
+        for bad in [
+            "groups:\n  child:\n    parent: nonexistent\n",
+            "groups:\n  child:\n    parent: 123\n",
+            "groups:\n  child:\n    parent: \"\"\n",
+        ] {
+            let d = document(bad).expect("yaml");
+            let mut r = Vec::new();
+            judge_groups(&d, &mut r);
+            assert!(!r.is_empty(), "must refuse invalid/missing parent: {bad}");
+        }
+
+        // Invalid enabled values (e.g. quoted "false", integer 0).
+        for bad in [
+            "groups:\n  g:\n    enabled: \"false\"\n",
+            "groups:\n  g:\n    enabled: 0\n",
+        ] {
+            let d = document(bad).expect("yaml");
+            let mut r = Vec::new();
+            judge_groups(&d, &mut r);
+            assert!(!r.is_empty(), "must refuse non-boolean enabled: {bad}");
+        }
+        // Valid boolean enabled must pass.
+        for good in [
+            "groups:\n  g:\n    enabled: false\n",
+            "groups:\n  g:\n    enabled: true\n",
+        ] {
+            let d = document(good).expect("yaml");
+            let mut r = Vec::new();
+            judge_groups(&d, &mut r);
+            assert!(r.is_empty(), "must accept boolean enabled: {r:?}");
+        }
+
+        // Depth: 32 levels (g0..g31) must pass; 33 levels (g0..g32) must be refused.
+        let make_chain = |n: usize| {
+            let mut s = String::from("groups:\n  g0: {}\n");
+            for i in 1..n {
+                s.push_str(&format!("  g{i}:\n    parent: g{}\n", i - 1));
+            }
+            s
+        };
+        let d32 = document(&make_chain(32)).expect("yaml 32");
+        let mut r32 = Vec::new();
+        judge_groups(&d32, &mut r32);
+        assert!(r32.is_empty(), "32-level hierarchy must pass: {r32:?}");
+
+        let d33 = document(&make_chain(33)).expect("yaml 33");
+        let mut r33 = Vec::new();
+        judge_groups(&d33, &mut r33);
+        assert!(
+            r33.iter().any(|m| m.contains("maximum depth")),
+            "33-level hierarchy must be refused: {r33:?}"
+        );
+    }
 }

@@ -513,3 +513,36 @@ fn writer_evicts_committed_historical_partitions_and_inactive_windows() {
         );
     });
 }
+
+#[test]
+fn noncanonical_partition_index_is_rejected_and_never_double_counts() {
+    let day = 86_400u64;
+    let canon = index_key(day);
+    let val = index_value(day);
+    assert_eq!(index_time(&canon, &val), Some(day));
+    let extended = framed(b'P', &[&day.to_be_bytes(), b"extra"]);
+    assert_eq!(
+        index_time(&extended, &val),
+        None,
+        "index key with extra framed component must be rejected"
+    );
+}
+
+#[test]
+fn pending_delta_overflow_terminates_writer_instead_of_saturating() {
+    let (store, _held) = crate::journal::fixture::store("money-keep-overflow");
+    crate::journal::fixture::run(async {
+        let mut writer = Writer::open(&store, 9).await.expect("open writer");
+        let row = Row::Meter(cell(Counter::Requests));
+        writer.carry.insert(row.clone(), i128::MAX - 5);
+        let mut second = BTreeMap::new();
+        second.insert(row.clone(), 10);
+        let outcome = writer.tick(|| second).await;
+        assert_eq!(
+            outcome,
+            Tick::Terminal,
+            "overflowing pending delta must stop writer instead of saturating"
+        );
+        assert!(writer.is_terminal());
+    });
+}

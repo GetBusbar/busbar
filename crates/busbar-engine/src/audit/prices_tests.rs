@@ -462,4 +462,49 @@ fn rebasing_competing_opening_promotes_author_to_change() {
         !both.entries[1].voided,
         "rebased competing opening must stay active after Book::load"
     );
+    assert_eq!(
+        loser.from, 2_000,
+        "promoted competing opening must take effect at its appended timestamp, not epoch 0"
+    );
+    assert_eq!(
+        both.at(1_500).map(|e| e.key),
+        Some(winner.key),
+        "historical prices before the rebased opening's timestamp must remain the winning opening"
+    );
+    assert_eq!(
+        both.at(2_000).map(|e| e.key),
+        Some(loser.key),
+        "rebased opening must take effect from its effective timestamp onward"
+    );
+}
+
+#[test]
+fn resolve_entry_rejects_voided_versions() {
+    let s1 = Stored::parse(br#"{"rate_card":null,"per_request_fee":0,"planes":{"llm":{"rate_card":{"m":{"units":{"input":1}}}}}}"#)
+        .expect("s1")
+        .bytes();
+    let s2 = Stored::parse(br#"{"rate_card":null,"per_request_fee":0,"planes":{"llm":{"rate_card":{"m":{"units":{"input":9}}}}}}"#)
+        .expect("s2")
+        .bytes();
+    let winner = change(&Book::default(), &s1, [1; 20], 1, "op1", 1_000).expect("winner");
+    let losing_opening = change(&Book::default(), &s2, [2; 20], 2, "op2", 2_000).expect("loser");
+    let v1 = winner.value();
+    let v2 = losing_opening.value();
+    let book = Book::load(&[
+        ([b"E".as_slice(), &winner.key].concat(), v1.clone()),
+        ([b"S".as_slice(), &winner.key].concat(), status(&v1)),
+        ([b"E".as_slice(), &losing_opening.key].concat(), v2.clone()),
+        ([b"S".as_slice(), &losing_opening.key].concat(), status(&v2)),
+    ])
+    .expect("book");
+    assert!(book.entries[1].voided);
+    let win_ver = format!("{VERSION_PREFIX}{}", winner.id);
+    let void_ver = format!("{VERSION_PREFIX}{}", losing_opening.id);
+    assert!(book.has_version(&win_ver));
+    assert!(book.resolve_entry(&win_ver, 500).is_some());
+    assert!(!book.has_version(&void_ver));
+    assert!(
+        book.resolve_entry(&void_ver, 500).is_none(),
+        "voided entry must never price historical usage"
+    );
 }
