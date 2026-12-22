@@ -1661,3 +1661,51 @@ fn with_stamped_head_fallback_stamps_nosniff_and_hsts_on_refusals() {
         .iter()
         .any(|(k, v)| k == "strict-transport-security" && v.contains("max-age=31536000")));
 }
+
+#[test]
+fn jemalloc_and_upstream_out_keep_cap_avoid_hot_concurrency_thrash() {
+    let cfg_path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.cargo/config.toml");
+    let cfg = std::fs::read_to_string(&cfg_path).expect("read workspace .cargo/config.toml");
+    let mut checked = 0usize;
+    for line in cfg.lines() {
+        if line.contains("JEMALLOC_SYS_WITH_MALLOC_CONF") && line.contains("narenas:") {
+            checked += 1;
+            assert!(line.contains("narenas:2"), "expected narenas:2 in: {line}");
+            assert!(
+                line.contains("dirty_decay_ms:1000"),
+                "expected dirty_decay_ms:1000 in: {line}"
+            );
+            assert!(
+                line.contains("muzzy_decay_ms:1000"),
+                "expected muzzy_decay_ms:1000 in: {line}"
+            );
+            assert!(
+                line.contains("tcache_max:8192"),
+                "expected tcache_max:8192 in: {line}"
+            );
+            assert!(
+                !line.contains("muzzy_decay_ms:0"),
+                "muzzy_decay_ms:0 causes steady-state madvise TLB shootdowns: {line}"
+            );
+            assert!(
+                !line.contains("tcache_max:2048"),
+                "tcache_max:2048 pushes 2-4 KiB buffers onto arena locks: {line}"
+            );
+        }
+    }
+    assert_eq!(
+        checked, 5,
+        "expected all 5 JEMALLOC_SYS_WITH_MALLOC_CONF rows"
+    );
+
+    let carriers = include_str!("carriers.rs");
+    let shrink_line = carriers
+        .lines()
+        .find(|l| l.contains("fn shrink_idle("))
+        .expect("shrink_idle in carriers.rs");
+    assert!(
+        shrink_line.contains("self.out.capacity() > 8 * 1024"),
+        "shrink_idle must preserve up to 8 KiB keep-alive output buffers: {shrink_line}"
+    );
+}
