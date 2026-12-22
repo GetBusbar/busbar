@@ -148,14 +148,19 @@ fn an_inline_pin_key_in_a_format_2_section_is_refused_by_validate_as_by_boot() {
         )),
     );
     let booted = boot(&node).expect_err("the plane refuses the inline key at boot");
-    assert!(booted.contains("unknown variant `key`"), "boot: {booted}");
+    assert!(
+        booted.contains("the a2a plane's settings:")
+            && booted.contains("JSON value does not match the expected type"),
+        "boot: {booted}"
+    );
     let (valid, said) = validate(&node);
     assert!(
         !valid,
         "--validate accepts what boot refuses: {said}\nboot: {booted}"
     );
     assert!(
-        said.contains("unknown variant `key`"),
+        said.contains("the a2a plane's settings:")
+            && said.contains("JSON value does not match the expected type"),
         "--validate names the plane's own refusal: {said}"
     );
 }
