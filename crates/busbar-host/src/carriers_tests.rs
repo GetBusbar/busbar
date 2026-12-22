@@ -1871,3 +1871,125 @@ fn a_full_final_read_never_grows_the_buffer_and_a_grown_one_is_pooled() {
         assert!(READ_STASH.with(|c| c.borrow().iter().flatten().all(|&b| b == 0)));
     }
 }
+
+#[test]
+fn append_wiped_and_shift_wiped_use_protected_copy_across_growth_and_short_writes() {
+    let mut buf = Vec::new();
+    let cred = b"Authorization: Bearer canary-secret-0123456789abcdef\r\n";
+    busbar_plugin_sdk::secure::reset_copied_bytes();
+    append_wiped(&mut buf, cred);
+    let more = vec![b'B'; 4096];
+    append_wiped(&mut buf, &more);
+    assert!(
+        busbar_plugin_sdk::secure::copied_bytes() >= cred.len() * 2 + more.len(),
+        "append_wiped must use secure::copy_bytes for both append and growth"
+    );
+    assert_eq!(&buf[..cred.len()], cred);
+
+    busbar_plugin_sdk::secure::reset_copied_bytes();
+    shift_wiped(&mut buf, 0);
+    assert_eq!(buf.len(), cred.len() + more.len());
+    shift_wiped(&mut buf, 1);
+    assert_eq!(&buf[..cred.len() - 1], &cred[1..]);
+    shift_wiped(&mut buf, 16);
+    assert_eq!(&buf[..cred.len() - 17], &cred[17..]);
+    assert!(
+        busbar_plugin_sdk::secure::copied_bytes() >= more.len() * 2,
+        "shift_wiped must move bytes via secure::shift_front"
+    );
+    let rem = buf.len();
+    shift_wiped(&mut buf, rem);
+    assert!(buf.is_empty());
+}
+
+#[test]
+fn stamped_head_and_vectored_write_protect_credentials() {
+    use busbar_plugin_sdk::records::{tag as g, Reply, Writer};
+    let sec = SecurityHeaders::default();
+    let prep = PreparedSecurity::new(&sec);
+    let cookie = b"sid=secret-cookie-canary-9876543210";
+
+    for extra_len in [0usize, 1200usize] {
+        let mut r = Reply::new();
+        r.put_pair(g::PAIR, "set-cookie", cookie).expect("cookie");
+        if extra_len > 0 {
+            r.put_pair(g::PAIR, "x-pad", &vec![b'p'; extra_len])
+                .expect("pad");
+        }
+        let head = r.as_bytes();
+        let parts = [head, b"body"];
+
+        busbar_plugin_sdk::secure::reset_copied_bytes();
+        let stamped_len = with_stamped_head(&prep, true, t::E_HEAD | t::E_BODY, &parts, |eff| {
+            assert_eq!(eff.len(), 2);
+            assert!(eff[0].len() > head.len());
+            assert_eq!(eff[1], b"body");
+            eff[0].len()
+        });
+        assert!(stamped_len > head.len());
+        assert!(
+            busbar_plugin_sdk::secure::copied_bytes() >= head.len(),
+            "with_stamped_head (extra={extra_len}) must copy via secure::copy_bytes"
+        );
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            with_stamped_head(&prep, true, t::E_HEAD, &[head], |_| panic!("boom"));
+        }));
+        assert!(panicked.is_err());
+
+        busbar_plugin_sdk::secure::reset_copied_bytes();
+        let out = sec.stamp(head, true).expect("stamped");
+        assert!(out.len() > head.len());
+        assert!(busbar_plugin_sdk::secure::copied_bytes() >= head.len());
+    }
+
+    let rt = crate::rt::current_thread().expect("runtime");
+    rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let cli = TcpStream::connect(addr).await.expect("connect");
+        let (mut srv, _) = listener.accept().await.expect("accept");
+        for total in [1023usize, 1024, 1025] {
+            let hdr = b"GET / HTTP/1.1\r\nAuthorization: Bearer topsecret\r\n\r\n";
+            let body = vec![b'x'; total - hdr.len()];
+            let iov = [std::io::IoSlice::new(hdr), std::io::IoSlice::new(&body)];
+            let n = try_write_vectored_plain(&cli, &iov, false).expect("writev");
+            assert_eq!(n, total);
+            let mut got = vec![0u8; total];
+            tokio::io::AsyncReadExt::read_exact(&mut srv, &mut got)
+                .await
+                .expect("read");
+            assert_eq!(&got[..hdr.len()], hdr);
+            assert_eq!(&got[hdr.len()..], body.as_slice());
+        }
+    });
+}
+
+#[test]
+fn serve_named_sets_admin_thread_name() {
+    let linked = crate::Linked {
+        alias: "read-growth",
+        plugin: &read_growth::PLUGIN,
+    };
+    let image = crate::admit(linked, 0).expect("admit");
+    let tr = Arc::new(Transport::open(&image, "read-growth").expect("open"));
+    let listener = bind("127.0.0.1:0", tr, 1, None).expect("bind");
+    let addr = listener.addr();
+    let seen = Arc::new(std::sync::Mutex::new(None::<String>));
+    struct Capture(Arc<std::sync::Mutex<Option<String>>>);
+    impl Exchange for Capture {
+        async fn serve<R: Respond>(&self, _: &Request, _: &mut R) {
+            *self.0.lock().unwrap() = std::thread::current().name().map(str::to_owned);
+        }
+    }
+    let running = serve_named(
+        vec![listener],
+        Arc::new(Capture(Arc::clone(&seen))),
+        "busbar-admin",
+    )
+    .expect("serve_named");
+    assert_eq!(running.threads.len(), 1);
+    assert_eq!(running.threads[0].thread().name(), Some("busbar-admin-0"));
+    let _ = addr;
+    running.stop();
+}

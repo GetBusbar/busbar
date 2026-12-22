@@ -85,6 +85,11 @@ impl RawWrite for Sink {
         self.bytes[self.len..end].copy_from_slice(bytes);
         self.len = end;
     }
+    fn append_secret(&mut self, bytes: &[u8]) {
+        let end = self.len + bytes.len();
+        crate::secure::copy_bytes(&mut self.bytes[self.len..end], bytes);
+        self.len = end;
+    }
     fn patch(&mut self, at: usize, bytes: &[u8]) {
         self.bytes[at..at + bytes.len()].copy_from_slice(bytes);
     }
@@ -423,4 +428,91 @@ fn wire_part_marks_reply_sensitive_by_default() {
         )
         .expect("wire part");
     assert!(reply.secret, "WIRE_PART must default to protected copy");
+}
+
+#[test]
+fn wire_part_control_and_stream_head_use_protected_copy_while_payload_stays_plain() {
+    use crate::typed::transport::{HeadBuf, HeadWrite, Sink, end};
+    struct ReplySink(Reply);
+    impl Sink for ReplySink {
+        fn __w(&mut self) -> &mut impl Writer {
+            &mut self.0
+        }
+    }
+
+    let secret = b"authorization: Bearer secret-canary-token-0123456789";
+    let mut sink = ReplySink(Reply::new());
+    crate::secure::reset_copied_bytes();
+    sink.part(1, end::CONTROL, secret).expect("control 1");
+    sink.parts(1, end::CONTROL, &[b"a:", secret])
+        .expect("control 2");
+    sink.parts(1, end::CONTROL, &[b"a:", b" ", secret])
+        .expect("control 3");
+    sink.parts(1, end::CONTROL, &[b"a", b":", b" ", secret])
+        .expect("control 4");
+    assert!(
+        crate::secure::copied_bytes() >= secret.len() * 4,
+        "CONTROL WIRE_PART across 1..=4 pieces must copy via secure::copy_bytes"
+    );
+    assert!(sink.0.secret, "CONTROL WIRE_PART must mark Reply sensitive");
+
+    let mut plain = ReplySink(Reply::new());
+    crate::secure::reset_copied_bytes();
+    plain
+        .part(1, end::PAYLOAD, b"public-body-bytes")
+        .expect("payload 1");
+    plain
+        .parts(1, end::PAYLOAD, &[b"chunk-a", b"chunk-b"])
+        .expect("payload 2");
+    assert_eq!(
+        crate::secure::copied_bytes(),
+        0,
+        "PAYLOAD WIRE_PART must stay on the plain copy path"
+    );
+    assert!(
+        !plain.0.secret,
+        "PAYLOAD WIRE_PART must not mark Reply sensitive"
+    );
+
+    let cookie = b"sid=secret-cookie-value";
+    let mut head = HeadBuf::new();
+    head.status(200).expect("status");
+    head.pair("set-cookie", cookie).expect("cookie");
+    let mut head_sink = ReplySink(Reply::new());
+    crate::secure::reset_copied_bytes();
+    head_sink.head(1, false, &head).expect("head");
+    head_sink.trailers(1, &head).expect("trailers");
+    assert!(
+        crate::secure::copied_bytes() >= cookie.len() * 2,
+        "prebuilt STREAM_HEAD and STREAM_TRAILERS must copy via secure::copy_bytes"
+    );
+    assert!(head_sink.0.secret);
+}
+
+#[cfg(feature = "memio")]
+#[test]
+fn memio_wire_part_protects_control_and_keeps_payload_plain() {
+    use crate::memio::records::{WIRE_CONTROL, WIRE_PAYLOAD, WirePart};
+    let secret = b"authorization: Bearer memio-secret-canary";
+    let mut ctl = Reply::new();
+    crate::secure::reset_copied_bytes();
+    WirePart {
+        stream: 1,
+        class: WIRE_CONTROL,
+    }
+    .put(&mut ctl, secret)
+    .expect("control");
+    assert!(crate::secure::copied_bytes() >= secret.len());
+    assert!(ctl.secret);
+
+    let mut pay = Reply::new();
+    crate::secure::reset_copied_bytes();
+    WirePart {
+        stream: 1,
+        class: WIRE_PAYLOAD,
+    }
+    .put(&mut pay, b"plain-payload")
+    .expect("payload");
+    assert_eq!(crate::secure::copied_bytes(), 0);
+    assert!(!pay.secret);
 }
