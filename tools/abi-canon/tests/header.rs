@@ -63,6 +63,14 @@ fn the_header_is_the_canonical_text() {
         wrong.is_empty(),
         "the header's sections are not the rendering of the source (`abi-canon write` renders them):\n{wrong}"
     );
+    let on_disk =
+        busbar_abi_canon::classify::sections_in_dir(&sdk_dir(&repo()).join("include/busbar"))
+            .expect("the header sections read");
+    let stale = busbar_abi_canon::stale(&sections, &on_disk);
+    assert!(
+        stale.is_empty(),
+        "header sections the source no longer has: {stale:?}"
+    );
 }
 
 /// A temporary checkout holding the sdk's contract sources (and nothing else).
@@ -144,6 +152,14 @@ fn fix1_a_revision_reads_a_path_git_quotes() {
     let _ = std::fs::remove_dir_all(&root);
     assert!(section(&tree, "generic").contains("#define BBC_GENERIC_Q "));
     assert_eq!(revision, tree);
+}
+
+#[test]
+fn a_stale_section_is_named_and_an_equal_set_is_not() {
+    let all = rendered();
+    let fewer: Vec<Section> = all.iter().filter(|s| s.name != "store").cloned().collect();
+    assert_eq!(busbar_abi_canon::stale(&fewer, &all), ["store"]);
+    assert!(busbar_abi_canon::stale(&all, &all).is_empty());
 }
 
 #[test]

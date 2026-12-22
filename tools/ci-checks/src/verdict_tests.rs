@@ -305,6 +305,25 @@ fn fix1_a_shallow_clone_cannot_vouch_for_the_list() {
     );
 }
 
+/// CI clones at depth 1: a list with no id (comments only) claims no exemption, so it needs no history.
+#[test]
+fn fix1_a_shallow_clone_passes_an_empty_list() {
+    let root = scratch("shallow-empty");
+    let list = "ci/known-failures.txt";
+    std::fs::write(root.join(list), "# h\n").expect("list");
+    git_init(&root);
+    std::fs::write(root.join(list), "# h, edited\n\n").expect("edit");
+    git(&root, &["commit", "-q", "-am", "edit"]);
+    let url = format!("file://{}", root.display());
+    git(&root, &["clone", "-q", "--depth", "1", &url, "shallow"]);
+    let got = history(
+        &root.join("shallow"),
+        list,
+        "0000000000000000000000000000000000000000",
+    );
+    assert_eq!(got, Ok(Vec::new()));
+}
+
 #[test]
 fn fix1_a_merge_that_restores_an_id_is_an_addition() {
     let root = scratch("merge");

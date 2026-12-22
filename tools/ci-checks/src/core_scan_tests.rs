@@ -437,6 +437,37 @@ fn core_scan_s11_finds_core_branching_on_a_linked_image() {
     clean(&core("s11_branch_on_arrival", "good"));
 }
 
+/// S11 reads arrival, not the word: a name a match arm binds, a hash-chain frame and the linked set handed to
+/// a matched call pass; the same names read as an arrival fact are still findings.
+#[test]
+fn fix1_core_scan_s11_reads_arrival_not_every_linked_name() {
+    let rel = "crates/busbar-kernel/src/x.rs";
+    let scan = |text: &str| {
+        let found = core_file_findings(rel, text, &vocab(), &BTreeSet::new());
+        at(&found, "(S11 one-arrival)")
+    };
+    for passes in [
+        "match hard_link(&a, &b) {\n    Err(_) if gone => retry(),\n    linked => linked,\n}",
+        "if let Some((hash, raw)) = Frame::encode_linked(class, body, prev) {\n    keep(hash, raw);\n}",
+        "match preflight(&cfg.plugins, linked_only) {\n    Ok(_) => true,\n    Err(_) => false,\n}",
+    ] {
+        let found = scan(&format!("pub fn f() {{\n{passes}\n}}\n"));
+        assert!(found.is_empty(), "{passes}: {found:#?}");
+    }
+    for fails in [
+        "if linked_only { a() }",
+        "match linked_only { true => a(), _ => b() }",
+        "match admit(row.linked) { true => a(), _ => b() }",
+        "match row { linked if linked.trusted() => a(), _ => b() }",
+        "match signer { Linked => a(), _ => b() }",
+        "match row { Row { linked: true } => a(), _ => b() }",
+        "if row.is_linked() { a() }",
+    ] {
+        let found = scan(&format!("pub fn f() {{\n{fails}\n}}\n"));
+        assert_eq!(found, [format!("{rel}:2")], "{fails}");
+    }
+}
+
 #[test]
 fn core_scan_s7_finds_a_plane_stating_bearer() {
     let found = plugin("s7_plane_states_bearer", "bad");
@@ -898,7 +929,7 @@ fn core_scan_s2_leaves_only_the_listed_customer_contract_label() {
 }
 
 /// G08 (boundary plan; PT1 F3; recommended YES by the security doctor): the config migrator's input is
-/// 1.5.5 config, so S2 does not read `crates/busbar-migrate/`. Only that crate path: S3 still reads it, and
+/// 1.5.5 config, so S2 does not read `tools/busbar-migrate/`. Only that crate path: S3 still reads it, and
 /// the same text in the binary's `root/migrate.rs` or a crate whose name only starts the same is still S2.
 #[test]
 fn core_scan_s2_exempts_only_the_migrator_crate() {
@@ -907,7 +938,7 @@ fn core_scan_s2_exempts_only_the_migrator_crate() {
     let vocab = Vocab::new(&yaml, "");
     let text = "/// The 1.5.5 `pools:` block moves under its plane.\n\
                 pub fn is_pools(key: &str) -> bool {\n    key == \"pools\"\n}\n";
-    let migrator = "crates/busbar-migrate/src/legacy_markers.rs";
+    let migrator = "tools/busbar-migrate/src/legacy_markers.rs";
     let found = core_file_findings(migrator, text, &vocab, &BTreeSet::new());
     assert!(at(&found, "(S2 ").is_empty(), "{found:#?}");
     assert_eq!(
@@ -917,7 +948,7 @@ fn core_scan_s2_exempts_only_the_migrator_crate() {
     );
     for other in [
         "crates/busbar/src/root/migrate.rs",
-        "crates/busbar-migrate-extra/src/lib.rs",
+        "tools/busbar-migrate-extra/src/lib.rs",
         "crates/busbar-kernel/src/busbar-migrate/x.rs",
     ] {
         let found = core_file_findings(other, text, &vocab, &BTreeSet::new());

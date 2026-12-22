@@ -161,6 +161,17 @@ fn pull_request_urls_and_github_answers() {
 }
 
 #[test]
+fn a_null_stable_version_falls_back_to_the_newest_of_all() {
+    use super::upstream::newest_version;
+    let rc = r#"{"crate":{"max_stable_version":null,"max_version":"0.12.0-rc1"}}"#;
+    assert_eq!(newest_version(rc), Some("0.12.0-rc1"));
+    let stable = r#"{"crate":{"max_stable_version":"0.11.0","max_version":"0.12.0-rc1"}}"#;
+    assert_eq!(newest_version(stable), Some("0.11.0"));
+    let none = r#"{"crate":{"max_stable_version":null,"max_version":null}}"#;
+    assert_eq!(newest_version(none), None);
+}
+
+#[test]
 fn fix1_build_metadata_does_not_order_versions() {
     assert!(version_reaches("0.11.0+x", "0.11.0"));
     assert!(version_reaches("0.11.0", "0.11.0+x"));

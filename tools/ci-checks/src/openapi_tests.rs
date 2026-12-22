@@ -375,6 +375,20 @@ fn fix1_busbar_leg_compares_a_renamed_or_retargeted_component() {
 }
 
 #[test]
+fn fix1_a_plain_rename_and_a_recursive_component_are_no_finding() {
+    let recursive = |name: &str| {
+        doc(&format!(
+            r##"{{"paths":{{"/api/v1/t":{{"get":{{"responses":{{"200":{{"content":{{"application/json":
+{{"schema":{{"$ref":"#/components/schemas/{name}"}}}}}}}}}}}}}}}},"components":{{"schemas":{{"{name}":
+{{"type":"object","properties":{{"next":{{"$ref":"#/components/schemas/{name}"}}}}}}}}}}}}"##
+        ))
+    };
+    let (node, tree) = (recursive("Node"), recursive("Tree"));
+    assert_eq!(additive_findings(&node, &node), Vec::<String>::new());
+    assert_eq!(additive_findings(&node, &tree), Vec::<String>::new());
+}
+
+#[test]
 fn busbar_leg_allows_a_looser_scope() {
     let found = against_base(&plant(
         r#""x-busbar-required-scope":"full""#,

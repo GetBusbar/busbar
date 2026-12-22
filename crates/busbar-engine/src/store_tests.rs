@@ -624,6 +624,83 @@ fn fix1_a_configured_store_that_is_not_admitted_refuses_the_open() {
 }
 
 #[test]
+fn fix1_a_sweep_deletes_expired_claims_and_never_a_renewed_one() {
+    use super::{host_claim_replay, host_get, host_put_sync};
+    let (store, _held) = crate::journal::fixture::store("fix1-store-sweep");
+    let (gone, renewed) = ([1; 32], [2; 32]);
+    for (digest, until) in [(gone, 10u64), (renewed, 99)] {
+        let until = until.to_be_bytes();
+        host_put_sync(&store, "busbar.replay", "replay.v1", &digest, &until).expect("seeds");
+    }
+    crate::journal::fixture::run(async {
+        let sweeps = [vec![(gone, 10), (renewed, 11)], vec![(gone, 10)]];
+        for (digest, expired) in [[3; 32], [4; 32]].into_iter().zip(sweeps) {
+            let won = host_claim_replay(&store, digest, 50, 60, expired).await;
+            assert_eq!(won, Ok(true), "a sweep never decides the claim");
+        }
+        let kept = host_get(&store, "busbar.replay", "replay.v1", &gone).await;
+        assert_eq!(kept, Ok(None), "the expired one is swept");
+        let kept = host_get(&store, "busbar.replay", "replay.v1", &renewed).await;
+        assert_eq!(kept, Ok(Some(99u64.to_be_bytes().to_vec())));
+    });
+}
+
+fn park(store: &super::CoreStore, id: u32) -> Result<bool, super::StoreError> {
+    let mut logical = [0; 32];
+    logical[..4].copy_from_slice(&id.to_be_bytes());
+    let time = busbar_host::store::TimeGuard {
+        not_before: None,
+        before: Some(2_000_000_000),
+    };
+    let value = busbar_plugin_sdk::secure::SecureVec::from(&b"v"[..]);
+    let write = ([9; 16], logical.to_vec(), Some(value));
+    store.park(logical, time, Vec::new(), vec![write])
+}
+
+#[test]
+fn a_parked_claim_is_in_flight_for_everyone_but_its_parker() {
+    let (store, _held) = crate::journal::fixture::store("park-in-flight");
+    assert_eq!(park(&store, 0), Ok(true));
+    assert_eq!(park(&store, 0), Ok(false), "one attempt per claim");
+    crate::journal::fixture::run(async {
+        let other = store.resume([0; 32], &[], &[], false).await;
+        assert!(
+            matches!(&other, Err(super::StoreError::Unavailable(why)) if why.contains("in flight"))
+        );
+        let mine = store.resume([0; 32], &[], &[], true).await;
+        assert!(matches!(mine, Ok(Some((Verdict::Applied, _)))));
+    });
+}
+
+#[test]
+fn parked_claims_never_take_every_slot() {
+    let (store, _held) = crate::journal::fixture::store("park-cap");
+    let cap = u32::try_from(super::PARKED_MAX).expect("fits");
+    for id in 0..cap {
+        assert_eq!(park(&store, id), Ok(true));
+    }
+    assert_eq!(park(&store, cap), Err(super::StoreError::Busy));
+    assert!(store.commit_attempt(&[]).is_ok());
+}
+
+#[test]
+fn an_aged_parked_claim_is_kept_while_slots_are_free() {
+    let (store, _held) = crate::journal::fixture::store("park-aged");
+    let past = std::time::Duration::from_secs(121);
+    let Some(aged) = std::time::Instant::now().checked_sub(past) else {
+        return;
+    };
+    assert_eq!(park(&store, 0), Ok(true));
+    for kept in crate::lock_of(&store.parked).values_mut() {
+        (kept.sending, kept.parked_at) = (false, aged);
+    }
+    assert!(store.commit_attempt(&[]).is_ok());
+    assert_eq!(crate::lock_of(&store.parked).len(), 1);
+    store.reclaim_parked();
+    assert_eq!(crate::lock_of(&store.parked).len(), 0);
+}
+
+#[test]
 fn resumed_claim_with_different_effect_returns_already_claimed() {
     use super::{host_get, Op, Scope, StoreError};
     let (store, held) = crate::journal::fixture::store("resumed-claim-diff-effect");

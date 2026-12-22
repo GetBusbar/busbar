@@ -32,6 +32,22 @@ fn a_planted_canary_is_found_while_it_lives() {
 
 #[test]
 #[cfg_attr(miri, ignore = "Miri cannot read /proc/self/mem")]
+fn fix1_a_canary_whose_first_half_was_overwritten_is_found() {
+    let mut c = Canary::new().expect("open /proc/self/maps and /proc/self/mem");
+    let mut live = c.plant();
+    live[..LEN / 2].fill(0);
+    std::hint::black_box(&live);
+    let scan = c.scan().expect("scan process memory");
+    let second = live.as_ptr().addr() + LEN / 2;
+    wipe(live);
+    assert!(
+        scan.hits.contains(&second),
+        "the surviving half is found where it lives: {scan:?}"
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot read /proc/self/mem")]
 fn a_wiped_and_dropped_canary_is_absent() {
     let mut c = Canary::new().expect("open /proc/self/maps and /proc/self/mem");
     wipe(c.plant());

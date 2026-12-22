@@ -599,6 +599,40 @@ fn fix1_a_declined_upstream_answer_states_no_header() {
     }
 }
 
+/// A `request` answer states its upstream exchange inline only under a declaration that is single-ask.
+#[test]
+fn an_inline_upstream_exchange_needs_a_single_ask_declaration() {
+    use super::answer::{Call, Silent, decode_answer, misplaced};
+    use super::usage::Declaration;
+    let carrier = plane::UpCarrier {
+        carrier: plane::CARRIER_DEFAULT,
+        outbound: 0,
+    };
+    let forward = plane::Forward { flags: 0, _r: 0 };
+    for inline in [tag::UP_CARRIER, generic::H_METHOD, tag::UP_BODY_UNCHANGED] {
+        let mut w = Reply::new();
+        w.put_pod(tag::FORWARD, &forward).expect("fits");
+        let put = match inline {
+            tag::UP_CARRIER => w.put_pod(inline, &carrier),
+            generic::H_METHOD => w.put_text(inline, "POST"),
+            _ => w.put(inline, b""),
+        };
+        put.expect("fits");
+        let judge = |single_ask: bool| {
+            decode_answer(
+                Call::Request,
+                false,
+                Declaration::legacy().with_single_ask(single_ask),
+                Records::new(w.as_bytes()),
+                &mut |_| {},
+                &mut Silent,
+            )
+        };
+        assert_eq!(judge(true), Ok(()), "{inline:#06x}");
+        assert_eq!(judge(false), Err(misplaced(inline)), "{inline:#06x}");
+    }
+}
+
 /// One RUN_USAGE body: its nested records, in the order given.
 fn run_usage_body(records: &[(u16, &[u8])]) -> Reply {
     let mut w = Reply::new();

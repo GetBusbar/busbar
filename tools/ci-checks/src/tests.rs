@@ -350,7 +350,7 @@ fn an_unrecorded_crate_fails_and_a_recorded_one_passes_and_is_listed() {
     );
 }
 
-/// One source: the real deny.toml records no tracked crypto-seam exceptions anymore — neither for
+/// One source: the real deny.toml records no tracked crypto-seam exceptions anymore: neither for
 /// postgres (busbar-store-postgres#11: its own protocol codec, no postgres-protocol) nor for WebRTC
 /// (busbar-transport-webrtc#13: DTLS-SRTP goes through busbar-crypto). `hmac`, `sha2`, `aes`,
 /// `cipher` and `ring` are all banned outright, and `md-5` keeps only the backend's Q9a legacy one.
@@ -645,6 +645,18 @@ fn a_dependency_is_found_by_key_table_and_rename_and_nowhere_else() {
         ),
         Some(vec!["x".to_string(), "y".to_string()])
     );
+}
+
+#[test]
+fn fix1_a_dependency_is_found_in_every_toml_spelling() {
+    for text in [
+        "[dependencies]\nseal = { package=\"busbar-seal\", path=\"x\" }\n",
+        "[dependencies]\nseal = { package = 'busbar-seal', path = \"x\" }\n",
+        "[dependencies]\n\"busbar-seal\" = { path = \"x\" }\n",
+        "[dependencies.\"busbar-seal\"]\npath = \"x\"\n",
+    ] {
+        assert!(names_dependency(text, "busbar-seal"), "{text}");
+    }
 }
 
 /// DEPENDENCY HEALTH (owner, 7 Dec; CVE-2026-68510): the shipped graphs (the engine, the pack CLI, the
@@ -1101,6 +1113,85 @@ fn fix1_a_shipped_module_named_like_a_cargo_directory_is_scanned() {
         files,
         ["src/examples/mod.rs", "src/target/mod.rs"],
         "{found:?}"
+    );
+}
+
+#[test]
+fn a_shipped_source_is_judged_from_its_own_package() {
+    let root = raw_alloc_scratch("shipped-sources");
+    let files = [
+        ("Cargo.toml", ""),
+        ("build.rs", ""),
+        ("lib.rs", "#[cfg(test)]\nmod checks;\n"),
+        ("checks.rs", ""),
+        ("src/examples/mod.rs", ""),
+        ("tests/a.rs", ""),
+        ("crates/x/Cargo.toml", ""),
+        ("crates/x/src/benches/a.rs", ""),
+        ("crates/x/examples/a.rs", ""),
+    ];
+    for (path, text) in files {
+        raw_alloc_put(&root, path, text);
+    }
+    let paths = files.map(|(path, _)| root.join(path));
+    let shipped: Vec<String> = super::plugin_rules::shipped_sources(&root, &paths)
+        .expect("reads")
+        .iter()
+        .map(|(path, _)| super::rel(&root, path))
+        .collect();
+    assert_eq!(
+        shipped,
+        ["lib.rs", "src/examples/mod.rs", "crates/x/src/benches/a.rs"]
+    );
+}
+
+#[test]
+fn fix1_a_harness_outside_src_does_not_ship_but_a_stated_crate_root_does() {
+    let root = raw_alloc_scratch("harness-sources");
+    let files = [
+        ("Cargo.toml", "[workspace]\nmembers = [\"x\", \"y\"]\n"),
+        ("testing/client/driver.rs", ""),
+        (
+            "fuzz/Cargo.toml",
+            "[package]\nname = \"f\"\n[package.metadata]\ncargo-fuzz = true\n\
+             [[bin]]\nname = \"a\"\npath = \"fuzz_targets/a.rs\"\n\
+             [[bin]]\nname = \"b\"\npath = \"other/b.rs\"\n",
+        ),
+        ("fuzz/fuzz_targets/a.rs", ""),
+        ("fuzz/other/b.rs", ""),
+        (
+            "x/Cargo.toml",
+            "[package]\nname = \"x\"\n[lib]\npath = \"code/lib.rs\"\n\
+             [[bin]]\nname = \"t\"\npath = \"fuzz_targets/t.rs\"\n",
+        ),
+        ("x/code/lib.rs", "mod io;\n"),
+        ("x/code/io.rs", ""),
+        ("x/fuzz_targets/t.rs", ""),
+        ("x/testing/rig.rs", ""),
+        (
+            "y/Cargo.toml",
+            "bin = [{ name = \"y\", path = \"cmd/main.rs\" }]\n[package]\nname = \"y\"\n",
+        ),
+        ("y/cmd/main.rs", ""),
+    ];
+    for (path, text) in files {
+        raw_alloc_put(&root, path, text);
+    }
+    let paths = files.map(|(path, _)| root.join(path));
+    let shipped: Vec<String> = super::plugin_rules::shipped_sources(&root, &paths)
+        .expect("reads")
+        .iter()
+        .map(|(path, _)| super::rel(&root, path))
+        .collect();
+    assert_eq!(
+        shipped,
+        [
+            "fuzz/other/b.rs",
+            "x/code/lib.rs",
+            "x/code/io.rs",
+            "x/fuzz_targets/t.rs",
+            "y/cmd/main.rs"
+        ]
     );
 }
 
