@@ -21,14 +21,13 @@ use busbar_plugin_sdk::records::{tag as g, Records, Reply, U32Rec, U64Rec, Write
 use busbar_plugin_sdk::secure::SecureVec;
 use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
 
-use crate::exchange::{has_field, join_prefix, walk};
+use crate::exchange::{has_field, is_withheld, join_prefix, walk};
 use crate::{pipeline::warn, snapshot::Member};
 
 type ChanKey = (String, String, Option<String>);
 type MintedLines<'a> = &'a [(Box<str>, SecureVec)];
 
 const CORE_HEADERS: [&str; 3] = ["accept-encoding", "content-length", "transfer-encoding"];
-const CRED_HEADERS: [&str; 3] = ["authorization", "proxy-authorization", "cookie"];
 const SIGNAL_CHANNEL_CAP: usize = 64;
 const SLOT_CHANNEL_CAP: usize = 64;
 const MAX_CHANNEL_ENTRIES: usize = 1024;
@@ -93,7 +92,8 @@ impl SignalHub {
 
     impl_one! {
         pub(crate) fn signal(&self, flags: u32, key: &[u8], caller_subject: Option<&str>) { self.deliver(key, p::P_SIGNAL, key, (flags & p::LK_CALLER != 0).then_some(caller_subject)); }
-        pub(crate) fn broadcast(&self, key: &[u8], msg: &[u8], per_caller: Option<&str>) { self.deliver(key, p::P_SIGNAL | p::P_TEXT, msg, per_caller.map(Some)); }
+        // A per-caller channel opened with no subject is keyed `""`: its sessions registered none.
+        pub(crate) fn broadcast(&self, key: &[u8], msg: &[u8], per_caller: Option<&str>) { self.deliver(key, p::P_SIGNAL | p::P_TEXT, msg, per_caller.map(|s| (!s.is_empty()).then_some(s))); }
     }
 
     fn deliver(
@@ -233,6 +233,9 @@ impl Attachment {
         if self.watch_only {
             return Err("CH_WATCH attachment may not write to channel".into());
         }
+        let Some(writer) = &self.writer else {
+            return Err("channel has no writer (held HTTP channels are receive-only)".into());
+        };
         let is_ask = flags & p::MSG_ASK != 0;
         if is_ask && self.serial && self.held_permit.is_none() {
             let permit = Arc::clone(&self.serial_sem)
@@ -245,12 +248,8 @@ impl Attachment {
             self.hub
                 .push_ask(&self.chan_key, self.generation, self.slot);
         }
-        let Some(writer) = &self.writer else {
-            return Ok(());
-        };
-        let bytes = frame_outbound(self.framing, payload);
         writer
-            .try_send(bytes)
+            .try_send(frame_outbound(self.framing, payload))
             .map_err(|_| "channel writer full or closed".to_owned())
     }
 
@@ -289,17 +288,10 @@ impl Drop for WaitGuard<'_> {
     }
 }
 
-fn frame_outbound(framing: u32, payload: &[u8]) -> Vec<u8> {
-    if framing == p::CH_FRAME_NDJSON {
-        let mut line = Vec::with_capacity(payload.len() + 1);
-        line.extend_from_slice(payload);
-        if !line.ends_with(b"\n") {
-            line.push(b'\n');
-        }
-        line
-    } else {
-        payload.to_vec()
-    }
+impl_one! {
+    // One NDJSON message is one line: raw line breaks between JSON tokens are whitespace, so they become spaces.
+    fn frame_outbound(framing: u32, payload: &[u8]) -> Vec<u8> { if framing != p::CH_FRAME_NDJSON { return payload.to_vec(); } let flat = payload.trim_ascii_end().iter().map(|&b| if matches!(b, b'\n' | b'\r') { b' ' } else { b }); flat.chain(*b"\n").collect() }
+    fn thread(name: &str, run: impl FnOnce() + Send + 'static) -> Result<(), String> { std::thread::Builder::new().name(name.into()).spawn(run).map(drop).map_err(|e| format!("failed to spawn channel thread: {e}")) }
 }
 
 /// Extracts an optional `W_UPSTREAM` override from a `CH_WATCH` channel's nested head records.
@@ -370,7 +362,8 @@ impl HttpReadState {
                 }
                 self.ended |= end;
             }
-            Event::Body { bytes, .. } if !bytes.is_empty() => {
+            // The body of a refused stream is an error page, never messages.
+            Event::Body { bytes, .. } if !bytes.is_empty() && self.failed_msg.is_none() => {
                 let res = match self.framing {
                     p::CH_FRAME_SSE => self.framer.push(bytes, delivered),
                     p::CH_FRAME_NDJSON => self.ndjson.push(bytes, delivered),
@@ -382,6 +375,11 @@ impl HttpReadState {
                 if let Err(msg) = res {
                     (self.failed_msg, self.ended) = (Some(msg.to_owned()), true);
                 }
+            }
+            // A body that ended whole may leave its last line unterminated; one cut short leaves only a fragment.
+            Event::End(_) if self.framing == p::CH_FRAME_NDJSON && self.failed_msg.is_none() => {
+                self.ended = true;
+                let _ = self.ndjson.push(b"\n", delivered);
             }
             Event::End(_) | Event::Reset(_) => self.ended = true,
             _ => {}
@@ -474,25 +472,21 @@ impl ChannelHub {
                 map.remove(&chan_key);
             }
             if let Some(entry) = map.get_mut(&chan_key) {
-                let ready = (!watch_only)
-                    .then(|| entry.ready_rx.borrow().clone())
-                    .flatten();
-                if watch_only && entry.heard_first {
+                let ready = entry.ready_rx.borrow().clone();
+                let now = match ready {
+                    _ if watch_only => entry.heard_first.then(|| ((true, false), Vec::new())),
+                    Some(Ok(tail)) => Some(((false, false), tail)),
+                    // A CH_WATCH opened the channel: its first normal attacher greets.
+                    _ if entry.greet_slot.is_none() => Some(((false, true), Vec::new())),
+                    _ => None,
+                };
+                if let Some((mode, tail)) = now {
                     Action::Attached(Attachment::from_entry(
                         self,
                         chan_key.clone(),
                         entry,
                         ask.exchange,
-                        (true, false),
-                        Vec::new(),
-                    ))
-                } else if let Some(Ok(tail)) = ready {
-                    Action::Attached(Attachment::from_entry(
-                        self,
-                        chan_key.clone(),
-                        entry,
-                        ask.exchange,
-                        (false, false),
+                        mode,
                         tail,
                     ))
                 } else {
@@ -672,66 +666,62 @@ impl ChannelHub {
             entry.child = Some(Arc::clone(&child_arc));
         });
         let child_in = Arc::clone(&child_arc);
-        let _ = std::thread::Builder::new()
-            .name("busbar-ch-in".into())
-            .spawn(move || {
-                while let Ok(bytes) = rx.recv() {
-                    if stdin.write_all(&bytes).is_err() || stdin.flush().is_err() {
-                        break;
-                    }
+        thread("busbar-ch-in", move || {
+            while let Ok(bytes) = rx.recv() {
+                if stdin.write_all(&bytes).is_err() || stdin.flush().is_err() {
+                    break;
                 }
-                drop(stdin);
-                kill_child(Some(child_in));
-            });
+            }
+            drop(stdin);
+            kill_child(Some(child_in));
+        })?;
         let hub: Weak<ChannelHub> = Arc::downgrade(self);
         let child_out = Arc::clone(&child_arc);
-        let _ = std::thread::Builder::new()
-            .name("busbar-ch-out".into())
-            .spawn(move || {
-                use std::io::Read as _;
-                let dead = |why: &str| {
-                    if let Some(h) = hub.upgrade() {
-                        h.mark_dead(&chan_key, generation, why);
-                    }
-                };
-                let mut reader = BufReader::new(stdout);
-                let mut line = Vec::new();
-                loop {
-                    line.clear();
-                    match (&mut reader)
-                        .take((MAX_FRAME_BYTES + 1) as u64)
-                        .read_until(b'\n', &mut line)
-                    {
-                        Ok(0) => return dead("stdio child closed stdout"),
-                        Ok(_) => {
-                            if line.len() > MAX_FRAME_BYTES && line.last() != Some(&b'\n') {
-                                dead("stdio line exceeded max frame length");
-                                kill_child(Some(child_out));
-                                return;
-                            }
-                            while matches!(line.last(), Some(b'\n' | b'\r')) {
-                                line.pop();
-                            }
-                            if framing == p::CH_FRAME_NDJSON && line.is_empty() {
-                                continue;
-                            }
-                            let Some(h) = hub.upgrade() else {
-                                kill_child(Some(child_out));
-                                return;
-                            };
-                            h.dispatch_inbound(
-                                &plane,
-                                &signals,
-                                &chan_key,
-                                generation,
-                                framing,
-                                line.clone(),
-                            );
-                        }
-                        Err(e) => return dead(&format!("stdio child read failed: {e}")),
-                    }
+        thread("busbar-ch-out", move || {
+            use std::io::Read as _;
+            let dead = |why: &str| {
+                if let Some(h) = hub.upgrade() {
+                    h.mark_dead(&chan_key, generation, why);
                 }
-            });
+            };
+            let mut reader = BufReader::new(stdout);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                match (&mut reader)
+                    .take((MAX_FRAME_BYTES + 1) as u64)
+                    .read_until(b'\n', &mut line)
+                {
+                    Ok(0) => return dead("stdio child closed stdout"),
+                    Ok(_) => {
+                        if line.len() > MAX_FRAME_BYTES && line.last() != Some(&b'\n') {
+                            dead("stdio line exceeded max frame length");
+                            kill_child(Some(child_out));
+                            return;
+                        }
+                        while matches!(line.last(), Some(b'\n' | b'\r')) {
+                            line.pop();
+                        }
+                        if framing == p::CH_FRAME_NDJSON && line.is_empty() {
+                            continue;
+                        }
+                        let Some(h) = hub.upgrade() else {
+                            kill_child(Some(child_out));
+                            return;
+                        };
+                        h.dispatch_inbound(
+                            &plane,
+                            &signals,
+                            &chan_key,
+                            generation,
+                            framing,
+                            line.clone(),
+                        );
+                    }
+                    Err(e) => return dead(&format!("stdio child read failed: {e}")),
+                }
+            }
+        })?;
         Ok(Some(tx))
     }
 
@@ -776,9 +766,12 @@ impl ChannelHub {
         full |= head.put_text(g::H_PATH, &joined).is_err();
         full |= head.put_text(g::H_AUTHORITY, &member.authority).is_err();
         full |= head.put_text(g::H_SCHEME, &member.scheme).is_err();
+        // The operator's credential replaces any `authorization` the plane wrote; two never travel together.
+        let cred = member.credential.as_ref().filter(|_| minted.is_empty());
         for (name, value) in &headers {
             if !CORE_HEADERS.iter().any(|h| name.eq_ignore_ascii_case(h))
                 && !minted.iter().any(|(m, _)| m.eq_ignore_ascii_case(name))
+                && !(cred.is_some() && name.eq_ignore_ascii_case("authorization"))
             {
                 full |= head.put_pair(g::PAIR, name, value).is_err();
             }
@@ -787,9 +780,7 @@ impl ChannelHub {
             .put_pair(g::PAIR, "accept-encoding", b"identity")
             .is_err();
         // Never send credentials in cleartext over http://, ws://, or non-TLS without acceptance.
-        let is_cred = |(n, v): (&str, &[u8])| {
-            !v.is_empty() && CRED_HEADERS.iter().any(|h| n.eq_ignore_ascii_case(h))
-        };
+        let is_cred = |(n, v): (&str, &[u8])| !v.is_empty() && is_withheld(n, &[]);
         let in_clear = !minted.is_empty()
             || member.credential.is_some()
             || headers.iter().any(|(n, v)| is_cred((n, v)))
@@ -802,7 +793,7 @@ impl ChannelHub {
         for (name, value) in minted {
             full |= head.put_pair(g::PAIR, name, value.as_slice()).is_err();
         }
-        if let Some(cred) = member.credential.as_ref().filter(|_| minted.is_empty()) {
+        if let Some(cred) = cred {
             full |= head
                 .put_pair(g::PAIR, "authorization", cred.0.as_bytes())
                 .is_err();
@@ -1105,6 +1096,8 @@ const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 struct LineBuf {
     buf: Vec<u8>,
     scan_from: usize,
+    // The last bytes ended in a bare CR that ended its line: an LF opening the next ones belongs to it.
+    after_cr: bool,
 }
 
 impl LineBuf {
@@ -1116,6 +1109,7 @@ impl LineBuf {
     fn push_lines(
         &mut self,
         bytes: &[u8],
+        bare_cr: bool,
         overflow_err: &'static str,
         mut on_line: impl FnMut(&[u8]) -> Result<(), &'static str>,
     ) -> Result<(), &'static str> {
@@ -1123,9 +1117,11 @@ impl LineBuf {
             self.clear();
             return Err(overflow_err);
         }
-        self.buf.extend_from_slice(bytes);
+        let lf = std::mem::take(&mut self.after_cr) && bytes.starts_with(b"\n");
+        self.buf.extend_from_slice(&bytes[usize::from(lf)..]);
         let (mut head, mut scan) = (0usize, self.scan_from);
-        while let Some(rel) = self.buf[scan..].iter().position(|&b| b == b'\n') {
+        let ends = |&b: &u8| b == b'\n' || (bare_cr && b == b'\r');
+        while let Some(rel) = self.buf[scan..].iter().position(ends) {
             let pos = scan + rel;
             let end = if pos > head && self.buf[pos - 1] == b'\r' {
                 pos - 1
@@ -1136,7 +1132,9 @@ impl LineBuf {
                 self.clear();
                 return Err(err);
             }
-            head = pos + 1;
+            let (cr, next) = (self.buf[pos] == b'\r', self.buf.get(pos + 1));
+            self.after_cr = cr && next.is_none();
+            head = pos + 1 + usize::from(cr && next == Some(&b'\n'));
             scan = head;
         }
         if head > 0 {
@@ -1157,6 +1155,7 @@ impl NdjsonFramer {
     fn push(&mut self, bytes: &[u8], out: &mut Vec<Vec<u8>>) -> Result<(), &'static str> {
         self.lines.push_lines(
             bytes,
+            false,
             "channel ndjson line exceeded max frame length",
             |mut line| {
                 while matches!(line.last(), Some(b'\n' | b'\r')) {
@@ -1191,6 +1190,7 @@ impl SseFramer {
         );
         let res = self.lines.push_lines(
             bytes,
+            true,
             "channel sse line exceeded max frame length",
             |mut line| {
                 if !*saw_first {
@@ -1498,5 +1498,307 @@ mod tests {
         assert!(!hub.entries.lock().expect("lock").contains_key(&key));
         drop(hub);
         assert!(weak.upgrade().is_none());
+    }
+
+    mod fix1_plane {
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plane::{self as p, tag as pt, PlaneReq, Target};
+        use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+        use busbar_plugin_sdk::records::Out;
+        use busbar_plugin_sdk::types::Bytes;
+        use busbar_plugin_sdk::Plane;
+
+        pub struct IdlePlane;
+        pub struct Sess;
+
+        impl Open for IdlePlane {
+            async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                Ok(IdlePlane)
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+            fn describe(d: &mut Describe<'_>) {
+                d.methods(p::M_REQUEST | p::M_UPSTREAM | p::M_PIECE | p::M_END)
+                    .schema(r#"{"type":"object"}"#)
+                    .item_text(pt::D_ROOT_TERM, "fix1chan");
+            }
+        }
+
+        impl Plane for IdlePlane {
+            type Session = Sess;
+
+            fn request(
+                &self,
+                _h: &Host,
+                _req: &PlaneReq<'_>,
+                _body: Bytes<'_>,
+                _out: &mut Out<'_>,
+            ) -> Result<Sess, Fail> {
+                Ok(Sess)
+            }
+
+            fn upstream(
+                &self,
+                _h: &Host,
+                _s: &mut Sess,
+                _target: &Target<'_>,
+                _out: &mut Out<'_>,
+            ) -> Result<(), Fail> {
+                Ok(())
+            }
+
+            fn piece(
+                &self,
+                _h: &Host,
+                _s: &mut Sess,
+                _from: u32,
+                _exchange: u32,
+                _flags: u32,
+                _bytes: Bytes<'_>,
+                _out: &mut Out<'_>,
+            ) -> Result<(), Fail> {
+                Ok(())
+            }
+
+            fn end(&self, _h: &Host, _s: Sess, _out: &mut Out<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+        }
+
+        busbar_plugin_sdk::plugin!(Plane, IdlePlane, name: "engine-fix1-chan-plane");
+    }
+
+    mod fix1_transport {
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plugin::{Endpoints, Open};
+        use busbar_plugin_sdk::records::Out;
+        use busbar_plugin_sdk::transport::ConnInfo;
+        use busbar_plugin_sdk::Transport;
+
+        pub struct IdleTransport;
+
+        impl Open for IdleTransport {
+            async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                Ok(Self)
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+        }
+
+        impl Transport for IdleTransport {
+            type Session = IdleTransport;
+            fn begin(
+                &self,
+                _h: &Host,
+                _conn: &ConnInfo<'_>,
+                _out: &mut Out<'_>,
+            ) -> Result<Self::Session, Fail> {
+                Ok(IdleTransport)
+            }
+        }
+
+        busbar_plugin_sdk::plugin!(Transport, IdleTransport, name: "engine-fix1-chan-transport");
+    }
+
+    /// What a channel runs on: a plane and a transport that do nothing.
+    fn fix1_runtime() -> (Arc<Plane>, Arc<Transport>, Arc<SignalHub>) {
+        let linked = busbar_host::Linked {
+            alias: "engine-fix1-chan-plane",
+            plugin: &fix1_plane::PLUGIN,
+        };
+        let image = busbar_host::admit(linked, 0).expect("the plane is admitted");
+        let accept = busbar_host::egress::Accept::default();
+        let plane = Plane::open(&image, "fix1-plane", b"{}", None, accept).expect("plane opens");
+        let linked = busbar_host::Linked {
+            alias: "engine-fix1-chan-transport",
+            plugin: &fix1_transport::PLUGIN,
+        };
+        let image = busbar_host::admit(linked, 0).expect("the transport is admitted");
+        let transport = Transport::open(&image, "fix1-transport").expect("transport opens");
+        (plane, Arc::new(transport), Arc::new(SignalHub::default()))
+    }
+
+    #[test]
+    fn fix1_the_first_attacher_of_a_watched_channel_greets_it() {
+        let runtime = fix1_runtime();
+        let hub = Arc::new(ChannelHub::default());
+        let key: ChanKey = ("up".into(), "k".into(), None);
+        let _rx = insert_test_entry(&hub, key.clone(), 1, 1);
+        // As a CH_WATCH opens it: heard, watched, never greeted.
+        hub.with_entry(&key, 1, |entry| {
+            entry.slots.clear();
+            let _ = entry.ready_tx.send(None);
+        })
+        .expect("the watched entry");
+        let member = Member {
+            upstream: "up".into(),
+            ..Member::default()
+        };
+        let ask = ChannelAsk {
+            exchange: 1,
+            carrier: p::CARRIER_DEFAULT,
+            flags: 0,
+            framing: p::CH_FRAME_SSE,
+            key: "k".into(),
+            head: Vec::new(),
+        };
+        let due = std::time::Duration::from_secs(2);
+        complete(async {
+            let first = hub.attach(runtime.clone(), &member, &[], None, &ask);
+            let first = tokio::time::timeout(due, first)
+                .await
+                .expect("nobody else greets a watched channel")
+                .expect("attached");
+            assert!(first.greet, "its first normal attacher greets");
+            first.mark_ready(b"hello");
+            let second = hub.attach(runtime.clone(), &member, &[], None, &ask);
+            let second = tokio::time::timeout(due, second)
+                .await
+                .expect("the channel is ready")
+                .expect("attached");
+            assert!(!second.greet, "a channel is greeted once");
+            assert_eq!(second.ready_tail, b"hello");
+        })
+        .expect("a runtime");
+    }
+
+    #[test]
+    fn fix1_an_api_key_never_opens_a_channel_in_the_clear() {
+        let hub = Arc::new(ChannelHub::default());
+        let member = Member {
+            scheme: "http".into(),
+            host: "upstream.example".into(),
+            port: 80,
+            authority: "upstream.example".into(),
+            is_loopback: Some(false),
+            accepts_plaintext: true,
+            ..Member::default()
+        };
+        let mut head = Reply::new();
+        head.put_pair(g::PAIR, "x-api-key", b"sk-live")
+            .expect("fits");
+        let key: ChanKey = ("up".into(), "k".into(), None);
+        let spawned = hub.spawn_http(
+            fix1_runtime(),
+            (key, 1, p::CH_FRAME_SSE),
+            (&member, &[], head.as_bytes()),
+        );
+        assert_eq!(
+            spawned.err().as_deref(),
+            Some("plaintext upstream with credential refused")
+        );
+    }
+
+    #[tokio::test]
+    async fn fix1_a_message_for_a_channel_with_no_writer_is_refused() {
+        let hub = Arc::new(ChannelHub::default());
+        let key: ChanKey = ("up".into(), "k".into(), None);
+        let _rx = insert_test_entry(&hub, key.clone(), 1, 0);
+        let mut held = hub
+            .with_entry(&key, 1, |entry| {
+                entry.serial = true;
+                Attachment::from_entry(&hub, key.clone(), entry, 1, (false, false), Vec::new())
+            })
+            .expect("the entry");
+        assert!(
+            held.send(p::MSG_ASK, b"{}").await.is_err(),
+            "a message nobody can carry is not reported sent"
+        );
+        let left = hub.with_entry(&key, 1, |entry| {
+            (entry.ask_line.len(), entry.serial_sem.available_permits())
+        });
+        assert_eq!(left, Some((0, 1)), "it holds up no later ask");
+    }
+
+    #[test]
+    fn fix1_an_ndjson_message_is_one_line() {
+        assert_eq!(
+            frame_outbound(p::CH_FRAME_NDJSON, b"{\n\"a\":1\r\n}\n\n"),
+            b"{ \"a\":1  }\n"
+        );
+    }
+
+    #[test]
+    fn fix1_a_refused_streams_body_is_never_delivered() {
+        for framing in [p::CH_FRAME_NONE, p::CH_FRAME_NDJSON] {
+            let mut head = Reply::new();
+            head.put_pod(g::H_STATUS, &U32Rec { value: 503, _r: 0 })
+                .expect("fits");
+            let mut state = HttpReadState {
+                framing,
+                ..HttpReadState::default()
+            };
+            let mut delivered = Vec::new();
+            let refused = Event::Head {
+                stream: 1,
+                end: false,
+                head: Records::new(head.as_bytes()),
+            };
+            state.on_event(refused, &mut delivered);
+            let page = Event::Body {
+                stream: 1,
+                flags: 0,
+                bytes: b"{\"error\":\"busy\"}\n",
+            };
+            state.on_event(page, &mut delivered);
+            assert!(delivered.is_empty(), "an error page is no message");
+            assert!(state.failed_msg.is_some());
+        }
+    }
+
+    #[test]
+    fn fix1_a_whole_ndjson_body_delivers_its_unterminated_last_line() {
+        let read = |last: Event<'_>| {
+            let mut state = HttpReadState {
+                framing: p::CH_FRAME_NDJSON,
+                ..HttpReadState::default()
+            };
+            let mut delivered = Vec::new();
+            let body = Event::Body {
+                stream: 1,
+                flags: 0,
+                bytes: b"{\"a\":1}\n{\"b\":2}",
+            };
+            state.on_event(body, &mut delivered);
+            state.on_event(last, &mut delivered);
+            assert!(state.ended);
+            delivered
+        };
+        assert_eq!(read(Event::Reset(1)), [b"{\"a\":1}".to_vec()]);
+        assert_eq!(
+            read(Event::End(1)),
+            [b"{\"a\":1}".to_vec(), b"{\"b\":2}".to_vec()]
+        );
+    }
+
+    #[test]
+    fn fix1_a_per_caller_broadcast_with_no_subject_reaches_sessions_with_none() {
+        let hub = Arc::new(SignalHub::default());
+        let mut unnamed = hub.register(b"topic".to_vec(), None);
+        let mut alice = hub.register(b"topic".to_vec(), Some("alice"));
+        hub.broadcast(b"topic", b"news", Some(""));
+        assert!(alice.rx.try_recv().is_err(), "another caller's session");
+        assert!(unnamed.rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn fix1_a_bare_cr_ends_an_sse_line() {
+        let mut framer = SseFramer::default();
+        let mut out = Vec::new();
+        framer
+            .push(b"data: a\r\rdata: b\r\r", &mut out)
+            .expect("fits");
+        assert_eq!(out, [b"a".to_vec(), b"b".to_vec()]);
+        out.clear();
+        for piece in [&b"data: c\r"[..], b"\ndata: d\r", b"\n\r", b"\n"] {
+            framer.push(piece, &mut out).expect("fits");
+        }
+        assert_eq!(out, [b"c\nd".to_vec()], "a split CRLF is one line end");
     }
 }

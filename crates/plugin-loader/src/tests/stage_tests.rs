@@ -560,6 +560,15 @@ fn a_refused_open_is_more_than_the_bare_label() {
     );
 }
 
+#[test]
+fn fix1_an_arabic_letter_mark_in_a_loader_reason_is_escaped() {
+    assert_eq!(
+        crate::stage::loader_reason("a\u{61c}b"),
+        r"a\u{61c}b",
+        "U+061C is a bidirectional control like U+200E and U+200F"
+    );
+}
+
 /// PROOF-093-A:115. A crafted library path cannot forge a log line through the loader's reason, and the reason is
 /// bounded.
 #[cfg(target_os = "linux")]

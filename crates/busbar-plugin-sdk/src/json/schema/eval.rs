@@ -520,6 +520,7 @@ impl Compiled {
         );
         let mut unexpected: Vec<&str> = Vec::new();
         for (name, member) in object.iter() {
+            cx.spend_bytes(name.len())?;
             let mut matched = false;
             if let Some(&at) = k.properties.get(name) {
                 matched = true;
@@ -527,7 +528,7 @@ impl Compiled {
                 self.node(at, member, &ip.key(name), &path.key(name), cx, depth)?;
             }
             for (pattern, at) in &k.pattern_properties {
-                cx.spend()?;
+                cx.spend_bytes(name.len())?;
                 if pattern.regex.is_match(name) {
                     matched = true;
                     let path = sp.key("patternProperties");
@@ -547,18 +548,15 @@ impl Compiled {
         }
         if !unexpected.is_empty() {
             return Err(cx.invalid(ip, sp, "additionalProperties", || {
-                let names: Vec<String> =
-                    unexpected.iter().map(|name| format!("'{name}'")).collect();
+                let names = cut(unexpected[..unexpected.len().min(SHOWN)].join("', '"));
                 let verb = if unexpected.len() == 1 { "was" } else { "were" };
-                format!(
-                    "Additional properties are not allowed ({} {verb} unexpected)",
-                    names.join(", ")
-                )
+                format!("Additional properties are not allowed ('{names}' {verb} unexpected)")
             }));
         }
         if let Some(names) = k.property_names {
             let path = sp.key("propertyNames");
             for (name, _) in object.iter() {
+                cx.spend_bytes(name.len())?;
                 let key = Value::from(name.as_str());
                 self.node(names, &key, ip, &path, cx, depth)?;
             }
@@ -697,13 +695,16 @@ fn equal(a: &Value, b: &Value, cx: &mut Cx) -> Result<bool, Fail> {
 
 /// An instance for a refusal, bounded.
 fn shown(v: &Value) -> String {
-    let text = crate::json::to_string(v).unwrap_or_else(|_| String::from("<value>"));
-    if text.chars().count() <= SHOWN {
-        return text;
+    cut(crate::json::to_string(v).unwrap_or_else(|_| String::from("<value>")))
+}
+
+/// `text`, its characters past [`SHOWN`] replaced by `...`.
+fn cut(mut text: String) -> String {
+    if let Some((at, _)) = text.char_indices().nth(SHOWN) {
+        text.truncate(at);
+        text.push_str("...");
     }
-    let mut cut: String = text.chars().take(SHOWN).collect();
-    cut.push_str("...");
-    cut
+    text
 }
 
 fn number_text(n: Num) -> String {
@@ -754,6 +755,8 @@ fn canonical(v: &Value, out: &mut String, cx: &mut Cx) -> Outcome {
             cx.spend_bytes(name.len())?;
             let mut text = String::new();
             canonical(member, &mut text, cx)?;
+            // The text is copied once more at every level above it.
+            cx.spend_bytes(text.len())?;
             members.push((name.as_str(), text));
         }
         members.sort_unstable_by(|a, b| a.0.cmp(b.0));
@@ -817,5 +820,116 @@ mod lim_tests {
             ),
             "a schema nested past MAX_DEPTH aborts the whole check"
         );
+    }
+
+    /// `instance` judged by `schema` with `budget` steps.
+    fn fix1_evaluate(schema: &str, instance: &str, budget: u64) -> Outcome {
+        let check = super::super::SchemaCheck::new(schema.as_bytes()).expect("the schema compiles");
+        let instance = crate::json::parse_typed(instance.as_bytes()).expect("the instance parses");
+        let mut cx = Cx {
+            budget,
+            detail: true,
+        };
+        let root = check.0.root;
+        check
+            .0
+            .node(root, &instance, &Path::ROOT, &Path::ROOT, &mut cx, 0)
+    }
+
+    /// Matching a property name against a pattern, or copying it, costs steps by its length.
+    #[test]
+    fn fix1_a_long_property_name_costs_its_length() {
+        let instance = format!(r#"{{"{}":1}}"#, "k".repeat(64 * 1024));
+        for schema in [
+            r#"{"patternProperties":{"^z":true}}"#,
+            r#"{"propertyNames":true}"#,
+        ] {
+            assert!(
+                matches!(
+                    fix1_evaluate(schema, &instance, 100),
+                    Err(Fail::Abort(reason)) if reason.contains("step limit")
+                ),
+                "{schema}"
+            );
+        }
+    }
+
+    /// A schema that fans out over one wide object pays for every walk of its members.
+    #[test]
+    fn fix1_walking_an_objects_members_costs_steps() {
+        let mut defs: Vec<String> = (0..12)
+            .map(|at| {
+                let next = format!("{{\"$ref\":\"#/$defs/d{}\"}}", at + 1);
+                format!(r#""d{at}":{{"allOf":[{next},{next}]}}"#)
+            })
+            .collect();
+        defs.push(r#""d12":{}"#.to_owned());
+        let schema = format!(
+            "{{\"$ref\":\"#/$defs/d0\",\"$defs\":{{{}}}}}",
+            defs.join(",")
+        );
+        let members: Vec<String> = (0..1000).map(|at| format!(r#""m{at}":1"#)).collect();
+        let instance = format!("{{{}}}", members.join(","));
+        assert!(matches!(
+            fix1_evaluate(&schema, &instance, BUDGET),
+            Err(Fail::Abort(reason)) if reason.contains("step limit")
+        ));
+    }
+
+    /// Each level above a long text copies it again, and pays for the copy.
+    #[test]
+    fn fix1_a_deep_unique_item_pays_for_every_copy() {
+        let depth = 50;
+        let instance = format!(
+            r#"[{}"{}"{}]"#,
+            r#"{"a":"#.repeat(depth),
+            "x".repeat(64 * 1024),
+            "}".repeat(depth)
+        );
+        assert!(matches!(
+            fix1_evaluate(r#"{"uniqueItems":true}"#, &instance, 3 * 1024 + 200),
+            Err(Fail::Abort(reason)) if reason.contains("step limit")
+        ));
+    }
+
+    /// The names a refusal lists are the caller's text: only the first characters of them are shown.
+    #[test]
+    fn fix1_the_unexpected_names_of_a_refusal_are_bounded() {
+        let check = super::super::SchemaCheck::new(br#"{"additionalProperties":false}"#)
+            .expect("the schema compiles");
+        let many: Vec<String> = (0..1000).map(|at| format!(r#""k{at}":1"#)).collect();
+        for instance in [
+            format!("{{{}}}", many.join(",")),
+            format!(r#"{{"{}":1}}"#, "k".repeat(100 * 1024)),
+        ] {
+            let refusal = check.validate(instance.as_bytes()).expect_err("unexpected");
+            assert!(refusal.len() < 1024, "{} bytes", refusal.len());
+            assert!(refusal.contains("..."), "{refusal}");
+        }
+        assert_eq!(
+            check.validate(br#"{"x":1}"#).expect_err("unexpected"),
+            "Additional properties are not allowed ('x' was unexpected)"
+        );
+        assert_eq!(
+            check.validate(br#"{"x":1,"y":2}"#).expect_err("unexpected"),
+            "Additional properties are not allowed ('x', 'y' were unexpected)"
+        );
+    }
+
+    /// An array step of a `$ref` pointer is a decimal index without a sign (RFC 6901).
+    #[test]
+    fn fix1_a_signed_ref_index_is_refused() {
+        let schema = |step: &str| {
+            format!(
+                "{{\"allOf\":[{{}},{{\"type\":\"object\"}}],\"properties\":{{\"a\":{{\"$ref\":\"#/allOf/{step}\"}}}}}}"
+            )
+        };
+        assert!(super::super::SchemaCheck::new(schema("1").as_bytes()).is_ok());
+        for step in ["+1", "01"] {
+            assert!(
+                super::super::SchemaCheck::new(schema(step).as_bytes()).is_err(),
+                "{step}"
+            );
+        }
     }
 }

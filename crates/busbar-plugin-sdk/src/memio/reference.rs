@@ -196,8 +196,12 @@ impl Checker {
                     }
                     opened = Some(stream);
                 }
+                Rec::Busy | Rec::Opened(_) => return Err(Breach::L2),
                 other => self.record(other)?,
             }
+        }
+        if opened.is_none() && !busy {
+            return Err(Breach::L2);
         }
         Ok(opened)
     }
@@ -601,6 +605,32 @@ mod tests {
             }),
             Err(Breach::L2)
         );
+    }
+
+    /// A dial's opening answer is one STREAM_OPENED or one STREAM_BUSY: neither, both or a second is L2.
+    #[test]
+    fn fix1_an_opening_answers_exactly_one_opened_or_busy() {
+        let opened = |out: &mut Buf, stream: u64| {
+            let Ok(()) = out.put_parts(records::tag::STREAM_OPENED, &[&stream.to_le_bytes()]);
+        };
+        let busy = |out: &mut Buf| {
+            let Ok(()) = records::put_stream_busy(out);
+        };
+        let judge = |out: &Buf| Checker::new().opening(&out.0, &[], 0, false);
+
+        let mut one = Buf::default();
+        opened(&mut one, 1);
+        assert_eq!(judge(&one), Ok(Some(1)));
+        let mut both = one.clone();
+        busy(&mut both);
+        assert_eq!(judge(&both), Err(Breach::L2), "opened, then busy");
+        let mut twice = one.clone();
+        opened(&mut twice, 3);
+        assert_eq!(judge(&twice), Err(Breach::L2), "a second stream");
+        assert_eq!(judge(&Buf::default()), Err(Breach::L2), "neither");
+        let mut full = Buf::default();
+        busy(&mut full);
+        assert_eq!(judge(&full), Ok(None));
     }
 
     #[test]

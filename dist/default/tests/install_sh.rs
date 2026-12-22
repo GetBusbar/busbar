@@ -654,19 +654,93 @@ fn binary_only_releases_prefer_the_embedded_source_commit_then_the_legacy_tag() 
 }
 
 #[test]
-fn only_a_missing_legacy_tag_catalog_uses_the_site_wide_copy() {
-    let fixture = StageFixture::new("main-legacy-catalog", None, false);
+fn fix1_a_release_with_no_bound_catalog_is_refused_not_given_the_site_wide_copy() {
+    let fixture = StageFixture::new("fix1-no-bound-catalog", None, false);
     let result = fixture.run(None, Some("1.6.0"));
-    assert!(result.ok, "{}", result.output);
+    assert_refused(&result);
     assert_eq!(
         result.requests.last().unwrap(),
-        "https://getbusbar.com/providers.yaml"
+        "https://raw.githubusercontent.com/GetBusbar/busbar/refs/tags/v1.6.0/providers.yaml"
     );
-    assert!(result.output.contains("legacy site-wide HTTPS catalog"));
+}
 
-    let fixture = StageFixture::new("main-missing-catalog", None, false);
-    std::fs::remove_file(fixture.root.join("host/getbusbar.com/providers.yaml")).unwrap();
-    assert_refused(&fixture.run(None, Some("1.6.0")));
+#[test]
+fn fix1_an_unpinned_install_refuses_a_signed_binary_of_another_version() {
+    let fixture = StageFixture::with_reported_version(
+        "fix1-unpinned-version",
+        Some(CATALOG),
+        false,
+        Some("1.5.9"),
+    );
+    let result = fixture.run(None, None);
+    assert_refused(&result);
+    assert!(
+        result.output.contains("expected busbar 1.6.0"),
+        "{}",
+        result.output
+    );
+}
+
+#[test]
+fn fix1_every_curl_call_refuses_a_plaintext_redirect() {
+    for (name, stage, version) in [
+        ("fix1-proto-main", None, None),
+        ("fix1-proto-qa", Some("qa"), Some(RC)),
+    ] {
+        let fixture = StageFixture::new(name, None, stage.is_some());
+        let curl = fixture.root.join("bin/curl");
+        std::fs::rename(&curl, fixture.root.join("bin/real-curl")).unwrap();
+        std::fs::write(
+            &curl,
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$REQUESTS.argv\"\nexec real-curl \"$@\"\n",
+        )
+        .unwrap();
+        sh(&fixture.root, "chmod 755 bin/curl");
+        let result = fixture.run(stage, version);
+        let calls = std::fs::read_to_string(fixture.root.join("requests.argv")).unwrap();
+        assert_eq!(
+            calls.lines().count(),
+            result.requests.len(),
+            "{}",
+            result.output
+        );
+        for call in calls.lines() {
+            assert!(call.contains("--proto =https"), "{call}");
+        }
+    }
+}
+
+#[test]
+fn fix1_a_glibc_host_with_the_musl_loader_installed_is_gnu() {
+    let source = script();
+    let start = source.find("detect_libc() {").expect("detect_libc");
+    let end = start + source[start..].find("\n}\n").expect("its end") + 3;
+    let root = std::env::temp_dir().join(format!("busbar-install-libc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    std::fs::write(root.join("ld-musl-x86_64.so.1"), "").unwrap();
+    let probe = source[start..end].replace("/lib/ld-musl-", &format!("{}/ld-musl-", root.display()));
+    std::fs::write(root.join("probe.sh"), format!("{probe}detect_libc\n")).unwrap();
+    std::fs::write(root.join("bin/getconf"), "#!/bin/sh\nexit 1\n").unwrap();
+    sh(&root, "ln -s \"$(command -v grep)\" bin/grep");
+    for (says, want) in [
+        ("ldd (Debian GLIBC 2.36-9) 2.36", "gnu"),
+        ("musl libc (x86_64)", "musl"),
+    ] {
+        std::fs::write(
+            root.join("bin/ldd"),
+            format!("#!/bin/sh\necho '{says}'\n"),
+        )
+        .unwrap();
+        sh(&root, "chmod 755 bin/ldd bin/getconf");
+        let out = Command::new("/bin/sh")
+            .arg(root.join("probe.sh"))
+            .env("PATH", root.join("bin"))
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), want, "{says}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

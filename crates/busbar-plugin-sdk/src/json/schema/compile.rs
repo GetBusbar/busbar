@@ -512,10 +512,7 @@ fn resolve<'d>(document: &'d Value, reference: &str) -> Result<&'d Value, &'stat
         at = if let Some(object) = at.as_object() {
             object.get(&token).ok_or(REFUSED)?
         } else if let Some(items) = at.as_array() {
-            if token.len() > 1 && token.starts_with('0') {
-                return Err(REFUSED);
-            }
-            let index: usize = token.parse().map_err(|_| REFUSED)?;
+            let index = crate::json::pointer_index(&token).ok_or(REFUSED)?;
             items.get(index).ok_or(REFUSED)?
         } else {
             return Err(REFUSED);

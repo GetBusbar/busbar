@@ -332,6 +332,63 @@ fn busbar_leg_refuses_stricter_scope() {
 }
 
 #[test]
+fn fix1_busbar_leg_refuses_a_scope_on_an_unscoped_operation() {
+    let found = against_base(&plant(
+        r#""operationId":"GetLivez","#,
+        r#""operationId":"GetLivez","x-busbar-required-scope":"full","#,
+    ));
+    assert_eq!(
+        found,
+        ["GET /livez: `x-busbar-required-scope` made stricter, from none to full"]
+    );
+}
+
+#[test]
+fn fix1_busbar_leg_compares_a_renamed_or_retargeted_component() {
+    let thing = r#""Thing":{"type":"object","required":["id"],"properties":{"id":{"type":"string"},
+"state":{"type":"string","enum":["open","shut"],"x-busbar-extensible-enum":true},"#;
+    let closed = thing.replacen(
+        r#""Thing":{"#,
+        r#""Thing2":{"additionalProperties":false,"#,
+        1,
+    );
+    let unextensible = thing.replacen(r#""Thing":"#, r#""Thing2":"#, 1).replacen(
+        r#","x-busbar-extensible-enum":true"#,
+        "",
+        1,
+    );
+    let retargeted = |from: &str, to: &str| {
+        plant(from, to).replace(
+            r##""#/components/schemas/Thing""##,
+            r##""#/components/schemas/Thing2""##,
+        )
+    };
+    let gained = "a response object gained `additionalProperties: false`";
+    // Renamed, then renamed with the old component left in place unused.
+    let renamed = against_base(&retargeted(thing, &closed));
+    assert!(has(&renamed, gained), "{renamed:?}");
+    let kept = format!(r#"{closed}"ts":{{"type":"integer"}}}}}},{thing}"#);
+    let retained = against_base(&retargeted(thing, &kept));
+    assert!(has(&retained, gained), "{retained:?}");
+    let shut = against_base(&retargeted(thing, &unextensible));
+    assert!(has(&shut, "an extensible enum was closed"), "{shut:?}");
+}
+
+#[test]
+fn fix1_a_plain_rename_and_a_recursive_component_are_no_finding() {
+    let recursive = |name: &str| {
+        doc(&format!(
+            r##"{{"paths":{{"/api/v1/t":{{"get":{{"responses":{{"200":{{"content":{{"application/json":
+{{"schema":{{"$ref":"#/components/schemas/{name}"}}}}}}}}}}}}}}}},"components":{{"schemas":{{"{name}":
+{{"type":"object","properties":{{"next":{{"$ref":"#/components/schemas/{name}"}}}}}}}}}}}}"##
+        ))
+    };
+    let (node, tree) = (recursive("Node"), recursive("Tree"));
+    assert_eq!(additive_findings(&node, &node), Vec::<String>::new());
+    assert_eq!(additive_findings(&node, &tree), Vec::<String>::new());
+}
+
+#[test]
 fn busbar_leg_allows_a_looser_scope() {
     let found = against_base(&plant(
         r#""x-busbar-required-scope":"full""#,

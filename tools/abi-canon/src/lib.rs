@@ -154,8 +154,10 @@ fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
 /// The contract as of commit `rev` of the repository at `repo`, read with `git show` (no checkout).
 pub fn from_rev(repo: &Path, rev: &str) -> Result<Vec<Section>, String> {
     let mut sources = Vec::new();
-    let list = git(repo, &["ls-tree", "-r", "--name-only", rev, "--", "crates"])?;
-    for path in list.lines().filter(|p| wanted(p)) {
+    // `-z`: paths as they are, never quoted.
+    let args = ["ls-tree", "-r", "-z", "--name-only", rev, "--", "crates"];
+    let list = git(repo, &args)?;
+    for path in list.split('\0').filter(|p| wanted(p)) {
         let text = git(repo, &["show", &format!("{rev}:{path}")])?;
         sources.push((path.to_string(), text));
     }
@@ -175,4 +177,11 @@ pub fn sdk_dir(root: &Path) -> std::path::PathBuf {
 /// The header file of a section, relative to the sdk directory.
 pub fn section_file(name: &str) -> String {
     format!("include/busbar/{name}.h")
+}
+
+/// The names of the `on_disk` sections the rendering no longer has.
+pub fn stale(rendered: &[Section], on_disk: &[Section]) -> Vec<String> {
+    let gone = |d: &&Section| !rendered.iter().any(|r| r.name == d.name);
+    let stale = on_disk.iter().filter(gone);
+    stale.map(|d| d.name.clone()).collect()
 }

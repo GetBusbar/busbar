@@ -63,6 +63,103 @@ fn the_header_is_the_canonical_text() {
         wrong.is_empty(),
         "the header's sections are not the rendering of the source (`abi-canon write` renders them):\n{wrong}"
     );
+    let on_disk =
+        busbar_abi_canon::classify::sections_in_dir(&sdk_dir(&repo()).join("include/busbar"))
+            .expect("the header sections read");
+    let stale = busbar_abi_canon::stale(&sections, &on_disk);
+    assert!(
+        stale.is_empty(),
+        "header sections the source no longer has: {stale:?}"
+    );
+}
+
+/// A temporary checkout holding the sdk's contract sources (and nothing else).
+fn fix1_checkout(tag: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("abi-canon-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    for (path, text) in sources_in(&repo()).expect("the sdk source reads") {
+        if busbar_abi_canon::holds_blocks(&text) {
+            let file = root.join(path);
+            std::fs::create_dir_all(file.parent().expect("a directory")).expect("mkdir");
+            std::fs::write(file, text).expect("a source file writes");
+        }
+    }
+    root
+}
+
+#[test]
+fn fix1_check_reports_and_write_removes_a_stale_section_header() {
+    let root = fix1_checkout("stale");
+    let run = |cmd: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_abi-canon"))
+            .arg(cmd)
+            .arg("--repo")
+            .arg(&root)
+            .output()
+            .expect("abi-canon runs")
+            .status
+            .code()
+    };
+    let ghost = sdk_dir(&root).join(section_file("relay"));
+    assert_eq!(run("write"), Some(0));
+    assert_eq!(run("check"), Some(0), "the control: what write wrote");
+    std::fs::write(&ghost, "#define BBC_RELAY_KIND ((uint32_t)9u)\n").expect("writes");
+    let (stale, rewritten) = (run("check"), run("write"));
+    let kept = ghost.exists();
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        stale,
+        Some(1),
+        "a header no section renders is a difference"
+    );
+    assert_eq!((rewritten, kept), (Some(0), false), "write removes it");
+}
+
+#[test]
+fn fix1_a_revision_reads_a_path_git_quotes() {
+    let root = fix1_checkout("quoted");
+    std::fs::write(
+        root.join("crates/busbar-plugin-sdk/src/\u{e9}.rs"),
+        "mechanism! {\n    pub const Q: u32 = 1;\n}\n",
+    )
+    .expect("the extra block writes");
+    for args in [
+        &["init", "-q"][..],
+        &["add", "."],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "t",
+        ],
+    ] {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(args)
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {args:?}");
+    }
+    let tree = busbar_abi_canon::from_dir(&root).expect("the tree renders");
+    let revision = busbar_abi_canon::from_rev(&root, "HEAD").expect("the revision renders");
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(section(&tree, "generic").contains("#define BBC_GENERIC_Q "));
+    assert_eq!(revision, tree);
+}
+
+#[test]
+fn a_stale_section_is_named_and_an_equal_set_is_not() {
+    let all = rendered();
+    let fewer: Vec<Section> = all.iter().filter(|s| s.name != "store").cloned().collect();
+    assert_eq!(busbar_abi_canon::stale(&fewer, &all), ["store"]);
+    assert!(busbar_abi_canon::stale(&all, &all).is_empty());
 }
 
 #[test]

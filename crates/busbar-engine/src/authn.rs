@@ -236,7 +236,7 @@ impl Chain {
         let outcome = self.walk(head, body, peer, tls_peer_cert, keys, signer, &mut waits);
         match waits {
             Some(Waits::Claim(scope, key, ttl, kind, subject)) => {
-                claimed(keys, keys.claim_replay(scope, &key, ttl), kind, &subject)
+                claimed(keys, keys.claim_replay(&scope, &key, ttl), kind, &subject)
             }
             _ => outcome,
         }
@@ -285,7 +285,7 @@ impl Chain {
         match waits {
             Some(Waits::Claim(scope, key, ttl, kind, subject)) => claimed(
                 keys,
-                keys.claim_replay_async(scope, &key, ttl).await,
+                keys.claim_replay_async(&scope, &key, ttl).await,
                 kind,
                 &subject,
             ),
@@ -384,7 +384,9 @@ impl Chain {
                             let Some((key, ttl)) = replay else {
                                 return key_outcome(keys, keys.issued_owner(kind, &subject));
                             };
-                            *waits = Some(Waits::Claim(name.as_str(), key, ttl, kind, subject));
+                            // Each subject holds its own quota: one cannot spend the provider's.
+                            let scope = format!("{name}\0{subject}");
+                            *waits = Some(Waits::Claim(scope, key, ttl, kind, subject));
                             return Outcome::Unavailable;
                         }
                         // Auth plugins may never assert subjects in core's reserved namespaces (`vk_`, `user:`, `group:`).
@@ -583,7 +585,7 @@ crate::impl_one! {
 impl_one! {
     /// What a walk's verdict waits on: an issued credential's replay claim (its scope, key and ttl, then the `(kind, subject)`
     /// whose owning key is resolved only once it is won), or the refresh a KEYS_STALE verify started.
-    enum Waits<'c> { Claim(&'c str, Vec<u8>, u64, &'c str, String), Refresh(tokio::sync::oneshot::Receiver<bool>) }
+    enum Waits<'c> { Claim(String, Vec<u8>, u64, &'c str, String), Refresh(tokio::sync::oneshot::Receiver<bool>) }
     /// `Auth::refreshed_at` while a refresh is in flight: no interval is past it, so none starts beside it.
     const REFRESHING: u64 = u64::MAX;
     /// The one refresh in flight on an instance; however it ends, the instance is stamped with the second it began.
@@ -620,7 +622,8 @@ fn responder_head(head: Records<'_>) -> HeadInfo<'_> {
 }
 
 /// Reads `head`: its method, path, query and authority, whether a credential was presented and the core key token
-/// it carries; its header lines too when `collect_headers` (a plugin verifier or responder reads them).
+/// it carries; its header lines too when `collect_headers` (a plugin verifier or responder reads them), less every
+/// line carrying a core token.
 fn parse_head(head: Records<'_>, collect_headers: bool) -> HeadInfo<'_> {
     let (mut method, mut target, mut authority) = ("", "", "");
     let mut headers = Vec::new();
@@ -639,7 +642,11 @@ fn parse_head(head: Records<'_>, collect_headers: bool) -> HeadInfo<'_> {
                 };
                 if name.eq_ignore_ascii_case("authorization") {
                     presented = true;
-                    bearer = bearer.or_else(|| bearer_token(value));
+                    let token = bearer_token(value);
+                    bearer = bearer.or(token);
+                    if token.is_some_and(core_token) {
+                        continue;
+                    }
                 } else if let Some(at) = KEY_FIELDS
                     .iter()
                     .position(|field| name.eq_ignore_ascii_case(field))
@@ -648,6 +655,9 @@ fn parse_head(head: Records<'_>, collect_headers: bool) -> HeadInfo<'_> {
                     if let (false, Some(slot)) = (token.is_empty(), keyed.get_mut(at)) {
                         presented = true;
                         *slot = slot.or(Some(token));
+                    }
+                    if core_token(token) {
+                        continue;
                     }
                 } else if name.eq_ignore_ascii_case("host") && authority.is_empty() {
                     authority = std::str::from_utf8(value).unwrap_or_default();
@@ -663,9 +673,7 @@ fn parse_head(head: Records<'_>, collect_headers: bool) -> HeadInfo<'_> {
         }
     }
     let [api_key, goog_key] = keyed;
-    let core_key = bearer.or(api_key).or(goog_key).filter(|token| {
-        token.starts_with(TOKEN_PREFIX) || token.starts_with(crate::tokens::DELEGATE_PREFIX)
-    });
+    let core_key = bearer.or(api_key).or(goog_key).filter(|t| core_token(t));
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     HeadInfo {
         method,
@@ -723,6 +731,8 @@ fn bearer_token(value: &[u8]) -> Option<&str> {
 }
 
 impl_one! {
+    /// Whether `token` is core's own to judge: a key's token or a delegated one.
+    fn core_token(token: &str) -> bool { token.starts_with(TOKEN_PREFIX) || token.starts_with(crate::tokens::DELEGATE_PREFIX) }
     /// The wall clock, in seconds since the epoch.
     pub fn now_s() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 }
@@ -1084,6 +1094,7 @@ impl Keys {
         fn mark_dirty(&self) { self.dirty_gen.fetch_add(1, Ordering::AcqRel); }
         /// Whether an indeterminate store write left the in-memory table needing a store resync.
         pub fn is_dirty(&self) -> bool { self.dirty_gen.load(Ordering::Acquire) != self.synced_gen.load(Ordering::Acquire) }
+        fn resynced(&self) -> Result<(), String> { if self.is_dirty() { Err("the key table is still dirty after 4 resyncs".to_owned()) } else { Ok(()) } }
         fn marker_fenced(raw: Option<&[u8]>) -> Result<bool, String> { raw.map(crate::atrest::decode_marker).transpose().map(|m| m.is_some_and(|kids| !kids.is_empty())) }
         pub(crate) fn entry(&self, id: &str) -> Option<Arc<KeyEntry>> { self.index.load().get(id).cloned() }
         /// Whether the caller known as `subject` still stands: a key while it is enabled, unrevoked and unexpired.
@@ -1202,7 +1213,7 @@ impl Keys {
                 return Ok(());
             }
         }
-        Ok(())
+        self.resynced()
     }
 
     fn resync_if_dirty(&self) -> Result<(), String> {
@@ -1216,7 +1227,7 @@ impl Keys {
                 return Ok(());
             }
         }
-        Ok(())
+        self.resynced()
     }
 
     fn sync_side_indexes(&self, rev: &[(String, u64)], iss: &[Issued]) {
@@ -1259,28 +1270,19 @@ impl Keys {
             let (loaded_keys, loaded_revoked, loaded_issued) =
                 decode_state(bytes, sealers, fenced)?;
             let mut rows = locked(&self.rows);
-            for k in loaded_keys {
-                if !rows.iter().any(|e| e.id == k.id) {
-                    rows.push(k);
-                }
-            }
+            let mut seen: HashSet<String> = rows.iter().map(|k| k.id.clone()).collect();
+            let fresh = |k: &Key| seen.insert(k.id.clone());
+            rows.extend(loaded_keys.into_iter().filter(fresh));
             self.sync_index(&rows);
             let now = now_s();
             let mut revoked = locked(&self.revoked);
-            for (id, exp) in loaded_revoked {
-                if exp > now && !revoked.iter().any(|(k, _)| k == &id) {
-                    revoked.push((id, exp));
-                }
-            }
+            let mut seen: HashSet<String> = revoked.iter().map(|(id, _)| id.clone()).collect();
+            let fresh = |(id, exp): &(String, u64)| *exp > now && seen.insert(id.clone());
+            revoked.extend(loaded_revoked.into_iter().filter(fresh));
             let mut issued = locked(&self.issued);
-            for c in loaded_issued {
-                if !issued
-                    .iter()
-                    .any(|e| e.kind == c.kind && e.public_id == c.public_id)
-                {
-                    issued.push(c);
-                }
-            }
+            let at = |c: &Issued| (c.kind.clone(), c.public_id.clone());
+            let mut seen: HashSet<_> = issued.iter().map(at).collect();
+            issued.extend(loaded_issued.into_iter().filter(|c| seen.insert(at(c))));
             self.sync_side_indexes(&revoked, &issued);
         }
         *locked(&self.last_raw) = raw;
@@ -2158,12 +2160,10 @@ impl Keys {
                 let now = now_s();
                 key.rotated_at = Some(now);
                 key.rotation_count = key.rotation_count.saturating_add(1);
-                let token = signer.mint_for(
-                    &key.id,
-                    now.saturating_add(KEY_TTL_S),
-                    &key.generation,
-                    key.audience.as_deref(),
-                );
+                let row_exp = key.expires_at.unwrap_or(u64::MAX);
+                let exp = row_exp.min(now.saturating_add(KEY_TTL_S));
+                let aud = key.audience.as_deref();
+                let token = signer.mint_for(&key.id, exp, &key.generation, aud);
                 Ok((Some((key.clone(), token)), true))
             },
         )
@@ -3505,5 +3505,181 @@ mod replay_and_adoption_tests {
         assert_eq!(keys.verify(&tok4).map(|(id, _)| id), Some(k4.id.clone()));
         keys.delete_with(&k4.id, None).expect("delete");
         assert!(keys.verify(&tok4).is_none());
+    }
+
+    #[test]
+    fn attaching_a_store_again_adds_no_row_twice() {
+        let (store, _held) = crate::journal::fixture::store("authn-attach-twice");
+        let keys = Keys::signed_by(crate::tokens::Signer::of_secret(&[7; 32]).ok());
+        keys.attach_store(Arc::clone(&store)).expect("attach");
+        let shape = busbar_plugin_sdk::host_side::codec::auth::IssuedShape {
+            id_prefix: "AKIA".into(),
+            id_len: 20,
+            id_alphabet: "ABCDEFGH".into(),
+            secret_len: 40,
+            secret_alphabet: "ABCDEFGH".into(),
+        };
+        keys.mint_issuing(Mint::default(), "sigv4", &shape)
+            .expect("mints");
+        keys.attach_store(Arc::clone(&store)).expect("attach again");
+        assert_eq!(locked(&keys.rows).len(), 1);
+        assert_eq!(locked(&keys.issued).len(), 1);
+        let fresh = Keys::signed_by(crate::tokens::Signer::of_secret(&[7; 32]).ok());
+        fresh.attach_store(store).expect("attach fresh");
+        assert_eq!(locked(&fresh.rows).len(), 1);
+        assert_eq!(locked(&fresh.issued).len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod fix1_tests {
+    use super::*;
+    use busbar_plugin_sdk::records::{Reply, Writer as _};
+
+    /// A verifier of core-issued credentials: the credential id is the request's path, its replay claim one key.
+    mod fx {
+        use busbar_plugin_sdk::auth::{self, AuthReq, IssuedShapeRec, ReplayRec};
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+        use busbar_plugin_sdk::records::{tag as g, Full, Nested, Out, Writer as _};
+        use busbar_plugin_sdk::Auth;
+
+        pub(super) const KIND: &str = "fix1-key";
+
+        fn shape_texts(w: &mut Nested<'_>) -> Result<(), Full> {
+            for text in ["AKIA", "ABCDEFGH", "ABCDEFGH"] {
+                w.put_text(g::TEXT, text)?;
+            }
+            Ok(())
+        }
+
+        pub(super) struct IssuedAuth;
+
+        impl Open for IssuedAuth {
+            async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                Ok(Self)
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+            fn describe(d: &mut Describe<'_>) {
+                d.methods(auth::M_VERIFY);
+                d.schema(r#"{"type":"object"}"#);
+                d.item_text(auth::tag::D_ISSUED_KIND, KIND);
+                let shape = IssuedShapeRec {
+                    id_len: 20,
+                    secret_len: 40,
+                };
+                d.item_pod_nested(auth::tag::D_ISSUED_SHAPE, &shape, shape_texts);
+            }
+        }
+
+        impl Auth for IssuedAuth {
+            fn verify(&self, _h: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
+                out.put_text(g::ID_SUBJECT, req.path.get().trim_start_matches('/'))?;
+                out.put_pod_tail(auth::tag::REPLAY, &ReplayRec { ttl_s: 60 }, b"jti")?;
+                Ok(())
+            }
+        }
+
+        busbar_plugin_sdk::plugin!(Auth, IssuedAuth, name: "engine-fixture-fix1-issued");
+    }
+
+    fn signed() -> Keys {
+        Keys::signed_by(crate::tokens::Signer::of_secret(&[7; 32]).ok())
+    }
+
+    #[test]
+    fn fix1_one_subjects_replay_claims_do_not_lock_out_its_provider() {
+        let linked = busbar_host::Linked {
+            alias: "engine-fixture-fix1-issued",
+            plugin: &fx::PLUGIN,
+        };
+        let image = busbar_host::admit(linked, 0).expect("admit the fixture");
+        let member = Member::Provider {
+            name: "idp".to_owned(),
+            module: "engine-fixture-fix1-issued".to_owned(),
+            settings: Some("{}".to_owned().into()),
+        };
+        let granted = [("idp".to_owned(), vec![fx::KIND.to_owned()])];
+        let (chain, _) = Chain::open_granting(&[image], &[member], &granted, None, None, &|_| 0)
+            .expect("open chain");
+        let shape = busbar_plugin_sdk::host_side::codec::auth::IssuedShape {
+            id_prefix: "AKIA".into(),
+            id_len: 20,
+            id_alphabet: "ABCDEFGH".into(),
+            secret_len: 40,
+            secret_alphabet: "ABCDEFGH".into(),
+        };
+        let keys = signed();
+        let (key, _, (public_id, _)) = keys
+            .mint_issuing(Mint::default(), fx::KIND, &shape)
+            .expect("mints");
+        for i in 0..32_768u32 {
+            let won = keys.claim_replay("idp", &i.to_be_bytes(), 60);
+            assert_eq!(won, Some(true));
+        }
+        let mut head = Reply::new();
+        head.put_text(g::H_PATH, &format!("/{public_id}"))
+            .expect("fits");
+        let judge = || chain.authenticate(Records::new(head.as_bytes()), &keys);
+        let judged = judge();
+        assert!(
+            matches!(&judged, Outcome::Verified(Principal::Key { id, .. }) if *id == key.id),
+            "{judged:?}"
+        );
+        assert_eq!(
+            judge(),
+            Outcome::Unverified { presented: true },
+            "a replay is still refused"
+        );
+    }
+
+    #[test]
+    fn fix1_a_table_still_dirty_after_its_resyncs_is_an_error() {
+        let (store, held) = crate::journal::fixture::store("fix1-authn-dirty");
+        let keys = Arc::new(signed());
+        keys.attach_store(store).expect("attach");
+        // Every store read dirties the table again, so no resync can settle it.
+        let dirtied = Arc::clone(&keys);
+        locked(&held).on_read = Some(Box::new(move || dirtied.mark_dirty()));
+        keys.mark_dirty();
+        let blocking = keys.resync_if_dirty();
+        let awaited = crate::journal::fixture::run(keys.resync_if_dirty_async());
+        locked(&held).on_read = None;
+        assert!(blocking.is_err(), "Ok over a dirty table");
+        assert!(awaited.is_err(), "async: Ok over a dirty table");
+        assert_eq!(keys.resync_if_dirty(), Ok(()));
+    }
+
+    #[test]
+    fn fix1_a_rotated_token_expires_with_its_key() {
+        let keys = signed();
+        let at = now_s() + 600;
+        let mint = Mint {
+            exp: Some(at),
+            ..Mint::default()
+        };
+        let (key, _) = keys.mint(mint).expect("mints");
+        let (_, token) = keys.rotate(&key.id).expect("rotates").expect("a key");
+        let (_, _, held) = keys.verified(&token).expect("verifies");
+        assert_eq!(held.exp, at);
+    }
+
+    #[test]
+    fn fix1_no_verifier_is_handed_a_core_token() {
+        let mut head = Reply::new();
+        head.put_pair(g::PAIR, "authorization", b"Bearer opaque")
+            .expect("fits");
+        for name in KEY_FIELDS {
+            head.put_pair(g::PAIR, name, b"bbk_a.b").expect("fits");
+        }
+        let read = parse_head(Records::new(head.as_bytes()), true);
+        assert!(read.presented);
+        assert_eq!(read.core_key, None, "the bearer is the credential");
+        let names: Vec<_> = read.headers.iter().map(|p| p.name.get()).collect();
+        assert_eq!(names, ["authorization"]);
     }
 }

@@ -310,6 +310,14 @@ pub(crate) fn cases(xml: &str) -> Result<Vec<(String, Status)>, String> {
         out.push((format!("{class}::{name}"), status));
         rest = next;
     }
+    let close = if find_element(xml, "testsuites").is_some() {
+        "</testsuites>"
+    } else {
+        "</testsuite>"
+    };
+    if !out.is_empty() && !xml.trim_end().ends_with(close) {
+        return Err("the report is cut off (its root element is not closed)".to_owned());
+    }
     Ok(out)
 }
 
@@ -383,6 +391,16 @@ pub(crate) fn history(root: &Path, list: &str, base: &str) -> Outcome {
     if !root.join(list).exists() {
         return Ok(Vec::new());
     }
+    // A shallow clone's oldest commit seems to create the list, so an id added there would pass. An empty
+    // list exempts no test, so there is nothing its history has to vouch for.
+    if git(root, &["rev-parse", "--is-shallow-repository"])?.trim() == "true" {
+        if ids(&read_optional(&root.join(list))?).is_empty() {
+            return Ok(Vec::new());
+        }
+        return Err(format!(
+            "the clone is shallow, so the history of {list} is unknown; the job needs GIT_DEPTH 0"
+        ));
+    }
     let first = if git(root, &["merge-base", "--is-ancestor", base, "HEAD"]).is_ok() {
         base.to_owned()
     } else {
@@ -394,9 +412,18 @@ pub(crate) fn history(root: &Path, list: &str, base: &str) -> Outcome {
             .to_owned()
     };
     let range = format!("{first}..HEAD");
+    // Full history: the default walk drops a merge that takes the list whole from its second parent.
     let commits = git(
         root,
-        &["log", "--reverse", "--format=%H", &range, "--", list],
+        &[
+            "log",
+            "--full-history",
+            "--reverse",
+            "--format=%H",
+            &range,
+            "--",
+            list,
+        ],
     )?;
     let mut red = Vec::new();
     for commit in commits.lines() {

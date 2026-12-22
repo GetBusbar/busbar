@@ -29,7 +29,8 @@ pub struct Scenario {
     /// Oldest busbar the 1.6 `config` applies to; older binaries use `config_1_5` or skip.
     #[serde(default)]
     pub min_version: Option<String>,
-    /// Dynamic plugins this scenario loads, by tarball file-name prefix in `--plugins-dir`.
+    /// Dynamic plugins this scenario loads, by name: each is the one `<name>.tar.gz` or
+    /// `<name>-<version>*.tar.gz` in `--plugins-dir`.
     #[serde(default)]
     pub plugins: Vec<String>,
     /// External services (stores) started with docker for the scenario.
@@ -97,13 +98,15 @@ pub struct DockerService {
     /// creates the database, user or replica set.
     #[serde(default)]
     pub init: Vec<String>,
-    /// After `init`: variable name -> shell command whose stdout (trimmed) is saved JSON-escaped, quotes
-    /// included, so a multi-line PEM drops into a YAML flow scalar (`tls_ca: {CA_JSON}`).
-    /// Shell commands run when the scenario ends, before the container is removed (placeholders
-    /// filled when the service has started): e.g. `docker exec` a `chmod -R a+rwX` over a bind mount
-    /// the container filled with files of another user, so the work dir can be deleted.
+    /// Shell commands run when the scenario ends, before the container is removed, also when the
+    /// service never became ready: e.g. `docker exec` a `chmod -R a+rwX` over a bind mount the
+    /// container filled with files of another user, so the work dir can be deleted. Placeholders
+    /// are filled as soon as the container runs: `{<VAR>_CONTAINER}` is known, a port docker chose
+    /// is not.
     #[serde(default)]
     pub cleanup: Vec<String>,
+    /// After `init`: variable name -> shell command whose stdout (trimmed) is saved JSON-escaped, quotes
+    /// included, so a multi-line PEM drops into a YAML flow scalar (`tls_ca: {CA_JSON}`).
     #[serde(default)]
     pub capture_json: BTreeMap<String, String>,
     /// Seconds allowed for the pull and start, for readiness, and for each `pre`/`init`/capture command.
@@ -1175,6 +1178,57 @@ mod tests {
             scenario.files.clear();
             scenario.files.insert(file.into(), "{}".into());
             assert!(validate_work_paths(&scenario).is_err(), "{file:?}");
+        }
+    }
+
+    fn fix1_scenarios() -> Vec<Scenario> {
+        let dir = scenarios_dir();
+        let names = all_names(&dir).unwrap();
+        names.iter().map(|n| load(&dir, n).unwrap()).collect()
+    }
+
+    /// Every `config` is the 1.6 schema, every minted key is granted something, and a matrix whose
+    /// clients present the key in their own header has a `keys` instance that reads it there.
+    #[test]
+    fn fix1_every_config_is_a_1_6_config_its_clients_can_use() {
+        for s in fix1_scenarios() {
+            let n = &s.name;
+            assert!(s.config.starts_with("config_version: 1\n"), "{n}");
+            for step in &s.setup {
+                if let Step::MintKey { allow, .. } = step {
+                    assert!(!allow.is_empty(), "{n}: a key that reaches nothing");
+                }
+            }
+            let own_header = |i: &String| i == "anthropic" || i == "gemini";
+            if s.matrix.iter().flat_map(|m| &m.ingress).any(own_header) {
+                assert!(s.config.contains("x-api-key, x-goog-api-key"), "{n}");
+            }
+        }
+    }
+
+    /// The gate's sidecar abstains in the reply shape the hook reads, and a call that fails is a
+    /// rejected request (a failed case), not one that passes unmeasured.
+    #[test]
+    fn fix1_a_failed_gate_call_is_not_hidden() {
+        let s = load(&scenarios_dir(), "hooks-webrequest").unwrap();
+        let gates = s.config.matches("kind: gate").count();
+        assert!(gates > 0);
+        assert_eq!(s.config.matches("on_error: reject").count(), gates);
+        assert!(include_str!("../far-ends.yaml").contains(r#"'{"abstain":true}'"#));
+    }
+
+    /// An open port is not a ready service, and `sqlplus` goes on after a failed statement (and
+    /// exits 0) unless told not to.
+    #[test]
+    fn fix1_docker_init_waits_for_its_service_and_stops_at_a_failure() {
+        for s in fix1_scenarios() {
+            for svc in &s.docker {
+                let init = svc.init.concat();
+                let waits = svc.ready_log.is_some() || init.contains("for i in ");
+                assert!(waits, "{}: init does not wait", s.name);
+                let stops = !init.contains("sqlplus") || init.contains("WHENEVER SQLERROR EXIT");
+                assert!(stops, "{}: init ignores a failed statement", s.name);
+            }
         }
     }
 }

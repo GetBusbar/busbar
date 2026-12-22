@@ -4,6 +4,14 @@
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 
+/// Emits its items as written (witness helpers kept compact, as host and engine do).
+#[cfg(any(test, feature = "test-support", feature = "crossing-witness"))]
+macro_rules! impl_one {
+    ($($tt:tt)*) => {
+        $($tt)*
+    };
+}
+
 pub mod boot;
 
 mod cold;
@@ -142,36 +150,26 @@ pub fn plugin_library_filename(crate_snake: &str) -> String {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn is_library_file(file: &str) -> bool {
-    if cfg!(target_os = "windows") {
-        let b = file.as_bytes();
-        return b.len() >= 4 && b[b.len() - 4..].eq_ignore_ascii_case(b".dll");
+impl_one! {
+    fn is_library_file(file: &str) -> bool {
+        if cfg!(target_os = "windows") { let b = file.as_bytes(); return b.len() >= 4 && b[b.len() - 4..].eq_ignore_ascii_case(b".dll"); }
+        file.ends_with(if cfg!(target_os = "macos") { ".dylib" } else { ".so" })
     }
-    let ext = if cfg!(target_os = "macos") {
-        ".dylib"
-    } else {
-        ".so"
-    };
-    file.ends_with(ext)
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn list_plugin_files(dir: &std::path::Path) -> Vec<String> {
-    let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return out;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(file) = path.file_name().and_then(|f| f.to_str()) else {
-            continue;
-        };
-        if path.is_file() && is_library_file(file) {
-            out.push(file.to_string());
+impl_one! {
+    pub fn list_plugin_files(dir: &std::path::Path) -> Vec<String> {
+        let mut out = Vec::new();
+        let Ok(entries) = std::fs::read_dir(dir) else { return out; };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(file) = path.file_name().and_then(|f| f.to_str()) else { continue; };
+            if path.is_file() && is_library_file(file) { out.push(file.to_string()); }
         }
+        out.sort();
+        out
     }
-    out.sort();
-    out
 }
 
 #[cfg(test)]

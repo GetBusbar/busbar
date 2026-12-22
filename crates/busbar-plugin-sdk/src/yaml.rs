@@ -839,6 +839,17 @@ pub fn tagged(name: &str, value: Value) -> Value {
     Value::Tag(tag_id(name), Box::new(value))
 }
 
+/// [`tagged`] for a tag a document wrote. The registry lives as long as the process, so a read adds
+/// no long name and none past the first 4,096; a registered one always reads.
+fn read_tagged<E: serde::de::Error>(name: &str, value: Value) -> Result<Value, E> {
+    let names = tag_names();
+    if (names.len() >= 4096 || name.len() > 256) && !names.contains(name) {
+        return Err(E::custom("too many or too long application tags"));
+    }
+    drop(names);
+    Ok(tagged(name, value))
+}
+
 /// The application tag on `value`, when it is a tagged node.
 #[must_use]
 pub fn tag_of(value: &Value) -> Option<String> {
@@ -886,10 +897,10 @@ impl<'de> serde::de::Visitor<'de> for Node {
     fn visit_seq<S: serde::de::SeqAccess<'de>>(self, mut seq: S) -> Result<Value, S::Error> {
         let value = hop(Hop::Tag, || seq.next_element_seed(UntypedSeed))?
             .ok_or_else(|| serde::de::Error::invalid_length(0, &self))?;
-        Ok(match hop(Hop::Tag, || seq.next_element::<String>())? {
-            Some(tag) if !tag.starts_with("tag:yaml.org,2002:") => tagged(&tag, value),
-            _ => value,
-        })
+        match hop(Hop::Tag, || seq.next_element::<String>())? {
+            Some(tag) if !tag.starts_with("tag:yaml.org,2002:") => read_tagged(&tag, value),
+            _ => Ok(value),
+        }
     }
     node_as_untyped! {
         visit_bool(bool),
@@ -949,26 +960,45 @@ impl<'de> DeserializeSeed<'de> for UntypedSeed {
     }
 }
 
-/// A mapping key, refused when it repeats one of `0` (the pairs read so far). Refused while the
-/// key is read, so serde-saphyr places the refusal at the repeat.
-struct Key<'p>(
-    &'p [(Value, Value)],
-    &'p mut std::collections::HashSet<String>,
-);
+/// A mapping key, refused when it repeats one of `0` (the pairs read so far, their places by key
+/// hash in `1`). Refused while the key is read, so serde-saphyr places the refusal at the repeat.
+struct Key<'p>(&'p [(Value, Value)], &'p mut HashMap<u64, Vec<usize>>);
 
 impl<'de> DeserializeSeed<'de> for Key<'_> {
     type Value = Value;
     fn deserialize<D: serde::Deserializer<'de>>(self, de: D) -> Result<Value, D::Error> {
         let key = Node.deserialize(de)?;
-        let duplicate = if let Some(name) = key.as_text() {
-            !self.1.insert(name.to_owned())
-        } else {
-            self.0.iter().any(|(seen, _)| same_tree(seen, &key))
-        };
-        if duplicate {
+        let hash = tree_hash(&key, self.1.hasher());
+        let places = self.1.entry(hash).or_default();
+        if places.iter().any(|at| same_tree(&self.0[*at].0, &key)) {
             return Err(serde::de::Error::custom(duplicate_entry(&key)));
         }
+        places.push(self.0.len());
         Ok(key)
+    }
+}
+
+/// A hash two trees share whenever [`same_tree`] holds for them, keyed by `state` so a document cannot
+/// choose colliding keys.
+fn tree_hash(value: &Value, state: &std::hash::RandomState) -> u64 {
+    use std::hash::BuildHasher as _;
+    match value {
+        Value::Integer(i) => state.hash_one(i),
+        Value::Bytes(b) => state.hash_one(b),
+        Value::Float(f) if f.is_nan() => state.hash_one("nan"),
+        // `-0.0` equals `0.0`: adding zero gives both the same bits.
+        Value::Float(f) => state.hash_one((f + 0.0).to_bits()),
+        Value::Text(t) => state.hash_one(t),
+        Value::Bool(b) => state.hash_one(b),
+        Value::Tag(id, inner) => state.hash_one((id, tree_hash(inner, state))),
+        Value::Array(items) => items.iter().fold(1, |hash: u64, item| {
+            state.hash_one((hash, tree_hash(item, state)))
+        }),
+        // In any order, so the pairs' hashes are summed.
+        Value::Map(pairs) => pairs.iter().fold(2, |hash: u64, (key, value)| {
+            hash.wrapping_add(state.hash_one((tree_hash(key, state), tree_hash(value, state))))
+        }),
+        _ => 0,
     }
 }
 
@@ -1032,9 +1062,9 @@ impl<'de> serde::de::Visitor<'de> for Untyped {
     }
     fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Value, M::Error> {
         let mut pairs = Pairs::with_capacity(map.size_hint().unwrap_or(0).min(4096));
-        let mut names = std::collections::HashSet::new();
+        let mut places = HashMap::new();
         while let Some(key) = hop(Hop::KeyRead, || {
-            unmirrored(|| map.next_key_seed(Key(&pairs, &mut names)))
+            unmirrored(|| map.next_key_seed(Key(&pairs, &mut places)))
         })? {
             let name = key.as_text().map(str::to_owned);
             let value = hop(Hop::Key(name), || map.next_value_seed(Node))?;
@@ -1051,7 +1081,7 @@ impl<'de> serde::de::Visitor<'de> for Untyped {
             content.tuple_variant(2, CborTagContent)
         } else {
             let value = hop(Hop::Variant, || content.newtype_variant_seed(Node))?;
-            Ok(tagged(&format!("!{variant}"), value))
+            read_tagged(&format!("!{variant}"), value)
         }
     }
 }
@@ -1272,34 +1302,24 @@ impl<'de> serde::de::DeserializeSeed<'de> for FindTagInsideSeed {
 /// searched through their keys and values.
 struct FindTagInside;
 
+macro_rules! visit_untagged {
+    ($($visit:ident($ty:ty)),+ $(,)?) => {
+        $(
+            fn $visit<E: serde::de::Error>(self, _: $ty) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+        )+
+    };
+}
+
 impl<'de> serde::de::Visitor<'de> for FindTagInside {
     type Value = Option<String>;
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a YAML node")
     }
-    fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-    fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-    fn visit_i128<E: serde::de::Error>(self, _: i128) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-    fn visit_u128<E: serde::de::Error>(self, _: u128) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-    fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-    fn visit_bytes<E: serde::de::Error>(self, _: &[u8]) -> Result<Self::Value, E> {
-        Ok(None)
+    visit_untagged! {
+        visit_bool(bool), visit_i64(i64), visit_u64(u64), visit_i128(i128), visit_u128(u128),
+        visit_f64(f64), visit_str(&str), visit_bytes(&[u8]),
     }
     fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
         Ok(None)
@@ -1381,8 +1401,8 @@ impl<T: Serialize + ?Sized> Serialize for Tagging<'_, T> {
 /// unchanged, wrapping every nested element, field, key and value in [`Tagging`] so the rule
 /// holds at any depth, except ciborium's tagged item (`@@TAG@@::@@TAGGED@@(id, value)`): a tag
 /// the registry handed out is written through serde-saphyr's `Tagged` (`!Name value`), any other
-/// (a genuine CBOR tag) as its value alone; and an enum's newtype, tuple or struct variant, written
-/// through `Tagged` as `!Variant` over its content, which selects the variant (serde_yaml's form).
+/// (a genuine CBOR tag) as its value alone, a wide integer (tags 2 and 3) in digits; and an enum's
+/// newtype, tuple or struct variant, written through `Tagged` as `!Variant` over its content, which selects the variant (serde_yaml's form).
 struct TagWriter<S>(S);
 
 macro_rules! pass_through {
@@ -1723,6 +1743,16 @@ impl<S: serde::Serializer> serde::ser::SerializeTupleVariant for TagWriterVarian
         let serializer = serializer.take().ok_or_else(|| {
             <S::Error as serde::ser::Error>::custom("a tagged item has one value")
         })?;
+        if matches!(number, 2 | 3)
+            && let Ok(Value::Bytes(bytes)) = Value::serialized(value)
+        {
+            *written = Some(match wide_integer(number, &bytes) {
+                Some(Ok(n)) => serializer.serialize_u128(n)?,
+                Some(Err(n)) => serializer.serialize_i128(n)?,
+                None => return Err(<S::Error as serde::ser::Error>::custom(TOO_WIDE)),
+            });
+            return Ok(());
+        }
         *written = Some(match tag_name(number) {
             Some(tag) => serde_saphyr::Tagged(Tagging(value), Some(tag)).serialize(serializer)?,
             None => Tagging(value).serialize(serializer)?,
@@ -2528,6 +2558,31 @@ fn visit_mapping<'de, V: serde::de::Visitor<'de>>(
     }
 }
 
+const TOO_WIDE: &str = "integer exceeds the supported 128-bit range";
+
+/// The integer in ciborium's wide form: tag 2 over its bytes (`Ok`), or tag 3 over the bytes of its
+/// complement (`Err`, negative). `None` past 128 bits.
+fn wide_integer(tag: u64, bytes: &[u8]) -> Option<Result<u128, i128>> {
+    let magnitude = bytes.iter().try_fold(0u128, |n, b| {
+        n.checked_mul(256)?.checked_add(u128::from(*b))
+    })?;
+    if tag == 2 {
+        return Some(Ok(magnitude));
+    }
+    Some(Err(!i128::try_from(magnitude).ok()?))
+}
+
+/// Methods that read any number.
+macro_rules! read_number {
+    ($($method:ident)+) => {
+        $(
+            fn $method<V: serde::de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+                self.deserialize_number(visitor)
+            }
+        )+
+    };
+}
+
 impl ValueDeserializer {
     fn deserialize_number<'de, V: serde::de::Visitor<'de>>(
         self,
@@ -2536,29 +2591,17 @@ impl ValueDeserializer {
         let mut value = self.value;
         loop {
             match value {
-                Value::Tag(tag @ (2 | 3), inner) if matches!(&*inner, Value::Bytes(_)) => {
-                    let Value::Bytes(bytes) = *inner else {
-                        unreachable!()
-                    };
-                    let range_error =
-                        || Error::unplaced("integer exceeds the supported 128-bit range");
-                    let magnitude = bytes
-                        .into_iter()
-                        .try_fold(0u128, |n, b| n.checked_mul(256)?.checked_add(u128::from(b)))
-                        .ok_or_else(range_error)?;
-                    return if tag == 2 {
-                        if let Ok(n) = u64::try_from(magnitude) {
-                            visitor.visit_u64(n)
-                        } else {
-                            visitor.visit_u128(magnitude)
-                        }
-                    } else {
-                        let value = !i128::try_from(magnitude).map_err(|_| range_error())?;
-                        if let Ok(n) = i64::try_from(value) {
-                            visitor.visit_i64(n)
-                        } else {
-                            visitor.visit_i128(value)
-                        }
+                Value::Tag(tag @ (2 | 3), inner) if inner.is_bytes() => {
+                    return match inner.as_bytes().and_then(|b| wide_integer(tag, b)) {
+                        Some(Ok(wide)) => match u64::try_from(wide) {
+                            Ok(n) => visitor.visit_u64(n),
+                            Err(_) => visitor.visit_u128(wide),
+                        },
+                        Some(Err(wide)) => match i64::try_from(wide) {
+                            Ok(n) => visitor.visit_i64(n),
+                            Err(_) => visitor.visit_i128(wide),
+                        },
+                        None => Err(Error::unplaced(TOO_WIDE)),
                     };
                 }
                 Value::Tag(_, inner) => value = *inner,
@@ -2595,52 +2638,10 @@ impl<'de> serde::Deserializer<'de> for ValueDeserializer {
         }
     }
 
-    fn deserialize_i8<V: serde::de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        self.deserialize_number(visitor)
-    }
-
-    fn deserialize_i16<V: serde::de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        self.deserialize_number(visitor)
-    }
-
-    fn deserialize_i32<V: serde::de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        self.deserialize_number(visitor)
-    }
-
-    fn deserialize_i64<V: serde::de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        self.deserialize_number(visitor)
-    }
-
-    fn deserialize_i128<V: serde::de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        self.deserialize_number(visitor)
-    }
-
-    fn deserialize_u8<V: serde::de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        self.deserialize_number(visitor)
-    }
-
-    fn deserialize_u16<V: serde::de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        self.deserialize_number(visitor)
-    }
-
-    fn deserialize_u32<V: serde::de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        self.deserialize_number(visitor)
-    }
-
-    fn deserialize_u64<V: serde::de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        self.deserialize_number(visitor)
-    }
-
-    fn deserialize_u128<V: serde::de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        self.deserialize_number(visitor)
-    }
-
-    fn deserialize_f32<V: serde::de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        self.deserialize_number(visitor)
-    }
-
-    fn deserialize_f64<V: serde::de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        self.deserialize_number(visitor)
+    read_number! {
+        deserialize_i8 deserialize_i16 deserialize_i32 deserialize_i64 deserialize_i128
+        deserialize_u8 deserialize_u16 deserialize_u32 deserialize_u64 deserialize_u128
+        deserialize_f32 deserialize_f64
     }
 
     fn deserialize_char<V: serde::de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
@@ -3459,6 +3460,75 @@ mod mapping_regressions {
             from_value::<i128>(Value::from(i128::MIN)).unwrap(),
             i128::MIN
         );
+    }
+
+    /// An integer past 64 bits is written in digits, so it reads back as the integer it was.
+    #[test]
+    fn fix1_wide_integers_are_written_in_digits() {
+        for (tree, digits) in [
+            (Value::from(u128::MAX), u128::MAX.to_string()),
+            (
+                Value::from(u128::from(u64::MAX) + 1),
+                "18446744073709551616".to_owned(),
+            ),
+            (Value::from(i128::MIN), i128::MIN.to_string()),
+        ] {
+            let nested = Value::Map(vec![(Value::from("n"), tree.clone())]);
+            for value in [tree, nested] {
+                let text = to_string(&value).unwrap();
+                assert!(text.contains(&digits), "{text}");
+                assert_eq!(from_str::<Value>(&text).unwrap(), value, "{text}");
+            }
+        }
+    }
+
+    /// Looking for a repeated key costs the same for integer keys as for text keys, not a walk of every
+    /// key before it.
+    #[test]
+    fn fix1_distinct_integer_keys_read_in_linear_time() {
+        const KEYS: usize = 100_000;
+        let timed = |prefix: &str| {
+            use std::fmt::Write as _;
+            let mut text = String::new();
+            for key in 0..KEYS {
+                writeln!(text, "{prefix}{key}: 1").unwrap();
+            }
+            let start = std::time::Instant::now();
+            let tree: Value = from_str(&text).unwrap();
+            assert_eq!(tree.as_map().map(Vec::len), Some(KEYS));
+            start.elapsed()
+        };
+        let texts = timed("k");
+        let integers = timed("");
+        assert!(
+            integers < texts * 8,
+            "integer keys took {integers:?}, text keys {texts:?}"
+        );
+    }
+
+    /// The repeats an untyped read refuses are exactly the keys [`same_tree`] calls the same.
+    #[test]
+    fn repeated_keys_of_every_shape_are_refused() {
+        for text in [
+            "1: a\n1: b",
+            "true: a\ntrue: b",
+            ".nan: a\n.nan: b",
+            "0.0: a\n-0.0: b",
+            "? [1, 2]\n: a\n? [1, 2]\n: b",
+            "? {a: 1, b: 2}\n: a\n? {b: 2, a: 1}\n: b",
+            "!t 1: a\n!t 1: b",
+        ] {
+            let refusal = from_str::<Value>(text).expect_err(text);
+            assert!(refusal.message().contains("duplicate entry"), "{refusal}");
+        }
+        for text in [
+            "1: a\n1.0: b",
+            "1: a\n\"1\": b",
+            "? [1, 2]\n: a\n? [2, 1]\n: b",
+            "!t 1: a\n!u 1: b",
+        ] {
+            from_str::<Value>(text).expect(text);
+        }
     }
 
     #[test]

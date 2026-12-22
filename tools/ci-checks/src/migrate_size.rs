@@ -64,6 +64,8 @@ pub(crate) fn run(root: &Path) -> Result<Vec<String>, String> {
 
     // Separation.
     let dist = read("dist/default/Cargo.toml")?;
+    toml_edit::ImDocument::parse(dist.as_str())
+        .map_err(|error| format!("dist/default/Cargo.toml: {error}"))?;
     let forbidden = forbidden_deps(&linked_crates(&dist));
     findings.extend(separation_deps(&read("Cargo.lock")?, &forbidden));
     let mut manifests = Vec::new();
@@ -122,34 +124,19 @@ pub(crate) fn counted_lines(text: &str) -> usize {
         .count()
 }
 
-/// The `name = "value"` rows under `[section]`.
-fn section_values(toml: &str, section: &str) -> Vec<String> {
-    let mut inside = false;
-    let mut values = Vec::new();
-    for line in toml.lines().map(str::trim) {
-        if line.starts_with('[') {
-            inside = line == format!("[{section}]");
-        } else if inside {
-            if let Some((_, value)) = line.split_once('=') {
-                let value = value.trim().trim_matches('"');
-                if !value.is_empty() && !line.starts_with('#') {
-                    values.push(value.to_owned());
-                }
-            }
-        }
-    }
-    values
-}
-
-/// Every crate named by a `linked` or `always-on` row of the dist manifest.
+/// Every crate named by a `linked` or `always-on` row of the dist manifest (`run` refuses one that
+/// does not parse).
 pub(crate) fn linked_crates(dist: &str) -> BTreeSet<String> {
-    [
-        "package.metadata.busbar.linked",
-        "package.metadata.busbar.always-on",
-    ]
-    .iter()
-    .flat_map(|section| section_values(dist, section))
-    .collect()
+    let doc = toml_edit::ImDocument::parse(dist).ok();
+    let busbar = doc
+        .as_ref()
+        .and_then(|doc| doc.get("package")?.get("metadata")?.get("busbar"));
+    ["linked", "always-on"]
+        .into_iter()
+        .filter_map(|table| busbar?.get(table)?.as_table_like())
+        .flat_map(|table| table.iter())
+        .filter_map(|(_, value)| value.as_str().map(str::to_owned))
+        .collect()
 }
 
 pub(crate) fn forbidden_deps(linked: &BTreeSet<String>) -> BTreeSet<String> {
@@ -189,6 +176,11 @@ fn lock_packages(lock: &str) -> Vec<(String, Vec<String>)> {
 /// (4) Forbidden crates beneath `busbar-migrate`, not entering the contract facade.
 pub(crate) fn separation_deps(lock: &str, forbidden: &BTreeSet<String>) -> Vec<String> {
     let packages = lock_packages(lock);
+    if !packages.iter().any(|(name, _)| name == MIGRATE_CRATE) {
+        return vec![format!(
+            "Cargo.lock: no `{MIGRATE_CRATE}` package; the separation check has nothing to read"
+        )];
+    }
     let mut seen = BTreeSet::new();
     let mut stack = vec![MIGRATE_CRATE.to_owned()];
     let mut findings = Vec::new();

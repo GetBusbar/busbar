@@ -17,14 +17,15 @@
 #   curl -fsSL https://qa.example/install.sh | BUSBAR_STAGE=qa BUSBAR_VERSION=1.6.0-rc.N sh
 # BUSBAR_STAGE defaults to main (final releases only); qa accepts only 1.6.0-rc.N, N >= 1.
 # QA requires a signed catalog. Production prefers the same signed inputs, then reads
-# providers.yaml over HTTPS from the release source for older binary-only packages.
+# providers.yaml over HTTPS from the release source for older binary-only packages. A release with
+# no catalog in any of them is refused.
 #
 # WHAT IT VERIFIES, before anything is installed (any failure refuses; nothing is replaced):
 #   1. the release's SHA256SUMS carries a valid signature by the Busbar release key below (the QA key
 #      for BUSBAR_STAGE=qa) in its Sigstore bundle SHA256SUMS.sigstore.json: `cosign verify-blob` when
 #      cosign is installed, else openssl checks the bundle's ECDSA P-256 signature over SHA256SUMS;
 #   2. the archive's SHA-256 is the one SHA256SUMS lists for it;
-#   3. the binary starts (`--version`) and reports the requested version for an explicit pin.
+#   3. the binary starts (`--version`) and reports the version of the release being installed.
 # Neither cosign nor openssl on the machine: it refuses. The SLSA provenance
 # (busbar-vX.Y.Z.provenance.sigstore.json) is published beside the archive for a full check:
 # https://getbusbar.com/docs/deploy/binary/#verify-it-yourself
@@ -80,12 +81,14 @@ esac
 # `./busbar` prints "not found" for a file that is plainly there (the missing ELF interpreter), so
 # this refuses up front and says why.
 detect_libc() {
+  # glibc answers first: a glibc host may also have the musl package, and so its loader, installed.
+  if ldd --version 2>&1 | grep -qiE 'gnu libc|glibc'; then echo gnu; return; fi
+  if getconf GNU_LIBC_VERSION >/dev/null 2>&1; then echo gnu; return; fi
+  if ldd --version 2>&1 | grep -qi 'musl'; then echo musl; return; fi
   for f in /lib/ld-musl-*.so.1; do
     [ -e "$f" ] && { echo musl; return; }
   done
-  if ldd --version 2>&1 | grep -qi 'musl'; then echo musl; return; fi
-  if ldd --version 2>&1 | grep -qiE 'gnu libc|glibc'; then echo gnu; return; fi
-  if getconf GNU_LIBC_VERSION >/dev/null 2>&1; then echo gnu; return; fi
+  # Last: gcompat puts a glibc loader name on Alpine.
   for f in /lib/ld-linux-*.so.* /lib64/ld-linux-*.so.* /lib/*/ld-linux-*.so.*; do
     [ -e "$f" ] && { echo gnu; return; }
   done
@@ -172,9 +175,9 @@ trap 'exit 143' TERM
 fetch() {
   if [ "$stage" = "qa" ]; then
     # A redirect must not turn an RC request into a public-host download.
-    curl -fsSL --max-redirs 0 "$1" -o "$2"
+    curl -fsSL --proto '=https' --max-redirs 0 "$1" -o "$2"
   else
-    curl -fsSL "$1" -o "$2"
+    curl -fsSL --proto '=https' "$1" -o "$2"
   fi
 }
 
@@ -281,10 +284,9 @@ if ! smoke="$("$staged/busbar" --version 2>&1)"; then
     docker run --rm getbusbar/busbar:latest --version"
 fi
 
-if [ -n "${BUSBAR_VERSION:-}" ]; then
-  reported="$(printf '%s\n' "$smoke" | awk 'NR == 1 && $1 == "busbar" { print $2 }')"
-  [ "$reported" = "${tag#v}" ] || err "expected busbar ${tag#v} but downloaded binary reported '${reported:-unknown}'"
-fi
+# The signature does not bind the tag: an older signed release must not install under a newer label.
+reported="$(printf '%s\n' "$smoke" | awk 'NR == 1 && $1 == "busbar" { print $2 }')"
+[ "$reported" = "${tag#v}" ] || err "expected busbar ${tag#v} but downloaded binary reported '${reported:-unknown}'"
 
 # Prefer catalog bytes covered by the release signature. A listed sidecar must verify.
 catalog="$(find "$tmp/x" -type f -name providers.yaml | head -1)"
@@ -326,10 +328,7 @@ if [ -z "$catalog" ]; then
         *) err "could not fetch $url (HTTP $code)" ;;
       esac
     done
-    if [ "$found" = false ]; then
-      fetch "https://getbusbar.com/providers.yaml" "$catalog" || err "could not fetch the legacy site catalog"
-      provenance="legacy site-wide HTTPS catalog; version and checksum are not bound to $tag"
-    fi
+    [ "$found" = true ] || err "no providers.yaml is bound to $tag (archive, signed SHA256SUMS or release source); refusing to install an unversioned catalog"
   fi
 fi
 [ -s "$catalog" ] || err "providers.yaml of $tag is empty"

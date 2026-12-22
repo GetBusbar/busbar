@@ -183,7 +183,7 @@ fn offer_from(recs: Records<'_>, role: u32) -> Result<Offer, RecErr> {
             generic::PAIR if role == ROLE_CLIENT && defaults.len() < OFFER_MAX => {
                 let (name, value) = rec.pair()?;
                 let value = core::str::from_utf8(value).map_err(|_| RecErr::Utf8)?;
-                if !is_default_name(name) || value.contains(['\r', '\n']) {
+                if !is_default_name(name) || value.contains(['\r', '\n', '\0']) {
                     return Err(RecErr::Size);
                 }
                 defaults.push((Box::from(name), Box::from(value)));

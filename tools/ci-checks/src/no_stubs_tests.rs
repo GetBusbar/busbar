@@ -116,6 +116,17 @@ fn a_file_that_does_not_lex_is_scanned_by_line() {
 }
 
 #[test]
+fn fix1_comparing_a_binding_named_todo_is_not_a_stub() {
+    let compared = "fn f(todo: u8, done: u8) -> bool { todo != done }";
+    let found = findings_for("crates/a/src/x.rs", compared);
+    assert!(found.is_empty(), "{found:?}");
+    for call in ["todo!()", "todo![]", "unimplemented!{}"] {
+        let found = findings_for("crates/a/src/x.rs", &format!("fn f() {{ {call} }}"));
+        assert_eq!(found.len(), 1, "{call}: {found:?}");
+    }
+}
+
+#[test]
 fn a_named_cost_measurement_ignore_is_allowed_once() {
     let root = scratch("allowed");
     let (path, _) = ALLOWED_IGNORES[0];

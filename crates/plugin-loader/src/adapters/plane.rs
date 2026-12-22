@@ -1336,6 +1336,7 @@ impl<N: Needs> PlaneAdapter<N> {
                     .with_wants(&self.describe.want_keys)
                     .with_who(&self.proxy.instance().name, &self.over_cap_refusals)
                     .with_additions(self.additions)
+                    .with_single_ask(self.describe.single_ask)
             })
             .map_err(|r| PortError::Call(CallError::Fault(fault(r))))
     }
@@ -1346,15 +1347,17 @@ impl<N: Needs> PlaneAdapter<N> {
         answer: &Answer<'_>,
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
-        self.finish_with_flags(call, 0, answer, sink)
+        self.finish_with_flags(call, 0, answer, sink, true)
     }
 
+    /// `keep`: whether the answer's metrics are recorded, or only checked for a later pass to record.
     fn finish_with_flags(
         &self,
         call: Call,
         piece_flags: u32,
         answer: &Answer<'_>,
         sink: &mut dyn FnMut(PlaneOut<'_>),
+        keep: bool,
     ) -> Result<(), PortError> {
         tally_answer(true);
         self.failure(answer)?;
@@ -1365,7 +1368,7 @@ impl<N: Needs> PlaneAdapter<N> {
             self.declaration()?.with_piece_flags(piece_flags),
             answer.records(),
             sink,
-            &mut |observation| self.record_metric(observation),
+            &mut |observation| self.record_metric(observation, keep),
         )
         .map_err(|r| {
             note_retired_word(
@@ -1395,7 +1398,7 @@ impl<N: Needs> PlaneAdapter<N> {
     ) -> Result<(), PortError> {
         let answer = match answer {
             DeferredAnswer::Walked(answer) => {
-                return self.finish_with_flags(call, piece_flags, &answer, sink)
+                return self.finish_with_flags(call, piece_flags, &answer, sink, true)
             }
             DeferredAnswer::Unwalked(answer) => answer,
         };
@@ -1419,7 +1422,7 @@ impl<N: Needs> PlaneAdapter<N> {
             demux,
             declaration,
             sink,
-            &mut |observation| self.record_metric(observation),
+            &mut |observation| self.record_metric(observation, true),
         )
         .map_err(|judged| match judged {
             Judged::Envelope(envelope) => self.charged(envelope),
@@ -1427,8 +1430,8 @@ impl<N: Needs> PlaneAdapter<N> {
         })
     }
 
-    fn record_metric(&self, observation: MetricObsIn<'_>) {
-        if let Some(metrics) = &self.metrics {
+    fn record_metric(&self, observation: MetricObsIn<'_>, keep: bool) {
+        if let Some(metrics) = self.metrics.as_ref().filter(|_| keep) {
             metrics.record_wire(observation);
         }
     }
@@ -1833,8 +1836,9 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         let (answer, len) = session_calls::piece_fixed(s, out, NOW, from, exchange, flags, bytes)
             .map_err(PortError::Call)?;
         // Same whole-answer validation and failure translation as pooled piece. No effect escapes
-        // until the caller classifies the validated fixed backing and admits its complete answer.
-        self.finish_with_flags(Call::Piece(from), flags, &answer, &mut |_| {})?;
+        // until the caller classifies the validated fixed backing and admits its complete answer:
+        // `decode_fixed_piece` delivers the items and records the metrics.
+        self.finish_with_flags(Call::Piece(from), flags, &answer, &mut |_| {}, false)?;
         Ok(len)
     }
 
@@ -1855,7 +1859,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         let answer = Answer::parse(Status::OK, bytes)
             .map_err(|reason| PortError::Call(CallError::Fault(reason)))?;
         // `piece_fixed` already validated `flags` on these bytes; allow `CL_BODY_UNCHANGED` on replay.
-        self.finish_with_flags(Call::Piece(from), p::P_BODY, &answer, sink)
+        self.finish_with_flags(Call::Piece(from), p::P_BODY, &answer, sink, true)
     }
 
     fn rewrite(

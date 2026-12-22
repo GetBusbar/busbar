@@ -20,7 +20,9 @@
 //!   filesystem need (S10, CC-64: by capability, never by repo name);
 //! - C-TRANSPORT test 11's fleet lint: no `is_loopback`, `reaches_loopback_only` or loopback `http://`.
 //!
-//! Source scans read production items only (a `#[cfg(test)]` module or `#[test]` fn is skipped).
+//! Source scans read every shipped file (a package's `src` and the crate roots its manifest states; Cargo's
+//! `tests/`, `benches/`, `examples/` and `build.rs`, and harness directories, aside) and production items only
+//! (a `#[cfg(test)]` module, inline or its own file, and a `#[test]` fn are skipped).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -31,6 +33,7 @@ use quote::ToTokens;
 use syn::visit::{self, Visit};
 use syn::{Item, UseTree};
 
+use super::boundary::crate_roots;
 use super::{host_link, is_test, item_attrs, rel, supply, Outcome};
 
 pub(crate) const KINDS: [&str; 7] = [
@@ -390,14 +393,10 @@ pub(crate) fn loopback_findings(source: &str, file: &str) -> Vec<String> {
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map_err(|error| format!("{}: {error}", dir.display()))?
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .collect();
-    entries.sort();
-    for path in entries {
+    for path in super::sorted_entries(dir)? {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if name == "target" || name == ".git" {
+        // Cargo's own output, not a source module that happens to be named `target`.
+        if name == ".git" || super::no_sonic_rs::is_cargo_target_dir(dir, dir, &path)? {
             continue;
         }
         if path.is_dir() {
@@ -408,6 +407,74 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A `Cargo.toml`'s directory, and the directories of the crate roots it states ([`crate_roots`]).
+struct Package<'p> {
+    dir: &'p Path,
+    roots: Vec<PathBuf>,
+}
+
+/// Whether the source at `path` ships: seen from its package (the nearest of `packages` above it) it is
+/// neither the build script nor in Cargo's `tests/`, `benches/` or `examples/`, and it is under a `src`,
+/// beside the manifest, or in the directory of a crate root the manifest states. A module named like one
+/// of Cargo's directories inside `src` is production code; a harness directory outside it is not.
+fn ships(path: &Path, packages: &[Package<'_>]) -> bool {
+    let package = path
+        .ancestors()
+        .skip(1)
+        .find_map(|dir| packages.iter().find(|package| package.dir == dir));
+    // No package says what a source outside every package is for, so it is read.
+    let Some(package) = package else {
+        return true;
+    };
+    let inside = path.strip_prefix(package.dir).unwrap_or(path);
+    let first = inside.iter().next().and_then(|part| part.to_str());
+    if inside == Path::new("build.rs") || matches!(first, Some("tests" | "benches" | "examples")) {
+        return false;
+    }
+    inside.iter().count() == 1
+        || inside.iter().any(|part| part == "src")
+        || package.roots.iter().any(|root| path.starts_with(root))
+}
+
+/// The shipped sources among a repo's `paths`, each with its text: every `.rs` file that [`ships`],
+/// less the module files declared under test cfg.
+pub(crate) fn shipped_sources<'p>(
+    root: &Path,
+    paths: &'p [PathBuf],
+) -> Result<Vec<(&'p Path, String)>, String> {
+    let mut packages = Vec::new();
+    for manifest in paths.iter().filter(|path| path.ends_with("Cargo.toml")) {
+        let Some(dir) = manifest.parent() else {
+            continue;
+        };
+        let text = std::fs::read_to_string(manifest)
+            .map_err(|error| format!("{}: {error}", rel(root, manifest)))?;
+        let roots = crate_roots(&text)
+            .iter()
+            .filter_map(|target| {
+                super::normalize(&dir.join(target))
+                    .parent()
+                    .map(Path::to_owned)
+            })
+            .collect();
+        packages.push(Package { dir, roots });
+    }
+    let mut sources = Vec::new();
+    let mut test_modules = Vec::new();
+    for path in paths {
+        let is_source = path.extension().is_some_and(|ext| ext == "rs") && !path.is_dir();
+        if !is_source || !ships(path, &packages) {
+            continue;
+        }
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| format!("{}: {error}", rel(root, path)))?;
+        test_modules.extend(super::scan_source(path, &text).test_modules);
+        sources.push((path.as_path(), text));
+    }
+    sources.retain(|(path, _)| !test_modules.iter().any(|module| module.covers(path)));
+    Ok(sources)
 }
 
 /// `plugin-rules <repo-dir>` (rule 1b is always on: `--dev-edges` is gone with busbar-plugin-test).
@@ -431,6 +498,11 @@ pub(crate) fn plugin_rules(args: &[String]) -> Outcome {
             .map_err(|error| format!("{}: {error}", rel(&root, path)))?;
         fs_need |= super::boundary::declares_fs_need(&text);
     }
+    for (path, text) in shipped_sources(&root, &paths)? {
+        let relative = rel(&root, path);
+        findings.extend(fs_findings(&text, &relative, fs_need));
+        findings.extend(loopback_findings(&text, &relative));
+    }
     for path in paths {
         let relative = rel(&root, &path);
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -450,17 +522,6 @@ pub(crate) fn plugin_rules(args: &[String]) -> Outcome {
         if path.extension().is_some_and(|ext| ext == "rs") {
             if let Some(word) = banned_module_path(&relative) {
                 findings.push(format!("{relative}: a module named `{word}` (§15 rule 8)"));
-            }
-            let parts: Vec<&str> = relative.split('/').collect();
-            let shipped = parts.contains(&"src")
-                && !parts
-                    .iter()
-                    .any(|part| matches!(*part, "tests" | "benches" | "examples"));
-            if shipped {
-                let text = std::fs::read_to_string(&path)
-                    .map_err(|error| format!("{relative}: {error}"))?;
-                findings.extend(fs_findings(&text, &relative, fs_need));
-                findings.extend(loopback_findings(&text, &relative));
             }
         }
     }

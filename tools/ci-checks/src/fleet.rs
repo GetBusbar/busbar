@@ -335,14 +335,24 @@ pub(crate) fn alias_findings(plugins_yaml: &str, headers: &str) -> Vec<String> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if let Some((repo, words)) = line.split_once(':') {
-            let set: BTreeSet<String> = words
-                .split(',')
-                .map(|word| word.trim().to_string())
-                .filter(|word| !word.is_empty())
-                .collect();
-            shipped.insert(repo.trim().to_string(), set);
+        let Some((repo, words)) = line.split_once(':') else {
+            findings.push(format!(
+                "headers: malformed line `{line}`, expected `repo: word, word`"
+            ));
+            continue;
+        };
+        let repo = repo.trim();
+        if !registry.entries.iter().any(|entry| entry.repo == repo) {
+            findings.push(format!(
+                "{repo}: a shipped header names a repo plugins.yaml does not list"
+            ));
         }
+        let set: BTreeSet<String> = words
+            .split(',')
+            .map(|word| word.trim().to_string())
+            .filter(|word| !word.is_empty())
+            .collect();
+        shipped.insert(repo.to_string(), set);
     }
     for entry in &registry.entries {
         if registry.excluded.contains(&entry.repo) {
@@ -387,5 +397,24 @@ pub(crate) fn c_alias(root: &Path, args: &[String]) -> Outcome {
     let yaml = std::fs::read_to_string(root.join("plugins.yaml"))
         .map_err(|error| format!("plugins.yaml: {error}"))?;
     let text = std::fs::read_to_string(headers).map_err(|error| format!("{headers}: {error}"))?;
+    let shipped: BTreeSet<&str> = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .filter_map(|line| line.split_once(':'))
+        .map(|(repo, _)| repo.trim())
+        .collect();
+    if shipped.is_empty() {
+        return Err(format!(
+            "{headers}: no `repo: word, word` line, so no shipped header was checked"
+        ));
+    }
+    for entry in &parse_registry(&yaml).entries {
+        if !shipped.contains(entry.repo.as_str()) {
+            println!(
+                "c-alias: note: {} has no header line (no shipped image), skipped",
+                entry.repo
+            );
+        }
+    }
     Ok(alias_findings(&yaml, &text))
 }

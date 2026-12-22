@@ -101,9 +101,9 @@ impl Outbound {
 /// Whether a destination `pattern` names the dial `host`: a name entry matches only a name (single-label wildcards
 /// like `*.internal` are never admitted), an IP or CIDR entry only an IP literal.
 pub(crate) fn matches(pattern: &str, host: &str) -> bool {
-    let (pattern, host) = (pattern.trim(), host.trim_end_matches('.'));
+    let pattern = pattern.trim().trim_end_matches('.');
+    let host = host.trim_end_matches('.');
     if let Some(domain) = pattern.strip_prefix("*.") {
-        let domain = domain.trim_end_matches('.');
         if !domain.contains('.') || domain.starts_with('.') || domain.contains('*') {
             return false;
         }
@@ -666,6 +666,11 @@ pub fn end_point_binding(cert: &[u8]) -> EndPointBinding {
     .unwrap_or_else(|| EndPointBinding::of(&busbar_crypto::sha256(cert)))
 }
 
+impl_one! {
+    /// Sorted files of every directory in the `SSL_CERT_DIR` path list; a missing directory is skipped.
+    fn cert_dir_files(dirs: &std::ffi::OsStr) -> Result<Vec<std::path::PathBuf>, String> { let mut files = Vec::new(); for dir in std::env::split_paths(dirs).filter(|d| !d.as_os_str().is_empty()) { match std::fs::read_dir(&dir) { Ok(listed) => files.extend(listed.flatten().map(|e| e.path()).filter(|p| p.is_file())), Err(e) if e.kind() == std::io::ErrorKind::NotFound => {} Err(e) => return Err(format!("SSL_CERT_DIR: {}: {e}", dir.display())) } } files.sort(); Ok(files) }
+}
+
 /// Loads OS / system root certificates for `outbound.tls.roots: system`, honoring `SSL_CERT_FILE` / `SSL_CERT_DIR`.
 type RootStamp = Vec<(std::path::PathBuf, [u8; 32])>;
 type SystemRootCache = Option<(RootStamp, Vec<CertificateDer<'static>>)>;
@@ -691,14 +696,8 @@ fn load_system_roots(store: &mut RootCertStore) -> Result<(), String> {
         raw_files.push((p.clone(), bytes));
     }
     if let Some(ref d) = dir_env {
-        let listed = std::fs::read_dir(d).into_iter().flatten().flatten();
-        let mut entries: Vec<_> = listed.map(|e| e.path()).filter(|p| p.is_file()).collect();
-        entries.sort();
-        raw_files.extend(
-            entries
-                .into_iter()
-                .filter_map(|p| std::fs::read(&p).ok().map(|b| (p, b))),
-        );
+        let entries = cert_dir_files(d)?.into_iter();
+        raw_files.extend(entries.filter_map(|p| std::fs::read(&p).ok().map(|b| (p, b))));
     } else if file_env.is_none() {
         raw_files.extend(BUNDLES.iter().filter_map(|p| {
             std::fs::read(p)
@@ -1029,5 +1028,37 @@ mod tests {
             !t.pin_only,
             "pin_only must be ANDed across matching destinations so a broad rule cannot weaken CA checks"
         );
+    }
+
+    #[test]
+    fn fix1_a_trailing_dot_destination_still_applies_its_pins() {
+        assert!(matches("api.example.com.", "api.example.com"));
+        assert!(matches("api.example.com.", "api.example.com."));
+        let outbound = Outbound {
+            destinations: vec![Destination {
+                matches: "api.example.com.".into(),
+                trust: Trust {
+                    pins: vec![[1; 32]],
+                    ..Trust::default()
+                },
+                include_roots: true,
+            }],
+            ..Outbound::default()
+        };
+        assert_eq!(outbound.trust("api.example.com").pins, [[1; 32]]);
+    }
+
+    #[test]
+    fn ssl_cert_dir_reads_every_listed_directory_and_skips_a_missing_one() {
+        let base = std::env::temp_dir().join(format!("busbar-cert-dirs-{}", std::process::id()));
+        let (one, two, gone) = (base.join("one"), base.join("two"), base.join("gone"));
+        for (dir, file) in [(&one, "a.pem"), (&two, "b.pem")] {
+            std::fs::create_dir_all(dir).expect("cert dir");
+            std::fs::write(dir.join(file), b"x").expect("cert file");
+        }
+        let listed = std::env::join_paths([&one, &gone, &two]).expect("path list");
+        let files = cert_dir_files(&listed);
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(files, Ok(vec![one.join("a.pem"), two.join("b.pem")]));
     }
 }

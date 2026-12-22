@@ -15,7 +15,8 @@
 //!    engine workspace patched to its directory here, for each spelling of the engine's git URL the
 //!    plugin's manifests use (both hosts when they name none); the plugin's lock may move. All
 //!    plugins share one target directory (`CARGO_TARGET_DIR`, else `target/fleet-compile`); each
-//!    check is cut off after `FLEET_COMPILE_EACH` seconds (900). The full cargo output of each:
+//!    check is cut off after `FLEET_COMPILE_EACH` seconds (900), and one whose lock still takes an
+//!    engine crate from elsewhere fails. The full cargo output of each:
 //!    `ci-reports/fleet-compile/<repo>.log`; the per-plugin table: `ci-reports/fleet-compile.tsv`.
 //!
 //! It goes on past a failed plugin; any finding fails the run.
@@ -23,7 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use busbar_contract::json;
@@ -463,9 +464,10 @@ pub(crate) fn run_fleet(pins: &[PluginPin], fleet: &mut dyn Fleet) -> (Vec<Strin
             "fleet-compile: {label} {result} (the engine links {})",
             pin.crates.join(", ")
         );
-        let first = problems
-            .first()
-            .map_or_else(|| "-".to_owned(), |problem| problem.replace('\t', " "));
+        let first = problems.first().map_or_else(
+            || "-".to_owned(),
+            |problem| problem.replace(['\t', '\n', '\r'], " "),
+        );
         rows.push((pin.repo.clone(), pin.rev.clone(), result, first));
         findings.extend(
             problems
@@ -538,6 +540,71 @@ fn engine_crates(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
         return Err("cargo metadata named no engine crate".to_owned());
     }
     Ok(crates)
+}
+
+/// The first engine crate the checked lock still takes from a source: cargo only warns about a patch it
+/// does not use, and the plugin then type-checked against some other engine.
+pub(crate) fn unpatched(
+    lock: &str,
+    what: &str,
+    crates: &[(String, PathBuf)],
+) -> Result<Option<String>, String> {
+    Ok(super::forks::lock_sources(lock, what)?
+        .into_iter()
+        .find(|(name, _)| crates.iter().any(|(known, _)| known == name))
+        .map(|(name, source)| {
+            format!("{name} resolved from {source}, not this engine: the [patch] was not used")
+        }))
+}
+
+/// Runs `command` for at most `limit`; `None` when it was cut off. It leads its own process group, so
+/// the cut takes its children too (a rustc left running would hold the shared target directory).
+pub(crate) fn run_bounded(
+    command: &mut Command,
+    limit: Duration,
+) -> Result<Option<ExitStatus>, String> {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(Some(status)),
+            Ok(None) if Instant::now() >= deadline => {
+                #[cfg(unix)]
+                let _ = Command::new("kill")
+                    .args(["-KILL", "--"])
+                    .arg(format!("-{}", child.id()))
+                    .status();
+                let _ = child.kill();
+                let _ = child.wait();
+                return Ok(None);
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(500)),
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+}
+
+/// A new directory under `base` that only this user may enter. One that already exists is never
+/// adopted: a `.cargo/config.toml` planted in it would run code in the job.
+pub(crate) fn fresh_work_dir(base: &Path) -> Result<PathBuf, String> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(false);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    for n in 0..100 {
+        let dir = base.join(format!("busbar-fleet-compile-{}-{n}", std::process::id()));
+        match builder.create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(format!("{}: {error}", dir.display())),
+        }
+    }
+    Err(format!(
+        "{}: no free busbar-fleet-compile-* name",
+        base.display()
+    ))
 }
 
 /// The real fan-out: git, the plugin checks, cargo.
@@ -629,7 +696,8 @@ impl Fleet for Forge<'_> {
             patch_file.display(),
             log_path.display()
         );
-        let mut child = Command::new(cargo)
+        let mut command = Command::new(cargo);
+        command
             .current_dir(dir)
             .args([
                 "check",
@@ -644,29 +712,25 @@ impl Fleet for Forge<'_> {
             .env("CARGO_TARGET_DIR", &self.target_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::from(log))
-            .stderr(Stdio::from(log_err))
-            .spawn()
+            .stderr(Stdio::from(log_err));
+        let ended = run_bounded(&mut command, self.each)
             .map_err(|error| format!("cargo check: {error}"))?;
-        let deadline = Instant::now() + self.each;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() >= deadline => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let text = std::fs::read_to_string(&log_path).unwrap_or_default();
-                    return Ok(Compiled::Failed(format!(
-                        "timed out after {} s; last: {}",
-                        self.each.as_secs(),
-                        first_error(&text)
-                    )));
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(500)),
-                Err(error) => return Err(format!("cargo check: {error}")),
-            }
+        let Some(status) = ended else {
+            let text = std::fs::read_to_string(&log_path).unwrap_or_default();
+            return Ok(Compiled::Failed(format!(
+                "timed out after {} s; last: {}",
+                self.each.as_secs(),
+                first_error(&text)
+            )));
         };
         if status.success() {
-            return Ok(Compiled::Clean);
+            let lock_path = dir.join("Cargo.lock");
+            let what = lock_path.display().to_string();
+            let lock =
+                std::fs::read_to_string(&lock_path).map_err(|error| format!("{what}: {error}"))?;
+            return Ok(
+                unpatched(&lock, &what, self.crates()?)?.map_or(Compiled::Clean, Compiled::Failed)
+            );
         }
         let text = std::fs::read_to_string(&log_path)
             .map_err(|error| format!("{}: {error}", log_path.display()))?;
@@ -712,8 +776,7 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Outcome {
     let reports = root.join("ci-reports").join("fleet-compile");
     std::fs::create_dir_all(&reports).map_err(|error| format!("{}: {error}", reports.display()))?;
     // Outside the engine's tree: cargo would take a checkout beneath it for a member of the engine workspace.
-    let work = std::env::temp_dir().join(format!("busbar-fleet-compile-{}", std::process::id()));
-    std::fs::create_dir_all(&work).map_err(|error| format!("{}: {error}", work.display()))?;
+    let work = fresh_work_dir(&std::env::temp_dir())?;
     let mut forge = Forge {
         root,
         work: work.clone(),

@@ -37,7 +37,7 @@ fn key_etag_raw(key: &Key) -> String {
     let mut raw = String::new();
     let _ = write!(
         raw,
-        "{}\n{}\n{}\n{:?}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}",
+        "{}\n{}\n{}\n{:?}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{}\n{:?}",
         key.id,
         key.name,
         key.created_at,
@@ -51,6 +51,8 @@ fn key_etag_raw(key: &Key) -> String {
         key.admin_verbs,
         key.grants,
         key.labels,
+        key.rotation_count,
+        key.rotated_at,
     );
     hex(&busbar_crypto::sha256(raw.as_bytes())[..16])
 }
@@ -223,6 +225,9 @@ pub(crate) fn mint_issuing_audited(
         Some(v) => v.as_str().map(|s| Some(s.to_owned())).ok_or(()),
     };
     let admin = doc.get("admin").filter(|admin| !admin.is_null());
+    if admin.is_some_and(|a| crate::control::unknown_field(a, &["scope", "verbs"]).is_some()) {
+        return Answer::new(400, "");
+    }
     let scope = match admin {
         None => None,
         Some(a) => match a
@@ -256,7 +261,7 @@ pub(crate) fn mint_issuing_audited(
         }
     }
     const KNOWN_FIELDS: &str =
-        "name admin group parent audience expires_at expires_in issue labels enabled metadata notes";
+        "name admin group parent audience expires_at expires_in issue labels";
     let mut grants = Vec::new();
     for (field, list) in doc.as_mapping().into_iter().flatten() {
         let Some(field) = field.as_str() else {
@@ -271,13 +276,6 @@ pub(crate) fn mint_issuing_audited(
     let Ok(labels) = parse_labels(doc.get("labels")) else {
         return Answer::new(400, "");
     };
-    let bad_opt = |k, ok: fn(&Value) -> bool| doc.get(k).is_some_and(|v| !v.is_null() && !ok(v));
-    if bad_opt("enabled", |v| v.as_bool().is_some())
-        || bad_opt("notes", |v| v.as_str().is_some())
-        || bad_opt("metadata", Value::is_mapping)
-    {
-        return Answer::new(400, "");
-    }
     let Ok(issue) = opt_str_list(doc.get("issue")) else {
         return Answer::new(400, "");
     };
@@ -713,6 +711,50 @@ mod tests {
             400
         );
         assert!(keys.list().is_empty());
+    }
+
+    #[test]
+    fn fix1_mint_refuses_fields_it_does_not_apply() {
+        let (keys, groups) = (
+            Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok()),
+            Groups::default(),
+        );
+        for body in [
+            r#"{"name":"k","enabled":false}"#,
+            r#"{"name":"k","notes":"x"}"#,
+            r#"{"name":"k","metadata":{}}"#,
+        ] {
+            assert_eq!(mint(&keys, &groups, body.as_bytes()).status, 400, "{body}");
+        }
+        assert!(keys.list().is_empty());
+    }
+
+    #[test]
+    fn fix1_mint_refuses_a_misspelled_admin_field() {
+        let (keys, groups) = (
+            Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok()),
+            Groups::default(),
+        );
+        let body = br#"{"name":"k","admin":{"scope":"full","verb":["get_keys"]}}"#;
+        assert_eq!(mint(&keys, &groups, body).status, 400);
+        assert!(keys.list().is_empty());
+    }
+
+    #[test]
+    fn fix1_a_rotation_moves_the_key_etag() {
+        let (keys, groups) = (
+            Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok()),
+            Groups::default(),
+        );
+        assert_eq!(mint(&keys, &groups, br#"{"name":"k"}"#).status, 201);
+        let id = keys.list()[0].id.clone();
+        let before = key_etag(&keys.list()[0]);
+        let rotated =
+            route(&keys, &groups, "POST", &format!("/keys/{id}/rotate"), b"").expect("a key route");
+        assert_eq!(rotated.status, 200);
+        assert_ne!(key_etag(&keys.list()[0]), before);
+        let stale = check_key_if_match(&keys, &id, Some(&before), false).expect_err("stale");
+        assert_eq!(stale.status, 409);
     }
 
     #[test]

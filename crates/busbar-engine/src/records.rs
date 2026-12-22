@@ -6,28 +6,38 @@
 //! `LK_CALLER` records are scoped by core to the verified subject (unreadable without one); `LK_CHAIN` is not
 //! served here. Backed by [`PluginRecords`] when a store is open, otherwise process memory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use busbar_plugin_sdk::plane::{LK_CALLER, LK_CHAIN, LK_PREFIX, LK_RETAIN};
 
-use crate::store::{PluginRecords, RecOp, RecOutcome, RecordsDenied};
+use crate::store::{expiry, plugin_key, sized, PluginRecords, RecOp, RecOutcome, RecordsDenied};
 
 const TTL_MAX: Duration = Duration::from_secs(30 * 24 * 3600);
 const ROWS_MAX: usize = 100_000;
+const BYTES_MAX: usize = 256 << 20;
+// The caller scope (no SHA-256 a subject reaches) holding the write-order markers of `LK_RETAIN` records.
+const RETAINED: [u8; 32] = [0xff; 32];
 
 type Row = (Vec<u8>, Option<Instant>);
+// The rows, their key and value bytes, and when expired rows were last reaped.
+type Rows = (BTreeMap<Vec<u8>, Row>, usize, Option<Instant>);
+
+/// The live records one lookup found: each key and value.
+pub type Found = Vec<(Vec<u8>, Vec<u8>)>;
 
 /// Key-value records for one plane instance, backed by [`PluginRecords`] or in-memory storage.
 #[derive(Clone, Debug, Default)]
 pub struct Records {
-    rows: Arc<Mutex<BTreeMap<Vec<u8>, Row>>>,
+    rows: Arc<Mutex<Rows>>,
     store: Option<(Arc<PluginRecords>, String, String)>,
-    retain: Option<(u64, Arc<Mutex<Retained>>)>,
+    retain: Option<(u64, Arc<tokio::sync::Mutex<Retained>>)>,
 }
 
-type Retained = std::collections::VecDeque<(u32, Option<[u8; 32]>, Vec<u8>)>;
+// Whether the stored markers were read, then each `LK_RETAIN` record's expiry (UTC seconds, 0: none) and
+// `plugin_key`, oldest written first.
+type Retained = (bool, VecDeque<(u64, Vec<u8>)>);
 
 fn scoped(flags: u32, subject: Option<&str>, key: &[u8]) -> Option<Vec<u8>> {
     let mut at = Vec::with_capacity(key.len() + 2 + subject.map_or(0, str::len));
@@ -46,8 +56,13 @@ fn live(row: &Row, now: Instant) -> bool {
     row.1.is_none_or(|expiry| expiry > now)
 }
 
+impl_one! {
+    // The caller scope and record key of a `plugin_key`.
+    fn unkeyed(at: &[u8]) -> Option<(Option<&[u8; 32]>, &[u8])> { match at.split_first()? { (0, key) => Some((None, key)), (_, rest) => rest.split_first_chunk().map(|(scope, key)| (Some(scope), key)) } }
+}
+
 impl Records {
-    fn rows(&self) -> MutexGuard<'_, BTreeMap<Vec<u8>, Row>> {
+    fn rows(&self) -> MutexGuard<'_, Rows> {
         crate::lock_of(&self.rows)
     }
 
@@ -60,7 +75,7 @@ impl Records {
         value: &[u8],
         subject: Option<&str>,
     ) -> bool {
-        if flags & LK_CHAIN != 0 {
+        if flags & LK_CHAIN != 0 || sized(key, value).is_err() {
             return false;
         }
         let Some(at) = scoped(flags, subject, key) else {
@@ -68,22 +83,27 @@ impl Records {
         };
         let now = Instant::now();
         let expiry = (ttl_s > 0).then(|| now + Duration::from_secs(ttl_s).min(TTL_MAX));
-        let mut rows = self.rows();
-        if rows.len() >= ROWS_MAX && !rows.contains_key(&at) {
-            // Reap expired entries lazily only when hitting the cap.
-            let expired: Vec<Vec<u8>> = rows
-                .iter()
-                .filter(|(_, row)| !live(row, now))
-                .map(|(key, _)| key.clone())
-                .collect();
-            for key in expired {
-                rows.remove(&key);
-            }
-            if rows.len() >= ROWS_MAX {
-                return false;
-            }
+        let mut held = self.rows();
+        let (rows, bytes, reaped) = &mut *held;
+        let (key_len, size) = (at.len(), at.len() + value.len());
+        let fits = |rows: &BTreeMap<Vec<u8>, Row>, bytes: usize| {
+            let old = rows.get(&at).map(|(old, _)| key_len + old.len());
+            rows.len() - usize::from(old.is_some()) < ROWS_MAX
+                && bytes - old.unwrap_or(0) + size <= BYTES_MAX
+        };
+        if !fits(rows, *bytes) && reaped.is_none_or(|at| now >= at + Duration::from_secs(1)) {
+            // Reap expired entries lazily only when hitting a cap, at most once a second.
+            *reaped = Some(now);
+            rows.retain(|_, row| live(row, now));
+            *bytes = rows.iter().map(|(key, row)| key.len() + row.0.len()).sum();
         }
-        rows.insert(at, (value.to_vec(), expiry));
+        if !fits(rows, *bytes) {
+            return false;
+        }
+        *bytes += size;
+        if let Some((old, _)) = rows.insert(at, (value.to_vec(), expiry)) {
+            *bytes -= key_len + old.len();
+        }
         true
     }
 
@@ -92,7 +112,10 @@ impl Records {
         let Some(at) = scoped(flags & !LK_CHAIN, subject, key) else {
             return false;
         };
-        self.rows().remove(&at);
+        let mut rows = self.rows();
+        if let Some((old, _)) = rows.0.remove(&at) {
+            rows.1 -= at.len() + old.len();
+        }
         true
     }
 
@@ -112,7 +135,7 @@ impl Records {
         };
         let skip = at.len() - key.len();
         let now = Instant::now();
-        let rows = self.rows();
+        let rows = &self.rows().0;
         if flags & LK_PREFIX == 0 {
             return rows
                 .get(&at)
@@ -155,63 +178,73 @@ impl Records {
     }
 
     impl_one! {
-        /// Caps `LK_RETAIN` records at `max` (`None` rejects `LK_RETAIN` writes).
+        /// Caps `LK_RETAIN` records at `max` (`None` or 0 rejects `LK_RETAIN` writes).
         #[must_use]
         pub fn retaining(mut self, max: Option<u64>) -> Self { self.retain = max.map(|max| (max, Arc::default())); self }
-    }
+        /// Stores a record in the configured backing store or memory.
+        pub async fn put(&self, flags: u32, ttl_s: u64, key: &[u8], value: &[u8], caller: Option<&[u8; 32]>) -> bool { flags & LK_CHAIN == 0 && self.apply(flags, key, Some((value, ttl_s)), caller).await }
+        /// Deletes a record from the configured backing store or memory.
+        pub async fn remove(&self, flags: u32, key: &[u8], caller: Option<&[u8; 32]>) -> bool { self.apply(flags & !LK_RETAIN, key, None, caller).await }
 
-    async fn retained(&self, flags: u32, key: &[u8], caller: Option<&[u8; 32]>) -> bool {
-        let scope = Self::scope(flags, caller).filter(|_| flags & LK_CHAIN == 0);
-        let Some(((max, held), scope)) = self.retain.as_ref().zip(scope) else {
-            return false;
-        };
-        let at = (flags & LK_CALLER, scope.copied(), key.to_vec());
-        let gone: Vec<_> = {
-            let mut held = crate::lock_of(held);
-            held.retain(|h| *h != at);
-            held.push_back(at);
-            let over = held
-                .len()
-                .saturating_sub(usize::try_from(*max).unwrap_or(usize::MAX));
-            held.drain(..over).collect()
-        };
-        for (flags, caller, key) in gone {
-            self.remove(flags, &key, caller.as_ref()).await;
+        // One PUT (value, TTL) or DELETE, outside the ring's lock.
+        async fn raw(&self, scope: Option<&[u8; 32]>, key: &[u8], value: Option<(&[u8], u64)>) -> bool {
+            if let Some((records, stamp, name)) = &self.store { return records.write((stamp, name), scope, key, value.map(|(v, ttl_s)| (v, ttl_s, false))).await.is_ok(); }
+            let (flags, who) = (if scope.is_some() { LK_CALLER } else { 0 }, Self::text(scope));
+            value.map_or_else(|| self.delete(flags, key, who.as_deref()), |(v, ttl_s)| self.store(flags, ttl_s, key, v, who.as_deref()))
         }
-        true
-    }
 
-    /// Stores a record in the configured backing store or memory.
-    pub async fn put(
-        &self,
-        flags: u32,
-        ttl_s: u64,
-        key: &[u8],
-        value: &[u8],
-        caller: Option<&[u8; 32]>,
-    ) -> bool {
-        if flags & LK_RETAIN != 0 && !self.retained(flags, key, caller).await {
-            return false;
+        // Writes (`ttl_s`) or deletes the stored marker holding `at`'s place in the write order; memory needs none.
+        async fn mark(&self, at: &[u8], ttl_s: Option<u64>) -> bool {
+            let Some((records, stamp, name)) = &self.store else { return true; };
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+            let row = [&nanos.to_be_bytes()[..], at].concat();
+            records.write((stamp, name), Some(&RETAINED), &busbar_crypto::sha256(at), ttl_s.map(|ttl_s| (row.as_slice(), ttl_s, false))).await.is_ok()
         }
-        let Some((records, stamp, name)) = &self.store else {
-            return self.store(flags, ttl_s, key, value, Self::text(caller).as_deref());
-        };
-        let Some(scope) = Self::scope(flags, caller).filter(|_| flags & LK_CHAIN == 0) else {
-            return false;
-        };
-        let written = records.write((stamp, name), scope, key, Some((value, ttl_s, false)));
-        written.await.is_ok()
-    }
 
-    /// Deletes a record from the configured backing store or memory.
-    pub async fn remove(&self, flags: u32, key: &[u8], caller: Option<&[u8; 32]>) -> bool {
-        let Some((records, stamp, name)) = &self.store else {
-            return self.delete(flags, key, Self::text(caller).as_deref());
-        };
-        let Some(scope) = Self::scope(flags & !LK_CHAIN, caller) else {
-            return false;
-        };
-        records.write((stamp, name), scope, key, None).await.is_ok()
+        // The ring (its markers read once), kept locked when it tracks one of `keys` or `keep` adds one, so a write and
+        // its tracking are one step; `None`: the markers cannot be read.
+        async fn ring(&self, keep: bool, keys: &[Vec<u8>]) -> Option<Option<tokio::sync::MutexGuard<'_, Retained>>> {
+            let Some((_, held)) = &self.retain else { return Some(None); };
+            let mut held = held.lock().await;
+            if let (false, Some((records, stamp, name))) = (held.0, &self.store) {
+                let mut rows = records.all((stamp, name), &RETAINED).await.ok()?;
+                rows.sort_unstable_by(|(_, a), (_, b)| a.cmp(b));
+                held.1.extend(rows.into_iter().filter_map(|(until, row)| Some((until, row.get(8..)?.to_vec()))));
+            }
+            held.0 = true;
+            let tracked = keep || keys.iter().any(|at| held.1.iter().any(|(_, k)| k == at));
+            Some(tracked.then_some(held))
+        }
+
+        async fn untrack(&self, ring: &mut Retained, keys: &[Vec<u8>]) {
+            for at in keys { if let Some(i) = ring.1.iter().position(|(_, k)| k == at) { ring.1.remove(i); self.mark(at, None).await; } }
+        }
+
+        // One PUT or DELETE and its retention: the marker goes first (a crash leaves no untracked record), the ring moves
+        // only once the write lands, then the records past the cap go, an expired one before the oldest.
+        async fn apply(&self, flags: u32, key: &[u8], value: Option<(&[u8], u64)>, caller: Option<&[u8; 32]>) -> bool {
+            let (keep, max) = (flags & LK_RETAIN != 0, self.retain.as_ref().map_or(0, |r| r.0));
+            let Some(scope) = Self::scope(flags, caller).filter(|_| !keep || max > 0) else { return false; };
+            let at = plugin_key(scope, key);
+            let Some(mut ring) = self.ring(keep, std::slice::from_ref(&at)).await else { return false; };
+            let (body, ttl_s) = value.unwrap_or_default();
+            if keep && (sized(key, body).is_err() || !self.mark(&at, Some(ttl_s)).await) { return false; }
+            if !self.raw(scope, key, value).await { return false; }
+            let Some(ring) = ring.as_mut() else { return true; };
+            if !keep { self.untrack(ring, &[at]).await; return true; }
+            let now = crate::authn::now_s();
+            ring.1.retain(|(_, k)| *k != at);
+            ring.1.push_back((expiry(now, ttl_s), at));
+            while ring.1.len() as u64 > max {
+                let i = ring.1.iter().position(|(until, _)| (1..=now).contains(until)).unwrap_or(0);
+                let Some(old) = ring.1.remove(i) else { break; };
+                let Some((scope, key)) = unkeyed(&old.1) else { continue; };
+                // A failed eviction stays tracked: the next retained write tries it again.
+                if !self.raw(scope, key, None).await { ring.1.insert(i, old); break; }
+                self.mark(&old.1, None).await;
+            }
+            true
+        }
     }
 
     /// Looks up live records (exact key or `LK_PREFIX` scan, bounded by `limit`).
@@ -244,8 +277,11 @@ impl Records {
     }
 
     impl_one! {
-        /// Batches multiple exact-key lookups into one `M_READ`; prefix lookups scan individually.
-        pub async fn find_many(&self, lookups: &[(u32, u32, Vec<u8>)], caller: Option<&[u8; 32]>) -> Vec<Vec<(Vec<u8>, Vec<u8>)>> { let Some((records, stamp, name)) = &self.store else { let text = Self::text(caller); return lookups.iter().map(|(f, lim, k)| self.lookup(*f, *lim, k, text.as_deref())).collect(); }; let mut out = vec![Vec::new(); lookups.len()]; let mut exact_pos = Vec::new(); let mut exact_req = Vec::new(); for (idx, (flags, limit, key)) in lookups.iter().enumerate() { let Some(scope) = Self::scope(*flags, caller).filter(|_| flags & LK_CHAIN == 0) else { continue; }; if flags & LK_PREFIX != 0 { out[idx] = records.list((stamp, name), scope, key, *limit).await.unwrap_or_default(); } else if *limit > 0 && key.len() <= 1024 { exact_pos.push((idx, key.as_slice())); exact_req.push((scope, key.as_slice(), false)); } } if let Ok(vals) = records.get_many((stamp, name), &exact_req).await { for ((idx, key), val) in exact_pos.into_iter().zip(vals) { if let Some(v) = val { out[idx] = vec![(key.to_vec(), v.to_vec())]; } } } out }
+        /// Batches multiple exact-key lookups into one `M_READ`; prefix lookups scan individually. A failed batch is read
+        /// again key by key, so one unreadable row hides no other; a store that does not answer is an error, never a miss.
+        pub async fn find_many(&self, lookups: &[(u32, u32, Vec<u8>)], caller: Option<&[u8; 32]>) -> Result<Vec<Found>, RecordsDenied> { let Some((records, stamp, name)) = &self.store else { let text = Self::text(caller); return Ok(lookups.iter().map(|(f, lim, k)| self.lookup(*f, *lim, k, text.as_deref())).collect()); }; let lost = |why: RecordsDenied| { if why == RecordsDenied::Unavailable { return Err(why); } crate::pipeline::warn(&format!("records: a LOOKUP of `{name}` failed and reads as absent: {why:?}")); Ok(()) }; let mut out = vec![Found::new(); lookups.len()]; let mut exact_pos = Vec::new(); let mut exact_req = Vec::new(); for (idx, (flags, limit, key)) in lookups.iter().enumerate() { let Some(scope) = Self::scope(*flags, caller).filter(|_| flags & LK_CHAIN == 0) else { continue; }; if flags & LK_PREFIX != 0 { match records.list((stamp, name), scope, key, *limit).await { Ok(hits) => out[idx] = hits, Err(why) => lost(why)? } } else if *limit > 0 && key.len() <= 1024 { exact_pos.push((idx, key.as_slice())); exact_req.push((scope, key.as_slice(), false)); } }
+            let vals = match records.get_many((stamp, name), &exact_req).await { Ok(vals) => vals, Err(_) => { let mut vals = Vec::with_capacity(exact_req.len()); for &(scope, key, sealed) in &exact_req { vals.push(match records.get((stamp, name), scope, key, sealed).await { Ok(val) => val, Err(why) => { lost(why)?; None } }); } vals } };
+            for ((idx, key), val) in exact_pos.into_iter().zip(vals) { if let Some(v) = val { out[idx] = vec![(key.to_vec(), v.to_vec())]; } } Ok(out) }
     }
 
     /// Executes a plane `COMMIT` batch, returning `(outcome, failed_op, refusal_status)`.
@@ -271,8 +307,24 @@ impl Records {
         if caller_bound && caller.is_none() {
             return (0, 0, R_DENIED);
         }
+        let written = |op: &RecOp<'_>| match *op {
+            RecOp::Put {
+                key, caller: own, ..
+            }
+            | RecOp::Del { key, caller: own } => Some(plugin_key(caller.filter(|_| own), key)),
+            _ => None,
+        };
+        let keys: Vec<_> = ops.iter().filter_map(written).collect();
+        let Some(mut ring) = self.ring(false, &keys).await else {
+            return (0, 0, R_UNSUPPORTED);
+        };
         match records.commit((stamp, name), caller, &ops).await {
-            Ok(RecOutcome::Applied) => (APPLIED, 0, 0),
+            Ok(RecOutcome::Applied) => {
+                if let Some(ring) = ring.as_mut() {
+                    self.untrack(ring, &keys).await;
+                }
+                (APPLIED, 0, 0)
+            }
             Ok(RecOutcome::Conflict(failed)) => (CONFLICT, failed, 0),
             Err(RecordsDenied::Limit | RecordsDenied::Invalid) => (0, 0, R_INVALID),
             Err(_) => (0, 0, R_UNSUPPORTED),
@@ -332,5 +384,170 @@ mod tests {
         assert_eq!(records.lookup(LK_CALLER, 1, b"k", Some("vk_a")).len(), 1);
         assert!(!records.store(LK_CALLER, 0, b"k", b"v", None));
         assert!(!records.store(LK_CHAIN, 0, b"k", b"v", None));
+    }
+
+    fn fix1_stored(
+        id: &str,
+    ) -> (
+        Arc<crate::store::PluginRecords>,
+        crate::journal::fixture::Held,
+    ) {
+        let (core, held) = crate::journal::fixture::store(id);
+        let precs = crate::store::PluginRecords::new(core, Some(&[7; 32]));
+        (Arc::new(precs), held)
+    }
+
+    async fn fix1_kept(records: &Records, key: &[u8]) -> bool {
+        !records.find(0, 1, key, None).await.is_empty()
+    }
+
+    #[test]
+    fn fix1_an_unreadable_row_hides_no_other_of_its_batch() {
+        let (precs, _held) = fix1_stored("fix1-records-sealed");
+        let records = Records::in_store(Arc::clone(&precs), "p", "i");
+        crate::journal::fixture::run(async {
+            assert!(records.put(0, 0, b"a", b"v", None).await);
+            let sealed = (&b"s"[..], 0, true);
+            let wrote = precs.write(("p", "i"), None, b"b", Some(sealed)).await;
+            assert_eq!(wrote, Ok(()));
+            let asked = [(0, 1, b"a".to_vec()), (0, 1, b"b".to_vec())];
+            let found = format!("{:?}", records.find_many(&asked, None).await);
+            assert!(found.contains("[[([97], [118])], []]"), "{found}");
+        });
+    }
+
+    #[test]
+    fn fix1_a_store_that_does_not_answer_is_no_miss() {
+        let (precs, held) = fix1_stored("fix1-records-outage");
+        let records = Records::in_store(precs, "p", "i");
+        crate::journal::fixture::run(async {
+            assert!(records.put(0, 0, b"a", b"v", None).await);
+            crate::audit::lock(&held).reads.extend([true; 16]);
+            let asked = [(0, 1, b"a".to_vec()), (0, 1, b"b".to_vec())];
+            let found = format!("{:?}", records.find_many(&asked, None).await);
+            assert!(found.starts_with("Err"), "{found}");
+        });
+    }
+
+    #[test]
+    fn fix1_the_retain_cap_counts_records_an_earlier_process_wrote() {
+        use busbar_plugin_sdk::plane::LK_RETAIN as KEEP;
+        let (precs, _held) = fix1_stored("fix1-records-restart");
+        crate::journal::fixture::run(async {
+            let first = Records::in_store(Arc::clone(&precs), "p", "i").retaining(Some(2));
+            assert!(first.put(KEEP, 0, b"t1", b"v", None).await);
+            assert!(first.put(KEEP, 0, b"t2", b"v", None).await);
+            let second = Records::in_store(Arc::clone(&precs), "p", "i").retaining(Some(2));
+            assert!(second.put(KEEP, 0, b"t3", b"v", None).await);
+            assert!(!fix1_kept(&second, b"t1").await, "the oldest goes");
+            assert!(fix1_kept(&second, b"t2").await);
+            assert!(fix1_kept(&second, b"t3").await);
+        });
+    }
+
+    #[test]
+    fn fix1_racing_retained_writes_stay_within_the_cap() {
+        use busbar_plugin_sdk::plane::LK_RETAIN as KEEP;
+        let (precs, held) = fix1_stored("fix1-records-race");
+        let records = Records::in_store(precs, "p", "i").retaining(Some(1));
+        let (arrived, go) = crate::audit::lock(&held).hold();
+        let (done, finished) = std::sync::mpsc::channel();
+        let (one, two) = (records.clone(), records.clone());
+        let a = std::thread::spawn(move || {
+            crate::journal::fixture::run(one.put(KEEP, 0, b"a", b"v", None))
+        });
+        arrived.recv().expect("the first write reached the store");
+        let b = std::thread::spawn(move || {
+            let stored = crate::journal::fixture::run(two.put(KEEP, 0, b"b", b"v", None));
+            let _ = done.send(());
+            stored
+        });
+        let _ = finished.recv_timeout(Duration::from_millis(500));
+        go.send(()).expect("the first write is let go");
+        assert!(a.join().expect("a"));
+        assert!(b.join().expect("b"));
+        let (a, b) = crate::journal::fixture::run(async {
+            (
+                fix1_kept(&records, b"a").await,
+                fix1_kept(&records, b"b").await,
+            )
+        });
+        assert!(a != b, "exactly one is kept: a {a}, b {b}");
+    }
+
+    #[test]
+    fn fix1_a_refused_retained_write_evicts_nothing() {
+        use busbar_plugin_sdk::plane::LK_RETAIN as KEEP;
+        let (precs, _held) = fix1_stored("fix1-records-refused");
+        let records = Records::in_store(precs, "p", "i").retaining(Some(2));
+        crate::journal::fixture::run(async {
+            assert!(records.put(KEEP, 0, b"t1", b"v", None).await);
+            assert!(records.put(KEEP, 0, b"t2", b"v", None).await);
+            assert!(!records.put(KEEP, 0, &[b'k'; 1025], b"v", None).await);
+            assert!(fix1_kept(&records, b"t1").await);
+            assert!(fix1_kept(&records, b"t2").await);
+        });
+    }
+
+    #[tokio::test]
+    async fn fix1_a_deleted_or_plainly_rewritten_record_leaves_the_retain_order() {
+        use busbar_plugin_sdk::plane::LK_RETAIN as KEEP;
+        let records = Records::default().retaining(Some(2));
+        assert!(records.put(KEEP, 0, b"t1", b"v", None).await);
+        assert!(records.put(KEEP, 0, b"t2", b"v", None).await);
+        assert!(records.remove(0, b"t2", None).await);
+        assert!(records.put(KEEP, 0, b"t3", b"v", None).await);
+        assert!(
+            fix1_kept(&records, b"t1").await,
+            "a deleted one holds no place"
+        );
+
+        let records = Records::default().retaining(Some(2));
+        assert!(records.put(KEEP, 0, b"r", b"v", None).await);
+        assert!(records.put(0, 0, b"r", b"w", None).await);
+        for key in [&b"x"[..], b"y", b"z"] {
+            assert!(records.put(KEEP, 0, key, b"v", None).await);
+        }
+        assert!(
+            fix1_kept(&records, b"r").await,
+            "a plain record is never evicted"
+        );
+    }
+
+    #[tokio::test]
+    async fn fix1_an_expired_retained_record_goes_before_a_live_older_one() {
+        use busbar_plugin_sdk::plane::LK_RETAIN as KEEP;
+        let records = Records::default().retaining(Some(2));
+        assert!(records.put(KEEP, 0, b"a", b"v", None).await);
+        assert!(records.put(KEEP, 1, b"b", b"v", None).await);
+        tokio::time::sleep(Duration::from_millis(2_100)).await;
+        assert!(records.put(KEEP, 0, b"c", b"v", None).await);
+        assert!(fix1_kept(&records, b"a").await, "a live record was evicted");
+        assert!(fix1_kept(&records, b"c").await);
+    }
+
+    #[tokio::test]
+    async fn fix1_a_retain_max_of_zero_refuses_the_write() {
+        use busbar_plugin_sdk::plane::LK_RETAIN as KEEP;
+        let records = Records::default().retaining(Some(0));
+        assert!(!records.put(KEEP, 0, b"a", b"v", None).await);
+        assert!(!fix1_kept(&records, b"a").await);
+    }
+
+    #[test]
+    fn fix1_records_in_memory_are_bounded_by_size() {
+        let records = Records::default();
+        assert!(!records.store(0, 0, b"big", &vec![0; 64 * 1024 + 1], None));
+        assert!(!records.store(0, 0, &[b'k'; 1025], b"v", None));
+        let value = vec![0; 64 * 1024];
+        let stored = (0..4_200u32)
+            .take_while(|i| records.store(0, 0, &i.to_be_bytes(), &value, None))
+            .count();
+        assert!((4_000..4_200).contains(&stored), "{stored} were stored");
+        assert!(records.delete(0, &0u32.to_be_bytes(), None));
+        assert!(
+            records.store(0, 0, b"next", &value, None),
+            "a delete makes room"
+        );
     }
 }

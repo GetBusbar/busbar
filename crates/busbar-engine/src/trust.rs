@@ -181,9 +181,12 @@ pub struct TrustBook {
     // Fast-path guard avoiding `parties` lock when no counterparties are tracked.
     has_parties: AtomicBool,
     store: OnceLock<Arc<CoreStore>>,
-    owed: Mutex<Vec<(Vec<u8>, Option<String>)>>,
+    // The newest unwritten row per key (`None` deletes it); always locked after `parties`.
+    owed: Mutex<BTreeMap<Vec<u8>, Option<String>>>,
     // Fast-path guard avoiding `owed` lock in `flush()` when nothing is queued.
     has_owed: AtomicBool,
+    // Orders store writes: a decision and a flush never overlap, so an older row never lands over a newer one.
+    writer: tokio::sync::Mutex<()>,
     unverified: Mutex<Unverified>,
 }
 
@@ -207,7 +210,8 @@ impl TrustBook {
 
     /// Re-admits a new generation's counterparties and replays kept store rows atomically under one lock.
     ///
-    /// Unchanged pins retain all rulings/sightings; changed pins reset everything except operator revocations.
+    /// Unchanged pins retain all rulings/sightings; changed pins reset everything except operator revocations (of the
+    /// counterparty and of its items).
     pub fn readmit_kept(
         &self,
         parties: &[(String, Approval)],
@@ -243,6 +247,9 @@ impl TrustBook {
                 Some(old) => Party {
                     revoked: old.revoked,
                     epoch: old.epoch,
+                    granted: (old.granted.into_iter())
+                        .filter(|(_, at)| at.is_none())
+                        .collect(),
                     ..fresh
                 },
                 None => fresh,
@@ -266,11 +273,11 @@ impl TrustBook {
         items: &[(&str, [u8; 32])],
         now_ms: u64,
     ) -> bool {
-        let mut owed = Vec::new();
         let mut parties = self.lock();
         let Some(s) = parties.get_mut(party) else {
             return false;
         };
+        let mut owed = crate::lock_of(&self.owed);
         let mut whole = true;
         if let Some(catalog) = catalog {
             let hash = text(&catalog);
@@ -286,13 +293,13 @@ impl TrustBook {
                     if !s.quarantined {
                         audit("trust_drift", party, "");
                         let row = quarantine_json(&self.label, party, now_ms / 1_000);
-                        owed.push((quarantine_key(&self.label, party), Some(row)));
+                        owed.insert(quarantine_key(&self.label, party), Some(row));
                         s.epoch += 1;
                     }
                     s.quarantined = true;
                 } else if !s.quarantined || s.last_drift_ms.is_none_or(|at| at <= now_ms) {
                     if s.quarantined {
-                        owed.push((quarantine_key(&self.label, party), None));
+                        owed.insert(quarantine_key(&self.label, party), None);
                         s.epoch += 1;
                     }
                     s.quarantined = false;
@@ -304,7 +311,7 @@ impl TrustBook {
             let known = s.items.contains_key(*item);
             if item.len() > MAX_NAMED || (!known && s.items.len() >= MAX_ITEMS) {
                 whole = false;
-                break;
+                continue;
             }
             let seen = text(seen);
             let moved = s
@@ -321,19 +328,19 @@ impl TrustBook {
                     demoted: true,
                     declared: s.declared.clone(),
                 };
-                let row = ruling_json(&self.label, &fact, Decider::Kernel, now_ms / 1_000, None);
-                owed.push((ruling_key(&self.label, party, Some(item)), Some(row)));
+                let mut row =
+                    ruling_json(&self.label, &fact, Decider::Kernel, now_ms / 1_000, None);
+                // The row replaces the operator's approval at this key, so it says the approval was theirs.
+                if s.granted.contains_key(*item) {
+                    row.insert_str(row.len() - 1, r#","granted":true"#);
+                }
+                owed.insert(ruling_key(&self.label, party, Some(item)), Some(row));
                 s.demoted.insert((*item).to_owned());
                 s.epoch += 1;
             }
             s.items.insert((*item).to_owned(), seen);
         }
-        drop(parties);
-        if !owed.is_empty() {
-            let mut slot = crate::lock_of(&self.owed);
-            slot.extend(owed);
-            self.has_owed.store(true, Ordering::Release);
-        }
+        self.has_owed.store(!owed.is_empty(), Ordering::Release);
         whole
     }
 
@@ -526,22 +533,33 @@ impl TrustBook {
         })
     }
 
-    /// Applies a validated [`Fact`] unless the counterparty's declaration changed since planning.
+    /// Applies a validated [`Fact`] unless the counterparty's declaration changed since planning. It supersedes the
+    /// key's queued row; a catalogue sighted at another digest since planning quarantines the counterparty.
     pub fn apply(&self, fact: &Fact) -> Result<KeyRow, Undecided> {
+        let (party, item) = (&fact.party, fact.item.as_deref());
         let mut parties = self.lock();
-        let s = parties.get_mut(&fact.party).ok_or(Undecided::Unknown)?;
+        let s = parties.get_mut(party).ok_or(Undecided::Unknown)?;
         if !s.pinned_as(&fact.declared) {
             return Err(Undecided::Stale);
         }
         s.epoch += 1;
+        let mut owed = crate::lock_of(&self.owed);
+        owed.remove(&ruling_key(&self.label, party, item));
         match (&fact.item, &fact.approved) {
             (None, Some(at)) => {
                 s.confirmed = s.pinned.as_ref() == Some(at) && s.confirmed;
                 s.pinned = Some(at.clone());
                 s.pending = false;
-                s.quarantined = false;
+                s.quarantined = s.last_seen.as_ref().is_some_and(|seen| seen != at);
                 s.revoked = false;
-                s.last_drift_ms = None;
+                let key = quarantine_key(&self.label, party);
+                if s.quarantined {
+                    let row = quarantine_json(&self.label, party, now_ms() / 1_000);
+                    owed.insert(key, Some(row));
+                } else {
+                    s.last_drift_ms = None;
+                    owed.remove(&key);
+                }
             }
             (None, None) => {
                 s.revoked = true;
@@ -552,7 +570,8 @@ impl TrustBook {
                 s.demoted.remove(item);
             }
         }
-        Ok(s.row(&fact.party, fact.item.as_deref()))
+        self.has_owed.store(!owed.is_empty(), Ordering::Release);
+        Ok(s.row(party, item))
     }
 
     /// Persists an operator trust ruling to the store (clearing any quarantine on approval), then applies it locally.
@@ -564,6 +583,7 @@ impl TrustBook {
         (actor, operation): (&str, Option<&str>),
     ) -> Result<KeyRow, Undecided> {
         let store = self.store.get().ok_or(Undecided::Unavailable)?;
+        let _writing = self.writer.lock().await;
         let fact = self.plan(party, item, ruling, reviewed)?;
         let row = ruling_json(
             &self.label,
@@ -1051,10 +1071,14 @@ impl TrustBook {
         read_at: &BTreeMap<String, u64>,
     ) {
         let quarantined = format!("D{label}{SEP}");
+        // A counterparty decided since the read keeps that decision; one the read did not know starts at epoch 0.
+        let stale =
+            |name: &str, s: &Party| read_at.get(name).map_or(s.epoch != 0, |at| *at != s.epoch);
         for (key, value) in rows {
             if let Some(party) = key.strip_prefix(quarantined.as_bytes()) {
                 let party = String::from_utf8_lossy(party);
-                if let Some(s) = parties.get_mut(party.as_ref()) {
+                let held = parties.get_mut(party.as_ref());
+                if let Some(s) = held.filter(|s| !stale(&party, s)) {
                     let row = json::parse_value(value).ok();
                     let at = row.and_then(|row| row.get("recorded_at")?.as_u64());
                     s.quarantined = true;
@@ -1086,21 +1110,18 @@ impl TrustBook {
                 .and_then(|v| json::to_string(&v).ok());
             let approved = text("approved");
             let demoted = row.get("demoted").and_then(|v| v.as_bool()) == Some(true);
-            // An operator's counterparty revocation outlives a changed declaration, as `readmit_into` keeps it.
-            let null = |name: &str| row.get(name).is_some_and(|v| v.is_null());
+            // An operator's revocation outlives a changed declaration, as `readmit_into` keeps it.
+            let null = row.get("approved").is_some_and(|v| v.is_null());
             let decider = row.get("decided_by").and_then(|by| member(by, "kind"));
-            let revocation =
-                null("item") && null("approved") && !demoted && decider == Some("principal");
-            // A counterparty decided since the read keeps that decision; one the read did not know starts at epoch 0.
-            if read_at
-                .get(&party)
-                .map_or(s.epoch != 0, |at| *at != s.epoch)
-                || (declared != expected && !revocation)
-            {
+            let revocation = null && !demoted && decider == Some("principal");
+            if stale(&party, s) || (declared != expected && !revocation) {
                 continue;
             }
             match (item, approved) {
                 (Some(item), at) if demoted => {
+                    if row.get("granted").and_then(|v| v.as_bool()) == Some(true) {
+                        s.granted.insert(item.clone(), at.clone());
+                    }
                     if s.approval(&item) == at.as_deref() {
                         s.demoted.insert(item);
                     }
@@ -1163,27 +1184,27 @@ pub async fn kept_rows(store: &CoreStore) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Str
 }
 
 impl TrustBook {
-    /// Flushes queued sighting quarantines and demotions to the store, re-queuing on write failure.
+    /// Flushes queued sighting quarantines and demotions to the store; a row stays queued until it is written.
     pub async fn flush(&self) {
         if !self.has_owed.load(Ordering::Acquire) {
             return;
         }
-        let owed = {
-            let mut slot = crate::lock_of(&self.owed);
-            self.has_owed.store(false, Ordering::Release);
-            std::mem::take(&mut *slot)
+        let _writing = self.writer.lock().await;
+        let queued: Vec<(Vec<u8>, Option<String>)> = {
+            let owed = crate::lock_of(&self.owed);
+            owed.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
         };
-        if owed.is_empty() {
-            return;
-        }
         let (Some(store), Ok(scope)) = (self.store.get(), Scope::host_private(SCOPE)) else {
             crate::pipeline::warn(
                 "trust persistence: no store keeps a sighting's quarantine or demotion",
             );
+            let mut owed = crate::lock_of(&self.owed);
+            owed.clear();
+            self.has_owed.store(false, Ordering::Release);
             return;
         };
-        let mut unkept = Vec::new();
-        for chunk in owed.chunks(128) {
+        let mut unkept = false;
+        for chunk in queued.chunks(128) {
             let ops: Vec<Op<'_>> = chunk
                 .iter()
                 .map(|(key, row)| match row {
@@ -1201,18 +1222,21 @@ impl TrustBook {
                 })
                 .collect();
             if !matches!(store.commit(&ops).await, Ok(Outcome::Applied)) {
-                unkept.extend_from_slice(chunk);
+                unkept = true;
+                continue;
             }
-        }
-        if !unkept.is_empty() {
-            crate::pipeline::warn(
-                "trust persistence: a sighting's quarantine or demotion was not kept; owed again",
-            );
             let mut owed = crate::lock_of(&self.owed);
-            unkept.extend(owed.drain(..));
-            unkept.truncate(LATCHES_MAX);
-            *owed = unkept;
-            self.has_owed.store(true, Ordering::Release);
+            for (key, row) in chunk {
+                if owed.get(key) == Some(row) {
+                    owed.remove(key);
+                }
+            }
+            self.has_owed.store(!owed.is_empty(), Ordering::Release);
+        }
+        if unkept {
+            crate::pipeline::warn(
+                "trust persistence: a sighting's quarantine or demotion was not kept; still owed",
+            );
         }
     }
 

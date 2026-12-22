@@ -167,6 +167,75 @@ fn module_files_declared_under_cfg_test_are_test_code() {
     assert!(!covered("/r/crates/x/src/engine.rs"));
 }
 
+#[test]
+fn fix1_a_renamed_getrandom_dependency_is_found() {
+    let root = raw_alloc_scratch("getrandom-rename");
+    raw_alloc_put(
+        &root,
+        "Cargo.toml",
+        "[workspace.dependencies]\nentropy = { package = \"getrandom\", version = \"0.4\" }\n",
+    );
+    raw_alloc_put(
+        &root,
+        "crates/x/src/lib.rs",
+        "pub fn f(b: &mut [u8]) { let _ = rng::fill(b); }\n",
+    );
+    for (manifest, count) in [
+        (
+            "[dependencies]\nrng = { package = \"getrandom\", version = \"0.4\" }\n",
+            1,
+        ),
+        (
+            "[target.'cfg(unix)'.dependencies]\ngetrandom = \"0.4\"\n",
+            1,
+        ),
+        ("[build-dependencies]\nentropy = { workspace = true }\n", 1),
+        (
+            "[dev-dependencies]\nrng = { package = \"getrandom\", version = \"0.4\" }\n",
+            0,
+        ),
+        ("[dependencies]\nrng = \"0.4\"\n", 0),
+    ] {
+        raw_alloc_put(&root, "crates/x/Cargo.toml", manifest);
+        let found = no_getrandom(&root).expect("the scratch tree scans");
+        assert_eq!(found.len(), count, "{manifest}: {found:?}");
+        assert!(
+            found.iter().all(|f| f.starts_with("crates/x/Cargo.toml: ")),
+            "{found:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn fix1_getrandom_after_a_lone_or_leading_colon_in_a_macro_is_found() {
+    let source = "fn f(b: &mut [u8]) {\n\
+                  let _ = vec![S { nonce: getrandom::u64() }];\n\
+                  m!(::getrandom::fill(&mut b));\n\
+                  m!(x => ::getrandom::fill(&mut b));\n\
+                  m!(foo::getrandom::x());\n\
+                  m!(<T>::getrandom::x());\n\
+                  }\n";
+    let scan = scan_source(Path::new("/r/crates/x/src/lib.rs"), source);
+    let lines: Vec<usize> = scan.hits.iter().map(|(line, _)| *line).collect();
+    assert_eq!(lines, [2, 3, 4]);
+}
+
+#[test]
+fn fix1_a_test_module_named_like_a_crate_root_covers_only_itself() {
+    for name in ["build", "main", "lib"] {
+        let scan = scan_source(
+            Path::new("crates/a/src/lib.rs"),
+            &format!("#[cfg(test)] mod {name};"),
+        );
+        assert_eq!(scan.test_modules.len(), 1, "{name}");
+        let covers = |file: String| scan.test_modules[0].covers(Path::new(&file));
+        assert!(covers(format!("crates/a/src/{name}.rs")), "{name}");
+        assert!(covers(format!("crates/a/src/{name}/x.rs")), "{name}");
+        assert!(!covers("crates/a/src/prod.rs".to_owned()), "{name}");
+    }
+}
+
 const TREE: &str = "0app v1.0.0 (/r/app)\n1reqwest v0.12.28\n2rustls v0.23.46\n3ring v0.17.14\n\
                     3aws-lc-rs v1.16.0\n1tokio v1.53.3\n2ring v0.17.14 (*)\n\n0other v1.0.0 (/r/other)\n\
                     1sha2-like v0.1.0\n";
@@ -281,7 +350,7 @@ fn an_unrecorded_crate_fails_and_a_recorded_one_passes_and_is_listed() {
     );
 }
 
-/// One source: the real deny.toml records no tracked crypto-seam exceptions anymore — neither for
+/// One source: the real deny.toml records no tracked crypto-seam exceptions anymore: neither for
 /// postgres (busbar-store-postgres#11: its own protocol codec, no postgres-protocol) nor for WebRTC
 /// (busbar-transport-webrtc#13: DTLS-SRTP goes through busbar-crypto). `hmac`, `sha2`, `aes`,
 /// `cipher` and `ring` are all banned outright, and `md-5` keeps only the backend's Q9a legacy one.
@@ -440,31 +509,30 @@ fn every_manifest(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 /// by key (`krate = ..`, `krate.path = ..`), by table (`[dependencies.krate]`) or by rename
 /// (`package = "krate"`).
 fn names_dependency(text: &str, krate: &str) -> bool {
-    let mut section = String::new();
-    for line in text.lines() {
-        let line = line.split('#').next().unwrap_or_default().trim();
-        if line.starts_with('[') {
-            section = line.to_string();
-            let inner = line.trim_matches(|c| c == '[' || c == ']');
-            if inner.contains("dependencies") && inner.rsplit('.').next() == Some(krate) {
-                return true;
-            }
-            continue;
-        }
-        if !section.contains("dependencies") {
-            continue;
-        }
-        let key = line.split('=').next().unwrap_or_default().trim();
-        if key == krate
-            || key
-                .strip_prefix(krate)
-                .is_some_and(|rest| rest.starts_with('.'))
-            || line.contains(&format!("package = \"{krate}\""))
-        {
-            return true;
-        }
+    use toml_edit::Item;
+    const KINDS: [&str; 5] = [
+        "dependencies",
+        "dev-dependencies",
+        "dev_dependencies",
+        "build-dependencies",
+        "build_dependencies",
+    ];
+    let doc = toml_edit::ImDocument::parse(text).expect("a manifest is TOML");
+    let mut holders = vec![doc.as_item()];
+    holders.extend(doc.get("workspace"));
+    let targets = doc.get("target").and_then(Item::as_table_like);
+    for (_, target) in targets.into_iter().flat_map(|table| table.iter()) {
+        holders.push(target);
     }
-    false
+    holders.iter().any(|holder| {
+        KINDS
+            .iter()
+            .filter_map(|kind| holder.get(*kind).and_then(Item::as_table_like))
+            .flat_map(|deps| deps.iter())
+            .any(|(name, spec)| {
+                name == krate || spec.get("package").and_then(Item::as_str) == Some(krate)
+            })
+    })
 }
 
 /// The `[package]` name of a manifest.
@@ -577,6 +645,18 @@ fn a_dependency_is_found_by_key_table_and_rename_and_nowhere_else() {
         ),
         Some(vec!["x".to_string(), "y".to_string()])
     );
+}
+
+#[test]
+fn fix1_a_dependency_is_found_in_every_toml_spelling() {
+    for text in [
+        "[dependencies]\nseal = { package=\"busbar-seal\", path=\"x\" }\n",
+        "[dependencies]\nseal = { package = 'busbar-seal', path = \"x\" }\n",
+        "[dependencies]\n\"busbar-seal\" = { path = \"x\" }\n",
+        "[dependencies.\"busbar-seal\"]\npath = \"x\"\n",
+    ] {
+        assert!(names_dependency(text, "busbar-seal"), "{text}");
+    }
 }
 
 /// DEPENDENCY HEALTH (owner, 7 Dec; CVE-2026-68510): the shipped graphs (the engine, the pack CLI, the
@@ -824,6 +904,294 @@ fn raw_global_alloc_rejects_wrapping_allocators_and_prod_global_alloc_impls() {
             .iter()
             .any(|f| f.starts_with("crates/busbar-ffi/src/wrap.rs:") && f.contains("Zeroizing")),
         "expected Zeroizing struct finding: {findings:?}"
+    );
+}
+
+#[test]
+fn fix1_a_feature_table_cannot_forward_a_banned_allocator_feature() {
+    let root = raw_alloc_scratch("fix1-forward");
+    raw_alloc_put(&root, "crates/busbar/src/main.rs", VALID_PROD_MAIN);
+    raw_alloc_put(&root, "dist/default/src/main.rs", VALID_PROD_MAIN);
+    for (path, manifest) in [
+        (
+            "crates/busbar/Cargo.toml",
+            "[features]\ndefault = [\"busbar-ffi/test-support\"]\n",
+        ),
+        (
+            "crates/busbar/Cargo.toml",
+            "[features]\nx = [\"busbar-ffi?/zero-alloc\"]\n",
+        ),
+        (
+            "crates/busbar/Cargo.toml",
+            "[features]\nx = [\"busbar-plugin-sdk/test-support\"]\n",
+        ),
+        (
+            "crates/busbar/Cargo.toml",
+            "[features]\nx = [\"f/test-support\"]\n[dependencies]\nf = { package = \"busbar-ffi\", path = \"../busbar-ffi\" }\n",
+        ),
+        (
+            "crates/busbar-ffi/Cargo.toml",
+            "[features]\ndefault = [\"test-support\"]\ntest-support = []\n",
+        ),
+    ] {
+        raw_alloc_put(&root, path, manifest);
+        let found = super::raw_alloc::raw_global_alloc(&root).expect("scans");
+        assert_eq!(found.len(), 1, "{manifest}: {found:?}");
+        assert!(found[0].starts_with(path), "{found:?}");
+        raw_alloc_put(&root, path, "");
+    }
+}
+
+#[test]
+fn fix1_an_inherited_dependency_brings_its_workspace_features() {
+    let root = raw_alloc_scratch("fix1-inherit");
+    raw_alloc_put(&root, "crates/busbar/src/main.rs", VALID_PROD_MAIN);
+    raw_alloc_put(&root, "dist/default/src/main.rs", VALID_PROD_MAIN);
+    raw_alloc_put(
+        &root,
+        "Cargo.toml",
+        "[workspace.dependencies]\nbusbar-ffi = { path = \"crates/busbar-ffi\", features = [\"test-support\"] }\n",
+    );
+    raw_alloc_put(
+        &root,
+        "crates/busbar/Cargo.toml",
+        "[dependencies]\nbusbar-ffi = { workspace = true }\n",
+    );
+    let found = super::raw_alloc::raw_global_alloc(&root).expect("scans");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("crates/busbar/Cargo.toml:") && found[0].contains("test-support"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn fix1_a_file_named_like_a_test_is_production_unless_declared_one() {
+    let root = raw_alloc_scratch("fix1-named-test");
+    raw_alloc_put(&root, "crates/busbar/src/main.rs", VALID_PROD_MAIN);
+    raw_alloc_put(&root, "dist/default/src/main.rs", VALID_PROD_MAIN);
+    raw_alloc_put(
+        &root,
+        "crates/busbar/src/self_test.rs",
+        "unsafe impl GlobalAlloc for A {}\n",
+    );
+    for (lib, count) in [
+        ("mod self_test;\n", 1),
+        ("#[cfg(test)]\nmod self_test;\n", 0),
+    ] {
+        raw_alloc_put(&root, "crates/busbar/src/lib.rs", lib);
+        let found = super::raw_alloc::raw_global_alloc(&root).expect("scans");
+        assert_eq!(found.len(), count, "{lib}: {found:?}");
+    }
+}
+
+#[test]
+fn fix1_an_allocator_installed_by_cfg_attr_is_found() {
+    let root = raw_alloc_scratch("fix1-cfg-attr");
+    raw_alloc_put(&root, "crates/busbar/src/main.rs", VALID_PROD_MAIN);
+    raw_alloc_put(&root, "dist/default/src/main.rs", VALID_PROD_MAIN);
+    for attr in [
+        "#[cfg_attr(not(test), global_allocator)]",
+        "#[cfg_attr(unix, cfg_attr(not(test), global_allocator))]",
+    ] {
+        raw_alloc_put(
+            &root,
+            "crates/busbar/src/lib.rs",
+            &format!("{attr}\nstatic A: mimalloc::MiMalloc = mimalloc::MiMalloc;\n"),
+        );
+        let found = super::raw_alloc::raw_global_alloc(&root).expect("scans");
+        assert!(
+            found
+                .iter()
+                .any(|f| f.contains("unexpected #[global_allocator]")),
+            "{attr}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn fix1_a_patch_in_table_form_is_read() {
+    use super::supply::{core_patch_findings, patch_drift};
+    let table =
+        "[patch.crates-io.mysql_common]\ngit = \"https://api.example.com/x/mysql_common\"\n";
+    let found = core_patch_findings(table);
+    assert!(found.iter().any(|f| f.contains("GitLab")), "{found:?}");
+    assert!(
+        found.iter().any(|f| f.contains("names no rev")),
+        "{found:?}"
+    );
+    let at = |rev: &str| format!("{table}rev = \"{rev}\"\n");
+    let drift = patch_drift(&at("abc"), &at("def"), "p");
+    assert!(
+        drift.iter().any(|f| f.contains("mysql_common")),
+        "{drift:?}"
+    );
+    assert!(patch_drift(&at("abc"), &at("abc"), "p").is_empty());
+    // A manifest that does not parse is a finding, never an empty [patch].
+    assert!(!core_patch_findings("[patch.crates-io\n").is_empty());
+    assert!(!patch_drift("", "[patch.crates-io\n", "p").is_empty());
+}
+
+#[test]
+fn fix1_the_gitlab_is_matched_by_host() {
+    let found = |url: &str| {
+        super::supply::core_patch_findings(&format!(
+            "[patch.crates-io]\nmysql_common = {{ git = \"{url}\", rev = \"abc\" }}\n"
+        ))
+    };
+    for url in [
+        "https://github.com.attacker.example/x",
+        "https://example.com/github.com/x",
+        "https://github.com@evil.example/x",
+    ] {
+        assert!(found(url).iter().any(|f| f.contains("GitLab")), "{url}");
+    }
+    assert!(found("https://github.com/GetBusbar/mysql_common").is_empty());
+}
+
+#[test]
+fn fix1_a_path_outside_the_repo_is_found_after_a_like_named_key_and_in_single_quotes() {
+    let outside = |text: &str| {
+        super::supply::manifest_findings(Path::new("/r"), Path::new("/r/crates/x/Cargo.toml"), text)
+            .iter()
+            .filter(|f| f.contains("outside the repo"))
+            .count()
+    };
+    let typed = "[dependencies]\ntyped-path = { path = \"../../../outside\" }\n";
+    assert_eq!(outside(typed), 1);
+    let single = "[dependencies]\nfoo = { path = '../../../outside' }\n";
+    assert_eq!(outside(single), 1);
+    let inside = "[dependencies]\ntyped-path = { path = \"../foo\" }\n";
+    assert_eq!(outside(inside), 0);
+}
+
+#[test]
+fn fix1_only_the_skip_key_itself_is_per_repo() {
+    let template =
+        "[graph]\nexclude-dev = true\n[bans]\nskip = [\n    { crate = \"syn@2\" },\n]\nmultiple-versions = \"deny\"\n";
+    let drift = |plugin: &str| super::supply::template_drift(template, plugin, "p");
+    assert!(drift(&template.replace("syn@2", "other@1")).is_empty());
+    let tree = template.replace(
+        "[bans]\n",
+        "[bans]\nskip-tree = [\n    { crate = \"foo\" },\n]\n",
+    );
+    let found = drift(&tree);
+    assert!(found.iter().any(|f| f.contains("[bans]")), "{found:?}");
+}
+
+#[test]
+fn fix1_a_shipped_module_named_like_a_cargo_directory_is_scanned() {
+    let root = raw_alloc_scratch("fix1-shipped");
+    raw_alloc_put(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"busbar-store-x\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    );
+    raw_alloc_put(
+        &root,
+        "src/lib.rs",
+        "mod examples;\nmod target;\n#[cfg(test)]\nmod tests;\n",
+    );
+    let reads = "pub fn f() { let _ = std::fs::read(\"x\"); }\n";
+    for path in [
+        "src/examples/mod.rs",
+        "src/target/mod.rs",
+        "src/tests/mod.rs",
+        "tests/a.rs",
+        "examples/a.rs",
+        "target/debug/gen.rs",
+    ] {
+        raw_alloc_put(&root, path, reads);
+    }
+    let found = super::plugin_rules::plugin_rules(&[root.display().to_string()]).expect("scans");
+    let files: Vec<&str> = found
+        .iter()
+        .filter(|f| f.contains("file access"))
+        .filter_map(|f| f.split(':').next())
+        .collect();
+    assert_eq!(
+        files,
+        ["src/examples/mod.rs", "src/target/mod.rs"],
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_shipped_source_is_judged_from_its_own_package() {
+    let root = raw_alloc_scratch("shipped-sources");
+    let files = [
+        ("Cargo.toml", ""),
+        ("build.rs", ""),
+        ("lib.rs", "#[cfg(test)]\nmod checks;\n"),
+        ("checks.rs", ""),
+        ("src/examples/mod.rs", ""),
+        ("tests/a.rs", ""),
+        ("crates/x/Cargo.toml", ""),
+        ("crates/x/src/benches/a.rs", ""),
+        ("crates/x/examples/a.rs", ""),
+    ];
+    for (path, text) in files {
+        raw_alloc_put(&root, path, text);
+    }
+    let paths = files.map(|(path, _)| root.join(path));
+    let shipped: Vec<String> = super::plugin_rules::shipped_sources(&root, &paths)
+        .expect("reads")
+        .iter()
+        .map(|(path, _)| super::rel(&root, path))
+        .collect();
+    assert_eq!(
+        shipped,
+        ["lib.rs", "src/examples/mod.rs", "crates/x/src/benches/a.rs"]
+    );
+}
+
+#[test]
+fn fix1_a_harness_outside_src_does_not_ship_but_a_stated_crate_root_does() {
+    let root = raw_alloc_scratch("harness-sources");
+    let files = [
+        ("Cargo.toml", "[workspace]\nmembers = [\"x\", \"y\"]\n"),
+        ("testing/client/driver.rs", ""),
+        (
+            "fuzz/Cargo.toml",
+            "[package]\nname = \"f\"\n[package.metadata]\ncargo-fuzz = true\n\
+             [[bin]]\nname = \"a\"\npath = \"fuzz_targets/a.rs\"\n\
+             [[bin]]\nname = \"b\"\npath = \"other/b.rs\"\n",
+        ),
+        ("fuzz/fuzz_targets/a.rs", ""),
+        ("fuzz/other/b.rs", ""),
+        (
+            "x/Cargo.toml",
+            "[package]\nname = \"x\"\n[lib]\npath = \"code/lib.rs\"\n\
+             [[bin]]\nname = \"t\"\npath = \"fuzz_targets/t.rs\"\n",
+        ),
+        ("x/code/lib.rs", "mod io;\n"),
+        ("x/code/io.rs", ""),
+        ("x/fuzz_targets/t.rs", ""),
+        ("x/testing/rig.rs", ""),
+        (
+            "y/Cargo.toml",
+            "bin = [{ name = \"y\", path = \"cmd/main.rs\" }]\n[package]\nname = \"y\"\n",
+        ),
+        ("y/cmd/main.rs", ""),
+    ];
+    for (path, text) in files {
+        raw_alloc_put(&root, path, text);
+    }
+    let paths = files.map(|(path, _)| root.join(path));
+    let shipped: Vec<String> = super::plugin_rules::shipped_sources(&root, &paths)
+        .expect("reads")
+        .iter()
+        .map(|(path, _)| super::rel(&root, path))
+        .collect();
+    assert_eq!(
+        shipped,
+        [
+            "fuzz/other/b.rs",
+            "x/code/lib.rs",
+            "x/code/io.rs",
+            "x/fuzz_targets/t.rs",
+            "y/cmd/main.rs"
+        ]
     );
 }
 

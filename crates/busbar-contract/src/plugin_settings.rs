@@ -640,7 +640,7 @@ impl<'de> Deserialize<'de> for Settings {
             }
             // A reader that does not keep newtypes hands the bag over as it is.
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Tree, A::Error> {
-                Tree::deserialize(de::value::MapAccessDeserializer::new(map))
+                Capture.visit_map(map)
             }
             fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Tree, A::Error> {
                 Tree::deserialize(de::value::SeqAccessDeserializer::new(seq))
@@ -720,61 +720,62 @@ fn wipe(value: &mut Value) {
         _ => {}
     }
 }
-impl<'de> Deserialize<'de> for Tree {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Capture;
-        impl<'de> Visitor<'de> for Capture {
-            type Value = Tree;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("JSON-compatible settings")
-            }
-            fn visit_unit<E: de::Error>(self) -> Result<Tree, E> {
-                Ok(Tree(Value::Null))
-            }
-            fn visit_none<E: de::Error>(self) -> Result<Tree, E> {
-                self.visit_unit()
-            }
-            fn visit_bool<E: de::Error>(self, value: bool) -> Result<Tree, E> {
-                Ok(Tree(Value::Bool(value)))
-            }
-            fn visit_i64<E: de::Error>(self, value: i64) -> Result<Tree, E> {
-                Ok(Tree(value.into()))
-            }
-            fn visit_u64<E: de::Error>(self, value: u64) -> Result<Tree, E> {
-                Ok(Tree(value.into()))
-            }
-            fn visit_f64<E: de::Error>(self, value: f64) -> Result<Tree, E> {
-                serde_json::Number::from_f64(value)
-                    .map(|v| Tree(Value::Number(v)))
-                    .ok_or_else(|| de::Error::custom("a settings number must be finite"))
-            }
-            fn visit_str<E: de::Error>(self, value: &str) -> Result<Tree, E> {
-                self.visit_string(value.to_owned())
-            }
-            fn visit_string<E: de::Error>(self, value: String) -> Result<Tree, E> {
-                Ok(Tree(Value::String(value)))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<Tree, A::Error> {
-                let mut tree = Tree(Value::Array(Vec::new()));
-                while let Some(mut value) = sequence.next_element::<Tree>()? {
-                    tree.0.as_array_mut().expect("array").push(value.take());
-                }
-                Ok(tree)
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Tree, A::Error> {
-                let mut tree = Tree(Value::Object(Map::new()));
-                while let Some((key, mut value)) = map.next_entry::<SecureString, Tree>()? {
-                    let object = tree.0.as_object_mut().expect("object");
-                    if let Some(replaced) = object.get_mut(key.as_str()) {
-                        wipe(replaced);
-                        *replaced = value.take();
-                    } else {
-                        object.insert(key.into_string(), value.take());
-                    }
-                }
-                Ok(tree)
+/// Reads an ordinary value: scalars as they are, members and elements each as a [`Tree`].
+struct Capture;
+impl<'de> Visitor<'de> for Capture {
+    type Value = Tree;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("JSON-compatible settings")
+    }
+    fn visit_unit<E: de::Error>(self) -> Result<Tree, E> {
+        Ok(Tree(Value::Null))
+    }
+    fn visit_none<E: de::Error>(self) -> Result<Tree, E> {
+        self.visit_unit()
+    }
+    fn visit_bool<E: de::Error>(self, value: bool) -> Result<Tree, E> {
+        Ok(Tree(Value::Bool(value)))
+    }
+    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Tree, E> {
+        Ok(Tree(value.into()))
+    }
+    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Tree, E> {
+        Ok(Tree(value.into()))
+    }
+    fn visit_f64<E: de::Error>(self, value: f64) -> Result<Tree, E> {
+        serde_json::Number::from_f64(value)
+            .map(|v| Tree(Value::Number(v)))
+            .ok_or_else(|| de::Error::custom("a settings number must be finite"))
+    }
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<Tree, E> {
+        self.visit_string(value.to_owned())
+    }
+    fn visit_string<E: de::Error>(self, value: String) -> Result<Tree, E> {
+        Ok(Tree(Value::String(value)))
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<Tree, A::Error> {
+        let mut tree = Tree(Value::Array(Vec::new()));
+        while let Some(mut value) = sequence.next_element::<Tree>()? {
+            tree.0.as_array_mut().expect("array").push(value.take());
+        }
+        Ok(tree)
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Tree, A::Error> {
+        let mut tree = Tree(Value::Object(Map::new()));
+        while let Some((key, mut value)) = map.next_entry::<SecureString, Tree>()? {
+            let object = tree.0.as_object_mut().expect("object");
+            if let Some(replaced) = object.get_mut(key.as_str()) {
+                wipe(replaced);
+                *replaced = value.take();
+            } else {
+                object.insert(key.into_string(), value.take());
             }
         }
+        Ok(tree)
+    }
+}
+impl<'de> Deserialize<'de> for Tree {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         // serde_json represents exact numbers as synthetic maps in deserialize_any.
         // Request its raw-token protocol first so a physical object containing the
         // number marker is never mistaken for that transport. Other formats enter
@@ -1317,6 +1318,35 @@ mod tests {
             _: &crate::secret_ref::SecretRef,
         ) -> Result<crate::Secret<String>, String> {
             Ok(crate::Secret::new("resolved-canary".to_owned()))
+        }
+    }
+
+    #[test]
+    fn fix1_a_reader_that_hands_over_a_map_reads_an_ordinary_settings_object() {
+        struct Wrapped(Settings);
+        struct Reader;
+        impl<'de> Visitor<'de> for Reader {
+            type Value = Wrapped;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a settings map")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Wrapped, A::Error> {
+                Settings::deserialize(de::value::MapAccessDeserializer::new(map)).map(Wrapped)
+            }
+        }
+        impl<'de> Deserialize<'de> for Wrapped {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                deserializer.deserialize_map(Reader)
+            }
+        }
+        for raw in [r#"{"a":{"b":1},"c":[true]}"#, "{}"] {
+            let read = serde_json::from_str::<Wrapped>(raw)
+                .map_err(|e| e.to_string())
+                .unwrap_or_else(|e| panic!("{raw}: {e}"));
+            assert_eq!(
+                serde_json::to_value(read.0.writing()).unwrap(),
+                serde_json::from_str::<Value>(raw).unwrap()
+            );
         }
     }
 

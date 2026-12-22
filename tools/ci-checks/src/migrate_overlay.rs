@@ -279,6 +279,12 @@ impl<'ast> Visit<'ast> for WordScan<'_> {
         self.tokens(mac.tokens.clone());
         visit::visit_macro(self, mac);
     }
+
+    /// A list-style attribute's arguments (`#[serde(rename = "..")]`) are tokens, not parsed literals.
+    fn visit_meta_list(&mut self, list: &'ast syn::MetaList) {
+        self.tokens(list.tokens.clone());
+        visit::visit_meta_list(self, list);
+    }
 }
 
 #[cfg(test)]

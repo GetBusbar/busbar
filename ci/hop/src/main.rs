@@ -4,21 +4,21 @@
 //! `ci/hop`: no thread hop around a plugin entry (ABI-MIN3-INTERFACE §15 rule 10, §0 I10, §10.7; owner W1-H0).
 //!
 //! `entry::guard` is the only entry path and is always called inline, on the thread that runs the plugin. A
-//! syn scan of the MIN-3 entry machinery (`busbar-plugin-sdk[host]` and plugin-loader's MIN-3 files) refuses:
-//! - a call of `on_plugin_thread` anywhere but stage.rs's `dlopen_on_worker`, `dlclose_on_worker`,
-//!   `open_on_worker` and `close_on_worker` (busbar-ffi's dlopen/dlclose, W1-L1) and `name_still_loaded` probe, and one call in admit.rs (admit's `dlopen` with the `busbar_plugin()` call):
-//!   none is a plugin entry;
-//! - a raw vtable call (a call through a fn-pointer field, `(vt.f)(..)`) outside a closure passed to `guard`;
-//! - a `guard` call inside a closure passed to `spawn_blocking`, `on_plugin_thread` or `std::thread::spawn`,
-//!   except the one `spawn_blocking` in `StoreLane::run` (adapters/store.rs, §11.3: an `F_BLOCKING_FILE` store's
-//!   whole chains run on the store lane, guard and all). Pinning that method's callers is W1-X1's (§17 X1, r11).
+//! syn scan of the MIN-3 entry machinery (`busbar-plugin-sdk[host]` and busbar-host's loader files) refuses:
+//! - a call of `on_plugin_thread` or `on_worker` anywhere but image/stage.rs's `STAGE_HOPS` (the dlopen and
+//!   dlclose of a staged image): none is a plugin entry;
+//! - a raw vtable call (a call through a fn-pointer field, `(vt.f)(..)`, also through `?`, `unwrap` or `expect`)
+//!   outside a closure passed to `guard`. A pointer bound to a local first (`if let Some(f) = vt.f`) reads as an
+//!   ordinary call without types and is not seen;
+//! - a `guard` call inside a closure passed to `spawn_blocking`, a worker hop or `std::thread::spawn`.
 //!
-//! Test code is skipped: `#[cfg(test)]` items and modules, `#[test]` fns, and `tests` directories. The 1.5
-//! dispatch beside the MIN-3 files (plugin-loader `dispatch/**` and the doors) hops by design until W3-D-LOADER
-//! deletes it; that task widens `SCOPE` to the whole crate.
+//! A macro body that parses as items (`impl_one! { fn f() {..} }`) is read as those items. Any other macro body
+//! (`tokio::select!`) is searched by name for the refused hand-off calls only.
 //!
-//! The data path (`DATA_PATH`: the kernel's plane driver and the root) is scanned for the other way a request
-//! leaves its thread: core wrapping a plugin crossing, or what a session waits on, in a hand-off. There a call of
+//! Test code is skipped: `#[cfg(test)]` items and modules, `#[test]` fns, and `tests` directories.
+//!
+//! The data path (`DATA_PATH`: the engine's request-path files) is scanned for the other way a request leaves its
+//! thread: core wrapping a plugin crossing, or what a session waits on, in a hand-off. There a call of
 //! `spawn_blocking`, `block_in_place`, `block_on`, `blocking_send` or `blocking_recv` is refused unless its
 //! (file, fn) is in `DATA_ALLOW`, each entry with the reason it is not on a request's path. A request is a task on
 //! one core from accept to its last byte; a plane session awaits its seams and calls the plugin inline.
@@ -31,9 +31,11 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use proc_macro2::{Delimiter, Ident, TokenStream, TokenTree};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
-use syn::{Attribute, Expr, ExprCall, ExprMethodCall, ImplItemFn, ItemFn, ItemImpl, ItemMod, Meta};
+use syn::{Attribute, Expr, ExprCall, ExprMethodCall, ImplItemFn, ItemFn, ItemImpl, ItemMacro};
+use syn::{ItemMod, Macro, Meta};
 
 /// The MIN-3 entry machinery, relative to the repository root.
 const SCOPE: [&str; 5] = [
@@ -43,23 +45,26 @@ const SCOPE: [&str; 5] = [
     "crates/busbar-host/src/instance.rs",
     "crates/busbar-host/src/store.rs",
 ];
-const STAGE: &str = "crates/plugin-loader/src/stage.rs";
-/// stage.rs's dlopen and dlclose on the worker and its RTLD_NOLOAD probe (§11.1): no plugin code runs there
-/// beyond the image's constructors.
-const STAGE_HOPS: [&str; 5] = [
-    "dlopen_on_worker",
-    "dlclose_on_worker",
-    "open_on_worker",
-    "close_on_worker",
-    "name_still_loaded",
-];
-const ADMIT: &str = "crates/plugin-loader/src/admit.rs";
-const STORE_ADAPTER: &str = "crates/plugin-loader/src/adapters/store.rs";
+const STAGE: &str = "crates/busbar-host/src/image/stage.rs";
+/// stage.rs's fns that dlopen or dlclose on the worker (§11.1): no plugin code runs there beyond the image's
+/// constructors.
+const STAGE_HOPS: [&str; 3] = ["try_open_memfd", "open_staged_file", "open_and_admit"];
+/// The calls that run a closure on the permanent FFI worker.
+const WORKER_HOPS: [&str; 2] = ["on_plugin_thread", "on_worker"];
 
-/// Where a request runs: the rc3 engine hot-path files (excluding boot-only fetch/load paths).
-const DATA_PATH: [&str; 2] = [
+/// Where a request runs: the rc3 engine hot-path files (excluding boot-only fetch/load paths). `authn.rs` and
+/// `snapshot.rs` are not here: they hold reasoned hand-offs that would each need a `DATA_ALLOW` entry.
+const DATA_PATH: [&str; 10] = [
+    "crates/busbar-engine/src/byok.rs",
+    "crates/busbar-engine/src/channel.rs",
+    "crates/busbar-engine/src/connections.rs",
+    "crates/busbar-engine/src/envelope.rs",
     "crates/busbar-engine/src/exchange.rs",
+    "crates/busbar-engine/src/grants.rs",
+    "crates/busbar-engine/src/hooks.rs",
     "crates/busbar-engine/src/pipeline.rs",
+    "crates/busbar-engine/src/rendezvous.rs",
+    "crates/busbar-engine/src/standing.rs",
 ];
 
 /// The calls that hand work to another thread or block a thread on a runtime.
@@ -71,100 +76,9 @@ const BLOCKING: [&str; 5] = [
     "blocking_recv",
 ];
 
-/// (file, fn, why) of every data-path hand-off that is not on a request's path. Nothing else may hand off.
-const DATA_ALLOW: [(&str, &str, &str); 19] = [
-    (
-        "crates/busbar-kernel/src/plane_driver/port_hooks/call.rs",
-        "prepare",
-        "a hook call on a hook-enabled route runs on its generation's bounded hook workers; never a plain request",
-    ),
-    (
-        "crates/busbar/src/root/serve.rs",
-        "drain_records",
-        "shutdown drain",
-    ),
-    ("crates/busbar/src/root/shutdown.rs", "finish", "shutdown"),
-    (
-        "crates/busbar/src/root/migrate_records.rs",
-        "native",
-        "offline migration",
-    ),
-    (
-        "crates/busbar/src/root/migrate_records.rs",
-        "scan",
-        "offline migration",
-    ),
-    (
-        "crates/busbar/src/root/migrate_records.rs",
-        "read",
-        "offline migration",
-    ),
-    (
-        "crates/busbar/src/root/migrate_records.rs",
-        "commit",
-        "offline migration",
-    ),
-    (
-        "crates/busbar/src/root/migrate_records.rs",
-        "finalize",
-        "offline migration",
-    ),
-    (
-        "crates/busbar/src/root/migrate_records.rs",
-        "evolve",
-        "offline migration",
-    ),
-    (
-        "crates/busbar/src/root/migrate_records.rs",
-        "step4_with_keys",
-        "offline migration",
-    ),
-    (
-        "crates/busbar/src/root/migrate.rs",
-        "finish_settled_checked",
-        "offline migration",
-    ),
-    (
-        "crates/busbar/src/root/migrate.rs",
-        "convert_and_finish_checked",
-        "offline migration",
-    ),
-    (
-        "crates/busbar/src/root/migrate.rs",
-        "normalize_settled",
-        "offline migration",
-    ),
-    (
-        "crates/busbar/src/root/exit.rs",
-        "retire_on_exit",
-        "process exit",
-    ),
-    (
-        "crates/busbar/src/root/min3_boot.rs",
-        "guard_legacy_marks",
-        "boot",
-    ),
-    (
-        "crates/busbar/src/root/inbound.rs",
-        "host",
-        "only where no runtime exists to spawn on (a serving core always has one)",
-    ),
-    (
-        "crates/busbar/src/root/durability/predecessor.rs",
-        "walk",
-        "boot: sealing a predecessor's journal",
-    ),
-    (
-        "crates/busbar/src/root/boot/process.rs",
-        "new",
-        "boot: the control runtime's own thread",
-    ),
-    (
-        "crates/busbar/src/root/off_path/serve.rs",
-        "compose_planes_over",
-        "boot: composing planes",
-    ),
-];
+/// (file, fn, why) of every data-path hand-off that is not on a request's path. Nothing else may hand off, and
+/// no scanned file holds one today.
+const DATA_ALLOW: [(&str, &str, &str); 0] = [];
 
 fn main() -> ExitCode {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -300,6 +214,41 @@ impl<'ast> Visit<'ast> for DataScan<'_> {
         self.check(&node.method.to_string(), node);
         visit::visit_expr_method_call(self, node);
     }
+
+    fn visit_item_macro(&mut self, node: &'ast ItemMacro) {
+        if !is_test(&node.attrs) {
+            visit::visit_item_macro(self, node);
+        }
+    }
+
+    fn visit_macro(&mut self, node: &'ast Macro) {
+        match syn::parse2::<syn::File>(node.tokens.clone()) {
+            Ok(items) => self.visit_file(&items),
+            Err(_) => {
+                for call in token_calls(node.tokens.clone()) {
+                    self.check(&call.to_string(), &call);
+                }
+            }
+        }
+    }
+}
+
+/// The name of every `name(..)` in a macro body that is not a list of items, at any depth.
+fn token_calls(tokens: TokenStream) -> Vec<Ident> {
+    let mut calls = Vec::new();
+    let mut before = None;
+    for token in tokens {
+        if let TokenTree::Group(group) = &token {
+            if let (Some(TokenTree::Ident(name)), Delimiter::Parenthesis) =
+                (before, group.delimiter())
+            {
+                calls.push(name);
+            }
+            calls.extend(token_calls(group.stream()));
+        }
+        before = Some(token);
+    }
+    calls
 }
 
 /// The `.rs` files under `path` (a file or a directory), `tests` directories and `*_tests.rs` files left out.
@@ -335,10 +284,8 @@ fn scan_source(rel: &str, text: &str) -> Vec<String> {
     let mut scan = Scan {
         rel,
         function: String::new(),
-        self_ty: String::new(),
         hop: 0,
         guarded: 0,
-        admit_hops: 0,
         findings: Vec::new(),
     };
     scan.visit_file(&file);
@@ -349,13 +296,10 @@ struct Scan<'a> {
     rel: &'a str,
     /// The fn being read (empty at item level).
     function: String,
-    /// The `impl` block's self type (empty outside one).
-    self_ty: String,
     /// Closures passed to a thread hop that enclose the expression being read.
     hop: usize,
-    /// Closures passed to `guard` that enclose the expression being read.
+    /// Closures passed to `guard`, on the thread being read, that enclose the expression being read.
     guarded: usize,
-    admit_hops: usize,
     findings: Vec<String>,
 }
 
@@ -365,25 +309,25 @@ impl Scan<'_> {
         self.findings.push(format!("{}:{line}: {why}", self.rel));
     }
 
-    /// Reads a hop's arguments as hop closures.
+    /// Reads a hop's arguments as hop closures: a guard around the hop does not cover the other thread.
     fn hop_args<'e>(&mut self, args: impl IntoIterator<Item = &'e Expr>) {
+        let guarded = std::mem::take(&mut self.guarded);
         self.hop += 1;
         for arg in args {
             self.visit_expr(arg);
         }
         self.hop -= 1;
+        self.guarded = guarded;
     }
 
-    /// Whether `on_plugin_thread` may be called from the fn being read.
-    fn hop_allowed(&mut self) -> bool {
-        if self.rel == STAGE {
-            return STAGE_HOPS.contains(&self.function.as_str());
+    /// Refuses a call of a `WORKER_HOPS` fn outside stage.rs's `STAGE_HOPS`.
+    fn check_worker_hop(&mut self, at: &impl Spanned) {
+        if self.rel != STAGE || !STAGE_HOPS.contains(&self.function.as_str()) {
+            self.finding(
+                at,
+                "on_plugin_thread or on_worker outside stage.rs's dlopen and dlclose (§15 rule 10)",
+            );
         }
-        if self.rel == ADMIT {
-            self.admit_hops += 1;
-            return self.admit_hops == 1;
-        }
-        false
     }
 }
 
@@ -398,12 +342,18 @@ fn callee(func: &Expr) -> Option<(String, bool)> {
     Some((last, thread))
 }
 
-/// A call through a fn-pointer field: `(x.f)(..)`, the only way Rust calls one.
-fn raw_field_call(func: &Expr) -> bool {
-    match func {
-        Expr::Paren(inner) => matches!(*inner.expr, Expr::Field(_)),
-        Expr::Field(_) => true,
-        _ => false,
+/// A call through a fn-pointer field: `(x.f)(..)`, or `(x.f?)(..)`, `(x.f.unwrap())(..)` and
+/// `(x.f.expect(..))(..)` for an optional one.
+fn raw_field_call(mut func: &Expr) -> bool {
+    loop {
+        func = match func {
+            Expr::Paren(inner) => &inner.expr,
+            Expr::Try(inner) => &inner.expr,
+            Expr::MethodCall(call) if call.method == "unwrap" || call.method == "expect" => {
+                &call.receiver
+            }
+            other => return matches!(other, Expr::Field(_)),
+        };
     }
 }
 
@@ -446,21 +396,9 @@ impl<'ast> Visit<'ast> for Scan<'_> {
     }
 
     fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
-        if is_test(&node.attrs) {
-            return;
+        if !is_test(&node.attrs) {
+            visit::visit_item_impl(self, node);
         }
-        let name = match &*node.self_ty {
-            syn::Type::Path(path) => path
-                .path
-                .segments
-                .last()
-                .map(|s| s.ident.to_string())
-                .unwrap_or_default(),
-            _ => String::new(),
-        };
-        let outer = std::mem::replace(&mut self.self_ty, name);
-        visit::visit_item_impl(self, node);
-        self.self_ty = outer;
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
@@ -474,25 +412,11 @@ impl<'ast> Visit<'ast> for Scan<'_> {
 
     fn visit_expr_call(&mut self, node: &'ast ExprCall) {
         match callee(&node.func) {
-            Some((name, _)) if name == "on_plugin_thread" => {
-                if !self.hop_allowed() {
-                    self.finding(
-                        node,
-                        "on_plugin_thread outside stage.rs's dlopen/dlclose/probe and admit's dlopen (§15 rule 10)",
-                    );
-                }
+            Some((name, _)) if WORKER_HOPS.contains(&name.as_str()) => {
+                self.check_worker_hop(node);
                 self.hop_args(&node.args);
             }
-            Some((name, _)) if name == "spawn_blocking" => {
-                let store_lane = self.rel == STORE_ADAPTER
-                    && self.self_ty == "StoreLane"
-                    && self.function == "run";
-                if store_lane {
-                    visit::visit_expr_call(self, node);
-                } else {
-                    self.hop_args(&node.args);
-                }
-            }
+            Some((name, _)) if name == "spawn_blocking" => self.hop_args(&node.args),
             Some((name, true)) if name == "spawn" => self.hop_args(&node.args),
             Some((name, _)) if name == "guard" => {
                 if self.hop > 0 {
@@ -501,11 +425,13 @@ impl<'ast> Visit<'ast> for Scan<'_> {
                         "entry::guard inside a closure passed to a thread hop; call it inline (I10)",
                     );
                 }
-                self.guarded += 1;
                 for arg in &node.args {
+                    // Only the closure runs under the guard; the other arguments are evaluated before it.
+                    let closure = usize::from(matches!(arg, Expr::Closure(_)));
+                    self.guarded += closure;
                     self.visit_expr(arg);
+                    self.guarded -= closure;
                 }
-                self.guarded -= 1;
             }
             _ => {
                 if raw_field_call(&node.func) && self.guarded == 0 {
@@ -527,6 +453,25 @@ impl<'ast> Visit<'ast> for Scan<'_> {
             visit::visit_expr_method_call(self, node);
         }
     }
+
+    fn visit_item_macro(&mut self, node: &'ast ItemMacro) {
+        if !is_test(&node.attrs) {
+            visit::visit_item_macro(self, node);
+        }
+    }
+
+    fn visit_macro(&mut self, node: &'ast Macro) {
+        match syn::parse2::<syn::File>(node.tokens.clone()) {
+            Ok(items) => self.visit_file(&items),
+            Err(_) => {
+                for call in token_calls(node.tokens.clone()) {
+                    if WORKER_HOPS.contains(&call.to_string().as_str()) {
+                        self.check_worker_hop(&call);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -536,23 +481,21 @@ mod tests {
     const HOST: &str = "crates/busbar-plugin-sdk/src/host_side/driver.rs";
 
     #[test]
-    fn on_plugin_thread_is_allowed_only_at_the_named_sites() {
-        let probe = "fn name_still_loaded(n: &str) -> bool { crate::ffi_thread::on_plugin_thread(|| true).is_ok() }
-                     fn dlopen_on_worker() { on_plugin_thread(|| ()); }
-                     fn open_on_worker() { on_plugin_thread(|| ()); }
-                     fn close_on_worker() { on_plugin_thread(|| ()); }";
-        assert!(scan_source(STAGE, probe).is_empty());
-        let other = "fn sweep() { crate::ffi_thread::on_plugin_thread(|| ()); }";
-        assert_eq!(scan_source(STAGE, other).len(), 1);
-        assert_eq!(scan_source(HOST, other).len(), 1);
-        let admit =
-            "fn admit() { on_plugin_thread(|| ()); } fn again() { on_plugin_thread(|| ()); }";
-        let found = scan_source(ADMIT, admit);
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert!(
-            found[0].starts_with("crates/plugin-loader/src/admit.rs:1:"),
-            "{found:?}"
-        );
+    fn a_worker_hop_is_allowed_only_at_the_named_sites() {
+        let named = "fn try_open_memfd() { on_worker(|| ()); }
+                     fn open_staged_file() { crate::ffi_thread::on_plugin_thread(|| ()); }
+                     fn open_and_admit() { let abort = |o: O| { on_worker(move || o.close()) }; }";
+        assert!(scan_source(STAGE, named).is_empty());
+        for other in [
+            "fn sweep() { crate::ffi_thread::on_plugin_thread(|| ()); }",
+            "fn sweep() { on_worker(|| ()); }",
+        ] {
+            let found = scan_source(STAGE, other);
+            assert_eq!(found.len(), 1, "{other}: {found:?}");
+            assert!(found[0].starts_with(&format!("{STAGE}:1:")), "{found:?}");
+            assert_eq!(scan_source(HOST, other).len(), 1, "{other}");
+        }
+        assert_eq!(scan_source(HOST, named).len(), 3);
     }
 
     #[test]
@@ -561,17 +504,13 @@ mod tests {
             "fn f() { tokio::task::spawn_blocking(move || entry::guard(o, 1, None, |out| 0)); }",
             "fn f() { handle.spawn_blocking(move || guard(o, 1, None, |out| 0)); }",
             "fn f() { std::thread::spawn(move || { guard(o, 1, None, |out| 0) }); }",
-            "fn dlopen_on_worker() { on_plugin_thread(|| guard(o, 1, None, |out| 0)); }",
+            "fn open_staged_file() { on_worker(|| guard(o, 1, None, |out| 0)); }",
+            "impl StoreLane { fn run(&self) { spawn_blocking(move || guard(o, 1, None, |out| 0)); } }",
         ] {
             let found = scan_source(STAGE, hop);
             assert_eq!(found.len(), 1, "{hop}: {found:?}");
             assert!(found[0].contains("thread hop"), "{found:?}");
         }
-        let lane = "impl StoreLane { fn run(&self) { tokio::task::spawn_blocking(move || guard(o, 1, None, |out| 0)); } }";
-        assert!(scan_source(STORE_ADAPTER, lane).is_empty());
-        let not_run = "impl StoreLane { fn other(&self) { tokio::task::spawn_blocking(move || guard(o, 1, None, |out| 0)); } }";
-        assert_eq!(scan_source(STORE_ADAPTER, not_run).len(), 1);
-        assert_eq!(scan_source(HOST, lane).len(), 1);
         assert!(
             scan_source(
                 HOST,
@@ -614,7 +553,7 @@ mod tests {
 
     #[test]
     fn a_data_path_hand_off_is_refused_outside_the_allow_list() {
-        const PORT: &str = "crates/busbar-kernel/src/plane_driver/port.rs";
+        const PORT: &str = "crates/busbar-engine/src/pipeline.rs";
         for hop in [
             "async fn serve() { tokio::task::spawn_blocking(move || 1).await; }",
             "fn walk(h: &Handle) { h.block_on(far.next()); }",
@@ -627,23 +566,91 @@ mod tests {
             assert!(found[0].contains("on the data path"), "{found:?}");
         }
         assert!(scan_data_source(PORT, "async fn f() { far.next().await; }").is_empty());
-        let shutdown = "fn finish() { tokio::task::spawn_blocking(|| 1); }";
-        assert!(scan_data_source("crates/busbar/src/root/shutdown.rs", shutdown).is_empty());
+        for tests in [
+            "#[cfg(test)] mod tests { fn f() { spawn_blocking(|| 1); } }",
+            "#[cfg(test)] mod tests { impl_one! { fn f() { spawn_blocking(|| 1); } } }",
+            "#[cfg(test)] impl_one! { fn f() { spawn_blocking(|| 1); } }",
+            "impl_one! { #[cfg(test)] fn f() { spawn_blocking(|| 1); } }",
+        ] {
+            assert!(scan_data_source(PORT, tests).is_empty(), "{tests}");
+        }
+    }
+
+    #[test]
+    fn fix1_calls_inside_macro_bodies_are_scanned() {
+        const DATA: &str = "crates/busbar-engine/src/pipeline.rs";
+        for hop in [
+            "impl_one! { fn f() { tokio::task::spawn_blocking(|| 1); } }",
+            "impl X { impl_one! { pub fn f(&self) { self.rt.block_on(self.g()); } } }",
+            "async fn f() { tokio::select! { _ = a => { h.block_on(b); } } }",
+        ] {
+            let found = scan_data_source(DATA, hop);
+            assert_eq!(found.len(), 1, "{hop}: {found:?}");
+        }
+        for hop in [
+            "impl_one! { fn f() { on_plugin_thread(|| ()); } }",
+            "async fn f() { tokio::select! { _ = a => { on_plugin_thread(|| ()); } } }",
+            "impl_one! { fn f(vt: &Vt) -> u32 { (vt.resume)(1) } }",
+        ] {
+            let found = scan_source(HOST, hop);
+            assert_eq!(found.len(), 1, "{hop}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn fix1_only_the_guard_closure_on_its_own_thread_is_guarded() {
+        for raw in [
+            "fn f() { entry::guard((vt.slot)(1), 1, None, |out| 0); }",
+            "fn f() { entry::guard(o, 1, None, |out| h.spawn_blocking(move || (vt.f)(out))); }",
+        ] {
+            let found = scan_source(HOST, raw);
+            assert_eq!(found.len(), 1, "{raw}: {found:?}");
+            assert!(found[0].contains("a raw vtable call"), "{found:?}");
+        }
+    }
+
+    #[test]
+    fn fix1_an_optional_vtable_slot_call_is_a_raw_call() {
+        for call in [
+            "(vt.f.unwrap())(1)",
+            "(vt.f.expect(\"x\"))(1)",
+            "(vt.f?)(1)",
+        ] {
+            let found = scan_source(HOST, &format!("fn f() {{ {call}; }}"));
+            assert_eq!(found.len(), 1, "{call}: {found:?}");
+            let guarded = format!("fn f() {{ entry::guard(o, 1, None, |out| {call}); }}");
+            assert!(scan_source(HOST, &guarded).is_empty(), "{call}");
+        }
+    }
+
+    #[test]
+    fn fix1_the_hop_allow_list_names_the_shipped_loader() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert!(root.join(STAGE).is_file(), "{STAGE} does not exist");
+        assert!(
+            SCOPE.iter().any(|scope| STAGE.starts_with(*scope)),
+            "{STAGE} is not scanned"
+        );
         assert_eq!(
-            scan_data_source(
-                "crates/busbar/src/root/shutdown.rs",
-                "fn other() { spawn_blocking(|| 1); }"
-            )
-            .len(),
+            scan_source(STAGE, "fn sweep() { on_worker(|| ()); }").len(),
             1
         );
-        assert!(
-            scan_data_source(
-                PORT,
-                "#[cfg(test)] mod tests { fn f() { spawn_blocking(|| 1); } }"
-            )
-            .is_empty()
-        );
+        assert!(scan_source(STAGE, "fn open_and_admit() { on_worker(|| ()); }").is_empty());
+    }
+
+    #[test]
+    fn fix1_every_data_path_exemption_names_a_scanned_file() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for (file, function, _) in DATA_ALLOW {
+            assert!(
+                root.join(file).is_file(),
+                "{file} ({function}) does not exist"
+            );
+            assert!(
+                DATA_PATH.iter().any(|scope| file.starts_with(*scope)),
+                "{file} ({function}) is not scanned"
+            );
+        }
     }
 
     #[test]

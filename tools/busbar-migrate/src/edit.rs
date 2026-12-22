@@ -22,13 +22,14 @@ struct Span {
 
 /// The indentation of `line` (spaces), `None` for a blank or comment-only line.
 fn indent(line: &str) -> Option<usize> {
+    let line = line.trim_end_matches('\r');
     let body = line.trim_start_matches(' ');
     (!body.is_empty() && !body.starts_with('#')).then(|| line.len() - body.len())
 }
 
 /// The key a mapping line at its indent starts with (quotes taken off), `None` for a sequence item or no key.
 fn key_of(line: &str) -> Option<String> {
-    let body = line.trim_start_matches(' ');
+    let body = line.trim_end_matches('\r').trim_start_matches(' ');
     if body.starts_with('-') {
         return None;
     }
@@ -86,8 +87,14 @@ fn needs_quotes(text: &str) -> bool {
     let reserved = [
         "true", "false", "null", "~", "yes", "no", "on", "off", "y", "n",
     ];
+    // How YAML's own numbers start that `f64` does not read.
+    let numeric = ["0x", "0o", "0b", ".inf", ".nan"];
     text.is_empty()
         || reserved.iter().any(|r| r.eq_ignore_ascii_case(text))
+        || numeric.iter().any(|n| {
+            text.get(..n.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(n))
+        })
         || text.parse::<f64>().is_ok()
         || text.starts_with(|c: char| {
             !(c.is_ascii_alphanumeric() || matches!(c, '_' | '/' | '.' | '$'))
@@ -191,7 +198,8 @@ fn patch_section(
 ) {
     let end = own_end(lines, span);
     let head = lines.get(span.start).copied().unwrap_or_default();
-    let block = head.trim_end().ends_with(':');
+    let comment = |(_, rest): (&str, &str)| rest.trim_start().starts_with('#');
+    let block = head.trim_end().ends_with(':') || head.split_once(": ").is_some_and(comment);
     let child =
         (span.start + 1..end).find_map(|n| indent(lines.get(n).copied().unwrap_or_default()));
     let (Some(child), true, true) = (child, block, new.is_map() && old.is_map()) else {
@@ -238,7 +246,11 @@ fn patch_section(
 /// `text` (read as `old`) rewritten to say `new`, its first key `config_version: <stamp>` when `stamp` is given.
 /// `Err`: the patched text would not read back as `new` (an authored shape this writer cannot keep).
 pub fn patch(text: &str, old: &Value, new: &Value, stamp: Option<u64>) -> Result<String, String> {
-    let lines: Vec<&str> = text.lines().collect();
+    // A line keeps its `\r`, so a kept line is written with the ending it had.
+    let lines: Vec<&str> = text
+        .split_inclusive('\n')
+        .map(|line| line.strip_suffix('\n').unwrap_or(line))
+        .collect();
     let sections = spans(&lines, 0, lines.len(), 0);
     let mut out = String::with_capacity(text.len() + 256);
     let first = sections.first().map_or(lines.len(), |s| s.start);
@@ -276,6 +288,10 @@ pub fn patch(text: &str, old: &Value, new: &Value, stamp: Option<u64>) -> Result
             section(key, v, &mut out);
         }
     }
+    // Text that ends every line in CRLF keeps it on the lines written here.
+    if text.contains("\r\n") && !text.replace("\r\n", "").contains('\n') {
+        out = out.replace("\r\n", "\n").replace('\n', "\r\n");
+    }
     let read: Value = yaml::from_str(&out).map_err(|e| e.to_string())?;
     let mut want = new.clone();
     if let (Some(stamp), Some(map)) = (stamp, want.as_mapping_mut()) {
@@ -285,4 +301,58 @@ pub fn patch(text: &str, old: &Value, new: &Value, stamp: Option<u64>) -> Result
         return Err("could not keep config.yaml's authored text".to_owned());
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `text` patched to read as `next`.
+    fn patched(text: &str, next: &str) -> String {
+        let old: Value = yaml::from_str(text).expect("the old document");
+        let new: Value = yaml::from_str(next).expect("the new document");
+        patch(text, &old, &new, None).expect("patched")
+    }
+
+    #[test]
+    fn an_equal_document_keeps_its_bytes() {
+        for text in ["a: 1\n# c\nb: {c: 2}\n", "a: 1\r\n\r\nb: 2\r\n"] {
+            assert_eq!(patched(text, text), text);
+        }
+    }
+
+    #[test]
+    fn fix1_a_crlf_document_stays_crlf() {
+        let text = "# head\r\nkept: 1 # note\r\nb:\r\n  # why\r\n  x: 1\r\n  z: 2\r\n";
+        let old: Value = yaml::from_str(text).expect("the old document");
+        let new: Value = yaml::from_str("kept: 1\nb: {x: 1, z: 3}\n").expect("the new document");
+        let out = patch(text, &old, &new, None).expect("patched");
+        assert_eq!(
+            out,
+            "# head\r\nkept: 1 # note\r\nb:\r\n  # why\r\n  x: 1\r\n  z: 3\r\n"
+        );
+    }
+
+    #[test]
+    fn fix1_a_comment_on_a_section_head_keeps_the_section_patched() {
+        let text = "providers: # prod\n  # keep me\n  a: {x: 1}\n  b: {x: 2}\n";
+        let old: Value = yaml::from_str(text).expect("the old document");
+        let new: Value =
+            yaml::from_str("providers: {a: {x: 1}, b: {x: 3}}\n").expect("the new document");
+        let out = patch(text, &old, &new, None).expect("patched");
+        assert_eq!(
+            out,
+            "providers: # prod\n  # keep me\n  a: {x: 1}\n  b: {x: 3}\n"
+        );
+    }
+
+    #[test]
+    fn fix1_text_that_reads_as_a_number_is_quoted() {
+        for text in ["0x1F", "0o17", ".inf", ".nan", ".INF"] {
+            let mut out = String::from("k: ");
+            flow(&Value::Text(text.to_owned()), &mut out);
+            let read: Value = yaml::from_str(&out).expect("parse");
+            assert_eq!(read.get("k").and_then(Value::as_str), Some(text), "{out}");
+        }
+    }
 }

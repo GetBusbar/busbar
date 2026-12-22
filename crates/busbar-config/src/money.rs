@@ -149,9 +149,13 @@ impl Limit {
     /// Parses a limit from admin API JSON (`{"metric", "amount", "per", ...}`).
     pub fn of_view(view: &str) -> Option<Self> {
         let v = document(view).ok()?;
+        let bad = |of: &Value| !of.is_null() && of.as_str().is_none_or(str::is_empty);
+        if v.get("of").is_some_and(bad) {
+            return None;
+        }
         let mut lim = limit_for(
             v.get("metric")?.as_str()?,
-            v.str_of("of").filter(|s| !s.is_empty()),
+            v.str_of("of"),
             v.get("amount")?.as_u64()?,
             parse_per_field(&v)?,
         )?;
@@ -164,7 +168,7 @@ impl Limit {
 impl_one! {
     fn parse_scope_field(v: &Value) -> Result<Option<String>, String> { let alias = crate::frozen_customer_text::METRIC_LABEL_GROUP; let read = |k: &str| match v.get(k).filter(|x| !x.is_null()) { None => Ok(None), Some(x) => x.as_str().filter(|s| !s.is_empty()).map(Some).ok_or_else(|| format!("`member_set`/`{alias}` must be a non-empty string")) }; match (read("member_set")?, read(alias)?) { (Some(a), Some(b)) if a != b => Err(format!("`member_set` and `{alias}` conflict")), (a, b) => Ok(a.or(b).map(str::to_owned)) } }
     pub(crate) fn judge_group_sets(doc: &Value, known_sets: &[&str], out: &mut Vec<String>) { for (name, entry) in doc.map_of("groups").into_iter().flatten() { let Some(name) = name.as_str() else { continue }; let child = entry.get("child_default").and_then(|c| c.seq_of("limits")); for limit in entry.seq_of("limits").into_iter().flatten().chain(child.into_iter().flatten()) { if let Ok(Some(ref set)) = parse_scope_field(limit) { if !known_sets.contains(&set.as_str()) { let msg = format!("groups.{name}.limits: unknown member_set `{set}`"); if !out.contains(&msg) { out.push(msg); } } } } } }
-    pub(crate) fn judge_groups(doc: &Value, out: &mut Vec<String>) { let bad = |v: &Value| !v.is_null() && v.as_str().and_then(Per::parse).is_none(); let Some(groups) = doc.map_of("groups") else { return; }; let check_limits = |label: &str, val: Option<&Value>, out: &mut Vec<String>| { let Some(v) = val.filter(|v| !v.is_null()) else { return; }; let Some(seq) = v.as_sequence() else { out.push(format!("{label}: expected a sequence")); return; }; for limit in seq { let Some(map) = limit.as_mapping() else { out.push(format!("{label}: each limit must be a mapping")); continue; }; out.extend(limit.get("per").is_some_and(bad).then(|| format!("{label}: invalid `per` (expected minute, hour, day, month, or total)"))); out.extend(parse_scope_field(limit).err().map(|why| format!("{label}: {why}"))); if limit.get("of").is_some_and(|v| !v.is_null() && v.as_str().filter(|s| !s.is_empty()).is_none()) { out.push(format!("{label}: `of` must be a non-empty string")); } let (mut metric_count, mut bad_amt) = (0usize, false); for (k, val) in map { let Some(w) = k.as_str() else { continue }; let is_builtin_or_amt = METRICS[..4].iter().any(|&(_, mw)| mw == w) || w == "amount"; let is_metric = if is_builtin_or_amt { !val.is_null() } else { !limit_meta(w) }; if is_metric { metric_count += 1; if val.as_u64().is_none() { bad_amt = true; } } } if metric_count == 0 { out.push(format!("{label}: entry names no metric")); } else if metric_count > 1 { out.push(format!("{label}: an entry names more than one metric; write one entry per limit")); }; if limit.get("amount").is_some_and(|v| !v.is_null()) && limit.str_of("of").filter(|s| !s.is_empty()).is_none() { out.push(format!("{label}: `amount` requires a non-empty `of`")); }; if bad_amt { out.push(format!("{label}: limit amount must be a non-negative integer")); } } }; for (name, entry) in groups { let Some(name) = name.as_str() else { continue }; if !entry.is_null() && !entry.is_mapping() { out.push(format!("groups.{name}: expected a mapping")); continue; }; if entry.get("enabled").is_some_and(|v| !v.is_null() && v.as_bool().is_none()) { out.push(format!("groups.{name}: invalid `enabled` (expected boolean)")); }; if let Some(pv) = entry.get("parent").filter(|v| !v.is_null()) { if let Some(first_parent) = pv.as_str().filter(|s| !s.is_empty()) { let (mut cur, mut seen) = (Some(first_parent), vec![name]); while let Some(p) = cur { if seen.contains(&p) { out.push(format!("groups.{name}: parent cycle through `{p}`")); break; } let Some((_, p_entry)) = groups.iter().find(|(k, _)| k.as_str() == Some(p)) else { out.push(format!("groups.{name}: parent `{p}` does not exist")); break; }; seen.push(p); if seen.len() > MAX_GROUP_DEPTH { out.push(format!("groups.{name}: parent chain exceeds maximum depth of {MAX_GROUP_DEPTH}")); break; } cur = p_entry.str_of("parent").filter(|s| !s.is_empty()); } } else { out.push(format!("groups.{name}: invalid `parent` (expected non-empty string)")); } } check_limits(&format!("groups.{name}.limits"), entry.get("limits"), out); if let Some(cd) = entry.get("child_default").filter(|v| !v.is_null()) { if !cd.is_mapping() { out.push(format!("groups.{name}.child_default: expected a mapping")); } else { check_limits(&format!("groups.{name}.child_default.limits"), cd.get("limits"), out); } } } }
+    pub(crate) fn judge_groups(doc: &Value, out: &mut Vec<String>) { let bad = |v: &Value| !v.is_null() && v.as_str().and_then(Per::parse).is_none(); let Some(groups) = doc.map_of("groups") else { if doc.get("groups").is_some_and(|v| !v.is_null()) { out.push("groups: expected a mapping".to_owned()); } return; }; let check_limits = |label: &str, val: Option<&Value>, out: &mut Vec<String>| { let Some(v) = val.filter(|v| !v.is_null()) else { return; }; let Some(seq) = v.as_sequence() else { out.push(format!("{label}: expected a sequence")); return; }; for limit in seq { let Some(map) = limit.as_mapping() else { out.push(format!("{label}: each limit must be a mapping")); continue; }; out.extend(limit.get("per").is_some_and(bad).then(|| format!("{label}: invalid `per` (expected minute, hour, day, month, or total)"))); out.extend(parse_scope_field(limit).err().map(|why| format!("{label}: {why}"))); if limit.get("of").is_some_and(|v| !v.is_null() && v.as_str().filter(|s| !s.is_empty()).is_none()) { out.push(format!("{label}: `of` must be a non-empty string")); } let (mut metric_count, mut bad_amt) = (0usize, false); for (k, val) in map { let Some(w) = k.as_str() else { continue }; let is_builtin_or_amt = METRICS[..4].iter().any(|&(_, mw)| mw == w) || w == "amount"; let is_metric = if is_builtin_or_amt { !val.is_null() } else { !limit_meta(w) }; if is_metric { metric_count += 1; if val.as_u64().is_none() { bad_amt = true; } } } if metric_count == 0 { out.push(format!("{label}: entry names no metric")); } else if metric_count > 1 { out.push(format!("{label}: an entry names more than one metric; write one entry per limit")); }; if limit.get("amount").is_some_and(|v| !v.is_null()) && limit.str_of("of").filter(|s| !s.is_empty()).is_none() { out.push(format!("{label}: `amount` requires a non-empty `of`")); }; if bad_amt { out.push(format!("{label}: limit amount must be a non-negative integer")); } } }; for (name, entry) in groups { let Some(name) = name.as_str() else { out.push("groups: a group name must be text; quote numeric names".to_owned()); continue }; if !entry.is_null() && !entry.is_mapping() { out.push(format!("groups.{name}: expected a mapping")); continue; }; if entry.get("enabled").is_some_and(|v| !v.is_null() && v.as_bool().is_none()) { out.push(format!("groups.{name}: invalid `enabled` (expected boolean)")); }; if let Some(pv) = entry.get("parent").filter(|v| !v.is_null()) { if let Some(first_parent) = pv.as_str().filter(|s| !s.is_empty()) { let (mut cur, mut seen) = (Some(first_parent), vec![name]); while let Some(p) = cur { if seen.contains(&p) { out.push(format!("groups.{name}: parent cycle through `{p}`")); break; } let Some((_, p_entry)) = groups.iter().find(|(k, _)| k.as_str() == Some(p)) else { out.push(format!("groups.{name}: parent `{p}` does not exist")); break; }; seen.push(p); if seen.len() > MAX_GROUP_DEPTH { out.push(format!("groups.{name}: parent chain exceeds maximum depth of {MAX_GROUP_DEPTH}")); break; } cur = p_entry.str_of("parent").filter(|s| !s.is_empty()); } } else { out.push(format!("groups.{name}: invalid `parent` (expected non-empty string)")); } } check_limits(&format!("groups.{name}.limits"), entry.get("limits"), out); if let Some(cd) = entry.get("child_default").filter(|v| !v.is_null()) { if !cd.is_mapping() { out.push(format!("groups.{name}.child_default: expected a mapping")); } else { check_limits(&format!("groups.{name}.child_default.limits"), cd.get("limits"), out); } } } }
 }
 
 fn parse_per_field(v: &Value) -> Option<Option<Per>> {
@@ -728,5 +732,39 @@ groups:
             r33.iter().any(|m| m.contains("maximum depth")),
             "33-level hierarchy must be refused: {r33:?}"
         );
+    }
+
+    #[test]
+    fn fix1_a_view_whose_of_is_not_text_is_no_limit() {
+        for bad in ["5", "\"\"", "{}", "[\"points\"]", "true"] {
+            let view = format!(r#"{{"metric":"budget","of":{bad},"amount":10,"per":"day"}}"#);
+            assert_eq!(Limit::of_view(&view), None, "{view}");
+        }
+        assert_eq!(
+            Limit::of_view(r#"{"metric":"budget","of":null,"amount":10,"per":"day"}"#),
+            Some(Limit::new(Metric::Budget, 10, Some(Per::Day)))
+        );
+    }
+
+    #[test]
+    fn fix1_a_group_that_would_be_skipped_is_refused() {
+        let judge = |text: &str| {
+            let mut out = Vec::new();
+            judge_groups(&document(text).expect("yaml"), &mut out);
+            out
+        };
+        for bad in [
+            "groups:\n  42:\n    limits:\n      - { requests: 1, per: day }\n",
+            "groups: [a]\n",
+            "groups: a\n",
+        ] {
+            assert!(!judge(bad).is_empty(), "must refuse: {bad}");
+        }
+        for fine in [
+            "groups:\n",
+            "groups:\n  \"42\":\n    limits:\n      - { requests: 1, per: day }\n",
+        ] {
+            assert!(judge(fine).is_empty(), "must accept: {fine}");
+        }
     }
 }

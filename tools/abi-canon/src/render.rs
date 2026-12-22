@@ -684,21 +684,36 @@ impl<'a> Ctx<'a> {
             ty: self.entries[id].ty.clone(),
             expr: Vec::new(),
         };
-        let mut at = 0;
-        let v = self.expr(&from, &expr, &mut at, 0)?;
-        if at != expr.len() {
-            return Err(format!(
-                "{}: trailing tokens in a const",
-                from.path.join("::")
-            ));
-        }
+        // Held in its declared width, so a const that reads this one reads the value Rust gives it.
+        let v = match (self.resolve(&from.ty), self.whole(&from, &expr)?) {
+            (Ty::Prim(p), v @ Value::Int(_)) if p != "bool" && !p.starts_with('f') => cast(v, &p)?,
+            (_, v) => v,
+        };
         self.busy.remove(&id);
         self.values.insert(id, v.clone());
         Ok(v)
     }
 
+    /// The value of `t`, read to its end: tokens left over are refused.
+    fn whole(&mut self, from: &Entry, t: &[Tok]) -> Result<Value, String> {
+        let mut at = 0;
+        let v = self.expr(from, t, &mut at, 0)?;
+        if at != t.len() {
+            return Err(format!(
+                "{}: trailing tokens in an expression",
+                from.path.join("::")
+            ));
+        }
+        Ok(v)
+    }
+
     fn expr(&mut self, from: &Entry, t: &[Tok], at: &mut usize, min: u8) -> Result<Value, String> {
         let mut lhs = self.unary(from, t, at)?;
+        // The evaluator holds no operand's width, and these read the bits above it (`!0u32 >> 4`).
+        let negative = |op: &str| {
+            let at = from.path.join("::");
+            format!("{at}: `{op}` on a negative operand of unknown width")
+        };
         loop {
             let op = match t.get(*at) {
                 Some(Tok::Punct(p)) => p.clone(),
@@ -708,6 +723,9 @@ impl<'a> Ctx<'a> {
                         _ => return Err("`as` without a type".into()),
                     };
                     *at += 2;
+                    if matches!(lhs, Value::Int(n) if n < 0) {
+                        return Err(negative("as"));
+                    }
                     lhs = cast(lhs, &target)?;
                     continue;
                 }
@@ -734,6 +752,9 @@ impl<'a> Ctx<'a> {
                 ));
             };
             let (a, b) = (*a, *b);
+            if matches!(op.as_str(), ">>" | "/" | "%") && (a < 0 || b < 0) {
+                return Err(negative(&op));
+            }
             lhs = Value::Int(match op.as_str() {
                 "*" => a.wrapping_mul(b),
                 "/" => a.checked_div(b).ok_or("division by zero")?,
@@ -761,7 +782,7 @@ impl<'a> Ctx<'a> {
                 _ => Err("negating a non-number".into()),
             },
             Tok::Punct(p) if p == "!" => match self.unary(from, t, at)? {
-                // Masked to the const's type when rendered.
+                // Cut to the const's declared width by `eval`.
                 Value::Int(v) => Ok(Value::Int(!v)),
                 _ => Err("`!` on a non-integer".into()),
             },
@@ -784,9 +805,7 @@ impl<'a> Ctx<'a> {
                 let parts = crate::parse::split_commas(&inner);
                 if parts.len() == 1 && !inner.iter().any(|t| matches!(t, Tok::Punct(p) if p == ","))
                 {
-                    let mut i = 0;
-                    let v = self.expr(from, &inner, &mut i, 0)?;
-                    return Ok(v);
+                    return self.whole(from, &inner);
                 }
                 Ok(Value::List(self.list(from, &parts)?))
             }
@@ -795,10 +814,8 @@ impl<'a> Ctx<'a> {
                     .iter()
                     .position(|t| matches!(t, Tok::Punct(p) if p == ";"))
                 {
-                    let mut i = 0;
-                    let v = self.expr(from, &inner[..semi], &mut i, 0)?;
-                    let mut j = 0;
-                    let Value::Int(n) = self.expr(from, &inner[semi + 1..], &mut j, 0)? else {
+                    let v = self.whole(from, &inner[..semi])?;
+                    let Value::Int(n) = self.whole(from, &inner[semi + 1..])? else {
                         return Err("a repeat count that is not an integer".into());
                     };
                     return Ok(Value::List(vec![v; n as usize]));
@@ -853,9 +870,7 @@ impl<'a> Ctx<'a> {
                                 from.path.join("::")
                             ));
                         }
-                        let mut i = 2;
-                        let v = self.expr(from, &part, &mut i, 0)?;
-                        fields.push((field.clone(), v));
+                        fields.push((field.clone(), self.whole(from, &part[2..])?));
                     }
                     return Ok(Value::Struct(fields));
                 }
@@ -869,26 +884,14 @@ impl<'a> Ctx<'a> {
     }
 
     fn list(&mut self, from: &Entry, parts: &[Vec<Tok>]) -> Result<Vec<Value>, String> {
-        parts
-            .iter()
-            .map(|p| {
-                let mut i = 0;
-                let v = self.expr(from, p, &mut i, 0)?;
-                if i != p.len() {
-                    return Err(format!(
-                        "{}: trailing tokens in a list item",
-                        from.path.join("::")
-                    ));
-                }
-                Ok(v)
-            })
-            .collect()
+        parts.iter().map(|p| self.whole(from, p)).collect()
     }
 
-    fn entry_id(&self, section: &str, path_tail: &[String]) -> Option<usize> {
-        self.entries
-            .iter()
-            .position(|e| e.section == section && e.path.ends_with(path_tail))
+    /// The const `name` declared in exactly `scope` of `section`.
+    fn entry_id(&self, section: &str, scope: &[String], name: &str) -> Option<usize> {
+        self.entries.iter().position(|e| {
+            e.section == section && e.scope == scope && e.path.last().is_some_and(|n| n == name)
+        })
     }
 
     /// `#define` line value of const `id` in its declared type.
@@ -977,16 +980,9 @@ impl<'a> Ctx<'a> {
                         ty: Ty::Prim(e.repr.clone()),
                         expr: Vec::new(),
                     };
-                    let mut at = 0;
-                    match self.expr(&from, value, &mut at, 0)? {
+                    match self.whole(&from, value)? {
                         Value::Int(n) => next = n,
                         _ => return Err(format!("{section}: enum {} value", e.name)),
-                    }
-                    if at != value.len() {
-                        return Err(format!(
-                            "{section}: {}: trailing tokens in an enum value",
-                            from.path.join("::")
-                        ));
                     }
                 }
                 let text =
@@ -1000,10 +996,8 @@ impl<'a> Ctx<'a> {
             }
         }
         for c in &items.consts {
-            let mut tail = c.scope.clone();
-            tail.push(c.name.clone());
             let id = self
-                .entry_id(section, &tail)
+                .entry_id(section, &c.scope, &c.name)
                 .ok_or("an unregistered const")?;
             let value = self.value_text(id)?;
             put(&mut lines, define_name(&p, &c.scope, &c.name), value)?;
@@ -1076,16 +1070,9 @@ impl<'a> Ctx<'a> {
                 ty: Ty::Prim("u16".into()),
                 expr: Vec::new(),
             };
-            let mut at = 0;
-            match self.expr(&from, r, &mut at, 0)? {
-                Value::Int(v) => retired.push(format!("0x{v:04X}")),
+            match self.whole(&from, r)? {
+                Value::Int(v) => retired.push(format!("0x{:04X}", v as u16)),
                 _ => return Err(format!("{name}: a retired tag that is not a number")),
-            }
-            if at != r.len() {
-                return Err(format!(
-                    "{}: trailing tokens in a retired tag",
-                    from.path.join("::")
-                ));
             }
         }
         put(
@@ -1103,15 +1090,13 @@ impl<'a> Ctx<'a> {
         }
         for t in &k.tags {
             let id = self
-                .entry_id(name, &["tag".into(), t.name.clone()])
+                .entry_id(name, &["tag".to_string()], &t.name)
                 .ok_or("tag")?;
             let v = self.value_text(id)?;
             put(&mut lines, format!("{p}_TAG_{}", t.name), v)?;
         }
         for c in &k.consts {
-            let id = self
-                .entry_id(name, std::slice::from_ref(&c.name))
-                .ok_or("const")?;
+            let id = self.entry_id(name, &[], &c.name).ok_or("const")?;
             let v = self.value_text(id)?;
             put(&mut lines, format!("{p}_{}", c.name), v)?;
         }
@@ -1123,7 +1108,7 @@ impl<'a> Ctx<'a> {
         let mut added: BTreeMap<String, String> = BTreeMap::new();
         for t in &k.added_tags {
             let id = self
-                .entry_id(name, &["tag".into(), t.name.clone()])
+                .entry_id(name, &["tag".to_string()], &t.name)
                 .ok_or("tag")?;
             let v = self.value_text(id)?;
             let (since, absent) = t.added.clone().ok_or("an ADDED tag without since")?;
@@ -1134,9 +1119,7 @@ impl<'a> Ctx<'a> {
             );
         }
         for c in &k.added_consts {
-            let id = self
-                .entry_id(name, std::slice::from_ref(&c.name))
-                .ok_or("const")?;
+            let id = self.entry_id(name, &[], &c.name).ok_or("const")?;
             let v = self.value_text(id)?;
             added.insert(format!("{p}_{}", c.name), v);
             added.insert(

@@ -14,7 +14,7 @@ use windows_sys::Win32::{
         Authorization::{SE_FILE_OBJECT, SetSecurityInfo},
         DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, GetKernelObjectSecurity,
         GetSecurityDescriptorControl, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-        PROTECTED_DACL_SECURITY_INFORMATION, SE_DACL_PROTECTED, SE_SACL_PRESENT,
+        PROTECTED_DACL_SECURITY_INFORMATION, SE_DACL_PRESENT, SE_DACL_PROTECTED, SE_SACL_PRESENT,
         UNPROTECTED_DACL_SECURITY_INFORMATION,
     },
     Storage::FileSystem::{
@@ -83,51 +83,56 @@ pub fn valid_descriptor(bytes: &[u8]) -> bool {
     if bytes.len() < 20 || bytes[0] != 1 || u16::from_le_bytes([bytes[2], bytes[3]]) & 0x8000 == 0 {
         return false;
     }
-    for (slot, sid) in [(4, true), (8, true), (12, false), (16, false)] {
-        let Some(offset) = bytes
-            .get(slot..slot + 4)
-            .and_then(|word| <[u8; 4]>::try_from(word).ok())
-            .map(|word| u32::from_le_bytes(word) as usize)
-        else {
-            return false;
-        };
-        if offset == 0 {
-            continue;
-        }
-        let Some(header) = bytes.get(offset..).and_then(|tail| tail.get(..8)) else {
-            return false;
-        };
-        let length = if sid {
-            if header[0] != 1 || header[1] > 15 {
-                return false;
-            }
-            8 + usize::from(header[1]) * 4
-        } else {
-            usize::from(u16::from_le_bytes([header[2], header[3]]))
-        };
-        if offset < 20
-            || length < 8
-            || offset
-                .checked_add(length)
-                .is_none_or(|end| end > bytes.len())
-        {
-            return false;
-        }
-        if !sid {
-            let mut at = offset + 8;
-            for _ in 0..u16::from_le_bytes([header[4], header[5]]) {
-                let Some(ace) = bytes.get(at..).and_then(|tail| tail.get(..4)) else {
-                    return false;
-                };
-                let size = usize::from(u16::from_le_bytes([ace[2], ace[3]]));
-                if size < 4 || at.checked_add(size).is_none_or(|end| end > offset + length) {
-                    return false;
-                }
-                at += size;
-            }
-        }
-    }
-    true
+    [(4, true), (8, true), (12, false), (16, false)]
+        .into_iter()
+        .all(|(slot, sid)| {
+            let word = [slot, slot + 1, slot + 2, slot + 3].map(|at| bytes[at]);
+            let offset = u32::from_le_bytes(word) as usize;
+            // The kernel reads each component in place, so it must also be DWORD aligned.
+            let part = bytes
+                .get(offset..)
+                .filter(|part| offset >= 20 && offset.is_multiple_of(4) && part.len() >= 8);
+            offset == 0
+                || part.is_some_and(|part| {
+                    if sid {
+                        sid_len(part).is_some()
+                    } else {
+                        valid_acl(part)
+                    }
+                })
+        })
+}
+
+/// Whether the ACL at the start of `part` (at least a header long) and every ACE it counts lie inside it.
+fn valid_acl(part: &[u8]) -> bool {
+    let length = usize::from(u16::from_le_bytes([part[2], part[3]]));
+    let Some(mut aces) = part.get(8..length) else {
+        return false;
+    };
+    (0..u16::from_le_bytes([part[4], part[5]])).all(|_| {
+        let size = ace_len(aces);
+        aces = &aces[size.unwrap_or(0)..];
+        size.is_some()
+    })
+}
+
+/// Bytes of the ACE leading `aces`, when it is a known type whose SID lies wholly inside it.
+fn ace_len(aces: &[u8]) -> Option<usize> {
+    let size = usize::from(u16::from_le_bytes([*aces.get(2)?, *aces.get(3)?]));
+    let ace = aces.get(..size).filter(|_| size.is_multiple_of(4))?;
+    // The SID follows the access mask, and in an object ACE also the flags word and each GUID it states.
+    let sid_at = match *ace.first()? {
+        0..=3 | 9 | 10 | 13 | 14 | 17..=21 => 8,
+        5..=8 | 11 | 12 | 15 | 16 => 12 + 16 * (*ace.get(8)? & 3).count_ones() as usize,
+        _ => return None,
+    };
+    sid_len(ace.get(sid_at..)?).map(|_| size)
+}
+
+/// Bytes of the SID leading `tail`, when all of them are there.
+fn sid_len(tail: &[u8]) -> Option<usize> {
+    let length = 8 + 4 * usize::from(*tail.get(1)?);
+    (tail[0] == 1 && tail[1] <= 15 && length <= tail.len()).then_some(length)
 }
 
 /// Applies a validated self-relative security descriptor (owner, group, DACL, optional label) to `file`.
@@ -151,10 +156,13 @@ pub fn set_security(file: &File, descriptor: &[u8]) -> io::Result<()> {
             "invalid document publication security descriptor control",
         ));
     }
-    let protection = if control & SE_DACL_PROTECTED != 0 {
-        PROTECTED_DACL_SECURITY_INFORMATION
+    // Setting a DACL the descriptor does not state would write a NULL one, which grants everyone full access.
+    let dacl = if control & SE_DACL_PRESENT == 0 {
+        0
+    } else if control & SE_DACL_PROTECTED != 0 {
+        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION
     } else {
-        UNPROTECTED_DACL_SECURITY_INFORMATION
+        DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION
     };
     let offsets: [usize; 4] = [4, 8, 12, 16].map(|slot| {
         u32::from_le_bytes([
@@ -184,11 +192,7 @@ pub fn set_security(file: &File, descriptor: &[u8]) -> io::Result<()> {
         SetSecurityInfo(
             handle(file),
             SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION
-                | GROUP_SECURITY_INFORMATION
-                | DACL_SECURITY_INFORMATION
-                | label
-                | protection,
+            OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | label | dacl,
             component(offsets[0]),
             component(offsets[1]),
             component(offsets[3]).cast(),
@@ -270,5 +274,67 @@ mod tests {
         assert!(target.exists());
         drop(file);
         std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    /// A descriptor whose DACL at offset 20 holds the one ACE `ace`.
+    fn with_ace(ace: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![
+            1, 0, 4, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 0, 0, 0,
+        ];
+        let acl = u8::try_from(8 + ace.len()).expect("a short ACL");
+        bytes.extend_from_slice(&[2, 0, acl, 0, 1, 0, 0, 0]);
+        bytes.extend_from_slice(ace);
+        bytes
+    }
+
+    #[test]
+    fn fix1_an_ace_must_hold_its_whole_sid() {
+        // ACCESS_ALLOWED, 20 bytes: the header, the mask and S-1-1-0.
+        let everyone = [0, 0, 20, 0, 0, 0, 0, 16, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+        assert!(super::valid_descriptor(&with_ace(&everyone)));
+        let mut long = everyone;
+        long[9] = 15;
+        assert!(
+            !super::valid_descriptor(&with_ace(&long)),
+            "a SID past its ACE"
+        );
+        assert!(
+            !super::valid_descriptor(&with_ace(&[0, 0, 4, 0])),
+            "an ACE that is only a header"
+        );
+    }
+
+    #[test]
+    fn fix1_a_component_must_be_aligned() {
+        let sid = [1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+        for (offset, valid) in [(20u8, true), (21, false)] {
+            let mut bytes = vec![1, 0, 0, 0x80, offset];
+            bytes.resize(usize::from(offset), 0);
+            bytes.extend_from_slice(&sid);
+            assert_eq!(super::valid_descriptor(&bytes), valid, "offset {offset}");
+        }
+    }
+
+    #[test]
+    fn fix1_a_descriptor_without_a_dacl_leaves_the_files_own() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+
+        let path = std::env::temp_dir().join(format!("busbar-ffi-nodacl-{}", std::process::id()));
+        // GENERIC_READ and GENERIC_WRITE, with WRITE_DAC and WRITE_OWNER to set the descriptor back.
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .access_mode(0x8000_0000 | 0x4000_0000 | 0x0004_0000 | 0x0008_0000)
+            .open(&path)
+            .expect("file");
+        let before = super::security(&file).expect("security");
+        let mut absent = before.clone();
+        absent[2] &= !4;
+        absent[16..20].fill(0);
+        super::set_security(&file, &absent).expect("set");
+        assert_eq!(super::security(&file).expect("security"), before);
+        drop(file);
+        std::fs::remove_file(&path).expect("cleanup");
     }
 }

@@ -259,8 +259,11 @@ fn split_values(toks: &[Tok]) -> Vec<Vec<Tok>> {
     out
 }
 
-/// Attributes at `i`: returns (repr, align) and moves `i` past them.
-fn attrs(toks: &[Tok], i: &mut usize) -> (Repr, Option<u64>, Option<String>) {
+/// What a run of attributes says of an item's layout: (repr, align, integer repr).
+type Attrs = (Repr, Option<u64>, Option<String>);
+
+/// Attributes at `i`: moves `i` past them. A `repr` whose shape the layouts below lack (`packed`) is refused.
+fn attrs(toks: &[Tok], i: &mut usize) -> Result<Attrs, String> {
     let mut repr = Repr::Rust;
     let mut align = None;
     let mut int = None;
@@ -283,7 +286,11 @@ fn attrs(toks: &[Tok], i: &mut usize) -> (Repr, Option<u64>, Option<String>) {
                                 repr = Repr::Int;
                                 int = Some(x.clone());
                             }
-                            _ => {}
+                            other => {
+                                return Err(format!(
+                                    "unsupported repr {other:?} in a contract block"
+                                ))
+                            }
                         }
                     }
                 }
@@ -293,7 +300,7 @@ fn attrs(toks: &[Tok], i: &mut usize) -> (Repr, Option<u64>, Option<String>) {
             break;
         }
     }
-    (repr, align, int)
+    Ok((repr, align, int))
 }
 
 fn skip_vis(toks: &[Tok], i: &mut usize) {
@@ -354,7 +361,7 @@ fn items_into(toks: &[Tok], scope: &[String], out: &mut Items) -> Result<(), Str
     let mut i = 0;
     while i < toks.len() {
         let start = i;
-        let (repr, align, int) = attrs(toks, &mut i);
+        let (repr, align, int) = attrs(toks, &mut i)?;
         // A feature- or target-gated item (`#[cfg(..)]`) and an anonymous const (`const _: () = assert!(..)`,
         // a compile-time check) are not contract: skipped whole.
         let gated = toks[start..i]
@@ -391,7 +398,7 @@ fn items_into(toks: &[Tok], scope: &[String], out: &mut Items) -> Result<(), Str
                             .enumerate()
                             .map(|(n, f)| {
                                 let mut at = 0;
-                                attrs(f, &mut at);
+                                attrs(f, &mut at)?;
                                 skip_vis(f, &mut at);
                                 Ok(Field {
                                     name: n.to_string(),
@@ -422,7 +429,7 @@ fn items_into(toks: &[Tok], scope: &[String], out: &mut Items) -> Result<(), Str
                 let mut variants = Vec::new();
                 for v in split_values(body) {
                     let mut at = 0;
-                    attrs(&v, &mut at);
+                    attrs(&v, &mut at)?;
                     let vname = ident(v.get(at))
                         .ok_or("enum variant without a name")?
                         .to_string();
@@ -552,7 +559,7 @@ fn named_fields(body: &[Tok]) -> Result<Vec<Field>, String> {
         .iter()
         .map(|f| {
             let mut at = 0;
-            attrs(f, &mut at);
+            attrs(f, &mut at)?;
             skip_vis(f, &mut at);
             let name = ident(f.get(at))
                 .ok_or("a field without a name")?
@@ -778,7 +785,7 @@ fn named(name: String, mut args: Vec<Ty>) -> Ty {
 /// Reads one `kind! { .. }` body.
 fn kind(body: &[Tok]) -> Result<Kind, String> {
     let mut i = 0;
-    attrs(body, &mut i);
+    attrs(body, &mut i)?;
     if !(is_ident(body.get(i), "pub") && is_ident(body.get(i + 1), "trait")) {
         return Err("a kind! block without `pub trait`".into());
     }
@@ -876,7 +883,7 @@ fn structs(b: &[Tok]) -> Result<Vec<Struct>, String> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < b.len() {
-        attrs(b, &mut i);
+        attrs(b, &mut i)?;
         skip_vis(b, &mut i);
         if !is_ident(b.get(i), "struct") {
             return Err(format!("expected a struct, found {:?}", b.get(i)));
@@ -906,7 +913,7 @@ fn tags(b: &[Tok]) -> Result<Vec<Tag>, String> {
     let mut out = Vec::new();
     for stmt in statements(b) {
         let mut at = 0;
-        attrs(&stmt, &mut at);
+        attrs(&stmt, &mut at)?;
         let s = &stmt[at..];
         let name = ident(s.first()).ok_or("a tag without a name")?.to_string();
         if !is_punct(s.get(1), "=") {
@@ -938,7 +945,7 @@ fn consts(b: &[Tok]) -> Result<Vec<Const>, String> {
     let mut out = Vec::new();
     for stmt in statements(b) {
         let mut at = 0;
-        attrs(&stmt, &mut at);
+        attrs(&stmt, &mut at)?;
         let s = &stmt[at..];
         let name = ident(s.first())
             .ok_or("a const without a name")?
@@ -988,7 +995,7 @@ fn statements(b: &[Tok]) -> Vec<Vec<Tok>> {
 
 /// One method at `i`; returns it and the index after it.
 fn method(b: &[Tok], mut i: usize) -> Result<(Method, usize), String> {
-    attrs(b, &mut i);
+    attrs(b, &mut i)?;
     let asynchronous = match ident(b.get(i)) {
         Some("sync") => false,
         Some("async") => true,

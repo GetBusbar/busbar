@@ -216,3 +216,49 @@ fn a_config_block_that_is_no_boolean_lock_is_refused() {
         ok.refusals
     );
 }
+
+#[test]
+fn fix1_a_mint_ceiling_that_would_be_dropped_is_refused() {
+    let policy = |text: &str| {
+        bare(&format!(
+            "auth:\n  chain: [anonymous]\n  policy: {{{text}}}\n"
+        ))
+    };
+    for bad in [
+        "{max_ttl: 3600}",
+        "{max_ttl: \"1 hour\"}",
+        "{binding_modes: user-bound}",
+        "{allowed_pools: fast}",
+        "{allow_caller_credential: [7]}",
+        "7",
+    ] {
+        let s = policy(&format!("mint_ceilings: {{eng: {bad}}}"));
+        assert!(says(&s, "mint_ceilings.eng"), "{bad}: {:?}", s.refusals);
+    }
+    let s = policy("binding_modes: user-bound");
+    assert!(says(&s, "auth.policy.binding_modes"), "{:?}", s.refusals);
+    let ok = policy(
+        "binding_modes: [user-bound], mint_ceilings: {eng: {max_ttl: 1h, binding_modes: [user-bound], allowed_pools: [fast]}}",
+    );
+    assert!(
+        !says(&ok, "mint_ceilings") && !says(&ok, "binding_modes"),
+        "{:?}",
+        ok.refusals
+    );
+}
+
+#[test]
+fn fix1_a_delegation_label_that_is_not_text_is_refused() {
+    let labels = |text: &str| {
+        bare(&format!(
+            "auth:\n  chain: [anonymous]\n  policy:\n    delegated_mint: {{enabled: true, max_ttl: 1h, \
+             principals: {{labels: {text}}}}}\n"
+        ))
+    };
+    for bad in ["{team: sre, level: 3}", "{oncall: true}", "[team]"] {
+        let s = labels(bad);
+        assert!(says(&s, "principals.labels"), "{bad}: {:?}", s.refusals);
+    }
+    let ok = labels("{team: sre, level: \"3\"}");
+    assert!(!says(&ok, "principals.labels"), "{:?}", ok.refusals);
+}

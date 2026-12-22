@@ -55,6 +55,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -213,6 +214,12 @@ def _elf_deps(data: bytes):
                 if not nxt:
                     break
                 vn += nxt
+    # A GLIBC_ABI_ version names a loader feature, not a release (DT_RELR needs glibc 2.36 or a
+    # backport), so the numeric floor below cannot judge it. No shipped target may require one.
+    markers = sorted(v for v in versions if v.startswith("GLIBC_ABI_"))
+    if markers:
+        raise RowFailure("the ELF requires the loader feature(s) %s, which the glibc floor every "
+                         "target declares does not provide" % ", ".join(markers))
     glibc = sorted(
         {v for v in versions if re.fullmatch(r"GLIBC_\d+(\.\d+)*", v)},
         key=lambda v: tuple(int(x) for x in v[6:].split(".")),
@@ -304,15 +311,28 @@ def sha256_file(path: str) -> str:
 
 
 def extract_archive(archive: str, dest: str) -> list:
-    """Unpack `archive` into `dest` and return its member names, refusing traversal entries."""
+    """Unpack `archive` into `dest` and return its member names, refusing traversal entries.
+
+    Every member must be a regular file (only a leading `./` directory entry is allowed): one that
+    was dropped here instead would escape `archive_shape`'s exact-contents comparison."""
     if archive.endswith(".zip"):
         with zipfile.ZipFile(archive) as zf:
-            names = [n for n in zf.namelist() if not n.endswith("/")]
+            infos = [i for i in zf.infolist() if i.filename != "./"]
+            for i in infos:
+                kind = stat.S_IFMT(i.external_attr >> 16)
+                if i.filename.endswith("/") or kind not in (0, stat.S_IFREG):
+                    raise RowFailure("archive member %r is not a regular file (mode type 0o%o)"
+                                     % (i.filename, kind))
+            names = [i.filename for i in infos]
             _refuse_traversal(names)
-            zf.extractall(dest)
+            zf.extractall(dest, members=infos)
     else:
         with tarfile.open(archive, "r:*") as tf:
-            members = [m for m in tf.getmembers() if m.isfile()]
+            members = [m for m in tf.getmembers() if not (m.isdir() and m.name in (".", "./"))]
+            for m in members:
+                if not m.isfile():
+                    raise RowFailure("archive member %r is not a regular file (tar type %r)"
+                                     % (m.name, m.type))
             names = [m.name for m in members]
             _refuse_traversal(names)
             tf.extractall(dest, members=members)
@@ -326,6 +346,7 @@ def _refuse_traversal(names: list) -> None:
 
 
 def run(cmd: list, **kw) -> subprocess.CompletedProcess:
+    kw.setdefault("timeout", 120)  # an artifact that hangs must fail its row, not the whole job
     return subprocess.run(cmd, capture_output=True, text=True, **kw)
 
 
@@ -443,6 +464,28 @@ def _key_list_ok(spec) -> bool:
     return True
 
 
+# A further `[id:][algorithm:]hex` entry joined to the list by a comma, on either side. The structure
+# is matched rather than a bare comma, because unrelated string literals adjoin the list in a binary
+# with no terminator between them. Whitespace is allowed because parse_release_keys trims it.
+_KEY_ENTRY_BEFORE = re.compile(
+    rb"[0-9a-f]{64}\s*,\s*(?:[a-z0-9-]+\s*:\s*)?(?:(?:ed25519|p256)\s*:\s*)?[a-z0-9-]*\Z")
+_KEY_ENTRY_AFTER = re.compile(
+    rb"\s*,\s*(?:[a-z0-9-]+\s*:\s*)?(?:(?:ed25519|p256)\s*:\s*)?[0-9a-f]{64}")
+
+
+def _embeds_exact_key_list(blob: bytes, spec: str) -> bool:
+    """Whether `blob` holds the key list `spec`, and nowhere as part of a longer list."""
+    blob, needle = blob.lower(), spec.lower().encode()
+    at = blob.find(needle)
+    found = at >= 0
+    while at >= 0:
+        end = at + len(needle)
+        if _KEY_ENTRY_BEFORE.search(blob[max(0, at - 1024):at]) or _KEY_ENTRY_AFTER.match(blob, end):
+            return False
+        at = blob.find(needle, at + 1)
+    return found
+
+
 def row_release_pubkey(ctx) -> str:
     key = ctx.pubkey
     if not _key_list_ok(key):
@@ -453,9 +496,10 @@ def row_release_pubkey(ctx) -> str:
         )
     with open(ctx.exe, "rb") as fh:
         blob = fh.read()
-    if key.lower().encode() not in blob.lower():
+    if not _embeds_exact_key_list(blob, key):
         raise RowFailure(
-            "the complete release public key list is NOT present in the shipped binary. "
+            "the complete release public key list is NOT present in the shipped binary, or is there "
+            "only as part of a longer list, whose extra keys the binary would trust too. "
             "`option_env!(\"BUSBAR_RELEASE_PUBKEY\")` is read at COMPILE time and fails silently to "
             "`None`, so the build was green and the comment claimed the key was baked in while this "
             "artifact carried none. This is exactly the busbar-aarch64-unknown-linux-gnu defect that "
@@ -1028,11 +1072,15 @@ def _binary_out_of_image(ctx, ref: str, dest_name: str) -> str:
         if out.returncode != 0:
             raise AssertionError("could not create a container to read the image: %s"
                                  % (out.stderr or "").strip()[:300])
+        # The bytes read must be the bytes the image runs, so the entrypoint must name that file.
+        shown = run(["docker", "inspect", "--format", "{{json .Config.Entrypoint}}", name], timeout=20)
+        want = ["/" + ctx.spec["exe"]]
+        if shown.returncode != 0 or json.loads(shown.stdout or "null") != want:
+            raise AssertionError("the image's entrypoint is %s; the contract says exactly %s"
+                                 % ((shown.stdout or shown.stderr or "").strip()[:300], json.dumps(want)))
         dest = os.path.join(ctx.work, dest_name)
         os.makedirs(dest, exist_ok=True)
-        cp = run(["docker", "cp", "%s:/%s" % (name, ctx.spec["exe"]), dest], timeout=30)
-        if cp.returncode != 0:
-            cp = run(["docker", "cp", "%s:/usr/local/bin/%s" % (name, ctx.spec["exe"]), dest], timeout=30)
+        cp = run(["docker", "cp", "%s:%s" % (name, want[0]), dest], timeout=30)
         if cp.returncode != 0:
             raise AssertionError(
                 "could not read %s out of the image: %s" % (ctx.spec["exe"], (cp.stderr or "").strip()[:300])
@@ -1071,10 +1119,11 @@ def row_image_release_pubkey(ctx) -> str:
     exe = _binary_out_of_image(ctx, ref, "pubkey-probe")
     with open(exe, "rb") as fh:
         blob_bytes = fh.read()
-    if ctx.pubkey.lower().encode() not in blob_bytes.lower():
+    if not _embeds_exact_key_list(blob_bytes, ctx.pubkey):
         raise AssertionError(
             "the binary INSIDE the image does not contain the complete release public key list, so it "
-            "refuses every correctly-signed first-party plugin. "
+            "refuses every correctly-signed first-party plugin, or it holds that list only as part of "
+            "a longer one, whose extra keys it would trust too. "
             "`option_env!(\"BUSBAR_RELEASE_PUBKEY\")` is read at COMPILE time and fails silently to "
             "None: the image build must carry the variable. This is the aarch64 defect (#52), in "
             "the other artifact class. FIX: the image must package the linux-gnu release binary "
@@ -1548,6 +1597,25 @@ def selftest(contract_path: str = DEFAULT_CONTRACT, targets_path: str = DEFAULT_
                         refused = True
                     check("%s %s" % (row.__name__, label), refused,
                           "only the complete expected root list satisfies the row")
+            # FIX1_RED_START
+            third = "a" * 63 + "d"
+            for label, embedded, want in (
+                    ("extra root before", "extra:%s,%s" % (third, mixed), False),
+                    ("extra root after", "%s,extra:%s" % (mixed, third), False),
+                    ("extra spaced root after", "%s , extra : ed25519 : %s" % (mixed, third), False),
+                    ("a second, longer list", "%s padding %s,%s" % (mixed, mixed, third), False),
+                    ("adjoining literals", "entry is empty, " + mixed + ", expected one of", True)):
+                with open(ctx.exe, "wb") as fh:
+                    fh.write(embedded.encode())
+                for row in (row_release_pubkey, row_image_release_pubkey):
+                    try:
+                        row(ctx)
+                        passed = True
+                    except (RowFailure, AssertionError):
+                        passed = False
+                    check("%s %s" % (row.__name__, label), passed == want,
+                          "a binary that trusts a further root is refused; adjoining text is not a root")
+            # FIX1_RED_END
             with open(ctx.exe, "wb") as fh:
                 fh.write(mixed.encode())
             runtime.stderr = "this build embeds no busbar release key"
@@ -1558,6 +1626,111 @@ def selftest(contract_path: str = DEFAULT_CONTRACT, targets_path: str = DEFAULT_
                 refused = True
             check("image runtime refusal remains enforced", refused,
                   "embedded bytes do not override the running program's refusal")
+
+    # FIX1_RED_START
+    # ── WHAT THE ARCHIVE, ELF, IMAGE AND PROCESS READERS REFUSE ─────────────────────────────────
+    def refuses(call):
+        try:
+            call()
+            return False
+        except (RowFailure, AssertionError):
+            return True
+
+    with tempfile.TemporaryDirectory(prefix="busbar-archive-members-") as fixture:
+        def tar_with(kind):
+            path = os.path.join(fixture, "a.tar.gz")
+            with tarfile.open(path, "w:gz") as tf:
+                for name in ("busbar", "LICENSE", "NOTICE", "THIRD-PARTY-LICENSES"):
+                    tf.addfile(tarfile.TarInfo(name))
+                if kind is not None:
+                    odd = tarfile.TarInfo("x")
+                    odd.type, odd.linkname = kind, "busbar"
+                    tf.addfile(odd)
+            return path
+
+        def zip_with(name, mode):
+            path = os.path.join(fixture, "a.zip")
+            with zipfile.ZipFile(path, "w") as zf:
+                zf.writestr("busbar.exe", b"x")
+                if name is not None:
+                    odd = zipfile.ZipInfo(name)
+                    odd.external_attr = mode << 16
+                    zf.writestr(odd, b"")
+            return path
+
+        out = os.path.join(fixture, "out")
+        check("a tar of regular files is unpacked", len(extract_archive(tar_with(None), out)) == 4,
+              "the control: the four contract members are listed")
+        for label, kind in (("symlink", tarfile.SYMTYPE), ("hard link", tarfile.LNKTYPE),
+                            ("fifo", tarfile.FIFOTYPE), ("directory", tarfile.DIRTYPE)):
+            check("a tar %s member is refused" % label,
+                  refuses(lambda: extract_archive(tar_with(kind), out)),
+                  "a dropped member would escape the exact-contents comparison")
+        check("a zip of regular files is unpacked", extract_archive(zip_with(None, 0), out) == ["busbar.exe"],
+              "the control: a member with no unix mode is a regular file")
+        for label, name, mode in (("directory", "x/", 0o040755), ("symlink", "x", 0o120777)):
+            check("a zip %s member is refused" % label,
+                  refuses(lambda: extract_archive(zip_with(name, mode), out)),
+                  "a dropped member would escape the exact-contents comparison")
+
+    def elf_requiring(*names):
+        """A section-header-only ELF64: a null section, .gnu.version_r and its string table."""
+        strings, offsets = b"\0", []
+        for name in names:
+            offsets.append(len(strings))
+            strings += name.encode() + b"\0"
+        need = struct.pack("<HHIII", 1, len(names), 0, 16, 0)
+        for i, off in enumerate(offsets):
+            need += struct.pack("<IHHII", 0, 0, 0, off, 16 if i + 1 < len(names) else 0)
+        header = bytearray(64)
+        struct.pack_into("<Q", header, 40, 64 + len(need) + len(strings))
+        struct.pack_into("<HH", header, 58, 64, 3)
+        return (bytes(header) + need + strings + bytes(64)
+                + struct.pack("<IIQQQQIIQQ", 0, 0x6FFFFFFE, 0, 0, 64, len(need), 2, 1, 0, 0)
+                + struct.pack("<IIQQQQIIQQ", 0, 3, 0, 0, 64 + len(need), len(strings), 0, 0, 0, 0))
+
+    check("numeric glibc versions are read",
+          _elf_deps(elf_requiring("GLIBC_2.17", "GLIBC_2.2.5")) == ([], ["GLIBC_2.2.5", "GLIBC_2.17"]),
+          "the control: the fixture is a readable ELF")
+    check("a GLIBC_ABI_ loader feature is refused",
+          refuses(lambda: _elf_deps(elf_requiring("GLIBC_2.17", "GLIBC_ABI_DT_RELR"))),
+          "DT_RELR needs glibc 2.36 or a backport, which the numeric floor cannot see")
+
+    with tempfile.TemporaryDirectory(prefix="busbar-image-entrypoint-") as fixture:
+        ctx = Ctx()
+        ctx.image, ctx.work = "example.invalid/busbar@sha256:" + "a" * 64, fixture
+        ctx.spec = {"exe": "busbar", "platform": "linux/amd64"}
+        ctx.packaged_from = os.path.join(fixture, "packaged")
+        with open(ctx.packaged_from, "wb") as fh:
+            fh.write(b"binary")
+
+        def docker_showing(entrypoint):
+            def docker(cmd, **_kw):
+                if cmd[1] == "cp":
+                    shutil.copy(ctx.packaged_from, os.path.join(cmd[3], "busbar"))
+                return subprocess.CompletedProcess(
+                    cmd, 0, stdout=entrypoint if cmd[1] == "inspect" else "", stderr="")
+            return docker
+
+        for entrypoint, want in (('["/busbar"]', False), ('["/usr/local/bin/busbar"]', True),
+                                 ("null", True)):
+            with patch.dict(row_image_matches_packaged_binary.__globals__, run=docker_showing(entrypoint)):
+                check("an image with entrypoint %s" % entrypoint,
+                      refuses(lambda: row_image_matches_packaged_binary(ctx)) == want,
+                      "the binary read out of the image must be the one the image runs")
+
+    ctx = Ctx()
+    ctx.exe, ctx.version, given = "unused-artifact", "1.6.0", {}
+
+    def recorded(cmd, **kw):
+        given.update(kw)
+        return subprocess.CompletedProcess(cmd, 0, stdout="busbar 1.6.0\n", stderr="")
+
+    with patch.object(subprocess, "run", side_effect=recorded):
+        row_version_anchored(ctx)
+    check("an artifact execution is bounded", given.get("timeout") is not None,
+          "a binary that hangs on --version must fail its row")
+    # FIX1_RED_END
 
     # Exercise the row's actual config writer, stopping before any listener or artifact runs.
     # A legacy providers/models-only config must fail this control even if boot is mocked.

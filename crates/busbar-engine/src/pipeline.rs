@@ -186,9 +186,10 @@ pub struct Serving {
     pub snapshot: Snapshot,
     pub plane: Arc<Plane>,
     pub transport: Arc<Transport>,
-    spent: Vec<AtomicU64>,
-    /// Of `spent`, the slots reserved by attempts still in flight (not carried into the next generation).
-    pending: Vec<AtomicU64>,
+    spent: Vec<Arc<AtomicU64>>,
+    /// Of `spent`, the slots reserved by attempts still in flight. Both are shared with the next generation under an
+    /// unchanged cap; under another, only what is spent is carried.
+    pending: Vec<Arc<AtomicU64>>,
     turns: Vec<SetTurn>,
     set_plans: Vec<SetPlan>,
     member_arcs: Box<[MemberArc]>,
@@ -251,6 +252,8 @@ pub(crate) struct WorkEntry {
 #[derive(Default)]
 pub(crate) struct WorkBook {
     runs: std::sync::Mutex<std::collections::HashMap<String, WorkEntry>>,
+    /// Runs per subject, never understated; locked after `runs`.
+    held: std::sync::Mutex<std::collections::HashMap<String, usize>>,
 }
 
 /// Result of claiming single-billed `RunUsage` ownership from [`WorkBook`].
@@ -265,8 +268,17 @@ pub(crate) enum RunClaim {
 
 impl WorkBook {
     const MAX_RUNS: usize = 65_536;
+    /// The live runs one subject may hold, so none can fill the book for the rest.
+    const MAX_PER_SUBJECT: usize = 4_096;
     const DEFAULT_TTL_S: u64 = 86_400;
     const SETTLED_GRACE_S: u64 = 300;
+
+    impl_one! {
+        /// Whether `subject` holds its whole share: only a tally at the cap recounts the live runs.
+        fn share_spent(runs: &std::collections::HashMap<String, WorkEntry>, held: &mut std::collections::HashMap<String, usize>, subject: &str, now_s: u64) -> bool { let Some(n) = held.get_mut(subject).filter(|n| **n >= Self::MAX_PER_SUBJECT) else { return false; }; *n = runs.values().filter(|e| e.expires_at_s > now_s && !(e.settled && e.usage_claimed) && e.subject.as_deref() == Some(subject)).count(); *n >= Self::MAX_PER_SUBJECT }
+        /// Drops expired, then finished, runs from a full book; retallies when that made room.
+        fn reclaim(runs: &mut std::collections::HashMap<String, WorkEntry>, held: &mut std::collections::HashMap<String, usize>, now_s: u64) { runs.retain(|_, e| e.expires_at_s > now_s); if runs.len() >= Self::MAX_RUNS { runs.retain(|_, e| !(e.settled && e.usage_claimed)); }; if runs.len() < Self::MAX_RUNS { held.clear(); for s in runs.values().filter_map(|e| e.subject.as_ref()) { *held.entry(s.clone()).or_default() += 1; } } }
+    }
 
     pub(crate) fn open(
         &self,
@@ -279,15 +291,14 @@ impl WorkBook {
         let now_s = crate::authn::now_s();
         let reference = busbar_plugin_sdk::codec::hex_lower(&busbar_crypto::random::<16>().ok()?);
         let mut runs = self.runs.lock().ok()?;
+        let mut held = self.held.lock().ok()?;
         if runs.len() >= Self::MAX_RUNS {
-            runs.retain(|_, e| e.expires_at_s > now_s);
+            Self::reclaim(&mut runs, &mut held, now_s);
         }
-        if runs.len() >= Self::MAX_RUNS {
-            runs.retain(|_, e| !(e.settled && e.usage_claimed));
-        }
-        if runs.len() >= Self::MAX_RUNS {
+        if runs.len() >= Self::MAX_RUNS || Self::share_spent(&runs, &mut held, subject, now_s) {
             return None;
         }
+        *held.entry(subject.to_owned()).or_default() += 1;
         runs.insert(
             reference.clone(),
             WorkEntry {
@@ -375,13 +386,14 @@ fn ticket_permits(ticket: &crate::authn::Ticket, serving: &Serving, path: &str) 
     let Some((kind, val)) = ticket.resource.split_once(':') else {
         return false;
     };
-    if kind.is_empty() || val.is_empty() {
-        return false;
-    }
     match kind {
-        "path" => path == val || path.starts_with(&format!("{val}/")),
-        _ if kind == serving.snapshot.term => ticket.grants.permits(kind, val),
-        _ => true,
+        "path" => !val.is_empty() && (path == val || path.starts_with(&format!("{val}/"))),
+        // The plane's term or a walk kind it declares names something granted; any other kind binds nothing.
+        _ => {
+            let (term, kinds) = (&serving.snapshot.term, &serving.snapshot.kinds);
+            (kind == term || kinds.iter().any(|(_, k)| k == kind))
+                && ticket.grants.permits(term, val)
+        }
     }
 }
 
@@ -466,8 +478,8 @@ impl_one! {
 
 impl Serving {
     pub fn new(snapshot: Snapshot, plane: Arc<Plane>, transport: Arc<Transport>) -> Self {
-        let spent = snapshot.members.iter().map(|_| AtomicU64::new(0)).collect();
-        let pending = snapshot.members.iter().map(|_| AtomicU64::new(0)).collect();
+        let spent = snapshot.members.iter().map(|_| Arc::default()).collect();
+        let pending = snapshot.members.iter().map(|_| Arc::default()).collect();
         let turns = snapshot.sets.iter().map(|_| SetTurn::default()).collect();
         let set_plans = snapshot.sets.iter().map(compile_set_plan).collect();
         let (member_arcs, set_arcs) = Self::intern_snapshot(&snapshot);
@@ -1016,6 +1028,10 @@ impl Node {
         fn key_entry_for(&self, principal: &Principal) -> Option<Arc<crate::authn::KeyEntry>> { match principal { Principal::Key { id, .. } | Principal::Delegate { id, .. } => self.keys.entry(id), _ => None } }
         /// RFC 8707: a core-signed key whose audience is not the route's, or a plugin-verified identity whose VF_AUDIENCE is not the audience its route states or whose VF_LIVE_UNTIL has passed, is refused.
         fn refused_on(principal: &Principal, key: Option<&crate::authn::KeyEntry>, audience: Option<&str>) -> bool { match principal { Principal::Key { .. } | Principal::Delegate { .. } => key.and_then(|e| e.key.audience.as_deref()) != audience, Principal::Identity { facts, .. } => facts.live_until.is_some_and(|t| t <= crate::authn::now_s()) || (audience.is_some() && facts.audience.as_deref() != audience), Principal::Anonymous => false } }
+        /// Whether catalog route `r` of `s` lists for a caller judged on route `asked` alone: it is that route, or both sit under the node's own chain and `r` states an audience the caller is bound to.
+        fn joins((asked, own_chain): (&Route, bool), (principal, key): (&Principal, Option<&crate::authn::KeyEntry>), (s, r): (&Serving, &Route)) -> bool { std::ptr::eq(r, asked) || (own_chain && !s.route_chains.iter().any(|(id, _)| *id == r.id) && !Self::refused_on(principal, key, r.audience.as_deref())) }
+        /// Redeems a ticket on `route`: one bound to a path there, or to a name of the kind the route walks, which then reaches that name alone and not all its issuer was granted.
+        fn redeem(&self, token: &str, (serving, route): (&Serving, &Route), path: &str) -> Option<crate::authn::Ticket> { let term = serving.snapshot.term.as_str(); let walks = |k: &str| k == "path" || k == term || serving.snapshot.kind(route.id) == Some(k); let mut ticket = self.keys.take_ticket_for(token, |t| t.resource.split_once(':').is_some_and(|(k, _)| walks(k)) && ticket_permits(t, serving, path))?; if let Some((_, name)) = ticket.resource.split_once(':').filter(|r| r.0 != "path") { let mut fields = ticket.grants.fields(); fields.retain(|(f, _)| f.strip_prefix("allowed_") != Some(term)); fields.push((format!("allowed_{term}"), format!("[{}]", busbar_host::errors::quote(name)))); ticket.grants = Grants::of_key(&fields); } Some(ticket) }
         /// A token the door verified (as a bearer, or proven under its sender constraint), as the caller it names: refused unless it is bound to exactly the matched route's audience.
         fn issued(verified: VerifiedToken, matched: Option<(&Serving, &Route)>, minted_via: &mut Option<(String, String)>) -> Result<Principal, ()> { if verified.audience.as_deref() != matched.and_then(|(_, r)| r.audience.as_deref()) { return Err(()); } *minted_via = Some((verified.issuer, verified.client_id)); let facts = Facts { audience: verified.audience, bound: verified.bound, ..Facts::default() }; Ok(Principal::Identity { provider: "issuer".to_owned(), subject: verified.subject, operator: false, roles: verified.scopes, replay: None, facts }) }
     }
@@ -1291,26 +1307,26 @@ impl Node {
             {
                 serving.datagram_caps = Arc::clone(&old.datagram_caps);
             }
-            for (member, spent) in serving.snapshot.members.iter().zip(&serving.spent) {
-                let Some(cap) = member.max_requests else {
+            let slots = serving.spent.iter_mut().zip(&mut serving.pending);
+            for (member, (spent, pending)) in serving.snapshot.members.iter().zip(slots) {
+                let olds = old.snapshot.members.iter();
+                let mut olds = olds.zip(old.spent.iter().zip(&old.pending));
+                let Some((prev, (used, held))) = olds.find(|(m, _)| m.name == member.name) else {
                     continue;
                 };
-                let prior = old
-                    .snapshot
-                    .members
-                    .iter()
-                    .zip(old.spent.iter().zip(&old.pending))
-                    .find_map(|(m, (used, held))| {
-                        // An in-flight reservation settles on the old generation: carry only what is spent.
-                        let used = used
-                            .load(Ordering::Acquire)
-                            .saturating_sub(held.load(Ordering::Acquire));
-                        let left = m.max_requests?.saturating_sub(used);
-                        (m.name == member.name).then_some(left)
-                    });
-                if let Some(left) = prior {
-                    spent.store(cap.saturating_sub(left), Ordering::Release);
+                let Some((cap, prior)) = member.max_requests.zip(prev.max_requests) else {
+                    continue;
+                };
+                if cap == prior {
+                    // One unchanged cap is one budget: an attempt in flight across the reload still counts in it.
+                    (*spent, *pending) = (Arc::clone(used), Arc::clone(held));
+                    continue;
                 }
+                // An in-flight reservation settles on the old generation: carry only what is spent.
+                let inflight = held.load(Ordering::Acquire);
+                let used = used.load(Ordering::Acquire).saturating_sub(inflight);
+                let left = prior.saturating_sub(used);
+                spent.store(cap.saturating_sub(left), Ordering::Release);
             }
         }
         if let Some(legacy) = next.iter().find(|s| s.snapshot.legacy) {
@@ -1371,13 +1387,7 @@ impl Node {
         minted_via: &mut Option<(String, String)>,
     ) -> Result<Option<Principal>, ()> {
         if crate::authn::bare_ticket(token).is_some() {
-            let Some((serving, _)) = matched else {
-                return Ok(None);
-            };
-            let Some(ticket) = self
-                .keys
-                .take_ticket_for(token, |t| ticket_permits(t, serving, path))
-            else {
+            let Some(ticket) = matched.and_then(|at| self.redeem(token, at, path)) else {
                 return Ok(None);
             };
             let subject = ticket.subject.clone();
@@ -1430,7 +1440,8 @@ impl Node {
         }
         let mut minted_via: Option<(String, String)> = None;
         let mut ticket_auth: Option<crate::authn::Ticket> = None;
-        let chain = self.chain.load_full();
+        let own = serving.route_chains.iter().find(|(id, _)| *id == route.id);
+        let chain = own.map_or_else(|| self.chain.load_full(), |(_, c)| Arc::clone(c));
         let records = Records::new(head.as_bytes());
         let auth_outcome = chain
             .authenticate_async(records, &[], "", &[], &self.keys)
@@ -2101,12 +2112,14 @@ impl Node {
                         })
                         .collect();
                     if catalog_matches.len() > 1 {
+                        let who = (&principal, key_entry.as_deref());
                         let granted_planes: Vec<(&Serving, &Route)> = catalog_matches
                             .iter()
                             .copied()
-                            .filter(|(s, _)| {
+                            .filter(|(s, r)| {
                                 let t = s.snapshot.term.as_str();
-                                grants.holds(t)
+                                Self::joins((route, route_chain.is_none()), who, (*s, *r))
+                                    && grants.holds(t)
                                     && s.snapshot.names().into_iter().any(|n| grants.permits(t, n))
                             })
                             .collect();
@@ -2124,6 +2137,16 @@ impl Node {
                         }
                     }
                 }
+                // Metered per provider: two identity providers may each name the same subject.
+                let identity_key = match &principal {
+                    Principal::Identity {
+                        provider, subject, ..
+                    } if !subject.is_empty() => Some(crate::connections::caller_id(
+                        Some(provider.as_str()),
+                        subject,
+                    )),
+                    _ => None,
+                };
                 let subject = subject(&principal);
                 let caller = (&*grants, subject.as_deref(), extra_catalog.as_slice());
                 let (key, group_owned, group_ref): (Option<&str>, Option<String>, Option<&str>) =
@@ -2139,19 +2162,11 @@ impl Node {
                                 key_entry.as_deref().and_then(|e| e.key.group.as_deref()),
                             ),
                             Principal::Identity {
-                                provider,
-                                subject,
-                                roles,
-                                ..
+                                provider, roles, ..
                             } => {
                                 let binding_groups = self.binding_groups.load();
-                                let id = if subject.is_empty() {
-                                    provider.as_str()
-                                } else {
-                                    subject.as_str()
-                                };
                                 (
-                                    Some(id),
+                                    Some(identity_key.as_deref().unwrap_or(provider)),
                                     bound_group(&binding_groups, provider, roles)
                                         .map(str::to_owned),
                                     None,
@@ -2412,6 +2427,7 @@ pub(crate) trait SyncRespond {
     impl_one! {
         fn emit_stamped(&self, pieces: u32, arg: u32, parts: &[&[u8]], head_stamped: bool) -> Result<(), String> { let _ = head_stamped; self.emit(pieces, arg, parts) }
         fn with_security_policy(&self, f: &mut dyn FnMut(Option<&str>, bool)) { f(None, false); }
+        fn hold(&self, _msg: Msg) {} fn held(&self) -> Option<Msg> { None }
     }
     fn cut(&self);
     fn waited(&self, upstream: Duration);
@@ -2475,6 +2491,7 @@ impl Drop for DynFlush<'_> {
 }
 
 struct DynMessage<'a> {
+    sync: &'a dyn SyncRespond,
     state: &'a Cell<AsyncState>,
     active: bool,
 }
@@ -2483,13 +2500,13 @@ impl Future for DynMessage<'_> {
     type Output = Msg;
 
     impl_one! {
-        fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> { if !self.active { self.state.set(AsyncState::WantMessage); self.active = true; return Poll::Pending; } match self.state.replace(AsyncState::Idle) { AsyncState::MessageDone(msg) => { self.active = false; Poll::Ready(msg) } other => { self.state.set(other); Poll::Pending } } }
+        fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> { if !self.active { if let Some(msg) = self.sync.held() { return Poll::Ready(msg); } self.state.set(AsyncState::WantMessage); self.active = true; return Poll::Pending; } match self.state.replace(AsyncState::Idle) { AsyncState::MessageDone(msg) => { self.active = false; Poll::Ready(msg) } other => { self.state.set(other); Poll::Pending } } }
     }
 }
 
 impl Drop for DynMessage<'_> {
     impl_one! {
-        fn drop(&mut self) { if !self.active { return; } match self.state.replace(AsyncState::Idle) { AsyncState::InFlightMessage => self.state.set(AsyncState::Cancel), AsyncState::WantMessage | AsyncState::MessageDone(_) | AsyncState::Idle => {} other => self.state.set(other) } }
+        fn drop(&mut self) { if !self.active { return; } match self.state.replace(AsyncState::Idle) { AsyncState::InFlightMessage => self.state.set(AsyncState::Cancel), AsyncState::MessageDone(msg) => self.sync.hold(msg), AsyncState::WantMessage | AsyncState::Idle => {} other => self.state.set(other) } }
     }
 }
 
@@ -2501,7 +2518,7 @@ impl Respond for DynOut<'_> {
         fn cut(&mut self) { self.sync.cut(); }
         fn waited(&mut self, upstream: Duration) { self.sync.waited(upstream); }
         fn upgrade(&mut self) -> bool { self.sync.upgrade() }
-        fn message(&mut self) -> impl Future<Output = Msg> { DynMessage { state: self.state, active: false } }
+        fn message(&mut self) -> impl Future<Output = Msg> { DynMessage { sync: self.sync, state: self.state, active: false } }
         fn has_pending(&self) -> bool { self.sync.has_pending() }
         fn close(&mut self, reason: u32) { self.sync.close(reason); }
     }
@@ -2518,6 +2535,7 @@ impl<R: Respond> SyncRespond for RefCell<Wrapped<'_, R>> {
         fn has_pending(&self) -> bool { self.borrow().has_pending() }
         fn close(&self, reason: u32) { self.borrow_mut().close(reason); }
         fn set_stamp(&self, stamp: crate::authn::Stamp) { self.borrow_mut().stamp = Some(stamp); }
+        fn hold(&self, msg: Msg) { self.borrow_mut().held = Some(msg); } fn held(&self) -> Option<Msg> { self.borrow_mut().held.take() }
     }
 }
 
@@ -2596,11 +2614,13 @@ pub(crate) struct Wrapped<'o, R: Respond> {
     out: Option<&'o mut R>,
     timing: Option<(Instant, Duration)>,
     stamp: Option<crate::authn::Stamp>,
+    /// A client message received for a `message` future that was dropped before it took it: the next one's.
+    held: Option<Msg>,
 }
 
 impl<'o, R: Respond> Wrapped<'o, R> {
     impl_one! {
-        pub(crate) fn new(out: &'o mut R, timing: Option<(Instant, Duration)>) -> Self { Self { out: Some(out), timing, stamp: None } }
+        pub(crate) fn new(out: &'o mut R, timing: Option<(Instant, Duration)>) -> Self { Self { out: Some(out), timing, stamp: None, held: None } }
         fn responder(&mut self) -> &mut R { self.out.as_deref_mut().expect("responder available") }
     }
 }
@@ -3323,8 +3343,9 @@ mod role_binding_tests {
         let book = WorkBook::default();
         let mut refs = Vec::new();
         for i in 0..WorkBook::MAX_RUNS {
+            let subject = format!("u{}", i % 64);
             let r = book
-                .open(Some("alice"), Some("k1"), Some("g1"), &format!("t{i}"))
+                .open(Some(&subject), Some("k1"), Some("g1"), &format!("t{i}"))
                 .expect("slot available");
             refs.push(r);
         }
@@ -3333,13 +3354,13 @@ mod role_binding_tests {
                 .is_none(),
             "must refuse instead of silently evicting live unmetered work"
         );
-        assert!(book.settle(&refs[0], Some("alice")));
+        assert!(book.settle(&refs[0], Some("u0")));
         assert!(matches!(
-            book.claim_run_usage(&refs[0], Some("alice")),
+            book.claim_run_usage(&refs[0], Some("u0")),
             RunClaim::Claimed(_)
         ));
         assert!(matches!(
-            book.claim_run_usage(&refs[0], Some("alice")),
+            book.claim_run_usage(&refs[0], Some("u0")),
             RunClaim::AlreadyClaimed
         ));
         assert!(
@@ -3720,5 +3741,317 @@ mod role_binding_tests {
                 "expired VF_LIVE_UNTIL identity must be refused on {method} {path}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod fix1_serving_tests {
+    use super::*;
+
+    mod idle_transport {
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plugin::{Endpoints, Open};
+        use busbar_plugin_sdk::records::Out;
+        use busbar_plugin_sdk::transport::ConnInfo;
+        use busbar_plugin_sdk::Transport;
+
+        pub struct Idle;
+
+        impl Open for Idle {
+            async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                Ok(Idle)
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+        }
+
+        impl Transport for Idle {
+            type Session = Idle;
+
+            fn begin(
+                &self,
+                _h: &Host,
+                _conn: &ConnInfo<'_>,
+                _out: &mut Out<'_>,
+            ) -> Result<Idle, Fail> {
+                Ok(Idle)
+            }
+        }
+
+        busbar_plugin_sdk::plugin!(Transport, Idle, name: "engine-fix1-idle-transport");
+    }
+
+    mod idle_plane {
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plane::{self as p, tag as pt, PlaneReq, Target};
+        use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+        use busbar_plugin_sdk::records::Out;
+        use busbar_plugin_sdk::types::Bytes;
+        use busbar_plugin_sdk::Plane;
+
+        pub struct Idle;
+        pub struct Sess;
+
+        impl Open for Idle {
+            async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                Ok(Idle)
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+            fn describe(d: &mut Describe<'_>) {
+                d.methods(p::M_REQUEST | p::M_UPSTREAM | p::M_PIECE | p::M_END)
+                    .schema(r#"{"type":"object"}"#)
+                    .item_text(pt::D_ROOT_TERM, "pools");
+            }
+        }
+
+        impl Plane for Idle {
+            type Session = Sess;
+
+            fn request(
+                &self,
+                _h: &Host,
+                _req: &PlaneReq<'_>,
+                _body: Bytes<'_>,
+                _out: &mut Out<'_>,
+            ) -> Result<Sess, Fail> {
+                Ok(Sess)
+            }
+
+            fn upstream(
+                &self,
+                _h: &Host,
+                _s: &mut Sess,
+                _target: &Target<'_>,
+                _out: &mut Out<'_>,
+            ) -> Result<(), Fail> {
+                Ok(())
+            }
+
+            fn piece(
+                &self,
+                _h: &Host,
+                _s: &mut Sess,
+                _from: u32,
+                _exchange: u32,
+                _flags: u32,
+                _bytes: Bytes<'_>,
+                _out: &mut Out<'_>,
+            ) -> Result<(), Fail> {
+                Ok(())
+            }
+
+            fn end(&self, _h: &Host, _s: Sess, _out: &mut Out<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+        }
+
+        busbar_plugin_sdk::plugin!(Plane, Idle, name: "engine-fix1-idle-plane");
+    }
+
+    /// A serving of the plane `pools`, whose route 1 walks the kind `pool`.
+    fn serving(member: crate::snapshot::Member) -> Serving {
+        let linked = busbar_host::Linked {
+            alias: "engine-fix1-idle-transport",
+            plugin: &idle_transport::PLUGIN,
+        };
+        let image = busbar_host::admit(linked, 0).expect("admit transport");
+        let transport = Transport::open(&image, "idle-tr").expect("open transport");
+        let linked = busbar_host::Linked {
+            alias: "engine-fix1-idle-plane",
+            plugin: &idle_plane::PLUGIN,
+        };
+        let image = busbar_host::admit(linked, 0).expect("admit plane");
+        let accept = busbar_host::egress::Accept::default();
+        let plane = Plane::open(&image, "idle-pl", b"{}", None, accept).expect("open plane");
+        let snapshot = Snapshot {
+            term: "pools".into(),
+            kinds: vec![(1, "pool".into())],
+            members: vec![member],
+            ..Snapshot::default()
+        };
+        Serving::new(snapshot, plane, Arc::new(transport))
+    }
+
+    fn ticket_for(keys: &Keys, resource: &str) -> String {
+        let names = vec!["a".to_owned(), "b".to_owned()];
+        let spec = crate::authn::TicketSpec {
+            subject: "alice".into(),
+            provider: None,
+            grants: Grants::stated([
+                ("allowed_pools", names),
+                ("allow_caller_credential", vec!["byok".to_owned()]),
+            ]),
+            group: None,
+            key: Some("vk_1".into()),
+            plane: "pools".into(),
+            resource: resource.into(),
+            record: Vec::new(),
+            once: false,
+            ttl_s: 60,
+        };
+        keys.issue_ticket(spec).expect("issued").0
+    }
+
+    #[test]
+    fn fix1_a_ticket_for_an_undeclared_kind_or_an_ungranted_name_is_refused() {
+        let serving = serving(crate::snapshot::Member::default());
+        let keys = Keys::default();
+        let permits = |resource: &str| {
+            let token = ticket_for(&keys, resource);
+            keys.take_ticket_for(&token, |t| ticket_permits(t, &serving, "/v1/x"))
+                .is_some()
+        };
+        assert!(permits("pools:a") && permits("pool:a") && permits("path:/v1"));
+        assert!(!permits("widget:a"), "a kind the plane never declared");
+        assert!(!permits("pool:c"), "a name its issuer was never granted");
+    }
+
+    #[test]
+    fn fix1_a_redeemed_ticket_reaches_only_the_name_it_was_issued_for() {
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        let serving = serving(crate::snapshot::Member::default());
+        let route = Route {
+            id: 1,
+            ..Route::default()
+        };
+        let node = Node::default();
+        let token = ticket_for(node.keys(), "pool:a");
+        let (mut ticket, mut minted) = (None, None);
+        let matched = Some((&serving, &route));
+        let who = rt.block_on(node.recover_bearer(
+            &token,
+            matched,
+            "/v1/x",
+            None,
+            &mut ticket,
+            &mut minted,
+        ));
+        assert!(matches!(who, Ok(Some(Principal::Identity { .. }))));
+        let grants = ticket.expect("a ticket").grants;
+        assert!(grants.permits("pools", "a"));
+        assert!(grants.permits(crate::grants::CALLER, "byok"));
+        assert!(!grants.permits("pools", "b"), "the issuer's other names");
+    }
+
+    #[test]
+    fn fix1_a_line_session_is_judged_by_its_routes_own_auth_chain() {
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        let binding = busbar_config::Binding {
+            member: "anonymous".to_owned(),
+            role: "*".to_owned(),
+            grants: vec![("allowed_pools".to_owned(), vec!["*".to_owned()])],
+            group: None,
+            admin_scope: None,
+        };
+        let node = Node::default()
+            .authenticating(Chain(vec![crate::authn::Link::Anonymous]))
+            .granting(&[binding]);
+        let route = Route {
+            id: 1,
+            ..Route::default()
+        };
+        let admitted = |serving: &Serving| {
+            let session = node.authenticate_line(serving, &route, None, "ENV", "pools");
+            rt.block_on(session).is_ok()
+        };
+        let open = serving(crate::snapshot::Member::default());
+        assert!(admitted(&open), "the node's own chain admits anonymous");
+        let keyed = Arc::new(Chain(vec![crate::authn::Link::Keys]));
+        let closed = serving(crate::snapshot::Member::default()).route_chaining(vec![(1, keyed)]);
+        assert!(!admitted(&closed), "the route's chain admits only keys");
+    }
+
+    #[test]
+    fn fix1_a_reload_keeps_an_in_flight_reservation_inside_the_cap() {
+        let capped = || {
+            serving(crate::snapshot::Member {
+                name: "m".into(),
+                max_requests: Some(1),
+                ..crate::snapshot::Member::default()
+            })
+        };
+        let node = Node::new(vec![capped()]);
+        let old = node.servings();
+        let in_flight = old[0].reserve_budget(0).expect("the one slot");
+        node.swap(vec![capped()]);
+        let new = node.servings();
+        assert!(
+            new[0].reserve_budget(0).is_none(),
+            "the attempt in flight across the reload holds the only slot"
+        );
+        drop(in_flight);
+        let last = new[0].reserve_budget(0).expect("its refund is seen");
+        last.keep();
+        assert!(!new[0].within_budget(0));
+    }
+
+    #[test]
+    fn fix1_one_subject_cannot_fill_the_work_book_for_the_rest() {
+        let book = WorkBook::default();
+        for i in 0..WorkBook::MAX_RUNS / 16 {
+            let opened = book.open(Some("alice"), None, None, &format!("t{i}"));
+            assert!(opened.is_some(), "run {i} is within the subject's share");
+        }
+        assert!(book.open(Some("alice"), None, None, "over").is_none());
+        assert!(book.open(Some("bob"), None, None, "t").is_some());
+    }
+
+    #[test]
+    fn fix1_a_client_message_read_as_its_future_is_dropped_is_not_lost() {
+        struct Once(bool);
+        impl Respond for Once {
+            fn emit(&mut self, _: u32, _: u32, _: &[&[u8]]) -> Result<(), String> {
+                Ok(())
+            }
+            async fn flush(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            async fn message(&mut self) -> Msg {
+                if std::mem::replace(&mut self.0, true) {
+                    return Msg::Closed;
+                }
+                let (flags, bytes) = (t::MSG_TEXT | t::MSG_FIN, b"first".to_vec());
+                Msg::Message { flags, bytes }
+            }
+            fn cut(&mut self) {}
+        }
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        let (mut sink, got) = (Once(false), Cell::new(None));
+        let cell = RefCell::new(Wrapped::new(&mut sink, None));
+        let state = Cell::new(AsyncState::Idle);
+        let mut out = DynOut::new(&cell, &state);
+        rt.block_on(async {
+            let inner = std::pin::pin!(async {
+                let mut polls = 0;
+                // Ready on its second poll, exactly when the message was read but not yet taken.
+                let second = std::future::poll_fn(|_| {
+                    polls += 1;
+                    if polls > 1 {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                });
+                let taken = tokio::select! {
+                    biased;
+                    () = second => false,
+                    _ = out.message() => true,
+                };
+                assert!(!taken);
+                out.cancel_sync().await;
+                got.set(Some(out.message().await));
+            });
+            drive_loop(&cell, &state, inner).await;
+        });
+        let flags = t::MSG_TEXT | t::MSG_FIN;
+        let bytes = b"first".to_vec();
+        assert_eq!(got.into_inner(), Some(Msg::Message { flags, bytes }));
     }
 }

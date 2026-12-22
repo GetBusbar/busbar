@@ -60,6 +60,66 @@ fn budget_rows_over_the_ceiling_fail_the_build() {
     );
 }
 
+fn git(root: &Path, args: &[&str]) {
+    let ok = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .status()
+        .expect("git runs")
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+/// A diff base the checkout lacks stops `abi-untouched` in a full clone; a shallow one says it was skipped.
+#[test]
+fn fix1_a_missing_diff_base_fails_a_full_clone_and_is_skipped_in_a_shallow_one() {
+    let full = std::env::temp_dir().join(format!("busbar-rc3-arch-base-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&full);
+    std::fs::create_dir_all(&full).expect("scratch tree");
+    git(&full, &["init", "-q"]);
+    // Two commits: a depth of one then leaves a parent out, which is what makes the clone shallow.
+    for message in ["one", "two"] {
+        git(&full, &["commit", "-q", "--allow-empty", "-m", message]);
+    }
+    let url = format!("file://{}", full.display());
+    git(&full, &["clone", "-q", "--depth", "1", &url, "shallow"]);
+    let arch = |root: &Path| {
+        let output = Command::new(env!("CARGO_BIN_EXE_busbar-ci-checks"))
+            .arg("corev3-arch")
+            .env("BUSBAR_CI_CHECKS_ROOT", root)
+            .env("CI_MERGE_REQUEST_DIFF_BASE_SHA", "1".repeat(40))
+            .env_remove("CI_MERGE_REQUEST_SOURCE_BRANCH_SHA")
+            .output()
+            .expect("run busbar-ci-checks");
+        text(&output)
+    };
+    let refused = "corev3-arch: abi-untouched: 1111";
+    let skipped = "corev3-arch: abi-untouched skipped in a shallow clone";
+    let of_full = arch(&full);
+    assert!(of_full.contains(refused), "{of_full}");
+    assert!(!of_full.contains(skipped), "{of_full}");
+    let of_shallow = arch(&full.join("shallow"));
+    assert!(of_shallow.contains(skipped), "{of_shallow}");
+    assert!(!of_shallow.contains(refused), "{of_shallow}");
+    let _ = std::fs::remove_dir_all(&full);
+}
+
+#[test]
+fn fix1_a_check_without_arguments_refuses_extra_names() {
+    for name in ["core-lines", "loc-report"] {
+        let output = run(&[name, "no-getrandom"], None);
+        let text = text(&output);
+        assert!(!output.status.success(), "{name}: {text}");
+        assert!(
+            text.contains("takes no arguments") && text.contains("no-getrandom"),
+            "{name}: {text}"
+        );
+    }
+}
+
 #[test]
 fn the_filter_names_every_scoreboard_row() {
     let output = run(&["corev3-filter", "mr/rw-rc3-core"], None);

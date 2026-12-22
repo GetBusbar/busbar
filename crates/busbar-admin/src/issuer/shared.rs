@@ -7,7 +7,7 @@
 //! digest index rows (`ix.*`), subject consent indexes, family revocation barriers, one-time
 //! claim rows (`CoreStore::redeem`), and background expiry sweeping.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -16,7 +16,7 @@ use busbar_engine::store::{Claim, CoreStore, Op, Outcome, Scope};
 use busbar_plugin_sdk::codec;
 use busbar_plugin_sdk::secure::SecureVec;
 use oauth_as::authorization::{AuthorizationCodeRecord, AuthorizationCodeState};
-use oauth_as::client::{Client, ClientId};
+use oauth_as::client::{Client, ClientAuth, ClientId};
 use oauth_as::consent::ConsentRecord;
 use oauth_as::device::{normalize_user_code, DeviceGrant, DeviceGrantState};
 use oauth_as::par::PushedAuthorizationRequest;
@@ -132,6 +132,25 @@ impl Bucket {
             }
         }
     }
+}
+
+/// The index rows (`ix.*` name, row id) that lead to `bucket`'s records.
+fn index_keys(bucket: &Bucket) -> BTreeSet<(&'static str, String)> {
+    let families = bucket.tokens.values();
+    let families = families
+        .filter_map(|t| t.family_id.as_deref())
+        .chain(bucket.refresh.values().map(|r| r.family_id.as_str()));
+    let plain = [
+        ("tok", bucket.tokens.keys().cloned().collect::<Vec<_>>()),
+        ("rt", bucket.refresh.keys().cloned().collect()),
+        ("code", bucket.codes.keys().cloned().collect()),
+        ("par", bucket.pushed.keys().map(|k| digest(k)).collect()),
+        ("dev", bucket.devices.keys().map(|k| digest(k)).collect()),
+        ("cons", bucket.consents.keys().map(|k| digest(k)).collect()),
+        ("fam", families.map(digest).collect()),
+    ];
+    let named = |(ix, ids): (&'static str, Vec<String>)| ids.into_iter().map(move |id| (ix, id));
+    plain.into_iter().flat_map(named).collect()
 }
 
 /// Versioned envelope wrapping a persisted cell body.
@@ -601,36 +620,17 @@ impl Kept {
         previous: Option<Bucket>,
         now: u64,
     ) -> Result<(), StorageError> {
-        let mut indexes = BTreeMap::new();
-        for (ix, k) in bucket
-            .tokens
-            .keys()
-            .map(|k| ("tok", k.clone()))
-            .chain(bucket.refresh.keys().map(|k| ("rt", k.clone())))
-            .chain(bucket.codes.keys().map(|k| ("code", k.clone())))
-            .chain(bucket.pushed.keys().map(|k| ("par", digest(k))))
-            .chain(bucket.devices.keys().map(|k| ("dev", digest(k))))
-            .chain(bucket.consents.keys().map(|k| ("cons", digest(k))))
-            .chain(
-                bucket
-                    .tokens
-                    .values()
-                    .filter_map(|t| t.family_id.as_deref())
-                    .chain(bucket.refresh.values().map(|r| r.family_id.as_str()))
-                    .map(|f| ("fam", digest(f))),
-            )
-        {
-            indexes.insert((ix, k), ());
-        }
-        for ((ix, id), ()) in indexes {
+        // A row a record already had stands as long as its bucket holds the record, so only new ones are written.
+        let known = previous.as_ref().map(index_keys).unwrap_or_default();
+        for (ix, id) in index_keys(bucket).difference(&known) {
             let schema = ix_atomic(ix);
             let row = IndexRow {
                 client: bucket.id.clone(),
                 key: id.clone(),
                 at: now,
             };
-            let sealed = self.encode_sealed(&schema, &id, "index", &row)?;
-            rows.push(Row::Put(schema, id, sealed));
+            let sealed = self.encode_sealed(&schema, id, "index", &row)?;
+            rows.push(Row::Put(schema, id.clone(), sealed));
         }
         let subjects: BTreeMap<String, ()> = bucket
             .consents
@@ -1071,6 +1071,36 @@ impl Kept {
         Ok(!fresh.await?)
     }
 
+    /// Deletes, with its tokens and codes, every stored client only `issuer.clients` can have written that `keep`
+    /// no longer lists; dynamically registered and metadata-document clients are left alone.
+    pub(super) async fn prune_provisioned(&self, keep: &[Client]) -> Result<(), StorageError> {
+        let (schema, recorded_at) = (atomic("bucket"), self.clock().await?);
+        let until = recorded_at + Duration::from_secs(super::MAX_REFRESH_TTL);
+        let mut after: Option<Vec<u8>> = None;
+        loop {
+            let scan = self.store.scan(&self.scope, &schema, b"", after.as_deref());
+            let page = Box::pin(scan).await.map_err(|e| fail("scan clients", e))?;
+            for (key, value) in page.rows {
+                let id = String::from_utf8_lossy(&key);
+                let cell = self.live_of_sealed(&schema, &id, "bucket", Some(value.as_slice()));
+                let client = cell.ok().flatten().and_then(|c: Cell<Bucket>| c.b.client);
+                let configured = |c: &Client| {
+                    c.registration.is_none()
+                        && matches!(c.auth, ClientAuth::ConfidentialAssertion { .. })
+                        && !keep.iter().any(|k| k.client_id == c.client_id)
+                };
+                if let Some(gone) = client.filter(configured) {
+                    let window = RevocationWindow { recorded_at, until };
+                    self.delete_client(&gone.client_id, window).await?;
+                }
+            }
+            let Some(next) = page.next else {
+                return Ok(());
+            };
+            after = Some(next);
+        }
+    }
+
     /// Sweeps expired buckets, idle dynamic clients, barriers, claims, sessions, stakes, and orphan indexes.
     async fn sweep(&self, now: SystemTime) -> Result<u64, StorageError> {
         let mut removed = 0u64;
@@ -1200,12 +1230,23 @@ impl Kept {
             }
             "uc" => {
                 let cell = decode::<Cell<Option<String>>>(name, live)?;
-                if cell.id.is_empty() || cell.b.is_some() {
+                if cell.id.is_empty() {
                     return Ok(0);
                 }
-                self.cas::<Option<String>, ()>(name, &cell.id, None, now_s, |held, _| {
+                // A user code whose device grant was never stored is freed once no writer can still be storing it.
+                if let Some(dc) = cell.b.as_deref() {
+                    let young = now_s.saturating_sub(cell.at) <= INDEX_GRACE_SECS;
+                    let grant = self.lookup("dev", dc, |mut b| b.devices.remove(dc));
+                    if young || grant.await?.is_some() {
+                        return Ok(0);
+                    }
+                }
+                self.cas::<Option<String>, ()>(name, &cell.id, None, now_s, |held, at| {
                     Ok(if held.is_none() {
                         Swap::Retire((), false)
+                    } else if *held == cell.b && at == cell.at {
+                        *held = None;
+                        Swap::Write(())
                     } else {
                         Swap::Keep(())
                     })
@@ -1355,7 +1396,8 @@ impl Kept {
     }
 }
 
-/// Purges expired records from `b` and retires idle dynamic clients after [`REGISTERED_CLIENT_IDLE`].
+/// Purges expired records from `b` and retires idle dynamic and metadata-document clients after
+/// [`REGISTERED_CLIENT_IDLE`].
 pub(super) fn lapse(b: &mut Bucket, at: u64, now: SystemTime) -> Swap<u64> {
     fn gone<V>(map: &mut Map<V>, mut live: impl FnMut(&V) -> bool) -> u64 {
         let before = map.len();
@@ -1374,7 +1416,13 @@ pub(super) fn lapse(b: &mut Bucket, at: u64, now: SystemTime) -> Swap<u64> {
     let barriers = b.consent_barriers.len();
     b.consent_barriers.retain(|_, t| now < t.until);
     n += count(barriers - b.consent_barriers.len());
-    if b.client.as_ref().is_some_and(|c| c.registration.is_some())
+    // A public client under an `https` id came from a metadata document, which is fetched again on its next use.
+    let of_document = |c: &Client| {
+        matches!(c.auth, ClientAuth::Public) && c.client_id.as_str().starts_with("https://")
+    };
+    if b.client
+        .as_ref()
+        .is_some_and(|c| c.registration.is_some() || of_document(c))
         && b.idle()
         && secs_of(now).saturating_sub(at) > REGISTERED_CLIENT_IDLE.as_secs()
     {

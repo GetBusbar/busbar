@@ -160,6 +160,12 @@ mod platform {
             Some(rustix::fs::Uid::from_raw(uid)),
             Some(rustix::fs::Gid::from_raw(gid)),
         )?;
+        // A directory's default ACL is inherited at creation: only the saved record may supply one.
+        #[cfg(target_os = "linux")]
+        match rustix::fs::fremovexattr(file, "system.posix_acl_access") {
+            Ok(()) | Err(rustix::io::Errno::NODATA | rustix::io::Errno::OPNOTSUPP) => {}
+            Err(e) => return Err(e.into()),
+        }
         file.set_permissions(std::fs::Permissions::from_mode(mode))?;
         let acl = field(&mut bytes)?;
         #[cfg(target_os = "macos")]
@@ -953,6 +959,70 @@ mod tests {
             saved.as_slice(),
             "the ACL, owner, group and mode survive replacement"
         );
+    }
+}
+
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+mod inherited_acl_tests {
+    use super::*;
+
+    /// A document older than its directory's default ACL carries no ACL of its own. Its replacement
+    /// is created under that default ACL and is still published with the document's own security.
+    #[test]
+    fn fix1_a_directory_default_acl_is_not_left_on_the_published_document() {
+        let mut random = [0; 16];
+        busbar_contract::crypto::fill(&mut random).unwrap();
+        let dir = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("document-default-acl-{}", hex::encode(random)));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("config.yaml");
+        std::fs::write(&path, b"original").unwrap();
+        let mut acl = 2u32.to_le_bytes().to_vec();
+        for (tag, perm, id) in [
+            (0x01u16, 7u16, u32::MAX),
+            (0x02, 7, 12_345),
+            (0x04, 5, u32::MAX),
+            (0x10, 7, u32::MAX),
+            (0x20, 0, u32::MAX),
+        ] {
+            acl.extend_from_slice(&tag.to_le_bytes());
+            acl.extend_from_slice(&perm.to_le_bytes());
+            acl.extend_from_slice(&id.to_le_bytes());
+        }
+        let set = rustix::fs::fsetxattr(
+            std::fs::File::open(&dir).unwrap(),
+            "system.posix_acl_default",
+            &acl,
+            rustix::fs::XattrFlags::empty(),
+        );
+        if set == Err(rustix::io::Errno::OPNOTSUPP) {
+            eprintln!("this filesystem has no POSIX ACLs; nothing is inherited");
+            std::fs::remove_dir_all(&dir).unwrap();
+            return;
+        }
+        set.expect("set the directory's default ACL");
+        let Ok(DocumentInspection::Original { metadata, .. }) =
+            inspect_document(&path, b"original", b"converted")
+        else {
+            panic!("the original document is inspected");
+        };
+        let replaced = replace_document(&path, b"original", b"converted", &metadata);
+        let published = inspect_document(&path, b"converted", b"unused");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            replaced.expect("the document is replaced"),
+            DocumentReplace::Published
+        );
+        let Ok(DocumentInspection::Original {
+            metadata: after, ..
+        }) = published
+        else {
+            panic!("the published document is inspected");
+        };
+        assert_eq!(after.as_slice(), metadata.as_slice());
     }
 }
 

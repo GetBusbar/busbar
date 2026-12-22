@@ -33,6 +33,8 @@
 use strict;
 use warnings;
 
+my $CRATE_MIN = 65536;    # bytes: a crate below this has no row in the table
+
 my $mode = shift // '';
 if ($mode eq 'table') { table(@ARGV) }
 elsif ($mode eq 'compare') { exit compare(@ARGV) }
@@ -201,7 +203,7 @@ sub table {
     print "arch\t$arch\t0\t0\n";
     print "total\ttext\t$text\t", scalar(@f), "\n";
     for my $c (sort { $crate{$b} <=> $crate{$a} || $a cmp $b } keys %crate) {
-        next if $crate{$c} < 65536;
+        next if $crate{$c} < $CRATE_MIN;
         print "crate\t$c\t$crate{$c}\t0\n";
     }
     my @fam = sort { $fam_bytes{$b} <=> $fam_bytes{$a} || $a cmp $b } keys %fam_bytes;
@@ -252,7 +254,8 @@ sub read_table {
 }
 
 # The ratchet: a baseline row may shrink, never grow past tolerance; a NEW first-party family
-# above SIZE_NEW_FAMILY bytes is a regression too (it is the next monomorphised helper).
+# above SIZE_NEW_FAMILY bytes is a regression too (it is the next monomorphised helper). A crate the
+# baseline does not list was below $CRATE_MIN there, so $CRATE_MIN is its baseline.
 sub compare {
     my ($base_file, $cur_file) = @_;
     die "size-table: compare BASELINE CURRENT\n" unless defined $cur_file;
@@ -280,8 +283,11 @@ sub compare {
     }
     for my $k (sort keys %$cur) {
         my ($kind) = split /\t/, $k;
-        next unless $kind eq 'family' && !exists $base->{$k};
-        if ($cur->{$k}[0] >= $new_family) {
+        next if exists $base->{$k};
+        if ($kind eq 'crate' && $cur->{$k}[0] > $CRATE_MIN * (1 + $tol) + $slack) {
+            printf "NEW\t%s\t%d\n", $k, $cur->{$k}[0];
+            $fail++;
+        } elsif ($kind eq 'family' && $cur->{$k}[0] >= $new_family) {
             printf "NEW\t%s\t%d bytes in %d copies\n", $k, @{ $cur->{$k} };
             $fail++;
         }

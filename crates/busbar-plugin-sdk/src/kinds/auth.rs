@@ -227,9 +227,10 @@ crate::kind! {
             pub const STYLE_CHALLENGE_SINCE: u32 = ADDED_CONST_SINCE[0];
             pub const L_CHALLENGE_MAX: usize = 1024;
 
-            /// Validate a `D_CHALLENGE` template (`1..=256B`; only `{public_url}` and `{mount}` placeholders allowed).
+            /// Validate a `D_CHALLENGE` template (`1..=256B` of printable ASCII, as it goes out in a header value;
+            /// only `{public_url}` and `{mount}` placeholders allowed).
             pub fn challenge_ok(text: &str) -> bool {
-                if !(1..=256).contains(&text.len()) {
+                if !(1..=256).contains(&text.len()) || !text.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
                     return false;
                 }
                 let mut rest = text;

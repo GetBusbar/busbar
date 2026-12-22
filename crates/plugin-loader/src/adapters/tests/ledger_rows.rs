@@ -106,6 +106,43 @@ fn an_undeclared_thing_or_an_image_without_things_faults_and_keeps_nothing() {
 }
 
 #[test]
+fn fix1_an_answer_the_ledger_refuses_records_no_metric() {
+    use busbar_plugin_sdk::records::metric::{MX_ADD, MX_COUNTER};
+    use busbar_ports::metric::{MetricDecl, Recorder, Scope};
+    let recorder = Recorder::new(|_, _, reason| panic!("audited a metric refusal: {reason}"));
+    let metrics = recorder
+        .declare(
+            KindCode::Auth,
+            "corp",
+            &[MetricDecl {
+                id: 1,
+                kind: MX_COUNTER,
+                name: "logins_total",
+                label_keys: &[],
+            }],
+        )
+        .expect("a valid declaration");
+    let mut reply = Reply::new();
+    reply.put_metric(1, MX_ADD, 1.0, &[]).expect("metric");
+    reply.put_ledger("connections", 1).expect("row");
+    let parsed = Answer::parse(Status::OK, reply.as_bytes()).expect("a valid envelope");
+    let sinks = Sinks {
+        metrics: Some(&metrics),
+        ledger: None,
+        key: LedgerKey::NONE,
+    };
+    assert!(
+        record_answer(&parsed, sinks).is_err(),
+        "no thing is declared"
+    );
+    let families = recorder.snapshot(Scope::Metrics);
+    assert!(
+        families.iter().all(|family| family.samples.is_empty()),
+        "a refused answer left a sample: {families:?}"
+    );
+}
+
+#[test]
 fn an_answer_that_finds_cores_ledger_channel_full_faults_and_keeps_nothing() {
     let (core, _drain) = busbar_ports::ledger::bounded(1);
     let door = InstanceLedger::new(

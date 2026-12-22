@@ -108,6 +108,8 @@ mod admission_and_format {
         recover: Option<u64>,
         built: u32,
         force_conflict: bool,
+        /// Every commit holding a delete conflicts.
+        refuse_deletes: bool,
     }
 
     static CASES: Mutex<BTreeMap<String, Arc<Mutex<State>>>> = Mutex::new(BTreeMap::new());
@@ -235,9 +237,11 @@ mod admission_and_format {
                     seq,
                 );
                 let mut state = lock_of(&self.0);
+                let deletes = commit.mutations.iter().any(|m| m.tag != wire::MUTATION_PUT);
+                let refused = state.force_conflict || (state.refuse_deletes && deletes);
                 let code = match state.verdicts.get(&key) {
                     Some(c) => *c,
-                    None if state.force_conflict => wire::COMMIT_CONDITION_CONFLICT,
+                    None if refused => wire::COMMIT_CONDITION_CONFLICT,
                     None => {
                         let ok = commit.predicates.iter().all(|c| {
                             let row = state.rows.get(&(c.namespace, c.key.to_vec()));
@@ -542,6 +546,158 @@ mod admission_and_format {
             "host_put_sync must return Err when commit returns Outcome::Conflict"
         );
     }
+
+    #[test]
+    fn a_failed_eviction_is_retried_by_the_next_retained_write() {
+        use busbar_plugin_sdk::plane::LK_RETAIN as KEEP;
+        let img = image();
+        let state = Arc::new(Mutex::new(State::default()));
+        lock_of(&CASES).insert("retain-evict".into(), Arc::clone(&state));
+        let settled = settled_for("retain-evict", None);
+        let store = crate::store::open_with(std::slice::from_ref(&img), &settled, None)
+            .expect("store opens")
+            .expect("core store");
+        let precs = Arc::new(crate::store::PluginRecords::new(store, None));
+        let records = crate::records::Records::in_store(precs, "p", "i").retaining(Some(1));
+        crate::journal::fixture::run(async {
+            assert!(records.put(KEEP, 0, b"a", b"v", None).await);
+            lock_of(&state).refuse_deletes = true;
+            assert!(records.put(KEEP, 0, b"b", b"v", None).await);
+            assert_eq!(records.find(0, 1, b"a", None).await.len(), 1);
+            lock_of(&state).refuse_deletes = false;
+            assert!(records.put(KEEP, 0, b"c", b"v", None).await);
+            assert!(records.find(0, 1, b"a", None).await.is_empty());
+            assert!(records.find(0, 1, b"b", None).await.is_empty());
+            assert_eq!(records.find(0, 1, b"c", None).await.len(), 1);
+        });
+    }
+}
+
+#[test]
+fn fix1_more_than_64_commits_are_in_flight_at_once() {
+    let (store, _held) = crate::journal::fixture::store("fix1-store-slots");
+    let held: Vec<_> = (0..64)
+        .map(|_| store.commit_attempt(&[]).expect("a slot"))
+        .collect();
+    let next = store.commit_attempt(&[]);
+    assert!(next.is_ok(), "{next:?} beside {}", held.len());
+}
+
+#[test]
+fn fix1_uncertain_claims_leave_slots_to_ordinary_commits() {
+    use super::{Op, Outcome, Scope, StoreError};
+    let (store, held) = crate::journal::fixture::store("fix1-store-uncertain");
+    let scope = Scope::host_private("fix1").expect("scope");
+    let exp = 1_800_000_100;
+    crate::journal::fixture::run(async {
+        crate::audit::lock(&held).lose = u32::MAX;
+        for i in 0..64 {
+            let token = format!("t{i}");
+            let lost = store.redeem("owner", "kind", &token, exp, &[]).await;
+            assert!(matches!(lost, Err(StoreError::Unavailable(_))), "{lost:?}");
+        }
+        crate::audit::lock(&held).lose = 0;
+        let put = Op::Put {
+            scope: &scope,
+            schema: "s",
+            key: b"k",
+            value: b"v",
+        };
+        assert_eq!(store.commit(&[put]).await, Ok(Outcome::Applied));
+        let first = store.redeem("owner", "kind", "t0", exp, &[]).await;
+        assert_eq!(first, Ok(Claim::Claimed), "its kept attempt still resolves");
+    });
+}
+
+#[test]
+fn fix1_a_configured_store_that_is_not_admitted_refuses_the_open() {
+    let read = |store: &str| {
+        let auth = "auth:\n  chain: [anonymous]\n";
+        let yaml = format!("config_version: 1\n{store}{auth}");
+        busbar_config::load::read(&yaml).expect("parse test config")
+    };
+    let named = read("store:\n  module: ghost\n  settings:\n    id: \"x\"\n");
+    let refused = super::open_with(&[], &named, None).expect_err("a named store is required");
+    assert!(refused.to_string().contains("ghost"), "{refused}");
+    let unnamed = super::open_with(&[], &read(""), None).expect("no store is asked for");
+    assert!(unnamed.is_none());
+}
+
+#[test]
+fn fix1_a_sweep_deletes_expired_claims_and_never_a_renewed_one() {
+    use super::{host_claim_replay, host_get, host_put_sync};
+    let (store, _held) = crate::journal::fixture::store("fix1-store-sweep");
+    let (gone, renewed) = ([1; 32], [2; 32]);
+    for (digest, until) in [(gone, 10u64), (renewed, 99)] {
+        let until = until.to_be_bytes();
+        host_put_sync(&store, "busbar.replay", "replay.v1", &digest, &until).expect("seeds");
+    }
+    crate::journal::fixture::run(async {
+        let sweeps = [vec![(gone, 10), (renewed, 11)], vec![(gone, 10)]];
+        for (digest, expired) in [[3; 32], [4; 32]].into_iter().zip(sweeps) {
+            let won = host_claim_replay(&store, digest, 50, 60, expired).await;
+            assert_eq!(won, Ok(true), "a sweep never decides the claim");
+        }
+        let kept = host_get(&store, "busbar.replay", "replay.v1", &gone).await;
+        assert_eq!(kept, Ok(None), "the expired one is swept");
+        let kept = host_get(&store, "busbar.replay", "replay.v1", &renewed).await;
+        assert_eq!(kept, Ok(Some(99u64.to_be_bytes().to_vec())));
+    });
+}
+
+fn park(store: &super::CoreStore, id: u32) -> Result<bool, super::StoreError> {
+    let mut logical = [0; 32];
+    logical[..4].copy_from_slice(&id.to_be_bytes());
+    let time = busbar_host::store::TimeGuard {
+        not_before: None,
+        before: Some(2_000_000_000),
+    };
+    let value = busbar_plugin_sdk::secure::SecureVec::from(&b"v"[..]);
+    let write = ([9; 16], logical.to_vec(), Some(value));
+    store.park(logical, time, Vec::new(), vec![write])
+}
+
+#[test]
+fn a_parked_claim_is_in_flight_for_everyone_but_its_parker() {
+    let (store, _held) = crate::journal::fixture::store("park-in-flight");
+    assert_eq!(park(&store, 0), Ok(true));
+    assert_eq!(park(&store, 0), Ok(false), "one attempt per claim");
+    crate::journal::fixture::run(async {
+        let other = store.resume([0; 32], &[], &[], false).await;
+        assert!(
+            matches!(&other, Err(super::StoreError::Unavailable(why)) if why.contains("in flight"))
+        );
+        let mine = store.resume([0; 32], &[], &[], true).await;
+        assert!(matches!(mine, Ok(Some((Verdict::Applied, _)))));
+    });
+}
+
+#[test]
+fn parked_claims_never_take_every_slot() {
+    let (store, _held) = crate::journal::fixture::store("park-cap");
+    let cap = u32::try_from(super::PARKED_MAX).expect("fits");
+    for id in 0..cap {
+        assert_eq!(park(&store, id), Ok(true));
+    }
+    assert_eq!(park(&store, cap), Err(super::StoreError::Busy));
+    assert!(store.commit_attempt(&[]).is_ok());
+}
+
+#[test]
+fn an_aged_parked_claim_is_kept_while_slots_are_free() {
+    let (store, _held) = crate::journal::fixture::store("park-aged");
+    let past = std::time::Duration::from_secs(121);
+    let Some(aged) = std::time::Instant::now().checked_sub(past) else {
+        return;
+    };
+    assert_eq!(park(&store, 0), Ok(true));
+    for kept in crate::lock_of(&store.parked).values_mut() {
+        (kept.sending, kept.parked_at) = (false, aged);
+    }
+    assert!(store.commit_attempt(&[]).is_ok());
+    assert_eq!(crate::lock_of(&store.parked).len(), 1);
+    store.reclaim_parked();
+    assert_eq!(crate::lock_of(&store.parked).len(), 0);
 }
 
 #[test]

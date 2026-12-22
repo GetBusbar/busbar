@@ -40,7 +40,7 @@ pub(crate) fn loader_reason(text: &str) -> String {
             c if c.is_control()
                 || matches!(
                     c,
-                    '\u{2028}' | '\u{2029}' | '\u{200E}' | '\u{200F}'
+                    '\u{061C}' | '\u{2028}' | '\u{2029}' | '\u{200E}' | '\u{200F}'
                         | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
                 ) =>
             {

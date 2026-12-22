@@ -201,11 +201,18 @@ fn the_runtime_client_decompresses_nothing() {
         !naming.is_empty(),
         "busbar-admin still inflates the embedded OpenAPI document"
     );
-    for file in &naming {
-        assert!(
-            file.ends_with("busbar-admin/src/openapi.rs"),
-            "{file} names flate2 outside the embedded OpenAPI module"
-        );
+    // Compressing an answer is fine; only the embedded document is ever inflated.
+    for src in walk::production(&["crates/busbar-admin/src"]) {
+        for item in walk::items(&src.file.items) {
+            for ident in walk::idents(&walk::tokens(item)) {
+                assert!(
+                    src.rel.ends_with("busbar-admin/src/openapi.rs")
+                        || !(ident.contains("Decoder") || ident.contains("Decompress")),
+                    "{} names {ident}: it inflates outside the embedded OpenAPI module",
+                    src.rel
+                );
+            }
+        }
     }
     let openapi_src =
         std::fs::read_to_string(walk::repo().join("crates/busbar-admin/src/openapi.rs"))

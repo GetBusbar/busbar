@@ -19,7 +19,8 @@ use busbar_plugin_sdk::secure::SecureVec;
 
 pub const HOST_RECORDS: [u8; 16] = *b"busbar.hostrec1\0";
 pub const PLUGIN_RECORDS: &str = "busbar.plugin-records.v1";
-const SLOTS: u32 = 64;
+const SLOTS: u32 = 4_096;
+const PARKED_MAX: usize = SLOTS as usize / 2;
 const REDRIVES: usize = 2;
 const PAGE_ROWS: usize = 256;
 const PAGE_BYTES: usize = 4 << 20;
@@ -474,16 +475,14 @@ impl CoreStore {
     }
 
     fn attempt(&self, conditions: Vec<Row>, writes: Vec<Row>) -> Result<Attempt<'_>, StoreError> {
-        self.reclaim_parked();
-        let lease = {
-            let mut slots = crate::lock_of(&self.slots);
-            let (slot, seq) = slots.pop().ok_or(StoreError::Busy)?;
-            Lease {
-                slots: &self.slots,
-                slot,
-                seq,
-            }
-        };
+        let mut free = crate::lock_of(&self.slots).pop();
+        if free.is_none() {
+            self.reclaim_parked();
+            free = crate::lock_of(&self.slots).pop();
+        }
+        let (slot, seq) = free.ok_or(StoreError::Busy)?;
+        let slots = &self.slots;
+        let lease = Lease { slots, slot, seq };
         let operation = busbar_crypto::random::<16>()
             .map_err(|_| StoreError::Unavailable("no entropy for the operation".to_owned()))?;
         let head = CandidateHead {
@@ -556,7 +555,7 @@ impl CoreStore {
         let within = |at: u64| before.is_none_or(|before| at < before);
         for attempt in 0..CLAIM_ATTEMPTS {
             if let Some((verdict, same_effect)) = self
-                .resume(logical, &effect_conditions, &effect_writes)
+                .resume(logical, &effect_conditions, &effect_writes, false)
                 .await?
             {
                 match claim_of(verdict, expires_at)? {
@@ -616,9 +615,9 @@ impl CoreStore {
                 not_before: lower,
                 before,
             };
-            self.park(logical, time, conditions, writes)?;
+            let mine = self.park(logical, time, conditions, writes)?;
             if let Some((verdict, same_effect)) = self
-                .resume(logical, &effect_conditions, &effect_writes)
+                .resume(logical, &effect_conditions, &effect_writes, mine)
                 .await?
             {
                 match claim_of(verdict, expires_at)? {
@@ -633,14 +632,19 @@ impl CoreStore {
         ))
     }
 
-    /// The logical claim `logical`'s attempt kept: a slot leased and an operation id minted for it.
+    /// The logical claim `logical`'s attempt kept: a slot leased and an operation id minted for it. Whether this call
+    /// kept it, already marked in flight for the [`CoreStore::resume`] the caller owes it; `StoreError::Busy` once
+    /// [`PARKED_MAX`] claims are kept, so ordinary commits always find a slot.
     fn park(
         &self,
         logical: [u8; 32],
         time: TimeGuard,
         conditions: Vec<Row>,
         writes: Vec<Row>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
+        if crate::lock_of(&self.parked).len() >= PARKED_MAX {
+            self.reclaim_parked();
+        }
         let attempt = self.attempt(conditions, writes)?;
         let Attempt {
             _lease: lease,
@@ -650,35 +654,41 @@ impl CoreStore {
         } = attempt;
         head.time = Some(time);
         let mut parked = crate::lock_of(&self.parked);
-        if let std::collections::hash_map::Entry::Vacant(slot) = parked.entry(logical) {
-            // The slot stays leased while the attempt is kept: it goes back when the attempt is decided.
-            std::mem::forget(lease);
-            slot.insert(Parked {
-                head,
-                conditions,
-                writes,
-                sending: false,
-                parked_at: std::time::Instant::now(),
-            });
+        let full = parked.len() >= PARKED_MAX;
+        let std::collections::hash_map::Entry::Vacant(slot) = parked.entry(logical) else {
+            return Ok(false);
+        };
+        if full {
+            return Err(StoreError::Busy);
         }
-        Ok(())
+        // The slot stays leased while the attempt is kept: it goes back when the attempt is decided.
+        std::mem::forget(lease);
+        slot.insert(Parked {
+            head,
+            conditions,
+            writes,
+            sending: true,
+            parked_at: std::time::Instant::now(),
+        });
+        Ok(true)
     }
 
     /// The kept attempt of `logical` sent (re-sent identically after an uncertain answer, up to [`REDRIVES`] times):
     /// its verdict and whether the parked attempt carried this caller's exact effect once decided (the attempt
     /// dropped and its slot given back), `None` when none is kept, an error while it is uncertain (it stays kept) or
-    /// another call is sending it.
+    /// another call is sending it (`mine`: this call's [`CoreStore::park`] marked it).
     async fn resume(
         &self,
         logical: [u8; 32],
         effect_conditions: &[Row],
         effect_writes: &[Row],
+        mine: bool,
     ) -> Result<Option<(Verdict, bool)>, StoreError> {
         let kept = {
             let mut parked = crate::lock_of(&self.parked);
             match parked.get_mut(&logical) {
                 None => return Ok(None),
-                Some(p) if p.sending => {
+                Some(p) if p.sending && !mine => {
                     return Err(StoreError::Unavailable("the claim is in flight".to_owned()))
                 }
                 Some(p) => {
@@ -1054,9 +1064,11 @@ pub fn open_with(
 ) -> Result<Option<Arc<CoreStore>>, busbar_host::errors::Refusal> {
     let (module, settings) = settled.store();
     let Some(image) = store_image(images, &module) else {
-        crate::pipeline::warn(&format!(
-            "store: module `{module}` is not a linked store; nothing is kept in a store this run"
-        ));
+        if settled.plugins.store.is_some() {
+            let why = format!("store.module `{module}` is not an admitted store");
+            return Err(busbar_host::errors::Refusal::new(9007, why));
+        }
+        crate::pipeline::warn("store: no `store:` is configured; nothing is kept in a store");
         return Ok(None);
     };
     let accept = busbar_host::egress::Accept(settled.accept(&["store"]));
@@ -1510,7 +1522,7 @@ fn unavailable<T>(_: T) -> RecordsDenied {
     RecordsDenied::Unavailable
 }
 
-fn sized(key: &[u8], value: &[u8]) -> Result<(), RecordsDenied> {
+pub(crate) fn sized(key: &[u8], value: &[u8]) -> Result<(), RecordsDenied> {
     if key.len() > MAX_RECORD_KEY || value.len() > MAX_RECORD_VALUE {
         return Err(RecordsDenied::Limit);
     }
@@ -1524,7 +1536,7 @@ fn live(raw: Option<&[u8]>, now: u64) -> Result<Option<(bool, &[u8])>, RecordsDe
     Ok((expires_at == 0 || now < expires_at).then_some((sealed, body)))
 }
 
-fn expiry(now: u64, ttl_s: u64) -> u64 {
+pub(crate) fn expiry(now: u64, ttl_s: u64) -> u64 {
     if ttl_s == 0 {
         0
     } else {
@@ -1544,6 +1556,8 @@ impl PluginRecords {
     impl_one! {
         /// The live record at `key` (in `caller`'s scope, or the instance's own); `sealed` reads a sealed one.
         pub async fn get(&self, who: (&str, &str), caller: Option<&[u8; 32]>, key: &[u8], sealed: bool) -> Result<Option<SecureVec>, RecordsDenied> { self.get_many(who, &[(caller, key, sealed)]).await?.pop().ok_or(RecordsDenied::Unavailable) }
+        /// The expiry and value of every row in `caller`'s scope, expired ones too, with no page limit.
+        pub(crate) async fn all(&self, (stamp, name): (&str, &str), caller: &[u8; 32]) -> Result<Vec<(u64, Vec<u8>)>, RecordsDenied> { let scope = Scope::plugin(stamp, name).map_err(unavailable)?; let (at, mut after, mut out) = (plugin_key(Some(caller), &[]), None::<Vec<u8>>, Vec::new()); loop { let page = self.store.scan(&scope, PLUGIN_RECORDS, &at, after.as_deref()).await.map_err(unavailable)?; out.extend(page.rows.iter().filter_map(|(_, raw)| opened(raw.as_slice())).map(|(until, _, value)| (until, value.to_vec()))); match page.next { Some(next) => after = Some(next), None => return Ok(out) } } }
         /// Reads multiple live records in one batched `M_READ`, reusing its `observed_at` for TTL checks.
         pub async fn get_many(&self, (stamp, name): (&str, &str), items: &[RecordRead<'_>]) -> Result<Vec<Option<SecureVec>>, RecordsDenied> { if items.is_empty() { return Ok(Vec::new()); } let mut pkeys = Vec::with_capacity(items.len()); for &(caller, key, sealed) in items { sized(key, &[])?; if sealed && self.seal.is_none() { return Err(RecordsDenied::Denied); } pkeys.push(plugin_key(caller, key)); } let scope = Scope::plugin(stamp, name).map_err(unavailable)?; let reads: Vec<(&Scope, &str, &[u8])> = pkeys.iter().map(|k| (&scope, PLUGIN_RECORDS, k.as_slice())).collect(); let (now, raws) = self.store.read_at(&reads).await.map_err(unavailable)?; let mut out = Vec::with_capacity(items.len()); for (raw, &(caller, key, sealed)) in raws.into_iter().zip(items) { let Some((was_sealed, body)) = live(raw.as_deref(), now)? else { out.push(None); continue; }; if was_sealed != sealed { return Err(RecordsDenied::Invalid); } let val = if sealed { let seal = self.seal.as_ref().ok_or(RecordsDenied::Denied)?; let expires_at = opened(raw.as_deref().unwrap_or_default()).map_or(0, |(a, _, _)| a); let binding = plugin_binding(stamp, name, caller, key, expires_at).ok_or(RecordsDenied::Limit)?; seal.open(&binding, body).ok_or(RecordsDenied::Unavailable)? } else { SecureVec::from(body) }; out.push(Some(val)); } Ok(out) }
     }

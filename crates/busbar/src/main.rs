@@ -16,6 +16,10 @@ include!(concat!(env!("OUT_DIR"), "/linked.rs"));
 
 fn main() -> std::process::ExitCode {
     let rest = std::env::args_os().skip(1);
-    let args: Vec<String> = rest.map(|a| a.to_string_lossy().into_owned()).collect();
+    // Never a lossy copy: a path with its bytes replaced names another file.
+    let Ok(args) = rest.map(|a| a.into_string()).collect::<Result<Vec<_>, _>>() else {
+        eprintln!("[error] BUSBAR-9102: arguments must be valid UTF-8; try 'busbar --help'");
+        return std::process::ExitCode::from(2);
+    };
     busbar::main(LINKED, BUILD, &args)
 }

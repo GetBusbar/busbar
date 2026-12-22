@@ -13,7 +13,7 @@ use busbar_plugin_sdk::fail::failed::F_LIMIT;
 use busbar_plugin_sdk::fail::{CallError, FaultReason};
 use busbar_plugin_sdk::host_side::answer::Answer;
 use busbar_plugin_sdk::host_side::codec::transport::{
-    decode, encode_rendezvous, sealed_lengths, Bad, Call,
+    decode_batch, encode_rendezvous, sealed_lengths, Bad, Call,
 };
 use busbar_plugin_sdk::host_side::out_bufs::{sync_out, HostOut};
 use busbar_plugin_sdk::host_side::scrub::{fail_text, Scrub};
@@ -124,7 +124,9 @@ impl TransportAdapter {
                 return Err(self.refusal(&a));
             }
             let offer = decode_offer(&a, role).map_err(|e| self.fault(Bad::Rec(e)))?;
-            super::accepted(&a, self.sinks(), offer)
+            super::record_answer(&a, self.sinks())
+                .map_err(|e| PortError::Call(self.proxy.instance().charge(e)))?;
+            Ok(offer)
         })
     }
 
@@ -151,8 +153,11 @@ impl TransportAdapter {
         if !a.is_ok() {
             return Err(self.refusal(a));
         }
-        decode(a.records(), call, wire, sink).map_err(|bad| self.fault(bad))?;
-        super::accepted(a, self.sinks(), ())
+        let batch = decode_batch(a.records(), call, wire).map_err(|bad| self.fault(bad))?;
+        super::record_answer(a, self.sinks())
+            .map_err(|e| PortError::Call(self.proxy.instance().charge(e)))?;
+        batch.for_each(sink);
+        Ok(())
     }
 
     fn refusal(&self, a: &Answer<'_>) -> PortError {
@@ -545,6 +550,141 @@ mod tests {
             shown(Status::REFUSED, None, None, None, None, &scrub),
             PortError::Call(CallError::Fault(FaultReason::MissingFail))
         );
+    }
+
+    #[test]
+    fn fix1_a_transport_answer_the_ledger_refuses_hands_the_sink_nothing() {
+        use crate::host_fns::HOST;
+        use crate::instance::SlotRecord;
+        use busbar_plugin_sdk::ffi::host::{OpenAnswer, OutLease};
+        use busbar_plugin_sdk::ffi::image::Admitted;
+        use busbar_plugin_sdk::host_side::caller::InstanceLimits;
+        use busbar_plugin_sdk::host_side::driver::{Image, Instance, InstanceParts};
+        use busbar_plugin_sdk::types::KindCode;
+        use std::sync::Arc;
+
+        /// Takes what it is fed and states one ledger row the image never declared.
+        mod billing {
+            use busbar_plugin_sdk::fail::Fail;
+            use busbar_plugin_sdk::host::Host;
+            use busbar_plugin_sdk::need::ChainBytes;
+            use busbar_plugin_sdk::plugin::{Endpoints, Open};
+            use busbar_plugin_sdk::records::{Out, U32Rec, Writer};
+            use busbar_plugin_sdk::transport::{tag, ConnInfo, SessionRec};
+            use busbar_plugin_sdk::types::Bytes;
+            use busbar_plugin_sdk::Transport;
+
+            pub struct Billing;
+
+            impl Open for Billing {
+                async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                    Ok(Billing)
+                }
+                fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                    Ok(())
+                }
+            }
+
+            impl Transport for Billing {
+                type Session = ();
+                fn begin(
+                    &self,
+                    _h: &Host,
+                    _conn: &ConnInfo<'_>,
+                    out: &mut Out<'_>,
+                ) -> Result<(), Fail> {
+                    let session = SessionRec {
+                        flags: 0,
+                        stream_window: 0,
+                        conn_window: 0,
+                        _r: 0,
+                    };
+                    out.put_pod(tag::SESSION, &session)?;
+                    Ok(())
+                }
+                fn ingest(
+                    &self,
+                    _h: &Host,
+                    _s: &mut (),
+                    _bytes: Bytes<'_>,
+                    out: &mut Out<'_>,
+                ) -> Result<(), Fail> {
+                    out.put_pod(tag::TAKEN, &U32Rec { value: 1, _r: 0 })?;
+                    out.put_ledger("connections", 1)?;
+                    Ok(())
+                }
+            }
+
+            busbar_plugin_sdk::plugin!(Transport, Billing, name: "loader-fix1-billing-transport");
+        }
+
+        const MAX_OUT: usize = 1 << 16;
+        let process = crate::test_host::shared_process().expect("the process plugin resources");
+        let lease = process.slots().alloc(
+            SlotRecord {
+                kind: KindCode::Transport,
+                name: Arc::from("billing"),
+                scrub: Arc::new(Scrub::new()),
+                errors: &ErrorBook::None,
+                undeclared_warned: AtomicBool::new(false),
+            },
+            &crate::watchdog::describe_row(),
+        );
+        let admitted = Admitted::linked(&billing::PLUGIN).expect("the linked image admits");
+        let mut out = OutLease::new(vec![0; 4096], MAX_OUT).expect("a free ACTIVE slot");
+        let OpenAnswer::Done(Status::OK, Some(live)) =
+            admitted.open::<t::Marker>(&HOST, b"{}".to_vec(), 0, &mut out)
+        else {
+            panic!("open answers OK with INSTANCE");
+        };
+        drop(out);
+        let inst = Instance::new(
+            InstanceParts {
+                image: Arc::new(Image::Linked),
+                identity: Arc::from(env!("CARGO_PKG_NAME")),
+                name: Arc::from("billing"),
+                id: 1,
+                slot: lease.slot(),
+                cell: Arc::clone(lease.cell()),
+                epoch: lease.epoch(),
+                limits: InstanceLimits::default(),
+                max_out: MAX_OUT,
+                methods: t::M_BEGIN | t::M_INGEST,
+                facts: 0,
+                scrub: Arc::new(Scrub::new()),
+                tether: Box::new(lease),
+            },
+            live,
+        );
+        let proxy = Proxy::bind(inst).expect("a transport instance");
+        let Ok(adapter) =
+            TransportAdapter::open(proxy, &ErrorBook::None, Box::default(), Box::default())
+        else {
+            panic!("no side is declared, so no offer is asked");
+        };
+        let conn = ConnIn {
+            role: ROLE_SERVER,
+            flags: 0,
+            alpn: "",
+            sni: "",
+            peer: "",
+            local: "",
+            tls_peer_cert: b"",
+            leftover: b"",
+            head: b"",
+            local_fingerprint: "",
+            mono_ns: 1,
+        };
+        let Ok(mut session) = adapter.begin(&conn, &mut |_| {}) else {
+            panic!("a session opens");
+        };
+        let mut items = 0usize;
+        let answer = adapter.ingest(&mut session, b"x", &mut |_| items += 1);
+        assert!(
+            matches!(answer, Err(PortError::Call(CallError::Fault(_)))),
+            "an undeclared ledger row faults the call: {answer:?}"
+        );
+        assert_eq!(items, 0, "a refused answer reached the sink");
     }
 
     /// C-ALPN (adapter arm): `offer` is asked once per declared side, server first; the cache answers each

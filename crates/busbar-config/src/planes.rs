@@ -330,7 +330,19 @@ fn approval_shape(at: &str, value: &Value) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 fn trust(doc: &Value, planes: &[Plane], out: &mut Vec<String>) {
+    judge_trust(doc, planes, &[], &Default::default(), out);
+}
+
+/// Judges the `trust:` block; an outbound root counts for an upstream only where it reaches that upstream's host.
+fn judge_trust(
+    doc: &Value,
+    planes: &[Plane],
+    providers: &[Provider],
+    outbound: &busbar_host::tls::Outbound,
+    out: &mut Vec<String>,
+) {
     let blocks = doc.map_of("trust");
     for (term, approvals) in blocks.into_iter().flatten() {
         let term = term.as_str().unwrap_or_default();
@@ -378,15 +390,15 @@ fn trust(doc: &Value, planes: &[Plane], out: &mut Vec<String>) {
         };
         let has_tls_root =
             |tls: Option<&Value>| tls.is_some_and(|t| ne(t.get("pin_spki")) || ne(t.get("trust")));
-        let outbound_tls = doc.path("outbound", "tls");
-        let outbound_rooted = outbound_tls
-            .and_then(|t| t.get("trust_anchors"))
-            .and_then(Value::as_sequence)
-            .is_some_and(|a| !a.is_empty())
-            || outbound_tls
-                .and_then(|t| t.get("destinations"))
-                .and_then(Value::as_sequence)
-                .is_some_and(|d| !d.is_empty());
+        let outbound_rooted = |m: &Value| {
+            let named = m.str_of("provider");
+            let entry = providers.iter().find(|p| Some(p.name.as_str()) == named);
+            let url = m.str_of("url").or_else(|| m.str_of("base_url"));
+            url.or_else(|| entry.map(|p| p.base_url.as_str()))
+                .and_then(busbar_plugin_sdk::net::url_host)
+                .map(|host| outbound.trust(&host))
+                .is_some_and(|t| !t.pins.is_empty() || !t.anchors.is_empty())
+        };
         let unrooted = named.iter().find(|entry| {
             let (name, approval) = **entry;
             let items = approval.map_of("items");
@@ -423,7 +435,8 @@ fn trust(doc: &Value, planes: &[Plane], out: &mut Vec<String>) {
                 && approval.get("root").is_none_or(Value::is_null)
                 && !has_tls_root(m.and_then(|m| m.get("tls")))
                 && !has_tls_root(provider_tls)
-                && !outbound_rooted
+                && outbound.base.anchors.is_empty()
+                && !m.is_some_and(outbound_rooted)
                 && !has_program_pin
         });
         if let Some((name, _)) = unrooted {
@@ -464,6 +477,8 @@ impl_one! {
     fn breaker_of(set: &Value) -> Breaker { let trip = set.path("breaker", "trip").and_then(|t| t.u64_of("consecutive_n")); (trip.unwrap_or(BREAKER.0).max(1), set.at_u64("breaker", "base_cooldown_secs").unwrap_or(BREAKER.1).max(1), set.at_u64("breaker", "max_cooldown_secs").unwrap_or(BREAKER.2)) }
     /// `set`'s `failover:` budget, [`FAILOVER`] for each field it does not write.
     fn failover_of(set: &Value) -> (u64, u64) { (set.at_u64("failover", "max_hops").unwrap_or(FAILOVER.0).max(1), set.at_u64("failover", "timeout_secs").unwrap_or(FAILOVER.1).max(1)) }
+    /// One advisory per `limits:` key that is still read for compatibility but that nothing in this release acts on.
+    fn inert_limits(doc: &Value) -> Vec<String> { let keys = "idle_conn_timeout_secs idle_conns_per_host max_idle_per_host hard_down_cooldown_secs"; keys.split(' ').filter(|k| doc.path("limits", k).is_some_and(|v| !v.is_null())).map(|k| format!("warning: limits.{k} is accepted for compatibility and has no effect")).collect() }
     /// Whether the written list `names` holds `name`.
     fn lists(names: Option<&Vec<Value>>, name: &str) -> bool { names.is_some_and(|names| names.iter().any(|n| n.as_str() == Some(name))) }
 }
@@ -541,6 +556,12 @@ fn parent_mut<'v>(block: &'v mut Value, pointer: &str) -> Option<&'v mut Vec<(Va
 impl_one! {
     /// The names a `hooks:` list or stage map holds.
     fn hooks(block: &Value) -> Vec<String> { hook_names_of(block.get("hooks")) }
+    /// The refusal of a `hooks:` value [`hook_names_of`] would read as fewer hooks than it writes (a dropped hook fails open).
+    fn hook_shape(code: u16, at: &str, block: &Value) -> Option<String> { let list = |v: &Value| v.as_sequence().is_some_and(|s| s.iter().all(|i| i.as_str().or_else(|| i.str_of("name")).is_some())); let ok = block.get("hooks").is_none_or(|v| v.is_null() || list(v) || v.as_mapping().is_some_and(|m| m.iter().all(|(_, v)| v.is_null() || v.as_str().is_some() || list(v)))); (!ok).then(|| coded(code, format!("{at}.hooks: expected a list of hook names or a stage map of lists"))) }
+    /// The refusals of a member's `command:` whose `argv` or `env` holds a value that is not text (never echoed), which [`StdioCommand`] would drop.
+    fn command_shape(at: &str, member: &Value) -> Vec<String> { let Some(command) = member.get("command") else { return Vec::new(); }; let mut bad = Vec::new(); if let Some(argv) = command.get("argv") { if !argv.is_sequence() { bad.push("argv must be a list of text".to_owned()); } bad.extend(argv.items().iter().enumerate().filter(|(_, v)| v.as_str().is_none()).map(|(i, _)| format!("argv[{i}] must be text; quote numbers"))); }; if let Some(env) = command.get("env").filter(|v| !v.is_null()) { if !env.is_mapping() { bad.push("env must map names to text".to_owned()); } bad.extend(env.pairs().iter().filter(|(k, v)| k.as_str().is_none() || v.as_str().is_none()).map(|(k, _)| format!("env.{} must be text", k.as_str().unwrap_or("<a name that is not text>")))); } bad.iter().map(|why| coded(SECTION_INVALID, format!("{at}.command.{why}"))).collect() }
+    /// The refusals of a set's `weights:` values that are no whole number of at least 1.
+    fn bad_weights(set: &str, entry: &Value) -> Vec<String> { entry.map_of("weights").into_iter().flatten().filter(|(_, w)| w.as_u64().is_none_or(|w| w == 0)).map(|(name, _)| coded(MEMBER_SET_MEMBERS_INVALID, format!("member set '{set}' member '{}' weight must be >= 1", name.as_str().unwrap_or_default()))).collect() }
     fn bad_hook(at: &str, hook: &str) -> String { coded(HOOK_INVALID, format!("{at}.hooks: names `{hook}`, which is not defined in the top-level `hooks:` map. Define it there, or remove the reference.")) }
 }
 
@@ -674,6 +695,7 @@ impl Settled {
     fn written(&self, doc: &Value, plane: &Plane) -> Value {
         let mut block = doc
             .get(plane.term.as_str())
+            .filter(|v| !v.is_null())
             .cloned()
             .unwrap_or(Value::Map(Vec::new()));
         if let Value::Map(pairs) = &mut block {
@@ -935,9 +957,8 @@ impl Settled {
                 out.set_strategies.push(strat);
                 out.set_repeatable.push(entry.bool_of("repeatable"));
                 out.set_fallback.push(fb);
-                out.set_explicit_weights.push(
-                    set_weights.is_some() || listed.iter().any(|m| m.get("weight").is_some()),
-                );
+                out.set_explicit_weights
+                    .push(set_weights.is_some() || listed.iter().any(ValueExt::is_mapping));
                 out.set_breaker.push(breaker_of(entry));
                 out.set_failover.push(failover_of(entry));
                 out.set_hooks.push(hook_names_of(entry.get("hooks")));
@@ -987,7 +1008,8 @@ impl Settled {
                     let word = word.strip_suffix('s').unwrap_or(word);
                     let named = parent(&block, pointer);
                     for member in members {
-                        let Some(name) = member.str_of(word) else {
+                        let keyed = member.str_of(word).or_else(|| member.str_of("name"));
+                        let Some(name) = member.as_str().or(keyed) else {
                             continue;
                         };
                         let provider = named
@@ -1042,6 +1064,7 @@ impl Settled {
                 }
             }
         }
+        out.extend(inert_limits(&doc));
         out.extend(crate::exports::judge(&doc, &mut Vec::new()));
         out
     }
@@ -1217,7 +1240,9 @@ impl Settled {
                     }
                 }
             }
-            for hook in doc.get(term).into_iter().flat_map(hooks) {
+            let section = doc.get(term);
+            lines.extend(section.and_then(|b| hook_shape(HOOK_INVALID, term, b)));
+            for hook in section.into_iter().flat_map(hooks) {
                 if !defined.contains(&hook.as_str()) {
                     lines.push(bad_hook(term, &hook));
                 }
@@ -1233,6 +1258,8 @@ impl Settled {
                         continue;
                     };
                     let at = format!("{term}.{path}.{name}");
+                    lines.extend(hook_shape(HOOK_INVALID, &at, member));
+                    lines.extend(command_shape(&at, member));
                     for hook in hooks(member) {
                         if !defined.contains(&hook.as_str()) && !words.iter().any(|w| w == &hook) {
                             lines.push(bad_hook(&at, &hook));
@@ -1402,6 +1429,9 @@ impl Settled {
                             }
                         }
                     }
+                    lines.extend(bad_weights(set, entry));
+                    let at = format!("member set '{set}'");
+                    lines.extend(hook_shape(SET_HOOKS_INVALID, &at, entry));
                     for hook in hooks(entry) {
                         if hook != WEIGHTED
                             && !defined.contains(&hook.as_str())
@@ -1446,7 +1476,7 @@ impl Settled {
         let set_refs: Vec<&str> = resolved_sets.iter().map(String::as_str).collect();
         crate::money::judge_group_sets(&doc, &set_refs, &mut out);
         out.append(&mut lines);
-        trust(&doc, planes, &mut out);
+        judge_trust(&doc, planes, &self.providers, &self.outbound, &mut out);
         out
     }
 }
@@ -1781,6 +1811,138 @@ mod tests {
             refused.is_empty(),
             "defined hooks in object/map/member forms must be accepted: {refused:?}"
         );
+    }
+
+    #[test]
+    fn fix1_a_hooks_value_that_would_drop_a_hook_is_refused() {
+        for shape in ["ghost", "7", "[7]", "[{nme: x}]", "{pre: {a: b}}"] {
+            for text in [
+                format!("decisions:\n  hooks: {shape}\n"),
+                format!("decisions:\n  models:\n    v: {{hooks: {shape}}}\n"),
+                format!("pools:\n  s: {{hooks: {shape}, members: [{{model: m}}]}}\n"),
+            ] {
+                let refused = judged(&text);
+                assert!(
+                    refused.iter().any(|r| r.contains("hooks: expected a list")),
+                    "{text}: {refused:?}"
+                );
+            }
+        }
+        let fine = judged("decisions:\n  hooks: []\n  models:\n    v: {hooks: null}\n");
+        assert!(fine.is_empty(), "{fine:?}");
+    }
+
+    #[test]
+    fn fix1_a_command_word_that_is_not_text_is_refused_by_its_place() {
+        let command = |block: &str| {
+            judged(&format!(
+                "decisions:\n  models:\n    v: {{command: {block}}}\n"
+            ))
+        };
+        for (bad, place) in [
+            ("{argv: [run, 8080]}", "decisions.models.v.command.argv[1]"),
+            ("{argv: run}", "decisions.models.v.command.argv"),
+            (
+                "{argv: [run], env: {PORT: 8080}}",
+                "decisions.models.v.command.env.PORT",
+            ),
+            (
+                "{argv: [run], env: {TOKEN: {env: X}}}",
+                "decisions.models.v.command.env.TOKEN",
+            ),
+        ] {
+            let refused = command(bad);
+            assert!(
+                refused.iter().any(|r| r.contains(place)),
+                "{bad}: {refused:?}"
+            );
+        }
+        let fine = command("{argv: [run, \"8080\"], env: {PORT: \"8080\"}}");
+        assert!(fine.is_empty(), "{fine:?}");
+    }
+
+    #[test]
+    fn fix1_a_weights_value_below_one_or_not_a_number_is_refused() {
+        let weights = |value: &str| {
+            judged(&format!(
+                "pools:\n  s: {{weights: {{a: {value}}}, members: [a]}}\n"
+            ))
+        };
+        for bad in ["0", "-1", "\"3\"", "heavy"] {
+            let refused = weights(bad);
+            assert!(
+                refused
+                    .iter()
+                    .any(|r| r.contains("BUSBAR-3105") && r.contains("'a'")),
+                "{bad}: {refused:?}"
+            );
+        }
+        let fine = weights("3");
+        assert!(fine.is_empty(), "{fine:?}");
+    }
+
+    #[test]
+    fn fix1_an_object_member_anywhere_in_a_set_makes_its_weights_explicit() {
+        let config = crate::load::read(
+            "decisions:\n  last: {members: [a, {name: b}]}\n  first: {members: [{name: b}, a]}\n  \
+             bare: {members: [a, b]}\n",
+        )
+        .expect("settles");
+        assert_eq!(
+            config.walks(&decisions()).set_explicit_weights,
+            [true, true, false]
+        );
+    }
+
+    #[test]
+    fn fix1_an_outbound_root_counts_only_for_the_host_it_matches() {
+        let h = "ab".repeat(32);
+        let unrooted = |entry: &str| {
+            let refused = judged(&format!(
+                "decisions:\n  models:\n    v: {{url: \"https://up.example/x\"}}\noutbound:\n  tls:\n    \
+                 destinations:\n      - {entry}\ntrust:\n  decisions:\n    v:\n      items:\n        tool: \
+                 \"sha256:{h}\"\n"
+            ));
+            refused.iter().any(|r| r.contains("no authenticity root"))
+        };
+        let pin = format!("pin_spki: \"sha256:{h}\"");
+        assert!(unrooted(&format!("{{match: other.example, {pin}}}")));
+        assert!(unrooted("{match: up.example}"));
+        assert!(!unrooted(&format!("{{match: up.example, {pin}}}")));
+    }
+
+    #[test]
+    fn fix1_a_null_section_still_adopts_its_legacy_roots() {
+        let config = crate::load::read("pools:\nmodels:\n  m: {provider: p}\n").expect("settles");
+        assert_eq!(config.walks(&llm()).members.len(), 1);
+    }
+
+    #[test]
+    fn fix1_a_mixed_set_of_bare_or_name_members_is_advised() {
+        let config = crate::load::read(
+            "providers:\n  a: {protocol: anthropic}\n  o: {protocol: openai}\n\
+             models:\n  ma: {provider: a}\n  mo: {provider: o}\n\
+             pools:\n  mixed: {members: [ma, {name: mo}]}\n",
+        )
+        .expect("settles");
+        let advised = config.advisories(&[llm()]);
+        assert!(
+            advised.iter().any(|a| a.contains("pool=mixed")),
+            "{advised:?}"
+        );
+    }
+
+    #[test]
+    fn fix1_a_limit_nothing_reads_is_advised_by_name() {
+        let config = crate::load::read(
+            "limits: {idle_conn_timeout_secs: 5, hard_down_cooldown_secs: 5, upstream_request_timeout_secs: 5}\n",
+        )
+        .expect("settles");
+        let advised = config.advisories(&[]).join("\n");
+        for inert in ["idle_conn_timeout_secs", "hard_down_cooldown_secs"] {
+            assert!(advised.contains(&format!("limits.{inert} ")), "{advised}");
+        }
+        assert!(!advised.contains("upstream_request_timeout_secs"));
     }
 }
 

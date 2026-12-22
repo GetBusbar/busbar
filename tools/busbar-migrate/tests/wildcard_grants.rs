@@ -197,3 +197,40 @@ models:
         "report should not claim a new wildcard binding was added: {report:?}"
     );
 }
+
+#[test]
+fn fix1_a_second_config_path_is_refused() {
+    let dir = temp_dir("two-paths");
+    let (a, b) = (dir.join("a.yaml"), dir.join("b.yaml"));
+    let raw = "listen: 127.0.0.1:0\n";
+    fs::write(&a, raw).expect("write a");
+    fs::write(&b, raw).expect("write b");
+    let runs: [&[&str]; 3] = [&[], &["--restore"], &["--config"]];
+    for flags in runs {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_busbar-migrate"))
+            .args(flags)
+            .args([&a, &b])
+            .env_remove(RECOVERY_KEY_ENV)
+            .output()
+            .expect("run busbar-migrate");
+        assert_eq!(out.status.code(), Some(2), "{flags:?}: {out:?}");
+    }
+    let kept = [&a, &b].map(|path| fs::read_to_string(path).expect("read"));
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(kept, [raw, raw]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn fix1_a_path_that_is_not_utf8_is_an_error_not_a_panic() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_busbar-migrate"))
+        .arg(std::ffi::OsStr::from_bytes(b"/nonexistent/\xff.yaml"))
+        .output()
+        .expect("run busbar-migrate");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("[error]"),
+        "{out:?}"
+    );
+}

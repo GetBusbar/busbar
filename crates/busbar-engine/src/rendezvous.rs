@@ -14,6 +14,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use busbar_crypto::dtls::{dtls_provider, dtls_self_signed, DtlsCert};
+use busbar_host::carriers::Upstream;
 use busbar_host::kinds::{Answer, Event, Plane, Transport};
 use busbar_host::Image;
 use busbar_plugin_sdk::ffi::{KindCode, Status};
@@ -25,6 +26,7 @@ use busbar_plugin_sdk::host_side::codec::transport::{encode_path, encode_rendezv
 use busbar_plugin_sdk::host_side::codec::transport::{Call as TransportCall, TransportOut};
 use busbar_plugin_sdk::host_side::{host_vt::vt, BufQueues};
 use busbar_plugin_sdk::plane::{self as p, SessionHandle as PlaneSession};
+use busbar_plugin_sdk::records::commit::APPLIED;
 use busbar_plugin_sdk::records::{tag as g, Records, Reply, Writer as _};
 use busbar_plugin_sdk::transport::{self as t, ConnInfo, SessionHandle as TransportSession};
 use busbar_plugin_sdk::types::{Bytes, Pair, Str};
@@ -37,7 +39,7 @@ use crate::snapshot::{Member, Route, Snapshot, Walk};
 
 const OUT_MAX: usize = 256 * 1024;
 const MAX_PATHS: usize = 64;
-const MAX_EARLY_DTLS: usize = 8;
+const MAX_EARLY_DTLS: (usize, usize) = (8, 16 * 1024);
 const MAX_PENDING_APP: (usize, usize) = (64, 64 * 1024);
 const UNFORWARDED_DEADLINE: Duration = Duration::from_secs(15);
 pub(crate) const MAX_SESSION_LIFE: Duration = Duration::from_secs(300);
@@ -208,12 +210,12 @@ impl DtlsState {
                 dimpl::Output::BufferTooSmall { needed } => buf.resize(needed, 0),
                 dimpl::Output::Timeout(at) => {
                     self.next_timeout = Some(at);
-                    break;
+                    // Every packet left, so the transmit queue has room for what is still queued here.
+                    if !self.flush_pending_app() {
+                        break;
+                    }
                 }
-                dimpl::Output::Connected => {
-                    self.connected = true;
-                    self.flush_pending_app();
-                }
+                dimpl::Output::Connected => self.connected = true,
                 dimpl::Output::PeerCert(der) => {
                     self.cert_checked = true;
                     self.cert_ok = verify_peer_cert(self.alg, der, &self.expected_fp);
@@ -227,7 +229,6 @@ impl DtlsState {
                     if let Some(k) = self.pending_keying.take() {
                         out.keying = Some(k);
                     }
-                    self.flush_pending_app();
                 }
                 dimpl::Output::KeyingMaterial(mat, profile) => {
                     if let Some(code) = srtp_profile_code(profile) {
@@ -256,24 +257,28 @@ impl DtlsState {
         self.connected && self.cert_checked && self.cert_ok
     }
 
-    /// Sends the queued application data, in order, once [`Self::peer_verified`].
-    fn flush_pending_app(&mut self) {
-        if !self.peer_verified() {
-            return;
-        }
-        while let Some(front) = self.pending_app.front() {
+    /// Sends the queued application data that fits, in order, once [`Self::peer_verified`]: whether any went. A record
+    /// that can never be sent is dropped, so it holds up none behind it.
+    fn flush_pending_app(&mut self) -> bool {
+        let mut went = false;
+        while self.peer_verified() {
+            let Some(front) = self.pending_app.front() else {
+                break;
+            };
             match self.dtls.send_application_data(front) {
-                Ok(n) if n > 0 => {
-                    self.pending_app.pop_front();
-                }
-                _ => break,
+                Err(dimpl::Error::TransmitQueueFull) => break,
+                Ok(n) if n < front.len() => break,
+                Ok(_) => went = true,
+                Err(_) => crate::metrics::count("busbar_datagram_secured_dropped_total", &[], 1),
             }
+            self.pending_app.pop_front();
         }
+        went
     }
 
     fn send_app(&mut self, bytes: &[u8]) -> DtlsPolled {
         let sent = self.peer_verified() && self.pending_app.is_empty();
-        let sent = sent && matches!(self.dtls.send_application_data(bytes), Ok(n) if n > 0);
+        let sent = sent && self.dtls.send_application_data(bytes) == Ok(bytes.len());
         let held = self.pending_app.iter().map(Vec::len).sum::<usize>() + bytes.len();
         if !sent && self.pending_app.len() < MAX_PENDING_APP.0 && held <= MAX_PENDING_APP.1 {
             self.pending_app.push_back(bytes.to_vec());
@@ -320,6 +325,8 @@ impl PathState {
     impl_one! {
         fn can_secure(&self) -> bool { self.verified }
         fn can_send_secured(&self) -> bool { self.bound }
+        /// Keeps a DTLS record heard before the path is secured, up to [`MAX_EARLY_DTLS`] records and bytes.
+        fn hold_early(&mut self, bytes: &[u8]) { let held = self.early_dtls.iter().map(Vec::len).sum::<usize>() + bytes.len(); if self.early_dtls.len() < MAX_EARLY_DTLS.0 && held <= MAX_EARLY_DTLS.1 { self.early_dtls.push_back(bytes.to_vec()); } }
         fn note_recv(&mut self, len: usize) { self.recvd = true; self.bytes_recvd = self.bytes_recvd.saturating_add(len as u64); }
     }
 
@@ -360,6 +367,8 @@ impl_one! {
     /// belongs to its own path's association, else (a verified path the far end moved to before the transport
     /// rebinds) to the bound path's. A path that is not verified never reaches the association.
     fn dtls_owner(paths: &[PathState], id: u32) -> Option<u32> { let p = paths.iter().find(|p| p.id == id)?; let bound = paths.iter().find(|b| b.bound && b.dtls.is_some()).map(|b| b.id); p.dtls.is_some().then_some(id).or(bound.filter(|_| p.verified)) }
+    /// The path a full table gives up for a new one: its oldest heard-only path, if any.
+    fn reclaimable(paths: &[PathState]) -> Option<usize> { paths.iter().position(|p| !p.verified && !p.bound && p.dtls.is_none() && p.target_grant == 0).filter(|_| paths.len() >= MAX_PATHS) }
     /// Binds `pid`, carrying the association of the path it replaces when `pid` has none of its own (RFC 8842 §6).
     fn bind_path(paths: &mut [PathState], pid: u32) { let fresh = paths.iter().any(|p| p.id == pid && p.dtls.is_none()); let mut carried = paths.iter_mut().find(|p| fresh && p.bound && p.id != pid).and_then(|p| p.dtls.take()); for p in paths.iter_mut() { p.bound = p.id == pid; if p.bound && carried.is_some() { p.dtls = carried.take(); } } }
 }
@@ -662,6 +671,8 @@ impl DatagramLeg {
             if !path_target_allowed(from, self.reach) {
                 return Ok(());
             }
+            let gone = self.reclaim_path()?;
+            self.apply_actions(gone, &mut None, events).await?;
             let Some(id) = self.add_path(from, 0) else {
                 return Ok(());
             };
@@ -680,9 +691,7 @@ impl DatagramLeg {
                 return Ok(());
             }
             if let Some(p) = self.paths.iter_mut().find(|p| p.id == path_id) {
-                if p.early_dtls.len() < MAX_EARLY_DTLS {
-                    p.early_dtls.push_back(bytes.to_vec());
-                }
+                p.hold_early(bytes);
             }
             return Ok(());
         }
@@ -789,6 +798,12 @@ impl DatagramLeg {
             }
             p.dtls = None;
         }
+    }
+
+    impl_one! {
+        /// At [`MAX_PATHS`], forgets the oldest path only ever heard from (never proven, bound, secured or asked for), so
+        /// unproven senders cannot hold every slot; what the transport answers to its going.
+        fn reclaim_path(&mut self) -> Result<Vec<Action>, String> { let Some(at) = reclaimable(&self.paths) else { return Ok(Vec::new()); }; let gone = self.paths.remove(at); self.path_event_actions(gone.id, t::PATH_GONE, &gone.addr.to_string()) }
     }
 
     /// A new path to `addr` (none past [`MAX_PATHS`]), allowed `target_grant` plain bytes before it is heard.
@@ -926,16 +941,13 @@ impl DatagramLeg {
                     let parsed = addr_str.parse::<SocketAddr>().ok();
                     let allowed = parsed.is_some_and(|sa| path_target_allowed(sa, self.reach));
                     if let (Some(sa), true) = (parsed, allowed) {
-                        let pid = self
-                            .paths
-                            .iter()
-                            .find(|p| p.addr == sa)
-                            .map(|p| p.id)
-                            .or_else(|| self.add_path(sa, UNPROVEN_TARGET_GRANT))
-                            .unwrap_or(0);
-                        if pid > 0 {
-                            self.emit_path(&mut queue, pid, t::PATH_NEW, &addr_str);
+                        let mut known = self.paths.iter().find(|p| p.addr == sa).map(|p| p.id);
+                        if known.is_none() {
+                            queue.extend(self.reclaim_path().unwrap_or_default());
+                            known = self.add_path(sa, UNPROVEN_TARGET_GRANT);
                         }
+                        let flag = known.map_or(t::PATH_DENIED, |_| t::PATH_NEW);
+                        self.emit_path(&mut queue, known.unwrap_or(0), flag, &addr_str);
                     } else {
                         self.emit_path(&mut queue, 0, t::PATH_DENIED, &addr_str);
                     }
@@ -1286,7 +1298,9 @@ pub(crate) struct HeldCall {
 impl_one! {
     fn reprice_held((serving, ledger, hold): (&HeldServing, &Arc<Ledger>, &mut Option<OwnedHold>), group: Option<&str>, unit: &Unit, (set, idx, member): (Option<&str>, usize, &str)) -> bool { if let Some(acc) = unit.named.as_deref() { if set.is_some_and(|s| s != acc) || !serving.snapshot.sets.iter().any(|s| s.name == acc && s.members.contains(&idx)) { return true; } } else if set.is_some() { return true; }; let scope = (group, Some(unit.instance.as_ref()), unit.named.as_deref()); let c = [member]; if let Some(h) = hold.as_mut() { h.reprice_for_candidates(scope, &c, Some(unit.arrived_ms), unit.money).is_err() } else if group.is_some() { ledger.admit_with_candidates(scope, Some(c.as_slice()), Some(unit.arrived_ms), unit.money, 1).map(|h| *hold = Some(h.into_owned(Arc::clone(ledger)))).is_err() } else { false } }
     fn end_held_budget(plane: &Plane, turn: &mut HeldTurn, (session, unit, ledger): (&mut PlaneSession, &mut Unit, &Ledger), reason: u32) { if turn.session_closed || !plane.describe().flatten().any(|r| r.tag == p::tag::D_ENDING) { return; } let mut raw = [0u8; 16]; raw[..4].copy_from_slice(&reason.to_le_bytes()); let mut buf = Plane::buffer(); if let Ok(ans) = Plane::piece(session, &mut buf, p::FROM_CORE, p::P_ENDING, &raw) { if let Err(why) = turn.absorb_piece(plane, p::FROM_CORE, p::P_ENDING, &raw, &ans, unit) { eprintln!(" WARN busbar: held media ending absorb error: {why}"); ledger.record_plane_audit_overflow(1); } } }
-    fn finalize_held_end(unit: &mut Unit, hold: &mut Option<OwnedHold>, (close_reason, dispatched): (&str, bool)) { if unit.end == End::Completed && close_reason == "error" { unit.end = End::Failed; } else if matches!(close_reason, "budget" | "denied") { unit.end = End::Refused(if close_reason == "budget" { "budget" } else { "denied" }); if !dispatched && unit.classes.is_empty() && unit.session_fees == 0 && unit.request_fees.unwrap_or(0) == 0 { if let Some(h) = hold.as_mut() { h.refund(); } } else { unit.attempts = unit.attempts.max(1); } } }
+    /// Whether a budget check is due at `now`: one each [`BUDGET_TICK`], however many events wake the call.
+    fn budget_due(at: &mut Instant, now: Instant) -> bool { let due = now >= *at; if due { *at = now + BUDGET_TICK; } due }
+    fn finalize_held_end(unit: &mut Unit, hold: &mut Option<OwnedHold>, (close_reason, dispatched): (&str, bool)) { if unit.end == End::Completed && matches!(close_reason, "error" | "upstream_error" | "dial_failed" | "liveness" | "unforwarded") { unit.end = End::Failed; } else if unit.end == End::Completed && close_reason == "no_route" { unit.end = End::Refused("no_route"); } else if matches!(close_reason, "budget" | "denied") { unit.end = End::Refused(if close_reason == "budget" { "budget" } else { "denied" }); if !dispatched && unit.classes.is_empty() && unit.session_fees == 0 && unit.request_fees.unwrap_or(0) == 0 { if let Some(h) = hold.as_mut() { h.refund(); } } else { unit.attempts = unit.attempts.max(1); } } }
 }
 
 async fn recv_opt_leg(
@@ -1409,8 +1423,12 @@ async fn drive_held_call(mut call: HeldCall) {
     turn.ledger = Some(Arc::clone(&call.ledger));
     (turn.plane_unused, turn.plane_slots) =
         call.hold.as_mut().map_or((0, 0), |h| h.take_plane_slots());
+    let mut budget_at = Instant::now();
     'call: loop {
-        if call.ledger.budget_dried(call.group.as_deref(), &call.unit) {
+        // Once a tick, never once a datagram.
+        if budget_due(&mut budget_at, Instant::now())
+            && call.ledger.budget_dried(call.group.as_deref(), &call.unit)
+        {
             close_reason = "budget";
             call.caller_leg.close(t::CR_REVOKED).await;
             if let Some(p_leg) = provider_leg.as_mut() {
@@ -1430,6 +1448,8 @@ async fn drive_held_call(mut call: HeldCall) {
             forward_pending: &mut forward_pending,
             forward_member: &mut forward_member,
             finish: &mut finish,
+            standing: &mut call.standing,
+            life_end,
         };
         if let Err(why) = drain_turn(
             serving,
@@ -1595,10 +1615,10 @@ async fn drive_held_call(mut call: HeldCall) {
             break;
         }
         if !forwarded && now >= unforwarded_at {
-            close_reason = "deadline";
+            close_reason = "unforwarded";
             break;
         }
-        let mut deadline = now + BUDGET_TICK;
+        let mut deadline = budget_at;
         if !forwarded {
             deadline = deadline.min(unforwarded_at);
         }
@@ -1615,20 +1635,12 @@ async fn drive_held_call(mut call: HeldCall) {
         }
         let sleep_dur = deadline.saturating_duration_since(now);
         let mut leg_events = Vec::new();
-        if call
-            .standing
-            .as_ref()
-            .and_then(crate::standing::OwnedStanding::now_lost)
-            .is_some()
-        {
-            call.unit.end = End::Failed;
-            break;
-        }
         tokio::select! {
             // Liveness first: the standing cut and the timer (bound-path silence, deadlines) are never starved by
             // a flood of datagrams.
             biased;
             _ = wait_standing_lost(&mut call.standing) => {
+                close_reason = "revoked";
                 call.unit.end = End::Failed;
                 break;
             }
@@ -1703,9 +1715,15 @@ async fn drive_held_call(mut call: HeldCall) {
         }
     }
 
-    call.caller_leg.close(t::CR_NORMAL).await;
+    let revoked = close_reason == "revoked";
+    let code = if revoked { t::CR_REVOKED } else { t::CR_NORMAL };
+    call.caller_leg.close(code).await;
     if let Some(mut p_leg) = provider_leg {
-        p_leg.close(t::CR_NORMAL).await;
+        p_leg.close(code).await;
+    }
+    if revoked {
+        let end_ctx = (&mut call.session, &mut call.unit, call.ledger.as_ref());
+        end_held_budget(plane, &mut turn, end_ctx, p::END_REVOKED);
     }
     eprintln!(" INFO busbar: media_session_closed reason=\"{close_reason}\"");
     let mut buf = Plane::buffer();
@@ -1739,20 +1757,15 @@ async fn drive_held_call(mut call: HeldCall) {
     };
     if end_ok && close_reason != "error" {
         let caller_scope = call.subject.as_deref().map(crate::store::subject_scope);
+        let (records, scope) = (&serving.records, caller_scope.as_ref());
         for w in turn.writes.drain(..) {
-            match w {
-                HeldWrite::Store(f, k, v, ttl) => {
-                    let _ = serving
-                        .records
-                        .put(f, ttl, &k, &v, caller_scope.as_ref())
-                        .await;
-                }
-                HeldWrite::Delete(f, k) => {
-                    let _ = serving.records.remove(f, &k, caller_scope.as_ref()).await;
-                }
-                HeldWrite::Commit(_, ops) => {
-                    let _ = serving.records.commit(&ops, caller_scope.as_ref()).await;
-                }
+            let kept = match w {
+                HeldWrite::Store(f, k, v, ttl) => records.put(f, ttl, &k, &v, scope).await,
+                HeldWrite::Delete(f, k) => records.remove(f, &k, scope).await,
+                HeldWrite::Commit(_, ops) => records.commit(&ops, scope).await.0 == APPLIED,
+            };
+            if !kept {
+                crate::pipeline::warn("held media end: a record write failed");
             }
         }
         for (flags, key) in turn.signals.drain(..) {
@@ -1789,6 +1802,8 @@ struct DrainState<'a> {
     forward_pending: &'a mut bool,
     forward_member: &'a mut Option<String>,
     finish: &'a mut bool,
+    standing: &'a mut Option<crate::standing::OwnedStanding>,
+    life_end: Instant,
 }
 
 async fn drain_turn(
@@ -1899,7 +1914,8 @@ async fn drain_turn(
                 }
             } else if let Some(idx) = *st.active_member {
                 let member = &serving.snapshot.members[idx];
-                dial_http_up(serving, member, &up, session, unit, turn).await?;
+                let cut = (&mut *st.standing, st.life_end);
+                dial_http_up(serving, member, &up, session, unit, turn, cut).await?;
             }
         }
 
@@ -2008,6 +2024,7 @@ async fn dial_http_up(
     session: &mut PlaneSession,
     unit: &mut Unit,
     turn: &mut HeldTurn,
+    (standing, life_end): (&mut Option<crate::standing::OwnedStanding>, Instant),
 ) -> Result<(), String> {
     let plane = &serving.plane;
     let method = up.method.as_deref().unwrap_or("POST");
@@ -2056,33 +2073,6 @@ async fn dial_http_up(
     if !has_ae {
         let _ = head.put_pair(g::PAIR, "accept-encoding", b"identity");
     }
-    let reach = member.egress_reach();
-    let dial_res = busbar_host::carriers::Upstream::dial_judged(
-        &serving.transport,
-        &member.host,
-        member.port,
-        member.tls.as_ref(),
-        reach,
-        None,
-    )
-    .await;
-    let mut up_conn = match dial_res {
-        Ok(c) => c,
-        Err(why) => {
-            return emit_up_err(
-                plane,
-                session,
-                up.id,
-                502,
-                &format!("upstream dial failed: {why}"),
-                turn,
-                unit,
-            )
-        }
-    };
-    if let Err(why) = up_conn.send(head.as_bytes(), &up.body).await {
-        return emit_up_err(plane, session, up.id, 502, &why, turn, unit);
-    }
     const MAX_RESP_HEADERS: usize = 128;
     const MAX_RESP_HEADER_BYTES: usize = 64 * 1024;
     const HELD_DIAL_READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -2092,8 +2082,22 @@ async fn dial_http_up(
     let mut resp_body: Vec<u8> = Vec::new();
     let mut ended = false;
     let mut overflowed = false;
-    let mut failed_err: Option<&str> = None;
-    let read_res = tokio::time::timeout(HELD_DIAL_READ_TIMEOUT, async {
+    let mut failed_err: Option<String> = None;
+    let served = Box::pin(async {
+        let reach = member.egress_reach();
+        let (tr, tls) = (&serving.transport, member.tls.as_ref());
+        let dialed = Upstream::dial_judged(tr, &member.host, member.port, tls, reach, None).await;
+        let mut up_conn = match dialed {
+            Ok(c) => c,
+            Err(why) => {
+                failed_err = Some(format!("upstream dial failed: {why}"));
+                return;
+            }
+        };
+        if let Err(why) = up_conn.send(head.as_bytes(), &up.body).await {
+            failed_err = Some(why);
+            return;
+        }
         while !ended && !overflowed {
             let mut on = |ev: Event<'_>| match ev {
                 Event::Head { end, head, .. } => {
@@ -2131,7 +2135,7 @@ async fn dial_http_up(
                 }
                 Event::End(_) => ended = true,
                 Event::Reset(_) => {
-                    failed_err = Some("held media upstream reset the stream");
+                    failed_err = Some("held media upstream reset the stream".into());
                     ended = true;
                 }
                 _ => {}
@@ -2141,25 +2145,34 @@ async fn dial_http_up(
                 Ok(true) => {}
                 Ok(false) => {
                     if !ended {
-                        failed_err = Some("held media upstream closed before response ended");
+                        let why = "held media upstream closed before response ended";
+                        failed_err = Some(why.into());
                     }
                     break;
                 }
                 Err(_) => {
-                    failed_err = Some("held media upstream read failed");
+                    failed_err = Some("held media upstream read failed".into());
                     break;
                 }
             }
         }
-    })
-    .await;
-    if read_res.is_err() || overflowed || failed_err.is_some() {
-        let (code, msg) = if read_res.is_err() {
+    });
+    // A lost standing or the call's end of life cuts the dial, the send and the read alike; the call loop ends it.
+    let left = life_end.saturating_duration_since(Instant::now());
+    let timed_out = tokio::select! {
+        biased;
+        _ = wait_standing_lost(standing) => return Ok(()),
+        () = tokio::time::sleep(left) => return Ok(()),
+        done = tokio::time::timeout(HELD_DIAL_READ_TIMEOUT, served) => done.is_err(),
+    };
+    if timed_out || overflowed || failed_err.is_some() {
+        let (code, msg) = if timed_out {
             (504u16, "held media upstream response timed out")
         } else if overflowed {
             (502u16, "held media upstream response exceeded size limit")
         } else {
-            (502u16, failed_err.unwrap_or("held media upstream failed"))
+            let why = failed_err.as_deref();
+            (502u16, why.unwrap_or("held media upstream failed"))
         };
         return emit_up_err(plane, session, up.id, code, msg, turn, unit);
     }
@@ -2398,6 +2411,94 @@ mod private_ip_tests {
 }
 
 #[cfg(test)]
+mod fix1_held_end_tests {
+    use super::{finalize_held_end, End, Unit};
+
+    /// A held call that broke, or never reached a provider, is not recorded as completed.
+    #[test]
+    fn fix1_a_held_call_cut_by_a_fault_is_not_recorded_as_completed() {
+        for (reason, end) in [
+            ("completed", End::Completed),
+            ("client_gone", End::Completed),
+            ("deadline", End::Completed),
+            ("error", End::Failed),
+            ("upstream_error", End::Failed),
+            ("dial_failed", End::Failed),
+            ("liveness", End::Failed),
+            ("unforwarded", End::Failed),
+            ("no_route", End::Refused("no_route")),
+        ] {
+            let mut unit = Unit::default();
+            finalize_held_end(&mut unit, &mut None, (reason, true));
+            assert_eq!(unit.end, end, "a call closed for {reason}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod held_bounds_tests {
+    use super::{budget_due, reclaimable, PathState, BUDGET_TICK, MAX_EARLY_DTLS, MAX_PATHS};
+    use std::net::SocketAddr;
+    use std::time::{Duration, Instant};
+
+    fn path(id: u32, target_grant: u64) -> PathState {
+        PathState::new(
+            id,
+            SocketAddr::from(([198, 51, 100, 7], 40_000)),
+            target_grant,
+        )
+    }
+
+    #[test]
+    fn a_budget_check_is_due_once_a_tick_however_often_the_call_wakes() {
+        let start = Instant::now();
+        let mut at = start;
+        assert!(budget_due(&mut at, start), "the first pass checks");
+        assert!(!budget_due(&mut at, start));
+        assert!(!budget_due(&mut at, start + BUDGET_TICK / 2));
+        assert!(budget_due(&mut at, start + BUDGET_TICK));
+        assert!(!budget_due(
+            &mut at,
+            start + BUDGET_TICK + Duration::from_millis(1)
+        ));
+    }
+
+    #[test]
+    fn a_full_path_table_gives_up_only_its_oldest_heard_only_path() {
+        let mut paths = vec![path(1, 1_200), path(2, 0), path(3, 0)];
+        paths[1].verified = true;
+        assert_eq!(reclaimable(&paths), None, "there is still room");
+        let full = u32::try_from(MAX_PATHS).expect("a small cap");
+        paths.extend((4..=full).map(|id| path(id, 0)));
+        assert_eq!(
+            reclaimable(&paths),
+            Some(2),
+            "not the target asked for, nor the proven path"
+        );
+        for p in &mut paths {
+            p.verified = true;
+        }
+        assert_eq!(reclaimable(&paths), None, "no proven path is given up");
+    }
+
+    #[test]
+    fn early_dtls_records_are_capped_by_count_and_bytes() {
+        let mut small = path(1, 0);
+        let mut large = path(2, 0);
+        for _ in 0..100 {
+            small.hold_early(&[22; 100]);
+            large.hold_early(&[22; 9_000]);
+        }
+        assert_eq!(small.early_dtls.len(), MAX_EARLY_DTLS.0);
+        assert_eq!(
+            large.early_dtls.len(),
+            1,
+            "a second would pass the byte cap"
+        );
+    }
+}
+
+#[cfg(test)]
 mod dtls_queue_tests {
     use super::{dtls_self_signed, DtlsState};
 
@@ -2585,6 +2686,33 @@ mod dtls_peer_verification_tests {
         let later = mismatched.gateway.poll();
         assert_eq!(app_records(&later.packets), 0, "nor by a later poll");
         assert!(later.app_data.is_empty() && later.keying.is_none());
+    }
+
+    /// More queued records than one transmit queue holds all leave, in order, and later sends are not held behind them.
+    #[test]
+    fn fix1_a_queue_longer_than_the_transmit_queue_leaves_whole_and_in_order() {
+        let Handshake {
+            mut gateway,
+            mut far,
+            _certs,
+        } = handshake(true);
+        let sent: Vec<Vec<u8>> = (0u8..40).map(|n| vec![n; 1000]).collect();
+        gateway.pending_app.extend(sent.iter().cloned());
+        let polled = gateway.poll();
+        assert!(
+            gateway.pending_app.is_empty(),
+            "{} queued records never left",
+            gateway.pending_app.len()
+        );
+        let mut heard = Vec::new();
+        for packet in &polled.packets {
+            feed(&mut far, std::slice::from_ref(packet));
+            heard.extend(far.poll().app_data);
+        }
+        assert_eq!(heard.len(), 41, "every record arrives");
+        assert_eq!(heard[0], QUEUED);
+        assert_eq!(&heard[1..], &sent[..], "in the order they were sent");
+        assert_eq!(app_records(&gateway.send_app(b"next").packets), 1);
     }
 
     /// A connected association whose peer certificate is not verified yet neither sends nor delivers application data.

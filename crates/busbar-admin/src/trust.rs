@@ -182,14 +182,14 @@ pub(crate) async fn operation(
             Err(_) => return unavail(),
         };
         let Ok(key_ids) = node.keys().authoritative_key_ids_async().await else { return unavail(); };
-        for (schema, lkey) in legacy_probes(actor, key, &key_ids) {
-            match busbar_engine::store::host_get(store, "busbar.idemp", schema, &lkey).await {
-                Ok(Some(raw)) => {
-                    if decode_stored_claim(&raw).is_some_and(|cl| expired_modern.as_ref().is_some_and(|em| is_own_mirror(em, schema, &lkey, &cl))) { continue; }
-                    if let Some(body) = render_stored_op(key, actor, now, &raw) { return Some(Answer::new(200, body)); }
-                }
-                Ok(None) => {}
-                Err(_) => return unavail(),
+        let Ok(scope) = busbar_engine::store::Scope::host_private("busbar.idemp") else { return unavail(); };
+        for chunk in legacy_probes(actor, key, &key_ids).chunks(128) {
+            let items: Vec<_> = chunk.iter().map(|(schema, lkey)| (&scope, *schema, lkey.as_slice())).collect();
+            let Ok(rows) = store.read(&items).await else { return unavail(); };
+            for ((schema, lkey), raw) in chunk.iter().zip(rows) {
+                let Some(raw) = raw else { continue; };
+                if decode_stored_claim(&raw).is_some_and(|cl| expired_modern.as_ref().is_some_and(|em| is_own_mirror(em, schema, lkey, &cl))) { continue; }
+                if let Some(body) = render_stored_op(key, actor, now, &raw) { return Some(Answer::new(200, body)); }
             }
         }
     }

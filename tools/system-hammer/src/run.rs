@@ -132,7 +132,7 @@ pub struct CaseResult {
     pub added_p50_us: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub added_p99_us: Option<f64>,
-    /// Gateway process CPU time over the load window / requests served in it.
+    /// Gateway process CPU time over the load window / requests served in it, background included.
     /// None when CPU was not measured (no sampler on this platform, sampler thread failed, or
     /// the case was skipped or failed).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -348,6 +348,10 @@ fn start_docker(
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
+        // Before the readiness wait: a container that never gets ready may have written files too.
+        for cmd in &svc.cleanup {
+            started.1.push(ShellStep::new(cmd, vars));
+        }
         let port = match same {
             Some(p) => p,
             None => {
@@ -386,6 +390,8 @@ fn start_docker(
                     needle,
                     svc.ready_count,
                 )?,
+                // Docker's port proxy can accept before the service listens: the `init` of a service
+                // with no `ready_log` waits for an answer itself.
                 None => std::net::TcpStream::connect_timeout(
                     &SocketAddr::from(([127, 0, 0, 1], port)),
                     deadline
@@ -405,9 +411,6 @@ fn start_docker(
                 ));
             }
             std::thread::sleep(Duration::from_millis(250));
-        }
-        for cmd in &svc.cleanup {
-            started.1.push(ShellStep::new(cmd, vars));
         }
         for cmd in &svc.init {
             run_sh(&ShellStep::new(cmd, vars), work, limit).map_err(|e| format!("init: {e}"))?;
@@ -452,17 +455,43 @@ fn tarballs(dir: &Path) -> Result<Vec<std::fs::DirEntry>, String> {
         .map_err(|e| format!("{}: {e}", dir.display()))
 }
 
-/// The tarball of plugin `want` among `entries`: `<want>*.tar.gz`.
-fn tarball_of<'e>(entries: &'e [std::fs::DirEntry], want: &str) -> Option<&'e std::fs::DirEntry> {
-    entries.iter().find(|e| {
-        let n = e.file_name().to_string_lossy().into_owned();
-        n.starts_with(want) && n.ends_with(".tar.gz")
-    })
+/// Whether `file` is a tarball of plugin `want`: `<want>.tar.gz` or `<want>-[v]<version>*.tar.gz`
+/// (never another plugin whose name starts with `want`).
+fn is_tarball_of(file: &str, want: &str) -> bool {
+    file.strip_suffix(".tar.gz")
+        .and_then(|n| n.strip_prefix(want))
+        .is_some_and(|rest| {
+            let version = rest.strip_prefix('-').unwrap_or("");
+            let version = version.strip_prefix('v').unwrap_or(version);
+            rest.is_empty() || version.starts_with(|c: char| c.is_ascii_digit())
+        })
+}
+
+/// The one tarball of plugin `want` among `entries`. Several are an error: `read_dir` order would
+/// choose which one is measured.
+fn tarball_of<'e>(
+    entries: &'e [std::fs::DirEntry],
+    want: &str,
+) -> Result<Option<&'e std::fs::DirEntry>, String> {
+    let mut hits: Vec<(String, &std::fs::DirEntry)> = entries
+        .iter()
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e))
+        .filter(|(file, _)| is_tarball_of(file, want))
+        .collect();
+    if hits.len() > 1 {
+        hits.sort_by(|a, b| a.0.cmp(&b.0));
+        let files: Vec<String> = hits.into_iter().map(|(file, _)| file).collect();
+        return Err(format!(
+            "plugin {want}: several tarballs in --plugins-dir: {}",
+            files.join(", ")
+        ));
+    }
+    Ok(hits.pop().map(|(_, e)| e))
 }
 
 /// Why a scenario loading the dynamic plugins `plugins` is skipped, if it is: a missing input, never a failure.
 /// No `--plugins-dir` at all, or a plugin whose tarball is not in it (an H-bundle run packs only some plugins).
-/// An unreadable `--plugins-dir` is an error.
+/// An unreadable `--plugins-dir`, or several tarballs of one plugin in it, is an error.
 fn plugins_skip(plugins: &[String], plugins_dir: Option<&Path>) -> Result<Option<String>, String> {
     if plugins.is_empty() {
         return Ok(None);
@@ -471,10 +500,12 @@ fn plugins_skip(plugins: &[String], plugins_dir: Option<&Path>) -> Result<Option
         return Ok(Some("needs --plugins-dir for dynamic plugins".to_owned()));
     };
     let entries = tarballs(dir)?;
-    Ok(plugins
-        .iter()
-        .find(|want| tarball_of(&entries, want).is_none())
-        .map(|want| format!("plugin {want} not in --plugins-dir")))
+    for want in plugins {
+        if tarball_of(&entries, want)?.is_none() {
+            return Ok(Some(format!("plugin {want} not in --plugins-dir")));
+        }
+    }
+    Ok(None)
 }
 
 fn stage_plugins(s: &Scenario, env: &Env, work: &Path) -> Result<(), String> {
@@ -491,8 +522,8 @@ fn stage_plugins(s: &Scenario, env: &Env, work: &Path) -> Result<(), String> {
     std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
     let entries = tarballs(dir)?;
     for want in &s.plugins {
-        let hit = tarball_of(&entries, want);
-        let hit = hit.ok_or(format!("plugin {want}*.tar.gz not in {}", dir.display()))?;
+        let hit = tarball_of(&entries, want)?
+            .ok_or_else(|| format!("plugin {want} not in {}", dir.display()))?;
         std::fs::copy(hit.path(), dest.join(hit.file_name())).map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -1306,9 +1337,17 @@ fn run_case(
     let post_r = procstat::read(gw.pid);
     let alive = gw.alive();
 
-    let served = out.ok.max(1) as f64;
+    // The CPU of the window is spent on the background requests too; those that go straight to the
+    // mock cost the gateway nothing.
+    let bg_ok = bg_out.as_ref().map(|b| b.ok);
+    let bg_first = c.background.as_ref().and_then(|b| b.requests.first());
+    let bg_on_mock = bg_first.is_some_and(|r| r.listener == Listener::Mock);
+    let gateway_served = served(out.ok, bg_ok.filter(|_| !bg_on_mock));
+    let hammer_served = served(out.ok, bg_ok);
     let cpu_us = match (cpu_a.and_then(|a| a.0), cpu_b.and_then(|b| b.0)) {
-        (Some(a), Some(b)) => Some(b.cpu_ns.saturating_sub(a.cpu_ns) as f64 / 1000.0 / served),
+        (Some(a), Some(b)) => {
+            Some(b.cpu_ns.saturating_sub(a.cpu_ns) as f64 / 1000.0 / gateway_served)
+        }
         _ => None,
     };
     // Only when both c=1 probes completed requests inside their windows.
@@ -1345,11 +1384,14 @@ fn run_case(
             .as_ref()
             .map_or((0, 0), |b| (b.body_miss, b.body_total)),
     ]);
-    let status = case_status(alive, out.ok, total_body_miss);
+    let bg_dead = dead_background(bg_out.as_ref());
+    let status = case_status(alive && bg_dead.is_none(), out.ok, total_body_miss);
     let note = if !alive {
         Some(format!("gateway died:\n{}", gw.log_tail(15)))
     } else if out.ok == 0 {
         Some("no request succeeded".to_string())
+    } else if bg_dead.is_some() {
+        bg_dead
     } else if total_body_miss > 0 {
         Some(format!(
             "body_miss {}: answers without the expected `contains:` marker",
@@ -1370,7 +1412,7 @@ fn run_case(
         ok: out.ok,
         body_total: total_body_total,
         body_miss: total_body_miss,
-        errors: merged_errors(&out, &probe),
+        errors: merged_errors(&out, &probe, direct.as_ref()),
         first_error,
         latency_us: Pcts::of(&out.latency),
         first_byte_us: Pcts::of(&out.first_byte),
@@ -1381,7 +1423,7 @@ fn run_case(
         cpu_us_per_req: cpu_us,
         hammer_cpu_us_per_req: cpu_a
             .zip(cpu_b)
-            .map(|(a, b)| b.1.saturating_sub(a.1) as f64 / 1000.0 / served),
+            .map(|(a, b)| b.1.saturating_sub(a.1) as f64 / 1000.0 / hammer_served),
         rss: Rss {
             idle_mib: mib(idle_rss),
             steady_mib: mib(steady),
@@ -1402,6 +1444,11 @@ fn run_case(
     }
 }
 
+/// The requests a window's CPU time is divided by: the main load's and the background's (at least 1).
+fn served(main_ok: u64, background_ok: Option<u64>) -> f64 {
+    (main_ok + background_ok.unwrap_or(0)).max(1) as f64
+}
+
 /// Sums checked-body `(miss, total)` pairs across main load, gateway probe, direct probe, and background load.
 fn aggregate_body_checks(parts: &[(u64, u64)]) -> (u64, u64) {
     parts
@@ -1409,8 +1456,15 @@ fn aggregate_body_checks(parts: &[(u64, u64)]) -> (u64, u64) {
         .fold((0, 0), |(miss, total), &(m, t)| (miss + m, total + t))
 }
 
-/// A case is FAILED when the gateway died, nothing succeeded, or any checked body missed its
-/// `contains:` marker.
+/// Why a background load fails its case: none of its requests succeeded. Some errors beside
+/// successes stay report-only, as the main load's do.
+fn dead_background(bg: Option<&Outcome>) -> Option<String> {
+    bg.filter(|b| b.ok == 0)
+        .map(|b| format!("no background request succeeded: {:?}", b.errors))
+}
+
+/// A case is FAILED when the gateway died (or the background load beside it, see
+/// [`dead_background`]), nothing succeeded, or any checked body missed its `contains:` marker.
 fn case_status(alive: bool, ok: u64, body_miss: u64) -> &'static str {
     if !alive || ok == 0 || body_miss > 0 {
         "failed"
@@ -1424,10 +1478,17 @@ pub fn body_miss_text(miss: u64, total: u64) -> String {
     format!("{miss}/{total}")
 }
 
-fn merged_errors(load: &Outcome, probe: &Outcome) -> BTreeMap<String, u64> {
+fn merged_errors(
+    load: &Outcome,
+    probe: &Outcome,
+    direct: Option<&Outcome>,
+) -> BTreeMap<String, u64> {
     let mut m = load.errors.clone();
     for (k, v) in &probe.errors {
         *m.entry(format!("probe {k}")).or_insert(0) += v;
+    }
+    for (k, v) in direct.into_iter().flat_map(|d| &d.errors) {
+        *m.entry(format!("direct {k}")).or_insert(0) += v;
     }
     m
 }
@@ -1569,6 +1630,45 @@ mod tests {
             "failed",
             "direct probe body_miss must fail the case verdict"
         );
+    }
+
+    fn outcome(ok: u64, errors: &[(&str, u64)]) -> Outcome {
+        Outcome {
+            latency: driver::hist(),
+            first_byte: driver::hist(),
+            ok,
+            errors: errors.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect(),
+            windows: Vec::new(),
+            measured: Duration::ZERO,
+            body_total: 0,
+            body_miss: 0,
+        }
+    }
+
+    #[test]
+    fn direct_probe_errors_are_reported() {
+        let (load, probe) = (outcome(1, &[("io", 1)]), outcome(1, &[("timeout", 2)]));
+        let direct = outcome(0, &[("status 503", 3)]);
+        let without = outcome(0, &[("io", 1), ("probe timeout", 2)]).errors;
+        assert_eq!(merged_errors(&load, &probe, None), without);
+        let mut with = without;
+        with.insert("direct status 503".to_owned(), 3);
+        assert_eq!(merged_errors(&load, &probe, Some(&direct)), with);
+    }
+
+    #[test]
+    fn a_background_load_with_no_success_is_named_with_its_errors() {
+        let why = dead_background(Some(&outcome(0, &[("status 401", 9)]))).expect("a dead load");
+        assert!(why.contains("status 401"), "{why}");
+        assert!(dead_background(Some(&outcome(1, &[("io", 1)]))).is_none());
+        assert!(dead_background(None).is_none());
+    }
+
+    #[test]
+    fn cpu_per_request_counts_the_background_requests() {
+        assert_eq!(served(100, Some(50)), 150.0);
+        assert_eq!(served(100, None), 100.0);
+        assert_eq!(served(0, None), 1.0);
     }
 
     fn service(yaml: &str) -> DockerService {
@@ -1924,5 +2024,55 @@ mod tests {
             "scenario\twhy\nstore-postgres\tplugin busbar-store-postgres not in --plugins-dir\n"
         );
         assert!(crate::failed_cases(&results).is_empty());
+    }
+
+    /// The text of this file's top-level function `name`.
+    fn fix1_body(name: &str) -> &'static str {
+        let src = include_str!("run.rs");
+        let at = src.find(&format!("\nfn {name}(")).unwrap();
+        src[at..].split("\n}\n").next().unwrap()
+    }
+
+    /// A container that runs is cleaned up even when its port or its readiness never comes.
+    #[test]
+    fn fix1_cleanup_is_registered_before_the_readiness_wait() {
+        let body = fix1_body("start_docker");
+        let at = |needle: &str| body.find(needle).unwrap();
+        assert!(at("&svc.cleanup") < at("[\"port\", &id"));
+        assert!(at("&svc.cleanup") < at("svc.ready_log"));
+    }
+
+    /// The background load and the direct probe count in the case's CPU, verdict and errors.
+    #[test]
+    fn fix1_a_case_reports_its_background_and_direct_loads() {
+        let body = fix1_body("run_case");
+        assert!(!body.contains("out.ok.max(1)"));
+        assert!(body.contains("dead_background(bg_out.as_ref())"));
+        assert!(body.contains("merged_errors(&out, &probe, direct.as_ref())"));
+    }
+
+    /// Another plugin whose name starts the same is not the plugin, and two versions are an error.
+    #[test]
+    fn fix1_a_plugin_is_exactly_one_tarball() {
+        let root = std::env::temp_dir().join(format!("hammer-exact-{}", std::process::id()));
+        let skip = |case: &str, files: &[&str]| {
+            let dir = root.join(case);
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in files {
+                std::fs::write(dir.join(f), b"").unwrap();
+            }
+            plugins_skip(&["busbar-store-sqlite".to_owned()], Some(dir.as_path()))
+        };
+        let versions = [
+            "busbar-store-sqlite-1.5.0-x86_64.tar.gz",
+            "busbar-store-sqlite-1.6.0-x86_64.tar.gz",
+        ];
+        let other = skip("other", &["busbar-store-sqlite-extra-1.6.0-x86_64.tar.gz"]);
+        let two = skip("two", &versions);
+        std::fs::remove_dir_all(&root).unwrap();
+        let why = other.unwrap().expect("the plugin is not packed");
+        assert!(why.contains("busbar-store-sqlite not in"), "{why}");
+        let e = two.unwrap_err();
+        assert!(versions.iter().all(|v| e.contains(v)), "{e}");
     }
 }

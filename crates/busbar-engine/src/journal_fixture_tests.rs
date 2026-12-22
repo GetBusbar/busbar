@@ -42,6 +42,8 @@ pub(crate) struct Kept {
     pub(crate) lose: u32,
     /// Whether each of the next reads fails, the next one first.
     pub(crate) reads: VecDeque<bool>,
+    /// Runs during every read.
+    pub(crate) on_read: Option<Box<dyn FnMut() + Send>>,
     /// The next commit says it arrived, then waits.
     gate: Option<Gate>,
 }
@@ -129,6 +131,9 @@ impl Fixture {
 impl Store for Fixture {
     async fn read(&self, _h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
         let mut kept = lock(&self.0);
+        if let Some(hook) = kept.on_read.as_mut() {
+            hook();
+        }
         if kept.reads.pop_front().unwrap_or(false) {
             return Err(down());
         }

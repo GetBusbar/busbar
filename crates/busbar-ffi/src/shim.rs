@@ -147,6 +147,24 @@ fn contain(f: impl FnOnce() -> Status) -> Status {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(Status::FAULT)
 }
 
+/// Runs `tell`, which answers the host with the token of the slot stored `at` (a session's answer is OK, a chain's
+/// is NEED). On any status but `want` the host never learns the token and cannot cancel it, so the slot is dropped here.
+fn publish<T: Send>(
+    table: &Slots<T>,
+    at: Option<(u32, u32)>,
+    want: Status,
+    tell: impl FnOnce(Token) -> Status,
+) -> Status {
+    let Some((index, generation)) = at else {
+        return Status::FAULT;
+    };
+    let status = contain(|| tell(pack(want == Status::OK, index, generation)));
+    if status != want {
+        drop(table.remove_raw(index, generation));
+    }
+    status
+}
+
 /// Reconstructs a shared instance reference from `inst`, or `None` if null.
 ///
 /// # Safety
@@ -167,10 +185,9 @@ fn drive_new<M: Image>(
     }));
     match step {
         Ok(Step::Ready(status)) => status,
-        Ok(Step::Need) => match table.insert_raw(cb) {
-            Some((index, generation)) => M::parked(pack(false, index, generation), out),
-            None => Status::FAULT,
-        },
+        Ok(Step::Need) => publish(table, table.insert_raw(cb), Status::NEED, |token| {
+            M::parked(token, out)
+        }),
         Ok(Step::Fault) | Err(_) => Status::FAULT,
     }
 }
@@ -211,9 +228,10 @@ fn plain_call<M: Image, const S: usize>(
     }
 }
 
-const TAG_PLANE_FINISH_CLOSED: u16 = 0x0209;
+pub(crate) const TAG_PLANE_FINISH_CLOSED: u16 = 0x0209;
 
-fn bytes_have_finish_closed(mut bytes: &[u8]) -> bool {
+/// Whether a FINISH_CLOSED record is in `bytes`: the one reading both sides retire a session by.
+pub(crate) fn bytes_have_finish_closed(mut bytes: &[u8]) -> bool {
     while bytes.len() >= 8 {
         let tag = u16::from_ne_bytes([bytes[0], bytes[1]]);
         let reserved = u16::from_ne_bytes([bytes[2], bytes[3]]);
@@ -255,9 +273,9 @@ unsafe extern "C" fn opens_entry<M: Image, const S: usize>(
         let opened = M::begin::<S>(i.plugin(), h, Args::new(call), &mut out);
         match opened {
             Ok(session) => {
-                let retired = out.is_session_closed()
-                    || (M::SUPPORTS_FINISH_CLOSED
-                        && out
+                let retired = M::SUPPORTS_FINISH_CLOSED
+                    && (out.is_session_closed()
+                        || out
                             .written_bytes()
                             .get(16..)
                             .is_some_and(bytes_have_finish_closed));
@@ -268,12 +286,10 @@ unsafe extern "C" fn opens_entry<M: Image, const S: usize>(
                     out.drop_reserved_prefix(16);
                     Status::OK
                 } else {
-                    match i.sessions().insert_raw(session) {
-                        Some((index, generation)) => {
-                            M::opened(pack(true, index, generation), &mut out)
-                        }
-                        None => Status::FAULT,
-                    }
+                    let at = i.sessions().insert_raw(session);
+                    publish(i.sessions(), at, Status::OK, |token| {
+                        M::opened(token, &mut out)
+                    })
                 }
             }
             Err(status) => status,
@@ -293,8 +309,7 @@ unsafe extern "C" fn on_session_entry<M: Image, const S: usize>(
     let Some(i) = (unsafe { enter::<M>(inst) }) else {
         return Status::FAULT;
     };
-    let mut closed = false;
-    let mut out = Out::with_close(out, h, &mut closed);
+    let mut out = Out::new(out, h);
     let _clock = Clock::enter(call.mono_ns());
     contain(|| {
         let (session, index, generation) = unpack(call.session());
@@ -308,12 +323,11 @@ unsafe extern "C" fn on_session_entry<M: Image, const S: usize>(
             };
             M::on::<S>(i.plugin(), h, s, Args::new(call), &mut out)
         };
-        let retired = if M::SUPPORTS_FINISH_CLOSED {
-            bytes_have_finish_closed(out.written_bytes())
-        } else {
-            out.is_session_closed()
-        };
-        if status == Status::OK && retired {
+        // The written record alone retires here: it is what the host reads to stop using the token.
+        if status == Status::OK
+            && M::SUPPORTS_FINISH_CLOSED
+            && bytes_have_finish_closed(out.written_bytes())
+        {
             drop(i.sessions().remove_raw(index, generation));
         }
         status
@@ -476,7 +490,9 @@ pub(crate) unsafe extern "C" fn resume<M: Image>(
             M::poll(ChainRef::new(cb), Some(results), &mut out)
         }));
         match step {
-            Ok(Step::Need) => M::parked(tok, &mut out),
+            Ok(Step::Need) => publish(chains, Some((index, generation)), Status::NEED, |token| {
+                M::parked(token, &mut out)
+            }),
             Ok(Step::Ready(status)) => {
                 drop(chains.remove_raw(index, generation));
                 status

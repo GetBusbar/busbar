@@ -39,6 +39,10 @@ const FFI_TEST_ONLY_FILES: [&str; 2] = [
 ];
 const FFI_TEST_ONLY_MODS: [&str; 2] = ["test_alloc", "test_watch"];
 
+/// The packages whose [`BANNED_FEATURES`] build an allocator (the sdk's forwards to `busbar-ffi`'s).
+const ALLOC_PACKAGES: [&str; 2] = ["busbar-ffi", "busbar-plugin-sdk"];
+const BANNED_FEATURES: [&str; 2] = ["zero-alloc", "test-support"];
+
 const JEMALLOC_PATH: [&str; 2] = ["tikv_jemallocator", "Jemalloc"];
 const SYSTEM_PATH: [&str; 3] = ["std", "alloc", "System"];
 
@@ -76,9 +80,20 @@ enum AllocCfg {
 }
 
 fn has_global_allocator(attrs: &[Attribute]) -> bool {
-    attrs
-        .iter()
-        .any(|attr| attr.path().is_ident("global_allocator"))
+    attrs.iter().any(|attr| installs_allocator(&attr.meta))
+}
+
+/// `global_allocator`, bare or applied by a `cfg_attr` (nested ones included).
+fn installs_allocator(meta: &Meta) -> bool {
+    match meta {
+        Meta::List(list) if list.path.is_ident("cfg_attr") => list
+            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            .map_or_else(
+                |_| list.tokens.to_string().contains("global_allocator"),
+                |args| args.iter().skip(1).any(installs_allocator),
+            ),
+        _ => meta.path().is_ident("global_allocator"),
+    }
 }
 
 fn is_target_env_msvc(meta: &Meta) -> bool {
@@ -258,6 +273,18 @@ fn check_prod_binary(root: &Path, file: &Path, findings: &mut Vec<String>) -> Re
     Ok(())
 }
 
+/// The `[workspace.dependencies]` row of `workspace` that dependency row `name` inherits.
+fn inherited<'w>(
+    workspace: &'w toml_edit::Item,
+    name: &str,
+    spec: &toml_edit::Item,
+) -> Option<&'w toml_edit::Item> {
+    if spec.get("workspace").and_then(toml_edit::Item::as_bool) != Some(true) {
+        return None;
+    }
+    workspace.get("workspace")?.get("dependencies")?.get(name)
+}
+
 fn check_manifest(root: &Path, crate_dir: &str, findings: &mut Vec<String>) -> Result<(), String> {
     let path = root.join(crate_dir).join("Cargo.toml");
     if !path.is_file() {
@@ -277,27 +304,51 @@ fn check_manifest(root: &Path, crate_dir: &str, findings: &mut Vec<String>) -> R
             "{rel_path}: banned feature `zero-alloc` (wrapping global allocators are banned in production engine crates)"
         ));
     }
+    // A crate that is its own workspace (dist/default) inherits from itself, every other from the root.
+    let root_manifest = root.join("Cargo.toml");
+    let root_text = if root_manifest.is_file() {
+        std::fs::read_to_string(&root_manifest).map_err(|error| format!("Cargo.toml: {error}"))?
+    } else {
+        String::new()
+    };
+    let root_doc = toml_edit::ImDocument::parse(root_text.as_str())
+        .map_err(|error| format!("Cargo.toml: {error}"))?;
+    let workspace = if doc.get("workspace").is_some() {
+        doc.as_item()
+    } else {
+        root_doc.as_item()
+    };
+    // The names this manifest gives the allocator packages (a renamed row is one more).
+    let mut keys = Vec::from(ALLOC_PACKAGES.map(str::to_owned));
     let mut check_group = |group: &toml_edit::Item| {
         for kind in ["dependencies", "build-dependencies"] {
             let Some(deps) = group.get(kind).and_then(toml_edit::Item::as_table_like) else {
                 continue;
             };
             for (name, spec) in deps.iter() {
-                let is_ffi = name == "busbar-ffi"
-                    || spec.get("package").and_then(toml_edit::Item::as_str) == Some("busbar-ffi");
-                if !is_ffi {
-                    continue;
-                }
-                let Some(features) = spec.get("features").and_then(toml_edit::Item::as_array)
+                let rows = [Some(spec), inherited(workspace, name, spec)];
+                let package = rows
+                    .iter()
+                    .flatten()
+                    .find_map(|row| row.get("package").and_then(toml_edit::Item::as_str))
+                    .unwrap_or(name);
+                let Some(package) = [package, name]
+                    .into_iter()
+                    .find(|name| ALLOC_PACKAGES.contains(name))
                 else {
                     continue;
                 };
-                for feat in features.iter().filter_map(toml_edit::Value::as_str) {
-                    if matches!(feat, "zero-alloc" | "test-support") {
-                        findings.push(format!(
-                            "{rel_path}: [{kind}] enables banned `busbar-ffi` feature `{feat}` in a production engine crate"
-                        ));
-                    }
+                keys.push(name.to_owned());
+                let features = rows
+                    .iter()
+                    .flatten()
+                    .filter_map(|row| row.get("features").and_then(toml_edit::Item::as_array))
+                    .flat_map(|features| features.iter())
+                    .filter_map(toml_edit::Value::as_str);
+                for feat in features.filter(|feat| BANNED_FEATURES.contains(feat)) {
+                    findings.push(format!(
+                        "{rel_path}: [{kind}] enables banned `{package}` feature `{feat}` in a production engine crate"
+                    ));
                 }
             }
         }
@@ -306,6 +357,28 @@ fn check_manifest(root: &Path, crate_dir: &str, findings: &mut Vec<String>) -> R
     if let Some(targets) = doc.get("target").and_then(toml_edit::Item::as_table_like) {
         for (_, target) in targets.iter() {
             check_group(target);
+        }
+    }
+    let features = doc.get("features").and_then(toml_edit::Item::as_table_like);
+    for (feature, list) in features.into_iter().flat_map(|table| table.iter()) {
+        let entries = list.as_array().into_iter().flat_map(|list| list.iter());
+        for entry in entries.filter_map(toml_edit::Value::as_str) {
+            let banned = match entry.split_once('/') {
+                Some((dep, feat)) => {
+                    let dep = dep.trim_end_matches('?');
+                    BANNED_FEATURES.contains(&feat) && keys.iter().any(|key| key == dep)
+                }
+                None => {
+                    crate_dir == "crates/busbar-ffi"
+                        && feature == "default"
+                        && entry == "test-support"
+                }
+            };
+            if banned {
+                findings.push(format!(
+                    "{rel_path}: [features] `{feature}` enables banned `{entry}` in a production engine crate"
+                ));
+            }
         }
     }
     Ok(())
@@ -356,11 +429,8 @@ fn collect_prod_sources(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String
             if !matches!(name.as_str(), "tests" | "benches" | "examples" | "target") {
                 collect_prod_sources(&path, out)?;
             }
-        } else if name.ends_with(".rs")
-            && name != "tests.rs"
-            && !name.ends_with("_tests.rs")
-            && !name.ends_with("_test.rs")
-        {
+        } else if name.ends_with(".rs") {
+            // A name proves nothing: only a `#[cfg(test)]` declaration makes a file test code.
             out.push(path);
         }
     }
@@ -503,7 +573,12 @@ impl<'ast> Visit<'ast> for SourceScan {
                 Some(path) => normalize(&self.file_dir.join(path)),
                 None => normalize(&self.dir.join(format!("{name}.rs"))),
             };
-            let tree = module_dir(&file);
+            // A file a `mod` declaration reaches is never a crate root, whatever its name.
+            let tree = if file.ends_with("mod.rs") {
+                file.parent().map(Path::to_path_buf).unwrap_or_default()
+            } else {
+                file.with_extension("")
+            };
             self.test_modules.push(TestModule { file, tree });
         }
     }

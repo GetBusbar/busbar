@@ -32,6 +32,8 @@ pub struct Declaration<'a> {
     additions: Additions,
     /// `piece` call flags (`P_*`), used to gate `CL_BODY_UNCHANGED` on `P_BODY`.
     piece_flags: u32,
+    /// Whether a `request` answer may state its upstream exchange inline (true until the host says otherwise).
+    single_ask: bool,
 }
 
 impl<'a> Declaration<'a> {
@@ -46,6 +48,7 @@ impl<'a> Declaration<'a> {
             who: None,
             additions: ENGINE_ADDITIONS,
             piece_flags: 0,
+            single_ask: true,
         }
     }
 
@@ -62,6 +65,7 @@ impl<'a> Declaration<'a> {
             who: None,
             additions: ENGINE_ADDITIONS,
             piece_flags: 0,
+            single_ask: true,
         })
     }
 
@@ -128,6 +132,18 @@ impl<'a> Declaration<'a> {
     /// The `piece` call's `P_*` flags attached via [`Self::with_piece_flags`] (0 when not a piece call).
     pub const fn piece_flags(self) -> u32 {
         self.piece_flags
+    }
+
+    /// States whether the plane declared `D_SINGLE_ASK`: without it a `request` answer states no upstream head,
+    /// carrier or unchanged body.
+    #[must_use]
+    pub const fn with_single_ask(self, single_ask: bool) -> Self {
+        Self { single_ask, ..self }
+    }
+
+    /// Whether a `request` answer may state its upstream exchange inline ([`Self::with_single_ask`]).
+    pub const fn single_ask(self) -> bool {
+        self.single_ask
     }
 
     /// Whether `name` is a capacity name (D_WANT_KEY) this plane declared.

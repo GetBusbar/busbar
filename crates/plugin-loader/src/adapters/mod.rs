@@ -76,8 +76,10 @@ fn record_answer(
     answer: &busbar_plugin_sdk::host_side::answer::Answer<'_>,
     sinks: Sinks<'_>,
 ) -> Result<(), busbar_plugin_sdk::fail::FaultReason> {
-    record_metrics(answer, sinks.metrics)?;
-    record_ledger(answer, sinks.ledger, sinks.key)
+    // Metrics are checked first and kept last, so a refused answer leaves neither a row nor a sample.
+    record_metrics(answer, None)?;
+    record_ledger(answer, sinks.ledger, sinks.key)?;
+    record_metrics(answer, sinks.metrics)
 }
 
 fn accepted<T>(

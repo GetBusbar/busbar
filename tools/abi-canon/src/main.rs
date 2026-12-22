@@ -25,7 +25,7 @@ use std::process::ExitCode;
 use busbar_abi_canon::{
     classify::{classify, sections_in_dir},
     diff::diff,
-    fp, from_dir, from_rev, joined, sdk_dir, section_file, Section,
+    fp, from_dir, from_rev, joined, sdk_dir, section_file, stale, Section,
 };
 
 struct Args {
@@ -136,6 +136,15 @@ fn run(argv: &[String]) -> Result<bool, String> {
                     equal = false;
                     println!("{} differs from the rendering:", path.display());
                     print!("{}", diff(&have, &sec.text));
+                }
+            }
+            for name in stale(&s, &sections_in_dir(&dir.join("include/busbar"))?) {
+                let path = dir.join(section_file(&name));
+                if cmd == "write" {
+                    std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+                } else {
+                    equal = false;
+                    println!("{} is no section of the rendering", path.display());
                 }
             }
             print!("{}", fingerprints(&s));

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use arc_swap::ArcSwap;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
-use percent_encoding::{NON_ALPHANUMERIC, percent_encode};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_encode};
 use zeroize::Zeroize as _;
 
 use crate::fail::FAIL_TEXT_WIRE_MAX;
@@ -485,7 +485,8 @@ fn patterns(values: &[&[u8]]) -> Vec<Arc<Needle>> {
 /// Derives all deduplicated scrub patterns (`>= MIN_NEEDLE` bytes, longest first) for `value`.
 ///
 /// Covers raw, trimmed, post-colon suffix, standard/URL-safe base64 (padded and unpadded),
-/// percent-encoded, and lowercase hex forms, encoded directly into exact-size zeroizing buffers.
+/// percent-encoded (every non-alphanumeric byte, and all but the unreserved ones), JSON-string-escaped, and
+/// lowercase and uppercase hex forms, encoded directly into exact-size zeroizing buffers.
 pub fn needles(value: &[u8]) -> Vec<Needle> {
     let trimmed = value.trim_ascii();
     let after_colon = trimmed
@@ -524,21 +525,48 @@ pub fn needles(value: &[u8]) -> Vec<Needle> {
                 add(needle);
             }
         }
-        let len: usize = percent_encode(source, NON_ALPHANUMERIC).map(str::len).sum();
-        let mut needle = Needle::zeroed(len);
-        let mut at = 0;
-        for piece in percent_encode(source, NON_ALPHANUMERIC) {
-            needle.0[at..at + piece.len()].copy_from_slice(piece.as_bytes());
-            at += piece.len();
+        for set in [NON_ALPHANUMERIC, UNRESERVED] {
+            add(joined(percent_encode(source, set).map(str::as_bytes)));
         }
-        add(needle);
+        add(joined(source.iter().map(json_escaped)));
         let mut needle = Needle::zeroed(source.len() * 2);
         if hex::encode_to_slice(source, &mut needle.0).is_ok() {
+            let mut upper = Needle::copied(&needle);
+            upper.0.make_ascii_uppercase();
             add(needle);
+            add(upper);
         }
     }
     out.sort_by_key(|needle| core::cmp::Reverse(needle.len()));
     out
+}
+
+/// The bytes a URL encoder escapes when it keeps RFC 3986's unreserved ones.
+const UNRESERVED: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
+/// `pieces` end to end in one exact-size buffer.
+fn joined<'a>(pieces: impl Iterator<Item = &'a [u8]> + Clone) -> Needle {
+    let mut needle = Needle::zeroed(pieces.clone().flatten().count());
+    for (slot, byte) in needle.0.iter_mut().zip(pieces.flatten()) {
+        *slot = *byte;
+    }
+    needle
+}
+
+/// `byte` as a JSON string writes it (a control byte with no escape here stands as itself).
+fn json_escaped(byte: &u8) -> &[u8] {
+    match byte {
+        b'"' => b"\\\"",
+        b'\\' => b"\\\\",
+        b'\n' => b"\\n",
+        b'\r' => b"\\r",
+        b'\t' => b"\\t",
+        _ => core::slice::from_ref(byte),
+    }
 }
 
 pub const MIN_NEEDLE: usize = 4;
@@ -854,6 +882,31 @@ mod tests {
         p.register(7, &[PLUS.as_bytes()]);
         let out = p.text("std U2FtcGxlMGR+eA== url U2FtcGxlMGR-eA== bare U2FtcGxlMGR-eA end");
         assert_eq!(out, "std *** url *** bare *** end");
+    }
+
+    /// The usual URL encoder keeps `-`, `.`, `_` and `~`: that spelling of a secret is masked too.
+    #[test]
+    fn fix1_scrub_masks_the_rfc3986_percent_form() {
+        let s = Scrub::new();
+        s.register(1, &[b"abc-def/ghi+jkl"]);
+        assert_eq!(s.text("x abc-def%2Fghi%2Bjkl y"), "x *** y");
+        assert!(s.holds("x abc-def%2Fghi%2Bjkl y"));
+    }
+
+    /// A secret inside a JSON string, or dumped as uppercase hex, is masked.
+    #[test]
+    fn fix1_scrub_masks_the_json_escaped_and_uppercase_hex_forms() {
+        for (secret, escaped) in [
+            ("p\"q\\r-s/t+u", r#"p\"q\\r-s/t+u"#),
+            ("line-one\nline-two", r"line-one\nline-two"),
+        ] {
+            let s = Scrub::new();
+            s.register(1, &[secret.as_bytes()]);
+            let hex: String = secret.bytes().map(|b| format!("{b:02X}")).collect();
+            for form in [escaped, hex.as_str()] {
+                assert_eq!(s.text(&format!("x {form} y")), "x *** y", "{form}");
+            }
+        }
     }
 
     #[test]

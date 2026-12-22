@@ -125,3 +125,184 @@ fn client_protocol_transport_selects_fb_client_former_names_without_d_protocol()
         ])
     );
 }
+
+mod fix1_body_auth {
+    use busbar_plugin_sdk::auth::{self as a, AuthReq};
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{tag, Out, Writer as _};
+
+    /// Identifies every caller but a `PUT`, which it says is not its own; reads bodies of up to 4 bytes.
+    pub(super) struct Reads;
+
+    impl Open for Reads {
+        async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+            Ok(Self)
+        }
+        fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+        fn describe(d: &mut Describe<'_>) {
+            d.methods(a::M_VERIFY).facts(a::FB_NEEDS_BODY);
+            d.schema(r#"{"type":"object"}"#);
+            d.item(a::tag::D_BODY_MAX, &4u64.to_ne_bytes());
+        }
+    }
+
+    impl busbar_plugin_sdk::Auth for Reads {
+        fn verify(&self, _h: &Host, req: &AuthReq<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
+            if req.method.get() == "PUT" {
+                return Err(Fail::refused(a::NOT_MINE));
+            }
+            out.put_text(tag::ID_SUBJECT, "alice")?;
+            Ok(())
+        }
+    }
+
+    busbar_plugin_sdk::plugin!(Auth, Reads, name: "fix1-body-auth");
+}
+
+mod fix1_bad_limit_auth {
+    use busbar_plugin_sdk::auth as a;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+
+    /// States its body limit in 4 bytes, not 8.
+    pub(super) struct BadLimit;
+
+    impl Open for BadLimit {
+        async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+            Ok(Self)
+        }
+        fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+        fn describe(d: &mut Describe<'_>) {
+            d.methods(a::M_VERIFY).facts(a::FB_NEEDS_BODY);
+            d.schema(r#"{"type":"object"}"#);
+            d.item(a::tag::D_BODY_MAX, &4u32.to_ne_bytes());
+        }
+    }
+
+    impl busbar_plugin_sdk::Auth for BadLimit {}
+
+    busbar_plugin_sdk::plugin!(Auth, BadLimit, name: "fix1-bad-limit-auth");
+}
+
+mod fix1_tick_plane {
+    use busbar_plugin_sdk::fail::{refused::R_DENIED, Fail};
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plane::{self as p, PlaneReq, Target};
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{Out, Reply};
+    use busbar_plugin_sdk::types::Bytes;
+
+    /// Refuses every admin call.
+    pub(super) struct Refuses;
+
+    impl Open for Refuses {
+        async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+            Ok(Self)
+        }
+        fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+        fn describe(d: &mut Describe<'_>) {
+            d.methods(p::M_REQUEST | p::M_UPSTREAM | p::M_PIECE | p::M_END | p::M_ADMIN);
+            d.schema(r#"{"type":"object"}"#);
+            d.item_text(p::tag::D_ROOT_TERM, "fix1tick");
+        }
+    }
+
+    impl busbar_plugin_sdk::Plane for Refuses {
+        type Session = u32;
+
+        fn request(
+            &self,
+            _h: &Host,
+            _req: &PlaneReq<'_>,
+            _body: Bytes<'_>,
+            _out: &mut Out<'_>,
+        ) -> Result<u32, Fail> {
+            Ok(0)
+        }
+        fn upstream(
+            &self,
+            _h: &Host,
+            _s: &mut u32,
+            _target: &Target<'_>,
+            _out: &mut Out<'_>,
+        ) -> Result<(), Fail> {
+            Ok(())
+        }
+        fn piece(
+            &self,
+            _h: &Host,
+            _s: &mut u32,
+            _from: u32,
+            _exchange: u32,
+            _flags: u32,
+            _bytes: Bytes<'_>,
+            _out: &mut Out<'_>,
+        ) -> Result<(), Fail> {
+            Ok(())
+        }
+        fn end(&self, _h: &Host, _s: u32, _out: &mut Out<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+        async fn admin(&self, _h: &'static Host, _op: u32, _a: ChainBytes) -> Result<Reply, Fail> {
+            Err(Fail::refused(R_DENIED))
+        }
+    }
+
+    busbar_plugin_sdk::plugin!(Plane, Refuses, name: "fix1-tick-plane");
+}
+
+fn fix1_image(alias: &'static str, plugin: &'static busbar_plugin_sdk::ffi::LinkedPlugin) -> Image {
+    crate::admit(crate::Linked { alias, plugin }, 0).expect("admit the stub")
+}
+
+#[test]
+fn fix1_a_body_over_the_stated_limit_is_refused_not_identified() {
+    let image = fix1_image("fix1-body-auth", &fix1_body_auth::PLUGIN);
+    let auth = Auth::open(&image, "limit", b"{}", None, Accept::default()).expect("open");
+    let verify = |method: &str, body: &[u8]| {
+        let asked = AuthIn {
+            method,
+            path: "/",
+            query: "",
+            authority: "gw.example",
+            headers: &[],
+            peer: "",
+            tls_peer_cert: &[],
+            body,
+            now_s: 1,
+        };
+        auth.verify(&asked, &|_, _| SecureVec::new())
+    };
+    let within = verify("POST", b"1234");
+    assert!(matches!(within, Verdict::Identity { .. }), "{within:?}");
+    assert_eq!(verify("POST", b"12345"), Verdict::Rejected);
+    assert_eq!(verify("PUT", b"12345"), Verdict::NotMine);
+}
+
+#[test]
+fn fix1_an_unreadable_body_limit_refuses_the_open() {
+    let image = fix1_image("fix1-bad-limit-auth", &fix1_bad_limit_auth::PLUGIN);
+    let opened = Auth::open(&image, "bad-limit", b"{}", None, Accept::default());
+    assert!(opened.is_err(), "a malformed D_BODY_MAX is no limit at all");
+}
+
+#[test]
+fn fix1_a_refused_admin_tick_is_an_error() {
+    let image = fix1_image("fix1-tick-plane", &fix1_tick_plane::PLUGIN);
+    let plane = Plane::open(&image, "tick", b"{}", None, Accept::default()).expect("open");
+    let runtime = crate::rt::current_thread().expect("a runtime");
+    let ticked = runtime.block_on(plane.admin_tick());
+    assert!(ticked.is_err(), "{ticked:?}");
+}

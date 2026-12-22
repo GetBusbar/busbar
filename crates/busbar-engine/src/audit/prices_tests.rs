@@ -508,3 +508,75 @@ fn resolve_entry_rejects_voided_versions() {
         "voided entry must never price historical usage"
     );
 }
+
+#[test]
+fn fix1_a_superseded_correction_can_be_applied_again() {
+    let lane = "llm\u{1f}chat";
+    let first = correction(&[(lane, "input", 3_000)]);
+    let second = Correction {
+        reason: "other".to_owned(),
+        ..correction(&[(lane, "input", 4_000)])
+    };
+    let writer = |at| (key(at), 7, "admin", 3 * DAY);
+    let opening = entry(key(1), 0, None, Author::Opening, &card(1_000));
+    let history = book(std::slice::from_ref(&opening));
+    let a = correct(&history, &NONE, &first, writer(9)).expect("the first");
+    let history = book(&[opening.clone(), a.clone()]);
+    let b = correct(&history, &NONE, &second, writer(10)).expect("the second");
+    let history = book(&[opening, a, b]);
+    let again = correct(&history, &NONE, &first, writer(11)).expect("applies over the second");
+    assert_eq!(again.sheet, card(3_000));
+    assert_eq!(
+        correct(&history, &NONE, &second, writer(11)).map(|e| e.key),
+        Err("already_applied")
+    );
+}
+
+#[test]
+fn fix1_an_activation_built_on_a_moved_head_is_withdrawn_for_a_rebase() {
+    let (store, _held) = crate::journal::fixture::store("fix1-prices-two-openings");
+    crate::journal::fixture::run(async {
+        let empty = Book::default();
+        let a = change(&empty, &card(1_000), key(1), 7, "boot", 50).expect("an opening");
+        let mut b = change(&empty, &card(2_000), key(2), 8, "boot", 60).expect("an opening");
+        let prepared = status_of(&b.value(), true, "prepared", None);
+        assert_eq!(
+            prepare(&store, &empty, &b, &prepared, false).await,
+            Ok(true)
+        );
+        assert_eq!(activate(&store, &empty, &a).await, Ok(true));
+        assert_eq!(activate(&store, &empty, &b).await, Ok(false));
+        let history = read(&store).await.expect("reads");
+        assert_eq!(history.entries.len(), 1);
+        rebase(&mut b, &history);
+        assert_eq!(activate(&store, &history, &b).await, Ok(true));
+        let history = read(&store).await.expect("reads");
+        assert_eq!(history.entries.len(), 2);
+        assert_eq!(history.entries[1].author, Author::Change);
+        assert!(history.entries.iter().all(|e| !e.voided));
+    });
+}
+
+#[test]
+fn fix1_a_recovery_whose_head_moves_goes_after_the_new_head() {
+    let (store, held) = crate::journal::fixture::store("fix1-prices-recover-moved");
+    let own = change(&Book::default(), &card(1_000), key(1), 7, "boot", 50).expect("an opening");
+    let value = own.value();
+    let state = status_of(&value, true, "activating", Some(0));
+    let row = |tag: &[u8]| (PRICES, [tag, &own.key].concat());
+    let rows = [(row(b"E"), &value), (row(b"S"), &state)];
+    let rows = rows.map(|((ns, at), value)| (ns, at, Some(value.as_slice())));
+    crate::journal::fixture::run(store.commit_raw(&[], &rows)).expect("the unfinished entry");
+    let (arrived, go) = crate::audit::lock(&held).hold();
+    let recovering = Arc::clone(&store);
+    let recovery =
+        std::thread::spawn(move || crate::journal::fixture::run(recover_unfinished(&recovering)));
+    arrived.recv().expect("the activation arrives");
+    crate::audit::lock(&held)
+        .rows
+        .insert((PRICES, b"H".to_vec()), key(9).to_vec());
+    go.send(()).expect("let go");
+    assert_eq!(recovery.join().expect("no panic"), Ok(()));
+    let history = crate::journal::fixture::run(read(&store)).expect("reads");
+    assert_eq!(history.entries.len(), 1, "the entry is active");
+}

@@ -46,85 +46,100 @@ impl Ports {
     }
 }
 
+/// How long a helper's output may stay open after it exited (a descendant can hold the pipes).
+const OUTPUT_GRACE: Duration = Duration::from_secs(2);
+
+/// Kill a helper (on unix its whole process group, so no descendant is left behind) and reap it.
+fn kill_helper(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        let pid = i32::try_from(child.id()).ok();
+        if let Some(group) = pid.and_then(rustix::process::Pid::from_raw) {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Bound helper-process runtime and captured output; keep draining pipes after the capture cap.
 pub fn bounded_output(
     command: &mut Command,
     timeout: Duration,
 ) -> std::io::Result<std::process::Output> {
+    type Captured = std::io::Result<Vec<u8>>;
+    fn drain(mut pipe: impl Read) -> Captured {
+        let mut out = Vec::new();
+        let mut block = [0u8; 8192];
+        loop {
+            let n = match pipe.read(&mut block) {
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            if n == 0 {
+                return Ok(out);
+            }
+            let keep = n.min((1024usize * 1024).saturating_sub(out.len()));
+            out.extend_from_slice(&block[..keep]);
+        }
+    }
     fn reader(
         pipe: impl Read + Send + 'static,
-    ) -> std::io::Result<std::thread::JoinHandle<std::io::Result<Vec<u8>>>> {
+    ) -> std::io::Result<std::sync::mpsc::Receiver<Captured>> {
+        let (tx, rx) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("hammer-command-output".into())
             .spawn(move || {
-                let mut pipe = pipe;
-                let mut out = Vec::new();
-                let mut block = [0u8; 8192];
-                loop {
-                    let n = match pipe.read(&mut block) {
-                        Ok(n) => n,
-                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(e) => return Err(e),
-                    };
-                    if n == 0 {
-                        return Ok(out);
-                    }
-                    let keep = n.min((1024usize * 1024).saturating_sub(out.len()));
-                    out.extend_from_slice(&block[..keep]);
-                }
-            })
+                let _ = tx.send(drain(pipe));
+            })?;
+        Ok(rx)
     }
+    let timed_out = |what: &str| std::io::Error::new(std::io::ErrorKind::TimedOut, what);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    // No stdin: a helper in a process group of its own is stopped if it reads the terminal.
     let mut child = command
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let stdout = match reader(child.stdout.take().expect("piped stdout")) {
-        Ok(reader) => reader,
-        Err(e) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(e);
-        }
-    };
-    let stderr = match reader(child.stderr.take().expect("piped stderr")) {
-        Ok(reader) => reader,
-        Err(e) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = stdout.join();
+    let stdout = reader(child.stdout.take().expect("piped stdout"));
+    let stderr = reader(child.stderr.take().expect("piped stderr"));
+    let (stdout, stderr) = match (stdout, stderr) {
+        (Ok(stdout), Ok(stderr)) => (stdout, stderr),
+        (Err(e), _) | (_, Err(e)) => {
+            kill_helper(&mut child);
             return Err(e);
         }
     };
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
+            Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
             Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "helper command timed out",
-                ));
+                kill_helper(&mut child);
+                return Err(timed_out("helper command timed out"));
             }
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err(e);
+                kill_helper(&mut child);
+                return Err(e);
             }
         }
     };
-    let stdout = stdout
-        .join()
-        .map_err(|_| std::io::Error::other("stdout reader panicked"))??;
-    let stderr = stderr
-        .join()
-        .map_err(|_| std::io::Error::other("stderr reader panicked"))??;
+    let grace = Instant::now() + OUTPUT_GRACE;
+    let captured = |rx: std::sync::mpsc::Receiver<Captured>| -> Captured {
+        rx.recv_timeout(grace.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|_| Err(timed_out("helper command output still open after its exit")))
+    };
     Ok(std::process::Output {
-        status: status?,
-        stdout,
-        stderr,
+        status,
+        stdout: captured(stdout)?,
+        stderr: captured(stderr)?,
     })
 }
 
@@ -539,6 +554,7 @@ mod tests {
     /// Another process answering 200 on the port the gateway was told to bind (the port was
     /// stolen, or the child failed to bind it) is not the gateway being healthy: boot must not
     /// hand back a gateway whose load would land on someone else.
+    #[cfg(unix)]
     #[test]
     fn boot_refuses_a_healthz_answer_from_a_process_that_is_not_the_child() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -623,5 +639,22 @@ mod tests {
         seen.dedup();
         assert_eq!(seen.len(), 4);
         assert!(p.ports.iter().all(|&port| port != 0));
+    }
+
+    /// A descendant that holds the output pipes never outlives the helper's bound.
+    #[cfg(unix)]
+    #[test]
+    fn fix1_a_descendant_holding_the_pipes_does_not_unbound_a_helper() {
+        for (script, limit, within_s) in [
+            ("sleep 20 & wait", Duration::from_millis(200), 5),
+            ("sleep 20 & exit 0", Duration::from_secs(5), 10),
+        ] {
+            let started = Instant::now();
+            let out = bounded_output(Command::new("sh").args(["-c", script]), limit);
+            let took = started.elapsed();
+            assert!(took < Duration::from_secs(within_s), "{script}: {took:?}");
+            let kind = out.unwrap_err().kind();
+            assert_eq!(kind, std::io::ErrorKind::TimedOut, "{script}");
+        }
     }
 }

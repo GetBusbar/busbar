@@ -442,7 +442,8 @@ pub struct Manifest {
     /// earlier releases carried, so configurations using a prior name still resolve the
     /// same plugin after a rename.
     /// Native manifests include the alias exactly once among at most eight names of at most
-    /// 64 bytes each. Legacy manifests omit the alias from this list.
+    /// 64 bytes each, unless the alias is `name` itself, which is never a former name. Legacy
+    /// manifests omit the alias from this list.
     /// Each is a reference the registry resolves exactly as it resolves the alias, and each is held
     /// to the alias's rules (lowercase `[a-z0-9-]+`) and to phase 3's collision checks. SIGNED like
     /// every field; `busbar-plugin-pack --former-name` (repeatable) writes it from plugins.yaml's
@@ -1639,7 +1640,7 @@ fn validate_identity_for(
     }
     if native
         && (m.former_names.iter().any(|name| name.len() > 64)
-            || !former_names.contains(m.alias.as_str()))
+            || (m.alias != m.name && !former_names.contains(m.alias.as_str())))
     {
         return Err(NATIVE_FORMER_NAMES_ERROR.into());
     }

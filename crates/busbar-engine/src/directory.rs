@@ -5,8 +5,8 @@
 //!
 //! Each provisioned identity provider owns a host-private partition (`busbar.dir.v1`) keyed by
 //! `S‖id` (subject), `G‖id` (group), `I‖kind‖name_len‖name‖value` (unique index),
-//! `M‖gid_len‖gid‖mid` (group membership), `C‖kind` (total count), `A` (active subjects),
-//! `N‖gid` (group member count), and `W` (mass-deprovision guard window).
+//! `M‖gid_len‖gid‖mid` (group membership, counted by scan), `C‖kind` (total count),
+//! `A` (active subjects), `D‖id` (deleted, no longer anyone's member), and `W` (mass-deprovision guard window).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -25,6 +25,7 @@ const DIR_SCHEMA: &str = "busbar.dir.v1";
 const MAX_ATTEMPTS: usize = 4;
 const DEFAULT_MAX_SUBJECTS: u64 = 100_000;
 const DEFAULT_MAX_GROUPS: u64 = 10_000;
+const MEMBER_CHUNK: usize = 256;
 
 /// Per-instance provisioning policy parsed from `identity-providers.<name>.provisioning`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,11 +63,14 @@ pub struct EngineDirectory {
     store: Arc<CoreStore>,
     policies: HashMap<Box<str>, ProvisioningPolicy>,
     holds: Arc<HoldSet>,
+    // Keeps each subject's hold change in the order its state was committed.
+    transitions: tokio::sync::Mutex<()>,
 }
 
 impl EngineDirectory {
     impl_one! {
-        pub fn new(store: Arc<CoreStore>, policies: HashMap<Box<str>, ProvisioningPolicy>, holds: Arc<HoldSet>) -> Self { Self { store, policies, holds } }
+        pub fn new(store: Arc<CoreStore>, policies: HashMap<Box<str>, ProvisioningPolicy>, holds: Arc<HoldSet>) -> Self { Self { store, policies, holds, transitions: tokio::sync::Mutex::new(()) } }
+        async fn turn(&self, kind: u32) -> Option<tokio::sync::MutexGuard<'_, ()>> { if kind == dir::SUBJECT { Some(self.transitions.lock().await) } else { None } }
         pub fn holds(&self) -> &Arc<HoldSet> { &self.holds }
         fn policy_for(&self, instance: &str) -> Option<&ProvisioningPolicy> { self.policies.get(instance) }
     }
@@ -87,6 +91,7 @@ impl_one! {
     fn member_key(gid: &str, mid: &str) -> Option<Vec<u8>> { let glen = u16::try_from(gid.len()).ok()?; let mut out = Vec::with_capacity(3 + gid.len() + mid.len()); out.push(b'M'); out.extend_from_slice(&glen.to_be_bytes()); out.extend_from_slice(gid.as_bytes()); out.extend_from_slice(mid.as_bytes()); Some(out) }
     fn count_key(kind: u32) -> [u8; 2] { [b'C', u8::try_from(kind).unwrap_or(0)] }
     fn active_key() -> [u8; 1] { *b"A" }
+    fn gone_key(id: &[u8]) -> Vec<u8> { [b"D".as_slice(), id].concat() }
     fn read_u64(raw: Option<&[u8]>) -> u64 { raw.and_then(|b| b.get(..8)).and_then(|b| <[u8; 8]>::try_from(b).ok()).map_or(0, u64::from_be_bytes) }
 }
 
@@ -110,6 +115,9 @@ impl EngineDirectory {
     impl_one! {
         async fn get(&self, scope: &Scope, key: &[u8]) -> Result<Option<busbar_plugin_sdk::secure::SecureVec>, NeedErr> { self.store.get(scope, DIR_SCHEMA, key).await.map_err(map_store_err) }
         async fn get_many(&self, scope: &Scope, keys: &[&[u8]]) -> Result<Vec<Option<busbar_plugin_sdk::secure::SecureVec>>, NeedErr> { let items: Vec<(&Scope, &str, &[u8])> = keys.iter().map(|k| (scope, DIR_SCHEMA, *k)).collect(); self.store.read(&items).await.map_err(map_store_err) }
+        async fn member_keys(&self, scope: &Scope, gid: &str) -> Result<Vec<Vec<u8>>, NeedErr> { let prefix = member_key(gid, "").ok_or(NeedErr::Invalid)?; let (mut keys, mut after) = (Vec::new(), None::<Vec<u8>>); loop { let page = self.store.scan(scope, DIR_SCHEMA, &prefix, after.as_deref()).await.map_err(map_store_err)?; keys.extend(page.rows.into_iter().map(|(key, _)| key)); let Some(next) = page.next else { return Ok(keys) }; after = Some(next); } }
+        // Up to `cap` of a group's membership keys past `after`, and whether more follow; a member deleted since is left out.
+        async fn members(&self, scope: &Scope, prefix: &[u8], mut after: Option<Vec<u8>>, cap: usize) -> Result<(Vec<Vec<u8>>, bool), NeedErr> { let mut keys: Vec<Vec<u8>> = Vec::new(); loop { let page = self.store.scan(scope, DIR_SCHEMA, prefix, after.as_deref()).await.map_err(map_store_err)?; for chunk in page.rows.chunks(MEMBER_CHUNK) { let gone: Vec<Vec<u8>> = chunk.iter().map(|(key, _)| gone_key(key.get(prefix.len()..).unwrap_or_default())).collect(); let at: Vec<&[u8]> = gone.iter().map(Vec::as_slice).collect(); let found = self.get_many(scope, &at).await?; keys.extend(chunk.iter().zip(found).filter(|(_, gone)| gone.is_none()).map(|((key, _), _)| key.clone())); if keys.len() > cap { keys.truncate(cap); return Ok((keys, true)); } } let Some(next) = page.next else { return Ok((keys, false)) }; after = Some(next); } }
     }
 
     async fn run(
@@ -191,8 +199,14 @@ impl EngineDirectory {
             return write_domain(res, dir::NOT_FOUND, 0, facts_bytes(0, 0, 0));
         };
         let entry = decode_entry(raw.as_slice()).ok_or(NeedErr::Invalid)?;
+        let (mut reply, full) = (Reply::new(), |_| NeedErr::Limit);
+        reply.put_text(dir::ID, id).map_err(full)?;
+        reply.put(dir::DOC, &entry.document).map_err(full)?;
+        for (name, value) in &entry.indexes {
+            reply.put_pair(g::PAIR, name, value).map_err(full)?;
+        }
         res.set(u64::from(dir::OK), entry.version);
-        res.put0(&entry.document)?;
+        res.put0(reply.as_bytes())?;
         res.put1(&facts_bytes(entry.state, 0, 0))
     }
 
@@ -245,36 +259,37 @@ impl EngineDirectory {
             ),
             _ => return Err(NeedErr::Invalid),
         };
-        let page = self
-            .store
-            .scan(scope, DIR_SCHEMA, &prefix, start_after.as_deref())
-            .await
-            .map_err(map_store_err)?;
-        let more = u32::from(page.rows.len() > cap || page.next.is_some());
-        let mut reply = Reply::new();
+        let (rows, more) = if kind == dir::MEMBER {
+            let (keys, more) = self.members(scope, &prefix, start_after, cap).await?;
+            let none = || busbar_plugin_sdk::secure::SecureVec::from(Vec::<u8>::new());
+            let rows: Vec<_> = keys.into_iter().map(|key| (key, none())).collect();
+            (rows, more)
+        } else {
+            let page = self
+                .store
+                .scan(scope, DIR_SCHEMA, &prefix, start_after.as_deref())
+                .await
+                .map_err(map_store_err)?;
+            let more = page.rows.len() > cap || page.next.is_some();
+            (page.rows, more)
+        };
         let mut written = 0u64;
-        for (key, raw) in page.rows.into_iter().take(cap) {
+        for (key, raw) in rows.into_iter().take(cap) {
             let Some(id_bytes) = key.strip_prefix(prefix.as_slice()) else {
                 continue;
             };
             let id = std::str::from_utf8(id_bytes).map_err(|_| NeedErr::Invalid)?;
-            reply.put_text(dir::ID, id).map_err(|_| NeedErr::Limit)?;
-            if kind != dir::MEMBER {
-                if let Some(entry) = decode_entry(raw.as_slice()) {
-                    reply
-                        .put(dir::DOC, &entry.document)
-                        .map_err(|_| NeedErr::Limit)?;
-                }
-            }
+            let entry = decode_entry(raw.as_slice());
+            let document = entry.map_or_else(Vec::new, |e| e.document);
+            res.pair0(id.as_bytes(), &document)?;
             written += 1;
         }
         res.set(u64::from(dir::OK), written);
-        res.put0(reply.as_bytes())?;
-        res.put1(&facts_bytes(0, more, 0))
+        res.put1(&facts_bytes(0, u32::from(more), 0))
     }
 
     impl_one! {
-        async fn op_count(&self, scope: &Scope, kind: u32, group_scope: &str, res: &mut NeedOut<'_>) -> Result<(), NeedErr> { let (total, active) = match kind { dir::SUBJECT => { let (ck, ak) = (count_key(kind), active_key()); let vals = self.get_many(scope, &[&ck, &ak]).await?; (read_u64(vals.first().and_then(Option::as_deref)), read_u64(vals.get(1).and_then(Option::as_deref))) } dir::GROUP => (read_u64(self.get(scope, &count_key(kind)).await?.as_deref()), 0), dir::MEMBER => { let mut nkey = Vec::with_capacity(1 + group_scope.len()); nkey.push(b'N'); nkey.extend_from_slice(group_scope.as_bytes()); (read_u64(self.get(scope, &nkey).await?.as_deref()), 0) } _ => return Err(NeedErr::Invalid) }; res.set(u64::from(dir::OK), total); res.put1(&facts_bytes(0, 0, active)) }
+        async fn op_count(&self, scope: &Scope, kind: u32, group_scope: &str, res: &mut NeedOut<'_>) -> Result<(), NeedErr> { let (total, active) = match kind { dir::SUBJECT => { let (ck, ak) = (count_key(kind), active_key()); let vals = self.get_many(scope, &[&ck, &ak]).await?; (read_u64(vals.first().and_then(Option::as_deref)), read_u64(vals.get(1).and_then(Option::as_deref))) } dir::GROUP => (read_u64(self.get(scope, &count_key(kind)).await?.as_deref()), 0), dir::MEMBER => { let prefix = member_key(group_scope, "").ok_or(NeedErr::Invalid)?; (self.members(scope, &prefix, None, usize::MAX).await?.0.len() as u64, 0) } _ => return Err(NeedErr::Invalid) }; res.set(u64::from(dir::OK), total); res.put1(&facts_bytes(0, 0, active)) }
     }
 
     async fn op_create(
@@ -460,18 +475,7 @@ impl EngineDirectory {
             let member = |m: &String| member_key(id, m).ok_or(NeedErr::Invalid);
             if kind == dir::GROUP {
                 if apply & dir::APPLY_REPLACE_MEMBERS != 0 {
-                    let mp = member_key(id, "").ok_or(NeedErr::Invalid)?;
-                    let mut after: Option<Vec<u8>> = None;
-                    loop {
-                        let page = self
-                            .store
-                            .scan(scope, DIR_SCHEMA, &mp, after.as_deref())
-                            .await
-                            .map_err(map_store_err)?;
-                        m_dels.extend(page.rows.into_iter().map(|(k, _)| k));
-                        let Some(next) = page.next else { break };
-                        after = Some(next);
-                    }
+                    m_dels = self.member_keys(scope, id).await?;
                     m_puts = replaces.iter().map(member).collect::<Result<_, _>>()?;
                 } else {
                     m_dels = removes.iter().map(member).collect::<Result<_, _>>()?;
@@ -508,6 +512,7 @@ impl EngineDirectory {
                 ops.push(op_write(scope, &akey, Some(&next_active)));
             }
             push_guard(&mut ops, scope, guard.as_ref());
+            let _turn = self.turn(kind).await;
             if self.store.commit(&ops).await.map_err(map_store_err)? == Outcome::Applied {
                 if kind == dir::SUBJECT {
                     if next_state == dir::STATE_INACTIVE {
@@ -533,7 +538,7 @@ impl EngineDirectory {
         let (scope, instance, policy) = (ctx.scope, ctx.instance, ctx.policy);
         let ekey = entity_key(kind, id).ok_or(NeedErr::Invalid)?;
         let ckey = count_key(kind);
-        let akey = active_key();
+        let (akey, dkey) = (active_key(), gone_key(id.as_bytes()));
         let want_subject = kind == dir::SUBJECT;
         let want_guard = want_subject && policy.guard_max_deprovisions != 0;
         for _ in 0..MAX_ATTEMPTS {
@@ -581,10 +586,19 @@ impl EngineDirectory {
                 .to_be_bytes();
             let ikey = |(n, v): &(String, Vec<u8>)| index_key(kind, n, v).ok_or(NeedErr::Invalid);
             let ikeys: Vec<_> = cur.indexes.iter().map(ikey).collect::<Result<_, _>>()?;
-            let mut ops: Vec<Op<'_>> = Vec::with_capacity(6 + ikeys.len());
+            let m_dels = match kind {
+                dir::GROUP => self.member_keys(scope, id).await?,
+                _ => Vec::new(),
+            };
+            // One commit holds only so many rows; the rest of a larger group's go once it is deleted.
+            let mut m_dels = m_dels.chunks(MEMBER_CHUNK);
+            let mut ops: Vec<Op<'_>> = Vec::with_capacity(8 + ikeys.len() + MEMBER_CHUNK);
             ops.push(op_cond(scope, &ekey, Some(cur_raw.as_slice())));
             ops.push(op_write(scope, &ekey, None));
+            ops.push(op_write(scope, &dkey, Some(b"1")));
             ops.extend(ikeys.iter().map(|k| op_write(scope, k, None)));
+            let first = m_dels.next().unwrap_or_default();
+            ops.extend(first.iter().map(|k| op_write(scope, k, None)));
             if let Some(raw) = cur_count_raw.as_deref() {
                 ops.push(op_cond(scope, &ckey, Some(raw)));
                 ops.push(op_write(scope, &ckey, Some(&next_count)));
@@ -596,9 +610,14 @@ impl EngineDirectory {
                 }
             }
             push_guard(&mut ops, scope, guard.as_ref());
+            let _turn = self.turn(kind).await;
             if self.store.commit(&ops).await.map_err(map_store_err)? == Outcome::Applied {
                 if kind == dir::SUBJECT {
                     self.holds.hold(instance, id);
+                }
+                for chunk in m_dels {
+                    let rest = chunk.iter().map(|k| op_write(scope, k, None));
+                    let _ = self.store.commit(&rest.collect::<Vec<_>>()).await;
                 }
                 return write_domain(res, dir::OK, 0, facts_bytes(0, 0, 0));
             }
@@ -643,5 +662,251 @@ mod guard_tests {
         let w3 = guard_window_next(Some(&w2), 1061, &policy)
             .expect("allowed once 1st entry falls outside window");
         assert_eq!(w3.len(), 16, "expired entry pruned and new entry recorded");
+    }
+
+    mod fix1_members {
+        use std::collections::BTreeMap;
+        use std::time::{Duration, Instant};
+
+        use busbar_host::egress::Accept;
+        use busbar_plugin_sdk::auth as a;
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::ffi::KindCode;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::host_side::driver::{Driver, NeedRow};
+        use busbar_plugin_sdk::host_side::needs::{
+            ConnId, FetchNeed, Needs, OpenNeed, RecordNeed, TlsMode,
+        };
+        use busbar_plugin_sdk::host_side::{BufQueues, CallStack};
+        use busbar_plugin_sdk::need::{api, ChainBytes};
+        use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+        use busbar_plugin_sdk::Auth;
+
+        use super::*;
+
+        struct DirOnly(EngineDirectory);
+
+        impl Needs for DirOnly {
+            async fn open(
+                &self,
+                _: &Caller<'_>,
+                _: OpenNeed<'_>,
+                _: &mut NeedOut<'_>,
+            ) -> Result<(), NeedErr> {
+                Err(NeedErr::Denied)
+            }
+            async fn starttls(
+                &self,
+                _: &Caller<'_>,
+                _: ConnId,
+                _: TlsMode<'_>,
+                _: &mut NeedOut<'_>,
+            ) -> Result<(), NeedErr> {
+                Err(NeedErr::Denied)
+            }
+            async fn write(
+                &self,
+                _: &Caller<'_>,
+                _: ConnId,
+                _: &[u8],
+                _: &mut NeedOut<'_>,
+            ) -> Result<(), NeedErr> {
+                Err(NeedErr::Denied)
+            }
+            async fn read(
+                &self,
+                _: &Caller<'_>,
+                _: ConnId,
+                _: u32,
+                _: &mut NeedOut<'_>,
+            ) -> Result<(), NeedErr> {
+                Err(NeedErr::Denied)
+            }
+            async fn close(&self, _: &Caller<'_>, _: ConnId, _: bool) {}
+            async fn fetch(
+                &self,
+                _: &Caller<'_>,
+                _: FetchNeed<'_>,
+                _: &mut NeedOut<'_>,
+            ) -> Result<(), NeedErr> {
+                Err(NeedErr::Denied)
+            }
+            async fn secret(
+                &self,
+                _: &Caller<'_>,
+                _: u32,
+                _: &mut NeedOut<'_>,
+            ) -> Result<(), NeedErr> {
+                Err(NeedErr::Denied)
+            }
+            async fn record(
+                &self,
+                _: &Caller<'_>,
+                _: RecordNeed<'_>,
+                _: &mut NeedOut<'_>,
+            ) -> Result<(), NeedErr> {
+                Err(NeedErr::Denied)
+            }
+            async fn directory(
+                &self,
+                cx: &Caller<'_>,
+                n: DirNeed<'_>,
+                res: &mut NeedOut<'_>,
+            ) -> Result<(), NeedErr> {
+                self.0.apply(cx, n, res).await
+            }
+            fn release(&self, _: &Caller<'_>) {}
+        }
+
+        /// What each played instance (named by its config) read back, as (count, listed) pairs.
+        type SeenMap = BTreeMap<Vec<u8>, Vec<(u64, usize)>>;
+        static SEEN: Mutex<SeenMap> = Mutex::new(BTreeMap::new());
+
+        struct Player(Vec<u8>);
+
+        impl Open for Player {
+            async fn open(_h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
+                Ok(Self(config.with(|c| c.to_vec())))
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+            fn describe(d: &mut Describe<'_>) {
+                d.methods(a::M_REFRESH);
+                d.facts(a::FB_PROVISION);
+                d.schema(r#"{"type":"object"}"#);
+            }
+        }
+
+        async fn create(kind: u32, state: u32) -> String {
+            let made = api::directory(api::Dir::Create {
+                kind,
+                state,
+                pull: false,
+                document: b"{}",
+                indexes: &[],
+            });
+            made.await.expect("create").id
+        }
+
+        async fn change(group: &str, add: &[&str], remove: &[&str]) {
+            let changed = api::directory(api::Dir::Apply {
+                kind: dir::GROUP,
+                id: group,
+                expected_version: 0,
+                apply: 0,
+                state: 0,
+                document: b"",
+                indexes: &[],
+                add,
+                remove,
+                replace: &[],
+            });
+            assert_eq!(changed.await.expect("apply").code, dir::OK);
+        }
+
+        async fn delete(kind: u32, id: &str) {
+            let deleted = api::directory(api::Dir::Delete {
+                kind,
+                id,
+                expected_version: 0,
+            });
+            assert_eq!(deleted.await.expect("delete").code, dir::OK);
+        }
+
+        impl Player {
+            async fn note(&self, group: &str) {
+                let kind = dir::MEMBER;
+                let count = api::directory(api::Dir::Count { kind, scope: group });
+                let count = count.await.expect("count").count;
+                let listed = api::directory(api::Dir::Scan {
+                    kind,
+                    scope: group,
+                    after: "",
+                    limit: 10,
+                });
+                let listed = listed.await.expect("scan").rows.len();
+                crate::lock_of(&SEEN)
+                    .entry(self.0.clone())
+                    .or_default()
+                    .push((count, listed));
+            }
+        }
+
+        impl Auth for Player {
+            async fn refresh(&self, _h: &'static Host) -> Result<Reply, Fail> {
+                let one = create(dir::SUBJECT, dir::STATE_ACTIVE).await;
+                let two = create(dir::SUBJECT, dir::STATE_ACTIVE).await;
+                let group = create(dir::GROUP, 0).await;
+                let (kind, id) = (dir::GROUP, group.as_str());
+                let got = api::directory(api::Dir::Get { kind, id });
+                let got = got.await.expect("get");
+                assert_eq!((got.id.as_str(), got.document.as_slice()), (id, &b"{}"[..]));
+                change(&group, &[&one, &two], &[]).await;
+                change(&group, &[&two], &[]).await;
+                self.note(&group).await;
+                change(&group, &[], &[&two]).await;
+                self.note(&group).await;
+                change(&group, &[&two], &[]).await;
+                delete(dir::SUBJECT, &two).await;
+                self.note(&group).await;
+                delete(dir::GROUP, &group).await;
+                self.note(&group).await;
+                Ok(Reply::new())
+            }
+        }
+
+        mod player_fx {
+            use super::*;
+            busbar_plugin_sdk::plugin!(Auth, Player, name: "fix1-directory-player");
+        }
+
+        /// The members read back after: adds, a remove, the deletion of a member, the deletion of the group.
+        fn play(name: &str) -> Vec<(u64, usize)> {
+            let (store, _held) = crate::journal::fixture::store(name);
+            let policies = HashMap::from([("scim".into(), ProvisioningPolicy::default())]);
+            let directory = EngineDirectory::new(store, policies, Arc::default());
+            let linked = busbar_host::Linked {
+                alias: "fix1-directory-player",
+                plugin: &player_fx::PLUGIN,
+            };
+            let image = busbar_host::admit(linked, 0).expect("admitted");
+            let config = format!(r#"{{"play":"{name}"}}"#).into_bytes();
+            let (inst, _) = image
+                .open::<a::Marker>("scim", &config, None, Accept::default())
+                .expect("opens");
+            let proxy = a::Proxy::bind(Arc::clone(&inst)).expect("an auth proxy");
+            let needs = DirOnly(directory);
+            let caller = Caller {
+                plugin: &inst.identity,
+                kind: KindCode::Auth,
+                name: &inst.name,
+                instance: inst.id,
+                slot: inst.slot,
+                chain: 1,
+                deadline: Instant::now() + Duration::from_secs(10),
+                stack: CallStack::default(),
+                out_of_process: false,
+                mono_ns: 0,
+                limits: inst.limits,
+            };
+            let row = NeedRow::of(KindCode::Auth, false).with_directory();
+            let mut driver = Driver::new(&needs, caller).with_row(row);
+            crate::journal::fixture::run(async {
+                let out = BufQueues::global().acquire(busbar_host::image::OUT_MAX);
+                proxy.refresh(&mut driver, out).await.expect("plays");
+            });
+            crate::lock_of(&SEEN).remove(&config).expect("played")
+        }
+
+        #[test]
+        fn fix1_a_groups_member_count_is_its_member_rows() {
+            assert_eq!(play("fix1-dir-count")[..2], [(2, 2), (1, 1)]);
+        }
+
+        #[test]
+        fn fix1_a_deleted_member_or_group_leaves_no_membership() {
+            assert_eq!(play("fix1-dir-delete")[2..], [(1, 1), (0, 0)]);
+        }
     }
 }

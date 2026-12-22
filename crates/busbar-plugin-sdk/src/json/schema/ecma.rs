@@ -43,8 +43,11 @@ pub(super) fn translate(source: &str) -> Result<String, &'static str> {
     let chars: Vec<char> = source.chars().collect();
     let mut out = String::with_capacity(source.len() + 16);
     let mut in_class = false;
-    // Inside a class: the last item was a set escape (`\d`, `\s`, ...), so a `-` after it is a literal.
-    let mut after_set = false;
+    // Inside a class: the atom a `-` here would take as its left end (true: a set escape such as `\d`); none at
+    // the start or after a complete range.
+    let mut left: Option<bool> = None;
+    // The last token was a `-` with a left end: the next atom completes that range and opens none.
+    let mut closing = false;
     let mut prev = Prev::Start;
     let mut at = 0;
     while at < chars.len() {
@@ -54,40 +57,43 @@ pub(super) fn translate(source: &str) -> Result<String, &'static str> {
             let next = *chars.get(at).ok_or(REFUSED)?;
             at += 1;
             at = escape(&chars, at, next, in_class, &mut out).ok_or(REFUSED)?;
-            after_set = in_class && is_set(next);
+            left = (!std::mem::take(&mut closing)).then(|| is_set(next));
             if !in_class {
                 prev = Prev::Atom;
             }
             continue;
         }
         if in_class {
-            let set_before = std::mem::replace(&mut after_set, false);
             match c {
                 ']' => {
                     in_class = false;
                     prev = Prev::Atom;
                     out.push(']');
                 }
-                '[' | '&' | '~' => {
-                    out.push('\\');
-                    out.push(c);
-                }
                 '-' if chars.get(at) == Some(&'-') => return Err(REFUSED),
                 // Annex B: a range with a set escape at either end is the set, a literal `-` and the
                 // other end. The regex crate would read the nested set as a range bound.
-                '-' if set_before
-                    || (chars.get(at) == Some(&'\\')
-                        && chars.get(at + 1).is_some_and(|c| is_set(*c))) =>
-                {
-                    out.push_str(r"\-");
+                '-' => {
+                    let to_set = chars.get(at) == Some(&'\\')
+                        && chars.get(at + 1).is_some_and(|c| is_set(*c));
+                    let range = left == Some(false) && !to_set;
+                    out.push_str(if range { "-" } else { r"\-" });
+                    closing = left.take().is_some();
                 }
-                _ => out.push(c),
+                _ => {
+                    if matches!(c, '[' | '&' | '~') {
+                        out.push('\\');
+                    }
+                    out.push(c);
+                    left = (!std::mem::take(&mut closing)).then_some(false);
+                }
             }
             continue;
         }
         match c {
             '[' => {
                 in_class = true;
+                (left, closing) = (None, false);
                 out.push('[');
                 if chars.get(at) == Some(&'^') {
                     out.push('^');
@@ -266,4 +272,32 @@ fn escape(
 fn hex(chars: &[char], from: usize, len: usize) -> Option<&[char]> {
     let digits = chars.get(from..from + len)?;
     digits.iter().all(char::is_ascii_hexdigit).then_some(digits)
+}
+
+#[cfg(test)]
+mod fix1_class_range_tests {
+    use super::super::EcmaPattern;
+
+    /// Whether the pattern matches each one-character text exactly when it is in `members`.
+    fn judge(pattern: &str, members: &str) {
+        let compiled = EcmaPattern::new(pattern).expect(pattern);
+        for c in "059-abmqyz&".chars() {
+            assert_eq!(
+                compiled.is_match(&c.to_string()),
+                members.contains(c),
+                "{pattern} against {c:?}"
+            );
+        }
+    }
+
+    /// Annex B: the atom after a set escape's `-` ended that range, so it opens no range of its own.
+    #[test]
+    fn fix1_a_dash_after_a_set_range_is_a_literal() {
+        judge(r"^[\d-a-z]$", "059-az");
+        judge(r"^[\d-a-m-z]$", "059-amqyz");
+        // Controls: an ordinary range, a trailing dash, and a range opened after a complete one.
+        judge("^[a-z]$", "abmqyz");
+        judge(r"^[\d-]$", "059-");
+        judge(r"^[\d-ab-q]$", "059-abmq");
+    }
 }

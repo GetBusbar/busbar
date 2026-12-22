@@ -168,3 +168,15 @@ fn packed_segment_row_roundtrips_and_verifies_on_reopen_and_cut() {
     assert_eq!(one.len(), 1);
     assert_eq!(one[0].body, b"line-2");
 }
+
+#[test]
+fn fix1_decode_row_refuses_a_segment_longer_than_an_append() {
+    let entries = vec![(Class::Transaction, 1u64, vec![7u8]); APPEND_MAX + 1];
+    let (_, longest) = encode_segment(7, 1, &entries[1..], [0; 32]).expect("encodes");
+    assert!(decode_row(&longest, 7).is_some());
+    let (_, bytes) = encode_segment(7, 1, &entries, [0; 32]).expect("encodes");
+    assert!(
+        decode_row(&bytes, 7).is_none(),
+        "no append writes more than APPEND_MAX entries in one row"
+    );
+}

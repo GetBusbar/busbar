@@ -812,6 +812,54 @@ fn direct_network_authority_normalizes_ipv6_address_spelling() {
     }
 }
 
+/// The NAT64 local-use prefix (RFC 8215) is one network's own translation: internal whatever it embeds, and a
+/// metadata endpoint at any place RFC 6052 puts the IPv4 address.
+#[test]
+fn fix1_nat64_local_use_is_internal_at_every_prefix_length() {
+    let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+    for (addr, metadata) in [
+        ("64:ff9b:1:0:a:0:500:0", false),
+        ("64:ff9b:1::808:808", false),
+        ("64:ff9b:1:a9fe:a9:fe00:808:808", true),
+        ("64:ff9b:1:a9:fe:a9fe:808:808", true),
+        ("64:ff9b:1:0:a9:fea9:fe00:0", true),
+        ("64:ff9b:1::a9fe:a9fe", true),
+    ] {
+        assert!(ip_is_internal(&ip(addr)), "{addr}");
+        assert_eq!(ip_is_cloud_metadata(&ip(addr)), metadata, "{addr}");
+    }
+    assert!(!ip_is_internal(&ip("64:ff9b::808:808")));
+}
+
+/// IPv6 site-local is private to the host reader as it is internal to the connection guard.
+#[test]
+fn fix1_a_site_local_host_is_private() {
+    for host in ["fec0::1", "FEC0::a", "feff:ffff::1", "fec0::1%eth0"] {
+        assert!(host_is_private_or_loopback(host), "{host}");
+    }
+    assert!(!host_is_private_or_loopback("2606:4700::1111"));
+}
+
+/// A non-ASCII spelling UTS #46 maps onto an alternate IPv4 one is refused as that spelling is.
+#[test]
+fn fix1_a_mapped_alternate_ipv4_authority_is_refused() {
+    for authority in [
+        "\u{ff11}\u{ff12}\u{ff17}.\u{ff11}:80",
+        "127\u{3002}1:80",
+        "\u{ff10}x7f.1:80",
+    ] {
+        assert_eq!(
+            canonical_network_authority(authority, None),
+            None,
+            "{authority:?}"
+        );
+    }
+    assert_eq!(
+        canonical_network_authority("b\u{fc}cher.example:443", None).as_deref(),
+        Some("xn--bcher-kva.example:443")
+    );
+}
+
 #[test]
 fn authority_debug_omits_credentials_and_query_values() {
     let parts = url_authority("https://user:private@service.example/path?token=private");

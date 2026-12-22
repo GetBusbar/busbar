@@ -201,6 +201,11 @@ pub struct Caller {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Secret(pub String);
 
+impl_one! {
+    /// Wiped as a [`SecureVec`] is.
+    impl Drop for Secret { fn drop(&mut self) { drop(SecureVec::from(std::mem::take(&mut self.0).into_bytes())); } }
+}
+
 /// A registration bearer with `auth.cache_max_s`: re-read from its source once the lease elapses, and dropped
 /// (logging BUSBAR-8027 without naming any path or secret) once two consecutive renewals fail to resolve.
 pub struct BearerLease {

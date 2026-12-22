@@ -455,6 +455,8 @@ pub struct Registry {
     pub(crate) images: Images,
     pub(crate) ids: Arc<crate::process::InstanceIds>,
     applied: Mutex<HashMap<(KindCode, Box<str>), Applied>>,
+    /// Held across one `reconfigure`, so concurrent pushes merge and version in turn.
+    reconfiguring: tokio::sync::Mutex<()>,
     settled: Mutex<HashMap<Box<str>, Settled>>,
     legacy: Mutex<HashMap<Box<str>, Vec<Box<str>>>>,
     /// Per-generation breaker config source; isolates candidate leases until published.
@@ -602,6 +604,7 @@ impl Registry {
             images,
             ids,
             applied: Mutex::new(HashMap::new()),
+            reconfiguring: tokio::sync::Mutex::new(()),
             settled: Mutex::new(HashMap::new()),
             legacy: Mutex::new(HashMap::new()),
             breaker_cfgs: OnceLock::new(),
@@ -1293,11 +1296,10 @@ impl Registry {
         })
     }
 
-    /// Returns `true` if `identity` declares `D_JUDGE_CREDENTIAL` for `style`.
+    /// Returns `true` if `identity` (or a former name) declares `D_JUDGE_CREDENTIAL` for `style`.
     pub fn judges_credential(&self, identity: &str, style: &str) -> bool {
-        self.images.entries.iter().any(|e| {
+        self.entry_of(identity).is_some_and(|e| {
             e.described.kind == KindCode::Auth
-                && &*e.identity == identity
                 && e.described.items.iter().any(|(t, b)| {
                     *t == busbar_plugin_sdk::auth::tag::D_JUDGE_CREDENTIAL && b == style.as_bytes()
                 })
@@ -1415,6 +1417,8 @@ impl Registry {
     ) -> BoxFut<'_, Result<Reconfigured, OpenError>> {
         let (name, patch) = (name.to_owned(), SecureVec::from(patch));
         Box::pin(async move {
+            // One push at a time: the stored config and version hold from this read to the write below.
+            let _turn = self.reconfiguring.lock().await;
             let stored = self
                 .applied
                 .lock()

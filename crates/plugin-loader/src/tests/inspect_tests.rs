@@ -441,6 +441,28 @@ fn cap_bytes_admits_exactly_four_gib_and_refuses_one_byte_more() {
 }
 
 #[test]
+fn fix1_a_refused_open_answers_other_former_names_without_reopening() {
+    let _serial = serial();
+    let mut bytes = crate::test_host::cdylib_bytes("native_schema_bomb");
+    bytes.extend_from_slice(b"fix1-refused-open");
+    let sha256 = busbar_contract::crypto::sha256(&bytes);
+    let trust = crate::test_host::test_trust("native-schema-bomb");
+    for (word, opened) in [("wrong-a", true), ("wrong-b", false)] {
+        let manifest = crate::test_native::test_manifest(&bytes, &[word]).expect("the stamp reads");
+        let (answer, outcome) = inspect(&bytes, &manifest, &trust);
+        let Err(Unanswered::Refused(refusal)) = answer else {
+            panic!("`{word}` is not a former name the header states");
+        };
+        // Another platform's loader may refuse the appended bytes before the header is read.
+        if cfg!(target_os = "linux") {
+            assert_eq!(refusal.code, RefusalCode::DoorStampMismatch, "{refusal}");
+        }
+        assert_eq!(outcome.opened, opened, "{word}: {outcome:?}");
+        assert_eq!(opens(&sha256), 1, "{word}: the image is opened once");
+    }
+}
+
+#[test]
 fn retry_after_s_holds_at_its_boundary() {
     let _serial = serial();
     assert_eq!(RETRY_AFTER_S, 10);

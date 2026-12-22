@@ -145,7 +145,6 @@ pub struct Predicate<O = Kernel> {
 }
 
 /// An opaque mutation; overlapping selectors must be refused before execution.
-#[derive(Debug)]
 pub enum Mutation<O = Kernel> {
     /// Replace a value; its size is governed by storage bounds, not plane bounds.
     Put {
@@ -165,6 +164,19 @@ pub enum Mutation<O = Kernel> {
         /// Only keys with this exact byte length match.
         exact_key_length: u64,
     },
+}
+
+/// Key bytes are shown by their length only, as [`Address`] shows them.
+impl<O> std::fmt::Debug for Mutation<O> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Put { address, .. } => write!(f, "Put {{ address: {address:?}, .. }}"),
+            Self::Delete(address) => write!(f, "Delete({address:?})"),
+            Self::DeleteRange { prefix, .. } => {
+                write!(f, "DeleteRange {{ prefix_bytes: {}, .. }}", prefix.len())
+            }
+        }
+    }
 }
 
 /// Owned transaction input. A submitted instance must remain immutable for replay.
@@ -283,13 +295,8 @@ impl<O> Candidate<O> {
             .map_err(|_| E::Allocation)?;
         for mutation in &self.mutations {
             match mutation {
-                Mutation::Put { address, value } => {
-                    if !fits(value) {
-                        return Err(E::ValueLength);
-                    }
-                    points.push((address.namespace, address.key.len(), address.key.as_slice()));
-                }
-                Mutation::Delete(address) => {
+                Mutation::Put { value, .. } if !fits(value) => return Err(E::ValueLength),
+                Mutation::Put { address, .. } | Mutation::Delete(address) => {
                     points.push((address.namespace, address.key.len(), address.key.as_slice()));
                 }
                 Mutation::DeleteRange {
@@ -397,12 +404,8 @@ fn candidate_fingerprint<O>(candidate: &Candidate<O>) -> [u8; 32] {
     hash.update(&candidate.id.writer[..]);
     hash.update(candidate.id.execution_epoch.to_le_bytes());
     hash.update(&candidate.id.operation[..]);
-    let time = candidate.time.unwrap_or(TimeGuard {
-        not_before: None,
-        before: None,
-    });
-    timestamp(&mut hash, time.not_before);
-    timestamp(&mut hash, time.before);
+    timestamp(&mut hash, candidate.time.and_then(|time| time.not_before));
+    timestamp(&mut hash, candidate.time.and_then(|time| time.before));
     hash.update((candidate.predicates.len() as u64).to_le_bytes());
     for predicate in &candidate.predicates {
         address(&mut hash, &predicate.address);
@@ -509,7 +512,6 @@ pub enum ReadResult<O = Kernel> {
 }
 
 /// Ordered, bounded scan request; continuation checks the same generation.
-#[derive(Debug)]
 pub struct Scan {
     /// Target dataset.
     pub dataset: DatasetId,
@@ -530,8 +532,18 @@ pub struct Scan {
     pub max_bytes: usize,
 }
 
+/// Key bytes are shown by their length only, as [`Address`] shows them.
+impl std::fmt::Debug for Scan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (prefix, after) = (self.prefix.len(), self.after.as_ref().map(Vec::len));
+        write!(
+            f,
+            "Scan {{ prefix_bytes: {prefix}, after_bytes: {after:?}, .. }}"
+        )
+    }
+}
+
 /// Coherent page with explicit exhaustion and a generation for subsequent calls.
-#[derive(Debug)]
 pub struct Page<O = Kernel> {
     /// Namespace generation observed atomically with this page.
     pub generation: u64,
@@ -539,6 +551,14 @@ pub struct Page<O = Kernel> {
     pub rows: Vec<(Address, Secret<Vec<u8>, O>)>,
     /// Exclusive continuation cursor; absent means exhausted.
     pub next: Option<Vec<u8>>,
+}
+
+/// Key bytes are shown by their length only, as [`Address`] shows them.
+impl<O> std::fmt::Debug for Page<O> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (rows, next) = (self.rows.len(), self.next.as_ref().map(Vec::len));
+        write!(f, "Page {{ rows: {rows}, next_bytes: {next:?}, .. }}")
+    }
 }
 
 /// Mandatory primitive interface implemented by an admitted loader binding.

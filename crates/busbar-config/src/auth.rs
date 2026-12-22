@@ -54,8 +54,7 @@ impl std::fmt::Debug for SecureString {
 
 impl Drop for SecureString {
     fn drop(&mut self) {
-        let mut bytes = std::mem::take(&mut self.0).into_bytes();
-        bytes.fill(0);
+        drop(busbar_host::tls::Wiped::new(std::mem::take(&mut self.0)));
     }
 }
 
@@ -215,52 +214,33 @@ impl Settled {
     /// Checks that a data chain containing `keys` has an admin path capable of minting virtual keys.
     pub fn judge_mint_path(&self, operator_modules: &[&str]) -> Vec<String> {
         let doc = self.document();
-        let written: Option<Vec<&str>> = doc
-            .at_seq("auth", "admin_auth")
-            .map(|names| names.iter().filter_map(Value::as_str).collect());
-        if written.as_ref().is_some_and(Vec::is_empty) {
+        let written = doc.at_seq("auth", "admin_auth");
+        if written.is_some_and(|names| names.iter().all(|n| n.as_str().is_none())) {
             return vec![Refusal::new(
                 CHAIN_INVALID,
                 "auth.admin_auth is empty, so no admin credential would be admitted",
             )
             .to_string()];
         }
-        if !self.chains().data.contains(&Member::Keys) {
+        let chains = self.chains_with_operators(operator_modules);
+        if !chains.data.contains(&Member::Keys) {
             return Vec::new();
         }
-        let providers = doc.get("identity-providers");
-        let module = |name: &str| {
-            providers
-                .and_then(|p| p.get(name))
-                .and_then(|e| e.get("module"))
-                .and_then(Value::as_str)
-                .unwrap_or(name)
-                .trim()
-                .to_owned()
-        };
         let default_op = operator_modules.first().copied().unwrap_or("operator");
-        let names = written.unwrap_or_else(|| vec![default_op, "keys"]);
-        let is_operator = |m: &str| operator_modules.contains(&m);
-        let usable = names.iter().any(|name| {
-            let entry = providers.and_then(|p| p.get(*name));
+        let usable = chains.admin.iter().any(|member| {
+            let Member::Provider { name, module, .. } = member else {
+                return false;
+            };
+            let entry = doc.path("identity-providers", name);
             let stated = |key: &str| entry.and_then(|e| e.get(key));
-            if is_operator(&module(name)) {
-                stated("settings")
-                    .and_then(Value::as_mapping)
-                    .is_some_and(|settings| !settings.is_empty())
+            if operator_modules.contains(&module.trim()) {
+                stated("settings").is_some_and(|s| !s.pairs().is_empty())
+                    || stated("token").is_some_and(|t| !t.is_null())
             } else {
                 stated("max_admin_scope").and_then(Value::as_str) == Some("full")
             }
         });
-        let token = providers
-            .and_then(Value::as_mapping)
-            .into_iter()
-            .flatten()
-            .any(|(name, entry)| {
-                let name = name.as_str().unwrap_or_default();
-                entry.get("token").is_some_and(|t| !t.is_null()) && is_operator(&module(name))
-            });
-        if usable || token {
+        if usable {
             return Vec::new();
         }
         let text = format!(
@@ -395,7 +375,7 @@ fn member(word: &str, providers: Option<&Value>) -> Member {
                 .unwrap_or(word);
             let stated = |key: &str| entry.and_then(|e| e.get(key)).filter(|v| !v.is_null());
             let settings = match (stated("settings"), stated("token")) {
-                (Some(Value::Map(pairs)), _) => {
+                (Some(Value::Map(pairs)), token) => {
                     let mut out = String::from("{");
                     for (n, (key, value)) in pairs.iter().enumerate() {
                         if n > 0 {
@@ -407,6 +387,11 @@ fn member(word: &str, providers: Option<&Value>) -> Member {
                             Some("token") => reference(value, &mut out),
                             _ => json(value, &mut out),
                         }
+                    }
+                    if let Some(token) = token.filter(|_| !pairs.contains_key("token")) {
+                        out.push_str(if pairs.is_empty() { "" } else { "," });
+                        out.push_str(r#""token":"#);
+                        reference(token, &mut out);
                     }
                     out.push('}');
                     Some(SecureString::from(out))
@@ -586,20 +571,8 @@ impl Settled {
                 .and_then(Value::as_str)
                 .and_then(|s| busbar_plugin_sdk::duration::parse_duration_secs(s).ok())
         };
-        let mut teams: Vec<(String, String, String)> = Vec::new();
-        let bindings = auth
-            .and_then(|a| a.get("role_bindings"))
-            .and_then(Value::as_mapping);
-        for (member, roles) in bindings.into_iter().flatten() {
-            for (role, binding) in roles.pairs() {
-                let group = binding.str_of("group");
-                if let (Some(member), Some(role), Some(group)) =
-                    (member.as_str(), role.as_str(), group)
-                {
-                    teams.push((member.to_owned(), role.to_owned(), group.to_owned()));
-                }
-            }
-        }
+        let bound = self.bindings().into_iter().filter(|b| !b.role.is_empty());
+        let teams = bound.filter_map(|b| Some((b.member, b.role, b.group?)));
         let texts = |value: Option<&Value>| -> Option<Vec<String>> {
             Some(
                 value?
@@ -643,7 +616,7 @@ impl Settled {
             delegated: policy
                 .and_then(|p| p.get("delegated_mint"))
                 .and_then(delegated),
-            teams,
+            teams: teams.collect(),
             binding_modes: texts(policy.and_then(|p| p.get("binding_modes"))),
             ceilings,
             public_url: doc.str_of("public_url").map(str::to_owned),
@@ -674,6 +647,15 @@ pub(crate) fn judge_durations(doc: &Value, out: &mut Vec<String>) {
     if depth.is_some_and(|v| !v.as_u64().is_some_and(|n| (1..=3).contains(&n))) {
         out.push("auth.policy.delegated_mint.max_depth must be 1 to 3".into());
     }
+    if let Some(policy) = at("auth.policy") {
+        judge_policy(policy, out);
+    }
+}
+
+impl_one! {
+    /// Refuses a mint ceiling, binding mode list or delegation label [`Settled::minting`] would drop: a dropped one widens what may be minted.
+    fn judge_policy(policy: &Value, out: &mut Vec<String>) { let all_text = crate::load::all_text; if policy.get("binding_modes").is_some_and(|v| !all_text(v)) { out.push("auth.policy.binding_modes must be a list of text".into()); } let labels = policy.path("delegated_mint", "principals").and_then(|p| p.get("labels")).filter(|v| !v.is_null()); if labels.is_some_and(|l| !l.is_mapping() || l.pairs().iter().any(|(k, v)| k.as_str().is_none() || v.as_str().is_none())) { out.push("auth.policy.delegated_mint.principals.labels must map names to text; quote numbers and booleans".into()); }; if let Some(block) = policy.get("mint_ceilings").filter(|v| !v.is_null()) { judge_ceilings("auth.policy.mint_ceilings", block, out); } }
+    fn judge_ceilings(at: &str, block: &Value, out: &mut Vec<String>) { if !block.is_mapping() { out.push(format!("{at} must map each role to its ceiling")); } for (role, ceiling) in block.pairs() { let Some(role) = role.as_str() else { out.push(format!("{at}: a role name must be text; quote it")); continue; }; if !ceiling.is_mapping() { out.push(format!("{at}.{role} must be a mapping")); } for (field, v) in ceiling.pairs() { let field = field.as_str().unwrap_or_default(); let listed = field == "binding_modes" || field == CALLER_GRANT || field.starts_with(GRANT); if listed && !crate::load::all_text(v) { out.push(format!("{at}.{role}.{field} must be a list of text")); }; if field == "max_ttl" && v.as_str().is_none_or(|s| busbar_plugin_sdk::duration::parse_duration_secs(s).is_err()) { out.push(format!("{at}.{role}.max_ttl must be a duration such as 1h (<n><s|m|h|d>)")); } } } }
 }
 
 fn delegated(block: &Value) -> Option<Delegated> {
@@ -849,6 +831,72 @@ mod tests {
             refused[0]
         );
     }
+
+    #[test]
+    fn fix1_only_a_credential_of_the_admin_chain_can_mint() {
+        let ops = ["admin-tokens", "busbar-auth-admin-tokens"];
+        let judge = |doc: &str| settled(&format!("config_version: 1\n{doc}")).judge_mint_path(&ops);
+        let operator =
+            "identity-providers:\n  root: { module: admin-tokens, settings: { sha256: \"ab\" } }\n";
+        for refused in [
+            format!("{operator}auth:\n  chain: [keys]\n  admin_auth: [keys]\n"),
+            "identity-providers:\n  corp: { module: oidc, max_admin_scope: full }\nauth:\n  chain: [keys]\n  \
+             admin_auth: [keys]\n"
+                .to_owned(),
+            "identity-providers:\n  root: { module: admin-tokens, settings: {} }\nauth:\n  chain: [keys]\n  \
+             admin_auth: [root, keys]\n"
+                .to_owned(),
+        ] {
+            assert_eq!(judge(&refused).len(), 1, "{refused}");
+        }
+        for accepted in [
+            format!("{operator}auth:\n  chain: [keys]\n"),
+            format!("{operator}auth:\n  chain: [keys]\n  admin_auth: [root]\n"),
+            "identity-providers:\n  corp: { module: oidc, max_admin_scope: full }\nauth:\n  chain: [keys]\n  \
+             admin_auth: [corp]\n"
+                .to_owned(),
+        ] {
+            assert!(judge(&accepted).is_empty(), "{accepted}");
+        }
+    }
+
+    #[test]
+    fn fix1_a_provider_token_is_kept_beside_its_settings() {
+        let settings = |entry: &str| {
+            let doc = format!(
+                "config_version: 1\nidentity-providers:\n  ops: {{ module: admin-tokens, {entry} }}\nauth:\n  \
+                 chain: []\n  admin_auth: [ops]\n"
+            );
+            match settled(&doc).chains().admin.first() {
+                Some(Member::Provider { settings, .. }) => settings.as_deref().map(str::to_owned),
+                _ => None,
+            }
+        };
+        assert_eq!(
+            settings("token: op, settings: { realm: x }").as_deref(),
+            Some(r#"{"realm":"x","token":"op"}"#)
+        );
+        assert_eq!(
+            settings("token: op, settings: {}").as_deref(),
+            Some(r#"{"token":"op"}"#)
+        );
+        assert_eq!(
+            settings("token: op, settings: { token: own }").as_deref(),
+            Some(r#"{"token":"own"}"#)
+        );
+    }
+
+    #[test]
+    fn fix1_a_secure_string_is_dropped_through_the_wiping_type() {
+        let source = include_str!("auth.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap_or_default();
+        let body = production
+            .split("impl Drop for SecureString")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .unwrap_or_default();
+        assert!(body.contains("Wiped::new("), "{body}");
+    }
 }
 
 /// A signing secret's reference: `{env: NAME}` or `{file: PATH}`; anything else (an inline value, a module form) is
@@ -903,6 +951,16 @@ mod minting_tests {
         );
         let off = settled("auth:\n  policy:\n    delegated_mint: { enabled: true }\n").minting();
         assert_eq!(off.delegated, None, "no max_ttl: nothing may delegate");
+    }
+
+    #[test]
+    fn fix1_a_team_is_read_trimmed_and_a_blank_one_is_none() {
+        let doc = "config_version: 1\nauth:\n  role_bindings:\n    okta:\n      eng: { group: \" team-a \" }\n      \
+                   ops: { group: \"\" }\n";
+        assert_eq!(
+            settled(doc).minting().teams,
+            vec![("okta".to_owned(), "eng".to_owned(), "team-a".to_owned())]
+        );
     }
 }
 

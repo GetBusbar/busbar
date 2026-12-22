@@ -348,6 +348,7 @@ struct WorkAsk {
 }
 
 const MSG_MASK: u32 = t::MSG_TEXT | t::MSG_BINARY | t::MSG_FIN;
+const MAX_OUTPUT_GATE_BYTES: usize = 16 * 1024 * 1024;
 
 fn unit_hooks<'a>(serving: &'a Serving, unit: &Unit) -> Vec<&'a str> {
     let active_set = unit
@@ -470,14 +471,24 @@ impl SessionAsks {
     async fn flush(
         &mut self,
         serving: &Serving,
+        protocol: &str,
         chans: &mut [Attachment],
         client: &mut ToClient<'_>,
     ) -> Result<(), String> {
+        // Output is screened first: a refused answer writes, signals and sends nothing.
+        if client.error.is_none() {
+            let _ = drain_output_gate(serving, protocol, client).await;
+        }
         if let Some(why) = client.error.clone() {
             client.clear_writes();
             self.signals.clear();
             client.pending_runs.clear();
             return Err(why);
+        }
+        if client.vetoed {
+            self.signals.clear();
+            self.ex_msgs.clear();
+            return Ok(());
         }
         if !client.pending_runs.is_empty()
             && (!client.writes.is_empty() || !self.signals.is_empty())
@@ -765,7 +776,7 @@ async fn exchange<'m>(
         }
     }
     drain!();
-    if asks.rv_accept.is_some() && !client.session_closed {
+    if asks.rv_accept.is_some() && !client.session_closed && !client.vetoed {
         return Box::pin(finish_rendezvous(
             (serving, route, request),
             (grants, subject, meter),
@@ -775,7 +786,7 @@ async fn exchange<'m>(
         ))
         .await;
     }
-    if asks.forward && !client.session_closed {
+    if asks.forward && !client.session_closed && !client.vetoed {
         asks.forward = false;
         let denied = run_forward(
             (serving, route, grants, meter),
@@ -792,7 +803,7 @@ async fn exchange<'m>(
             drain!();
         }
     }
-    if asks.detach.is_some() && !asks.sess.finish && !client.session_closed {
+    if asks.detach.is_some() && !asks.sess.finish && !client.session_closed && !client.vetoed {
         if let Some(early) = Box::pin(finish_detach(
             (serving, route, request),
             (grants, meter),
@@ -851,7 +862,7 @@ impl_one! {
 
 impl_one! {
     /// Outlined cold path for detached/listen sessions (`DETACH`) so `exchange`'s future frame stays compact.
-    #[cold] async fn finish_detach<'s, 'm>( (serving, route, request): (&'s Serving, &Route, &Request), (grants, meter): (&Grants, Meter<'m>), (req, session, buf): (&PlaneReq<'_>, &mut SessionHandle, &mut HostOut), (asks, session_chans, client, hold_slot): ( &mut Asks<'s>, &mut Vec<Attachment>, &mut ToClient<'_>, &mut Option<crate::audit::Hold<'m>>, ), ) -> Result<Option<()>, String> { let Some((ttl_s, _flags, key)) = asks.detach.take().filter(|_| !asks.sess.finish && !client.session_closed) else { return Ok(None); }; let _detach_permit = match meter.line { Some(line) => match Arc::clone(&line.detached).try_acquire_owned() { Ok(dp) => Some(dp), Err(_) => { client.clear_pending_response(); (client.began, client.ended, client.unit.body_bytes) = (false, false, 0); client.out.cut(); let msg = "detached stdio session limit reached"; let fb = r#"{"error":{"code":"detached_limit","message":"detached stdio session limit reached"}}"#; render_refusal( serving, req, &request.body, client, (503, failed::F_UNAVAILABLE, "detached_limit", msg, fb, &[]), )?; return Ok(Some(())); } }, None => None, }; if drain_output_gate(serving, serving.snapshot.term.as_str(), client) .await .is_some() { return Ok(Some(())); }; if let Some(why) = client.error.clone() { return Err(why); } let response_open = !client.ended; if !response_open { admit_run_usage(serving, client)?; client.settle().await; fire_signals(serving, &mut asks.sess.signals, client.subject); client.emit_pending_end()?; } client.record_flush(); let _ = client.flush().await; if let Some(line) = meter.line { if let Ok(mut slot) = line.permit.lock() { let _ = slot.take(); } } let mut sig_guard = serving.signals.register(key, client.subject); let deadline = Instant::now() + Duration::from_secs(ttl_s.clamp(1, 3600)); let mut standing = client.standing.take(); let mut line_stop = meter.line.map(|l| l.stop.clone()); loop { if asks.sess.finish || client.session_closed || (response_open && client.ended) { break; } let now = Instant::now(); if now >= deadline { break; } let ttl_rem = deadline.saturating_duration_since(now); let step = tokio::select! { sig = sig_guard.recv() => sig, () = wait_wake(asks.sess.wake_at) => { asks.sess.wake_at = None; Some((p::P_TIMER, Vec::new())) } () = tokio::time::sleep(ttl_rem) => None, () = wait_line_stop(&mut line_stop) => None, _ = wait_lost(standing.as_ref()) => { client.out.cut(); None } }; let Some((pflags, pbytes)) = step else { break; }; let answer = Plane::piece_deferred(session, buf, p::FROM_CORE, pflags, &pbytes)?; absorb(serving, Call::Piece(p::FROM_CORE), answer, asks, client)?; if client.session_closed { session.mark_retired(); } drain_asks( (serving, route, grants, meter), (session, buf), (asks, session_chans, hold_slot), client, ) .await?; if !client.session_closed && asks.forward { asks.forward = false; client.standing = standing.take(); let denied = run_forward( (serving, route, grants, meter), (req, &request.head, &request.body), (session, buf), (asks, client, hold_slot), ) .await?; standing = client.standing.take(); if denied { break; }; if !client.session_closed { drain_asks( (serving, route, grants, meter), (session, buf), (asks, session_chans, hold_slot), client, ) .await?; } }; if response_open { if drain_output_gate(serving, serving.snapshot.term.as_str(), client).await.is_some() || client.vetoed { break; } let flush_res = match client.flush_pending() { Ok(()) => client.flush().await, Err(e) => Err(e), }; if flush_res.is_err() { if !client.session_closed { if let Ok(ans) = Plane::piece_deferred(session, buf, p::FROM_CORE, p::P_CLIENT_GONE, &[]) { absorb(serving, Call::Piece(p::FROM_CORE), ans, asks, client)?; if !client.pending_runs.is_empty() && (!client.writes.is_empty() || !asks.sess.signals.is_empty()) { admit_run_usage(serving, client)?; } client.settle().await; fire_signals(serving, &mut asks.sess.signals, client.subject); } } break; } } } client.standing = standing; Ok(None) }
+    #[cold] async fn finish_detach<'s, 'm>( (serving, route, request): (&'s Serving, &Route, &Request), (grants, meter): (&Grants, Meter<'m>), (req, session, buf): (&PlaneReq<'_>, &mut SessionHandle, &mut HostOut), (asks, session_chans, client, hold_slot): ( &mut Asks<'s>, &mut Vec<Attachment>, &mut ToClient<'_>, &mut Option<crate::audit::Hold<'m>>, ), ) -> Result<Option<()>, String> { let Some((ttl_s, _flags, key)) = asks.detach.take().filter(|_| !asks.sess.finish && !client.session_closed) else { return Ok(None); }; let _detach_permit = match meter.line { Some(line) => match Arc::clone(&line.detached).try_acquire_owned() { Ok(dp) => Some(dp), Err(_) => { client.clear_pending_response(); (client.began, client.ended, client.unit.body_bytes) = (false, false, 0); client.out.cut(); let msg = "detached stdio session limit reached"; let fb = r#"{"error":{"code":"detached_limit","message":"detached stdio session limit reached"}}"#; render_refusal( serving, req, &request.body, client, (503, failed::F_UNAVAILABLE, "detached_limit", msg, fb, &[]), )?; return Ok(Some(())); } }, None => None, }; if drain_output_gate(serving, serving.snapshot.term.as_str(), client) .await .is_some() { return Ok(Some(())); }; if let Some(why) = client.error.clone() { return Err(why); } let response_open = !client.ended; if !response_open { admit_run_usage(serving, client)?; client.settle().await; fire_signals(serving, &mut asks.sess.signals, client.subject); client.emit_pending_end()?; } client.record_flush(); let _ = client.flush().await; if let Some(line) = meter.line { if let Ok(mut slot) = line.permit.lock() { let _ = slot.take(); } } let mut sig_guard = serving.signals.register(key, client.subject); let deadline = Instant::now() + Duration::from_secs(ttl_s.clamp(1, 3600)); let mut standing = client.standing.take(); let mut line_stop = meter.line.map(|l| l.stop.clone()); loop { if asks.sess.finish || client.session_closed || client.vetoed || (response_open && client.ended) { break; } let now = Instant::now(); if now >= deadline { break; } let ttl_rem = deadline.saturating_duration_since(now); let step = tokio::select! { sig = sig_guard.recv() => sig, () = wait_wake(asks.sess.wake_at) => { asks.sess.wake_at = None; Some((p::P_TIMER, Vec::new())) } () = tokio::time::sleep(ttl_rem) => None, () = wait_line_stop(&mut line_stop) => None, why = wait_lost(standing.as_ref()) => { if let Some(st) = standing.as_ref() { if response_open { let status = u32::from(client.unit.status); let _ = revoked(st, why, client, status); return Ok(Some(())); } st.say(why); client.out.cut(); } None } }; let Some((pflags, pbytes)) = step else { break; }; let answer = Plane::piece_deferred(session, buf, p::FROM_CORE, pflags, &pbytes)?; absorb(serving, Call::Piece(p::FROM_CORE), answer, asks, client)?; if client.session_closed { session.mark_retired(); } drain_asks( (serving, route, grants, meter), (session, buf), (asks, session_chans, hold_slot), client, ) .await?; if !client.session_closed && !client.vetoed && asks.forward { asks.forward = false; client.standing = standing.take(); let denied = run_forward( (serving, route, grants, meter), (req, &request.head, &request.body), (session, buf), (asks, client, hold_slot), ) .await?; standing = client.standing.take(); if denied { if !client.began { client.clear_pending_response(); deny(serving, req, &request.body, client)?; return Ok(Some(())); } break; }; if !client.session_closed { drain_asks( (serving, route, grants, meter), (session, buf), (asks, session_chans, hold_slot), client, ) .await?; } }; if response_open { if drain_output_gate(serving, serving.snapshot.term.as_str(), client).await.is_some() || client.vetoed { break; } let flush_res = match client.flush_pending() { Ok(()) => client.flush().await, Err(e) => Err(e), }; if flush_res.is_err() { if !client.session_closed { if let Ok(ans) = Plane::piece_deferred(session, buf, p::FROM_CORE, p::P_CLIENT_GONE, &[]) { absorb(serving, Call::Piece(p::FROM_CORE), ans, asks, client)?; if !client.pending_runs.is_empty() && (!client.writes.is_empty() || !asks.sess.signals.is_empty()) { admit_run_usage(serving, client)?; } client.settle().await; fire_signals(serving, &mut asks.sess.signals, client.subject); } } break; } } } client.standing = standing; Ok(None) }
 }
 
 impl_one! {
@@ -908,10 +919,29 @@ async fn drain_output_gate(
         .as_ref()
         .is_some_and(|b| !b.is_empty())
         || !client.output_gate_msgs.is_empty();
-    if !has_data && !client.output_gate_ended {
-        return None;
+    let attached = if has_data || client.output_gate_ended || !client.pending_emits.is_empty() {
+        unit_hooks(serving, &client.unit)
+    } else {
+        return client.veto_status;
+    };
+    // An out-of-band line is a whole message of its own, screened before `settle` sends it.
+    for (_, line) in &client.pending_emits {
+        let Some(hooks) = serving.hooks.as_ref() else {
+            break;
+        };
+        let scope = (&attached[..], client.unit.group.as_deref());
+        let path = client.request_path.as_deref().unwrap_or("");
+        let wire = (protocol, "application/json", path);
+        let mut line = line.clone();
+        let screened = hooks.gate_output(scope, wire, &[], &mut line, true).await;
+        if let Err(reject) = screened {
+            reject_hook(None, client, &reject);
+            return Some(u32::from(reject.status));
+        }
     }
-    let attached = unit_hooks(serving, &client.unit);
+    if !has_data && !client.output_gate_ended {
+        return client.veto_status;
+    }
     let mut chunk = client
         .output_gate_buf
         .as_mut()
@@ -1006,8 +1036,11 @@ async fn drain_asks<'s, 'm>(
     let (serving, route, grants, meter) = ctx;
     let (session, buf) = state;
     let (asks, session_chans, hold_slot) = work;
-    asks.sess.flush(serving, session_chans, client).await?;
-    if client.session_closed {
+    let term = serving.snapshot.term.as_str();
+    asks.sess
+        .flush(serving, term, session_chans, client)
+        .await?;
+    if client.session_closed || client.vetoed {
         client.failed.clear();
         return Ok(());
     }
@@ -1039,7 +1072,6 @@ async fn drain_asks<'s, 'm>(
                 });
             let attached = match member {
                 Some(m) => {
-                    let term = serving.snapshot.term.as_str();
                     let granted = grants.permits(term, &m.name)
                         || grants.permits(term, &m.upstream)
                         || serving.snapshot.sets.iter().any(|s| {
@@ -1057,6 +1089,11 @@ async fn drain_asks<'s, 'm>(
                             refused::R_DENIED,
                             "caller is not granted access to channel member".to_owned(),
                         ))
+                    } else if !(meter.operator && asks.sight)
+                        && distrusted(serving, meter.ledger, &m.upstream).await
+                    {
+                        let why = "the counterparty is not trusted".to_owned();
+                        Err((403, refused::R_NOT_TRUSTED, why))
                     } else {
                         let scope = (
                             meter.group,
@@ -1144,8 +1181,10 @@ async fn drain_asks<'s, 'm>(
                 }
             }
         }
-        asks.sess.flush(serving, session_chans, client).await?;
-        if client.session_closed {
+        asks.sess
+            .flush(serving, term, session_chans, client)
+            .await?;
+        if client.session_closed || client.vetoed {
             client.failed.clear();
             break;
         }
@@ -1387,7 +1426,10 @@ pub(crate) async fn append_core_pieces(
 ) -> Result<(), String> {
     if !lookups.is_empty() {
         let asked = std::mem::take(lookups);
-        let found = records.find_many(&asked, caller).await;
+        let found = records
+            .find_many(&asked, caller)
+            .await
+            .map_err(|_| "the record store is unavailable".to_owned())?;
         let mut hits = Reply::new();
         for (at, rows) in found.into_iter().enumerate() {
             let at = u32::try_from(at).unwrap_or(u32::MAX);
@@ -1433,10 +1475,14 @@ async fn answers(
     client: &mut ToClient<'_>,
     meter: Meter<'_>,
 ) -> Result<Vec<(u32, Vec<u8>)>, String> {
+    let term = serving.snapshot.term.as_str();
     if !client.pending_runs.is_empty()
         && (!client.writes.is_empty() || !asks.sess.signals.is_empty())
     {
         admit_run_usage(serving, client)?;
+    }
+    if client.error.is_none() && drain_output_gate(serving, term, client).await.is_some() {
+        return Ok(Vec::new());
     }
     client.settle().await;
     fire_signals(serving, &mut asks.sess.signals, client.subject);
@@ -2007,7 +2053,7 @@ fn rv_accept_allowed(
 ) -> bool {
     subject.is_some()
         && !matches!(principal, None | Some(crate::authn::Principal::Anonymous))
-        && admitted_member.is_none_or(|name| grants.permits(term, name))
+        && admitted_member.map_or_else(|| grants.holds(term), |name| grants.permits(term, name))
 }
 
 fn deny(
@@ -2294,14 +2340,16 @@ async fn walk_members_with(
                         .and_then(|(s, p)| s.weights.get(p))
                         .and_then(|&w| u32::try_from(w).ok())
                         .unwrap_or(1);
+                    let lane = serving.lane_status(at, None, None);
+                    let (us, free) = (lane.latency_us, lane.available_concurrency);
                     Some(hcodec::CandidateIn {
                         rec: h::CandidateRec {
                             index: u32::try_from(pos).unwrap_or(0),
-                            flags: h::C_HAS_BREAKER,
-                            latency_ms: 0,
+                            flags: h::C_HAS_BREAKER | (h::C_HAS_LATENCY * u32::from(us.is_some())),
+                            latency_ms: us.unwrap_or(0) / 1000,
                             budget_remaining_micros: 0,
                             error_rate_ppm: 0,
-                            breaker: if serving.lane_usable(at) {
+                            breaker: if lane.usable {
                                 h::BREAKER_CLOSED
                             } else {
                                 h::BREAKER_OPEN
@@ -2309,7 +2357,9 @@ async fn walk_members_with(
                             rate_headroom_ppm: 0,
                             latency_p95_ms: 0,
                             weight,
-                            available_concurrency: u32::MAX,
+                            available_concurrency: free
+                                .and_then(|n| u32::try_from(n).ok())
+                                .unwrap_or(u32::MAX),
                         },
                         member: &m.name,
                         provider: &m.provider,
@@ -2418,20 +2468,7 @@ async fn walk_members_with(
             set_unit_member(serving, at, member, &mut client.unit);
             client.unit.attempts = attempt_no;
             // Verify trust-book counterparties before dialing (sighting fetches are operator-only and bypass this gate).
-            let held = serving.trust.holds(&member.upstream);
-            let verdict = serving.trust.destination(&member.upstream);
-            if held && !sight && verdict != p::DISTRUST_NONE {
-                warn(&format!("destination_unverified: {}", member.upstream));
-                let plane = instance_of(&serving.snapshot.term);
-                if let Some(resource) =
-                    serving
-                        .trust
-                        .unverified(plane, &member.upstream, distrust_word(verdict))
-                {
-                    ledger
-                        .admin_async("destination_unverified", &resource, "rejected", "kernel")
-                        .await;
-                }
+            if !sight && distrusted(serving, ledger, &member.upstream).await {
                 last = (
                     403,
                     refused::R_NOT_TRUSTED,
@@ -2471,9 +2508,14 @@ async fn walk_members_with(
             );
             let outcome = match start_walk {
                 Walk::Set(_) if seconds != u64::MAX => {
+                    let fair = hops == 0 || left() >= Duration::from_secs(seconds) / 2;
                     // Drop the attempt before synchronizing a cancelled responder operation.
-                    let res = before_head(left(), &answered, pin!(attempt)).await;
+                    let mut res = before_head(left(), &answered, pin!(attempt)).await;
                     client.out.cancel_sync().await;
+                    // A member that stalled out a fair share of the budget is charged for it.
+                    if let Ok(Tried::Failed { unpenalized, .. }) = &mut res {
+                        *unpenalized &= answered.get() || !fair || !left().is_zero();
+                    }
                     res
                 }
                 _ => attempt.await,
@@ -2578,12 +2620,17 @@ async fn walk_members_with(
         if dispatched_stop || hops >= max_hops || left().is_zero() {
             break;
         }
+        let members = &serving.snapshot.members;
+        let provider = |s: &Set| Some(&members.get(*s.members.first()?)?.provider);
         let next_set = match current_walk {
             Walk::Set(set) => set
                 .fallback
                 .as_deref()
                 .filter(|name| !visited_sets[..visited_len].contains(name))
-                .and_then(|name| serving.snapshot.sets.iter().find(|s| s.name == name)),
+                .and_then(|name| serving.snapshot.sets.iter().find(|s| s.name == name))
+                // A caller's own upstream key never reaches another provider, nor a set that takes none.
+                .filter(|fb| fb.caller == set.caller)
+                .filter(|fb| set.caller.is_none() || provider(fb) == provider(set)),
             Walk::Member(_) => None,
         };
         match next_set {
@@ -2627,6 +2674,8 @@ impl_one! {
         if client.error.take().is_none() && applied { return Ok(()); }
         Err(crate::hooks::HookReject { status: 503, message: "request rewrite failed".to_owned(), hook: None })
     }
+    /// Whether the trust book withholds `party`, audited when it does.
+    async fn distrusted(serving: &Serving, ledger: &Ledger, party: &str) -> bool { let verdict = serving.trust.destination(party); if verdict == p::DISTRUST_NONE || !serving.trust.holds(party) { return false; } warn(&format!("destination_unverified: {party}")); if let Some(resource) = serving.trust.unverified(instance_of(&serving.snapshot.term), party, distrust_word(verdict)) { ledger.admin_async("destination_unverified", &resource, "rejected", "kernel").await; } true }
     fn distrust_word(verdict: u32) -> &'static str { match verdict { p::DISTRUST_UNSIGHTED => "unsighted", p::DISTRUST_QUARANTINED => "quarantined", p::DISTRUST_NOT_APPROVED => "not_approved", p::DISTRUST_CHANGED => "changed", p::DISTRUST_UNKNOWN_ITEM => "unknown_item", _ => "unknown", } }
     /// Whether `status` faults the request, not the member: a 4xx but a credential's or a limit's (401, 403, 429), which is
     /// the caller's only on its own credential (`own`), and a timeout (408), which never is.
@@ -2760,12 +2809,14 @@ async fn exchanges(
 ) -> Result<Tried, String> {
     // Plain-HTTP fast lane: pre-checked member/serving with zero channels, minting, leases, hooks, or upgrade.
     let (def_t, _) = serving.dial_transport(None, &member.scheme);
+    let upgrades = |r: &Route| r.id == meta.req.route && r.flags & p::ROUTE_UPGRADE != 0;
     let has_upgrade = meta
         .req
         .headers
         .get()
         .iter()
-        .any(|h| h.name.len() == 7 && h.name.get().eq_ignore_ascii_case("upgrade"));
+        .any(|h| h.name.len() == 7 && h.name.get().eq_ignore_ascii_case("upgrade"))
+        || serving.snapshot.routes.iter().any(upgrades);
     if !has_upgrade
         && member.mints.is_none()
         && member.command.is_none()
@@ -3088,7 +3139,8 @@ async fn exchanges_slow(
                         );
                     }
                 };
-                let signing = match bare {
+                let uncredentialed = ex.outbound == p::OUTBOUND_NONE;
+                let signing = match uncredentialed {
                     true => Ok((Vec::new(), None, None)),
                     false => signed(serving, member, &ex).await,
                 };
@@ -3097,29 +3149,29 @@ async fn exchanges_slow(
                     Err(code) if first => return Ok(cred_unavail(code, false)),
                     Err(_) => return Err("a later upstream exchange could not be signed".into()),
                 };
-                let lease_header =
-                    if let Some(lease) = member.bearer_lease.as_ref().filter(|_| !bare) {
-                        match lease.resolve_async(&member.name).await {
-                            crate::snapshot::Lease::Value(val) => Some((
-                                Box::<str>::from("authorization"),
-                                SecureVec::from(val.as_bytes()),
-                            )),
-                            crate::snapshot::Lease::Absent => None,
-                            crate::snapshot::Lease::Revoked if first => {
-                                return Ok(Tried::fail(
-                                    503,
-                                    failed::F_UNAVAILABLE,
-                                    "upstream credential unavailable",
-                                    false,
-                                ));
-                            }
-                            crate::snapshot::Lease::Revoked => {
-                                return Err("upstream credential unavailable".into());
-                            }
+                let lease = member.bearer_lease.as_ref();
+                let lease_header = if let Some(lease) = lease.filter(|_| !uncredentialed) {
+                    match lease.resolve_async(&member.name).await {
+                        crate::snapshot::Lease::Value(val) => Some((
+                            Box::<str>::from("authorization"),
+                            SecureVec::from(val.as_bytes()),
+                        )),
+                        crate::snapshot::Lease::Absent => None,
+                        crate::snapshot::Lease::Revoked if first => {
+                            return Ok(Tried::fail(
+                                503,
+                                failed::F_UNAVAILABLE,
+                                "upstream credential unavailable",
+                                false,
+                            ));
                         }
-                    } else {
-                        None
-                    };
+                        crate::snapshot::Lease::Revoked => {
+                            return Err("upstream credential unavailable".into());
+                        }
+                    }
+                } else {
+                    None
+                };
                 let caller = client
                     .byok
                     .as_ref()
@@ -3131,7 +3183,7 @@ async fn exchanges_slow(
                     .chain(lease_header)
                     .chain(caller_grant)
                     .chain(caller)
-                    .filter(|_| !bare)
+                    .filter(|_| !uncredentialed)
                     .collect();
                 let (up_t, _) = serving.dial_transport(ex.protocol.as_deref(), &member.scheme);
                 let carriers = &serving.snapshot.caller_carriers;
@@ -3472,7 +3524,8 @@ async fn exchanges_slow(
                     // Every step that fed the plane (a caller's message or close included) settles before the next.
                     let ctx = (&mut *session, &mut *buf, member);
                     settle_midstream(serving, ctx, client, &mut relay, &mut ch_ctx).await?;
-                    if let Some(status) = client.veto_status {
+                    let gated = drain_output_gate(serving, &member.protocol, client).await;
+                    if let Some(status) = gated.or(client.veto_status) {
                         up.close(t::CR_REVOKED).await;
                         return Ok(Tried::Served { status });
                     }
@@ -3821,8 +3874,8 @@ async fn feed_up_events(
 }
 
 /// Applies channel/signal/HTTP outputs produced by one plane piece answer in strict contract order:
-/// `ChReady` -> `settle()` -> `Signal` -> `FROM_CORE` (`P_STORE_FAILED` / `P_LOOKUP` / `P_COMMITTED` / `P_ENTITLE`)
-/// -> `ExMsg` -> `UpNew` / `Channel` / `Finish`.
+/// `settle()` -> `Signal` -> `ChReady` -> `ExMsg` -> `FROM_CORE` (`P_STORE_FAILED` / `P_LOOKUP` / `P_COMMITTED` / `P_ENTITLE`)
+/// -> `UpNew` / `Channel` / `Finish`.
 async fn apply_ups(
     serving: &Serving,
     state: (&mut SessionHandle, &mut HostOut, &Member),
@@ -3833,11 +3886,12 @@ async fn apply_ups(
     let (session, buf, member) = state;
     let plane = &serving.plane;
     for _ in 0..ASK_ROUNDS {
-        // CH_READY is marked before settle(), as apply_ups always did; flush() then settles, signals and sends.
-        ups.sess.mark_ready(&ctx.attachments);
         ups.sess
-            .flush(serving, &mut ctx.attachments, client)
+            .flush(serving, &member.protocol, &mut ctx.attachments, client)
             .await?;
+        if client.vetoed {
+            return Ok(());
+        }
         if client.session_closed {
             client.failed.clear();
             ctx.finished = true;
@@ -3905,10 +3959,6 @@ async fn apply_ups(
             relay.feed_from(plane, session, buf, client, (p::FROM_CORE, pflags), &pbytes)?;
             serving.trust.flush().await;
             ups.extend(relay.ups);
-        }
-        let gated = drain_output_gate(serving, &member.protocol, client).await;
-        if gated.is_some() || client.vetoed {
-            return Ok(());
         }
     }
     // A veto here latches `client.veto_status`, which the attempt reads as soon as this returns.
@@ -4154,7 +4204,7 @@ impl_one! {
     fn open_upstream_plan<'a>(serving: &Serving, member: &Member, req_body: &'a [u8], minted: &[(Box<str>, SecureVec)], session: &mut SessionHandle, buf: &mut HostOut, target: &Target<'_>, client: &mut ToClient<'_>) -> Result<UpstreamPlan<'a>, String> { let plane = &serving.plane; if member.command.is_some() && (plane.methods() & p::M_CHANNEL != 0) { let answer = Plane::channel(session, buf, target)?; let ups = requests(plane, Call::Channel, &answer, client)?; return Ok(if ups.declined { UpstreamPlan::Declined } else { UpstreamPlan::Slow(ups) }); } let (def_t, _) = serving.dial_transport(None, &member.scheme); if member.command.is_none() && !serving.has_send_hooks && minted.is_empty() && member.bearer_lease.is_none() && member_minter(serving, member).is_none() && !def_t.messages() { return plan_upstream(serving, member, req_body, session, buf, target, client); } let answer = Plane::upstream(session, buf, target)?; let ups = requests_with_body(plane, Call::Upstream, &answer, req_body, client)?; Ok(if ups.declined { UpstreamPlan::Declined } else { UpstreamPlan::Slow(ups) }) }
     /// Walks `Plane::upstream` directly into a `Reply` head + borrowed body when exchange 0 is plain HTTP,
     /// avoiding intermediate `UpEx` / header `String`/`Vec<u8>` / body clones; spills to `Slow(Ups)` otherwise.
-    fn plan_upstream<'a>(serving: &Serving, member: &Member, req_body: &'a [u8], session: &mut SessionHandle, buf: &mut HostOut, target: &Target<'_>, client: &mut ToClient<'_>) -> Result<UpstreamPlan<'a>, String> { let plane = &serving.plane; let answer = Plane::upstream_deferred(session, buf, target)?; let (up_t, _) = serving.dial_transport(None, &member.scheme); let mut head = HeadBuf::take(); let (mut head_full, mut seen_defaults, mut outbound) = (false, 0u64, 0u32); let (mut saw_method, mut saw_path, mut origin, mut declined) = (false, false, false, false); let (mut path_stack, mut path_len) = ([0u8; 192], 0usize); let (mut saw_body, mut body_matches_req, mut body_len, mut owned_body) = (false, false, 0usize, Vec::new()); let has_byok = client.byok.is_some(); let mut slow: Option<Ups> = None; let walked = walk_deferred(plane, Call::Upstream, answer, &mut |item| { if let Some(ups) = slow.as_mut() { if !ups.take_with_body(&item, req_body) { client.take(item); } ups.open = true; return; } match item { PlaneOut::UpMethod(m) if !saw_method => { saw_method = true; head_full |= head.put_text(g::H_METHOD, m).is_err(); } PlaneOut::UpPath(p) if !saw_path && p.len() <= path_stack.len() => { saw_path = true; path_stack[..p.len()].copy_from_slice(p.as_bytes()); path_len = p.len(); let joined = join_prefix(&member.prefix, p, origin); head_full |= head.put_text(g::H_PATH, &joined).is_err(); head_full |= head.put_text(g::H_AUTHORITY, &member.authority).is_err(); head_full |= head.put_text(g::H_SCHEME, &member.scheme).is_err(); } PlaneOut::UpOriginPath if !saw_path => origin = true, PlaneOut::Header(name, value) => { if !is_core_owned_header(name) && !(has_byok && name.eq_ignore_ascii_case("authorization")) { for (i, (d, _)) in up_t.defaults().enumerate().take(64) { if d.eq_ignore_ascii_case(name) { seen_defaults |= 1u64 << i; } } head_full |= head.put_pair(g::PAIR, name, value).is_err(); } } PlaneOut::UpBodyUnchanged => { (saw_body, body_matches_req, body_len) = (true, true, req_body.len()); } PlaneOut::UpBody(b) => { if !saw_body && b == req_body { (saw_body, body_matches_req, body_len) = (true, true, b.len()); } else { if body_matches_req { owned_body.extend_from_slice(req_body); body_matches_req = false; } saw_body = true; owned_body.extend_from_slice(b); body_len = owned_body.len(); } } PlaneOut::UpEnd | PlaneOut::UpScope(_) => {} PlaneOut::UpCarrier { carrier, outbound: ob } if plain(carrier) => outbound = ob, PlaneOut::Attempt { verdict, .. } => { declined |= verdict == p::ATT_DECLINE; client.take(item); } PlaneOut::UpMethod(_) | PlaneOut::UpPath(_) | PlaneOut::UpOriginPath | PlaneOut::UpNew { .. } | PlaneOut::UpCarrier { .. } | PlaneOut::UpProtocol(_) | PlaneOut::UpMsg { .. } | PlaneOut::UpOpen | PlaneOut::Fact(p::F_PROBE_OK, _) | PlaneOut::Channel { .. } | PlaneOut::ChReady { .. } | PlaneOut::ExMsg { .. } | PlaneOut::Signal { .. } | PlaneOut::Lookup { .. } | PlaneOut::Entitle { .. } | PlaneOut::WakeAt(_) | PlaneOut::Finish => { let raw_path = saw_path.then(|| std::str::from_utf8(&path_stack[..path_len]).unwrap_or("")); let body = if body_matches_req { req_body.to_vec() } else { std::mem::take(&mut owned_body) }; let mut ups = spill_fast(&head, raw_path, origin, outbound, body, declined); if !ups.take_with_body(&item, req_body) { client.take(item); } ups.open = true; slow = Some(ups); } other => client.take(other), } }); client.finish_answer(walked.is_ok()); walked?; if let Some(why) = client.error.clone() { client.clear_writes(); return Err(why); }; if let Some(mut ups) = slow { ups.out.retain(|ex| ex.method.is_some() || ex.path.is_some()); return Ok(if ups.declined { UpstreamPlan::Declined } else { UpstreamPlan::Slow(ups) }); }; if declined { return Ok(UpstreamPlan::Declined); }; if !saw_method && !saw_path { return Ok(UpstreamPlan::Slow(Ups::default())); } let mut mark = |name: &str| { for (i, (d, _)) in up_t.defaults().enumerate().take(64) { if d.eq_ignore_ascii_case(name) { seen_defaults |= 1u64 << i; } } }; if let Some(key) = client.byok.as_ref() { mark("authorization"); head_full |= head.put_pair(g::PAIR, "authorization", key.as_slice()).is_err(); } mark("accept-encoding"); head_full |= head.put_pair(g::PAIR, "accept-encoding", b"identity").is_err(); if let Some(credential) = member.credential.as_ref().filter(|_| !has_byok && outbound != p::OUTBOUND_NONE) { mark("authorization"); head_full |= head.put_pair(g::PAIR, "authorization", credential.0.as_bytes()).is_err(); } let carriers = &serving.snapshot.caller_carriers; for (i, (name, value)) in up_t.defaults().enumerate() { let present = if i < 64 { seen_defaults & (1u64 << i) != 0 } else { has_field(head.as_bytes(), name) }; if !present && !(outbound == p::OUTBOUND_NONE && is_withheld(name, carriers)) { head_full |= head.put_pair(g::PAIR, name, value).is_err(); } } if body_len > 0 { head_full |= head.put_pod(g::H_BODY_LEN, &U64Rec { value: u64::try_from(body_len).unwrap_or(u64::MAX) }).is_err(); }; if head_full { return Err("the upstream head does not fit".into()); } let send_body = if body_len == 0 { Cow::Borrowed(&[][..]) } else if body_matches_req { Cow::Borrowed(req_body) } else { Cow::Owned(owned_body) }; Ok(UpstreamPlan::Fast((head, send_body))) }
+    fn plan_upstream<'a>(serving: &Serving, member: &Member, req_body: &'a [u8], session: &mut SessionHandle, buf: &mut HostOut, target: &Target<'_>, client: &mut ToClient<'_>) -> Result<UpstreamPlan<'a>, String> { let plane = &serving.plane; let answer = Plane::upstream_deferred(session, buf, target)?; let (up_t, _) = serving.dial_transport(None, &member.scheme); let mut head = HeadBuf::take(); let (mut head_full, mut seen_defaults, mut outbound) = (false, 0u64, 0u32); let (mut saw_method, mut saw_path, mut origin, mut declined) = (false, false, false, false); let (mut path_stack, mut path_len) = ([0u8; 192], 0usize); let (mut saw_body, mut body_matches_req, mut body_len, mut owned_body) = (false, false, 0usize, Vec::new()); let has_byok = client.byok.is_some(); let mut slow: Option<Ups> = None; let walked = walk_deferred(plane, Call::Upstream, answer, &mut |item| { if let Some(ups) = slow.as_mut() { if !ups.take_with_body(&item, req_body) { client.take(item); } ups.open = true; return; } match item { PlaneOut::UpMethod(m) if !saw_method => { saw_method = true; head_full |= head.put_text(g::H_METHOD, m).is_err(); } PlaneOut::UpPath(p) if !saw_path && p.len() <= path_stack.len() => { saw_path = true; path_stack[..p.len()].copy_from_slice(p.as_bytes()); path_len = p.len(); let joined = join_prefix(&member.prefix, p, origin); head_full |= head.put_text(g::H_PATH, &joined).is_err(); head_full |= head.put_text(g::H_AUTHORITY, &member.authority).is_err(); head_full |= head.put_text(g::H_SCHEME, &member.scheme).is_err(); } PlaneOut::UpOriginPath if !saw_path => origin = true, PlaneOut::Header(name, value) => { if !is_core_owned_header(name) && !(has_byok && name.eq_ignore_ascii_case("authorization")) { for (i, (d, _)) in up_t.defaults().enumerate().take(64) { if d.eq_ignore_ascii_case(name) { seen_defaults |= 1u64 << i; } } head_full |= head.put_pair(g::PAIR, name, value).is_err(); } } PlaneOut::UpBodyUnchanged => { (saw_body, body_matches_req, body_len) = (true, true, req_body.len()); } PlaneOut::UpBody(b) => { if !saw_body && b == req_body { (saw_body, body_matches_req, body_len) = (true, true, b.len()); } else { if body_matches_req { owned_body.extend_from_slice(req_body); body_matches_req = false; } saw_body = true; owned_body.extend_from_slice(b); body_len = owned_body.len(); } } PlaneOut::UpEnd | PlaneOut::UpScope(_) => {} PlaneOut::UpCarrier { carrier, outbound: ob } if plain(carrier) => outbound = ob, PlaneOut::Attempt { verdict, .. } => { declined |= verdict == p::ATT_DECLINE; client.take(item); } PlaneOut::UpMethod(_) | PlaneOut::UpPath(_) | PlaneOut::UpOriginPath | PlaneOut::UpNew { .. } | PlaneOut::UpCarrier { .. } | PlaneOut::UpProtocol(_) | PlaneOut::UpMsg { .. } | PlaneOut::UpOpen | PlaneOut::Fact(p::F_PROBE_OK, _) | PlaneOut::Channel { .. } | PlaneOut::ChReady { .. } | PlaneOut::ExMsg { .. } | PlaneOut::Signal { .. } | PlaneOut::Lookup { .. } | PlaneOut::Entitle { .. } | PlaneOut::WakeAt(_) | PlaneOut::Finish => { let raw_path = saw_path.then(|| std::str::from_utf8(&path_stack[..path_len]).unwrap_or("")); let body = if body_matches_req { req_body.to_vec() } else { std::mem::take(&mut owned_body) }; let mut ups = spill_fast(&head, raw_path, origin, outbound, body, declined); if !ups.take_with_body(&item, req_body) { client.take(item); } ups.open = true; slow = Some(ups); } other => client.take(other), } }); client.finish_answer(walked.is_ok()); walked?; if let Some(why) = client.error.clone() { client.clear_writes(); return Err(why); }; if let Some(mut ups) = slow { ups.out.retain(|ex| ex.method.is_some() || ex.path.is_some()); return Ok(if ups.declined { UpstreamPlan::Declined } else { UpstreamPlan::Slow(ups) }); }; if declined { return Ok(UpstreamPlan::Declined); }; if !saw_method && !saw_path { return Ok(UpstreamPlan::Slow(Ups::default())); } let mut mark = |name: &str| { for (i, (d, _)) in up_t.defaults().enumerate().take(64) { if d.eq_ignore_ascii_case(name) { seen_defaults |= 1u64 << i; } } }; if let Some(key) = client.byok.as_ref().filter(|_| outbound != p::OUTBOUND_NONE) { mark("authorization"); head_full |= head.put_pair(g::PAIR, "authorization", key.as_slice()).is_err(); } mark("accept-encoding"); head_full |= head.put_pair(g::PAIR, "accept-encoding", b"identity").is_err(); if let Some(credential) = member.credential.as_ref().filter(|_| !has_byok && outbound != p::OUTBOUND_NONE) { mark("authorization"); head_full |= head.put_pair(g::PAIR, "authorization", credential.0.as_bytes()).is_err(); } let carriers = &serving.snapshot.caller_carriers; for (i, (name, value)) in up_t.defaults().enumerate() { let present = if i < 64 { seen_defaults & (1u64 << i) != 0 } else { has_field(head.as_bytes(), name) }; if !present && !(outbound == p::OUTBOUND_NONE && is_withheld(name, carriers)) { head_full |= head.put_pair(g::PAIR, name, value).is_err(); } } if body_len > 0 { head_full |= head.put_pod(g::H_BODY_LEN, &U64Rec { value: u64::try_from(body_len).unwrap_or(u64::MAX) }).is_err(); }; if head_full { return Err("the upstream head does not fit".into()); } let send_body = if body_len == 0 { Cow::Borrowed(&[][..]) } else if body_matches_req { Cow::Borrowed(req_body) } else { Cow::Owned(owned_body) }; Ok(UpstreamPlan::Fast((head, send_body))) }
 }
 
 impl_one! {
@@ -4288,10 +4338,15 @@ pub(crate) async fn probe(serving: &Serving, member: &Member) -> Result<bool, St
             {
                 break;
             }
-            let (up_transport, up_alpn) = serving.transport_for(ex.protocol.as_deref());
+            // An uncredentialed exchange carries no minted line; a message transport takes no plain probe.
+            let lines = &minted[..minted.len() * usize::from(ex.outbound != p::OUTBOUND_NONE)];
+            let mut dialled = serving.dial_transport(ex.protocol.as_deref(), &member.scheme);
+            if ex.protocol.is_none() && dialled.0.messages() {
+                dialled = serving.transport_for(None);
+            }
+            let (up_transport, up_alpn) = dialled;
             let carriers = &serving.snapshot.caller_carriers;
-            let Ok(head) = head_of(|| up_transport.defaults(), carriers, member, &ex, &minted)
-            else {
+            let Ok(head) = head_of(|| up_transport.defaults(), carriers, member, &ex, lines) else {
                 break;
             };
             let tls = member.tls.as_ref();
@@ -4609,7 +4664,7 @@ impl<'a> Relay<'a> {
         fn feed_with_body(&mut self, ctx: (&Plane, &mut SessionHandle, &mut HostOut, &mut ToClient<'_>), flags: u32, bytes: &[u8], raw_body: &[u8]) -> Result<bool, String> { self.feed_lent(ctx, (p::FROM_UPSTREAM, flags), Lent::Plain(bytes, raw_body)) }
         /// `piece(from, exchange, flags, bytes)` with follow-up `FROM_CORE` intent resolution.
         fn feed_from(&mut self, plane: &Plane, session: &mut SessionHandle, buf: &mut HostOut, client: &mut ToClient<'_>, first: (u32, u32), bytes: &[u8]) -> Result<bool, String> { self.feed_lent((plane, session, buf, client), first, Lent::Plain(bytes, &[])) }
-        fn feed_lent(&mut self, (plane, session, buf, client): (&Plane, &mut SessionHandle, &mut HostOut, &mut ToClient<'_>), first: (u32, u32), mut lent: Lent<'_>) -> Result<bool, String> { if client.session_closed { return Ok(false); } let (mut from, mut flags) = first; let mut owed: Option<Vec<u8>> = None; let mut ex = if from == p::FROM_CORE && flags != p::P_CHANNEL { 0 } else { self.exchange }; let (mut retry, mut unpenalized) = (false, false); let (mut auth, mut challenge) = (false, None); let (mut raised, mut issues, mut pushes, mut works) = (Vec::new(), Vec::<IssueAsk>::new(), Vec::<PushAsk>::new(), Vec::<WorkAsk>::new()); for _ in 0..ASK_ROUNDS { let bytes = owed.as_deref().unwrap_or_else(|| lent.bytes()); let answer = Plane::piece_on_deferred(session, buf, from, ex, flags, bytes)?; let (ups, asked) = (&mut self.ups, &mut self.asked); let (up_chunks, up_end, up_cut) = (&mut self.up_chunks, &mut self.up_end, &mut self.up_cut); let walked = walk_piece_deferred(plane, from, flags, answer, &mut |item| { if ups.take(&item) || take_push(&item, &mut pushes) || take_common_ask(&item, &mut raised, &mut issues, &mut works) { return; } match item { PlaneOut::BodyUnchanged => lent.unchanged(client), PlaneOut::FinishClosed => client.session_closed = true, PlaneOut::UpBody(b) => up_chunks.push((None, b.to_vec())), PlaneOut::UpMsg { flags, bytes } => up_chunks.push((Some(flags), bytes.to_vec())), PlaneOut::UpEnd => *up_end = true, PlaneOut::UpCut => *up_cut = true, PlaneOut::Attempt { verdict, class, .. } if verdict == p::ATT_RETRY || verdict == p::ATT_HARD => { retry = true; auth |= class == p::FC_AUTH; if class == p::FC_CONTEXT_LENGTH || class == p::FC_RETRY_ELSEWHERE { unpenalized = true; } } PlaneOut::Fact(p::F_MEMBER_REFUSAL, FactRef::Text(text)) => challenge = Some(text.to_owned()), PlaneOut::Fact(key, FactRef::Text(val)) => record_label_fact(plane, &mut client.unit, key, val), PlaneOut::Fact(key, FactRef::U(n)) => record_label_fact(plane, &mut client.unit, key, &n.to_string()), other => { if let Some(other) = asked.take(other) { client.take(other); } } } }); client.finish_answer(walked.is_ok()); walked?; if client.session_closed { session.mark_retired(); }; if let Some(why) = client.error.clone() { client.clear_writes(); return Err(why); }; if client.session_closed { break; }; ex = 0; if let Some(worked) = answer_works(self.serving, client, &mut works)? { (from, flags, owed) = (p::FROM_CORE, p::P_WORK, Some(worked)); continue; }; if let Some(issued) = issue_tickets(client, &mut issues)? { (from, flags, owed) = (p::FROM_CORE, p::P_ISSUED, Some(issued)); continue; }; if let Some(pushed) = answer_pushes(client, &mut pushes)? { (from, flags, owed) = (p::FROM_CORE, p::P_PUSH, Some(pushed)); continue; } match self.asked.answer(self.serving.trust.as_ref(), Some(self.upstream))? { Some(answers) => (from, flags, owed) = (p::FROM_CORE, p::P_TRUST, Some(answers)), None => break } } self.unpenalized |= unpenalized; if auth && matches!(self.status, 401 | 403) { self.challenge = Some((challenge.unwrap_or_default(), self.status == 401)); } self.needs.extend(raised); Ok(retry) }
+        fn feed_lent(&mut self, (plane, session, buf, client): (&Plane, &mut SessionHandle, &mut HostOut, &mut ToClient<'_>), first: (u32, u32), mut lent: Lent<'_>) -> Result<bool, String> { if client.session_closed { return Ok(false); } let (mut from, mut flags) = first; let mut owed: Option<Vec<u8>> = None; let mut ex = if from == p::FROM_CORE && flags != p::P_CHANNEL { 0 } else { self.exchange }; let (mut retry, mut unpenalized) = (false, false); let (mut auth, mut challenge) = (false, None); let (mut raised, mut issues, mut pushes, mut works) = (Vec::new(), Vec::<IssueAsk>::new(), Vec::<PushAsk>::new(), Vec::<WorkAsk>::new()); for _ in 0..ASK_ROUNDS { let bytes = owed.as_deref().unwrap_or_else(|| lent.bytes()); let answer = Plane::piece_on_deferred(session, buf, from, ex, flags, bytes)?; let (ups, asked) = (&mut self.ups, &mut self.asked); let (up_chunks, up_end, up_cut) = (&mut self.up_chunks, &mut self.up_end, &mut self.up_cut); let walked = walk_piece_deferred(plane, from, flags, answer, &mut |item| { if ups.take(&item) || take_push(&item, &mut pushes) || take_common_ask(&item, &mut raised, &mut issues, &mut works) { return; } match item { PlaneOut::BodyUnchanged => lent.unchanged(client), PlaneOut::FinishClosed => client.session_closed = true, PlaneOut::UpBody(b) => up_chunks.push((None, b.to_vec())), PlaneOut::UpMsg { flags, bytes } => up_chunks.push((Some(flags), bytes.to_vec())), PlaneOut::UpEnd => *up_end = true, PlaneOut::UpCut => *up_cut = true, PlaneOut::Attempt { verdict, class, .. } if verdict == p::ATT_RETRY || verdict == p::ATT_HARD => { retry = true; auth |= class == p::FC_AUTH; if class == p::FC_CONTEXT_LENGTH || class == p::FC_RETRY_ELSEWHERE { unpenalized = true; } } PlaneOut::Fact(p::F_MEMBER_REFUSAL, FactRef::Text(text)) => challenge = Some(text.to_owned()), PlaneOut::Fact(key, FactRef::Text(val)) => { if client.record_labels { record_label_fact(plane, &mut client.unit, key, val); } } PlaneOut::Fact(key, FactRef::U(n)) => { if client.record_labels { record_label_u(plane, &mut client.unit, key, n); } } other => { if let Some(other) = asked.take(other) { client.take(other); } } } }); client.finish_answer(walked.is_ok()); walked?; if client.session_closed { session.mark_retired(); }; if let Some(why) = client.error.clone() { client.clear_writes(); return Err(why); }; if client.session_closed { break; }; ex = 0; if let Some(worked) = answer_works(self.serving, client, &mut works)? { (from, flags, owed) = (p::FROM_CORE, p::P_WORK, Some(worked)); continue; }; if let Some(issued) = issue_tickets(client, &mut issues)? { (from, flags, owed) = (p::FROM_CORE, p::P_ISSUED, Some(issued)); continue; }; if let Some(pushed) = answer_pushes(client, &mut pushes)? { (from, flags, owed) = (p::FROM_CORE, p::P_PUSH, Some(pushed)); continue; } match self.asked.answer(self.serving.trust.as_ref(), Some(self.upstream))? { Some(answers) => (from, flags, owed) = (p::FROM_CORE, p::P_TRUST, Some(answers)), None => break } } self.unpenalized |= unpenalized; if auth && matches!(self.status, 401 | 403) { self.challenge = Some((challenge.unwrap_or_default(), self.status == 401)); } self.needs.extend(raised); Ok(retry) }
     }
 
     /// The exchange failed with no answer to feed: the plane is told (P_ERROR, core's REFUSAL) on its exchange.
@@ -4696,10 +4751,10 @@ impl_one! {
     /// One plane answer, judged whole by the SDK's walk under the image's declaration, item by item into `sink`.
     pub(crate) fn walk(plane: &Plane, call: Call, answer: &Answer<'_>, sink: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), String> { walk_with_flags(plane, call, 0, answer, sink) }
     #[cfg(feature = "dtls")] pub(crate) fn walk_piece(plane: &Plane, from: u32, flags: u32, answer: &Answer<'_>, sink: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), String> { walk_with_flags(plane, Call::Piece(from), flags, answer, sink) }
-    fn walk_with_flags(plane: &Plane, call: Call, piece_flags: u32, answer: &Answer<'_>, sink: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), String> { if answer.status != Status::OK { return Err(format!("the plane answered status {}", answer.status.0)); } let declaration = Declaration::legacy().with_additions(plane.additions()).with_wants(plane.want_keys()).with_projection(plane.project_keys(), plane.content_type()).with_output(plane.output_content_type()).with_piece_flags(piece_flags); decode_answer(call, plane.methods() & p::M_DEMUX != 0, declaration, answer.records(), sink, &mut Silent).map_err(|fault| format!("the plane's answer is refused: {fault:?}")) }
+    fn walk_with_flags(plane: &Plane, call: Call, piece_flags: u32, answer: &Answer<'_>, sink: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), String> { if answer.status != Status::OK { return Err(format!("the plane answered status {}", answer.status.0)); } let declaration = Declaration::legacy().with_additions(plane.additions()).with_wants(plane.want_keys()).with_projection(plane.project_keys(), plane.content_type()).with_output(plane.output_content_type()).with_piece_flags(piece_flags).with_single_ask(plane.single_ask()); decode_answer(call, plane.methods() & p::M_DEMUX != 0, declaration, answer.records(), sink, &mut Silent).map_err(|fault| format!("the plane's answer is refused: {fault:?}")) }
     fn walk_deferred(plane: &Plane, call: Call, answer: DeferredAnswer<'_>, sink: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), String> { walk_deferred_flags(plane, call, 0, answer, sink) }
     fn walk_piece_deferred(plane: &Plane, from: u32, flags: u32, answer: DeferredAnswer<'_>, sink: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), String> { walk_deferred_flags(plane, Call::Piece(from), flags, answer, sink) }
-    fn walk_deferred_flags(plane: &Plane, call: Call, piece_flags: u32, answer: DeferredAnswer<'_>, sink: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), String> { let declaration = Declaration::legacy().with_additions(plane.additions()).with_wants(plane.want_keys()).with_projection(plane.project_keys(), plane.content_type()).with_output(plane.output_content_type()).with_piece_flags(piece_flags); decode_deferred_answer(call, plane.methods() & p::M_DEMUX != 0, declaration, answer, sink, &mut Silent).map_err(|err| match err { PlaneDeferredErr::Status(s) => format!("the plane answered status {}", s.0), PlaneDeferredErr::Envelope(r) => plane.charge_fault(r), PlaneDeferredErr::Plane(f) => format!("the plane's answer is refused: {f:?}") }) }
+    fn walk_deferred_flags(plane: &Plane, call: Call, piece_flags: u32, answer: DeferredAnswer<'_>, sink: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), String> { let declaration = Declaration::legacy().with_additions(plane.additions()).with_wants(plane.want_keys()).with_projection(plane.project_keys(), plane.content_type()).with_output(plane.output_content_type()).with_piece_flags(piece_flags).with_single_ask(plane.single_ask()); decode_deferred_answer(call, plane.methods() & p::M_DEMUX != 0, declaration, answer, sink, &mut Silent).map_err(|err| match err { PlaneDeferredErr::Status(s) => format!("the plane answered status {}", s.0), PlaneDeferredErr::Envelope(r) => plane.charge_fault(r), PlaneDeferredErr::Plane(f) => format!("the plane's answer is refused: {f:?}") }) }
 }
 
 /// One record write a plane stated (STORE flags, ttl, key, value; DELETE flags, key; COMMIT check, its nested
@@ -4921,6 +4976,7 @@ impl ToClient<'_> {
             self.clear_writes();
             return;
         }
+        let mut kept = true;
         if !self.writes.is_empty() {
             let (records, caller) = (self.records, self.caller());
             let caller = caller.as_ref();
@@ -4939,17 +4995,21 @@ impl ToClient<'_> {
                             Some(r) => r.commit(&raw, caller).await,
                             None => (0, 0, busbar_plugin_sdk::fail::refused::R_UNSUPPORTED),
                         };
+                        kept &= o == busbar_plugin_sdk::records::commit::APPLIED;
                         self.committed.push((check, o, f, s));
                         continue;
                     }
                     (None, Write::Store(_, _, k, _) | Write::Delete(_, k)) => (k, false),
                 };
                 if !applied {
+                    kept = false;
+                    warn("a plane record write was not kept");
                     self.failed.push(key);
                 }
             }
         }
-        if let Some(emit) = self.line_emit {
+        // A line is not sent on the strength of a write that was not kept.
+        if let Some(emit) = self.line_emit.filter(|_| kept) {
             for (carrier, bytes) in self.pending_emits.drain(..) {
                 let _ = emit(carrier, &bytes);
             }
@@ -5040,7 +5100,6 @@ impl ToClient<'_> {
                 }
             }
             PlaneOut::Body(bytes) => {
-                const MAX_OUTPUT_GATE_BYTES: usize = 16 * 1024 * 1024;
                 self.unit.body_bytes += bytes.len() as u64;
                 if let Some(gate_buf) = &mut self.output_gate_buf {
                     if gate_buf.len().saturating_add(bytes.len()) > MAX_OUTPUT_GATE_BYTES {
@@ -5059,9 +5118,14 @@ impl ToClient<'_> {
             }
             PlaneOut::Msg { flags, bytes } => {
                 if self.output_gate_buf.is_some() {
-                    self.output_gate_msgs
-                        .push((flags & MSG_MASK, bytes.to_vec()));
-                    Ok(())
+                    let held: usize = self.output_gate_msgs.iter().map(|(_, m)| m.len()).sum();
+                    if held.saturating_add(bytes.len()) > MAX_OUTPUT_GATE_BYTES {
+                        Err("output gate buffer exceeded limit".to_owned())
+                    } else {
+                        self.output_gate_msgs
+                            .push((flags & MSG_MASK, bytes.to_vec()));
+                        Ok(())
+                    }
                 } else {
                     self.flush_pending()
                         .and_then(|()| self.send(t::E_BODY, flags & MSG_MASK, &[bytes]))
@@ -5342,12 +5406,14 @@ async fn end_upgraded(
                 session.mark_retired();
             }
         }
+        let _ = drain_output_gate(serving, serving.snapshot.term.as_str(), client).await;
+        client.pending_end = false;
         client.settle().await;
         fire_signals(serving, &mut client.pending_signals, client.subject);
         let _ = client.flush_pending();
         let _ = client.flush().await;
     }
-    if client.unit.end != End::CallerGone {
+    if client.unit.end != End::CallerGone && !client.vetoed {
         client.unit.end = unit_end;
     }
     client.out.close(close_reason);
@@ -5488,9 +5554,11 @@ async fn resolve_caller_grant(
     };
     let (plugin, inst) = (serving.plugin_name(), serving.instance_name());
     if let Some((c, sub)) = serving.connections.as_ref().zip(subject) {
-        let read = c.read_grant(plugin, inst, sub, &member.name).await;
-        let unread = read.is_none();
-        if let Some(Some(grant)) = read {
+        let ids = (plugin, inst, sub, member.name.as_str());
+        let stored = || c.read_grant(plugin, inst, sub, ids.3);
+        let mut read = stored().await;
+        let (unread, mut again) = (read.is_none(), true);
+        while let Some(Some(grant)) = read.take() {
             let joined = join_prefix(&member.prefix, ex.path.as_deref().unwrap_or("/"), ex.origin);
             let url = format!("{}://{}{joined}", member.scheme, member.authority);
             let method = ex.method.as_deref().unwrap_or("POST");
@@ -5506,11 +5574,12 @@ async fn resolve_caller_grant(
                             "update (after retry)",
                             "grant_persist_failed",
                         );
-                        if !check_grant_op(m, true, || {
-                            c.put_grant(plugin, inst, sub, &member.name, &updated)
-                        })
-                        .await
-                        {
+                        // Another grant installed meanwhile (a callback, another replica) stands.
+                        let kept = || async {
+                            c.swap_grant(ids, &grant, &updated).await
+                                || stored().await.flatten().is_some_and(|g| *g != *grant)
+                        };
+                        if !check_grant_op(m, true, kept).await {
                             return fail;
                         }
                     }
@@ -5518,10 +5587,18 @@ async fn resolve_caller_grant(
                 }
                 Err(code) if code == refused::R_CONNECT_REQUIRED => {
                     let m = (inst, member.name.as_str(), "delete", "grant_delete_failed");
-                    if !check_grant_op(m, false, || c.delete_grant(plugin, inst, sub, &member.name))
-                        .await
-                    {
+                    let gone = || async {
+                        c.swap_grant(ids, &grant, &[]).await
+                            || stored()
+                                .await
+                                .is_some_and(|g| g.as_deref() != Some(&*grant))
+                    };
+                    if !check_grant_op(m, false, gone).await {
                         return fail;
+                    }
+                    // A grant installed meanwhile is presented in turn, once.
+                    if std::mem::take(&mut again) {
+                        read = stored().await;
                     }
                 }
                 Err(code) => return CallerGrant::Failed(code),
@@ -8617,6 +8694,28 @@ hooks:
         assert!(needs_midstream_settle(&client, &relay));
         client.vetoed = true;
         assert!(!needs_midstream_settle(&client, &relay));
+    }
+
+    #[test]
+    fn fix1_messages_held_for_the_output_gate_are_bounded() {
+        let sent = Sent::default();
+        let state = Cell::new(crate::pipeline::AsyncState::Idle);
+        let mut client = ToClient::new(crate::pipeline::DynOut::new(&sent, &state));
+        client.output_gate_buf = Some(Vec::new());
+        let bytes = vec![b'x'; 1 << 20];
+        for _ in 0..16 {
+            client.take(PlaneOut::Msg {
+                flags: t::MSG_TEXT,
+                bytes: &bytes,
+            });
+        }
+        assert!(client.error.is_none(), "16 MiB is within the bound");
+        client.take(PlaneOut::Msg {
+            flags: t::MSG_TEXT,
+            bytes: &bytes,
+        });
+        assert!(client.error.is_some(), "17 MiB is held");
+        assert!(sent.emits.borrow().is_empty(), "no byte leaves");
     }
 
     #[test]

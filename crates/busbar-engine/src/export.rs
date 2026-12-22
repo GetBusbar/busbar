@@ -11,10 +11,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use busbar_config::{ExportDest, Settled};
+use busbar_config::{ExportConfig, ExportDest, Settled};
 use busbar_host::egress::Accept;
 use busbar_host::errors::Refusal;
-use busbar_host::kinds::{AuditDeliverOut, DeliverOut, Export};
+use busbar_host::kinds::{AuditDeliverOut, DeliverOut, Export, ExportMeta};
 use busbar_host::needs::Opening;
 use busbar_host::Image;
 use busbar_plugin_sdk::export as x;
@@ -23,6 +23,7 @@ use busbar_plugin_sdk::host_side::codec::export as xcodec;
 use busbar_plugin_sdk::json;
 use tokio::sync::mpsc::{self, error::TrySendError, Receiver, Sender};
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 const EXPORT_INVALID: u16 = 3131;
 const STREAM_QUEUE_CAP: usize = 4096;
@@ -91,6 +92,8 @@ impl_one! {
     fn continues((buf, _): &AuditBuf, ev: &AuditEvent) -> bool { buf.last().is_none_or(|l| l.seq.checked_add(1) == Some(ev.seq)) }
     fn export_err(name: &str, text: &str) -> Refusal { Refusal::new(EXPORT_INVALID, format!("export.{name}: {text}")) }
     fn dup_scope(name: &str, path: &str) -> Refusal { let msg = format!("duplicate scrape path `{path}` already mounted"); export_err(name, &msg) }
+    /// `audit.to` names a configured instance: a misspelled one would ship no audit line and say nothing.
+    fn check_audit_to(exports: &[ExportConfig], to: Option<&str>) -> Result<(), Refusal> { match to { Some(to) if !exports.iter().any(|e| e.name == to) => Err(export_err(to, "named by `audit.to`, but no such export instance is configured")), _ => Ok(()) } }
 }
 
 fn ignore_not_found(res: std::io::Result<()>) -> std::io::Result<()> {
@@ -144,7 +147,11 @@ fn installed_list(images: &[Image]) -> String {
     }
 }
 
+/// Appends `bytes` whole or not at all: a failed write leaves the file as it was, so a retry repeats no line.
 fn append_to_dest(dest: &ExportDest, bytes: &[u8], durable: bool) -> std::io::Result<()> {
+    // Several workers may share one file: no append lands between another's write and its rotation.
+    static APPEND: Mutex<()> = Mutex::new(());
+    let _held = lock(&APPEND);
     if let Some(p) = dest.path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(p)?;
     }
@@ -152,12 +159,15 @@ fn append_to_dest(dest: &ExportDest, bytes: &[u8], durable: bool) -> std::io::Re
         .create(true)
         .append(true)
         .open(&dest.path)?;
-    file.write_all(bytes)?;
-    if !bytes.ends_with(b"\n") {
-        file.write_all(b"\n")?;
+    let start = file.metadata()?.len();
+    let end: &[u8] = if bytes.ends_with(b"\n") { b"" } else { b"\n" };
+    let mut done = file.write_all(bytes).and_then(|()| file.write_all(end));
+    if durable && done.is_ok() {
+        done = file.sync_all();
     }
-    if durable {
-        file.sync_all()?;
+    if done.is_err() {
+        let _ = file.set_len(start);
+        return done;
     }
     let max_bytes = dest.rotate_mb.saturating_mul(1024 * 1024);
     if max_bytes > 0 && file.metadata().is_ok_and(|m| m.len() >= max_bytes) {
@@ -273,22 +283,22 @@ pub(crate) fn spawn_rt<F: std::future::Future<Output = ()> + Send + 'static>(
 async fn recv_or_tick<T>(
     rx: &mut Receiver<T>,
     shutdown: &mut watch::Receiver<bool>,
-    tick: Option<Duration>,
+    due: Option<Instant>,
 ) -> Option<Option<T>> {
     if *shutdown.borrow() {
         return Some(rx.try_recv().ok());
     }
-    match tick {
+    match due {
         None => Some(tokio::select! {
             biased;
             v = rx.recv() => v,
             _ = shutdown.changed() => rx.try_recv().ok(),
         }),
-        Some(d) => tokio::select! {
+        Some(at) => tokio::select! {
             biased;
             v = rx.recv() => Some(v),
             _ = shutdown.changed() => Some(rx.try_recv().ok()),
-            () = tokio::time::sleep(d) => None,
+            () = tokio::time::sleep_until(at) => None,
         },
     }
 }
@@ -303,11 +313,12 @@ fn spawn_stream_worker(
     static NEXT_DELIVERY: AtomicU64 = AtomicU64::new(1);
     spawn_rt(format!("busbar-export-{stream}"), async move {
         let mut batch = Vec::with_capacity(BATCH_MAX_LINES);
+        // When the open batch ships at the latest, however steadily lines keep coming.
+        let mut due: Option<Instant> = None;
         let tick = Duration::from_millis(200);
         loop {
-            let Some(item) =
-                recv_or_tick(&mut rx, &mut shutdown, (!batch.is_empty()).then_some(tick)).await
-            else {
+            due = (!batch.is_empty()).then(|| due.unwrap_or_else(|| Instant::now() + tick));
+            let Some(item) = recv_or_tick(&mut rx, &mut shutdown, due).await else {
                 flush_stream_batch(&export, stream, &destinations, &NEXT_DELIVERY, &mut batch)
                     .await;
                 continue;
@@ -413,11 +424,11 @@ fn spawn_audit_worker(
     spawn_rt("busbar-export-audit".into(), async move {
         let (max_lines, max_bytes) = lane.bounds;
         let mut buf: AuditBuf = (Vec::with_capacity(max_lines.min(256)), 0);
+        let mut due: Option<Instant> = None;
         let tick = Duration::from_millis(250);
         loop {
-            let Some(next) =
-                recv_or_tick(&mut rx, &mut shutdown, (!buf.0.is_empty()).then_some(tick)).await
-            else {
+            due = (!buf.0.is_empty()).then(|| due.unwrap_or_else(|| Instant::now() + tick));
+            let Some(next) = recv_or_tick(&mut rx, &mut shutdown, due).await else {
                 ship_audit(&lane, &mut buf, &mut shutdown).await;
                 continue;
             };
@@ -432,6 +443,7 @@ fn spawn_audit_worker(
                 && (broken || buf.0.len() >= max_lines || buf.1.saturating_add(ev_len) > max_bytes)
             {
                 ship_audit(&lane, &mut buf, &mut shutdown).await;
+                due = None;
             }
             if ev_len > max_bytes {
                 eprintln!("busbar: export '{}' audit line ({ev_len} bytes) exceeds exporter max_bytes ({max_bytes}); shipping solo", lane.export.name());
@@ -475,7 +487,7 @@ async fn ship_audit(lane: &AuditLane, buf: &mut AuditBuf, shutdown: &mut watch::
         if fill.0.is_empty() || filled == Some(held) {
             let count = u64::try_from(buf.0.len()).unwrap_or(u64::MAX);
             record_drop(lane.export.name(), "gap", count, None);
-            eprintln!("busbar: export '{}' audit exporter holds position {held}: the lines from {} are no longer held, {count} undelivered", lane.export.name(), held + 1);
+            eprintln!("busbar: export '{}' audit exporter holds position {held}: the lines from {} are no longer held, {count} undelivered", lane.export.name(), held.saturating_add(1));
             *buf = (Vec::new(), 0);
             return;
         }
@@ -561,18 +573,20 @@ fn unknown_exporter(name: &str, module: &str, installed: &str) -> Refusal {
 
 use crate::lock_of as lock;
 
-fn check_metrics_gate(
-    name: &str,
-    module: &str,
-    meta: &busbar_host::kinds::ExportMeta,
-) -> Result<(), Refusal> {
-    if !meta.first_party && meta.scopes.iter().any(|(_, p)| p.as_ref() == "/metrics") {
-        return Err(export_err(
-            name,
-            &format!("third-party exporter `{module}` may not mount `/metrics`"),
-        ));
-    }
-    Ok(())
+/// Refuses what `cfg` asks of its plugin and the plugin does not declare (`audit`: the instance `audit.to` names).
+fn check_meta(cfg: &ExportConfig, meta: &ExportMeta, audit: Option<&str>) -> Result<(), Refusal> {
+    let (module, streams) = (&cfg.module, &cfg.streams);
+    let unsupported = |s: &&u32| meta.streams & (1u32 << **s) == 0;
+    let why = if !meta.first_party && meta.scopes.iter().any(|(_, p)| p.as_ref() == "/metrics") {
+        format!("third-party exporter `{module}` may not mount `/metrics`")
+    } else if audit == Some(cfg.name.as_str()) && meta.audit.is_none() {
+        format!("named by `audit.to`, but plugin `{module}` is not an audit destination")
+    } else if let Some(s) = streams.iter().find(unsupported) {
+        format!("plugin `{module}` does not support requested stream id {s}")
+    } else {
+        return Ok(());
+    };
+    Err(export_err(&cfg.name, &why))
 }
 
 impl ExportHub {
@@ -581,7 +595,10 @@ impl ExportHub {
     pub fn check(images: &[Image], settled: &Settled) -> Vec<String> {
         let (mut refusals, installed) = (Vec::new(), installed_list(images));
         let mut seen_scopes: HashSet<Box<str>> = HashSet::new();
-        for cfg in settled.exports() {
+        let (exports, audit) = (settled.exports(), settled.audit_export());
+        let missing = check_audit_to(&exports, audit.as_deref()).err();
+        refusals.extend(missing.map(|r| r.to_string()));
+        for cfg in exports {
             let Some(img) = find_export_image(images, &cfg.module) else {
                 if cfg.skip_reason.is_none() {
                     refusals.push(unknown_exporter(&cfg.name, &cfg.module, &installed).to_string());
@@ -591,7 +608,7 @@ impl ExportHub {
             let res = Export::describe_meta(img)
                 .map_err(|r| Refusal::new(EXPORT_INVALID, r.text))
                 .and_then(|meta| {
-                    check_metrics_gate(&cfg.name, &cfg.module, &meta)?;
+                    check_meta(&cfg, &meta, audit.as_deref())?;
                     for (_, path) in &meta.scopes {
                         if !seen_scopes.insert(path.clone()) {
                             return Err(dup_scope(&cfg.name, path));
@@ -625,7 +642,9 @@ impl ExportHub {
         let (mut audit_tx, mut stream_txs, mut trace_txs, mut workers) =
             (None, Vec::new(), Vec::new(), Vec::new());
         let (audit_target, installed) = (settled.audit_export(), installed_list(images));
-        for cfg in settled.exports() {
+        let exports = settled.exports();
+        check_audit_to(&exports, audit_target.as_deref())?;
+        for cfg in exports {
             let Some(img) = find_export_image(images, &cfg.module) else {
                 if cfg.skip_reason.is_some() {
                     continue;
@@ -651,7 +670,7 @@ impl ExportHub {
                 Accept(cfg.accept),
             )?);
             let meta = opened.meta();
-            check_metrics_gate(&cfg.name, &cfg.module, meta)?;
+            check_meta(&cfg, meta, audit_target.as_deref())?;
             for (scope_id, path) in &meta.scopes {
                 if pull_scopes.contains_key(path) {
                     return Err(dup_scope(&cfg.name, path));
@@ -684,17 +703,6 @@ impl ExportHub {
                     })
                     .collect()
             } else {
-                if let Some(&s) = cfg
-                    .streams
-                    .iter()
-                    .find(|&&s| meta.streams & (1u32 << s) == 0)
-                {
-                    let msg = format!(
-                        "plugin `{}` does not support requested stream id {s}",
-                        cfg.module
-                    );
-                    return Err(export_err(&cfg.name, &msg));
-                }
                 cfg.streams.clone()
             };
             for stream in streams {
@@ -961,5 +969,203 @@ mod tests {
         assert!(hub.has_logs());
         hub.drain();
         assert!(!hub.has_logs(), "drain must clear has_logs()");
+    }
+
+    #[test]
+    fn appends_racing_a_rotation_lose_and_repeat_no_line() {
+        const WRITERS: usize = 8;
+        const LINES: usize = 160;
+        let dir = std::env::temp_dir().join(format!("busbar-rotate-{}", std::process::id()));
+        let dest = ExportDest {
+            path: dir.join("lines.ndjson"),
+            rotate_mb: 1,
+            keep_files: 1,
+        };
+        std::thread::scope(|scope| {
+            for writer in 0..WRITERS {
+                let dest = &dest;
+                scope.spawn(move || {
+                    for at in 0..LINES {
+                        let line = format!("{writer}-{at}-{}", "x".repeat(1_100));
+                        append_to_dest(dest, line.as_bytes(), false).expect("appended");
+                    }
+                });
+            }
+        });
+        let mut lines = Vec::new();
+        for name in ["lines.ndjson", "lines.ndjson.1"] {
+            let text = std::fs::read_to_string(dir.join(name)).expect("the file");
+            lines.extend(text.lines().map(str::to_owned));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(lines.len(), WRITERS * LINES);
+        lines.sort_unstable();
+        lines.dedup();
+        assert_eq!(lines.len(), WRITERS * LINES, "every line is kept once");
+    }
+
+    mod fix1_sink {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use busbar_plugin_sdk::export as x;
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+        use busbar_plugin_sdk::records::{Reply, Writer};
+        use busbar_plugin_sdk::Export;
+
+        pub static DELIVERIES: AtomicUsize = AtomicUsize::new(0);
+
+        /// Takes every logs batch, and no audit stream.
+        pub struct LogsSink;
+
+        impl Open for LogsSink {
+            async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                Ok(LogsSink)
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+            fn describe(d: &mut Describe<'_>) {
+                d.schema(r#"{"type":"object"}"#);
+                d.methods(x::M_DELIVER);
+                d.item(x::tag::D_STREAMS, &[x::STREAM_LOGS as u8]);
+            }
+        }
+
+        impl Export for LogsSink {
+            async fn deliver(
+                &self,
+                _h: &'static Host,
+                _stream: u32,
+                _delivery: u64,
+                _attempt: u32,
+                lines: u32,
+                _batch: ChainBytes,
+            ) -> Result<Reply, Fail> {
+                DELIVERIES.fetch_add(1, Ordering::SeqCst);
+                let accepted = u64::from(lines);
+                let mut reply = Reply::new();
+                reply
+                    .put_pod(x::tag::ACK, &x::Ack { accepted })
+                    .map_err(Fail::from)?;
+                Ok(reply)
+            }
+        }
+
+        busbar_plugin_sdk::plugin!(Export, LogsSink, name: "engine-fix1-export");
+    }
+
+    mod fix1_transport {
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plugin::{Endpoints, Open};
+        use busbar_plugin_sdk::records::Out;
+        use busbar_plugin_sdk::transport::ConnInfo;
+        use busbar_plugin_sdk::Transport;
+
+        pub struct IdleTransport;
+
+        impl Open for IdleTransport {
+            async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                Ok(Self)
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+        }
+
+        impl Transport for IdleTransport {
+            type Session = IdleTransport;
+            fn begin(
+                &self,
+                _h: &Host,
+                _conn: &ConnInfo<'_>,
+                _out: &mut Out<'_>,
+            ) -> Result<Self::Session, Fail> {
+                Ok(IdleTransport)
+            }
+        }
+
+        busbar_plugin_sdk::plugin!(Transport, IdleTransport, name: "engine-fix1-export-transport");
+    }
+
+    /// `rest` settled beside one installed logs sink, `engine-fix1-export`.
+    fn fix1_settled(rest: &str) -> (Image, Settled) {
+        let linked = busbar_host::Linked {
+            alias: "engine-fix1-export",
+            plugin: &fix1_sink::PLUGIN,
+        };
+        let image = busbar_host::admit(linked, 0).expect("the sink is admitted");
+        let yaml = format!("config_version: 1\nplugins: {{ enabled: true }}\n{rest}");
+        (image, busbar_config::load::read(&yaml).expect("settles"))
+    }
+
+    fn fix1_open((image, settled): (Image, Settled)) -> Result<ExportHub, Refusal> {
+        let linked = busbar_host::Linked {
+            alias: "engine-fix1-export-transport",
+            plugin: &fix1_transport::PLUGIN,
+        };
+        let carrier = busbar_host::admit(linked, 0).expect("the transport is admitted");
+        let transport = busbar_host::kinds::Transport::open(&carrier, "fix1-export-transport")
+            .expect("the transport opens");
+        let outbound = Arc::new(settled.outbound.clone());
+        let opening = Opening::new(Arc::new(transport), outbound, None);
+        ExportHub::open(&[image], &settled, &opening, None)
+    }
+
+    const FIX1_NOT_AUDIT: &str = "export:\n  e: { module: engine-fix1-export }\naudit: { to: e }\n";
+    const FIX1_MISSING: &str =
+        "export:\n  e: { module: engine-fix1-export }\naudit: { to: elsewhere }\n";
+
+    #[test]
+    fn fix1_validate_refuses_an_audit_destination_that_takes_no_audit() {
+        for (yaml, named) in [
+            (FIX1_NOT_AUDIT, "export.e:"),
+            (FIX1_MISSING, "export.elsewhere:"),
+        ] {
+            let (image, settled) = fix1_settled(yaml);
+            let refused = ExportHub::check(&[image], &settled);
+            assert!(
+                refused
+                    .iter()
+                    .any(|r| r.contains(named) && r.contains("audit.to")),
+                "{yaml}: {refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn fix1_boot_refuses_an_audit_destination_that_takes_no_audit() {
+        for yaml in [FIX1_NOT_AUDIT, FIX1_MISSING] {
+            let opened = fix1_open(fix1_settled(yaml));
+            assert!(opened.is_err(), "no audit line would ever ship: {yaml}");
+        }
+    }
+
+    #[test]
+    fn fix1_validate_refuses_a_stream_the_plugin_does_not_take() {
+        let (image, settled) =
+            fix1_settled("export:\n  e: { module: engine-fix1-export, streams: [traces] }\n");
+        let refused = ExportHub::check(&[image], &settled);
+        assert!(
+            refused.iter().any(|r| r.contains("stream id")),
+            "boot refuses what `--validate` passed: {refused:?}"
+        );
+    }
+
+    #[test]
+    fn fix1_a_steady_trickle_ships_before_its_batch_is_full() {
+        let yaml = "export:\n  e: { module: engine-fix1-export, streams: [logs] }\n";
+        let hub = fix1_open(fix1_settled(yaml)).expect("the hub opens");
+        for _ in 0..60 {
+            hub.emit_stream(x::STREAM_LOGS, b"{}".to_vec());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let shipped = fix1_sink::DELIVERIES.load(Ordering::SeqCst);
+        hub.drain();
+        assert!(shipped > 0, "the batch waited for a pause that never came");
     }
 }

@@ -43,9 +43,11 @@ pub(crate) fn patch_pins(manifest: &str, what: &str) -> Result<BTreeMap<String, 
     for (name, spec) in patch.iter() {
         let git = spec.get("git").and_then(toml_edit::Item::as_str);
         let rev = spec.get("rev").and_then(toml_edit::Item::as_str);
+        // A renamed row (`foo2 = { package = "foo" }`) patches the package, the name the lock states.
+        let package = spec.get("package").and_then(toml_edit::Item::as_str);
         if let (Some(git), Some(rev)) = (git, rev) {
             pins.insert(
-                name.to_owned(),
+                package.unwrap_or(name).to_owned(),
                 Pin {
                     git: git.to_owned(),
                     rev: rev.to_owned(),

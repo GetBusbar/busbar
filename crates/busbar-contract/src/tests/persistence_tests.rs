@@ -41,6 +41,36 @@ fn range(prefix: &[u8], length: u64) -> Mutation {
 }
 
 #[test]
+fn fix1_debug_shows_key_lengths_and_never_key_bytes() {
+    let key = vec![201, 202, 203];
+    let scan = super::Scan {
+        dataset: DatasetId([1; 16]),
+        namespace: NamespaceId([4; 16]),
+        prefix: key.clone(),
+        after: Some(key.clone()),
+        generation: None,
+        allow_change: false,
+        max_items: 1,
+        max_bytes: 1,
+    };
+    let page = super::Page::<crate::redacted::Kernel> {
+        generation: 1,
+        rows: Vec::new(),
+        next: Some(key.clone()),
+    };
+    for shown in [
+        format!("{:?}", range(&key, 9)),
+        format!("{scan:?}"),
+        format!("{page:?}"),
+    ] {
+        assert!(
+            !shown.contains("201, 202, 203") && shown.contains('3'),
+            "a key's length is shown, never its bytes: {shown}"
+        );
+    }
+}
+
+#[test]
 fn persistence_rejects_overlapping_ranges_and_points_but_preserves_exact_lengths() {
     for mutations in [
         vec![range(&[0xff], 3), range(&[0xff, 0x00], 3)],

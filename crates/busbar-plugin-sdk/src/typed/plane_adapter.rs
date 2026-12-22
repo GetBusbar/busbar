@@ -566,9 +566,15 @@ impl From<AnswerErr> for Fail {
     }
 }
 
-/// The typed records of a core answer, in order.
-#[derive(Clone, Copy, Debug)]
+/// The typed records of a core answer, in order. `Debug` shows only the length: the records can hold a credential.
+#[derive(Clone, Copy)]
 pub struct Answers<'a>(&'a [u8]);
+
+impl core::fmt::Debug for Answers<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Answers({} bytes)", self.0.len())
+    }
+}
 
 impl<'a> Answers<'a> {
     pub fn new(bytes: &'a [u8]) -> Self {
@@ -1373,6 +1379,22 @@ mod chain_state_tests {
         ));
         let fail = Fail::from(AnswerErr { lookup: Some(4) });
         assert_eq!(fail.code(), crate::fail::refused::R_INVALID);
+    }
+
+    /// The records of an answer can hold an issued credential, so their `Debug` states the length alone.
+    #[test]
+    fn fix1_answers_debug_shows_no_record_bytes() {
+        let issued = wire::IssuedRec {
+            check: 1,
+            status: 0,
+            expires_at_s: 9,
+        };
+        let mut ans = Reply::new();
+        ans.put_pod_tail(tag::I_ISSUED, &issued, b"s3cr3t")
+            .expect("fits");
+        let shown = format!("{:?}", Answers::new(ans.as_bytes()));
+        assert_eq!(shown, format!("Answers({} bytes)", ans.as_bytes().len()));
+        assert!(!shown.contains("115, 51, 99"), "{shown}");
     }
 
     #[test]

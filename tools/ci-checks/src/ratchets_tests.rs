@@ -1215,3 +1215,80 @@ fn the_fleet_fails_per_plugin_and_goes_on() {
         assert_eq!(fleet.done, fetched, "{case}");
     }
 }
+
+#[test]
+fn fix1_a_multi_line_problem_stays_in_its_table_row() {
+    let mut fleet = FakeFleet {
+        check_hits: vec![("busbar-a", "plugin-rules", "a\r\nb\tc")],
+        ..FakeFleet::default()
+    };
+    let (_, rows) = run_fleet(&[pin("busbar-a")], &mut fleet);
+    assert!(!rows[0].3.contains(['\n', '\r', '\t']), "{:?}", rows[0].3);
+}
+
+#[test]
+fn fix1_a_renamed_patch_row_pins_its_package() {
+    let manifest =
+        "[patch.crates-io]\nfoo2 = { package = \"foo\", git = \"https://g/foo\", rev = \"abc\" }\n";
+    let file = lock_file(
+        "Cargo.lock",
+        lock(&[("foo", REGISTRY.to_owned())]),
+        Some(manifest.to_owned()),
+    );
+    let findings = drift(&[file]).expect("the files parse").findings;
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].contains("foo resolves"), "{findings:?}");
+}
+
+#[test]
+fn a_lock_that_ignored_the_patch_is_reported() {
+    use super::fleet_pins::unpatched;
+    let crates = [("busbar-plugin-sdk".to_owned(), PathBuf::from("/e/sdk"))];
+    let tagged = "git+https://github.com/GetBusbar/busbar.git?tag=sdk-v1.0.0#0123";
+    let found = unpatched(
+        &lock(&[("busbar-plugin-sdk", tagged.to_owned())]),
+        "Cargo.lock",
+        &crates,
+    );
+    assert!(
+        found.is_ok_and(|f| f.is_some_and(|f| f.contains("busbar-plugin-sdk resolved from git+"))),
+        "a crate still from its tag is not this engine's"
+    );
+    let patched = "[[package]]\nname = \"busbar-plugin-sdk\"\nversion = \"1.0.0\"\n\n".to_owned()
+        + &package("serde", REGISTRY);
+    assert_eq!(unpatched(&patched, "Cargo.lock", &crates), Ok(None));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_cut_off_takes_its_children_with_it() {
+    use super::fleet_pins::run_bounded;
+    use std::time::Duration;
+    let late = scratch("bounded").join("late");
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", "(sleep 3; : > \"$0\") & wait"])
+        .arg(&late);
+    let ended = run_bounded(&mut command, Duration::from_secs(1)).expect("sh runs");
+    assert!(ended.is_none(), "{ended:?}");
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(!late.exists(), "the shell's child outlived the cut");
+}
+
+#[test]
+fn the_work_directory_is_never_one_that_was_there() {
+    use super::fleet_pins::fresh_work_dir;
+    let base = scratch("work");
+    let planted = base.join(format!("busbar-fleet-compile-{}-0", std::process::id()));
+    std::fs::create_dir_all(planted.join(".cargo")).expect("planted dir");
+    std::fs::write(planted.join(".cargo/config.toml"), "").expect("planted config");
+    let work = fresh_work_dir(&base).expect("another name is free");
+    assert_ne!(work, planted);
+    assert_eq!(std::fs::read_dir(&work).expect("it exists").count(), 0);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&work).expect("metadata").permissions();
+        assert_eq!(mode.mode() & 0o777, 0o700);
+    }
+}

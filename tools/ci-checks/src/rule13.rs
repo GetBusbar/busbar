@@ -7,6 +7,8 @@
 //! (a) admitted: the library moves into the image table (`instance.rs`) and is never unloaded;
 //! (b) refused before admission: `stage::dlclose_on_worker(lib)`, called only from stage.rs
 //!     `load_via_staged_file` (the post-dlopen `verify_pinned` failure) and from admit.rs (the step-9 refusals).
+//!     The rc3 host's form is a `.close()` inside an `on_worker(..)` call of its own stage.rs
+//!     (`crates/busbar-host/src/image/stage.rs`, `open_staged_file` and `open_and_admit`), nowhere else in it.
 //!
 //! A source scan of every production file under `crates/` (syn, no types; test code is not scanned). Findings:
 //! 1. libloading's `Library` named (a path or an import) outside stage.rs and the image table;
@@ -19,17 +21,20 @@
 //!    outside `dlclose_on_worker`, and any `ManuallyDrop::{drop, take, into_inner}` in the image table;
 //! 6. a struct or enum field holding a `Library` not wrapped in `ManuallyDrop` (its owner's drop would unload
 //!    it: exit (a) holds it as `ManuallyDrop<Library>`);
-//! 7. an `impl Drop for Image` or `for LoadedImage` (no `Drop` of `Image` unloads it).
+//! 7. an `impl Drop for Image` or `for LoadedImage` (no `Drop` of `Image` unloads it);
+//! 8. libloading, or one of its modules, imported whole (a glob, a module, an alias of the crate), which would
+//!    give `Library` a name this scan does not know;
+//! 9. a raw unload or an exit (b) named inside a macro's tokens, on the terms of 3 and 4.
 //!
-//! A `Library` binding is a fn parameter or `let` whose type names `Library`, or a `let` initialised from
-//! `dlopen_on_worker`, `load_library_from_bytes`, `load_via_memfd`, `load_via_staged_file` or a `Library`
-//! constructor (through `?`, a method chain, a `match` scrutinee or an `unsafe` block; a tuple pattern binds
+//! A file syn cannot parse is a finding. A `Library` binding is a fn parameter or `let` whose type names
+//! `Library`, or a `let` initialised from one of [`OPENERS`], `Opened::open` or a `Library` constructor (through `?`, a method chain, a `match` scrutinee or an `unsafe` block; a tuple pattern binds
 //! its first element, the `(Library, Staged)` shape). The scan sees names, not types: an implicit end-of-scope
 //! drop is the residual it cannot see, which C-ADMIT-UNLOAD covers at run time.
 
 use std::collections::HashSet;
 use std::path::Path;
 
+use proc_macro2::{TokenStream, TokenTree};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
@@ -52,19 +57,31 @@ pub(crate) const ADMIT: &str = "crates/plugin-loader/src/admit.rs";
 pub(crate) const DOOR: &str = "crates/busbar-ffi/src/loader.rs";
 /// The door's functions that may construct a `Library`.
 const DOOR_CONSTRUCTORS: [&str; 2] = ["open", "name_still_loaded"];
+/// The rc3 host's staged loads, the engine's other loader: `Image` holds the admitted handle (exit a), and a
+/// refusal closes it on the FFI worker (exit b).
+pub(crate) const HOST_STAGE: &str = "crates/busbar-host/src/image/stage.rs";
+/// The host's jump to its FFI worker thread: exit (b) in [`HOST_STAGE`] is a `.close()` inside its call.
+const HOST_WORKER: &str = "on_worker";
+/// The two refusals of [`HOST_STAGE`]: the staged file's recheck after dlopen, and the stamp and admission checks.
+const HOST_REFUSALS: [&str; 2] = ["open_staged_file", "open_and_admit"];
 /// The unload of exit (b).
 const EXIT_B: &str = "dlclose_on_worker";
 /// Exit (b) over a `busbar_ffi::loader::Opened` (admit steps 8-9): stage.rs's other unload function.
 const EXIT_B_OPENED: &str = "close_on_worker";
 /// Both spellings of exit (b).
 const EXITS: [&str; 2] = [EXIT_B, EXIT_B_OPENED];
-/// Calls whose value is a freshly opened `Library` (alone or first in a tuple).
-const OPENERS: [&str; 4] = [
+/// Calls whose value is a freshly opened `Library` or `Opened` (alone or first in a tuple).
+const OPENERS: [&str; 7] = [
     "dlopen_on_worker",
     "load_library_from_bytes",
     "load_via_memfd",
     "load_via_staged_file",
+    "open_on_worker",
+    "open_image",
+    "open_staged_file",
 ];
+/// libloading's modules: imported by name, each reaches `Library` under a path the scan does not follow.
+const LIBLOADING_MODULES: [&str; 4] = ["os", "unix", "windows", "self"];
 /// The two stage.rs functions that may construct a `Library`.
 const CONSTRUCTORS: [&str; 2] = ["dlopen_on_worker", "name_still_loaded"];
 /// Raw unload calls and foreign declarations.
@@ -81,14 +98,13 @@ pub(crate) fn unload_findings(files: &[(String, String)]) -> Vec<String> {
     for (path, source) in files {
         let file = match syn::parse_file(source) {
             Ok(file) => file,
-            // Fail closed where a `Library` can live: libloading is the loader's alone (cargo-deny).
-            Err(error) if path.starts_with("crates/plugin-loader/") => {
+            // Fail closed everywhere: libloading is busbar-ffi's alone (cargo-deny), a raw unload is anyone's.
+            Err(error) => {
                 findings.push(format!(
                     "{path}: syn could not parse the file ({error}), so rule 13 cannot vouch for it (IF §15 rule 13)"
                 ));
                 continue;
             }
-            Err(_) => continue,
         };
         if is_test(&file.attrs) {
             continue;
@@ -99,6 +115,7 @@ pub(crate) fn unload_findings(files: &[(String, String)]) -> Vec<String> {
             path,
             aliases: uses.0.into_iter().map(|(alias, _)| alias).collect(),
             test_depth: 0,
+            worker_depth: 0,
             fns: Vec::new(),
             bound: Vec::new(),
             definitions: [0; 2],
@@ -157,11 +174,40 @@ fn library_imports(tree: &UseTree, under: bool, out: &mut Vec<(String, usize)>) 
     }
 }
 
+/// The lines where `tree` imports libloading itself, one of its modules or a glob of one.
+fn whole_imports(tree: &UseTree, under: bool, out: &mut Vec<usize>) {
+    let ident = match tree {
+        UseTree::Path(path) => {
+            whole_imports(&path.tree, under || path.ident == "libloading", out);
+            return;
+        }
+        UseTree::Group(group) => {
+            for item in &group.items {
+                whole_imports(item, under, out);
+            }
+            return;
+        }
+        UseTree::Glob(glob) => {
+            if under {
+                out.push(glob.star_token.span().start().line);
+            }
+            return;
+        }
+        UseTree::Name(name) => &name.ident,
+        UseTree::Rename(rename) => &rename.ident,
+    };
+    if ident == "libloading" || (under && LIBLOADING_MODULES.iter().any(|name| ident == name)) {
+        out.push(ident.span().start().line);
+    }
+}
+
 struct Probe<'a> {
     path: &'a str,
     /// Local names of libloading's `Library` imported in this file.
     aliases: HashSet<String>,
     test_depth: usize,
+    /// Enclosing `on_worker(..)` calls of [`HOST_STAGE`].
+    worker_depth: usize,
     /// Enclosing named functions, innermost last.
     fns: Vec<String>,
     /// The `Library` bindings of each enclosing function.
@@ -202,6 +248,13 @@ impl Probe<'_> {
         self.path == ADMIT
             || (self.path == STAGE
                 && self.in_fn(&["load_via_staged_file", "open_image", "keep_door"]))
+    }
+
+    /// Whether a `.close()` here is exit (b): stage.rs `close_on_worker`, or a refusal of the host's stage.rs on
+    /// its worker.
+    fn closes_on_worker(&self) -> bool {
+        (self.path == STAGE && self.in_fn(&[EXIT_B_OPENED]))
+            || (self.path == HOST_STAGE && self.worker_depth > 0 && self.in_fn(&HOST_REFUSALS))
     }
 
     /// The index of the segment naming libloading's `Library`, if `path` names it.
@@ -270,12 +323,14 @@ impl Probe<'_> {
             Expr::Call(call) => match &*call.func {
                 Expr::Path(func) => {
                     let path = &func.path;
-                    path.segments
-                        .last()
-                        .is_some_and(|s| OPENERS.contains(&s.ident.to_string().as_str()))
-                        || self
-                            .library_at(path)
-                            .is_some_and(|at| at + 1 < path.segments.len())
+                    let mut names = path.segments.iter().rev().map(|s| &s.ident);
+                    let (last, parent) = (names.next(), names.next());
+                    last.is_some_and(|last| {
+                        OPENERS.iter().any(|name| last == name)
+                            || (last == "open" && parent.is_some_and(|parent| parent == "Opened"))
+                    }) || self
+                        .library_at(path)
+                        .is_some_and(|at| at + 1 < path.segments.len())
                 }
                 _ => false,
             },
@@ -295,6 +350,35 @@ impl Probe<'_> {
             }),
             _ => false,
         }
+    }
+
+    /// A macro's tokens are not parsed: an unload named anywhere in them is one.
+    fn scan_tokens(&mut self, stream: TokenStream) {
+        for token in stream {
+            match token {
+                TokenTree::Group(group) => self.scan_tokens(group.stream()),
+                TokenTree::Ident(ident) => {
+                    let name = ident.to_string();
+                    if RAW_UNLOADS.contains(&name.as_str())
+                        || (EXITS.contains(&name.as_str()) && !self.exit_b())
+                    {
+                        self.note(
+                            ident.span().start().line,
+                            format!("names `{name}` inside a macro, outside the two exits"),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn whole_import(&mut self, line: usize) {
+        self.note(
+            line,
+            "imports libloading or a module of it whole: import libloading's items by name or full path"
+                .to_string(),
+        );
     }
 
     fn function(&mut self, sig: &Signature, walk: impl FnOnce(&mut Self)) {
@@ -403,7 +487,24 @@ impl<'ast> Visit<'ast> for Probe<'_> {
                 );
             }
         }
+        let mut whole = Vec::new();
+        whole_imports(&item.tree, false, &mut whole);
+        for line in whole {
+            self.whole_import(line);
+        }
         visit::visit_item_use(self, item);
+    }
+
+    fn visit_item_extern_crate(&mut self, item: &'ast syn::ItemExternCrate) {
+        if item.ident == "libloading" && item.rename.is_some() {
+            self.whole_import(item.ident.span().start().line);
+        }
+        visit::visit_item_extern_crate(self, item);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        self.scan_tokens(mac.tokens.clone());
+        visit::visit_macro(self, mac);
     }
 
     fn visit_path(&mut self, path: &'ast syn::Path) {
@@ -475,7 +576,9 @@ impl<'ast> Visit<'ast> for Probe<'_> {
     }
 
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        let mut worker = 0;
         if let Expr::Path(func) = &*call.func {
+            worker = usize::from(self.path == HOST_STAGE && func.path.is_ident(HOST_WORKER));
             let segments: Vec<String> = func
                 .path
                 .segments
@@ -513,14 +616,13 @@ impl<'ast> Visit<'ast> for Probe<'_> {
                 );
             }
         }
+        self.worker_depth += worker;
         visit::visit_expr_call(self, call);
+        self.worker_depth -= worker;
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
-        if call.method == "close"
-            && self.is_bound(&call.receiver)
-            && !(self.path == STAGE && self.in_fn(&[EXIT_B_OPENED]))
-        {
+        if call.method == "close" && self.is_bound(&call.receiver) && !self.closes_on_worker() {
             self.note(
                 call.method.span().start().line,
                 "`.close()` unloads a library outside the two exits".to_string(),
@@ -581,7 +683,7 @@ impl<'ast> Visit<'ast> for Probe<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{unload_findings, ADMIT, DOOR, IMAGE_TABLE, STAGE};
+    use super::{unload_findings, ADMIT, DOOR, HOST_STAGE, IMAGE_TABLE, STAGE};
 
     const STAGE_OK: &str = r#"
 use libloading::Library;
@@ -813,6 +915,74 @@ impl Registry {
         );
     }
 
+    #[test]
+    fn fix1_libloading_imported_whole_is_found() {
+        let file = "crates/busbar-ffi/src/x.rs";
+        for planted in [
+            "use libloading::*;\nfn f(p: &OsStr) { let _ = Library::new(p); }\n",
+            "use libloading as ll;\nfn f(p: &OsStr) { let _ = unsafe { ll::Library::new(p) }; }\n",
+            "extern crate libloading as ll;\nfn f(p: &OsStr) { let _ = ll::Library::new(p); }\n",
+            "use libloading::os::unix as u;\nfn f() { let _ = u::Library::open(None, 0); }\n",
+            "use libloading::os::unix;\nfn f() { let _ = unsafe { unix::Library::open(None, 0) }; }\n",
+            "use libloading::{self as ll, Error};\n",
+        ] {
+            let findings = found(&[(file, planted)], file, "by name or full path");
+            assert_eq!(findings.len(), 1, "{planted}: {findings:?}");
+        }
+        // The files that may hold a `Library` name it by the same rule.
+        for file in [STAGE, IMAGE_TABLE, DOOR] {
+            found(
+                &[(file, "use libloading::*;\n")],
+                file,
+                "by name or full path",
+            );
+        }
+        assert_eq!(
+            unload_findings(&tree(&[(file, "use libloading::Error;\n")])),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn fix1_an_unload_inside_a_macro_is_found() {
+        for (file, planted, what) in [
+            (
+                "crates/busbar-ffi/src/x.rs",
+                "fn f(h: *mut c_void) { assert_eq!(unsafe { libc::dlclose(h) }, 0); }\n",
+                "`dlclose`",
+            ),
+            (
+                "crates/plugin-loader/src/registry.rs",
+                "macro_rules! m { ($l:expr) => { crate::stage::dlclose_on_worker($l) } }\n",
+                "`dlclose_on_worker`",
+            ),
+        ] {
+            let findings = found(&[(file, planted)], file, what);
+            assert_eq!(findings.len(), 1, "{findings:?}");
+        }
+    }
+
+    #[test]
+    fn fix1_an_opened_handle_is_followed_from_its_opener() {
+        let open = "let o = busbar_ffi::loader::Opened::open(p, b).unwrap();";
+        let planted = format!("fn quiet(p: &OsStr, b: &[u8]) {{ {open} o.close(); }}\n");
+        found(&[(STAGE, &planted)], STAGE, "close");
+        let planted = format!("fn quiet(p: &OsStr, b: &[u8]) {{ {open} drop(o); }}\n");
+        found(&[(STAGE, &planted)], STAGE, "drop");
+        for opener in ["open_image(b, \"x\")", "open_staged_file(b)"] {
+            let planted =
+                format!("fn quiet(b: &[u8]) -> R {{ let (o, s) = {opener}?; drop(o); Ok(s) }}\n");
+            found(&[(STAGE, &planted)], STAGE, "drop");
+        }
+    }
+
+    #[test]
+    fn fix1_a_file_that_does_not_parse_is_found_anywhere() {
+        for file in [DOOR, "crates/busbar/src/a.rs"] {
+            found(&[(file, "fn broken( {")], file, "syn could not parse");
+        }
+    }
+
     /// The `Opened` form of exit (b) (admit steps 8-9): `close_on_worker` alone may close one.
     #[test]
     fn an_opened_handle_closes_only_in_close_on_worker() {
@@ -829,6 +999,40 @@ impl Registry {
             &[("crates/plugin-loader/src/registry.rs", planted)],
             "crates/plugin-loader/src/registry.rs",
             "close_on_worker",
+        );
+    }
+
+    /// The host's exit (b): a refusal in its stage.rs closes the image on its worker; the same close off the
+    /// worker, in another function or in another file is found.
+    #[test]
+    fn fix1_the_host_closes_a_refused_image_only_on_its_worker() {
+        let refusal = |name: &str, close: &str| {
+            format!(
+                "fn {name}(b: &[u8]) -> R {{\n    let (opened, s) = open_staged_file(b)?;\n    \
+                 let abort = |opened: Opened| {{ {close} }};\n    Err(abort(opened))\n}}\n"
+            )
+        };
+        let on_worker = "let m = on_worker(|| { opened.close(); name_still_loaded(&at) });";
+        for name in ["open_and_admit", "open_staged_file"] {
+            assert_eq!(
+                unload_findings(&tree(&[(HOST_STAGE, &refusal(name, on_worker))])),
+                Vec::<String>::new()
+            );
+        }
+        for planted in [
+            refusal("open_and_admit", "opened.close();"),
+            refusal("open_and_admit", "on_worker(|| ()); opened.close();"),
+            refusal("open_and_admit", "drop(opened);"),
+            refusal("reload", on_worker),
+        ] {
+            let findings = unload_findings(&tree(&[(HOST_STAGE, &planted)]));
+            assert_eq!(findings.len(), 1, "{planted}: {findings:?}");
+        }
+        let elsewhere = "crates/busbar-host/src/instance.rs";
+        found(
+            &[(elsewhere, &refusal("open_and_admit", on_worker))],
+            elsewhere,
+            "close",
         );
     }
 }

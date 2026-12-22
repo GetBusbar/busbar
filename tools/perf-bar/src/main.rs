@@ -231,14 +231,33 @@ fn find(h: &[u8], n: &[u8]) -> Option<usize> {
     h.windows(n.len()).position(|w| w == n)
 }
 
+/// Walk the chunk framing of `body` from `at`, which moves past every whole chunk. True once the
+/// terminating chunk and its trailers are in; `None` for a malformed size line.
+fn chunks_done(body: &[u8], at: &mut usize) -> Option<bool> {
+    while let Some(line) = find(&body[*at..], b"\r\n") {
+        let size = std::str::from_utf8(&body[*at..*at + line]).ok()?;
+        let size = usize::from_str_radix(size.split(';').next()?.trim(), 16).ok()?;
+        if size == 0 {
+            return Some(find(&body[*at..], b"\r\n\r\n").is_some());
+        }
+        let next = (*at + line + 4).checked_add(size)?;
+        if next > body.len() {
+            break;
+        }
+        *at = next;
+    }
+    Some(false)
+}
+
 /// Read one response. Returns its status and the instant its first body byte arrived (the end of
-/// the read that brought it). A close or reset before a full response is status 1, never a panic.
-/// A chunked response is complete at its terminating chunk, as the baseline judged it.
+/// the read that brought it). A close or reset before a full response, or malformed chunk framing,
+/// is status 1, never a panic. A chunked response is complete at its terminating chunk.
 fn response(s: &mut dyn Wire, buf: &mut Vec<u8>) -> (u16, Option<Instant>) {
     buf.clear();
     let mut chunk = [0u8; 16384];
     let mut need: Option<usize> = None;
     let mut chunked = false;
+    let mut walked = 0usize;
     let mut body_from: Option<usize> = None;
     let mut first: Option<Instant> = None;
     loop {
@@ -247,8 +266,12 @@ fn response(s: &mut dyn Wire, buf: &mut Vec<u8>) -> (u16, Option<Instant>) {
                 break;
             }
         }
-        if chunked && buf.ends_with(b"0\r\n\r\n") {
-            break;
+        if let (true, Some(from)) = (chunked, body_from) {
+            match chunks_done(&buf[from..], &mut walked) {
+                Some(true) => break,
+                Some(false) => {}
+                None => return (1, first),
+            }
         }
         let n = match s.read(&mut chunk) {
             Ok(0) | Err(_) => return (1, first),
@@ -267,7 +290,7 @@ fn response(s: &mut dyn Wire, buf: &mut Vec<u8>) -> (u16, Option<Instant>) {
                         .find_map(|l| l.strip_prefix("content-length:"))
                         .and_then(|v| v.trim().parse::<usize>().ok())
                         .unwrap_or(0);
-                    need = Some(end + 4 + cl);
+                    need = Some((end + 4).saturating_add(cl));
                 }
             }
         }
@@ -633,11 +656,41 @@ fn stub(args: &[String]) -> Result<(), Fault> {
         return Err("stub <port> <threads> <fixture-dir>".into());
     };
     let (port, threads): (u16, usize) = (port.parse()?, threads.parse()?);
-    serve(port, threads, replies_in(std::path::Path::new(fixtures))?)
+    let replies = replies_in(std::path::Path::new(fixtures))?;
+    serve(stub_listener(port)?, threads, replies)
 }
 
-fn serve(port: u16, threads: usize, replies: Vec<Reply>) -> Result<(), Fault> {
-    let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port))?;
+/// The stub's socket: loopback only, as the method is.
+fn stub_listener(port: u16) -> Result<TcpListener, Fault> {
+    TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        .map_err(|error| format!("stub port {port}: {error}").into())
+}
+
+/// Refuse a port any process listens on. The engine binds with `SO_REUSEPORT`, so a stale engine
+/// would share the load with the new one instead of stopping it from booting.
+fn port_free(port: u16) -> Result<(), Fault> {
+    TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))
+        .map(drop)
+        .map_err(|error| format!("engine port {port}: {error}").into())
+}
+
+/// `len` random bytes in hex.
+fn random_hex(len: usize) -> Result<String, Fault> {
+    let mut raw = vec![0u8; len];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut raw)?;
+    Ok(raw.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// A new directory in `parent` under an unguessable name, for this user only. A path that already
+/// exists is an error, never adopted.
+fn private_dir(parent: &std::path::Path) -> Result<std::path::PathBuf, Fault> {
+    use std::os::unix::fs::DirBuilderExt;
+    let path = parent.join(format!("perf-bar.{}", random_hex(16)?));
+    std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+    Ok(path)
+}
+
+fn serve(listener: TcpListener, threads: usize, replies: Vec<Reply>) -> Result<(), Fault> {
     let replies = Arc::new(replies);
     let mut handles = Vec::new();
     for _ in 0..threads {
@@ -659,6 +712,10 @@ fn serve(port: u16, threads: usize, replies: Vec<Reply>) -> Result<(), Fault> {
                             .find_map(|l| l.strip_prefix("content-length:"))
                             .and_then(|v| v.trim().parse::<usize>().ok())
                             .unwrap_or(0);
+                        // A body larger than the buffer can never be served.
+                        if cl > buf.len() {
+                            break 'conn;
+                        }
                         if have >= end + 4 + cl {
                             break (end + 4 + cl, cl);
                         }
@@ -777,7 +834,7 @@ impl Rendered {
         let log = run.join("engine.log");
         let out = std::fs::File::create(&log)?;
         let port = read("port")?;
-        let _: u16 = port.parse()?;
+        port_free(port.parse()?)?;
         let child = std::process::Command::new(read("bin")?)
             .current_dir(&run)
             .env("BUSBAR_CONFIG", run.join("config.yaml"))
@@ -826,10 +883,10 @@ fn run(args: &[String]) -> Result<(), Fault> {
     let (keep_1, new_1, keep_8, new_8) = (20_000 / div, 10_000 / div, 4_000 / div, 2_500 / div);
     let (held, held_warm) = (2_000 / div, 200 / div);
 
-    let work = std::env::temp_dir().join(format!("perf-bar.{}", std::process::id()));
-    let mut token = [0u8; 24];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut token)?;
-    let admin_secret: String = token.iter().map(|byte| format!("{byte:02x}")).collect();
+    let stub_port = 18090;
+    let listener = stub_listener(stub_port)?;
+    let work = private_dir(&std::env::temp_dir())?;
+    let admin_secret = random_hex(24)?;
     let digest = run_program("sha256sum", &[], Some(admin_secret.as_bytes()))?;
     let rendered = Rendered {
         admin_sha256: digest
@@ -838,7 +895,7 @@ fn run(args: &[String]) -> Result<(), Fault> {
             .unwrap_or_default()
             .to_owned(),
         admin_secret,
-        stub_port: 18090,
+        stub_port,
         work,
     };
     // This run's certificate: a CA and a leaf for `localhost`, valid two days.
@@ -926,19 +983,23 @@ fn run(args: &[String]) -> Result<(), Fault> {
         );
     }
 
-    let stub_port = rendered.stub_port;
     std::thread::spawn(move || {
-        if let Err(fault) = serve(stub_port, 64, replies) {
+        if let Err(fault) = serve(listener, 64, replies) {
             eprintln!("perf-bar: the stub ended: {fault}");
         }
     });
 
     // One fresh engine, answering: or its log's last lines as the error.
     let up = |dir: &std::path::Path, config: &str, tls: Option<&String>| -> Result<Engine, Fault> {
-        let engine = rendered.start(dir, config)?;
+        let mut engine = rendered.start(dir, config)?;
         let mut asked = vec![engine.port.clone()];
         asked.extend(tls.cloned());
-        if let Err(fault) = wait(&asked) {
+        // An answer counts only while the process this run started is alive to have given it.
+        let booted = wait(&asked).and_then(|()| match engine.child.try_wait()? {
+            Some(status) => Err(format!("it ended: {status}").into()),
+            None => Ok(()),
+        });
+        if let Err(fault) = booted {
             let log = std::fs::read_to_string(&engine.log).unwrap_or_default();
             let tail: Vec<&str> = log.lines().rev().take(25).collect();
             return Err(format!(
@@ -1213,5 +1274,139 @@ mod tests {
             remaining(Instant::now()).unwrap_err().kind(),
             std::io::ErrorKind::TimedOut
         );
+    }
+
+    #[test]
+    fn listeners_are_loopback_and_a_held_port_is_refused() {
+        let stub = stub_listener(0).unwrap().local_addr().unwrap();
+        assert!(stub.ip().is_loopback());
+        let held = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let port = held.local_addr().unwrap().port();
+        assert!(port_free(port).is_err());
+        drop(held);
+        assert!(port_free(port).is_ok());
+        let held = stub_listener(0).unwrap();
+        assert!(stub_listener(held.local_addr().unwrap().port()).is_err());
+    }
+
+    #[test]
+    fn a_work_directory_is_new_private_and_not_named_by_the_process() {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = std::env::temp_dir();
+        let (one, two) = (private_dir(&parent).unwrap(), private_dir(&parent).unwrap());
+        let mode = std::fs::metadata(&one).unwrap().permissions().mode();
+        std::fs::remove_dir(&one).unwrap();
+        std::fs::remove_dir(&two).unwrap();
+        assert_ne!(one, two);
+        assert_ne!(one, parent.join(format!("perf-bar.{}", std::process::id())));
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn chunk_framing_is_walked_with_extensions_and_trailers() {
+        let done = |body: &[u8]| chunks_done(body, &mut 0);
+        assert_eq!(done(b"2;x=y\r\nok\r\n0\r\nt: v\r\n\r\n"), Some(true));
+        assert_eq!(done(b"2\r\nok\r\n0\r\nt: v\r\n"), Some(false));
+        assert_eq!(done(b"zz\r\n"), None);
+        assert_eq!(done(b"ffffffffffffffff\r\n"), None);
+    }
+
+    struct Fix1Script(std::collections::VecDeque<&'static [u8]>);
+
+    impl Read for Fix1Script {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let part = self.0.pop_front().unwrap_or_default();
+            buf[..part.len()].copy_from_slice(part);
+            Ok(part.len())
+        }
+    }
+
+    impl Write for Fix1Script {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn fix1_a_chunked_response_ends_at_its_terminating_chunk_only() {
+        let cases: [([&'static [u8]; 2], &[u8]); 2] = [
+            // A header block that ends in `0`, then the whole body.
+            (
+                [
+                    b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nx-ratelimit-remaining: 0\r\n\r\n",
+                    b"2\r\nok\r\n0\r\n\r\n",
+                ],
+                b"\r\n\r\n2\r\nok\r\n0\r\n\r\n",
+            ),
+            // Chunk data that reads like the terminating chunk at the end of a read.
+            (
+                [
+                    b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n5\r\n0\r\n\r\n",
+                    b"\r\n0\r\n\r\n",
+                ],
+                b"5\r\n0\r\n\r\n\r\n0\r\n\r\n",
+            ),
+        ];
+        for (reads, ending) in cases {
+            let mut wire = Fix1Script(reads.into());
+            let mut buf = Vec::new();
+            let (status, first) = response(&mut wire, &mut buf);
+            assert_eq!(status, 200);
+            assert!(first.is_some(), "a body byte was seen");
+            assert!(buf.ends_with(ending), "{}", String::from_utf8_lossy(&buf));
+        }
+    }
+
+    #[test]
+    fn fix1_a_huge_content_length_does_not_end_the_stub() {
+        let dir = std::env::temp_dir().join(format!("perf-bar-fix1-stub-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("any.reply"), "200 OK\n\nok\n").unwrap();
+        let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let args = [port.to_string(), "1".into(), dir.display().to_string()];
+        std::thread::spawn(move || stub(&args).map_err(|fault| fault.to_string()));
+        let connect = || {
+            for _ in 0..200 {
+                if let Ok(tcp) = TcpStream::connect((Ipv4Addr::LOCALHOST, port)) {
+                    tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                    return tcp;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("the stub does not listen");
+        };
+        let mut huge = connect();
+        huge.write_all(b"POST / HTTP/1.1\r\ncontent-length: 18446744073709551615\r\n\r\n")
+            .unwrap();
+        assert_eq!(huge.read(&mut [0u8; 1]).unwrap(), 0, "the stub closes it");
+        let mut next = connect();
+        next.write_all(HEALTHZ).unwrap();
+        assert_eq!(response(&mut next, &mut Vec::new()).0, 200);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn fix1_an_engine_is_not_started_on_a_held_port() {
+        let dir = std::env::temp_dir().join(format!("perf-bar-fix1-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let held = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let port = held.local_addr().unwrap().port().to_string();
+        for (name, text) in [("bin", "true"), ("port", port.as_str()), ("config.yaml", "")] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let rendered = Rendered {
+            work: dir.join("work"),
+            admin_secret: String::new(),
+            admin_sha256: String::new(),
+            stub_port: 0,
+        };
+        let started = rendered.start(&dir, "config.yaml").is_ok();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!started, "another process holds port {port}");
     }
 }

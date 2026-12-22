@@ -747,9 +747,10 @@ fn read(
             if bytes.is_empty() && !src.is_empty() {
                 return Err(format!("secret {src} resolved to an EMPTY {kind}; a secret must be non-empty (fail-closed)"));
             }
-            let text = String::from_utf8(bytes.as_slice().to_vec())
+            // Checked in place: the one copy made is the wiped one, on the refusal path too.
+            let text = std::str::from_utf8(bytes.as_slice())
                 .map_err(|_| format!("secret {src} is not valid UTF-8 PEM"))?;
-            Ok((key.reference(), text.into()))
+            Ok((key.reference(), text.to_owned().into()))
         });
     resolved.map_err(|why| format!("cannot resolve TLS {what} ({module}): {why}"))
 }
@@ -915,11 +916,6 @@ fn prepare(
         refusals.push(boot_fatal(busbar_engine::authn::EMPTY_CHAIN).to_string());
         return Err(Refused::Config(refusals));
     }
-    if chains.data.contains(&busbar_config::Member::Anonymous) {
-        eprintln!(
-            "[error] BUSBAR-8014: OPEN RELAY: `auth: {{ chain: [anonymous] }}` serves callers that present no credential"
-        );
-    }
     if settled.plugins.enabled && !settled.plugins.fetch.is_empty() {
         let h = carriers::supplier(&images, "listen").ok();
         let tx = h.map(|h| Transport::open(h, "fetch")).transpose()?;
@@ -1020,6 +1016,12 @@ fn prepare(
         busbar_host::needs::set_blocked_metadata_hosts(extra);
         (live_overlay_providers, live_overlay_root, settled) = (Some(catalog), overlay_root, overlaid);
     }
+    // Said of the chain this node serves: an overlay may have opened the file's chain, or closed it.
+    if settled_chains(&images, &settled).data.contains(&busbar_config::Member::Anonymous) {
+        eprintln!(
+            "[error] BUSBAR-8014: OPEN RELAY: `auth: {{ chain: [anonymous] }}` serves callers that present no credential"
+        );
+    }
     let pending_dep_id = publish_deployment_id(store.as_ref(), hop_guards.is_empty())?;
     let (mut pending_hw, mut pending_kf) = (Vec::new(), None);
     if let Some(ref core_store) = store {
@@ -1083,6 +1085,7 @@ fn prepare(
     let mut opened: Vec<(std::borrow::Cow<'static, str>, Arc<Transport>)> = vec![client];
     let (mut listeners, mut admin_listeners) = (Vec::new(), Vec::new());
     if !argv.stdio {
+        let share = settled.listeners().count();
         for (slot, addr) in settled.listeners() {
             let image = carriers::supplier(&images, slot)?;
             let tls = secured(&settled, &custody, slot, addr)?;
@@ -1101,6 +1104,7 @@ fn prepare(
             let admin = slot == ADMIN_SLOT;
             let count = if admin { 1 } else { workers };
             let listener = carriers::bind(addr, transport, count, tls)?
+                .with_gate_share(share)
                 .with_security_headers(settled.security_headers.clone())
                 .with_read_timeout(settled.request_body_read_timeout())
                 .with_write_timeout(settled.upstream_request_timeout());

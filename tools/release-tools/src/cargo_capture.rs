@@ -35,6 +35,17 @@ fn metadata_options(command: &[String]) -> Result<Vec<String>, String> {
             .any(|word| word.starts_with("--message-format")),
         "capture owns Cargo message format",
     )?;
+    // Only these short words leave the resolution alone; any other would be missing below.
+    require(
+        !command.iter().any(|word| {
+            word == "--config"
+                || word.starts_with("--config=")
+                || (word.starts_with('-')
+                    && !["--", "-p", "-j"].iter().any(|ok| word.starts_with(ok))
+                    && !["-r", "-q", "-v", "-vv"].contains(&word.as_str()))
+        }),
+        "use the long form of build selections, without --config",
+    )?;
     let mut options = Vec::new();
     for key in SELECTORS {
         let mut matches = command.iter().enumerate().filter_map(|(at, word)| {
@@ -200,5 +211,33 @@ mod tests {
         assert_eq!(parse(&equals).unwrap(), parse(&separate).unwrap());
         assert!(parse(&["build", "--locked", "--features=a", "--features", "b"]).is_err());
         assert!(parse(&["build", "--locked", "--target="]).is_err());
+    }
+
+    #[test]
+    fn fix1_selections_the_metadata_would_miss_are_refused() {
+        let parse = |args: &[&str]| {
+            metadata_options(
+                &["build", "--locked"]
+                    .iter()
+                    .chain(args)
+                    .map(|s| s.to_string())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        for refused in [
+            &["-F", "extra"][..],
+            &["-Fextra"],
+            &["-vF", "extra"],
+            &["-m", "x/Cargo.toml"],
+            &["-Zunstable-options"],
+            &["-C", "x"],
+            &["--config", "net.offline=true"],
+            &["--config=net.offline=true"],
+        ] {
+            assert!(parse(refused).is_err(), "{refused:?}");
+        }
+        for kept in [&["-p", "example", "-r", "-j", "4"][..], &["-j4", "-vv"]] {
+            assert!(parse(kept).is_ok(), "{kept:?}");
+        }
     }
 }

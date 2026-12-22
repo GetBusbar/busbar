@@ -13,6 +13,7 @@ use zerocopy::{FromBytes, Immutable, KnownLayout};
 use crate::header::Plugin;
 use crate::image::Admitted;
 use crate::raw::{Bytes, Ctx, Host, KindCode, RawLent, RawOut, Status, TOKEN_SESSION, Token};
+use crate::shim::bytes_have_finish_closed as has_finish_closed;
 use crate::vt::{Call, Entry, Kind};
 
 #[cfg(all(test, not(loom)))]
@@ -361,7 +362,6 @@ struct RecHead {
 }
 const TAG_TOKEN: u16 = 0x0003;
 const TAG_INSTANCE: u16 = 0x0009;
-const TAG_PLANE_FINISH_CLOSED: u16 = 0x0209;
 
 fn records(mut bytes: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
     core::iter::from_fn(move || {
@@ -384,26 +384,6 @@ fn leading_session(answer: &[u8]) -> Option<Token> {
     (tag == TAG_TOKEN && tok & TOKEN_SESSION != 0).then_some(tok)
 }
 
-fn has_finish_closed(answer: &[u8]) -> bool {
-    let mut bytes = answer;
-    while let Ok((head, rest)) = RecHead::read_from_prefix(bytes) {
-        let Ok(len) = usize::try_from(head.len) else {
-            break;
-        };
-        if rest.len() < len {
-            break;
-        }
-        if head.tag == TAG_PLANE_FINISH_CLOSED && head._r == 0 && len == 0 {
-            return true;
-        }
-        let Some(padded) = len.checked_add(7).map(|n| n & !7) else {
-            break;
-        };
-        bytes = rest.get(padded..).unwrap_or(&[]);
-    }
-    false
-}
-
 fn chain_token(answer: &[u8]) -> Option<Token> {
     let (_, body) = records(answer).find(|(tag, _)| *tag == TAG_TOKEN)?;
     let tok = u64_of(body)?;
@@ -417,7 +397,8 @@ struct Active {
     serial: u64,
     identity: usize,
     max_out: usize,
-    // Furthest byte exposed to the plugin (`usize::MAX` after growing into a pooled class) so `into_buf` wipes `[len, exposed)`.
+    // Furthest byte exposed to the plugin (the whole lent window, or `usize::MAX` after growing into a pooled class) so
+    // `into_buf` wipes `[len, exposed)`: an entry may write its whole window and report fewer bytes.
     exposed: usize,
     buf: ActiveBuffer,
 }
@@ -528,7 +509,7 @@ impl OutLease<'static> {
                 serial,
                 identity: 0,
                 max_out,
-                exposed: 0,
+                exposed: window,
                 buf: ActiveBuffer::Owned(buf),
             })
         });
@@ -1037,8 +1018,9 @@ impl<K: Kind> Instance<K> {
             return None;
         }
         let (_, body) = records(answer).find(|(tag, _)| *tag == TAG_INSTANCE)?;
-        let inst = usize::try_from(u64_of(body)?).ok()?;
-        (inst != 0).then_some(Instance {
+        // Checked before the handle exists: dropping an `Instance` calls the plugin's `close`.
+        let inst = usize::try_from(u64_of(body).filter(|at| *at != 0)?).ok()?;
+        Some(Instance {
             inst,
             host,
             image,
@@ -1492,7 +1474,7 @@ mod call_tests {
 
     use crate::header::{LinkedPlugin, STAMP_KIND_AT, STAMP_SIZE, StampBytes, plugin};
     use crate::raw::{ChainBytes, HostFns, Out, Str};
-    use crate::shim::{self, ChainFut, Image, Opening, Step};
+    use crate::shim::{self, ChainFut, Image, Opening, Step, TAG_PLANE_FINISH_CLOSED};
     use crate::slots::{ChainBox, ChainRef, Inst, Slots, unpack};
     use crate::vt::{Args, ChainArgs, Table, kind};
 
@@ -2094,6 +2076,178 @@ mod call_tests {
             SCOPED.with_borrow_mut(core::mem::take).is_empty(),
             "retired session does not call cancel on Drop"
         );
+    }
+
+    #[test]
+    fn fix1_a_block_that_never_grew_leaves_zeroed_past_the_answer() {
+        let mut lease = OutLease::clean(vec![0u8; 4 << 10], 64 << 20).expect("a lease");
+        assert!(Out::new(lease.arm(), &HOST).append(b"abc"));
+        let serial = lease.serial;
+        ACTIVE.with_borrow_mut(|stack| {
+            let at = stack.index_of(serial).expect("the lease");
+            let Some(Active {
+                buf: ActiveBuffer::Owned(buf),
+                ..
+            }) = stack.entries[at].as_mut()
+            else {
+                panic!("an owned block");
+            };
+            // Raw writes inside the lent window that the entry never reports.
+            buf[3..].fill(0xEE);
+        });
+        let (buf, len) = lease.into_buf();
+        assert_eq!((&buf[..3], len), (&b"abc"[..], 3));
+        assert!(
+            buf[3..].iter().all(|&byte| byte == 0),
+            "every byte past the answer is zero"
+        );
+    }
+
+    /// A lease too small for a TOKEN record, over a host that never grows it.
+    fn tiny() -> OutLease<'static> {
+        OutLease::new(vec![0; 8], 8).expect("a free ACTIVE slot")
+    }
+
+    #[test]
+    fn fix1_a_started_chain_whose_token_does_not_fit_is_dropped() {
+        let inst = instance();
+        let (sessions, chains) = drops();
+        let head = 1u32.to_le_bytes();
+        let mut bufs = ChainBufs::new();
+        let at = bufs.push(b"chain".to_vec());
+        let started = inst.start(
+            STARTS,
+            bufs,
+            |bufs, cross| cross(&Call::new(0, &head, &[], &[bufs.get(at)])),
+            &mut tiny(),
+        );
+        assert!(matches!(started, Started::Done(Status::FAULT)));
+        assert_eq!(drops(), (sessions, chains + 1), "no one can cancel it");
+    }
+
+    #[test]
+    fn fix1_a_resumed_chain_whose_token_does_not_fit_is_dropped() {
+        let inst = instance();
+        let (sessions, chains) = drops();
+        let mut chain = start(&inst, 2);
+        assert!(matches!(
+            chain.resume(Vec::new(), &mut tiny()),
+            Resumed::Done(Status::FAULT, None)
+        ));
+        assert_eq!(
+            drops(),
+            (sessions, chains + 1),
+            "the host gave up its token"
+        );
+    }
+
+    #[test]
+    fn fix1_an_opened_session_whose_token_does_not_fit_is_dropped() {
+        let inst = instance();
+        let (sessions, chains) = drops();
+        let head = 0u32.to_le_bytes();
+        let (status, session) =
+            inst.open_session(OPENS, &Call::new(0, &head, &[], &[]), &mut tiny());
+        assert_eq!(status, Status::FAULT);
+        assert!(session.is_none());
+        assert_eq!(drops(), (sessions + 1, chains), "no one can cancel it");
+    }
+
+    /// A kind without FINISH_CLOSED whose session method marks its session closed anyway.
+    pub struct MarksClosedFx;
+    impl Image for MarksClosedFx {
+        type Plugin = u64;
+        type Session = Live;
+        type Reply = u64;
+        type Inbox = ();
+        fn global() -> &'static Slots<ChainBox<u64, ()>> {
+            &GLOBAL
+        }
+        fn describe(_h: &'static Host, _out: &mut Out<'_>) -> Status {
+            Status::OK
+        }
+        fn open(
+            _h: &'static Host,
+            _config: Bytes<'_>,
+            _chained: ChainBytes,
+            _flags: u32,
+            out: &mut Out<'_>,
+        ) -> Opening<u64, ()> {
+            let address = Box::new(Inst::<u64, Live, u64, ()>::new(1000)).into_instance();
+            assert!(put(out, TAG_INSTANCE, address));
+            Opening::Done(Status::OK)
+        }
+        fn poll(
+            _chain: ChainRef<'_, u64, ()>,
+            _results: Option<ChainBytes>,
+            _out: &mut Out<'_>,
+        ) -> Step {
+            Step::Fault
+        }
+        fn parked(_token: Token, _out: &mut Out<'_>) -> Status {
+            Status::FAULT
+        }
+        fn opened(token: Token, out: &mut Out<'_>) -> Status {
+            assert!(put(out, TAG_TOKEN, token));
+            Status::OK
+        }
+        fn begin<const S: usize>(
+            _p: &u64,
+            _h: &'static Host,
+            _args: Args<'_>,
+            _out: &mut Out<'_>,
+        ) -> Result<Live, Status> {
+            Ok(Live(13))
+        }
+        fn on<const S: usize>(
+            _p: &u64,
+            _h: &'static Host,
+            _s: &mut Live,
+            _args: Args<'_>,
+            out: &mut Out<'_>,
+        ) -> Status {
+            out.mark_session_closed();
+            Status::OK
+        }
+    }
+    static MARKS_TABLE: Table<MarksClosedFx, 5> = Table::new([
+        shim::plain::<MarksClosedFx, PLAIN>(),
+        shim::opens::<MarksClosedFx, OPENS>(),
+        shim::on_session::<MarksClosedFx, ON>(),
+        shim::ends::<MarksClosedFx, ENDS>(),
+        shim::starts::<MarksClosedFx, STARTS>(),
+    ]);
+    static MARKS_STAMP: StampBytes = {
+        let mut bytes = [0u8; STAMP_SIZE];
+        bytes[STAMP_KIND_AT] = KindCode::Secret as u8;
+        StampBytes(bytes)
+    };
+    static MARKS_PLUGIN: LinkedPlugin =
+        plugin::<MarksClosedFx, kind::Secret, 5>(&MARKS_TABLE, &MARKS_STAMP, Str::EMPTY);
+
+    #[test]
+    fn fix1_a_kind_without_finish_closed_keeps_a_session_it_marked() {
+        let image = Admitted::linked(&MARKS_PLUGIN).expect("the fixture header is whole");
+        let OpenAnswer::Done(Status::OK, Some(inst)) =
+            image.open::<kind::Secret>(&HOST, Vec::new(), 0, &mut lease())
+        else {
+            panic!("the fixture opens");
+        };
+        let inst = Arc::new(inst);
+        let (sessions, chains) = drops();
+        let (status, session) = inst.open_session(OPENS, &Call::EMPTY, &mut lease());
+        assert_eq!(status, Status::OK);
+        let mut session = session.expect("OK with a leading session token");
+        for _ in 0..2 {
+            assert_eq!(
+                session.call(ON, &Call::EMPTY, &mut lease()),
+                Status::OK,
+                "the host still holds this session's token"
+            );
+        }
+        assert_eq!(drops(), (sessions, chains));
+        drop(session);
+        assert_eq!(drops(), (sessions + 1, chains), "its own cancel drops it");
     }
 
     pub struct LeakOpenerFx;

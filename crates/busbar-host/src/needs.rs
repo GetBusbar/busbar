@@ -216,6 +216,9 @@ async fn judged(host: &str, port: u16, reach: Reach) -> Result<Vec<SocketAddr>, 
     }
 }
 
+// The NEED error of a failed judge or dial: a guard refusal is DENIED, anything else UNAVAILABLE.
+impl_one! { fn dial_err(why: &str) -> NeedErr { if why.contains("is refused") { NeedErr::Denied } else { NeedErr::Unavailable } } }
+
 /// Dials `host:port` under `reach`: the name is judged before resolution and every resolved address after it.
 pub(crate) async fn judged_dial(host: &str, port: u16, reach: Reach) -> Result<TcpStream, String> {
     let addrs = judged(host, port, reach).await?;
@@ -642,9 +645,8 @@ async fn fetch_with(
             // Through the operator's proxy: the destination is judged here as a direct dial judges it (name, then
             // every address), then reached only through the tunnel.
             Some(hop) => {
-                let resolved = judged(host, port, f.reach)
-                    .await
-                    .map_err(|_| NeedErr::Denied)?;
+                let resolved = judged(host, port, f.reach).await;
+                let resolved = resolved.map_err(|why| dial_err(&why))?;
                 let pinned = resolved.first().ok_or(NeedErr::Denied)?.ip().to_string();
                 let socket = tunnel(hop, &pinned, port).await?;
                 Upstream::over(transport, host, socket, Some(&client), None).await
@@ -658,8 +660,7 @@ async fn fetch_with(
     };
     let mut up = dialled.map_err(|e| match e {
         DialError::Untrusted(_) => NeedErr::Tls,
-        DialError::Unreachable(why) if why.contains("is refused") => NeedErr::Denied,
-        DialError::Unreachable(_) => NeedErr::Unavailable,
+        DialError::Unreachable(why) => dial_err(&why),
     })?;
     let mut head = Reply::new();
     let scheme = if is_https { "https" } else { "http" };

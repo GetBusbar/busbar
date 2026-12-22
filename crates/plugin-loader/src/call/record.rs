@@ -259,10 +259,13 @@ impl Crossings {
         }
         let mut forms: Vec<Box<[u8]>> = vec![Box::from(secret)];
         forms.push(hex(secret).into_bytes().into_boxed_slice());
-        for alphabet in [B64_STANDARD, B64_URL] {
-            let encoded = base64_stem(secret, alphabet);
-            if encoded.len() >= SHORTEST {
-                forms.push(encoded.into_boxed_slice());
+        // One stem per 3-byte alignment: a carrier may encode a prefix with the secret (`user:secret`).
+        for skip in 0..3 {
+            for alphabet in [B64_STANDARD, B64_URL] {
+                let encoded = base64_stem(&secret[skip..], alphabet);
+                if encoded.len() >= SHORTEST {
+                    forms.push(encoded.into_boxed_slice());
+                }
             }
         }
         self.planted
@@ -341,24 +344,19 @@ impl Crossings {
 
     fn remember(&self, who: &Who<'_>) {
         let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-        match slots.iter_mut().find(|(slot, ..)| *slot == who.slot) {
-            Some(row) => {
-                if *row.3 != *who.name {
-                    *row = (
-                        who.slot,
-                        who.kind,
-                        Box::from(who.plugin),
-                        Box::from(who.name),
-                    );
-                }
-            }
-            None => slots.push((
-                who.slot,
-                who.kind,
-                Box::from(who.plugin),
-                Box::from(who.name),
-            )),
+        let same = |(slot, kind, plugin, name): &SeenSlot| {
+            (*slot, *kind, &**plugin, &**name) == (who.slot, who.kind, who.plugin, who.name)
+        };
+        if slots.iter().any(same) {
+            return;
         }
+        slots.retain(|(slot, ..)| *slot != who.slot);
+        slots.push((
+            who.slot,
+            who.kind,
+            Box::from(who.plugin),
+            Box::from(who.name),
+        ));
     }
 }
 
@@ -552,6 +550,37 @@ mod tests {
         assert_eq!(leaks[0].place, Place::Resume);
         rec.resumed(3, KEY);
         assert_eq!(rec.leaks().len(), 1, "an unseen slot is not attributed");
+    }
+
+    #[test]
+    fn fix1_a_secret_encoded_behind_a_prefix_is_found_at_every_alignment() {
+        let rec = Crossings::new();
+        rec.plant("provider-key", KEY, &[]);
+        for (sent, prefix) in [&b"u:"[..], b"us:", b"use:"].into_iter().enumerate() {
+            let encoded = base64_stem(&[prefix, KEY].concat(), B64_STANDARD);
+            let blobs = [Bytes::new(encoded.as_slice())];
+            let call = Call::new(0, &[], &[], &blobs);
+            rec.toward(&transport(), 1, &Seen::of(0, &call, &[]));
+            assert_eq!(rec.leaks().len(), sent + 1, "behind {} bytes", prefix.len());
+        }
+    }
+
+    #[test]
+    fn fix1_a_resume_is_attributed_to_the_latest_plugin_on_a_reused_slot() {
+        let rec = Crossings::new();
+        rec.plant("provider-key", KEY, &["plugin-a"]);
+        for plugin in ["plugin-a", "plugin-b"] {
+            let who = Who {
+                plugin,
+                ..transport()
+            };
+            let call = Call::new(0, &[], &[], &[]);
+            rec.toward(&who, 1, &Seen::of(0, &call, &[]));
+        }
+        rec.resumed(9, KEY);
+        let leaks = rec.leaks();
+        assert_eq!(leaks.len(), 1, "plugin-b holds the slot now");
+        assert_eq!(&*leaks[0].plugin, "plugin-b");
     }
 
     #[test]

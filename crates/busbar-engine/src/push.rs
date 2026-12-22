@@ -7,7 +7,7 @@
 //! delivery), keeps credentials opaque to planes, and delivers via `busbar_host::needs::fetch`.
 
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use busbar_host::carriers::within;
@@ -165,7 +165,7 @@ async fn judge_destination(dest: &str, flags: u32) -> u32 {
         return p::DEST_OBFUSCATED;
     }
     let refuse_private = flags & p::JUDGE_REFUSE_PRIVATE != 0;
-    if let Ok(ip) = host.parse::<IpAddr>() {
+    if let Ok(ip) = lower.parse::<IpAddr>() {
         return judge_ip(ip, refuse_private);
     }
     if refuse_private && is_local_name(&lower) {
@@ -209,6 +209,8 @@ struct HeldTarget {
 /// Process-wide (or per-serving) held push targets and delivery transport/TLS context.
 pub struct PushHub {
     targets: Mutex<Vec<HeldTarget>>,
+    /// Each subject's delivery slots, for as long as a target or an in-flight delivery holds them.
+    slots: Mutex<std::collections::HashMap<String, Weak<Semaphore>>>,
     transport: Arc<Transport>,
     outbound: Arc<Outbound>,
 }
@@ -217,7 +219,7 @@ crate::opaque_debug!(PushHub => "PushHub");
 
 impl PushHub {
     impl_one! {
-        pub fn new(transport: Arc<Transport>, outbound: Arc<Outbound>) -> Self { Self { targets: Mutex::default(), transport, outbound, } }
+        pub fn new(transport: Arc<Transport>, outbound: Arc<Outbound>) -> Self { Self { targets: Mutex::default(), slots: Mutex::default(), transport, outbound, } }
     }
 
     /// Processes all `asks` in intent order, spawning background deliveries as needed, and returns the
@@ -296,10 +298,17 @@ impl PushHub {
         let expires_at_s = now.saturating_add(ttl_s.clamp(1, MAX_TARGET_TTL_S));
         let mut guard = crate::lock_of(&self.targets);
         guard.retain(|t| t.expires_at_s > now);
-        let slots = guard
-            .iter()
-            .find(|t| t.subject == subject)
-            .map_or_else(|| Arc::new(Semaphore::new(8)), |t| Arc::clone(&t.slots));
+        // Deleting and registering again never resets the cap of deliveries still in flight.
+        let slots = {
+            let mut held = crate::lock_of(&self.slots);
+            held.retain(|_, slots| slots.strong_count() > 0);
+            let live = held.get(subject).and_then(Weak::upgrade);
+            live.unwrap_or_else(|| {
+                let fresh = Arc::new(Semaphore::new(8));
+                held.insert(subject.to_owned(), Arc::downgrade(&fresh));
+                fresh
+            })
+        };
         guard
             .retain(|t| !(t.instance == instance && t.subject == subject && t.task == parsed.task));
         check_capacity(&guard, instance, subject)?;
@@ -466,7 +475,7 @@ fn judge_public_https(url: &str) -> Result<(), u32> {
     if is_metadata_host(&lower)
         || is_local_name(&lower)
         || net::is_alternate_ipv4_encoding(&lower)
-        || host.parse::<IpAddr>().is_ok_and(|ip| !is_public_ip(ip))
+        || lower.parse::<IpAddr>().is_ok_and(|ip| !is_public_ip(ip))
     {
         return Err(refused::R_DENIED);
     }
@@ -632,5 +641,98 @@ mod tests {
             p::JUDGE_REFUSE_PRIVATE,
         ));
         assert_ne!(zone, p::DEST_ALLOWED, "IPv6 zone id must be refused");
+    }
+
+    #[test]
+    fn fix1_a_trailing_dot_hides_no_address_from_the_judge() {
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        for (dest, want) in [
+            ("http://10.0.0.1./", p::DEST_INTERNAL),
+            ("http://127.0.0.1./", p::DEST_INTERNAL),
+            ("http://169.254.169.254./", p::DEST_METADATA),
+        ] {
+            let v = rt.block_on(judge_destination(dest, p::JUDGE_REFUSE_PRIVATE));
+            assert_eq!(v, want, "{dest}");
+        }
+    }
+
+    #[test]
+    fn fix1_a_trailing_dot_hides_no_address_from_the_push_guard() {
+        for url in ["https://10.0.0.1./hook", "https://127.0.0.1./"] {
+            assert_eq!(judge_public_https(url), Err(refused::R_DENIED), "{url}");
+        }
+        assert_eq!(judge_public_https("https://hooks.example./hook"), Ok(()));
+    }
+
+    mod fix1_transport {
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plugin::{Endpoints, Open};
+        use busbar_plugin_sdk::records::Out;
+        use busbar_plugin_sdk::transport::ConnInfo;
+        use busbar_plugin_sdk::Transport;
+
+        pub struct IdleTransport;
+
+        impl Open for IdleTransport {
+            async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                Ok(Self)
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+        }
+
+        impl Transport for IdleTransport {
+            type Session = IdleTransport;
+            fn begin(
+                &self,
+                _h: &Host,
+                _conn: &ConnInfo<'_>,
+                _out: &mut Out<'_>,
+            ) -> Result<Self::Session, Fail> {
+                Ok(IdleTransport)
+            }
+        }
+
+        busbar_plugin_sdk::plugin!(Transport, IdleTransport, name: "engine-fix1-push-transport");
+    }
+
+    #[test]
+    fn fix1_registering_again_never_resets_the_delivery_cap() {
+        let linked = busbar_host::Linked {
+            alias: "engine-fix1-push-transport",
+            plugin: &fix1_transport::PLUGIN,
+        };
+        let image = busbar_host::admit(linked, 0).expect("the transport is admitted");
+        let transport = Transport::open(&image, "fix1-push-transport").expect("it opens");
+        let hub = PushHub::new(Arc::new(transport), Arc::default());
+        let node = crate::Node::default();
+        let (mut set, mut task) = (Reply::new(), Reply::new());
+        for (tag, text) in [
+            (busbar_plugin_sdk::records::tag::H_METHOD, "POST"),
+            (p::tag::PUSH_URL, "https://hooks.example/a"),
+            (p::tag::PUSH_REF, "task"),
+        ] {
+            set.put_text(tag, text).expect("fits");
+        }
+        task.put_text(p::tag::PUSH_REF, "task").expect("fits");
+        let register = || {
+            let caller = (Some("caller"), None, Some(&node));
+            let held = hub.set_target("plane", caller, 60, set.as_bytes());
+            assert!(held.is_ok(), "{held:?}");
+            let targets = crate::lock_of(&hub.targets);
+            Arc::clone(&targets[0].slots)
+        };
+        let in_flight = register().try_acquire_many_owned(8).expect("eight slots");
+        let deleted = hub.delete_target("plane", Some("caller"), task.as_bytes());
+        assert_eq!(deleted, 0);
+        assert!(
+            register().try_acquire_owned().is_err(),
+            "a ninth delivery beside the eight still in flight"
+        );
+        drop(in_flight);
+        assert!(register().try_acquire_owned().is_ok());
     }
 }

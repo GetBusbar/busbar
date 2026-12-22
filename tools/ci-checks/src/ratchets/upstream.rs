@@ -63,11 +63,15 @@ fn citations(block: &[String]) -> (Vec<String>, Option<String>, Option<String>) 
             .or_else(|| text.strip_prefix("upstream:"));
         if let Some(rest) = rest {
             let rest = rest.trim();
-            if let Some(why) = rest.strip_prefix("pending") {
-                pending = Some(why.trim().to_owned());
-            } else if let Some(url) = rest.split_whitespace().next() {
-                if pr_parts(url).is_some() {
-                    prs.push(url.to_owned());
+            match rest.split_once(char::is_whitespace) {
+                Some(("pending", why)) if !why.trim().is_empty() => {
+                    pending = Some(why.trim().to_owned());
+                }
+                _ => {
+                    let url = rest.split_whitespace().next().unwrap_or_default();
+                    if pr_parts(url).is_some() {
+                        prs.push(url.to_owned());
+                    }
                 }
             }
         } else if let Some(rest) = text.strip_prefix("release:") {
@@ -101,7 +105,9 @@ fn field<'a>(row: &'a str, key: &str) -> Option<&'a str> {
 }
 
 /// Every fork row of `manifest`'s `[patch.crates-io]`: a `git` source, or a `path` under `third_party/`.
-/// A row takes the comment block above it; rows directly under one block share it.
+/// A row takes the comment block above it; rows directly under one block share it. A fork the line reader
+/// does not see (another spelling of the table or the row), and a manifest that does not parse, is a row
+/// that cites nothing.
 pub(crate) fn fork_rows(manifest: &str, path: &str) -> Vec<ForkRow> {
     let mut rows = Vec::new();
     let mut in_patch = false;
@@ -143,20 +149,54 @@ pub(crate) fn fork_rows(manifest: &str, path: &str) -> Vec<ForkRow> {
         let (prs, pending, release) = citations(&block);
         rows.push(ForkRow {
             manifest: path.to_owned(),
-            name: name.trim().to_owned(),
+            name: name.trim().trim_matches(&['"', '\''][..]).to_owned(),
             source: source.to_owned(),
             prs,
             pending,
             release,
         });
     }
+    let uncited = |name: &str, source: String| ForkRow {
+        manifest: path.to_owned(),
+        name: name.to_owned(),
+        source,
+        prs: Vec::new(),
+        pending: None,
+        release: None,
+    };
+    let doc = match toml_edit::ImDocument::parse(manifest) {
+        Ok(doc) => doc,
+        Err(error) => {
+            rows.push(uncited("[patch.crates-io]", format!("unreadable: {error}")));
+            return rows;
+        }
+    };
+    let patch = doc
+        .get("patch")
+        .and_then(|patch| patch.get("crates-io"))
+        .and_then(toml_edit::Item::as_table_like);
+    for (name, spec) in patch.into_iter().flat_map(|table| table.iter()) {
+        let text = |key: &str| spec.get(key).and_then(toml_edit::Item::as_str);
+        let source = match (text("git"), text("path")) {
+            (Some(git), _) => git,
+            (None, Some(path)) if path.contains("third_party/") => path,
+            _ => continue,
+        };
+        if rows.iter().all(|row| row.name != name) {
+            rows.push(uncited(name, source.to_owned()));
+        }
+    }
     rows
 }
 
-/// `a >= b` over dotted numeric versions (a pre-release suffix of a part counts as below its number).
+/// `a >= b` over dotted numeric versions (a pre-release suffix of a part counts as below its number,
+/// `+build` metadata counts for nothing).
 pub(crate) fn version_reaches(a: &str, b: &str) -> bool {
     let parse = |v: &str| -> Vec<(u64, bool)> {
-        v.split('.')
+        v.split('+')
+            .next()
+            .unwrap_or(v)
+            .split('.')
             .map(|part| {
                 let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
                 (digits.parse().unwrap_or(0), digits.len() == part.len())
@@ -276,10 +316,14 @@ pub(crate) fn ask_forge(url: &str) -> Result<PrState, String> {
 
 pub(crate) fn ask_crates_io(name: &str) -> Result<Option<String>, String> {
     let answer = curl(&format!("https://crates.io/api/v1/crates/{name}"))?;
-    Ok(json_scalar(&answer, "max_stable_version")
-        .or_else(|| json_scalar(&answer, "max_version"))
-        .filter(|v| *v != "null")
-        .map(str::to_owned))
+    Ok(newest_version(&answer).map(str::to_owned))
+}
+
+/// The newest version a crates.io answer names: the newest stable one, else (null) the newest of all.
+pub(crate) fn newest_version(answer: &str) -> Option<&str> {
+    ["max_stable_version", "max_version"]
+        .iter()
+        .find_map(|key| json_scalar(answer, key).filter(|v| *v != "null"))
 }
 
 /// Every row's findings, citations first, then the upstream answers (fetched once per URL and crate).

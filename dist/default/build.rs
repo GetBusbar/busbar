@@ -200,20 +200,27 @@ fn emit_build_provenance() -> bool {
     let mut options = Vec::new();
     let mut words = flags.split('\u{1f}');
     while let Some(word) = words.next() {
-        match word.strip_prefix("-C") {
-            Some("") => options.extend(words.next()),
-            Some(option) => options.push(option),
-            None => {}
+        if matches!(word, "-C" | "--codegen") {
+            options.extend(words.next());
+        } else if let Some(option) = word
+            .strip_prefix("--codegen=")
+            .or_else(|| word.strip_prefix("-C"))
+        {
+            options.push(option);
         }
     }
+    // rustc reads `_` and `-` as the same character in a codegen option's name.
     let flag = |name: &str| {
         let values: Vec<&str> = options
             .iter()
-            .filter_map(|o| match o.split_once('=') {
-                Some((key, value)) if key == name => Some(value),
-                None if *o == "lto" && name == "lto" => Some("fat"),
-                None if *o == "debug-assertions" && name == "debug-assertions" => Some("true"),
-                _ => None,
+            .filter_map(|o| {
+                let (key, value) = o.split_once('=').map_or((*o, None), |(k, v)| (k, Some(v)));
+                match (key.replace('_', "-") == name, value, name) {
+                    (true, Some(value), _) => Some(value),
+                    (true, None, "lto") => Some("fat"),
+                    (true, None, "debug-assertions") => Some("true"),
+                    _ => None,
+                }
             })
             .collect();
         match (values.last(), name) {

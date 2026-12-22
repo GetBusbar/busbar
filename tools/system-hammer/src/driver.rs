@@ -316,7 +316,12 @@ enum Sender {
     H2(hyper::client::conn::http2::SendRequest<Body>),
 }
 
-async fn connect(addr: SocketAddr, proto: Proto) -> std::io::Result<Sender> {
+/// One connection, its handshake included, within `limit`.
+async fn connect(addr: SocketAddr, proto: Proto, limit: Duration) -> std::io::Result<Sender> {
+    tokio::time::timeout(limit, dial(addr, proto)).await?
+}
+
+async fn dial(addr: SocketAddr, proto: Proto) -> std::io::Result<Sender> {
     let stream = TcpStream::connect(addr).await?;
     stream.set_nodelay(true)?;
     let io = TokioIo::new(stream);
@@ -626,10 +631,12 @@ async fn worker(ctx: Arc<Ctx>, mut sender: Option<Sender>, group: usize) -> Loca
     let mut local = Local::new(ctx.windows);
     let end = ctx.plan.end();
     let n = ctx.reqs.len() as u64;
+    let limit = ctx.plan.timeout;
     loop {
-        // The scheduled start: now (closed loop) or the next arrival instant (open loop).
+        // The scheduled start: now (closed loop) or the next arrival instant (open loop). The pacer
+        // wakes every idle worker once the last arrival is out; the deadline is only a backstop.
         let started = if let Some(permits) = &ctx.permits {
-            let acquire = tokio::time::timeout_at(end.into(), permits.acquire()).await;
+            let acquire = tokio::time::timeout_at((end + limit).into(), permits.acquire()).await;
             match acquire {
                 Ok(Ok(p)) => p.forget(),
                 _ => break,
@@ -648,11 +655,11 @@ async fn worker(ctx: Arc<Ctx>, mut sender: Option<Sender>, group: usize) -> Loca
         let closed = matches!(&sender, Some(Sender::H2(s)) if s.is_closed());
         if sender.is_none() || closed {
             let got = match ctx.plan.proto {
-                Proto::H1 => connect(ctx.plan.addr, Proto::H1).await,
+                Proto::H1 => connect(ctx.plan.addr, Proto::H1, limit).await,
                 Proto::H2c => {
                     let mut slot = ctx.h2[group].lock().await;
                     if !matches!(&*slot, Some(Sender::H2(s)) if !s.is_closed()) {
-                        *slot = connect(ctx.plan.addr, Proto::H2c).await.ok();
+                        *slot = connect(ctx.plan.addr, Proto::H2c, limit).await.ok();
                     }
                     slot.as_ref()
                         .and_then(Sender::clone_h2)
@@ -663,7 +670,7 @@ async fn worker(ctx: Arc<Ctx>, mut sender: Option<Sender>, group: usize) -> Loca
                 Ok(s) => sender = Some(s),
                 Err(e) => {
                     ctx.note_error(|| format!("connect: {e}"));
-                    if Instant::now() >= ctx.plan.measure_start() {
+                    if started >= ctx.plan.measure_start() {
                         local.error("connect".into());
                     }
                     tokio::time::sleep(Duration::from_millis(5)).await;
@@ -672,7 +679,7 @@ async fn worker(ctx: Arc<Ctx>, mut sender: Option<Sender>, group: usize) -> Loca
             }
         }
         let s = sender.as_mut().expect("connected above");
-        let result = tokio::time::timeout(ctx.plan.timeout, exchange(s, p, collect)).await;
+        let result = tokio::time::timeout(limit, exchange(s, p, collect)).await;
         let done = Instant::now();
         // A failed h2 stream (above all a timeout) leaves its connection usable, and a closed one
         // is redialled for its whole group above: only an h1 connection is dropped here.
@@ -721,13 +728,20 @@ pub async fn run(plan: Plan) -> (Outcome, Option<String>) {
 
     // Connections first (outside the measured window), then wait for the start instant.
     let mut senders: Vec<Option<Sender>> = Vec::with_capacity(workers);
+    let limit = ctx.plan.timeout;
+    // A failed attempt is retried by its worker, but its reason is kept: when the attempts outlast the
+    // plan, no worker sends anything and it is the only trace of why.
+    let opened = |got: std::io::Result<Sender>| {
+        got.map_err(|e| ctx.note_error(|| format!("connect: {e}")))
+            .ok()
+    };
     for i in 0..workers {
         let s = match ctx.plan.proto {
-            Proto::H1 => connect(ctx.plan.addr, Proto::H1).await.ok(),
+            Proto::H1 => opened(connect(ctx.plan.addr, Proto::H1, limit).await),
             Proto::H2c => {
                 let mut slot = ctx.h2[i / per_conn].lock().await;
                 if i % per_conn == 0 {
-                    *slot = connect(ctx.plan.addr, Proto::H2c).await.ok();
+                    *slot = opened(connect(ctx.plan.addr, Proto::H2c, limit).await);
                 }
                 slot.as_ref().and_then(Sender::clone_h2)
             }
@@ -741,7 +755,11 @@ pub async fn run(plan: Plan) -> (Outcome, Option<String>) {
         let (start, end, stop) = (ctx.plan.start, ctx.plan.end(), Arc::clone(&stop));
         std::thread::Builder::new()
             .name("hammer-pacer".into())
-            .spawn(move || pace(sem, start, end, rate, &stop))
+            .spawn(move || {
+                pace(Arc::clone(&sem), start, end, rate, &stop);
+                // One more permit per worker: each maps past the end, which ends that worker.
+                sem.add_permits(workers);
+            })
             .expect("spawn pacer")
     });
 
@@ -770,22 +788,24 @@ pub async fn run(plan: Plan) -> (Outcome, Option<String>) {
 }
 
 /// Release one permit per scheduled arrival: sleep while the next arrival is far, spin when it is
-/// near (the OS sleep granularity would otherwise skew every latency by up to a millisecond).
+/// near (the OS sleep granularity would otherwise skew every latency by up to a millisecond). A
+/// pacer that wakes late, even after `end`, still releases every arrival due before it.
 fn pace(sem: Arc<Semaphore>, start: Instant, end: Instant, rate: f64, stop: &AtomicBool) {
     let mut issued: u64 = 0;
     loop {
         let now = Instant::now();
-        if now >= end || stop.load(Ordering::Relaxed) {
-            break;
-        }
-        if now >= start {
-            let due = ((now - start).as_secs_f64() * rate) as u64 + 1;
+        let until = now.min(end);
+        if until >= start {
+            let due = ((until - start).as_secs_f64() * rate) as u64 + 1;
             if due > issued {
                 sem.add_permits((due - issued) as usize);
                 issued = due;
             }
         }
-        let next = start + Duration::from_secs_f64(issued as f64 / rate);
+        if now >= end || stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let next = (start + Duration::from_secs_f64(issued as f64 / rate)).min(end);
         let gap = next.saturating_duration_since(Instant::now());
         if gap > Duration::from_micros(400) {
             std::thread::park_timeout(gap - Duration::from_micros(250));
@@ -834,6 +854,21 @@ mod tests {
             timeout: Duration::from_secs(1),
             h2_inflight: 1,
         }
+    }
+
+    /// `plan` as 10 arrivals that are all sent and measured however slow the machine is. The connections
+    /// are opened after `start` is fixed, so on a loaded runner a closed loop can find its whole 100 ms
+    /// window gone before the first send; an open loop sends every arrival scheduled in the window, late or
+    /// not. The timeout is only a backstop against a hang.
+    fn ten_arrivals(addr: SocketAddr, connections: usize) -> Plan {
+        let mut p = plan(addr, Proto::H1, "/");
+        p.shape = Shape::Open {
+            rate: 100.0,
+            connections,
+        };
+        p.warmup = Duration::ZERO;
+        p.timeout = Duration::from_secs(30);
+        p
     }
 
     fn ctx(plan: Plan, reqs: Vec<Prepared>, windows: usize) -> Ctx {
@@ -1200,12 +1235,11 @@ mod tests {
         )];
         login.expect_contains = Some(b"You're in".to_vec());
         login.form_begin = Some("/auth/token?method=m".into());
-        let mut p = plan(addr, Proto::H1, "/");
+        let mut p = ten_arrivals(addr, 4);
         p.reqs = vec![login];
-        p.shape = Shape::Closed { concurrency: 4 };
         let (out, first) = run(p).await;
-        assert!(out.ok > 0, "{first:?}");
         assert!(out.errors.is_empty(), "{:?} {first:?}", out.errors);
+        assert_eq!(out.ok, 10, "{first:?}");
         assert_eq!(out.body_miss, 0);
         let posts = used.lock().unwrap().len();
         assert!(
@@ -1246,14 +1280,100 @@ mod tests {
         login.method = Method::POST;
         login.body = Bytes::from_static(b"__state={STATE}");
         login.form_begin = Some("/auth/token?method=m".into());
-        let mut p = plan(addr, Proto::H1, "/");
+        let mut p = ten_arrivals(addr, 1);
         p.reqs = vec![login];
         let (out, first) = run(p).await;
         assert_eq!(out.ok, 0);
-        assert!(out.errors.contains_key("status 0"), "{:?}", out.errors);
+        assert_eq!(
+            out.errors.get("status 0"),
+            Some(&10),
+            "{:?} {first:?}",
+            out.errors
+        );
         assert!(
             first.unwrap().contains("login form"),
             "the reason is reported"
         );
+    }
+
+    /// A target whose accept queue is full drops the SYN: the attempt ends at the plan timeout.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn fix1_a_connection_attempt_is_bounded_by_the_plan_timeout() {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let listener = socket.listen(1).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut held = Vec::new();
+        let full = Duration::from_millis(300);
+        while let Ok(Ok(s)) = tokio::time::timeout(full, TcpStream::connect(addr)).await {
+            held.push(s);
+        }
+        let mut p = plan(addr, Proto::H1, "/");
+        p.timeout = Duration::from_millis(100);
+        p.measure = Duration::from_millis(500);
+        let ran = tokio::time::timeout(Duration::from_secs(10), run(p)).await;
+        let (out, first) = ran.expect("a connection attempt outlived the plan timeout");
+        assert_eq!(out.ok, 0);
+        assert!(first.is_some_and(|e| e.contains("connect")));
+    }
+
+    /// A connect failure belongs to the window its request was scheduled in, not to the one the
+    /// failure was seen in.
+    #[tokio::test]
+    async fn fix1_a_connect_failure_of_a_warmup_arrival_is_not_a_measured_error() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = closed.local_addr().unwrap();
+        drop(closed);
+        let mut p = plan(addr, Proto::H1, "/");
+        p.start = Instant::now() - Duration::from_secs(2);
+        p.warmup = Duration::from_secs(1);
+        p.measure = Duration::from_secs(2);
+        p.timeout = Duration::from_millis(100);
+        let reqs = prepare(&p).unwrap();
+        let mut c = ctx(p, reqs, 2);
+        // One arrival, scheduled at the start of the warmup.
+        c.permits = Some(Arc::new(Semaphore::new(1)));
+        c.rate = 1.0;
+        let c = Arc::new(c);
+        let local = worker(Arc::clone(&c), None, 0).await;
+        assert!(c.first_error.get().is_some(), "the connect failed");
+        assert!(local.errors.is_empty(), "{:?}", local.errors);
+    }
+
+    #[test]
+    fn fix1_a_late_pacer_releases_every_arrival_due_before_the_end() {
+        let sem = Arc::new(Semaphore::new(0));
+        let (now, ms) = (Instant::now(), Duration::from_millis);
+        let (start, end) = (now - ms(100), now - ms(1));
+        pace(Arc::clone(&sem), start, end, 100.0, &AtomicBool::new(false));
+        let released = sem.available_permits();
+        assert!(released >= 10, "{released}");
+    }
+
+    /// An open-loop run whose pacer only starts after the end still sends every scheduled arrival.
+    #[tokio::test]
+    async fn fix1_a_late_open_loop_run_sends_every_arrival_scheduled_before_the_end() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let svc =
+                        hyper::service::service_fn(|_req: Request<hyper::body::Incoming>| async {
+                            Ok::<_, std::convert::Infallible>(http::Response::new(Full::new(
+                                Bytes::from_static(b"ok"),
+                            )))
+                        });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), svc)
+                        .await;
+                });
+            }
+        });
+        let mut p = ten_arrivals(addr, 2);
+        p.start = Instant::now() - Duration::from_millis(300);
+        let (out, first) = run(p).await;
+        assert_eq!(out.ok, 10, "{:?} {first:?}", out.errors);
     }
 }

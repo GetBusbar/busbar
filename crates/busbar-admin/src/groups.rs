@@ -168,7 +168,7 @@ impl Group {
 }
 
 busbar_engine::impl_one! {
-    fn limits(value: &Value, known_sets: Option<&[&str]>) -> Result<Vec<String>, String> { if value.is_null() { return Ok(Vec::new()); } let items = value.as_sequence().ok_or("invalid type for `limits`: expected a sequence")?; let mut out = Vec::with_capacity(items.len()); for item in items { let pairs = item.as_mapping().ok_or("invalid type for a limit: expected a mapping")?; let alias = busbar_config::frozen_customer_text::METRIC_LABEL_GROUP; let mut metrics = pairs.iter().filter_map(|(k, v)| k.as_str().filter(|k| !k.is_empty() && *k != alias && !QUALIFIERS.split(' ').any(|w| w == *k) && !LIMIT_META.split(' ').any(|w| w == *k)).map(|k| (k, v))); let Some((metric, amount)) = metrics.next().and_then(|(k, v)| Some((k, v.as_u64()?))) else { return Err("a limit names no metric with an amount".into()); }; if metrics.next().is_some() { return Err("a limit must name at most one metric".into()); } let field = |w: &str| pairs.iter().find(|(k, _)| k.as_str() == Some(w)).map(|(_, v)| v); if field("per").is_some_and(|v| !v.is_null() && v.as_str().and_then(busbar_config::Per::parse).is_none()) { return Err("invalid `per`: expected minute, hour, day, month, or total".into()); } let str_opt = |w: &str| -> Result<Option<&str>, String> { match field(w).filter(|v| !v.is_null()) { None => Ok(None), Some(v) => v.as_str().filter(|s| !s.is_empty()).map(Some).ok_or_else(|| format!("`{w}` must be a non-empty string")) } }; let scope = match (str_opt("member_set")?, str_opt(alias)?) { (Some(a), Some(b)) if a != b => return Err(format!("`member_set` and `{alias}` conflict")), (a, b) => a.or(b) }; if let (Some(set), Some(sets)) = (scope, known_sets) { if !sets.contains(&set) { return Err(format!("unknown member_set `{set}`")); } } let qualifier = |w: &str| field(w).and_then(Value::as_str); let of = qualifier("of").filter(|s| !s.is_empty()); if metric == "amount" && of.is_none() { return Err("a limit using `amount` requires a non-empty `of`".into()); } let mut view = format!(r#"{{"metric":{}"#, quote(metric)); if let Some(of) = of { let _ = write!(view, r#","of":{}"#, quote(of)); } let _ = write!(view, r#","amount":{amount}"#); for word in QUALIFIERS.split(' ').filter(|w| !matches!(*w, "of" | "member_set")) { if let Some(text) = qualifier(word) { let _ = write!(view, r#",{}:{}"#, quote(word), quote(text)); } } if let Some(set) = scope { let _ = write!(view, r#","member_set":{}"#, quote(set)); } view.push('}'); if busbar_config::Limit::of_view(&view).is_none() { return Err("invalid limit".into()); } out.push(view); } Ok(out) }
+    fn limits(value: &Value, known_sets: Option<&[&str]>) -> Result<Vec<String>, String> { if value.is_null() { return Ok(Vec::new()); } let items = value.as_sequence().ok_or("invalid type for `limits`: expected a sequence")?; let mut out = Vec::with_capacity(items.len()); for item in items { let pairs = item.as_mapping().ok_or("invalid type for a limit: expected a mapping")?; let alias = busbar_config::frozen_customer_text::METRIC_LABEL_GROUP; let mut metrics = pairs.iter().filter_map(|(k, v)| k.as_str().filter(|k| !k.is_empty() && *k != alias && !QUALIFIERS.split(' ').any(|w| w == *k) && !LIMIT_META.split(' ').any(|w| w == *k)).map(|k| (k, v))); let Some((metric, amount)) = metrics.next().and_then(|(k, v)| Some((k, v.as_u64()?))) else { return Err("a limit names no metric with an amount".into()); }; if metrics.next().is_some() { return Err("a limit must name at most one metric".into()); } let field = |w: &str| pairs.iter().find(|(k, _)| k.as_str() == Some(w)).map(|(_, v)| v); if field("per").is_some_and(|v| !v.is_null() && v.as_str().and_then(busbar_config::Per::parse).is_none()) { return Err("invalid `per`: expected minute, hour, day, month, or total".into()); } let str_opt = |w: &str| -> Result<Option<&str>, String> { match field(w).filter(|v| !v.is_null()) { None => Ok(None), Some(v) => v.as_str().filter(|s| !s.is_empty()).map(Some).ok_or_else(|| format!("`{w}` must be a non-empty string")) } }; let scope = match (str_opt("member_set")?, str_opt(alias)?) { (Some(a), Some(b)) if a != b => return Err(format!("`member_set` and `{alias}` conflict")), (a, b) => a.or(b) }; if let (Some(set), Some(sets)) = (scope, known_sets) { if !sets.contains(&set) { return Err(format!("unknown member_set `{set}`")); } } let of = str_opt("of")?; if metric == "amount" && of.is_none() { return Err("a limit using `amount` requires a non-empty `of`".into()); } let mut view = format!(r#"{{"metric":{}"#, quote(metric)); if let Some(of) = of { let _ = write!(view, r#","of":{}"#, quote(of)); } let _ = write!(view, r#","amount":{amount}"#); for word in QUALIFIERS.split(' ').filter(|w| !matches!(*w, "of" | "member_set")) { if let Some(text) = str_opt(word)? { let _ = write!(view, r#",{}:{}"#, quote(word), quote(text)); } } if let Some(set) = scope { let _ = write!(view, r#","member_set":{}"#, quote(set)); } view.push('}'); if busbar_config::Limit::of_view(&view).is_none() { return Err("invalid limit".into()); } out.push(view); } Ok(out) }
     fn check_overlay_sets(cand: &BTreeMap<String, Group>, known_sets: &[&str]) -> Result<(), String> { for (name, g) in cand { for raw in g.limits.iter().chain(g.child_default.iter().flatten()) { if let Some(ms) = busbar_config::Limit::of_view(raw).and_then(|l| l.member_set) { if !known_sets.contains(&ms.as_str()) { return Err(format!("group `{name}` references unknown member_set `{ms}`")); } } } } Ok(()) }
     pub fn config_identity(desired_source: &str, providers: &str, root_settings_json: &str) -> String { let rs = if root_settings_json.is_empty() { "{}" } else { root_settings_json }; crate::hex(&busbar_crypto::sha256(format!("{desired_source}\0{providers}\0{rs}").as_bytes())) }
 }
@@ -606,7 +606,7 @@ impl Groups {
     }
 
     busbar_engine::impl_one! {
-        fn create(&self, body: &[u8], expected_gen: Option<u64>, known_sets: &[&str]) -> (Answer, Option<u64>) { let Some(doc) = object(body) else { return (malformed("group", "expected a JSON object"), None); }; if let Some(k) = doc.as_mapping().into_iter().flatten().filter_map(|(k, _)| k.as_str()).find(|&k| k != "name" && k != "config") { return (malformed("group", &format!("unknown field `{k}`, expected `name` or `config`")), None); } let Some(name) = doc.get("name").and_then(Value::as_str) else { return (malformed("group", "missing field `name`"), None); }; if name.is_empty() || name.contains('/') { return (malformed("group", "invalid group `name`"), None); } let Some(config) = doc.get("config") else { return (malformed("group", "missing field `config`"), None); }; let group = match Group::read_with_sets(config, known_sets) { Ok(g) => g, Err(why) => return (malformed("group", &why), None) }; if self.base(name) { return (base_owned(name), None); } let mut rows = self.rows(); let out = self.mutate_cas_locked(&mut rows, expected_gen, |cand| { if let Some(why) = tree_error(cand, name, &group) { return Err(Answer::refuse(400, "invalid_tree", why)); } let status = if cand.contains_key(name) { 200 } else { 201 }; let view = group.view(name); cand.insert(name.to_owned(), group.clone()); Ok(MutOut::Apply(status, view)) }); if out.0.status < 300 { crate::lock_of(&self.pending_rollbacks).remove(name); } out }
+        fn create(&self, body: &[u8], expected_gen: Option<u64>, known_sets: &[&str]) -> (Answer, Option<u64>) { let Some(doc) = object(body) else { return (malformed("group", "expected a JSON object"), None); }; if let Some(k) = doc.as_mapping().into_iter().flatten().filter_map(|(k, _)| k.as_str()).find(|&k| k != "name" && k != "config") { return (malformed("group", &format!("unknown field `{k}`, expected `name` or `config`")), None); } let Some(name) = doc.get("name").and_then(Value::as_str) else { return (malformed("group", "missing field `name`"), None); }; if name.is_empty() || name.contains('/') || name.len() > MAX_NAME { return (malformed("group", "invalid group `name`"), None); } let Some(config) = doc.get("config") else { return (malformed("group", "missing field `config`"), None); }; let group = match Group::read_with_sets(config, known_sets) { Ok(g) => g, Err(why) => return (malformed("group", &why), None) }; if self.base(name) { return (base_owned(name), None); } let mut rows = self.rows(); let out = self.mutate_cas_locked(&mut rows, expected_gen, |cand| { if let Some(why) = tree_error(cand, name, &group) { return Err(Answer::refuse(400, "invalid_tree", why)); } let status = if cand.contains_key(name) { 200 } else { 201 }; let view = group.view(name); cand.insert(name.to_owned(), group.clone()); Ok(MutOut::Apply(status, view)) }); if out.0.status < 300 { crate::lock_of(&self.pending_rollbacks).remove(name); } out }
         fn replace(&self, name: &str, body: &[u8], expected_gen: Option<u64>, known_sets: &[&str]) -> (Answer, Option<u64>) { if self.base(name) { return (base_owned(name), None); } let Some(doc) = object(body) else { return (malformed("group", "expected a JSON object"), None); }; let config = match doc.as_mapping().map(Vec::as_slice) { Some([(k, c)]) if k.as_str() == Some("config") => c, Some([]) => return (malformed("group", "missing field `config`"), None), _ => return (malformed("group", "expected exactly the field `config`"), None) }; let group = match Group::read_with_sets(config, known_sets) { Ok(g) => g, Err(why) => return (malformed("group", &why), None) }; let mut rows = self.rows(); let out = self.mutate_cas_locked(&mut rows, expected_gen, |cand| { if !cand.contains_key(name) { return Err(not_found(name)); } else if let Some(why) = tree_error(cand, name, &group) { return Err(Answer::refuse(400, "invalid_tree", why)); } let view = group.view(name); cand.insert(name.to_owned(), group.clone()); Ok(MutOut::Apply(200, view)) }); if out.0.status < 300 { crate::lock_of(&self.pending_rollbacks).remove(name); } out }
     }
 
@@ -755,7 +755,7 @@ fn plan_in(
     let Some(parent) = parent else {
         return Err(Answer::bad("malformed_body", format!("group '{group}' does not exist in the top-level groups block; either configure it first, or pass `parent: <existing-group>` to auto-provision it as a leaf (e.g. `parent: team-payments` creates {group} under team-payments and binds the key)")));
     };
-    if group.is_empty() || group.contains('/') {
+    if group.is_empty() || group.contains('/') || group.len() > MAX_NAME {
         return Err(Answer::bad("malformed_body", "invalid group `name`"));
     }
     if parent.len() > MAX_NAME {
@@ -937,6 +937,44 @@ mod tests {
             )
             .expect("a group route");
         assert_eq!(status(res), 400);
+    }
+
+    #[test]
+    fn fix1_group_limit_refuses_non_string_qualifiers() {
+        let (groups, keys) = (Groups::default(), Keys::default());
+        for (name, limit) in [
+            ("bad-of", r#"{"budget":1000,"of":5,"per":"day"}"#),
+            ("bad-exhaust", r#"{"requests":10,"on_exhaust":1}"#),
+        ] {
+            let body = format!(r#"{{"name":"{name}","config":{{"limits":[{limit}]}}}}"#);
+            let res = groups
+                .route(&keys, "POST", "/groups", body.as_bytes())
+                .expect("a group route");
+            assert_eq!(res.status, 400, "{limit}: {}", res.body);
+            assert!(!groups.exists(name), "{limit} must create nothing");
+        }
+    }
+
+    #[test]
+    fn fix1_group_names_longer_than_the_cap_are_refused() {
+        let (groups, keys) = (
+            Groups::from_config("groups:\n  root: {}\n"),
+            Keys::default(),
+        );
+        let create = |name: &str| {
+            let body = format!(r#"{{"name":"{name}","config":{{}}}}"#);
+            status(
+                groups
+                    .route(&keys, "POST", "/groups", body.as_bytes())
+                    .expect("a group route"),
+            )
+        };
+        let (long, longest) = ("g".repeat(MAX_NAME + 1), "g".repeat(MAX_NAME));
+        assert_eq!(create(&long), 400);
+        assert_eq!(create(&longest), 201);
+        let refused = groups.provision(&long, "root").err().map(|a| a.status);
+        assert_eq!(refused, Some(400));
+        assert!(!groups.exists(&long));
     }
 
     #[test]

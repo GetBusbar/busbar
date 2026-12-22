@@ -44,14 +44,6 @@ allow = [
 ]
 confidence-threshold = 0.9
 
-[[licenses.exceptions]]
-# busbar's own crate: pin the workspace member to its exact license so a future edit to
-# Cargo.toml's `license` field fails the gate loudly instead of sliding through the general
-# allow-list. Must be the EXACT SPDX string in Cargo.toml (`Apache-2.0`), or the exception is
-# silently skipped.
-name = "busbar"
-allow = ["Apache-2.0"]
-
 [bans]
 # Enforce the "single stack" goal documented throughout Cargo.toml: a second version of a crate
 # (two reqwest majors, two RustCrypto lines, two base64s) bloats the binary and doubles the audit

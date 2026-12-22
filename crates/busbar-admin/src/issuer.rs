@@ -509,6 +509,12 @@ impl Issuer {
     ) -> Opened {
         if !self.seeded.load(Ordering::Acquire) {
             let mut all_ok = true;
+            // A client taken out of `issuer.clients` is taken out of the store before the listed ones are kept.
+            let pruned = self.server.store().prune_provisioned(&self.provisioned);
+            if let Err(e) = Box::pin(pruned).await {
+                all_ok = false;
+                say("WARN", &format!("removed clients were not dropped: {e}"));
+            }
             for client in &self.provisioned {
                 if let Err(e) = self.server.register_client(client.clone()).await {
                     all_ok = false;
@@ -532,12 +538,17 @@ impl Issuer {
                     .find(|(name, _)| name == "client_id")
                     .map(|(_, value)| value)
             };
-            let named = consent::query_value(target, "client_id")
-                .or_else(|| (method == "POST").then(form).flatten());
-            if let Some(id) = named {
+            // Both places are judged: the library reads one of them, and the other must not hide it.
+            let queried = consent::query_value(target, "client_id");
+            let named = [queried, (method == "POST").then(form).flatten()];
+            let listed = |id: &String| self.provisioned.iter().any(|c| c.client_id.as_str() == id);
+            for id in named.into_iter().flatten().filter(|id| !listed(id)) {
                 let egress = self.egress.as_ref();
                 let (server, ceiling) = (&*self.server, &self.ceiling);
-                cimd::resolve(&self.documents, egress, server, ceiling, &id, self.debug).await;
+                if !cimd::resolve(&self.documents, egress, server, ceiling, &id, self.debug).await {
+                    let status = if path == "/authorize" { 400 } else { 401 };
+                    return json_opened(status, r#"{"error":"invalid_client"}"#);
+                }
             }
         }
         let mut builder = http::Request::builder().method(method).uri(target);

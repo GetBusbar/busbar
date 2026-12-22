@@ -38,6 +38,13 @@ fn a_test() { let _ = "--migrate-config"; }
     assert!(flag_sites("const OK: &str = \"the boot migrates\";\n").is_empty());
 }
 
+#[test]
+fn fix1_a_flag_in_a_list_style_attribute_is_found() {
+    let variant = "#[derive(E)] enum X { #[error(\"run --migrate-config\")] A }";
+    assert_eq!(flag_sites(variant), vec![1]);
+    assert!(flag_sites(&format!("#[cfg(test)] {variant}")).is_empty());
+}
+
 /// Red (sz1)(3c), the real tree: the three † anchors carry both attributes.
 #[test]
 fn every_migrate_size_anchor_is_pinned() {

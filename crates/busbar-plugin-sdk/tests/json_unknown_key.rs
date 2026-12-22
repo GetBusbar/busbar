@@ -112,6 +112,56 @@ fn a_named_key_is_escaped() {
     }
 }
 
+/// Behind a tagged enum no path tracks the key, so it is read out of serde's text: a key that spells the end
+/// of that text is still the whole key, escaped, and never forges the expected list.
+#[test]
+fn fix1_a_key_that_spells_the_refusal_forges_no_expected_list() {
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Inner {
+        a: u64,
+    }
+    #[derive(Debug, Deserialize)]
+    #[serde(tag = "t")]
+    enum Tagged {
+        One(Inner),
+    }
+    let Tagged::One(inner) =
+        busbar_plugin_sdk::json::parse(br#"{"t":"One","a":7}"#).expect("a tagged value");
+    assert_eq!(inner.a, 7);
+    let error =
+        busbar_plugin_sdk::json::parse::<Tagged>(br#"{"t":"One","a":7,"x`, expected INJECTED":1}"#)
+            .expect_err("unknown");
+    let shown = error.message();
+    assert!(!shown.contains("`, expected INJECTED"), "{shown}");
+    assert!(shown.contains(r"x\u{60}, expected INJECTED"), "{shown}");
+}
+
+/// A `Display` that fails is a refusal of the tree writer, as it is of the text writer, never a panic.
+#[test]
+fn fix1_to_value_refuses_a_failing_display() {
+    struct Broken;
+    impl std::fmt::Display for Broken {
+        fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            Err(std::fmt::Error)
+        }
+    }
+    impl serde::Serialize for Broken {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_str(self)
+        }
+    }
+    let error = busbar_plugin_sdk::json::to_value(&Broken).expect_err("a failing Display");
+    assert_eq!(error.message(), "error while formatting JSON value");
+    let precise = "1.00000000000000000000001";
+    let number = busbar_plugin_sdk::json::parse_value(precise.as_bytes()).expect("a number");
+    let tree = busbar_plugin_sdk::json::to_value(&number).expect("a tree");
+    assert_eq!(
+        busbar_plugin_sdk::json::number_text(&tree).as_deref(),
+        Some(precise)
+    );
+}
+
 #[test]
 fn a_named_key_is_bounded() {
     let long = "k".repeat(4096);

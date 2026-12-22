@@ -110,3 +110,13 @@ fn usage_and_read_errors_exit_two() {
         "unparseable"
     );
 }
+
+#[test]
+fn fix1_a_base_without_paths_does_not_exit_zero() {
+    let files = Files::new("no-paths");
+    let (base, head) = (
+        files.write("base.json", "{}"),
+        files.write("head.json", OLD),
+    );
+    assert_eq!(run(&words(&["--base", &base, "--head", &head])).0, 1);
+}

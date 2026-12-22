@@ -318,6 +318,70 @@ fn a_stating_image_judges_the_resolved_credential_and_its_refusal_text_comes_bac
 }
 
 #[test]
+fn fix1_a_module_named_by_a_former_name_still_judges_its_credential() {
+    /// The judging image under a new name, still answering to its former one.
+    mod renamed {
+        use busbar_plugin_sdk::auth;
+        use busbar_plugin_sdk::fail::refused::R_CONFIG;
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+        use busbar_plugin_sdk::Auth;
+
+        pub struct Renamed;
+
+        impl Open for Renamed {
+            async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                Ok(Renamed)
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Err(Fail::refused_because(R_CONFIG, super::REFUSAL))
+            }
+            fn describe(d: &mut Describe<'_>) {
+                d.methods(auth::M_OUTBOUND)
+                    .schema(super::SCHEMA)
+                    .secret_path("/credential");
+                d.item_text(auth::tag::D_OUTBOUND_STYLE, super::JUDGED);
+                d.item_text(auth::tag::D_JUDGE_CREDENTIAL, super::JUDGED);
+            }
+        }
+
+        impl Auth for Renamed {}
+
+        busbar_plugin_sdk::plugin!(Auth, Renamed, former_names: "old-judge-auth", name: "renamed-judge-auth");
+    }
+
+    let custody = Arc::new(Custody {
+        value: "not-a-key",
+        asked: Mutex::new(Vec::new()),
+    });
+    let process = crate::test_host::shared_process().expect("the process plugin resources");
+    let mut images = ImagesBuilder::new(
+        &crate::host_fns::HOST,
+        Arc::clone(process.slots()),
+        Ceilings::DEFAULT,
+    );
+    let admitted = crate::test_host::admit_linked(&renamed::PLUGIN).expect("the image admits");
+    images.admit(admitted).expect("the auth image is added");
+    let registry = Registry::new(
+        images.finish(),
+        Arc::clone(&custody) as Arc<dyn ConfigBinder>,
+        Arc::clone(process.ids()),
+    );
+    let config = bag(JUDGED);
+    let refs: Arc<dyn RefSource> = Arc::new(crate::chains::DeniedRefs);
+    for identity in ["renamed-judge-auth", "old-judge-auth"] {
+        let judged =
+            runtime().block_on(registry.judge_credential(&spec(identity, &config), JUDGED, &refs));
+        assert!(
+            matches!(judged, Err(OpenError::Config { .. })),
+            "the credential is refused under `{identity}`: {judged:?}"
+        );
+    }
+}
+
+#[test]
 fn an_image_that_states_no_judgement_is_never_called() {
     let _serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
     let before = PLAIN_CHECKS.load(Ordering::SeqCst);

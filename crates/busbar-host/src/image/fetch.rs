@@ -90,6 +90,11 @@ fn write_atomic(dir: &Path, filename: &str, bytes: &[u8]) -> Result<(), String> 
     })
 }
 
+impl_one! {
+    /// Whether `dest` holds a copy of `new`'s plugin that `policy` trusts, at a higher version than `new`.
+    fn installed_is_newer(dest: &Path, new: &sign::Manifest, policy: &sign::TrustPolicy) -> bool { std::fs::read(dest).is_ok_and(|raw| tarball::unpack(&raw).is_ok_and(|old| old.manifest.name == new.name && !sign::version_at_least(&new.version, &old.manifest.version) && sign::evaluate(&old.lib_bytes, &old.manifest, policy).is_ok())) }
+}
+
 async fn fetch_one(
     dir: &Path,
     spec: &FetchSpec,
@@ -168,6 +173,9 @@ async fn fetch_one(
     .map_err(|why| format!("plugins.fetch '{safe}': {why} (not written)"))?;
     sign::evaluate(&unpacked.lib_bytes, &unpacked.manifest, policy)
         .map_err(|rej| format!("plugins.fetch '{safe}': {} (not written)", rej.reason))?;
+    if spec.sha256.is_none() && installed_is_newer(&dir.join(f), &unpacked.manifest, policy) {
+        return Err(format!("plugins.fetch '{safe}': version {} is older than the installed copy (not written); pin its sha256 to install it", unpacked.manifest.version));
+    }
     write_atomic(dir, f, bytes)?;
     Ok(FetchOutcome::Fetched { filename: f.into() })
 }
@@ -218,4 +226,49 @@ pub fn fetch_plugins_sync(
             .join()
             .map_err(|_| vec!["plugins.fetch thread panicked".into()])?
     })
+}
+
+#[cfg(test)]
+mod floor_tests {
+    use super::*;
+    use busbar_artifact_verifier::sign::Manifest;
+
+    fn manifest(name: &str, version: &str, lib: &[u8]) -> Manifest {
+        Manifest {
+            name: name.to_owned(),
+            alias: name.to_owned(),
+            kind: "store".to_owned(),
+            version: version.to_owned(),
+            publisher: "acme".to_owned(),
+            sha256: sign::sha256_hex(lib),
+            ..Manifest::default()
+        }
+    }
+
+    #[test]
+    fn only_a_trusted_newer_copy_of_the_same_plugin_is_a_floor() {
+        let policy = |allow_untrusted: bool| {
+            let plugins = Plugins {
+                allow_untrusted,
+                ..Plugins::default()
+            };
+            policy_with(&plugins, &std::collections::BTreeMap::new(), 0, true).expect("a policy")
+        };
+        let dir = std::env::temp_dir().join(format!("busbar-fetch-floor-{}", std::process::id()));
+        let lib = b"library bytes";
+        let installed = manifest("acme-store", "2.0.0", lib);
+        let tar = tarball::package(&installed, "lib.so", lib).expect("package");
+        write_atomic(&dir, "acme.tar.gz", &tar).expect("install");
+        let dest = dir.join("acme.tar.gz");
+        let newer = |name: &str, version: &str, trusted: bool| {
+            installed_is_newer(&dest, &manifest(name, version, lib), &policy(trusted))
+        };
+        assert!(newer("acme-store", "1.9.0", true), "a downgrade");
+        assert!(!newer("acme-store", "2.0.0", true), "the same version");
+        assert!(!newer("acme-store", "2.1.0", true), "an upgrade");
+        assert!(!newer("acme-other", "1.9.0", true), "another plugin");
+        assert!(!newer("acme-store", "1.9.0", false), "an untrusted copy");
+        std::fs::remove_dir_all(&dir).expect("clean up");
+        assert!(!newer("acme-store", "1.9.0", true), "nothing installed");
+    }
 }

@@ -140,7 +140,8 @@ fn next_line_sync<R: std::io::BufRead>(
             let take = end.map_or(chunk.len(), |i| i + 1);
             line.extend_from_slice(&chunk[..take]);
             reader.consume(take);
-            if line.trim_ascii_end().len() > max {
+            // Trailing blanks are not counted against `max`, but may only run so far past it.
+            if line.trim_ascii_end().len() > max || line.len() > max.saturating_add(4096) {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "a line is longer than the request body limit",
@@ -321,6 +322,12 @@ fn pick_line_serving(servings: &[Serving]) -> Result<Option<(usize, Route)>, Str
     Ok(Some(first))
 }
 
+impl_one! {
+    fn thread(name: &str, run: impl FnOnce() + Send + 'static) -> Result<(), String> { std::thread::Builder::new().name(name.into()).spawn(run).map(drop).map_err(|e| format!("cannot start the {name} thread: {e}")) }
+    /// Waits `grace` for `units` to end, then drops the rest with every sender they hold.
+    async fn drain(units: &mut JoinSet<()>, grace: Duration) { let ended = async { while units.join_next().await.is_some() {} }; if tokio::time::timeout(grace, ended).await.is_err() { units.shutdown().await; } }
+}
+
 /// Runs a `--stdio` line session on `node` until stdin EOF, an I/O failure, or a stop signal.
 /// Returns process exit code `0` on clean EOF/signal shutdown, `1` on admission refusal or I/O failure.
 pub fn serve_stdio(node: Arc<Node>, max_line: usize) -> Result<u8, Refusal> {
@@ -386,46 +393,48 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
         c == carrier && one_line(bytes) && emit_tx.try_send(bytes.to_vec()).is_ok()
     });
 
-    let writer_handle = std::thread::Builder::new()
-        .name("busbar-stdio-out".into())
-        .spawn(move || {
-            let mut writer = std::io::stdout().lock();
-            while let Some(mut line) = out_rx.blocking_recv() {
-                if !line.ends_with(b"\n") {
-                    line.push(b'\n');
-                }
-                if let Err(e) = writer.write_all(&line).and_then(|()| writer.flush()) {
-                    let _ = failed_tx.send(e.to_string());
-                    return;
-                }
+    let writing = thread("busbar-stdio-out", move || {
+        let mut writer = std::io::stdout().lock();
+        while let Some(mut line) = out_rx.blocking_recv() {
+            if !line.ends_with(b"\n") {
+                line.push(b'\n');
             }
-        });
+            if let Err(e) = writer.write_all(&line).and_then(|()| writer.flush()) {
+                let _ = failed_tx.send(e.to_string());
+                return;
+            }
+        }
+    });
+    if let Err(why) = writing {
+        return fail(why);
+    }
 
     let (in_tx, mut in_rx) = mpsc::channel::<Result<Vec<u8>, String>>(INPUT_QUEUE);
     let (eof_tx, mut eof_rx) = watch::channel(false);
-    let _reader_handle = std::thread::Builder::new()
-        .name("busbar-stdio-in".into())
-        .spawn(move || {
-            let stdin = std::io::stdin();
-            let mut reader = std::io::BufReader::new(stdin.lock());
-            loop {
-                match next_line_sync(&mut reader, max_line) {
-                    Ok(Some(line)) => {
-                        if in_tx.blocking_send(Ok(line)).is_err() {
-                            break;
-                        }
-                    }
-                    Ok(None) => {
-                        let _ = eof_tx.send(true);
-                        break;
-                    }
-                    Err(e) => {
-                        let _ = in_tx.blocking_send(Err(e.to_string()));
+    let reading = thread("busbar-stdio-in", move || {
+        let stdin = std::io::stdin();
+        let mut reader = std::io::BufReader::new(stdin.lock());
+        loop {
+            match next_line_sync(&mut reader, max_line) {
+                Ok(Some(line)) => {
+                    if in_tx.blocking_send(Ok(line)).is_err() {
                         break;
                     }
                 }
+                Ok(None) => {
+                    let _ = eof_tx.send(true);
+                    break;
+                }
+                Err(e) => {
+                    let _ = in_tx.blocking_send(Err(e.to_string()));
+                    break;
+                }
             }
-        });
+        }
+    });
+    if let Err(why) = reading {
+        return fail(why);
+    }
 
     let session = Arc::new(LineSession {
         node,
@@ -444,13 +453,14 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
     let mut units = JoinSet::new();
     let inflight = Arc::new(tokio::sync::Semaphore::new(MAX_INFLIGHT));
     let (mut input_err, mut output_err) = (None, None);
+    let stopped = |_: oneshot::error::RecvError| "the stdout writer stopped".to_owned();
 
     loop {
         while units.try_join_next().is_some() {}
         let line = tokio::select! {
             _ = &mut sig => break,
             err = &mut failed_rx => {
-                output_err = err.ok();
+                output_err = Some(err.unwrap_or_else(stopped));
                 break;
             }
             msg = in_rx.recv() => match msg {
@@ -474,7 +484,7 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
                 loop {
                     tokio::select! {
                         _ = &mut sig => break None,
-                        err = &mut failed_rx => { output_err = err.ok(); break None; }
+                        err = &mut failed_rx => { output_err = Some(err.unwrap_or_else(stopped)); break None; }
                         _ = eof_rx.wait_for(|&closed| closed), if !eof_signaled => {
                             eof_signaled = true;
                             let _ = stop_tx.send(true);
@@ -494,24 +504,59 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
     }
 
     let _ = stop_tx.send(true);
-    if output_err.is_some()
-        || tokio::time::timeout(DRAIN_GRACE, async {
-            while units.join_next().await.is_some() {}
-        })
-        .await
-        .is_err()
-    {
-        units.abort_all();
-    }
+    let grace = match output_err {
+        Some(_) => Duration::ZERO,
+        None => DRAIN_GRACE,
+    };
+    drain(&mut units, grace).await;
     session.close().await;
     drop(session);
     drop(out_tx);
-    if let Ok(handle) = writer_handle {
-        let _ = handle.join();
+    // The writer ends once its queue is empty; one blocked on a stdout nobody reads is left behind.
+    if output_err.is_none() {
+        if let Ok(Ok(error)) = tokio::time::timeout(DRAIN_GRACE, failed_rx).await {
+            output_err = Some(error);
+        }
     }
     match (input_err, output_err) {
         (Some(error), _) => fail(format!("line input failed: {error}")),
         (None, Some(error)) => fail(format!("line output failed: {error}")),
         (None, None) => 0,
+    }
+}
+
+#[cfg(test)]
+mod fix1_tests {
+    use super::next_line_sync;
+
+    #[test]
+    fn fix1_a_line_of_blanks_is_bounded_too() {
+        let blanks = " ".repeat(1 << 20);
+        let read = next_line_sync(&mut blanks.as_bytes(), 16).map_err(|e| e.kind());
+        assert_eq!(read, Err(std::io::ErrorKind::InvalidData));
+        let read = next_line_sync(&mut &b"0123456789abcdef \r\n"[..], 16);
+        let read = read.map_err(|e| e.kind());
+        assert_eq!(read, Ok(Some(b"0123456789abcdef".to_vec())));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_unit_outliving_the_grace_is_dropped_with_its_sender() {
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        rt.block_on(async {
+            let (tx, mut rx) = mpsc::channel::<()>(1);
+            let mut units = JoinSet::new();
+            units.spawn(async move {
+                let _held = tx;
+                std::future::pending::<()>().await;
+            });
+            drain(&mut units, Duration::from_millis(10)).await;
+            assert!(units.is_empty());
+            assert_eq!(rx.recv().await, None);
+        });
     }
 }

@@ -317,40 +317,39 @@ pub(crate) fn is_open_relay(doc: &Value) -> bool {
     }
 }
 
+/// Puts `value` under `key` where `map` states none (absent or null).
+fn fill(map: &mut Pairs, key: &str, value: Value) {
+    if map.get_key(key).is_none_or(Value::is_null) {
+        map.insert_key(Value::Text(key.to_owned()), value);
+    }
+}
+
 /// The moves only a written document needs. The LLM plane's section: the root `models:` (if any) move into
 /// `pools.models`, `per_request_fee` into `pools.fees.per_request`, and `rate_card` into `pools.rate_card`.
+/// [`crate::upgrade::plan`] has refused a document where one of these homes is taken.
 pub(crate) fn written_moves(doc: &mut Value) {
     let open = is_open_relay(doc);
     let Some(root) = doc.as_mapping_mut() else {
         return;
     };
-    if root.get_key("pools").is_none() {
-        root.insert_key(Value::Text("pools".into()), Value::Map(Pairs::new()));
-    }
+    fill(root, "pools", Value::Map(Pairs::new()));
     if let Some(models) = root.remove_key("models") {
         if let Some(Value::Map(pools)) = root.get_key_mut("pools") {
-            if !pools.contains_key("models") {
-                pools.insert_key(Value::Text("models".into()), models);
-            }
+            fill(pools, "models", models);
         }
     }
     // Move 1.5.5 root `per_request_fee` into `pools.fees.per_request` and root `rate_card` into `pools.rate_card`.
     if let Some(fee) = root.remove_key("per_request_fee") {
         if let Some(Value::Map(pools)) = root.get_key_mut("pools") {
-            let fees = pools.entry_or_insert_with("fees", || Value::Map(Pairs::new()));
-            if let Value::Map(map) = fees {
-                if !map.contains_key("per_request") {
-                    map.insert_key(Value::Text("per_request".into()), fee);
-                }
+            fill(pools, "fees", Value::Map(Pairs::new()));
+            if let Some(Value::Map(fees)) = pools.get_key_mut("fees") {
+                fill(fees, "per_request", fee);
             }
         }
     }
     if let Some(card) = root.remove_key("rate_card") {
-        let converted = convert_legacy_rate_card(card);
         if let Some(Value::Map(pools)) = root.get_key_mut("pools") {
-            if !pools.contains_key("rate_card") {
-                pools.insert_key(Value::Text("rate_card".into()), converted);
-            }
+            fill(pools, "rate_card", convert_legacy_rate_card(card));
         }
     }
     if root.get_key("store").is_none_or(Value::is_null) {
@@ -662,7 +661,7 @@ fn guard(
     keep(
         sealer,
         &OVERLAY,
-        overlay,
+        &crate::upgrade::source(overlay),
         &sibling(overlay, ".1.5.5"),
         bytes,
     )?;
@@ -707,24 +706,31 @@ fn guard(
         return Err(io_refusal(&building, "cannot write", &error));
     }
     let folding = held(overlay);
-    if let Err(error) = fs::rename(overlay, &folding) {
-        unbuild();
-        return Err(if error.kind() == ErrorKind::NotFound {
-            guard_live(overlay)
-        } else {
-            io_refusal(overlay, "cannot move the 1.5.5 overlay", &error)
-        });
+    // A crash between the two renames below left the overlay held and its path empty: it is moved already.
+    if crate::upgrade::source(overlay) != folding {
+        if let Err(error) = fs::rename(overlay, &folding) {
+            unbuild();
+            return Err(if error.kind() == ErrorKind::NotFound {
+                guard_live(overlay)
+            } else {
+                io_refusal(overlay, "cannot move the 1.5.5 overlay", &error)
+            });
+        }
     }
-    // A 1.5.5 rewrote the overlay between the read and the move: put its file back.
-    if fs::read(&folding).ok().as_deref() != Some(bytes) {
+    // A refused retirement leaves the overlay where 1.5.5 reads it (never over a file a 1.5.5 wrote meanwhile).
+    let put_back = || {
         if fs::hard_link(&folding, overlay).is_ok() {
             let _ = fs::remove_file(&folding);
         }
         unbuild();
+    };
+    // A 1.5.5 rewrote the overlay between the read and the move: put its file back.
+    if fs::read(&folding).ok().as_deref() != Some(bytes) {
+        put_back();
         return Err(guard_live(overlay));
     }
     if let Err(error) = fs::rename(&building, overlay) {
-        unbuild();
+        put_back();
         return Err(match error.kind() {
             ErrorKind::NotADirectory
             | ErrorKind::IsADirectory
@@ -1090,7 +1096,8 @@ pub fn write_back_committed<S: Seal>(
 }
 
 /// Seals any plaintext password lifted by `upgrade::provider_userinfo` into a `0o600` `.busbar-sealed` file beside
-/// `config.yaml` and rewrites `identity-providers.<id>.settings.credential` to `{ file: <path> }`.
+/// `config.yaml` and rewrites `identity-providers.<id>.settings.credential` to `{ file: <path> }`. A credential that
+/// names a `${VAR}` holds no secret and stays as written: sealed, its reference would be presented as the password.
 fn seal_lifted_credentials(
     doc: &mut Value,
     config: &Path,
@@ -1121,6 +1128,7 @@ fn seal_lifted_credentials(
         let Some(password) = settings
             .get_key("credential")
             .and_then(Value::as_str)
+            .filter(|text| !text.contains("${"))
             .map(str::to_owned)
         else {
             continue;
@@ -1255,30 +1263,38 @@ pub fn restore_original<S: Seal>(
         }
     }
     // Stage config.yaml replacement and commit config first; only then commit overlay and retire marker/held.
-    let fresh = create_like(&backup, config, &plain)?;
-    replace(&fresh, config)?;
-    if let Some((ov_fresh, ov_path)) = staged_overlay {
-        let moved_marker = if crate::upgrade::marker(&ov_path) {
-            let aside = sibling(&ov_path, &format!(".busbar-restore.{}", std::process::id()));
+    let committed = (|| -> Result<(), Refusal> {
+        let fresh = create_like(&backup, config, &plain)?;
+        replace(&fresh, config)?;
+        let Some((ov_fresh, ov_path)) = &staged_overlay else {
+            return Ok(());
+        };
+        let moved_marker = if crate::upgrade::marker(ov_path) {
+            let aside = sibling(ov_path, &format!(".busbar-restore.{}", std::process::id()));
             let _ = fs::remove_dir_all(&aside);
-            fs::rename(&ov_path, &aside)
-                .map_err(|e| io_refusal(&ov_path, "cannot move overlay marker aside", &e))?;
+            fs::rename(ov_path, &aside)
+                .map_err(|e| io_refusal(ov_path, "cannot move overlay marker aside", &e))?;
             Some(aside)
         } else {
             None
         };
-        if let Err(err) = replace(&ov_fresh, &ov_path) {
+        if let Err(err) = replace(ov_fresh, ov_path) {
             if let Some(aside) = moved_marker {
-                let _ = fs::rename(&aside, &ov_path);
+                let _ = fs::rename(&aside, ov_path);
             }
             return Err(err);
         }
         if let Some(aside) = moved_marker {
             let _ = fs::remove_dir_all(&aside);
         }
-        let _ = fs::remove_file(held(&ov_path));
+        let _ = fs::remove_file(held(ov_path));
+        Ok(())
+    })();
+    // The staged overlay holds the opened plaintext: a refused restore leaves none behind.
+    if let (Err(_), Some((ov_fresh, _))) = (&committed, &staged_overlay) {
+        let _ = fs::remove_file(ov_fresh);
     }
-    Ok(())
+    committed
 }
 
 #[cfg(test)]
@@ -1554,5 +1570,156 @@ mod tests {
                 || (matches!(res_b, Ok(Wrote::Stamped)) && shared.contains("https://b.example/v1")),
             "published shared catalog must match the winning migration: {shared}"
         );
+    }
+
+    #[test]
+    fn fix1_null_sections_take_the_moved_values() {
+        let mut empty: Value = yaml::from_str(
+            "pools:\nmodels: {m: {provider: p}}\nper_request_fee: 5\nrate_card: {m: {input_utok: 2}}\n",
+        )
+        .expect("parse");
+        written_moves(&mut empty);
+        let pools = empty.get("pools").expect("pools");
+        assert!(
+            pools.get("models").and_then(|m| m.get("m")).is_some(),
+            "{pools:?}"
+        );
+        let fee = pools.get("fees").and_then(|f| f.get("per_request"));
+        assert_eq!(fee.and_then(Value::as_u64), Some(5), "{pools:?}");
+        assert!(
+            pools.get("rate_card").and_then(|c| c.get("m")).is_some(),
+            "{pools:?}"
+        );
+        let mut fees: Value =
+            yaml::from_str("pools: {fees: null}\nper_request_fee: 5\n").expect("parse");
+        written_moves(&mut fees);
+        let fee = fees
+            .get("pools")
+            .and_then(|p| p.get("fees"))
+            .and_then(|f| f.get("per_request"));
+        assert_eq!(fee.and_then(Value::as_u64), Some(5), "{fees:?}");
+    }
+
+    /// Keeps every archive as its plain bytes.
+    struct Fix1Seal;
+    impl Seal for Fix1Seal {
+        fn seal(&self, _: &Archive, _: &str, plain: &[u8]) -> Result<Vec<u8>, Refusal> {
+            Ok(plain.to_vec())
+        }
+        fn holds(&self, _: &Archive, _: &str, sealed: &[u8], plain: &[u8]) -> bool {
+            sealed == plain
+        }
+        fn open(&self, _: &Archive, _: &str, sealed: &[u8]) -> Result<Vec<u8>, Refusal> {
+            Ok(sealed.to_vec())
+        }
+        fn digest(&self, _: &[u8]) -> String {
+            String::from("d")
+        }
+    }
+
+    /// `run` in a fresh directory, with the recovery key's variable set.
+    fn fix1_keyed<T>(tag: &str, run: impl FnOnce(&Path) -> T) -> T {
+        let _env_guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("busbar-stamp-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let prior = std::env::var_os(RECOVERY_KEY_ENV);
+        std::env::set_var(RECOVERY_KEY_ENV, dir.join("recovery.key"));
+        let out = run(&dir);
+        match prior {
+            Some(v) => std::env::set_var(RECOVERY_KEY_ENV, v),
+            None => std::env::remove_var(RECOVERY_KEY_ENV),
+        }
+        let _ = fs::remove_dir_all(&dir);
+        out
+    }
+
+    #[test]
+    fn fix1_an_overlay_held_by_a_crash_before_its_marker_is_folded() {
+        let (res, config, marked, held_left) = fix1_keyed("held-overlay", |dir| {
+            let cfg = dir.join("config.yaml");
+            let raw = "listen: 127.0.0.1:0\nproviders:\n  acme:\n    api_key: { env: ACME_KEY }\nmodels:\n  m:\n    provider: acme\n";
+            fs::write(&cfg, raw).expect("write cfg");
+            let overlay = dir.join("busbar-overlay.json");
+            let folding = dir.join("busbar-overlay.json.busbar-folding");
+            fs::write(
+                &folding,
+                "{\"root\": {\"limits\": {\"max_inbound_concurrent\": 77}}}",
+            )
+            .expect("write the held overlay");
+            let doc = busbar_config::load::document(raw).expect("doc");
+            let read = read_set(&cfg, raw, &doc);
+            let res = write_back(&cfg, false, &read, |_, _| Ok(Fix1Seal));
+            (
+                res,
+                fs::read_to_string(&cfg).unwrap_or_default(),
+                crate::upgrade::marker(&overlay),
+                folding.exists(),
+            )
+        });
+        assert!(matches!(res, Ok(Wrote::Stamped)), "{res:?}");
+        assert!(config.contains("max_inbound_concurrent: 77"), "{config}");
+        assert!(marked, "the folded marker is at the overlay's path");
+        assert!(!held_left, "the held overlay is retired");
+    }
+
+    #[test]
+    fn fix1_a_refused_restore_leaves_no_staged_overlay() {
+        let (res, left) = fix1_keyed("restore-staged", |dir| {
+            let cfg = dir.join("config.yaml");
+            let state = dir.join("state");
+            fs::create_dir_all(&state).expect("state dir");
+            let overlay = state.join("ov.json");
+            fs::write(&cfg, "config_version: 1\n").expect("write cfg");
+            fs::write(dir.join("config.yaml.1.5.5"), "listen: 127.0.0.1:0\n").expect("backup");
+            fs::write(state.join("ov.json.1.5.5"), "{}").expect("overlay backup");
+            fs::write(
+                dir.join("config.yaml.1.5.5.overlay-index"),
+                format!("d\npresent\nd\n{}", overlay.display()),
+            )
+            .expect("index");
+            // A directory where config.yaml's replacement is staged: that write is refused.
+            fs::create_dir_all(dir.join(format!("config.yaml.busbar-new.{}", std::process::id())))
+                .expect("obstacle");
+            let res = restore_original(&cfg, |_, _| Ok(Fix1Seal));
+            let left = fs::read_dir(&state).expect("state").flatten();
+            let left: Vec<PathBuf> = left
+                .map(|entry| entry.path())
+                .filter(|path| path.to_string_lossy().contains(".busbar-new."))
+                .collect();
+            (res, left)
+        });
+        assert!(res.is_err(), "the staged config.yaml cannot be written");
+        assert!(left.is_empty(), "the opened overlay is left at {left:?}");
+    }
+
+    #[test]
+    fn fix1_a_templated_credential_is_not_sealed() {
+        let (doc, names) = fix1_keyed("templated", |dir| {
+            let cfg = dir.join("config.yaml");
+            let mut doc: Value = yaml::from_str(
+                "identity-providers:\n  ldap:\n    settings: {credential: \"${LDAP_PW}\"}\n  plain:\n    settings: {credential: literal}\n",
+            )
+            .expect("parse");
+            seal_lifted_credentials(&mut doc, &cfg, &Fix1Seal).expect("sealed");
+            let names: Vec<String> = fs::read_dir(dir)
+                .expect("dir")
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect();
+            (doc, names)
+        });
+        let credential = |id: &str| {
+            doc.get("identity-providers")
+                .and_then(|i| i.get(id))
+                .and_then(|p| p.get("settings"))
+                .and_then(|s| s.get("credential"))
+        };
+        assert_eq!(
+            credential("ldap").and_then(Value::as_str),
+            Some("${LDAP_PW}")
+        );
+        assert!(credential("plain").and_then(|c| c.get("file")).is_some());
+        assert!(!names.iter().any(|n| n.contains("ldap")), "{names:?}");
     }
 }
