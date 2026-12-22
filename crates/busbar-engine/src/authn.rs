@@ -3214,7 +3214,18 @@ mod replay_and_adoption_tests {
             Some(false),
             "replay must be rejected after claim"
         );
-        // Store read failure must fail closed (None) and release the local claim so retry succeeds.
+        // Store read failure on conflict fallback must fail closed (None) and release the local claim so retry succeeds.
+        let exp_digest = busbar_crypto::sha256_parts(&[b"oidc".as_slice(), b"\0", b"jti-fail-1"]);
+        assert_eq!(
+            crate::journal::fixture::run(crate::store::host_claim_replay(
+                &store,
+                exp_digest,
+                1,
+                1,
+                Vec::new(),
+            )),
+            Ok(true)
+        );
         crate::audit::lock(&held).reads.push_back(true);
         assert_eq!(
             crate::journal::fixture::run(keys.claim_replay_async("oidc", b"jti-fail-1", 60)),

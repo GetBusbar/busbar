@@ -1178,22 +1178,25 @@ impl TrustBook {
             return;
         };
         let mut unkept = Vec::new();
-        for (key, row) in owed {
-            let op = match &row {
-                Some(row) => Op::Put {
-                    scope: &scope,
-                    schema: SCHEMA,
-                    key: &key,
-                    value: row.as_bytes(),
-                },
-                None => Op::Delete {
-                    scope: &scope,
-                    schema: SCHEMA,
-                    key: &key,
-                },
-            };
-            if !matches!(store.commit(&[op]).await, Ok(Outcome::Applied)) {
-                unkept.push((key, row));
+        for chunk in owed.chunks(128) {
+            let ops: Vec<Op<'_>> = chunk
+                .iter()
+                .map(|(key, row)| match row {
+                    Some(row) => Op::Put {
+                        scope: &scope,
+                        schema: SCHEMA,
+                        key,
+                        value: row.as_bytes(),
+                    },
+                    None => Op::Delete {
+                        scope: &scope,
+                        schema: SCHEMA,
+                        key,
+                    },
+                })
+                .collect();
+            if !matches!(store.commit(&ops).await, Ok(Outcome::Applied)) {
+                unkept.extend_from_slice(chunk);
             }
         }
         if !unkept.is_empty() {

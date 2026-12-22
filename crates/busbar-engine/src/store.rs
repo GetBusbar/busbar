@@ -301,53 +301,19 @@ impl CoreStore {
         Ok(self.store.clock().await?.unix_seconds)
     }
 
-    /// The records at `items` (scope, schema, key), read at one point: each value or `None`, in order.
-    pub async fn read(
-        &self,
-        items: &[(&Scope, &str, &[u8])],
-    ) -> Result<Vec<Option<SecureVec>>, StoreError> {
-        let addresses = items
-            .iter()
-            .map(|(scope, schema, key)| scope.address(schema, key))
-            .collect::<Result<Vec<_>, _>>()?;
-        let borrowed: Vec<([u8; 16], &[u8])> =
-            addresses.iter().map(|(n, k)| (*n, k.as_slice())).collect();
-        self.read_raw(&borrowed).await
-    }
-
-    /// The values at native `addresses` (namespace, key), read at one point: each value or `None`, in order. Core's
-    /// own fixed-layout owners (the journal) address rows outside the record framing.
-    pub(crate) async fn read_raw(
-        &self,
-        addresses: &[([u8; 16], &[u8])],
-    ) -> Result<Vec<Option<SecureVec>>, StoreError> {
-        match self.store.read(addresses, None).await? {
-            ReadOut::Values {
-                observed_at,
-                values,
-            } if values.len() == addresses.len()
-                && observed_at.authority == self.store.info().clock_authority =>
-            {
-                Ok(values
-                    .into_iter()
-                    .map(|v| v.map(|v| SecureVec::from(v.into_vec())))
-                    .collect())
-            }
-            _ => Err(StoreError::Corrupt),
-        }
-    }
-
-    /// The record at `key` of `schema` in `scope`.
-    pub async fn get(
-        &self,
-        scope: &Scope,
-        schema: &str,
-        key: &[u8],
-    ) -> Result<Option<SecureVec>, StoreError> {
-        self.read(&[(scope, schema, key)])
-            .await?
-            .pop()
-            .ok_or(StoreError::Corrupt)
+    impl_one! {
+        /// The records at `items` (scope, schema, key), read at one point together with the store's observed UTC seconds.
+        pub async fn read_at(&self, items: &[(&Scope, &str, &[u8])]) -> Result<(u64, Vec<Option<SecureVec>>), StoreError> { let addresses = items.iter().map(|(scope, schema, key)| scope.address(schema, key)).collect::<Result<Vec<_>, _>>()?; let borrowed: Vec<([u8; 16], &[u8])> = addresses.iter().map(|(n, k)| (*n, k.as_slice())).collect(); self.read_raw_at(&borrowed).await }
+        /// The values at native `addresses` (namespace, key), read at one point with the store's observed UTC seconds.
+        pub(crate) async fn read_raw_at(&self, addresses: &[([u8; 16], &[u8])]) -> Result<(u64, Vec<Option<SecureVec>>), StoreError> { match self.store.read(addresses, None).await? { ReadOut::Values { observed_at, values } if values.len() == addresses.len() && observed_at.authority == self.store.info().clock_authority => Ok((observed_at.unix_seconds, values.into_iter().map(|v| v.map(|v| SecureVec::from(v.into_vec()))).collect())), _ => Err(StoreError::Corrupt) } }
+        /// The records at `items` (scope, schema, key), read at one point: each value or `None`, in order.
+        pub async fn read(&self, items: &[(&Scope, &str, &[u8])]) -> Result<Vec<Option<SecureVec>>, StoreError> { Ok(self.read_at(items).await?.1) }
+        /// The values at native `addresses` (namespace, key), read at one point: each value or `None`, in order.
+        pub(crate) async fn read_raw(&self, addresses: &[([u8; 16], &[u8])]) -> Result<Vec<Option<SecureVec>>, StoreError> { Ok(self.read_raw_at(addresses).await?.1) }
+        /// The record at `key` of `schema` in `scope`, together with the store's observed UTC seconds.
+        pub async fn get_at(&self, scope: &Scope, schema: &str, key: &[u8]) -> Result<(u64, Option<SecureVec>), StoreError> { let (now, mut vals) = self.read_at(&[(scope, schema, key)]).await?; Ok((now, vals.pop().ok_or(StoreError::Corrupt)?)) }
+        /// The record at `key` of `schema` in `scope`.
+        pub async fn get(&self, scope: &Scope, schema: &str, key: &[u8]) -> Result<Option<SecureVec>, StoreError> { Ok(self.get_at(scope, schema, key).await?.1) }
     }
 
     /// One page of the records of `schema` in `scope` whose key starts with `prefix`, after `after` (a key a page
@@ -586,7 +552,7 @@ impl CoreStore {
         let (effect_conditions, effect_writes) = rows_of(effect)?;
         let authority = self.store.info().clock_authority;
         let within = |at: u64| before.is_none_or(|before| at < before);
-        for _ in 0..CLAIM_ATTEMPTS {
+        for attempt in 0..CLAIM_ATTEMPTS {
             if let Some((verdict, same_effect)) = self
                 .resume(logical, &effect_conditions, &effect_writes)
                 .await?
@@ -597,42 +563,47 @@ impl CoreStore {
                     None => continue,
                 }
             }
-            let time = TimeGuard {
-                not_before: None,
-                before,
-            };
-            let read =
-                Box::pin(self.store.read(&[(namespace, key.as_slice())], Some(time))).await?;
-            let (now, previous) = match read {
-                ReadOut::TimeGuardFailed { observed_at } => {
-                    if observed_at.authority != authority || within(observed_at.unix_seconds) {
-                        return Err(StoreError::Corrupt);
+            let (lower, previous) = if attempt == 0 {
+                (None, None)
+            } else {
+                let time = TimeGuard {
+                    not_before: None,
+                    before,
+                };
+                let read =
+                    Box::pin(self.store.read(&[(namespace, key.as_slice())], Some(time))).await?;
+                let (now, previous) = match read {
+                    ReadOut::TimeGuardFailed { observed_at } => {
+                        if observed_at.authority != authority || within(observed_at.unix_seconds) {
+                            return Err(StoreError::Corrupt);
+                        }
+                        return Ok(Claim::Expired);
                     }
-                    return Ok(Claim::Expired);
-                }
-                ReadOut::Values {
-                    observed_at,
-                    mut values,
-                } => {
-                    if observed_at.authority != authority
-                        || !within(observed_at.unix_seconds)
-                        || values.len() != 1
-                    {
-                        return Err(StoreError::Corrupt);
+                    ReadOut::Values {
+                        observed_at,
+                        mut values,
+                    } => {
+                        if observed_at.authority != authority
+                            || !within(observed_at.unix_seconds)
+                            || values.len() != 1
+                        {
+                            return Err(StoreError::Corrupt);
+                        }
+                        let previous = values.pop().flatten().map(|v| v.into_vec());
+                        (observed_at.unix_seconds, previous)
                     }
-                    let previous = values.pop().flatten().map(|v| v.into_vec());
-                    (observed_at.unix_seconds, previous)
-                }
-            };
-            let lower = match &previous {
-                Some(value) => {
-                    let expiry = claim_expiry(value).ok_or(StoreError::Corrupt)?;
-                    if expiry >= now {
-                        return Ok(Claim::AlreadyClaimed);
+                };
+                let lower = match &previous {
+                    Some(value) => {
+                        let expiry = claim_expiry(value).ok_or(StoreError::Corrupt)?;
+                        if expiry >= now {
+                            return Ok(Claim::AlreadyClaimed);
+                        }
+                        Some(expiry.checked_add(1).ok_or(StoreError::Corrupt)?)
                     }
-                    Some(expiry.checked_add(1).ok_or(StoreError::Corrupt)?)
-                }
-                None => None,
+                    None => None,
+                };
+                (lower, previous)
             };
             let mut conditions = vec![(namespace, key.clone(), previous.map(SecureVec::from))];
             conditions.extend(effect_conditions.iter().cloned());
@@ -1395,43 +1366,9 @@ pub fn check_principal_pending(store: &Arc<CoreStore>) -> Result<Option<Vec<u8>>
     host_get_sync(store, "busbar.principal-namespace", "receipt", b"pending")
 }
 
-/// Claims one replay digest in Store asynchronously and conditionally deletes swept expired digests only if unrenewed.
-pub async fn host_claim_replay(
-    store: &CoreStore,
-    digest: [u8; 32],
-    now: u64,
-    until: u64,
-    expired: Vec<([u8; 32], u64)>,
-) -> Result<bool, String> {
-    let val = until.to_be_bytes();
-    let prev = host_get(store, "busbar.replay", "replay.v1", &digest).await?;
-    if let Some(ref raw) = prev {
-        let held = <[u8; 8]>::try_from(raw.as_slice())
-            .map(u64::from_be_bytes)
-            .unwrap_or(u64::MAX);
-        if held > now {
-            return Ok(false);
-        }
-    }
-    let scope = host_scope("busbar.replay")?;
-    let applied = store
-        .commit(&[
-            op_cond(&scope, "replay.v1", &digest, prev.as_deref()),
-            op_write(&scope, "replay.v1", &digest, Some(&val)),
-        ])
-        .await
-        .map_err(|e| format!("store write: {e:?}"))?
-        == Outcome::Applied;
-    for (old, old_exp) in expired.into_iter().filter(|(o, _)| *o != digest) {
-        let exp_bytes = old_exp.to_be_bytes();
-        let _ = store
-            .commit(&[
-                op_cond(&scope, "replay.v1", &old, Some(&exp_bytes)),
-                op_write(&scope, "replay.v1", &old, None),
-            ])
-            .await;
-    }
-    Ok(applied)
+impl_one! {
+    /// Claims one replay digest in Store asynchronously (optimistic 1-commit fast path) and batches swept expired deletes.
+    pub async fn host_claim_replay(store: &CoreStore, digest: [u8; 32], now: u64, until: u64, expired: Vec<([u8; 32], u64)>) -> Result<bool, String> { let val = until.to_be_bytes(); let scope = host_scope("busbar.replay")?; let mut applied = store.commit(&[op_cond(&scope, "replay.v1", &digest, None), op_write(&scope, "replay.v1", &digest, Some(&val))]).await.map_err(|e| format!("store write: {e:?}"))? == Outcome::Applied; if !applied { let prev = host_get(store, "busbar.replay", "replay.v1", &digest).await?; if let Some(ref raw) = prev { let held = <[u8; 8]>::try_from(raw.as_slice()).map(u64::from_be_bytes).unwrap_or(u64::MAX); if held > now { return Ok(false); } } applied = store.commit(&[op_cond(&scope, "replay.v1", &digest, prev.as_deref()), op_write(&scope, "replay.v1", &digest, Some(&val))]).await.map_err(|e| format!("store write: {e:?}"))? == Outcome::Applied; } let exp_rows: Vec<([u8; 32], [u8; 8])> = expired.into_iter().filter(|(o, _)| *o != digest).take(16).map(|(o, e)| (o, e.to_be_bytes())).collect(); if !exp_rows.is_empty() { let mut ops = Vec::with_capacity(exp_rows.len() * 2); for (old, exp_bytes) in &exp_rows { ops.push(op_cond(&scope, "replay.v1", old, Some(exp_bytes.as_slice()))); ops.push(op_write(&scope, "replay.v1", old, None)); } let _ = store.commit(&ops).await; } Ok(applied) }
 }
 
 /// Claims one replay digest in Store synchronously and conditionally deletes swept expired digests only if unrenewed.
@@ -1593,51 +1530,20 @@ fn expiry(now: u64, ttl_s: u64) -> u64 {
     }
 }
 
+/// One batched `PluginRecords::get_many` item: `(caller, key, sealed)`.
+pub type RecordRead<'a> = (Option<&'a [u8; 32]>, &'a [u8], bool);
+
 impl PluginRecords {
     pub fn new(store: Arc<CoreStore>, at_rest_key: Option<&[u8]>) -> Self {
         let seal = at_rest_key.and_then(|key| RowSeal::new(SEALED_LABEL, key));
         Self { store, seal }
     }
 
-    /// The live record at `key` (in `caller`'s scope, or the instance's own); `sealed` reads a sealed one.
-    pub async fn get(
-        &self,
-        (stamp, name): (&str, &str),
-        caller: Option<&[u8; 32]>,
-        key: &[u8],
-        sealed: bool,
-    ) -> Result<Option<SecureVec>, RecordsDenied> {
-        sized(key, &[])?;
-        let seal = if sealed {
-            Some(self.seal.as_ref().ok_or(RecordsDenied::Denied)?)
-        } else {
-            None
-        };
-        let scope = Scope::plugin(stamp, name).map_err(unavailable)?;
-        let raw = self
-            .store
-            .get(&scope, PLUGIN_RECORDS, &plugin_key(caller, key))
-            .await;
-        let raw = raw.map_err(unavailable)?;
-        let now = self.store.now().await.map_err(unavailable)?;
-        let Some((was_sealed, body)) = live(raw.as_deref(), now)? else {
-            return Ok(None);
-        };
-        if was_sealed != sealed {
-            return Err(RecordsDenied::Invalid);
-        }
-        match seal {
-            None => Ok(Some(SecureVec::from(body))),
-            Some(seal) => {
-                let raw = raw.as_deref().unwrap_or_default();
-                let expires_at = opened(raw).map_or(0, |(at, _, _)| at);
-                let binding = plugin_binding(stamp, name, caller, key, expires_at)
-                    .ok_or(RecordsDenied::Limit)?;
-                seal.open(&binding, body)
-                    .map(Some)
-                    .ok_or(RecordsDenied::Unavailable)
-            }
-        }
+    impl_one! {
+        /// The live record at `key` (in `caller`'s scope, or the instance's own); `sealed` reads a sealed one.
+        pub async fn get(&self, who: (&str, &str), caller: Option<&[u8; 32]>, key: &[u8], sealed: bool) -> Result<Option<SecureVec>, RecordsDenied> { self.get_many(who, &[(caller, key, sealed)]).await?.pop().ok_or(RecordsDenied::Unavailable) }
+        /// Reads multiple live records in one batched `M_READ`, reusing its `observed_at` for TTL checks.
+        pub async fn get_many(&self, (stamp, name): (&str, &str), items: &[RecordRead<'_>]) -> Result<Vec<Option<SecureVec>>, RecordsDenied> { if items.is_empty() { return Ok(Vec::new()); } let mut pkeys = Vec::with_capacity(items.len()); for &(caller, key, sealed) in items { sized(key, &[])?; if sealed && self.seal.is_none() { return Err(RecordsDenied::Denied); } pkeys.push(plugin_key(caller, key)); } let scope = Scope::plugin(stamp, name).map_err(unavailable)?; let reads: Vec<(&Scope, &str, &[u8])> = pkeys.iter().map(|k| (&scope, PLUGIN_RECORDS, k.as_slice())).collect(); let (now, raws) = self.store.read_at(&reads).await.map_err(unavailable)?; let mut out = Vec::with_capacity(items.len()); for (raw, &(caller, key, sealed)) in raws.into_iter().zip(items) { let Some((was_sealed, body)) = live(raw.as_deref(), now)? else { out.push(None); continue; }; if was_sealed != sealed { return Err(RecordsDenied::Invalid); } let val = if sealed { let seal = self.seal.as_ref().ok_or(RecordsDenied::Denied)?; let expires_at = opened(raw.as_deref().unwrap_or_default()).map_or(0, |(a, _, _)| a); let binding = plugin_binding(stamp, name, caller, key, expires_at).ok_or(RecordsDenied::Limit)?; seal.open(&binding, body).ok_or(RecordsDenied::Unavailable)? } else { SecureVec::from(body) }; out.push(Some(val)); } Ok(out) }
     }
 
     /// Lists live plaintext records under `prefix` in key order (errors `Invalid` on sealed rows).
@@ -1658,24 +1564,36 @@ impl PluginRecords {
         let at = plugin_key(caller, prefix);
         let skip = at.len() - prefix.len();
         let mut after: Option<Vec<u8>> = None;
+        let mut now_cache: Option<u64> = None;
         for _ in 0..LIST_PAGES {
             let page = self
                 .store
                 .scan(&scope, PLUGIN_RECORDS, &at, after.as_deref())
-                .await;
-            let page = page.map_err(unavailable)?;
-            let now = self.store.now().await.map_err(unavailable)?;
+                .await
+                .map_err(unavailable)?;
             for (stored, raw) in &page.rows {
-                match live(Some(raw.as_slice()), now)? {
-                    Some((true, _)) => return Err(RecordsDenied::Invalid),
-                    Some((false, value)) => {
-                        let own = stored.get(skip..).ok_or(RecordsDenied::Unavailable)?;
-                        hits.push((own.to_vec(), value.to_vec()));
-                        if hits.len() == limit {
-                            return Ok(hits);
+                let (expires_at, was_sealed, value) =
+                    opened(raw.as_slice()).ok_or(RecordsDenied::Unavailable)?;
+                if expires_at != 0 {
+                    let now = match now_cache {
+                        Some(t) => t,
+                        None => {
+                            let t = self.store.now().await.map_err(unavailable)?;
+                            now_cache = Some(t);
+                            t
                         }
+                    };
+                    if now >= expires_at {
+                        continue;
                     }
-                    None => {}
+                }
+                if was_sealed {
+                    return Err(RecordsDenied::Invalid);
+                }
+                let own = stored.get(skip..).ok_or(RecordsDenied::Unavailable)?;
+                hits.push((own.to_vec(), value.to_vec()));
+                if hits.len() == limit {
+                    return Ok(hits);
                 }
             }
             match page.next {
@@ -1778,12 +1696,19 @@ impl PluginRecords {
         for _ in 0..=RECORD_RETRIES {
             let reads: Vec<(&Scope, &str, &[u8])> =
                 seen.iter().map(|k| (&scope, PLUGIN_RECORDS, *k)).collect();
-            let observed = if reads.is_empty() {
-                Vec::new()
+            let (now, observed) = if reads.is_empty() {
+                let needs_clock = ops
+                    .iter()
+                    .any(|op| matches!(op, RecOp::Put { ttl_s, .. } if *ttl_s > 0));
+                let now = if needs_clock {
+                    self.store.now().await.map_err(unavailable)?
+                } else {
+                    0
+                };
+                (now, Vec::new())
             } else {
-                self.store.read(&reads).await.map_err(unavailable)?
+                self.store.read_at(&reads).await.map_err(unavailable)?
             };
-            let now = self.store.now().await.map_err(unavailable)?;
             for (i, (op, key)) in ops.iter().zip(&keys).enumerate() {
                 if !op.predicate() {
                     continue;

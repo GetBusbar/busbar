@@ -98,17 +98,24 @@ impl Issuer {
         let at = origin.find("://").map_or(0, |at| at + 3);
         let end = origin[at..].find('/').map_or(origin.len(), |end| at + end);
         let htu = format!("{}{path}", &origin[..end]);
-        let store = self.server.store();
-        let now = store.clock().await.unwrap_or_else(|_| SystemTime::now());
-        let verified = verify_proof(&Facade, verifiers, proof, method, &htu, now);
-        let verified = verified.map_err(|_| BAD_PROOF)?;
         let ath =
             busbar_plugin_sdk::codec::base64url_encode(&busbar_crypto::sha256(token.as_bytes()));
         if !CompactJws::parse(proof).is_ok_and(|jws| jws.claim_str("ath") == Some(ath.as_str())) {
             return Err(BAD_PROOF);
         }
-        let held = self.server.introspect(token).await.ok().flatten();
-        let issued = held.filter(|issued| issued.jkt.as_deref() == Some(verified.jkt.as_str()));
+        let store = self.server.store();
+        let (now, held) = match store.token_at(token).await {
+            Ok((secs, tok)) => (
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs),
+                tok,
+            ),
+            Err(_) => (SystemTime::now(), None),
+        };
+        let verified = verify_proof(&Facade, verifiers, proof, method, &htu, now);
+        let verified = verified.map_err(|_| BAD_PROOF)?;
+        let issued = held.filter(|issued| {
+            now < issued.expires_at && issued.jkt.as_deref() == Some(verified.jkt.as_str())
+        });
         let issued = issued.ok_or(BAD_TOKEN)?;
         let claim = format!("dpop-resource:{}:{}", verified.jkt, verified.jti);
         match store.claim_replay_id(&claim, verified.replay_until).await {

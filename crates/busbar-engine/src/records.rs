@@ -243,6 +243,11 @@ impl Records {
         }
     }
 
+    impl_one! {
+        /// Batches multiple exact-key lookups into one `M_READ`; prefix lookups scan individually.
+        pub async fn find_many(&self, lookups: &[(u32, u32, Vec<u8>)], caller: Option<&[u8; 32]>) -> Vec<Vec<(Vec<u8>, Vec<u8>)>> { let Some((records, stamp, name)) = &self.store else { let text = Self::text(caller); return lookups.iter().map(|(f, lim, k)| self.lookup(*f, *lim, k, text.as_deref())).collect(); }; let mut out = vec![Vec::new(); lookups.len()]; let mut exact_pos = Vec::new(); let mut exact_req = Vec::new(); for (idx, (flags, limit, key)) in lookups.iter().enumerate() { let Some(scope) = Self::scope(*flags, caller).filter(|_| flags & LK_CHAIN == 0) else { continue; }; if flags & LK_PREFIX != 0 { out[idx] = records.list((stamp, name), scope, key, *limit).await.unwrap_or_default(); } else if *limit > 0 && key.len() <= 1024 { exact_pos.push((idx, key.as_slice())); exact_req.push((scope, key.as_slice(), false)); } } if let Ok(vals) = records.get_many((stamp, name), &exact_req).await { for ((idx, key), val) in exact_pos.into_iter().zip(vals) { if let Some(v) = val { out[idx] = vec![(key.to_vec(), v.to_vec())]; } } } out }
+    }
+
     /// Executes a plane `COMMIT` batch, returning `(outcome, failed_op, refusal_status)`.
     pub async fn commit(&self, raw: &[u8], caller: Option<&[u8; 32]>) -> (u32, u32, u32) {
         use busbar_plugin_sdk::fail::refused::{R_DENIED, R_INVALID, R_UNSUPPORTED};

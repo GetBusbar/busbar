@@ -394,8 +394,18 @@ impl HookRuntime {
                 self.word_hooks.contains_key(w) && !self.route_gates.iter().any(|b| b.name == w)
             })
         });
-        if let Some(word) = word {
+        let bound_word = word.and_then(|w| {
+            self.route_gates.iter().find(|b| {
+                in_scope(b, attached, rv.group)
+                    && !rv.skip_gates.is_some_and(|ran| is_active(b, ran))
+                    && (b.hook.meta().points & (1 << h::POINT_ROUTE) != 0)
+                    && (b.name == w || b.hook.meta().words.iter().any(|x| x.as_ref() == w))
+            })
+        });
+        let mut ran_word: Option<Arc<Hook>> = None;
+        if let (Some(word), None) = (word, bound_word) {
             if let Some(hook) = self.word_hooks.get(word) {
+                ran_word = Some(Arc::clone(hook));
                 let mut sigs = rv.signals.to_vec();
                 sigs.push((h::S_ROUTING_POLICY, Vf::Text(word)));
                 let whv = hcodec::HookView {
@@ -435,66 +445,77 @@ impl HookRuntime {
             }
         }
         for bound in self.route_gates.iter().filter(|b| {
-            in_scope(b, attached, rv.group) && !rv.skip_gates.is_some_and(|ran| is_active(b, ran))
+            in_scope(b, attached, rv.group)
+                && !rv.skip_gates.is_some_and(|ran| is_active(b, ran))
+                && (b.hook.meta().points & (1 << h::POINT_ROUTE) != 0)
+                && !ran_word.as_ref().is_some_and(|h| Arc::ptr_eq(h, &b.hook))
         }) {
+            let policy_word =
+                word.filter(|_| bound_word.is_some_and(|bw| Arc::ptr_eq(&bw.hook, &bound.hook)));
             let content_slice = (bound.grant != HookGrant::None)
                 .then_some(rv.content)
                 .flatten()
                 .filter(|(b, _)| !b.is_empty());
             let has_content = content_slice.is_some();
-            let custom_view =
-                if has_content || !rv.project_facts.is_empty() || !rv.project_fields.is_empty() {
-                    let mut sigs = rv.signals.to_vec();
-                    let mut fields: Vec<(&str, Vf<'_>)> = Vec::new();
-                    for (key, val) in rv.project_facts {
-                        if *key == PJ_END_USER || (*key == PJ_TEXT_COMPLETE && !has_content) {
-                            continue;
-                        }
-                        let vf = match val {
-                            ProjectFact::U(n) => Vf::U(*n),
-                            ProjectFact::Text(s) => Vf::Text(s.as_str()),
-                        };
-                        sigs.push((*key, vf));
-                        let fname = match *key {
-                            PJ_TOTAL_CHARS => Some("total_chars"),
-                            PJ_STREAM => Some("stream"),
-                            PJ_TEXT_COMPLETE => Some("request_text_complete"),
-                            _ => None,
-                        };
-                        if let Some(name) = fname {
-                            if !rv.project_fields.iter().any(|(n, _)| n == name) {
-                                fields.push((name, vf));
-                            }
-                        }
+            let custom_view = if policy_word.is_some()
+                || has_content
+                || !rv.project_facts.is_empty()
+                || !rv.project_fields.is_empty()
+            {
+                let mut sigs = rv.signals.to_vec();
+                if let Some(pw) = policy_word {
+                    sigs.push((h::S_ROUTING_POLICY, Vf::Text(pw)));
+                }
+                let mut fields: Vec<(&str, Vf<'_>)> = Vec::new();
+                for (key, val) in rv.project_facts {
+                    if *key == PJ_END_USER || (*key == PJ_TEXT_COMPLETE && !has_content) {
+                        continue;
                     }
-                    for (name, val) in rv.project_fields {
-                        if name != "end_user" && (name != "request_text_complete" || has_content) {
-                            fields.push((name.as_str(), Vf::Text(val.as_str())));
-                        }
-                    }
-                    let (conversation, content_type) =
-                        content_slice.map_or((None, None), |(b, ct)| (Some(b), ct));
-                    let bhv = hcodec::HookView {
-                        signals: &sigs,
-                        fields: &fields,
-                        conversation,
-                        content_type,
-                        ..hv
+                    let vf = match val {
+                        ProjectFact::U(n) => Vf::U(*n),
+                        ProjectFact::Text(s) => Vf::Text(s.as_str()),
                     };
-                    match encode_view_bytes(&bhv, None) {
-                        Some(v) => Some(v),
-                        None if bound.on_error == HookOnError::FailClosed => {
-                            return Err(reject(
-                                Some(&bound.name),
-                                503,
-                                "route gate view encoding failed",
-                            ));
+                    sigs.push((*key, vf));
+                    let fname = match *key {
+                        PJ_TOTAL_CHARS => Some("total_chars"),
+                        PJ_STREAM => Some("stream"),
+                        PJ_TEXT_COMPLETE => Some("request_text_complete"),
+                        _ => None,
+                    };
+                    if let Some(name) = fname {
+                        if !rv.project_fields.iter().any(|(n, _)| n == name) {
+                            fields.push((name, vf));
                         }
-                        None => continue,
                     }
-                } else {
-                    None
+                }
+                for (name, val) in rv.project_fields {
+                    if name != "end_user" && (name != "request_text_complete" || has_content) {
+                        fields.push((name.as_str(), Vf::Text(val.as_str())));
+                    }
+                }
+                let (conversation, content_type) =
+                    content_slice.map_or((None, None), |(b, ct)| (Some(b), ct));
+                let bhv = hcodec::HookView {
+                    signals: &sigs,
+                    fields: &fields,
+                    conversation,
+                    content_type,
+                    ..hv
                 };
+                match encode_view_bytes(&bhv, None) {
+                    Some(v) => Some(v),
+                    None if bound.on_error == HookOnError::FailClosed => {
+                        return Err(reject(
+                            Some(&bound.name),
+                            503,
+                            "route gate view encoding failed",
+                        ));
+                    }
+                    None => continue,
+                }
+            } else {
+                None
+            };
             let view = custom_view.as_deref().unwrap_or(base_view.as_slice());
             let runner: Option<Arc<dyn ChildDispatch>> =
                 bound.child_dispatch.as_ref().zip(rv.child).map(|(g, ctx)| {
