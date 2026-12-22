@@ -227,11 +227,30 @@ impl<T> Slot<T> {
 #[repr(align(128))]
 struct FreeHead(AtomicU64);
 
-/// Concurrent, generation-checked slot table backed by fixed-address pages and a Treiber free list.
+#[cfg(not(loom))]
+const FREE_SHARDS: usize = 16;
+#[cfg(loom)]
+const FREE_SHARDS: usize = 1;
+
+#[cfg(not(loom))]
+fn free_shard_idx() -> usize {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    std::thread_local! {
+        static SHARD: usize = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & (FREE_SHARDS - 1);
+    }
+    SHARD.with(|&i| i)
+}
+
+#[cfg(loom)]
+fn free_shard_idx() -> usize {
+    0
+}
+
+/// Concurrent, generation-checked slot table backed by fixed-address pages and sharded Treiber free lists.
 pub struct Slots<T> {
     pages: [OnceLock<Box<[Slot<T>]>>; PAGES],
     fresh: AtomicU32,
-    free: FreeHead,
+    free: [FreeHead; FREE_SHARDS],
     // Supplies loom with the happens-before edge that `OnceLock` provides natively.
     #[cfg(loom)]
     page_edge: loom::sync::Mutex<()>,
@@ -262,7 +281,7 @@ impl<T: Send> Slots<T> {
         Slots {
             pages: [const { OnceLock::new() }; PAGES],
             fresh: AtomicU32::new(0),
-            free: FreeHead(AtomicU64::new(0)),
+            free: [const { FreeHead(AtomicU64::new(0)) }; FREE_SHARDS],
         }
     }
     #[cfg(loom)]
@@ -270,7 +289,7 @@ impl<T: Send> Slots<T> {
         Slots {
             pages: [const { OnceLock::new() }; PAGES],
             fresh: AtomicU32::new(0),
-            free: FreeHead(AtomicU64::new(0)),
+            free: [FreeHead(AtomicU64::new(0))],
             page_edge: loom::sync::Mutex::new(()),
         }
     }
@@ -291,9 +310,10 @@ impl<T: Send> Slots<T> {
         slots.get(offset)
     }
 
-    fn pop(&self) -> Option<u32> {
+    fn pop_from(&self, shard: usize) -> Option<u32> {
+        let head_cell = &self.free[shard].0;
         loop {
-            let head = self.free.0.load(Ordering::Acquire);
+            let head = head_cell.load(Ordering::Acquire);
             let top = (head & INDEX_MASK) as u32;
             if top == 0 {
                 return None;
@@ -301,9 +321,7 @@ impl<T: Send> Slots<T> {
             let next = self.slot(top - 1)?.next.load(Ordering::Relaxed);
             let tag = (head >> 32).wrapping_add(1);
             let new = (tag << 32) | u64::from(next);
-            if self
-                .free
-                .0
+            if head_cell
                 .compare_exchange_weak(head, new, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
             {
@@ -312,18 +330,28 @@ impl<T: Send> Slots<T> {
         }
     }
 
+    fn pop(&self) -> Option<u32> {
+        let start = free_shard_idx();
+        for step in 0..FREE_SHARDS {
+            let shard = (start + step) & (FREE_SHARDS - 1);
+            if let Some(index) = self.pop_from(shard) {
+                return Some(index);
+            }
+        }
+        None
+    }
+
     fn push(&self, index: u32) {
         let Some(slot) = self.slot(index) else {
             return;
         };
+        let head_cell = &self.free[free_shard_idx()].0;
         loop {
-            let head = self.free.0.load(Ordering::Acquire);
+            let head = head_cell.load(Ordering::Acquire);
             slot.next
                 .store((head & INDEX_MASK) as u32, Ordering::Relaxed);
             let new = (head & !INDEX_MASK) | (u64::from(index) + 1);
-            if self
-                .free
-                .0
+            if head_cell
                 .compare_exchange_weak(head, new, Ordering::Release, Ordering::Acquire)
                 .is_ok()
             {

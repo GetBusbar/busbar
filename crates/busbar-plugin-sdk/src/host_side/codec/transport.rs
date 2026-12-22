@@ -445,9 +445,9 @@ impl Bad {
 /// A grammar breach (count, order, length, flag bit): `RecErr::Size`, as A11's `decode_offer`.
 const GRAMMAR: Bad = Bad::Rec(RecErr::Size);
 
-/// Inline capacity of [`TransportBatch`]: up to 32 decoded items sit on the stack with zero heap
-/// allocation (matching `codec::plane::answer::HELD`); longer answers spill into `overflow`.
-pub const HELD: usize = 32;
+/// Inline capacity of [`TransportBatch`]: up to 8 decoded items sit on the stack with zero heap
+/// allocation; longer answers spill into `overflow`.
+pub const HELD: usize = 8;
 
 /// A validated, single-pass decoded batch of transport outputs borrowing the answer buffer.
 /// Whole-or-nothing: a batch is returned only after every record, grammar rule and `Wire` check
