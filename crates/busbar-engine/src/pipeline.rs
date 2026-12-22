@@ -63,13 +63,28 @@ use crate::trust::now_ms as lane_now_ms;
 #[derive(Debug, Default)]
 struct AlignedAtomicUsize(AtomicUsize);
 
+#[repr(align(128))]
+#[derive(Debug, Default)]
+struct AlignedAtomicU64(AtomicU64);
+
+const OK_SHARDS: usize = 16;
+
 /// Hot per-request lane counters isolated onto their own cache line away from read-mostly breaker state.
+/// `inflight` stays exact atomic for hard `max_concurrent` caps; observational `ok` is sharded per worker.
 #[repr(align(128))]
 #[derive(Debug, Default)]
 pub(crate) struct HotLane {
     pub inflight: AtomicUsize,
-    pub ok: AtomicU64,
+    ok_shards: [AlignedAtomicU64; OK_SHARDS],
     pub ewma_latency_us: AtomicU64,
+}
+
+impl HotLane {
+    impl_one! {
+        fn shard_idx() -> usize { static NEXT: AtomicUsize = AtomicUsize::new(0); thread_local! { static IDX: usize = NEXT.fetch_add(1, Ordering::Relaxed) & (OK_SHARDS - 1); } IDX.with(|&i| i) }
+        pub(crate) fn add_ok(&self) { self.ok_shards[Self::shard_idx()].0.fetch_add(1, Ordering::Relaxed); }
+        pub(crate) fn total_ok(&self) -> u64 { self.ok_shards.iter().map(|s| s.0.load(Ordering::Relaxed)).sum() }
+    }
 }
 
 /// Lock-free runtime state of one member lane (health probe verdict, breaker cooldown, live counters).
@@ -111,7 +126,7 @@ impl LaneStats {
 
     fn record(&self, ok: bool, (trip, base, max): Breaker, now: u64) {
         if ok {
-            self.hot.ok.fetch_add(1, Ordering::Relaxed);
+            self.hot.add_ok();
             return self.recover();
         }
         self.err.fetch_add(1, Ordering::Relaxed);
@@ -529,7 +544,7 @@ impl Serving {
         /// Whether member `at`'s circuit breaker is closed or past its cooldown (ready for a half-open trial).
         pub(crate) fn lane_open(&self, at: usize) -> bool { let Some(lane) = self.lanes.get(at) else { return true; }; let until = lane.cooldown_until_ms.load(Ordering::Acquire); until == 0 || lane_now_ms() >= until }
         /// Live lane routing status for admin routing views.
-        pub fn lane_status(&self, at: usize, set_cap: Option<u64>, node_avail: Option<u64>) -> LaneStatus { let mcap = self.snapshot.members.get(at).and_then(|m| m.max_concurrent); let eff_cap = match (mcap, set_cap) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }; let avail_of = |inf: u64| match (eff_cap.map(|c| c.saturating_sub(inf)), node_avail) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }; let Some(l) = self.lanes.get(at) else { return LaneStatus { usable: self.within_budget(at), cooldown_s: 0, available_concurrency: avail_of(0), inflight: 0, latency_us: None, ok: 0, err: 0, dead: !self.within_budget(at), trips: 0, last_trip_ms: None }; }; let u = l.cooldown_until_ms.load(Ordering::Acquire); let cd = u.saturating_sub(lane_now_ms()).div_ceil(1000); let ewma = l.hot.ewma_latency_us.load(Ordering::Relaxed); let ts = l.last_trip_s.load(Ordering::Relaxed); let inf = l.hot.inflight.load(Ordering::Relaxed); LaneStatus { usable: self.lane_usable(at), cooldown_s: cd, available_concurrency: avail_of(inf as u64), inflight: inf, latency_us: (ewma > 0).then_some(ewma), ok: l.hot.ok.load(Ordering::Relaxed), err: l.err.load(Ordering::Relaxed), dead: l.unhealthy.load(Ordering::Acquire) || !self.within_budget(at), trips: l.trips.load(Ordering::Relaxed), last_trip_ms: (ts > 0).then_some(ts.saturating_mul(1000)) } }
+        pub fn lane_status(&self, at: usize, set_cap: Option<u64>, node_avail: Option<u64>) -> LaneStatus { let mcap = self.snapshot.members.get(at).and_then(|m| m.max_concurrent); let eff_cap = match (mcap, set_cap) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }; let avail_of = |inf: u64| match (eff_cap.map(|c| c.saturating_sub(inf)), node_avail) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }; let Some(l) = self.lanes.get(at) else { return LaneStatus { usable: self.within_budget(at), cooldown_s: 0, available_concurrency: avail_of(0), inflight: 0, latency_us: None, ok: 0, err: 0, dead: !self.within_budget(at), trips: 0, last_trip_ms: None }; }; let u = l.cooldown_until_ms.load(Ordering::Acquire); let cd = u.saturating_sub(lane_now_ms()).div_ceil(1000); let ewma = l.hot.ewma_latency_us.load(Ordering::Relaxed); let ts = l.last_trip_s.load(Ordering::Relaxed); let inf = l.hot.inflight.load(Ordering::Relaxed); LaneStatus { usable: self.lane_usable(at), cooldown_s: cd, available_concurrency: avail_of(inf as u64), inflight: inf, latency_us: (ewma > 0).then_some(ewma), ok: l.hot.total_ok(), err: l.err.load(Ordering::Relaxed), dead: l.unhealthy.load(Ordering::Acquire) || !self.within_budget(at), trips: l.trips.load(Ordering::Relaxed), last_trip_ms: (ts > 0).then_some(ts.saturating_mul(1000)) } }
         /// Records one upstream attempt's duration in microseconds into the lane's EWMA latency.
         pub(crate) fn record_lane_latency(&self, at: usize, us: u64) { if let Some(l) = self.lanes.get(at) { let s = us.max(1); let p = l.hot.ewma_latency_us.load(Ordering::Relaxed); l.hot.ewma_latency_us.store(if p == 0 { s } else { p.saturating_mul(3).saturating_add(s) / 4 }, Ordering::Relaxed); } }
         /// Marks one in-flight attempt on member `at`.
@@ -627,7 +642,7 @@ impl Serving {
         /// Records completion of one attempt on member `at`, updating its circuit breaker: at the failure threshold the
         /// lane is benched for the base cooldown, doubled each trip without a success, up to the maximum. A failure that
         /// lands while it is already benched moves neither.
-        pub(crate) fn leave_lane_with(&self, at: usize, ok: bool, breaker: Breaker) { let Some(lane) = self.lanes.get(at) else { return; }; lane.hot.inflight.fetch_sub(1, Ordering::Relaxed); if ok { lane.hot.ok.fetch_add(1, Ordering::Relaxed); lane.recover(); } else { lane.record(false, breaker, lane_now_ms()); } }
+        pub(crate) fn leave_lane_with(&self, at: usize, ok: bool, breaker: Breaker) { let Some(lane) = self.lanes.get(at) else { return; }; lane.hot.inflight.fetch_sub(1, Ordering::Relaxed); if ok { lane.hot.add_ok(); lane.recover(); } else { lane.record(false, breaker, lane_now_ms()); } }
     }
 }
 
@@ -1563,7 +1578,7 @@ impl Node {
                 let n = |c: &AtomicU64| c.load(Ordering::Relaxed);
                 let (ok, err, inflight, streak) = lane.map_or((0, 0, 0, 0), |l| {
                     let inflight = l.hot.inflight.load(Ordering::Relaxed);
-                    (n(&l.hot.ok), n(&l.err), inflight, n(&l.streak))
+                    (l.hot.total_ok(), n(&l.err), inflight, n(&l.streak))
                 });
                 let budget = member.max_requests.map_or(-1i64, |max| {
                     let used = serving
@@ -2355,6 +2370,10 @@ async fn flush(out: &mut DynOut<'_>) {
 /// Object-safe synchronous portion of [`Respond`] (used by [`DynOut`] to collapse monomorphizations).
 pub(crate) trait SyncRespond {
     fn emit(&self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String>;
+    impl_one! {
+        fn emit_stamped(&self, pieces: u32, arg: u32, parts: &[&[u8]], head_stamped: bool) -> Result<(), String> { let _ = head_stamped; self.emit(pieces, arg, parts) }
+        fn with_security_policy(&self, f: &mut dyn FnMut(Option<&str>, bool)) { f(None, false); }
+    }
     fn cut(&self);
     fn waited(&self, upstream: Duration);
     fn upgrade(&self) -> bool;
@@ -2389,6 +2408,8 @@ impl<'a> DynOut<'a> {
     impl_one! {
         pub(crate) fn new(sync: &'a dyn SyncRespond, state: &'a Cell<AsyncState>) -> Self { Self { sync, state } }
         pub(crate) fn reborrow(&mut self) -> DynOut<'_> { DynOut { sync: self.sync, state: self.state } }
+        pub(crate) fn with_security_policy(&self, f: &mut dyn FnMut(Option<&str>, bool)) { self.sync.with_security_policy(f); }
+        pub(crate) fn emit_stamped(&mut self, pieces: u32, arg: u32, parts: &[&[u8]], head_stamped: bool) -> Result<(), String> { self.sync.emit_stamped(pieces, arg, parts, head_stamped) }
         fn set_stamp(&mut self, stamp: crate::authn::Stamp) { self.sync.set_stamp(stamp); }
         /// Synchronizes cancellation with [`drive_loop`] after a `select!`/`timeout` drops a pending `flush`/`message` future.
         pub(crate) async fn cancel_sync(&self) { std::future::poll_fn(|_| match self.state.replace(AsyncState::Idle) { AsyncState::Cancel => { self.state.set(AsyncState::Cancel); Poll::Pending } other => { self.state.set(other); Poll::Ready(()) } }).await; }
@@ -2436,6 +2457,7 @@ impl Drop for DynMessage<'_> {
 impl Respond for DynOut<'_> {
     impl_one! {
         fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> { self.sync.emit(pieces, arg, parts) }
+        fn emit_stamped(&mut self, pieces: u32, arg: u32, parts: &[&[u8]], head_stamped: bool) -> Result<(), String> { self.sync.emit_stamped(pieces, arg, parts, head_stamped) }
         fn flush(&mut self) -> impl Future<Output = Result<(), String>> { DynFlush { state: self.state, active: false } }
         fn cut(&mut self) { self.sync.cut(); }
         fn waited(&mut self, upstream: Duration) { self.sync.waited(upstream); }
@@ -2449,6 +2471,8 @@ impl Respond for DynOut<'_> {
 impl<R: Respond> SyncRespond for RefCell<Wrapped<'_, R>> {
     impl_one! {
         fn emit(&self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> { self.borrow_mut().emit(pieces, arg, parts) }
+        fn emit_stamped(&self, pieces: u32, arg: u32, parts: &[&[u8]], head_stamped: bool) -> Result<(), String> { self.borrow_mut().emit_stamped(pieces, arg, parts, head_stamped) }
+        fn with_security_policy(&self, f: &mut dyn FnMut(Option<&str>, bool)) { let b = self.borrow(); if let Some(r) = b.out.as_deref() { let (h, n) = r.security_policy(); f(h, n); } else { f(None, false); } }
         fn cut(&self) { self.borrow_mut().cut(); }
         fn waited(&self, upstream: Duration) { self.borrow_mut().waited(upstream); }
         fn upgrade(&self) -> bool { self.borrow_mut().upgrade() }
@@ -2613,7 +2637,9 @@ impl_one! {
 
 impl<R: Respond> Respond for Wrapped<'_, R> {
     impl_one! {
-        fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> { if self.timing.is_none() && self.stamp.is_none() { return self.responder().emit(pieces, arg, parts); } let Some((head, rest)) = parts.split_first().filter(|_| pieces & t::E_HEAD != 0) else { return self.responder().emit(pieces, arg, parts); }; let Some(stamped) = decorate_head(head, self.timing, self.stamp.as_ref())? else { return self.responder().emit(pieces, arg, parts); }; if parts.len() <= 4 { let mut stack = [&[][..]; 4]; stack[0] = stamped.as_slice(); stack[1..parts.len()].copy_from_slice(rest); return self.responder().emit(pieces, arg, &stack[..parts.len()]); } let mut all = Vec::with_capacity(parts.len()); all.push(stamped.as_slice()); all.extend_from_slice(rest); self.responder().emit(pieces, arg, &all) }
+        fn security_policy(&self) -> (Option<&str>, bool) { self.out.as_deref().map_or((None, false), Respond::security_policy) }
+        fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> { self.emit_stamped(pieces, arg, parts, false) }
+        fn emit_stamped(&mut self, pieces: u32, arg: u32, parts: &[&[u8]], head_stamped: bool) -> Result<(), String> { if self.timing.is_none() && self.stamp.is_none() { return self.responder().emit_stamped(pieces, arg, parts, head_stamped); } let Some((head, rest)) = parts.split_first().filter(|_| pieces & t::E_HEAD != 0) else { return self.responder().emit_stamped(pieces, arg, parts, head_stamped); }; let Some(stamped) = decorate_head(head, self.timing, self.stamp.as_ref())? else { return self.responder().emit_stamped(pieces, arg, parts, head_stamped); }; if parts.len() <= 4 { let mut stack = [&[][..]; 4]; stack[0] = stamped.as_slice(); stack[1..parts.len()].copy_from_slice(rest); return self.responder().emit_stamped(pieces, arg, &stack[..parts.len()], head_stamped); } let mut all = Vec::with_capacity(parts.len()); all.push(stamped.as_slice()); all.extend_from_slice(rest); self.responder().emit_stamped(pieces, arg, &all, head_stamped) }
         fn has_pending(&self) -> bool { self.out.as_deref().expect("responder available").has_pending() }
         fn cut(&mut self) { self.responder().cut(); }
         fn upgrade(&mut self) -> bool { self.responder().upgrade() }

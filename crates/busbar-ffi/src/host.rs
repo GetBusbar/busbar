@@ -379,6 +379,7 @@ impl ActiveStack {
         self.len
     }
 
+    #[inline]
     fn push(&mut self, active: Active) -> bool {
         let Some(entry) = self.entries.get_mut(self.len) else {
             return false;
@@ -388,10 +389,12 @@ impl ActiveStack {
         true
     }
 
+    #[inline]
     fn last_mut(&mut self) -> Option<&mut Active> {
         self.entries.get_mut(self.len.checked_sub(1)?)?.as_mut()
     }
 
+    #[inline]
     fn index_of(&self, serial: u64) -> Option<usize> {
         let top = self.len.checked_sub(1)?;
         if self.entries[top]
@@ -405,17 +408,22 @@ impl ActiveStack {
             .position(|entry| entry.as_ref().is_some_and(|entry| entry.serial == serial))
     }
 
+    #[inline]
     fn get(&self, serial: u64) -> Option<&Active> {
         self.entries.get(self.index_of(serial)?)?.as_ref()
     }
 
+    #[inline]
     fn remove(&mut self, serial: u64) -> Option<Active> {
         let at = self.index_of(serial)?;
         let removed = self.entries[at].take()?;
-        for index in at..self.len - 1 {
-            self.entries[index] = self.entries[index + 1].take();
+        let last = self.len - 1;
+        if at != last {
+            for index in at..last {
+                self.entries[index] = self.entries[index + 1].take();
+            }
         }
-        self.len -= 1;
+        self.len = last;
         Some(removed)
     }
 }
@@ -558,9 +566,11 @@ impl OutLease<'_> {
     }
 
     /// Reclaims an owned buffer after wiping `[len, exposed)` so pooled blocks carry no trailing bytes.
+    #[inline]
     pub fn into_buf(self) -> (Vec<u8>, usize) {
         let len = self.raw.len();
-        let (buf, len) = match take_lease(self.serial) {
+        let active = ACTIVE.with_borrow_mut(|stack| stack.remove(self.serial));
+        let (buf, len) = match active {
             Some(Active {
                 buf: ActiveBuffer::Owned(mut buf),
                 exposed,

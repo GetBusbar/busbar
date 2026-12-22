@@ -358,9 +358,14 @@ impl<'call> Out<'call> {
     pub fn written(&self) -> usize {
         self.raw.len
     }
+    /// True if the current buffer has at least `need` free bytes without growing.
+    #[inline]
+    pub fn has_room(&self, need: usize) -> bool {
+        self.raw.cap.saturating_sub(self.raw.len) >= need
+    }
     /// Ensures room for `need` additional bytes via `HostFns::grow`; returns false if capacity is exhausted.
     pub fn room(&mut self, need: usize) -> bool {
-        if self.raw.cap.saturating_sub(self.raw.len) >= need {
+        if self.has_room(need) {
             return true;
         }
         let Some(grow) = self.host.fns.grow else {

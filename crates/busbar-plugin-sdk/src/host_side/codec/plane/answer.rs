@@ -181,6 +181,41 @@ pub fn fault(e: RecErr) -> FaultReason {
     }
 }
 
+/// Error returned by [`decode_deferred_answer`], preserving envelope-vs-plane fault precedence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaneDeferredErr {
+    Status(crate::types::Status),
+    Envelope(FaultReason),
+    Plane(FaultReason),
+}
+
+/// Decodes a [`crate::host_side::answer::DeferredAnswer`] in a single pass, staging all items
+/// before delivering any to `sink`. Envelope faults outrank kind-decoder faults.
+pub fn decode_deferred_answer(
+    call: Call,
+    demux: bool,
+    declaration: Declaration<'_>,
+    answer: crate::host_side::answer::DeferredAnswer<'_>,
+    sink: &mut dyn FnMut(PlaneOut<'_>),
+    notes: &mut dyn Notes,
+) -> Result<(), PlaneDeferredErr> {
+    match answer {
+        crate::host_side::answer::DeferredAnswer::Walked(ans) => {
+            if ans.status != crate::types::Status::OK {
+                return Err(PlaneDeferredErr::Status(ans.status));
+            }
+            decode_answer(call, demux, declaration, ans.records(), sink, notes)
+                .map_err(PlaneDeferredErr::Plane)
+        }
+        crate::host_side::answer::DeferredAnswer::Unwalked(unwalked) => unwalked
+            .walk(|recs| decode_answer(call, demux, declaration, recs, sink, notes))
+            .map_err(|r| match r {
+                crate::host_side::answer::Refusal::Envelope(e) => PlaneDeferredErr::Envelope(e),
+                crate::host_side::answer::Refusal::Decode(d) => PlaneDeferredErr::Plane(d),
+            }),
+    }
+}
+
 /// Decodes one OK answer of `call` into the sink. `demux` = the image declared `demux` (a CHANNEL is otherwise
 /// FAULT UnknownTag). The answer is checked whole before the first item reaches the sink.
 pub fn decode_answer(

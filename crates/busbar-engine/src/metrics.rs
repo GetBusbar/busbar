@@ -50,7 +50,7 @@ struct Rolling {
     sum: f64,
 }
 
-impl_one! { fn sketch() -> DDSketch { DDSketch::new(Config::new(0.001, 4_096, 1.0e-9)) } }
+impl_one! { fn sketch() -> DDSketch { DDSketch::new(Config::new(0.01, 1_024, 1.0e-9)) } }
 
 impl Rolling {
     fn add(&mut self, value: f64, at: Instant, width: Duration) {
@@ -263,4 +263,50 @@ pub fn registry() -> &'static Registry {
 /// Increments counter `name` by `by`.
 pub fn count(name: &'static str, labels: Labels<'_>, by: u64) {
     registry().count(name, labels, by);
+}
+
+#[cfg(test)]
+mod sketch_tests {
+    use super::*;
+
+    #[test]
+    fn ddsketch_preserves_tail_accuracy_across_six_orders_of_magnitude() {
+        let reg = Registry::default();
+        let h = reg
+            .handle(
+                FAMILY_SUMMARY,
+                "busbar_plane_request_duration_seconds",
+                &[("plane", "test")],
+            )
+            .expect("summary handle");
+        let now = Instant::now();
+        let mut samples = Vec::with_capacity(2000);
+        for i in 0..1000 {
+            // 10us..1ms fast requests
+            samples.push(0.000_010 + (i as f64) * 0.000_001);
+        }
+        for i in 0..900 {
+            // 10ms..100ms medium requests
+            samples.push(0.010 + (i as f64) * 0.000_100);
+        }
+        for i in 0..100 {
+            // 1s..10s slow tail requests
+            samples.push(1.0 + (i as f64) * 0.09);
+        }
+        h.observe_batch(&samples, now, Duration::from_secs(60));
+        let rendered = h.0.samples(now, Duration::from_secs(60));
+        let q = |target: f64| {
+            rendered
+                .iter()
+                .find(|s| s.role == SAMPLE_QUANTILE && (s.bound - target).abs() < 1.0e-9)
+                .map(|s| s.value)
+                .expect("quantile present")
+        };
+        let p50 = q(0.5);
+        let p95 = q(0.95);
+        let p99 = q(0.99);
+        assert!(p50 > 0.000_9 && p50 < 0.012, "p50={p50}");
+        assert!(p95 > 0.09 && p95 < 1.2, "p95={p95}");
+        assert!(p99 > 7.5 && p99 < 9.5, "p99={p99}");
+    }
 }

@@ -769,6 +769,7 @@ pub(crate) fn put_u32s_in(
 }
 
 /// One whole record from `parts` (the body, back to back), or Full with nothing written.
+#[inline]
 pub(crate) fn put_parts<W: RawWrite + ?Sized>(
     w: &mut W,
     tag: u16,
@@ -777,6 +778,7 @@ pub(crate) fn put_parts<W: RawWrite + ?Sized>(
     put_parts_iter(w, tag, parts.iter().copied())
 }
 
+#[inline]
 pub(crate) fn put_parts_iter<'a, W: RawWrite + ?Sized>(
     w: &mut W,
     tag: u16,
@@ -875,6 +877,7 @@ pub(crate) fn put_prefixed_nested_in(
     Ok(())
 }
 
+#[inline]
 pub(crate) fn put_pair_in<W: RawWrite + ?Sized>(
     w: &mut W,
     tag: u16,
@@ -971,6 +974,11 @@ impl Out<'_> {
     pub fn host(&self) -> &'static crate::ffi::Host {
         self.sink.host()
     }
+    /// True if the underlying buffer currently has room for `need` additional bytes without growing.
+    #[inline]
+    pub fn has_room(&self, need: usize) -> bool {
+        self.sink.has_room(need)
+    }
 }
 impl RawWrite for Out<'_> {
     fn written(&self) -> usize {
@@ -1025,6 +1033,34 @@ impl<'a> Fixed<'a> {
     }
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes[..self.len]
+    }
+    /// Encodes a pair record using ordinary copies; callers MUST restrict this to a strict allowlist
+    /// of non-secret public headers and route all other headers through `Writer::put_pair`.
+    #[inline]
+    pub fn put_pair_plain(&mut self, tag: u16, name: &str, value: &[u8]) -> Result<(), Full> {
+        let head = PairRec {
+            name_len: u32::try_from(name.len()).map_err(|_| Full)?,
+            _r: 0,
+        };
+        let len = head
+            .as_bytes()
+            .len()
+            .checked_add(name.len())
+            .and_then(|n| n.checked_add(value.len()))
+            .ok_or(Full)?;
+        let rec = RecHead {
+            tag,
+            _r: 0,
+            len: u32::try_from(len).map_err(|_| Full)?,
+        };
+        let size = record_size(len).ok_or(Full)?;
+        self.room(size)?;
+        self.append(rec.as_bytes());
+        self.append(head.as_bytes());
+        self.append(name.as_bytes());
+        self.append(value);
+        self.append(&ZEROS[..size - HEAD - len]);
+        Ok(())
     }
 }
 impl RawWrite for Fixed<'_> {

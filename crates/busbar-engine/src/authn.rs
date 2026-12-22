@@ -562,11 +562,13 @@ crate::impl_one! {
     #[derive(Debug, Default)] pub struct CarrierList(Box<[String]>);
     impl std::ops::Deref for CarrierList { type Target = [String]; fn deref(&self) -> &[String] { &self.0 } }
     static CARRIERS_LOCK: Mutex<()> = Mutex::new(());
+    static CARRIERS_GEN: AtomicU64 = AtomicU64::new(1);
     static CARRIERS_SNAP: std::sync::LazyLock<arc_swap::ArcSwap<CarrierList>> = std::sync::LazyLock::new(|| arc_swap::ArcSwap::from_pointee(CarrierList::default()));
-    /// Lock-free snapshot of every admitted auth instance's D_CARRIER header names.
-    pub fn carriers_snapshot() -> arc_swap::Guard<Arc<CarrierList>> { CARRIERS_SNAP.load() }
+    thread_local! { static WORKER_CARRIERS: std::cell::RefCell<(u64, Arc<CarrierList>)> = std::cell::RefCell::new((0, Arc::new(CarrierList::default()))); }
+    /// Worker-local cached snapshot of every admitted auth instance's D_CARRIER header names.
+    pub fn carriers_snapshot() -> Arc<CarrierList> { let gen = CARRIERS_GEN.load(Ordering::Acquire); WORKER_CARRIERS.with(|c| { let mut cur = c.borrow_mut(); if cur.0 != gen { cur.1 = CARRIERS_SNAP.load_full(); cur.0 = gen; } Arc::clone(&cur.1) }) }
     /// Registers one or more admitted D_CARRIER header names (withheld from every plane, upstream and responder).
-    pub fn register_carriers<S: AsRef<str>>(names: &[S]) { let _g = CARRIERS_LOCK.lock().unwrap_or_else(PoisonError::into_inner); let cur = CARRIERS_SNAP.load(); let fresh: Vec<String> = names.iter().map(AsRef::as_ref).filter(|n| !cur.iter().any(|c| c == n)).map(str::to_owned).collect(); if !fresh.is_empty() { let mut next = Vec::with_capacity(cur.len() + fresh.len()); next.extend(cur.iter().cloned()); next.extend(fresh); CARRIERS_SNAP.store(Arc::new(CarrierList(next.into_boxed_slice()))); } }
+    pub fn register_carriers<S: AsRef<str>>(names: &[S]) { let _g = CARRIERS_LOCK.lock().unwrap_or_else(PoisonError::into_inner); let cur = CARRIERS_SNAP.load(); let fresh: Vec<String> = names.iter().map(AsRef::as_ref).filter(|n| !cur.iter().any(|c| c == n)).map(str::to_owned).collect(); if !fresh.is_empty() { let mut next = Vec::with_capacity(cur.len() + fresh.len()); next.extend(cur.iter().cloned()); next.extend(fresh); CARRIERS_SNAP.store(Arc::new(CarrierList(next.into_boxed_slice()))); CARRIERS_GEN.fetch_add(1, Ordering::Release); } }
 }
 
 /// One `refresh` of `auth` after a KEYS_STALE verify: single-flight per instance and at most once per
@@ -972,6 +974,8 @@ impl ReplayTable {
 
 /// Virtual key table, token signer, delegate revocations, replay guard, and resource tickets.
 pub struct Keys {
+    cache_id: u64,
+    signer_epoch: AtomicU64,
     rows: Mutex<Vec<Key>>,
     index: arc_swap::ArcSwap<HashMap<String, Arc<KeyEntry>>>,
     signer: arc_swap::ArcSwapOption<crate::tokens::Signer>,
@@ -1039,10 +1043,21 @@ impl Drop for LocalClaim<'_> {
 type TableSnapshot = (Vec<Key>, Option<Option<Vec<u8>>>);
 type ReplayPrep = (Arc<st::CoreStore>, [u8; 32], u64, u64, Vec<([u8; 32], u64)>);
 
+impl_one! {
+    const BBK_CACHE_MAX: usize = 512;
+    type BbkCacheKey = (u64, u64, [u8; 32]);
+    struct BbkCache { entries: HashMap<BbkCacheKey, crate::tokens::KeyClaims>, order: std::collections::VecDeque<BbkCacheKey> }
+    impl BbkCache { fn new() -> Self { Self { entries: HashMap::new(), order: std::collections::VecDeque::new() } } fn get(&self, key: &BbkCacheKey) -> Option<crate::tokens::KeyClaims> { self.entries.get(key).cloned() } fn insert(&mut self, key: BbkCacheKey, claims: crate::tokens::KeyClaims) { if let Some(slot) = self.entries.get_mut(&key) { *slot = claims; return; } while self.entries.len() >= BBK_CACHE_MAX { if let Some(old) = self.order.pop_front() { self.entries.remove(&old); } } self.order.push_back(key); self.entries.insert(key, claims); } }
+    static NEXT_KEYS_ID: AtomicU64 = AtomicU64::new(1);
+    thread_local! { static BBK_CACHE: std::cell::RefCell<BbkCache> = std::cell::RefCell::new(BbkCache::new()); }
+}
+
 impl Keys {
     /// An empty table whose tokens `signer` signs.
     pub fn signed_by(signer: Option<crate::tokens::Signer>) -> Self {
         Self {
+            cache_id: NEXT_KEYS_ID.fetch_add(1, Ordering::Relaxed),
+            signer_epoch: AtomicU64::new(1),
             rows: Mutex::default(),
             index: arc_swap::ArcSwap::from_pointee(HashMap::new()),
             signer: arc_swap::ArcSwapOption::new(signer.map(Arc::new)),
@@ -1093,7 +1108,7 @@ impl Keys {
         /// Rotates key `id` to a new generation, invalidating all prior tokens and delegates.
         pub fn rotate(&self, id: &str) -> Result<Option<(Key, String)>, String> { self.rotate_with(id, None) }
         /// Replaces the active token signer on reload (`None` disables signing and verification).
-        pub fn resign(&self, signer: Option<crate::tokens::Signer>) { self.signer.store(signer.map(Arc::new)); self.notify(); }
+        pub fn resign(&self, signer: Option<crate::tokens::Signer>) { self.signer.store(signer.map(Arc::new)); self.signer_epoch.fetch_add(1, Ordering::Release); self.notify(); }
         fn notify(&self) { self.changed.send_modify(|n| *n = n.wrapping_add(1)); }
         pub(crate) fn changes(&self) -> tokio::sync::watch::Receiver<u64> { self.changed.subscribe() }
         pub(crate) fn deadline(&self, id: &str) -> Option<u64> { self.index.load().get(id).and_then(|e| e.key.expires_at) }
@@ -1679,28 +1694,8 @@ impl Keys {
         Some((now, f(signer, now)?))
     }
 
-    pub fn verified_with(
-        &self,
-        token: &str,
-        override_signer: Option<&Option<crate::tokens::Signer>>,
-    ) -> Option<(String, Option<String>, Held)> {
-        let (now, claims) =
-            self.resolve_signer(override_signer, |s, n| s.key_claims_any(token, n))?;
-        let index = self.index.load();
-        let key = &index.get(&claims.sub)?.key;
-        (key.stands(now)
-            && claims.g.as_deref() == Some(key.generation.as_str())
-            && claims.audience == key.audience)
-            .then(|| {
-                (
-                    key.id.clone(),
-                    key.admin.clone(),
-                    Held {
-                        g: key.generation.clone(),
-                        exp: claims.exp,
-                    },
-                )
-            })
+    impl_one! {
+        pub fn verified_with(&self, token: &str, override_signer: Option<&Option<crate::tokens::Signer>>) -> Option<(String, Option<String>, Held)> { self.resync_if_dirty().ok()?; let now = now_s(); let claims = if let Some(ov) = override_signer { ov.as_ref()?.key_claims_any(token, now)? } else { let epoch = self.signer_epoch.load(Ordering::Acquire); let cache_key = (self.cache_id, epoch, busbar_crypto::sha256(token.as_bytes())); if let Some(hit) = BBK_CACHE.with(|c| c.borrow().get(&cache_key)) { if hit.exp <= now { return None; } hit } else { let held = self.signer.load(); let claims = held.as_deref()?.key_claims_any(token, now)?; if self.signer_epoch.load(Ordering::Acquire) == epoch { BBK_CACHE.with(|c| c.borrow_mut().insert(cache_key, claims.clone())); } claims } }; let index = self.index.load(); let key = &index.get(&claims.sub)?.key; (key.stands(now) && !key.revoked && key.deleted_at.is_none() && claims.exp > now && claims.g.as_deref() == Some(key.generation.as_str()) && claims.audience == key.audience).then(|| (key.id.clone(), key.admin.clone(), Held { g: key.generation.clone(), exp: claims.exp })) }
     }
 
     /// The admin-door refusal reason for a stored-key token (`bbk_`) signed by this node and holding an admin grant
@@ -3285,5 +3280,67 @@ mod replay_and_adoption_tests {
             (decoded_keys[0].rotation_count, decoded_keys[0].rotated_at),
             (3, Some(1234))
         );
+    }
+
+    #[test]
+    fn bbk_cache_enforces_expiry_revocation_rotation_resign_and_override_signer() {
+        let signer_a = crate::tokens::Signer::of_secret(&[11; 32]).expect("signer a");
+        let signer_b = crate::tokens::Signer::of_secret(&[22; 32]).expect("signer b");
+        let keys = Keys::signed_by(Some(
+            crate::tokens::Signer::of_secret(&[11; 32]).expect("signer a"),
+        ));
+        let (k1, tok1) = keys
+            .mint(Mint {
+                name: "cached".into(),
+                ..Mint::default()
+            })
+            .expect("mint");
+        // 1. First verify populates cache, second verify hits cache cleanly.
+        assert_eq!(keys.verify(&tok1).map(|(id, _)| id), Some(k1.id.clone()));
+        assert_eq!(keys.verify(&tok1).map(|(id, _)| id), Some(k1.id.clone()));
+        // 2. override_signer MUST bypass the cache (wrong signer fails even when cached).
+        assert!(keys.verified_with(&tok1, Some(&Some(signer_b))).is_none());
+        assert!(keys.verified_with(&tok1, Some(&None)).is_none());
+        // 3. Rotation invalidates cached token immediately via live generation check.
+        let (_, tok1_rot) = keys.rotate(&k1.id).expect("rotate").expect("rotated");
+        assert!(keys.verify(&tok1).is_none());
+        assert_eq!(
+            keys.verify(&tok1_rot).map(|(id, _)| id),
+            Some(k1.id.clone())
+        );
+        // 4. Revocation invalidates cached token immediately via live key check.
+        keys.revoke(&k1.id).expect("revoke");
+        assert!(keys.verify(&tok1_rot).is_none());
+        // 5. Expired token is never accepted from cache.
+        let (k2, _) = keys
+            .mint(Mint {
+                name: "exp".into(),
+                ..Mint::default()
+            })
+            .expect("mint k2");
+        let expired_tok = signer_a.mint(&k2.id, 1, &k2.generation);
+        assert!(keys.verify(&expired_tok).is_none());
+        // 6. resign() bumps signer_epoch and invalidates previously cached tokens.
+        let (k3, tok3) = keys
+            .mint(Mint {
+                name: "resign".into(),
+                ..Mint::default()
+            })
+            .expect("mint k3");
+        assert_eq!(keys.verify(&tok3).map(|(id, _)| id), Some(k3.id.clone()));
+        keys.resign(Some(
+            crate::tokens::Signer::of_secret(&[33; 32]).expect("signer c"),
+        ));
+        assert!(keys.verify(&tok3).is_none());
+        // 7. Delete invalidates cached token immediately.
+        let (k4, tok4) = keys
+            .mint(Mint {
+                name: "del".into(),
+                ..Mint::default()
+            })
+            .expect("mint k4");
+        assert_eq!(keys.verify(&tok4).map(|(id, _)| id), Some(k4.id.clone()));
+        keys.delete_with(&k4.id, None).expect("delete");
+        assert!(keys.verify(&tok4).is_none());
     }
 }

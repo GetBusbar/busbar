@@ -127,7 +127,7 @@ fn a_distribution_states_seven_quantiles_its_sum_and_its_count() {
     let bounds: Vec<f64> = quantiles.map(|s| s.bound).collect();
     assert_eq!(bounds, [0.0, 0.5, 0.9, 0.95, 0.99, 0.999, 1.0]);
     assert_eq!((samples[0].value, samples[6].value), (1.0, 3.0));
-    assert!((samples[1].value - 2.0).abs() < 0.001, "{samples:?}");
+    assert!((samples[1].value - 2.0).abs() < 0.02, "{samples:?}");
     assert_eq!((samples[7].role, samples[7].value), (SAMPLE_SUM, 6.0));
     assert_eq!((samples[8].role, samples[8].value), (SAMPLE_COUNT, 3.0));
 }

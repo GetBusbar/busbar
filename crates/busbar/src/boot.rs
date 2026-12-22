@@ -108,7 +108,9 @@ type HopGuard = (
 /// a linked hook image declares.
 fn declared(images: &[Image]) -> (Vec<(&Image, busbar_config::Plane)>, Vec<String>) {
     let (mut planes, mut words) = (Vec::new(), Vec::new());
+    let mut scratch = vec![0u8; busbar_host::image::OUT_MAX];
     for image in images {
+        let _ = image.describe_cached_with(&mut scratch);
         let declared = image.declared();
         words.extend(declared.words);
         if let (true, Some(term)) = (image.is_plane(), declared.term) {

@@ -3,6 +3,44 @@
 
 //! Plane plugin kind (`Plane` trait, `plane` module, wire records, and host proxy).
 
+#[cfg(feature = "host")]
+macro_rules! plane_opener_pair {
+    ($name:ident, $deferred:ident, $bit:expr, ($($arg:ident: $ty:ty),*), |$self:ident, $lease:ident| $body:expr) => {
+        pub fn $name<'o>(&$self, buf: &'o mut crate::host_side::out_bufs::HostOut, $($arg: $ty),*) -> Result<(Option<SessionHandle>, crate::host_side::answer::Answer<'o>), crate::fail::CallError> {
+            let (s, a) = crate::host_side::proxy::opener::<Marker>(&$self.inst, crate::host_side::proxy::entry($bit), buf, |$lease| $body)?;
+            Ok((s.map(|session| SessionHandle { inst: std::sync::Arc::clone(&$self.inst), session }), a))
+        }
+        pub fn $deferred<'o>(&$self, buf: &'o mut crate::host_side::out_bufs::HostOut, $($arg: $ty),*) -> Result<(Option<SessionHandle>, crate::host_side::answer::DeferredAnswer<'o>), crate::fail::CallError> {
+            let (s, a) = crate::host_side::proxy::opener_deferred::<Marker>(&$self.inst, crate::host_side::proxy::entry($bit), buf, |$lease| $body)?;
+            Ok((s.map(|session| SessionHandle { inst: std::sync::Arc::clone(&$self.inst), session }), a))
+        }
+    };
+}
+
+#[cfg(feature = "host")]
+macro_rules! plane_sync_pair {
+    ($name:ident, $deferred:ident, $bit:expr, ($($arg:ident: $ty:ty),*), |$self:ident, $lease:ident| $body:expr) => {
+        pub fn $name<'o>(&$self, buf: &'o mut crate::host_side::out_bufs::HostOut, $($arg: $ty),*) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
+            crate::host_side::proxy::sync(&$self.inst, crate::host_side::proxy::entry($bit), buf, |$lease| $body)
+        }
+        pub fn $deferred<'o>(&$self, buf: &'o mut crate::host_side::out_bufs::HostOut, $($arg: $ty),*) -> Result<crate::host_side::answer::DeferredAnswer<'o>, crate::fail::CallError> {
+            crate::host_side::proxy::sync_deferred(&$self.inst, crate::host_side::proxy::entry($bit), buf, |$lease| $body)
+        }
+    };
+}
+
+#[cfg(feature = "host")]
+macro_rules! plane_session_pair {
+    ($name:ident, $deferred:ident, $bit:expr, ($($arg:ident: $ty:ty),*), |$self:ident, $lease:ident| $body:expr) => {
+        pub fn $name<'o>(&mut $self, buf: &'o mut crate::host_side::out_bufs::HostOut, $($arg: $ty),*) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
+            crate::host_side::proxy::sync(&$self.inst, crate::host_side::proxy::entry($bit), buf, |$lease| $body)
+        }
+        pub fn $deferred<'o>(&mut $self, buf: &'o mut crate::host_side::out_bufs::HostOut, $($arg: $ty),*) -> Result<crate::host_side::answer::DeferredAnswer<'o>, crate::fail::CallError> {
+            crate::host_side::proxy::sync_deferred(&$self.inst, crate::host_side::proxy::entry($bit), buf, |$lease| $body)
+        }
+    };
+}
+
 crate::kind! {
     /// Protocol plane mapping client requests to upstream exchanges, reporting facts, usage, and intents.
     /// Per-request state lives in `Session`; cross-request state lives in core records (`LOOKUP`/`STORE`/`DELETE`).
@@ -920,44 +958,64 @@ crate::kind! {
             /// Validate an origin-relative path (`UP_ORIGIN_PATH`): starts with `/`, printable ASCII,
             /// no `\`, `#`, `//`, `..`, dot segments (including `%2e`), or encoded `%2f`/`%5c` in path.
             pub fn origin_path_ok(target: &[u8]) -> bool {
-                if target.first() != Some(&b'/')
-                    || !target
-                        .iter()
-                        .all(|&b| (0x21..=0x7E).contains(&b) && b != b'\\' && b != b'#')
-                    || target.windows(2).any(|w| w == b"//" || w == b"..")
-                {
+                if target.first() != Some(&b'/') {
                     return false;
                 }
-                let path = match target.iter().position(|&b| b == b'?') {
-                    Some(query) => &target[..query],
-                    None => target,
-                };
-                let encoded_separator = path.windows(3).any(|w| {
-                    w[0] == b'%'
-                        && ((w[1] == b'2' && w[2].eq_ignore_ascii_case(&b'f'))
-                            || (w[1] == b'5' && w[2].eq_ignore_ascii_case(&b'c')))
-                });
-                !encoded_separator && !path.split(|&b| b == b'/').any(dot_segment)
-            }
-
-            fn dot_segment(segment: &[u8]) -> bool {
-                let mut rest = segment;
-                let mut dots = 0;
-                while let Some(&first) = rest.first() {
-                    if first == b'.' {
-                        rest = &rest[1..];
-                    } else if rest.len() >= 3
-                        && first == b'%'
-                        && rest[1] == b'2'
-                        && rest[2].eq_ignore_ascii_case(&b'e')
-                    {
-                        rest = &rest[3..];
-                    } else {
+                let (mut prev, mut in_query, mut seg_dots, mut seg_skip) = (b'/', false, 0u8, 0u8);
+                for (i, &b) in target.iter().enumerate().skip(1) {
+                    if !(0x21..=0x7E).contains(&b) || b == b'\\' || b == b'#' {
                         return false;
                     }
-                    dots += 1;
+                    if (b == b'/' && prev == b'/') || (b == b'.' && prev == b'.') {
+                        return false;
+                    }
+                    prev = b;
+                    if in_query {
+                        continue;
+                    }
+                    if b == b'?' {
+                        if seg_dots == 1 || seg_dots == 2 {
+                            return false;
+                        }
+                        in_query = true;
+                        continue;
+                    }
+                    if b == b'/' {
+                        if seg_dots == 1 || seg_dots == 2 {
+                            return false;
+                        }
+                        (seg_dots, seg_skip) = (0, 0);
+                        continue;
+                    }
+                    if b == b'%' {
+                        if let (Some(&b1), Some(&b2)) = (target.get(i + 1), target.get(i + 2)) {
+                            if (b1 == b'2' && b2.eq_ignore_ascii_case(&b'f'))
+                                || (b1 == b'5' && b2.eq_ignore_ascii_case(&b'c'))
+                            {
+                                return false;
+                            }
+                            if seg_skip == 0 && b1 == b'2' && b2.eq_ignore_ascii_case(&b'e') {
+                                seg_dots = if seg_dots < 2 { seg_dots + 1 } else { u8::MAX };
+                                seg_skip = 2;
+                                continue;
+                            }
+                        }
+                        if seg_skip == 0 {
+                            seg_dots = u8::MAX;
+                        } else {
+                            seg_skip -= 1;
+                        }
+                        continue;
+                    }
+                    if seg_skip > 0 {
+                        seg_skip -= 1;
+                    } else if b == b'.' {
+                        seg_dots = if seg_dots < 2 { seg_dots + 1 } else { u8::MAX };
+                    } else {
+                        seg_dots = u8::MAX;
+                    }
                 }
-                dots == 1 || dots == 2
+                in_query || (seg_dots != 1 && seg_dots != 2)
             }
 
             pub const REWRITE_KEYS_MAX: usize = 16;
@@ -1057,49 +1115,18 @@ crate::kind! {
                     &self.inst
                 }
 
-                pub fn request<'o>(
-                    &self,
-                    buf: &'o mut crate::host_side::out_bufs::HostOut,
-                    req: &PlaneReq<'_>,
-                    body: &[u8],
-                ) -> Result<
-                    (Option<SessionHandle>, crate::host_side::answer::Answer<'o>),
-                    crate::fail::CallError,
-                > {
-                    use crate::types::Bytes;
-                    let (session, answer) = crate::host_side::proxy::opener::<Marker>(
-                        &self.inst,
-                        crate::host_side::proxy::entry(M_REQUEST),
-                        buf,
-                        |lease| {
-                            pack::request(crate::host_side::proxy::now(), req, Bytes::new(body), |call| {
-                                self.live.open_session(slot::request, call, lease)
-                            })
-                        },
-                    )?;
-                    Ok((
-                        session.map(|session| SessionHandle {
-                            inst: std::sync::Arc::clone(&self.inst),
-                            session,
-                        }),
-                        answer,
-                    ))
-                }
-
-                pub fn render<'o>(
-                    &self,
-                    buf: &'o mut crate::host_side::out_bufs::HostOut,
-                    req: &PlaneReq<'_>,
-                    what: u32,
-                    arg: &[u8],
-                ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
-                    use crate::types::Bytes;
-                    crate::host_side::proxy::sync(&self.inst, crate::host_side::proxy::entry(M_RENDER), buf, |lease| {
-                        pack::render(crate::host_side::proxy::now(), req, what, Bytes::new(arg), |call| {
-                            self.live.call(slot::render, call, lease)
-                        })
-                    })
-                }
+                plane_opener_pair!(request, request_deferred, M_REQUEST, (req: &PlaneReq<'_>, body: &[u8]), |self, lease| {
+                    pack::request(crate::host_side::proxy::now(), req, crate::types::Bytes::new(body), |call| self.live.open_session(slot::request, call, lease))
+                });
+                plane_sync_pair!(render, render_deferred, M_RENDER, (req: &PlaneReq<'_>, what: u32, arg: &[u8]), |self, lease| {
+                    pack::render(crate::host_side::proxy::now(), req, what, crate::types::Bytes::new(arg), |call| self.live.call(slot::render, call, lease))
+                });
+                plane_opener_pair!(probe, probe_deferred, M_PROBE, (target: &Target<'_>), |self, lease| {
+                    pack::probe(crate::host_side::proxy::now(), target, |call| self.live.open_session(slot::probe, call, lease))
+                });
+                plane_sync_pair!(demux, demux_deferred, M_DEMUX, (key: &str, message: &[u8]), |self, lease| {
+                    pack::demux(crate::host_side::proxy::now(), crate::types::Str::new(key), crate::types::Bytes::new(message), |call| self.live.call(slot::demux, call, lease))
+                });
 
                 pub fn admin<'a, N: crate::host_side::needs::Needs>(
                     &'a self,
@@ -1118,33 +1145,6 @@ crate::kind! {
                             .start(slot::admin, bufs, |b, cross| pack::admin(crate::host_side::proxy::now(), op, b.get(at), cross), lease)
                             .into()
                     })
-                }
-
-                pub fn probe<'o>(
-                    &self,
-                    buf: &'o mut crate::host_side::out_bufs::HostOut,
-                    target: &Target<'_>,
-                ) -> Result<
-                    (Option<SessionHandle>, crate::host_side::answer::Answer<'o>),
-                    crate::fail::CallError,
-                > {
-                    let (session, answer) = crate::host_side::proxy::opener::<Marker>(
-                        &self.inst,
-                        crate::host_side::proxy::entry(M_PROBE),
-                        buf,
-                        |lease| {
-                            pack::probe(crate::host_side::proxy::now(), target, |call| {
-                                self.live.open_session(slot::probe, call, lease)
-                            })
-                        },
-                    )?;
-                    Ok((
-                        session.map(|session| SessionHandle {
-                            inst: std::sync::Arc::clone(&self.inst),
-                            session,
-                        }),
-                        answer,
-                    ))
                 }
 
                 pub fn select_resources<'o>(
@@ -1168,21 +1168,6 @@ crate::kind! {
                     crate::host_side::answer::Answer::parse(status,buf.bytes())
                         .map_err(|r|self.inst.charge(r))
                 }
-
-                pub fn demux<'o>(
-                    &self,
-                    buf: &'o mut crate::host_side::out_bufs::HostOut,
-                    key: &str,
-                    message: &[u8],
-                ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
-                    use crate::types::{Bytes, Str};
-                    crate::host_side::proxy::sync(&self.inst, crate::host_side::proxy::entry(M_DEMUX), buf, |lease| {
-                        pack::demux(crate::host_side::proxy::now(), Str::new(key), Bytes::new(message), |call| {
-                            self.live.call(slot::demux, call, lease)
-                        })
-                    })
-                }
-
             }
 
             /// Host-side handle for a live plane session (`Send`, `!Sync`, `!Clone`; `Drop` cancels).
@@ -1221,33 +1206,15 @@ crate::kind! {
                         .map_err(|r| self.inst.charge(r))
                 }
 
-                pub fn upstream<'o>(
-                    &mut self,
-                    buf: &'o mut crate::host_side::out_bufs::HostOut,
-                    target: &Target<'_>,
-                ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
-                    crate::host_side::proxy::sync(&self.inst, crate::host_side::proxy::entry(M_UPSTREAM), buf, |lease| {
-                        pack::upstream(crate::host_side::proxy::now(), target, |call| {
-                            self.session.call(slot::upstream, call, lease)
-                        })
-                    })
-                }
-
-                pub fn piece<'o>(
-                    &mut self,
-                    buf: &'o mut crate::host_side::out_bufs::HostOut,
-                    from: u32,
-                    exchange: u32,
-                    flags: u32,
-                    bytes: &[u8],
-                ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
-                    use crate::types::Bytes;
-                    crate::host_side::proxy::sync(&self.inst, crate::host_side::proxy::entry(M_PIECE), buf, |lease| {
-                        pack::piece(crate::host_side::proxy::now(), from, exchange, flags, Bytes::new(bytes), |call| {
-                            self.session.call(slot::piece, call, lease)
-                        })
-                    })
-                }
+                plane_session_pair!(upstream, upstream_deferred, M_UPSTREAM, (target: &Target<'_>), |self, lease| {
+                    pack::upstream(crate::host_side::proxy::now(), target, |call| self.session.call(slot::upstream, call, lease))
+                });
+                plane_session_pair!(piece, piece_deferred, M_PIECE, (from: u32, exchange: u32, flags: u32, bytes: &[u8]), |self, lease| {
+                    pack::piece(crate::host_side::proxy::now(), from, exchange, flags, crate::types::Bytes::new(bytes), |call| self.session.call(slot::piece, call, lease))
+                });
+                plane_session_pair!(rewrite, rewrite_deferred, M_REWRITE, (conversation: &[u8]), |self, lease| {
+                    pack::rewrite(crate::host_side::proxy::now(), crate::types::Bytes::new(conversation), |call| self.session.call(slot::rewrite, call, lease))
+                });
 
                 /// One piece on previously charged fixed output storage. The input is borrowed for this call;
                 /// this does not select a command or establish admission/lease authority.
@@ -1268,32 +1235,19 @@ crate::kind! {
                 }
 
                 /// Consume and finalize the session; `Drop` has nothing left to cancel.
-                pub fn end<'o>(
-                    self,
-                    buf: &'o mut crate::host_side::out_bufs::HostOut,
-                ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
+                pub fn end<'o>(self, buf: &'o mut crate::host_side::out_bufs::HostOut) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
                     let SessionHandle { inst, session } = self;
-                    crate::host_side::proxy::sync(
-                        &inst,
-                        crate::host_side::proxy::entry(M_END),
-                        buf,
-                        |lease| pack::end(crate::host_side::proxy::now(), |call| session.end(slot::end, call, lease)),
-                    )
-                }
-
-                pub fn rewrite<'o>(
-                    &mut self,
-                    buf: &'o mut crate::host_side::out_bufs::HostOut,
-                    conversation: &[u8],
-                ) -> Result<crate::host_side::answer::Answer<'o>, crate::fail::CallError> {
-                    use crate::types::Bytes;
-                    crate::host_side::proxy::sync(&self.inst, crate::host_side::proxy::entry(M_REWRITE), buf, |lease| {
-                        pack::rewrite(crate::host_side::proxy::now(), Bytes::new(conversation), |call| {
-                            self.session.call(slot::rewrite, call, lease)
-                        })
+                    crate::host_side::proxy::sync(&inst, crate::host_side::proxy::entry(M_END), buf, |lease| {
+                        pack::end(crate::host_side::proxy::now(), |call| session.end(slot::end, call, lease))
                     })
                 }
 
+                pub fn end_deferred<'o>(self, buf: &'o mut crate::host_side::out_bufs::HostOut) -> Result<crate::host_side::answer::DeferredAnswer<'o>, crate::fail::CallError> {
+                    let SessionHandle { inst, session } = self;
+                    crate::host_side::proxy::sync_deferred(&inst, crate::host_side::proxy::entry(M_END), buf, |lease| {
+                        pack::end(crate::host_side::proxy::now(), |call| session.end(slot::end, call, lease))
+                    })
+                }
             }
         }
     }
@@ -1305,4 +1259,97 @@ impl crate::call::Parts for plane::PlaneReq<'_> {
 
 impl crate::call::Parts for plane::Target<'_> {
     const PARTS: &'static [crate::call::Part] = Self::FIELD_PARTS;
+}
+
+#[cfg(test)]
+mod origin_path_tests {
+    use super::plane::origin_path_ok;
+
+    fn reference_origin_path_ok(target: &[u8]) -> bool {
+        fn dot_segment(segment: &[u8]) -> bool {
+            let (mut rest, mut dots) = (segment, 0usize);
+            while let Some(&first) = rest.first() {
+                if first == b'.' {
+                    rest = &rest[1..];
+                } else if rest.len() >= 3
+                    && first == b'%'
+                    && rest[1] == b'2'
+                    && rest[2].eq_ignore_ascii_case(&b'e')
+                {
+                    rest = &rest[3..];
+                } else {
+                    return false;
+                }
+                dots += 1;
+            }
+            dots == 1 || dots == 2
+        }
+        if target.first() != Some(&b'/')
+            || !target
+                .iter()
+                .all(|&b| (0x21..=0x7E).contains(&b) && b != b'\\' && b != b'#')
+            || target.windows(2).any(|w| w == b"//" || w == b"..")
+        {
+            return false;
+        }
+        let path = target
+            .iter()
+            .position(|&b| b == b'?')
+            .map_or(target, |q| &target[..q]);
+        let encoded_separator = path.windows(3).any(|w| {
+            w[0] == b'%'
+                && ((w[1] == b'2' && w[2].eq_ignore_ascii_case(&b'f'))
+                    || (w[1] == b'5' && w[2].eq_ignore_ascii_case(&b'c')))
+        });
+        !encoded_separator && !path.split(|&b| b == b'/').any(dot_segment)
+    }
+
+    #[test]
+    fn one_pass_origin_path_ok_matches_reference() {
+        let cases = [
+            "",
+            "relative/path",
+            "/",
+            "//evil.example/a",
+            "/a//b",
+            "/v1/chat/completions",
+            "/v1/chat?a=1&b=..&c=%2e%2e",
+            "/v1/chat?a=1&b=%2e%2e&c=%2f",
+            "/v1/../secret",
+            "/v1/..",
+            "/v1/.",
+            "/v1/./a",
+            "/../a",
+            "/v1/..a",
+            "/v1/a..",
+            "/v1/a..b",
+            "/v1/%2e/x",
+            "/v1/%2E/x",
+            "/v1/%2e%2e/x",
+            "/v1/.%2e/x",
+            "/v1/%2e%2e%2e/x",
+            "/v1/%2ex/x",
+            "/v1/a%2e/x",
+            "/v1/%2f/x",
+            "/v1/%2F/x",
+            "/v1/%5c/x",
+            "/v1/%5C/x",
+            "/v1/%20ok",
+            "/v1/%2",
+            "/v1/a\\b",
+            "/v1/a#frag",
+            "/v1/a b",
+            "/v1/a\x7fb",
+            "/v1/a\x00b",
+            "/v1/ok?k=v#frag",
+            "/v1/ok?k=v\\w",
+        ];
+        for c in cases {
+            assert_eq!(
+                origin_path_ok(c.as_bytes()),
+                reference_origin_path_ok(c.as_bytes()),
+                "mismatch on {c:?}"
+            );
+        }
+    }
 }

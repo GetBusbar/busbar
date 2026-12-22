@@ -110,6 +110,7 @@ pub(super) struct Chain {
     scratch: Writer,
     frame: Writer,
     text_buf: String,
+    hash_buf: Vec<u8>,
 }
 
 #[derive(Debug)]
@@ -304,155 +305,8 @@ impl Chain {
 
     impl_one! {
         fn line(&self, seq: u64) -> Option<&Line> { let first = self.lines.front()?.seq; let at = usize::try_from(seq.checked_sub(first)?).ok()?; self.lines.get(at) }
-    }
-
-    // Encodes `audit.link_line.v1` and hashes the fingerprint in one pass with reused buffers, matching `publish`.
-    pub(super) fn link_unit(
-        &mut self,
-        sealed: &Sealed,
-        node: u64,
-        linked_ms: u64,
-    ) -> Option<(u64, [u8; 32])> {
-        struct Both<'a>(&'a mut Writer, Framer);
-        impl Both<'_> {
-            impl_one! {
-                fn text(&mut self, s: &str) { self.0.text(s); self.1.frame(s.as_bytes()); }
-                fn num(&mut self, n: u64) { self.0.num(n); self.1.frame(&n.to_be_bytes()); }
-            }
-        }
-        let unit = &sealed.unit;
-        let (outcome, step, finish) = ended(unit.end);
-        let (tag, val) = unit
-            .key
-            .as_deref()
-            .map_or(("arrival", ""), |k| ("principal", k));
-        let op_class = if unit.instance == ADMIN {
-            "admin"
-        } else {
-            "data"
-        };
-        let wall = unit.arrived_ms / 1000;
-        let step_lower = match step {
-            Some("Approve") => "approve",
-            Some("Route") => "route",
-            Some("Admit") => "admit",
-            _ => "",
-        };
-        self.scratch.clear();
-        let mut b = Both(&mut self.scratch, Framer::new(false));
-        let zero = 0u64.to_be_bytes();
-        b.text(tag);
-        b.text(val);
-        b.num(unit.request_id);
-        b.num(0);
-        b.text(op_class);
-        self.text_buf.clear();
-        let has_dest = if let Some(member) = &unit.member {
-            let _ = write!(self.text_buf, "{}\u{1f}{member}", unit.instance);
-            true
-        } else if !unit.instance.is_empty() && unit.attempts == 0 && unit.end == End::Completed {
-            let _ = write!(self.text_buf, "{}\u{1f}", unit.instance);
-            true
-        } else {
-            false
-        };
-        b.0.opt_text(has_dest.then_some(self.text_buf.as_str()));
-        b.1.frame(self.text_buf.as_bytes());
-        for _ in 0..3 {
-            b.0.num(0);
-        }
-        for raw in [&zero[..], b"", b""] {
-            b.1.frame(raw);
-        }
-        for n in [wall, 0, node] {
-            b.num(n);
-        }
-        b.text("request");
-        b.text(outcome);
-        b.0.opt_text(step);
-        b.1.frame(step_lower.as_bytes());
-        b.text(finish);
-        b.num(0);
-        b.text("0");
-        b.num(0);
-        b.num(u64::try_from(unit.classes.len()).unwrap_or(u64::MAX));
-        for (class, micros) in &unit.classes {
-            b.text(class);
-            self.text_buf.clear();
-            write_decimal(&mut self.text_buf, u128::from(*micros), MICROS);
-            b.text(&self.text_buf);
-            b.0.num(0);
-            b.1.frame(b"Count");
-            b.num(0);
-        }
-        for n in [0, u64::from(sealed.fee_count), 0] {
-            b.num(n);
-        }
-        b.1.frame(b"");
-        b.text("");
-        for _ in 0..10 {
-            b.0.num(0);
-        }
-        for _ in 0..4 {
-            b.1.frame(b"");
-        }
-        for _ in 0..5 {
-            b.1.frame(&zero);
-        }
-        b.1.frame(b"");
-        b.num(unit.arrived_ms);
-        self.text_buf.clear();
-        let _ = write!(
-            self.text_buf,
-            "{}\u{1f}{}\u{1f}{}",
-            unit.group.as_deref().unwrap_or_default(),
-            unit.named.as_deref().unwrap_or_default(),
-            unit.provider.as_deref().unwrap_or_default(),
-        );
-        b.text(&self.text_buf);
-        b.0.bytes(&[0; 16]);
-        b.1.frame(b"00000000000000000000000000000000");
-        for n in [
-            u64::from(unit.status),
-            0,
-            unit.total_us,
-            0,
-            u64::from(unit.attempts),
-        ] {
-            b.num(n);
-        }
-        b.0.opt_text(None);
-        b.0.num(0);
-        let (state, reason) = delivery(unit);
-        b.text(state);
-        b.text(reason.unwrap_or_default());
-        b.num(unit.body_bytes);
-        let (seq, prev) = (self.seq + 1, self.head);
-        let mut line = b.1.link(linked_ms, seq, &prev, wall);
-        self.frame.clear();
-        self.frame
-            .text(body::LINK_TAG)
-            .text(LINK_V1)
-            .num(seq)
-            .bytes(&prev)
-            .bytes(&line.hash)
-            .num(linked_ms);
-        self.frame.extend(self.scratch.as_slice());
-        let body: Arc<[u8]> = Arc::from(self.frame.as_slice());
-        line.body = Arc::clone(&body);
-        let head = PendingHead::Known(super::heads::Head {
-            node,
-            seq: line.seq,
-            hash: line.hash,
-            wall: line.wall,
-        });
-        line.at = self.journal(body, linked_ms, head);
-        if line.at == 0 {
-            return None;
-        }
-        let linked = (line.seq, line.hash);
-        self.push(line);
-        Some(linked)
+        // Encodes `audit.link_line.v1` and hashes the fingerprint in one pass with reused buffers, matching `publish`.
+        pub(super) fn link_unit(&mut self, sealed: &Sealed, node: u64, linked_ms: u64) -> Option<(u64, [u8; 32])> { struct Both<'a>(&'a mut Writer, &'a mut Vec<u8>); impl Both<'_> { fn frame(&mut self, bytes: &[u8]) { self.1.extend_from_slice(&length(bytes)); self.1.extend_from_slice(bytes); } fn text(&mut self, s: &str) { self.0.text(s); self.frame(s.as_bytes()); } fn num(&mut self, n: u64) { self.0.num(n); self.frame(&n.to_be_bytes()); } } let unit = &sealed.unit; let (outcome, step, finish) = ended(unit.end); let (tag, val) = unit.key.as_deref().map_or(("arrival", ""), |k| ("principal", k)); let op_class = if unit.instance == ADMIN { "admin" } else { "data" }; let wall = unit.arrived_ms / 1000; let step_lower = match step { Some("Approve") => "approve", Some("Route") => "route", Some("Admit") => "admit", _ => "" }; self.scratch.clear(); self.hash_buf.clear(); let mut b = Both(&mut self.scratch, &mut self.hash_buf); let zero = 0u64.to_be_bytes(); b.text(tag); b.text(val); b.num(unit.request_id); b.num(0); b.text(op_class); self.text_buf.clear(); let has_dest = if let Some(member) = &unit.member { let _ = write!(self.text_buf, "{}\u{1f}{member}", unit.instance); true } else if !unit.instance.is_empty() && unit.attempts == 0 && unit.end == End::Completed { let _ = write!(self.text_buf, "{}\u{1f}", unit.instance); true } else { false }; b.0.opt_text(has_dest.then_some(self.text_buf.as_str())); b.frame(self.text_buf.as_bytes()); for _ in 0..3 { b.0.num(0); } for raw in [&zero[..], b"", b""] { b.frame(raw); } for n in [wall, 0, node] { b.num(n); } b.text("request"); b.text(outcome); b.0.opt_text(step); b.frame(step_lower.as_bytes()); b.text(finish); b.num(0); b.text("0"); b.num(0); b.num(u64::try_from(unit.classes.len()).unwrap_or(u64::MAX)); for (class, micros) in &unit.classes { b.text(class); self.text_buf.clear(); write_decimal(&mut self.text_buf, u128::from(*micros), MICROS); b.text(&self.text_buf); b.0.num(0); b.frame(b"Count"); b.num(0); } for n in [0, u64::from(sealed.fee_count), 0] { b.num(n); } b.frame(b""); b.text(""); for _ in 0..10 { b.0.num(0); } for _ in 0..4 { b.frame(b""); } for _ in 0..5 { b.frame(&zero); } b.frame(b""); b.num(unit.arrived_ms); self.text_buf.clear(); let _ = write!(self.text_buf, "{}\u{1f}{}\u{1f}{}", unit.group.as_deref().unwrap_or_default(), unit.named.as_deref().unwrap_or_default(), unit.provider.as_deref().unwrap_or_default()); b.text(&self.text_buf); b.0.bytes(&[0; 16]); b.frame(b"00000000000000000000000000000000"); for n in [u64::from(unit.status), 0, unit.total_us, 0, u64::from(unit.attempts)] { b.num(n); } b.0.opt_text(None); b.0.num(0); let (state, reason) = delivery(unit); b.text(state); b.text(reason.unwrap_or_default()); b.num(unit.body_bytes); let (seq, prev) = (self.seq + 1, self.head); b.frame(&linked_ms.to_be_bytes()); b.frame(&seq.to_be_bytes()); b.frame(&prev); let hash = busbar_crypto::sha256(&self.hash_buf); if self.hash_buf.capacity() > 8192 { self.hash_buf.shrink_to(2048); } let mut line = Line { seq, at: 0, prev_hash: prev, hash, wall, text: None, body: Arc::from([]) }; self.frame.clear(); self.frame.text(body::LINK_TAG).text(LINK_V1).num(seq).bytes(&prev).bytes(&line.hash).num(linked_ms); self.frame.extend(self.scratch.as_slice()); let body: Arc<[u8]> = Arc::from(self.frame.as_slice()); line.body = Arc::clone(&body); let head = PendingHead::Known(super::heads::Head { node, seq: line.seq, hash: line.hash, wall: line.wall }); line.at = self.journal(body, linked_ms, head); if line.at == 0 { return None; } let linked = (line.seq, line.hash); self.push(line); Some(linked) }
     }
 
     impl_one! {
@@ -628,7 +482,10 @@ impl Ledger {
                     false,
                 );
                 while !node.ledger().finishing.load(Ordering::Acquire) {
-                    carriers::sleep(every).await;
+                    tokio::select! {
+                        () = carriers::sleep(every) => {}
+                        () = node.ledger().intake_notify.notified() => {}
+                    }
                     let ledger = node.ledger();
                     if !settled || !ledger.notary_idle() {
                         ledger.drain_intake().await;

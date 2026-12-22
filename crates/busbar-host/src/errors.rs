@@ -48,23 +48,9 @@ pub fn quote(text: &str) -> String {
     out
 }
 
-/// [`quote`], appended to `out`.
-pub fn quote_into(out: &mut String, text: &str) {
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
+impl_one! {
+    /// [`quote`], appended to `out`.
+    pub fn quote_into(out: &mut String, text: &str) { const HEX: &[u8; 16] = b"0123456789abcdef"; out.push('"'); let mut start = 0; for (i, &b) in text.as_bytes().iter().enumerate() { let esc: &[u8] = match b { b'"' => b"\\\"", b'\\' => b"\\\\", b'\n' => b"\\n", b'\r' => b"\\r", b'\t' => b"\\t", 0x08 => b"\\b", 0x0c => b"\\f", 0..=0x1f => { if start < i { out.push_str(&text[start..i]); } let buf = [b'\\', b'u', b'0', b'0', HEX[(b >> 4) as usize], HEX[(b & 0x0f) as usize]]; if let Ok(s) = std::str::from_utf8(&buf) { out.push_str(s); } start = i + 1; continue; } _ => continue }; if start < i { out.push_str(&text[start..i]); }; if let Ok(s) = std::str::from_utf8(esc) { out.push_str(s); } start = i + 1; }; if start < text.len() { out.push_str(&text[start..]); } out.push('"'); }
 }
 
 #[cfg(test)]
@@ -92,5 +78,28 @@ mod tests {
         let mut out = String::from("x:");
         quote_into(&mut out, "\n");
         assert_eq!(out, r#"x:"\n""#);
+    }
+
+    #[test]
+    fn quote_into_handles_all_ascii_controls_without_extra_reallocation() {
+        let mut raw = String::new();
+        for b in 0u8..=0x7f {
+            raw.push(b as char);
+        }
+        let mut out = String::with_capacity(raw.len() * 6 + 2);
+        let ptr = out.as_ptr();
+        quote_into(&mut out, &raw);
+        assert_eq!(
+            out.as_ptr(),
+            ptr,
+            "quote_into must not reallocate when buffer is sized"
+        );
+        assert!(out.starts_with(r#""\u0000\u0001"#));
+        assert!(out.contains(r#"\b"#));
+        assert!(out.contains(r#"\f"#));
+        assert!(out.contains(r#"\n"#));
+        assert!(out.contains(r#"\r"#));
+        assert!(out.contains(r#"\t"#));
+        assert!(out.contains(r#"\u001f"#));
     }
 }

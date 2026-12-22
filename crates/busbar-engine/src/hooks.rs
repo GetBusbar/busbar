@@ -234,7 +234,13 @@ impl HookRuntime {
             let Ok(meta) = Hook::describe_meta(img) else {
                 continue;
             };
-            if meta.words.is_empty() {
+            if meta.words.is_empty()
+                || (!settled.source.0.is_empty()
+                    && !meta.words.iter().any(|w| {
+                        settled.source.0.contains(w.as_ref())
+                            || settled.providers_source.0.contains(w.as_ref())
+                    }))
+            {
                 continue;
             }
             let Ok(opened) = Hook::open(img, img.alias.as_ref(), b"{}", opening, Accept::default())

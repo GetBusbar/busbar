@@ -14,14 +14,19 @@ use busbar_host::carriers::{DialError, Msg, Request, Respond, UpEvent, Upstream}
 use busbar_host::kinds::{body_followed_by_end, Event, Plane};
 use busbar_plugin_sdk::fail::{failed, refused};
 use busbar_plugin_sdk::ffi::Status;
-use busbar_plugin_sdk::host_side::codec::plane::answer::{decode_answer, Call, Silent};
+use busbar_plugin_sdk::host_side::codec::plane::answer::{
+    decode_answer, decode_deferred_answer, Call, PlaneDeferredErr, Silent,
+};
 use busbar_plugin_sdk::host_side::codec::plane::out::{FactRef, PlaneOut};
 use busbar_plugin_sdk::host_side::codec::plane::{
     core_carrier, encode_catalog, encode_committed, encode_entitle_answers, encode_lookup_hits,
     encode_refusal, encode_set_answers, encode_work_answers, MemberSetAnswer, WorkAnswer,
 };
 use busbar_plugin_sdk::host_side::HostOut;
-use busbar_plugin_sdk::host_side::{answer::Answer, codec::plane::usage::Declaration};
+use busbar_plugin_sdk::host_side::{
+    answer::{Answer, DeferredAnswer},
+    codec::plane::usage::Declaration,
+};
 use busbar_plugin_sdk::plane::{self as p, PlaneReq, SessionHandle, Target};
 use busbar_plugin_sdk::records::{tag as g, Fixed, Records, Reply, U32Rec, U64Rec, Writer as _};
 use busbar_plugin_sdk::secure::SecureVec;
@@ -45,8 +50,6 @@ const WITHHELD: [&str; 6] = [
     fct::HEADER_GOOG_API_KEY,
     fct::HEADER_RETIRED_ADMIN,
 ];
-// Hop-by-hop headers stripped from upstream responses before handing to planes.
-const HOP_BY_HOP: &str = "connection keep-alive proxy-connection te trailer transfer-encoding upgrade proxy-authenticate proxy-authorization";
 // 403 grant refusal text and RFC 6750 §3.1 `insufficient_scope` challenge.
 const DENIED: &str = "Your API key does not have permission to access this resource.";
 const CHALLENGE_SCOPE: &[u8] = b"Bearer error=\"insufficient_scope\"";
@@ -139,10 +142,16 @@ pub(crate) async fn run_dyn(
             .map(|(issuer, client)| (issuer.to_owned(), client.to_owned())),
         money: route.money,
         counted: route.charges.as_ref().is_some_and(Vec::is_empty),
-        entry_span: serving
-            .snapshot
-            .entry_span(route, Records::new(&request.head))
-            .map(str::to_owned),
+        entry_span: meter
+            .ledger
+            .has_traces()
+            .then(|| {
+                serving
+                    .snapshot
+                    .entry_span(route, Records::new(&request.head))
+                    .map(str::to_owned)
+            })
+            .flatten(),
         ..Unit::default()
     };
     let mut client = ToClient {
@@ -623,14 +632,14 @@ async fn exchange<'m>(
         }
         let mut listed = Reply::new();
         encode_catalog(&mut listed, &names).map_err(|_| "the listing does not fit".to_owned())?;
-        let answer = plane.render(&mut buf, &req, p::RENDER_CATALOG, listed.as_bytes())?;
-        let res = walk(plane, Call::Render, &answer, &mut |item| client.take(item));
+        let answer = plane.render_deferred(&mut buf, &req, p::RENDER_CATALOG, listed.as_bytes())?;
+        let res = walk_deferred(plane, Call::Render, answer, &mut |item| client.take(item));
         client.finish_answer(res.is_ok());
         return res;
     }
-    let (session, answer) = plane.request(&mut buf, &req, &request.body)?;
+    let (session, answer) = plane.request_deferred(&mut buf, &req, &request.body)?;
     let mut asks = Asks::default();
-    absorb(serving, Call::Request, &answer, &mut asks, client)?;
+    absorb(serving, Call::Request, answer, &mut asks, client)?;
     let Some(mut session) = session else {
         return Ok(());
     };
@@ -788,7 +797,7 @@ async fn exchange<'m>(
             let (caller_leg, local_desc) =
                 crate::rendezvous::DatagramLeg::accept(datagram, rv_ex, listen, reach, &offer)
                     .await?;
-            let answer = Plane::piece_on(
+            let answer = Plane::piece_on_deferred(
                 &mut session,
                 &mut buf,
                 p::FROM_CORE,
@@ -799,7 +808,7 @@ async fn exchange<'m>(
             absorb(
                 serving,
                 Call::Piece(p::FROM_CORE),
-                &answer,
+                answer,
                 &mut asks,
                 client,
             )?;
@@ -959,11 +968,12 @@ async fn exchange<'m>(
             let Some((pflags, pbytes)) = step else {
                 break;
             };
-            let answer = Plane::piece(&mut session, &mut buf, p::FROM_CORE, pflags, &pbytes)?;
+            let answer =
+                Plane::piece_deferred(&mut session, &mut buf, p::FROM_CORE, pflags, &pbytes)?;
             absorb(
                 serving,
                 Call::Piece(p::FROM_CORE),
-                &answer,
+                answer,
                 &mut asks,
                 client,
             )?;
@@ -991,10 +1001,14 @@ async fn exchange<'m>(
                     Err(e) => Err(e),
                 };
                 if flush_res.is_err() {
-                    if let Ok(ans) =
-                        Plane::piece(&mut session, &mut buf, p::FROM_CORE, p::P_CLIENT_GONE, &[])
-                    {
-                        absorb(serving, Call::Piece(p::FROM_CORE), &ans, &mut asks, client)?;
+                    if let Ok(ans) = Plane::piece_deferred(
+                        &mut session,
+                        &mut buf,
+                        p::FROM_CORE,
+                        p::P_CLIENT_GONE,
+                        &[],
+                    ) {
+                        absorb(serving, Call::Piece(p::FROM_CORE), ans, &mut asks, client)?;
                         if !client.pending_runs.is_empty()
                             && (!client.writes.is_empty() || !asks.sess.signals.is_empty())
                         {
@@ -1010,9 +1024,9 @@ async fn exchange<'m>(
         client.standing = standing;
     }
     drop(session_chans);
-    let answer = Plane::end(session, &mut buf)?;
+    let answer = Plane::end_deferred(session, &mut buf)?;
     let had_err = client.error.is_some();
-    let walked = walk(plane, Call::End, &answer, &mut |item| {
+    let walked = walk_deferred(plane, Call::End, answer, &mut |item| {
         if let PlaneOut::Signal { flags, key } = item {
             asks.sess.signals.push((flags, key.to_vec()));
         } else {
@@ -1279,13 +1293,19 @@ async fn drain_asks<'s, 'm>(
                     let bytes = att.attach_bytes()?;
                     let ex = att.exchange();
                     session_chans.push(att);
-                    let answer =
-                        Plane::piece_on(session, buf, p::FROM_CORE, ex, p::P_CHANNEL, &bytes)?;
-                    absorb(serving, Call::Piece(p::FROM_CORE), &answer, asks, client)?;
+                    let answer = Plane::piece_on_deferred(
+                        session,
+                        buf,
+                        p::FROM_CORE,
+                        ex,
+                        p::P_CHANNEL,
+                        &bytes,
+                    )?;
+                    absorb(serving, Call::Piece(p::FROM_CORE), answer, asks, client)?;
                 }
                 Err((status, code, why)) => {
                     let refusal = refusal_of((status, code, &why, None))?;
-                    let answer = Plane::piece_on(
+                    let answer = Plane::piece_on_deferred(
                         session,
                         buf,
                         p::FROM_CORE,
@@ -1293,14 +1313,14 @@ async fn drain_asks<'s, 'm>(
                         p::P_ERROR,
                         refusal.as_bytes(),
                     )?;
-                    absorb(serving, Call::Piece(p::FROM_CORE), &answer, asks, client)?;
+                    absorb(serving, Call::Piece(p::FROM_CORE), answer, asks, client)?;
                 }
             }
         }
         if asks.pending(client) {
             for (flags, bytes) in answers(serving, route, grants, asks, client, meter).await? {
-                let answer = Plane::piece(session, buf, p::FROM_CORE, flags, &bytes)?;
-                absorb(serving, Call::Piece(p::FROM_CORE), &answer, asks, client)?;
+                let answer = Plane::piece_deferred(session, buf, p::FROM_CORE, flags, &bytes)?;
+                absorb(serving, Call::Piece(p::FROM_CORE), answer, asks, client)?;
             }
         }
         asks.sess.flush(serving, session_chans, client).await?;
@@ -1967,13 +1987,13 @@ fn take_common_ask(
 fn absorb<'s>(
     serving: &'s Serving,
     call: Call,
-    answer: &Answer<'_>,
+    answer: DeferredAnswer<'_>,
     asks: &mut Asks<'s>,
     client: &mut ToClient<'_>,
 ) -> Result<(), String> {
     let plane = &serving.plane;
     let has_hooks = serving.hooks.is_some();
-    let walked = walk(plane, call, answer, &mut |item| {
+    let walked = walk_deferred(plane, call, answer, &mut |item| {
         if asks.sess.take(&item)
             || take_push(&item, &mut asks.pushes)
             || take_common_ask(&item, &mut asks.needs, &mut asks.issues, &mut asks.works)
@@ -2104,9 +2124,9 @@ fn render_refusal(
     let mut buf = Plane::buffer();
     let rendered = serving
         .plane
-        .render(&mut buf, req, p::RENDER_REFUSAL, arg.as_bytes())
+        .render_deferred(&mut buf, req, p::RENDER_REFUSAL, arg.as_bytes())
         .and_then(|answer| {
-            let r = walk(&serving.plane, Call::Render, &answer, &mut |item| {
+            let r = walk_deferred(&serving.plane, Call::Render, answer, &mut |item| {
                 client.take(item)
             });
             client.finish_answer(r.is_ok());
@@ -3234,7 +3254,6 @@ async fn exchanges(
             let (mut client_upgraded, mut client_closed) = (false, false);
             let poll_budget = client.unit.money && client.unit.group.is_some();
             let head_deadline = tokio::time::Instant::now() + client.head_timeout;
-            let mut head_sleep = pin!(tokio::time::sleep_until(head_deadline));
             let has_standing = standing.is_some();
             let mut lost = pin!(wait_lost(standing));
             // D_SESSION_CEILING_S: the longest an upgraded session of this plane lives, counted from its request.
@@ -3466,14 +3485,25 @@ async fn exchanges(
                             event,
                         );
                     };
-                    if !need_head && !has_standing {
-                        up.read(&mut on_event).await
+                    let head_dl = need_head.then_some(head_deadline);
+                    if !has_standing {
+                        match up.read_until(head_dl, &mut on_event).await {
+                            Ok(None) => {
+                                head_timed_out = true;
+                                Ok(false)
+                            }
+                            Ok(Some(more)) => Ok(more),
+                            Err(e) => Err(e),
+                        }
                     } else {
                         tokio::select! {
                             biased;
-                            why = &mut lost, if has_standing => { cut = Some(why); Ok(false) }
-                            read = up.read(&mut on_event) => read,
-                            () = &mut head_sleep, if need_head => { head_timed_out = true; Ok(false) }
+                            why = &mut lost => { cut = Some(why); Ok(false) }
+                            read = up.read_until(head_dl, &mut on_event) => match read {
+                                Ok(None) => { head_timed_out = true; Ok(false) }
+                                Ok(Some(more)) => Ok(more),
+                                Err(e) => Err(e),
+                            }
                         }
                     }
                 };
@@ -4042,7 +4072,7 @@ impl_one! {
     fn open_upstream_plan<'a>(serving: &Serving, member: &Member, req_body: &'a [u8], minted: &[(Box<str>, SecureVec)], session: &mut SessionHandle, buf: &mut HostOut, target: &Target<'_>, client: &mut ToClient<'_>) -> Result<UpstreamPlan<'a>, String> { let plane = &serving.plane; if member.command.is_some() && (plane.methods() & p::M_CHANNEL != 0) { let answer = Plane::channel(session, buf, target)?; let ups = requests(plane, Call::Channel, &answer, client)?; return Ok(if ups.declined { UpstreamPlan::Declined } else { UpstreamPlan::Slow(ups) }); } let (def_t, _) = serving.dial_transport(None, &member.scheme); if member.command.is_none() && !serving.has_send_hooks && minted.is_empty() && member.bearer_lease.is_none() && member_minter(serving, member).is_none() && !def_t.messages() { return plan_upstream(serving, member, req_body, session, buf, target, client); } let answer = Plane::upstream(session, buf, target)?; let ups = requests(plane, Call::Upstream, &answer, client)?; Ok(if ups.declined { UpstreamPlan::Declined } else { UpstreamPlan::Slow(ups) }) }
     /// Walks `Plane::upstream` directly into a `Reply` head + borrowed body when exchange 0 is plain HTTP,
     /// avoiding intermediate `UpEx` / header `String`/`Vec<u8>` / body clones; spills to `Slow(Ups)` otherwise.
-    fn plan_upstream<'a>(serving: &Serving, member: &Member, req_body: &'a [u8], session: &mut SessionHandle, buf: &mut HostOut, target: &Target<'_>, client: &mut ToClient<'_>) -> Result<UpstreamPlan<'a>, String> { let plane = &serving.plane; let answer = Plane::upstream(session, buf, target)?; let (up_t, _) = serving.dial_transport(None, &member.scheme); let mut head = HeadBuf::take(); let (mut head_full, mut seen_defaults, mut outbound) = (false, 0u64, 0u32); let (mut saw_method, mut saw_path, mut origin, mut declined) = (false, false, false, false); let (mut path_stack, mut path_len) = ([0u8; 192], 0usize); let (mut saw_body, mut body_matches_req, mut body_len, mut owned_body) = (false, false, 0usize, Vec::new()); let has_byok = client.byok.is_some(); let mut slow: Option<Ups> = None; let walked = walk(plane, Call::Upstream, &answer, &mut |item| { if let Some(ups) = slow.as_mut() { if !ups.take(&item) { client.take(item); } ups.open = true; return; } match item { PlaneOut::UpMethod(m) if !saw_method => { saw_method = true; head_full |= head.put_text(g::H_METHOD, m).is_err(); } PlaneOut::UpPath(p) if !saw_path && p.len() <= path_stack.len() => { saw_path = true; path_stack[..p.len()].copy_from_slice(p.as_bytes()); path_len = p.len(); let joined = join_prefix(&member.prefix, p, origin); head_full |= head.put_text(g::H_PATH, &joined).is_err(); head_full |= head.put_text(g::H_AUTHORITY, &member.authority).is_err(); head_full |= head.put_text(g::H_SCHEME, &member.scheme).is_err(); } PlaneOut::UpOriginPath if !saw_path => origin = true, PlaneOut::Header(name, value) => { if !is_core_owned_header(name) && !(has_byok && name.eq_ignore_ascii_case("authorization")) { for (i, (d, _)) in up_t.defaults().enumerate().take(64) { if d.eq_ignore_ascii_case(name) { seen_defaults |= 1u64 << i; } } head_full |= head.put_pair(g::PAIR, name, value).is_err(); } } PlaneOut::UpBody(b) => { if !saw_body && b == req_body { (saw_body, body_matches_req, body_len) = (true, true, b.len()); } else { if body_matches_req { owned_body.extend_from_slice(req_body); body_matches_req = false; } saw_body = true; owned_body.extend_from_slice(b); body_len = owned_body.len(); } } PlaneOut::UpEnd | PlaneOut::UpScope(_) => {} PlaneOut::UpCarrier { carrier, outbound: ob } if plain(carrier) => outbound = ob, PlaneOut::Attempt { verdict, .. } => { declined |= verdict == p::ATT_DECLINE; client.take(item); } PlaneOut::UpMethod(_) | PlaneOut::UpPath(_) | PlaneOut::UpOriginPath | PlaneOut::UpNew { .. } | PlaneOut::UpCarrier { .. } | PlaneOut::UpProtocol(_) | PlaneOut::UpMsg { .. } | PlaneOut::UpOpen | PlaneOut::Fact(p::F_PROBE_OK, _) | PlaneOut::Channel { .. } | PlaneOut::ChReady { .. } | PlaneOut::ExMsg { .. } | PlaneOut::Signal { .. } | PlaneOut::Lookup { .. } | PlaneOut::Entitle { .. } | PlaneOut::WakeAt(_) | PlaneOut::Finish => { let raw_path = saw_path.then(|| std::str::from_utf8(&path_stack[..path_len]).unwrap_or("")); let body = if body_matches_req { req_body.to_vec() } else { std::mem::take(&mut owned_body) }; let mut ups = spill_fast(&head, raw_path, origin, outbound, body, declined); if !ups.take(&item) { client.take(item); } ups.open = true; slow = Some(ups); } other => client.take(other), } }); client.finish_answer(walked.is_ok()); walked?; if let Some(why) = client.error.clone() { client.writes.clear(); client.pending_runs.clear(); return Err(why); }; if let Some(mut ups) = slow { ups.out.retain(|ex| ex.method.is_some() || ex.path.is_some()); return Ok(if ups.declined { UpstreamPlan::Declined } else { UpstreamPlan::Slow(ups) }); }; if declined { return Ok(UpstreamPlan::Declined); }; if !saw_method && !saw_path { return Ok(UpstreamPlan::Slow(Ups::default())); } let mut mark = |name: &str| { for (i, (d, _)) in up_t.defaults().enumerate().take(64) { if d.eq_ignore_ascii_case(name) { seen_defaults |= 1u64 << i; } } }; if let Some(key) = client.byok.as_ref() { mark("authorization"); head_full |= head.put_pair(g::PAIR, "authorization", key.as_slice()).is_err(); } mark("accept-encoding"); head_full |= head.put_pair(g::PAIR, "accept-encoding", b"identity").is_err(); if let Some(credential) = member.credential.as_ref().filter(|_| !has_byok && outbound != p::OUTBOUND_NONE) { mark("authorization"); head_full |= head.put_pair(g::PAIR, "authorization", credential.0.as_bytes()).is_err(); } let carriers = &serving.snapshot.caller_carriers; for (i, (name, value)) in up_t.defaults().enumerate() { let present = if i < 64 { seen_defaults & (1u64 << i) != 0 } else { has_field(head.as_bytes(), name) }; if !present && !(outbound == p::OUTBOUND_NONE && is_withheld(name, carriers)) { head_full |= head.put_pair(g::PAIR, name, value).is_err(); } } if body_len > 0 { head_full |= head.put_pod(g::H_BODY_LEN, &U64Rec { value: u64::try_from(body_len).unwrap_or(u64::MAX) }).is_err(); }; if head_full { return Err("the upstream head does not fit".into()); } let send_body = if body_len == 0 { Cow::Borrowed(&[][..]) } else if body_matches_req { Cow::Borrowed(req_body) } else { Cow::Owned(owned_body) }; Ok(UpstreamPlan::Fast((head, send_body))) }
+    fn plan_upstream<'a>(serving: &Serving, member: &Member, req_body: &'a [u8], session: &mut SessionHandle, buf: &mut HostOut, target: &Target<'_>, client: &mut ToClient<'_>) -> Result<UpstreamPlan<'a>, String> { let plane = &serving.plane; let answer = Plane::upstream_deferred(session, buf, target)?; let (up_t, _) = serving.dial_transport(None, &member.scheme); let mut head = HeadBuf::take(); let (mut head_full, mut seen_defaults, mut outbound) = (false, 0u64, 0u32); let (mut saw_method, mut saw_path, mut origin, mut declined) = (false, false, false, false); let (mut path_stack, mut path_len) = ([0u8; 192], 0usize); let (mut saw_body, mut body_matches_req, mut body_len, mut owned_body) = (false, false, 0usize, Vec::new()); let has_byok = client.byok.is_some(); let mut slow: Option<Ups> = None; let walked = walk_deferred(plane, Call::Upstream, answer, &mut |item| { if let Some(ups) = slow.as_mut() { if !ups.take(&item) { client.take(item); } ups.open = true; return; } match item { PlaneOut::UpMethod(m) if !saw_method => { saw_method = true; head_full |= head.put_text(g::H_METHOD, m).is_err(); } PlaneOut::UpPath(p) if !saw_path && p.len() <= path_stack.len() => { saw_path = true; path_stack[..p.len()].copy_from_slice(p.as_bytes()); path_len = p.len(); let joined = join_prefix(&member.prefix, p, origin); head_full |= head.put_text(g::H_PATH, &joined).is_err(); head_full |= head.put_text(g::H_AUTHORITY, &member.authority).is_err(); head_full |= head.put_text(g::H_SCHEME, &member.scheme).is_err(); } PlaneOut::UpOriginPath if !saw_path => origin = true, PlaneOut::Header(name, value) => { if !is_core_owned_header(name) && !(has_byok && name.eq_ignore_ascii_case("authorization")) { for (i, (d, _)) in up_t.defaults().enumerate().take(64) { if d.eq_ignore_ascii_case(name) { seen_defaults |= 1u64 << i; } } head_full |= head.put_pair(g::PAIR, name, value).is_err(); } } PlaneOut::UpBody(b) => { if !saw_body && b == req_body { (saw_body, body_matches_req, body_len) = (true, true, b.len()); } else { if body_matches_req { owned_body.extend_from_slice(req_body); body_matches_req = false; } saw_body = true; owned_body.extend_from_slice(b); body_len = owned_body.len(); } } PlaneOut::UpEnd | PlaneOut::UpScope(_) => {} PlaneOut::UpCarrier { carrier, outbound: ob } if plain(carrier) => outbound = ob, PlaneOut::Attempt { verdict, .. } => { declined |= verdict == p::ATT_DECLINE; client.take(item); } PlaneOut::UpMethod(_) | PlaneOut::UpPath(_) | PlaneOut::UpOriginPath | PlaneOut::UpNew { .. } | PlaneOut::UpCarrier { .. } | PlaneOut::UpProtocol(_) | PlaneOut::UpMsg { .. } | PlaneOut::UpOpen | PlaneOut::Fact(p::F_PROBE_OK, _) | PlaneOut::Channel { .. } | PlaneOut::ChReady { .. } | PlaneOut::ExMsg { .. } | PlaneOut::Signal { .. } | PlaneOut::Lookup { .. } | PlaneOut::Entitle { .. } | PlaneOut::WakeAt(_) | PlaneOut::Finish => { let raw_path = saw_path.then(|| std::str::from_utf8(&path_stack[..path_len]).unwrap_or("")); let body = if body_matches_req { req_body.to_vec() } else { std::mem::take(&mut owned_body) }; let mut ups = spill_fast(&head, raw_path, origin, outbound, body, declined); if !ups.take(&item) { client.take(item); } ups.open = true; slow = Some(ups); } other => client.take(other), } }); client.finish_answer(walked.is_ok()); walked?; if let Some(why) = client.error.clone() { client.writes.clear(); client.pending_runs.clear(); return Err(why); }; if let Some(mut ups) = slow { ups.out.retain(|ex| ex.method.is_some() || ex.path.is_some()); return Ok(if ups.declined { UpstreamPlan::Declined } else { UpstreamPlan::Slow(ups) }); }; if declined { return Ok(UpstreamPlan::Declined); }; if !saw_method && !saw_path { return Ok(UpstreamPlan::Slow(Ups::default())); } let mut mark = |name: &str| { for (i, (d, _)) in up_t.defaults().enumerate().take(64) { if d.eq_ignore_ascii_case(name) { seen_defaults |= 1u64 << i; } } }; if let Some(key) = client.byok.as_ref() { mark("authorization"); head_full |= head.put_pair(g::PAIR, "authorization", key.as_slice()).is_err(); } mark("accept-encoding"); head_full |= head.put_pair(g::PAIR, "accept-encoding", b"identity").is_err(); if let Some(credential) = member.credential.as_ref().filter(|_| !has_byok && outbound != p::OUTBOUND_NONE) { mark("authorization"); head_full |= head.put_pair(g::PAIR, "authorization", credential.0.as_bytes()).is_err(); } let carriers = &serving.snapshot.caller_carriers; for (i, (name, value)) in up_t.defaults().enumerate() { let present = if i < 64 { seen_defaults & (1u64 << i) != 0 } else { has_field(head.as_bytes(), name) }; if !present && !(outbound == p::OUTBOUND_NONE && is_withheld(name, carriers)) { head_full |= head.put_pair(g::PAIR, name, value).is_err(); } } if body_len > 0 { head_full |= head.put_pod(g::H_BODY_LEN, &U64Rec { value: u64::try_from(body_len).unwrap_or(u64::MAX) }).is_err(); }; if head_full { return Err("the upstream head does not fit".into()); } let send_body = if body_len == 0 { Cow::Borrowed(&[][..]) } else if body_matches_req { Cow::Borrowed(req_body) } else { Cow::Owned(owned_body) }; Ok(UpstreamPlan::Fast((head, send_body))) }
 }
 
 impl_one! {
@@ -4505,11 +4535,11 @@ impl<'a> Relay<'a> {
         let mut pushes: Vec<PushAsk> = Vec::new();
         let mut works: Vec<WorkAsk> = Vec::new();
         for _ in 0..ASK_ROUNDS {
-            let answer = Plane::piece_on(session, buf, from, ex, flags, &bytes)?;
+            let answer = Plane::piece_on_deferred(session, buf, from, ex, flags, &bytes)?;
             let (ups, asked) = (&mut self.ups, &mut self.asked);
             let (up_chunks, up_end, up_cut) =
                 (&mut self.up_chunks, &mut self.up_end, &mut self.up_cut);
-            let walked = walk(plane, Call::Piece(from), &answer, &mut |item| {
+            let walked = walk_deferred(plane, Call::Piece(from), answer, &mut |item| {
                 if ups.take(&item)
                     || take_push(&item, &mut pushes)
                     || take_common_ask(&item, &mut raised, &mut issues, &mut works)
@@ -4622,8 +4652,11 @@ impl_one! {
     fn refusal_of((status, code, text, url): (u16, u32, &str, Option<&str>)) -> Result<Reply, String> { let mut refusal = Reply::new(); encode_refusal(&mut refusal, status, code, text).map_err(|_| "the refusal does not fit".to_owned())?; if let Some(url) = url.filter(|u| !u.is_empty() && u.len() <= crate::connections::CONNECT_URL_MAX) { refusal.put_text(p::tag::RF_CONNECT_URL, url).map_err(|_| "the connect URL does not fit".to_owned())?; } Ok(refusal) }
     /// The walk is over with no member served: `piece(FROM_CORE, 0, P_EXHAUSTED, REFUSAL)`, which the plane renders
     /// in the caller's own protocol.
-    fn exhausted((plane, session, buf, client): (&Plane, &mut SessionHandle, &mut HostOut, &mut ToClient<'_>), refusal: (u16, u32, &str, Option<&str>)) -> Result<(), String> { let refusal = refusal_of(refusal)?; let answer = Plane::piece(session, buf, p::FROM_CORE, p::P_EXHAUSTED, refusal.as_bytes())?; let r = walk(plane, Call::Piece(p::FROM_CORE), &answer, &mut |item| { client.take(item); }); client.finish_answer(r.is_ok()); r }
-    fn encode_upstream_head(head: Records<'_>, status: u32, dst: &mut [u8]) -> usize { let is_static_hop = |name: &str| { matches!(name.as_bytes().first().map(u8::to_ascii_lowercase), Some(b'c' | b'k' | b'p' | b't' | b'u')) && HOP_BY_HOP.split(' ').any(|h| h.eq_ignore_ascii_case(name)) }; let mut connection: &[u8] = &[]; let mut piece = Fixed::new(dst); let _ = piece.put_pod(g::H_STATUS, &U32Rec { value: status, _r: 0 }); for rec in head.flatten().filter(|rec| rec.tag == g::PAIR) { let Ok((name, value)) = rec.pair() else { continue }; if name.len() == 10 && name.eq_ignore_ascii_case("connection") { connection = value; continue; }; if !name.is_empty() && !is_static_hop(name) { let _ = piece.put_pair(g::PAIR, name, value); } } if connection.is_empty() || connection.trim_ascii().eq_ignore_ascii_case(b"keep-alive") { return piece.len(); } let mut piece = Fixed::new(dst); let _ = piece.put_pod(g::H_STATUS, &U32Rec { value: status, _r: 0 }); for rec in head.flatten().filter(|rec| rec.tag == g::PAIR) { let Ok((name, value)) = rec.pair() else { continue }; let hop = is_static_hop(name) || connection.split(|b| *b == b',').any(|named| named.trim_ascii().eq_ignore_ascii_case(name.as_bytes())); if !hop && !name.is_empty() { let _ = piece.put_pair(g::PAIR, name, value); } } piece.len() }
+    fn exhausted((plane, session, buf, client): (&Plane, &mut SessionHandle, &mut HostOut, &mut ToClient<'_>), refusal: (u16, u32, &str, Option<&str>)) -> Result<(), String> { let refusal = refusal_of(refusal)?; let answer = Plane::piece_deferred(session, buf, p::FROM_CORE, p::P_EXHAUSTED, refusal.as_bytes())?; let r = walk_deferred(plane, Call::Piece(p::FROM_CORE), answer, &mut |item| { client.take(item); }); client.finish_answer(r.is_ok()); r }
+    fn is_static_hop(name: &str) -> bool { match name.len() { 2 => name.eq_ignore_ascii_case("te"), 7 => name.eq_ignore_ascii_case("trailer") || name.eq_ignore_ascii_case("upgrade"), 10 => name.eq_ignore_ascii_case("connection") || name.eq_ignore_ascii_case("keep-alive"), 16 => name.eq_ignore_ascii_case("proxy-connection"), 17 => name.eq_ignore_ascii_case("transfer-encoding"), 18 => name.eq_ignore_ascii_case("proxy-authenticate"), 19 => name.eq_ignore_ascii_case("proxy-authorization"), _ => false } }
+    fn is_public_header(name: &str) -> bool { match name.len() { 4 => name.eq_ignore_ascii_case("date") || name.eq_ignore_ascii_case("vary") || name.eq_ignore_ascii_case("host"), 6 => name.eq_ignore_ascii_case("server") || name.eq_ignore_ascii_case("accept"), 10 => name.eq_ignore_ascii_case("connection"), 11 => name.eq_ignore_ascii_case("retry-after"), 12 => name.eq_ignore_ascii_case("content-type") || name.eq_ignore_ascii_case("x-request-id"), 13 => name.eq_ignore_ascii_case("cache-control"), 14 => name.eq_ignore_ascii_case("content-length"), 15 => name.eq_ignore_ascii_case("accept-encoding"), 17 => name.eq_ignore_ascii_case("transfer-encoding"), 21 => name.eq_ignore_ascii_case("x-busbar-route-policy") || name.eq_ignore_ascii_case("x-busbar-route-target"), 22 => name.eq_ignore_ascii_case("x-content-type-options"), 25 => name.eq_ignore_ascii_case("strict-transport-security"), n if n >= 12 => name.as_bytes()[..12].eq_ignore_ascii_case(b"x-ratelimit-"), _ => false } }
+    fn format_request_id(id: u64) -> [u8; 18] { const HEX: &[u8; 16] = b"0123456789abcdef"; let mut rid = [0u8; 18]; rid[0] = b'r'; rid[1] = b'_'; for i in 0..16 { rid[2 + i] = HEX[((id >> ((15 - i) * 4)) & 0xf) as usize]; } rid }
+    fn encode_upstream_head(head: Records<'_>, status: u32, dst: &mut [u8]) -> usize { let (mut conns, mut nconn, mut extra, mut custom_conn) = ([&[][..]; 4], 0usize, Vec::<&[u8]>::new(), false); let mut piece = Fixed::new(dst); let _ = piece.put_pod(g::H_STATUS, &U32Rec { value: status, _r: 0 }); for rec in head.flatten().filter(|rec| rec.tag == g::PAIR) { let Ok((name, value)) = rec.pair() else { continue }; if name.len() == 10 && name.eq_ignore_ascii_case("connection") { if !value.trim_ascii().is_empty() && !value.trim_ascii().eq_ignore_ascii_case(b"keep-alive") { custom_conn = true; }; if nconn < conns.len() { conns[nconn] = value; nconn += 1; } else { extra.push(value); } continue; }; if !name.is_empty() && !is_static_hop(name) { let _ = if is_public_header(name) { piece.put_pair_plain(g::PAIR, name, value) } else { piece.put_pair(g::PAIR, name, value) }; } }; if !custom_conn { return piece.len(); } let mut piece = Fixed::new(dst); let _ = piece.put_pod(g::H_STATUS, &U32Rec { value: status, _r: 0 }); for rec in head.flatten().filter(|rec| rec.tag == g::PAIR) { let Ok((name, value)) = rec.pair() else { continue }; let nominated = conns[..nconn].iter().chain(&extra).any(|c| c.split(|b| *b == b',').any(|named| named.trim_ascii().eq_ignore_ascii_case(name.as_bytes()))); if !name.is_empty() && !is_static_hop(name) && !nominated { let _ = if is_public_header(name) { piece.put_pair_plain(g::PAIR, name, value) } else { piece.put_pair(g::PAIR, name, value) }; } } piece.len() }
 }
 
 /// FROM_UPSTREAM P_HEAD bytes: H_STATUS, then every field but the hop-by-hop ones (and those `connection` names).
@@ -4690,6 +4723,10 @@ pub(crate) fn walk(
     .map_err(|fault| format!("the plane's answer is refused: {fault:?}"))
 }
 
+impl_one! {
+    fn walk_deferred(plane: &Plane, call: Call, answer: DeferredAnswer<'_>, sink: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), String> { let declaration = Declaration::legacy().with_additions(plane.additions()).with_wants(plane.want_keys()).with_projection(plane.project_keys(), plane.content_type()).with_output(plane.output_content_type()); decode_deferred_answer(call, plane.methods() & p::M_DEMUX != 0, declaration, answer, sink, &mut Silent).map_err(|err| match err { PlaneDeferredErr::Status(s) => format!("the plane answered status {}", s.0), PlaneDeferredErr::Envelope(r) => plane.charge_fault(r), PlaneDeferredErr::Plane(f) => format!("the plane's answer is refused: {f:?}") }) }
+}
+
 /// One record write a plane stated (STORE flags, ttl, key, value; DELETE flags, key; COMMIT check, its nested
 /// records), applied in order at the next answer.
 enum Write {
@@ -4706,16 +4743,16 @@ impl Drop for ExtraPlaneSlots<'_> {
 
 impl_one! {
     thread_local! { static SPARE_HEAD: RefCell<[Option<Vec<u8>>; 2]> = const { RefCell::new([None, None]) }; static SPARE_BODY: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) }; }
-    struct HeadBuf { buf: Vec<u8>, len: usize }
+    struct HeadBuf { buf: Vec<u8>, len: usize, sensitive: bool }
     impl HeadBuf {
-        fn take() -> Self { Self { buf: SPARE_HEAD.try_with(|s| { let mut a = s.borrow_mut(); a[0].take().or_else(|| a[1].take()) }).ok().flatten().unwrap_or_else(|| vec![0u8; 512]), len: 0 } }
+        fn take() -> Self { Self { buf: SPARE_HEAD.try_with(|s| { let mut a = s.borrow_mut(); a[0].take().or_else(|| a[1].take()) }).ok().flatten().unwrap_or_else(|| vec![0u8; 512]), len: 0, sensitive: false } }
         fn as_bytes(&self) -> &[u8] { &self.buf[..self.len] }
         fn put_pod<T: busbar_plugin_sdk::records::Pod>(&mut self, tag: u16, v: &T) -> Result<(), String> { self.write(|w| w.put_pod(tag, v)) }
         fn put_text(&mut self, tag: u16, text: &str) -> Result<(), String> { self.write(|w| w.put_text(tag, text)) }
-        fn put_pair(&mut self, tag: u16, name: &str, value: &[u8]) -> Result<(), String> { self.write(|w| w.put_pair(tag, name, value)) }
-        fn write(&mut self, f: impl Fn(&mut Fixed<'_>) -> Result<(), busbar_plugin_sdk::records::Full>) -> Result<(), String> { loop { let mut w = Fixed::new(&mut self.buf[self.len..]); if f(&mut w).is_ok() { self.len += w.len(); return Ok(()); } let cap = self.buf.len(); if cap >= 16 * 1024 * 1024 { return Err(full()); } let mut next = vec![0u8; cap.saturating_mul(2).clamp(512, 16 * 1024 * 1024)]; next[..self.len].copy_from_slice(&self.buf[..self.len]); self.buf[..self.len].fill(0); let _ = std::hint::black_box(&self.buf[..self.len]); self.buf = next; } }
+        fn put_pair(&mut self, tag: u16, name: &str, value: &[u8]) -> Result<(), String> { if is_public_header(name) { self.write(|w| w.put_pair_plain(tag, name, value)) } else { self.sensitive = true; self.write(|w| w.put_pair(tag, name, value)) } }
+        fn write(&mut self, f: impl Fn(&mut Fixed<'_>) -> Result<(), busbar_plugin_sdk::records::Full>) -> Result<(), String> { loop { let mut w = Fixed::new(&mut self.buf[self.len..]); if f(&mut w).is_ok() { self.len += w.len(); return Ok(()); } let cap = self.buf.len(); if cap >= 16 * 1024 * 1024 { return Err(full()); } let mut next = vec![0u8; cap.saturating_mul(2).clamp(512, 16 * 1024 * 1024)]; next[..self.len].copy_from_slice(&self.buf[..self.len]); if self.sensitive { self.buf[..self.len].fill(0); let _ = std::hint::black_box(&self.buf[..self.len]); } self.buf = next; } }
     }
-    impl Drop for HeadBuf { fn drop(&mut self) { if self.len > 0 { self.buf[..self.len].fill(0); let _ = std::hint::black_box(&self.buf[..self.len]); }; if self.buf.len() >= 512 && self.buf.capacity() <= 4096 { let buf = std::mem::take(&mut self.buf); let _ = SPARE_HEAD.try_with(|s| { let mut a = s.borrow_mut(); if a[0].is_none() { a[0] = Some(buf); } else if a[1].is_none() { a[1] = Some(buf); } }); } } }
+    impl Drop for HeadBuf { fn drop(&mut self) { if self.sensitive && self.len > 0 { self.buf[..self.len].fill(0); let _ = std::hint::black_box(&self.buf[..self.len]); }; if self.buf.len() >= 512 && self.buf.capacity() <= 4096 { let buf = std::mem::take(&mut self.buf); let _ = SPARE_HEAD.try_with(|s| { let mut a = s.borrow_mut(); if a[0].is_none() { a[0] = Some(buf); } else if a[1].is_none() { a[1] = Some(buf); } }); } } }
     struct BodyBuf(Vec<u8>);
     impl BodyBuf {
         fn from_slice(bytes: &[u8]) -> Self { let mut v = SPARE_BODY.try_with(|s| s.borrow_mut().take()).ok().flatten().unwrap_or_default(); v.clear(); v.extend_from_slice(bytes); Self(v) }
@@ -4772,6 +4809,8 @@ struct ToClient<'o> {
     ended: bool,
     pending_end: bool,
     defer_end: bool,
+    saw_hsts: bool,
+    saw_nosniff: bool,
     error: Option<String>,
     /// The unit as it goes: its status, the body bytes made for the caller, the usage the plane's LEDGER rows state.
     unit: Unit,
@@ -4828,6 +4867,8 @@ impl<'a> ToClient<'a> {
             ended: false,
             pending_end: false,
             defer_end: false,
+            saw_hsts: false,
+            saw_nosniff: false,
             error: None,
             unit: Unit::default(),
             record_labels: false,
@@ -4926,6 +4967,7 @@ impl ToClient<'_> {
         let done = match item {
             PlaneOut::Respond { status } => self.flush_pending().and_then(|()| {
                 self.unit.status = status;
+                (self.saw_hsts, self.saw_nosniff) = (false, false);
                 let mut head = HeadBuf::take();
                 let status = U32Rec {
                     value: u32::from(status),
@@ -4933,14 +4975,12 @@ impl ToClient<'_> {
                 };
                 head.put_pod(g::H_STATUS, &status)?;
                 if self.unit.request_id != 0 {
-                    let mut rid = [0u8; 18];
-                    let _ = std::io::Write::write_fmt(
-                        &mut &mut rid[..],
-                        format_args!("r_{:016x}", self.unit.request_id),
-                    );
+                    let rid = format_request_id(self.unit.request_id);
                     head.put_pair(g::PAIR, "x-request-id", &rid)?;
                 }
                 if let Some((name, value)) = &self.stamp {
+                    self.saw_hsts |= name.eq_ignore_ascii_case("strict-transport-security");
+                    self.saw_nosniff |= name.eq_ignore_ascii_case("x-content-type-options");
                     head.put_pair(g::PAIR, name, value)?;
                 }
                 if let (Some(route_id), Some(member)) =
@@ -4978,6 +5018,8 @@ impl ToClient<'_> {
                 if let Some(w) = self.trailers.as_mut() {
                     w.put_pair(g::PAIR, name, value).map_err(|_| full())
                 } else if let Some(w) = self.head.as_mut() {
+                    self.saw_hsts |= name.eq_ignore_ascii_case("strict-transport-security");
+                    self.saw_nosniff |= name.eq_ignore_ascii_case("x-content-type-options");
                     w.put_pair(g::PAIR, name, value)
                 } else {
                     Ok(())
@@ -5098,27 +5140,24 @@ impl ToClient<'_> {
         fn can_defer_final_flush(&self) -> bool { self.pending_end && !self.began && self.error.is_none() && self.trailers.is_none() && self.unit.status != 101 }
     }
 
-    /// Sends any buffered head and/or first body chunk (coalescing `E_HEAD | E_BODY` when both are present).
-    fn flush_pending(&mut self) -> Result<(), String> {
-        match (self.head.take(), self.pending_body.take()) {
-            (Some(head), Some(body)) => {
-                self.emit(t::E_HEAD | t::E_BODY, &[head.as_bytes(), body.as_slice()])
-            }
-            (Some(head), None) => self.emit(t::E_HEAD, &[head.as_bytes()]),
-            (None, Some(body)) => self.emit(t::E_BODY, &[body.as_slice()]),
-            (None, None) => Ok(()),
-        }
+    impl_one! {
+        /// Appends configured `Strict-Transport-Security` / `X-Content-Type-Options: nosniff` directly
+        /// into `head` when absent (skipping 101 Switching Protocols) so `carriers.rs` skips `with_stamped_head`.
+        fn stamp_security_head(&mut self, head: &mut HeadBuf) -> Result<(), String> { if self.unit.status == 101 { return Ok(()); } let (mut err, saw_hsts, saw_nosniff) = (None, self.saw_hsts, self.saw_nosniff); self.out.with_security_policy(&mut |hsts, nosniff| { if !saw_hsts { if let Some(v) = hsts { if let Err(e) = head.put_pair(g::PAIR, "strict-transport-security", v.as_bytes()) { err = Some(e); return; } } }; if nosniff && !saw_nosniff { if let Err(e) = head.put_pair(g::PAIR, "x-content-type-options", b"nosniff") { err = Some(e); } } }); err.map_or(Ok(()), Err) }
+        /// Sends any buffered head and/or first body chunk (coalescing `E_HEAD | E_BODY` when both are present).
+        fn flush_pending(&mut self) -> Result<(), String> { match (self.head.take(), self.pending_body.take()) { (Some(mut head), Some(body)) => { self.stamp_security_head(&mut head)?; self.send_stamped(t::E_HEAD | t::E_BODY, 0, &[head.as_bytes(), body.as_slice()], true) } (Some(mut head), None) => { self.stamp_security_head(&mut head)?; self.send_stamped(t::E_HEAD, 0, &[head.as_bytes()], true) } (None, Some(body)) => self.emit(t::E_BODY, &[body.as_slice()]), (None, None) => Ok(()) } }
     }
 
     impl_one! {
         fn finish_answer(&mut self, ok: bool) { let run = self.staged_run.take(); if !ok { self.staged_usage.clear(); return; } let (staged, unit, no_err) = (&mut self.staged_usage, &mut self.unit, self.error.is_none());
             if let Some(run_ref) = run { let mut rc = Vec::new(); staged.drain_into(|c, m| { if matches!(c.as_ref(), "per_request" | "per_session") { unit.ledger_cow(c, m); } else if m > 0 { rc.push((c, m)); } }); if no_err { if self.extra_plane_slots.0.is_some_and(crate::audit::Ledger::money_unavailable) { self.billing_unavailable = true; self.error = Some("money billing durability unavailable".to_owned()); } else { self.pending_runs.push((run_ref, rc)); } } } else { staged.drain_into(|c, m| { if no_err || matches!(c.as_ref(), "per_request" | "per_session") { unit.ledger_cow(c, m); } }); } }
         fn has_response(&self) -> bool { self.began || self.head.is_some() || self.pending_end || self.output_gate_ended }
-        fn clear_pending_response(&mut self) { self.head = None; self.pending_body = None; self.trailers = None; self.pending_end = false; self.output_gate_buf = None; self.output_gate_msgs.clear(); self.output_gate_ended = false; }
-        fn emit_pending_end(&mut self) -> Result<(), String> { if !std::mem::take(&mut self.pending_end) { return Ok(()); } match (self.head.take(), self.pending_body.take(), self.trailers.take()) { (Some(head), Some(body), None) => self.emit(t::E_HEAD | t::E_BODY | t::E_END, &[head.as_bytes(), body.as_slice(), &[]]), (Some(head), None, None) => self.emit(t::E_HEAD | t::E_END, &[head.as_bytes(), &[]]), (None, Some(body), None) => self.emit(t::E_BODY | t::E_END, &[body.as_slice(), &[]]), (None, None, Some(trailers)) => self.emit(t::E_TRAILERS | t::E_END, &[trailers.as_bytes(), &[]]), (None, None, None) => self.emit(t::E_END, &[&[]]), (head, body, trailers) => { self.head = head; self.pending_body = body; self.flush_pending().and_then(|()| match trailers { Some(trailers) => self.emit(t::E_TRAILERS | t::E_END, &[trailers.as_bytes(), &[]]), None => self.emit(t::E_END, &[&[]]) }) } } }
+        fn clear_pending_response(&mut self) { self.head = None; self.pending_body = None; self.trailers = None; self.pending_end = false; self.output_gate_buf = None; self.output_gate_msgs.clear(); self.output_gate_ended = false; (self.saw_hsts, self.saw_nosniff) = (false, false); }
+        fn emit_pending_end(&mut self) -> Result<(), String> { if !std::mem::take(&mut self.pending_end) { return Ok(()); } match (self.head.take(), self.pending_body.take(), self.trailers.take()) { (Some(mut head), Some(body), None) => { self.stamp_security_head(&mut head)?; self.send_stamped(t::E_HEAD | t::E_BODY | t::E_END, 0, &[head.as_bytes(), body.as_slice(), &[]], true) } (Some(mut head), None, None) => { self.stamp_security_head(&mut head)?; self.send_stamped(t::E_HEAD | t::E_END, 0, &[head.as_bytes(), &[]], true) } (None, Some(body), None) => self.emit(t::E_BODY | t::E_END, &[body.as_slice(), &[]]), (None, None, Some(trailers)) => self.emit(t::E_TRAILERS | t::E_END, &[trailers.as_bytes(), &[]]), (None, None, None) => self.emit(t::E_END, &[&[]]), (head, body, trailers) => { self.head = head; self.pending_body = body; self.flush_pending().and_then(|()| match trailers { Some(trailers) => self.emit(t::E_TRAILERS | t::E_END, &[trailers.as_bytes(), &[]]), None => self.emit(t::E_END, &[&[]]) }) } } }
         fn record_flush(&mut self) { if let Err(why) = self.flush_pending() { self.error.get_or_insert(why); } }
         fn emit(&mut self, pieces: u32, parts: &[&[u8]]) -> Result<(), String> { self.send(pieces, 0, parts) }
-        fn send(&mut self, pieces: u32, flags: u32, parts: &[&[u8]]) -> Result<(), String> { self.began = true; self.out.emit(pieces, flags, parts).inspect_err(|_| self.unit.end = End::CallerGone) }
+        fn send(&mut self, pieces: u32, flags: u32, parts: &[&[u8]]) -> Result<(), String> { self.send_stamped(pieces, flags, parts, false) }
+        fn send_stamped(&mut self, pieces: u32, flags: u32, parts: &[&[u8]], head_stamped: bool) -> Result<(), String> { self.began = true; self.out.emit_stamped(pieces, flags, parts, head_stamped).inspect_err(|_| self.unit.end = End::CallerGone) }
     }
 }
 
@@ -6083,5 +6122,56 @@ mod tests {
             client.billing_unavailable,
             "saturated plane audit queue must surface 503 durability_unavailable, not 502 bad_gateway"
         );
+    }
+
+    #[test]
+    fn upstream_head_strips_all_multiple_connection_nominations() {
+        let given = head(&[
+            ("connection", "x-hop-a"),
+            ("connection", "x-hop-b"),
+            ("x-hop-a", "secret-a"),
+            ("x-hop-b", "secret-b"),
+            ("x-keep", "ok"),
+        ]);
+        let piece = upstream_head(Records::new(given.as_bytes()));
+        let names: Vec<&str> = Records::new(piece.as_bytes())
+            .flatten()
+            .filter_map(|rec| rec.pair().ok().map(|(n, _)| n))
+            .collect();
+        assert_eq!(names, ["x-keep"]);
+    }
+
+    #[test]
+    fn head_buf_strict_allowlist_marks_non_public_headers_sensitive_and_wipes() {
+        let mut public_only = HeadBuf::take();
+        public_only
+            .put_pair(g::PAIR, "content-type", b"application/json")
+            .expect("ct");
+        public_only
+            .put_pair(g::PAIR, "x-request-id", b"r_0123456789abcdef")
+            .expect("rid");
+        assert!(
+            !public_only.sensitive,
+            "strictly allowlisted public headers should not mark HeadBuf sensitive"
+        );
+        drop(public_only);
+
+        for secret_header in [
+            "authorization",
+            "proxy-authorization",
+            "cookie",
+            "set-cookie",
+            "x-custom-auth",
+            "x-forwarded-client-cert",
+            "x-api-key",
+        ] {
+            let mut hb = HeadBuf::take();
+            hb.put_pair(g::PAIR, secret_header, b"super-secret-value")
+                .expect("put");
+            assert!(
+                hb.sensitive,
+                "{secret_header} MUST mark HeadBuf sensitive and use secure copy/wipe"
+            );
+        }
     }
 }
