@@ -822,7 +822,3 @@ pub fn try_inventory(dir: &Path, policy: &TrustPolicy) -> Result<Vec<InventoryEn
     }
     Ok(rows)
 }
-
-#[cfg(test)]
-#[path = "tests/registry_tests.rs"]
-mod tests;

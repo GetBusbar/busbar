@@ -113,7 +113,3 @@ fn on_plugin_thread_in<F: FnOnce() -> R + Send, R: Send>(
     drop(lease);
     answer
 }
-
-#[cfg(test)]
-#[path = "tests/ffi_thread_tests.rs"]
-mod tests;

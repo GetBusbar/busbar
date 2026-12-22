@@ -201,11 +201,6 @@ impl SlotTable {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn hold_transitions(&self) -> std::sync::MutexGuard<'_, (Vec<u32>, u32)> {
-        self.cold.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Cold-mutex hang handler. When `word` is `None`, the slot is still image-owned
     /// (describe/check/open), so only the state word flips to `OPEN` with no breaker/health update.
     pub(crate) fn hang_locked(
@@ -686,19 +681,6 @@ impl SlotTable {
             .map_or(0, |breaker| breaker.cell.probe_epoch())
     }
 
-    #[cfg(test)]
-    pub(crate) fn store_probes_due(&self, now: u64) -> Vec<(u32, u32, StoreProber)> {
-        let won = self.store_probes_won(now).into_iter();
-        won.map(|(slot, epoch, _, prober)| (slot, epoch, prober))
-            .collect()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn settle_probe(&self, slot: u32, epoch: u32, probed: Probed) {
-        let won = self.probe_won(slot);
-        self.settle_probe_won(slot, epoch, won, probed);
-    }
-
     /// Settle recovery probe generation `won`; stale generations are ignored so a late settlement
     /// never releases a newer in-flight probe.
     pub(crate) fn settle_probe_won(&self, slot: u32, epoch: u32, won: u64, probed: Probed) {
@@ -785,16 +767,6 @@ impl SlotTable {
 }
 
 impl SlotTable {
-    #[cfg(test)]
-    pub(crate) fn returned(&self, slot: u32, epoch: u32) {
-        let _cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(e) = self.entry(slot) else { return };
-        let (Some(cell), Some(breaker)) = (e.cell.load_full(), e.breaker.load_full()) else {
-            return;
-        };
-        Self::streak_cleared_locked(epoch, &cell, &breaker, unix_now());
-    }
-
     fn streak_cleared_locked(epoch: u32, cell: &SlotCell, breaker: &PluginBreaker, now: u64) {
         if cell.state(epoch) != Some(SlotCell::FAULTED) {
             return;

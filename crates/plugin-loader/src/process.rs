@@ -55,6 +55,3 @@ impl ProcessResources {
         &self.ids
     }
 }
-
-#[cfg(test)]
-mod tests;

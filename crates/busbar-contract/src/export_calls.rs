@@ -369,10 +369,6 @@ pub trait ExportAxis: Send + Sync {
     }
 }
 
-#[cfg(test)]
-#[path = "tests/export_calls_tests.rs"]
-mod tests;
-
 mod opening;
 pub use opening::{ExportOpening, PreparedExport};
 

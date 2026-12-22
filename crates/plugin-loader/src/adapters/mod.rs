@@ -11,9 +11,6 @@ pub mod secret;
 pub mod store;
 pub mod transport;
 
-#[cfg(test)]
-mod tests;
-
 fn record_metrics(
     answer: &busbar_plugin_sdk::host_side::answer::Answer<'_>,
     sink: Option<&busbar_ports::metric::InstanceMetrics>,

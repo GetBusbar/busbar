@@ -10,6 +10,4 @@
 //! No `unsafe` here (the crate forbids it; busbar-ffi is the one crate that may hold it): a submodule reads plugin
 //! memory through the safe primitives its request-path module keeps, or is declared at its own path (`#[path]`).
 
-#[path = "../durable_documents.rs"]
-pub(crate) mod durable_documents;
 pub(crate) mod rows;

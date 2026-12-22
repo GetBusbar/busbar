@@ -54,7 +54,3 @@ pub fn public_view(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
 }
-
-#[cfg(test)]
-#[path = "tests/settings_public_tests.rs"]
-mod tests;

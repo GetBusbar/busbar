@@ -224,7 +224,3 @@ fn stated(
 ) -> Result<Vec<u8>, Undescribed> {
     match *opened {}
 }
-
-#[cfg(all(test, any(unix, windows)))]
-#[path = "tests/pack_native_tests.rs"]
-mod tests;

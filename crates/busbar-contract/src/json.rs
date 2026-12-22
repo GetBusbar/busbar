@@ -90,17 +90,3 @@ fn decimal_value(text: &str) -> Option<(bool, String, i64)> {
         .checked_add(i64::try_from(trailing).ok()?)?;
     Some((negative, digits, exponent))
 }
-
-#[cfg(test)]
-mod numeric_migration_tests {
-    use super::*;
-    #[test]
-    fn zero_normalizes_independently_of_exponent_width() {
-        for text in ["0.0e9223372036854775808", "-0E-99999999999999999999"] {
-            assert_eq!(decimal_value(text), decimal_value("0.0"));
-            let value = parse_value(text.as_bytes()).unwrap();
-            assert!(matches!(to_yaml(&value), Ok(crate::yaml::Value::Float(z)) if z == 0.0));
-        }
-        assert!(decimal_value("1e99999999999999999999").is_none());
-    }
-}

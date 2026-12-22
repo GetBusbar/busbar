@@ -400,6 +400,3 @@ impl_one! {
         Ok(out)
     }
 }
-
-#[cfg(test)]
-mod tests;

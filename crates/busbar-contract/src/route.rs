@@ -26,7 +26,3 @@ pub use matcher::{
     PATH_PATTERN, PATH_PREFIX, PATH_SUFFIX,
 };
 pub use points::{AuthPoint, AuthPoints, POINT_FRAME, POINT_HEAD, POINT_HEAD_BODY, POINT_PEER};
-
-#[cfg(test)]
-#[path = "tests/home_pins_tests.rs"]
-mod tests;

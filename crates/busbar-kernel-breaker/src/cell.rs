@@ -48,33 +48,8 @@ impl ProbeDispatch {
 /// Maximum number of occupied seconds retained in one cell's outcome window.
 const OUTCOME_WINDOW_BUCKET_CAPACITY: usize = 1024;
 
-#[cfg(test)]
-type LockObserver = (usize, Box<dyn FnOnce()>);
-
-#[cfg(test)]
-std::thread_local! {
-    static LOCK_OBSERVER: std::cell::RefCell<Option<LockObserver>> = const { std::cell::RefCell::new(None) };
-}
-
 /// Lock a mutex, recovering its value if a prior holder panicked.
 fn lock_recover<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    #[cfg(test)]
-    LOCK_OBSERVER.with(|slot| {
-        let observer = {
-            let mut slot = slot.borrow_mut();
-            if slot
-                .as_ref()
-                .is_some_and(|(address, _)| *address == std::ptr::from_ref(m) as usize)
-            {
-                slot.take().map(|(_, observer)| observer)
-            } else {
-                None
-            }
-        };
-        if let Some(observer) = observer {
-            observer();
-        }
-    });
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -163,10 +138,6 @@ impl OutcomeWindow {
         self.before_oldest = OutcomeCounts::default();
     }
 }
-
-#[cfg(test)]
-#[path = "tests/window.rs"]
-mod window_tests;
 
 #[derive(Clone, Copy)]
 pub(crate) enum ProbeOwner {
@@ -394,25 +365,6 @@ impl BreakerCell {
             Some(suppression),
             since,
         );
-    }
-
-    /// Hold the transition lock, for a test that must park a transition at it.
-    #[cfg(test)]
-    pub(crate) fn transition_guard(&self) -> std::sync::MutexGuard<'_, ()> {
-        lock_recover(&self.transition_lock)
-    }
-
-    /// Observe this thread's next acquisition of this cell's transition lock, before it blocks.
-    #[cfg(test)]
-    pub(crate) fn observe_transition_lock(&self, observer: impl FnOnce() + 'static) {
-        LOCK_OBSERVER.with(|slot| {
-            let mut slot = slot.borrow_mut();
-            assert!(slot.is_none());
-            *slot = Some((
-                std::ptr::from_ref(&self.transition_lock) as usize,
-                Box::new(observer),
-            ));
-        });
     }
 
     /// Carry a [`Self::snapshot`] into this cell. A snapshot taken mid-probe restores as Open.

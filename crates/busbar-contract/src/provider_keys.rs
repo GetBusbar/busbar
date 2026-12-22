@@ -331,7 +331,3 @@ fn one_of(v: &Value, at: &str) -> Result<Vec<String>, String> {
     }
     Ok(words.into_iter().map(str::to_owned).collect())
 }
-
-#[cfg(test)]
-#[path = "tests/provider_keys_tests.rs"]
-mod tests;

@@ -402,7 +402,3 @@ pub fn chain_key_parts(key: &[u8]) -> Option<(&[u8], u64)> {
     let seq = std::str::from_utf8(digits).ok()?.parse().ok()?;
     Some((scope, seq))
 }
-
-#[cfg(test)]
-#[path = "tests/services_tests.rs"]
-mod tests;

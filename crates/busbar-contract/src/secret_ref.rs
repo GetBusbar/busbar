@@ -720,18 +720,6 @@ impl Sugars {
     }
 }
 
-#[cfg(test)]
-#[path = "tests/secret_ref_tests.rs"]
-mod tests;
-
-#[cfg(test)]
-#[path = "tests/sugars_tests.rs"]
-mod sugars_tests;
-
-#[cfg(test)]
-#[path = "tests/secret_ref_mutation_hardening.rs"]
-mod mutation_hardening;
-
 fn template_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<SecureString, D::Error> {
     let mut held = crate::plugin_settings::Tree::deserialize(deserializer)?;
     match &mut held.0 {

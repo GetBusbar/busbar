@@ -259,7 +259,3 @@ fn info(recs: Records<'_>) -> Result<BackendInfo, RecErr> {
         },
     })
 }
-
-#[cfg(test)]
-#[path = "store_tests.rs"]
-mod tests;

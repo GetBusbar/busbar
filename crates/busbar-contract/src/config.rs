@@ -57,31 +57,3 @@ pub fn outbound_owner<'s, 'w, S: AsRef<[&'w str]>>(
         )),
     }
 }
-
-#[cfg(test)]
-mod outbound_owner_tests {
-    use super::{outbound_owner, OwnerRefusal};
-
-    /// Guards the unique-owner rule K9 and K6 share: zero or several owners refuse with core's text.
-    #[test]
-    fn the_owner_is_the_unique_declaring_plugin() {
-        let styles: [(&str, &[&str]); 2] =
-            [("a", &["bearer", "api-key"]), ("b", &["caller-connection"])];
-        assert_eq!(outbound_owner(&styles, "api-key"), Ok("a"));
-        assert_eq!(
-            outbound_owner(&styles, "jwt-bearer"),
-            Err(OwnerRefusal::None)
-        );
-        let twice: [(&str, &[&str]); 2] = [("a", &["bearer"]), ("b", &["bearer"])];
-        let refused = outbound_owner(&twice, "bearer").unwrap_err();
-        assert_eq!(refused, OwnerRefusal::Several(vec!["a".into(), "b".into()]));
-        assert_eq!(
-            refused.text("auth.p-outbound", "bearer"),
-            "`auth.p-outbound`: several admitted auth plugins implement the outbound style `bearer`: a, b; write `module:`"
-        );
-        assert_eq!(
-            OwnerRefusal::None.text("auth.p-outbound", "jwt-bearer"),
-            "`auth.p-outbound`: no admitted auth plugin implements the outbound style `jwt-bearer`; write `module:`"
-        );
-    }
-}

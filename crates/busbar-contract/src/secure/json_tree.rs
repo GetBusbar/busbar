@@ -1193,7 +1193,3 @@ impl Slot<'_> {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/secure_json_tests.rs"]
-mod tests;

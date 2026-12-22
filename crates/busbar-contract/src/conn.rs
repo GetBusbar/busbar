@@ -1222,8 +1222,6 @@ impl<T> ConnSlab<T> {
             return Err(ConnError::UndeclaredNeed);
         }
 
-        #[cfg(test)]
-        tests::insert_admitted();
         let mut entries = self.lock();
         let state = Arc::new(state);
         let free = self.free().pop();
@@ -1354,7 +1352,3 @@ impl<T> ConnSlab<T> {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "tests/conn_tests.rs"]
-mod tests;

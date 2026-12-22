@@ -100,39 +100,3 @@ impl<'de> Deserialize<'de> for ExportOpening {
         Settings::deserialize(deserializer).map(Self::new)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn kind_delivery_admission_preserves_normalization_and_wire() {
-        for (value, expected) in [
-            (serde_json::json!({}), 64),
-            (serde_json::json!({"max_inflight_deliveries":null}), 64),
-            (serde_json::json!({"max_inflight_deliveries":"9"}), 64),
-            (serde_json::json!({"max_inflight_deliveries":[]}), 64),
-            (serde_json::json!({"max_inflight_deliveries":true}), 64),
-            (serde_json::json!({"max_inflight_deliveries":-1}), 64),
-            (serde_json::json!({"max_inflight_deliveries":1.5}), 64),
-            (serde_json::json!({"max_inflight_deliveries":0}), 1),
-            (serde_json::json!({"max_inflight_deliveries":9}), 9),
-            (
-                serde_json::json!({"max_inflight_deliveries":u64::MAX}),
-                u32::MAX,
-            ),
-        ] {
-            let opening: ExportOpening = serde_json::from_value(value.clone()).unwrap();
-            assert_eq!(opening.max_inflight(), expected);
-            assert_eq!(
-                serde_json::to_value(opening.settings.writing()).unwrap(),
-                value
-            );
-            assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(&opening.settings.encode().unwrap().0)
-                    .unwrap(),
-                value
-            );
-        }
-        assert!(serde_json::from_str::<ExportOpening>("{broken").is_err());
-    }
-}

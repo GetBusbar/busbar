@@ -4,8 +4,7 @@
 //! The plugin-visible contract, and nothing else: the traits a plugin implements, the closed
 //!
 //! THE SEAM SURFACE: every module below states its side. `PLUGIN INTERFACE` modules (with `abi/`)
-//! are the seam a plugin builds against. `HOST-SIDE` modules (`auth`, `auth_calls`, `conn`,
-//! `host_records`, `observation`, `services`) are core's own: a plugin-facing module never names
+//! are the seam a plugin builds against. `HOST-SIDE` modules (`conn`, `services`) are core's own: a plugin-facing module never names
 //! one, so their types may change without touching the seam. The `HOST-SIDE RE-EXPORTS` module
 //! (`rendering`) is core's name for another crate's definitions and holds none of its
 //! own. The source rule `seam_surface` holds this.
@@ -23,27 +22,16 @@ macro_rules! impl_one {
     };
 }
 
-#[allow(missing_docs)]
-/// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.
-pub mod auth;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod digest;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod extensions;
-/// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod measurement;
-/// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.
-pub mod observation;
 /// HOST-SIDE RE-EXPORTS: core's names for another crate's definitions; holds no definition of its own.
 pub mod rendering;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod route;
 /// The one crypto API (CRYPTO-SEAM): every hash, MAC, key, signature, random draw and TLS config.
 pub use busbar_crypto as crypto;
-/// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.
-pub mod auth_calls;
-/// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod authz;
 
 #[allow(missing_docs, missing_debug_implementations)]
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
@@ -66,38 +54,16 @@ pub mod canary_scan;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod test_support;
 
-#[cfg(test)]
-#[path = "tests/allocation_observer.rs"]
-mod alloc_counter;
-
-#[cfg(test)]
-#[path = "tests/jsonrpc_alloc_tests.rs"]
-mod jsonrpc_alloc_tests;
-
-#[cfg(test)]
-#[path = "tests/wipe_support.rs"]
-mod support;
-
-#[allow(missing_docs, missing_debug_implementations)]
-/// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod billing;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod bounded;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod caps;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod civil;
-/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod clock;
-#[allow(missing_docs, missing_debug_implementations)]
-/// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod codec;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod config;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod config_time;
-/// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod confined_path;
 /// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.
 pub mod conn;
 pub use busbar_plugin_sdk::count::quantity as count;
@@ -116,17 +82,7 @@ pub mod export_calls;
 pub mod export_stream;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod grammar;
-/// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod header;
 
-#[allow(missing_docs, missing_debug_implementations)]
-/// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod hook_wire;
-#[allow(missing_docs)]
-/// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod hooks;
-/// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.
-pub mod host_records;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod ids;
 
@@ -148,15 +104,10 @@ pub mod mono_instant;
 
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub use busbar_plugin_sdk::net;
-#[allow(missing_docs)]
-/// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod operation;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod persistence;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod plane;
-/// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod plane_calls;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod plugin;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
@@ -170,8 +121,6 @@ pub mod provider_keys;
 pub mod redacted;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod response_delivery;
-/// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod retry;
 
 #[allow(missing_docs)]
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
@@ -181,10 +130,6 @@ pub mod records;
 pub mod secret;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod secure;
-/// The fixture class names tests meter by. Test-only: it rides `test-support`.
-#[cfg(any(test, feature = "test-support"))]
-/// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod test_units;
 
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod secret_ref;
@@ -207,17 +152,11 @@ pub use busbar_artifact_verifier::metadata::semver;
 pub use busbar_plugin_sdk::section;
 /// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.
 pub mod services;
-/// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod signal;
 
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub use busbar_plugin_sdk::spans;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod stage_probe;
-/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod storage;
-/// PLUGIN INTERFACE: part of the seam a plugin builds against.
-pub mod surface;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod transport;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
@@ -248,12 +187,3 @@ pub use redacted::{sha256_hex, Secret};
 
 /// The default admin-scope CEILING for an identity provider that names none (`read-only`). Relocated
 pub const DEFAULT_MAX_ADMIN_SCOPE: &str = "read-only";
-
-/// This crate's own test binary counts its allocations through [`alloc_counter::Counting`], the
-#[cfg(test)]
-extern crate self as busbar_contract;
-
-#[cfg(test)]
-#[global_allocator]
-static ALLOC: busbar_ffi::test_alloc::Observing<alloc_counter::Counting> =
-    busbar_ffi::test_alloc::Observing::new(alloc_counter::Counting::new());

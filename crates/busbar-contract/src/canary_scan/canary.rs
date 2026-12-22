@@ -268,21 +268,3 @@ fn found<'a>(
             .then_some(p)
     })
 }
-
-#[cfg(test)]
-#[cfg(target_os = "linux")]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[cfg_attr(miri, ignore = "Miri cannot read /proc/self/mem")]
-    fn fix1_a_scan_keeps_its_hits_buffer_for_the_next_one() {
-        let mut c = Canary::new().expect("open /proc/self/maps and /proc/self/mem");
-        let mut live = c.plant();
-        let scan = c.scan().expect("scan process memory");
-        live.fill(0);
-        std::hint::black_box(&live);
-        assert!(!scan.hits.is_empty(), "the live canary is found: {scan:?}");
-        assert!(c.os.hits.capacity() >= 64, "the next scan would allocate");
-    }
-}

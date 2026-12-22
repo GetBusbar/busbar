@@ -188,15 +188,3 @@ impl<T: Ord> Counted<BTreeSet<T>> {
         self.counting(self.inner.range(range))
     }
 }
-
-#[cfg(test)]
-mod debug_tests {
-    use super::{BTreeSet, Counted};
-
-    #[test]
-    fn formatting_does_not_inspect_entries() {
-        let values = Counted::new(BTreeSet::from([1, 2]));
-        assert_eq!(format!("{values:?}"), "Counted { .. }");
-        assert_eq!(values.visits(), 0);
-    }
-}

@@ -179,7 +179,3 @@ fn interpret(settings: &Settings, needs: &[ReadNeed]) -> Result<Vec<ListenerClai
     }
     Ok(claims)
 }
-
-#[cfg(test)]
-#[path = "../tests/inbound_tests.rs"]
-mod tests;

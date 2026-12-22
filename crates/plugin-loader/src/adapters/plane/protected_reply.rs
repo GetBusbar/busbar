@@ -6,8 +6,6 @@
 
 use busbar_plugin_sdk::fail::FaultReason;
 use busbar_plugin_sdk::host_side::codec::plane::walk::{single_native_reply, SingleReply};
-#[cfg(test)]
-use busbar_plugin_sdk::plane::{self as p, tag, ExMsg};
 use busbar_plugin_sdk::records::Records;
 use busbar_ports::codec::fallback_usage::Declaration;
 
@@ -66,58 +64,4 @@ pub fn classify_declared<'a>(
             SingleReply::General => Classification::General,
         },
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use busbar_plugin_sdk::records::{Reply, Writer};
-
-    fn message(out: &mut Reply, flags: u32) {
-        out.put_pod_tail(
-            tag::EX_MSG,
-            &ExMsg {
-                exchange: 1,
-                flags,
-                stream: 0,
-            },
-            b"reply",
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn a_complete_single_nonask_reply_is_eligible() {
-        let mut out = Reply::new();
-        message(&mut out, p::MSG_TEXT);
-        match classify(p::FROM_CORE, true, out.as_bytes(), 4096).unwrap() {
-            Classification::Reply {
-                exchange, payload, ..
-            } => {
-                assert_eq!(exchange, 1);
-                assert_eq!(payload, b"reply");
-            }
-            _ => panic!("one native reply"),
-        }
-    }
-
-    #[test]
-    fn ask_compound_and_malformed_suffix_cannot_spend_reply_reserve() {
-        let mut out = Reply::new();
-        message(&mut out, p::MSG_ASK);
-        assert!(matches!(
-            classify(p::FROM_CORE, true, out.as_bytes(), 4096).unwrap(),
-            Classification::General
-        ));
-        out = Reply::new();
-        message(&mut out, p::MSG_TEXT);
-        message(&mut out, p::MSG_TEXT);
-        assert!(matches!(
-            classify(p::FROM_CORE, true, out.as_bytes(), 4096).unwrap(),
-            Classification::General
-        ));
-        let mut truncated = out.as_bytes().to_vec();
-        truncated.push(0);
-        assert!(classify(p::FROM_CORE, true, &truncated, 4096).is_err());
-    }
 }

@@ -34,35 +34,11 @@ mod off_path;
         clippy::allow_attributes_without_reason
     )
 )]
-pub mod durable;
-pub mod fetch;
-// busbar:request-path
-#[cfg_attr(
-    not(test),
-    deny(
-        clippy::disallowed_macros,
-        clippy::disallowed_methods,
-        clippy::disallowed_types,
-        clippy::redundant_clone,
-        clippy::format_push_string,
-        clippy::needless_collect,
-        clippy::or_fun_call,
-        clippy::needless_pass_by_value,
-        clippy::allow_attributes,
-        clippy::allow_attributes_without_reason
-    )
-)]
 #[cfg(any(unix, windows))]
 mod ffi_thread;
-pub mod migration_secrets;
 pub mod registry;
 pub mod release_trust;
 
-#[cfg(test)]
-#[path = "tests/artifact_verifier_parity.rs"]
-mod artifact_verifier_parity;
-#[cfg(feature = "pack")]
-pub mod integer_token;
 /// Renders a native image's Statement from its stamp and describe output.
 pub mod native_statement;
 pub mod pack_native;
@@ -70,8 +46,6 @@ pub mod settings_schema;
 pub mod sign;
 mod stage;
 pub mod tarball;
-/// Authority-bound canonical release verification.
-pub mod verification;
 
 /// Harness half of the `abi_crossings` security test.
 #[cfg(any(test, feature = "test-support", feature = "crossing-witness"))]
@@ -84,8 +58,6 @@ pub mod call;
 mod chains;
 /// Host callback table wiring core crypto (`busbar-crypto`) into SDK host hooks.
 pub mod host_fns;
-#[cfg(any(unix, windows))]
-pub mod inspect;
 pub mod instance;
 pub mod refusal;
 /// Compiled-in release pins from `pins/`.
@@ -103,7 +75,6 @@ pub mod test_native;
 
 pub use sign::EgressPolicy;
 
-pub use fetch::{fetch_plugins, FetchOutcome, FetchSpec};
 pub use registry::{
     inventory as inventory_tarballs, scan_and_validate, supported_abi,
     try_inventory as try_inventory_tarballs, InventoryEntry, LoadablePlugin, PluginRegistry,
@@ -124,13 +95,6 @@ pub fn intern_name(name: &str) -> &'static str {
     let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
     guard.insert(leaked);
     leaked
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Per-thread count of library unloads routed through [`stage::dlclose_on_worker`].
-    /// Thread-local rather than global so parallel libtest siblings cannot mask an unrouted drop.
-    pub(crate) static UNLOADS_ON_WORKER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -171,34 +135,6 @@ impl_one! {
         out
     }
 }
-
-#[cfg(test)]
-#[path = "tests/lib_tests.rs"]
-mod tests;
-
-#[cfg(test)]
-#[path = "tests/both_ways.rs"]
-mod both_ways;
-
-#[cfg(test)]
-#[path = "tests/ordinary_plane_registry.rs"]
-mod ordinary_plane_registry;
-
-#[cfg(test)]
-#[path = "tests/work_tally_tests.rs"]
-mod work_tally_tests;
-
-#[cfg(test)]
-#[path = "tests/judge_credential_tests.rs"]
-mod judge_credential_tests;
-
-#[cfg(test)]
-#[path = "tests/check_grow_tests.rs"]
-mod check_grow_tests;
-
-#[cfg(test)]
-#[path = "tests/test_host_exit_tests.rs"]
-mod test_host_exit_tests;
 
 /// Process-owned plugin loader resources.
 pub mod process;

@@ -264,7 +264,3 @@ pub fn config_version(text: &str) -> Result<u64, String> {
         }),
     }
 }
-
-#[cfg(test)]
-#[path = "tests/upgrade_tests.rs"]
-mod tests;

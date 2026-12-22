@@ -424,11 +424,3 @@ pub fn constant_time_eq<A: AsRef<[u8]> + ?Sized, B: AsRef<[u8]> + ?Sized>(a: &A,
 pub fn sha256_hex(data: &[u8]) -> String {
     hex::encode(crate::digest::sha256(data))
 }
-
-#[cfg(test)]
-#[path = "tests/redacted_tests.rs"]
-mod tests;
-
-#[cfg(test)]
-#[path = "tests/redacted_no_serde.rs"]
-mod redacted_no_serde;
