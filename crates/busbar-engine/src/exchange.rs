@@ -113,6 +113,7 @@ pub(crate) struct Meter<'m> {
 }
 
 impl_one! {
+    fn cached_mono() -> Instant { let ns = busbar_plugin_sdk::host_side::host_vt::vt::mono(); if ns != 0 { busbar_plugin_sdk::host_side::mono_epoch() + Duration::from_nanos(ns) } else { Instant::now() } }
     /// Serves `request` on the plane route `route` matched, for a caller holding `grants`; `id` is its request id. The
     /// unit is sealed under `meter` when it ends, however it ended.
     pub(crate) async fn run<R: Respond>(serving: &Serving, route: &Route, request: &Request, id: u64, caller: (&Grants, Option<&str>, &[&str]), meter: Meter<'_>, out: &mut R) { let cell = std::cell::RefCell::new(crate::pipeline::Wrapped::new(out, None)); let state = Cell::new(crate::pipeline::AsyncState::Idle); let dyn_out = crate::pipeline::DynOut::new(&cell, &state); let inner = std::pin::pin!(run_dyn(serving, route, request, id, caller, meter, dyn_out)); crate::pipeline::drive_loop(&cell, &state, inner).await; }
@@ -129,7 +130,7 @@ pub(crate) async fn run_dyn(
     meter: Meter<'_>,
     out: crate::pipeline::DynOut<'_>,
 ) {
-    let since = std::time::Instant::now();
+    let since = cached_mono();
     let arrived_ms = crate::trust::now_ms();
     let unit = Unit {
         request_id: id,
@@ -257,7 +258,9 @@ pub(crate) async fn run_dyn(
         unit.classes
             .retain(|(class, _)| allowed.iter().any(|name| name.as_str() == class.as_ref()));
     }
-    unit.total_us = u64::try_from(since.elapsed().as_micros()).unwrap_or(u64::MAX);
+    let now_end = cached_mono();
+    unit.total_us =
+        u64::try_from(now_end.saturating_duration_since(since).as_micros()).unwrap_or(u64::MAX);
     if let Some(hooks) = &serving.hooks {
         let notify_attached = unit_hooks(serving, &unit);
         if hooks.has_notify_work(&notify_attached) {
@@ -718,166 +721,18 @@ async fn exchange<'m>(
         }
     }
     drain!();
-    if let Some((rv_ex, offer)) = asks.rv_accept.take() {
-        let admitted_member = asks.member.as_deref().map(str::to_owned);
-        if !rv_accept_allowed(
-            subject,
-            meter.principal,
-            grants,
-            term,
-            admitted_member.as_deref(),
-        ) {
-            drop(session);
-            if subject.is_none()
-                || matches!(
-                    meter.principal,
-                    None | Some(crate::authn::Principal::Anonymous)
-                )
-            {
-                let extra = [("www-authenticate", CHALLENGE_SCOPE)];
-                client.stamp = Some(("www-authenticate", Cow::Borrowed(CHALLENGE_SCOPE)));
-                return render_refusal(
-                    serving,
-                    &req,
-                    &request.body,
-                    client,
-                    (
-                        403,
-                        refused::R_DENIED,
-                        "denied",
-                        MEDIA_NEEDS_CALLER,
-                        MEDIA_NEEDS_CALLER_BODY,
-                        &extra,
-                    ),
-                );
-            }
-            return deny(serving, &req, &request.body, client);
-        }
-        if let Err(over) = admit_rv(
-            (serving, meter.ledger, hold_slot),
-            (meter.group, route.money, route.charges.as_deref()),
-            client,
-            admitted_member.as_deref(),
-        ) {
-            refuse_exhausted((plane, &mut session, &mut buf, client), &over);
-            drop(session);
-            return Ok(());
-        }
-        #[cfg(not(feature = "dtls"))]
-        {
-            let _ = (rv_ex, offer, admitted_member, since, handed_off);
-            drop(session);
-            return Err("no datagram transport available for media rendezvous".into());
-        }
-        #[cfg(feature = "dtls")]
-        {
-            let listen = route
-                .media_listen
-                .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
-            let Some(datagram) = serving.datagram.as_ref() else {
-                return Err("no datagram transport available for media rendezvous".into());
-            };
-            // Global and per-door association caps, reserved before a UDP socket is bound; held by the call.
-            let Some(assoc_permits) = serving.datagram_caps.try_acquire(route.id) else {
-                drop(session);
-                answer_core(
-                    &mut client.out,
-                    503,
-                    crate::pipeline::UNAVAILABLE,
-                    &[("retry-after", RETRY_AFTER)],
-                );
-                client.unit.status = 503;
-                client.unit.body_bytes = crate::pipeline::UNAVAILABLE.len() as u64;
-                client.unit.end = End::Refused("capacity");
-                client.ended = true;
-                return Ok(());
-            };
-            let reach =
-                crate::rendezvous::media_reach(listen, serving.snapshot.outbound_allow_private);
-            let (caller_leg, local_desc) =
-                crate::rendezvous::DatagramLeg::accept(datagram, rv_ex, listen, reach, &offer)
-                    .await?;
-            let answer = Plane::piece_on_deferred(
-                &mut session,
-                &mut buf,
-                p::FROM_CORE,
-                rv_ex,
-                p::P_RENDEZVOUS,
-                local_desc.as_bytes(),
-            )?;
-            absorb(
-                serving,
-                Call::Piece(p::FROM_CORE),
-                answer,
-                &mut asks,
-                client,
-            )?;
-            drain!();
-            if drain_output_gate(serving, serving.snapshot.term.as_str(), client)
-                .await
-                .is_some()
-            {
-                return Ok(());
-            }
-            if let Some(why) = client.error.clone() {
-                return Err(why);
-            }
-            admit_run_usage(serving, client)?;
-            client.settle().await;
-            fire_signals(serving, &mut asks.sess.signals, client.subject);
-            client.emit_pending_end()?;
-            client.record_flush();
-            let _ = client.flush().await;
-            if let Some(node) = meter.node {
-                let ledger_arc = node.ledger_arc();
-                let mut owned_hold = hold_slot
-                    .take()
-                    .map(|h| h.into_owned(std::sync::Arc::clone(&ledger_arc)));
-                if let Some(h) = owned_hold.as_mut() {
-                    h.add_plane_slots(
-                        std::mem::take(&mut client.extra_plane_slots.1),
-                        std::mem::take(&mut client.extra_plane_slots.2),
-                    );
-                }
-                let unit = std::mem::take(&mut client.unit);
-                crate::rendezvous::spawn_held_call(crate::rendezvous::HeldCall {
-                    serving: crate::rendezvous::HeldServing {
-                        snapshot: serving.snapshot.clone(),
-                        plane: std::sync::Arc::clone(&serving.plane),
-                        transport: std::sync::Arc::clone(&serving.transport),
-                        datagram: std::sync::Arc::clone(datagram),
-                        records: serving.records.clone(),
-                        signals: std::sync::Arc::clone(&serving.signals),
-                        works: std::sync::Arc::clone(&serving.works),
-                    },
-                    route: route.clone(),
-                    grants: grants.clone(),
-                    ledger: ledger_arc,
-                    group: meter.group.map(str::to_owned),
-                    subject: subject.map(str::to_owned),
-                    unit,
-                    hold: owned_hold,
-                    since,
-                    session,
-                    caller_leg,
-                    admitted_member,
-                    wake_at: asks.sess.wake_at.take(),
-                    forward_pending: asks.forward,
-                    forward_member: asks
-                        .forward
-                        .then(|| asks.member.take().map(Cow::into_owned))
-                        .flatten(),
-                    finish: asks.sess.finish,
-                    standing: client
-                        .standing
-                        .take()
-                        .map(|s| s.into_owned(node.keys_arc())),
-                    _permits: assoc_permits,
-                });
-                *handed_off = true;
-                return Ok(());
-            }
-        }
+    if asks.rv_accept.is_some() {
+        return Box::pin(finish_rendezvous(
+            serving,
+            route,
+            request,
+            (grants, subject),
+            meter,
+            (&req, session, &mut buf),
+            (&mut asks, &mut session_chans, client),
+            (hold_slot, handed_off, since),
+        ))
+        .await;
     }
     if asks.forward {
         asks.forward = false;
@@ -894,134 +749,20 @@ async fn exchange<'m>(
         }
         drain!();
     }
-    if let Some((ttl_s, _flags, key)) = asks.detach.take().filter(|_| !asks.sess.finish) {
-        let _detach_permit = match meter.line {
-            Some(line) => match Arc::clone(&line.detached).try_acquire_owned() {
-                Ok(dp) => Some(dp),
-                Err(_) => {
-                    drop(session);
-                    client.clear_pending_response();
-                    (client.began, client.ended, client.unit.body_bytes) = (false, false, 0);
-                    client.out.cut();
-                    let msg = "detached stdio session limit reached";
-                    let fb = r#"{"error":{"code":"detached_limit","message":"detached stdio session limit reached"}}"#;
-                    return render_refusal(
-                        serving,
-                        &req,
-                        &request.body,
-                        client,
-                        (503, failed::F_UNAVAILABLE, "detached_limit", msg, fb, &[]),
-                    );
-                }
-            },
-            None => None,
-        };
-        if drain_output_gate(serving, serving.snapshot.term.as_str(), client)
-            .await
-            .is_some()
+    if asks.detach.is_some() && !asks.sess.finish {
+        if let Some(early) = Box::pin(finish_detach(
+            serving,
+            route,
+            request,
+            grants,
+            meter,
+            (&req, &mut session, &mut buf),
+            (&mut asks, &mut session_chans, client, hold_slot),
+        ))
+        .await?
         {
-            return Ok(());
+            return Ok(early);
         }
-        if let Some(why) = client.error.clone() {
-            return Err(why);
-        }
-        let response_open = !client.ended;
-        if !response_open {
-            admit_run_usage(serving, client)?;
-            client.settle().await;
-            fire_signals(serving, &mut asks.sess.signals, client.subject);
-            client.emit_pending_end()?;
-        }
-        client.record_flush();
-        let _ = client.flush().await;
-        if let Some(line) = meter.line {
-            if let Ok(mut slot) = line.permit.lock() {
-                let _ = slot.take();
-            }
-        }
-        let mut sig_guard = serving.signals.register(key, client.subject);
-        let deadline = Instant::now() + Duration::from_secs(ttl_s.clamp(1, 3600));
-        let mut standing = client.standing.take();
-        let mut line_stop = meter.line.map(|l| l.stop.clone());
-        loop {
-            if asks.sess.finish || (response_open && client.ended) {
-                break;
-            }
-            let now = Instant::now();
-            if now >= deadline {
-                break;
-            }
-            let ttl_rem = deadline.saturating_duration_since(now);
-            let step = tokio::select! {
-                sig = sig_guard.recv() => sig,
-                () = wait_wake(asks.sess.wake_at) => {
-                    asks.sess.wake_at = None;
-                    Some((p::P_TIMER, Vec::new()))
-                }
-                () = tokio::time::sleep(ttl_rem) => None,
-                () = wait_line_stop(&mut line_stop) => None,
-                _ = wait_lost(standing.as_ref()) => {
-                    client.out.cut();
-                    None
-                }
-            };
-            let Some((pflags, pbytes)) = step else {
-                break;
-            };
-            let answer =
-                Plane::piece_deferred(&mut session, &mut buf, p::FROM_CORE, pflags, &pbytes)?;
-            absorb(
-                serving,
-                Call::Piece(p::FROM_CORE),
-                answer,
-                &mut asks,
-                client,
-            )?;
-            drain!();
-            if asks.forward {
-                asks.forward = false;
-                client.standing = standing.take();
-                let denied = run_forward(
-                    (serving, route, grants, meter),
-                    (&req, &request.head, &request.body),
-                    (&mut session, &mut buf),
-                    (&mut asks, client, hold_slot),
-                )
-                .await?;
-                standing = client.standing.take();
-                if denied {
-                    break;
-                }
-                drain!();
-            }
-            if response_open {
-                let _ = drain_output_gate(serving, serving.snapshot.term.as_str(), client).await;
-                let flush_res = match client.flush_pending() {
-                    Ok(()) => client.flush().await,
-                    Err(e) => Err(e),
-                };
-                if flush_res.is_err() {
-                    if let Ok(ans) = Plane::piece_deferred(
-                        &mut session,
-                        &mut buf,
-                        p::FROM_CORE,
-                        p::P_CLIENT_GONE,
-                        &[],
-                    ) {
-                        absorb(serving, Call::Piece(p::FROM_CORE), ans, &mut asks, client)?;
-                        if !client.pending_runs.is_empty()
-                            && (!client.writes.is_empty() || !asks.sess.signals.is_empty())
-                        {
-                            admit_run_usage(serving, client)?;
-                        }
-                        client.settle().await;
-                        fire_signals(serving, &mut asks.sess.signals, client.subject);
-                    }
-                    break;
-                }
-            }
-        }
-        client.standing = standing;
     }
     drop(session_chans);
     let answer = Plane::end_deferred(session, &mut buf)?;
@@ -1056,6 +797,16 @@ async fn exchange<'m>(
     client.settle().await;
     fire_signals(serving, &mut asks.sess.signals, client.subject);
     Ok(())
+}
+
+impl_one! {
+    /// Outlined cold path for media rendezvous (`RENDEZVOUS(RV_ACCEPT)`) so `exchange`'s future frame stays compact.
+    #[cold] #[allow(clippy::too_many_arguments)] async fn finish_rendezvous<'s, 'm>( serving: &'s Serving, route: &Route, request: &Request, (grants, subject): (&Grants, Option<&str>), meter: Meter<'m>, (req, mut session, buf): (&PlaneReq<'_>, SessionHandle, &mut HostOut), (asks, session_chans, client): (&mut Asks<'s>, &mut Vec<Attachment>, &mut ToClient<'_>), (hold_slot, handed_off, since): (&mut Option<crate::audit::Hold<'m>>, &mut bool, Instant), ) -> Result<(), String> { let Some((rv_ex, offer)) = asks.rv_accept.take() else { return Ok(()); }; let (plane, term) = (&serving.plane, serving.snapshot.term.as_str()); let admitted_member = asks.member.as_deref().map(str::to_owned); if !rv_accept_allowed( subject, meter.principal, grants, term, admitted_member.as_deref(), ) { if subject.is_none() || matches!( meter.principal, None | Some(crate::authn::Principal::Anonymous) ) { let extra = [("www-authenticate", CHALLENGE_SCOPE)]; client.stamp = Some(("www-authenticate", Cow::Borrowed(CHALLENGE_SCOPE))); return render_refusal( serving, req, &request.body, client, ( 403, refused::R_DENIED, "denied", MEDIA_NEEDS_CALLER, MEDIA_NEEDS_CALLER_BODY, &extra, ), ); } return deny(serving, req, &request.body, client); } if let Err(over) = admit_rv( (serving, meter.ledger, hold_slot), (meter.group, route.money, route.charges.as_deref()), client, admitted_member.as_deref(), ) { refuse_exhausted((plane, &mut session, buf, client), &over); drop(session); return Ok(()); } #[cfg(not(feature = "dtls"))] { let _ = ( rv_ex, offer, admitted_member, since, handed_off, session_chans, ); drop(session); return Err("no datagram transport available for media rendezvous".into()); } #[cfg(feature = "dtls")] { let listen = route .media_listen .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)); let Some(datagram) = serving.datagram.as_ref() else { return Err("no datagram transport available for media rendezvous".into()); }; let Some(assoc_permits) = serving.datagram_caps.try_acquire(route.id) else { drop(session); answer_core( &mut client.out, 503, crate::pipeline::UNAVAILABLE, &[("retry-after", RETRY_AFTER)], ); client.unit.status = 503; client.unit.body_bytes = crate::pipeline::UNAVAILABLE.len() as u64; client.unit.end = End::Refused("capacity"); client.ended = true; return Ok(()); }; let reach = crate::rendezvous::media_reach(listen, serving.snapshot.outbound_allow_private); let (caller_leg, local_desc) = crate::rendezvous::DatagramLeg::accept(datagram, rv_ex, listen, reach, &offer).await?; let answer = Plane::piece_on_deferred( &mut session, buf, p::FROM_CORE, rv_ex, p::P_RENDEZVOUS, local_desc.as_bytes(), )?; absorb(serving, Call::Piece(p::FROM_CORE), answer, asks, client)?; drain_asks( (serving, route, grants, meter), (&mut session, buf), (asks, session_chans, hold_slot), client, ) .await?; if drain_output_gate(serving, term, client).await.is_some() { return Ok(()); } if let Some(why) = client.error.clone() { return Err(why); } admit_run_usage(serving, client)?; client.settle().await; fire_signals(serving, &mut asks.sess.signals, client.subject); client.emit_pending_end()?; client.record_flush(); let _ = client.flush().await; if let Some(node) = meter.node { let ledger_arc = node.ledger_arc(); let mut owned_hold = hold_slot .take() .map(|h| h.into_owned(std::sync::Arc::clone(&ledger_arc))); if let Some(h) = owned_hold.as_mut() { h.add_plane_slots( std::mem::take(&mut client.extra_plane_slots.1), std::mem::take(&mut client.extra_plane_slots.2), ); } let unit = std::mem::take(&mut client.unit); crate::rendezvous::spawn_held_call(crate::rendezvous::HeldCall { serving: crate::rendezvous::HeldServing { snapshot: serving.snapshot.clone(), plane: std::sync::Arc::clone(&serving.plane), transport: std::sync::Arc::clone(&serving.transport), datagram: std::sync::Arc::clone(datagram), records: serving.records.clone(), signals: std::sync::Arc::clone(&serving.signals), works: std::sync::Arc::clone(&serving.works), }, route: route.clone(), grants: grants.clone(), ledger: ledger_arc, group: meter.group.map(str::to_owned), subject: subject.map(str::to_owned), unit, hold: owned_hold, since, session, caller_leg, admitted_member, wake_at: asks.sess.wake_at.take(), forward_pending: asks.forward, forward_member: asks .forward .then(|| asks.member.take().map(Cow::into_owned)) .flatten(), finish: asks.sess.finish, standing: client .standing .take() .map(|s| s.into_owned(node.keys_arc())), _permits: assoc_permits, }); *handed_off = true; return Ok(()); } drop(session_chans); let answer = Plane::end_deferred(session, buf)?; let had_err = client.error.is_some(); let walked = walk_deferred(plane, Call::End, answer, &mut |item| { if let PlaneOut::Signal { flags, key } = item { asks.sess.signals.push((flags, key.to_vec())); } else { client.take(item); } }); client.finish_answer(walked.is_ok()); walked?; if let Some(why) = client.error.clone() { if !had_err && !client.billing_unavailable && why.contains("plane audit") { if let Some(l) = client.extra_plane_slots.0 { l.record_plane_audit_overflow(1); } } return Err(why); } if drain_output_gate(serving, term, client).await.is_some() { return Ok(()); } if let Some(why) = client.error.clone() { return Err(why); } admit_run_usage(serving, client)?; client.settle().await; fire_signals(serving, &mut asks.sess.signals, client.subject); Ok(()) } }
+}
+
+impl_one! {
+    /// Outlined cold path for detached/listen sessions (`DETACH`) so `exchange`'s future frame stays compact.
+    #[cold] #[allow(clippy::too_many_arguments)] async fn finish_detach<'s, 'm>( serving: &'s Serving, route: &Route, request: &Request, grants: &Grants, meter: Meter<'m>, (req, session, buf): (&PlaneReq<'_>, &mut SessionHandle, &mut HostOut), (asks, session_chans, client, hold_slot): ( &mut Asks<'s>, &mut Vec<Attachment>, &mut ToClient<'_>, &mut Option<crate::audit::Hold<'m>>, ), ) -> Result<Option<()>, String> { let Some((ttl_s, _flags, key)) = asks.detach.take().filter(|_| !asks.sess.finish) else { return Ok(None); }; let _detach_permit = match meter.line { Some(line) => match Arc::clone(&line.detached).try_acquire_owned() { Ok(dp) => Some(dp), Err(_) => { client.clear_pending_response(); (client.began, client.ended, client.unit.body_bytes) = (false, false, 0); client.out.cut(); let msg = "detached stdio session limit reached"; let fb = r#"{"error":{"code":"detached_limit","message":"detached stdio session limit reached"}}"#; render_refusal( serving, req, &request.body, client, (503, failed::F_UNAVAILABLE, "detached_limit", msg, fb, &[]), )?; return Ok(Some(())); } }, None => None, }; if drain_output_gate(serving, serving.snapshot.term.as_str(), client) .await .is_some() { return Ok(Some(())); } if let Some(why) = client.error.clone() { return Err(why); } let response_open = !client.ended; if !response_open { admit_run_usage(serving, client)?; client.settle().await; fire_signals(serving, &mut asks.sess.signals, client.subject); client.emit_pending_end()?; } client.record_flush(); let _ = client.flush().await; if let Some(line) = meter.line { if let Ok(mut slot) = line.permit.lock() { let _ = slot.take(); } } let mut sig_guard = serving.signals.register(key, client.subject); let deadline = Instant::now() + Duration::from_secs(ttl_s.clamp(1, 3600)); let mut standing = client.standing.take(); let mut line_stop = meter.line.map(|l| l.stop.clone()); loop { if asks.sess.finish || (response_open && client.ended) { break; } let now = Instant::now(); if now >= deadline { break; } let ttl_rem = deadline.saturating_duration_since(now); let step = tokio::select! { sig = sig_guard.recv() => sig, () = wait_wake(asks.sess.wake_at) => { asks.sess.wake_at = None; Some((p::P_TIMER, Vec::new())) } () = tokio::time::sleep(ttl_rem) => None, () = wait_line_stop(&mut line_stop) => None, _ = wait_lost(standing.as_ref()) => { client.out.cut(); None } }; let Some((pflags, pbytes)) = step else { break; }; let answer = Plane::piece_deferred(session, buf, p::FROM_CORE, pflags, &pbytes)?; absorb(serving, Call::Piece(p::FROM_CORE), answer, asks, client)?; drain_asks( (serving, route, grants, meter), (session, buf), (asks, session_chans, hold_slot), client, ) .await?; if asks.forward { asks.forward = false; client.standing = standing.take(); let denied = run_forward( (serving, route, grants, meter), (req, &request.head, &request.body), (session, buf), (asks, client, hold_slot), ) .await?; standing = client.standing.take(); if denied { break; } drain_asks( (serving, route, grants, meter), (session, buf), (asks, session_chans, hold_slot), client, ) .await?; } if response_open { let _ = drain_output_gate(serving, serving.snapshot.term.as_str(), client).await; let flush_res = match client.flush_pending() { Ok(()) => client.flush().await, Err(e) => Err(e), }; if flush_res.is_err() { if let Ok(ans) = Plane::piece_deferred(session, buf, p::FROM_CORE, p::P_CLIENT_GONE, &[]) { absorb(serving, Call::Piece(p::FROM_CORE), ans, asks, client)?; if !client.pending_runs.is_empty() && (!client.writes.is_empty() || !asks.sess.signals.is_empty()) { admit_run_usage(serving, client)?; } client.settle().await; fire_signals(serving, &mut asks.sess.signals, client.subject); } break; } } } client.standing = standing; Ok(None) }
 }
 
 impl_one! {
@@ -2578,7 +2329,7 @@ async fn walk_members(
                 continue;
             }
             let target = (attempt_no, if sight { p::TGT_SIGHT } else { 0 });
-            let attempt_started = Instant::now();
+            let attempt_started = cached_mono();
             serving.enter_lane(at);
             let answered = Cell::new(client.began);
             let meta = AttemptMeta {
@@ -2609,9 +2360,15 @@ async fn walk_members(
                 _ => attempt.await,
             };
             client.standing = standing;
+            let attempt_now = cached_mono();
             serving.record_lane_latency(
                 at,
-                u64::try_from(attempt_started.elapsed().as_micros()).unwrap_or(u64::MAX),
+                u64::try_from(
+                    attempt_now
+                        .saturating_duration_since(attempt_started)
+                        .as_micros(),
+                )
+                .unwrap_or(u64::MAX),
             );
             match outcome {
                 Ok(Tried::Truncated) if client.unit.end != End::CallerGone => {
@@ -2868,6 +2625,96 @@ async fn exchanges(
     client: &mut ToClient<'_>,
     standing: Option<&crate::standing::Standing<'_>>,
 ) -> Result<Tried, String> {
+    // Plain-HTTP fast lane: pre-checked member/serving with zero channels, minting, leases, hooks, or standing.
+    let (def_t, _) = serving.dial_transport(None, &member.scheme);
+    if member.mints.is_none()
+        && member.command.is_none()
+        && member.bearer_lease.is_none()
+        && !serving.has_send_hooks
+        && !serving.has_output_hooks
+        && member_minter(serving, member).is_none()
+        && !def_t.messages()
+        && standing.is_none()
+        && caps.is_empty()
+        && member.params.is_empty()
+    {
+        let mut target = target_of(member);
+        target.attempt = meta.no;
+        target.flags = meta.flags;
+        match plan_upstream(
+            serving,
+            member,
+            meta.req_body,
+            session,
+            buf,
+            &target,
+            client,
+        )? {
+            UpstreamPlan::Declined => {
+                return Ok(Tried::fail(
+                    502,
+                    refused::R_NO_ROUTE,
+                    "the plane declined the only member",
+                    true,
+                ));
+            }
+            UpstreamPlan::Fast((head, send_body)) => {
+                return plain_http_attempt(
+                    serving,
+                    session,
+                    (member, ledger),
+                    meta,
+                    (head, send_body),
+                    buf,
+                    client,
+                )
+                .await;
+            }
+            UpstreamPlan::Slow(ups) => {
+                return Box::pin(exchanges_slow(
+                    serving,
+                    session,
+                    (member, caps, ledger),
+                    meta,
+                    buf,
+                    client,
+                    standing,
+                    Some(ups),
+                ))
+                .await;
+            }
+        }
+    }
+    Box::pin(exchanges_slow(
+        serving,
+        session,
+        (member, caps, ledger),
+        meta,
+        buf,
+        client,
+        standing,
+        None,
+    ))
+    .await
+}
+
+impl_one! {
+    /// Compact async future for single-exchange plain HTTP attempts (no ChanLoop, no WS upgrade, no standing/hooks).
+    async fn plain_http_attempt( serving: &Serving, session: &mut SessionHandle, (member, ledger): (&Member, &Ledger), meta: AttemptMeta<'_>, (head, send_body): (HeadBuf, Cow<'_, [u8]>), buf: &mut HostOut, client: &mut ToClient<'_>, ) -> Result<Tried, String> { let AttemptMeta { answered, repeatable, .. } = meta; let plane = &serving.plane; let since = cached_mono(); let tls = member.tls.as_ref(); let in_clear = member.credential.is_some() || client.byok.is_some(); if matches!(member.scheme.as_str(), "http" | "ws") || member.tls.is_none() { if let Some((status, text)) = member.plaintext_refusal(in_clear) { if serving.should_audit_plaintext_refused(member, crate::trust::now_ms()) { let res = format!("provider:{}", member.provider); ledger .admin_async( "egress.insecure_transport_refused", &res, "rejected", "kernel", ) .await; } return Ok(Tried::fail(status, refused::R_NO_ROUTE, text, true)); } if in_clear && !serving.mark_plaintext_audited(member) { let res = format!("provider:{}", member.provider); ledger .admin_async( "egress.credential_in_clear_admitted", &res, "applied", "kernel", ) .await; } } let reach = member.egress_reach(); let (up_transport, up_alpn) = serving.dial_transport(None, &member.scheme); let mut relay = Relay::new(0, Some(since), (serving, &member.upstream)).repeatable(repeatable); let mut fresh_only = false; let mut sent_any = false; let up = loop { let dialed = if fresh_only { Upstream::dial_judged(up_transport, &member.host, member.port, tls, reach, up_alpn) .await .map(|up| (up, false)) } else { Upstream::checkout_judged(&serving.transport, &member.host, member.port, tls, reach) .await }; let reached = match dialed { Ok((mut up, reused)) => match up.send(head.as_bytes(), &send_body).await { Ok(()) => { sent_any = true; Ok((up, reused)) } Err(_) if reused && repeatable => { fresh_only = true; continue; } Err(why) => { sent_any = true; Err(why) } }, Err(DialError::Untrusted(why)) => { warn(&format!("member {} was not trusted: {why}", member.name)); return Ok(Tried::fail( 403, refused::R_NOT_TRUSTED, "the counterparty is not trusted", true, )); } Err(why) => Err(format!("was not dialled: {why}")), }; let (mut up, reused) = match reached { Ok(pair) => pair, Err(why) => { warn(&format!("member {}: {why}", member.name)); let egress_refused = why.starts_with("was not dialled: egress to "); let (fail_status, text) = if egress_refused { (503, NO_UPSTREAM) } else { (502, "the upstream could not be reached") }; return Ok(Tried::Failed { status: fail_status, code: refused::R_NO_ROUTE, text, unpenalized: false, dispatched: sent_any, needs: Vec::new(), retry_after_s: None, challenge: None, }); } }; let head_deadline = tokio::time::Instant::from_std(cached_mono()) + client.head_timeout; let mut head_timed_out = false; loop { let mut deferred: Vec<UpEvent> = Vec::new(); let (mut need_settle, mut coalesced_end) = (false, false); let head_dl = (!relay.headed).then_some(head_deadline); let read = { let mut on_event = |event: Event<'_>| { dispatch_up_event( ( plane, &mut *session, &mut *buf, &mut *client, &mut relay, answered, ), (&mut need_settle, &mut coalesced_end, &mut deferred), event, ); }; match up.read_until(head_dl, &mut on_event).await { Ok(None) => { head_timed_out = true; Ok(false) } Ok(Some(more)) => Ok(more), Err(e) => Err(e), } }; if head_timed_out && !relay.headed { warn(&format!( "member {}: response head timed out after {:?}", member.name, client.head_timeout )); break; } if head_timed_out && !relay.ended { break; } let more = match read { Ok(more) => { if need_settle || !deferred.is_empty() { let mut ch_ctx = ChanLoop::from_ups(Ups::default()); if need_settle { settle_midstream( serving, (&mut *session, &mut *buf, member), client, &mut relay, &mut ch_ctx, ) .await?; } if !deferred.is_empty() { feed_up_events( serving, (&mut *session, &mut *buf, member), client, &mut relay, deferred, &mut ch_ctx, ) .await?; } } Ok(more) } Err(why) => Err(why), }; let defer_final = relay.ended && client.can_defer_final_flush(); if !defer_final { client.record_flush(); } if !defer_final && client.out.has_pending() { let flushed = client.flush().await; if flushed.is_err() { let p = (p::FROM_CORE, p::P_CLIENT_GONE); if relay.feed_from(plane, session, buf, client, p, &[]).is_ok() && !client.pending_runs.is_empty() { let _ = admit_run_usage(serving, client); } } flushed?; } if let Some(why) = relay.error.take() { return Err(why); } if client.out.upgrade() { if client.ended { up.close(t::CR_NORMAL).await; } break; } match more { Ok(true) if !relay.ended && !relay.retry => continue, Ok(_) => break, Err(why) => { if !(reused && !relay.headed) { warn(&format!("member {}: {why}", member.name)); } break; } } } if reused && repeatable && !relay.headed && !head_timed_out { fresh_only = true; relay = Relay::new(0, Some(since), (serving, &member.upstream)).repeatable(repeatable); continue; } break up; }; if relay.ended && !relay.reset && up.reusable() { up.release_judged(&serving.transport, &member.host, member.port, tls, reach); } serving.trust.flush().await; let has_followups = !relay.ups.out.is_empty() || !relay.ups.sess.channels.is_empty() || !relay.ups.sess.ch_ready.is_empty() || !relay.ups.sess.ex_msgs.is_empty() || !relay.ups.sess.signals.is_empty() || !relay.ups.sess.lookups.is_empty() || !relay.ups.sess.entitles.is_empty() || relay.ups.sess.wake_at.is_some() || !client.writes.is_empty() || !client.failed.is_empty() || !client.committed.is_empty() || !client.pending_runs.is_empty(); let mut extra_ch_ctx = if has_followups { let mut ch_ctx = ChanLoop::from_ups(Ups::default()); apply_ups( serving, (&mut *session, &mut *buf, member), client, &mut relay.ups, &mut ch_ctx, ) .await?; Some(ch_ctx) } else { None }; let own = client.byok.is_some(); let unpenalized = relay.unpenalized || callers_fault(relay.status, own); if !relay.headed || (relay.retry && !client.began) { let (fail_status, fail_text, retry_after_s) = if relay.transient { (503, NO_UPSTREAM, Some(relay.retry_after_s.unwrap_or(1))) } else { (502, "the upstream failed", relay.retry_after_s) }; return Ok(Tried::Failed { status: fail_status, code: refused::R_NO_ROUTE, text: fail_text, unpenalized, dispatched: sent_any || relay.headed, needs: relay.needs, retry_after_s, challenge: None, }); } let truncated = relay.reset || (!relay.ended && !relay.retry); if !relay.ended && !relay.retry { let why = "the upstream failed before its reply ended"; relay.fail(plane, session, buf, client, why)?; let ch_ctx = extra_ch_ctx.get_or_insert_with(|| ChanLoop::from_ups(Ups::default())); apply_ups( serving, (&mut *session, &mut *buf, member), client, &mut relay.ups, ch_ctx, ) .await?; } if let Some(ch_ctx) = extra_ch_ctx.filter(|c| { !c.finished && (!c.extra.is_empty() || !c.pending_chans.is_empty() || !c.attachments.is_empty()) }) { let mut ups = Ups::default(); ups.out.extend(ch_ctx.extra); ups.sess.channels.extend(ch_ctx.pending_chans); return Box::pin(exchanges_slow( serving, session, (member, &[], ledger), meta, buf, client, None, Some(ups), )) .await; } if truncated { return Ok(Tried::Truncated); } if unpenalized { return Ok(Tried::Neutral); } let final_status = if relay.status == 0 { u32::from(client.unit.status) } else { relay.status }; Ok(Tried::Served { status: final_status, }) }
+}
+
+#[cold]
+#[allow(clippy::too_many_arguments)]
+async fn exchanges_slow(
+    serving: &Serving,
+    session: &mut SessionHandle,
+    (member, caps, ledger): (&Member, &[(String, u64)], &Ledger),
+    meta: AttemptMeta<'_>,
+    buf: &mut HostOut,
+    client: &mut ToClient<'_>,
+    standing: Option<&crate::standing::Standing<'_>>,
+    preplanned: Option<Ups>,
+) -> Result<Tried, String> {
     let AttemptMeta {
         answered,
         no: attempt_no,
@@ -2884,40 +2731,44 @@ async fn exchanges(
         Ok(lines) => lines,
         Err(code) => return Ok(cred_unavail(code, false)),
     };
-    let cap_values: Vec<String> = caps.iter().map(|(_, v)| v.to_string()).collect();
-    let kept = member
-        .params
-        .iter()
-        .filter(|(k, _)| caps.iter().all(|(ck, _)| ck != k));
-    let kept = kept.map(|(k, v)| (k.as_str(), v.as_str()));
-    let named = kept.chain(
-        caps.iter()
-            .zip(&cap_values)
-            .map(|((k, _), v)| (k.as_str(), v.as_str())),
-    );
-    let param_pairs: Vec<Pair<'_>> = named
-        .map(|(k, v)| Pair {
-            name: Str::new(k),
-            value: Bytes::new(v.as_bytes()),
-        })
-        .collect();
-    let mut target = target_of(member);
-    target.attempt = attempt_no;
-    target.flags = flags;
-    target.params = Slice::new(&param_pairs);
-    let (mut fast_ex, mut ch_ctx) = match open_upstream_plan(
-        serving, member, req_body, &minted, session, buf, &target, client,
-    )? {
-        UpstreamPlan::Declined => {
-            return Ok(Tried::fail(
-                502,
-                refused::R_NO_ROUTE,
-                "the plane declined the only member",
-                true,
-            ));
+    let (mut fast_ex, mut ch_ctx) = if let Some(ups) = preplanned {
+        (None, ChanLoop::from_ups(ups))
+    } else {
+        let cap_values: Vec<String> = caps.iter().map(|(_, v)| v.to_string()).collect();
+        let kept = member
+            .params
+            .iter()
+            .filter(|(k, _)| caps.iter().all(|(ck, _)| ck != k));
+        let kept = kept.map(|(k, v)| (k.as_str(), v.as_str()));
+        let named = kept.chain(
+            caps.iter()
+                .zip(&cap_values)
+                .map(|((k, _), v)| (k.as_str(), v.as_str())),
+        );
+        let param_pairs: Vec<Pair<'_>> = named
+            .map(|(k, v)| Pair {
+                name: Str::new(k),
+                value: Bytes::new(v.as_bytes()),
+            })
+            .collect();
+        let mut target = target_of(member);
+        target.attempt = attempt_no;
+        target.flags = flags;
+        target.params = Slice::new(&param_pairs);
+        match open_upstream_plan(
+            serving, member, req_body, &minted, session, buf, &target, client,
+        )? {
+            UpstreamPlan::Declined => {
+                return Ok(Tried::fail(
+                    502,
+                    refused::R_NO_ROUTE,
+                    "the plane declined the only member",
+                    true,
+                ));
+            }
+            UpstreamPlan::Fast(fast) => (Some(fast), ChanLoop::from_ups(Ups::default())),
+            UpstreamPlan::Slow(ups) => (None, ChanLoop::from_ups(ups)),
         }
-        UpstreamPlan::Fast(fast) => (Some(fast), ChanLoop::from_ups(Ups::default())),
-        UpstreamPlan::Slow(ups) => (None, ChanLoop::from_ups(ups)),
     };
     let since = Instant::now();
     let tls = member.tls.as_ref();
