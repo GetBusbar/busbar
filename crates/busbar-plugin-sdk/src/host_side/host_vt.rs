@@ -286,6 +286,24 @@ pub fn clear_mono_cache() {
     WORKER_MONO_NS.with(|c| c.set(0));
 }
 
+/// Returns this worker thread's wake-cached monotonic nanoseconds, or reads live monotonic time if unset.
+#[inline]
+pub fn cached_mono_ns() -> u64 {
+    let cached = WORKER_MONO_NS.with(core::cell::Cell::get);
+    if cached != 0 { cached } else { mono_ns() }
+}
+
+/// Returns this worker thread's wake-cached monotonic `Instant`, or reads live `Instant::now()` if unset.
+#[inline]
+pub fn cached_mono_instant() -> Instant {
+    let cached = WORKER_MONO_NS.with(core::cell::Cell::get);
+    if cached != 0 {
+        mono_epoch() + std::time::Duration::from_nanos(cached)
+    } else {
+        Instant::now()
+    }
+}
+
 // Published once via `OnceLock` so all 16 bytes are observed atomically (never torn across words).
 static DEPLOYMENT: OnceLock<DeploymentId> = OnceLock::new();
 

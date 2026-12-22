@@ -263,7 +263,10 @@ pub fn decode_recording(
         Held::Metric(observation) => record(observation),
     };
     if items <= HELD {
-        held.iter_mut().filter_map(Option::take).for_each(&mut hand);
+        held[..items]
+            .iter_mut()
+            .filter_map(Option::take)
+            .for_each(&mut hand);
         return Ok(());
     }
     notes.walked();

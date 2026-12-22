@@ -118,3 +118,53 @@ fn the_base_row_is_rc1s_and_keeps_only_this_nodes_originals_below_it() {
         "a kept original above the base"
     );
 }
+
+#[test]
+fn packed_segment_row_roundtrips_and_verifies_on_reopen_and_cut() {
+    let (store, _held) = fixture::store("journal-v2-segment");
+    let journal = fixture::run(Journal::open(Arc::clone(&store), 7)).expect("open");
+    // Append a 3-entry group: packed into 1 v2 segment row at R1 covering node_seq 1..=3.
+    let batch = [
+        (Class::Transaction, 10, b"line-1".as_slice()),
+        (Class::Transaction, 11, b"line-2".as_slice()),
+        (Class::Access, 12, b"line-3".as_slice()),
+    ];
+    let committed = fixture::run(journal.append(&batch, &[])).expect("append batch");
+    assert_eq!(committed, 3);
+    assert_eq!(journal.sequence(), 3);
+
+    // Random-access reads via `frames_at` work for full span and sub-ranges inside the segment.
+    let mid = fixture::run(journal.frames_at(2, 2)).expect("mid");
+    assert_eq!(mid.len(), 2);
+    assert_eq!(
+        (mid[0].node_seq, mid[0].body.as_slice()),
+        (2, b"line-2".as_slice())
+    );
+    assert_eq!(
+        (mid[1].node_seq, mid[1].body.as_slice()),
+        (3, b"line-3".as_slice())
+    );
+
+    // A single-entry append after a v2 segment links cleanly via v1.
+    let single = [(Class::Transaction, 13, b"line-4".as_slice())];
+    assert_eq!(
+        fixture::run(journal.append(&single, &[])).expect("single"),
+        1
+    );
+
+    // Fresh reopen verifies full chain across v2 segment + v1 frame and rebuilds span index.
+    let reopened = fixture::run(Journal::open(store, 7)).expect("reopen");
+    let all = fixture::run(reopened.frames()).expect("frames");
+    assert_eq!(all.len(), 4);
+    for (idx, frame) in all.iter().enumerate() {
+        assert_eq!(frame.node_seq, (idx as u64) + 1);
+    }
+    assert_eq!(all[0].body, b"line-1");
+    assert_eq!(all[2].body, b"line-3");
+    assert_eq!(all[3].body, b"line-4");
+
+    // Reopened journal can also random-access inside the segment after `frames()` rebuilt spans.
+    let one = fixture::run(reopened.frames_at(2, 1)).expect("one");
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].body, b"line-2");
+}

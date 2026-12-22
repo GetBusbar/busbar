@@ -65,23 +65,25 @@ struct AlignedAtomicUsize(AtomicUsize);
 
 #[repr(align(128))]
 #[derive(Debug, Default)]
-struct AlignedAtomicU64(AtomicU64);
+pub(crate) struct AlignedAtomicU64(pub(crate) AtomicU64);
 
 const OK_SHARDS: usize = 16;
 
-/// Hot per-request lane counters isolated onto their own cache line away from read-mostly breaker state.
-/// `inflight` stays exact atomic for hard `max_concurrent` caps; observational `ok` is sharded per worker.
+/// Hot per-request lane counters isolated onto their own cache lines away from read-mostly breaker state.
+/// `inflight` stays exact atomic for hard `max_concurrent` caps; observational `ok` is sharded per worker,
+/// and `ewma_latency_us` sits on its own cache line sampled every 16th request.
 #[repr(align(128))]
 #[derive(Debug, Default)]
 pub(crate) struct HotLane {
     pub inflight: AtomicUsize,
     ok_shards: [AlignedAtomicU64; OK_SHARDS],
-    pub ewma_latency_us: AtomicU64,
+    pub ewma_latency_us: AlignedAtomicU64,
 }
 
 impl HotLane {
     impl_one! {
         fn shard_idx() -> usize { static NEXT: AtomicUsize = AtomicUsize::new(0); thread_local! { static IDX: usize = NEXT.fetch_add(1, Ordering::Relaxed) & (OK_SHARDS - 1); } IDX.with(|&i| i) }
+        fn ewma_sample() -> bool { thread_local! { static SEQ: Cell<u32> = const { Cell::new(0) }; } SEQ.with(|c| { let n = c.get(); c.set(n.wrapping_add(1)); n & 15 == 0 }) }
         pub(crate) fn add_ok(&self) { self.ok_shards[Self::shard_idx()].0.fetch_add(1, Ordering::Relaxed); }
         pub(crate) fn total_ok(&self) -> u64 { self.ok_shards.iter().map(|s| s.0.load(Ordering::Relaxed)).sum() }
     }
@@ -544,9 +546,9 @@ impl Serving {
         /// Whether member `at`'s circuit breaker is closed or past its cooldown (ready for a half-open trial).
         pub(crate) fn lane_open(&self, at: usize) -> bool { let Some(lane) = self.lanes.get(at) else { return true; }; let until = lane.cooldown_until_ms.load(Ordering::Acquire); until == 0 || lane_now_ms() >= until }
         /// Live lane routing status for admin routing views.
-        pub fn lane_status(&self, at: usize, set_cap: Option<u64>, node_avail: Option<u64>) -> LaneStatus { let mcap = self.snapshot.members.get(at).and_then(|m| m.max_concurrent); let eff_cap = match (mcap, set_cap) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }; let avail_of = |inf: u64| match (eff_cap.map(|c| c.saturating_sub(inf)), node_avail) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }; let Some(l) = self.lanes.get(at) else { return LaneStatus { usable: self.within_budget(at), cooldown_s: 0, available_concurrency: avail_of(0), inflight: 0, latency_us: None, ok: 0, err: 0, dead: !self.within_budget(at), trips: 0, last_trip_ms: None }; }; let u = l.cooldown_until_ms.load(Ordering::Acquire); let cd = u.saturating_sub(lane_now_ms()).div_ceil(1000); let ewma = l.hot.ewma_latency_us.load(Ordering::Relaxed); let ts = l.last_trip_s.load(Ordering::Relaxed); let inf = l.hot.inflight.load(Ordering::Relaxed); LaneStatus { usable: self.lane_usable(at), cooldown_s: cd, available_concurrency: avail_of(inf as u64), inflight: inf, latency_us: (ewma > 0).then_some(ewma), ok: l.hot.total_ok(), err: l.err.load(Ordering::Relaxed), dead: l.unhealthy.load(Ordering::Acquire) || !self.within_budget(at), trips: l.trips.load(Ordering::Relaxed), last_trip_ms: (ts > 0).then_some(ts.saturating_mul(1000)) } }
-        /// Records one upstream attempt's duration in microseconds into the lane's EWMA latency.
-        pub(crate) fn record_lane_latency(&self, at: usize, us: u64) { if let Some(l) = self.lanes.get(at) { let s = us.max(1); let p = l.hot.ewma_latency_us.load(Ordering::Relaxed); l.hot.ewma_latency_us.store(if p == 0 { s } else { p.saturating_mul(3).saturating_add(s) / 4 }, Ordering::Relaxed); } }
+        pub fn lane_status(&self, at: usize, set_cap: Option<u64>, node_avail: Option<u64>) -> LaneStatus { let mcap = self.snapshot.members.get(at).and_then(|m| m.max_concurrent); let eff_cap = match (mcap, set_cap) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }; let avail_of = |inf: u64| match (eff_cap.map(|c| c.saturating_sub(inf)), node_avail) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }; let Some(l) = self.lanes.get(at) else { return LaneStatus { usable: self.within_budget(at), cooldown_s: 0, available_concurrency: avail_of(0), inflight: 0, latency_us: None, ok: 0, err: 0, dead: !self.within_budget(at), trips: 0, last_trip_ms: None }; }; let u = l.cooldown_until_ms.load(Ordering::Acquire); let cd = u.saturating_sub(lane_now_ms()).div_ceil(1000); let ewma = l.hot.ewma_latency_us.0.load(Ordering::Relaxed); let ts = l.last_trip_s.load(Ordering::Relaxed); let inf = l.hot.inflight.load(Ordering::Relaxed); LaneStatus { usable: self.lane_usable(at), cooldown_s: cd, available_concurrency: avail_of(inf as u64), inflight: inf, latency_us: (ewma > 0).then_some(ewma), ok: l.hot.total_ok(), err: l.err.load(Ordering::Relaxed), dead: l.unhealthy.load(Ordering::Acquire) || !self.within_budget(at), trips: l.trips.load(Ordering::Relaxed), last_trip_ms: (ts > 0).then_some(ts.saturating_mul(1000)) } }
+        /// Records one upstream attempt's duration in microseconds into the lane's EWMA latency (sampled 1-in-16 once seeded).
+        pub(crate) fn record_lane_latency(&self, at: usize, us: u64) { if let Some(l) = self.lanes.get(at) { let p = l.hot.ewma_latency_us.0.load(Ordering::Relaxed); if p != 0 && !HotLane::ewma_sample() { return; } let s = us.max(1); l.hot.ewma_latency_us.0.store(if p == 0 { s } else { p.saturating_mul(3).saturating_add(s) / 4 }, Ordering::Relaxed); } }
         /// Marks one in-flight attempt on member `at`.
         pub(crate) fn enter_lane(&self, at: usize) { if let Some(lane) = self.lanes.get(at) { lane.hot.inflight.fetch_add(1, Ordering::Relaxed); } }
         pub(crate) fn member_arc(&self, at: usize) -> Option<&MemberArc> { self.member_arcs.get(at) }
@@ -1633,8 +1635,8 @@ impl Node {
 }
 
 impl_one! {
-    /// Extracts `(method, target, has_trailer)` from `request.head` in a single pass.
-    fn scan_head(head: &[u8]) -> (&str, &str, bool) { let (mut method, mut target, mut has_trailer) = ("", "", false); for rec in Records::new(head).flatten() { match rec.tag { g::H_METHOD => method = rec.text().unwrap_or_default(), g::H_PATH => target = rec.text().unwrap_or_default(), g::PAIR if !has_trailer => has_trailer = rec.pair().is_ok_and(|(n, _)| n.eq_ignore_ascii_case("trailer")), _ => {} } } (method, target, has_trailer) }
+    /// Extracts `(method, target, has_trailer)` from `request.head` in a single pass without UTF-8 validating every header name.
+    fn scan_head(head: &[u8]) -> (&str, &str, bool) { let (mut method, mut target, mut has_trailer) = ("", "", false); for rec in Records::new(head).flatten() { match rec.tag { g::H_METHOD => method = rec.text().unwrap_or_default(), g::H_PATH => target = rec.text().unwrap_or_default(), g::PAIR if !has_trailer => has_trailer = rec.pod_tail::<busbar_plugin_sdk::records::PairRec>().ok().is_some_and(|(h, t)| h._r == 0 && h.name_len == 7 && t.get(..7).is_some_and(|n| n.eq_ignore_ascii_case(b"trailer"))), _ => {} } } (method, target, has_trailer) }
 }
 
 /// One admitted request: it holds a place under [`INBOUND_MAX`] until dropped.

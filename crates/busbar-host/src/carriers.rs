@@ -78,8 +78,11 @@ const WORKER_IDLE_REAP: Duration = Duration::from_secs(4);
 const PEER_BODY_MAX: usize = 64 * 1024 * 1024;
 const PEER_TABLE_MAX: usize = 4096;
 const PEER_FALLBACK_SLOTS: usize = 1024;
+const PEER_LEASE_BYTES: usize = 256 * 1024;
 
 impl_one! {
+    fn cached_now() -> Instant { busbar_plugin_sdk::host_side::cached_mono_instant() }
+    fn cached_tokio_now() -> tokio::time::Instant { tokio::time::Instant::from_std(cached_now()) }
     /// Returns the process-wide 256 MiB request body buffer budget.
     #[must_use]
     pub fn global_body_budget() -> &'static BodyBudget { &GLOBAL_BODY_BUDGET }
@@ -93,6 +96,9 @@ impl_one! {
     struct WorkerLease { budget: Option<&'static BodyBudget>, reserve: usize, avail: usize }
     impl WorkerLease { fn flush(&mut self) { if let Some(b) = self.budget.take() { b.release(std::mem::take(&mut self.avail)); } } fn align(&mut self, b: &'static BodyBudget, r: usize) { if self.budget.is_some_and(|cur| !std::ptr::eq(cur, b) || self.reserve != r) { self.flush(); } } }
     impl Drop for WorkerLease { fn drop(&mut self) { self.flush(); } }
+    struct PeerLease { peer: Option<PeerCounter>, avail: usize }
+    impl PeerLease { fn flush(&mut self) { if let Some(p) = self.peer.take() { p.release(std::mem::take(&mut self.avail)); } } fn align(&mut self, p: &PeerCounter) { if self.peer.as_ref().is_some_and(|cur| !cur.same(p)) { self.flush(); } } }
+    impl Drop for PeerLease { fn drop(&mut self) { self.flush(); } }
     struct BodyStash { bufs: Vec<Vec<u8>>, bytes: usize }
     impl BodyStash { fn take(&mut self) -> Vec<u8> { self.bufs.pop().map_or_else(Vec::new, |b| { self.bytes = self.bytes.saturating_sub(b.capacity()); b }) } fn give(&mut self, mut buf: Vec<u8>) { clear_wiped(&mut buf); let cap = buf.capacity(); if cap > 0 && cap <= BODY_STASH_BUF_MAX && self.bufs.len() < BODY_STASH_MAX_BUFS && self.bytes.saturating_add(cap) <= BODY_STASH_MAX_BYTES { self.bytes += cap; self.bufs.push(buf); } } fn clear(&mut self) { self.bufs.clear(); self.bytes = 0; } }
     fn take_body_buf() -> Vec<u8> { BODY_STASH.try_with(|c| c.borrow_mut().take()).unwrap_or_default() }
@@ -103,10 +109,12 @@ impl_one! {
     fn note_worker_activity() { let _ = WORKER_ACTIVITY.try_with(|c| c.set(c.get().wrapping_add(1))); }
     /// Flushes this thread's local buffer magazines and drains idle shared blocks.
     pub fn flush_local() { busbar_plugin_sdk::host_side::BufQueues::flush_local(); }
-    fn release_worker_idle() { let _ = WORKER_LEASE.try_with(|c| c.borrow_mut().flush()); let _ = BODY_STASH.try_with(|c| c.borrow_mut().clear()); let _ = READ_STASH.try_with(|c| c.borrow_mut().clear()); busbar_plugin_sdk::host_side::BufQueues::flush_local(); let _ = UPSTREAM_CACHE.try_with(|c| { let mut cache = c.borrow_mut(); cache.evict_expired(Instant::now()); for (_, list) in &mut cache.buckets { for (up, _) in list { up.release_idle_bufs(); } } }); crate::needs::conn::sweep_all_idle(); }
+    fn release_worker_idle() { let _ = WORKER_LEASE.try_with(|c| c.borrow_mut().flush()); let _ = PEER_LEASE.try_with(|c| c.borrow_mut().flush()); let _ = BODY_STASH.try_with(|c| c.borrow_mut().clear()); let _ = READ_STASH.try_with(|c| c.borrow_mut().clear()); busbar_plugin_sdk::host_side::BufQueues::flush_local(); let _ = UPSTREAM_CACHE.try_with(|c| { let mut cache = c.borrow_mut(); cache.evict_expired(Instant::now()); for (_, list) in &mut cache.buckets { for (up, _) in list { up.release_idle_bufs(); } } }); crate::needs::conn::sweep_all_idle(); }
     #[derive(Debug)] struct PeerBucket { bytes: AtomicUsize, conns: AtomicUsize }
     #[derive(Clone, Debug)] enum PeerCounter { Exact(Arc<AtomicUsize>), Bucket(&'static PeerBucket) }
     impl PeerCounter { fn counter(&self) -> &AtomicUsize { match self { Self::Exact(a) => a, Self::Bucket(b) => &b.bytes } } fn same(&self, other: &Self) -> bool { std::ptr::eq(self.counter(), other.counter()) } fn try_charge(&self, add: usize) -> bool { add == 0 || self.counter().fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| c.checked_add(add).filter(|&n| n <= PEER_BODY_MAX)).is_ok() } fn release(&self, sub: usize) { if sub > 0 { self.counter().fetch_sub(sub, Ordering::AcqRel); } } }
+    fn charge_peer(peer: &PeerCounter, add: usize) -> bool { if add == 0 { return true; } PEER_LEASE.try_with(|cell| { let mut l = cell.borrow_mut(); l.align(peer); if add <= l.avail { l.avail -= add; return true; }; if add <= PEER_LEASE_BYTES && peer.try_charge(PEER_LEASE_BYTES - l.avail) { if l.peer.is_none() { l.peer = Some(peer.clone()); } l.avail = PEER_LEASE_BYTES - add; return true; } let ok = peer.try_charge(add - l.avail); if ok { l.avail = 0; } ok }).unwrap_or_else(|_| peer.try_charge(add)) }
+    fn release_peer(peer: &PeerCounter, bytes: usize) { if bytes == 0 { return; } let excess = PEER_LEASE.try_with(|cell| { let mut l = cell.borrow_mut(); if l.peer.as_ref().is_some_and(|p| p.same(peer)) { let keep = PEER_LEASE_BYTES.saturating_sub(l.avail).min(bytes); l.avail += keep; bytes - keep } else { bytes } }).unwrap_or(bytes); peer.release(excess); }
     /// The source a peer address holds body bytes as: an IPv4 address, or an IPv6 address's /64.
     fn peer_key(ip: std::net::IpAddr) -> u128 { match ip.to_canonical() { std::net::IpAddr::V4(v4) => u128::from(v4.to_bits()), std::net::IpAddr::V6(v6) => v6.to_bits() & !u128::from(u64::MAX) } }
     fn peer_fallback(key: u128) -> &'static PeerBucket { let (s0, s1) = *PEER_SEED; let x = ((key as u64) ^ s0).wrapping_mul(0xbf58_476d_1ce4_e5b9) ^ (((key >> 64) as u64) ^ s1).wrapping_mul(0x94d0_49bb_1331_11eb).rotate_left(31); &PEER_FALLBACK[(((x ^ (x >> 30)).wrapping_mul(0x94d0_49bb_1331_11eb) >> 32) as usize) & (PEER_FALLBACK_SLOTS - 1)] }
@@ -147,6 +155,7 @@ impl_one! {
 
 thread_local! {
     static WORKER_LEASE: RefCell<WorkerLease> = const { RefCell::new(WorkerLease { budget: None, reserve: 0, avail: 0 }) };
+    static PEER_LEASE: RefCell<PeerLease> = const { RefCell::new(PeerLease { peer: None, avail: 0 }) };
     static BODY_STASH: RefCell<BodyStash> = const { RefCell::new(BodyStash { bufs: Vec::new(), bytes: 0 }) };
     static READ_STASH: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
     static WORKER_ACTIVITY: Cell<u64> = const { Cell::new(0) };
@@ -164,8 +173,8 @@ pub struct BodyCharge {
 
 impl BodyCharge {
     impl_one! {
-        fn charge(&mut self, budget: &'static BodyBudget, reserve: usize, add: usize, peer: Option<&PeerCounter>) -> bool { if add == 0 { return true; }; if peer.is_some_and(|p| !p.try_charge(add)) { return false; }; if !charge_budget(budget, reserve, add) { if let Some(p) = peer { p.release(add); } return false; } match peer { Some(p) => if self.peer.as_ref().is_none_or(|c| !c.same(p)) { self.peer = Some(p.clone()); }, None => self.peer = None } (self.budget, self.reserve) = (Some(budget), reserve); self.bytes = self.bytes.saturating_add(add); true }
-        fn release(&mut self) { let bytes = std::mem::take(&mut self.bytes); if bytes > 0 { if let Some(p) = &self.peer { p.release(bytes); }; if let Some(b) = self.budget { release_budget(b, self.reserve, bytes); } } }
+        fn charge(&mut self, budget: &'static BodyBudget, reserve: usize, add: usize, peer: Option<&PeerCounter>) -> bool { if add == 0 { return true; }; if peer.is_some_and(|p| !charge_peer(p, add)) { return false; }; if !charge_budget(budget, reserve, add) { if let Some(p) = peer { release_peer(p, add); } return false; } match peer { Some(p) => if self.peer.as_ref().is_none_or(|c| !c.same(p)) { self.peer = Some(p.clone()); }, None => self.peer = None } (self.budget, self.reserve) = (Some(budget), reserve); self.bytes = self.bytes.saturating_add(add); true }
+        fn release(&mut self) { let bytes = std::mem::take(&mut self.bytes); if bytes > 0 { if let Some(p) = &self.peer { release_peer(p, bytes); }; if let Some(b) = self.budget { release_budget(b, self.reserve, bytes); } } }
     }
 }
 
@@ -473,7 +482,9 @@ impl_one! {
 }
 
 impl_one! {
-    struct Accepted { stream: std::net::TcpStream, peer: SocketAddr, accepted_at: Instant, door: Door, slot: Slot }
+    struct CountDrop(Arc<[AtomicUsize]>, usize);
+    impl Drop for CountDrop { fn drop(&mut self) { self.0[self.1].fetch_sub(1, Ordering::Relaxed); } }
+    struct Accepted { stream: std::net::TcpStream, peer: SocketAddr, accepted_at: Instant, door: Door, slot: Slot, count_guard: Option<CountDrop> }
 }
 
 impl_one! {
@@ -585,8 +596,8 @@ impl_one! {
 
 impl_one! {
     fn accept_driver(doors: Share, txs: Vec<tokio::sync::mpsc::Sender<Accepted>>, active_counts: Arc<[AtomicUsize]>, mut accept_stopped: watch::Receiver<bool>, ready: std::sync::mpsc::Sender<Result<(), String>>) { let Ok(runtime) = crate::rt::current_thread().map_err(|e| { let _ = ready.send(Err(format!("cannot start accept runtime: {e}"))); }) else { return; }; tokio::task::LocalSet::new().block_on(&runtime, async move { let mut handles: Vec<tokio::task::JoinHandle<()>> = Vec::with_capacity(doors.len()); for (socket, door) in doors { let Ok(listener) = TcpListener::from_std(socket).map_err(|e| { let _ = ready.send(Err(format!("cannot register listener socket: {e}"))); }) else { for h in handles { h.abort(); let _ = h.await; } return; }; handles.push(tokio::task::spawn_local(accept_handoff(listener, door, txs.clone(), Arc::clone(&active_counts), accept_stopped.clone()))); } drop(txs); let _ = ready.send(Ok(())); let _ = accept_stopped.wait_for(|s| *s).await; for h in handles { h.abort(); let _ = h.await; } }); }
-    async fn accept_handoff(listener: TcpListener, door: Door, txs: Vec<tokio::sync::mpsc::Sender<Accepted>>, active_counts: Arc<[AtomicUsize]>, mut accept_stopped: watch::Receiver<bool>) { let (n_workers, mut rr, mut backoff) = (txs.len(), 0usize, Duration::ZERO); loop { let res = tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, res = listener.accept() => res }; match res { Ok((stream, peer)) => { let Some(slot) = Slot::take(&door.gate) else { drop(stream); door.gate.refused.fetch_add(1, Ordering::AcqRel); backoff = (backoff * 2).clamp(BACKOFF_FIRST, BACKOFF_CAP); let at = listener.local_addr().map(|a| a.to_string()).unwrap_or_default(); eprintln!(" WARN busbar: listen: a connection past the listener's cap was closed unanswered; accepting again after the backoff listen={at} peer={peer} max_conns={} backoff_ms={}", door.gate.max, backoff.as_millis()); tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, () = tokio::time::sleep(backoff) => {} } continue; }; backoff = Duration::ZERO; let Ok(stream) = stream.into_std() else { continue; }; let (mut best, mut best_load) = (rr % n_workers, active_counts[rr % n_workers].load(Ordering::Relaxed)); for step in 1..n_workers { let idx = (rr + step) % n_workers; let load = active_counts[idx].load(Ordering::Relaxed); if load < best_load { best = idx; best_load = load; } } rr = rr.wrapping_add(1); let mut pending = Some(Accepted { stream, peer, accepted_at: Instant::now(), door: door.clone(), slot }); for step in 0..n_workers { let Some(acc) = pending.take() else { break }; let idx = (best + step) % n_workers; match txs[idx].try_send(acc) { Ok(()) => break, Err(tokio::sync::mpsc::error::TrySendError::Full(back)) => pending = Some(back), Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => return } }; if let Some(acc) = pending { tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, res = txs[best].send(acc) => if res.is_err() { return; } } } } Err(e) if e.kind() == std::io::ErrorKind::ConnectionAborted => {} Err(_) => { backoff = (backoff * 2).clamp(BACKOFF_FIRST, BACKOFF_CAP); tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, () = tokio::time::sleep(backoff) => {} } } } } }
-    fn worker_handoff<E: Exchange>(mut rx: tokio::sync::mpsc::Receiver<Accepted>, worker_idx: usize, active_counts: Arc<[AtomicUsize]>, exchange: Arc<E>, stopped: watch::Receiver<bool>, listeners_open: Arc<AtomicUsize>, ready: std::sync::mpsc::Sender<Result<(), String>>) { let mut ready = Some(ready); let Ok(runtime) = crate::rt::current_thread().map_err(|e| { listeners_open.fetch_sub(1, Ordering::Release); if let Some(tx) = ready.take() { let _ = tx.send(Err(format!("cannot start a worker runtime: {e}"))); } }) else { return; }; tokio::task::LocalSet::new().block_on(&runtime, async move { let (active, drained, local_stop) = (Rc::new(Cell::new(0usize)), Rc::new(Notify::new()), LocalStop::new()); let (stop_done, idle_reaper) = (spawn_stop_mirror(stopped, local_stop.clone()), spawn_idle_reaper(local_stop.clone())); let handoff = { let (active, drained, local_stop, listeners_open) = (Rc::clone(&active), Rc::clone(&drained), local_stop.clone(), Arc::clone(&listeners_open)); tokio::task::spawn_local(async move { while let Some(acc) = rx.recv().await { let Ok(stream) = TcpStream::from_std(acc.stream) else { continue; }; active.set(active.get() + 1); active_counts[worker_idx].fetch_add(1, Ordering::Relaxed); let (guard, counts, ex, stop) = (ConnGuard { active: Rc::clone(&active), drained: Rc::clone(&drained) }, Arc::clone(&active_counts), Arc::clone(&exchange), local_stop.clone()); tokio::task::spawn_local(async move { struct CountDrop(Arc<[AtomicUsize]>, usize); impl Drop for CountDrop { fn drop(&mut self) { self.0[self.1].fetch_sub(1, Ordering::Relaxed); } } let _cd = CountDrop(counts, worker_idx); conn(stream, acc.peer, acc.accepted_at, acc.door, (acc.slot, guard), ex, stop).await; }); } listeners_open.fetch_sub(1, Ordering::Release); }) }; if let Some(tx) = ready.take() { let _ = tx.send(Ok(())); } let _ = stop_done.await; let _ = handoff.await; idle_reaper.abort(); let _ = idle_reaper.await; let deadline = tokio::time::Instant::now() + Duration::from_secs(20); while active.get() > 0 { if tokio::time::timeout_at(deadline, drained.notified()).await.is_err() { break; } } }); }
+    async fn accept_handoff(listener: TcpListener, door: Door, txs: Vec<tokio::sync::mpsc::Sender<Accepted>>, active_counts: Arc<[AtomicUsize]>, mut accept_stopped: watch::Receiver<bool>) { let (n_workers, mut rr, mut backoff) = (txs.len(), 0usize, Duration::ZERO); loop { let res = tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, res = listener.accept() => res }; match res { Ok((stream, peer)) => { let Some(slot) = Slot::take(&door.gate) else { drop(stream); door.gate.refused.fetch_add(1, Ordering::AcqRel); backoff = (backoff * 2).clamp(BACKOFF_FIRST, BACKOFF_CAP); let at = listener.local_addr().map(|a| a.to_string()).unwrap_or_default(); eprintln!(" WARN busbar: listen: a connection past the listener's cap was closed unanswered; accepting again after the backoff listen={at} peer={peer} max_conns={} backoff_ms={}", door.gate.max, backoff.as_millis()); tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, () = tokio::time::sleep(backoff) => {} } continue; }; backoff = Duration::ZERO; let Ok(stream) = stream.into_std() else { continue; }; let (mut best, mut best_load) = (rr % n_workers, active_counts[rr % n_workers].load(Ordering::Relaxed)); for step in 1..n_workers { let idx = (rr + step) % n_workers; let load = active_counts[idx].load(Ordering::Relaxed); if load < best_load { best = idx; best_load = load; } } rr = rr.wrapping_add(1); let mut pending = Some(Accepted { stream, peer, accepted_at: cached_now(), door: door.clone(), slot, count_guard: None }); for step in 0..n_workers { let Some(mut acc) = pending.take() else { break }; let idx = (best + step) % n_workers; active_counts[idx].fetch_add(1, Ordering::Relaxed); acc.count_guard = Some(CountDrop(Arc::clone(&active_counts), idx)); match txs[idx].try_send(acc) { Ok(()) => break, Err(tokio::sync::mpsc::error::TrySendError::Full(mut back)) => { back.count_guard = None; pending = Some(back); } Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => return } }; if let Some(mut acc) = pending { active_counts[best].fetch_add(1, Ordering::Relaxed); acc.count_guard = Some(CountDrop(Arc::clone(&active_counts), best)); tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, res = txs[best].send(acc) => if res.is_err() { return; } } } } Err(e) if e.kind() == std::io::ErrorKind::ConnectionAborted => {} Err(_) => { backoff = (backoff * 2).clamp(BACKOFF_FIRST, BACKOFF_CAP); tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, () = tokio::time::sleep(backoff) => {} } } } } }
+    fn worker_handoff<E: Exchange>(mut rx: tokio::sync::mpsc::Receiver<Accepted>, _worker_idx: usize, _active_counts: Arc<[AtomicUsize]>, exchange: Arc<E>, stopped: watch::Receiver<bool>, listeners_open: Arc<AtomicUsize>, ready: std::sync::mpsc::Sender<Result<(), String>>) { let mut ready = Some(ready); let Ok(runtime) = crate::rt::current_thread().map_err(|e| { listeners_open.fetch_sub(1, Ordering::Release); if let Some(tx) = ready.take() { let _ = tx.send(Err(format!("cannot start a worker runtime: {e}"))); } }) else { return; }; tokio::task::LocalSet::new().block_on(&runtime, async move { let (active, drained, local_stop) = (Rc::new(Cell::new(0usize)), Rc::new(Notify::new()), LocalStop::new()); let (stop_done, idle_reaper) = (spawn_stop_mirror(stopped, local_stop.clone()), spawn_idle_reaper(local_stop.clone())); let handoff = { let (active, drained, local_stop, listeners_open) = (Rc::clone(&active), Rc::clone(&drained), local_stop.clone(), Arc::clone(&listeners_open)); tokio::task::spawn_local(async move { while let Some(acc) = rx.recv().await { let Ok(stream) = TcpStream::from_std(acc.stream) else { continue; }; active.set(active.get() + 1); let (guard, cd, ex, stop) = (ConnGuard { active: Rc::clone(&active), drained: Rc::clone(&drained) }, acc.count_guard, Arc::clone(&exchange), local_stop.clone()); tokio::task::spawn_local(async move { let _cd = cd; conn(stream, acc.peer, acc.accepted_at, acc.door, (acc.slot, guard), ex, stop).await; }); } listeners_open.fetch_sub(1, Ordering::Release); }) }; if let Some(tx) = ready.take() { let _ = tx.send(Ok(())); } let _ = stop_done.await; let _ = handoff.await; idle_reaper.abort(); let _ = idle_reaper.await; let deadline = tokio::time::Instant::now() + Duration::from_secs(20); while active.get() > 0 { if tokio::time::timeout_at(deadline, drained.notified()).await.is_err() { break; } } }); }
 }
 
 /// One worker: its runtime, its sockets, until the stop, draining open connections cleanly.
@@ -898,7 +909,7 @@ impl Inbox {
                 if end {
                     self.done.push_back(req);
                 } else {
-                    let t = *now.get_or_insert_with(Instant::now);
+                    let t = *now.get_or_insert_with(cached_now);
                     self.open.push(OpenReq {
                         req,
                         started: t,
@@ -920,7 +931,7 @@ impl Inbox {
                 }
                 let (cap, _, _, _) = self.body_floor_params();
                 if let Some(at) = self.open.iter().position(|r| r.req.0.stream == stream) {
-                    let t = *now.get_or_insert_with(Instant::now);
+                    let t = *now.get_or_insert_with(cached_now);
                     if !bytes.is_empty() {
                         self.open[at].last_body = t;
                     }
@@ -1175,7 +1186,26 @@ fn try_write_vectored_plain(
     tcp: &TcpStream,
     iov: &[std::io::IoSlice<'_>],
 ) -> Result<usize, String> {
-    match tcp.try_write_vectored(iov) {
+    let res = if iov.len() == 1 {
+        tcp.try_write(iov[0].as_ref())
+    } else {
+        let total: usize = iov.iter().map(|s| s.len()).sum();
+        if total <= 1024 {
+            let mut stack = [0u8; 1024];
+            let mut at = 0;
+            for slice in iov {
+                let b = slice.as_ref();
+                stack[at..at + b.len()].copy_from_slice(b);
+                at += b.len();
+            }
+            let r = tcp.try_write(&stack[..total]);
+            wipe_bytes(&mut stack[..total]);
+            r
+        } else {
+            tcp.try_write_vectored(iov)
+        }
+    };
+    match res {
         Ok(0) => Err("write: zero bytes".into()),
         Ok(n) => Ok(n),
         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(0),
@@ -1664,7 +1694,7 @@ async fn serve_conn<E: Exchange>(
                 if out.is_empty() && out.capacity() > 16 * 1024 {
                     *out = Vec::with_capacity(2048);
                 }
-                head_due = Some(tokio::time::Instant::now() + read_timeout);
+                head_due = Some(cached_tokio_now() + read_timeout);
             }
             next
         }};
@@ -1676,6 +1706,8 @@ async fn serve_conn<E: Exchange>(
         true,
         Vec::new(),
     );
+    let stop_wait = stopped.wait();
+    tokio::pin!(stop_wait);
     loop {
         if stopped.is_stopped() || inbox.body_timed_out {
             return;
@@ -1687,7 +1719,7 @@ async fn serve_conn<E: Exchange>(
         };
         let read = tokio::select! {
             biased;
-            () = stopped.wait() => return,
+            () = &mut stop_wait => return,
             res = read_or_wake(&mut tcp, &mut chunk, wake, deadline, &mut sleep) => res,
         };
         let read = match read {
@@ -1747,7 +1779,7 @@ async fn serve_conn<E: Exchange>(
                     (session, out, inbox, Flow::default(), Some(init)),
                     (is_tls, security.clone(), limits, head_due),
                     exchange,
-                    stopped,
+                    stopped.clone(),
                 )
                 .await;
                 return;
@@ -2190,7 +2222,7 @@ fn h2_next_deadline(
 impl_one! {
     /// One read of `tcp` into `chunk`, bounded by the earlier of the session's WAKE_AT time `wake` and `deadline`.
     /// A read cut short by either timer takes no bytes (tokio's read is cancel safe).
-    async fn read_or_wake<S: AsyncRead + Unpin + ?Sized>(tcp: &mut S, chunk: &mut [u8], wake: Option<u64>, deadline: Option<tokio::time::Instant>, sleep: &mut Timer) -> ReadStep { let wake_at = wake.map(|at| tokio::time::Instant::from_std(busbar_plugin_sdk::host_side::mono_epoch()) + Duration::from_nanos(at)); let (target, is_deadline) = match (wake_at, deadline) { (None, None) => { let res = tcp.read(chunk).await; busbar_plugin_sdk::host_side::refresh_mono_ns(); return ReadStep::Read(res); } (Some(w), None) => (w, false), (None, Some(d)) => (d, true), (Some(w), Some(d)) if d <= w => (d, true), (Some(w), Some(_)) => (w, false) }; let now = tokio::time::Instant::now(); busbar_plugin_sdk::host_side::set_mono_instant(now.into_std()); if now >= target { return if is_deadline { ReadStep::Deadline } else { ReadStep::Wake }; }; { let mut rbuf = tokio::io::ReadBuf::new(chunk); let mut cx = Context::from_waker(std::task::Waker::noop()); if let Poll::Ready(res) = Pin::new(&mut *tcp).poll_read(&mut cx, &mut rbuf) { return ReadStep::Read(res.map(|()| rbuf.filled().len())); } } loop { let cur = sleep.deadline(); if sleep.is_elapsed() || target < cur || target.saturating_duration_since(cur) > Duration::from_millis(250) { sleep.as_mut().reset(target); } tokio::select! { biased; () = sleep.as_mut() => { if sleep.deadline() < target { sleep.as_mut().reset(target); continue; } busbar_plugin_sdk::host_side::refresh_mono_ns(); return if is_deadline { ReadStep::Deadline } else { ReadStep::Wake }; } read = tcp.read(chunk) => { busbar_plugin_sdk::host_side::refresh_mono_ns(); return ReadStep::Read(read); } } } }
+    async fn read_or_wake<S: AsyncRead + Unpin + ?Sized>(tcp: &mut S, chunk: &mut [u8], wake: Option<u64>, deadline: Option<tokio::time::Instant>, sleep: &mut Timer) -> ReadStep { let wake_at = wake.map(|at| tokio::time::Instant::from_std(busbar_plugin_sdk::host_side::mono_epoch()) + Duration::from_nanos(at)); let (target, is_deadline) = match (wake_at, deadline) { (None, None) => { let res = tcp.read(chunk).await; busbar_plugin_sdk::host_side::refresh_mono_ns(); return ReadStep::Read(res); } (Some(w), None) => (w, false), (None, Some(d)) => (d, true), (Some(w), Some(d)) if d <= w => (d, true), (Some(w), Some(_)) => (w, false) }; if cached_tokio_now() >= target { let now = tokio::time::Instant::now(); busbar_plugin_sdk::host_side::set_mono_instant(now.into_std()); if now >= target { return if is_deadline { ReadStep::Deadline } else { ReadStep::Wake }; } } let mut parked = false; std::future::poll_fn(|cx| { let mut rbuf = tokio::io::ReadBuf::new(chunk); if let Poll::Ready(res) = Pin::new(&mut *tcp).poll_read(cx, &mut rbuf) { if parked { busbar_plugin_sdk::host_side::refresh_mono_ns(); } return Poll::Ready(ReadStep::Read(res.map(|()| rbuf.filled().len()))); } parked = true; loop { let cur = sleep.deadline(); if sleep.is_elapsed() || target < cur || target.saturating_duration_since(cur) > Duration::from_millis(250) { sleep.as_mut().reset(target); } match sleep.as_mut().poll(cx) { Poll::Ready(()) => { if sleep.deadline() < target { sleep.as_mut().reset(target); continue; } busbar_plugin_sdk::host_side::refresh_mono_ns(); return Poll::Ready(if is_deadline { ReadStep::Deadline } else { ReadStep::Wake }); } Poll::Pending => return Poll::Pending, } } }).await }
 }
 
 impl_one! {
@@ -2317,20 +2349,20 @@ impl<U> UpstreamCache<U> {
         }
         fn evict_expired(&mut self, now: Instant) { let mut kept = VecDeque::new(); self.empty_buckets = 0; while let Some((mut bucket, mut list)) = self.buckets.pop_front() { let before = list.len(); list.retain_mut(|(up, since)| now.saturating_duration_since(*since) <= CACHE_IDLE_TTL && (self.live)(up)); self.total -= before - list.len(); if !list.is_empty() { if bucket.scan >= list.len() { bucket.scan = 0; } kept.push_back((bucket, list)); } else if now.saturating_duration_since(bucket.last_used) <= CACHE_IDLE_TTL && self.empty_buckets < CACHE_EMPTY_MAX { self.empty_buckets += 1; kept.push_back((bucket, list)); } } self.buckets = kept; }
         fn take(&mut self, key: CacheRef<'_>) -> Option<U> {
-            let now = Instant::now();
+            let now = cached_now();
             if self.last_sweep.is_none_or(|t| now.saturating_duration_since(t) >= CACHE_SWEEP_INTERVAL) { self.last_sweep = Some(now); self.sweep(now); }
             let at = self.find(key)?;
             let (bucket, list) = self.buckets.get_mut(at)?;
             if list.is_empty() { return None; }
             let mut found = None;
-            while let Some((mut up, since)) = list.pop_back() { self.total -= 1; if now.duration_since(since) <= CACHE_IDLE_TTL && (self.live)(&mut up) { found = Some(up); break; } }
+            while let Some((mut up, since)) = list.pop_back() { self.total -= 1; if now.saturating_duration_since(since) <= CACHE_IDLE_TTL && (self.live)(&mut up) { found = Some(up); break; } }
             bucket.last_used = now;
             let became_empty = list.is_empty();
             if became_empty { self.mark_empty(at, now); }
             found
         }
         fn put(&mut self, key: CacheRef<'_>, up: U) {
-            let now = Instant::now();
+            let now = cached_now();
             if self.total >= CACHE_MAX {
                 if let Some(at) = self.buckets.iter().enumerate().filter_map(|(i, (_, l))| l.front().map(|u| (i, u.1))).min_by_key(|&(_, s)| s).map(|(i, _)| i) {
                     if self.buckets[at].1.pop_front().is_some() { self.total -= 1; if self.buckets[at].1.is_empty() { self.mark_empty(at, now); } }
