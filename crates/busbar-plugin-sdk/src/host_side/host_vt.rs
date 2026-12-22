@@ -265,7 +265,7 @@ pub(crate) fn mono_ns() -> u64 {
 /// Refreshes this worker thread's cached monotonic timestamp from `Instant::now()`.
 #[inline]
 pub fn refresh_mono_ns() -> u64 {
-    let ns = mono_ns();
+    let ns = mono_ns().max(1);
     WORKER_MONO_NS.with(|c| c.set(ns));
     ns
 }
@@ -273,8 +273,9 @@ pub fn refresh_mono_ns() -> u64 {
 /// Updates this worker thread's cached monotonic timestamp from an already-read `Instant`.
 #[inline]
 pub fn set_mono_instant(now: Instant) -> u64 {
-    let ns =
-        u64::try_from(now.saturating_duration_since(mono_epoch()).as_nanos()).unwrap_or(u64::MAX);
+    let ns = u64::try_from(now.saturating_duration_since(mono_epoch()).as_nanos())
+        .unwrap_or(u64::MAX)
+        .max(1);
     WORKER_MONO_NS.with(|c| c.set(ns));
     ns
 }
@@ -1359,6 +1360,9 @@ mod tests {
     #[test]
     fn mono_cache_respects_pure_and_deny_service_guards() {
         clear_mono_cache();
+        let pinned = set_mono_instant(mono_epoch() + std::time::Duration::from_millis(42));
+        assert_eq!(pinned, 42_000_000);
+        assert_eq!(vt::mono(), pinned);
         let live = refresh_mono_ns();
         assert_eq!(vt::mono(), live);
         {
@@ -1370,6 +1374,6 @@ mod tests {
             );
         }
         clear_mono_cache();
-        assert!(vt::mono() >= live);
+        assert!(vt::mono() >= live.saturating_sub(1));
     }
 }
