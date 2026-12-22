@@ -1302,10 +1302,12 @@ pub(crate) async fn append_core_pieces(
     pieces: &mut Vec<(u32, Vec<u8>)>,
 ) -> Result<(), String> {
     if !lookups.is_empty() {
+        let asked = std::mem::take(lookups);
+        let found = records.find_many(&asked, caller).await;
         let mut hits = Reply::new();
-        for (at, (flags, limit, key)) in lookups.drain(..).enumerate() {
+        for (at, rows) in found.into_iter().enumerate() {
             let at = u32::try_from(at).unwrap_or(u32::MAX);
-            for (k, v) in records.find(flags, limit, &key, caller).await {
+            for (k, v) in rows {
                 encode_lookup_hits(&mut hits, &[(at, k.as_slice(), v.as_slice())])
                     .map_err(|_| "the lookup hits do not fit".to_owned())?;
             }
@@ -2843,9 +2845,11 @@ async fn exchanges_slow(
                     let m = ex.method.as_deref().unwrap_or("POST");
                     let p = ex.path.as_deref().unwrap_or("/");
                     let scope = (client.unit.named.as_deref(), client.unit.group.as_deref());
-                    for payload in
-                        std::iter::once(&mut ex.body).chain(ex.chunks.iter_mut().map(|(_, c)| c))
-                    {
+                    let payloads = (!(ex.open_body && ex.body.is_empty()))
+                        .then_some(&mut ex.body)
+                        .into_iter()
+                        .chain(ex.chunks.iter_mut().map(|(_, c)| c));
+                    for payload in payloads {
                         if let Err(reject) = gate_send_payload(
                             serving,
                             member,

@@ -263,38 +263,9 @@ impl Connections {
         .await
     }
 
-    async fn epoch(&self, ids: Ids<'_>) -> Option<Vec<u8>> {
-        let (ns, key) = challenge_row(ids, b"epoch", &[])?;
-        let row = self
-            .records
-            .get((CORE_STAMP, &ns), None, &key, true)
-            .await
-            .ok()?;
-        Some(row.map(|r| r.to_vec()).unwrap_or_default())
-    }
-
-    /// Checks (and optionally atomically claims) whether challenged re-authorizations reached [`CHALLENGED_MAX`].
-    pub async fn challenges_spent(
-        &self,
-        ids: Ids<'_>,
-        challenge: &str,
-        claim: bool,
-    ) -> Option<bool> {
-        let (digest, recs) = (scope_digest(challenge), &self.records);
-        let epoch = self.epoch(ids).await?;
-        for slot in 0..CHALLENGED_MAX {
-            let extra = [&epoch[..], &digest[..], &[slot]].concat();
-            let (ns, key) = challenge_row(ids, b"challenged", &extra)?;
-            let at = (CORE_STAMP, ns.as_str());
-            let free = match claim {
-                true => recs.claim(at, &key, b"1", CHALLENGED_TTL_S, true).await,
-                false => recs.get(at, None, &key, true).await.map(|r| r.is_none()),
-            };
-            if free.ok()? {
-                return Some(false);
-            }
-        }
-        Some(true)
+    impl_one! {
+        /// Checks (and optionally atomically claims) whether challenged re-authorizations reached [`CHALLENGED_MAX`].
+        pub async fn challenges_spent(&self, ids: Ids<'_>, challenge: &str, claim: bool) -> Option<bool> { let (digest, recs) = (scope_digest(challenge), &self.records); let (ns, epoch_key) = challenge_row(ids, b"epoch", &[])?; let at = (CORE_STAMP, ns.as_str()); let make_slots = |ep: &[u8]| -> Option<Vec<Vec<u8>>> { (0..CHALLENGED_MAX).map(|slot| { let extra = [ep, &digest[..], &[slot]].concat(); challenge_row(ids, b"challenged", &extra).map(|(_, k)| k) }).collect() }; let mut slot_keys = make_slots(&[])?; let mut req = Vec::with_capacity(1 + slot_keys.len()); req.push((None, epoch_key.as_slice(), true)); req.extend(slot_keys.iter().map(|k| (None, k.as_slice(), true))); let mut vals = recs.get_many(at, &req).await.ok()?; let epoch = vals.remove(0).map(|r| r.to_vec()).unwrap_or_default(); let slot_vals = if epoch.is_empty() { vals } else { slot_keys = make_slots(&epoch)?; let req2: Vec<_> = slot_keys.iter().map(|k| (None, k.as_slice(), true)).collect(); recs.get_many(at, &req2).await.ok()? }; for (key, held) in slot_keys.iter().zip(slot_vals) { if held.is_none() && (!claim || recs.claim(at, key, b"1", CHALLENGED_TTL_S, true).await.ok()?) { return Some(false); } } Some(true) }
     }
 
     /// Mints an opaque single-use `<public_url>/auth/connect?id=...` consent URL carrying any member `challenge`.
@@ -348,15 +319,36 @@ impl Connections {
             .filter(|s| !s.is_empty())
             .ok_or_else(sc)?;
         // Spend the row BEFORE comparing the visitor so another caller's visit invalidates the URL; each row is sealed
-        // to its own key, so a v2 row never opens as v1.
+        // to its own key, so a v2 row never opens as v1. Batch-read v2 and v1 in 1 M_READ.
         let v2 = format!("v2/{id}");
         let sealed_to = |key: &str| url_binding(key).ok_or_else(sc);
-        let mut plain = self.take_sealed(URL_NS, &v2, &sealed_to(&v2)?).await;
-        let v1 = plain.is_none();
-        if v1 {
-            plain = self.take_sealed(URL_NS, &id, &sealed_to(&id)?).await;
+        let rows = self
+            .records
+            .get_many(
+                (CORE_STAMP, URL_NS),
+                &[(None, v2.as_bytes(), false), (None, id.as_bytes(), false)],
+            )
+            .await
+            .map_err(|_| sc())?;
+        let (key, v1, row) = match rows.as_slice() {
+            [Some(r), _] => (v2.as_str(), false, r),
+            [None, Some(r)] => (id.as_str(), true, r),
+            _ => return Err(sc()),
+        };
+        let binding = sealed_to(key)?;
+        if !self
+            .swap_row(
+                (CORE_STAMP, URL_NS),
+                None,
+                (key.as_bytes(), row.as_slice()),
+                None,
+                None,
+            )
+            .await
+        {
+            return Err(sc());
         }
-        let plain = plain.ok_or_else(sc)?;
+        let plain = self.seal.open(&binding, row.as_slice()).ok_or_else(sc)?;
         let [plugin, instance, subject, upstream, challenge] =
             connect_fields(&plain).ok_or_else(sc)?;
         // A v1 row never carries a challenge tail.
@@ -489,17 +481,6 @@ impl Connections {
             return Err(fail());
         }
         Ok(BrowserAnswer::redirect(return_to))
-    }
-
-    /// Atomically reads and deletes `key` in core namespace `ns`, opening it with `binding`.
-    async fn take_sealed(&self, ns: &str, key: &str, binding: &[u8]) -> Option<SecureVec> {
-        let key = key.as_bytes();
-        let row = self.records.get((CORE_STAMP, ns), None, key, false);
-        let row = row.await.ok()??;
-        self.swap_row((CORE_STAMP, ns), None, (key, &*row), None, None)
-            .await
-            .then_some(())?;
-        self.seal.open(binding, &row)
     }
 
     /// One commit replacing the row `value` read at `key` (in `scope`) with `then` and its TTL (`None`: deleting it),

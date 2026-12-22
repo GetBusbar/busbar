@@ -806,6 +806,28 @@ impl Kept {
         }
     }
 
+    /// Looks up an issued access token together with the store's observed UTC seconds (0 extra `M_CLOCK` calls).
+    pub(super) async fn token_at(
+        &self,
+        tok: &str,
+    ) -> Result<(u64, Option<Arc<IssuedToken>>), StorageError> {
+        let schema = ix_atomic("tok");
+        let id = digest(tok);
+        let (now_s, raw) = Box::pin(self.store.get_at(&self.scope, &schema, id.as_bytes()))
+            .await
+            .map_err(|e| fail("read record", e))?;
+        let Some(client) = self
+            .live_of_sealed::<IndexRow>(&schema, &id, "tok", raw.as_deref())?
+            .map(|r| r.client)
+        else {
+            return Ok((now_s, None));
+        };
+        Ok((
+            now_s,
+            self.bucket(&client).await?.tokens.remove(&id).map(Arc::new),
+        ))
+    }
+
     async fn take<R: Send>(
         &self,
         ix: &str,

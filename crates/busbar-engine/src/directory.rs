@@ -65,49 +65,21 @@ pub struct EngineDirectory {
 }
 
 impl EngineDirectory {
-    pub fn new(
-        store: Arc<CoreStore>,
-        policies: HashMap<Box<str>, ProvisioningPolicy>,
-        holds: Arc<HoldSet>,
-    ) -> Self {
-        Self {
-            store,
-            policies,
-            holds,
-        }
-    }
-
     impl_one! {
+        pub fn new(store: Arc<CoreStore>, policies: HashMap<Box<str>, ProvisioningPolicy>, holds: Arc<HoldSet>) -> Self { Self { store, policies, holds } }
         pub fn holds(&self) -> &Arc<HoldSet> { &self.holds }
         fn policy_for(&self, instance: &str) -> Option<&ProvisioningPolicy> { self.policies.get(instance) }
     }
 }
 
 impl Directory for EngineDirectory {
-    fn apply<'a, 'b>(
-        &'a self,
-        cx: &'a Caller<'_>,
-        need: DirNeed<'a>,
-        res: &'a mut NeedOut<'b>,
-    ) -> Answer<'a, ()> {
-        let plugin = cx.plugin.to_owned();
-        let name = cx.name.to_owned();
-        Box::pin(async move { self.run(&plugin, &name, need, res).await })
+    impl_one! {
+        fn apply<'a, 'b>(&'a self, cx: &'a Caller<'_>, need: DirNeed<'a>, res: &'a mut NeedOut<'b>) -> Answer<'a, ()> { let (plugin, name) = (cx.plugin.to_owned(), cx.name.to_owned()); Box::pin(async move { self.run(&plugin, &name, need, res).await }) }
     }
 }
 
-fn dir_scope(plugin: &str, name: &str) -> Result<Scope, NeedErr> {
-    let digest = busbar_crypto::sha256_parts(&[
-        b"busbar.dir.v1\0".as_slice(),
-        plugin.as_bytes(),
-        b"\0".as_slice(),
-        name.as_bytes(),
-    ]);
-    let label = busbar_plugin_sdk::codec::hex_lower(digest.get(..16).unwrap_or_default());
-    Scope::host_private(&label).map_err(|_| NeedErr::Invalid)
-}
-
 impl_one! {
+    fn dir_scope(plugin: &str, name: &str) -> Result<Scope, NeedErr> { let digest = busbar_crypto::sha256_parts(&[b"busbar.dir.v1\0".as_slice(), plugin.as_bytes(), b"\0".as_slice(), name.as_bytes()]); let label = busbar_plugin_sdk::codec::hex_lower(digest.get(..16).unwrap_or_default()); Scope::host_private(&label).map_err(|_| NeedErr::Invalid) }
     fn facts_bytes(state: u32, more: u32, active: u64) -> [u8; 16] { let mut out = [0u8; 16]; out[0..4].copy_from_slice(&state.to_ne_bytes()); out[4..8].copy_from_slice(&more.to_ne_bytes()); out[8..16].copy_from_slice(&active.to_ne_bytes()); out }
     fn map_store_err(err: StoreError) -> NeedErr { match err { StoreError::Unavailable(_) | StoreError::Busy => NeedErr::Unavailable, StoreError::Refused(_) | StoreError::Corrupt | StoreError::Invalid => NeedErr::Invalid } }
     fn entity_key(kind: u32, id: &str) -> Option<Vec<u8>> { let tag = match kind { dir::SUBJECT => b'S', dir::GROUP => b'G', _ => return None }; let mut out = Vec::with_capacity(1 + id.len()); out.push(tag); out.extend_from_slice(id.as_bytes()); Some(out) }
@@ -125,81 +97,19 @@ struct Entry {
     document: Vec<u8>,
 }
 
-fn encode_entry(entry: &Entry) -> Option<Vec<u8>> {
-    let count = u32::try_from(entry.indexes.len()).ok()?;
-    let mut out = Vec::with_capacity(16 + entry.document.len());
-    out.extend_from_slice(&entry.version.to_be_bytes());
-    out.extend_from_slice(&entry.state.to_be_bytes());
-    out.extend_from_slice(&count.to_be_bytes());
-    for (name, value) in &entry.indexes {
-        let nlen = u32::try_from(name.len()).ok()?;
-        let vlen = u32::try_from(value.len()).ok()?;
-        out.extend_from_slice(&nlen.to_be_bytes());
-        out.extend_from_slice(name.as_bytes());
-        out.extend_from_slice(&vlen.to_be_bytes());
-        out.extend_from_slice(value);
-    }
-    out.extend_from_slice(&entry.document);
-    Some(out)
-}
-
-fn decode_entry(raw: &[u8]) -> Option<Entry> {
-    let version = u64::from_be_bytes(raw.get(0..8)?.try_into().ok()?);
-    let state = u32::from_be_bytes(raw.get(8..12)?.try_into().ok()?);
-    let count = usize::try_from(u32::from_be_bytes(raw.get(12..16)?.try_into().ok()?)).ok()?;
-    let mut at = 16usize;
-    let mut indexes = Vec::with_capacity(count.min(dir::MAX_INDEXES as usize));
-    for _ in 0..count {
-        let nlen =
-            usize::try_from(u32::from_be_bytes(raw.get(at..at + 4)?.try_into().ok()?)).ok()?;
-        at += 4;
-        let name = std::str::from_utf8(raw.get(at..at + nlen)?)
-            .ok()?
-            .to_owned();
-        at += nlen;
-        let vlen =
-            usize::try_from(u32::from_be_bytes(raw.get(at..at + 4)?.try_into().ok()?)).ok()?;
-        at += 4;
-        let value = raw.get(at..at + vlen)?.to_vec();
-        at += vlen;
-        indexes.push((name, value));
-    }
-    let document = raw.get(at..)?.to_vec();
-    Some(Entry {
-        version,
-        state,
-        indexes,
-        document,
-    })
-}
-
-fn parse_indexes(records: Records<'_>) -> Result<Vec<(String, Vec<u8>)>, NeedErr> {
-    let mut out = Vec::new();
-    for rec in records.flatten() {
-        if rec.tag == g::PAIR {
-            let (name, value) = rec.pair().map_err(|_| NeedErr::Invalid)?;
-            out.push((name.to_owned(), value.to_vec()));
-        }
-    }
-    Ok(out)
-}
-
 impl_one! {
+    fn encode_entry(entry: &Entry) -> Option<Vec<u8>> { let count = u32::try_from(entry.indexes.len()).ok()?; let mut out = Vec::with_capacity(16 + entry.document.len()); out.extend_from_slice(&entry.version.to_be_bytes()); out.extend_from_slice(&entry.state.to_be_bytes()); out.extend_from_slice(&count.to_be_bytes()); for (name, value) in &entry.indexes { let (nlen, vlen) = (u32::try_from(name.len()).ok()?, u32::try_from(value.len()).ok()?); out.extend_from_slice(&nlen.to_be_bytes()); out.extend_from_slice(name.as_bytes()); out.extend_from_slice(&vlen.to_be_bytes()); out.extend_from_slice(value); } out.extend_from_slice(&entry.document); Some(out) }
+    fn decode_entry(raw: &[u8]) -> Option<Entry> { let version = u64::from_be_bytes(raw.get(0..8)?.try_into().ok()?); let state = u32::from_be_bytes(raw.get(8..12)?.try_into().ok()?); let count = usize::try_from(u32::from_be_bytes(raw.get(12..16)?.try_into().ok()?)).ok()?; let mut at = 16usize; let mut indexes = Vec::with_capacity(count.min(dir::MAX_INDEXES as usize)); for _ in 0..count { let nlen = usize::try_from(u32::from_be_bytes(raw.get(at..at + 4)?.try_into().ok()?)).ok()?; at += 4; let name = std::str::from_utf8(raw.get(at..at + nlen)?).ok()?.to_owned(); at += nlen; let vlen = usize::try_from(u32::from_be_bytes(raw.get(at..at + 4)?.try_into().ok()?)).ok()?; at += 4; let value = raw.get(at..at + vlen)?.to_vec(); at += vlen; indexes.push((name, value)); } let document = raw.get(at..)?.to_vec(); Some(Entry { version, state, indexes, document }) }
+    fn parse_indexes(records: Records<'_>) -> Result<Vec<(String, Vec<u8>)>, NeedErr> { let mut out = Vec::new(); for rec in records.flatten() { if rec.tag == g::PAIR { let (name, value) = rec.pair().map_err(|_| NeedErr::Invalid)?; out.push((name.to_owned(), value.to_vec())); } } Ok(out) }
     fn write_domain(res: &mut NeedOut<'_>, code: u32, b: u64, facts: [u8; 16]) -> Result<(), NeedErr> { res.set(u64::from(code), b); res.put1(&facts) }
     fn write_state(res: &mut NeedOut<'_>, code: u32, ver: u64, state: u32) -> Result<(), NeedErr> { write_domain(res, code, ver, facts_bytes(state, 0, 0)) }
     fn mint_id() -> Result<String, NeedErr> { let bytes = busbar_crypto::random::<16>().map_err(|_| NeedErr::Unavailable)?; Ok(busbar_plugin_sdk::codec::hex_lower(&bytes)) }
 }
 
 impl EngineDirectory {
-    async fn get(
-        &self,
-        scope: &Scope,
-        key: &[u8],
-    ) -> Result<Option<busbar_plugin_sdk::secure::SecureVec>, NeedErr> {
-        self.store
-            .get(scope, DIR_SCHEMA, key)
-            .await
-            .map_err(map_store_err)
+    impl_one! {
+        async fn get(&self, scope: &Scope, key: &[u8]) -> Result<Option<busbar_plugin_sdk::secure::SecureVec>, NeedErr> { self.store.get(scope, DIR_SCHEMA, key).await.map_err(map_store_err) }
+        async fn get_many(&self, scope: &Scope, keys: &[&[u8]]) -> Result<Vec<Option<busbar_plugin_sdk::secure::SecureVec>>, NeedErr> { let items: Vec<(&Scope, &str, &[u8])> = keys.iter().map(|k| (scope, DIR_SCHEMA, *k)).collect(); self.store.read(&items).await.map_err(map_store_err) }
     }
 
     async fn run(
@@ -363,32 +273,8 @@ impl EngineDirectory {
         res.put1(&facts_bytes(0, more, 0))
     }
 
-    async fn op_count(
-        &self,
-        scope: &Scope,
-        kind: u32,
-        group_scope: &str,
-        res: &mut NeedOut<'_>,
-    ) -> Result<(), NeedErr> {
-        let (total, active) = match kind {
-            dir::SUBJECT => (
-                read_u64(self.get(scope, &count_key(kind)).await?.as_deref()),
-                read_u64(self.get(scope, &active_key()).await?.as_deref()),
-            ),
-            dir::GROUP => (
-                read_u64(self.get(scope, &count_key(kind)).await?.as_deref()),
-                0,
-            ),
-            dir::MEMBER => {
-                let mut nkey = Vec::with_capacity(1 + group_scope.len());
-                nkey.push(b'N');
-                nkey.extend_from_slice(group_scope.as_bytes());
-                (read_u64(self.get(scope, &nkey).await?.as_deref()), 0)
-            }
-            _ => return Err(NeedErr::Invalid),
-        };
-        res.set(u64::from(dir::OK), total);
-        res.put1(&facts_bytes(0, 0, active))
+    impl_one! {
+        async fn op_count(&self, scope: &Scope, kind: u32, group_scope: &str, res: &mut NeedOut<'_>) -> Result<(), NeedErr> { let (total, active) = match kind { dir::SUBJECT => { let (ck, ak) = (count_key(kind), active_key()); let vals = self.get_many(scope, &[&ck, &ak]).await?; (read_u64(vals.first().and_then(Option::as_deref)), read_u64(vals.get(1).and_then(Option::as_deref))) } dir::GROUP => (read_u64(self.get(scope, &count_key(kind)).await?.as_deref()), 0), dir::MEMBER => { let mut nkey = Vec::with_capacity(1 + group_scope.len()); nkey.push(b'N'); nkey.extend_from_slice(group_scope.as_bytes()); (read_u64(self.get(scope, &nkey).await?.as_deref()), 0) } _ => return Err(NeedErr::Invalid) }; res.set(u64::from(dir::OK), total); res.put1(&facts_bytes(0, 0, active)) }
     }
 
     async fn op_create(
@@ -421,29 +307,39 @@ impl EngineDirectory {
             document: document.to_vec(),
         };
         let encoded = encode_entry(&entry).ok_or(NeedErr::Invalid)?;
+        let ikeys: Vec<Vec<u8>> = idxs
+            .iter()
+            .map(|(n, v)| index_key(kind, n, v).ok_or(NeedErr::Invalid))
+            .collect::<Result<_, _>>()?;
         let ckey = count_key(kind);
         let akey = active_key();
+        let want_active = kind == dir::SUBJECT && state == dir::STATE_ACTIVE;
         for _ in 0..MAX_ATTEMPTS {
-            let cur_count_raw = self.get(scope, &ckey).await?;
+            let mut rkeys: Vec<&[u8]> = Vec::with_capacity(2 + ikeys.len());
+            rkeys.push(&ckey);
+            rkeys.extend(ikeys.iter().map(Vec::as_slice));
+            if want_active {
+                rkeys.push(&akey);
+            }
+            let mut vals = self.get_many(scope, &rkeys).await?;
+            let cur_active_raw = if want_active {
+                vals.pop().flatten()
+            } else {
+                None
+            };
+            let mut it = vals.into_iter();
+            let cur_count_raw = it.next().flatten();
             let cur_count = read_u64(cur_count_raw.as_deref());
             if cur_count >= cap {
                 return write_domain(res, dir::TOO_MANY, 0, facts_bytes(0, 0, 0));
             }
-            let mut ikeys = Vec::with_capacity(idxs.len());
-            for (pos, (name, value)) in idxs.iter().enumerate() {
-                let ikey = index_key(kind, name, value).ok_or(NeedErr::Invalid)?;
-                if self.get(scope, &ikey).await?.is_some() {
+            for (pos, existing) in it.enumerate() {
+                if existing.is_some() {
                     let code = u64::from(dir::CONFLICT) | ((pos as u64) << 32);
                     res.set(code, 0);
                     return res.put1(&facts_bytes(0, 0, 0));
                 }
-                ikeys.push(ikey);
             }
-            let cur_active_raw = if kind == dir::SUBJECT && state == dir::STATE_ACTIVE {
-                self.get(scope, &akey).await?
-            } else {
-                None
-            };
             let next_count = (cur_count + 1).to_be_bytes();
             let next_active = (read_u64(cur_active_raw.as_deref()) + 1).to_be_bytes();
             let mut ops: Vec<Op<'_>> = Vec::with_capacity(4 + ikeys.len() * 2);
@@ -454,7 +350,7 @@ impl EngineDirectory {
             ops.push(op_write(scope, &ckey, Some(&next_count)));
             let idb = Some(id.as_bytes());
             ops.extend(ikeys.iter().map(|k| op_write(scope, k, idb)));
-            if kind == dir::SUBJECT && state == dir::STATE_ACTIVE {
+            if want_active {
                 ops.push(op_cond(scope, &akey, cur_active_raw.as_deref()));
                 ops.push(op_write(scope, &akey, Some(&next_active)));
             }
@@ -493,8 +389,28 @@ impl EngineDirectory {
             }
         }
         let akey = active_key();
+        let want_state = kind == dir::SUBJECT && (apply & dir::APPLY_STATE != 0);
+        let want_guard = want_state && policy.guard_max_deprovisions != 0;
         for _ in 0..MAX_ATTEMPTS {
-            let Some(cur_raw) = self.get(scope, &ekey).await? else {
+            let mut rkeys: Vec<&[u8]> = vec![&ekey];
+            if want_state {
+                rkeys.push(&akey);
+            }
+            if want_guard {
+                rkeys.push(b"W");
+            }
+            let mut vals = self.get_many(scope, &rkeys).await?;
+            let guard_raw = if want_guard {
+                vals.pop().flatten()
+            } else {
+                None
+            };
+            let active_raw = if want_state {
+                vals.pop().flatten()
+            } else {
+                None
+            };
+            let Some(cur_raw) = vals.pop().flatten() else {
                 return write_domain(res, dir::NOT_FOUND, 0, facts_bytes(0, 0, 0));
             };
             let cur = decode_entry(cur_raw.as_slice()).ok_or(NeedErr::Invalid)?;
@@ -521,15 +437,22 @@ impl EngineDirectory {
                         old_ikeys.push(index_key(kind, name, val).ok_or(NeedErr::Invalid)?);
                     }
                 }
+                let mut add_pos = Vec::new();
                 for (pos, (name, val)) in target_idxs.iter().enumerate() {
                     if !cur.indexes.iter().any(|(n, v)| n == name && v == val) {
-                        let ikey = index_key(kind, name, val).ok_or(NeedErr::Invalid)?;
-                        if self.get(scope, &ikey).await?.is_some() {
+                        add_pos.push(pos);
+                        add_ikeys.push(index_key(kind, name, val).ok_or(NeedErr::Invalid)?);
+                    }
+                }
+                if !add_ikeys.is_empty() {
+                    let slices: Vec<&[u8]> = add_ikeys.iter().map(Vec::as_slice).collect();
+                    let existing = self.get_many(scope, &slices).await?;
+                    for (pos, got) in add_pos.into_iter().zip(existing) {
+                        if got.is_some() {
                             let code = u64::from(dir::CONFLICT) | ((pos as u64) << 32);
                             res.set(code, cur.version);
                             return res.put1(&facts_bytes(cur.state, 0, 0));
                         }
-                        add_ikeys.push(ikey);
                     }
                 }
             }
@@ -557,15 +480,15 @@ impl EngineDirectory {
             }
             let active = |s: u32| i64::from(kind == dir::SUBJECT && s == dir::STATE_ACTIVE);
             let active_delta = active(next_state) - active(cur.state);
-            let guard = match self.plan_guard(scope, policy, active_delta < 0).await? {
-                Ok(g) => g,
-                Err(()) => return write_state(res, dir::GUARD, cur.version, cur.state),
-            };
-            let cur_active_raw = if active_delta != 0 {
-                self.get(scope, &akey).await?
+            let guard = if active_delta < 0 && policy.guard_max_deprovisions != 0 {
+                match guard_window_next(guard_raw.as_deref(), crate::authn::now_s(), policy) {
+                    Some(nw) => Some((guard_raw, nw)),
+                    None => return write_state(res, dir::GUARD, cur.version, cur.state),
+                }
             } else {
                 None
             };
+            let cur_active_raw = if active_delta != 0 { active_raw } else { None };
             let next_active = read_u64(cur_active_raw.as_deref())
                 .saturating_add_signed(active_delta)
                 .to_be_bytes();
@@ -611,28 +534,48 @@ impl EngineDirectory {
         let ekey = entity_key(kind, id).ok_or(NeedErr::Invalid)?;
         let ckey = count_key(kind);
         let akey = active_key();
+        let want_subject = kind == dir::SUBJECT;
+        let want_guard = want_subject && policy.guard_max_deprovisions != 0;
         for _ in 0..MAX_ATTEMPTS {
-            let Some(cur_raw) = self.get(scope, &ekey).await? else {
+            let mut rkeys: Vec<&[u8]> = vec![&ekey, &ckey];
+            if want_subject {
+                rkeys.push(&akey);
+            }
+            if want_guard {
+                rkeys.push(b"W");
+            }
+            let mut vals = self.get_many(scope, &rkeys).await?;
+            let guard_raw = if want_guard {
+                vals.pop().flatten()
+            } else {
+                None
+            };
+            let active_raw = if want_subject {
+                vals.pop().flatten()
+            } else {
+                None
+            };
+            let cur_count_raw = vals.pop().flatten();
+            let Some(cur_raw) = vals.pop().flatten() else {
                 return write_domain(res, dir::NOT_FOUND, 0, facts_bytes(0, 0, 0));
             };
             let cur = decode_entry(cur_raw.as_slice()).ok_or(NeedErr::Invalid)?;
             if expected_version != 0 && cur.version != expected_version {
                 return write_state(res, dir::PRECONDITION, cur.version, cur.state);
             }
-            let cur_count_raw = self.get(scope, &ckey).await?;
             let next_count = read_u64(cur_count_raw.as_deref())
                 .saturating_sub(1)
                 .to_be_bytes();
-            let was_active = kind == dir::SUBJECT && cur.state == dir::STATE_ACTIVE;
-            let guard = match self.plan_guard(scope, policy, was_active).await? {
-                Ok(g) => g,
-                Err(()) => return write_state(res, dir::GUARD, cur.version, cur.state),
-            };
-            let cur_active_raw = if was_active {
-                self.get(scope, &akey).await?
+            let was_active = want_subject && cur.state == dir::STATE_ACTIVE;
+            let guard = if was_active && policy.guard_max_deprovisions != 0 {
+                match guard_window_next(guard_raw.as_deref(), crate::authn::now_s(), policy) {
+                    Some(nw) => Some((guard_raw, nw)),
+                    None => return write_state(res, dir::GUARD, cur.version, cur.state),
+                }
             } else {
                 None
             };
+            let cur_active_raw = if was_active { active_raw } else { None };
             let next_active = read_u64(cur_active_raw.as_deref())
                 .saturating_sub(1)
                 .to_be_bytes();
@@ -662,24 +605,6 @@ impl EngineDirectory {
         }
         Err(NeedErr::Unavailable)
     }
-
-    async fn plan_guard(
-        &self,
-        scope: &Scope,
-        policy: &ProvisioningPolicy,
-        deprovisioning: bool,
-    ) -> Result<Result<Option<GuardPlan>, ()>, NeedErr> {
-        if !deprovisioning || policy.guard_max_deprovisions == 0 {
-            return Ok(Ok(None));
-        }
-        let cur = self.get(scope, b"W").await?;
-        Ok(
-            match guard_window_next(cur.as_deref(), crate::authn::now_s(), policy) {
-                Some(nw) => Ok(Some((cur, nw))),
-                None => Err(()),
-            },
-        )
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -691,54 +616,11 @@ struct DirCtx<'a> {
 
 type GuardPlan = (Option<busbar_plugin_sdk::secure::SecureVec>, Vec<u8>);
 
-fn op_cond<'a>(scope: &'a Scope, key: &'a [u8], val: Option<&'a [u8]>) -> Op<'a> {
-    match val {
-        Some(value) => Op::Exact {
-            scope,
-            schema: DIR_SCHEMA,
-            key,
-            value,
-        },
-        None => Op::Absent {
-            scope,
-            schema: DIR_SCHEMA,
-            key,
-        },
-    }
-}
-
-fn op_write<'a>(scope: &'a Scope, key: &'a [u8], val: Option<&'a [u8]>) -> Op<'a> {
-    match val {
-        Some(value) => Op::Put {
-            scope,
-            schema: DIR_SCHEMA,
-            key,
-            value,
-        },
-        None => Op::Delete {
-            scope,
-            schema: DIR_SCHEMA,
-            key,
-        },
-    }
-}
-
-fn push_guard<'a>(ops: &mut Vec<Op<'a>>, scope: &'a Scope, guard: Option<&'a GuardPlan>) {
-    let Some((cur, nw)) = guard else { return };
-    ops.push(op_cond(scope, b"W", cur.as_deref()));
-    ops.push(op_write(scope, b"W", Some(nw)));
-}
-
-fn guard_window_next(raw: Option<&[u8]>, now: u64, policy: &ProvisioningPolicy) -> Option<Vec<u8>> {
-    let cutoff = now.saturating_sub(policy.guard_window_s.max(1));
-    let chunks = raw.unwrap_or(&[]).as_chunks::<8>().0;
-    let stamps = chunks.iter().copied().map(u64::from_be_bytes);
-    let mut kept: Vec<u64> = stamps.filter(|&ts| ts > cutoff).collect();
-    if u64::try_from(kept.len()).unwrap_or(u64::MAX) >= policy.guard_max_deprovisions {
-        return None;
-    }
-    kept.push(now);
-    Some(kept.into_iter().flat_map(u64::to_be_bytes).collect())
+impl_one! {
+    fn op_cond<'a>(scope: &'a Scope, key: &'a [u8], val: Option<&'a [u8]>) -> Op<'a> { match val { Some(value) => Op::Exact { scope, schema: DIR_SCHEMA, key, value }, None => Op::Absent { scope, schema: DIR_SCHEMA, key } } }
+    fn op_write<'a>(scope: &'a Scope, key: &'a [u8], val: Option<&'a [u8]>) -> Op<'a> { match val { Some(value) => Op::Put { scope, schema: DIR_SCHEMA, key, value }, None => Op::Delete { scope, schema: DIR_SCHEMA, key } } }
+    fn push_guard<'a>(ops: &mut Vec<Op<'a>>, scope: &'a Scope, guard: Option<&'a GuardPlan>) { let Some((cur, nw)) = guard else { return }; ops.push(op_cond(scope, b"W", cur.as_deref())); ops.push(op_write(scope, b"W", Some(nw))); }
+    fn guard_window_next(raw: Option<&[u8]>, now: u64, policy: &ProvisioningPolicy) -> Option<Vec<u8>> { let cutoff = now.saturating_sub(policy.guard_window_s.max(1)); let chunks = raw.unwrap_or(&[]).as_chunks::<8>().0; let mut kept: Vec<u64> = chunks.iter().copied().map(u64::from_be_bytes).filter(|&ts| ts > cutoff).collect(); if u64::try_from(kept.len()).unwrap_or(u64::MAX) >= policy.guard_max_deprovisions { return None; } kept.push(now); Some(kept.into_iter().flat_map(u64::to_be_bytes).collect()) }
 }
 
 #[cfg(test)]

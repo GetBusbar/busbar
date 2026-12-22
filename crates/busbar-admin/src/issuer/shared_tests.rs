@@ -90,6 +90,9 @@ pub(crate) mod fixture {
     pub struct Mem {
         pub rows: BTreeMap<([u8; 16], Vec<u8>), Vec<u8>>,
         verdicts: BTreeMap<(u32, u64), u32>,
+        pub read_calls: u64,
+        pub commit_calls: u64,
+        pub clock_calls: u64,
     }
 
     pub type Held = Arc<Mutex<Mem>>;
@@ -124,7 +127,8 @@ pub(crate) mod fixture {
 
     impl Store for MemStore {
         async fn read(&self, _h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
-            let kept = lock(&self.0);
+            let mut kept = lock(&self.0);
+            kept.read_calls += 1;
             let mut reply = Reply::new();
             reply.put_pod(
                 wire::tag::READ_DONE,
@@ -210,6 +214,7 @@ pub(crate) mod fixture {
                     return Err(down());
                 };
                 let mut kept = lock(&self.0);
+                kept.commit_calls += 1;
                 let code = match kept.verdicts.get(&(slot, seq)) {
                     Some(code) => *code,
                     None => {
@@ -249,6 +254,7 @@ pub(crate) mod fixture {
         }
 
         async fn clock(&self, _h: &'static Host, _dataset: ChainBytes) -> Result<Reply, Fail> {
+            lock(&self.0).clock_calls += 1;
             let mut reply = Reply::new();
             reply.put_pod(
                 wire::tag::CLOCK,
@@ -636,8 +642,12 @@ fn a_pushed_request_is_read_without_spending_it_and_its_first_showing_is_claimed
 }
 
 fn fapi_issuer(id: &str) -> super::Issuer {
+    fapi_issuer_with_held(id).0
+}
+
+fn fapi_issuer_with_held(id: &str) -> (super::Issuer, fixture::Held) {
     use std::time::Duration;
-    let (store, _held) = fixture::store(id);
+    let (store, held) = fixture::store(id);
     let sealer = busbar_engine::atrest::Sealer::of_material(&[0x55u8; 32]).expect("sealer");
     let der = super::sign::Es256Key::generate_pkcs8().expect("es256 key");
     let key = super::sign::Es256Key::from_pkcs8_der("k1", &der).expect("key");
@@ -653,7 +663,7 @@ fn fapi_issuer(id: &str) -> super::Issuer {
     };
     let resources = vec!["http://127.0.0.1:8080/api".to_owned()];
     let admin = Some("http://127.0.0.1:9090".to_owned());
-    super::Issuer::over(
+    let issuer = super::Issuer::over(
         "http://127.0.0.1:8080",
         &cfg,
         key,
@@ -662,7 +672,8 @@ fn fapi_issuer(id: &str) -> super::Issuer {
         store,
         sealer,
     )
-    .expect("issuer")
+    .expect("issuer");
+    (issuer, held)
 }
 
 fn bare_request() -> busbar_host::carriers::Request {
@@ -1237,4 +1248,55 @@ fn durable_groups_and_generation_survive_restart() {
     );
     assert_eq!(fst, 200, "persisted group must survive restart: {fetched}");
     assert!(fetched.contains(r#""amount":500"#), "{fetched}");
+}
+
+#[test]
+fn s9_dpop_prove_uses_zero_clocks_and_three_store_calls() {
+    use busbar_engine::authn::Constraint;
+    use oauth_as::store::Storage as _;
+
+    let (issuer, held) = fapi_issuer_with_held("dpop-single-ask");
+    let client = ProofKey::new();
+    let token = access_token(ISSUER, Some(client.jkt.as_str()));
+    let scheme = format!("DPoP {token}");
+    let proof = client.proof("GET", AT, &token, "jti-single-ask-1");
+    runtime().block_on(async {
+        let tok = held_token(&token, Some(client.jkt.as_str()));
+        let _ = issuer.server.store().put_token(tok).await.expect("held");
+        {
+            let mut m = held
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            m.read_calls = 0;
+            m.commit_calls = 0;
+            m.clock_calls = 0;
+        }
+        let head = head_of(
+            "GET",
+            "/api/x",
+            &[("authorization", scheme.as_str()), ("dpop", proof.as_str())],
+        );
+        let Constraint::Proven(verified) = read_head(&issuer, "GET", "/api/x", &head).await else {
+            panic!("valid DPoP presentation must be proven");
+        };
+        assert!(verified.bound);
+        let (reads, commits, clocks) = {
+            let m = held
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (m.read_calls, m.commit_calls, m.clock_calls)
+        };
+        assert_eq!(
+            clocks, 0,
+            "S9: Issuer::prove must reuse observed_at from M_READ with 0 M_CLOCK calls"
+        );
+        assert_eq!(
+            reads, 2,
+            "S9+S4: Issuer::prove must take 2 reads (index + bucket) and 0 redeem pre-reads"
+        );
+        assert_eq!(
+            commits, 1,
+            "S4: Issuer::prove replay claim must take 1 commit"
+        );
+    });
 }
