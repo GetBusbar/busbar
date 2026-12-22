@@ -57,6 +57,13 @@ impl<K: Kind> Bound<K> {
     pub fn declares(&self, method: u8) -> bool {
         self.inst.methods & (1u64 << method) != 0
     }
+    /// Constructs an already-retired session handle (`tok == 0`) after a tokenless `FINISH_CLOSED` opener.
+    pub fn retired_session(&self) -> Sess<K> {
+        Sess {
+            session: self.live.retired_session(),
+            inst: Arc::clone(&self.inst),
+        }
+    }
 }
 
 /// Live plugin session (`Send`, `!Sync`); dropping cancels the plugin token.

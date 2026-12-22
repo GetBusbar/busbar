@@ -35,8 +35,9 @@ const CORE_2_0: &str = "2.0 0xb80fd7004d6ec6ba";
 /// Core 2.1's generic fingerprint (`stamp::CORE_2_1_FP`), restated: the `generic.minor 1` revision line.
 const CORE_2_1_FP: u64 = 0xf437_a64c_212d_7a55;
 
-/// `abi.frozen`'s fingerprint (`fp::fp_text`, whitespace skipped) as the owner froze it: core 2.2 leaves it byte-identical.
-const ABI_FROZEN_FP: u64 = 0xd3b9_c534_57c9_b530;
+/// `abi.frozen`'s fingerprint (`fp::fp_text`, whitespace skipped) after OWNER-SINGLE-ASK-ABI-2026-12-21:
+/// core 2.2 leaves it byte-identical.
+const ABI_FROZEN_FP: u64 = 0x6b83_2268_d06c_05b2;
 
 /// The lines core 2.1 adds to the generic section, and its second-number line at 2.0 and at 2.1.
 const CORE_2_1_ADDED: [&str; 1] = ["#define BBC_GENERIC_NEED_FLAG_REC_SEALED ((uint32_t)0x8u)"];
@@ -220,6 +221,7 @@ fn the_rc1_plane_additions_share_one_revision_after_the_pre_growth_freeze() {
     assert_eq!(abi::plane::F_MEMBER_REFUSAL_SINCE, release_revision);
     assert_eq!(abi::plane::CH_WATCH_SINCE, release_revision);
     assert_eq!(abi::plane::F_ASK_PENDING_SINCE, release_revision);
+    assert_eq!(abi::plane::RQ_INLINE_TARGET_SINCE, release_revision);
 }
 
 /// The revision 4 additions preserve the revision 2 and 3 items and the plane BASE fingerprint.
@@ -233,6 +235,18 @@ fn plane_revision_4_adds_f_ask_pending_and_keeps_revisions_2_and_3() {
         "#define BBC_PLANE_F_ASK_PENDING_SINCE \"4\"",
         "#define BBC_PLANE_F_MEMBER_REFUSAL ((uint32_t)0x20Eu)",
         "#define BBC_PLANE_F_MEMBER_REFUSAL_SINCE \"4\"",
+        "#define BBC_PLANE_RQ_INLINE_TARGET ((uint32_t)0x20u)",
+        "#define BBC_PLANE_RQ_INLINE_TARGET_SINCE \"4\"",
+        "#define BBC_PLANE_TAG_CANDIDATE_TARGET ((uint16_t)0x0208u)",
+        "#define BBC_PLANE_TAG_CANDIDATE_TARGET_SINCE \"4;not_stated\"",
+        "#define BBC_PLANE_TAG_CL_BODY_UNCHANGED ((uint16_t)0x0207u)",
+        "#define BBC_PLANE_TAG_CL_BODY_UNCHANGED_SINCE \"4;not_stated\"",
+        "#define BBC_PLANE_TAG_D_SINGLE_ASK ((uint16_t)0x01D0u)",
+        "#define BBC_PLANE_TAG_D_SINGLE_ASK_SINCE \"4;not_stated\"",
+        "#define BBC_PLANE_TAG_FINISH_CLOSED ((uint16_t)0x0209u)",
+        "#define BBC_PLANE_TAG_FINISH_CLOSED_SINCE \"4;not_stated\"",
+        "#define BBC_PLANE_TAG_UP_BODY_UNCHANGED ((uint16_t)0x0206u)",
+        "#define BBC_PLANE_TAG_UP_BODY_UNCHANGED_SINCE \"4;not_stated\"",
         "#define BBC_PLANE_TAG_UP_ORIGIN_PATH ((uint16_t)0x0205u)",
         "#define BBC_PLANE_TAG_UP_ORIGIN_PATH_SINCE \"2;not_stated\"",
         "#define BBC_PLANE_W_PROVIDER ((uint32_t)0x10Au)",

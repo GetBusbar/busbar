@@ -909,6 +909,7 @@ macro_rules! kind {
             type Session = $crate::kind!(@session [$($session)?] $Trait T);
             type Reply = $crate::plugin::Outcome<T>;
             type Inbox = $crate::bridge::Inbox;
+            const SUPPORTS_FINISH_CLOSED: bool = matches!(KIND, $crate::types::KindCode::Plane);
             fn global() -> &'static $crate::plugin::Slab<T> {
                 <T as $crate::plugin::Glue>::global()
             }
@@ -1902,6 +1903,13 @@ pub mod tests {
             ),
             (0x20E, 4)
         );
+        assert_eq!(
+            (
+                crate::plane::RQ_INLINE_TARGET,
+                crate::plane::RQ_INLINE_TARGET_SINCE
+            ),
+            (32, 4)
+        );
         assert_eq!(crate::auth::REVISION, 2);
         assert_eq!(
             (
@@ -1919,13 +1927,43 @@ pub mod tests {
         );
         assert_eq!(
             crate::plane::tag::ADDED,
-            &[crate::versions::Added {
-                tag: crate::plane::tag::UP_ORIGIN_PATH,
-                since: 2,
-                absent: crate::versions::Absent::NotStated,
-            }]
+            &[
+                crate::versions::Added {
+                    tag: crate::plane::tag::UP_ORIGIN_PATH,
+                    since: 2,
+                    absent: crate::versions::Absent::NotStated,
+                },
+                crate::versions::Added {
+                    tag: crate::plane::tag::D_SINGLE_ASK,
+                    since: 4,
+                    absent: crate::versions::Absent::NotStated,
+                },
+                crate::versions::Added {
+                    tag: crate::plane::tag::UP_BODY_UNCHANGED,
+                    since: 4,
+                    absent: crate::versions::Absent::NotStated,
+                },
+                crate::versions::Added {
+                    tag: crate::plane::tag::CL_BODY_UNCHANGED,
+                    since: 4,
+                    absent: crate::versions::Absent::NotStated,
+                },
+                crate::versions::Added {
+                    tag: crate::plane::tag::CANDIDATE_TARGET,
+                    since: 4,
+                    absent: crate::versions::Absent::NotStated,
+                },
+                crate::versions::Added {
+                    tag: crate::plane::tag::FINISH_CLOSED,
+                    since: 4,
+                    absent: crate::versions::Absent::NotStated,
+                },
+            ]
         );
-        assert_eq!(crate::plane::tag::ADDED_LIST, &[0x0205_u16]);
+        assert_eq!(
+            crate::plane::tag::ADDED_LIST,
+            &[0x0205_u16, 0x01D0, 0x0206, 0x0207, 0x0208, 0x0209]
+        );
         // Hook revision 2 (guardrails E2) adds the ADDED tag PRIOR_TAIL and the ADDED constants STAGE_SEND, the
         // send/output facts and their values (since 2).
         assert_eq!(crate::hook::REVISION, 2);

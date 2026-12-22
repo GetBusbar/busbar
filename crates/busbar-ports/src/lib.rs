@@ -98,4 +98,8 @@ impl<K: busbar_plugin_sdk::host_side::boundary::Kind> KindSession<K> {
     pub fn instance(&self) -> &std::sync::Arc<busbar_plugin_sdk::host_side::driver::Instance> {
         &self.inst
     }
+    /// True when the plugin already retired this session inside `request` or `piece` (`FINISH_CLOSED`).
+    pub fn is_retired(&self) -> bool {
+        self.session.is_retired()
+    }
 }

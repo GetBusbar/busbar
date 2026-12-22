@@ -252,6 +252,13 @@ pub enum Event<'a> {
         end: bool,
         head: Records<'a>,
     },
+    /// Coalesced head + first body chunk (+ optional end) delivered in one callback by `ingest_coalesced`.
+    Whole {
+        stream: u64,
+        end: bool,
+        head: Records<'a>,
+        body: &'a [u8],
+    },
     Body {
         stream: u64,
         flags: u32,
@@ -392,7 +399,11 @@ impl Session {
         /// Releases the session's held FFI output buffer back to `BufQueues` while idle.
         pub fn release_buf(&mut self) { self.buf = HostOut::default(); }
         /// Hands the session the bytes read so far that it has not taken (empty = the peer closed).
-        pub fn ingest(&mut self, bytes: &[u8], out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let input = u32::try_from(bytes.len()).map_err(|_| "input over 4 GiB".to_owned())?; ensure_buf(&mut self.buf); let res = finish_call(self.handle.ingest_deferred(&mut self.buf, bytes), ("ingest", self.handle.instance().as_ref()), Call::Ingest { input }, &mut self.wire, out, on); trim_buf(&mut self.buf); let flow = res?; self.multiplex |= flow.multiplex; Ok(flow) }
+        pub fn ingest(&mut self, bytes: &[u8], out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { self.ingest_inner(bytes, out, false, on) }
+        /// Coalescing counterpart of [`Self::ingest`]: folds adjacent `StreamHead` + `StreamBody` (+ `StreamEnd`)
+        /// for the same stream into a single [`Event::Whole`] so single-ask planes receive the whole response in one call.
+        pub fn ingest_coalesced(&mut self, bytes: &[u8], out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { self.ingest_inner(bytes, out, true, on) }
+        fn ingest_inner(&mut self, bytes: &[u8], out: &mut Vec<u8>, coalesce: bool, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let input = u32::try_from(bytes.len()).map_err(|_| "input over 4 GiB".to_owned())?; ensure_buf(&mut self.buf); let answer = self.handle.ingest_deferred(&mut self.buf, bytes).map_err(|e| format!("ingest: {e:?}"))?; let res = absorb_inner(("ingest", self.handle.instance().as_ref()), answer, Call::Ingest { input }, &mut self.wire, out, coalesce, on); trim_buf(&mut self.buf); let flow = res?; self.multiplex |= flow.multiplex; Ok(flow) }
         /// Releases HTTP/2 flow-control credit (`E_CONSUMED`) on a multiplexed session.
         pub fn consumed(&mut self, stream: u64, credit: u64, out: &mut Vec<u8>) { if self.multiplex && credit > 0 { ensure_buf(&mut self.buf); let _ = finish_call(self.handle.emit_deferred(&mut self.buf, stream, t::E_CONSUMED, 0, credit, &[]), ("emit", self.handle.instance().as_ref()), Call::Emit { piece: t::E_CONSUMED, stream, head: &[] }, &mut self.wire, out, &mut |_| {}); trim_buf(&mut self.buf); } }
         /// The WAKE_AT time passed: the session's `timer` (its answer is as `ingest`'s: parts, events, CLOSE).
@@ -425,57 +436,10 @@ impl_one! {
     fn decode_deferred<'o>((op, inst): (&str, &Instance), answer: DeferredAnswer<'o>, call: Call<'_>, wire: &mut Wire) -> Result<busbar_plugin_sdk::host_side::codec::transport::TransportBatch<'o>, String> { match answer { DeferredAnswer::Walked(ans) => { check_ok(op, ans.status)?; decode_batch(ans.records(), call, wire).map_err(|bad| format!("the transport's answer is refused: {bad:?}")) } DeferredAnswer::Unwalked(unwalked) => decode_unwalked_batch(unwalked, call, wire).map_err(|err| match err { DecodeUnwalkedErr::Envelope(r) => format!("{op}: {:?}", inst.charge(r)), DecodeUnwalkedErr::Transport(b) => format!("the transport's answer is refused: {b:?}"), }), } }
 }
 
-/// Reads one deferred answer in a single pass via `decode_unwalked_batch`: the bytes to write go to
-/// `out`, the stream events to `on`.
-fn absorb(
-    who: (&str, &Instance),
-    answer: DeferredAnswer<'_>,
-    call: Call<'_>,
-    wire: &mut Wire,
-    out: &mut Vec<u8>,
-    on: &mut dyn FnMut(Event<'_>),
-) -> Result<Flow, String> {
-    let mut batch = decode_deferred(who, answer, call, wire)?;
-    let mut flow = Flow::default();
-    while let Some(item) = batch.next() {
-        match item {
-            TransportOut::Session { multiplex, .. } => flow.multiplex = multiplex,
-            TransportOut::WirePart { bytes, .. } => append_wiped(out, bytes),
-            TransportOut::WireEnd { how, .. } => flow.close |= how == t::END_SHUTDOWN,
-            TransportOut::Close { .. } => flow.close = true,
-            TransportOut::NoNewStreams => flow.no_new = true,
-            TransportOut::WakeAt(at) => flow.wake = Some(at),
-            TransportOut::Taken(n) => flow.taken = usize::try_from(n).unwrap_or(usize::MAX),
-            TransportOut::StreamHead {
-                stream,
-                end_stream: end,
-                head,
-            } => on(Event::Head { stream, end, head }),
-            TransportOut::StreamBody {
-                stream,
-                flags,
-                bytes,
-            } => {
-                let next_end = flags == 0
-                    && !bytes.is_empty()
-                    && matches!(batch.peek(), Some(TransportOut::StreamEnd(s)) if *s == stream);
-                let _reset = ResetBodyEnd(NEXT_BODY_HAS_END.with(|c| c.replace(next_end)));
-                on(Event::Body {
-                    stream,
-                    flags,
-                    bytes,
-                });
-            }
-            TransportOut::StreamTrailers { stream, pairs } => on(Event::Trailers { stream, pairs }),
-            TransportOut::StreamEnd(stream) => on(Event::End(stream)),
-            TransportOut::StreamReset { stream, .. } => on(Event::Reset(stream)),
-            TransportOut::StreamOpened(stream) => on(Event::Opened(stream)),
-            TransportOut::Upgrade { protocol } => on(Event::Upgrade(protocol)),
-            TransportOut::Leftover(bytes) => on(Event::Leftover(bytes)),
-            _ => {}
-        }
-    }
-    Ok(flow)
+impl_one! {
+    /// Reads one deferred answer in a single pass via `decode_unwalked_batch`: the bytes to write go to `out`, the stream events to `on`.
+    fn absorb(who: (&str, &Instance), answer: DeferredAnswer<'_>, call: Call<'_>, wire: &mut Wire, out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { absorb_inner(who, answer, call, wire, out, false, on) }
+    fn absorb_inner(who: (&str, &Instance), answer: DeferredAnswer<'_>, call: Call<'_>, wire: &mut Wire, out: &mut Vec<u8>, coalesce: bool, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let mut batch = decode_deferred(who, answer, call, wire)?; let mut flow = Flow::default(); while let Some(item) = batch.next() { match item { TransportOut::Session { multiplex, .. } => flow.multiplex = multiplex, TransportOut::WirePart { bytes, .. } => append_wiped(out, bytes), TransportOut::WireEnd { how, .. } => flow.close |= how == t::END_SHUTDOWN, TransportOut::Close { .. } => flow.close = true, TransportOut::NoNewStreams => flow.no_new = true, TransportOut::WakeAt(at) => flow.wake = Some(at), TransportOut::Taken(n) => flow.taken = usize::try_from(n).unwrap_or(usize::MAX), TransportOut::StreamHead { stream, end_stream: end, head } => { if coalesce && !end && matches!(batch.peek(), Some(TransportOut::StreamBody { stream: s, flags: 0, .. }) if *s == stream) { if let Some(TransportOut::StreamBody { bytes, .. }) = batch.next() { let whole_end = matches!(batch.peek(), Some(TransportOut::StreamEnd(s)) if *s == stream); if whole_end { let _ = batch.next(); } on(Event::Whole { stream, end: whole_end, head, body: bytes }); continue; } } on(Event::Head { stream, end, head }); } TransportOut::StreamBody { stream, flags, bytes } => { let next_end = flags == 0 && !bytes.is_empty() && matches!(batch.peek(), Some(TransportOut::StreamEnd(s)) if *s == stream); let _reset = ResetBodyEnd(NEXT_BODY_HAS_END.with(|c| c.replace(next_end))); on(Event::Body { stream, flags, bytes }); } TransportOut::StreamTrailers { stream, pairs } => on(Event::Trailers { stream, pairs }), TransportOut::StreamEnd(stream) => on(Event::End(stream)), TransportOut::StreamReset { stream, .. } => on(Event::Reset(stream)), TransportOut::StreamOpened(stream) => on(Event::Opened(stream)), TransportOut::Upgrade { protocol } => on(Event::Upgrade(protocol)), TransportOut::Leftover(bytes) => on(Event::Leftover(bytes)), _ => {} } } Ok(flow) }
 }
 
 impl_one! {
@@ -505,6 +469,7 @@ pub struct Plane {
     content_type: Option<Box<str>>,
     output_content_type: Option<Box<str>>,
     label_facts: Vec<(u32, Box<str>)>,
+    single_ask: bool,
 }
 
 impl Plane {
@@ -524,9 +489,20 @@ impl Plane {
         let additions = additions_of(KindCode::Plane, image.revision);
         let (mut want_keys, mut project_keys, mut label_facts) =
             (Vec::new(), Vec::new(), Vec::new());
-        let (mut content_type, mut output_content_type) = (None, None);
+        let (mut content_type, mut output_content_type, mut single_ask) = (None, None, false);
         for rec in Records::new(&describe).flatten() {
             match rec.tag {
+                p::tag::D_SINGLE_ASK => {
+                    if !additions.knows(p::tag::D_SINGLE_ASK)
+                        || !rec.body.is_empty()
+                        || std::mem::replace(&mut single_ask, true)
+                    {
+                        return Err(refused(format!(
+                            "plugin `{}`: invalid D_SINGLE_ASK describe record",
+                            image.alias
+                        )));
+                    }
+                }
                 p::tag::D_WANT_KEY => want_keys.extend(rec.text().ok().map(Box::from)),
                 p::tag::D_PROJECT_KEY => project_keys.extend(rec.text().ok().map(Box::from)),
                 p::tag::D_CONTENT_TYPE => {
@@ -558,6 +534,7 @@ impl Plane {
             content_type,
             output_content_type,
             label_facts,
+            single_ask,
         }))
     }
 
@@ -575,6 +552,9 @@ impl Plane {
         pub fn output_content_type(&self) -> Option<&str> { self.output_content_type.as_deref() }
         #[must_use]
         pub fn label_facts(&self) -> &[(u32, Box<str>)] { &self.label_facts }
+        /// True when this plane declared `D_SINGLE_ASK` (supports `RQ_INLINE_TARGET` and coalesced `P_HEAD | P_BODY`).
+        #[must_use]
+        pub fn single_ask(&self) -> bool { self.single_ask }
         pub fn buffer() -> HostOut { BufQueues::global().acquire(OUT_MAX) }
     }
 }

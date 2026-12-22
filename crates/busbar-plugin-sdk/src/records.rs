@@ -984,6 +984,11 @@ impl Out<'_> {
     pub fn room(&mut self, need: usize) -> Result<(), Full> {
         RawWrite::room(self, need)
     }
+    /// Marks the active session as closed inside this call (`FINISH_CLOSED`) so the entry shim
+    /// retires the session slot before returning `Status::OK`.
+    pub fn mark_session_closed(&mut self) {
+        self.sink.mark_session_closed();
+    }
 }
 impl RawWrite for Out<'_> {
     fn written(&self) -> usize {

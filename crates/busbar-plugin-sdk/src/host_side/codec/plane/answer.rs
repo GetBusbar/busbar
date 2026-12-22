@@ -101,6 +101,15 @@ pub struct Seen {
     pub projected: u32,
     pub held_push: bool,
     pub work_opens: u8,
+    pub up_body: bool,
+    pub up_msg: bool,
+    pub up_body_unchanged: bool,
+    pub cl_body: bool,
+    pub cl_body_unchanged: bool,
+    pub piece_has_body: bool,
+    pub finish_closed: bool,
+    pub needs_session: bool,
+    pub detach: bool,
 }
 
 /// Maximum `D_PROJECT_KEY` declarations per plane (bitmask width of [`Seen::fields`]).
@@ -299,6 +308,7 @@ pub fn walk<'o>(
 ) -> Result<(), FaultReason> {
     let mut s = Seen {
         head: matches!(call, Call::Upstream | Call::Probe),
+        piece_has_body: declaration.piece_flags() & p::P_BODY != 0,
         provider_unknown: declaration.additions().revision() < p::W_PROVIDER_SINCE,
         member_refusal_unknown: declaration.additions().revision() < p::F_MEMBER_REFUSAL_SINCE,
         ask_pending_unknown: declaration.additions().revision() < p::F_ASK_PENDING_SINCE,
@@ -354,6 +364,18 @@ pub fn walk<'o>(
     let late = s.forward && (s.intent || s.client || opens_beside);
     if late || (s.no_client && s.client) || (s.decline && s.up) {
         return Err(misplaced(t::FORWARD));
+    }
+    if s.finish_closed
+        && (s.forward
+            || s.intent
+            || s.up
+            || s.detach
+            || s.continues_walk
+            || s.decline
+            || s.work_opens > 0
+            || s.needs_session)
+    {
+        return Err(misplaced(t::FINISH_CLOSED));
     }
     if s.trailers && s.render != 4 {
         return Err(misplaced(t::TRAILERS));
@@ -422,9 +444,17 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
         t::EMIT => session || call == Call::Tick,
         t::SIGHT => flow || call == Call::End,
         t::COMMIT | t::WAKE_AT | t::DETACH | t::SIGNAL | t::FINISH | t::HANDLE => flow,
-        t::RESPOND | t::BODY | t::MSG | t::END | t::TRAILERS => flow,
+        t::FINISH_CLOSED => flow && !core::mem::replace(&mut s.finish_closed, true),
+        t::RESPOND | t::MSG | t::END | t::TRAILERS => flow,
+        t::BODY => flow && !s.cl_body_unchanged,
+        t::CL_BODY_UNCHANGED => {
+            call == Call::Piece(p::FROM_UPSTREAM)
+                && s.piece_has_body
+                && !s.cl_body
+                && !core::mem::replace(&mut s.cl_body_unchanged, true)
+        }
         t::FORWARD => call == Call::Request || call == Call::Piece(p::FROM_CORE),
-        t::UP_CARRIER => upstream,
+        t::UP_CARRIER => upstream || (call == Call::Request && s.forward),
         t::T_PROTOCOL => protocol_slot,
         t::UP_ORIGIN_PATH => origin_slot,
         t::RESOURCE_ECHO => {
@@ -432,11 +462,22 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
         }
         g::H_METHOD | g::H_PATH | t::UP_SCOPE => s.head && (upstream || flow),
         g::PAIR => upstream || flow,
-        t::UP_BODY | t::UP_MSG | t::UP_END | t::UP_NEW | t::EX_MSG | t::UP_CUT => upstream || flow,
+        t::UP_BODY => (upstream || flow) && !s.up_body_unchanged,
+        t::UP_BODY_UNCHANGED => {
+            (call == Call::Upstream || (call == Call::Request && s.forward))
+                && s.up_exchange == 0
+                && !s.up_body
+                && !s.up_msg
+                && !s.open_body
+                && !core::mem::replace(&mut s.up_body_unchanged, true)
+        }
+        t::UP_MSG => (upstream || flow) && !s.up_body_unchanged,
+        t::UP_END | t::UP_NEW | t::EX_MSG | t::UP_CUT => upstream || flow,
         // The open body is stated once, in the `upstream` answer on exchange 0 (the kernel checks its session).
         t::UP_OPEN => {
             call == Call::Upstream
                 && s.up_exchange == 0
+                && !s.up_body_unchanged
                 && !core::mem::replace(&mut s.open_body, true)
         }
         g::CONVERSATION | t::PROJECT_FIELD | t::CONTENT => call == Call::Request,
@@ -458,7 +499,13 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
         return bad;
     }
     match tag {
-        t::RESPOND | t::BODY | t::MSG => s.client = true,
+        t::RESPOND | t::MSG => s.client = true,
+        t::BODY => {
+            s.client = true;
+            s.cl_body = true;
+        }
+        t::CL_BODY_UNCHANGED => s.client = true,
+        t::DETACH => s.detach = true,
         t::TRAILERS => {
             if core::mem::replace(&mut s.trailers, true) {
                 return bad;
@@ -474,12 +521,18 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
             if core::mem::replace(&mut s.forward, true) {
                 return bad;
             }
+            if call == Call::Request {
+                s.head = true;
+            }
         }
         t::UP_NEW => {
             let up_new = rec.pod::<p::UpNew>().map_err(fault)?;
             s.head = true;
             s.up = true;
             s.up_exchange = up_new.exchange;
+            s.up_body = false;
+            s.up_msg = false;
+            s.up_body_unchanged = false;
             s.protocol_slot = up_new.carrier == p::CARRIER_DEFAULT;
         }
         t::UP_CARRIER => {
@@ -492,7 +545,15 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
             s.origin_slot = p::origin_path_ok(rec.body);
         }
         t::RESOURCE_ECHO | t::T_PROTOCOL | g::H_METHOD | t::UP_SCOPE => s.up = true,
-        t::UP_BODY | t::UP_MSG | t::UP_END | t::UP_CUT | t::EX_MSG | t::UP_OPEN => s.up = true,
+        t::UP_BODY => {
+            s.up = true;
+            s.up_body = true;
+        }
+        t::UP_MSG => {
+            s.up = true;
+            s.up_msg = true;
+        }
+        t::UP_BODY_UNCHANGED | t::UP_END | t::UP_CUT | t::EX_MSG | t::UP_OPEN => s.up = true,
         t::UP_ORIGIN_PATH => s.up = true,
         t::LOOKUP | t::ENTITLE | t::JUDGE | t::TRUST => s.intent = true,
         t::RENDEZVOUS => {
@@ -515,6 +576,7 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
         // DATA-PUSH-HELD-TARGET: both are answered by core (P_PUSH) before anything else.
         t::PUSH_TARGET => s.intent = true,
         t::PUSH if held_push(rec) => s.intent = true,
+        t::COMMIT | t::WAKE_AT | t::CH_READY | t::SIGHT | t::PUSH => s.needs_session = true,
         t::ATTEMPT => {
             let a: p::AttemptRec = rec.pod_tail::<p::AttemptRec>().map_err(fault)?.0;
             let decline = a.verdict == p::ATT_DECLINE;
@@ -628,6 +690,7 @@ pub fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
             PlaneOut::Header(name, value)
         }
         t::BODY => PlaneOut::Body(body),
+        t::CL_BODY_UNCHANGED => empty(PlaneOut::BodyUnchanged)?,
         t::MSG | t::UP_MSG => {
             let (m, bytes) = rec.pod_tail::<p::MsgRec>()?;
             check(m.flags & !MSG_BITS == 0 && m._r == 0)?;
@@ -687,6 +750,7 @@ pub fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         g::H_PATH => PlaneOut::UpPath(rec.text()?),
         t::UP_SCOPE => PlaneOut::UpScope(rec.text()?),
         t::UP_BODY => PlaneOut::UpBody(body),
+        t::UP_BODY_UNCHANGED => empty(PlaneOut::UpBodyUnchanged)?,
         t::UP_END => empty(PlaneOut::UpEnd)?,
         t::UP_CUT => empty(PlaneOut::UpCut)?,
         t::UP_OPEN => empty(PlaneOut::UpOpen)?,
@@ -861,6 +925,7 @@ pub fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
             }
         }
         t::FINISH => empty(PlaneOut::Finish)?,
+        t::FINISH_CLOSED => empty(PlaneOut::FinishClosed)?,
         t::HANDLE => {
             // TEXT, 1..=128 bytes: the bound of the IF's other key texts (CHANNEL, SIGNAL keys).
             let handle = rec.text()?;

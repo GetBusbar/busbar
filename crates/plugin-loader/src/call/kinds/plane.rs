@@ -33,6 +33,10 @@ super::proxy!(Plane);
 pub type SessionHandle = Sess<busbar_plugin_sdk::ffi::kind::Plane>;
 
 impl Proxy {
+    pub fn retired_session(&self) -> SessionHandle {
+        self.to.retired_session()
+    }
+
     pub fn request<'o>(
         &self,
         buf: &'o mut HostOut,

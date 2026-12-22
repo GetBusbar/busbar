@@ -26,6 +26,8 @@ pub enum PlaneOut<'o> {
     },
     Header(&'o str, &'o [u8]),
     Body(&'o [u8]),
+    /// Client response body is byte-identical to the upstream body slice handed to `piece`.
+    BodyUnchanged,
     Msg {
         flags: u32,
         bytes: &'o [u8],
@@ -51,6 +53,8 @@ pub enum PlaneOut<'o> {
     UpOriginPath,
     UpScope(&'o str),
     UpBody(&'o [u8]),
+    /// Upstream exchange 0 request body is byte-identical to the client request body.
+    UpBodyUnchanged,
     UpMsg {
         flags: u32,
         bytes: &'o [u8],
@@ -191,6 +195,8 @@ pub enum PlaneOut<'o> {
     /// Server-issued handle for an anonymous caller (`1..=128` bytes).
     Handle(&'o str),
     Finish,
+    /// Terminal single-ask marker: all final records emitted and session slot retired inside this call.
+    FinishClosed,
     /// Atomic record commit operations (`REC_PRED*`, `REC_PUT*`, `REC_DEL*`).
     Commit {
         check: u32,

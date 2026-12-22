@@ -810,4 +810,208 @@ mod fixed_piece {
             .is_err());
         assert_eq!(fixture::pieces(), 0);
     }
+
+    mod single_ask_fx {
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plane::{self as p, tag, PlaneReq, Target};
+        use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+        use busbar_plugin_sdk::records::{Out, Writer};
+        use busbar_plugin_sdk::types::Bytes;
+        use busbar_plugin_sdk::Plane;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        pub static ENDS: AtomicUsize = AtomicUsize::new(0);
+        pub static DROPS: AtomicUsize = AtomicUsize::new(0);
+
+        pub struct Fx;
+        pub struct Sess;
+        impl Drop for Sess {
+            fn drop(&mut self) {
+                DROPS.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        impl Open for Fx {
+            async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                Ok(Fx)
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+            fn describe(d: &mut Describe<'_>) {
+                d.methods(p::M_REQUEST | p::M_UPSTREAM | p::M_PIECE | p::M_END)
+                    .schema(r#"{"type":"object"}"#);
+                p::single_ask(d);
+            }
+        }
+        impl Plane for Fx {
+            type Session = Sess;
+            fn request(
+                &self,
+                _h: &Host,
+                req: &PlaneReq<'_>,
+                _body: Bytes<'_>,
+                out: &mut Out<'_>,
+            ) -> Result<Sess, Fail> {
+                if req.route == 1 {
+                    out.put_pod(
+                        tag::RESPOND,
+                        &p::Respond {
+                            status: 200,
+                            flags: 0,
+                        },
+                    )?;
+                    out.put(tag::BODY, b"local")?;
+                    out.put(tag::END, b"")?;
+                    out.put(tag::FINISH_CLOSED, b"")?;
+                    out.mark_session_closed();
+                }
+                Ok(Sess)
+            }
+            fn upstream(
+                &self,
+                _h: &Host,
+                _s: &mut Sess,
+                _target: &Target<'_>,
+                _out: &mut Out<'_>,
+            ) -> Result<(), Fail> {
+                Ok(())
+            }
+            fn piece(
+                &self,
+                _h: &Host,
+                _s: &mut Sess,
+                _from: u32,
+                _exchange: u32,
+                flags: u32,
+                _bytes: Bytes<'_>,
+                out: &mut Out<'_>,
+            ) -> Result<(), Fail> {
+                out.put_pod(
+                    tag::RESPOND,
+                    &p::Respond {
+                        status: 200,
+                        flags: 0,
+                    },
+                )?;
+                out.put(tag::CL_BODY_UNCHANGED, b"")?;
+                out.put(tag::END, b"")?;
+                if flags & p::P_END != 0 {
+                    out.put(tag::FINISH_CLOSED, b"")?;
+                    out.mark_session_closed();
+                }
+                Ok(())
+            }
+            fn end(&self, _h: &Host, _s: Sess, _out: &mut Out<'_>) -> Result<(), Fail> {
+                ENDS.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+        busbar_plugin_sdk::plugin!(Plane, Fx, name: "single-ask-port-fx");
+    }
+
+    #[test]
+    fn plane_port_accepts_tokenless_finish_closed_request_and_retires_piece() {
+        use busbar_plugin_sdk::fail::{CallError, FaultReason};
+        use busbar_ports::plane::{PlaneIn, PlaneOut};
+        use busbar_ports::PortError;
+        use std::sync::atomic::Ordering;
+
+        let inst = fixture::hosted::<plane::Marker>(&single_ask_fx::PLUGIN, plane::ALL);
+        let proxy = Proxy::bind(inst).unwrap();
+        let adapter = PlaneAdapter::new(
+            proxy,
+            Arc::new(FakeNeeds::new()),
+            PlaneDescribe::default(),
+            &ErrorBook::None,
+        );
+
+        let req = |route| PlaneIn {
+            route,
+            flags: 0,
+            auth: 0,
+            method: "POST",
+            path: "/v1/op",
+            query: "",
+            headers: &[],
+            identity: &[],
+            request_id: 1,
+            carrier: 0,
+            work: "",
+            ticket_record: &[],
+        };
+
+        // 1. Tokenless FINISH_CLOSED request must succeed (never MissingToken) and return a retired session.
+        let ends_before = single_ask_fx::ENDS.load(Ordering::SeqCst);
+        let drops_before = single_ask_fx::DROPS.load(Ordering::SeqCst);
+        let mut saw_fc = false;
+        let mut saw_body = Vec::new();
+        let mut sess = adapter
+            .request(&req(1), b"", &mut |item| match item {
+                PlaneOut::Body(b) => saw_body.extend_from_slice(b),
+                PlaneOut::FinishClosed => saw_fc = true,
+                _ => {}
+            })
+            .expect("tokenless FINISH_CLOSED request must succeed on PlanePort");
+        assert!(saw_fc);
+        assert_eq!(saw_body, b"local");
+        assert!(sess.is_retired());
+        assert_eq!(
+            single_ask_fx::DROPS.load(Ordering::SeqCst),
+            drops_before + 1
+        );
+        // Further piece calls on a retired session fail with BadInstance (without quarantining).
+        assert_eq!(
+            adapter.piece(&mut sess, plane::FROM_CORE, 0, 0, b"", &mut |_| {}),
+            Err(PortError::Call(CallError::Fault(FaultReason::BadInstance)))
+        );
+        // `end` on a retired session succeeds without invoking FFI `end`.
+        adapter.end(sess, &mut |_| {}).expect("end retired session");
+        assert_eq!(single_ask_fx::ENDS.load(Ordering::SeqCst), ends_before);
+
+        // 2. `piece` with P_BODY | P_END + CL_BODY_UNCHANGED + FINISH_CLOSED retires the session.
+        let mut sess2 = adapter
+            .request(&req(2), b"", &mut |_| {})
+            .expect("open session");
+        assert!(!sess2.is_retired());
+        let mut saw_unchanged = false;
+        let mut saw_fc2 = false;
+        adapter
+            .piece(
+                &mut sess2,
+                plane::FROM_UPSTREAM,
+                0,
+                plane::P_BODY | plane::P_END,
+                b"hello",
+                &mut |item| match item {
+                    PlaneOut::BodyUnchanged => saw_unchanged = true,
+                    PlaneOut::FinishClosed => saw_fc2 = true,
+                    _ => {}
+                },
+            )
+            .expect("piece with P_BODY | P_END");
+        assert!(saw_unchanged && saw_fc2);
+        assert!(sess2.is_retired());
+        adapter
+            .end(sess2, &mut |_| {})
+            .expect("end retired piece session");
+        assert_eq!(single_ask_fx::ENDS.load(Ordering::SeqCst), ends_before);
+
+        // 3. `piece` without P_BODY must reject CL_BODY_UNCHANGED.
+        let mut sess3 = adapter
+            .request(&req(2), b"", &mut |_| {})
+            .expect("open session 3");
+        let err = adapter
+            .piece(
+                &mut sess3,
+                plane::FROM_UPSTREAM,
+                0,
+                plane::P_HEAD,
+                b"",
+                &mut |_| {},
+            )
+            .expect_err("CL_BODY_UNCHANGED without P_BODY must fault");
+        assert!(matches!(err, PortError::Call(CallError::Fault(_))));
+    }
 }
