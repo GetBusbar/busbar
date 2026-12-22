@@ -30,6 +30,10 @@ pub(crate) fn fleet_compile(root: &Path, rest: &[String]) -> Outcome {
     fleet_pins::run(root, rest)
 }
 
+pub(crate) fn dist_pins(root: &Path) -> Outcome {
+    fleet_pins::dist_pins(root)
+}
+
 #[cfg(test)]
 #[path = "ratchets_tests.rs"]
 mod tests;

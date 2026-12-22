@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::fleet_pins::{
-    engine_urls, first_error, plugin_pins, plugin_repo, render_patch, run_fleet, Compiled, Fleet,
-    PluginPin, PIN_MANIFEST,
+    dist_lock_pin_findings, engine_urls, first_error, plugin_pins, plugin_repo, render_patch,
+    run_fleet, Compiled, Fleet, PluginPin, PIN_LOCK, PIN_MANIFEST,
 };
 
 use super::binary_size::{
@@ -921,11 +921,69 @@ busbar-contract = { git = \"https://github.com/GetBusbar/busbar\", rev = \"abc\"
 #[test]
 fn the_distribution_pins_its_plugins_at_one_rev_each() {
     let text = std::fs::read_to_string(crate::repo_root().join(PIN_MANIFEST)).expect("manifest");
+    let lock = std::fs::read_to_string(crate::repo_root().join(PIN_LOCK)).expect("lock");
     let (pins, findings) = plugin_pins(&text).expect("parses");
     assert!(findings.is_empty(), "{findings:?}");
     assert!(pins.len() >= 10, "{} pins", pins.len());
     assert!(pins.iter().any(|pin| pin.repo == "busbar-plane-llm"
         && pin.crates.iter().any(|name| name == "busbar-plane-models")));
+    let lock_findings = dist_lock_pin_findings(&text, &lock).expect("lock checks");
+    assert!(lock_findings.is_empty(), "{lock_findings:?}");
+}
+
+#[test]
+fn branch_tag_missing_and_short_plugin_pins_are_refused() {
+    let bad = format!(
+        "[package]\nname = \"busbar-default\"\n\n[workspace.dependencies]\n\
+busbar-plane-models = {{ git = \"{LLM}\", branch = \"mr/single-json-serde\" }}\n\
+busbar-hook-ranking = {{ git = \"{RANKING}\", tag = \"v1.6.0\" }}\n\
+busbar-secret-env = {{ git = \"https://github.com/GetBusbar/busbar-secret-env\" }}\n\
+busbar-secret-file = {{ git = \"https://github.com/GetBusbar/busbar-secret-file\", rev = \"1c7dd6f4\" }}\n"
+    );
+    let (_, findings) = plugin_pins(&bad).expect("parses");
+    assert_eq!(findings.len(), 4, "{findings:?}");
+    assert!(findings[0].contains("branch `mr/single-json-serde`"));
+    assert!(findings[1].contains("tag `v1.6.0`"));
+    assert!(findings[2].contains("without a `rev`"));
+    assert!(findings[3].contains("non-40-hex rev `1c7dd6f4`"));
+}
+
+#[test]
+fn dist_lock_pin_findings_catches_drift_branch_sources_missing_and_orphaned_plugins() {
+    let manifest = pins_manifest(LLM_REV);
+    let clean_lock = format!(
+        "[[package]]\nname = \"busbar-plane-models\"\nversion = \"1.6.0\"\n\
+source = \"git+{LLM}?rev={LLM_REV}#{LLM_REV}\"\n\n\
+[[package]]\nname = \"busbar-hook-ranking\"\nversion = \"1.6.0\"\n\
+source = \"git+{RANKING}?rev={RANKING_REV}#{RANKING_REV}\"\n"
+    );
+    assert_eq!(
+        dist_lock_pin_findings(&manifest, &clean_lock),
+        Ok(Vec::new())
+    );
+
+    let drifted = "9999999999999999999999999999999999999999";
+    let drifted_lock = format!(
+        "[[package]]\nname = \"busbar-plane-models\"\nversion = \"1.6.0\"\n\
+source = \"git+{LLM}?rev={drifted}#{drifted}\"\n\n\
+[[package]]\nname = \"busbar-hook-ranking\"\nversion = \"1.6.0\"\n\
+source = \"git+{RANKING}?branch=mr/tmp#{RANKING_REV}\"\n\n\
+[[package]]\nname = \"busbar-secret-env\"\nversion = \"1.6.0\"\n\
+source = \"git+https://github.com/GetBusbar/busbar-secret-env?rev={drifted}#{drifted}\"\n"
+    );
+    let findings = dist_lock_pin_findings(&manifest, &drifted_lock).expect("checks");
+    assert_eq!(findings.len(), 3, "{findings:?}");
+    assert!(findings[0].contains("manifest/lock drift"));
+    assert!(findings[1].contains("not an exact 40-hex `?rev=<sha>#<sha>` pin"));
+    assert!(findings[2].contains("unpinned plugin repo busbar-secret-env"));
+
+    let missing_repo_lock = format!(
+        "[[package]]\nname = \"busbar-plane-models\"\nversion = \"1.6.0\"\n\
+source = \"git+{LLM}?rev={LLM_REV}#{LLM_REV}\"\n"
+    );
+    let missing = dist_lock_pin_findings(&manifest, &missing_repo_lock).expect("checks");
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert!(missing[0].contains("resolves no package from busbar-hook-ranking"));
 }
 
 #[test]
