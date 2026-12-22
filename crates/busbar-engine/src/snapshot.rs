@@ -2927,3 +2927,198 @@ pools:
         );
     }
 }
+
+#[cfg(test)]
+mod minter_tests {
+    use super::*;
+    use busbar_plugin_sdk::auth;
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{Out, Reply, Writer as _};
+
+    const HEADER: &str = "x-fixture-binding";
+
+    /// An outbound auth whose minted header names the binding it was opened with (its config's `settings.scope`).
+    struct MintingAuth(String);
+
+    impl Open for MintingAuth {
+        async fn open(_h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
+            let scope = config.with(|bytes| {
+                let doc = json::parse_value(bytes).ok()?;
+                let scope = doc.get("settings").and_then(|s| s.get("scope"))?;
+                scope.as_str().map(str::to_owned)
+            });
+            Ok(Self(scope.unwrap_or_default()))
+        }
+        fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+        fn describe(d: &mut Describe<'_>) {
+            d.schema(r#"{"type":"object"}"#);
+            d.methods(auth::M_OUTBOUND);
+            d.item_text(OUTBOUND_STYLE, "fixture-mint");
+            d.item_text(OUTBOUND_STYLE, "caller-connection");
+        }
+    }
+
+    impl busbar_plugin_sdk::Auth for MintingAuth {
+        async fn outbound(&self, _h: &'static Host, _req: ChainBytes) -> Result<Reply, Fail> {
+            let mut reply = Reply::new();
+            reply
+                .put_pair(auth::tag::SET_HEADER, HEADER, self.0.as_bytes())
+                .map_err(Fail::from)?;
+            reply.put_fact(auth::F_CACHE_S, 600).map_err(Fail::from)?;
+            Ok(reply)
+        }
+    }
+
+    mod minting_fx {
+        use super::*;
+        busbar_plugin_sdk::plugin!(Auth, MintingAuth, name: "engine-fixture-minting");
+    }
+
+    struct IdleTransport;
+
+    impl Open for IdleTransport {
+        async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+            Ok(Self)
+        }
+        fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+    }
+
+    impl busbar_plugin_sdk::Transport for IdleTransport {
+        type Session = IdleTransport;
+        fn begin(
+            &self,
+            _h: &Host,
+            _conn: &busbar_plugin_sdk::transport::ConnInfo<'_>,
+            _out: &mut Out<'_>,
+        ) -> Result<Self::Session, Fail> {
+            Ok(IdleTransport)
+        }
+    }
+
+    mod transport_fx {
+        use super::*;
+        busbar_plugin_sdk::plugin!(Transport, IdleTransport, name: "engine-fixture-idle-transport");
+    }
+
+    /// A compiled non-catalog plane's members, each with the minter `minters_with` opened for it.
+    struct Opened(Vec<(Member, Option<Arc<Minter>>)>);
+
+    impl Opened {
+        /// Opens `members` (the `fixtures:` block's lines) beside provider `provider` and authored instance `corp`.
+        fn of(provider: &str, members: &str) -> Self {
+            let settled = busbar_config::load::read(&format!(
+                "config_version: 1\nidentity-providers:\n  corp:\n    module: engine-fixture-minting\n    settings:\n      \
+                 style: fixture-mint\n      settings: {{ scope: authored }}\nproviders:\n  {provider}:\n    \
+                 protocol: alpha\n    base_url: \"https://provider.example\"\n    auth: fixture-mint\n    \
+                 scope: provider\nfixtures:\n{members}"
+            ))
+            .expect("settles");
+            let plane = busbar_config::Plane {
+                term: "fixtures".to_owned(),
+                members: vec!["/*".to_owned()],
+                ..busbar_config::Plane::default()
+            };
+            let snapshot =
+                Snapshot::compile(&settled, Some(&plane), Records::new(&[])).expect("compiles");
+            let auth = busbar_host::admit(
+                busbar_host::Linked {
+                    alias: "engine-fixture-minting",
+                    plugin: &minting_fx::PLUGIN,
+                },
+                0,
+            )
+            .expect("auth fixture admitted");
+            let transport = busbar_host::admit(
+                busbar_host::Linked {
+                    alias: "engine-fixture-idle-transport",
+                    plugin: &transport_fx::PLUGIN,
+                },
+                1,
+            )
+            .expect("transport fixture admitted");
+            let transport = Arc::new(
+                busbar_host::kinds::Transport::open(&transport, "listen").expect("transport opens"),
+            );
+            let minters = minters_with(&[auth], &settled, &snapshot, &transport, None, None, None)
+                .expect("the bindings open");
+            Self(snapshot.members.into_iter().zip(minters).collect())
+        }
+
+        fn at(&self, name: &str) -> (&Member, &Arc<Minter>) {
+            let (member, minter) = self
+                .0
+                .iter()
+                .find(|(member, _)| member.name == name)
+                .expect("a compiled member");
+            (member, minter.as_ref().expect("a minting member"))
+        }
+
+        /// The binding `name`'s minted header names.
+        fn minted(&self, name: &str) -> String {
+            let (_, minter) = self.at(name);
+            let target = ("POST", "https://upstream.example");
+            let lines =
+                busbar_host::carriers::complete(minter.lines(target, "fixtures", name, name))
+                    .expect("a runtime")
+                    .expect("mints");
+            let (_, value) = lines
+                .iter()
+                .find(|(field, _)| &**field == HEADER)
+                .expect("the fixture header");
+            String::from_utf8_lossy(value.as_slice()).into_owned()
+        }
+    }
+
+    #[test]
+    fn a_registration_named_as_a_provider_keeps_its_own_binding() {
+        for (auth, own) in [
+            ("{ connection: { scope: connection } }", "connection"),
+            ("corp", "authored"),
+        ] {
+            // The provider's minter is opened before the registration's, then not at all.
+            for backed in ["  backed: { provider: shared }\n", ""] {
+                let opened = Opened::of(
+                    "shared",
+                    &format!(
+                        "{backed}  shared: {{ url: \"https://registration.example\", auth: {auth} }}\n"
+                    ),
+                );
+                assert_eq!(opened.at("shared").0.host, "registration.example");
+                assert_eq!(opened.minted("shared"), own, "after `{backed}`");
+                if !backed.is_empty() {
+                    assert_eq!(opened.at("backed").0.host, "provider.example");
+                    assert_eq!(opened.minted("backed"), "provider");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_provider_and_an_authored_instance_of_one_name_never_share_a_minter() {
+        let backed = "  backed: { provider: corp }\n  backed-too: { provider: corp }\n";
+        let inline = "  inline: { url: \"https://a.example\", auth: corp }\n  \
+                      inline-too: { url: \"https://b.example\", auth: corp }\n";
+        for members in [format!("{backed}{inline}"), format!("{inline}{backed}")] {
+            let opened = Opened::of("corp", &members);
+            for (name, own) in [
+                ("backed", "provider"),
+                ("backed-too", "provider"),
+                ("inline", "authored"),
+                ("inline-too", "authored"),
+            ] {
+                assert_eq!(opened.minted(name), own, "`{name}` of\n{members}");
+            }
+            let same = |a: &str, b: &str| Arc::ptr_eq(opened.at(a).1, opened.at(b).1);
+            assert!(!same("backed", "inline"), "two bindings, one minter");
+            assert!(same("backed", "backed-too"), "one provider, one minter");
+            assert!(same("inline", "inline-too"), "one instance, one minter");
+        }
+    }
+}

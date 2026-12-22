@@ -1124,6 +1124,122 @@ fn an_old_build_beside_its_successor_is_skipped_with_a_warning_not_refused() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A plugins directory with `old.tar.gz`, a build that carries no statement, and `new.tar.gz`, a
+/// newer build that carries one and claims the old build's canonical name, directly or as a former
+/// name. The release seals a `busbar` build; any other publisher signs its own.
+fn beside_a_stated_successor(old: &str, new: &str, by_former_name: bool) -> PathBuf {
+    use zerocopy::FromZeros as _;
+    let seal = |m: Manifest, lib: &[u8]| {
+        if m.publisher == "busbar" {
+            crate::sign::seal_test_artifact(&key(1), m, lib)
+        } else {
+            sign(&key(2), m, lib)
+        }
+    };
+    let dir = tmpdir("supersede-trust");
+    let old = manifest("busbar-store-alpha", "alpha", old);
+    write_tarball(&dir, "old.tar.gz", &seal(old, b"old lib"), b"old lib");
+
+    let name = if by_former_name {
+        "busbar-store-beta"
+    } else {
+        "busbar-store-alpha"
+    };
+    let former: &[&str] = if by_former_name {
+        &["busbar-store-alpha"]
+    } else {
+        &[]
+    };
+    let mut stamp = busbar_plugin_sdk::stamp::Stamp::new_zeroed();
+    stamp.name[..name.len()].copy_from_slice(name.as_bytes());
+    let mut successor = renamed("store", name, "beta", former);
+    successor.publisher = new.into();
+    successor.version = "1.6.0".into();
+    successor.statement = Some(hex::encode(
+        crate::sign::native_statement(&stamp, &[]).expect("the statement renders"),
+    ));
+    write_tarball(&dir, "new.tar.gz", &seal(successor, b"new lib"), b"new lib");
+    dir
+}
+
+/// Trusts the release and publisher `acme`; any other publisher is only allowed.
+fn supersede_policy() -> TrustPolicy {
+    let mut pol = policy(&key(1));
+    pol.allow_untrusted = true;
+    pol.publishers.insert(
+        "acme".into(),
+        crate::sign::PublisherTrust {
+            plugins: ["busbar-store-alpha", "busbar-store-beta"]
+                .map(String::from)
+                .into(),
+            keys: vec![crate::sign::PublisherKey {
+                key: key(2).verifying_key(),
+                revoked: false,
+            }],
+        },
+    );
+    pol
+}
+
+/// A first-party build and `successor`'s newer one are a conflict that names both files.
+fn assert_first_party_build_is_not_displaced_by(successor: &str, signature: &str) {
+    let pol = supersede_policy();
+    for (by_former_name, conflict) in [
+        (false, "plugin name conflict: "),
+        (true, "plugin former-name conflict: "),
+    ] {
+        let dir = beside_a_stated_successor("busbar", successor, by_former_name);
+        let errs = scan_and_validate(&dir, &pol)
+            .expect_err("a build of another trust identity must not displace a trusted one");
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(
+            errs[0].starts_with(conflict)
+                && errs[0].contains("old.tar.gz")
+                && errs[0].contains("new.tar.gz"),
+            "{errs:?}"
+        );
+        let rows = inventory(&dir, &pol);
+        assert_eq!(rows.len(), 2);
+        for (file, signed) in [("old.tar.gz", "first-party"), ("new.tar.gz", signature)] {
+            let row = rows.iter().find(|r| r.file == file).unwrap();
+            assert_eq!(row.signature, signed, "{file}");
+            assert_eq!(row.status, format!("CONFLICT: {}", errs[0]), "{file}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn an_untrusted_build_never_supersedes_a_trusted_one() {
+    assert_first_party_build_is_not_displaced_by("unlisted", "unverified (allow_untrusted)");
+}
+
+#[test]
+fn a_trusted_build_is_superseded_only_by_its_own_publisher() {
+    assert_first_party_build_is_not_displaced_by("acme", "publisher:acme");
+
+    for publisher in ["busbar", "acme"] {
+        for by_former_name in [false, true] {
+            let dir = beside_a_stated_successor(publisher, publisher, by_former_name);
+            let reg = scan_and_validate(&dir, &supersede_policy())
+                .unwrap_or_else(|e| panic!("{publisher} upgrades its own plugin: {e:?}"));
+            assert_eq!(reg.loadable().len(), 1, "{publisher}");
+            let p = reg
+                .resolve("busbar-store-alpha")
+                .expect("the name resolves");
+            assert_eq!(p.file, "new.tar.gz", "{publisher}");
+            assert_eq!(reg.skipped().len(), 1, "{publisher}");
+            assert_eq!(reg.skipped()[0].file, "old.tar.gz", "{publisher}");
+            assert_eq!(
+                reg.skipped()[0].kind,
+                crate::sign::RejectKind::Superseded,
+                "{publisher}"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
 #[test]
 fn an_inventory_row_lists_every_conflict_it_is_in() {
     let release = key(1);

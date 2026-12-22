@@ -574,6 +574,52 @@ fn rule_3_refuses_core_and_test_features_on_the_sdk() {
 }
 
 #[test]
+fn rule_3_refuses_core_and_test_features_forwarded_by_the_packages_own_features() {
+    // `[features] x = ["busbar-plugin-sdk/host"]` enables it as surely as the dependency row does, and
+    // cargo names the dependency by its rename when it has one.
+    let package = |dep: &str, features: &str| {
+        json::parse_str::<json::Value>(&format!(
+            r#"{{"packages":[{{"name":"busbar-store-x","dependencies":[{dep},{{"name":"other","kind":null}}],"features":{features}}}]}}"#
+        ))
+        .expect("json")
+    };
+    let renamed = SDK_DEP.replace(r#""kind":null"#, r#""kind":null,"rename":"sdk""#);
+    let build = SDK_DEP.replace(r#""kind":null"#, r#""kind":"build","optional":true"#);
+    for feature in ["host", "conformance", "test-support"] {
+        for (dep, forward) in [
+            (SDK_DEP, "busbar-plugin-sdk/"),
+            (build.as_str(), "busbar-plugin-sdk?/"),
+            (renamed.as_str(), "sdk/"),
+            (renamed.as_str(), "sdk?/"),
+        ] {
+            let bad = package(
+                dep,
+                &format!(r#"{{"default":[],"extra":["{forward}{feature}"]}}"#),
+            );
+            let found = dep_findings(&bad);
+            assert!(
+                found.len() == 1 && found[0].contains("rule 3") && found[0].contains(feature),
+                "{forward}{feature}: {found:?}"
+            );
+        }
+    }
+    // A plugin feature of the sdk, another crate's `host` and the package's own `host` are no core feature.
+    for (dep, own) in [(SDK_DEP, "busbar-plugin-sdk"), (renamed.as_str(), "sdk")] {
+        let ok = package(
+            dep,
+            &format!(
+                r#"{{"default":["host"],"host":["dep:{own}","{own}/json","{own}?/codec","other/host","other?/test-support"]}}"#
+            ),
+        );
+        assert!(
+            dep_findings(&ok).is_empty(),
+            "{own}: {:?}",
+            dep_findings(&ok)
+        );
+    }
+}
+
+#[test]
 fn a_kind_free_helper_takes_no_edge_to_the_repos_own_plugin_crate() {
     // The helper check reads every busbar edge of the helper, the repository's own members included.
     let helper = json::parse_str::<json::Value>(&format!(
@@ -868,6 +914,31 @@ fn rule_9_finds_file_access_in_production_code_outside_the_two_repos() {
     assert_eq!(lines, ["1", "2", "3", "4", "5"], "{found:?}");
     assert!(fs_findings(source, "src/lib.rs", true).is_empty());
     assert!(fs_findings("mod fs { }\nfn f() { crate::fs::x(); }\n", "a.rs", false).is_empty());
+}
+
+#[test]
+fn rule_9_finds_a_grouped_file_system_import_after_another_member() {
+    let source = "use std::{io, fs};\nuse tokio::{net, fs as tf};\nuse std::{\n    io::{self, Read},\n    fs::{self as disk, read},\n};\nuse std::os::unix::{ffi::OsStrExt, fs::MetadataExt};\nfn f() { use std::{env, fs}; }\nmod inner { use std::{env, fs}; }\n";
+    let found = fs_findings(source, "src/lib.rs", false);
+    let lines: Vec<&str> = found.iter().filter_map(|f| f.split(':').nth(1)).collect();
+    assert_eq!(lines, ["1", "2", "5", "7", "8", "9"], "{found:?}");
+    assert!(fs_findings(source, "src/lib.rs", true).is_empty());
+    for clean in [
+        // Test-only imports.
+        "#[cfg(test)]\nuse std::{io, fs};\n",
+        "#[cfg(test)]\nmod tests { use std::{io, fs}; }\n",
+        "#[test]\nfn t() { use tokio::{net, fs as tf}; }\n",
+        "fn f() { #[cfg(test)] use std::{io, fs}; }\n",
+        "#![cfg(test)]\nuse std::{io, fs};\n",
+        // The crate's own `fs` module.
+        "mod fs { }\nuse crate::{io, fs};\nuse self::{io, fs as own};\n",
+        "use crate::std::{io, fs};\n",
+        // No file system in the group.
+        "use std::{io, fmt as fs};\n",
+    ] {
+        let found = fs_findings(clean, "src/lib.rs", false);
+        assert!(found.is_empty(), "{clean}: {found:?}");
+    }
 }
 
 #[test]

@@ -1373,4 +1373,21 @@ mod tests {
             assert!(!code.contains(banned), "out_bufs.rs uses {banned}");
         }
     }
+
+    /// An idle worker frees its own blocks and leaves the queues the other workers draw from alone.
+    #[test]
+    fn flush_local_never_touches_the_shared_queues() {
+        std::thread::spawn(|| {
+            sync_out(1 << 20, |_| ());
+            drop(BufQueues::global().acquire(1 << 20));
+            assert!(local_blocks(0) > 0);
+            let before = shared_ops();
+            BufQueues::flush_local();
+            assert_eq!(shared_ops(), before, "a local flush popped shared blocks");
+            assert_eq!(local_blocks(0), 0);
+            assert!(!SYNC.with(|cell| cell.borrow().out.is_held()));
+        })
+        .join()
+        .expect("the thread ran");
+    }
 }

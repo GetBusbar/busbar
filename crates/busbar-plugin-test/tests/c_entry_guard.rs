@@ -11,7 +11,8 @@
 /// grows to 16 MiB inline under the guard and core keeps the whole CONFIG; the open ran on this thread. Each of its
 /// steps made `random`/`crypto` calls whose first output sat at the start of this thread's arena: the step before
 /// had returned and its exit had started the arena over. When the open has returned, the next entry on this thread
-/// starts at that same place too, and its own output reads zero once it returns.
+/// starts at that same place too; its own output stays whole while the scope that holds it is live, and the entry
+/// after that scope starts there again.
 #[test]
 fn grow_to_16_mib_and_the_arena_is_zero_when_the_open_step_returns() {
     use std::sync::Arc;
@@ -84,11 +85,17 @@ fn grow_to_16_mib_and_the_arena_is_zero_when_the_open_step_returns() {
             base,
             "after the open, the next entry starts at the arena's start"
         );
-        assert!(
-            rig::zero(next.out.get()),
-            "and its output reads zero after it"
+        assert_eq!(
+            next.out.get(),
+            rig::jefe_mac().as_slice(),
+            "and its output is whole while its scope is live"
         );
     });
+    let after = rig::guarded(0x00E6_0001, 1, || {
+        HOST.scoped(|ctx| rig::at(rig::hmac(ctx, JEFE_KEY, JEFE_DATA)))
+    })
+    .expect("the entry after the scope");
+    assert_eq!(after as u64, base, "the ended scope gave the arena back");
     drop(port);
 }
 

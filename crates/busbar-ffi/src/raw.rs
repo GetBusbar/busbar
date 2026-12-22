@@ -893,4 +893,50 @@ mod tests {
         };
         assert_ne!(other, id, "ids are never reused");
     }
+
+    #[cfg(feature = "host")]
+    mod held {
+        use super::*;
+
+        /// Answers every service with OK and a handle, and keeps no reference to the lent memory.
+        extern "C" fn acknowledge_only(
+            _ctx: Ctx<'_>,
+            _id: u64,
+            _call: &crate::vt::Call<'_>,
+            out: &mut RawOut,
+        ) -> Status {
+            if crate::host::answer(out, &1u64.to_le_bytes()) {
+                Status::OK
+            } else {
+                Status::FAULT
+            }
+        }
+
+        static ACKNOWLEDGES_ONLY: Host = Host::new(
+            0,
+            HostFns {
+                now: None,
+                mono: None,
+                random: None,
+                crypto: None,
+                log: None,
+                log_level: None,
+                grow: None,
+                deployment: None,
+                service: Some(acknowledge_only),
+            },
+        );
+
+        #[test]
+        fn a_safe_host_table_never_gets_a_zero_copy_hold() {
+            let body = b"lent for one call".to_vec();
+            let held = HeldBytes::hold(&ACKNOWLEDGES_ONLY, Bytes::new(&body));
+            assert!(
+                held.is_none(),
+                "an OK from a table that never promised retention must not outlive the lent borrow"
+            );
+            drop(held);
+            drop(body);
+        }
+    }
 }

@@ -2463,3 +2463,138 @@ mod dtls_migration_tests {
         assert!(paths[1].dtls.is_some() && paths[2].dtls.is_some());
     }
 }
+
+#[cfg(test)]
+mod dtls_peer_verification_tests {
+    use super::{dtls_self_signed, t, DtlsCert, DtlsState};
+
+    const QUEUED: &[u8] = b"queued before the handshake completed";
+
+    /// A gateway (DTLS server) holding the far end's last handshake flight, not yet polled: its next poll cycle
+    /// yields `PeerCert` and `Connected` together. The certificates live as long as the associations using their keys.
+    struct Handshake {
+        gateway: DtlsState,
+        far: DtlsState,
+        _certs: [DtlsCert; 2],
+    }
+
+    fn feed(state: &mut DtlsState, packets: &[Vec<u8>]) {
+        for packet in packets {
+            state.dtls.handle_packet(packet).expect("a valid flight");
+        }
+    }
+
+    /// The application data records (content type 23) in `packets`, by their 13-byte DTLS record headers.
+    fn app_records(packets: &[Vec<u8>]) -> usize {
+        let mut found = 0;
+        for packet in packets {
+            let mut rest = packet.as_slice();
+            while rest.len() >= 13 {
+                found += usize::from(rest[0] == 23);
+                let end = 13 + usize::from(u16::from_be_bytes([rest[11], rest[12]]));
+                rest = rest.get(end..).unwrap_or_default();
+            }
+        }
+        found
+    }
+
+    /// Runs the handshake up to that last flight, with [`QUEUED`] sent by the gateway while it is in progress.
+    fn handshake(far_cert_matches: bool) -> Handshake {
+        let gateway_cert = dtls_self_signed().expect("the gateway's certificate");
+        let far_cert = dtls_self_signed().expect("the far end's certificate");
+        let pin = |cert: &DtlsCert| busbar_crypto::sha256(cert.der()).to_vec();
+        let expected = pin(if far_cert_matches {
+            &far_cert
+        } else {
+            &gateway_cert
+        });
+        let mut gateway = DtlsState::new(&gateway_cert, t::DTLS_SERVER, t::FP_SHA256, expected)
+            .expect("the gateway's association");
+        let mut far = DtlsState::new(&far_cert, t::DTLS_CLIENT, t::FP_SHA256, pin(&gateway_cert))
+            .expect("the far end's association");
+
+        feed(&mut gateway, &far.poll().packets);
+        let flight = gateway.send_app(QUEUED).packets;
+        assert!(
+            !flight.is_empty(),
+            "handshake packets leave while verification is pending"
+        );
+        assert_eq!(app_records(&flight), 0, "application data does not");
+        assert_eq!(gateway.pending_app.len(), 1, "it is queued");
+        feed(&mut far, &flight);
+        feed(&mut gateway, &far.poll().packets);
+        assert!(!gateway.connected && !gateway.cert_checked);
+        Handshake {
+            gateway,
+            far,
+            _certs: [gateway_cert, far_cert],
+        }
+    }
+
+    /// `PeerCert` and `Connected` in one poll cycle: a matching certificate flushes the queue exactly once, a
+    /// mismatched one ends the batch with nothing sent, delivered or exported.
+    #[test]
+    fn queued_data_is_flushed_once_for_a_matching_certificate_and_never_for_a_mismatched_one() {
+        let mut matching = handshake(true);
+        let polled = matching.gateway.poll();
+        assert!(!polled.rejected && matching.gateway.connected);
+        assert!(polled.keying.is_some(), "a verified peer's keys export");
+        assert_eq!(app_records(&polled.packets), 1, "the queue is flushed");
+        assert!(matching.gateway.pending_app.is_empty());
+        feed(&mut matching.far, &polled.packets);
+        assert_eq!(matching.far.poll().app_data, [QUEUED]);
+        let again = matching.gateway.poll().packets;
+        assert_eq!(app_records(&again), 0, "it is flushed exactly once");
+
+        let mut mismatched = handshake(false);
+        let polled = mismatched.gateway.poll();
+        assert!(polled.rejected, "the fingerprint does not match");
+        assert_eq!(
+            app_records(&polled.packets),
+            0,
+            "queued application data was sent to a peer whose certificate was rejected"
+        );
+        assert_eq!(mismatched.gateway.pending_app.len(), 1, "nothing was sent");
+        assert!(polled.app_data.is_empty(), "nothing is delivered");
+        assert!(polled.keying.is_none(), "no keying material is exported");
+        assert!(
+            polled.packets.is_empty(),
+            "no packet of the rejected batch is transmitted"
+        );
+        let later = mismatched.gateway.poll();
+        assert_eq!(app_records(&later.packets), 0, "nor by a later poll");
+        assert!(later.app_data.is_empty() && later.keying.is_none());
+    }
+
+    /// A connected association whose peer certificate is not verified yet neither sends nor delivers application data.
+    #[test]
+    fn a_connected_association_withholds_application_data_until_the_peer_is_verified() {
+        let Handshake {
+            mut gateway,
+            mut far,
+            _certs,
+        } = handshake(true);
+        let last = gateway.poll().packets;
+        feed(&mut far, &last);
+        let _ = far.poll();
+        assert!(gateway.connected && far.connected);
+        gateway.cert_checked = false;
+        gateway.cert_ok = false;
+
+        let sent = gateway.send_app(b"outbound").packets;
+        assert_eq!(
+            app_records(&sent),
+            0,
+            "application data was sent before the peer certificate was verified"
+        );
+        assert_eq!(gateway.pending_app.len(), 1, "it is held instead");
+
+        let inbound = far.send_app(b"inbound").packets;
+        assert_eq!(app_records(&inbound), 1, "the far end did send");
+        feed(&mut gateway, &inbound);
+        assert!(
+            gateway.poll().app_data.is_empty(),
+            "application data was delivered before the peer certificate was verified"
+        );
+    }
+}

@@ -6473,9 +6473,15 @@ mod tests {
                         };
                         out.put_pod_tail(tp::tag::STREAM_HEAD, &sh, head.as_bytes())
                             .map_err(full)?;
-                    } else if let Some(body) = line.strip_prefix(b"200:") {
+                    } else if let Some((value, body)) =
+                        [(200u32, &b"200:"[..]), (503, &b"503:"[..])]
+                            .into_iter()
+                            .find_map(|(value, mark)| {
+                                line.strip_prefix(mark).map(|body| (value, body))
+                            })
+                    {
                         let mut head = Reply::new();
-                        head.put_pod(g::H_STATUS, &U32Rec { value: 200, _r: 0 })
+                        head.put_pod(g::H_STATUS, &U32Rec { value, _r: 0 })
                             .map_err(full)?;
                         let sh = tp::StreamHead {
                             stream: 1,
@@ -6494,14 +6500,11 @@ mod tests {
                         s.ended = true;
                         out.put_pod(tp::tag::STREAM_END, &tp::StreamFlow { stream: 1 })
                             .map_err(full)?;
-                        out.put_pod(
-                            tp::tag::CLOSE,
-                            &tp::CloseRec {
-                                how: tp::CLOSE_GRACEFUL,
-                                _r: 0,
-                            },
-                        )
-                        .map_err(full)?;
+                        if value == 200 {
+                            let how = tp::CLOSE_GRACEFUL;
+                            out.put_pod(tp::tag::CLOSE, &tp::CloseRec { how, _r: 0 })
+                                .map_err(full)?;
+                        }
                     }
                 }
                 Ok(())
@@ -6583,6 +6586,11 @@ mod tests {
 
         pub static FOLLOWUPS_SEEN: AtomicUsize = AtomicUsize::new(0);
         pub static UPGRADE_MSGS_SEEN: AtomicUsize = AtomicUsize::new(0);
+        pub static WAKES_ARMED: AtomicUsize = AtomicUsize::new(0);
+        pub static TIMERS_SEEN: AtomicUsize = AtomicUsize::new(0);
+        /// Routes whose upstream end leaves the answer open and schedules a WAKE_AT (near, distant).
+        pub const WAKE_NEAR: u32 = 3;
+        pub const WAKE_DISTANT: u32 = 4;
 
         pub struct TestPlane;
         pub struct Sess {
@@ -6624,7 +6632,13 @@ mod tests {
                 out: &mut Out<'_>,
             ) -> Result<(), Fail> {
                 out.put_text(g::H_METHOD, "GET")?;
-                out.put_text(g::H_PATH, if s.mode == 1 { "/step1" } else { "/ws" })?;
+                out.put_text(
+                    g::H_PATH,
+                    match s.mode {
+                        1 => "/step1",
+                        _ => "/ws",
+                    },
+                )?;
                 out.put(pt::UP_END, b"")?;
                 Ok(())
             }
@@ -6681,6 +6695,29 @@ mod tests {
                         UPGRADE_MSGS_SEEN.fetch_add(1, Ordering::SeqCst);
                         out.put(pt::END, b"")?;
                         out.put(pt::FINISH, b"")?;
+                    }
+                } else if s.mode == WAKE_NEAR || s.mode == WAKE_DISTANT {
+                    if from == p::FROM_UPSTREAM && exchange == 0 && (flags & p::P_END != 0) {
+                        out.put_pod(
+                            pt::RESPOND,
+                            &p::Respond {
+                                status: 200,
+                                flags: 0,
+                            },
+                        )?;
+                        out.put(pt::BODY, b"open")?;
+                        let wait_ns: u64 = if s.mode == WAKE_NEAR {
+                            200_000_000
+                        } else {
+                            60_000_000_000
+                        };
+                        let now = busbar_plugin_sdk::host_side::refresh_mono_ns();
+                        let mono_ns = now.saturating_add(wait_ns);
+                        out.put_pod(pt::WAKE_AT, &p::WakeAt { mono_ns })?;
+                        WAKES_ARMED.fetch_add(1, Ordering::SeqCst);
+                    } else if from == p::FROM_CORE && (flags & p::P_TIMER != 0) {
+                        TIMERS_SEEN.fetch_add(1, Ordering::SeqCst);
+                        out.put(pt::END, b"")?;
                     }
                 }
                 Ok(())
@@ -7400,5 +7437,593 @@ mod tests {
                 "CL_BODY_UNCHANGED on P_HEAD|P_END without P_BODY must be refused"
             );
         });
+    }
+
+    #[test]
+    fn a_key_revoked_during_an_idle_wake_wait_ends_the_attempt_before_its_timer() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::sync::atomic::Ordering;
+
+        struct Sink;
+        impl Respond for Sink {
+            fn emit(&mut self, _: u32, _: u32, _: &[&[u8]]) -> Result<(), String> {
+                Ok(())
+            }
+            async fn flush(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            fn cut(&mut self) {}
+        }
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((mut sock, _)) = listener.accept() else {
+                    break;
+                };
+                let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut reader = BufReader::new(sock.try_clone().expect("clone"));
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line);
+                let _ = sock.write_all(b"200:one\n");
+                let _ = sock.shutdown(std::net::Shutdown::Write);
+            }
+        });
+
+        let tr_img = busbar_host::admit(
+            busbar_host::Linked {
+                alias: "engine-fast-lane-transport",
+                plugin: &fast_lane_transport::PLUGIN,
+            },
+            0,
+        )
+        .expect("admit transport");
+        let transport = Arc::new(
+            busbar_host::kinds::Transport::open(&tr_img, "wake-wait-tr").expect("open transport"),
+        );
+        let pl_img = busbar_host::admit(
+            busbar_host::Linked {
+                alias: "engine-fast-lane-plane",
+                plugin: &fast_lane_plane::PLUGIN,
+            },
+            0,
+        )
+        .expect("admit plane");
+        let plane = busbar_host::kinds::Plane::open(
+            &pl_img,
+            "wake-wait-pl",
+            b"{}",
+            None,
+            busbar_host::egress::Accept::default(),
+        )
+        .expect("open plane");
+        let member = Member {
+            name: "m1".into(),
+            provider: "p1".into(),
+            protocol: "http".into(),
+            upstream: "u1".into(),
+            scheme: "http".into(),
+            host: "127.0.0.1".into(),
+            port,
+            is_loopback: Some(true),
+            authority: format!("127.0.0.1:{port}"),
+            accepts_plaintext: true,
+            private_reach: true,
+            ..Member::default()
+        };
+        let snapshot = crate::snapshot::Snapshot {
+            members: vec![member],
+            ..Default::default()
+        };
+        let serving = Serving::new(snapshot, plane, transport);
+        let ledger = Ledger::default();
+        let keys = crate::authn::Keys::signed_by(crate::tokens::Signer::of_secret(&[7; 32]).ok());
+        let (key, token) = keys.mint(crate::authn::Mint::default()).expect("mints");
+        let (_, _, held) = keys.verified(&token).expect("verifies");
+
+        // One key-backed member attempt on `route`; the key is revoked once the attempt idles on its WAKE_AT.
+        let attempt = |route: u32, revoke: bool| {
+            let req = PlaneReq {
+                route,
+                flags: 0,
+                auth: 0,
+                _r: 0,
+                method: Str::new("GET"),
+                path: Str::new("/wake"),
+                query: Str::EMPTY,
+                headers: Slice::EMPTY,
+                identity: Bytes::EMPTY,
+                request_id: 1,
+                carrier: 0,
+                work: Str::EMPTY,
+                ticket_record: Bytes::EMPTY,
+            };
+            let armed = fast_lane_plane::WAKES_ARMED.load(Ordering::SeqCst);
+            let mut buf = Plane::buffer();
+            let (sess, _) = serving.plane.request(&mut buf, &req, &[]).expect("request");
+            let mut sess = sess.expect("session");
+            let mut sink = Sink;
+            let cell = RefCell::new(crate::pipeline::Wrapped::new(&mut sink, None));
+            let state = Cell::new(crate::pipeline::AsyncState::Idle);
+            let out = Cell::new(None);
+            let rt = busbar_host::rt::current_thread().expect("rt");
+            let ran = rt.block_on(async {
+                let inner = pin!(async {
+                    let mut client = ToClient::new(crate::pipeline::DynOut::new(&cell, &state));
+                    client.standing = crate::standing::Standing::admit(&keys, &key.id, &held, &[]);
+                    assert!(client.standing.is_some(), "the key admits the request");
+                    let input = WalkInput {
+                        sticky: None,
+                        req: &req,
+                        req_body: &[],
+                        inline_up: None,
+                        projected: None,
+                        project_facts: &[],
+                        project_fields: &[],
+                        child_ctx: None,
+                        group: None,
+                        money: false,
+                    };
+                    let res = Box::pin(walk_members(
+                        &serving,
+                        &mut sess,
+                        (Walk::Member(0), false, &ledger, &mut None),
+                        Vec::new(),
+                        input,
+                        &mut buf,
+                        &mut client,
+                    ))
+                    .await;
+                    out.set(Some(res));
+                });
+                let revoker = async {
+                    while fast_lane_plane::WAKES_ARMED.load(Ordering::SeqCst) == armed {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                    // Nothing but the wake is pending on this thread now: let the attempt settle into its sleep.
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    if revoke {
+                        keys.revoke(&key.id).expect("revokes").expect("known key");
+                    }
+                };
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    tokio::join!(crate::pipeline::drive_loop(&cell, &state, inner), revoker)
+                })
+                .await
+            });
+            (ran.is_ok(), out.into_inner())
+        };
+
+        // Control: while the key stands, the plane gets its timer and ends the answer.
+        let timers = fast_lane_plane::TIMERS_SEEN.load(Ordering::SeqCst);
+        let (in_time, res) = attempt(fast_lane_plane::WAKE_NEAR, false);
+        assert!(in_time, "the near wake must complete the attempt");
+        assert_eq!(res, Some(Ok(())));
+        assert_eq!(
+            fast_lane_plane::TIMERS_SEEN.load(Ordering::SeqCst),
+            timers + 1,
+            "an unchanged key must receive its P_TIMER"
+        );
+
+        let (in_time, res) = attempt(fast_lane_plane::WAKE_DISTANT, true);
+        assert!(
+            in_time,
+            "a key revoked during the WAKE_AT wait must end the attempt before the deadline"
+        );
+        assert!(
+            matches!(&res, Some(Err(why)) if why.contains("standing ended")),
+            "the attempt must end because its standing did: {res:?}"
+        );
+        assert_eq!(
+            fast_lane_plane::TIMERS_SEEN.load(Ordering::SeqCst),
+            timers + 1,
+            "a revoked key must not receive a P_TIMER"
+        );
+        assert_eq!(
+            serving.lanes[0].err.load(Ordering::Relaxed),
+            0,
+            "a key that no longer stands says nothing of the member's health"
+        );
+        let _ = server.join();
+    }
+
+    mod inline_plane {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plane::{self as p, tag as pt, PlaneReq, Target};
+        use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+        use busbar_plugin_sdk::records::{tag as g, Out, Writer};
+        use busbar_plugin_sdk::types::Bytes;
+        use busbar_plugin_sdk::Plane;
+
+        /// Forwards its request to the walk `pool`, inline when offered a candidate.
+        pub const FORWARDS: u32 = 5;
+        /// Answers its request itself.
+        pub const LOCAL: u32 = 6;
+        /// Records where the body lent to `piece` sits.
+        pub const LENDS: u32 = 8;
+        pub static UPSTREAM_CALLS: AtomicUsize = AtomicUsize::new(0);
+        pub static LENT_AT: AtomicUsize = AtomicUsize::new(0);
+
+        pub struct InlinePlane;
+        pub struct Sess {
+            route: u32,
+        }
+
+        fn respond(out: &mut Out<'_>) -> Result<(), Fail> {
+            let ok = p::Respond {
+                status: 200,
+                flags: 0,
+            };
+            Ok(out.put_pod(pt::RESPOND, &ok)?)
+        }
+
+        fn upstream_head(out: &mut Out<'_>) -> Result<(), Fail> {
+            out.put_text(g::H_METHOD, "GET")?;
+            out.put_text(g::H_PATH, "/x")?;
+            Ok(out.put(pt::UP_END, b"")?)
+        }
+
+        impl Open for InlinePlane {
+            async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                Ok(InlinePlane)
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+            fn describe(d: &mut Describe<'_>) {
+                d.methods(p::M_REQUEST | p::M_UPSTREAM | p::M_PIECE | p::M_END)
+                    .schema(r#"{"type":"object"}"#)
+                    .item_text(pt::D_ROOT_TERM, "inline");
+                p::single_ask(d);
+            }
+        }
+
+        impl Plane for InlinePlane {
+            type Session = Sess;
+
+            fn request(
+                &self,
+                _h: &Host,
+                req: &PlaneReq<'_>,
+                _body: Bytes<'_>,
+                out: &mut Out<'_>,
+            ) -> Result<Sess, Fail> {
+                if req.route == FORWARDS {
+                    out.put_pod(pt::FORWARD, &p::Forward { flags: 0, _r: 0 })?;
+                    out.put_fact_text(p::W_MEMBER, "pool")?;
+                    if req.flags & p::RQ_INLINE_TARGET != 0 {
+                        upstream_head(out)?;
+                    }
+                } else if req.route == LOCAL {
+                    respond(out)?;
+                    out.put(pt::BODY, b"local")?;
+                    out.put(pt::END, b"")?;
+                }
+                Ok(Sess { route: req.route })
+            }
+
+            fn upstream(
+                &self,
+                _h: &Host,
+                s: &mut Sess,
+                _target: &Target<'_>,
+                out: &mut Out<'_>,
+            ) -> Result<(), Fail> {
+                if s.route == FORWARDS {
+                    UPSTREAM_CALLS.fetch_add(1, Ordering::SeqCst);
+                }
+                upstream_head(out)
+            }
+
+            fn piece(
+                &self,
+                _h: &Host,
+                s: &mut Sess,
+                from: u32,
+                _exchange: u32,
+                flags: u32,
+                bytes: Bytes<'_>,
+                out: &mut Out<'_>,
+            ) -> Result<(), Fail> {
+                if from != p::FROM_UPSTREAM {
+                    return Ok(());
+                }
+                if let Some((_, body)) = p::split_head_body(flags, bytes.get()) {
+                    if s.route == LENDS {
+                        LENT_AT.store(body.as_ptr() as usize, Ordering::SeqCst);
+                    }
+                    respond(out)?;
+                }
+                if flags & p::P_BODY != 0 {
+                    out.put(pt::CL_BODY_UNCHANGED, b"")?;
+                }
+                if flags & p::P_END != 0 {
+                    out.put(pt::END, b"")?;
+                }
+                Ok(())
+            }
+
+            fn end(&self, _h: &Host, _s: Sess, _out: &mut Out<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+        }
+
+        busbar_plugin_sdk::plugin!(Plane, InlinePlane, name: "engine-inline-plane");
+    }
+
+    const INLINE_PLANE: busbar_host::Linked = busbar_host::Linked {
+        alias: "engine-inline-plane",
+        plugin: &inline_plane::PLUGIN,
+    };
+
+    fn serving_on(snapshot: crate::snapshot::Snapshot, plane: busbar_host::Linked) -> Serving {
+        let linked = busbar_host::Linked {
+            alias: "engine-inline-transport",
+            plugin: &fast_lane_transport::PLUGIN,
+        };
+        let image = busbar_host::admit(linked, 0).expect("admit transport");
+        let transport =
+            busbar_host::kinds::Transport::open(&image, "inline-tr").expect("open transport");
+        let image = busbar_host::admit(plane, 0).expect("admit plane");
+        let accept = busbar_host::egress::Accept::default();
+        let plane = busbar_host::kinds::Plane::open(&image, "inline-pl", b"{}", None, accept)
+            .expect("open plane");
+        Serving::new(snapshot, plane, Arc::new(transport))
+    }
+
+    /// An upstream answering `line` once on each of `conns` connections, which it holds open until the sender drops.
+    fn upstream_answering(line: &'static [u8], conns: usize) -> (u16, std::sync::mpsc::Sender<()>) {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().expect("addr").port();
+        let (hold, held) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let mut open = Vec::new();
+            for _ in 0..conns {
+                let Ok((mut sock, _)) = listener.accept() else {
+                    return;
+                };
+                let mut asked = String::new();
+                let _ = BufReader::new(sock.try_clone().expect("clone")).read_line(&mut asked);
+                let _ = sock.write_all(line);
+                open.push(sock);
+            }
+            let _ = held.recv();
+        });
+        (port, hold)
+    }
+
+    fn loopback_member(name: &str, port: u16) -> Member {
+        Member {
+            name: name.into(),
+            provider: name.into(),
+            protocol: "http".into(),
+            upstream: name.into(),
+            scheme: "http".into(),
+            host: "127.0.0.1".into(),
+            port,
+            is_loopback: Some(true),
+            authority: format!("127.0.0.1:{port}"),
+            accepts_plaintext: true,
+            private_reach: true,
+            ..Member::default()
+        }
+    }
+
+    fn bare_req(route: u32) -> PlaneReq<'static> {
+        PlaneReq {
+            route,
+            flags: 0,
+            auth: 0,
+            _r: 0,
+            method: Str::new("GET"),
+            path: Str::new("/x"),
+            query: Str::EMPTY,
+            headers: Slice::EMPTY,
+            identity: Bytes::EMPTY,
+            request_id: 1,
+            carrier: 0,
+            work: Str::EMPTY,
+            ticket_record: Bytes::EMPTY,
+        }
+    }
+
+    /// EA-H03: the inline candidate is the member the walk picks, and a locally answered request moves no rotation.
+    #[test]
+    fn a_round_robin_pool_serves_every_turn_from_its_inline_upstream() {
+        use std::sync::atomic::Ordering;
+
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        for granted in [vec!["pool", "m0", "m1"], vec!["pool"]] {
+            let (port, _hold) = upstream_answering(b"200:ok\n", 4);
+            let set = Set {
+                name: "pool".into(),
+                members: vec![0, 1],
+                weights: vec![1, 1],
+                capacities: Vec::new(),
+                strategy: None,
+                repeatable: true,
+                fallback: None,
+                explicit_weights: true,
+                breaker: busbar_config::BREAKER,
+                failover: (u64::MAX, u64::MAX),
+                caller: None,
+                hooks: Vec::new(),
+            };
+            let snapshot = crate::snapshot::Snapshot {
+                term: "inline".into(),
+                members: vec![loopback_member("m0", port), loopback_member("m1", port)],
+                sets: vec![set],
+                ..Default::default()
+            };
+            let serving = serving_on(snapshot, INLINE_PLANE);
+            let names = granted.iter().map(|n| (*n).to_owned()).collect();
+            let grants = Grants::stated([("allowed_inline", names)]);
+            let ledger = Ledger::default();
+            let meter = Meter {
+                ledger: &ledger,
+                key: None,
+                group: None,
+                keys: None,
+                held: None,
+                operator: false,
+                route_headers: false,
+                minted_via: None,
+                ticket_record: &[],
+                node: None,
+                principal: None,
+                line: None,
+                head_timeout: Duration::from_secs(5),
+            };
+            let mut head = Reply::new();
+            head.put_text(g::H_METHOD, "GET").unwrap();
+            head.put_text(g::H_PATH, "/x").unwrap();
+            let request = Request {
+                head: head.as_bytes().to_vec(),
+                ..Request::default()
+            };
+            let before = inline_plane::UPSTREAM_CALLS.load(Ordering::SeqCst);
+            let mut served = Vec::new();
+            rt.block_on(async {
+                for _ in 0..4 {
+                    for id in [inline_plane::LOCAL, inline_plane::FORWARDS] {
+                        let route = Route {
+                            id,
+                            scope: p::SCOPE_WALK,
+                            ..Route::default()
+                        };
+                        let state = Cell::new(crate::pipeline::AsyncState::Idle);
+                        let out = crate::pipeline::DynOut::new(&Discard, &state);
+                        let mut client = ToClient::new(out);
+                        let (mut hold, mut handed_off) = (None, false);
+                        Box::pin(exchange(
+                            &serving,
+                            &route,
+                            &request,
+                            1,
+                            (&grants, None, &[]),
+                            meter,
+                            &mut client,
+                            (&mut hold, &mut handed_off, Instant::now()),
+                        ))
+                        .await
+                        .expect("exchange");
+                        if id == inline_plane::FORWARDS {
+                            assert_eq!(client.unit.status, 200);
+                            served.push(client.unit.member.as_deref().unwrap_or("").to_owned());
+                        }
+                    }
+                }
+            });
+            assert_eq!(
+                served,
+                ["m0", "m1", "m0", "m1"],
+                "turns alternate for {granted:?}"
+            );
+            assert_eq!(
+                inline_plane::UPSTREAM_CALLS.load(Ordering::SeqCst) - before,
+                0,
+                "every turn must use its inline upstream for {granted:?}"
+            );
+        }
+    }
+
+    /// EA-M01: the client's unchanged body is the very buffer the plane was lent.
+    #[test]
+    fn a_coalesced_unchanged_body_is_never_copied_again() {
+        use std::sync::atomic::Ordering;
+
+        let serving = serving_on(crate::snapshot::Snapshot::default(), INLINE_PLANE);
+        let mut head = Reply::new();
+        head.put_pod(g::H_STATUS, &U32Rec { value: 200, _r: 0 })
+            .unwrap();
+        for body in [vec![b'a'; 64], vec![b'b'; 20_000]] {
+            let mut buf = Plane::buffer();
+            let req = bare_req(inline_plane::LENDS);
+            let (session, _) = serving.plane.request(&mut buf, &req, &[]).expect("request");
+            let mut session = session.expect("session");
+            let state = Cell::new(crate::pipeline::AsyncState::Idle);
+            let mut client = ToClient::new(crate::pipeline::DynOut::new(&Discard, &state));
+            let mut relay = Relay::new(0, None, (&serving, "u"));
+            relay.on_whole(
+                (&serving.plane, &mut session, &mut buf, &mut client),
+                Records::new(head.as_bytes()),
+                &body,
+                true,
+            );
+            assert!(relay.error.is_none(), "{:?}", relay.error);
+            assert_eq!(client.unit.body_bytes, body.len() as u64);
+            let held = client.pending_body.as_ref().expect("buffered body");
+            assert_eq!(held.as_slice(), &body[..]);
+            assert_eq!(
+                held.as_slice().as_ptr() as usize,
+                inline_plane::LENT_AT.load(Ordering::SeqCst),
+                "a {}-byte unchanged body was copied again",
+                body.len()
+            );
+        }
+    }
+
+    /// EA-M22: a retryable answer read whole gives its connection back, coalesced or not.
+    #[test]
+    fn a_whole_retryable_answer_returns_its_connection_to_the_pool() {
+        let plain = busbar_host::Linked {
+            alias: "engine-fast-lane-plane",
+            plugin: &fast_lane_plane::PLUGIN,
+        };
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        for (what, linked) in [("single-ask", INLINE_PLANE), ("two-call", plain)] {
+            let (port, _hold) = upstream_answering(b"503:busy\n", 1);
+            let member = loopback_member("m", port);
+            let serving = serving_on(crate::snapshot::Snapshot::default(), linked);
+            let ledger = Ledger::default();
+            rt.block_on(async {
+                let mut buf = Plane::buffer();
+                let req = bare_req(7);
+                let (session, _) = serving.plane.request(&mut buf, &req, &[]).expect("request");
+                let mut session = session.expect("session");
+                let answered = Cell::new(false);
+                let meta = AttemptMeta {
+                    answered: &answered,
+                    no: 1,
+                    flags: 0,
+                    repeatable: true,
+                    rewrote: false,
+                    member_idx: 0,
+                    inline_up: None,
+                    req: &req,
+                    req_body: &[],
+                };
+                let state = Cell::new(crate::pipeline::AsyncState::Idle);
+                let mut client = ToClient::new(crate::pipeline::DynOut::new(&Discard, &state));
+                let on = (&member, &[][..], &ledger);
+                let tried = exchanges(
+                    &serving,
+                    &mut session,
+                    on,
+                    meta,
+                    &mut buf,
+                    &mut client,
+                    None,
+                )
+                .await;
+                assert!(
+                    matches!(tried, Ok(Tried::Failed { status: 503, .. })),
+                    "{what}"
+                );
+                let reach = member.egress_reach();
+                let next =
+                    Upstream::checkout_judged(&serving.transport, &member.host, port, None, reach);
+                let Ok((_up, reused)) = next.await else {
+                    panic!("{what}: checkout");
+                };
+                assert!(reused, "{what}: the healthy connection was discarded");
+            });
+        }
     }
 }

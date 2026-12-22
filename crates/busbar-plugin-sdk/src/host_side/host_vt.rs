@@ -804,6 +804,19 @@ mod tests {
         std::thread::spawn(f).join().expect("test thread")
     }
 
+    /// One entry of `slot` through the driver's own fixed-output step.
+    fn entered<R>(slot: u32, call: impl FnOnce() -> R) -> R {
+        let mut buf = [0u8; 64];
+        crate::host_side::driver::step_fixed(slot, 0, &mut buf, |_lease| call())
+            .expect("the entry ran")
+    }
+
+    /// The bytes this thread's arena has lent since it last started over. It rewinds the arena, so it is called
+    /// only once every scope has ended.
+    fn arena_used() -> usize {
+        ARENA.with_borrow_mut(|arena| arena.0.drain().len())
+    }
+
     /// Verifies that resetting the thread-local crypto arena on outermost exit prevents exhaustion across entries.
     #[test]
     fn many_top_level_entries_on_one_thread_never_exhaust_the_arena() {
@@ -832,7 +845,7 @@ mod tests {
     fn c_header_arena_outputs_are_append_only_and_intact() {
         fresh(|| {
             entry::within(7, || {
-                NO_HOST.scoped(|ctx| {
+                let base = NO_HOST.scoped(|ctx| {
                     let kat = test_mix(
                         alg::HMAC_SHA256,
                         b"Jefe",
@@ -894,15 +907,74 @@ mod tests {
                     );
                     assert_eq!(first.out.get(), kat);
 
-                    // The outermost exit zeroes what was lent (I11) and the arena starts over.
+                    // A reset while this scope is live waits for its end: nothing lent changes or is reused.
+                    let lent = r.to_vec();
                     reset_arena();
-                    assert!(first.out.get().iter().all(|&b| b == 0));
-                    assert!(r.iter().all(|&b| b == 0));
+                    assert_eq!(first.out.get(), kat, "the first output after a reset");
+                    assert_eq!(random.out.get(), lent, "the random output after a reset");
+                    assert_eq!(
+                        seen(vt::random::<TestCrypto>(ctx, 1)),
+                        (status::LIMIT, vec![])
+                    );
+                    first.out.get().as_ptr().addr()
+                });
+                // The scope has ended, and with it every loan: the arena starts over.
+                NO_HOST.scoped(|ctx| {
                     let again = vt::random::<TestCrypto>(ctx, 64);
                     assert_eq!(again.status, status::OK);
-                    assert_eq!(again.out.get().as_ptr(), f.as_ptr());
+                    assert_eq!(again.out.get().as_ptr().addr(), base);
                 });
             });
+        });
+    }
+
+    /// A `Host::scoped` call that encloses entries keeps its loans past every exit, nested or outermost, and past
+    /// the end of a scope inside it. The arena is reset as that scope ends, on return and on unwind, before
+    /// anything can be lent again.
+    #[test]
+    fn a_loan_of_an_enclosing_scope_outlives_the_entries_inside_it() {
+        fresh(|| {
+            let base = NO_HOST.scoped(|ctx| {
+                let (first, nested, lent) = entered(7, || {
+                    let first = vt::random::<TestCrypto>(ctx, 64);
+                    let nested = entered(9, || vt::random::<TestCrypto>(ctx, 32));
+                    assert_eq!((first.status, nested.status), (status::OK, status::OK));
+                    let lent = (first.out.get().to_vec(), nested.out.get().to_vec());
+                    (first, nested, lent)
+                });
+                assert_eq!(first.out.get(), lent.0, "the first, after the exit");
+                assert_eq!(nested.out.get(), lent.1, "the nested, after the exit");
+
+                NO_HOST.scoped(|_inner| ());
+                let later = entered(7, || vt::random::<TestCrypto>(ctx, 16));
+                assert_eq!(later.status, status::OK);
+                let nested_end = nested.out.get().as_ptr().addr() + nested.out.len();
+                assert!(
+                    nested_end <= later.out.get().as_ptr().addr(),
+                    "a later entry reuses nothing that is still lent"
+                );
+                assert_eq!(first.out.get(), lent.0, "the first, after a later entry");
+                assert_eq!(nested.out.get(), lent.1, "the nested, after a later entry");
+                first.out.get().as_ptr().addr()
+            });
+            assert_eq!(arena_used(), 0, "the arena is reset as the scope ends");
+            let next = entered(7, || {
+                NO_HOST.scoped(|ctx| {
+                    let next = vt::random::<TestCrypto>(ctx, 64);
+                    next.out.get().as_ptr().addr()
+                })
+            });
+            assert_eq!(next, base, "the next entry starts the arena over");
+
+            let unwound: std::thread::Result<()> = std::panic::catch_unwind(|| {
+                NO_HOST.scoped(|ctx| {
+                    let lent = entered(7, || vt::random::<TestCrypto>(ctx, 64));
+                    assert_eq!(lent.status, status::OK);
+                    panic!("a scope that unwinds");
+                })
+            });
+            assert!(unwound.is_err());
+            assert_eq!(arena_used(), 0, "the arena is reset as the scope unwinds");
         });
     }
 

@@ -119,18 +119,20 @@ fn the_c_fixture_admits_and_runs_every_entry() {
 /// byte after the second and the two different; a `random(64)` lands after both and changes neither; a nested
 /// entry (C-NESTED shape) makes its own output and its exit leaves the enclosing outputs intact, and the next
 /// output lands past the nested one (no reset at a nested exit); a call that would pass 1 MiB + 64 in the entry is
-/// LIMIT with `out` EMPTY and the earlier outputs intact. After the outermost exit every output reads zero, and the
-/// next entry's first output starts where the first one did (offset 0).
+/// LIMIT with `out` EMPTY and the earlier outputs intact. The scope that holds the outputs encloses the entry, so
+/// after the outermost exit every output is still intact and the next entry reuses none of it (LIMIT). Once the
+/// scope has ended, the next entry's first output starts where the first one did (offset 0). That the bytes are
+/// zeroed is read from the allocation watch (tests/c_zeroize_grow_arena.rs), never through an ended loan.
 #[test]
-fn arena_outputs_never_overlap_and_are_zero_after_the_entry() {
+fn arena_outputs_never_overlap_and_stay_whole_until_their_scope_ends() {
     use crate::arena_rig::{self as rig, ARENA_CAP, JEFE_DATA, JEFE_KEY, RANDOM_MAX};
     use busbar_plugin_loader::host_fns::HOST;
     use busbar_plugin_sdk::host::crypto_status as status;
 
     rig::fresh(|| {
-        HOST.scoped(|ctx| {
+        let start = HOST.scoped(|ctx| {
             let kat = rig::jefe_mac();
-            let (first, second, third, nested) = rig::guarded(7, 1, || {
+            let (outputs, lent) = rig::guarded(7, 1, || {
                 let first = rig::hmac(ctx, JEFE_KEY, JEFE_DATA);
                 let second = rig::hmac(ctx, JEFE_KEY, b"provided");
                 assert_eq!((first.status, second.status), (status::OK, status::OK));
@@ -202,28 +204,31 @@ fn arena_outputs_never_overlap_and_are_zero_after_the_entry() {
                     provided.as_slice(),
                     "the second, after LIMIT"
                 );
-                (first, second, third, nested)
+                let outputs = [first, second, third, nested];
+                (outputs, outputs.map(|ret| ret.out.get().to_vec()))
             })
             .expect("the entry ran");
-            for (what, ret) in [
-                ("first", first),
-                ("second", second),
-                ("random", third),
-                ("nested", nested),
-            ] {
-                assert!(
-                    rig::zero(ret.out.get()),
-                    "the {what} output reads zero after the exit"
+            for (n, (ret, lent)) in outputs.iter().zip(&lent).enumerate() {
+                assert_eq!(
+                    ret.out.get(),
+                    lent.as_slice(),
+                    "output {n} is intact after the exit"
                 );
             }
-            let next =
-                rig::guarded(7, 1, || rig::at(rig::random(ctx, 64))).expect("the next entry");
+            let next = rig::guarded(7, 1, || rig::random(ctx, 1)).expect("an entry in the scope");
             assert_eq!(
-                next,
-                rig::at(first),
-                "the next entry's first output starts at offset 0"
+                (next.status, next.out.is_empty()),
+                (status::LIMIT, true),
+                "nothing still lent is reused"
             );
+            rig::at(outputs[0])
         });
+        let next = rig::guarded(7, 1, || HOST.scoped(|ctx| rig::at(rig::random(ctx, 64))))
+            .expect("the next entry");
+        assert_eq!(
+            next, start,
+            "the next entry's first output starts at offset 0"
+        );
     });
 }
 
@@ -325,8 +330,8 @@ fn nested_under_a_full_table(outer: u8, inner: u8, free: Option<Holder>) -> bool
     const OUTER: u32 = 0x00C1_0001;
     const INNER: u32 = 0x00C1_0002;
     let kat = rig::jefe_mac();
-    HOST.scoped(|ctx| {
-        let (first, second, claimed) = rig::guarded(OUTER, outer, || {
+    let (start, claimed) = HOST.scoped(|ctx| {
+        let (first, second, provided, claimed) = rig::guarded(OUTER, outer, || {
             let first = rig::hmac(ctx, JEFE_KEY, JEFE_DATA);
             let second = rig::hmac(ctx, JEFE_KEY, b"provided");
             assert_eq!((first.status, second.status), (status::OK, status::OK));
@@ -368,17 +373,29 @@ fn nested_under_a_full_table(outer: u8, inner: u8, free: Option<Holder>) -> bool
                 rig::end(nested) <= rig::at(next),
                 "no address reuse after the nested exit"
             );
-            (first, second, claimed)
+            (first, second, provided, claimed)
         })
         .expect("the outer entry");
         assert_eq!(watch::current_slot(), None);
-        assert!(rig::zero(first.out.get()) && rig::zero(second.out.get()));
-        let base = rig::guarded(OUTER, outer, || rig::at(rig::random(ctx, 64))).expect("an entry");
         assert_eq!(
-            base,
-            rig::at(first),
-            "DEPTH is 0: the next entry starts at offset 0"
+            first.out.get(),
+            kat.as_slice(),
+            "the first, after the outermost exit"
         );
-        claimed
+        assert_eq!(
+            second.out.get(),
+            provided.as_slice(),
+            "the second, after the outermost exit"
+        );
+        (rig::at(first), claimed)
+    });
+    let base = rig::guarded(OUTER, outer, || {
+        HOST.scoped(|ctx| rig::at(rig::random(ctx, 64)))
     })
+    .expect("an entry");
+    assert_eq!(
+        base, start,
+        "DEPTH is 0 and the scope has ended: the next entry starts at offset 0"
+    );
+    claimed
 }

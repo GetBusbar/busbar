@@ -990,8 +990,14 @@ fn body_pool_reuses_wiped_buffers_bounds_retention_and_clears_on_worker_idle() {
             "oversized body buffer must not be pooled"
         );
 
-        // Worker going idle (last active connection closing) drains pool capacity to 0.
+        // The last close keeps the pool for the next connection; the idle reaper drains it.
         drop(guard);
+        assert_eq!(
+            BODY_STASH.with(|c| c.borrow().bufs.len()),
+            1,
+            "a brief lull must not strip the worker's body pool"
+        );
+        release_worker_idle();
         let (idle_count, idle_bytes) = BODY_STASH.with(|c| {
             let p = c.borrow();
             (p.bufs.len(), p.bytes)
@@ -1003,22 +1009,24 @@ fn body_pool_reuses_wiped_buffers_bounds_retention_and_clears_on_worker_idle() {
 }
 
 #[test]
-fn read_pool_trims_oversized_upstream_buffers_and_wipes_used_prefix() {
+fn read_pool_bounds_8_and_64_kib_buffers_and_wipes_used_prefix() {
     std::thread::spawn(|| {
-        let oversized = vec![0x77u8; 64 * 1024];
-        return_read_buf(oversized, 64 * 1024);
+        for len in [64 * 1024, 64 * 1024, 64 * 1024, 16 * 1024] {
+            return_read_buf(vec![0x77u8; len], len);
+        }
         assert_eq!(
-            READ_STASH.with(|c| c.borrow().len()),
-            0,
-            "oversized 64 KiB upstream read buffer must be dropped, not pooled"
+            READ_STASH.with(|c| c.borrow().iter().map(Vec::len).collect::<Vec<_>>()),
+            [64 * 1024, 64 * 1024],
+            "two 64 KiB buffers are pooled; a third and an odd size are dropped"
         );
+        assert!(READ_STASH.with(|c| c.borrow().iter().flatten().all(|&b| b == 0)));
 
         let mut std_buf = take_read_buf();
         assert_eq!(std_buf.len(), UPSTREAM_READ);
         std_buf[..128].fill(0xFE);
         let addr = std_buf.as_ptr().addr();
         return_read_buf(std::mem::take(&mut std_buf.0), 128);
-        assert_eq!(READ_STASH.with(|c| c.borrow().len()), 1);
+        assert_eq!(READ_STASH.with(|c| c.borrow().len()), 3);
 
         let reused = take_read_buf();
         assert_eq!(reused.as_ptr().addr(), addr, "reuses 8 KiB read buffer");
@@ -1692,6 +1700,14 @@ fn jemalloc_and_upstream_out_keep_cap_avoid_hot_concurrency_thrash() {
                 !line.contains("tcache_max:2048"),
                 "tcache_max:2048 pushes 2-4 KiB buffers onto arena locks: {line}"
             );
+            assert!(
+                !line.contains("tcache_nslots"),
+                "jemalloc 5.4.0 ignores tcache_nslots_*: {line}"
+            );
+            assert!(
+                line.contains("tcache_ncached_max:5120-8192:4"),
+                "idle threads must pin at most 4 blocks per 5 to 8 KiB class: {line}"
+            );
         }
     }
     assert_eq!(
@@ -1708,4 +1724,150 @@ fn jemalloc_and_upstream_out_keep_cap_avoid_hot_concurrency_thrash() {
         shrink_line.contains("self.out.capacity() > 8 * 1024"),
         "shrink_idle must preserve up to 8 KiB keep-alive output buffers: {shrink_line}"
     );
+}
+
+#[test]
+fn the_image_caps_the_glibc_arenas_aws_lc_allocates_from() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Dockerfile");
+    let dockerfile = std::fs::read_to_string(path).expect("read Dockerfile");
+    assert!(dockerfile.lines().any(|l| l == "ENV MALLOC_ARENA_MAX=2"));
+}
+
+mod read_growth {
+    use busbar_plugin_sdk::fail::Fail;
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{Out, U32Rec, Writer as _};
+    use busbar_plugin_sdk::transport::{self as t, tag, ConnInfo};
+    use busbar_plugin_sdk::types::{Bytes, Slice};
+    use busbar_plugin_sdk::Transport;
+
+    /// A client transport whose answer ends at the read whose last byte is `$`.
+    pub(super) struct Framer;
+
+    impl Open for Framer {
+        async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+            Ok(Self)
+        }
+
+        fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+
+        fn describe(d: &mut Describe<'_>) {
+            d.methods(t::M_BEGIN | t::M_INGEST | t::M_EMIT | t::M_OFFER)
+                .facts(t::FB_CLIENT)
+                .schema(r#"{"type":"object"}"#);
+        }
+    }
+
+    impl Transport for Framer {
+        type Session = ();
+
+        fn begin(&self, _h: &Host, _conn: &ConnInfo<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
+            let session = t::SessionRec {
+                flags: 0,
+                stream_window: 0,
+                conn_window: 0,
+                _r: 0,
+            };
+            out.put_pod(tag::SESSION, &session)?;
+            Ok(())
+        }
+
+        fn ingest(
+            &self,
+            _h: &Host,
+            _s: &mut (),
+            bytes: Bytes<'_>,
+            out: &mut Out<'_>,
+        ) -> Result<(), Fail> {
+            let value = u32::try_from(bytes.get().len()).unwrap_or(u32::MAX);
+            out.put_pod(tag::TAKEN, &U32Rec { value, _r: 0 })?;
+            if bytes.get().last() == Some(&b'$') {
+                out.put_pod(tag::STREAM_END, &t::StreamFlow { stream: 1 })?;
+            }
+            Ok(())
+        }
+
+        fn emit(
+            &self,
+            _h: &Host,
+            _s: &mut (),
+            _stream: u64,
+            _pieces: u32,
+            _arg: u32,
+            _credit: u64,
+            _parts: Slice<'_, Bytes<'_>>,
+            out: &mut Out<'_>,
+        ) -> Result<(), Fail> {
+            out.put_pod(tag::STREAM_OPENED, &t::StreamFlow { stream: 1 })?;
+            let part = t::WirePart {
+                stream: 1,
+                class: t::WIRE_CONTROL,
+                _r: 0,
+            };
+            out.put_pod_tail(tag::WIRE_PART, &part, b"go\n")?;
+            let end = t::WireEnd {
+                stream: 1,
+                how: t::END_FLUSH,
+                arg: t::END_NO_BODY,
+            };
+            out.put_pod(tag::WIRE_END, &end)?;
+            Ok(())
+        }
+
+        fn offer(&self, _h: &Host, _role: u32, _out: &mut Out<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+    }
+
+    busbar_plugin_sdk::plugin!(Transport, Framer, name: "read-growth");
+}
+
+#[test]
+fn a_full_final_read_never_grows_the_buffer_and_a_grown_one_is_pooled() {
+    let linked = crate::Linked {
+        alias: "read-growth",
+        plugin: &read_growth::PLUGIN,
+    };
+    let image = crate::admit(linked, 0).expect("admit");
+    let tr = Transport::open(&image, "read-growth").expect("open");
+    let rt = crate::rt::current_thread().expect("runtime");
+    for (answer, chunk, pooled) in [
+        (UPSTREAM_READ, UPSTREAM_READ, vec![]),
+        (UPSTREAM_READ * 2, 64 * 1024, vec![UPSTREAM_READ, 64 * 1024]),
+    ] {
+        READ_STASH.with(|c| c.borrow_mut().clear());
+        rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            let cli = TcpStream::connect(addr).await.expect("connect");
+            let (mut srv, _) = listener.accept().await.expect("accept");
+            let mut up = Upstream::over(&tr, "localhost", cli, None, None)
+                .await
+                .expect("dial");
+            up.send(b"", &[]).await.expect("send");
+            let mut bytes = vec![b'x'; answer];
+            bytes[answer - 1] = b'$';
+            tokio::io::AsyncWriteExt::write_all(&mut srv, &bytes)
+                .await
+                .expect("answer");
+            // The whole answer waits in the socket, so every read fills the buffer it is given.
+            let UpstreamWire::Plain(tcp) = &up.tcp else {
+                panic!("a plain upstream");
+            };
+            while tcp.peek(&mut bytes).await.expect("peek") < answer {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            while up.read(&mut |_| {}).await.expect("read") {}
+            assert_eq!(up.chunk.len(), chunk, "after a {answer} byte answer");
+            up.shrink_idle();
+        });
+        let mut held = READ_STASH.with(|c| c.borrow().iter().map(Vec::len).collect::<Vec<_>>());
+        held.sort();
+        assert_eq!(held, pooled, "pooled after a {answer} byte answer");
+        assert!(READ_STASH.with(|c| c.borrow().iter().flatten().all(|&b| b == 0)));
+    }
 }

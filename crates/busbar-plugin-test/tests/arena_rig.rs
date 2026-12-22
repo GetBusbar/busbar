@@ -5,8 +5,8 @@
 //! C-ZEROIZE-GROW arena; IF §5, §10.6, §10.7, r4 H3): every call goes through the real `HOST` table a plugin is
 //! handed (`HOST.fns()`, the raw `random`/`crypto` entries), inside the real `entry::guard` the driver and the
 //! loader's call place take. An arm that reads its outputs after the outermost exit holds them across the guard
-//! from an enclosing `HOST.scoped`: the guard's exit zeroes them in place (`host_vt::reset_arena`), which is what
-//! the arm reads back. A fresh thread starts with an empty arena and no watch claim.
+//! from an enclosing `HOST.scoped`: they stay as they were lent until that scope ends, which is when the arena is
+//! zeroed and starts over. A fresh thread starts with an empty arena and no watch claim.
 
 use busbar_plugin_loader::host_fns::HOST;
 use busbar_plugin_sdk::host::{alg, key_form, CryptoReq, CryptoRet, Ctx};

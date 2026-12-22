@@ -61,7 +61,8 @@ pub fn run_on<F: FnOnce() -> R, R>(send: impl FnOnce(Job), f: F) -> std::thread:
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc::sync_channel;
+    use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+    use std::time::Duration;
 
     use super::{Job, run_on};
 
@@ -113,5 +114,36 @@ mod tests {
     fn a_job_dropped_unrun_is_err() {
         let answer = run_on(drop, || 1);
         assert!(answer.is_err());
+    }
+
+    #[test]
+    fn an_unwinding_dispatch_waits_for_its_outstanding_job() {
+        let (job_tx, job_rx) = sync_channel::<Job>(1);
+        let (unwound_tx, unwound_rx) = sync_channel::<Option<&'static str>>(1);
+        let caller = std::thread::spawn(move || {
+            let dispatch = std::panic::AssertUnwindSafe(|| {
+                run_on(
+                    |job| {
+                        job_tx.send(job).expect("receiver alive");
+                        panic!("dispatch blew up");
+                    },
+                    || (),
+                )
+            });
+            let payload = std::panic::catch_unwind(dispatch).expect_err("the dispatch panicked");
+            let message = payload.downcast_ref::<&'static str>().copied();
+            unwound_tx.send(message).expect("test alive");
+        });
+        let job = job_rx.recv().expect("the job was handed off");
+        let early = unwound_rx.recv_timeout(Duration::from_secs(1));
+        // Dropped, never run: without the wait its slot is already gone.
+        drop(job);
+        assert_eq!(
+            early,
+            Err(RecvTimeoutError::Timeout),
+            "the caller unwound past a slot its outstanding job still points to"
+        );
+        assert_eq!(unwound_rx.recv(), Ok(Some("dispatch blew up")));
+        caller.join().expect("caller");
     }
 }

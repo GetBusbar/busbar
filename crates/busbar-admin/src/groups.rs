@@ -1409,4 +1409,120 @@ groups:
             "staging fence recovery must never clobber existing notary state"
         );
     }
+
+    /// A config whose groups `g1` to `g<depth>` form one parent chain.
+    fn chain(depth: usize) -> String {
+        let mut cfg = "groups:\n  g1: {}\n".to_owned();
+        for at in 2..=depth {
+            cfg.push_str(&format!("  g{at}: {{ parent: g{} }}\n", at - 1));
+        }
+        cfg
+    }
+
+    /// The durable generation and groups overlay, as stored.
+    fn durable(store: &Arc<CoreStore>) -> [Option<Vec<u8>>; 2] {
+        [
+            (GEN_INSTANCE, GEN_SCHEMA, GEN_KEY),
+            (OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY),
+        ]
+        .map(|(instance, schema, key)| {
+            host_get_sync(store, instance, schema, key).expect("durable row")
+        })
+    }
+
+    #[test]
+    fn a_mint_never_provisions_a_leaf_past_the_maximum_depth() {
+        let (store, _held) = crate::issuer::shared_tests::fixture::store("mint-leaf-depth");
+        let cfg = chain(busbar_config::MAX_GROUP_DEPTH);
+        let reload = || Groups::from_config_in(&cfg, Some(Arc::clone(&store)));
+        let groups = reload();
+        let keys = Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok());
+        keys.attach_store(Arc::clone(&store)).expect("keys attach");
+        let mint = |parent: usize| {
+            let body = format!(r#"{{"name":"k","group":"leaf","parent":"g{parent}"}}"#);
+            let full = ("full", None);
+            crate::keys::mint_issuing_audited(
+                &keys,
+                &groups,
+                body.as_bytes(),
+                &[],
+                full,
+                None,
+                None,
+            )
+        };
+
+        let before = durable(&store);
+        let refused = mint(busbar_config::MAX_GROUP_DEPTH);
+        assert_eq!(
+            (refused.status, refused.refusal.map(|r| r.0)),
+            (400, Some("invalid_tree"))
+        );
+        assert!(keys.list().is_empty());
+        assert!(!groups.exists("leaf"));
+        assert_eq!(durable(&store), before);
+        assert!(!reload().exists("leaf"));
+
+        let minted = mint(busbar_config::MAX_GROUP_DEPTH - 1);
+        assert_eq!(minted.status, 201, "{}", minted.body);
+        assert_eq!(keys.list().len(), 1);
+        assert!(reload().exists("leaf"));
+    }
+
+    #[test]
+    fn re_parenting_a_group_never_pushes_a_descendant_past_the_maximum_depth() {
+        let parents = |groups: &Groups| ["a", "b"].map(|name| groups.rows()[name].parent.clone());
+        for (method, route) in [
+            ("PATCH", "/groups/a"),
+            ("PUT", "/groups/a"),
+            ("POST", "/groups"),
+        ] {
+            let id = format!("re-parent-depth-{method}");
+            let (store, _held) = crate::issuer::shared_tests::fixture::store(&id);
+            let cfg = chain(busbar_config::MAX_GROUP_DEPTH - 1);
+            let reload = || Groups::from_config_in(&cfg, Some(Arc::clone(&store)));
+            let groups = reload();
+            let keys = Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok());
+            let at = |method: &str, route: &str, body: &str| {
+                groups
+                    .route(&keys, method, route, body.as_bytes())
+                    .expect("a group route")
+            };
+            let move_under = |parent: usize| {
+                let config = format!(r#"{{"parent":"g{parent}"}}"#);
+                let body = match method {
+                    "PATCH" => config,
+                    "PUT" => format!(r#"{{"config":{config}}}"#),
+                    _ => format!(r#"{{"name":"a","config":{config}}}"#),
+                };
+                at(method, route, &body)
+            };
+            for body in [
+                r#"{"name":"a","config":{}}"#,
+                r#"{"name":"b","config":{"parent":"a"}}"#,
+            ] {
+                assert_eq!(at("POST", "/groups", body).status, 201);
+            }
+
+            // `a` itself would fit at the maximum depth; its child `b` would not.
+            let before = durable(&store);
+            let refused = move_under(busbar_config::MAX_GROUP_DEPTH - 1);
+            assert_eq!(
+                (refused.status, refused.refusal.map(|r| r.0)),
+                (400, Some("invalid_tree")),
+                "{method}"
+            );
+            assert_eq!(durable(&store), before, "{method}");
+            let unmoved = [None, Some("a".to_owned())];
+            assert_eq!(parents(&groups), unmoved, "{method}");
+            assert_eq!(parents(&reload()), unmoved, "{method}");
+
+            let fits = busbar_config::MAX_GROUP_DEPTH - 2;
+            let moved = move_under(fits);
+            assert_eq!(moved.status, 200, "{method}: {}", moved.body);
+            let under = [Some(format!("g{fits}")), Some("a".to_owned())];
+            assert_eq!(parents(&groups), under, "{method}");
+            assert_eq!(parents(&reload()), under, "{method}");
+        }
+    }
 }

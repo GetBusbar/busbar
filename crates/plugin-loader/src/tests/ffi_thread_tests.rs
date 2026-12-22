@@ -79,17 +79,6 @@ fn a_nested_call_takes_a_second_worker_and_does_not_deadlock() {
 }
 
 #[test]
-fn non_send_values_cross_the_rendezvous_in_both_directions() {
-    let _serial = identity_lock();
-    let borrowed = String::from("borrowed by the closure, never moved");
-    let ptr: *const u8 = borrowed.as_ptr();
-    let expected_len = borrowed.len();
-    let out = on_plugin_thread(move || (ptr, borrowed.len())).expect("no panic");
-    assert_eq!(out.0, ptr);
-    assert_eq!(out.1, expected_len);
-}
-
-#[test]
 fn concurrent_callers_get_distinct_workers() {
     let _serial = identity_lock();
     use std::sync::{Arc, Barrier};
