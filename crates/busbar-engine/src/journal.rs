@@ -545,265 +545,19 @@ impl Journal {
         fn owner(&self) -> Vec<u8> { let (epoch, writer) = self.store.writer(); let mut out = Vec::with_capacity(32); out.extend_from_slice(OWNER_MAGIC); out.extend_from_slice(&epoch.to_le_bytes()); out.extend_from_slice(&writer); out }
     }
 
-    /// Reads and verifies frames at `from..from + count` up to the selected head.
-    pub async fn frames_at(&self, from: u64, count: u64) -> Result<Vec<Frame>, String> {
-        let end = from.saturating_add(count);
-        if count == 0 {
-            return Ok(Vec::new());
-        }
-        let spans = lock(&self.selected).spans.clone();
-        let mut keys = Vec::new();
-        let mut ord = from;
-        while ord < end {
-            let idx = spans.partition_point(|&(_, e)| e < ord);
-            if let Some(&(s, e)) = spans.get(idx).filter(|&&(s, e)| s <= ord && ord <= e) {
-                keys.push(self.key(b'R', s));
-                ord = e.saturating_add(1);
-            } else {
-                keys.push(self.key(b'R', ord));
-                ord = ord.saturating_add(1);
-            }
-        }
-        let at: Vec<([u8; 16], &[u8])> = keys
-            .iter()
-            .map(|key| (self.namespace, key.as_slice()))
-            .collect();
-        let rows = self.store.read_raw(&at).await.map_err(store_error)?;
-        let mut frames = Vec::new();
-        for row in rows.into_iter().flatten() {
-            let (_, _, _, _, unpacked) =
-                decode_row(row.as_slice(), self.node).ok_or("a journal frame does not verify")?;
-            for frame in unpacked {
-                if frame.node_seq >= from && frame.node_seq < end {
-                    frames.push(frame);
-                }
-            }
-        }
-        Ok(frames)
+    impl_one! {
+        /// Reads and verifies frames at `from..from + count` up to the selected head.
+        pub async fn frames_at(&self, from: u64, count: u64) -> Result<Vec<Frame>, String> { let end = from.saturating_add(count); if count == 0 { return Ok(Vec::new()); } let spans = lock(&self.selected).spans.clone(); let mut keys = Vec::new(); let mut ord = from; while ord < end { let idx = spans.partition_point(|&(_, e)| e < ord); if let Some(&(s, e)) = spans.get(idx).filter(|&&(s, e)| s <= ord && ord <= e) { keys.push(self.key(b'R', s)); ord = e.saturating_add(1); } else { keys.push(self.key(b'R', ord)); ord = ord.saturating_add(1); } } let at: Vec<([u8; 16], &[u8])> = keys .iter() .map(|key| (self.namespace, key.as_slice())) .collect(); let rows = self.store.read_raw(&at).await.map_err(store_error)?; let mut frames = Vec::new(); for row in rows.into_iter().flatten() { let (_, _, _, _, unpacked) = decode_row(row.as_slice(), self.node).ok_or("a journal frame does not verify")?; for frame in unpacked { if frame.node_seq >= from && frame.node_seq < end { frames.push(frame); } } } Ok(frames) }
     }
 
-    /// Reads and verifies all frames from 1 through the selected head (digests, links, sequence).
-    pub async fn frames(&self) -> Result<Vec<Frame>, String> {
-        let head = lock(&self.selected).head;
-        let mut frames: Vec<Frame> = Vec::new();
-        let mut loaded_spans: Vec<(u64, u64)> = Vec::new();
-        let (mut prev, mut sequence, mut ordinal) = ([0u8; 32], None::<u64>, 1u64);
-        while ordinal <= head.count {
-            let key = self.key(b'R', ordinal);
-            let row = self
-                .store
-                .read_raw(&[(self.namespace, key.as_slice())])
-                .await
-                .map_err(store_error)?
-                .pop()
-                .flatten()
-                .ok_or_else(|| format!("the journal's frame {ordinal} is missing"))?;
-            let (start_seq, end_seq, seg_prev, seg_hash, unpacked) =
-                decode_row(row.as_slice(), self.node)
-                    .ok_or_else(|| format!("the journal's frame {ordinal} does not verify"))?;
-            if seg_prev != prev
-                || sequence.is_some_and(|last| last.checked_add(1) != Some(start_seq))
-                || end_seq > head.count
-            {
-                return Err(format!(
-                    "the journal's frame {ordinal} does not link to the one before it"
-                ));
-            }
-            if end_seq > start_seq {
-                loaded_spans.push((ordinal, ordinal + (end_seq - start_seq)));
-            }
-            ordinal = ordinal.saturating_add(end_seq - start_seq + 1);
-            (prev, sequence) = (seg_hash, Some(end_seq));
-            frames.extend(unpacked);
-        }
-        if frames.last().map_or(Head::default(), |last| Head {
-            count: head.count,
-            sequence: last.node_seq,
-            hash: prev,
-        }) != head
-        {
-            return Err("the journal's frames do not end at its head".to_owned());
-        }
-        lock(&self.selected).spans = loaded_spans;
-        Ok(frames)
+    impl_one! {
+        /// Reads and verifies all frames from 1 through the selected head (digests, links, sequence).
+        pub async fn frames(&self) -> Result<Vec<Frame>, String> { let head = lock(&self.selected).head; let mut frames: Vec<Frame> = Vec::new(); let mut loaded_spans: Vec<(u64, u64)> = Vec::new(); let (mut prev, mut sequence, mut ordinal) = ([0u8; 32], None::<u64>, 1u64); while ordinal <= head.count { let key = self.key(b'R', ordinal); let row = self .store .read_raw(&[(self.namespace, key.as_slice())]) .await .map_err(store_error)? .pop() .flatten() .ok_or_else(|| format!("the journal's frame {ordinal} is missing"))?; let (start_seq, end_seq, seg_prev, seg_hash, unpacked) = decode_row(row.as_slice(), self.node) .ok_or_else(|| format!("the journal's frame {ordinal} does not verify"))?; if seg_prev != prev || sequence.is_some_and(|last| last.checked_add(1) != Some(start_seq)) || end_seq > head.count { return Err(format!( "the journal's frame {ordinal} does not link to the one before it" )); } if end_seq > start_seq { loaded_spans.push((ordinal, ordinal + (end_seq - start_seq))); } ordinal = ordinal.saturating_add(end_seq - start_seq + 1); (prev, sequence) = (seg_hash, Some(end_seq)); frames.extend(unpacked); } if frames.last().map_or(Head::default(), |last| Head { count: head.count, sequence: last.node_seq, hash: prev, }) != head { return Err("the journal's frames do not end at its head".to_owned()); } lock(&self.selected).spans = loaded_spans; Ok(frames) }
     }
 
     // Appends frames and `extra` rows in one self-fenced CAS commit; packs multi-entry non-Bootstrap groups into 1 v2 segment row.
-    pub(crate) async fn append<B: AsRef<[u8]>>(
-        &self,
-        entries: &[(Class, u64, B)],
-        extra: &[Row],
-    ) -> Result<usize, String> {
-        if entries.is_empty() || entries.len() > APPEND_MAX {
-            return Err("the journal: an append carries 1 to 256 frames".to_owned());
-        }
-        let owner = self.owner();
-        let (previous, stored, held) = {
-            let selected = lock(&self.selected);
-            (
-                selected.head,
-                selected.stored.clone(),
-                selected.owner.clone(),
-            )
-        };
-        if held.as_ref().is_some_and(|held| *held != owner) {
-            return Err("the journal is owned by another writer".to_owned());
-        }
-        let pack = entries.len() >= 2 && !entries.iter().any(|(c, _, _)| *c == Class::Bootstrap);
-        let mut head = previous;
-        let mut rows = Vec::with_capacity((if pack { 1 } else { entries.len() }) + extra.len() + 2);
-        let (mut heads, mut originals) = (Vec::new(), Vec::new());
-        let start_ord = previous
-            .count
-            .checked_add(1)
-            .ok_or("the journal's count overflowed")?;
-        let mut span = None;
-        if pack {
-            let start_seq = previous
-                .sequence
-                .checked_add(1)
-                .ok_or("the journal's sequence overflowed")?;
-            let n = u64::try_from(entries.len()).map_err(|_| "the journal's count overflowed")?;
-            let (hash, bytes) = encode_segment(self.node, start_seq, entries, previous.hash)
-                .ok_or("the journal: a frame is too long")?;
-            head = Head {
-                count: previous
-                    .count
-                    .checked_add(n)
-                    .ok_or("the journal's count overflowed")?,
-                sequence: previous
-                    .sequence
-                    .checked_add(n)
-                    .ok_or("the journal's sequence overflowed")?,
-                hash,
-            };
-            span = Some((start_ord, head.count));
-            rows.push(self.row(b'R', start_ord, Some(None), Some(bytes)));
-        } else {
-            heads.reserve(entries.len());
-            for (class, wall, body) in entries {
-                let node_seq = head
-                    .sequence
-                    .checked_add(1)
-                    .ok_or("the journal's sequence overflowed")?;
-                let hdr = Frame::encode_linked(
-                    *class,
-                    [self.node, node_seq, *wall],
-                    body.as_ref(),
-                    head.hash,
-                );
-                let (hash, bytes) = hdr.ok_or("the journal: a frame is too long")?;
-                head = Head {
-                    count: head
-                        .count
-                        .checked_add(1)
-                        .ok_or("the journal's count overflowed")?,
-                    sequence: node_seq,
-                    hash,
-                };
-                if *class == Class::Bootstrap {
-                    originals.push(bytes.clone());
-                }
-                rows.push(self.row(b'R', head.count, Some(None), Some(bytes)));
-                heads.push(head);
-            }
-        }
-        if held.is_none() {
-            rows.push(self.row(b'O', 0, None, Some(owner.clone())));
-        }
-        rows.extend_from_slice(extra);
-        let head_bytes = head.encode();
-        rows.push(self.row(b'H', 0, None, Some(head_bytes.clone())));
-        if self.commit_mode(&rows, stored, held, true).await? {
-            let mut selected = lock(&self.selected);
-            selected.head = head;
-            selected.stored = Some(head_bytes);
-            selected.owner = Some(owner);
-            selected.originals.extend(originals);
-            if let Some((s, e)) = span {
-                selected.push_span(s, e);
-            }
-            return Ok(entries.len());
-        }
-        // Reconcile an unseen prior commit of this run (exact match or shorter prefix batch).
-        let key = self.key(b'H', 0);
-        let stored = self
-            .store
-            .read_raw(&[(self.namespace, key.as_slice())])
-            .await
-            .map_err(store_error)?
-            .into_iter()
-            .flatten()
-            .next();
-        if let Some(row) = stored {
-            if row.as_slice() == head_bytes.as_slice() {
-                let mut selected = lock(&self.selected);
-                selected.head = head;
-                selected.stored = Some(row.into_vec());
-                selected.owner = Some(owner);
-                selected.originals.extend(originals);
-                if let Some((s, e)) = span {
-                    selected.push_span(s, e);
-                }
-                return Ok(entries.len());
-            }
-            if let Some(at) = heads
-                .iter()
-                .position(|h| h.encode().as_slice() == row.as_slice())
-            {
-                let mut selected = lock(&self.selected);
-                selected.head = heads.get(at).copied().unwrap_or(previous);
-                selected.stored = Some(row.into_vec());
-                selected.owner = Some(owner);
-                return Ok(at + 1);
-            }
-            if let Some(sh) = Head::decode(row.as_slice())
-                .filter(|sh| sh.count > previous.count && sh.count < head.count)
-            {
-                let delta = sh.count - previous.count;
-                let applied = usize::try_from(delta).unwrap_or(0);
-                if sh.sequence == previous.sequence.saturating_add(delta)
-                    && applied > 0
-                    && applied < entries.len()
-                {
-                    // Check stored `R<start_ord>` (one v2 segment or v1 frame) or prefix v1 frames.
-                    let rkey = self.key(b'R', start_ord);
-                    if let Some(raw) = self
-                        .store
-                        .read_raw(&[(self.namespace, rkey.as_slice())])
-                        .await
-                        .map_err(store_error)?
-                        .pop()
-                        .flatten()
-                    {
-                        if let Some((_, end_seq, seg_prev, seg_hash, unpacked)) =
-                            decode_row(raw.as_slice(), self.node)
-                        {
-                            let matches = seg_prev == previous.hash
-                                && end_seq == sh.sequence
-                                && seg_hash == sh.hash
-                                && unpacked.len() == applied
-                                && unpacked.iter().zip(&entries[..applied]).all(
-                                    |(f, (c, w, b))| {
-                                        f.class == *c && f.wall == *w && f.body == b.as_ref()
-                                    },
-                                );
-                            if matches {
-                                let mut selected = lock(&self.selected);
-                                selected.head = sh;
-                                selected.stored = Some(row.into_vec());
-                                selected.owner = Some(owner);
-                                if applied >= 2 {
-                                    selected.push_span(start_ord, sh.count);
-                                }
-                                return Ok(applied);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Err("the journal moved under this append: nothing was written".to_owned())
+    impl_one! {
+        pub(crate) async fn append<B: AsRef<[u8]>>( &self, entries: &[(Class, u64, B)], extra: &[Row], ) -> Result<usize, String> { if entries.is_empty() || entries.len() > APPEND_MAX { return Err("the journal: an append carries 1 to 256 frames".to_owned()); } let owner = self.owner(); let (previous, stored, held) = { let selected = lock(&self.selected); ( selected.head, selected.stored.clone(), selected.owner.clone(), ) }; if held.as_ref().is_some_and(|held| *held != owner) { return Err("the journal is owned by another writer".to_owned()); } let pack = entries.len() >= 2 && !entries.iter().any(|(c, _, _)| *c == Class::Bootstrap); let mut head = previous; let mut rows = Vec::with_capacity((if pack { 1 } else { entries.len() }) + extra.len() + 2); let (mut heads, mut originals) = (Vec::new(), Vec::new()); let start_ord = previous .count .checked_add(1) .ok_or("the journal's count overflowed")?; let mut span = None; if pack { let start_seq = previous .sequence .checked_add(1) .ok_or("the journal's sequence overflowed")?; let n = u64::try_from(entries.len()).map_err(|_| "the journal's count overflowed")?; let (hash, bytes) = encode_segment(self.node, start_seq, entries, previous.hash) .ok_or("the journal: a frame is too long")?; head = Head { count: previous .count .checked_add(n) .ok_or("the journal's count overflowed")?, sequence: previous .sequence .checked_add(n) .ok_or("the journal's sequence overflowed")?, hash, }; span = Some((start_ord, head.count)); rows.push(self.row(b'R', start_ord, Some(None), Some(bytes))); } else { heads.reserve(entries.len()); for (class, wall, body) in entries { let node_seq = head .sequence .checked_add(1) .ok_or("the journal's sequence overflowed")?; let hdr = Frame::encode_linked( *class, [self.node, node_seq, *wall], body.as_ref(), head.hash, ); let (hash, bytes) = hdr.ok_or("the journal: a frame is too long")?; head = Head { count: head .count .checked_add(1) .ok_or("the journal's count overflowed")?, sequence: node_seq, hash, }; if *class == Class::Bootstrap { originals.push(bytes.clone()); } rows.push(self.row(b'R', head.count, Some(None), Some(bytes))); heads.push(head); } } if held.is_none() { rows.push(self.row(b'O', 0, None, Some(owner.clone()))); } rows.extend_from_slice(extra); let head_bytes = head.encode(); rows.push(self.row(b'H', 0, None, Some(head_bytes.clone()))); if self.commit_mode(&rows, stored, held, true).await? { let mut selected = lock(&self.selected); selected.head = head; selected.stored = Some(head_bytes); selected.owner = Some(owner); selected.originals.extend(originals); if let Some((s, e)) = span { selected.push_span(s, e); } return Ok(entries.len()); } let key = self.key(b'H', 0); let stored = self .store .read_raw(&[(self.namespace, key.as_slice())]) .await .map_err(store_error)? .into_iter() .flatten() .next(); if let Some(row) = stored { if row.as_slice() == head_bytes.as_slice() { let mut selected = lock(&self.selected); selected.head = head; selected.stored = Some(row.into_vec()); selected.owner = Some(owner); selected.originals.extend(originals); if let Some((s, e)) = span { selected.push_span(s, e); } return Ok(entries.len()); } if let Some(at) = heads .iter() .position(|h| h.encode().as_slice() == row.as_slice()) { let mut selected = lock(&self.selected); selected.head = heads.get(at).copied().unwrap_or(previous); selected.stored = Some(row.into_vec()); selected.owner = Some(owner); return Ok(at + 1); } if let Some(sh) = Head::decode(row.as_slice()) .filter(|sh| sh.count > previous.count && sh.count < head.count) { let delta = sh.count - previous.count; let applied = usize::try_from(delta).unwrap_or(0); if sh.sequence == previous.sequence.saturating_add(delta) && applied > 0 && applied < entries.len() { let rkey = self.key(b'R', start_ord); if let Some(raw) = self .store .read_raw(&[(self.namespace, rkey.as_slice())]) .await .map_err(store_error)? .pop() .flatten() { if let Some((_, end_seq, seg_prev, seg_hash, unpacked)) = decode_row(raw.as_slice(), self.node) { let matches = seg_prev == previous.hash && end_seq == sh.sequence && seg_hash == sh.hash && unpacked.len() == applied && unpacked.iter().zip(&entries[..applied]).all( |(f, (c, w, b))| { f.class == *c && f.wall == *w && f.body == b.as_ref() }, ); if matches { let mut selected = lock(&self.selected); selected.head = sh; selected.stored = Some(row.into_vec()); selected.owner = Some(owner); if applied >= 2 { selected.push_span(start_ord, sh.count); } return Ok(applied); } } } } } } Err("the journal moved under this append: nothing was written".to_owned()) }
     }
 
     fn row(
@@ -821,39 +575,8 @@ impl Journal {
         }
     }
 
-    async fn commit_mode(
-        &self,
-        rows: &[Row],
-        stored: Option<Vec<u8>>,
-        owner: Option<Vec<u8>>,
-        self_fenced: bool,
-    ) -> Result<bool, String> {
-        let mut conditions = vec![
-            (self.namespace, self.key(b'H', 0), stored.as_deref()),
-            (self.namespace, self.key(b'O', 0), owner.as_deref()),
-        ];
-        let mut writes = Vec::with_capacity(rows.len());
-        for row in rows {
-            if let Some(expected) = &row.expected {
-                conditions.push((row.namespace, row.key.clone(), expected.as_deref()));
-            }
-            writes.push((row.namespace, row.key.clone(), row.value.as_deref()));
-        }
-        let outcome = if self_fenced {
-            self.store
-                .commit_raw_self_fenced(&conditions, &writes)
-                .await
-                .map_err(store_error)?
-        } else {
-            self.store
-                .commit_raw(&conditions, &writes)
-                .await
-                .map_err(store_error)?
-        };
-        match outcome {
-            Outcome::Applied => Ok(true),
-            Outcome::Conflict => Ok(false),
-        }
+    impl_one! {
+        async fn commit_mode( &self, rows: &[Row], stored: Option<Vec<u8>>, owner: Option<Vec<u8>>, self_fenced: bool, ) -> Result<bool, String> { let mut conditions = vec![ (self.namespace, self.key(b'H', 0), stored.as_deref()), (self.namespace, self.key(b'O', 0), owner.as_deref()), ]; let mut writes = Vec::with_capacity(rows.len()); for row in rows { if let Some(expected) = &row.expected { conditions.push((row.namespace, row.key.clone(), expected.as_deref())); } writes.push((row.namespace, row.key.clone(), row.value.as_deref())); } let outcome = if self_fenced { self.store .commit_raw_self_fenced(&conditions, &writes) .await .map_err(store_error)? } else { self.store .commit_raw(&conditions, &writes) .await .map_err(store_error)? }; match outcome { Outcome::Applied => Ok(true), Outcome::Conflict => Ok(false), } }
     }
 
     pub(crate) async fn guarded(&self, rows: &[Row]) -> Result<bool, String> {
@@ -916,42 +639,8 @@ impl Journal {
         self.delete_below().await.map(|()| true)
     }
 
-    pub(crate) async fn delete_below(&self) -> Result<(), String> {
-        loop {
-            let (base, deleted, spans) = {
-                let selected = lock(&self.selected);
-                (selected.below(), selected.deleted, selected.spans.clone())
-            };
-            let drop_spans = spans.partition_point(|&(_, e)| e <= base).min(APPEND_MAX);
-            if deleted >= base && drop_spans == 0 {
-                return Ok(());
-            }
-            let mut rows = Vec::new();
-            for &(s, _) in &spans[..drop_spans] {
-                rows.push(self.row(b'R', s, None, None));
-            }
-            let mut to = deleted;
-            let budget = APPEND_MAX.saturating_sub(rows.len());
-            if deleted < base && budget > 0 {
-                to = base.min(deleted.saturating_add(budget as u64));
-                for at in deleted + 1..=to {
-                    let idx = spans.partition_point(|&(_, e)| e < at);
-                    let in_span = spans.get(idx).is_some_and(|&(s, e)| s <= at && at <= e);
-                    if !in_span {
-                        rows.push(self.row(b'R', at, None, None));
-                    }
-                }
-            }
-            if !rows.is_empty() && !self.guarded(&rows).await? {
-                return Err("the journal moved under its cut".to_owned());
-            }
-            let mut selected = lock(&self.selected);
-            selected.deleted = selected.deleted.max(to);
-            if drop_spans > 0 {
-                let n = drop_spans.min(selected.spans.len());
-                selected.spans.drain(..n);
-            }
-        }
+    impl_one! {
+        pub(crate) async fn delete_below(&self) -> Result<(), String> { loop { let (base, deleted, spans) = { let selected = lock(&self.selected); (selected.below(), selected.deleted, selected.spans.clone()) }; let drop_spans = spans.partition_point(|&(_, e)| e <= base).min(APPEND_MAX); if deleted >= base && drop_spans == 0 { return Ok(()); } let mut rows = Vec::new(); for &(s, _) in &spans[..drop_spans] { rows.push(self.row(b'R', s, None, None)); } let mut to = deleted; let budget = APPEND_MAX.saturating_sub(rows.len()); if deleted < base && budget > 0 { to = base.min(deleted.saturating_add(budget as u64)); for at in deleted + 1..=to { let idx = spans.partition_point(|&(_, e)| e < at); let in_span = spans.get(idx).is_some_and(|&(s, e)| s <= at && at <= e); if !in_span { rows.push(self.row(b'R', at, None, None)); } } } if !rows.is_empty() && !self.guarded(&rows).await? { return Err("the journal moved under its cut".to_owned()); } let mut selected = lock(&self.selected); selected.deleted = selected.deleted.max(to); if drop_spans > 0 { let n = drop_spans.min(selected.spans.len()); selected.spans.drain(..n); } } }
     }
 }
 
