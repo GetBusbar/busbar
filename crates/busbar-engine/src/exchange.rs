@@ -6652,4 +6652,91 @@ mod tests {
         });
         let _ = server.join();
     }
+
+    #[test]
+    fn line_emit_waits_for_queued_store_writes_to_settle() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        struct NoOut;
+        impl crate::pipeline::SyncRespond for NoOut {
+            fn emit(&self, _pieces: u32, _arg: u32, _parts: &[&[u8]]) -> Result<(), String> {
+                Ok(())
+            }
+            fn cut(&self) {}
+            fn waited(&self, _upstream: Duration) {}
+            fn upgrade(&self) -> bool {
+                false
+            }
+            fn has_pending(&self) -> bool {
+                false
+            }
+            fn close(&self, _reason: u32) {}
+        }
+
+        let (store, held) = crate::journal::fixture::store("emit-after-settle");
+        let precs = Arc::new(crate::store::PluginRecords::new(store, None));
+        let records = crate::records::Records::in_store(precs, "mcp", "mcp");
+        let emitted_after_commit = Arc::new(AtomicBool::new(false));
+        let emit_calls = Arc::new(AtomicUsize::new(0));
+        let emit_fn: Arc<LineEmitFn> = {
+            let held = Arc::clone(&held);
+            let seen = Arc::clone(&emitted_after_commit);
+            let calls = Arc::clone(&emit_calls);
+            Arc::new(move |_carrier, _bytes| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                let has_row = !crate::audit::lock(&held).rows.is_empty();
+                seen.store(has_row, Ordering::Relaxed);
+                true
+            })
+        };
+        let state = Cell::new(crate::pipeline::AsyncState::Idle);
+        let mut client = ToClient::new(crate::pipeline::DynOut::new(&NoOut, &state));
+        client.records = Some(&records);
+        client.subject = Some("tester");
+        client.line_emit = Some(emit_fn.as_ref());
+
+        client.take(PlaneOut::Store {
+            flags: p::LK_CALLER,
+            ttl_s: 300,
+            key: b"ask/call-0",
+            value: b"sealed-ask-state",
+        });
+        client.take(PlaneOut::Emit {
+            carrier: 1,
+            bytes: br#"{"jsonrpc":"2.0","id":"busbar:1","method":"elicitation/create"}"#,
+        });
+        assert_eq!(
+            emit_calls.load(Ordering::Relaxed),
+            0,
+            "PlaneOut::Emit must not fire on stdout before queued Store writes settle"
+        );
+        crate::journal::fixture::run(client.settle());
+        assert_eq!(
+            emit_calls.load(Ordering::Relaxed),
+            1,
+            "PlaneOut::Emit must fire once client.settle() commits queued Store writes"
+        );
+        assert!(
+            emitted_after_commit.load(Ordering::Relaxed),
+            "Store row must already be committed when PlaneOut::Emit fires"
+        );
+
+        client.take(PlaneOut::Store {
+            flags: p::LK_CALLER,
+            ttl_s: 300,
+            key: b"ask/call-aborted",
+            value: b"aborted",
+        });
+        client.take(PlaneOut::Emit {
+            carrier: 1,
+            bytes: br#"{"jsonrpc":"2.0","id":"busbar:2","method":"elicitation/create"}"#,
+        });
+        client.error = Some("aborted".to_owned());
+        crate::journal::fixture::run(client.settle());
+        assert_eq!(
+            emit_calls.load(Ordering::Relaxed),
+            1,
+            "aborted exchange must not emit queued out-of-band lines"
+        );
+    }
 }
