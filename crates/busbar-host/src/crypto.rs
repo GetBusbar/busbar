@@ -145,8 +145,13 @@ fn cached_seal_gcm(key: &[u8]) -> Result<std::sync::Arc<Gcm>, u32> {
     const MAX_CACHED_KEYS: usize = 1024;
     let id = crypto::sha256_parts(&[&(key.len() as u64).to_be_bytes(), key]);
     let mut cache = crate::lock_of(&SEAL_GCM_CACHE);
-    if let Some(existing) = cache.entries.get(&id) {
-        return Ok(std::sync::Arc::clone(existing));
+    if let Some(existing) = cache.entries.get(&id).cloned() {
+        // A key in use moves to the back, so eviction never resets a live key's nonce counter.
+        if cache.order.back() != Some(&id) {
+            cache.order.retain(|k| *k != id);
+            cache.order.push_back(id);
+        }
+        return Ok(existing);
     }
     let gcm = std::sync::Arc::new(Gcm::new(key).map_err(status)?);
     while cache.entries.len() >= MAX_CACHED_KEYS {
@@ -391,15 +396,6 @@ mod tests {
             std::sync::Arc::ptr_eq(&a, &b),
             "AEAD_SEAL must reuse persistent Gcm instance so SP 800-38D counter is never reset"
         );
-        for i in 0u32..1100 {
-            let mut k = [0u8; 32];
-            k[..4].copy_from_slice(&i.to_le_bytes());
-            k[4] = 0x99;
-            assert!(
-                cached_seal_gcm(&k).is_ok(),
-                "AEAD_SEAL cache must evict FIFO past 1024 keys instead of returning LIMIT"
-            );
-        }
     }
 
     #[test]

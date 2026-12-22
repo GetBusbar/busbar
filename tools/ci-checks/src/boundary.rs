@@ -11,8 +11,9 @@
 //! - S2 concept-words: no plugin concept word in an identifier, a string literal or a comment. The words are
 //!   generated, never kept here: each `plugins.yaml` entry's `vocabulary:` (the plugin's root term, resource
 //!   kinds, units and protocol words) plus its distinctive names (repo, manifest name, former names);
-//! - S3 no-plane-string-branch: no literal equal to a plugin word in `==`/`!=`, `eq`, a `match` arm,
-//!   `matches!`, a `const`/`static` array, `serde(rename|alias)`, or a segment of a route path;
+//! - S3 no-plane-string-branch: no literal equal to a plugin word in `==`/`!=`, `eq`, a pattern (`match` arm,
+//!   `if let`, at any depth), `matches!`, a `const`/`static` array, `serde(rename|alias)`, or a segment of a
+//!   route path;
 //!   inside an issuer entry's `issuer_crate:` that entry's vocabulary is core's literal, as S2 allows it there;
 //!   an array of two or more literals, each a top-level directory of the repository scanned, is paths;
 //! - S4 auth-reads-no-plane-block: core's authn, ingress and validation code reads no key out of a plane's
@@ -23,7 +24,9 @@
 //! - S11 one-arrival: outside the loader's image-arrival code (admission and image identity, archive fetch,
 //!   unpacking, signature check), no branch (`if`/`while` conditions incl. `let` patterns, `match` scrutinee,
 //!   arms and guards, `matches!`) reads whether a plugin was linked or dropped in
-//!   (owner, ONE-PATH.md: "core <> 7 kinds <> drop in or compiled in (same thing)").
+//!   (owner, ONE-PATH.md: "core <> 7 kinds <> drop in or compiled in (same thing)"). Not such a read: a match
+//!   arm that only binds a name, a hash-chain compound (`CHAIN_COMPOUNDS`), and the linked image set handed to
+//!   a call whose result is matched (`LINKED_SET`);
 //! - S12 issuer-plane-blind: core's issuer crate (a `plugins.yaml` entry's `issuer_crate:`, tests included)
 //!   names no plane word; S2 allows that entry's vocabulary inside that crate only. R22 keeps the kernel's
 //!   top-level issuer block, so S12 does not ask the kernel to drop that identifier.
@@ -41,8 +44,15 @@
 //! - S10 fs-by-capability: file access only in a repo whose manifest declares the filesystem need
 //!   (`[package.metadata.busbar] needs = ["filesystem"]`), never by repo name (CC-64).
 //!
+//! S7-S10 read every source the repository ships (`plugin_rules::shipped_sources`); a crate root or a module
+//! compiled from a file outside those is itself a finding.
+//!
+//! Code inside a macro's body is read by S1, S3, S4, S6 and S11 as any other.
+//!
 //! Test code is never scanned: `tests/` trees, test files by name, `#[cfg(test)]` items and modules,
-//! `#[test]` fns. There is no allowlist: a finding is fixed in the code. One file is not read by S2, by
+//! `#[test]` fns. There is no allowlist: a finding is fixed in the code. One table is not read by S3: the
+//! const arrays of the migrator's `UPGRADE`, which name the exporters 1.5.5 had built in; its comparisons,
+//! patterns and route paths are read. One file is not read by S2, by
 //! a tested rule: the frozen-text home `FROZEN_TEXT_HOME` (frozen 1.5.5 customer text only, its shape
 //! checked instead). S2 also leaves, each by a tested rule on registry data (`plugins.yaml`): the 1.5.5
 //! customer-contract metric label keys `contract_metric_labels:` (that key literal of that metric only, G09c).
@@ -65,10 +75,12 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{BinOp, Expr, ExprLit, Item, Lit, Pat, Token};
 
-use super::core_scan::{identity_hits, test_file};
+use super::core_scan::{identity_hits, str_value, test_file, visit_macro_code};
 use super::fleet::parse_registry;
-use super::plugin_rules::{fs_lines, is_plugin_crate, KINDS};
-use super::{is_test, item_attrs, rel, rust_files, scan_source, sorted_entries, Outcome};
+use super::plugin_rules::{fs_lines, is_plugin_crate, shipped_sources, KINDS};
+use super::{
+    is_test, item_attrs, path_attr, rel, rust_files, scan_source, sorted_entries, Outcome,
+};
 
 /// Core words a plugin may never claim: `provider(s)`, the generic connection library (D2). A word a plane
 /// claims is never one of them, even where core reserves it as a block key (E18-C1, M14).
@@ -123,9 +135,15 @@ const CHAIN_HOME: &str = "crates/busbar-kernel/src/auth/native_";
 pub(crate) const FROZEN_TEXT_HOME: &str = "crates/busbar-engine/src/frozen_customer_text.rs";
 /// S2 migrator scope (boundary plan G08 / PT1 F3, recommended YES by the security doctor; KEEP): the migrator's
 /// INPUT is 1.5.5 config, so its 1.5.5 key names (a plane's own blocks) are the words it must read and report.
-/// S2 does not read the files under exactly this crate path; every other rule still reads them, and the same
-/// word in any other crate (the binary's `root/migrate.rs` included) is still a finding.
-pub(crate) const MIGRATOR_HOME: &str = "crates/busbar-migrate/";
+/// S2 does not read the files under exactly this crate path; every other rule still reads them (S3 all but one
+/// table, [`UPGRADE`]), and the same word in any other crate (the binary's `root/migrate.rs` included) is still
+/// a finding.
+pub(crate) const MIGRATOR_HOME: &str = "tools/busbar-migrate/";
+/// S3: the migrator's file whose const table names the exporters 1.5.5 had built in, each with the plugin that
+/// replaces it. S3 leaves its const arrays; it reads everything else in the file.
+const UPGRADE: &str = "tools/busbar-migrate/src/upgrade.rs";
+/// S3's name for a literal of a `const`/`static` array.
+const CONST_ARRAY: &str = "a const array";
 /// S7: authn words a plane never states (core authenticates, then calls the plane), beside each issuer entry's
 /// `resource_paths:`. The plane's former route credential items are retired: the loader refuses them
 /// (`describe.retired`), so S7 names none.
@@ -327,7 +345,8 @@ impl Vocab {
 }
 
 /// The words of `text`, lower-cased: split at anything that is not a letter or digit and at camel-case
-/// boundaries (`PriceTable` is `price table`, `HTTPServer` is `http server`; `s3` stays one word).
+/// boundaries (`PriceTable` is `price table`, `HTTPServer` is `http server`, `V2Route` is `v2 route`; `s3`
+/// stays one word).
 pub(crate) fn words_of(text: &str) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
@@ -342,7 +361,7 @@ pub(crate) fn words_of(text: &str) -> Vec<String> {
         if c.is_ascii_uppercase() && !word.is_empty() {
             let prev = chars[at - 1];
             let next_lower = chars.get(at + 1).is_some_and(char::is_ascii_lowercase);
-            if prev.is_ascii_lowercase() || (prev.is_ascii_uppercase() && next_lower) {
+            if prev.is_ascii_lowercase() || next_lower {
                 out.push(std::mem::take(&mut word));
             }
         }
@@ -895,7 +914,7 @@ fn in_issuer(rel: &str, issuer: &Issuer) -> bool {
 
 /// Whether `rel` is part of the 1.5.5 config migrator (G08).
 fn is_migrator_home(rel: &str) -> bool {
-    rel.starts_with(MIGRATOR_HOME) || rel.starts_with("tools/busbar-migrate/")
+    rel.starts_with(MIGRATOR_HOME)
 }
 
 /// S12 issuer-plane-blind: each issuer crate (tests included) holds no plane root term, plane key or plane
@@ -973,19 +992,15 @@ impl Branch<'_> {
         }
     }
 
-    fn check_pat(&mut self, pat: &Pat, line: usize) {
-        let mut stack = vec![pat];
-        while let Some(pat) = stack.pop() {
-            match pat {
-                Pat::Or(or) => stack.extend(or.cases.iter()),
-                Pat::Paren(p) => stack.push(&p.pat),
-                Pat::Reference(r) => stack.push(&r.pat),
-                Pat::Lit(l) => {
-                    if let Lit::Str(s) = &l.lit {
-                        self.check(&s.value(), line, "a match arm");
-                    }
-                }
-                _ => {}
+    /// The plugin words among the segments of a route path (`/a/b?c`).
+    fn check_route(&mut self, value: &str, line: usize) {
+        if !value.starts_with('/') {
+            return;
+        }
+        for segment in value.split(['/', '?']).filter(|s| !s.is_empty()) {
+            if self.words.contains(&segment.to_ascii_lowercase()) {
+                self.hits
+                    .push((line, format!("`{segment}` in the route path `{value}`")));
             }
         }
     }
@@ -1005,7 +1020,7 @@ impl Branch<'_> {
                 let table = self.roots_table(array);
                 for elem in &array.elems {
                     if !table {
-                        self.check_expr(elem, "a const array");
+                        self.check_expr(elem, CONST_ARRAY);
                     }
                     self.check_array(elem);
                 }
@@ -1013,7 +1028,7 @@ impl Branch<'_> {
             Expr::Reference(r) => self.check_array(&r.expr),
             Expr::Tuple(tuple) => {
                 for elem in &tuple.elems {
-                    self.check_expr(elem, "a const array");
+                    self.check_expr(elem, CONST_ARRAY);
                     self.check_array(elem);
                 }
             }
@@ -1066,11 +1081,14 @@ impl<'ast> Visit<'ast> for Branch<'_> {
         visit::visit_expr_method_call(self, node);
     }
 
-    fn visit_expr_match(&mut self, node: &'ast syn::ExprMatch) {
-        for arm in &node.arms {
-            self.check_pat(&arm.pat, arm.pat.span().start().line);
+    fn visit_pat(&mut self, node: &'ast Pat) {
+        if let Pat::Lit(ExprLit {
+            lit: Lit::Str(s), ..
+        }) = node
+        {
+            self.check(&s.value(), s.span().start().line, "a match arm");
         }
-        visit::visit_expr_match(self, node);
+        visit::visit_pat(self, node);
     }
 
     fn visit_attribute(&mut self, node: &'ast syn::Attribute) {
@@ -1078,11 +1096,13 @@ impl<'ast> Visit<'ast> for Branch<'_> {
             let mut toks = Vec::new();
             super::plugin_rules::flatten(node.meta.to_token_stream(), &mut toks);
             for pair in toks.windows(3) {
-                if matches!(pair[0].text.as_str(), "rename" | "alias")
-                    && pair[1].text == "="
-                    && pair[2].text.starts_with('"')
+                // `rename(serialize = "..", deserialize = "..")`: flattening drops the parentheses.
+                let key = matches!(
+                    pair[0].text.as_str(),
+                    "rename" | "alias" | "serialize" | "deserialize"
+                );
+                if let Some(value) = str_value(&pair[2].text).filter(|_| key && pair[1].text == "=")
                 {
-                    let value = pair[2].text.trim_matches('"').to_string();
                     self.check(&value, pair[2].line, "serde(rename)");
                 }
             }
@@ -1093,17 +1113,7 @@ impl<'ast> Visit<'ast> for Branch<'_> {
     }
 
     fn visit_lit_str(&mut self, node: &'ast syn::LitStr) {
-        let value = node.value();
-        if value.starts_with('/') {
-            for segment in value.split(['/', '?']).filter(|s| !s.is_empty()) {
-                if self.words.contains(&segment.to_ascii_lowercase()) {
-                    self.hits.push((
-                        node.span().start().line,
-                        format!("`{segment}` in the route path `{value}`"),
-                    ));
-                }
-            }
-        }
+        self.check_route(&node.value(), node.span().start().line);
     }
 
     fn visit_macro(&mut self, node: &'ast syn::Macro) {
@@ -1114,18 +1124,24 @@ impl<'ast> Visit<'ast> for Branch<'_> {
             .is_some_and(|s| s.ident == "matches")
         {
             let parsed = node.parse_body_with(|input: ParseStream| {
-                let _: Expr = input.parse()?;
+                let scrutinee: Expr = input.parse()?;
                 input.parse::<Token![,]>()?;
                 let rest: TokenStream = input.parse()?;
-                Ok(rest)
+                Ok((scrutinee, rest))
             });
-            if let Ok(rest) = parsed {
+            if let Ok((scrutinee, rest)) = parsed {
+                self.visit_expr(&scrutinee);
                 let mut toks = Vec::new();
                 super::plugin_rules::flatten(rest, &mut toks);
-                for tok in toks.iter().filter(|t| t.text.starts_with('"')) {
-                    self.check(tok.text.trim_matches('"'), tok.line, "matches!");
+                for tok in &toks {
+                    if let Some(value) = str_value(&tok.text) {
+                        self.check(&value, tok.line, "matches!");
+                        self.check_route(&value, tok.line);
+                    }
                 }
             }
+        } else {
+            visit_macro_code(&node.tokens, self);
         }
         visit::visit_macro(self, node);
     }
@@ -1233,6 +1249,11 @@ impl<'ast> Visit<'ast> for BlockReads {
         }
         visit::visit_expr_index(self, node);
     }
+
+    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        visit_macro_code(&node.tokens, self);
+        visit::visit_macro(self, node);
+    }
 }
 
 /// S4 over one parsed file of its scope.
@@ -1252,10 +1273,13 @@ fn in_plane_abi(rel: &str) -> bool {
     })
 }
 
-/// Identifiers and string literals of `stream` with their lines: doc text and the `retired { .. }` group
-/// (D9: a retired item keeps its number, under the kind's retired list) are not read.
-fn live_tokens(stream: TokenStream, out: &mut Vec<(usize, String)>) {
+/// Identifiers and string literals of `stream` with their lines: doc text, the declaration of a
+/// `RETIRED_TAGS`/`RETIRED_VALUES` table and, in a `kind!` table (`kind_table`), its `retired { .. }` group
+/// (D9: a retired item keeps its number, under the kind's retired list) are not read. Elsewhere `retired` and
+/// a use of either table are code like any other.
+fn live_tokens(stream: TokenStream, kind_table: bool, out: &mut Vec<(usize, String)>) {
     let toks: Vec<TokenTree> = stream.into_iter().collect();
+    let colon = |at: usize| matches!(toks.get(at), Some(TokenTree::Punct(p)) if p.as_char() == ':');
     let mut at = 0;
     while at < toks.len() {
         match &toks[at] {
@@ -1270,7 +1294,7 @@ fn live_tokens(stream: TokenStream, out: &mut Vec<(usize, String)>) {
                     let doc = g.delimiter() == Delimiter::Bracket
                         && matches!(g.stream().into_iter().next(), Some(TokenTree::Ident(id)) if id == "doc");
                     if !doc {
-                        live_tokens(g.stream(), out);
+                        live_tokens(g.stream(), kind_table, out);
                     }
                     at = next + 1;
                     continue;
@@ -1278,14 +1302,20 @@ fn live_tokens(stream: TokenStream, out: &mut Vec<(usize, String)>) {
             }
             // A kind's `retired { .. }` list: its brace group is not read.
             TokenTree::Ident(id)
-                if id == "retired"
+                if kind_table
+                    && id == "retired"
                     && matches!(toks.get(at + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace) =>
             {
                 at += 2;
                 continue;
             }
-            // `RETIRED_TAGS` / `RETIRED_VALUES` (E01: a retired number with its old name): not read to the `;`.
-            TokenTree::Ident(id) if id == "RETIRED_TAGS" || id == "RETIRED_VALUES" => {
+            // `RETIRED_TAGS: ..` / `RETIRED_VALUES: ..` (E01: a retired number with its old name): the
+            // declaration is not read to its `;`. `NAME::` is a path, a use.
+            TokenTree::Ident(id)
+                if (id == "RETIRED_TAGS" || id == "RETIRED_VALUES")
+                    && colon(at + 1)
+                    && !colon(at + 2) =>
+            {
                 while at < toks.len()
                     && !matches!(&toks[at], TokenTree::Punct(p) if p.as_char() == ';')
                 {
@@ -1293,7 +1323,7 @@ fn live_tokens(stream: TokenStream, out: &mut Vec<(usize, String)>) {
                 }
                 continue;
             }
-            TokenTree::Group(g) => live_tokens(g.stream(), out),
+            TokenTree::Group(g) => live_tokens(g.stream(), kind_table, out),
             TokenTree::Ident(id) => out.push((id.span().start().line, id.to_string())),
             TokenTree::Literal(lit) => {
                 let text = lit.to_string();
@@ -1325,7 +1355,9 @@ fn collect_items(items: &[Item], out: &mut Vec<(usize, String)>) {
                 continue;
             }
         }
-        live_tokens(item.to_token_stream(), out);
+        let kind_table = matches!(item, Item::Macro(table)
+            if table.mac.path.segments.last().is_some_and(|last| last.ident == "kind"));
+        live_tokens(item.to_token_stream(), kind_table, out);
     }
 }
 
@@ -1394,6 +1426,11 @@ impl<'ast> Visit<'ast> for ChainCalls {
         }
         visit::visit_expr_method_call(self, node);
     }
+
+    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        visit_macro_code(&node.tokens, self);
+        visit::visit_macro(self, node);
+    }
 }
 
 // ---- S11: linked or dropped in is the same plugin ------------------------------------------------------------------
@@ -1411,6 +1448,12 @@ const ARRIVAL_CODE: [&str; 6] = [
     "crates/plugin-loader/src/sign.rs",
     "crates/plugin-loader/src/release_trust/",
 ];
+/// Compounds in which an arrival word is about a hash chain, not an image: `encode_linked` encodes a journal
+/// frame linked to the hash of the one before it.
+const CHAIN_COMPOUNDS: &[&str] = &["encode_linked"];
+/// The set of linked images. A `match` on a call's result that hands this set to the call branches on that
+/// result; read any other way in a condition the name is an arrival word like the rest.
+const LINKED_SET: &str = "linked_only";
 
 struct ArrivalBranches {
     words: BTreeMap<String, String>,
@@ -1420,15 +1463,33 @@ struct ArrivalBranches {
 impl ArrivalBranches {
     /// A branch whose condition reads an arrival word (an identifier, a field, a method or a literal).
     fn condition(&mut self, tokens: TokenStream, site: &str) {
+        self.condition_but(tokens, site, None);
+    }
+
+    /// `condition`, with the compound `handed` left unread too.
+    fn condition_but(&mut self, tokens: TokenStream, site: &str, handed: Option<&'static str>) {
+        let compounds: Vec<String> = CHAIN_COMPOUNDS
+            .iter()
+            .copied()
+            .chain(handed)
+            .map(normalize)
+            .collect();
         let mut text = Vec::new();
-        live_tokens(tokens, &mut text);
+        live_tokens(tokens, false, &mut text);
         for (line, token) in text {
-            for word in listed_in(&words_of(&token), &self.words, &[]) {
+            for word in listed_in(&words_of(&token), &self.words, &compounds) {
                 self.hits
                     .push((line, format!("`{word}` in {site} (`{token}`)")));
             }
         }
     }
+}
+
+/// Whether a match arm's whole pattern is a new name (`other => ..`): it matches anything, so it tests
+/// nothing. A capitalized name can be an imported variant or a constant, so it is read.
+fn only_binds(pat: &Pat) -> bool {
+    matches!(pat, Pat::Ident(name) if name.subpat.is_none()
+        && name.ident.to_string().starts_with(|c: char| c.is_ascii_lowercase()))
 }
 
 impl<'ast> Visit<'ast> for ArrivalBranches {
@@ -1455,9 +1516,12 @@ impl<'ast> Visit<'ast> for ArrivalBranches {
     }
 
     fn visit_expr_match(&mut self, node: &'ast syn::ExprMatch) {
-        self.condition(node.expr.to_token_stream(), "a `match`");
+        let handed = matches!(&*node.expr, Expr::Call(_)).then_some(LINKED_SET);
+        self.condition_but(node.expr.to_token_stream(), "a `match`", handed);
         for arm in &node.arms {
-            self.condition(arm.pat.to_token_stream(), "a match arm");
+            if !only_binds(&arm.pat) {
+                self.condition(arm.pat.to_token_stream(), "a match arm");
+            }
             if let Some((_, guard)) = &arm.guard {
                 self.condition(guard.to_token_stream(), "a match guard");
             }
@@ -1473,6 +1537,8 @@ impl<'ast> Visit<'ast> for ArrivalBranches {
             .is_some_and(|s| s.ident == "matches")
         {
             self.condition(node.tokens.clone(), "`matches!`");
+        } else {
+            visit_macro_code(&node.tokens, self);
         }
         visit::visit_macro(self, node);
     }
@@ -1622,15 +1688,17 @@ pub(crate) fn core_file_findings_in(
         }
     }
     if let Some(file) = file {
-        if rel != "tools/busbar-migrate/src/upgrade.rs" {
-            emit(
-                &mut findings,
-                rel,
-                branch_hits(file, branch, roots),
-                "S3 no-plane-string-branch",
-                "core branches on a plugin word: ",
-            );
+        let mut branches = branch_hits(file, branch, roots);
+        if rel == UPGRADE {
+            branches.retain(|(_, note)| !note.ends_with(CONST_ARRAY));
         }
+        emit(
+            &mut findings,
+            rel,
+            branches,
+            "S3 no-plane-string-branch",
+            "core branches on a plugin word: ",
+        );
         if in_s4_scope(rel) {
             emit(
                 &mut findings,
@@ -1987,18 +2055,23 @@ fn foreign_kinds(root: &Path) -> Outcome {
     Ok(findings)
 }
 
-/// `--words <file>`: the enterprise stamps (an empty path is the list absent).
-fn extra_words(args: &[String]) -> Result<String, String> {
+/// `--words <file>`: the enterprise stamps (an empty path is the list absent). Any other argument is an error: a
+/// misspelled `--words` would run the check without them.
+pub(crate) fn extra_words(args: &[String]) -> Result<String, String> {
+    let mut words = String::new();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
-        if arg == "--words" {
-            let path = iter.next().ok_or("--words needs a file")?;
-            if !path.is_empty() {
-                return std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"));
-            }
+        if arg != "--words" {
+            return Err(format!(
+                "unknown argument `{arg}` (usage: [--words <file>])"
+            ));
+        }
+        let path = iter.next().ok_or("--words needs a file")?;
+        if !path.is_empty() {
+            words = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
         }
     }
-    Ok(String::new())
+    Ok(words)
 }
 
 /// `core-boundary [--words <file>]`.
@@ -2233,21 +2306,8 @@ pub(crate) fn lock_findings(lock: &str, own_repo: &str) -> Vec<String> {
 
 /// The `[package]` name of a `Cargo.toml`.
 fn package_name(manifest: &str) -> Option<String> {
-    let mut inside = false;
-    for line in manifest.lines().map(str::trim) {
-        if line.starts_with('[') {
-            inside = line == "[package]";
-            continue;
-        }
-        if inside {
-            if let Some(rest) = line.strip_prefix("name") {
-                if let Some(value) = rest.trim_start().strip_prefix('=') {
-                    return Some(quoted(value));
-                }
-            }
-        }
-    }
-    None
+    let doc = toml_edit::ImDocument::parse(manifest).ok()?;
+    doc.get("package")?.get("name")?.as_str().map(str::to_owned)
 }
 
 /// Whether a `Cargo.toml` declares the filesystem need: `needs = [.. "filesystem" ..]` under
@@ -2332,7 +2392,8 @@ pub(crate) fn auth_plane_hits(
 fn walk_repo(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     for path in sorted_entries(dir)? {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if name == "target" || name == ".git" {
+        // Cargo's own output, not a source module that happens to be named `target`.
+        if name == ".git" || super::no_sonic_rs::is_cargo_target_dir(dir, dir, &path)? {
             continue;
         }
         if path.is_dir() {
@@ -2344,6 +2405,93 @@ fn walk_repo(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
+/// The modules (`#[path = ".."]`) and `include!`d files a source's production code takes by a path that climbs
+/// (`../`): `(line, path)`.
+fn climbing_sources(file: &syn::File) -> Vec<(usize, String)> {
+    struct Climbs(Vec<(usize, String)>);
+    impl Climbs {
+        fn note(&mut self, line: usize, path: String) {
+            if path.split('/').any(|part| part == "..") {
+                self.0.push((line, path));
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for Climbs {
+        fn visit_item(&mut self, item: &'ast Item) {
+            if !is_test(item_attrs(item)) {
+                visit::visit_item(self, item);
+            }
+        }
+        fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+            if !is_test(&node.attrs) {
+                visit::visit_impl_item_fn(self, node);
+            }
+        }
+        fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+            if let Some(path) = path_attr(&module.attrs).filter(|_| module.content.is_none()) {
+                self.note(module.ident.span().start().line, path);
+            }
+            visit::visit_item_mod(self, module);
+        }
+        fn visit_macro(&mut self, node: &'ast syn::Macro) {
+            let include = node
+                .path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident == "include");
+            match node.parse_body::<syn::LitStr>() {
+                Ok(path) if include => self.note(path.span().start().line, path.value()),
+                _ => {
+                    visit_macro_code(&node.tokens, self);
+                }
+            }
+            visit::visit_macro(self, node);
+        }
+    }
+    let mut scan = Climbs(Vec::new());
+    scan.visit_file(file);
+    scan.0
+}
+
+/// The `[lib]` and `[[bin]]` paths a `Cargo.toml` states for its shipped crate roots. A `[[bin]]` in the
+/// `fuzz_targets/` of a package marked `cargo-fuzz = true` is a fuzz harness and ships nowhere.
+pub(crate) fn crate_roots(manifest: &str) -> Vec<String> {
+    let Ok(doc) = toml_edit::ImDocument::parse(manifest) else {
+        return Vec::new();
+    };
+    let path = |target: &dyn toml_edit::TableLike| {
+        target
+            .get("path")
+            .and_then(toml_edit::Item::as_str)
+            .map(str::to_owned)
+    };
+    let lib = doc.get("lib").and_then(toml_edit::Item::as_table_like);
+    let bin = doc.get("bin");
+    let tables = bin
+        .and_then(toml_edit::Item::as_array_of_tables)
+        .into_iter()
+        .flat_map(toml_edit::ArrayOfTables::iter)
+        .filter_map(|bin| path(bin));
+    // `bin = [{ .. }]`, the same table inline.
+    let inline = bin
+        .and_then(toml_edit::Item::as_array)
+        .into_iter()
+        .flat_map(toml_edit::Array::iter)
+        .filter_map(toml_edit::Value::as_inline_table)
+        .filter_map(|bin| path(bin));
+    let fuzz = doc
+        .get("package")
+        .and_then(|package| package.get("metadata"))
+        .and_then(|metadata| metadata.get("cargo-fuzz"))
+        .and_then(toml_edit::Item::as_bool)
+        == Some(true);
+    let harness = |bin: &str| fuzz && Path::new(bin).parent() == Some(Path::new("fuzz_targets"));
+    lib.and_then(path)
+        .into_iter()
+        .chain(tables.chain(inline).filter(|bin| !harness(bin)))
+        .collect()
+}
+
 /// S7-S10 over one plugin repository checkout.
 pub(crate) fn scan_plugin_repo(repo: &Path, vocab: &Vocab) -> Outcome {
     let mut paths = Vec::new();
@@ -2351,12 +2499,29 @@ pub(crate) fn scan_plugin_repo(repo: &Path, vocab: &Vocab) -> Outcome {
     let read = |path: &Path| {
         std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", rel(repo, path)))
     };
+    let sources = shipped_sources(repo, &paths)?;
+    // Whether `target`, stated in the file `from`, is one of them.
+    let is_shipped = |from: &Path, target: &str| {
+        let dir = from.parent().unwrap_or(repo);
+        let file = super::normalize(&dir.join(target));
+        sources.iter().any(|(path, _)| *path == file)
+    };
+    let mut findings = Vec::new();
     let mut names = Vec::new();
     let mut fs_need = false;
     for path in paths.iter().filter(|p| p.ends_with("Cargo.toml")) {
         let text = read(path)?;
         names.extend(package_name(&text));
         fs_need |= declares_fs_need(&text);
+        for target in crate_roots(&text) {
+            if !is_shipped(path, &target) {
+                findings.push(format!(
+                    "{}: the crate root `{target}` is no shipped source of this repository, so no rule reads \
+                     it; keep it under `src` (S7-S10 shipped sources)",
+                    rel(repo, path)
+                ));
+            }
+        }
     }
     let own = names
         .iter()
@@ -2366,7 +2531,6 @@ pub(crate) fn scan_plugin_repo(repo: &Path, vocab: &Vocab) -> Outcome {
         .ok_or("no busbar-<kind>-<name> package in the repository")?
         .to_string();
     let kind = own.split('-').nth(1).unwrap_or("").to_string();
-    let mut findings = Vec::new();
     if kind == "auth" {
         for path in paths.iter().filter(|p| p.ends_with("Cargo.toml")) {
             if let Some(name) = package_name(&read(path)?) {
@@ -2387,31 +2551,25 @@ pub(crate) fn scan_plugin_repo(repo: &Path, vocab: &Vocab) -> Outcome {
     let lock = repo.join("Cargo.lock");
     if lock.is_file() {
         findings.extend(lock_findings(&read(&lock)?, &own));
+    } else {
+        findings.push(
+            "Cargo.lock: missing; the S9 lock rules cannot be checked (S9 plugin-deps)".to_string(),
+        );
     }
-    for path in paths
-        .iter()
-        .filter(|p| p.extension().is_some_and(|e| e == "rs"))
-    {
+    // The repository, not one file of it, states `D_SERVE_PUBLIC` with a path core serves.
+    let mut serves: Option<String> = None;
+    let mut serves_path = false;
+    for (path, text) in &sources {
         let relative = rel(repo, path);
-        let parts: Vec<&str> = relative.split('/').collect();
-        let shipped = parts.contains(&"src")
-            && !parts
-                .iter()
-                .any(|part| matches!(*part, "tests" | "benches" | "examples"))
-            && !test_file(Path::new(&relative));
-        if !shipped {
-            continue;
-        }
-        let text = read(path)?;
         if !fs_need {
-            for line in fs_lines(&text) {
+            for line in fs_lines(text) {
                 findings.push(format!(
                     "{relative}:{line}: file access, and no manifest declares the `{FS_NEED}` need \
                      (S10 fs-by-capability, §15 rule 9)"
                 ));
             }
         }
-        let file = match syn::parse_file(&text) {
+        let file = match syn::parse_file(text) {
             Ok(file) if is_test(&file.attrs) => continue,
             Ok(file) => file,
             Err(error) => {
@@ -2419,7 +2577,15 @@ pub(crate) fn scan_plugin_repo(repo: &Path, vocab: &Vocab) -> Outcome {
                 continue;
             }
         };
-        let payload = parts.iter().any(|part| {
+        for (line, target) in climbing_sources(&file) {
+            if !is_shipped(path, &target) {
+                findings.push(format!(
+                    "{relative}:{line}: compiles `{target}`, no shipped source of this repository, so no rule \
+                     reads it; keep it under `src` (S7-S10 shipped sources)"
+                ));
+            }
+        }
+        let payload = relative.split('/').any(|part| {
             let stem = part.strip_suffix(".rs").unwrap_or(part);
             PAYLOAD_MODULES
                 .iter()
@@ -2440,23 +2606,24 @@ pub(crate) fn scan_plugin_repo(repo: &Path, vocab: &Vocab) -> Outcome {
             findings.push(format!("{relative}:{line}: {note} ({rule})"));
         }
         if kind == "auth" {
-            let live = production_live(&file);
-            let serves = live.iter().find(|(_, text)| text == SERVE_PUBLIC);
-            let path = live.iter().any(|(_, text)| {
-                text.contains('"')
+            for (line, text) in production_live(&file) {
+                if text == SERVE_PUBLIC && serves.is_none() {
+                    serves = Some(format!("{relative}:{line}"));
+                }
+                serves_path |= text.contains('"')
                     && vocab
                         .issuers
                         .iter()
                         .flat_map(|issuer| &issuer.server_paths)
-                        .any(|p| text.contains(p.as_str()))
-            });
-            if let (Some((line, _)), true) = (serves, path) {
-                findings.push(format!(
-                    "{relative}:{line}: an auth plugin states `{SERVE_PUBLIC}` with a well-known \
-                     authorization-server path; core serves it (S9 plugin-deps)"
-                ));
+                        .any(|p| text.contains(p.as_str()));
             }
         }
+    }
+    if let Some(at) = serves.filter(|_| serves_path) {
+        findings.push(format!(
+            "{at}: an auth plugin states `{SERVE_PUBLIC}` with a well-known authorization-server path; core \
+             serves it (S9 plugin-deps)"
+        ));
     }
     Ok(findings)
 }
@@ -2469,6 +2636,8 @@ pub(crate) fn plugin_boundary(root: &Path, args: &[String]) -> Outcome {
         .ok_or("plugin-boundary <repo-dir> [--words <file>]: the repo dir comes first")?;
     let yaml = std::fs::read_to_string(root.join("plugins.yaml"))
         .map_err(|error| format!("plugins.yaml: {error}"))?;
-    let vocab = Vocab::new(&yaml, &extra_words(args)?);
-    scan_plugin_repo(Path::new(dir), &vocab)
+    let vocab = Vocab::new(&yaml, &extra_words(&args[1..])?);
+    // Absolute: a source is matched to the paths other sources state by its whole path.
+    let repo = std::fs::canonicalize(dir).map_err(|error| format!("{dir}: {error}"))?;
+    scan_plugin_repo(&repo, &vocab)
 }

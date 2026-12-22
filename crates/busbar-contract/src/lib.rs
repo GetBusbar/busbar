@@ -15,6 +15,14 @@
 #![deny(missing_docs)]
 #![deny(missing_debug_implementations)]
 
+/// Emits its items as written (test-support helpers kept compact, as host and engine do).
+#[cfg(any(test, feature = "test-support"))]
+macro_rules! impl_one {
+    ($($tt:tt)*) => {
+        $($tt)*
+    };
+}
+
 #[allow(missing_docs)]
 /// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.
 pub mod auth;

@@ -170,15 +170,18 @@ fn escape(chars: &[char], at: &mut usize) -> Result<u32, String> {
         '\'' => 39,
         '"' => 34,
         'x' => {
-            let hex: String = chars[*at..*at + 2].iter().collect();
+            let hex = chars.get(*at..*at + 2).ok_or("truncated \\x escape")?;
             *at += 2;
-            u32::from_str_radix(&hex, 16).map_err(|e| e.to_string())?
+            u32::from_str_radix(&hex.iter().collect::<String>(), 16).map_err(|e| e.to_string())?
         }
         'u' => {
             // \u{...}
+            if chars.get(*at) != Some(&'{') {
+                return Err("\\u without a `{`".into());
+            }
             *at += 1;
             let start = *at;
-            while chars[*at] != '}' {
+            while *chars.get(*at).ok_or("unterminated \\u escape")? != '}' {
                 *at += 1;
             }
             let hex: String = chars[start..*at]
@@ -318,7 +321,6 @@ fn number(chars: &[char], at: &mut usize) -> Tok {
     let start = *at;
     let hex = chars[*at] == '0' && matches!(chars.get(*at + 1), Some('x') | Some('b') | Some('o'));
     while *at < chars.len() && (chars[*at] == '_' || chars[*at].is_alphanumeric()) {
-        // An exponent sign: `1e-3`.
         *at += 1;
     }
     let mut float = false;
@@ -330,6 +332,22 @@ fn number(chars: &[char], at: &mut usize) -> Tok {
         *at += 1;
         while *at < chars.len() && (chars[*at] == '_' || chars[*at].is_alphanumeric()) {
             *at += 1;
+        }
+    }
+    // An exponent (`1e3`, `1.5e-3`) is the first character after the digits; `1usize`'s `e` is its suffix's.
+    let exponent = (start..*at)
+        .find(|&i| !chars[i].is_ascii_digit() && !matches!(chars[i], '_' | '.'))
+        .filter(|&i| !hex && matches!(chars[i], 'e' | 'E'));
+    if let Some(e) = exponent {
+        float = true;
+        if e + 1 == *at
+            && matches!(chars.get(*at), Some('+' | '-'))
+            && chars.get(*at + 1).is_some_and(char::is_ascii_digit)
+        {
+            *at += 1;
+            while *at < chars.len() && (chars[*at] == '_' || chars[*at].is_alphanumeric()) {
+                *at += 1;
+            }
         }
     }
     let text: String = chars[start..*at].iter().collect();
@@ -368,11 +386,6 @@ mod tests {
         assert_eq!(toks[4], Tok::Lit(Lit::Byte(b'c')));
         assert_eq!(toks[5], Tok::Lit(Lit::Str("A\n".into())));
     }
-}
-
-#[cfg(test)]
-mod fix1_red_tests {
-    use super::*;
 
     #[test]
     fn fix1_a_truncated_escape_is_an_error_not_a_panic() {

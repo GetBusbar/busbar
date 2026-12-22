@@ -13,7 +13,7 @@ use busbar_plugin_sdk::fail::failed::F_LIMIT;
 use busbar_plugin_sdk::fail::{CallError, FaultReason};
 use busbar_plugin_sdk::host_side::answer::Answer;
 use busbar_plugin_sdk::host_side::codec::transport::{
-    decode, encode_rendezvous, sealed_lengths, Bad, Call,
+    decode_batch, encode_rendezvous, sealed_lengths, Bad, Call,
 };
 use busbar_plugin_sdk::host_side::out_bufs::{sync_out, HostOut};
 use busbar_plugin_sdk::host_side::scrub::{fail_text, Scrub};
@@ -124,7 +124,9 @@ impl TransportAdapter {
                 return Err(self.refusal(&a));
             }
             let offer = decode_offer(&a, role).map_err(|e| self.fault(Bad::Rec(e)))?;
-            super::accepted(&a, self.sinks(), offer)
+            super::record_answer(&a, self.sinks())
+                .map_err(|e| PortError::Call(self.proxy.instance().charge(e)))?;
+            Ok(offer)
         })
     }
 
@@ -151,8 +153,11 @@ impl TransportAdapter {
         if !a.is_ok() {
             return Err(self.refusal(a));
         }
-        decode(a.records(), call, wire, sink).map_err(|bad| self.fault(bad))?;
-        super::accepted(a, self.sinks(), ())
+        let batch = decode_batch(a.records(), call, wire).map_err(|bad| self.fault(bad))?;
+        super::record_answer(a, self.sinks())
+            .map_err(|e| PortError::Call(self.proxy.instance().charge(e)))?;
+        batch.for_each(sink);
+        Ok(())
     }
 
     fn refusal(&self, a: &Answer<'_>) -> PortError {
@@ -547,102 +552,6 @@ mod tests {
         );
     }
 
-    /// C-ALPN (adapter arm): `offer` is asked once per declared side, server first; the cache answers each
-    /// side its own list, `defaults` only for ROLE_CLIENT, and nothing for any other role.
-    #[test]
-    fn alpn_is_cached_per_declared_side() {
-        assert!(declared_roles(FB_SERVER | FB_CLIENT | FB_DATAGRAM).eq([ROLE_SERVER, ROLE_CLIENT]));
-        assert!(declared_roles(FB_CLIENT).eq([ROLE_CLIENT]));
-        assert_eq!(declared_roles(FB_DATAGRAM).count(), 0);
-        let mut offers = Offers::default();
-        offers.set(
-            ROLE_SERVER,
-            Offer {
-                alpn: Box::new([Box::from("h2"), Box::from("http/1.1")]),
-                defaults: Box::default(),
-            },
-        );
-        offers.set(
-            ROLE_CLIENT,
-            Offer {
-                alpn: Box::new([Box::from("http/1.1")]),
-                defaults: Box::new([(Box::from("accept"), Box::from("*/*"))]),
-            },
-        );
-        let list = |ids: &[Box<str>]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
-        assert_eq!(list(offers.alpn(ROLE_SERVER)), ["h2", "http/1.1"]);
-        assert_eq!(list(offers.alpn(ROLE_CLIENT)), ["http/1.1"]);
-        assert!(offers.alpn(ROLE_DATAGRAM).is_empty());
-        assert_eq!(offers.defaults(ROLE_CLIENT).len(), 1);
-        assert!(offers.defaults(ROLE_SERVER).is_empty());
-        assert!(Offers::default().alpn(ROLE_SERVER).is_empty());
-    }
-
-    /// L9: every `ConnIn` field reaches the kind's view, `head` (CONN_UPGRADED, CONN_DIAL) included; distinct
-    /// lengths catch a dropped or swapped field.
-    #[test]
-    fn conn_info_carries_every_field() {
-        let c = ConnIn {
-            role: ROLE_SERVER,
-            flags: 4,
-            alpn: "h",
-            sni: "sn",
-            peer: "pee",
-            local: "loca",
-            tls_peer_cert: b"certs",
-            leftover: b"leftov",
-            head: b"head-re",
-            local_fingerprint: "sha-256 ",
-            mono_ns: 11,
-        };
-        let i = conn_info(&c);
-        assert_eq!((i.role, i.flags, i.mono_ns), (ROLE_SERVER, 4, 11));
-        assert_eq!(
-            [i.alpn.len(), i.sni.len(), i.peer.len(), i.local.len()],
-            [1, 2, 3, 4]
-        );
-        assert_eq!(
-            [
-                i.tls_peer_cert.len(),
-                i.leftover.len(),
-                i.head.len(),
-                i.local_fingerprint.len()
-            ],
-            [5, 6, 7, 8]
-        );
-    }
-
-    #[test]
-    fn an_event_argument_is_one_record() {
-        let one = |ev: TransportEvent<'_>| {
-            let (code, w) = event_arg(&ev).expect("fits");
-            let mut recs = Records::new(w.as_bytes());
-            let rec = recs.next().expect("one record").expect("framed");
-            assert!(recs.next().is_none());
-            (code, rec.tag, rec.body.len())
-        };
-        assert_eq!(
-            one(TransportEvent::Path {
-                path: 1,
-                flags: 8,
-                addr: "192.0.2.1:4000"
-            }),
-            (EV_PATH, tag::EVENT_PATH, 8 + 14)
-        );
-        assert_eq!(
-            one(TransportEvent::Keying {
-                path: 1,
-                profile: 1,
-                material: &[7; 60]
-            }),
-            (EV_KEYING, tag::EVENT_KEYING, 8 + 60)
-        );
-        assert_eq!(
-            one(TransportEvent::Rendezvous("v=0")),
-            (EV_RENDEZVOUS, generic::TEXT, 3)
-        );
-    }
-
     #[test]
     fn fix1_a_transport_answer_the_ledger_refuses_hands_the_sink_nothing() {
         use crate::host_fns::HOST;
@@ -776,5 +685,101 @@ mod tests {
             "an undeclared ledger row faults the call: {answer:?}"
         );
         assert_eq!(items, 0, "a refused answer reached the sink");
+    }
+
+    /// C-ALPN (adapter arm): `offer` is asked once per declared side, server first; the cache answers each
+    /// side its own list, `defaults` only for ROLE_CLIENT, and nothing for any other role.
+    #[test]
+    fn alpn_is_cached_per_declared_side() {
+        assert!(declared_roles(FB_SERVER | FB_CLIENT | FB_DATAGRAM).eq([ROLE_SERVER, ROLE_CLIENT]));
+        assert!(declared_roles(FB_CLIENT).eq([ROLE_CLIENT]));
+        assert_eq!(declared_roles(FB_DATAGRAM).count(), 0);
+        let mut offers = Offers::default();
+        offers.set(
+            ROLE_SERVER,
+            Offer {
+                alpn: Box::new([Box::from("h2"), Box::from("http/1.1")]),
+                defaults: Box::default(),
+            },
+        );
+        offers.set(
+            ROLE_CLIENT,
+            Offer {
+                alpn: Box::new([Box::from("http/1.1")]),
+                defaults: Box::new([(Box::from("accept"), Box::from("*/*"))]),
+            },
+        );
+        let list = |ids: &[Box<str>]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        assert_eq!(list(offers.alpn(ROLE_SERVER)), ["h2", "http/1.1"]);
+        assert_eq!(list(offers.alpn(ROLE_CLIENT)), ["http/1.1"]);
+        assert!(offers.alpn(ROLE_DATAGRAM).is_empty());
+        assert_eq!(offers.defaults(ROLE_CLIENT).len(), 1);
+        assert!(offers.defaults(ROLE_SERVER).is_empty());
+        assert!(Offers::default().alpn(ROLE_SERVER).is_empty());
+    }
+
+    /// L9: every `ConnIn` field reaches the kind's view, `head` (CONN_UPGRADED, CONN_DIAL) included; distinct
+    /// lengths catch a dropped or swapped field.
+    #[test]
+    fn conn_info_carries_every_field() {
+        let c = ConnIn {
+            role: ROLE_SERVER,
+            flags: 4,
+            alpn: "h",
+            sni: "sn",
+            peer: "pee",
+            local: "loca",
+            tls_peer_cert: b"certs",
+            leftover: b"leftov",
+            head: b"head-re",
+            local_fingerprint: "sha-256 ",
+            mono_ns: 11,
+        };
+        let i = conn_info(&c);
+        assert_eq!((i.role, i.flags, i.mono_ns), (ROLE_SERVER, 4, 11));
+        assert_eq!(
+            [i.alpn.len(), i.sni.len(), i.peer.len(), i.local.len()],
+            [1, 2, 3, 4]
+        );
+        assert_eq!(
+            [
+                i.tls_peer_cert.len(),
+                i.leftover.len(),
+                i.head.len(),
+                i.local_fingerprint.len()
+            ],
+            [5, 6, 7, 8]
+        );
+    }
+
+    #[test]
+    fn an_event_argument_is_one_record() {
+        let one = |ev: TransportEvent<'_>| {
+            let (code, w) = event_arg(&ev).expect("fits");
+            let mut recs = Records::new(w.as_bytes());
+            let rec = recs.next().expect("one record").expect("framed");
+            assert!(recs.next().is_none());
+            (code, rec.tag, rec.body.len())
+        };
+        assert_eq!(
+            one(TransportEvent::Path {
+                path: 1,
+                flags: 8,
+                addr: "192.0.2.1:4000"
+            }),
+            (EV_PATH, tag::EVENT_PATH, 8 + 14)
+        );
+        assert_eq!(
+            one(TransportEvent::Keying {
+                path: 1,
+                profile: 1,
+                material: &[7; 60]
+            }),
+            (EV_KEYING, tag::EVENT_KEYING, 8 + 60)
+        );
+        assert_eq!(
+            one(TransportEvent::Rendezvous("v=0")),
+            (EV_RENDEZVOUS, generic::TEXT, 3)
+        );
     }
 }

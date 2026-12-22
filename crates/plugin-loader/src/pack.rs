@@ -770,15 +770,30 @@ fn complete_manifest(
         .map_err(|e| format!("isolated inspector returned invalid JSON: {e}"))?;
     let completed: Manifest = busbar_contract::json::from_value(&val)
         .map_err(|e| format!("isolated inspector returned invalid manifest: {e}"))?;
+    let mut former = completed.former_names.iter();
     let id_ok = completed.name == manifest.name
         && completed.alias == manifest.alias
         && completed.kind == manifest.kind
         && completed.publisher == manifest.publisher
-        && completed.sha256 == sha256_hex(lib_bytes);
+        && completed.sha256 == sha256_hex(lib_bytes)
+        && completed.statement.is_some()
+        && (manifest.version.is_empty() || completed.version == manifest.version)
+        && abi_assertion.is_none_or(|abi| completed.abi_version == abi)
+        && (manifest.former_names.is_empty()
+            || (former.by_ref().filter(|n| **n != manifest.alias)).eq(&manifest.former_names));
     if !id_ok {
         return Err("isolated inspector returned mismatched manifest identity".into());
     }
-    Ok(completed)
+    // The child ran the candidate's own code: only what an image states is taken from it, and every
+    // other signed field stays this process's own.
+    Ok(Manifest {
+        version: completed.version,
+        abi_version: completed.abi_version,
+        sha256: completed.sha256,
+        statement: completed.statement,
+        former_names: completed.former_names,
+        ..manifest
+    })
 }
 
 struct InspectTempDir(std::path::PathBuf);

@@ -14,6 +14,7 @@ docker:
     args: ["-jar", "DynamoDBLocal.jar", "-inMemory", "-sharedDb"]
     init:
       - |
+        for i in $(seq 60); do curl -s --max-time 2 -o /dev/null "http://127.0.0.1:{DDB_PORT}/" && break; sleep 1; done
         curl -sf -X POST "http://127.0.0.1:{DDB_PORT}/" \
           -H 'Content-Type: application/x-amz-json-1.0' \
           -H 'X-Amz-Target: DynamoDB_20120810.CreateTable' \

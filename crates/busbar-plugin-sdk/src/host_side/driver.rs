@@ -526,7 +526,15 @@ impl<'a, N: Needs> Driver<'a, N> {
                 }
                 match OwnedAnswer::new(status, buf) {
                     Ok(answer) => Ok(Finished { answer, instance }),
-                    Err(reason) => Err(self.fault(reason)),
+                    Err(reason) => {
+                        // The refused instance closes under this slot's owner and watchdog.
+                        if let Some(live) = instance {
+                            let _ = step_fixed(caller.slot, watch::ENTRY_CLOSE, &mut [], |_| {
+                                drop(live)
+                            });
+                        }
+                        Err(self.fault(reason))
+                    }
                 }
             }
             Status::FAULT if has_need(guard.bufs.out[cur].bytes()) => {
@@ -671,6 +679,7 @@ impl<N: Needs, K: Kind> ChainGuard<'_, '_, N, K> {
         let Some(chain) = self.chain.take() else {
             return;
         };
+        let _outermost = Outermost::enter();
         let status = {
             let _owner = crate::host_side::entry::Owning::set(self.caller.slot);
             let _watched = Watched::enter(self.caller.slot, ENTRY_CANCEL);
@@ -696,6 +705,7 @@ fn cancelled(slot: u32, image_owned: bool, status: Status) {
 
 /// Cancels a dropped session under the instance's owner/watch scope with migration denied.
 fn session_cancel(slot: u32, cancel: &mut dyn FnMut() -> Status) {
+    let _outermost = Outermost::enter();
     let _migration = crate::host_side::entry::MigrationScope::deny();
     let status = {
         let _owner = crate::host_side::entry::Owning::set(slot);
@@ -1425,6 +1435,31 @@ mod tests {
         assert_eq!(last.load(Ordering::Relaxed), 10, "back to class 0");
     }
 
+    /// A session cancelled outside any other entry is an outermost entry: what it was lent is wiped at its
+    /// exit, so the next one starts the thread's crypto arena over.
+    #[test]
+    fn fix1_a_session_cancel_resets_the_crypto_arena() {
+        use crate::host_side::host_vt::{HOST, TestCrypto, vt};
+        std::thread::spawn(|| {
+            let lent_at = || {
+                let mut at = 0;
+                session_cancel(7, &mut || {
+                    at = HOST.scoped(|ctx| {
+                        let lent = vt::random::<TestCrypto>(ctx, 32);
+                        assert_eq!(lent.out.get().len(), 32);
+                        lent.out.get().as_ptr().addr()
+                    });
+                    Status::OK
+                });
+                at
+            };
+            let first = lent_at();
+            assert_eq!(lent_at(), first, "the second cancel reuses the wiped arena");
+        })
+        .join()
+        .expect("test thread");
+    }
+
     #[test]
     fn a_block_for_a_known_size_is_the_class_that_holds_it() {
         let classes = crate::host_side::out_bufs::CLASSES;
@@ -1981,30 +2016,5 @@ mod tests {
             Some(NeedErr::Invalid),
             "a commit past the bound is refused"
         );
-    }
-
-    /// A session cancelled outside any other entry is an outermost entry: what it was lent is wiped at its
-    /// exit, so the next one starts the thread's crypto arena over.
-    #[test]
-    fn fix1_a_session_cancel_resets_the_crypto_arena() {
-        use crate::host_side::host_vt::{HOST, TestCrypto, vt};
-        std::thread::spawn(|| {
-            let lent_at = || {
-                let mut at = 0;
-                session_cancel(7, &mut || {
-                    at = HOST.scoped(|ctx| {
-                        let lent = vt::random::<TestCrypto>(ctx, 32);
-                        assert_eq!(lent.out.get().len(), 32);
-                        lent.out.get().as_ptr().addr()
-                    });
-                    Status::OK
-                });
-                at
-            };
-            let first = lent_at();
-            assert_eq!(lent_at(), first, "the second cancel reuses the wiped arena");
-        })
-        .join()
-        .expect("test thread");
     }
 }

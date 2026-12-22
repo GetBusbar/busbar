@@ -566,9 +566,15 @@ impl From<AnswerErr> for Fail {
     }
 }
 
-/// The typed records of a core answer, in order.
-#[derive(Clone, Copy, Debug)]
+/// The typed records of a core answer, in order. `Debug` shows only the length: the records can hold a credential.
+#[derive(Clone, Copy)]
 pub struct Answers<'a>(&'a [u8]);
+
+impl core::fmt::Debug for Answers<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Answers({} bytes)", self.0.len())
+    }
+}
 
 impl<'a> Answers<'a> {
     pub fn new(bytes: &'a [u8]) -> Self {
@@ -1375,21 +1381,6 @@ mod chain_state_tests {
         assert_eq!(fail.code(), crate::fail::refused::R_INVALID);
     }
 
-    #[test]
-    fn screened_into_counts_cl_body_unchanged_as_payload() {
-        let mut staged = Staged::new();
-        staged.respond(200, 0).expect("respond");
-        staged.body_unchanged().expect("body_unchanged");
-        staged.end().expect("end");
-        let mut dst = Staged::new();
-        let seen = staged.screened_into(&mut dst).expect("screened_into");
-        assert!(
-            seen.payload,
-            "CL_BODY_UNCHANGED must set Screened::payload so output screening sees it"
-        );
-        assert!(seen.ended);
-    }
-
     /// The records of an answer can hold an issued credential, so their `Debug` states the length alone.
     #[test]
     fn fix1_answers_debug_shows_no_record_bytes() {
@@ -1404,5 +1395,20 @@ mod chain_state_tests {
         let shown = format!("{:?}", Answers::new(ans.as_bytes()));
         assert_eq!(shown, format!("Answers({} bytes)", ans.as_bytes().len()));
         assert!(!shown.contains("115, 51, 99"), "{shown}");
+    }
+
+    #[test]
+    fn screened_into_counts_cl_body_unchanged_as_payload() {
+        let mut staged = Staged::new();
+        staged.respond(200, 0).expect("respond");
+        staged.body_unchanged().expect("body_unchanged");
+        staged.end().expect("end");
+        let mut dst = Staged::new();
+        let seen = staged.screened_into(&mut dst).expect("screened_into");
+        assert!(
+            seen.payload,
+            "CL_BODY_UNCHANGED must set Screened::payload so output screening sees it"
+        );
+        assert!(seen.ended);
     }
 }

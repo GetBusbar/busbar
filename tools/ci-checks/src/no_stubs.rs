@@ -154,9 +154,10 @@ fn walk(tokens: TokenStream, hits: &mut Vec<(usize, Kind)>) {
     for (at, tree) in trees.iter().enumerate() {
         match tree {
             TokenTree::Ident(ident) => {
-                let next_bang =
-                    matches!(trees.get(at + 1), Some(TokenTree::Punct(p)) if p.as_char() == '!');
-                if next_bang {
+                // A macro call has a delimited group after its `!`; `todo != x` is a comparison.
+                let call = matches!(trees.get(at + 1), Some(TokenTree::Punct(p)) if p.as_char() == '!')
+                    && matches!(trees.get(at + 2), Some(TokenTree::Group(_)));
+                if call {
                     if let Some(name) = STUBS.into_iter().find(|stub| ident == stub) {
                         hits.push((ident.span().start().line, Kind::Stub(name)));
                     }

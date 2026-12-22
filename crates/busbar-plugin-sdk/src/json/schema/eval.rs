@@ -520,6 +520,7 @@ impl Compiled {
         );
         let mut unexpected: Vec<&str> = Vec::new();
         for (name, member) in object.iter() {
+            cx.spend_bytes(name.len())?;
             let mut matched = false;
             if let Some(&at) = k.properties.get(name) {
                 matched = true;
@@ -527,7 +528,7 @@ impl Compiled {
                 self.node(at, member, &ip.key(name), &path.key(name), cx, depth)?;
             }
             for (pattern, at) in &k.pattern_properties {
-                cx.spend()?;
+                cx.spend_bytes(name.len())?;
                 if pattern.regex.is_match(name) {
                     matched = true;
                     let path = sp.key("patternProperties");
@@ -547,18 +548,15 @@ impl Compiled {
         }
         if !unexpected.is_empty() {
             return Err(cx.invalid(ip, sp, "additionalProperties", || {
-                let names: Vec<String> =
-                    unexpected.iter().map(|name| format!("'{name}'")).collect();
+                let names = cut(unexpected[..unexpected.len().min(SHOWN)].join("', '"));
                 let verb = if unexpected.len() == 1 { "was" } else { "were" };
-                format!(
-                    "Additional properties are not allowed ({} {verb} unexpected)",
-                    names.join(", ")
-                )
+                format!("Additional properties are not allowed ('{names}' {verb} unexpected)")
             }));
         }
         if let Some(names) = k.property_names {
             let path = sp.key("propertyNames");
             for (name, _) in object.iter() {
+                cx.spend_bytes(name.len())?;
                 let key = Value::from(name.as_str());
                 self.node(names, &key, ip, &path, cx, depth)?;
             }
@@ -697,13 +695,16 @@ fn equal(a: &Value, b: &Value, cx: &mut Cx) -> Result<bool, Fail> {
 
 /// An instance for a refusal, bounded.
 fn shown(v: &Value) -> String {
-    let text = crate::json::to_string(v).unwrap_or_else(|_| String::from("<value>"));
-    if text.chars().count() <= SHOWN {
-        return text;
+    cut(crate::json::to_string(v).unwrap_or_else(|_| String::from("<value>")))
+}
+
+/// `text`, its characters past [`SHOWN`] replaced by `...`.
+fn cut(mut text: String) -> String {
+    if let Some((at, _)) = text.char_indices().nth(SHOWN) {
+        text.truncate(at);
+        text.push_str("...");
     }
-    let mut cut: String = text.chars().take(SHOWN).collect();
-    cut.push_str("...");
-    cut
+    text
 }
 
 fn number_text(n: Num) -> String {
@@ -754,6 +755,8 @@ fn canonical(v: &Value, out: &mut String, cx: &mut Cx) -> Outcome {
             cx.spend_bytes(name.len())?;
             let mut text = String::new();
             canonical(member, &mut text, cx)?;
+            // The text is copied once more at every level above it.
+            cx.spend_bytes(text.len())?;
             members.push((name.as_str(), text));
         }
         members.sort_unstable_by(|a, b| a.0.cmp(b.0));

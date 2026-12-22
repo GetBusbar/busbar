@@ -42,7 +42,8 @@ pub struct Spec<'a> {
     pub private_reach: Vec<String>,
 }
 
-type Fresh = (Instant, Vec<(Box<str>, SecureVec)>);
+/// When the held lines are due a refresh, when they expire, and the lines.
+type Fresh = (Instant, Instant, Vec<(Box<str>, SecureVec)>);
 
 /// Outbound auth binding supporting cached token minting, request signing, and caller grants.
 pub struct Minter {
@@ -167,7 +168,7 @@ impl Minter {
                 .load()
                 .as_deref()
                 .filter(|f| f.0 > now)
-                .map(|f| f.1.clone())
+                .map(|f| f.2.clone())
         };
         if let Some(lines) = fresh(Instant::now()) {
             return Ok(lines);
@@ -196,18 +197,23 @@ impl Minter {
                     .saturating_sub(margin)
                     .max(stated.min(Duration::from_secs(1)));
                 let lines = answer.headers.clone();
-                self.fresh
-                    .store(Some(Arc::new((now + hold, answer.headers))));
+                let entry = (now + hold, now + stated, answer.headers);
+                self.fresh.store(Some(Arc::new(entry)));
                 held.last = Some((now, None));
                 held.failures = 0;
                 Ok(lines)
             }
             Err(code) => {
-                self.fresh.store(None);
-                held.last = Some((now, Some(code)));
+                // The mint may have run to MINT_DEADLINE: the interval counts from its end.
+                let ended = Instant::now();
+                held.last = Some((ended, Some(code)));
                 held.failures += 1;
                 self.refused(code, held.failures, (plane, member, upstream));
-                Err(code)
+                let kept = self.fresh.load_full().filter(|f| f.1 > ended);
+                let kept = kept.map(|f| (f.1.min(ended + MIN_INTERVAL), f.1, f.2.clone()));
+                let lines = kept.as_ref().map(|f| f.2.clone());
+                self.fresh.store(kept.map(Arc::new));
+                lines.ok_or(code)
             }
         }
     }

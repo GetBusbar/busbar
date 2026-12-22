@@ -239,11 +239,7 @@ fn doc_store_sha(doc: &Value) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
-fn check_previous_head(
-    doc: &Value,
-    current: Option<&str>,
-    required_if_present: bool,
-) -> Result<(), String> {
+fn check_previous_head(doc: &Value, current: Option<&str>) -> Result<(), String> {
     let declared = doc
         .get("previous_head_sha256")
         .or_else(|| doc.get("expected_previous_head_sha256"))
@@ -255,11 +251,11 @@ fn check_previous_head(
         (Some(_), _) => Err(
             "transition document predecessor/baseline hash does not match stored head".into(),
         ),
-        (None, Some(_)) if required_if_present => Err(
+        (None, Some(_)) => Err(
             "transition document must specify previous_head_sha256/baseline_sha256 when a receipt head exists"
                 .into(),
         ),
-        (None, _) => Ok(()),
+        (None, None) => Ok(()),
     }
 }
 
@@ -420,7 +416,7 @@ fn run_inner(
             let (head, pending_raw) = read_state(&store)?;
             let digest = hex_sha256(text.as_bytes());
             if action == "check" {
-                check_previous_head(&doc, head.as_deref(), false).map_err(fail)?;
+                check_previous_head(&doc, head.as_deref()).map_err(fail)?;
                 if [
                     "sender_quiesced",
                     "backend_quiesced",
@@ -455,7 +451,7 @@ fn run_inner(
                 ));
             }
             let (head, pending) = read_state(&store)?;
-            check_previous_head(&doc, head.as_deref(), true).map_err(fail)?;
+            check_previous_head(&doc, head.as_deref()).map_err(fail)?;
             let doc_sha = hex_sha256(text.as_bytes());
             let (pending_mode, epoch) = if action == "apply" {
                 let att_path = attestation.ok_or_else(|| {
@@ -510,6 +506,16 @@ fn run_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_document_naming_no_predecessor_passes_only_while_no_head_is_stored() {
+        let silent = yaml::from_str::<Value>(r#"{"store_config_sha256":"st"}"#).unwrap();
+        assert!(check_previous_head(&silent, None).is_ok());
+        assert!(check_previous_head(&silent, Some("abc")).is_err());
+        let naming = yaml::from_str::<Value>(r#"{"previous_head_sha256":"abc"}"#).unwrap();
+        assert!(check_previous_head(&naming, Some("abc")).is_ok());
+        assert!(check_previous_head(&naming, Some("abd")).is_err());
+    }
 
     #[test]
     fn attestation_requires_nonzero_32_hex_epoch() {

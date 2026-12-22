@@ -155,18 +155,16 @@ impl Connections {
         upstream: &str,
         grant: &[u8],
     ) -> bool {
-        let sealed = if grant.is_empty() {
-            None
-        } else {
-            let binding = grant_binding(plugin, instance, subject, upstream);
-            let Some(sealed) = binding.and_then(|b| self.seal.seal(&b, grant)) else {
-                return false;
-            };
-            Some(sealed)
+        if grant.is_empty() {
+            let deleted = self.delete_grant(plugin, instance, subject, upstream);
+            return deleted.await;
+        }
+        let binding = grant_binding(plugin, instance, subject, upstream);
+        let Some(sealed) = binding.and_then(|b| self.seal.seal(&b, grant)) else {
+            return false;
         };
         let (ns, scope) = (format!("{instance}:connect"), subject_scope(subject));
-        let row = sealed.as_deref().map(|sealed| (sealed, 0, false));
-        let key = grant_key(upstream);
+        let (key, row) = (grant_key(upstream), Some((&*sealed, 0, false)));
         let written = self
             .records
             .write((CORE_STAMP, &ns), Some(&scope), &key, row);
@@ -901,6 +899,27 @@ mod tests {
         });
     }
 
+    #[test]
+    fn fix1_an_empty_grant_forgets_the_challenged_reauthorizations() {
+        let (c, _, _, _) = custody("conn-fix1-empty-grant", 9);
+        let (plugin, instance, subject, upstream) = IDS;
+        let challenge = "Bearer error=\"insufficient_scope\", scope=\"tools:write\"";
+        run(async {
+            assert!(
+                c.put_grant(plugin, instance, subject, upstream, b"g1")
+                    .await
+            );
+            for _ in 0..3 {
+                assert_eq!(c.challenges_spent(IDS, challenge, true).await, Some(false));
+            }
+            assert_eq!(c.challenges_spent(IDS, challenge, false).await, Some(true));
+            let deleted = c.put_grant(plugin, instance, subject, upstream, b"");
+            assert!(deleted.await);
+            assert_eq!(grant(&c).await, Some(None));
+            assert_eq!(c.challenges_spent(IDS, challenge, false).await, Some(false));
+        });
+    }
+
     const STATE: &str = "AbCdEfGh-_123456rest-of-the-state-key";
 
     #[test]
@@ -964,26 +983,5 @@ mod tests {
             );
         }
         assert!(!crate::token_exchange::reserved_subject("alice"));
-    }
-
-    #[test]
-    fn fix1_an_empty_grant_forgets_the_challenged_reauthorizations() {
-        let (c, _, _, _) = custody("conn-fix1-empty-grant", 9);
-        let (plugin, instance, subject, upstream) = IDS;
-        let challenge = "Bearer error=\"insufficient_scope\", scope=\"tools:write\"";
-        run(async {
-            assert!(
-                c.put_grant(plugin, instance, subject, upstream, b"g1")
-                    .await
-            );
-            for _ in 0..3 {
-                assert_eq!(c.challenges_spent(IDS, challenge, true).await, Some(false));
-            }
-            assert_eq!(c.challenges_spent(IDS, challenge, false).await, Some(true));
-            let deleted = c.put_grant(plugin, instance, subject, upstream, b"");
-            assert!(deleted.await);
-            assert_eq!(grant(&c).await, Some(None));
-            assert_eq!(c.challenges_spent(IDS, challenge, false).await, Some(false));
-        });
     }
 }

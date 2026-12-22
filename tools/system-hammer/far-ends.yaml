@@ -278,7 +278,7 @@ far_ends:
     routes:
       - method: POST
         path: [/sidecar]
-        body: '{}'
+        body: '{"abstain":true}'
 
   - name: decisions
     routes:
@@ -328,6 +328,8 @@ far_ends:
         body: '{"keys":[{"kty":"RSA","use":"sig","kid":"k1","n":"4qUBNmyFuqpdLeChMa-U57_mskdBJ7XTnMtAsPLRxDT6VyqvpO5BjYZrXARsMHbvtxx9FijOb19gqISRpL4E7RvKlJpSS1T-VypQKiiH5RC7RYhu2_KB5CHLdhnsKbYBfYfQsT-6g-x7fFNbZgFegu8Rg9uDOsn_ei1e49FeJKLCoJBlXJ0cdyo3U8KOH9ldtIv2LFUBamnn7J9GD9P5E3rYk8991qf5W9OflNbuN0TAFD_XQqDaoE_eLUXJVwR4PjdAfqBtl8zr1mwyRgckvOn611kJjC8eDTtm-T6pxt2ZInlNBbYU3-myZcD2tXuSQNDBIH-NPLIZH5ncOfBWLQ","e":"AQAB"}]}'
       - method: POST
         path: [/11111111-2222-3333-4444-555555555555/oauth2/v2.0/token]
+        # The `akv` far end answers the same path: the app token is the one asked with a Graph scope.
+        body_contains: ['graph.microsoft.com']
         body: '{"access_token":"hammer-graph-app-token","token_type":"Bearer","expires_in":3600}'
       - method: GET
         prefix: [/v1.0/users/]

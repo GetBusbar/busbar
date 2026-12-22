@@ -136,93 +136,20 @@ impl NativeStores {
 /// Pass-through binder for plugins with no secret/trust/dest positions; refuses any declared custody path.
 pub(crate) struct PlainBinder;
 
-impl busbar_ports::binder::ConfigBinder for PlainBinder {
-    fn freeze_network(
-        &self,
-        _instance: u64,
-        endpoints: &[busbar_ports::binder::NetworkEndpoint],
-    ) -> Result<(), busbar_ports::binder::BindError> {
-        if endpoints.is_empty() {
-            Ok(())
-        } else {
-            Err(busbar_ports::binder::BindError::BadNetwork)
+impl_one! {
+    impl busbar_ports::binder::ConfigBinder for PlainBinder {
+        fn freeze_network(&self, _instance: u64, endpoints: &[busbar_ports::binder::NetworkEndpoint]) -> Result<(), busbar_ports::binder::BindError> { if endpoints.is_empty() { Ok(()) } else { Err(busbar_ports::binder::BindError::BadNetwork) } }
+        fn bind(&self, _instance: u64, config: &[u8], secret_paths: &[&str], trust_paths: &[&str], dest_paths: &[&str], _ref_paths: &[&str]) -> Result<busbar_contract::secure::SecureVec, busbar_ports::binder::BindError> {
+            if let Some(pointer) = secret_paths.iter().chain(trust_paths).chain(dest_paths).next() { return Err(busbar_ports::binder::BindError::NotAReference { pointer: (*pointer).into() }); }
+            Ok(busbar_contract::secure::SecureVec::from(config))
         }
-    }
-    fn bind(
-        &self,
-        _instance: u64,
-        config: &[u8],
-        secret_paths: &[&str],
-        trust_paths: &[&str],
-        dest_paths: &[&str],
-        _ref_paths: &[&str],
-    ) -> Result<busbar_contract::secure::SecureVec, busbar_ports::binder::BindError> {
-        if let Some(pointer) = secret_paths
-            .iter()
-            .chain(trust_paths)
-            .chain(dest_paths)
-            .next()
-        {
-            return Err(busbar_ports::binder::BindError::NotAReference {
-                pointer: (*pointer).into(),
-            });
-        }
-        Ok(busbar_contract::secure::SecureVec::from(config))
-    }
-    fn resolve_refs<'a>(
-        &'a self,
-        _instance: u64,
-        _slot: u32,
-        bound: busbar_contract::secure::SecureVec,
-        _source: &'a dyn busbar_ports::binder::RefSource,
-    ) -> busbar_plugin_sdk::host_side::caller::BoxFut<
-        'a,
-        Result<busbar_contract::secure::SecureVec, busbar_ports::binder::BindError>,
-    > {
-        Box::pin(async move { Ok(bound) })
-    }
-    fn unbind(&self, _instance: u64) {}
-    fn bind_any(
-        &self,
-        instance: u64,
-        config: &[u8],
-        secret_paths: &[&str],
-        trust_paths: &[&str],
-        dest_paths: &[&str],
-        ref_paths: &[&str],
-    ) -> Result<busbar_contract::secure::SecureVec, busbar_ports::binder::BindError> {
-        self.bind(
-            instance,
-            config,
-            secret_paths,
-            trust_paths,
-            dest_paths,
-            ref_paths,
-        )
-    }
-    fn unbind_refs(
-        &self,
-        _instance: u64,
-        bound: &[u8],
-    ) -> Result<busbar_contract::secure::SecureVec, busbar_ports::binder::BindError> {
-        Ok(busbar_contract::secure::SecureVec::from(bound))
-    }
-    fn secret(
-        &self,
-        _instance: u64,
-        _handle: u32,
-    ) -> Option<busbar_contract::secret_ref::SecretRef> {
-        None
-    }
-    fn trust(
-        &self,
-        _instance: u64,
-        _handle: u32,
-    ) -> Option<Arc<busbar_ports::binder::TrustAnchor>> {
-        None
-    }
-    fn dest(&self, _instance: u64, _handle: u32) -> Option<Arc<busbar_ports::binder::DestDef>> {
-        None
+        fn resolve_refs<'a>(&'a self, _instance: u64, _slot: u32, bound: busbar_contract::secure::SecureVec, _source: &'a dyn busbar_ports::binder::RefSource) -> busbar_plugin_sdk::host_side::caller::BoxFut<'a, Result<busbar_contract::secure::SecureVec, busbar_ports::binder::BindError>> { Box::pin(async move { Ok(bound) }) }
+        fn unbind(&self, _instance: u64) {}
+        fn bind_any(&self, instance: u64, config: &[u8], secret_paths: &[&str], trust_paths: &[&str], dest_paths: &[&str], ref_paths: &[&str]) -> Result<busbar_contract::secure::SecureVec, busbar_ports::binder::BindError> { self.bind(instance, config, secret_paths, trust_paths, dest_paths, ref_paths) }
+        fn unbind_refs(&self, _instance: u64, bound: &[u8]) -> Result<busbar_contract::secure::SecureVec, busbar_ports::binder::BindError> { Ok(busbar_contract::secure::SecureVec::from(bound)) }
+        fn secret(&self, _instance: u64, _handle: u32) -> Option<busbar_contract::secret_ref::SecretRef> { None }
+        fn trust(&self, _instance: u64, _handle: u32) -> Option<Arc<busbar_ports::binder::TrustAnchor>> { None }
+        fn dest(&self, _instance: u64, _handle: u32) -> Option<Arc<busbar_ports::binder::DestDef>> { None }
     }
 }
 

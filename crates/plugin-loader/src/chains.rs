@@ -1069,8 +1069,11 @@ fn restore_upstream_facts(
 
 const MIGRATED: &str = "$migrated";
 
+// A cheap prefilter: a JSON escape (`\u006d`) may spell the marker too, so either sends the bag to the parser.
 fn mentions_marker(bytes: &[u8]) -> bool {
-    bytes.windows(8).any(|w| w == b"migrated")
+    bytes
+        .windows(8)
+        .any(|w| w == b"migrated" || w.starts_with(b"\\u00"))
 }
 
 fn refuse_operator_marker(s: &InstanceSpec<'_>) -> Result<(), OpenError> {
@@ -1690,7 +1693,7 @@ impl Registry {
         let mut settled = SecureJson::parse_settled(config_json.as_slice()).map_err(|_| {
             match crate::instance::operator_hosts::settled_repeated_member(out.config) {
                 Some(pointer) if SecureJson::parse(config_json.as_slice()).is_ok() => {
-                    repeated_member_refused(s.name, &pointer)
+                    repeated_member_refused(s.name, &shown(&pointer, scrub))
                 }
                 _ => settled_unreadable(s.name, "open CONFIG", config_json.as_slice()),
             }
@@ -2330,6 +2333,53 @@ mod tests {
     }
 
     #[test]
+    fn fix1_a_migration_marker_spelled_with_a_json_escape_is_stripped() {
+        let stripped = strip_marker(br#"{"$\u006digrated":{"legacy":[]},"a":1}"#, "inst")
+            .expect("a readable bag")
+            .expect("the marker is found under its escaped spelling");
+        assert_eq!(json(&stripped), json(br#"{"a":1}"#));
+    }
+
+    #[test]
+    fn fix1_a_repeated_member_name_holding_a_resolved_secret_is_not_echoed() {
+        let bag = format!(r#"{{"outer":{{"{LEAK_CANARY}":1,"{LEAK_CANARY}":2}}}}"#);
+        let mut reply = Reply::new();
+        let opened = busbar_plugin_sdk::records::InstanceRec { inst: 7 };
+        reply.put_pod(tag::INSTANCE, &opened).unwrap();
+        reply.put(tag::CONFIG, bag.as_bytes()).unwrap();
+        let answer = Answer::parse(Status::OK, reply.as_bytes()).unwrap();
+        let spec = InstanceSpec {
+            purpose: crate::instance::OpenPurpose::Canonical,
+            store_migration: None,
+            identity: "acme",
+            name: "corp",
+            config_json: b"{}",
+            limits: busbar_plugin_sdk::host_side::caller::InstanceLimits::default(),
+            public_url: None,
+            caller_upstreams: &[],
+            token_exchange_upstreams: &[],
+            route_auth: None,
+            expected_units: None,
+            private_reach: &[],
+        };
+        let refused = registry_over(crate::instance::Ceilings::DEFAULT).settle(
+            &spec,
+            1,
+            &answer,
+            &declaring_max_out(KindCode::Secret, 0),
+            &Scrub::from_needles([LEAK_CANARY.as_bytes()]),
+        );
+        let Err(OpenError::Config { text, .. }) = refused else {
+            panic!("a member stated twice is refused");
+        };
+        assert!(text.contains("states the member at"), "{text}");
+        assert!(
+            !text.contains(&LEAK_CANARY[..12]),
+            "the refusal text names the resolved value: {text}"
+        );
+    }
+
+    #[test]
     fn a_patch_keeps_absent_fields_merges_objects_and_null_removes() {
         let out = merge_patch(
             br#"{"a":1,"b":{"c":2,"e":5},"f":[1]}"#,
@@ -2586,52 +2636,5 @@ mod tests {
             assert_eq!(registry.max_out_of(&declaring_max_out(kind, 0)), 4_096);
             assert_eq!(registry.max_out_of(&declaring_max_out(kind, 4_097)), 4_097);
         }
-    }
-
-    #[test]
-    fn fix1_a_migration_marker_spelled_with_a_json_escape_is_stripped() {
-        let stripped = strip_marker(br#"{"$\u006digrated":{"legacy":[]},"a":1}"#, "inst")
-            .expect("a readable bag")
-            .expect("the marker is found under its escaped spelling");
-        assert_eq!(json(&stripped), json(br#"{"a":1}"#));
-    }
-
-    #[test]
-    fn fix1_a_repeated_member_name_holding_a_resolved_secret_is_not_echoed() {
-        let bag = format!(r#"{{"outer":{{"{LEAK_CANARY}":1,"{LEAK_CANARY}":2}}}}"#);
-        let mut reply = Reply::new();
-        let opened = busbar_plugin_sdk::records::InstanceRec { inst: 7 };
-        reply.put_pod(tag::INSTANCE, &opened).unwrap();
-        reply.put(tag::CONFIG, bag.as_bytes()).unwrap();
-        let answer = Answer::parse(Status::OK, reply.as_bytes()).unwrap();
-        let spec = InstanceSpec {
-            purpose: crate::instance::OpenPurpose::Canonical,
-            store_migration: None,
-            identity: "acme",
-            name: "corp",
-            config_json: b"{}",
-            limits: busbar_plugin_sdk::host_side::caller::InstanceLimits::default(),
-            public_url: None,
-            caller_upstreams: &[],
-            token_exchange_upstreams: &[],
-            route_auth: None,
-            expected_units: None,
-            private_reach: &[],
-        };
-        let refused = registry_over(crate::instance::Ceilings::DEFAULT).settle(
-            &spec,
-            1,
-            &answer,
-            &declaring_max_out(KindCode::Secret, 0),
-            &Scrub::from_needles([LEAK_CANARY.as_bytes()]),
-        );
-        let Err(OpenError::Config { text, .. }) = refused else {
-            panic!("a member stated twice is refused");
-        };
-        assert!(text.contains("states the member at"), "{text}");
-        assert!(
-            !text.contains(&LEAK_CANARY[..12]),
-            "the refusal text names the resolved value: {text}"
-        );
     }
 }

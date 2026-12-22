@@ -13,6 +13,7 @@ use zerocopy::{FromBytes, Immutable, KnownLayout};
 use crate::header::Plugin;
 use crate::image::Admitted;
 use crate::raw::{Bytes, Ctx, Host, KindCode, RawLent, RawOut, Status, TOKEN_SESSION, Token};
+use crate::shim::bytes_have_finish_closed as has_finish_closed;
 use crate::vt::{Call, Entry, Kind};
 
 #[cfg(all(test, not(loom)))]
@@ -361,7 +362,6 @@ struct RecHead {
 }
 const TAG_TOKEN: u16 = 0x0003;
 const TAG_INSTANCE: u16 = 0x0009;
-const TAG_PLANE_FINISH_CLOSED: u16 = 0x0209;
 
 fn records(mut bytes: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
     core::iter::from_fn(move || {
@@ -384,26 +384,6 @@ fn leading_session(answer: &[u8]) -> Option<Token> {
     (tag == TAG_TOKEN && tok & TOKEN_SESSION != 0).then_some(tok)
 }
 
-fn has_finish_closed(answer: &[u8]) -> bool {
-    let mut bytes = answer;
-    while let Ok((head, rest)) = RecHead::read_from_prefix(bytes) {
-        let Ok(len) = usize::try_from(head.len) else {
-            break;
-        };
-        if rest.len() < len {
-            break;
-        }
-        if head.tag == TAG_PLANE_FINISH_CLOSED && head._r == 0 && len == 0 {
-            return true;
-        }
-        let Some(padded) = len.checked_add(7).map(|n| n & !7) else {
-            break;
-        };
-        bytes = rest.get(padded..).unwrap_or(&[]);
-    }
-    false
-}
-
 fn chain_token(answer: &[u8]) -> Option<Token> {
     let (_, body) = records(answer).find(|(tag, _)| *tag == TAG_TOKEN)?;
     let tok = u64_of(body)?;
@@ -417,7 +397,8 @@ struct Active {
     serial: u64,
     identity: usize,
     max_out: usize,
-    // Furthest byte exposed to the plugin (`usize::MAX` after growing into a pooled class) so `into_buf` wipes `[len, exposed)`.
+    // Furthest byte exposed to the plugin (the whole lent window, or `usize::MAX` after growing into a pooled class) so
+    // `into_buf` wipes `[len, exposed)`: an entry may write its whole window and report fewer bytes.
     exposed: usize,
     buf: ActiveBuffer,
 }
@@ -528,7 +509,7 @@ impl OutLease<'static> {
                 serial,
                 identity: 0,
                 max_out,
-                exposed: 0,
+                exposed: window,
                 buf: ActiveBuffer::Owned(buf),
             })
         });
@@ -1037,8 +1018,9 @@ impl<K: Kind> Instance<K> {
             return None;
         }
         let (_, body) = records(answer).find(|(tag, _)| *tag == TAG_INSTANCE)?;
-        let inst = usize::try_from(u64_of(body)?).ok()?;
-        (inst != 0).then_some(Instance {
+        // Checked before the handle exists: dropping an `Instance` calls the plugin's `close`.
+        let inst = usize::try_from(u64_of(body).filter(|at| *at != 0)?).ok()?;
+        Some(Instance {
             inst,
             host,
             image,
@@ -1492,7 +1474,7 @@ mod call_tests {
 
     use crate::header::{LinkedPlugin, STAMP_KIND_AT, STAMP_SIZE, StampBytes, plugin};
     use crate::raw::{ChainBytes, HostFns, Out, Str};
-    use crate::shim::{self, ChainFut, Image, Opening, Step};
+    use crate::shim::{self, ChainFut, Image, Opening, Step, TAG_PLANE_FINISH_CLOSED};
     use crate::slots::{ChainBox, ChainRef, Inst, Slots, unpack};
     use crate::vt::{Args, ChainArgs, Table, kind};
 
@@ -2096,133 +2078,6 @@ mod call_tests {
         );
     }
 
-    pub struct LeakOpenerFx;
-    impl Image for LeakOpenerFx {
-        type Plugin = u64;
-        type Session = Live;
-        type Reply = u64;
-        type Inbox = ();
-        fn global() -> &'static Slots<ChainBox<u64, ()>> {
-            &GLOBAL
-        }
-        fn describe(_h: &'static Host, _out: &mut Out<'_>) -> Status {
-            Status::OK
-        }
-        fn open(
-            _h: &'static Host,
-            _config: Bytes<'_>,
-            _chained: ChainBytes,
-            _flags: u32,
-            out: &mut Out<'_>,
-        ) -> Opening<u64, ()> {
-            let address = Box::new(Inst::<u64, Live, u64, ()>::new(1000)).into_instance();
-            assert!(put(out, TAG_INSTANCE, address));
-            Opening::Done(Status::OK)
-        }
-        fn poll(
-            _chain: ChainRef<'_, u64, ()>,
-            _results: Option<ChainBytes>,
-            _out: &mut Out<'_>,
-        ) -> Step {
-            Step::Fault
-        }
-        fn parked(_token: Token, _out: &mut Out<'_>) -> Status {
-            Status::FAULT
-        }
-        fn opened(token: Token, out: &mut Out<'_>) -> Status {
-            // Simulates a raw/C opener emitting BOTH a leading session TOKEN and FINISH_CLOSED.
-            assert!(put(out, TAG_TOKEN, token));
-            assert!(put_empty(out, TAG_PLANE_FINISH_CLOSED));
-            Status::OK
-        }
-        fn begin<const S: usize>(
-            _p: &u64,
-            _h: &'static Host,
-            _args: Args<'_>,
-            _out: &mut Out<'_>,
-        ) -> Result<Live, Status> {
-            Ok(Live(11))
-        }
-    }
-    static LEAK_TABLE: Table<LeakOpenerFx, 5> = Table::new([
-        shim::plain::<LeakOpenerFx, PLAIN>(),
-        shim::opens::<LeakOpenerFx, OPENS>(),
-        shim::on_session::<LeakOpenerFx, ON>(),
-        shim::ends::<LeakOpenerFx, ENDS>(),
-        shim::starts::<LeakOpenerFx, STARTS>(),
-    ]);
-    static LEAK_PLUGIN: LinkedPlugin =
-        plugin::<LeakOpenerFx, kind::Plane, 5>(&LEAK_TABLE, &STAMP, Str::EMPTY);
-
-    #[test]
-    fn finish_closed_raw_writer_and_auto_retire_prevent_leaks_and_spurious_cancel() {
-        let inst = Arc::new(opened().with_cancel_scope(11, record_scope));
-        let (sessions, chains) = drops();
-
-        // Raw writer omitting `out.mark_session_closed()` in opens_entry still retires cleanly.
-        let raw_head = (u32::MAX - 2).to_le_bytes();
-        let mut out = lease();
-        let (status, sess) = inst.open_session(OPENS, &Call::new(0, &raw_head, &[], &[]), &mut out);
-        assert_eq!(status, Status::OK);
-        assert!(sess.is_none());
-        assert_eq!(echo(&out), Some(77));
-        assert_eq!(drops(), (sessions + 1, chains));
-        assert!(SCOPED.with_borrow_mut(core::mem::take).is_empty());
-
-        // Raw writer omitting `out.mark_session_closed()` in on_session_entry still removes the slot,
-        // and `Session::call` auto-retires `tok = 0` so Drop never issues a spurious cancel even if
-        // the host rejects the answer later without calling `session.retire()`.
-        let mut session = open_session(&inst, 5);
-        let mut on_out = lease();
-        assert_eq!(
-            session.call(ON, &Call::new(0, &raw_head, &[], &[]), &mut on_out),
-            Status::OK
-        );
-        assert!(session.is_retired());
-        assert_eq!(drops(), (sessions + 2, chains));
-        // Subsequent calls on an auto-retired session fault without hitting FFI.
-        let mut again = lease();
-        assert_eq!(session.call(ON, &Call::EMPTY, &mut again), Status::FAULT);
-        drop(session);
-        assert!(
-            SCOPED.with_borrow_mut(core::mem::take).is_empty(),
-            "auto-retired session must not issue cancel on Drop"
-        );
-
-        // `Instance::retired_session()` is already retired: Drop is a no-op and calls fault.
-        let mut retired = inst.retired_session();
-        assert!(retired.is_retired());
-        let mut r_out = lease();
-        assert_eq!(retired.call(ON, &Call::EMPTY, &mut r_out), Status::FAULT);
-        assert_eq!(retired.end(ENDS, &Call::EMPTY, &mut r_out), Status::FAULT);
-        assert!(SCOPED.with_borrow_mut(core::mem::take).is_empty());
-
-        // Raw/C opener emitting BOTH leading TOKEN and FINISH_CLOSED must fault and cancel the slot.
-        let leak_image = Admitted::linked(&LEAK_PLUGIN).expect("leak fixture header");
-        let mut open_out = lease();
-        let OpenAnswer::Done(Status::OK, Some(leak_inst)) =
-            leak_image.open::<kind::Plane>(&HOST, Vec::new(), 0, &mut open_out)
-        else {
-            panic!("leak fixture opens");
-        };
-        drop(open_out);
-        let leak_inst = Arc::new(leak_inst.with_cancel_scope(12, record_scope));
-        let mut leak_out = lease();
-        let (leak_status, leak_sess) = leak_inst.open_session(OPENS, &Call::EMPTY, &mut leak_out);
-        assert_eq!(leak_status, Status::FAULT);
-        assert!(leak_sess.is_none());
-        assert_eq!(
-            drops(),
-            (sessions + 3, chains),
-            "conflicting TOKEN + FINISH_CLOSED opener must cancel its slot immediately"
-        );
-        assert_eq!(
-            SCOPED.with_borrow_mut(core::mem::take),
-            [(12, Status::OK)],
-            "cleanup cancel runs through cancel_scope"
-        );
-    }
-
     #[test]
     fn fix1_a_block_that_never_grew_leaves_zeroed_past_the_answer() {
         let mut lease = OutLease::clean(vec![0u8; 4 << 10], 64 << 20).expect("a lease");
@@ -2393,5 +2248,132 @@ mod call_tests {
         assert_eq!(drops(), (sessions, chains));
         drop(session);
         assert_eq!(drops(), (sessions + 1, chains), "its own cancel drops it");
+    }
+
+    pub struct LeakOpenerFx;
+    impl Image for LeakOpenerFx {
+        type Plugin = u64;
+        type Session = Live;
+        type Reply = u64;
+        type Inbox = ();
+        fn global() -> &'static Slots<ChainBox<u64, ()>> {
+            &GLOBAL
+        }
+        fn describe(_h: &'static Host, _out: &mut Out<'_>) -> Status {
+            Status::OK
+        }
+        fn open(
+            _h: &'static Host,
+            _config: Bytes<'_>,
+            _chained: ChainBytes,
+            _flags: u32,
+            out: &mut Out<'_>,
+        ) -> Opening<u64, ()> {
+            let address = Box::new(Inst::<u64, Live, u64, ()>::new(1000)).into_instance();
+            assert!(put(out, TAG_INSTANCE, address));
+            Opening::Done(Status::OK)
+        }
+        fn poll(
+            _chain: ChainRef<'_, u64, ()>,
+            _results: Option<ChainBytes>,
+            _out: &mut Out<'_>,
+        ) -> Step {
+            Step::Fault
+        }
+        fn parked(_token: Token, _out: &mut Out<'_>) -> Status {
+            Status::FAULT
+        }
+        fn opened(token: Token, out: &mut Out<'_>) -> Status {
+            // Simulates a raw/C opener emitting BOTH a leading session TOKEN and FINISH_CLOSED.
+            assert!(put(out, TAG_TOKEN, token));
+            assert!(put_empty(out, TAG_PLANE_FINISH_CLOSED));
+            Status::OK
+        }
+        fn begin<const S: usize>(
+            _p: &u64,
+            _h: &'static Host,
+            _args: Args<'_>,
+            _out: &mut Out<'_>,
+        ) -> Result<Live, Status> {
+            Ok(Live(11))
+        }
+    }
+    static LEAK_TABLE: Table<LeakOpenerFx, 5> = Table::new([
+        shim::plain::<LeakOpenerFx, PLAIN>(),
+        shim::opens::<LeakOpenerFx, OPENS>(),
+        shim::on_session::<LeakOpenerFx, ON>(),
+        shim::ends::<LeakOpenerFx, ENDS>(),
+        shim::starts::<LeakOpenerFx, STARTS>(),
+    ]);
+    static LEAK_PLUGIN: LinkedPlugin =
+        plugin::<LeakOpenerFx, kind::Plane, 5>(&LEAK_TABLE, &STAMP, Str::EMPTY);
+
+    #[test]
+    fn finish_closed_raw_writer_and_auto_retire_prevent_leaks_and_spurious_cancel() {
+        let inst = Arc::new(opened().with_cancel_scope(11, record_scope));
+        let (sessions, chains) = drops();
+
+        // Raw writer omitting `out.mark_session_closed()` in opens_entry still retires cleanly.
+        let raw_head = (u32::MAX - 2).to_le_bytes();
+        let mut out = lease();
+        let (status, sess) = inst.open_session(OPENS, &Call::new(0, &raw_head, &[], &[]), &mut out);
+        assert_eq!(status, Status::OK);
+        assert!(sess.is_none());
+        assert_eq!(echo(&out), Some(77));
+        assert_eq!(drops(), (sessions + 1, chains));
+        assert!(SCOPED.with_borrow_mut(core::mem::take).is_empty());
+
+        // Raw writer omitting `out.mark_session_closed()` in on_session_entry still removes the slot,
+        // and `Session::call` auto-retires `tok = 0` so Drop never issues a spurious cancel even if
+        // the host rejects the answer later without calling `session.retire()`.
+        let mut session = open_session(&inst, 5);
+        let mut on_out = lease();
+        assert_eq!(
+            session.call(ON, &Call::new(0, &raw_head, &[], &[]), &mut on_out),
+            Status::OK
+        );
+        assert!(session.is_retired());
+        assert_eq!(drops(), (sessions + 2, chains));
+        // Subsequent calls on an auto-retired session fault without hitting FFI.
+        let mut again = lease();
+        assert_eq!(session.call(ON, &Call::EMPTY, &mut again), Status::FAULT);
+        drop(session);
+        assert!(
+            SCOPED.with_borrow_mut(core::mem::take).is_empty(),
+            "auto-retired session must not issue cancel on Drop"
+        );
+
+        // `Instance::retired_session()` is already retired: Drop is a no-op and calls fault.
+        let mut retired = inst.retired_session();
+        assert!(retired.is_retired());
+        let mut r_out = lease();
+        assert_eq!(retired.call(ON, &Call::EMPTY, &mut r_out), Status::FAULT);
+        assert_eq!(retired.end(ENDS, &Call::EMPTY, &mut r_out), Status::FAULT);
+        assert!(SCOPED.with_borrow_mut(core::mem::take).is_empty());
+
+        // Raw/C opener emitting BOTH leading TOKEN and FINISH_CLOSED must fault and cancel the slot.
+        let leak_image = Admitted::linked(&LEAK_PLUGIN).expect("leak fixture header");
+        let mut open_out = lease();
+        let OpenAnswer::Done(Status::OK, Some(leak_inst)) =
+            leak_image.open::<kind::Plane>(&HOST, Vec::new(), 0, &mut open_out)
+        else {
+            panic!("leak fixture opens");
+        };
+        drop(open_out);
+        let leak_inst = Arc::new(leak_inst.with_cancel_scope(12, record_scope));
+        let mut leak_out = lease();
+        let (leak_status, leak_sess) = leak_inst.open_session(OPENS, &Call::EMPTY, &mut leak_out);
+        assert_eq!(leak_status, Status::FAULT);
+        assert!(leak_sess.is_none());
+        assert_eq!(
+            drops(),
+            (sessions + 3, chains),
+            "conflicting TOKEN + FINISH_CLOSED opener must cancel its slot immediately"
+        );
+        assert_eq!(
+            SCOPED.with_borrow_mut(core::mem::take),
+            [(12, Status::OK)],
+            "cleanup cancel runs through cancel_scope"
+        );
     }
 }

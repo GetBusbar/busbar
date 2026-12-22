@@ -63,13 +63,14 @@ fn pins(at: &str, value: Option<&Value>) -> Result<Vec<[u8; 32]>, Refusal> {
     Ok(out)
 }
 
-/// A TLS block's key pins under either spelling (`pin_spki_sha256`, `pin_spki`), once no key outside `keys` is in it.
+impl_one! {
+    /// Refuses a TLS block that is no mapping, or that holds a key outside `keys`.
+    fn closed(at: &str, block: &Value, keys: &str) -> Result<(), Refusal> { let mut bad = Vec::new(); crate::rules::unknown_keys(Some(block), keys, at, &mut bad); if !block.is_mapping() { bad.push(format!("{at}: must be a mapping")); } bad.pop().map_or(Ok(()), |why| Err(refuse(why))) }
+}
+
+/// A TLS block's key pins under either spelling (`pin_spki_sha256`, `pin_spki`), once the block is [`closed`].
 fn pins_of(at: &str, block: &Value, keys: &str) -> Result<Vec<[u8; 32]>, Refusal> {
-    let mut unknown = Vec::new();
-    crate::rules::unknown_keys(Some(block), keys, at, &mut unknown);
-    if let Some(why) = unknown.pop() {
-        return Err(refuse(why));
-    }
+    closed(at, block, keys)?;
     let mut out = pins(
         &format!("{at}.pin_spki_sha256"),
         block.get("pin_spki_sha256"),
@@ -96,9 +97,11 @@ pub(crate) fn read(doc: &Value) -> Result<Outbound, Refusal> {
         return Ok(out);
     };
     out.allow_private = outbound.bool_of("block_private_addresses") == Some(false);
-    let Some(tls) = outbound.get("tls") else {
+    let Some(tls) = outbound.get("tls").filter(|v| !v.is_null()) else {
         return Ok(out);
     };
+    const KEYS: &str = "roots trust_anchors client_identity destinations";
+    closed("outbound.tls", tls, KEYS)?;
     match tls.get("roots").filter(|v| !v.is_null()) {
         None => {}
         Some(v) if v.as_str() == Some("bundled") => out.base.roots = Roots::Bundled,

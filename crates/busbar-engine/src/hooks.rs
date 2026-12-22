@@ -27,6 +27,8 @@ use busbar_plugin_sdk::secure::SecureVec;
 
 const BOOT_FATAL: u16 = 9007;
 const TAP_QUEUE_CAP: usize = 4096;
+/// Bytes every queued tap view may hold together; a view past it is dropped and counted.
+static TAP_BYTES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64 << 20);
 
 /// Refusal decided by a hook gate (`VERB_REJECT` or fail-closed error).
 #[derive(Clone, Debug)]
@@ -107,6 +109,7 @@ struct TapJob {
     point: u32,
     view: SecureVec,
     timeout: Duration,
+    _held: tokio::sync::SemaphorePermit<'static>,
 }
 
 /// Process-level hook runtime attached to each `Serving`.
@@ -406,7 +409,15 @@ impl HookRuntime {
         });
         let mut ran_word: Option<Arc<Hook>> = None;
         if let (Some(word), None) = (word, bound_word) {
-            if let Some(hook) = self.word_hooks.get(word) {
+            let hook = self.word_hooks.get(word);
+            // A configured gate named as the strategy keeps its own scope, timeout and error policy.
+            let same = |b: &&BoundHook| hook.is_some_and(|h| Arc::ptr_eq(&b.hook, h));
+            let cfg = self.route_gates.iter().find(same);
+            let runs = cfg.is_none_or(|b| {
+                in_scope(b, &[b.name.as_str()], rv.group)
+                    && !rv.skip_gates.is_some_and(|ran| is_active(b, ran))
+            });
+            if let Some(hook) = hook.filter(|_| runs) {
                 ran_word = Some(Arc::clone(hook));
                 let mut sigs = rv.signals.to_vec();
                 sigs.push((h::S_ROUTING_POLICY, Vf::Text(word)));
@@ -414,33 +425,24 @@ impl HookRuntime {
                     signals: &sigs,
                     ..hv
                 };
-                let fail_closed = self
-                    .route_gates
-                    .iter()
-                    .find(|b| b.name == word)
-                    .is_some_and(|b| b.on_error == HookOnError::FailClosed);
+                let fail_closed = cfg.is_some_and(|b| b.on_error == HookOnError::FailClosed);
+                let timeout = cfg.map_or(Duration::from_secs(2), |b| b.timeout);
+                let name = Some(cfg.map_or(word, |b| b.name.as_str()));
                 match encode_view_bytes(&whv, None) {
-                    Some(wview) => match hook
-                        .call(h::POINT_ROUTE, &wview, Duration::from_secs(2))
-                        .await
-                    {
+                    Some(wview) => match hook.call(h::POINT_ROUTE, &wview, timeout).await {
                         Ok(outcome) => Self::apply_route_outcome(
-                            Some(word),
-                            false,
+                            name,
+                            cfg.is_some_and(|b| b.expose_message),
                             &outcome,
                             members,
                             &orig_eligible,
                             eligible,
                         )?,
-                        Err(why) if fail_closed => return Err(reject(Some(word), 503, why)),
+                        Err(why) if fail_closed => return Err(reject(name, 503, why)),
                         Err(_) => {}
                     },
                     None if fail_closed => {
-                        return Err(reject(
-                            Some(word),
-                            503,
-                            "strategy hook view encoding failed",
-                        ))
+                        return Err(reject(name, 503, "strategy hook view encoding failed"))
                     }
                     None => {}
                 }
@@ -798,7 +800,7 @@ impl HookRuntime {
 
 impl_one! {
     fn emit_taps(tx: &tokio::sync::mpsc::Sender<TapJob>, taps: &[BoundHook], (attached, group): (&[&str], Option<&str>), sigs: &[(u32, hcodec::ViewFact<'_>)], body: &[u8], wire_format: &str) { for bound in taps.iter().filter(|b| in_scope(b, attached, group)) { send_tap(tx, bound, &hook_view(sigs, &[], (bound.grant != HookGrant::None).then_some(body), Some(wire_format))); } }
-    fn send_tap(tx: &tokio::sync::mpsc::Sender<TapJob>, bound: &BoundHook, hv: &hcodec::HookView<'_>) { let Some(view) = encode_view_bytes(hv, None) else { return; }; if tx.try_send(TapJob { hook: Arc::clone(&bound.hook), point: h::POINT_NOTIFY, view, timeout: bound.timeout }).is_err() { crate::metrics::count("busbar_tap_notifications_dropped_total", &[], 1); } }
+    fn send_tap(tx: &tokio::sync::mpsc::Sender<TapJob>, bound: &BoundHook, hv: &hcodec::HookView<'_>) { let Some(view) = encode_view_bytes(hv, None) else { return; }; let held = TAP_BYTES.try_acquire_many(u32::try_from(view.len()).unwrap_or(u32::MAX)).ok(); if held.is_none_or(|_held| tx.try_send(TapJob { hook: Arc::clone(&bound.hook), point: h::POINT_NOTIFY, view, timeout: bound.timeout, _held }).is_err()) { crate::metrics::count("busbar_tap_notifications_dropped_total", &[], 1); } }
 }
 
 const fn hook_view<'a>(

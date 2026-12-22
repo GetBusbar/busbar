@@ -221,6 +221,7 @@ fn forward(bytes: &[u8]) -> Result<Forward<'_>, Invalid> {
         || !valid_value(f.group)
         || f.member.is_empty()
         || f.member.len() > 512
+        || f.member.chars().any(char::is_control)
         || !valid_value(f.upstream)
         || f.protocol.len() > 256
         || f.upstream_name.len() > 256

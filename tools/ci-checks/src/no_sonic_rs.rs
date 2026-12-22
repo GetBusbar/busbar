@@ -45,7 +45,13 @@ fn existing_meta(root: &Path, path: &Path) -> Result<Option<std::fs::Metadata>, 
     }
 }
 
-fn is_cargo_target_dir(root: &Path, parent_dir: &Path, path: &Path) -> Result<bool, String> {
+/// Whether `path` is Cargo build output: a `target` beside a manifest or tagged by Cargo, not a source
+/// module of that name.
+pub(crate) fn is_cargo_target_dir(
+    root: &Path,
+    parent_dir: &Path,
+    path: &Path,
+) -> Result<bool, String> {
     if !path.file_name().is_some_and(|name| name == "target") {
         return Ok(false);
     }
@@ -105,6 +111,12 @@ fn first_party_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<
     for path in sorted_entries(dir)? {
         let meta = std::fs::symlink_metadata(&path)
             .map_err(|error| format!("{}: {error}", rel(root, &path)))?;
+        if meta.file_type().is_symlink() && !is_cargo_target_dir(root, dir, &path)? {
+            return Err(format!(
+                "{}: symlink in a first-party tree; the scan does not follow it",
+                rel(root, &path)
+            ));
+        }
         if meta.is_dir() {
             if !is_cargo_target_dir(root, dir, &path)? {
                 first_party_files(root, &path, out)?;
@@ -163,8 +175,8 @@ fn line_number(text: &str, offset: usize) -> usize {
         .count()
 }
 
-/// Source lines of Cargo dependencies or patch entries on the restricted packages, including
-/// renamed dependencies (`package = "..."`).
+/// Source lines of Cargo dependencies, `[patch]` or `[replace]` entries on the restricted packages,
+/// including renamed dependencies (`package = "..."`).
 pub(crate) fn manifest_uses(text: &str) -> Result<Vec<usize>, toml_edit::TomlError> {
     let doc = toml_edit::ImDocument::parse(text)?;
     let mut lines = Vec::new();
@@ -174,7 +186,11 @@ pub(crate) fn manifest_uses(text: &str) -> Result<Vec<usize>, toml_edit::TomlErr
                 .get("package")
                 .and_then(toml_edit::Item::as_str)
                 .is_some_and(|pkg| MANIFEST_CRATES.contains(&pkg));
-            if MANIFEST_CRATES.contains(&name) || renamed {
+            // A `[replace]` key is a package id spec (`name:1.2.3`, `name@1.2.3`, `url#name:1.2.3`).
+            let named = name
+                .split(['#', '/', ':', '@'])
+                .any(|piece| MANIFEST_CRATES.contains(&piece));
+            if named || renamed {
                 if let Some(span) = table.get_key_value(name).and_then(|(key, _)| key.span()) {
                     lines.push(line_number(text, span.start));
                 }
@@ -209,6 +225,9 @@ pub(crate) fn manifest_uses(text: &str) -> Result<Vec<usize>, toml_edit::TomlErr
                 check_table(entries);
             }
         }
+    }
+    if let Some(entries) = doc.get("replace").and_then(toml_edit::Item::as_table_like) {
+        check_table(entries);
     }
     lines.sort_unstable();
     lines.dedup();

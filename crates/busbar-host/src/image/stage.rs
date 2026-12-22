@@ -4,18 +4,18 @@
 //! Dynamic plugin staging and `dlopen` admission on a permanent FFI worker thread
 //! (sealed Linux `memfd` or `0700` temp file with TOCTOU re-hash; admitted libraries stay mapped).
 
-#[cfg(target_os = "linux")]
-use std::path::PathBuf;
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Mutex, OnceLock, PoisonError};
-use std::{borrow::Cow, fs::OpenOptions, io::Write as _};
+use std::{borrow::Cow, fs::OpenOptions, io::Write as _, path::PathBuf};
 
 use crate::errors::Refusal;
 use busbar_artifact_verifier::sign::{self, Manifest};
 use busbar_plugin_sdk::ffi::os::worker::{run_on, Job};
-use busbar_plugin_sdk::ffi::{image::ImageError, loader::Opened};
-use busbar_plugin_sdk::stamp::Stamp;
-use zerocopy::{FromBytes as _, IntoBytes as _};
+use busbar_plugin_sdk::ffi::{
+    image::ImageError,
+    loader::{name_still_loaded, Opened},
+};
+use zerocopy::IntoBytes as _;
 
 use crate::image::{judge, parse_former_names, text, Image, PLUGIN_REFUSED};
 
@@ -24,7 +24,9 @@ const MAX_REASON_CHARS: usize = 512;
 type Staged = Box<dyn std::any::Any + Send>;
 
 static WORKER: OnceLock<SyncSender<Job>> = OnceLock::new();
-static KEPT: OnceLock<Mutex<Vec<Staged>>> = OnceLock::new();
+static KEPT: Mutex<Vec<Staged>> = Mutex::new(Vec::new());
+
+impl_one! { fn keep(staged: Staged) { KEPT.lock().unwrap_or_else(PoisonError::into_inner).push(staged); } }
 
 fn format_image_error(err: &ImageError) -> String {
     match err {
@@ -78,7 +80,7 @@ fn hash_file(file: &mut std::fs::File) -> Result<[u8; 32], String> {
 }
 
 #[cfg(target_os = "linux")]
-fn try_open_memfd(bytes: &[u8]) -> Result<(Opened, Staged), String> {
+fn try_open_memfd(bytes: &[u8]) -> Result<(Opened, PathBuf, Staged), String> {
     use rustix::fs::{fcntl_add_seals, memfd_create, MemfdFlags, SealFlags};
     use std::os::fd::AsRawFd as _;
     let flags = MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING;
@@ -97,13 +99,14 @@ fn try_open_memfd(bytes: &[u8]) -> Result<(Opened, Staged), String> {
     let path = PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()));
     let opened =
         on_worker(|| Opened::open(path.as_os_str(), bytes))?.map_err(|e| format_image_error(&e))?;
-    Ok((opened, Box::new(fd)))
+    Ok((opened, path, Box::new(fd)))
 }
 
-fn open_staged_file(bytes: &[u8]) -> Result<(Opened, Staged), String> {
-    use std::os::unix::fs::PermissionsExt as _;
+fn open_staged_file(bytes: &[u8]) -> Result<(Opened, PathBuf, Staged), String> {
     #[cfg(unix)]
-    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
+    use std::os::unix::fs::{
+        DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+    };
     #[cfg(windows)]
     use std::os::windows::fs::OpenOptionsExt as _;
     #[cfg(unix)]
@@ -215,7 +218,10 @@ fn open_staged_file(bytes: &[u8]) -> Result<(Opened, Staged), String> {
         let _ = on_worker(move || opened.close());
         return drop_fail(Some(file), why);
     }
-    Ok((opened, Box::new((file, path))))
+    // The mapping and `file` hold the checked inode, so its name can go.
+    #[cfg(unix)]
+    let _ = std::fs::remove_file(&path);
+    Ok((opened, path, Box::new(file)))
 }
 
 /// Stages verified `bytes`, opens on the permanent FFI worker, validates stamp/manifest/ABI, and admits or closes.
@@ -234,63 +240,56 @@ pub(crate) fn open_and_admit(
     let scanned = sign::native_stamp(bytes)
         .map_err(&refuse)?
         .ok_or_else(|| refuse("missing 1.6.0 native plugin stamp".to_owned()))?;
+    // Judged before the library is opened: `dlopen` runs its initializers.
+    let kind = judge(&scanned).map_err(|why| refuse(why.to_owned()))?;
+    let (name, version) = (text(&scanned.name), text(&scanned.version));
+    if name != manifest.name || version != manifest.version || kind.word() != manifest.kind {
+        return Err(refuse(format!(
+            "stamp ({name} {version} kind={}) disagrees with manifest ({} {} kind={})",
+            kind.word(),
+            manifest.name,
+            manifest.version,
+            manifest.kind
+        )));
+    }
     #[cfg(target_os = "linux")]
-    let (opened, staged) = try_open_memfd(bytes)
+    let (opened, path, staged) = try_open_memfd(bytes)
         .or_else(|_| open_staged_file(bytes))
         .map_err(&refuse)?;
     #[cfg(not(target_os = "linux"))]
-    let (opened, staged) = open_staged_file(bytes).map_err(&refuse)?;
-    let abort = |opened: Opened, why: String| {
-        let _ = on_worker(move || opened.close());
+    let (opened, path, staged) = open_staged_file(bytes).map_err(&refuse)?;
+    // A refused image the loader keeps mapped keeps its staged file: a reused name would resolve to its code.
+    let abort = |opened: Opened, staged: Staged, why: String| {
+        let at = path.to_string_lossy();
+        let mapped = on_worker(|| {
+            opened.close();
+            name_still_loaded(&at)
+        });
+        if mapped.unwrap_or(true) {
+            keep(staged);
+        }
         refuse(why)
     };
     if opened.stamp().0.as_slice() != scanned.as_bytes() {
-        return Err(abort(
-            opened,
-            "loaded plugin stamp differs from verified library bytes".to_owned(),
-        ));
+        let why = "loaded plugin stamp differs from verified library bytes".to_owned();
+        return Err(abort(opened, staged, why));
     }
     if let Some(field) = opened.null_field() {
         let why = format!("header or entry table has null `{field}`");
-        return Err(abort(opened, why));
-    }
-    let (kind, name, version, revision) = {
-        let Ok(s) = Stamp::ref_from_bytes(&opened.stamp().0[..]) else {
-            return Err(abort(opened, "its stamp cannot be read".to_owned()));
-        };
-        let kind = match judge(s) {
-            Ok(k) => k,
-            Err(why) => return Err(abort(opened, why.to_owned())),
-        };
-        (kind, text(&s.name), text(&s.version), s.kind_revision)
-    };
-    if name != manifest.name || version != manifest.version || kind.word() != manifest.kind {
-        return Err(abort(
-            opened,
-            format!(
-                "stamp ({name} {version} kind={}) disagrees with manifest ({} {} kind={})",
-                kind.word(),
-                manifest.name,
-                manifest.version,
-                manifest.kind
-            ),
-        ));
+        return Err(abort(opened, staged, why));
     }
     let admitted = match opened.admit() {
         Ok(a) => a,
-        Err((opened, err)) => return Err(abort(opened, format_image_error(&err))),
+        Err((opened, err)) => return Err(abort(opened, staged, format_image_error(&err))),
     };
     let former_names = parse_former_names(admitted.former_names());
-    KEPT.get_or_init(|| Mutex::new(Vec::new()))
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(staged);
+    keep(staged);
     Ok(Image {
         alias: Cow::Owned(manifest.alias.clone()),
         name,
         version,
         kind,
-        revision,
+        revision: scanned.kind_revision,
         slot,
         former_names,
         bundled: false,

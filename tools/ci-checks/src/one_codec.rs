@@ -25,7 +25,7 @@ use std::str::FromStr;
 
 use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 
-use super::{rel, sorted_entries, Outcome};
+use super::{no_sonic_rs::is_cargo_target_dir, rel, sorted_entries, Outcome};
 
 /// The sdk's source trees, relative to the repository root (whichever exist).
 pub(crate) const SDK: [&str; 3] = [
@@ -44,7 +44,9 @@ const NOT_CORE: [&str; 2] = [
 ];
 
 /// The integer types an ABI number is written with.
-const INT_TYPES: [&str; 8] = ["u8", "u16", "u32", "u64", "usize", "i32", "i64", "u128"];
+const INT_TYPES: [&str; 12] = [
+    "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
+];
 
 /// What the sdk names: its integer numbers (a name may carry a different value in each kind) and its records
 /// (the `#[repr(C)]` structs and the kind blocks' pods).
@@ -107,9 +109,8 @@ fn rust_files(
             continue;
         }
         if path.is_dir() {
-            if !path
-                .file_name()
-                .is_some_and(|name| name == "target" || name == ".git")
+            if !path.file_name().is_some_and(|name| name == ".git")
+                && !is_cargo_target_dir(root, dir, &path)?
             {
                 rust_files(root, &path, skipped, out)?;
             }

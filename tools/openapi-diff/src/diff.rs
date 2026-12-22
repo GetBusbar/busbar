@@ -6,16 +6,19 @@
 //! Additive-only (ADMIN-API-1.6 r5 section 0.1): new paths, operations, statuses, optional request
 //! fields, response fields and enum values are allowed. These fail: a removed path, operation,
 //! `operationId`, response status, parameter or property; a request property or parameter made
-//! required; a response property no longer guaranteed; an enum value removed; a type narrowed; a
-//! raised `x-busbar-required-scope`. Schemas are compared through `$ref` (once per pair, so a
-//! recursive schema terminates); `allOf`, `anyOf` and `oneOf` are compared branch by branch.
+//! required; a response property no longer guaranteed; an enum value removed; a request type, enum or
+//! `additionalProperties` that accepts less; a response type, schema or `additionalProperties` that
+//! promises less; a raised `x-busbar-required-scope`. Every local `$ref` is followed (schemas once
+//! per pair, so a recursive schema terminates); `allOf`, `anyOf` and `oneOf` are compared branch by
+//! branch. A base document without paths is itself a finding: nothing was compared.
 
 use std::collections::BTreeSet;
 
 use busbar_contract::json;
 
 const METHODS: [&str; 6] = ["get", "put", "post", "delete", "patch", "head"];
-const SCHEMA_REF: &str = "#/components/schemas/";
+/// The longest `$ref` chain followed, so an alias cycle ends.
+const MAX_HOPS: usize = 16;
 
 /// Which way a schema is used: a request must still accept what it accepted, a response must still
 /// promise what it promised.
@@ -68,9 +71,23 @@ fn text(value: &json::Value) -> String {
     json::to_string_pretty(value).unwrap_or_default()
 }
 
+/// Whether a schema position accepts anything: absent, `true` or `{}`.
+fn open(schema: Option<&json::Value>) -> bool {
+    schema.is_none_or(|s| s.as_bool() == Some(true) || s.as_object().is_some_and(|o| o.is_empty()))
+}
+
+/// What names a parameter: its place and its name.
+fn key(parameter: &json::Value) -> (&str, &str) {
+    let word = |name: &str| parameter.get(name).and_then(|v| v.as_str()).unwrap_or("");
+    (word("in"), word("name"))
+}
+
 impl<'a> Walk<'a> {
     fn paths(&mut self) {
-        let Some(paths) = self.base.get("paths").and_then(|paths| paths.as_object()) else {
+        let paths = self.base.get("paths").and_then(|paths| paths.as_object());
+        let Some(paths) = paths.filter(|paths| !paths.is_empty()) else {
+            self.out
+                .push("base document has no paths: nothing was compared".to_owned());
             return;
         };
         for (path, item) in paths.iter() {
@@ -84,7 +101,12 @@ impl<'a> Walk<'a> {
                 };
                 let at = format!("{method} {path}");
                 match new_item.get(method) {
-                    Some(new) => self.operation(&at, old, new),
+                    Some(new) => {
+                        self.operation(&at, old, new);
+                        let olds = Self::parameter_list(self.base, item, old);
+                        let news = Self::parameter_list(self.head, new_item, new);
+                        self.parameters(&at, &olds, &news);
+                    }
                     None => self.out.push(format!("{at}: operation removed")),
                 }
             }
@@ -110,41 +132,34 @@ impl<'a> Walk<'a> {
                     .push(format!("{at}: required scope raised from {was} to {now}"));
             }
         }
-        self.parameters(at, old, new);
         self.request_body(at, old, new);
         self.responses(at, old, new);
     }
 
-    fn parameters(&mut self, at: &str, old: &json::Value, new: &json::Value) {
-        let key = |p: &json::Value| {
-            (
-                p.get("in")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_owned(),
-                p.get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_owned(),
-            )
-        };
+    /// An operation's own parameters, then each one of its path item that it does not override.
+    fn parameter_list<'v>(
+        doc: &'v json::Value,
+        item: &'v json::Value,
+        operation: &'v json::Value,
+    ) -> Vec<&'v json::Value> {
+        let mut list: Vec<&'v json::Value> = Vec::new();
+        for owner in [operation, item] {
+            let own = owner.get("parameters").and_then(|v| v.as_array());
+            for parameter in own.into_iter().flatten() {
+                let parameter = Self::resolve(doc, parameter).0;
+                if !list.iter().any(|known| key(known) == key(parameter)) {
+                    list.push(parameter);
+                }
+            }
+        }
+        list
+    }
+
+    fn parameters(&mut self, at: &str, olds: &[&json::Value], news: &[&json::Value]) {
         let required = |p: &json::Value| p.get("required").and_then(|v| v.as_bool()) == Some(true);
-        let news: Vec<&json::Value> = new
-            .get("parameters")
-            .and_then(|v| v.as_array())
-            .map(|items| items.iter().collect())
-            .unwrap_or_default();
-        let olds: Vec<&json::Value> = old
-            .get("parameters")
-            .and_then(|v| v.as_array())
-            .map(|items| items.iter().collect())
-            .unwrap_or_default();
-        for was in &olds {
+        for was in olds {
             let (place, name) = key(was);
-            match news
-                .iter()
-                .find(|now| key(now) == (place.clone(), name.clone()))
-            {
+            match news.iter().find(|now| key(now) == (place, name)) {
                 None => self
                     .out
                     .push(format!("{at}: parameter {name} ({place}) removed")),
@@ -153,28 +168,40 @@ impl<'a> Walk<'a> {
                         self.out
                             .push(format!("{at}: parameter {name} became required"));
                     }
-                    if let (Some(a), Some(b)) = (was.get("schema"), now.get("schema")) {
-                        self.schema(&format!("{at}: parameter {name}"), a, b, Direction::Request);
-                    }
+                    let at = format!("{at}: parameter {name}");
+                    self.carried(&at, was, now, Direction::Request);
                 }
             }
         }
-        for now in &news {
-            let (place, name) = key(now);
-            if required(now)
-                && !olds
-                    .iter()
-                    .any(|was| key(was) == (place.clone(), name.clone()))
-            {
+        for now in news {
+            if required(now) && !olds.iter().any(|was| key(was) == key(now)) {
                 self.out
-                    .push(format!("{at}: new parameter {name} is required"));
+                    .push(format!("{at}: new parameter {} is required", key(now).1));
             }
         }
     }
 
+    /// Compare the `schema` members of two carriers: a parameter or a media type.
+    fn carried(&mut self, at: &str, old: &json::Value, new: &json::Value, dir: Direction) {
+        let (was, now) = (old.get("schema"), new.get("schema"));
+        if let (Some(was), Some(now)) = (was, now) {
+            self.schema(at, was, now, dir);
+        } else if dir == Direction::Response && !open(was) {
+            self.out.push(format!("{at}: schema removed"));
+        } else if dir == Direction::Request && !open(now) {
+            self.out.push(format!("{at}: schema added"));
+        }
+    }
+
     fn request_body(&mut self, at: &str, old: &json::Value, new: &json::Value) {
-        let was = old.get("requestBody");
-        let Some(now) = new.get("requestBody") else {
+        let (base, head) = (self.base, self.head);
+        let was = old
+            .get("requestBody")
+            .map(|body| Self::resolve(base, body).0);
+        let now = new
+            .get("requestBody")
+            .map(|body| Self::resolve(head, body).0);
+        let Some(now) = now else {
             if was.is_some() {
                 self.out.push(format!("{at}: request body removed"));
             }
@@ -190,6 +217,7 @@ impl<'a> Walk<'a> {
     }
 
     fn responses(&mut self, at: &str, old: &json::Value, new: &json::Value) {
+        let (base, head) = (self.base, self.head);
         let Some(old) = old.get("responses").and_then(|v| v.as_object()) else {
             return;
         };
@@ -199,8 +227,8 @@ impl<'a> Walk<'a> {
                 Some(now) => {
                     self.content(
                         &format!("{at}: response {status}"),
-                        was,
-                        now,
+                        Self::resolve(base, was).0,
+                        Self::resolve(head, now).0,
                         Direction::Response,
                     );
                 }
@@ -215,33 +243,29 @@ impl<'a> Walk<'a> {
         for (kind, was) in media.iter() {
             match new.get("content").and_then(|c| c.get(kind)) {
                 None => self.out.push(format!("{at}: media type {kind} removed")),
-                Some(now) => {
-                    if let (Some(a), Some(b)) = (was.get("schema"), now.get("schema")) {
-                        self.schema(at, a, b, dir);
-                    }
-                }
+                Some(now) => self.carried(at, was, now, dir),
             }
         }
     }
 
-    /// The named schema a `$ref` points at, or the node itself.
+    /// The node a chain of local `$ref`s ends at, with the last reference followed; the node itself
+    /// without one.
     fn resolve<'v>(
         doc: &'v json::Value,
-        node: &'v json::Value,
+        mut node: &'v json::Value,
     ) -> (&'v json::Value, Option<String>) {
-        match node.get("$ref").and_then(|v| v.as_str()) {
-            Some(reference) => match reference.strip_prefix(SCHEMA_REF) {
-                Some(name) => (
-                    doc.get("components")
-                        .and_then(|c| c.get("schemas"))
-                        .and_then(|s| s.get(name))
-                        .unwrap_or(node),
-                    Some(name.to_owned()),
-                ),
-                None => (node, None),
-            },
-            None => (node, None),
+        let mut name = None;
+        for _ in 0..MAX_HOPS {
+            let reference = node.get("$ref").and_then(|v| v.as_str());
+            let Some(pointer) = reference.and_then(|r| r.strip_prefix('#')) else {
+                break;
+            };
+            let Some(target) = json::pointer(doc, pointer) else {
+                break;
+            };
+            (node, name) = (target, Some(pointer.to_owned()));
         }
+        (node, name)
     }
 
     fn schema(&mut self, at: &str, old: &json::Value, new: &json::Value, dir: Direction) {
@@ -254,23 +278,38 @@ impl<'a> Walk<'a> {
             }
         }
         let (was, now) = (strings(&old["type"]), strings(&new["type"]));
-        if !was.is_empty() && !now.is_empty() && !was.is_subset(&now) {
+        // Every type of `given` must be one `allowed` holds; an empty set is any type.
+        let (given, allowed) = match dir {
+            Direction::Request => (&was, &now),
+            Direction::Response => (&now, &was),
+        };
+        if !allowed.is_empty() && (given.is_empty() || !given.is_subset(allowed)) {
+            let show = |types: &BTreeSet<String>| match types.is_empty() {
+                true => "any".to_owned(),
+                false => types.iter().cloned().collect::<Vec<_>>().join("|"),
+            };
             self.out.push(format!(
                 "{at}: type changed from {} to {}",
-                was.iter().cloned().collect::<Vec<_>>().join("|"),
-                now.iter().cloned().collect::<Vec<_>>().join("|")
+                show(&was),
+                show(&now)
             ));
         }
-        if let (Some(was), Some(now)) = (
+        match (
             old.get("enum").and_then(|v| v.as_array()),
             new.get("enum").and_then(|v| v.as_array()),
         ) {
-            for value in was {
-                if !now.iter().any(|candidate| candidate == value) {
-                    self.out
-                        .push(format!("{at}: enum value {} removed", text(value).trim()));
+            (Some(was), Some(now)) => {
+                for value in was {
+                    if !now.iter().any(|candidate| candidate == value) {
+                        self.out
+                            .push(format!("{at}: enum value {} removed", text(value).trim()));
+                    }
                 }
             }
+            (None, Some(_)) if dir == Direction::Request => {
+                self.out.push(format!("{at}: enum restriction added"));
+            }
+            _ => {}
         }
         if let Some(properties) = old.get("properties").and_then(|v| v.as_object()) {
             for (name, was) in properties.iter() {
@@ -298,6 +337,21 @@ impl<'a> Walk<'a> {
         }
         if let (Some(was), Some(now)) = (old.get("items"), new.get("items")) {
             self.schema(&format!("{at}[]"), was, now, dir);
+        }
+        let extra = "additionalProperties";
+        match (old.get(extra), new.get(extra)) {
+            (Some(was), Some(now)) if was.is_object() && now.is_object() => {
+                self.schema(&format!("{at}{{*}}"), was, now, dir);
+            }
+            (was, now) => {
+                let narrower = match dir {
+                    Direction::Request => !open(now),
+                    Direction::Response => !open(was) && open(now),
+                };
+                if narrower && was.and_then(|v| v.as_bool()) != Some(false) {
+                    self.out.push(format!("{at}: {extra} changed incompatibly"));
+                }
+            }
         }
         for combinator in ["allOf", "anyOf", "oneOf"] {
             let was = old.get(combinator).and_then(|v| v.as_array());

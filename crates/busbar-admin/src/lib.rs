@@ -243,8 +243,10 @@ impl Who {
                 let mut norm_roles = roles;
                 norm_roles.sort();
                 norm_roles.dedup();
+                // A provider's subject is qualified by it, so it never equals another provider's or a key's.
+                let qualified = format!("{provider}:{subject}");
                 Some(Self {
-                    principal: subject,
+                    principal: if operator { subject } else { qualified },
                     kind,
                     id: provider,
                     scope: scope.into(),
@@ -272,10 +274,11 @@ impl Who {
     }
 
     fn view(&self, req_im: bool) -> String {
+        let subject = self.principal.strip_prefix(&format!("{}:", self.id));
         let (id, prov) = match self.kind {
             "key" => (quote(&self.id), "null".to_owned()),
             "operator" => ("null".to_owned(), quote(&self.id)),
-            _ => (quote(&self.principal), quote(&self.id)),
+            _ => (opt_quote(subject), quote(&self.id)),
         };
         let (p, k) = (quote(&self.principal), quote(self.kind));
         let (s, va) = (quote(&self.scope), self.verbs.is_none());
@@ -738,7 +741,7 @@ impl Admin {
         {
             if is_key_mutation(method, route) {
                 self.audit_key_rejected(who, method, route);
-            } else if (method, route) != ("POST", "/config/rollback") {
+            } else {
                 let ledger = self.node.ledger();
                 ledger.admin("admin.forbidden", route, "rejected", &who.principal);
             }
@@ -1020,7 +1023,7 @@ impl Admin {
                 let is_mint = (m, r) == ("POST", "/keys");
                 let is_rot = m == "POST" && r.starts_with("/keys/") && r.ends_with("/rotate");
                 let mut provisioned: Option<(String, u64, bool)> = None;
-                let mut run_keys = || {
+                let run_keys = || {
                     if (is_mint || (m == "PATCH" && r.starts_with("/keys/")))
                         && keys::misnamed_grant(&self.grants, body)
                     {
@@ -1039,20 +1042,9 @@ impl Admin {
                         .await
                 } else {
                     let _g = is_key_mutation(m, r).then(|| lock_of(&self.key_write_lock));
-                    if matches!(m, "PATCH" | "DELETE") {
-                        let kid = r
-                            .strip_prefix("/keys/")
-                            .filter(|x| !x.is_empty() && !x.contains('/'));
-                        if let Some(id) = kid {
-                            let im = header(head, "if-match");
-                            if let Err(e) =
-                                keys::check_key_if_match(k, id, im, self.live().require_if_match)
-                            {
-                                return e;
-                            }
-                        }
-                    }
-                    let a = run_keys();
+                    let kid = r.strip_prefix("/keys/").filter(|x| matches!(m, "PATCH" | "DELETE") && !x.is_empty() && !x.contains('/'));
+                    let stale = kid.and_then(|id| keys::check_key_if_match(k, id, header(head, "if-match"), self.live().require_if_match).err());
+                    let a = stale.unwrap_or_else(run_keys);
                     let ok = a.status < 300;
                     (a, trust::IdempOutcome::Executed, ok)
                 };
@@ -1158,15 +1150,10 @@ impl Admin {
                 let mut answer = match &who {
                     Some(who) => {
                         if let Some(refused) = self.denied(who, method, route) {
-                            if (method, route) == ("POST", "/config/rollback") {
-                                let mo = Self::request_audit_meta(method, target, &request.body, head);
-                                let res = control::rollback_audit_resource(&request.body);
-                                n.ledger().admin_config_meta_async("config.rollback", &res, "rejected", &who.principal, None, (mo.0.as_deref(), mo.1.as_deref(), mo.2.as_deref(), mo.3)).await;
-                            }
                             refused
                         } else if let Some((refused, first)) = self.spend(who, method, route, path) {
                             if first && is_key_mutation(method, route) { self.audit_key_rejected(who, method, route); }
-                            else if (method, route) == ("POST", "/config/rollback") {
+                            else if first && (method, route) == ("POST", "/config/rollback") {
                                 let mo = Self::request_audit_meta(method, target, &request.body, head);
                                 let res = control::rollback_audit_resource(&request.body);
                                 n.ledger().admin_config_meta_async("config.rollback", &res, "rejected", &who.principal, None, (mo.0.as_deref(), mo.1.as_deref(), mo.2.as_deref(), mo.3)).await;
@@ -1205,6 +1192,7 @@ impl Admin {
                             Answer::refuse(401, "credential_invalid", format!("{r} is retired; send the operator credential in Authorization: Bearer <token>"))
                         } else {
                             if let Some(r) = retired { if self.budget.check("\0retired_header_auth", budget::Class::Forbidden, now_secs()) == (budget::Check::Denied { first: true }) { eprintln!(" WARN busbar: admin request presented retired header {r}"); } }
+                            if raw_header(head, "authorization").is_some() && self.budget.check("\0admin_auth", budget::Class::Forbidden, now_secs()) == (budget::Check::Denied { first: true }) { n.ledger().admin_async("admin.auth_failed", route, "rejected", "anonymous").await; }
                             if let Some(reason) = n.keys().admin_cred_reason(head) { Answer::refuse(401, reason, "missing or invalid admin credential (Bearer)") } else { Answer::new(401, "") }
                         }
                     }
@@ -1375,35 +1363,19 @@ fn text_to_openmetrics<'b>(body: &'b str) -> String {
     out
 }
 
-/// Pure-std RFC 1952 gzip over RFC 1951 stored blocks (outbound only; zero decompression crate).
-fn gzip_stored(input: &[u8]) -> Vec<u8> {
-    let mut crc = !0u32;
-    for &b in input {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
-        }
-    }
-    let mut out = Vec::with_capacity(input.len() + 32);
-    out.extend_from_slice(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff]);
-    let n = input.len().div_ceil(0xffff).max(1);
-    for i in 0..n {
-        let c = &input[i * 0xffff..input.len().min((i + 1) * 0xffff)];
-        let len = u16::try_from(c.len()).unwrap_or(u16::MAX);
-        out.push(u8::from(i + 1 == n));
-        out.extend_from_slice(&len.to_le_bytes());
-        out.extend_from_slice(&(!len).to_le_bytes());
-        out.extend_from_slice(c);
-    }
-    let isize_u32 = u32::try_from(input.len() & 0xffff_ffff).unwrap_or(0);
-    out.extend_from_slice(&(!crc).to_le_bytes());
-    out.extend_from_slice(&isize_u32.to_le_bytes());
-    out
+/// `input` as one RFC 1952 gzip member, compressed for speed over size.
+fn gzip_fast(input: &[u8]) -> std::io::Result<Vec<u8>> {
+    let sink = Vec::with_capacity(input.len() / 4 + 32);
+    let mut enc = flate2::write::GzEncoder::new(sink, flate2::Compression::fast());
+    std::io::Write::write_all(&mut enc, input)?;
+    enc.finish()
 }
 
 fn pack_metrics(ct: &[u8], body: Vec<u8>, gzip: bool) -> AdminAction<'static> {
     use busbar_plugin_sdk::records::{Reply, U32Rec, Writer as _};
-    let payload = if gzip { gzip_stored(&body) } else { body };
+    // A body the encoder fails on is sent plain.
+    let packed = gzip.then(|| gzip_fast(&body).ok()).flatten();
+    let (gzip, payload) = (packed.is_some(), packed.unwrap_or(body));
     let (len, mut head) = (payload.len().to_string(), Reply::new());
     let mut wrote = head
         .put_pod(g::H_STATUS, &U32Rec { value: 200, _r: 0 })
@@ -1443,19 +1415,29 @@ fn render_builtin_metrics(
         FAMILY_SUMMARY => "summary",
         _ => "untyped",
     };
+    let suffix = |role| match role {
+        SAMPLE_SUM => "_sum",
+        SAMPLE_COUNT => "_count",
+        _ => "",
+    };
     let mut out = String::new();
     if repr == MetricsRepr::Json {
         let mut fams = Vec::with_capacity(families.len());
         for f in families {
             let mut ss = Vec::with_capacity(f.samples.len());
             for s in &f.samples {
-                let ls: Vec<_> = s
-                    .labels
-                    .iter()
-                    .map(|(k, v)| format!("{}:{}", quote(k), quote(v)))
-                    .collect();
-                let (l, v) = (ls.join(","), s.value);
-                ss.push(format!(r#"{{"labels":{{{l}}},"value":{v}}}"#));
+                let pair = |k: &str, v: &str| format!("{}:{}", quote(k), quote(v));
+                let mut ls: Vec<_> = s.labels.iter().map(|(k, v)| pair(k, v)).collect();
+                if s.role == SAMPLE_QUANTILE {
+                    ls.push(pair("quantile", &fmt_f64(s.bound)));
+                }
+                let name = match suffix(s.role) {
+                    "" => String::new(),
+                    suf => pair("name", &format!("{}{suf}", f.name)) + ",",
+                };
+                let v = s.value.is_finite().then(|| s.value.to_string());
+                let (l, v) = (ls.join(","), v.as_deref().unwrap_or("null"));
+                ss.push(format!(r#"{{{name}"labels":{{{l}}},"value":{v}}}"#));
             }
             let (n, k, h) = (quote(&f.name), quote(kind(f.kind)), quote(&f.help));
             fams.push(format!(
@@ -1475,11 +1457,7 @@ fn render_builtin_metrics(
         let help = f.help.replace('\\', "\\\\").replace('\n', "\\n");
         let _ = write!(out, "# HELP {n} {help}\n# TYPE {n} {k}\n");
         for s in &f.samples {
-            let suf = match s.role {
-                SAMPLE_SUM => "_sum",
-                SAMPLE_COUNT => "_count",
-                _ => "",
-            };
+            let suf = suffix(s.role);
             let mut ls: Vec<_> = s
                 .labels
                 .iter()
@@ -2494,46 +2472,72 @@ pub(crate) mod tests {
         }
     }
 
-    fn gunzip_stored_for_test(gz: &[u8]) -> Vec<u8> {
-        assert!(gz.len() >= 18, "gzip stream too short: {}", gz.len());
-        assert_eq!(&gz[..10], &[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff]);
-        let mut pos = 10usize;
+    fn gunzip_for_test(gz: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
-        loop {
-            assert!(pos + 5 <= gz.len() - 8, "truncated deflate block header");
-            let hdr = gz[pos];
-            let bfinal = hdr & 1;
-            let btype = (hdr >> 1) & 3;
-            assert_eq!(btype, 0, "expected stored deflate block");
-            let len = u16::from_le_bytes([gz[pos + 1], gz[pos + 2]]);
-            let nlen = u16::from_le_bytes([gz[pos + 3], gz[pos + 4]]);
-            assert_eq!(len, !nlen, "invalid NLEN complement");
-            pos += 5;
-            let end = pos + usize::from(len);
-            assert!(end <= gz.len() - 8, "stored block exceeds payload");
-            out.extend_from_slice(&gz[pos..end]);
-            pos = end;
-            if bfinal == 1 {
-                break;
-            }
-        }
-        assert_eq!(pos + 8, gz.len(), "trailing bytes after gzip trailer");
-        let mut crc = !0u32;
-        for &b in &out {
-            crc ^= u32::from(b);
-            for _ in 0..8 {
-                crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
-            }
-        }
-        let got_crc = u32::from_le_bytes([gz[pos], gz[pos + 1], gz[pos + 2], gz[pos + 3]]);
-        let got_isize = u32::from_le_bytes([gz[pos + 4], gz[pos + 5], gz[pos + 6], gz[pos + 7]]);
-        assert_eq!(got_crc, !crc, "CRC32 mismatch");
-        assert_eq!(
-            got_isize,
-            u32::try_from(out.len() & 0xffff_ffff).unwrap_or(0),
-            "ISIZE mismatch"
-        );
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(gz), &mut out)
+            .expect("a whole gzip member");
         out
+    }
+
+    #[test]
+    fn fix1_gzip_metrics_body_is_smaller_than_the_plain_one() {
+        let body = b"busbar_requests_total 1\n".repeat(3_000);
+        let AdminAction::Metrics { payload, .. } = pack_metrics(b"text/plain", body.clone(), true)
+        else {
+            panic!("a metrics answer");
+        };
+        let mut plain = Vec::new();
+        std::io::Read::read_to_end(
+            &mut flate2::read::GzDecoder::new(payload.as_slice()),
+            &mut plain,
+        )
+        .expect("a whole gzip member");
+        assert_eq!(plain, body);
+        assert!(
+            payload.len() < body.len() / 4,
+            "{} bytes for {} plain",
+            payload.len(),
+            body.len()
+        );
+    }
+
+    #[test]
+    fn fix1_json_metrics_name_sums_label_quantiles_and_stay_parseable() {
+        use busbar_plugin_sdk::export as x;
+        let sample = |role, bound, value| busbar_engine::metrics::Sample {
+            role,
+            bound,
+            value,
+            labels: vec![("pool".into(), "fast".into())],
+        };
+        let fams = vec![
+            busbar_engine::metrics::Family {
+                name: "busbar_wait_seconds".into(),
+                help: "Wait".into(),
+                kind: x::FAMILY_SUMMARY,
+                samples: vec![
+                    sample(x::SAMPLE_QUANTILE, 0.5, 2.0),
+                    sample(x::SAMPLE_SUM, f64::NAN, 9.0),
+                    sample(x::SAMPLE_COUNT, f64::NAN, 3.0),
+                ],
+            },
+            busbar_engine::metrics::Family {
+                name: "busbar_edge".into(),
+                help: "Edge".into(),
+                kind: x::FAMILY_GAUGE,
+                samples: vec![sample(x::SAMPLE_VALUE, f64::NAN, f64::NAN)],
+            },
+        ];
+        let (_, body) = render_builtin_metrics(&fams, MetricsRepr::Json);
+        let doc = busbar_plugin_sdk::json::parse_value(body.as_bytes()).expect("valid JSON");
+        let of = &doc["families"][0]["samples"];
+        assert_eq!(of[0]["labels"]["quantile"].as_str(), Some("0.5"), "{body}");
+        assert_eq!(of[0]["labels"]["pool"].as_str(), Some("fast"), "{body}");
+        assert_eq!(of[1]["name"].as_str(), Some("busbar_wait_seconds_sum"));
+        assert_eq!(of[2]["name"].as_str(), Some("busbar_wait_seconds_count"));
+        assert_eq!(of[2]["value"].as_f64(), Some(3.0));
+        let edge = &doc["families"][1]["samples"][0];
+        assert!(edge["value"].is_null() && edge.get("value").is_some());
     }
 
     #[test]
@@ -2698,13 +2702,11 @@ pub(crate) mod tests {
         assert!(body.ends_with("# EOF\n"));
 
         // Verify RFC 1952 gzip round-trip for empty, small, and multi-chunk (>64 KiB) payloads.
-        assert_eq!(gunzip_stored_for_test(&gzip_stored(b"")), b"");
-        assert_eq!(
-            gunzip_stored_for_test(&gzip_stored(om.as_bytes())),
-            om.as_bytes()
-        );
+        let round = |plain: &[u8]| gunzip_for_test(&gzip_fast(plain).expect("gzips"));
+        assert_eq!(round(b""), b"");
+        assert_eq!(round(om.as_bytes()), om.as_bytes());
         let big = vec![b'x'; 70_000];
-        assert_eq!(gunzip_stored_for_test(&gzip_stored(&big)), big);
+        assert_eq!(round(&big), big);
     }
 
     #[test]
@@ -2749,7 +2751,7 @@ pub(crate) mod tests {
             header(recs, "content-length"),
             Some(cap.body.len().to_string().as_str())
         );
-        let plain = gunzip_stored_for_test(&cap.body);
+        let plain = gunzip_for_test(&cap.body);
         let text = std::str::from_utf8(&plain).expect("valid UTF-8");
         assert!(!text.is_empty());
         assert!(!text.contains('\r'));
@@ -3306,6 +3308,129 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn fix1_rollback_refusals_are_audited_once_per_window() {
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        let admin = admin(Chain(vec![Link::Keys]), false);
+        let (ro_id, ro) = mint(&admin, Some("read-only"));
+        let (_, full) = mint(&admin, Some("full"));
+        TEST_NOW_SECS.with(|c| c.set(Some(1_700_000_000)));
+        let _clock_pin = ClockPin;
+        let post = |tok: &str, body: &[u8]| {
+            test_call(
+                &admin,
+                &rt,
+                tok,
+                "POST",
+                "/api/v1/admin/config/rollback",
+                body,
+            )
+            .0
+        };
+        for _ in 0..3 {
+            assert_eq!(post(&ro, br#"{"version":111}"#), 403);
+        }
+        let rows = |filter: &str| admin.node.ledger().audit(filter).expect("audit");
+        let forbidden = rows("action=admin.forbidden");
+        assert_eq!(
+            forbidden.matches(r#""outcome":"rejected""#).count(),
+            1,
+            "{forbidden}"
+        );
+        assert!(forbidden.contains(&format!("key:{ro_id}")), "{forbidden}");
+        let denied = rows("action=config.rollback");
+        assert!(!denied.contains(r#""outcome":"rejected""#), "{denied}");
+
+        for _ in 0..10 {
+            assert_ne!(post(&full, br#"{"version":222}"#), 429);
+        }
+        for _ in 0..3 {
+            assert_eq!(post(&full, br#"{"version":333}"#), 429);
+        }
+        let over = rows("action=config.rollback&resource=config:v333");
+        assert_eq!(over.matches(r#""outcome":"rejected""#).count(), 1, "{over}");
+    }
+
+    #[test]
+    fn fix1_failed_key_preconditions_are_audited_as_rejected() {
+        let admin = admin(Chain(vec![Link::Keys]), false);
+        let (_, token) = mint(&admin, Some("full"));
+        let (id, _) = mint(&admin, None);
+        let line = bearer(&token);
+        let who = admin
+            .who(Records::new(head(&[("Authorization", &line)]).as_bytes()))
+            .expect("admitted");
+        let route = format!("/keys/{id}");
+        let stale = [("If-Match", "\"stale\"")];
+        let rejected = |action: &str| {
+            let filter = format!("action={action}&resource=key:{id}");
+            let page = admin.node.ledger().audit(&filter).expect("audit");
+            page.matches(r#""outcome":"rejected""#).count()
+        };
+        let patch = br#"{"enabled":false}"#;
+        let send = |method: &str, pairs: &[(&str, &str)], body: &[u8]| {
+            admin
+                .route(&who, method, &route, &request(pairs, body))
+                .status
+        };
+        assert_eq!(send("PATCH", &stale, patch), 409);
+        assert_eq!(rejected("key.update"), 1);
+        assert_eq!(send("DELETE", &stale, b""), 409);
+        assert_eq!(rejected("key.delete"), 1);
+        Arc::make_mut(&mut *wlock(&admin.live)).require_if_match = true;
+        assert_eq!(send("PATCH", &[], patch), 428);
+        assert_eq!(rejected("key.update"), 2);
+    }
+
+    #[test]
+    fn fix1_failed_admin_credentials_are_audited_once_per_window() {
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        let admin = admin(Chain(vec![Link::Keys]), false);
+        TEST_NOW_SECS.with(|c| c.set(Some(1_700_000_000)));
+        let _clock_pin = ClockPin;
+        for _ in 0..2 {
+            let (st, body) = test_call(&admin, &rt, "wrong", "GET", "/api/v1/admin/info", b"");
+            assert_eq!(st, 401, "{body}");
+        }
+        let page = admin
+            .node
+            .ledger()
+            .audit("action=admin.auth_failed")
+            .expect("audit");
+        assert_eq!(
+            page.matches(r#""action":"admin.auth_failed""#).count(),
+            1,
+            "{page}"
+        );
+    }
+
+    #[test]
+    fn fix1_provider_subjects_never_share_a_principal() {
+        let live = Live {
+            admin_bindings: vec![
+                ("corp".into(), "viewer".into(), "read-only".into()),
+                ("other".into(), "viewer".into(), "read-only".into()),
+            ],
+            ..Live::default()
+        };
+        let who = |provider: &str, subject: &str| {
+            let outcome = Outcome::Verified(Principal::Identity {
+                provider: provider.into(),
+                subject: subject.into(),
+                operator: false,
+                roles: vec!["viewer".into()],
+                replay: None,
+                facts: Default::default(),
+            });
+            Who::of(outcome, &busbar_engine::Keys::default(), &live).expect("admitted")
+        };
+        let alice = who("corp", "alice");
+        assert_ne!(alice.principal, who("other", "alice").principal);
+        assert_ne!(who("corp", "key:vk_1").principal, "key:vk_1");
+        let view = alice.view(false);
+        assert!(view.contains(r#""id":"alice","provider":"corp""#), "{view}");
+    }
+
+    #[test]
     fn unauthenticated_retired_header_is_rate_limited_to_one_audit_row_per_window() {
         let rt = busbar_host::rt::current_thread().expect("rt");
         let settled = busbar_config::load::read("config_version: 1\n").expect("settled");
@@ -3440,6 +3565,171 @@ pub(crate) mod tests {
             !dur_prov.contains("https://temporary.example/v1"),
             "hook edit must NOT persist temporary /config/apply provider catalog: {dur_prov}"
         );
+    }
+
+    #[test]
+    fn fix1_rollback_keeps_the_durable_provider_catalog() {
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        let (store, _held) = crate::issuer::shared_tests::fixture::store("fix1-rollback-cat");
+        let cfg = WriteConfig::new("log: info\n");
+        let base_yaml = cfg.source.as_str();
+        let durable = r#"{"acme":{"protocol":"openai","base_url":"https://durable.example/v1"}}"#;
+        let disk = r#"{"acme":{"protocol":"openai","base_url":"https://disk.example/v1"}}"#;
+        let raw = format!(
+            r#"{{"__busbar_overlay_bundle":1,"config":{},"providers":{},"providers_authored":true}}"#,
+            quote(base_yaml),
+            quote(durable)
+        )
+        .into_bytes();
+        busbar_engine::store::host_put_sync(&store, "admin-overlay", "overlay", b"config", &raw)
+            .expect("seed the durable bundle");
+        let settled =
+            busbar_config::load::read_with(base_yaml, durable, PathBuf::new()).expect("settled");
+        let signer = busbar_engine::tokens::Signer::of_secret(&[7; 32]).expect("signer");
+        let node = Arc::new(
+            Node::default()
+                .storing(Some(Arc::clone(&store)))
+                .signing(signer),
+        );
+        let boot_ctx = BootOverlayContext {
+            disk_boot_source: base_yaml.to_owned(),
+            disk_boot_providers: Some(disk.to_owned()),
+            effective_providers: Some(durable.to_owned()),
+            root_settings_json: None,
+            expected_overlay_cfg: Some(raw),
+            expected_boot_gen: None,
+            transition_guard: None,
+            allow_digest_replace: true,
+        };
+        let a = Admin::try_new_boot(
+            node,
+            Chain(vec![Link::Keys]),
+            &settled,
+            "1.6.0",
+            false,
+            Some(boot_ctx),
+        )
+        .expect("boot admin")
+        .rebuilding(|_| {
+            Ok((
+                Vec::new(),
+                busbar_engine::Chain(Vec::new()),
+                Chain(vec![Link::Keys]),
+            ))
+        });
+        let (_, tok) = mint(&a, Some("full"));
+        let post = |path: &str, body: &[u8]| test_call(&a, &rt, &tok, "POST", path, body);
+        let (st, body) = post(
+            "/api/v1/admin/hooks",
+            br#"{"name":"audit-tap","config":{"module":"m","settings":{"a":1}}}"#,
+        );
+        assert_eq!(st, 201, "{body}");
+        let (st, body) = post("/api/v1/admin/config/rollback", br#"{"version":0}"#);
+        assert_eq!(st, 200, "{body}");
+        let live = rlock(&a.live_providers).clone();
+        assert!(control::same_catalog(&live, durable), "{live}");
+        let kept = control::load_persisted_config_overlay(&store, base_yaml)
+            .expect("load persisted overlay")
+            .expect("overlay present")
+            .1
+            .expect("durable providers present");
+        assert!(control::same_catalog(&kept, durable), "{kept}");
+    }
+
+    #[test]
+    fn fix1_a_malformed_admin_auth_row_refuses_a_reload_until_it_is_cleared() {
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        let (store, _held) = crate::issuer::shared_tests::fixture::store("fix1-admin-auth-row");
+        let cfg = WriteConfig::new("log: info\n");
+        let path = cfg.key.with_extension("yaml");
+        std::fs::write(&path, &cfg.source).expect("write config");
+        let settled = busbar_config::load(&path, None).expect("settled");
+        let signer = busbar_engine::tokens::Signer::of_secret(&[7; 32]).expect("signer");
+        let node = Arc::new(
+            Node::default()
+                .storing(Some(Arc::clone(&store)))
+                .signing(signer),
+        );
+        let a = Admin::new(node, Chain(vec![Link::Keys]), &settled, "1.6.0", false)
+            .reloading(path.clone(), None)
+            .rebuilding(|_| {
+                Ok((
+                    Vec::new(),
+                    busbar_engine::Chain(Vec::new()),
+                    Chain(vec![Link::Keys]),
+                ))
+            });
+        let (_, tok) = mint(&a, Some("full"));
+        let call = |method: &str, route: &str, body: &[u8]| {
+            let path = format!("/api/v1/admin{route}");
+            test_call(&a, &rt, &tok, method, &path, body)
+        };
+        let (st, body) = call("PUT", "/admin-auth", br#"{"admin_auth":["keys"]}"#);
+        assert_eq!(st, 200, "{body}");
+        let (st, body) = call("POST", "/config/reload", b"");
+        assert_eq!(st, 200, "a well-formed row reloads: {body}");
+        busbar_engine::store::host_put_sync(
+            &store,
+            "admin-overlay",
+            "overlay",
+            b"admin_auth",
+            b"not-a-list",
+        )
+        .expect("corrupt the row");
+        let (st, body) = call("POST", "/config/reload", b"");
+        assert_eq!(st, 503, "{body}");
+        assert_eq!(control::chain_names(&a.chain()), ["keys"]);
+        let (st, body) = call("DELETE", "/overlay/root", b"");
+        assert_eq!(st, 200, "{body}");
+        let row =
+            busbar_engine::store::host_get_sync(&store, "admin-overlay", "overlay", b"admin_auth");
+        assert_eq!(row.expect("read the row"), None);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn fix1_an_operation_lookup_batches_its_legacy_probes() {
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        let (store, held) = crate::issuer::shared_tests::fixture::store("fix1-op-probes");
+        let settled = busbar_config::load::read(
+            "config_version: 1\nproviders: {}\nauth: {chain: [anonymous]}\n",
+        )
+        .expect("settled");
+        let signer = busbar_engine::tokens::Signer::of_secret(&[7; 32]).expect("signer");
+        let node = Arc::new(
+            Node::default()
+                .storing(Some(Arc::clone(&store)))
+                .signing(signer),
+        );
+        let a = Admin::new(node, Chain(vec![Link::Keys]), &settled, "1.6.0", false);
+        let (full_id, tok) = mint(&a, Some("full"));
+        let mut last = String::new();
+        for _ in 0..200 {
+            last = mint(&a, None).0;
+        }
+        let reads = || held.lock().expect("held").read_calls;
+        let call = |key: &str| {
+            let path = format!("/api/v1/admin/operations/{key}");
+            test_call(&a, &rt, &tok, "GET", &path, b"")
+        };
+        let before = reads();
+        let (st, body) = call("fix1-missing");
+        assert_eq!(st, 404, "{body}");
+        let spent = reads() - before;
+        assert!(spent <= 16, "a lookup over 200 keys took {spent} reads");
+
+        let named = format!("key:{full_id}\0POST\0/keys/{last}/rotate\0fix1-rotated");
+        busbar_engine::store::host_put_sync(
+            &store,
+            "busbar.idemp",
+            "key.v1",
+            &busbar_crypto::sha256(named.as_bytes()),
+            b"in_flight|00",
+        )
+        .expect("legacy row");
+        let (st, body) = call("fix1-rotated");
+        assert_eq!(st, 200, "{body}");
+        assert!(body.contains(r#""state":"in_flight""#), "{body}");
     }
 }
 #[cfg(test)]

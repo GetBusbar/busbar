@@ -49,7 +49,6 @@ pub(crate) const DOCUMENT: &str = "dist/default/openapi.json";
 const FLOOR_V1: (u64, u64, u64) = (1, 6, 0);
 const RATELIMIT_HEADERS: [&str; 2] = ["RateLimit-Policy", "RateLimit"];
 const METHODS: [&str; 6] = ["get", "put", "post", "delete", "patch", "head"];
-const SCHEMA_REF: &str = "#/components/schemas/";
 const EXTENSIBLE: &str = "x-busbar-extensible-enum";
 const RECIPE_BOUND: &str = "x-busbar-recipe-bound";
 const VERB: &str = "x-busbar-verb";
@@ -396,118 +395,101 @@ fn headers<'v>(doc: &'v json::Value, response: &'v json::Value) -> Vec<(String, 
         .unwrap_or_default()
 }
 
-/// Every schema node under `node` (itself included), with its pointer. `$ref`s are not followed:
-/// the components a response reaches are walked by name.
-fn schema_nodes<'v>(node: &'v json::Value, at: &str, out: &mut Vec<(String, &'v json::Value)>) {
-    if node.as_object().is_none() {
+/// A schema with its JSON Pointer in its own document.
+type Place<'v> = (String, &'v json::Value);
+
+/// The schema at `place`, then each schema its `$ref` leads to: all of them constrain the value.
+fn layers<'v>(doc: &'v json::Value, place: Place<'v>) -> Vec<Place<'v>> {
+    let mut out = vec![place];
+    loop {
+        let next = out.last().and_then(|(_, schema)| {
+            let pointer = schema.get("$ref")?.as_str()?.strip_prefix('#')?;
+            Some((pointer.to_owned(), json::pointer(doc, pointer)?))
+        });
+        match next {
+            Some((pointer, schema)) if out.iter().all(|(seen, _)| *seen != pointer) => {
+                out.push((pointer, schema));
+            }
+            _ => return out,
+        }
+    }
+}
+
+/// The response invariants between the baseline's schema and the candidate's at the same place of
+/// use, and between every member both state. Each side's `$ref`s are followed in its own document,
+/// so a renamed or retargeted component is still compared; `seen` ends a recursive schema.
+fn compare_schemas<'v>(
+    docs: (&'v json::Value, &'v json::Value),
+    was: Place<'v>,
+    now: Place<'v>,
+    seen: &mut BTreeSet<(String, String)>,
+    out: &mut Vec<String>,
+) {
+    if !seen.insert((was.0.clone(), now.0.clone())) {
         return;
     }
-    out.push((at.to_owned(), node));
-    for map in SCHEMA_MAPS {
-        if let Some(members) = node.get(map).and_then(|m| m.as_object()) {
-            for (name, child) in members.iter() {
-                schema_nodes(child, &format!("{at}/{map}/{}", token(name)), out);
-            }
+    let (was, now) = (layers(docs.0, was), layers(docs.1, now));
+    let extensible =
+        |(_, schema): &Place<'_>| schema.get(EXTENSIBLE).and_then(|e| e.as_bool()) == Some(true);
+    let closed = |(_, schema): &Place<'_>| closed_object(schema);
+    if let Some((at, _)) = was.last() {
+        if was.iter().any(extensible) && !now.iter().any(extensible) {
+            out.push(format!("{at}: an extensible enum was closed"));
+        }
+        if !was.iter().any(closed) && now.iter().any(closed) {
+            out.push(format!(
+                "{at}: a response object gained `additionalProperties: false`"
+            ));
         }
     }
-    for member in SCHEMA_CHILDREN {
-        let Some(child) = node.get(member) else {
-            continue;
+    let kept: Vec<_> = now
+        .iter()
+        .filter_map(|(_, schema)| schema.get("enum")?.as_array())
+        .collect();
+    for (at, schema) in &was {
+        let values = schema.get("enum").and_then(|e| e.as_array());
+        for value in values.into_iter().flatten() {
+            if kept.is_empty() || !kept.iter().all(|values| values.contains(value)) {
+                out.push(format!("{at}: response enum value {} removed", text(value)));
+            }
+        }
+        // The candidate's member at `path` below the schema, in whichever layer states it.
+        let member = |path: &[&str]| {
+            now.iter().find_map(|(at, schema)| {
+                let mut place = (at.clone(), *schema);
+                for name in path {
+                    place = (format!("{}/{}", place.0, token(name)), place.1.get(*name)?);
+                }
+                Some(place)
+            })
         };
-        match child.as_array() {
-            Some(items) => {
-                for (index, item) in items.iter().enumerate() {
-                    schema_nodes(item, &format!("{at}/{member}/{index}"), out);
+        for map in SCHEMA_MAPS {
+            let members = schema.get(map).and_then(|m| m.as_object());
+            for (name, old) in members.into_iter().flatten() {
+                if let Some(new) = member(&[map, name.as_str()]) {
+                    let old = (format!("{at}/{map}/{}", token(name)), old);
+                    compare_schemas(docs, old, new, seen, out);
                 }
             }
-            None => schema_nodes(child, &format!("{at}/{member}"), out),
         }
-    }
-}
-
-/// Every component schema name `node` refers to, at any depth.
-fn component_refs(node: &json::Value, out: &mut Vec<String>) {
-    if let Some(name) = node
-        .get("$ref")
-        .and_then(|r| r.as_str())
-        .and_then(|r| r.strip_prefix(SCHEMA_REF))
-    {
-        out.push(name.replace("~1", "/").replace("~0", "~"));
-    }
-    if let Some(members) = node.as_object() {
-        for (_, member) in members.iter() {
-            component_refs(member, out);
-        }
-    } else if let Some(items) = node.as_array() {
-        for item in items.iter() {
-            component_refs(item, out);
-        }
-    }
-}
-
-/// Every schema node on the response side, with its pointer: the schemas inline under every
-/// response (content and headers), every component schema a response reaches (through other
-/// components too), and every reason's `details_schema`.
-fn response_schemas(doc: &json::Value) -> Vec<(String, &json::Value)> {
-    let mut roots: Vec<(String, &json::Value)> = Vec::new();
-    for op in operations(doc) {
-        for (_, pointer, response) in responses(doc, &op) {
-            for carrier in ["content", "headers"] {
-                let Some(entries) = response.get(carrier).and_then(|c| c.as_object()) else {
-                    continue;
-                };
-                for (name, entry) in entries.iter() {
-                    let entry = deref(doc, entry);
-                    if let Some(schema) = entry.get("schema") {
-                        roots.push((
-                            format!("{pointer}/{carrier}/{}/schema", token(name)),
-                            schema,
-                        ));
+        for name in SCHEMA_CHILDREN {
+            let (Some(old), Some((new_at, new))) = (schema.get(name), member(&[name])) else {
+                continue;
+            };
+            let at = format!("{at}/{name}");
+            match (old.as_array(), new.as_array()) {
+                (Some(old), Some(new)) => {
+                    for (index, (old, new)) in old.iter().zip(new).enumerate() {
+                        let old = (format!("{at}/{index}"), old);
+                        let new = (format!("{new_at}/{index}"), new);
+                        compare_schemas(docs, old, new, seen, out);
                     }
                 }
+                (None, None) => compare_schemas(docs, (at, old), (new_at, new), seen, out),
+                _ => {}
             }
         }
     }
-    if let Some(reasons) = reason_table(doc).and_then(|r| r.as_object()) {
-        for (reason, row) in reasons.iter() {
-            if let Some(schema) = row.get("details_schema") {
-                roots.push((
-                    format!("/components/{REASONS}/{}/details_schema", token(reason)),
-                    schema,
-                ));
-            }
-        }
-    }
-    let mut todo = Vec::new();
-    for (_, schema) in &roots {
-        component_refs(schema, &mut todo);
-    }
-    let components = doc.get("components").and_then(|c| c.get("schemas"));
-    let mut reached = BTreeSet::new();
-    while let Some(name) = todo.pop() {
-        if !reached.insert(name.clone()) {
-            continue;
-        }
-        if let Some(schema) = components.and_then(|c| c.get(name.as_str())) {
-            component_refs(schema, &mut todo);
-        }
-    }
-    let mut out = Vec::new();
-    for (pointer, schema) in roots {
-        schema_nodes(schema, &pointer, &mut out);
-    }
-    for name in reached {
-        if let Some(schema) = components.and_then(|c| c.get(name.as_str())) {
-            schema_nodes(
-                schema,
-                &format!("/components/schemas/{}", token(&name)),
-                &mut out,
-            );
-        }
-    }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out.dedup_by(|a, b| a.0 == b.0);
-    out
 }
 
 fn closed_object(schema: &json::Value) -> bool {
@@ -535,6 +517,7 @@ pub(crate) fn scope_loosened(was: &str, now: &str) -> bool {
 /// Every Busbar invariant `candidate` breaks against `baseline`; empty when it keeps them.
 pub(crate) fn additive_findings(baseline: &json::Value, candidate: &json::Value) -> Vec<String> {
     let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
     let now_ops = operations(candidate);
     for was in operations(baseline) {
         let at = was.at();
@@ -564,8 +547,32 @@ pub(crate) fn additive_findings(baseline: &json::Value, candidate: &json::Value)
                 )),
                 Some(_) => {}
             }
+        } else if let Some(new) = now.body.get(SCOPE).and_then(|m| m.as_str()) {
+            out.push(format!("{at}: `{SCOPE}` made stricter, from none to {new}"));
         }
-        for (status, _, response) in responses(baseline, &was) {
+        for (status, pointer, response) in responses(baseline, &was) {
+            let fresh = responses(candidate, now)
+                .into_iter()
+                .find(|(s, _, _)| *s == status)
+                .map(|(_, _, response)| response);
+            for carrier in ["content", "headers"] {
+                let entries = response.get(carrier).and_then(|c| c.as_object());
+                for (name, entry) in entries.into_iter().flatten() {
+                    let new = fresh
+                        .and_then(|response| response.get(carrier)?.get(name))
+                        .and_then(|entry| deref(candidate, entry).get("schema"));
+                    if let (Some(old), Some(new)) = (deref(baseline, entry).get("schema"), new) {
+                        let place = format!("{pointer}/{carrier}/{}/schema", token(name));
+                        compare_schemas(
+                            (baseline, candidate),
+                            (place.clone(), old),
+                            (place, new),
+                            &mut seen,
+                            &mut out,
+                        );
+                    }
+                }
+            }
             for (name, header) in headers(baseline, response) {
                 if !RATELIMIT_HEADERS
                     .iter()
@@ -573,10 +580,8 @@ pub(crate) fn additive_findings(baseline: &json::Value, candidate: &json::Value)
                 {
                     continue;
                 }
-                let kept = responses(candidate, now)
-                    .into_iter()
-                    .find(|(s, _, _)| *s == status)
-                    .and_then(|(_, _, response)| {
+                let kept = fresh
+                    .and_then(|response| {
                         headers(candidate, response)
                             .into_iter()
                             .find(|(n, _)| n.eq_ignore_ascii_case(&name))
@@ -591,40 +596,7 @@ pub(crate) fn additive_findings(baseline: &json::Value, candidate: &json::Value)
             }
         }
     }
-    reasons(baseline, candidate, &mut out);
-    let now_schemas = response_schemas(candidate);
-    let now_at = |pointer: &str| {
-        now_schemas
-            .iter()
-            .find(|(p, _)| p == pointer)
-            .map(|(_, schema)| *schema)
-    };
-    for (pointer, was) in response_schemas(baseline) {
-        let Some(now) = now_at(&pointer).or_else(|| json::pointer(candidate, &pointer)) else {
-            continue;
-        };
-        if was.get(EXTENSIBLE).and_then(|e| e.as_bool()) == Some(true)
-            && now.get(EXTENSIBLE).and_then(|e| e.as_bool()) != Some(true)
-        {
-            out.push(format!("{pointer}: an extensible enum was closed"));
-        }
-        if let Some(values) = was.get("enum").and_then(|e| e.as_array()) {
-            let kept = now.get("enum").and_then(|e| e.as_array());
-            for value in values.iter() {
-                if !kept.is_some_and(|kept| kept.iter().any(|v| v == value)) {
-                    out.push(format!(
-                        "{pointer}: response enum value {} removed",
-                        text(value)
-                    ));
-                }
-            }
-        }
-        if !closed_object(was) && closed_object(now) {
-            out.push(format!(
-                "{pointer}: a response object gained `additionalProperties: false`"
-            ));
-        }
-    }
+    reasons(baseline, candidate, &mut seen, &mut out);
     recipe_marks(baseline, candidate, "", &mut out);
     out.sort();
     out.dedup();
@@ -635,7 +607,12 @@ fn reason_table(doc: &json::Value) -> Option<&json::Value> {
     doc.get("components").and_then(|c| c.get(REASONS))
 }
 
-fn reasons(baseline: &json::Value, candidate: &json::Value, out: &mut Vec<String>) {
+fn reasons(
+    baseline: &json::Value,
+    candidate: &json::Value,
+    seen: &mut BTreeSet<(String, String)>,
+    out: &mut Vec<String>,
+) {
     let Some(was) = reason_table(baseline).and_then(|t| t.as_object()) else {
         return;
     };
@@ -653,6 +630,11 @@ fn reasons(baseline: &json::Value, candidate: &json::Value, out: &mut Vec<String
                     new.get(member).map(text).unwrap_or_else(|| "absent".into())
                 ));
             }
+        }
+        if let (Some(old), Some(new)) = (row.get("details_schema"), new.get("details_schema")) {
+            let at = format!("/components/{REASONS}/{}/details_schema", token(reason));
+            let (old, new) = ((at.clone(), old), (at, new));
+            compare_schemas((baseline, candidate), old, new, seen, out);
         }
     }
 }

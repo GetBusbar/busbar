@@ -28,7 +28,8 @@ fn parse_fetch_entry(i: usize, entry: &Value) -> Result<FetchSpec, Refusal> {
         }
     }
     let fname_opt = text(entry, "filename").or_else(|| text(entry, "file"));
-    let mut sha256 = text(entry, "sha256").map(|s| s.trim().to_ascii_lowercase());
+    let pin = |v| hex64(v).ok_or_else(|| bad("`sha256` must be a quoted 64-digit hex string"));
+    let mut sha256 = entry.get("sha256").map(pin).transpose()?;
     let tail = |u: &str| {
         u.split(['?', '#'])
             .next()
@@ -97,6 +98,7 @@ fn parse_fetch_entry(i: usize, entry: &Value) -> Result<FetchSpec, Refusal> {
 }
 
 impl_one! {
+    fn hex64(value: &Value) -> Option<String> { value.as_str().map(|s| s.trim().to_ascii_lowercase()).filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())) }
     fn text(value: &Value, key: &str) -> Option<String> { value.get(key).and_then(Value::as_str).map(str::to_owned) }
     fn flag(value: Option<&Value>, key: &str) -> bool { value.and_then(|v| v.get(key)).and_then(Value::as_bool) == Some(true) }
 }

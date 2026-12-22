@@ -6,9 +6,10 @@
 //! It answers what those two plugins send and nothing more: simple BIND (the service accounts and
 //! the users, by password), SEARCH (base, one-level and subtree scope; a filter of AND, OR, NOT,
 //! equality, presence and the two domain-controller extensible rules; an attribute list; the
-//! simple paged results control) and UNBIND. The RootDSE is a base read of the empty DN. Anything
-//! else closes the connection. The directory is the shape of a real one, not a script: a login
-//! reads it, it does not replay a recording.
+//! simple paged results control) and UNBIND. The RootDSE is a base read of the empty DN, the one
+//! SEARCH a connection may make before a BIND succeeds. Anything else closes the connection. The
+//! directory is the shape of a real one, not a script: a login reads it, it does not replay a
+//! recording.
 //!
 //! It follows the two plugins' own scripted test servers of the same wire messages.
 
@@ -54,6 +55,7 @@ const RC_PROTOCOL_ERROR: i64 = 2;
 const RC_AUTH_METHOD_NOT_SUPPORTED: i64 = 7;
 const RC_NO_SUCH_OBJECT: i64 = 32;
 const RC_INVALID_CREDENTIALS: i64 = 49;
+const RC_INSUFFICIENT_ACCESS_RIGHTS: i64 = 50;
 
 /// One BER element: its tag byte and its content.
 struct Tlv<'a> {
@@ -368,32 +370,30 @@ impl Directory {
         self.in_chain_down(group, dn)
     }
 
-    /// Whether `e` matches `filter` (an unreadable or unknown filter matches nothing).
-    fn matches(&self, e: &Entry, filter: &Tlv<'_>, depth: usize) -> bool {
+    /// Whether `e` matches `filter`; `None` when any part of it is unreadable, unknown or nested
+    /// too deep, whatever the AND, OR or NOT around that part (such a filter matches nothing).
+    fn matches(&self, e: &Entry, filter: &Tlv<'_>, depth: usize) -> Option<bool> {
         if depth > MAX_FILTER_DEPTH {
-            return false;
+            return None;
         }
-        let children = || {
-            let mut rest = filter.content;
-            std::iter::from_fn(move || {
-                let (t, next) = take(rest)?;
-                rest = next;
-                Some(t)
-            })
-        };
-        match filter.tag {
-            0xa0 => children().all(|c| self.matches(e, &c, depth + 1)),
-            0xa1 => children().any(|c| self.matches(e, &c, depth + 1)),
-            0xa2 => children()
-                .next()
-                .is_some_and(|c| !self.matches(e, &c, depth + 1)),
+        let hit = match filter.tag {
+            0xa0..=0xa2 => {
+                let mut children = Vec::new();
+                let mut rest = filter.content;
+                while !rest.is_empty() {
+                    let (child, next) = take(rest)?;
+                    children.push(self.matches(e, &child, depth + 1)?);
+                    rest = next;
+                }
+                match filter.tag {
+                    0xa0 => !children.contains(&false),
+                    0xa1 => children.contains(&true),
+                    _ => !*children.first()?,
+                }
+            }
             0xa3 => {
-                let Some((name, rest)) = take(filter.content) else {
-                    return false;
-                };
-                let Some((value, _)) = take(rest) else {
-                    return false;
-                };
+                let (name, rest) = take(filter.content)?;
+                let (value, _) = take(rest)?;
                 let name = text(name.content);
                 e.get(&name)
                     .iter()
@@ -403,7 +403,8 @@ impl Directory {
             0xa9 => {
                 let (mut rule, mut name, mut value) = (String::new(), String::new(), Vec::new());
                 let mut rest = filter.content;
-                while let Some((t, next)) = take(rest) {
+                while !rest.is_empty() {
+                    let (t, next) = take(rest)?;
                     match t.tag {
                         0x81 => rule = text(t.content),
                         0x82 => name = text(t.content),
@@ -416,7 +417,7 @@ impl Directory {
                 match rule.as_str() {
                     "" => e.get(&name).iter().any(|v| v.eq_ignore_ascii_case(&value)),
                     BIT_AND => {
-                        let mask: i64 = value_text.trim().parse().unwrap_or(0);
+                        let mask = value_text.trim().parse::<i64>().ok()?;
                         e.texts(&name)
                             .iter()
                             .filter_map(|v| v.trim().parse::<i64>().ok())
@@ -428,15 +429,17 @@ impl Directory {
                     IN_CHAIN if name.eq_ignore_ascii_case("memberOf") => {
                         self.in_chain_up(&e.dn, &value_text)
                     }
-                    _ => false,
+                    _ => return None,
                 }
             }
-            _ => false,
-        }
+            _ => return None,
+        };
+        Some(hit)
     }
 
-    /// One whole request message answered into `out`; whether the connection goes on.
-    fn message(&self, msg: &[u8], out: &mut Vec<u8>) -> bool {
+    /// One whole request message answered into `out`; whether the connection goes on. `bound` is
+    /// whether the connection's last BIND succeeded.
+    fn message(&self, msg: &[u8], bound: &mut bool, out: &mut Vec<u8>) -> bool {
         let Some((outer, _)) = take(msg) else {
             return false;
         };
@@ -451,10 +454,11 @@ impl Directory {
         match op.tag {
             BIND_REQUEST => {
                 let rc = self.bind(op.content);
+                *bound = rc == RC_SUCCESS;
                 reply(out, id, BIND_RESPONSE, &result(rc, ""));
                 true
             }
-            SEARCH_REQUEST => self.search(id, op.content, controls.as_ref(), out),
+            SEARCH_REQUEST => self.search(id, op.content, controls.as_ref(), *bound, out),
             EXTENDED_REQUEST => {
                 // StartTLS and every other extended operation: not offered.
                 reply(out, id, EXTENDED_RESPONSE, &result(RC_PROTOCOL_ERROR, ""));
@@ -491,6 +495,7 @@ impl Directory {
         id: i64,
         content: &[u8],
         controls: Option<&Tlv<'_>>,
+        bound: bool,
         out: &mut Vec<u8>,
     ) -> bool {
         // base, scope, derefAliases, sizeLimit, timeLimit, typesOnly, filter, attributes
@@ -521,9 +526,16 @@ impl Directory {
         });
         let base = text(base.content);
         let scope = int_value(scope.content);
-        let (page_size, cookie) = paged_request(controls);
+        let paged = paged_request(controls);
+        let is_paged = paged.is_some();
+        let (page_size, cookie) = paged.unwrap_or((usize::MAX, Vec::new()));
 
         let root_dse = base.is_empty() && scope == 0;
+        if !bound && !root_dse {
+            let refused = result(RC_INSUFFICIENT_ACCESS_RIGHTS, "");
+            reply(out, id, SEARCH_DONE, &refused);
+            return true;
+        }
         let in_context = {
             let lower = base.to_ascii_lowercase();
             lower == BASE || lower.ends_with(&format!(",{BASE}"))
@@ -563,7 +575,7 @@ impl Directory {
                     _ => dn == lower || dn.ends_with(&format!(",{lower}")),
                 }
             })
-            .filter(|e| self.matches(e, &filter, 0))
+            .filter(|e| self.matches(e, &filter, 0) == Some(true))
             .collect();
         let from = std::str::from_utf8(&cookie)
             .ok()
@@ -573,7 +585,7 @@ impl Directory {
         for e in &page {
             reply(out, id, SEARCH_ENTRY, &entry_body(e, &wanted));
         }
-        let controls = controls.map(|_| {
+        let controls = is_paged.then(|| {
             let next = if from + page.len() < hits.len() {
                 (from + page.len()).to_string()
             } else {
@@ -639,13 +651,10 @@ fn entry_body(e: &Entry, wanted: &[String]) -> Vec<u8> {
     body
 }
 
-/// The page size and cookie of a request's paged results control (no control: one page of all).
-fn paged_request(controls: Option<&Tlv<'_>>) -> (usize, Vec<u8>) {
-    let all = (usize::MAX, Vec::new());
-    let Some(controls) = controls else {
-        return all;
-    };
-    let mut rest = controls.content;
+/// The page size and cookie of a request's paged results control; `None` when it carries none.
+fn paged_request(controls: Option<&Tlv<'_>>) -> Option<(usize, Vec<u8>)> {
+    let all = Some((usize::MAX, Vec::new()));
+    let mut rest = controls?.content;
     while let Some((control, next)) = take(rest) {
         rest = next;
         let Some((oid, fields)) = take(control.content) else {
@@ -675,9 +684,9 @@ fn paged_request(controls: Option<&Tlv<'_>>) -> (usize, Vec<u8>) {
         let cookie = take(rest).map_or_else(Vec::new, |(c, _)| c.content.to_vec());
         let size = usize::try_from(int_value(size.content)).unwrap_or(0);
         // A size of 0 asks for the end of the paging: the whole answer.
-        return (if size == 0 { usize::MAX } else { size }, cookie);
+        return Some((if size == 0 { usize::MAX } else { size }, cookie));
     }
-    all
+    None
 }
 
 /// The paged results control of a response, carrying `cookie`.
@@ -704,6 +713,7 @@ pub async fn connection(
     slot: usize,
 ) {
     let mut buf: Vec<u8> = Vec::new();
+    let mut bound = false;
     let mut chunk = [0_u8; 4096];
     loop {
         let mut out = Vec::new();
@@ -719,7 +729,7 @@ pub async fn connection(
             };
             let msg: Vec<u8> = buf.drain(..whole).collect();
             stats.hit(slot);
-            if !dir.message(&msg, &mut out) {
+            if !dir.message(&msg, &mut bound, &mut out) {
                 open = false;
                 break;
             }
@@ -849,9 +859,10 @@ mod tests {
         int_value(take(op).expect("code").0.content)
     }
 
+    /// The answer to one request on a connection that is already bound.
     fn ask(dir: &Directory, request: &[u8]) -> Vec<Frame> {
         let mut out = Vec::new();
-        assert!(dir.message(request, &mut out));
+        assert!(dir.message(request, &mut true, &mut out));
         frames(&out)
     }
 
@@ -1194,9 +1205,10 @@ mod tests {
     fn unbind_and_a_stranger_close_the_connection() {
         let dir = Directory::corp();
         let mut out = Vec::new();
-        assert!(!dir.message(&message(3, UNBIND_REQUEST, b""), &mut out));
+        let unbind = message(3, UNBIND_REQUEST, b"");
+        assert!(!dir.message(&unbind, &mut true, &mut out));
         assert!(out.is_empty());
-        assert!(!dir.message(b"\x30\x03\x02\x01", &mut out));
+        assert!(!dir.message(b"\x30\x03\x02\x01", &mut true, &mut out));
         let r = ask(&dir, &message(4, EXTENDED_REQUEST, b""));
         assert_eq!(
             (r[0].1, result_code(&r[0].2)),

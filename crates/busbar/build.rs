@@ -13,9 +13,12 @@ fn main() {
     let mut options = Vec::new();
     let mut words = flags.split('\u{1f}');
     while let Some(word) = words.next() {
-        match word.strip_prefix("-C") {
+        // rustc takes `-C opt`, `-Copt`, `--codegen opt` and `--codegen=opt` alike.
+        let long = word.strip_prefix("--codegen=");
+        match long.or_else(|| word.strip_prefix("-C")) {
             Some("") => options.extend(words.next()),
             Some(option) => options.push(option),
+            None if word == "--codegen" => options.extend(words.next()),
             None => {}
         }
     }

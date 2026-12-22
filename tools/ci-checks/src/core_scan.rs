@@ -12,20 +12,25 @@
 //!     `==`/`!=`, a `match` or `matches!` arm pattern, or the argument of `eq`/`eq_ignore_ascii_case`/
 //!     `starts_with`/`ends_with`/`contains`, where the other side is an identity expression: the field
 //!     `identity`, `plugin` or `former_names`, `name` reached through a stamp, spec, caller, admitted or
-//!     instance, or a value read from a config `module` key;
+//!     instance, or a value read from a config `module` key (either side may be wrapped in `Some(..)`);
 //! (ii) the value of a `module:` config key (YAML or JSON key position) inside a string literal, not prose that
 //!      mentions one, or a struct literal's `identity` field;
 //! (iii) the `word` argument of `outbound_owner(styles, word)`.
 //!
 //! The identity expression is recognised by name (syn has no types), so the accessor names are the list
 //! frozen in IF §7.4, §10.3, §11.1, §11.2. A word in a doc comment or an unrelated literal is not a hit.
+//! Code inside a macro's body is read as any other ([`visit_macro_code`]); of a body that is no code, the
+//! literals alone are read, for (ii).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use syn::parse::ParseStream;
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use syn::parse::{ParseStream, Parser};
+use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
-use syn::{BinOp, Expr, ExprLit, Item, Lit, Member, Pat, Token};
+use syn::{BinOp, Block, Expr, ExprLit, Item, ItemImpl, Lit, Member, Pat, Token};
 
 use super::{is_test, rel, rust_files, sorted_entries, Outcome};
 
@@ -61,6 +66,58 @@ fn lit_str(expr: &Expr) -> Option<String> {
         Expr::Group(g) => lit_str(&g.expr),
         _ => None,
     }
+}
+
+/// The value of a string literal token, plain or raw; None for any other token.
+pub(crate) fn str_value(token: &str) -> Option<String> {
+    syn::parse_str::<syn::LitStr>(token)
+        .ok()
+        .map(|literal| literal.value())
+}
+
+/// Visits the code in a macro's `tokens`, which syn leaves unparsed: items, else the members of an impl, else
+/// expressions between commas, else statements. The spans, so the lines, are the file's own. When the whole is
+/// none of these (`select!`), each brace group in it is read the same way, and the answer is false.
+pub(crate) fn visit_macro_code<V>(tokens: &TokenStream, visitor: &mut V) -> bool
+where
+    V: for<'a> Visit<'a>,
+{
+    if let Ok(file) = syn::parse2::<syn::File>(tokens.clone()) {
+        visitor.visit_file(&file);
+        return true;
+    }
+    if let Ok(members) = syn::parse2::<ItemImpl>(quote::quote!(impl X { #tokens })) {
+        visitor.visit_item_impl(&members);
+        return true;
+    }
+    let list = Punctuated::<Expr, Token![,]>::parse_terminated;
+    if let Ok(list) = list.parse2(tokens.clone()) {
+        for expr in &list {
+            visitor.visit_expr(expr);
+        }
+        return true;
+    }
+    if let Ok(statements) = Block::parse_within.parse2(tokens.clone()) {
+        for statement in &statements {
+            visitor.visit_stmt(statement);
+        }
+        return true;
+    }
+    for tree in tokens.clone() {
+        if let TokenTree::Group(group) = tree {
+            if group.delimiter() == Delimiter::Brace {
+                visit_macro_code(&group.stream(), visitor);
+            }
+        }
+    }
+    false
+}
+
+/// Whether `path` ends in `Some`, the wrapper a compared `Option` puts around the word.
+fn is_some(path: &syn::Path) -> bool {
+    path.segments
+        .last()
+        .is_some_and(|last| last.ident == "Some")
 }
 
 fn idents_of(expr: &Expr, out: &mut String) {
@@ -184,23 +241,68 @@ pub(crate) fn module_values(text: &str) -> Vec<String> {
 }
 
 impl Scan<'_> {
+    /// The value of the string constant `name` in scope here.
+    fn constant(&self, name: &syn::Ident) -> Option<String> {
+        let name = name.to_string();
+        self.consts
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(&name))
+            .cloned()
+            .flatten()
+    }
+
     fn resolve(&self, expr: &Expr) -> Option<String> {
         if let Some(value) = lit_str(expr) {
             return Some(value);
         }
         match expr {
-            Expr::Path(p) => p.path.get_ident().and_then(|id| {
-                let name = id.to_string();
-                self.consts
-                    .iter()
-                    .rev()
-                    .find_map(|scope| scope.get(&name))
-                    .cloned()
-                    .flatten()
-            }),
+            Expr::Path(p) => p.path.get_ident().and_then(|name| self.constant(name)),
             Expr::Reference(r) => self.resolve(&r.expr),
             Expr::Paren(p) => self.resolve(&p.expr),
+            Expr::Group(g) => self.resolve(&g.expr),
+            Expr::Call(call) if call.args.len() == 1 => match &*call.func {
+                Expr::Path(func) if is_some(&func.path) => self.resolve(&call.args[0]),
+                _ => None,
+            },
             _ => None,
+        }
+    }
+
+    /// The words a pattern over an identity expression matches: literals and constants, through `|`, `&`,
+    /// `Some(..)`, `name @ ..` and parentheses.
+    fn pattern(&mut self, pat: &Pat, site: &str) {
+        let line = pat.span().start().line;
+        match pat {
+            Pat::Or(or) => {
+                for case in &or.cases {
+                    self.pattern(case, site);
+                }
+            }
+            Pat::Paren(p) => self.pattern(&p.pat, site),
+            Pat::Reference(r) => self.pattern(&r.pat, site),
+            Pat::TupleStruct(tuple) if is_some(&tuple.path) => {
+                for elem in &tuple.elems {
+                    self.pattern(elem, site);
+                }
+            }
+            Pat::Lit(l) => {
+                if let Lit::Str(s) = &l.lit {
+                    self.word(Some(s.value()), line, site);
+                }
+            }
+            Pat::Ident(name) => match &name.subpat {
+                Some((_, inner)) => self.pattern(inner, site),
+                None => {
+                    let value = self.constant(&name.ident);
+                    self.word(value, line, site);
+                }
+            },
+            Pat::Path(p) => {
+                let value = p.path.get_ident().and_then(|name| self.constant(name));
+                self.word(value, line, site);
+            }
+            _ => {}
         }
     }
 
@@ -217,11 +319,16 @@ impl Scan<'_> {
 }
 
 fn line_of(expr: &Expr) -> usize {
-    use syn::spanned::Spanned;
     expr.span().start().line
 }
 
 impl<'ast> Visit<'ast> for Scan<'_> {
+    fn visit_file(&mut self, file: &'ast syn::File) {
+        self.consts.push(local_constants(&file.items));
+        visit::visit_file(self, file);
+        let _ = self.consts.pop();
+    }
+
     fn visit_item(&mut self, item: &'ast Item) {
         if !is_test(super::item_attrs(item)) {
             visit::visit_item(self, item);
@@ -285,20 +392,7 @@ impl<'ast> Visit<'ast> for Scan<'_> {
     fn visit_expr_match(&mut self, node: &'ast syn::ExprMatch) {
         if is_identity_expr(&node.expr) {
             for arm in &node.arms {
-                let mut stack = vec![&arm.pat];
-                while let Some(pat) = stack.pop() {
-                    match pat {
-                        Pat::Or(or) => stack.extend(or.cases.iter()),
-                        Pat::Paren(p) => stack.push(&p.pat),
-                        Pat::Lit(l) => {
-                            let line = line_of(&node.expr);
-                            if let Lit::Str(s) = &l.lit {
-                                self.word(Some(s.value()), line, "match arm");
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+                self.pattern(&arm.pat, "match arm");
             }
         }
         visit::visit_expr_match(self, node);
@@ -373,19 +467,31 @@ impl<'ast> Visit<'ast> for Scan<'_> {
             let parsed = node.parse_body_with(|input: ParseStream| {
                 let scrutinee: Expr = input.parse()?;
                 input.parse::<Token![,]>()?;
-                let rest: proc_macro2::TokenStream = input.parse()?;
-                Ok((scrutinee, rest))
+                let pat = Pat::parse_multi_with_leading_vert(input)?;
+                let guard = if input.peek(Token![if]) {
+                    input.parse::<Token![if]>()?;
+                    Some(input.parse::<Expr>()?)
+                } else {
+                    None
+                };
+                input.parse::<Option<Token![,]>>()?;
+                Ok((scrutinee, pat, guard))
             });
-            if let Ok((scrutinee, rest)) = parsed {
+            if let Ok((scrutinee, pat, guard)) = parsed {
                 if is_identity_expr(&scrutinee) {
-                    let mut tokens = Vec::new();
-                    super::plugin_rules::flatten(rest, &mut tokens);
-                    for tok in tokens {
-                        let text = tok.text.trim_matches('"').to_string();
-                        if tok.text.starts_with('"') {
-                            self.word(Some(text), tok.line, "matches!");
-                        }
-                    }
+                    self.pattern(&pat, "matches!");
+                }
+                self.visit_expr(&scrutinee);
+                if let Some(guard) = &guard {
+                    self.visit_expr(guard);
+                }
+            }
+        } else if !visit_macro_code(&node.tokens, self) {
+            let mut tokens = Vec::new();
+            super::plugin_rules::flatten(node.tokens.clone(), &mut tokens);
+            for token in tokens {
+                for value in module_values(&str_value(&token.text).unwrap_or_default()) {
+                    self.word(Some(value), token.line, "`module:` value");
                 }
             }
         }
@@ -448,7 +554,7 @@ pub(crate) fn identity_hits(
     }
     let mut scan = Scan {
         words,
-        consts: vec![local_constants(&file.items)],
+        consts: Vec::new(),
         hits: Vec::new(),
     };
     scan.visit_file(&file);
@@ -461,19 +567,8 @@ pub(crate) fn identity_hits(
 pub(crate) fn core_scan(root: &Path, args: &[String]) -> Outcome {
     let yaml = std::fs::read_to_string(root.join("plugins.yaml"))
         .map_err(|error| format!("plugins.yaml: {error}"))?;
-    let mut extra = String::new();
-    let mut iter = args.iter();
-    while let Some(arg) = iter.next() {
-        if arg == "--words" {
-            let path = iter.next().ok_or("--words needs a file")?;
-            // The job passes `"$ENTERPRISE_STAMP_WORDS"`, empty where no release manifests exist: an empty
-            // path is the optional list absent, not a file named "".
-            if !path.is_empty() {
-                extra =
-                    std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
-            }
-        }
-    }
+    // The job passes `"$ENTERPRISE_STAMP_WORDS"`, empty where no release manifests exist.
+    let extra = super::boundary::extra_words(args)?;
     let words = super::fleet::plugin_words(&yaml, &extra);
     let mut findings = Vec::new();
     for dir in sorted_entries(&root.join("crates"))? {

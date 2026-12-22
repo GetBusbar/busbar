@@ -84,7 +84,7 @@ impl Key {
         let text = match self {
             Key::Env(name) => std::env::var(name).ok()?,
             Key::File(path) => read_secret_file(path)?.trim_end().to_owned(),
-            Key::Text(text) => return Some(text.clone()),
+            Key::Text(text) => text.clone(),
             Key::Module { .. } | Key::None => return None,
         };
         (!text.trim().is_empty()).then_some(text)
@@ -95,6 +95,7 @@ impl Key {
         match self {
             Key::Env(name) => std::env::var(name).ok(),
             Key::File(path) => read_secret_file(path),
+            Key::Text(text) => Some(text.clone()),
             _ => None,
         }
         .is_some_and(|text| text.trim().is_empty())
@@ -504,23 +505,33 @@ impl_one! {
     pub(crate) fn coded(code: u16, text: String) -> String { Refusal::new(code, text).to_string() }
     pub(crate) fn refuse(why: String) -> Refusal { Refusal::new(BOOT_FATAL, format!("config.yaml: {why}")) }
     fn line_of(text: &str, rest: &str, at: usize) -> usize { 1 + text.as_bytes().get(..text.len().saturating_sub(rest.len()).saturating_add(at)).map_or(0, |b| b.iter().filter(|&&c| c == b'\n').count()) }
+    /// Whether `v` is a list holding only text.
+    pub(crate) fn all_text(v: &Value) -> bool { v.as_sequence().is_some_and(|l| l.iter().all(|i| i.as_str().is_some())) }
+    /// Settles config and catalog text with neither interpolated: for API bodies and text that was interpolated before.
+    pub fn read_literal(text: &str, catalog: &str, providers_path: PathBuf) -> Result<Settled, Refusal> { settle_literal(&document(text)?, text.to_owned(), Vec::new(), catalog.to_owned(), providers_path) }
+    fn settle(doc: &Value, text: String, mut unset: Vec<String>, catalog: &str, providers_path: PathBuf) -> Result<Settled, Refusal> { let (catalog, more) = interpolate(catalog)?; for name in more { if !unset.contains(&name) { unset.push(name); } } settle_literal(doc, text, unset, catalog, providers_path) }
+    /// Whether the interpolated tree `real` has the shape of `inert` (each `${VAR}` an [`INERT`] scalar): the same keys, lengths and node kinds, and every scalar no variable touches unchanged.
+    fn same_shape(real: &Value, inert: &Value) -> bool { match (real.as_mapping(), inert.as_mapping(), real.as_sequence(), inert.as_sequence()) { (Some(a), Some(b), ..) => a.len() == b.len() && a.iter().zip(b).all(|((ak, av), (bk, bv))| same_shape(ak, bk) && same_shape(av, bv)), (.., Some(a), Some(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_shape(a, b)), (None, None, None, None) => inert.as_str().is_some_and(|t| t.contains(INERT)) || yaml::same_tree(real, inert), _ => false } }
 }
+
+const INERT: &str = "__BUSBAR_INTERP_PLACEHOLDER_";
 
 /// Interpolates `${VAR}` placeholders, recording unset names and refusing values that could inject YAML structure.
 pub fn interpolate(text: &str) -> Result<(String, Vec<String>), Refusal> {
     let mut out = String::with_capacity(text.len());
+    let (mut inert, mut names) = (String::new(), Vec::new());
     let mut unset: Vec<String> = Vec::new();
     let mut rest = text;
-    while let Some(at) = rest.find("${") {
-        out.push_str(rest.get(..at).unwrap_or_default());
-        let tail = rest.get(at + 2..).unwrap_or_default();
-        let Some(end) = tail.find('}') else {
-            let line = line_of(text, rest, at);
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    while let Some((before, tail)) = rest.split_once("${") {
+        out.push_str(before);
+        let closed = tail.split_once('}');
+        let Some((name, after)) = closed.filter(|(name, _)| name.bytes().all(word)) else {
+            let line = line_of(text, rest, before.len());
             return Err(refuse(format!(
-                "unclosed variable reference '${{' at line {line}"
+                "malformed or unclosed variable reference starting at '${{' on line {line}"
             )));
         };
-        let name = tail.get(..end).unwrap_or_default();
         if name.is_empty() {
             return Err(refuse("empty variable name in ${}".into()));
         }
@@ -539,9 +550,23 @@ pub fn interpolate(text: &str) -> Result<(String, Vec<String>), Refusal> {
             )));
         }
         out.push_str(&value);
-        rest = tail.get(end + 1..).unwrap_or_default();
+        inert.push_str(&format!("{before}{INERT}{name}__"));
+        if !names.contains(&name) {
+            names.push(name);
+        }
+        rest = after;
     }
     out.push_str(rest);
+    inert.push_str(rest);
+    let real = (!names.is_empty()).then(|| yaml::from_str::<Value>(&out).ok());
+    if real.flatten().is_some_and(|real| {
+        !yaml::from_str::<Value>(&inert).is_ok_and(|inert| same_shape(&real, &inert))
+    }) {
+        return Err(refuse(format!(
+            "{} would change the config's YAML structure when interpolated",
+            names.join(", ")
+        )));
+    }
     Ok((out, unset))
 }
 
@@ -553,20 +578,13 @@ pub fn document(text: &str) -> Result<Value, Refusal> {
     Ok(doc)
 }
 
-fn settle(
+fn settle_literal(
     doc: &Value,
     text: String,
-    mut unset: Vec<String>,
-    catalog: &str,
+    unset: Vec<String>,
+    catalog_text: String,
     providers_path: PathBuf,
 ) -> Result<Settled, Refusal> {
-    let (catalog_text, catalog_unset) = interpolate(catalog)?;
-    let providers_source = Source(catalog_text.clone());
-    for name in catalog_unset {
-        if !unset.iter().any(|u| u == &name) {
-            unset.push(name);
-        }
-    }
     let address = |key: &str| match doc.get(key) {
         None => Ok(None),
         Some(value) => value
@@ -598,7 +616,7 @@ fn settle(
         listen: address("listen")?.unwrap_or_else(|| DEFAULT_LISTEN.to_owned()),
         admin_listen,
         providers_path,
-        providers_source,
+        providers_source: Source(catalog_text),
         providers,
         unset,
         refusals: judged.refusals,
@@ -679,17 +697,13 @@ fn library(
         let base_url = text("base_url").or_else(|| text("url"));
         provider.base_url = base_url.unwrap_or(std::mem::take(&mut provider.base_url));
         provider.private_reach |= from_config && entry.bool_of("allow_private") == Some(true);
-        for item in entry
-            .seq_of("private_reach")
-            .filter(|_| from_config)
-            .into_iter()
-            .flatten()
-        {
+        let reach = entry.seq_of("private_reach").filter(|_| from_config);
+        for (i, item) in reach.into_iter().flatten().enumerate() {
             let s = item.as_str().map(str::trim).unwrap_or("");
             if private_origin(s) {
                 provider.token_private_reach.push(s.to_owned());
             } else {
-                refusals.push(format!("providers.{name}.private_reach: invalid entry `{s}` (must be https:// or loopback-IP http:// origin)"));
+                refusals.push(format!("providers.{name}.private_reach[{i}]: invalid entry (must be https:// or loopback-IP http:// origin)"));
             }
         }
         provider.style = text("auth").or(provider.style.take());
@@ -1152,6 +1166,23 @@ mod tests {
             msg.contains("line 2"),
             "refusal should report the line number of the unclosed reference: {msg}"
         );
+    }
+
+    #[test]
+    fn literal_text_is_settled_without_reading_the_environment() {
+        std::env::set_var("FIX1_LOAD_LITERAL", "127.0.0.1:1");
+        let settled = read_literal(
+            "listen: \"${FIX1_LOAD_LITERAL}\"\nauth: {chain: [anonymous]}\n",
+            "p:\n  base_url: \"https://${FIX1_LOAD_LITERAL}\"\n",
+            PathBuf::from(PROVIDERS_FILE),
+        )
+        .expect("settles");
+        assert_eq!(settled.listen, "${FIX1_LOAD_LITERAL}");
+        assert_eq!(
+            settled.providers[0].base_url,
+            "https://${FIX1_LOAD_LITERAL}"
+        );
+        assert!(settled.unset.is_empty(), "{:?}", settled.unset);
     }
 
     #[test]

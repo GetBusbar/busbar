@@ -24,6 +24,8 @@ const TRANSITION: [&str; 4] = [
 ];
 const ACTIONS: &str =
     "inspect prepare check apply verify initialize-fresh initialize-fresh-and-serve reauthorize";
+/// The commands that take no further word: a mistyped option after one must not pass for a run that honoured it.
+const ALONE: &str = "--validate --list-plugins --print-metadata-blocklist --generate-signing-key";
 /// Flags removed in favor of `--config-only`.
 const REMOVED: [&str; 2] = ["--safe-mode", "--ignore-overlay"];
 const HELP: &str = include_str!("cli/help.txt");
@@ -103,11 +105,7 @@ impl Argv {
         argv
     }
 
-    fn refuse(&mut self, refusal: Option<&'static str>) {
-        if let Some(refusal) = refusal {
-            self.refusal.get_or_insert(refusal);
-        }
-    }
+    impl_one! { fn refuse(&mut self, refusal: Option<&'static str>) { if let Some(refusal) = refusal { self.refusal.get_or_insert(refusal); } } }
 
     /// The command line's shape: `Err` is the usage refusal to print; `Ok(true)` means a principal transition
     /// owns the whole command line.
@@ -162,11 +160,7 @@ impl Argv {
     }
 }
 
-pub(crate) fn help() -> String {
-    let release = busbar_artifact_verifier::metadata::release::RELEASE;
-    let source = env!("CARGO_PKG_REPOSITORY");
-    format!("busbar {release}\n\n{} {source}\n", HELP.trim_end())
-}
+impl_one! { pub(crate) fn help() -> String { format!("busbar {}\n\n{} {}\n", busbar_artifact_verifier::metadata::release::RELEASE, HELP.trim_end(), env!("CARGO_PKG_REPOSITORY")) } }
 
 /// `--generate-signing-key`: a fresh ed25519 seed as 64 hex chars on stdout, the wiring guidance on stderr.
 fn signing_key() -> (String, String, u8) {
@@ -212,11 +206,8 @@ fn metadata_blocklist(argv: &Argv) -> (String, String, u8) {
         None => Vec::new(),
     };
     let mut stdout = String::new();
-    for entry in busbar_admin::METADATA
-        .iter()
-        .copied()
-        .chain(added.iter().map(String::as_str))
-    {
+    let added = added.iter().map(String::as_str);
+    for entry in busbar_admin::METADATA.iter().copied().chain(added) {
         stdout.push_str(entry);
         stdout.push('\n');
     }
@@ -248,12 +239,8 @@ fn restore_config(argv: &Argv) -> (String, String, u8) {
     if argv.words.len() > 2 || (argv.words.len() == 2 && argv.config.is_some()) {
         return usage("--restore accepts exactly one <config.yaml>; try 'busbar --help'");
     }
-    let Some(target) = argv
-        .words
-        .get(1)
-        .map(String::as_str)
-        .or(argv.config.as_deref())
-    else {
+    let word = argv.words.get(1).map(String::as_str);
+    let Some(target) = word.or(argv.config.as_deref()) else {
         return usage("--restore requires <config.yaml>; try 'busbar --help'");
     };
     let refusal = Refusal::new(9102, format!("run `busbar-migrate --restore {target}`"));
@@ -300,49 +287,50 @@ fn principal_transition(rows: &[Linked], build: Build, argv: &Argv) -> (String, 
         bootstrap.as_deref(),
     );
     if res.should_serve {
-        (
-            String::new(),
-            String::new(),
-            crate::boot::serve_with_store(rows, build, argv, res.store),
-            true,
-        )
-    } else {
-        (res.stdout, res.stderr, res.code, false)
+        let code = crate::boot::serve_with_store(rows, build, argv, res.store);
+        return (String::new(), String::new(), code, true);
     }
+    (res.stdout, res.stderr, res.code, false)
 }
+
+impl_one! { fn unrecognized(word: &str) -> (String, String, u8) { let text = format!("unrecognized argument '{word}'; try 'busbar --help'"); (String::new(), format!("[error] {}\n", Refusal::new(9101, text)), USAGE) } }
 
 /// The process's command line: answers what needs no configuration and refuses the rest.
 pub(crate) fn run(linked: &[Linked], build: Build, args: &[String]) -> ExitCode {
     let argv = Argv::parse(args);
-    let (stdout, stderr, code) = match (argv.usage(), argv.words.first().map(String::as_str)) {
-        (Err(text), _) => (String::new(), format!("{text}\n"), USAGE),
-        (Ok(true), _) => {
-            let (out, err, code, served) = principal_transition(linked, build, &argv);
-            if served {
+    let (stdout, mut stderr, mut code) =
+        match (argv.usage(), argv.words.first().map(String::as_str)) {
+            (Err(text), _) => (String::new(), format!("{text}\n"), USAGE),
+            (Ok(true), _) => {
+                let (out, err, code, served) = principal_transition(linked, build, &argv);
+                if served {
+                    return ExitCode::from(code);
+                }
+                (out, err, code)
+            }
+            (_, Some(word)) if argv.words.len() > 1 && ALONE.split(' ').any(|w| w == word) => {
+                unrecognized(&argv.words[1])
+            }
+            (_, Some("--version" | "-V")) => (crate::version_text(build, linked), String::new(), 0),
+            (_, Some("--build-info")) => (format!("{}\n", build.info), String::new(), 0),
+            (_, Some("--help" | "-h")) => (help(), String::new(), 0),
+            (_, Some("--generate-signing-key")) => signing_key(),
+            (_, Some("--validate")) => return ExitCode::from(crate::boot::validate(linked, &argv)),
+            (_, Some("--print-metadata-blocklist")) => metadata_blocklist(&argv),
+            (_, Some("--list-plugins")) => list_plugins(&argv),
+            (_, Some("--restore")) => restore_config(&argv),
+            (_, None) => {
+                let code = crate::boot::serve_with_store(linked, build, &argv, None);
                 return ExitCode::from(code);
             }
-            (out, err, code)
-        }
-        (_, Some("--version" | "-V")) => (crate::version_text(build, linked), String::new(), 0),
-        (_, Some("--build-info")) => (format!("{}\n", build.info), String::new(), 0),
-        (_, Some("--help" | "-h")) => (help(), String::new(), 0),
-        (_, Some("--generate-signing-key")) => signing_key(),
-        (_, Some("--validate")) => return ExitCode::from(crate::boot::validate(linked, &argv)),
-        (_, Some("--print-metadata-blocklist")) => metadata_blocklist(&argv),
-        (_, Some("--list-plugins")) => list_plugins(&argv),
-        (_, Some("--restore")) => restore_config(&argv),
-        (_, None) => {
-            let code = crate::boot::serve_with_store(linked, build, &argv, None);
-            return ExitCode::from(code);
-        }
-        (_, Some(word)) => {
-            let text = format!("unrecognized argument '{word}'; try 'busbar --help'");
-            let text = format!("[error] {}\n", Refusal::new(9101, text));
-            (String::new(), text, USAGE)
-        }
-    };
+            (_, Some(word)) => unrecognized(word),
+        };
     crate::self_test_passed();
-    let _ = std::io::stdout().lock().write_all(stdout.as_bytes());
+    let mut out = std::io::stdout().lock();
+    if let Err(error) = out.write_all(stdout.as_bytes()).and_then(|()| out.flush()) {
+        let _ = writeln!(stderr, "[error] cannot write to stdout: {error}");
+        code = code.max(FAILURE);
+    }
     let _ = std::io::stderr().lock().write_all(stderr.as_bytes());
     ExitCode::from(code)
 }

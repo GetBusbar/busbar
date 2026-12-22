@@ -22,7 +22,7 @@ use tokio::net::UnixStream;
 use tokio_rustls::client::TlsStream;
 
 use crate::egress::{private_reach_covers, Endpoint, Reach};
-use crate::needs::{judged, split_host_port};
+use crate::needs::{dial_err, judged, split_host_port};
 use crate::tls::{self, ClientOpts, Outbound, Trust};
 
 const MAX_CONNS_PER_CHAIN: usize = 8;
@@ -32,6 +32,8 @@ const MAX_IDLE_TOTAL: usize = 256;
 const IDLE_TTL: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
+/// The longest upgrade request an in-band connection may send before STARTTLS.
+const CLEAR_MAX: usize = 64;
 
 pub(crate) enum ConnStream {
     Plain(TcpStream),
@@ -105,7 +107,8 @@ pub(crate) struct HeldConn {
     key: CacheKey,
     socket_id: u64,
     alpn: Box<str>,
-    inband_pending: bool,
+    /// Awaiting STARTTLS: how many bytes the one write allowed in the clear may still carry.
+    clear_left: Option<usize>,
 }
 
 struct IdleConn {
@@ -293,7 +296,7 @@ impl ConnCache {
     }
 
     fn push_idle(&self, mut held: HeldConn) {
-        if held.inband_pending || !held.stream.is_healthy() {
+        if held.clear_left.is_some() || !held.stream.is_healthy() {
             return;
         }
         let mut idle = crate::lock_of(&self.idle);
@@ -393,39 +396,34 @@ impl ConnCache {
                 key,
                 socket_id: reused.id,
                 alpn: reused.alpn,
-                inband_pending: false,
+                clear_left: None,
             };
             return self.finish_open(cx, held, fl, res);
         }
         let addrs = tokio::time::timeout(budget, judged(host, port, reach))
             .await
             .map_err(|_| NeedErr::Timeout)?
-            .map_err(|why| {
-                if why.contains("is refused") {
-                    NeedErr::Denied
-                } else {
-                    NeedErr::Unavailable
-                }
-            })?;
-        let mut tcp_opt = None;
-        for addr in addrs {
-            let left = step_budget(cx, CONNECT_TIMEOUT)?;
-            match tokio::time::timeout(left, TcpStream::connect(addr)).await {
+            .map_err(|why| dial_err(&why))?;
+        let until = Instant::now() + step_budget(cx, CONNECT_TIMEOUT)?;
+        let mut dialled = Err(NeedErr::Unavailable);
+        for (at, addr) in addrs.iter().enumerate() {
+            // Each address gets an equal share of what is left, so one that never answers does not spend it all.
+            let untried = u32::try_from(addrs.len() - at).unwrap_or(u32::MAX);
+            let share = until.saturating_duration_since(Instant::now()) / untried;
+            match tokio::time::timeout(share, TcpStream::connect(addr)).await {
                 Ok(Ok(tcp)) => {
                     let _ = tcp.set_nodelay(true);
-                    tcp_opt = Some(tcp);
+                    dialled = Ok(tcp);
                     break;
                 }
-                Ok(Err(_)) => {}
-                Err(_) => return Err(NeedErr::Timeout),
+                Ok(Err(_)) => dialled = Err(NeedErr::Unavailable),
+                Err(_) => dialled = Err(NeedErr::Timeout),
             }
         }
-        let Some(tcp) = tcp_opt else {
-            return Err(NeedErr::Unavailable);
-        };
-        let (stream, out_alpn, out_flags, inband_pending) = match n.tls {
-            TlsMode::None => (ConnStream::Plain(tcp), Box::from(""), 0u64, false),
-            TlsMode::Inband { .. } => (ConnStream::Plain(tcp), Box::from(""), 0u64, true),
+        let tcp = dialled?;
+        let clear_left = matches!(n.tls, TlsMode::Inband { .. }).then_some(CLEAR_MAX);
+        let (stream, out_alpn, out_flags) = match n.tls {
+            TlsMode::None | TlsMode::Inband { .. } => (ConnStream::Plain(tcp), Box::from(""), 0),
             TlsMode::Required { .. } | TlsMode::Mutual { .. } => {
                 let client = tls::Client::with_opts(&ClientOpts {
                     trust: &mat.trust,
@@ -439,7 +437,7 @@ impl ConnCache {
                     .map_err(|_| NeedErr::Timeout)?
                     .map_err(|_| NeedErr::Tls)?;
                 let stream = ConnStream::Tls(Box::new(up.stream));
-                (stream, up.alpn, resumed_flag(up.resumed), false)
+                (stream, up.alpn, resumed_flag(up.resumed))
             }
         };
         let socket_id = self.next_socket.fetch_add(1, Ordering::Relaxed) + 1;
@@ -448,7 +446,7 @@ impl ConnCache {
             key,
             socket_id,
             alpn: out_alpn,
-            inband_pending,
+            clear_left,
         };
         self.finish_open(cx, held, out_flags, res)
     }
@@ -498,7 +496,7 @@ impl ConnCache {
                     key,
                     socket_id: reused.id,
                     alpn: reused.alpn,
-                    inband_pending: false,
+                    clear_left: None,
                 };
                 return self.finish_open(cx, held, open_flag::REUSED, res);
             }
@@ -512,7 +510,7 @@ impl ConnCache {
                 key,
                 socket_id,
                 alpn: Box::from(""),
-                inband_pending: false,
+                clear_left: None,
             };
             self.finish_open(cx, held, 0, res)
         }
@@ -530,7 +528,7 @@ impl ConnCache {
             return Err(NeedErr::Invalid);
         }
         let held = self.take_active(cx.instance, cx.chain, id)?;
-        if !held.inband_pending
+        if held.clear_left.is_none()
             || held.key.dest.starts_with("unix:")
             || matches!(tls, TlsMode::None)
         {
@@ -577,7 +575,7 @@ impl ConnCache {
             },
             socket_id: held.socket_id,
             alpn: up.alpn,
-            inband_pending: false,
+            clear_left: None,
         };
         self.restore_active(cx.instance, cx.chain, id, updated);
         res.set(0, fl);
@@ -602,6 +600,13 @@ impl ConnCache {
         res: &mut NeedOut<'_>,
     ) -> Result<(), NeedErr> {
         let (budget, mut held) = self.take_for_io(cx, id)?;
+        // Before STARTTLS only the one short upgrade request goes out in the clear, whatever `accept` allows.
+        if let Some(left) = held.clear_left {
+            if bytes.len() > left {
+                return self.back(cx, id, held, NeedErr::Denied);
+            }
+            held.clear_left = Some(0);
+        }
         let n = tokio::time::timeout(budget, held.stream.write_chunk(bytes))
             .await
             .map_err(|_| NeedErr::Timeout)?

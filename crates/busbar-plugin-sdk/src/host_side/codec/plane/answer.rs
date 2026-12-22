@@ -110,6 +110,8 @@ pub struct Seen {
     pub finish_closed: bool,
     pub needs_session: bool,
     pub detach: bool,
+    /// A `request` answer may state its upstream exchange inline ([`Declaration::single_ask`]).
+    pub inline_ok: bool,
 }
 
 /// Maximum `D_PROJECT_KEY` declarations per plane (bitmask width of [`Seen::fields`]).
@@ -308,6 +310,7 @@ pub fn walk<'o>(
 ) -> Result<(), FaultReason> {
     let mut s = Seen {
         head: matches!(call, Call::Upstream | Call::Probe),
+        inline_ok: declaration.single_ask(),
         piece_has_body: declaration.piece_flags() & p::P_BODY != 0,
         provider_unknown: declaration.additions().revision() < p::W_PROVIDER_SINCE,
         member_refusal_unknown: declaration.additions().revision() < p::F_MEMBER_REFUSAL_SINCE,
@@ -428,6 +431,7 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
     let session = !matches!(call, Call::Rewrite | Call::Demux | Call::Tick);
     let flow = matches!(call, Call::Request | Call::Piece(_));
     let upstream = matches!(call, Call::Upstream | Call::Probe);
+    let inline = call == Call::Request && s.forward && s.inline_ok;
     let ok = match tag {
         g::METRIC => true,
         g::FACT | g::FACT_TEXT => call != Call::Demux && call != Call::Tick,
@@ -454,7 +458,7 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
                 && !core::mem::replace(&mut s.cl_body_unchanged, true)
         }
         t::FORWARD => call == Call::Request || call == Call::Piece(p::FROM_CORE),
-        t::UP_CARRIER => upstream || (call == Call::Request && s.forward),
+        t::UP_CARRIER => upstream || inline,
         t::T_PROTOCOL => protocol_slot,
         t::UP_ORIGIN_PATH => origin_slot,
         t::RESOURCE_ECHO => {
@@ -464,7 +468,7 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
         g::PAIR => upstream || flow,
         t::UP_BODY => (upstream || flow) && !s.up_body_unchanged,
         t::UP_BODY_UNCHANGED => {
-            (call == Call::Upstream || (call == Call::Request && s.forward))
+            (call == Call::Upstream || inline)
                 && s.up_exchange == 0
                 && !s.up_body
                 && !s.up_msg
@@ -521,7 +525,7 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
             if core::mem::replace(&mut s.forward, true) {
                 return bad;
             }
-            if call == Call::Request {
+            if call == Call::Request && s.inline_ok {
                 s.head = true;
             }
         }
@@ -545,6 +549,7 @@ pub fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason>
             s.origin_slot = p::origin_path_ok(rec.body);
         }
         t::RESOURCE_ECHO | t::T_PROTOCOL | g::H_METHOD | t::UP_SCOPE => s.up = true,
+        g::PAIR if call == Call::Upstream => s.up = true,
         t::UP_BODY => {
             s.up = true;
             s.up_body = true;

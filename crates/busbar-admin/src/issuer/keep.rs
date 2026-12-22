@@ -19,6 +19,8 @@ use super::sign::Es256Key;
 const INSTANCE: &str = "oauth-as";
 const KEY_SCHEMA: &str = "\u{1}oauth_as\u{1}key.atomic.v1";
 const KEY_ID: &[u8] = b"signing";
+/// Marker written with every sealed key: once it stands, a key found in the clear is refused, never sealed.
+const SEALED_ID: &[u8] = b"sealed";
 /// Associated data fields `(id, key_id, kind, public_id)` for signing-key AEAD sealing.
 const META: [&str; 4] = ["oauth-as", "signing", "issuer-signing-key", ""];
 
@@ -68,15 +70,13 @@ fn commit_key(
     guard: Op<'_>,
     sealed: &[u8],
 ) -> Result<Outcome, String> {
-    let ops = [
-        guard,
-        Op::Put {
-            scope,
-            schema: KEY_SCHEMA,
-            key: KEY_ID,
-            value: sealed,
-        },
-    ];
+    let put = |key, value| Op::Put {
+        scope,
+        schema: KEY_SCHEMA,
+        key,
+        value,
+    };
+    let ops = [guard, put(KEY_ID, sealed), put(SEALED_ID, b"1")];
     now(Box::pin(store.commit(&ops)))
         .ok_or_else(|| unavailable("the store did not answer at once"))?
         .map_err(|e| unavailable(&format!("{e:?}")))
@@ -86,22 +86,35 @@ fn commit_key(
 pub(super) fn signing_key(store: &CoreStore, sealer: &Sealer) -> Result<Vec<u8>, String> {
     let scope = Scope::host_private(INSTANCE).map_err(|e| unavailable(&format!("{e:?}")))?;
     let read = || -> Result<Option<Vec<u8>>, String> {
-        let row = now(Box::pin(store.get(&scope, KEY_SCHEMA, KEY_ID)))
+        // One read, so a node migrating beside this one is seen either wholly before or wholly after.
+        let both = [
+            (&scope, KEY_SCHEMA, KEY_ID),
+            (&scope, KEY_SCHEMA, SEALED_ID),
+        ];
+        let rows = now(Box::pin(store.read(&both)))
             .ok_or_else(|| unavailable("the store did not answer at once"))?
             .map_err(|e| unavailable(&format!("{e:?}")))?;
-        let Some(row) = row else {
+        let [Some(row), marker] = rows.as_slice() else {
             return Ok(None);
         };
-        let kept = opened(&row, sealer)?;
-        if kept.is_some() && !row.starts_with(b"v1:aead:") && row.first() != Some(&b'-') {
-            let sealed = sealer.seal_credential(META, &row)?;
+        let kept = opened(row, sealer)?;
+        let sealed = row.starts_with(b"v1:aead:");
+        if kept.is_some() && !sealed && marker.is_some() {
+            return Err(unavailable("BUSBAR-8039: the kept signing key is in the clear after it was sealed, so it is refused. Restore the row from a backup, or set issuer.signing_key."));
+        }
+        if kept.is_some() && marker.is_none() {
+            let value = if sealed {
+                row.to_vec()
+            } else {
+                sealer.seal_credential(META, row)?.into_bytes()
+            };
             let guard = Op::Exact {
                 scope: &scope,
                 schema: KEY_SCHEMA,
                 key: KEY_ID,
-                value: &row,
+                value: row,
             };
-            commit_key(store, &scope, guard, sealed.as_bytes())?;
+            commit_key(store, &scope, guard, &value)?;
         }
         Ok(kept)
     };

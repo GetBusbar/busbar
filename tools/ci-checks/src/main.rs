@@ -8,7 +8,8 @@
 //!   random}`; CRYPTO-SEAM, decision 229). No first-party code under `crates/` outside
 //!   `crates/busbar-crypto*` names the `getrandom` crate, except test code: an item or module under a
 //!   test-only `#[cfg(test)]` (read from the syn AST, as bad-patterns does), a `#[test]` fn, or a
-//!   `tests/` tree. A file syn cannot parse is scanned line by line instead, so it is never skipped.
+//!   `tests/` tree. A file syn cannot parse is scanned line by line instead, so it is never skipped. No
+//!   manifest there depends on it either, under any name, except as a dev-dependency.
 //! - `spdx-headers`: every tracked `.rs` file and migration-corpus YAML carries `SPDX-License-Identifier:
 //!   Apache-2.0` near the top and none names another licence (#277, `spdx.rs`).
 //! - `no-sonic-rs`: JSON is `serde_json` through `busbar_plugin_sdk::json` / `busbar_contract::json`
@@ -256,6 +257,12 @@ fn main() -> ExitCode {
         Some((first, rest)) if ARG_CHECKS.contains(&first.as_str()) => (vec![first.as_str()], rest),
         Some(_) => (args.iter().map(String::as_str).collect(), &[]),
     };
+    if let ([name @ ("core-lines" | "loc-report" | "test-libs")], [_, ..]) =
+        (names.as_slice(), rest)
+    {
+        eprintln!("{name} takes no arguments, got {rest:?}");
+        return ExitCode::FAILURE;
+    }
     let mut failed = false;
     for name in names {
         let outcome = match name {
@@ -347,6 +354,13 @@ fn repo_root() -> PathBuf {
 // ---- no-getrandom -------------------------------------------------------------------------------
 
 fn no_getrandom(root: &Path) -> Result<Vec<String>, String> {
+    // A manifest's text, empty when the directory has none.
+    let read = |path: &Path| match std::fs::read_to_string(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        read => read.map_err(|error| format!("{}: {error}", rel(root, path))),
+    };
+    let shared = read(&root.join("Cargo.toml"))?;
+    let mut findings = Vec::new();
     let mut files = Vec::new();
     for dir in sorted_entries(&root.join("crates"))? {
         let seam = dir
@@ -354,6 +368,16 @@ fn no_getrandom(root: &Path) -> Result<Vec<String>, String> {
             .is_some_and(|name| name.to_string_lossy().starts_with(SEAM));
         if !seam && dir.is_dir() {
             rust_files(&dir, &mut files)?;
+            let manifest = dir.join("Cargo.toml");
+            let path = rel(root, &manifest);
+            let rows = getrandom_rows(&read(&manifest)?, &shared)
+                .map_err(|error| format!("{path}: {error}"))?;
+            findings.extend(rows.into_iter().map(|row| {
+                format!(
+                    "{path}: dependency `{row}` is the getrandom crate outside busbar-crypto*; \
+                     randomness is busbar_contract::crypto::{{fill, u64, random}}"
+                )
+            }));
         }
     }
     let mut hits = Vec::new();
@@ -367,26 +391,60 @@ fn no_getrandom(root: &Path) -> Result<Vec<String>, String> {
             hits.push((file.clone(), line, note));
         }
     }
-    Ok(hits
-        .into_iter()
-        .filter(|(file, _, _)| !test_modules.iter().any(|module| module.covers(file)))
-        .map(|(file, line, note)| {
-            format!(
-                "{}:{line}: names the getrandom crate outside busbar-crypto*; randomness is \
-                 busbar_contract::crypto::{{fill, u64, random}}{note}",
-                rel(root, &file)
-            )
-        })
-        .collect())
+    findings.extend(
+        hits.into_iter()
+            .filter(|(file, _, _)| !test_modules.iter().any(|module| module.covers(file)))
+            .map(|(file, line, note)| {
+                format!(
+                    "{}:{line}: names the getrandom crate outside busbar-crypto*; randomness is \
+                     busbar_contract::crypto::{{fill, u64, random}}{note}",
+                    rel(root, &file)
+                )
+            }),
+    );
+    Ok(findings)
+}
+
+/// The dependency keys of a manifest that are the `getrandom` crate, renamed (`package = "getrandom"`)
+/// or inherited from the root manifest `shared` included. Dev-dependencies are test code.
+fn getrandom_rows(manifest: &str, shared: &str) -> Result<Vec<String>, toml_edit::TomlError> {
+    use toml_edit::{ImDocument, Item};
+    let doc = ImDocument::parse(manifest)?;
+    let shared = ImDocument::parse(shared)?;
+    let shared = shared
+        .get("workspace")
+        .and_then(|workspace| workspace.get("dependencies"));
+    let mut groups = vec![doc.as_item()];
+    if let Some(targets) = doc.get("target").and_then(Item::as_table_like) {
+        groups.extend(targets.iter().map(|(_, target)| target));
+    }
+    let mut rows = Vec::new();
+    for group in groups {
+        for kind in ["dependencies", "build-dependencies", "build_dependencies"] {
+            let Some(table) = group.get(kind).and_then(Item::as_table_like) else {
+                continue;
+            };
+            for (name, spec) in table.iter() {
+                let inherited = spec
+                    .get("workspace")
+                    .and_then(|_| shared.and_then(|rows| rows.get(name)));
+                let package = inherited.unwrap_or(spec).get("package");
+                if package.and_then(Item::as_str).unwrap_or(name) == "getrandom" {
+                    rows.push(name.to_owned());
+                }
+            }
+        }
+    }
+    Ok(rows)
 }
 
 /// Every `.rs` file under `dir`, in path order, skipping `tests/` trees and build output.
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     for path in sorted_entries(dir)? {
         if path.is_dir() {
-            let skipped = path
-                .file_name()
-                .is_some_and(|name| name == "tests" || name == "target");
+            // Cargo's own output, not a source module that happens to be named `target`.
+            let skipped = path.file_name().is_some_and(|name| name == "tests")
+                || no_sonic_rs::is_cargo_target_dir(dir, dir, &path)?;
             if !skipped {
                 rust_files(&path, out)?;
             }
@@ -512,27 +570,34 @@ impl Scan {
         }
     }
 
-    /// `getrandom::` inside a macro's tokens (macro bodies are not parsed into paths).
+    /// `getrandom::` inside a macro's tokens (macro bodies are not parsed into paths). A later segment of
+    /// a path (`my::getrandom::`, `<T>::getrandom::`) is another crate's; `::getrandom::` is not.
     fn tokens(&mut self, stream: TokenStream) {
-        let mut after_colon = false;
-        let mut tokens = stream.into_iter().peekable();
-        while let Some(token) = tokens.next() {
-            let colon = matches!(&token, TokenTree::Punct(punct) if punct.as_char() == ':');
+        let level: Vec<TokenTree> = stream.into_iter().collect();
+        for (at, token) in level.iter().enumerate() {
+            let before = |back: usize| at.checked_sub(back).and_then(|at| level.get(at));
+            let punct = |back: usize| match before(back) {
+                Some(TokenTree::Punct(punct)) => Some(punct.as_char()),
+                _ => None,
+            };
             match token {
                 TokenTree::Group(group) => self.tokens(group.stream()),
-                TokenTree::Ident(ident) if ident == "getrandom" && !after_colon => {
+                TokenTree::Ident(ident) if ident == "getrandom" => {
                     let path_follows = matches!(
-                        tokens.peek(),
+                        level.get(at + 1),
                         Some(TokenTree::Punct(punct))
                             if punct.as_char() == ':' && punct.spacing() == Spacing::Joint
                     );
-                    if path_follows {
+                    // The `>` of `=>` and `->` closes no type.
+                    let qualified = matches!(before(3), Some(TokenTree::Ident(_)))
+                        || (punct(3) == Some('>') && !matches!(punct(4), Some('=' | '-')));
+                    let segment = punct(1) == Some(':') && punct(2) == Some(':') && qualified;
+                    if path_follows && !segment {
                         self.hit(ident.span().start().line);
                     }
                 }
                 _ => {}
             }
-            after_colon = colon;
         }
     }
 }
@@ -569,7 +634,12 @@ impl<'ast> Visit<'ast> for Scan {
                 Some(path) => normalize(&self.file_dir.join(path)),
                 None => normalize(&self.dir.join(format!("{name}.rs"))),
             };
-            let tree = module_dir(&file);
+            // A file a `mod` declaration reaches is never a crate root, whatever its name.
+            let tree = if file.ends_with("mod.rs") {
+                file.parent().map(Path::to_path_buf).unwrap_or_default()
+            } else {
+                file.with_extension("")
+            };
             self.test_modules.push(TestModule { file, tree });
         }
     }

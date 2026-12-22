@@ -72,20 +72,29 @@ impl Documents {
         })
     }
 
-    fn hold(&self, url: &str, commit: bool) -> bool {
+    /// Holds `url` for [`DOCUMENT_TTL`]; a full table drops its expired entries, else the one expiring first.
+    fn hold(&self, url: &str) {
         let now = Instant::now();
         let mut held = crate::lock_of(&self.held);
         if held.len() >= MAX_CACHED_DOCUMENTS && !held.contains_key(url) {
+            let first = held.iter().min_by_key(|(_, until)| **until);
+            let first = first.map(|(url, _)| url.clone()).unwrap_or_default();
+            held.remove(&first);
             held.retain(|_, until| *until > now);
-            if held.len() >= MAX_CACHED_DOCUMENTS {
-                return false;
-            }
         }
-        if commit {
-            held.insert(url.to_owned(), now + DOCUMENT_TTL);
-        }
-        true
+        held.insert(url.to_owned(), now + DOCUMENT_TTL);
     }
+}
+
+/// The lowercased host of an `https` URL without its port; a bracketed IPv6 literal is kept whole.
+fn site_of(url: &str) -> String {
+    let rest = url.strip_prefix("https://").unwrap_or(url);
+    let authority = rest.split('/').next().unwrap_or_default();
+    let (host, _) = match authority.split_once(']') {
+        Some(v6) => v6,
+        None => authority.split_once(':').unwrap_or((authority, "")),
+    };
+    host.to_ascii_lowercase()
 }
 
 /// Returns whether `client_id` is a valid CIMD `https` URL (visible ASCII, path required,
@@ -105,7 +114,7 @@ pub(super) fn is_document_url(client_id: &str) -> bool {
     if authority.is_empty()
         || authority.contains(['@', '\\', '%'])
         || !path.starts_with('/')
-        || path.contains('?')
+        || path.contains(['?', '%'])
         || path
             .split('/')
             .any(|segment| segment == "." || segment == "..")
@@ -263,7 +272,8 @@ fn materialize(url: &str, body: &[u8], ceiling: &ScopeSet) -> Result<Client, Str
     })
 }
 
-/// Fetches, validates, and registers a CIMD client if `url` is a document URL not currently cached.
+/// Fetches, validates, and registers a CIMD client if `url` is a document URL not currently cached; `false` when
+/// the document did not stand, so a client kept from an earlier fetch is not served either.
 pub(super) async fn resolve(
     documents: &Documents,
     egress: Option<&(Arc<Transport>, Arc<Outbound>)>,
@@ -271,26 +281,22 @@ pub(super) async fn resolve(
     ceiling: &ScopeSet,
     url: &str,
     debug: bool,
-) {
+) -> bool {
     let say = |why: &str| {
         if debug {
             eprintln!(
                 "DEBUG busbar: core issuer: the client metadata document was not taken; the client is unknown: {why}"
             );
         }
+        false
     };
     if !is_document_url(url) || documents.stands(url) {
-        return;
+        return true;
     }
     let Some((transport, outbound)) = egress else {
         return say("no client transport is open to fetch it");
     };
-    let site = url
-        .strip_prefix("https://")
-        .and_then(|rest| rest.split(['/', ':']).next())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let Some(_flight) = documents.fly(&site) else {
+    let Some(_flight) = documents.fly(&site_of(url)) else {
         return say("every fetch allowed for this site or in total is in flight");
     };
     let asked = Fetch {
@@ -318,13 +324,11 @@ pub(super) async fn resolve(
         Ok(client) => client,
         Err(why) => return say(&why),
     };
-    if !documents.hold(url, false) {
-        return say("the held documents are full");
-    }
     if let Err(e) = server.register_client(client).await {
         return say(&format!("the client was not kept: {e}"));
     }
-    let _ = documents.hold(url, true);
+    documents.hold(url);
+    true
 }
 
 #[cfg(test)]
@@ -341,6 +345,31 @@ mod tests {
         ] {
             assert!(materialize(url, body, &ceiling).is_err());
         }
+    }
+
+    #[test]
+    fn a_full_document_table_drops_the_entry_expiring_first() {
+        let documents = Documents::default();
+        let soon = Instant::now() + Duration::from_secs(60);
+        let id = |n: usize| format!("https://host.example/{n}");
+        for n in 0..MAX_CACHED_DOCUMENTS {
+            let until = soon + Duration::from_secs(u64::try_from(n).expect("small"));
+            crate::lock_of(&documents.held).insert(id(n), until);
+        }
+        documents.hold("https://host.example/new");
+        assert!(documents.stands("https://host.example/new"));
+        assert!(!documents.stands(&id(0)));
+        assert!(documents.stands(&id(1)));
+        assert_eq!(crate::lock_of(&documents.held).len(), MAX_CACHED_DOCUMENTS);
+    }
+
+    #[test]
+    fn a_fetch_site_is_the_host_without_its_port() {
+        let v6 = |tail: &str| site_of(&format!("https://[2001:db8::{tail}"));
+        assert_ne!(v6("1]/a"), v6("2]/a"));
+        assert_eq!(v6("1]:8443/a"), v6("1]/b"));
+        assert_eq!(site_of("https://Host.example:8443/a"), "host.example");
+        assert_eq!(site_of("https://host.example/a:b"), "host.example");
     }
 
     #[test]

@@ -176,6 +176,7 @@ pub fn read_response(value: &Value, sent_id: &Value) -> Result<Reply, NotAnAnswe
             );
         }
         Some(got) if !same_id(got, sent_id) => {
+            let got = rendered_error_prefix(got);
             return uncorrelated(format!(
                 "the response is correlated to `id` {got}, but this dispatch sent `id` {sent_id}; \
                  it is the answer to a different request and is refused rather than served"

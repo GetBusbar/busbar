@@ -542,24 +542,19 @@ pub(super) async fn prune_shared(store: &CoreStore, now: u64) -> Result<u64, Str
                     .is_some_and(|cells| cells.iter().all(|(c, _)| c.window == window))
             })
             .collect();
-        if rows.is_empty() {
-            continue;
-        }
-        let guards = rows
-            .iter()
-            .map(|(key, value)| (namespace, key.clone(), Some(value.as_slice())))
-            .collect::<Vec<_>>();
-        let deletes = rows
-            .iter()
-            .map(|(key, _)| (namespace, key.clone(), None))
-            .collect::<Vec<_>>();
-        if store
-            .commit_raw(&guards, &deletes)
-            .await
-            .map_err(store_error)?
-            == Outcome::Applied
-        {
-            gone += u64::try_from(rows.len()).unwrap_or(u64::MAX);
+        for chunk in rows.chunks(CHUNK_ROWS) {
+            let guards = chunk
+                .iter()
+                .map(|(key, value)| (namespace, key.clone(), Some(value.as_slice())))
+                .collect::<Vec<_>>();
+            let deletes = chunk
+                .iter()
+                .map(|(key, _)| (namespace, key.clone(), None))
+                .collect::<Vec<_>>();
+            let done = store.commit_raw(&guards, &deletes).await;
+            if done.map_err(store_error)? == Outcome::Applied {
+                gone += u64::try_from(chunk.len()).unwrap_or(u64::MAX);
+            }
         }
     }
     Ok(gone)
@@ -784,7 +779,10 @@ impl<'s> Writer<'s> {
         let mut digest = busbar_crypto::Sha256::new();
         for (cell, delta) in &deltas {
             let total = self.own.get(cell).copied().unwrap_or(0).checked_add(*delta);
-            let total = total.ok_or("a ledger total leaves the exact count range")?;
+            let Some(total) = total else {
+                let _ = self.keep(deltas);
+                return Err("a ledger total leaves the exact count range".to_owned());
+            };
             let (key, value) = (cell.key(self.node), encode_total(cell.counter(), total));
             digest.update(&key);
             digest.update(&value);
@@ -839,23 +837,19 @@ impl<'s> Writer<'s> {
         }
     }
 
+    // Carries every delta that fits; one that does not is named here, since `stop` names only what is carried.
     fn keep(&mut self, deltas: BTreeMap<Row, i128>) -> Result<(), &'static str> {
-        for (cell, delta) in &deltas {
-            if self
-                .carry
-                .get(cell)
-                .copied()
-                .unwrap_or(0)
-                .checked_add(*delta)
-                .is_none()
-            {
-                return Err("a pending ledger delta leaves the exact count range");
+        let mut kept = Ok(());
+        for (cell, delta) in deltas {
+            let carried = self.carry.get(&cell).copied().unwrap_or(0);
+            if let Some(sum) = carried.checked_add(delta) {
+                self.carry.insert(cell, sum);
+            } else {
+                self.name_unbilled(&cell, delta);
+                kept = Err("a pending ledger delta leaves the exact count range");
             }
         }
-        for (cell, delta) in deltas {
-            *self.carry.entry(cell).or_default() += delta;
-        }
-        Ok(())
+        kept
     }
 
     // Rehydrates evicted own-node rows before `batch()` computes cumulative replacements.
@@ -1070,11 +1064,12 @@ impl<'s> Writer<'s> {
     pub(super) fn unbilled(&self) {
         let held = self.held.iter().flat_map(|held| &held.deltas);
         for (cell, delta) in held.chain(&self.carry) {
-            crate::pipeline::warn(&format!(
-                "BUSBAR-8036: node_{:016x}'s money cell {cell:?} (delta {delta}) is unbilled",
-                self.node
-            ));
+            self.name_unbilled(cell, *delta);
         }
+    }
+
+    impl_one! {
+        fn name_unbilled(&self, cell: &Row, delta: i128) { crate::pipeline::warn(&format!("BUSBAR-8036: node_{:016x}'s money cell {cell:?} (delta {delta}) is unbilled", self.node)); }
     }
 }
 

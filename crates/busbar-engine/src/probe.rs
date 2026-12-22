@@ -93,22 +93,39 @@ async fn prober_loop(node: &Node) {
                 *next += every;
             }
         }
+        // Side by side, so one stalled member never delays another's verdict.
+        let mut probes: Tasks<'_> = Vec::new();
         for (plane, at) in due {
-            if node.is_stopping() {
-                return;
-            }
             let Some(serving) = servings.get(plane) else {
                 continue;
             };
             let Some(member) = serving.snapshot.members.get(at) else {
                 continue;
             };
-            let call = carriers::within(PROBE_TIMEOUT, crate::exchange::probe(serving, member));
-            let ok = matches!(Box::pin(call).await, Some(Ok(true)));
-            serving.set_probe(at, ok);
+            let call = crate::exchange::probe(serving, member);
+            probes.push(Box::pin(async move {
+                let said = Box::pin(carriers::within(PROBE_TIMEOUT, call)).await;
+                serving.set_probe(at, matches!(said, Some(Ok(true))));
+            }));
         }
+        all(probes).await;
         carriers::sleep(PROBE_TICK).await;
     }
+}
+
+type Tasks<'a> = Vec<Pin<Box<dyn Future<Output = ()> + 'a>>>;
+
+/// Runs `tasks` side by side until every one has ended.
+async fn all(mut tasks: Tasks<'_>) {
+    std::future::poll_fn(|cx| {
+        tasks.retain_mut(|task| task.as_mut().poll(cx).is_pending());
+        if tasks.is_empty() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
 }
 
 async fn sighter(node: &Node) {
@@ -120,7 +137,7 @@ async fn sighter(node: &Node) {
         }
         began = Instant::now();
         let (servings, now) = (node.servings(), crate::trust::now_ms());
-        let mut sights: Vec<Pin<Box<dyn Future<Output = ()> + '_>>> = Vec::new();
+        let mut sights: Tasks<'_> = Vec::new();
         for serving in servings.iter() {
             let members = serving.snapshot.members.iter();
             for member in members.filter(|m| serving.trust.due(&m.upstream, now)) {
@@ -130,15 +147,7 @@ async fn sighter(node: &Node) {
                 }));
             }
         }
-        std::future::poll_fn(|cx| {
-            sights.retain_mut(|sight| sight.as_mut().poll(cx).is_pending());
-            if sights.is_empty() {
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }
-        })
-        .await;
+        all(sights).await;
     }
 }
 
@@ -149,5 +158,28 @@ async fn sweeper(node: &Node) {
             return;
         }
         node.sweep_unverified(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stalled_probe_delays_no_other() {
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        rt.block_on(async {
+            // The first ends only once the second has run: one after the other never finishes.
+            let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+            let stalled = async move {
+                let _ = rx.await;
+            };
+            let prompt = async move {
+                let _ = tx.send(());
+            };
+            let tasks: Tasks<'_> = vec![Box::pin(stalled), Box::pin(prompt)];
+            let ran = carriers::within(Duration::from_secs(5), all(tasks)).await;
+            assert_eq!(ran, Some(()));
+        });
     }
 }

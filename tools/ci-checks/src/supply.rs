@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Supply-chain text checks over `deny.toml` and `Cargo.toml` files (IF §15.0, §15 rules 4 and 8). The
-//! files are compared as text sections, so no TOML parser is needed and a drift is reported by section.
+//! Supply-chain checks over `deny.toml` and `Cargo.toml` files (IF §15.0, §15 rules 4 and 8). A deny.toml
+//! is compared as text sections, so a drift is reported by section; `[patch]` is read with a TOML parser.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -50,7 +50,12 @@ fn deny_sections(text: &str) -> Vec<(String, String)> {
         let Some(current) = sections.last_mut() else {
             continue;
         };
-        if current.0 == "[bans]" && (skipping || code.starts_with("skip")) {
+        // `skip` alone: `skip-tree` turns the duplicate ban off for a whole subtree.
+        let is_skip = code
+            .split('=')
+            .next()
+            .is_some_and(|key| key.trim().trim_matches('"') == "skip");
+        if current.0 == "[bans]" && (skipping || is_skip) {
             if !skipping {
                 skipping = true;
                 skip_depth = 0;
@@ -121,50 +126,58 @@ pub(crate) fn template_drift(template: &str, plugin: &str, name: &str) -> Vec<St
     findings
 }
 
-/// The `[patch.crates-io]`-style entries of a Cargo.toml: crate -> (git, rev).
+/// The `[patch.<source>]` entries of a Cargo.toml: crate -> (git, rev). None when it does not parse,
+/// which is [`unparsed`]'s finding.
 pub(crate) fn patch_entries(text: &str) -> BTreeMap<String, (String, String)> {
-    let mut inside = false;
     let mut out = BTreeMap::new();
-    for line in text.lines() {
-        let code = line.trim();
-        if code.starts_with('[') {
-            inside = code.starts_with("[patch");
-            continue;
+    let Ok(doc) = toml_edit::ImDocument::parse(text) else {
+        return out;
+    };
+    let sources = doc.get("patch").and_then(toml_edit::Item::as_table_like);
+    for (_, source) in sources.into_iter().flat_map(|table| table.iter()) {
+        let entries = source.as_table_like();
+        for (key, spec) in entries.into_iter().flat_map(|table| table.iter()) {
+            let value = |field: &str| spec.get(field).and_then(toml_edit::Item::as_str);
+            out.insert(
+                value("package").unwrap_or(key).to_string(),
+                (
+                    value("git").unwrap_or_default().to_string(),
+                    value("rev").unwrap_or_default().to_string(),
+                ),
+            );
         }
-        if !inside || code.starts_with('#') {
-            continue;
-        }
-        let Some((krate, rest)) = code.split_once('=') else {
-            continue;
-        };
-        let value = |key: &str| -> String {
-            let at = rest
-                .find(&format!("{key} ="))
-                .or_else(|| rest.find(&format!("{key}=")));
-            let Some(at) = at else {
-                return String::new();
-            };
-            let tail = &rest[at..];
-            let Some(open) = tail.find('"') else {
-                return String::new();
-            };
-            let tail = &tail[open + 1..];
-            tail.split('"').next().unwrap_or("").to_string()
-        };
-        out.insert(
-            krate.trim().trim_matches('"').to_string(),
-            (value("git"), value("rev")),
-        );
     }
     out
+}
+
+/// The finding that `text` is no TOML, so its `[patch]` is unknown (never read as empty).
+fn unparsed(text: &str, name: &str) -> Option<String> {
+    let error = toml_edit::ImDocument::parse(text).err()?;
+    Some(format!(
+        "{name}: its [patch] cannot be read (§15 rule 8): {error}"
+    ))
+}
+
+/// Whether a git URL's host is the GitLab.
+fn on_gitlab(git: &str) -> bool {
+    let Some((_, rest)) = git.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit('@').next().unwrap_or("");
+    host.split(':')
+        .next()
+        .is_some_and(|host| host.eq_ignore_ascii_case(GITLAB_HOST))
 }
 
 /// IF §15 rule 8: core's root `[patch]` and the plugin repo's agree on every port crate, and a GitLab
 /// port is sourced from the GitLab.
 pub(crate) fn patch_drift(core: &str, plugin: &str, name: &str) -> Vec<String> {
+    let mut findings = Vec::new();
+    findings.extend(unparsed(core, "core's Cargo.toml"));
+    findings.extend(unparsed(plugin, name));
     let core = patch_entries(core);
     let plugin = patch_entries(plugin);
-    let mut findings = Vec::new();
     let (ports, _) = declared_ports();
     for krate in &ports {
         match (core.get(krate), plugin.get(krate)) {
@@ -187,8 +200,9 @@ pub(crate) fn patch_drift(core: &str, plugin: &str, name: &str) -> Vec<String> {
 pub(crate) fn core_patch_findings(core: &str) -> Vec<String> {
     let (ports, gitlab) = declared_ports();
     let mut findings = Vec::new();
+    findings.extend(unparsed(core, "Cargo.toml"));
     for (krate, (git, rev)) in patch_entries(core) {
-        if gitlab.contains(&krate) && !git.contains(GITLAB_HOST) {
+        if gitlab.contains(&krate) && !on_gitlab(&git) {
             findings.push(format!(
                 "Cargo.toml: [patch] {krate} is {git}, a port crate is a GetBusbar GitLab fork ({GITLAB_HOST}) (§15 rule 8)"
             ));
@@ -230,20 +244,24 @@ pub(crate) fn manifest_findings(repo_root: &Path, manifest: &Path, text: &str) -
             ));
         }
         if !code.starts_with('#') {
-            if let Some(at) = code.find("path") {
-                let tail = code[at + 4..].trim_start();
-                if let Some(tail) = tail.strip_prefix('=') {
-                    let tail = tail.trim_start();
-                    if let Some(tail) = tail.strip_prefix('"') {
-                        let target = tail.split('"').next().unwrap_or("");
-                        let resolved = super::normalize(&dir.join(target));
-                        if !resolved.starts_with(repo_root) {
-                            findings.push(format!(
-                                "{rel}:{}: path dependency `{target}` points outside the repo (§15 rule 8)",
-                                index + 1
-                            ));
-                        }
-                    }
+            for (at, _) in code.match_indices("path") {
+                // `typed-path = ` is a crate, not the key.
+                if code[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '-') {
+                    continue;
+                }
+                let Some(tail) = code[at + 4..].trim_start().strip_prefix('=') else {
+                    continue;
+                };
+                let tail = tail.trim_start();
+                let Some(quote) = tail.chars().next().filter(|c| matches!(*c, '"' | '\'')) else {
+                    continue;
+                };
+                let target = tail[1..].split(quote).next().unwrap_or("");
+                if !super::normalize(&dir.join(target)).starts_with(repo_root) {
+                    findings.push(format!(
+                        "{rel}:{}: path dependency `{target}` points outside the repo (§15 rule 8)",
+                        index + 1
+                    ));
                 }
             }
         }

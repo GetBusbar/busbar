@@ -372,8 +372,9 @@ impl<'call> Out<'call> {
             closed: self.closed.as_deref_mut(),
         }
     }
-    /// Marks the active session as retired by this call (`FINISH_CLOSED`) so the entry shim
-    /// drops the session slot before returning `Status::OK` (skipping a separate `end`/`cancel` call).
+    /// Marks the session a plane opener is creating as already retired (`FINISH_CLOSED`) so the entry shim
+    /// drops it before returning `Status::OK` (skipping a separate `end`/`cancel` call). A later session call
+    /// retires by the record it writes, and no other kind retires a session this way.
     pub fn mark_session_closed(&mut self) {
         if let Some(closed) = self.closed.as_deref_mut() {
             *closed = true;
@@ -445,6 +446,10 @@ impl<'call> Out<'call> {
         let old = self.raw.len;
         if len >= old {
             return;
+        }
+        // An answer cut back, as for a failure, no longer closes the session it had marked.
+        if let Some(closed) = self.closed.as_deref_mut() {
+            *closed = false;
         }
         if let Some(cut) = self.view().get_mut(len..old) {
             cut.fill(0);
@@ -597,14 +602,19 @@ std::thread_local! {
     static CURRENT: Cell<Option<ChainId>> = const { Cell::new(None) };
 }
 
+/// Claims the next thread number, or None for good once they run out: a wrapped number would repeat a live id.
+fn next_thread(counter: &core::sync::atomic::AtomicU32) -> Option<u32> {
+    let order = core::sync::atomic::Ordering::Relaxed;
+    counter
+        .fetch_update(order, order, |next| next.checked_add(1))
+        .ok()
+}
+
 impl ChainId {
     pub(crate) fn mint(inst: u64) -> Option<ChainId> {
         let mut thread = THREAD.get();
         if thread == 0 {
-            thread = NEXT_THREAD.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-            if thread == u32::MAX || thread == 0 {
-                return None;
-            }
+            thread = next_thread(&NEXT_THREAD)?;
             THREAD.set(thread);
         }
         let serial = SERIAL.get().wrapping_add(1);
@@ -905,6 +915,29 @@ mod tests {
     }
 
     #[test]
+    fn fix1_an_answer_cut_back_no_longer_closes_the_session_it_marked() {
+        let mut block = [0u8; 32];
+        let mut raw = RawOut::over(&mut block);
+        let mut closed = false;
+        let mut out = Out::with_close(&mut raw, &TEST_HOST, &mut closed);
+        assert!(out.append(b"finish closed"));
+        out.mark_session_closed();
+        assert!(out.is_session_closed());
+        out.truncate(0);
+        assert!(!out.is_session_closed(), "the mark outlived its answer");
+    }
+
+    #[test]
+    fn thread_numbers_run_out_instead_of_wrapping() {
+        let counter = core::sync::atomic::AtomicU32::new(u32::MAX - 1);
+        assert_eq!(next_thread(&counter), Some(u32::MAX - 1));
+        for _ in 0..3 {
+            assert_eq!(next_thread(&counter), None);
+        }
+        assert_eq!(counter.into_inner(), u32::MAX, "never back to a used one");
+    }
+
+    #[test]
     fn chain_bytes_refuse_a_read_outside_their_chain() {
         let data = b"chain".to_vec();
         let Some(id) = ChainId::mint(7) else {
@@ -967,18 +1000,5 @@ mod tests {
             drop(held);
             drop(body);
         }
-    }
-
-    #[test]
-    fn fix1_an_answer_cut_back_no_longer_closes_the_session_it_marked() {
-        let mut block = [0u8; 32];
-        let mut raw = RawOut::over(&mut block);
-        let mut closed = false;
-        let mut out = Out::with_close(&mut raw, &TEST_HOST, &mut closed);
-        assert!(out.append(b"finish closed"));
-        out.mark_session_closed();
-        assert!(out.is_session_closed());
-        out.truncate(0);
-        assert!(!out.is_session_closed(), "the mark outlived its answer");
     }
 }

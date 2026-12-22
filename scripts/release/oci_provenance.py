@@ -139,6 +139,19 @@ def image_binary(archive, layers, config, image_path, expected):
                         additions[key] = {"kind": "link"}
                     else:
                         p.require(False, "unsupported special OCI filesystem member")
+            # The runtime resolves a whiteout through a link; the model below does not, so refuse one.
+            for key, opaque in whiteouts:
+                traversed = [str(parent) for parent in PurePosixPath(key).parents]
+                if opaque and key:
+                    traversed.append(key)
+                p.require(
+                    all(
+                        known.get(path, {"kind": "directory"})["kind"] == "directory"
+                        for path in traversed
+                        for known in (filesystem, additions)
+                    ),
+                    "OCI whiteout traverses nondirectory",
+                )
             for key, opaque in whiteouts:
                 remove(key, children_only=opaque)
             for key, value in sorted(

@@ -35,6 +35,17 @@ fn metadata_options(command: &[String]) -> Result<Vec<String>, String> {
             .any(|word| word.starts_with("--message-format")),
         "capture owns Cargo message format",
     )?;
+    // Only these short words leave the resolution alone; any other would be missing below.
+    require(
+        !command.iter().any(|word| {
+            word == "--config"
+                || word.starts_with("--config=")
+                || (word.starts_with('-')
+                    && !["--", "-p", "-j"].iter().any(|ok| word.starts_with(ok))
+                    && !["-r", "-q", "-v", "-vv"].contains(&word.as_str()))
+        }),
+        "use the long form of build selections, without --config",
+    )?;
     let mut options = Vec::new();
     for key in SELECTORS {
         let mut matches = command.iter().enumerate().filter_map(|(at, word)| {

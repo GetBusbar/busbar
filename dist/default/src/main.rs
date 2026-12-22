@@ -18,8 +18,14 @@ include!(concat!(env!("OUT_DIR"), "/linked.rs"));
 
 fn main() -> std::process::ExitCode {
     let rest = std::env::args_os().skip(1);
-    let args: Vec<String> = rest.map(|a| a.to_string_lossy().into_owned()).collect();
-    busbar::main(LINKED, BUILD, &args)
+    let args = rest.map(std::ffi::OsString::into_string);
+    match args.collect::<Result<Vec<String>, _>>() {
+        Ok(args) => busbar::main(LINKED, BUILD, &args),
+        Err(arg) => {
+            eprintln!("[error] a command-line argument is not valid UTF-8: {arg:?}");
+            std::process::ExitCode::from(2)
+        }
+    }
 }
 
 #[cfg(test)]

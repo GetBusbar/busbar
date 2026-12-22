@@ -653,8 +653,9 @@ fn credential(provider: &Provider, stamped: bool, out: &mut Vec<String>) {
     };
     let from = key.reference();
     let Some(value) = key.value() else {
-        if let Key::Env(_) | Key::File(_) = key {
+        if let Key::Env(_) | Key::File(_) | Key::Text(_) = key {
             let (desc, detail) = match key {
+                Key::Text(_) => ("(inline)", " (empty)".into()),
                 Key::Env(var) => (
                     "(secret module 'env')",
                     format!(" (env:{var} unset or empty)"),
@@ -952,6 +953,11 @@ fn metadata_lists(doc: &Value, stamped: bool, out: &mut Vec<String>) {
         let said = format!("security.blocked_metadata_hosts entry '{entry}' {why}");
         coded(3122, said)
     };
+    let stated = security.and_then(|s| s.get("blocked_metadata_hosts"));
+    if stated.is_some_and(|v| !v.is_null() && !crate::load::all_text(v)) {
+        let why = "security.blocked_metadata_hosts must be a list of host strings";
+        out.push(coded(3122, why.into()));
+    }
     let (cidr, hosts): (Vec<&str>, Vec<&str>) = list(security, "blocked_metadata_hosts")
         .iter()
         .filter_map(Value::as_str)

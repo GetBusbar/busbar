@@ -47,6 +47,8 @@ pub const BODY_BUDGET_ADMIN_RESERVE: usize = 32 * 1024 * 1024;
 const BODY_FLOOR_BPS: usize = 1024;
 const BODY_FLOOR_GRACE: Duration = Duration::from_secs(10);
 const INPUT_CAP: usize = 1024 * 1024;
+/// The most data plane workers [`workers`] answers, however many cores the host has.
+pub const MAX_WORKERS: usize = 128;
 
 /// Process-wide (or test-injected) atomic byte budget shared across buffered request bodies.
 #[derive(Debug)]
@@ -87,7 +89,7 @@ impl_one! {
     #[must_use]
     pub fn global_body_budget() -> &'static BodyBudget { &GLOBAL_BODY_BUDGET }
     /// The workers the data plane runs: one per core, clamped to any Linux cgroup CPU quota.
-    pub fn workers() -> usize { let host = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get); cgroup_cpu_quota().map_or(host, |q| host.min(q)).max(1) }
+    pub fn workers() -> usize { let host = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get); cgroup_cpu_quota().map_or(host, |q| host.min(q)).clamp(1, MAX_WORKERS) }
     fn cgroup_cpu_quota() -> Option<usize> { #[cfg(target_os = "linux")] { if let Ok(s) = std::fs::read_to_string("/sys/fs/cgroup/cpu.max") { let mut p = s.split_whitespace(); if let (Some(q), Some(per)) = (p.next().and_then(|v| v.parse::<u64>().ok()), p.next().and_then(|v| v.parse::<u64>().ok())) { if per > 0 && q > 0 { return usize::try_from(q.div_ceil(per)).ok().map(|n| n.max(1)); } } } else if let (Ok(qs), Ok(ps)) = (std::fs::read_to_string("/sys/fs/cgroup/cpu/cpu.cfs_quota_us"), std::fs::read_to_string("/sys/fs/cgroup/cpu/cpu.cfs_period_us")) { if let (Ok(q), Ok(per)) = (qs.trim().parse::<u64>(), ps.trim().parse::<u64>()) { if q > 0 && per > 0 { return usize::try_from(q.div_ceil(per)).ok().map(|n| n.max(1)); } } } } None }
     fn alpn_str(raw: Option<&[u8]>, fallback: &str) -> String { raw.and_then(|p| std::str::from_utf8(p).ok()).unwrap_or(fallback).to_owned() }
     fn new_timer() -> Timer { Box::pin(tokio::time::sleep(Duration::ZERO)) }
@@ -373,6 +375,9 @@ impl Listener {
         /// Reserves `reserve` bytes of the process-wide body budget for higher-priority listeners.
         #[must_use]
         pub fn with_body_budget_reserve(mut self, reserve: usize) -> Self { self.limits.budget_reserve = reserve; self }
+        /// Takes a 1/`n` share of the connection cap, for `n` listeners in one process; no cap stays no cap.
+        #[must_use]
+        pub fn with_gate_share(mut self, n: usize) -> Self { if let Some(gate) = Arc::get_mut(&mut self.gate).filter(|g| g.max != usize::MAX) { gate.max = (gate.max / n.max(1)).max(1); } self }
         /// The address it is bound to.
         pub fn addr(&self) -> SocketAddr { self.addr }
     }
@@ -856,7 +861,6 @@ impl Inbox {
     impl_one! {
         fn clear_head_due(&mut self, head_due: &mut Option<tokio::time::Instant>) { if std::mem::take(&mut self.saw_head) { *head_due = None; } }
         fn release_held(&self, len: usize) { self.accounting.held.set(self.accounting.held.get().saturating_sub(len)); }
-        fn drain_done(&mut self) { self.done.clear(); self.accounting.held.set(0); }
         fn take(&mut self, event: Event<'_>) { let mut now = None; self.take_inner(event, &mut now); }
         #[cfg(test)]
         fn take_at(&mut self, event: Event<'_>, now: Instant) { let mut t = Some(now); self.take_inner(event, &mut t); }
@@ -1395,15 +1399,16 @@ impl Respond for Answer<'_> {
                 let flow = self
                     .session
                     .timer(self.out, &mut |ev| take_ws_event(ev, q, cl, gn));
-                if self.flush().await.is_err() {
-                    return Msg::Gone;
-                }
+                // Recorded before the flush: a caller may drop this future while it waits.
                 match flow {
                     Ok(f) => {
                         self.wake = f.wake;
                         self.ws_mut().ws_gone |= f.close;
                     }
                     Err(_) => self.ws_mut().ws_gone = true,
+                }
+                if self.flush().await.is_err() {
+                    return Msg::Gone;
                 }
                 if let Some(m) = self.next_msg() {
                     return m;
@@ -1857,8 +1862,9 @@ struct H2Shared {
 
 impl H2Shared {
     impl_one! {
-        fn drain_credits(&mut self, inbox: &mut Inbox) { for (stream, credit) in inbox.credits.drain(..) { self.session.consumed(stream, credit, &mut self.out); } }
+        fn drain_credits(&mut self, inbox: &mut Inbox) { for (stream, credit) in inbox.credits.drain(..) { let flow = self.session.consumed(stream, credit, &mut self.out); self.note(flow); } }
         fn note(&mut self, flow: Flow) { self.close |= flow.close; self.wake = sooner(self.wake, flow.wake); }
+        fn control(&mut self, stream: u64, piece: u32, arg: u32) { match self.session.emit(stream, piece, arg, &[], &mut self.out, &mut |_| {}) { Ok(flow) => self.note(flow), Err(_) => self.close = true } }
     }
     impl_one! { fn closed_for(&self, stream: u64) -> Result<(), String> { if self.write_err || self.reset_streams.contains(&stream) { Err("connection closed".to_owned()) } else { Ok(()) } } }
 }
@@ -1886,7 +1892,7 @@ impl Respond for H2Answer {
     impl_one! {
         fn emit_stamped(&mut self, pieces: u32, arg: u32, parts: &[&[u8]], head_stamped: bool) -> Result<(), String> { let run_emit = |effective: &[&[u8]]| { let st = &mut *self.shared.borrow_mut(); st.closed_for(self.stream)?; let flow = st.session.emit(self.stream, pieces, arg, effective, &mut st.out, &mut |_| {})?; st.note(flow); Ok::<bool, String>(!st.out.is_empty()) }; let has_out = if head_stamped { run_emit(parts)? } else { with_stamped_head(&self.security, self.tls, pieces, parts, run_emit)? }; if has_out { self.flush_notify.notify_one(); } Ok(()) }
         fn has_pending(&self) -> bool { !self.shared.borrow().out.is_empty() }
-        fn cut(&mut self) { self.shared.borrow_mut().close = true; self.flush_notify.notify_one(); }
+        fn cut(&mut self) { let mut st = self.shared.borrow_mut(); if st.closed_for(self.stream).is_ok() { st.control(self.stream, t::E_RESET, 0); } drop(st); self.flush_notify.notify_one(); }
     }
 
     async fn flush(&mut self) -> Result<(), String> {
@@ -1983,11 +1989,8 @@ async fn serve_conn_h2<E: Exchange>(
         false,
     );
     let mut idle_due: Option<tokio::time::Instant> = None;
-    let spawn_ready = |inbox: &mut Inbox, draining: bool| {
+    let spawn_ready = |inbox: &mut Inbox| {
         mark_resets(inbox);
-        if draining {
-            return;
-        }
         while active_tasks.borrow().len() < H2_MAX_CONCURRENT {
             let Some(request) = inbox.done.pop_front() else {
                 break;
@@ -2043,14 +2046,15 @@ async fn serve_conn_h2<E: Exchange>(
         }
         inbox.clear_head_due(&mut head_due);
     }
-    spawn_ready(&mut inbox, draining);
+    spawn_ready(&mut inbox);
     loop {
         if inbox.body_timed_out {
             break;
         }
         if !draining && stopped.is_stopped() {
+            // GOAWAY: streams already sent are still answered, so reading goes on until they are.
             draining = true;
-            inbox.drain_done();
+            shared.borrow_mut().control(0, t::E_CLOSE, t::CR_DRAIN);
         }
         if !shared.borrow().out.is_empty() {
             let batch = {
@@ -2072,10 +2076,10 @@ async fn serve_conn_h2<E: Exchange>(
             flushed_notify.notify_waiters();
             continue;
         }
-        spawn_ready(&mut inbox, draining);
+        spawn_ready(&mut inbox);
         if (draining || rd_eof || shared.borrow().close)
             && active_tasks.borrow().is_empty()
-            && (draining || inbox.done.is_empty())
+            && inbox.done.is_empty()
         {
             let _ = within(limits.write_timeout, wr.shutdown()).await;
             return;
@@ -2088,17 +2092,14 @@ async fn serve_conn_h2<E: Exchange>(
             &inbox,
             limits.read_timeout,
         );
-        let can_read = !draining && !rd_eof && inbox.done.len() < H2_MAX_CONCURRENT;
+        let can_read = !rd_eof && inbox.done.len() < H2_MAX_CONCURRENT;
         let cur_wake = shared.borrow().wake;
         let wait_done = !active_tasks.borrow().is_empty() || !inbox.done.is_empty();
         tokio::select! {
             biased;
-            () = stopped.wait(), if !draining => {
-                draining = true;
-                inbox.drain_done();
-            }
+            () = stopped.wait(), if !draining => {}
             () = flush_notify.notified() => {}
-            () = done_notify.notified(), if wait_done => spawn_ready(&mut inbox, draining),
+            () = done_notify.notified(), if wait_done => spawn_ready(&mut inbox),
             read = read_or_wake(&mut rd, &mut chunk, cur_wake, deadline, &mut sleep), if can_read => {
                 let read = match read {
                     ReadStep::Deadline => break,
@@ -2115,7 +2116,7 @@ async fn serve_conn_h2<E: Exchange>(
                             warn("timer", &e);
                             break;
                         }
-                        spawn_ready(&mut inbox, draining);
+                        spawn_ready(&mut inbox);
                         continue;
                     }
                     ReadStep::Read(r) => r,
@@ -2130,19 +2131,16 @@ async fn serve_conn_h2<E: Exchange>(
                     warn("ingest", &e);
                     break;
                 }
-                spawn_ready(&mut inbox, draining);
+                spawn_ready(&mut inbox);
             }
         }
     }
     drop((rd, wr));
     shared.borrow_mut().write_err = true;
     flushed_notify.notify_waiters();
-    let _ = tokio::time::timeout(Duration::from_secs(15), async {
-        while !active_tasks.borrow().is_empty() {
-            done_notify.notified().await;
-        }
-    })
-    .await;
+    while !active_tasks.borrow().is_empty() {
+        done_notify.notified().await;
+    }
 }
 
 type ConnMeta<'a> = (
@@ -2165,13 +2163,14 @@ async fn settle<E: Exchange>(
     (upgrades, peer, local, alpn, tls, security, due): ConnMeta<'_>,
     flow: Flow,
 ) -> Option<(Option<u64>, bool)> {
+    let (mut close, mut wake, mut answered) = (flow.close, flow.wake, false);
     for (stream, credit) in inbox.credits.drain(..) {
-        session.consumed(stream, credit, out);
+        let flow = session.consumed(stream, credit, out);
+        (close, wake) = (close | flow.close, sooner(wake, flow.wake));
     }
     if !out.is_empty() && write_batch(tcp, out, due).await.is_err() {
         return None;
     }
-    let (mut close, mut wake, mut answered) = (flow.close, flow.wake, false);
     while let Some(request) = inbox.done.pop_front() {
         answered = true;
         busbar_plugin_sdk::host_side::refresh_mono_ns();
@@ -2577,7 +2576,7 @@ impl Upstream {
         /// Reads once (or runs the session's `timer` once its WAKE_AT passes first) and hands the session's events to `on`. False once the answer ended or the far end closed.
         pub async fn read<F: FnMut(Event<'_>) + ?Sized>(&mut self, on: &mut F) -> Result<bool, String> { let more = self.read_step(None, on).await?.unwrap_or(false); if !self.out.is_empty() { self.flush_out().await?; } Ok(more) }
         async fn read_step<F: FnMut(Event<'_>) + ?Sized>(&mut self, deadline: Option<tokio::time::Instant>, on: &mut F) -> Result<Option<bool>, String> { self.read_step_inner(deadline, false, on).await }
-        async fn read_step_inner<F: FnMut(Event<'_>) + ?Sized>(&mut self, deadline: Option<tokio::time::Instant>, coalesce: bool, on: &mut F) -> Result<Option<bool>, String> { if self.chunk.is_empty() { self.chunk = take_read_buf(); } let read = read_or_wake(&mut self.tcp, &mut self.chunk, self.wake, deadline, &mut self.sleep).await; let stream = self.stream; let (mut ended, mut reset) = (self.ended, false); let mut credits = 0u64; let mut seen = |event: Event<'_>| { match &event { Event::Body { stream: s, bytes, .. } if *s == stream => credits = credits.saturating_add(bytes.len() as u64), Event::Whole { stream: s, end, body, .. } if *s == stream => { credits = credits.saturating_add(body.len() as u64); if *end { ended = true; } } _ => {} } if matches!(event, Event::End(s) | Event::Reset(s) if s == stream) || matches!(event, Event::Head { stream: s, end: true, .. } if s == stream) { ended = true; } reset |= matches!(event, Event::Reset(s) if s == stream); on(event); }; let read = match read { ReadStep::Deadline => return Ok(None), ReadStep::Wake => { self.wake = None; let flow = self.session.timer(&mut self.out, &mut seen)?; self.ended = ended; self.closed |= flow.close || flow.no_new || reset; self.wake = flow.wake; return Ok(Some(!self.ended && !flow.close)); } ReadStep::Read(r) => r }; let n = read.map_err(|e| { self.closed = true; format!("read: {e}") })?; if n == 0 { self.closed = true; let _ = self.session.ingest(&[], &mut self.out, &mut seen)?; self.ended = ended; return Ok(Some(false)); } self.chunk_hwm = self.chunk_hwm.max(n); let mut closed = false; let (session, out, wake) = (&mut self.session, &mut *self.out, &mut self.wake); feed_chunks(&mut self.input, self.chunk.get(..n).unwrap_or_default(), |slice| { let flow = if coalesce { session.ingest_coalesced(slice, out, &mut seen)? } else { session.ingest(slice, out, &mut seen)? }; *wake = flow.wake; closed |= flow.close || flow.no_new; Ok::<usize, String>(flow.taken) })?; if n == self.chunk.len() && n < READ_LARGE && !(ended || closed || reset) { self.grow_chunk(); }; if credits > 0 { self.session.consumed(stream, credits, &mut self.out); } self.ended = ended; self.closed |= closed || reset; Ok(Some(!self.ended)) }
+        async fn read_step_inner<F: FnMut(Event<'_>) + ?Sized>(&mut self, deadline: Option<tokio::time::Instant>, coalesce: bool, on: &mut F) -> Result<Option<bool>, String> { if self.chunk.is_empty() { self.chunk = take_read_buf(); } let read = read_or_wake(&mut self.tcp, &mut self.chunk, self.wake, deadline, &mut self.sleep).await; let stream = self.stream; let (mut ended, mut reset) = (self.ended, false); let mut credits = 0u64; let mut seen = |event: Event<'_>| { match &event { Event::Body { stream: s, bytes, .. } if *s == stream => credits = credits.saturating_add(bytes.len() as u64), Event::Whole { stream: s, end, body, .. } if *s == stream => { credits = credits.saturating_add(body.len() as u64); if *end { ended = true; } } _ => {} } if matches!(event, Event::End(s) | Event::Reset(s) if s == stream) || matches!(event, Event::Head { stream: s, end: true, .. } if s == stream) { ended = true; } reset |= matches!(event, Event::Reset(s) if s == stream); on(event); }; let read = match read { ReadStep::Deadline => return Ok(None), ReadStep::Wake => { self.wake = None; let flow = self.session.timer(&mut self.out, &mut seen)?; self.ended = ended; self.closed |= flow.close || flow.no_new || reset; self.wake = flow.wake; return Ok(Some(!self.ended && !flow.close)); } ReadStep::Read(r) => r }; let n = read.map_err(|e| { self.closed = true; format!("read: {e}") })?; if n == 0 { self.closed = true; let _ = self.session.ingest(&[], &mut self.out, &mut seen)?; self.ended = ended; return Ok(Some(false)); } self.chunk_hwm = self.chunk_hwm.max(n); let mut closed = false; let (session, out, wake) = (&mut self.session, &mut *self.out, &mut self.wake); feed_chunks(&mut self.input, self.chunk.get(..n).unwrap_or_default(), |slice| { let flow = if coalesce { session.ingest_coalesced(slice, out, &mut seen)? } else { session.ingest(slice, out, &mut seen)? }; *wake = flow.wake; closed |= flow.close || flow.no_new; Ok::<usize, String>(flow.taken) })?; if n == self.chunk.len() && n < READ_LARGE && !(ended || closed || reset) { self.grow_chunk(); }; if credits > 0 { let flow = self.session.consumed(stream, credits, &mut self.out); self.apply_flow(flow); } self.ended = ended; self.closed |= closed || reset; Ok(Some(!self.ended)) }
     }
 }
 

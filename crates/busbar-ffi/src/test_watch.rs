@@ -219,11 +219,13 @@ fn sweep(address: usize, len: usize, canary: &[u8]) -> (bool, bool) {
     let mut at = 0;
     while at < len {
         let n = (buffer.len() - carried).min(len - at);
-        let Some(from) = address.checked_add(at) else {
-            break;
-        };
-        if crate::test_alloc::os_copy(from, &mut buffer[carried..carried + n]).is_err() {
-            break;
+        let copied = address.checked_add(at).is_some_and(|from| {
+            crate::test_alloc::os_copy(from, &mut buffer[carried..carried + n]).is_ok()
+        });
+        if !copied {
+            // A block that was not read counts as dirty, never as wiped. Only these systems have an OS copy at all.
+            let readable = cfg!(any(target_os = "linux", target_os = "macos"));
+            return (readable, readable && !canary.is_empty());
         }
         let window = &buffer[..carried + n];
         nonzero |= window[carried..].iter().any(|b| *b != 0);
@@ -306,9 +308,8 @@ unsafe impl GlobalAlloc for Watch {
 }
 
 #[cfg(test)]
-mod fix1_red_tests {
-    use super::*;
-
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod tests {
     #[test]
     fn fix1_a_block_the_sweep_could_not_read_counts_as_dirty() {
         crate::test_alloc::prepare_os_copy();

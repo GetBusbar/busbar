@@ -71,7 +71,7 @@ docker:                    # one entry per service; the extras below serve TLS a
     pre: ["..."]           # sh -c in the work dir BEFORE the container starts (a generated CA and certificate)
     init: ["..."]          # sh -c once ready (docker exec {<VAR>_CONTAINER} ... creates the database, user, replica set)
     capture_json: { CA_JSON: "cat {WORK}/x/ca.pem" }   # stdout saved JSON-escaped (quotes included) as {CA_JSON}
-    cleanup: ["..."]       # sh -c when the scenario ends, before the container is removed
+    cleanup: ["..."]       # sh -c when the scenario ends, before the container is removed (also if it never got ready); may use {<VAR>_CONTAINER}, not a port docker chose
     timeout_secs: 900      # pull+start, readiness and each command (default 90)
 setup:                     # mint_key (+ issue: [sigv4], save_issued), hosted_login, audience_token, http (save fields), rsa_service_account, sleep_ms
   - mint_key: { as: KEY, group: bench, allow: [pools] }   # allowed_pools: ["*"]; `audience:` binds it to a plane

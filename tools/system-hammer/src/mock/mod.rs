@@ -231,7 +231,7 @@ impl Mock {
         });
         rt.spawn(serve_tls(tls_listener, acceptor, st_tls));
         rt.spawn(serve_tls(tls_ca_listener, ca.acceptor, st_ca));
-        rt.spawn(serve_proxy(proxy_listener, tls_ca_addr));
+        rt.spawn(serve_proxy(proxy_listener, tls_ca_addr, Arc::clone(&stats)));
         rt.spawn(async move {
             let listener = tokio::net::TcpListener::from_std(directory_listener).expect("listener");
             let dir = Arc::new(directory::Directory::corp());
@@ -304,12 +304,11 @@ const VENDOR_HOSTS: [&str; 8] = [
 
 /// A CONNECT proxy: each tunnel it is asked for, whatever `host:port` it names, is spliced to `target`
 /// (the CA-rooted TLS listener). The operator egress proxy is how a fixed vendor host reaches the mock.
-async fn serve_proxy(listener: std::net::TcpListener, target: SocketAddr) {
+async fn serve_proxy(listener: std::net::TcpListener, target: SocketAddr, stats: Arc<Stats>) {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     let listener = tokio::net::TcpListener::from_std(listener).expect("listener");
     loop {
-        let Ok((mut client, _)) = listener.accept().await else {
-            tokio::time::sleep(ACCEPT_BACKOFF).await;
+        let Some((mut client, _)) = accepted(listener.accept().await, &stats).await else {
             continue;
         };
         tokio::spawn(async move {

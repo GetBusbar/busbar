@@ -47,6 +47,8 @@ struct Wire {
     waiting: Option<Ended>,
     /// Hyper stated an end for the message (it is queued or out).
     finished: bool,
+    /// The engine's RESET came after hyper finished the message: its end, still to come, is a failed one.
+    reset: bool,
 }
 
 impl Wire {
@@ -158,14 +160,16 @@ impl Output {
         }
     }
 
-    /// The engine's RESET piece. A message that never reached hyper, or that hyper already finished, fails
-    /// here; one hyper is still writing fails when hyper gives it up (its body is dropped, or RST_STREAM).
+    /// The engine's RESET piece. A message that never reached hyper, or whose end already waits here, fails now;
+    /// one hyper finished but has not written out fails at its end mark, and one hyper is still writing fails
+    /// when hyper gives it up (its body is dropped, or RST_STREAM).
     pub fn engine_reset(&mut self, stream: u64) {
-        if self
-            .streams
-            .get(&stream)
-            .is_some_and(|w| !w.handed || w.waiting.is_some())
+        if let Some(w) = self.streams.get_mut(&stream)
+            && w.handed
+            && w.waiting.is_none()
         {
+            w.reset = w.finished;
+        } else {
             self.close(stream, END_FAILED, 0);
         }
     }
@@ -227,10 +231,13 @@ impl Output {
         self.streams.len()
     }
 
+    /// Ends `stream`. One the engine was never told of leaves no end mark: no record may name it (rule L2).
     fn close(&mut self, stream: u64, how: u32, arg: u32) {
-        if self.streams.remove(&stream).is_some() {
+        if let Some(w) = self.streams.remove(&stream) {
             self.wires.retain(|(_, id)| *id != stream);
-            self.ends.push(WireEnd { stream, how, arg });
+            if w.told {
+                self.ends.push(WireEnd { stream, how, arg });
+            }
         }
     }
 
@@ -276,6 +283,7 @@ impl Shape for Output {
     fn end(&mut self, stream: u64, how: Ended) -> Option<(u64, u32, u32)> {
         let id = self.named(stream);
         let w = self.streams.get_mut(&id)?;
+        let how = if w.reset { Ended::Failed(0) } else { how };
         if !w.told || (!matches!(how, Ended::Failed(_)) && !w.engine_ended) {
             w.waiting = Some(how);
             return None;
@@ -346,6 +354,33 @@ mod tests {
         assert_eq!(out.open_streams(), 0);
     }
 
+    /// A RESET after hyper finished the message, before its last byte is out: the end mark still says failed.
+    #[test]
+    fn fix1_a_reset_after_hyper_finished_ends_failed() {
+        let mut out = Output::new();
+        out.open(1);
+        out.told(1);
+        out.handed(1);
+        out.given(1, 2);
+        out.wrote(1, WIRE_PAYLOAD, 2);
+        out.finished(1);
+        out.engine_reset(1);
+        assert_eq!(out.end(1, Ended::Flush), Some((1, END_FAILED, 0)));
+        assert_eq!(out.open_streams(), 0);
+    }
+
+    /// A stream the engine was never told of leaves no end mark; one it knows still ends failed.
+    #[test]
+    fn fix1_an_untold_stream_leaves_no_end_mark() {
+        let mut out = Output::new();
+        out.open(1);
+        out.open(2);
+        out.told(2);
+        out.fail_open();
+        assert_eq!(ends(&mut out), [(2, END_FAILED, 0)]);
+        assert_eq!(out.open_streams(), 0);
+    }
+
     #[test]
     fn a_late_assignment_consumes_the_closed_streams_queue_position() {
         let mut out = Output::translating();
@@ -372,32 +407,5 @@ mod tests {
         assert_eq!(out.label(7, WIRE_CONTROL), (0, WIRE_CONTROL));
         assert_eq!(out.dropped(1), Some(5));
         assert_eq!(out.end(5, Ended::Failed(0)), Some((1, END_FAILED, 0)));
-    }
-
-    /// A RESET after hyper finished the message, before its last byte is out: the end mark still says failed.
-    #[test]
-    fn fix1_a_reset_after_hyper_finished_ends_failed() {
-        let mut out = Output::new();
-        out.open(1);
-        out.told(1);
-        out.handed(1);
-        out.given(1, 2);
-        out.wrote(1, WIRE_PAYLOAD, 2);
-        out.finished(1);
-        out.engine_reset(1);
-        assert_eq!(out.end(1, Ended::Flush), Some((1, END_FAILED, 0)));
-        assert_eq!(out.open_streams(), 0);
-    }
-
-    /// A stream the engine was never told of leaves no end mark; one it knows still ends failed.
-    #[test]
-    fn fix1_an_untold_stream_leaves_no_end_mark() {
-        let mut out = Output::new();
-        out.open(1);
-        out.open(2);
-        out.told(2);
-        out.fail_open();
-        assert_eq!(ends(&mut out), [(2, END_FAILED, 0)]);
-        assert_eq!(out.open_streams(), 0);
     }
 }

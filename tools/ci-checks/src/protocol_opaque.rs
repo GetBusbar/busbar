@@ -79,9 +79,50 @@ pub(crate) const PROVIDER_BASES: [&str; 8] = [
     "catalog",
 ];
 
+/// Methods whose value is still their receiver's word: conversions, copies, case folds and unwraps.
+const KEEPS_WORD: [&str; 23] = [
+    "as_str",
+    "as_ref",
+    "as_deref",
+    "as_bytes",
+    "deref",
+    "borrow",
+    "into",
+    "clone",
+    "cloned",
+    "copied",
+    "to_string",
+    "to_owned",
+    "to_lowercase",
+    "to_uppercase",
+    "to_ascii_lowercase",
+    "to_ascii_uppercase",
+    "trim",
+    "trim_start",
+    "trim_end",
+    "unwrap",
+    "expect",
+    "unwrap_or",
+    "unwrap_or_default",
+];
+
+/// `expr` without the layers that keep its word: parentheses, `&`, `*`, `?`, `.await` and [`KEEPS_WORD`] calls.
+fn bare(expr: &Expr) -> &Expr {
+    match expr {
+        Expr::MethodCall(m) if KEEPS_WORD.iter().any(|name| m.method == name) => bare(&m.receiver),
+        Expr::Paren(p) => bare(&p.expr),
+        Expr::Reference(r) => bare(&r.expr),
+        Expr::Unary(u) => bare(&u.expr),
+        Expr::Group(g) => bare(&g.expr),
+        Expr::Try(t) => bare(&t.expr),
+        Expr::Await(a) => bare(&a.base),
+        _ => expr,
+    }
+}
+
 /// The identifiers of an expression chain, outermost last (`a.b().c` is `a b c`).
 fn chain(expr: &Expr, out: &mut Vec<String>) {
-    match expr {
+    match bare(expr) {
         Expr::Path(p) => {
             if let Some(last) = p.path.segments.last() {
                 out.push(last.ident.to_string());
@@ -95,25 +136,17 @@ fn chain(expr: &Expr, out: &mut Vec<String>) {
         }
         Expr::MethodCall(m) => {
             chain(&m.receiver, out);
-            // `as_str()`, `as_ref()`, `deref()` and friends keep the value they convert.
-            let name = m.method.to_string();
-            if !matches!(
-                name.as_str(),
-                "as_str" | "as_ref" | "as_deref" | "deref" | "to_string" | "to_owned" | "trim"
-            ) {
-                out.push(name);
-            }
+            out.push(m.method.to_string());
         }
-        Expr::Paren(p) => chain(&p.expr, out),
-        Expr::Reference(r) => chain(&r.expr, out),
-        Expr::Unary(u) => chain(&u.expr, out),
-        Expr::Group(g) => chain(&g.expr, out),
         _ => {}
     }
 }
 
-/// Whether `expr` holds one provider protocol word.
+/// Whether `expr` holds one provider protocol word (one element of a list of them included).
 pub(crate) fn is_word(expr: &Expr, names: &ProtocolNames) -> bool {
+    if let Expr::Index(element) = bare(expr) {
+        return is_list(&element.expr, names);
+    }
     let mut chained = Vec::new();
     chain(expr, &mut chained);
     let Some(last) = chained.last() else {
@@ -326,8 +359,12 @@ pub(crate) fn protocol_opaque(root: &std::path::Path) -> super::Outcome {
         {
             continue;
         }
-        let Ok(parsed) = syn::parse_file(&text) else {
-            continue;
+        let parsed = match syn::parse_file(&text) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                findings.push(format!("{relative}: syn: {error} (S13 needs a parse)"));
+                continue;
+            }
         };
         if is_test(&parsed.attrs) {
             continue;
@@ -383,6 +420,33 @@ mod tests {
             "#,
         );
         assert_eq!(found.len(), 9, "{found:#?}");
+    }
+
+    #[test]
+    fn fix1_a_converted_or_indexed_protocol_word_is_still_one() {
+        for branch in [
+            r#"if provider.protocol.clone() == "x" {}"#,
+            r#"match provider.protocol.to_ascii_lowercase().as_str() { "x" => {}, _ => {} }"#,
+            r#"if provider.protocol()? == "x" {}"#,
+            r#"if provider.protocol().await == "x" {}"#,
+            r#"if provider_protocols[0] == "x" {}"#,
+            r#"if provider_protocols[0].as_str() == "x" {}"#,
+        ] {
+            let found = hits(&format!("async fn f() {{ {branch} }}"));
+            assert_eq!(found.len(), 1, "{branch}: {found:#?}");
+        }
+    }
+
+    #[test]
+    fn fix1_a_file_that_does_not_parse_is_a_finding() {
+        let root = std::env::temp_dir().join(format!("busbar-s13-parse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("crates/a/src")).expect("scratch tree");
+        std::fs::write(root.join("plugins.yaml"), "plugins:\n").expect("registry");
+        std::fs::write(root.join("crates/a/src/x.rs"), "fn f( {\n").expect("source");
+        let found = protocol_opaque(&root).expect("scans");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].starts_with("crates/a/src/x.rs: syn:"), "{found:?}");
     }
 
     /// Guards what is not a branch on a protocol word: an opaque comparison of two stated words, a check for no

@@ -123,10 +123,16 @@ impl SecretCustody {
             ) {
                 refusals.push(format!("secrets.{}: {}", spec.name, r.text));
             }
-            configured.push(spec.name);
+            configured.extend([spec.name, spec.module]);
         }
-        let known =
-            |m: &str| configured.iter().any(|n| n == m) || find_secret_image(images, m).is_some();
+        // A module no `secrets:` entry configures is opened at boot only when compiled in and offline.
+        let opened = |img: &Image| {
+            let offline = || Secret::describe_meta(img).is_ok_and(|meta| meta.resolves_offline);
+            (img.bundled || img.first_party) && offline()
+        };
+        let known = |m: &str| {
+            configured.iter().any(|n| n == m) || find_secret_image(images, m).is_some_and(opened)
+        };
         for p in &settled.providers {
             if let Some(Key::Module { module, .. }) = &p.api_key {
                 if !known(module) {
@@ -150,9 +156,9 @@ impl SecretCustody {
                 ));
             }
             Some(Key::File(path))
-                if !std::fs::read_to_string(&path)
-                    .ok()
-                    .is_some_and(|s| !s.trim().is_empty()) =>
+                if !std::fs::read(&path)
+                    .map(SecureVec::from)
+                    .is_ok_and(|key| !key.as_slice().trim_ascii().is_empty()) =>
             {
                 refusals.push(format!(
                     "auth.signing_key: cannot read signing key file '{}'",
@@ -496,9 +502,16 @@ fn bind_config_with(
             Ok(())
         })?;
     }
+    let mut handles = 0u32;
     for pointer in &trust_paths {
         visit_pointer(&mut doc, &parse_pointer(pointer), &mut |node| {
-            if let Some(bytes) = resolve_or_str(node, false)? {
+            let bytes = resolve_or_str(node, false)?;
+            // `--validate` resolves no module reference; its node still takes the handle it has at boot.
+            if bytes.is_none() && !matches!(parse_inline_key(node), Some(Key::Module { .. })) {
+                return Ok(());
+            }
+            handles += 1;
+            if let Some(bytes) = bytes {
                 let pem = String::from_utf8(bytes.as_slice().to_vec()).map_err(|_| {
                     let why = format!("D_TRUST_PATH `{pointer}` resolved to non-UTF-8 bytes");
                     fatal(why)
@@ -514,12 +527,10 @@ fn bind_config_with(
                     let why = format!("D_TRUST_PATH `{pointer}`: invalid trust anchor: {w}");
                     fatal(why)
                 })?;
-                let h = u32::try_from(trust_handles.len() + 1)
-                    .map_err(|_| fatal("too many trust handles"))?;
-                trust_handles.insert(h, trust);
-                let handle = (Value::Text("$trust".into()), Value::from(i64::from(h)));
-                *node = Value::Map(vec![handle]);
+                trust_handles.insert(handles, trust);
             }
+            let handle = Value::from(i64::from(handles));
+            *node = Value::Map(vec![(Value::Text("$trust".into()), handle)]);
             Ok(())
         })?;
     }
@@ -672,9 +683,7 @@ fn visit_pointer(
 }
 
 #[cfg(test)]
-mod fix1_red_tests {
-    use super::*;
-
+mod tests {
     mod fix1 {
         use busbar_plugin_sdk::fail::{failed, Fail};
         use busbar_plugin_sdk::host::Host;

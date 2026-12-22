@@ -29,7 +29,8 @@ pub struct Scenario {
     /// Oldest busbar the 1.6 `config` applies to; older binaries use `config_1_5` or skip.
     #[serde(default)]
     pub min_version: Option<String>,
-    /// Dynamic plugins this scenario loads, by tarball file-name prefix in `--plugins-dir`.
+    /// Dynamic plugins this scenario loads, by name: each is the one `<name>.tar.gz` or
+    /// `<name>-<version>*.tar.gz` in `--plugins-dir`.
     #[serde(default)]
     pub plugins: Vec<String>,
     /// External services (stores) started with docker for the scenario.
@@ -97,13 +98,15 @@ pub struct DockerService {
     /// creates the database, user or replica set.
     #[serde(default)]
     pub init: Vec<String>,
-    /// After `init`: variable name -> shell command whose stdout (trimmed) is saved JSON-escaped, quotes
-    /// included, so a multi-line PEM drops into a YAML flow scalar (`tls_ca: {CA_JSON}`).
-    /// Shell commands run when the scenario ends, before the container is removed (placeholders
-    /// filled when the service has started): e.g. `docker exec` a `chmod -R a+rwX` over a bind mount
-    /// the container filled with files of another user, so the work dir can be deleted.
+    /// Shell commands run when the scenario ends, before the container is removed, also when the
+    /// service never became ready: e.g. `docker exec` a `chmod -R a+rwX` over a bind mount the
+    /// container filled with files of another user, so the work dir can be deleted. Placeholders
+    /// are filled as soon as the container runs: `{<VAR>_CONTAINER}` is known, a port docker chose
+    /// is not.
     #[serde(default)]
     pub cleanup: Vec<String>,
+    /// After `init`: variable name -> shell command whose stdout (trimmed) is saved JSON-escaped, quotes
+    /// included, so a multi-line PEM drops into a YAML flow scalar (`tls_ca: {CA_JSON}`).
     #[serde(default)]
     pub capture_json: BTreeMap<String, String>,
     /// Seconds allowed for the pull and start, for readiness, and for each `pre`/`init`/capture command.
@@ -1177,11 +1180,6 @@ mod tests {
             assert!(validate_work_paths(&scenario).is_err(), "{file:?}");
         }
     }
-}
-
-#[cfg(test)]
-mod fix1_red_tests {
-    use super::*;
 
     fn fix1_scenarios() -> Vec<Scenario> {
         let dir = scenarios_dir();

@@ -80,14 +80,18 @@ impl PowerOn {
             Ok(handle) => {
                 *self.thread.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
             }
-            // No thread to run it on: the self-test runs here, before anything else, as before.
-            Err(_) => {
-                let _ = self.verdict.set(check());
-                if matches!(self.verdict.get(), Some(Ok(()))) {
-                    self.open.store(true, Ordering::Release);
-                }
-            }
+            Err(_) => self.run_here(check),
         }
+    }
+
+    /// No thread to run it on: the self-test runs here, before anything else, as before. This thread is the test's
+    /// own meanwhile, or its first crypto call would wait on the verdict it is there to make.
+    fn run_here(&self, check: fn() -> Result<(), Error>) {
+        TESTING.set(true);
+        let _ = self.verdict.set(check());
+        TESTING.set(false);
+        let passed = matches!(self.verdict.get(), Some(Ok(())));
+        self.open.store(passed, Ordering::Release);
     }
 
     pub(crate) fn verdict(&self) -> Result<(), Error> {
@@ -226,6 +230,28 @@ mod tests {
         state.start_with(check_that_calls_the_gate, panic_on_failure);
         assert_eq!(state.verdict(), Ok(()));
         assert_eq!(GATED_INSIDE.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_self_test_run_without_a_thread_is_never_held_by_its_own_gate() {
+        fn check() -> Result<(), Error> {
+            if TESTING.get() {
+                Ok(())
+            } else {
+                Err(Error::SelfTest("its own calls would wait for it"))
+            }
+        }
+        type Check = fn() -> Result<(), Error>;
+        let cases: [(Check, Result<(), Error>); 2] =
+            [(check, Ok(())), (failing_check, failing_check())];
+        for (run, verdict) in cases {
+            let state = PowerOn::new();
+            state.open.store(false, Ordering::Release);
+            state.run_here(run);
+            assert_eq!(state.verdict(), verdict);
+            assert_eq!(state.open.load(Ordering::Acquire), verdict.is_ok());
+            assert!(!TESTING.get(), "later calls on this thread are gated again");
+        }
     }
 
     #[test]

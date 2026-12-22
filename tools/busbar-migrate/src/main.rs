@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -16,7 +17,7 @@ fn usage() {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         usage();
         return if args.is_empty() {
@@ -32,30 +33,37 @@ fn main() -> ExitCode {
     let mut restore = false;
     let mut config_only = false;
     let mut target: Option<PathBuf> = None;
-    let mut i = 0;
-    while i < args.len() {
-        let Some(arg) = args.get(i).map(String::as_str) else {
-            break;
-        };
-        match arg {
-            "--restore" => restore = true,
-            "--config-only" => config_only = true,
-            "--config" | "-c" => {
-                i += 1;
-                let Some(path) = args.get(i) else {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let path = match arg.to_str() {
+            Some("--restore") => {
+                restore = true;
+                continue;
+            }
+            Some("--config-only") => {
+                config_only = true;
+                continue;
+            }
+            Some("--config" | "-c") => {
+                let Some(path) = args.next() else {
                     eprintln!("[error] --config requires a path");
                     return ExitCode::from(2);
                 };
-                target = Some(PathBuf::from(path));
+                path
             }
-            other if other.starts_with('-') => {
+            Some(other) if other.starts_with('-') => {
                 eprintln!("[error] unknown option: {other}");
                 usage();
                 return ExitCode::from(2);
             }
-            path => target = Some(PathBuf::from(path)),
+            // A path, which need not be UTF-8.
+            _ => arg,
+        };
+        if target.replace(PathBuf::from(path)).is_some() {
+            eprintln!("[error] only one config path may be given");
+            usage();
+            return ExitCode::from(2);
         }
-        i += 1;
     }
     let Some(path) = target else {
         usage();

@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 /// The schema keyword that declares a root setting public.
 pub const PUBLIC_MARK: &str = "x-busbar-public";
 
-/// Case-insensitive substrings that identify credential-like setting names.
+/// Case-insensitive substrings that identify credential-like setting names; `-` reads as `_`.
 pub const SECRET_NAME_HINTS: &[&str] = &[
     "password",
     "secret",
@@ -17,6 +17,7 @@ pub const SECRET_NAME_HINTS: &[&str] = &[
     "credential",
     "passphrase",
     "private_key",
+    "privatekey",
     "apikey",
     "api_key",
 ];
@@ -24,7 +25,7 @@ pub const SECRET_NAME_HINTS: &[&str] = &[
 /// Whether schema admission and generation snapshots treat a setting name as credential-like.
 #[must_use]
 pub fn credential_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
+    let lower = name.to_ascii_lowercase().replace('-', "_");
     SECRET_NAME_HINTS.iter().any(|hint| lower.contains(hint))
 }
 

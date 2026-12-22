@@ -137,14 +137,24 @@ fn stable_identity(configured: Option<&str>) -> Result<String, String> {
                 Some(id) => named_bytes(id),
                 None => identity_bytes(minted()?),
             };
+            // Named only once whole on disk: a crash mid-write leaves no identity file that does not read.
+            let nonce = super::body::hex(&minted()?);
+            let tmp = path.with_file_name(format!("{IDENTITY_FILE}.{nonce}.tmp"));
             let written = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(&path)
+                .open(&tmp)
                 .and_then(|mut file| {
                     std::io::Write::write_all(&mut file, &bytes)?;
-                    file.sync_all()
+                    file.sync_all()?;
+                    match std::fs::hard_link(&tmp, &path) {
+                        // A filesystem without hard links.
+                        Err(_) if !path.exists() => std::fs::rename(&tmp, &path),
+                        linked => linked,
+                    }
                 });
+            let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::File::open(&dir).and_then(|dir| dir.sync_all());
             match written {
                 Ok(()) => parse_kept(&bytes),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => std::fs::read(&path)
@@ -186,6 +196,8 @@ pub(super) struct Registry {
     holder: [u8; 16],
     lease_key: Vec<u8>,
     lease: Mutex<Vec<u8>>,
+    // The identity claim's key, and the bytes this node claimed it with.
+    claim: (Vec<u8>, Vec<u8>),
 }
 
 impl Registry {
@@ -217,8 +229,10 @@ impl Registry {
             .await
             .map_err(store_error)?;
         let (held_lease, held_claim) = (plain(read.first()), plain(read.get(1)));
+        let mut prior = None;
         if let Some(holder) = held_claim.as_deref().and_then(Assignment::parse) {
-            if live(store, &scope, holder, now).await? {
+            prior = dead(store, &scope, holder, now).await?;
+            if prior.is_none() {
                 return Err(format!("NODE_IDENTITY_FORKED: node identity {stable} is held by live incarnation node_{:016x}; a copied data directory starts a second node with the same identity: give this node its own data directory", holder.id));
             }
         }
@@ -238,9 +252,20 @@ impl Registry {
                 lease.clone(),
                 Some(held_lease.as_deref()),
             ),
-            (claim_key, assignment, Some(held_claim.as_deref())),
+            (
+                claim_key.clone(),
+                assignment.clone(),
+                Some(held_claim.as_deref()),
+            ),
         ];
-        let mut ops = Vec::with_capacity(rows.len() * 2);
+        let mut ops = Vec::with_capacity(rows.len() * 2 + 1);
+        // The claim's last holder is taken over only from the lease it was judged dead by.
+        if let Some((key, held)) = prior.as_ref().filter(|(key, _)| *key != lease_key) {
+            ops.push(match held {
+                Some(held) => exact(&scope, SCHEMA, key, held),
+                None => absent(&scope, SCHEMA, key),
+            });
+        }
         for (key, value, expected) in &rows {
             match expected {
                 Some(None) => ops.push(absent(&scope, SCHEMA, key)),
@@ -258,6 +283,7 @@ impl Registry {
                 holder,
                 lease_key,
                 lease: Mutex::new(lease),
+                claim: (claim_key, assignment),
             }),
             Outcome::Conflict => {
                 Err("the node registry moved under this node's registration".to_owned())
@@ -271,6 +297,7 @@ impl Registry {
         let next = lease(self.holder, now.saturating_add(LEASE_TTL_MS));
         let ops = [
             exact(&self.scope, SCHEMA, &self.lease_key, &held),
+            exact(&self.scope, SCHEMA, &self.claim.0, &self.claim.1),
             put(&self.scope, SCHEMA, &self.lease_key, &next),
         ];
         match self.store.commit(&ops).await.map_err(store_error)? {
@@ -475,12 +502,15 @@ impl Registry {
     }
 }
 
-async fn live(
+type LeaseRow = (Vec<u8>, Option<Vec<u8>>);
+
+// `holder`'s lease key and row when it stopped or its lease ran out; `None` while it lives.
+async fn dead(
     store: &CoreStore,
     scope: &Scope,
     holder: Assignment,
     now: u64,
-) -> Result<bool, String> {
+) -> Result<Option<LeaseRow>, String> {
     let (sk, wk) = (
         key("stop:", &holder.id.to_be_bytes()),
         writer_key(holder.epoch, holder.writer),
@@ -489,11 +519,12 @@ async fn live(
         .read(&[(scope, SCHEMA, &sk), (scope, SCHEMA, &wk)])
         .await
         .map_err(store_error)?;
-    Ok(plain(read.first()).is_none()
-        && plain(read.get(1))
-            .as_deref()
-            .and_then(lease_expiry)
-            .is_some_and(|e| e > now))
+    let held = plain(read.get(1));
+    let runs = held
+        .as_deref()
+        .and_then(lease_expiry)
+        .is_some_and(|e| e > now);
+    Ok((plain(read.first()).is_some() || !runs).then_some((wk, held)))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -611,9 +642,6 @@ pub(super) fn walk(frames: &[Frame], node: u64, host: &str, bootstrap: &PublicKe
             _ => None,
         })
         .collect();
-    let Some(&(_, tail)) = lines.last() else {
-        return Walked::Nothing { through: 0 };
-    };
     let (mut anchor, mut failed, mut stamped) = (None, false, false);
     for (i, it) in items.iter().enumerate().rev() {
         let Item::Stamp(at, stamp) = it else { continue };
@@ -631,6 +659,23 @@ pub(super) fn walk(frames: &[Frame], node: u64, host: &str, bootstrap: &PublicKe
         }
         failed = true;
     }
+    let Some(&(_, tail)) = lines.last() else {
+        let at = |item: &Item| match item {
+            Item::Line(line) => line.at,
+            Item::Stamp(at, _) | Item::Undecodable(at) => *at,
+        };
+        // Audit records with no line that reads are a break, not an empty chain.
+        return match (items.first(), items.last()) {
+            (Some(first), Some(last)) => Walked::Break(BreakAt {
+                last_good: 0,
+                unsealed_to: 1,
+                journal_from: at(first),
+                journal_to: at(last),
+                reason: if failed { "stamp" } else { "decode" },
+            }),
+            _ => Walked::Nothing { through: 0 },
+        };
+    };
     let (m, start, mut prev) =
         anchor.map_or((0, 0, [0; 32]), |(j, line, _)| (line.seq, j + 1, line.hash));
     let first_after = lines

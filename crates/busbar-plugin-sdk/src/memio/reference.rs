@@ -196,8 +196,12 @@ impl Checker {
                     }
                     opened = Some(stream);
                 }
+                Rec::Busy | Rec::Opened(_) => return Err(Breach::L2),
                 other => self.record(other)?,
             }
+        }
+        if opened.is_none() && !busy {
+            return Err(Breach::L2);
         }
         Ok(opened)
     }
@@ -603,23 +607,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn each_broken_rule_is_the_breach_of_that_rule() {
-        let cases = [
-            (Break::L1, Breach::L1(Bad::Value)),
-            (Break::L2, Breach::L2),
-            (Break::L3, Breach::L3),
-            (Break::L4, Breach::L4),
-            (Break::L5, Breach::L5),
-            (Break::L6, Breach::L6),
-            (Break::L7, Breach::L7),
-        ];
-        for (rule, breach) in cases {
-            assert_eq!(exchange(Some(rule), None).err(), Some(breach), "{rule:?}");
-        }
-        assert_eq!(exchange(Some(Break::L9), Some(4)).err(), Some(Breach::L9));
-    }
-
     /// A dial's opening answer is one STREAM_OPENED or one STREAM_BUSY: neither, both or a second is L2.
     #[test]
     fn fix1_an_opening_answers_exactly_one_opened_or_busy() {
@@ -644,5 +631,22 @@ mod tests {
         let mut full = Buf::default();
         busy(&mut full);
         assert_eq!(judge(&full), Ok(None));
+    }
+
+    #[test]
+    fn each_broken_rule_is_the_breach_of_that_rule() {
+        let cases = [
+            (Break::L1, Breach::L1(Bad::Value)),
+            (Break::L2, Breach::L2),
+            (Break::L3, Breach::L3),
+            (Break::L4, Breach::L4),
+            (Break::L5, Breach::L5),
+            (Break::L6, Breach::L6),
+            (Break::L7, Breach::L7),
+        ];
+        for (rule, breach) in cases {
+            assert_eq!(exchange(Some(rule), None).err(), Some(breach), "{rule:?}");
+        }
+        assert_eq!(exchange(Some(Break::L9), Some(4)).err(), Some(Breach::L9));
     }
 }

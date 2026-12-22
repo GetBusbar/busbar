@@ -15,8 +15,8 @@ use busbar_plugin_sdk::host_side::{
         auth::{self as acodec, auth_req, decode_verify_ok, VerifyRead},
         export as xcodec, hook as hcodec, secret as scodec,
         transport::{
-            decode_batch, decode_declares, decode_unwalked_batch, Call, DecodeUnwalkedErr,
-            TransportOut,
+            decode_batch, decode_declares, decode_offer, decode_unwalked_batch, Call,
+            DecodeUnwalkedErr, TransportOut,
         },
     },
     driver::Instance,
@@ -24,7 +24,7 @@ use busbar_plugin_sdk::host_side::{
     scrub, BufQueues, CallStack, Caller, Driver, HostOut,
 };
 use busbar_plugin_sdk::plane::{self as p, PlaneReq, Target};
-use busbar_plugin_sdk::records::{tag as generic, FactRec, FactTextRec, Records, Reply, U64Rec};
+use busbar_plugin_sdk::records::{tag as generic, FactRec, FactTextRec, Records, Reply};
 use busbar_plugin_sdk::secret::{self as s, Proxy as SecretProxy};
 use busbar_plugin_sdk::transport::{self as t, ConnInfo, Proxy, SessionHandle};
 use busbar_plugin_sdk::types::{Bytes, Pair, Str};
@@ -157,14 +157,17 @@ impl Transport {
             .ok_or_else(|| refused(format!("plugin `{}` is not a transport", image.alias)))?;
         let mut buf = BufQueues::global().acquire(OUT_MAX);
         let (mut defaults, mut alpn) = (Vec::new(), None);
-        if let Ok(answer) = proxy.offer(&mut buf, ROLE_CLIENT) {
-            for rec in answer.records().flatten() {
-                if let (generic::PAIR, Ok((name, value))) = (rec.tag, rec.pair()) {
-                    defaults.push((name.into(), value.into()));
-                } else if rec.tag == t::tag::ALPN && alpn.is_none() {
-                    alpn = rec.text().ok().map(Into::into);
-                }
-            }
+        let answer = proxy.offer(&mut buf, ROLE_CLIENT).ok();
+        if let Some(answer) = answer.filter(|a| a.status == Status::OK) {
+            let offer = decode_offer(&answer, ROLE_CLIENT).map_err(|bad| {
+                refused(format!(
+                    "plugin `{}` states an invalid offer: {bad:?}",
+                    image.alias
+                ))
+            })?;
+            alpn = offer.alpn.into_vec().into_iter().next();
+            let lines = offer.defaults.into_vec().into_iter();
+            defaults = lines.map(|(n, v)| (n, v.into_boxed_bytes())).collect();
         }
         let messages = image.describe().is_ok_and(|items| {
             Records::new(&items)
@@ -404,8 +407,8 @@ impl Session {
         /// for the same stream into a single [`Event::Whole`] so single-ask planes receive the whole response in one call.
         pub fn ingest_coalesced(&mut self, bytes: &[u8], out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { self.ingest_inner(bytes, out, true, on) }
         fn ingest_inner(&mut self, bytes: &[u8], out: &mut Vec<u8>, coalesce: bool, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { let input = u32::try_from(bytes.len()).map_err(|_| "input over 4 GiB".to_owned())?; ensure_buf(&mut self.buf); let answer = self.handle.ingest_deferred(&mut self.buf, bytes).map_err(|e| format!("ingest: {e:?}"))?; let res = absorb_inner(("ingest", self.handle.instance().as_ref()), answer, Call::Ingest { input }, &mut self.wire, out, coalesce, on); trim_buf(&mut self.buf); let flow = res?; self.multiplex |= flow.multiplex; Ok(flow) }
-        /// Releases HTTP/2 flow-control credit (`E_CONSUMED`) on a multiplexed session.
-        pub fn consumed(&mut self, stream: u64, credit: u64, out: &mut Vec<u8>) { if self.multiplex && credit > 0 { ensure_buf(&mut self.buf); let _ = finish_call(self.handle.emit_deferred(&mut self.buf, stream, t::E_CONSUMED, 0, credit, &[]), ("emit", self.handle.instance().as_ref()), Call::Emit { piece: t::E_CONSUMED, stream, head: &[] }, &mut self.wire, out, &mut |_| {}); trim_buf(&mut self.buf); } }
+        /// Releases HTTP/2 flow-control credit (`E_CONSUMED`) on a multiplexed session; a failed call closes the connection.
+        pub fn consumed(&mut self, stream: u64, credit: u64, out: &mut Vec<u8>) -> Flow { if !self.multiplex || credit == 0 { return Flow::default(); } ensure_buf(&mut self.buf); let res = finish_call(self.handle.emit_deferred(&mut self.buf, stream, t::E_CONSUMED, 0, credit, &[]), ("emit", self.handle.instance().as_ref()), Call::Emit { piece: t::E_CONSUMED, stream, head: &[] }, &mut self.wire, out, &mut |_| {}); trim_buf(&mut self.buf); res.unwrap_or(Flow { close: true, ..Flow::default() }) }
         /// The WAKE_AT time passed: the session's `timer` (its answer is as `ingest`'s: parts, events, CLOSE).
         pub fn timer(&mut self, out: &mut Vec<u8>, on: &mut dyn FnMut(Event<'_>)) -> Result<Flow, String> { ensure_buf(&mut self.buf); let res = finish_call(self.handle.timer_deferred(&mut self.buf), ("timer", self.handle.instance().as_ref()), Call::Timer, &mut self.wire, out, on); trim_buf(&mut self.buf); res }
         /// Sends `pieces` (a set of E_HEAD, E_BODY, E_TRAILERS, E_END, in that order, one entry of `parts` each) on
@@ -649,6 +652,7 @@ impl Plane {
     pub async fn admin_tick(&self) -> Result<Vec<(u64, Vec<u8>)>, String> {
         let owned = self.admin(p::ADMIN_TICK, &[]).await?;
         let answer = owned.answer();
+        check_ok("tick", answer.status)?;
         let tick = busbar_plugin_sdk::host_side::codec::plane::read_tick(answer.records().rest());
         let tick = tick.map_err(|e| format!("tick: {e:?}"))?;
         Ok(tick
@@ -793,12 +797,13 @@ impl Auth {
             .iter()
             .filter(|c| c.place == acodec::CarrierPlace::Header);
         let needs_body = image.masks().1 & a::FB_NEEDS_BODY != 0;
-        let body_max = Records::new(&describe)
-            .flatten()
-            .find(|rec| rec.tag == a::tag::D_BODY_MAX)
-            .and_then(|rec| rec.pod::<U64Rec>().ok())
-            .map(|max| max.value)
-            .filter(|_| needs_body);
+        let body_max = acodec::decode_body_max(Records::new(&describe), image.masks().1);
+        let body_max = body_max.map_err(|bad| {
+            refused(format!(
+                "plugin `{}` declares an invalid D_BODY_MAX: {bad:?}",
+                image.alias
+            ))
+        })?;
         let granted = issued
             .as_ref()
             .is_some_and(|(kind, _)| kinds.iter().any(|g| **g == **kind));
@@ -893,11 +898,9 @@ impl Auth {
         }
         let mut buf = BufQueues::global().acquire(OUT_MAX);
         // The body is lent only to an instance that reads it (FB_NEEDS_BODY), and only within D_BODY_MAX if stated.
-        let body = if self.needs_body
-            && self
-                .body_max
-                .is_none_or(|max| u64::try_from(asked.body.len()).is_ok_and(|len| len <= max))
-        {
+        let len = u64::try_from(asked.body.len()).unwrap_or(u64::MAX);
+        let over = self.needs_body && self.body_max.is_some_and(|max| len > max);
+        let body = if self.needs_body && !over {
             asked.body
         } else {
             &[][..]
@@ -918,6 +921,10 @@ impl Auth {
         if answer.status != Status::OK {
             let why = format!("verify answered status {}", answer.status.0);
             return Once::Verdict(Verdict::Unavailable(why));
+        }
+        // The instance never saw a body over its D_BODY_MAX, so what it accepted does not cover the request.
+        if over {
+            return Once::Verdict(Verdict::Rejected);
         }
         Once::Verdict(match decode_verify_ok(answer.records()) {
             Ok(VerifyRead::Identity(identity)) => {

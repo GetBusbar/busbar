@@ -144,11 +144,17 @@ fn wipe_arena() {
 
 /// A `random`/`crypto` answer before it is lent: a `crypto_status` and the output (empty on every non-OK
 /// status). The output is zeroed when this is dropped, on every path including an unwind (I11); `vt::random`
-/// and `vt::crypto` lend it from the thread's arena and answer `CryptoRet`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// and `vt::crypto` lend it from the thread's arena and answer `CryptoRet`. `Debug` shows only its length.
+#[derive(Clone, PartialEq, Eq)]
 pub struct CryptoOut {
     status: u32,
     bytes: Vec<u8>,
+}
+
+impl core::fmt::Debug for CryptoOut {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "CryptoOut({}, {} bytes)", self.status, self.bytes.len())
+    }
 }
 
 impl Drop for CryptoOut {
@@ -992,6 +998,18 @@ mod tests {
         });
     }
 
+    /// A crypto output can be a key, a plaintext or a MAC: its `Debug` states the length, never a byte.
+    #[test]
+    fn fix1_crypto_out_debug_shows_no_output_bytes() {
+        let out = CryptoOut::written(4, |out| {
+            out.copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+            Ok(())
+        });
+        let shown = format!("{out:?}");
+        assert!(!shown.contains("222, 173, 190, 239"), "{shown}");
+        assert!(shown.contains("4 bytes"), "{shown}");
+    }
+
     #[test]
     fn c_random_bounds_and_distinct_outputs() {
         fresh(|| {
@@ -1479,17 +1497,5 @@ mod tests {
         }
         clear_mono_cache();
         assert!(vt::mono() >= live.saturating_sub(1));
-    }
-
-    /// A crypto output can be a key, a plaintext or a MAC: its `Debug` states the length, never a byte.
-    #[test]
-    fn fix1_crypto_out_debug_shows_no_output_bytes() {
-        let out = CryptoOut::written(4, |out| {
-            out.copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
-            Ok(())
-        });
-        let shown = format!("{out:?}");
-        assert!(!shown.contains("222, 173, 190, 239"), "{shown}");
-        assert!(shown.contains("4 bytes"), "{shown}");
     }
 }

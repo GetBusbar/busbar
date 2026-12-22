@@ -782,7 +782,7 @@
         "type": "object"
       },
       "AuditEntry": {
-        "description": "One admin audit record. `outcome` is a stable token tooling can branch on. The record is\nHASH-CHAINED for tamper-EVIDENCE: `hash` is the SHA-256 of bytes fixed by this record's own\n`scheme` (the recipe is on `hash`), and `prev_hash` is the preceding entry's `hash`. Recomputing\nthe chain detects any altered/reordered/deleted entry (detection, not prevention; a compromised\nhost can still rewrite the whole chain; prevention is shipping the log off-box to a SIEM).",
+        "description": "One admin audit record. `outcome` is a stable token tooling can branch on. The record is\nHASH-CHAINED for tamper-EVIDENCE: `hash` is the SHA-256 of bytes fixed by this record's own\n`scheme` (the recipe is on `hash`), and `prev_hash` is the preceding entry's `hash`. Recomputing\nthe chain detects any altered/reordered/deleted entry, except a changed `chain` member, which\n`hash` does not cover (see `chain`) (detection, not prevention; a compromised\nhost can still rewrite the whole chain; prevention is shipping the log off-box to a SIEM).",
         "properties": {
           "action": {
             "description": "The action, `noun.verb` (e.g. `hook.register`, `hook.delete`).",
@@ -805,7 +805,7 @@
           },
           "chain": {
             "default": "admin",
-            "description": "The chain this record belongs to: the node id of the node that wrote it (`node_<16 hex>`), or\n`admin` for the deployment's single chain from before per-node chains (1.5.5 and earlier\n1.6 builds; closed, never appended to by a node). Every node writes its own chain; `seq` and\n`prev_hash` are positions within this chain only.",
+            "description": "The chain this record belongs to: the node id of the node that wrote it (`node_<16 hex>`), or\n`admin` for the deployment's single chain from before per-node chains (1.5.5 and earlier\n1.6 builds; closed, never appended to by a node). Every node writes its own chain; `seq` and\n`prev_hash` are positions within this chain only. `chain` is not covered by `hash` in schemes 1 to 4;\na verifier takes the chain from the read it made (`?chain=`) and checks that every row carries it.",
             "type": "string"
           },
           "client_request_id": {
@@ -829,7 +829,7 @@
             "description": "Members typed per action. Always an object; `{}` when the action has none."
           },
           "hash": {
-            "description": "The tamper-evidence digest: lowercase hex SHA-256 over the bytes this record's `scheme` names.\nIntegers are written in decimal ASCII and strings as their UTF-8 bytes unless stated.\n\nScheme 1: `prev_hash|seq|ts|action|resource|outcome|principal`, the fields joined by `|`\n(1.5.5's formula).\n\nScheme 2: `prev_hash|seq` as in scheme 1, then one zero byte (0x00), then `ts`, `action`,\n`resource`, `outcome` and `principal`, each as its byte length (8 bytes, big-endian) followed\nby its bytes; `ts` is its 8-byte big-endian value, so its length is 8.\n\nScheme 3 (ADMIN-API-1.6 section 7.2): `prev_hash|seq` as before, then the row suffix: one 0x03\nbyte, `ts` as scheme 2 writes it, `action`, `resource`, `outcome` and `principal` each\nlength-prefixed, then `config_generation`, `request_id`, `idempotency_key`, `kind` and\n`instance` (each length-prefixed: a single 0x00 byte when absent, 0x01 and the bytes when\npresent), `sections_changed` (an 8-byte big-endian count, then each name length-prefixed),\n`severity` and `message` (length-prefixed) and `data` as one length-prefixed field holding its\ncanonical JSON (members in ascending order of their names' UTF-8 bytes, no whitespace,\nminimal string escapes), so every member of `data` is inside the digest.\n\nScheme 4 (the admin API 1.6 single-shape design, section 7.1): `prev_hash|seq` as before, then one 0x04 byte\nand scheme 3's row fields in scheme 3's order and framing (`ts` is `at_ms` divided by 1000),\nthen `at_ms` as its 8-byte big-endian value, then `client_request_id`, `trace_id`,\n`operation_id` and `on_behalf_of` (each framed like `request_id`), then `unconditional` as one\nbyte (0x01 when true, 0x00 when false), then `before_digest` and `after_digest` (framed like\n`request_id`). A member this record does not serve is absent (a single 0x00 field).",
+            "description": "The tamper-evidence digest: lowercase hex SHA-256 over the bytes this record's `scheme` names.\nIntegers are written in decimal ASCII and strings as their UTF-8 bytes unless stated.\n\nScheme 1: `prev_hash|seq|ts|action|resource|outcome|principal`, the fields joined by `|`\n(1.5.5's formula).\n\nScheme 2: `prev_hash|seq` as in scheme 1, then one zero byte (0x00), then `ts`, `action`,\n`resource`, `outcome` and `principal`, each as its byte length (8 bytes, big-endian) followed\nby its bytes; `ts` is its 8-byte big-endian value, so its length is 8.\n\nScheme 3 (ADMIN-API-1.6 section 7.2): `prev_hash|seq` as before, then the row suffix: one 0x03\nbyte, `ts` as scheme 2 writes it, `action`, `resource`, `outcome` and `principal` each\nlength-prefixed, then `config_generation`, `request_id`, `idempotency_key`, `kind` and\n`instance` (each length-prefixed: a single 0x00 byte when absent, 0x01 and the bytes when\npresent), `sections_changed` (an 8-byte big-endian count, then each name length-prefixed),\n`severity` and `message` (length-prefixed) and `data` as one length-prefixed field holding its\ncanonical JSON (members in ascending order of their names' UTF-8 bytes, no whitespace,\nminimal string escapes), so every member of `data` is inside the digest.\n\nScheme 4 (the admin API 1.6 single-shape design, section 7.1): `prev_hash|seq` as before, then one 0x04 byte\nand scheme 3's row fields in scheme 3's order and framing (`ts` is `at_ms` divided by 1000),\nthen `at_ms` as its 8-byte big-endian value, then `client_request_id`, `trace_id`,\n`operation_id` and `on_behalf_of` (each framed like `request_id`), then `unconditional` as one\nbyte (0x01 when true, 0x00 when false), then `before_digest` and `after_digest` (framed like\n`request_id`). A member this record does not serve is absent (a single 0x00 field).\n\n`chain` is not covered by `hash` in schemes 1 to 4; a verifier takes the chain from the read it made\n(`?chain=`) and checks that every row carries it.",
             "type": "string"
           },
           "idempotency_key": {
@@ -6867,7 +6867,7 @@
         "type": "object"
       },
       "GroupUsageView": {
-        "description": "`GET /groups/{name}/usage`: one group's DERIVED current-window usage, one row per\nenforcement bucket (each `(window, set?)` its limits materialise), against that bucket's\ncaps. The dashboard read: spend/tokens/requests per tier vs the budgets, straight off the\nledger x the CURRENT rate card (reprice-on-read, nothing stored). A self-service client\nconsumes this per group (`user:<sub>` leaf = one person's view) and re-scopes it.",
+        "description": "`GET /groups/{name}/usage`: one group's DERIVED current-window usage, one row per\nenforcement bucket (each `(window, set?)` its limits materialise), against that bucket's\ncaps. The dashboard read: spend/tokens/requests per tier vs the budgets, straight off the\nledger's counts, each priced at read time at the rate card in force when it was earned (nothing stored). A self-service client\nconsumes this per group (`user:<sub>` leaf = one person's view) and re-scopes it.",
         "properties": {
           "as_of": {
             "description": "Epoch seconds the read was taken at (the windows below are current AS OF this instant).",
@@ -12278,15 +12278,10 @@
             ]
           },
           "enabled": {
-            "default": null,
-            "description": "Omitted or null preserves enabled; a boolean sets it.",
-            "type": [
-              "boolean",
-              "null"
-            ]
+            "description": "Omitted preserves enabled; a boolean sets it; null is refused with 400.",
+            "type": "boolean"
           },
           "expires_at": {
-            "default": null,
             "description": "The key's hard expiry, Unix seconds, in the future; `null` clears it; absent = unchanged.\nA token never outlives its own signed `exp`.",
             "format": "uint64",
             "minimum": 0,
@@ -12302,7 +12297,6 @@
             "x-busbar-unit": "s"
           },
           "group": {
-            "default": null,
             "description": "Omitted preserves binding; null explicitly unbinds; a string rebinds to an existing group.",
             "type": [
               "string",
@@ -12313,8 +12307,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "default": null,
-            "description": "Replace the key's labels (the whole map), by the mint's label rules.",
+            "description": "Replace the key's labels (the whole map), by the mint's label rules; `null` clears them; absent = unchanged.",
             "type": [
               "object",
               "null"
@@ -14035,8 +14028,18 @@
         "http": 409,
         "retryable": false
       },
+      "idempotency_replayed": {
+        "code": "conflict",
+        "description": "The request was already applied, and its answer (a one-time secret) cannot be replayed after a restart.",
+        "details_schema": {
+          "type": "object"
+        },
+        "http": 409,
+        "retryable": false
+      },
       "if_match_required": {
         "code": "precondition_required",
+        "description": "Reserved, not served: a missing `If-Match` is answered with reason `precondition_required` (code `invalid_request`).",
         "details_schema": {
           "type": "object"
         },
@@ -14410,6 +14413,15 @@
           "type": "object"
         },
         "http": 400,
+        "retryable": false
+      },
+      "precondition_required": {
+        "code": "invalid_request",
+        "description": "A conditional write is required (`auth.require_if_match: true`, or the operation itself) and the request carried no `If-Match`.",
+        "details_schema": {
+          "type": "object"
+        },
+        "http": 428,
         "retryable": false
       },
       "range_too_large": {
@@ -15334,7 +15346,7 @@
     "title": "Busbar Admin API",
     "version": "1.6.0",
     "x-busbar-marks": {
-      "money": "Money fields use the representation declared by their schema: ledger Amount values are decimal-integer JSON strings; spend_cents and spend_micros are JSON integers. Counts are JSON numbers.",
+      "money": "Money fields use the representation declared by their schema: ledger Amount values are decimal-integer JSON strings; spend_cents and the aggregate spend_micros (UsageBreakdown, KeyUsageView) are JSON integers; UnitRecord.spend_micros is an exact decimal string with up to three fractional digits, or null when unpriced. Counts are JSON numbers.",
       "scope": "ONE generated document, describing every administrative operation this build can serve, served unfiltered.",
       "x-busbar-since": "Added in that release, and answered by the node's administrative loop."
     }
@@ -15658,7 +15670,7 @@
         "operationId": "PutAdminAuth",
         "parameters": [
           {
-            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; absent or `*` = unconditional.",
+            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; `*` = unconditional; absent = unconditional unless `auth.require_if_match` is true, then 428 `invalid_request` (reason `precondition_required`).",
             "in": "header",
             "name": "If-Match",
             "required": false,
@@ -15873,13 +15885,20 @@
                 }
               }
             },
-            "description": "`conflict`: the new chain would lock the caller out | `version_conflict`: stale `If-Match` (re-read and retry)",
+            "description": "`conflict`: the new chain would lock the caller out | `version_conflict`: stale `If-Match` (re-read and retry) | `conflict`: `idempotency_mismatch` or `idempotency_in_flight` (with `Retry-After`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds, sent with reason `idempotency_in_flight`; absent on every other 409.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {
@@ -15913,6 +15932,45 @@
               }
             },
             "description": "Admin request exceeds the listener body limit (request_too_large)",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_request` (reason `precondition_required`): the request carried no `If-Match`, and `auth.require_if_match` is true or the operation itself requires one",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -16655,6 +16713,45 @@
               }
             }
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Authenticated but not permitted (error code `forbidden`): the operation requires `read-only` and, for a verb-restricted credential, its own verb",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
           "404": {
             "content": {
               "application/json": {
@@ -16955,6 +17052,45 @@
               "WWW-Authenticate": {
                 "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Authenticated but not permitted (error code `forbidden`): the operation requires `read-only` and, for a verb-restricted credential, its own verb",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
                   "type": "string"
                 }
               },
@@ -17315,6 +17451,45 @@
               }
             }
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Authenticated but not permitted (error code `forbidden`): the operation requires `read-only` and, for a verb-restricted credential, its own verb",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
           "404": {
             "content": {
               "application/json": {
@@ -17496,7 +17671,7 @@
         "operationId": "GetAuditStream",
         "parameters": [
           {
-            "description": "The `id` of the last event the caller read; the stream resumes with the event after it, so a reconnect misses nothing. Its chain must be the stream's: an id of another chain is 400 `cursor_mismatch`. An id below what the log retains is 410 `cursor_expired`. A malformed id is 400 `invalid_request`.",
+            "description": "The `id` of the last event the caller read; the stream resumes with the event after it, so a reconnect misses nothing. Its chain must be the stream's: an id of another chain is 400 `cursor_mismatch`. An id below what the log retains is 410 `cursor_expired`. A malformed id is 400 `malformed_cursor`. Each name is the `error.reason`; the `error.code` is `invalid_request`.",
             "in": "header",
             "name": "Last-Event-ID",
             "required": false,
@@ -17618,7 +17793,7 @@
                 }
               }
             },
-            "description": "`invalid_request`: an unknown, repeated or malformed query parameter, or `wait`; `malformed_cursor`: a `Last-Event-ID` that is no position of this stream; `cursor_mismatch`: a position of another chain or node",
+            "description": "`invalid_request` (the `error.code` of every 400 here): an unknown, repeated or malformed query parameter, or `wait`; reason `malformed_cursor`: a `Last-Event-ID` that is no position of this stream; reason `cursor_mismatch`: a position of another chain or node",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -18671,11 +18846,11 @@
     },
     "/api/v1/admin/chain-break": {
       "post": {
-        "description": "Admitted through the same gates as every other new verb, then handed to the store. The request body is not read. With `Idempotency-Key`, a retry is answered the first answer and breaks the chain no second time.",
+        "description": "Admitted through the same gates as every other new verb. This engine's audit chain is append-only and it refuses the break: every admitted request is answered 409 `conflict` (reason `state_conflict`) and nothing changes. The request body is not read and `Idempotency-Key` is not consulted.",
         "operationId": "PostChainBreak",
         "parameters": [
           {
-            "description": "Optional. 1..128 of `A-Z a-z 0-9 . _ : -`; any other value is 400 `invalid_request`. Scoped to the authenticated principal and kept with the answer for the replay window: the same key, path and request bytes answer the first answer with `idempotent-replayed: true` and never act again; another path or other bytes are 409 `idempotency_mismatch`, a request still running 409 `idempotency_in_flight`. A refusal is not kept: nothing was done, and the same key may be sent again.",
+            "description": "Accepted and not consulted: this engine refuses every break, so there is no outcome to replay.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -18773,7 +18948,7 @@
                 }
               }
             },
-            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
+            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -18819,6 +18994,45 @@
               }
             },
             "description": "`not_found`: the store names no such resource",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`conflict` (reason `state_conflict`): the audit chain is append-only and this engine serves no operator break; nothing was changed. Every admitted request is answered this",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -19043,6 +19257,9 @@
             "name": "Idempotency-Key",
             "required": false,
             "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:-]+$",
               "type": "string"
             }
           }
@@ -19189,7 +19406,7 @@
                 }
               }
             },
-            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
+            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -19234,13 +19451,20 @@
                 }
               }
             },
-            "description": "`conflict`: ``this node runs `<release>`; it cannot commit `<version>` ``, `this Idempotency-Key was already used with a different request body`, or `a request with this Idempotency-Key is already in flight`",
+            "description": "`conflict`: ``this node runs `<release>`; it cannot commit `<version>` ``, `idempotency_mismatch` (this `Idempotency-Key` was already used with a different request), or `idempotency_in_flight` (a request with this `Idempotency-Key` is still running; with `Retry-After`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds, sent with reason `idempotency_in_flight`; absent on every other 409.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {
@@ -19767,7 +19991,7 @@
         "operationId": "PostConfigApply",
         "parameters": [
           {
-            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; absent or `*` = unconditional.",
+            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; `*` = unconditional; absent = unconditional unless `auth.require_if_match` is true, then 428 `invalid_request` (reason `precondition_required`).",
             "in": "header",
             "name": "If-Match",
             "required": false,
@@ -19999,13 +20223,20 @@
                 }
               }
             },
-            "description": "`conflict`: the operator credential is operator file policy; set or change it in config.yaml and POST /config/reload | `version_conflict`: stale `If-Match` (re-read and retry)",
+            "description": "`conflict`: the operator credential is operator file policy; set or change it in config.yaml and POST /config/reload | `version_conflict`: stale `If-Match` (re-read and retry) | `conflict`: `idempotency_mismatch` or `idempotency_in_flight` (with `Retry-After`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds, sent with reason `idempotency_in_flight`; absent on every other 409.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {
@@ -20039,6 +20270,45 @@
               }
             },
             "description": "Admin request exceeds the listener body limit (request_too_large)",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_request` (reason `precondition_required`): the request carried no `If-Match`, and `auth.require_if_match` is true or the operation itself requires one",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -20659,6 +20929,15 @@
         "operationId": "PostConfigReload",
         "parameters": [
           {
+            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; `*` = unconditional; absent = unconditional unless `auth.require_if_match` is true, then 428 `invalid_request` (reason `precondition_required`).",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "Optional replay identity: 1..128 ASCII letters, digits, dot, underscore, colon or hyphen; a malformed value is 400 `invalid_request`, never ignored. The authenticated principal and key bind the exact method, path, query and body bytes in the Store before the write runs. An identical retry answers the original outcome with `idempotent-replayed` and changes nothing, even when its If-Match is stale by then; other bytes are 409 `idempotency_mismatch`; a request still running is 409 `idempotency_in_flight` with Retry-After. No Store: 503, nothing done. A failed response does not prove no effect: retry with the same key and bytes, never a new key.",
             "in": "header",
             "name": "Idempotency-Key",
@@ -20726,7 +21005,7 @@
                 }
               }
             },
-            "description": "`invalid_request`: invalid config; nothing changed, ephemeral busbar: no disk config to read, merge onto, or revert to",
+            "description": "`invalid_request`: invalid config; nothing changed, malformed `If-Match` header, ephemeral busbar: no disk config to read, merge onto, or revert to",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -20847,6 +21126,52 @@
               }
             }
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`version_conflict`: stale `If-Match` (re-read and retry) | `conflict`: `idempotency_mismatch` or `idempotency_in_flight` (with `Retry-After`)",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds, sent with reason `idempotency_in_flight`; absent on every other 409.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
           "413": {
             "content": {
               "application/json": {
@@ -20856,6 +21181,45 @@
               }
             },
             "description": "Admin request exceeds the listener body limit (request_too_large)",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_request` (reason `precondition_required`): the request carried no `If-Match`, and `auth.require_if_match` is true or the operation itself requires one",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -21073,7 +21437,7 @@
         "operationId": "PostConfigRollback",
         "parameters": [
           {
-            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; absent or `*` = unconditional.",
+            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; `*` = unconditional; absent = unconditional unless `auth.require_if_match` is true, then 428 `invalid_request` (reason `precondition_required`).",
             "in": "header",
             "name": "If-Match",
             "required": false,
@@ -21327,13 +21691,20 @@
                 }
               }
             },
-            "description": "`version_conflict`: stale `If-Match` (re-read and retry)",
+            "description": "`version_conflict`: stale `If-Match` (re-read and retry) | `conflict`: `idempotency_mismatch` or `idempotency_in_flight` (with `Retry-After`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds, sent with reason `idempotency_in_flight`; absent on every other 409.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {
@@ -21367,6 +21738,45 @@
               }
             },
             "description": "Admin request exceeds the listener body limit (request_too_large)",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_request` (reason `precondition_required`): the request carried no `If-Match`, and `auth.require_if_match` is true or the operation itself requires one",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -22419,13 +22829,20 @@
                 }
               }
             },
-            "description": "`version_conflict`: stale `If-Match` (re-read and retry) | `conflict`: restart-only change on an in-memory Store (set it in config.yaml or configure a durable store), the operator credential is operator file policy; set or change it in config.yaml and POST /config/reload, raising `max_admin_scope` is refused over the admin API; the trust ceiling is operator file policy; lower it here, raise it in config.yaml",
+            "description": "`conflict`: restart-only change on an in-memory Store (set it in config.yaml or configure a durable store), the operator credential is operator file policy; set or change it in config.yaml and POST /config/reload, raising `max_admin_scope` is refused over the admin API; the trust ceiling is operator file policy; lower it here, raise it in config.yaml | `version_conflict`: stale `If-Match` (re-read and retry) | `conflict`: `idempotency_mismatch` or `idempotency_in_flight` (with `Retry-After`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds, sent with reason `idempotency_in_flight`; absent on every other 409.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {
@@ -22459,6 +22876,45 @@
               }
             },
             "description": "Admin request exceeds the listener body limit (request_too_large)",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_request` (reason `precondition_required`): the request carried no `If-Match`, and `auth.require_if_match` is true or the operation itself requires one",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -22739,6 +23195,13 @@
                   "type": "string"
                 }
               },
+              "ETag": {
+                "description": "Quoted configuration generation for If-Match on configuration mutations. Preserve the header verbatim; re-read after a version conflict.",
+                "schema": {
+                  "pattern": "^\"dep_[0-9a-f]{32}\\.[0-9]+\"$",
+                  "type": "string"
+                }
+              },
               "X-Client-Request-Id": {
                 "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
                 "schema": {
@@ -22820,6 +23283,45 @@
               "WWW-Authenticate": {
                 "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Authenticated but not permitted (error code `forbidden`): the operation requires `read-only` and, for a verb-restricted credential, its own verb",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
                   "type": "string"
                 }
               },
@@ -24635,7 +25137,7 @@
         "operationId": "PostGroups",
         "parameters": [
           {
-            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; absent or `*` = unconditional.",
+            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; `*` = unconditional; absent = unconditional unless `auth.require_if_match` is true, then 428 `invalid_request` (reason `precondition_required`).",
             "in": "header",
             "name": "If-Match",
             "required": false,
@@ -24660,7 +25162,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "additionalProperties": true,
+                "additionalProperties": false,
                 "properties": {
                   "config": {
                     "$ref": "#/components/schemas/ConfigInputGroup"
@@ -24910,13 +25412,20 @@
                 }
               }
             },
-            "description": "`conflict`: base-defined (edit config.yaml) | `version_conflict`: stale `If-Match` (re-read and retry)",
+            "description": "`conflict`: base-defined (edit config.yaml) | `version_conflict`: stale `If-Match` (re-read and retry) | `conflict`: `idempotency_mismatch` or `idempotency_in_flight` (with `Retry-After`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds, sent with reason `idempotency_in_flight`; absent on every other 409.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {
@@ -24950,6 +25459,45 @@
               }
             },
             "description": "Admin request exceeds the listener body limit (request_too_large)",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_request` (reason `precondition_required`): the request carried no `If-Match`, and `auth.require_if_match` is true or the operation itself requires one",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -25175,7 +25723,7 @@
             }
           },
           {
-            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; absent or `*` = unconditional.",
+            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; `*` = unconditional; absent = unconditional unless `auth.require_if_match` is true, then 428 `invalid_request` (reason `precondition_required`).",
             "in": "header",
             "name": "If-Match",
             "required": false,
@@ -25412,13 +25960,20 @@
                 }
               }
             },
-            "description": "`conflict`: base-defined (edit config.yaml), another group still names it as parent, one or more keys are still bound (rebind/delete them first) | `version_conflict`: stale `If-Match` (re-read and retry)",
+            "description": "`conflict`: base-defined (edit config.yaml), another group still names it as parent, one or more keys are still bound (rebind/delete them first) | `version_conflict`: stale `If-Match` (re-read and retry) | `conflict`: `idempotency_mismatch` or `idempotency_in_flight` (with `Retry-After`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds, sent with reason `idempotency_in_flight`; absent on every other 409.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {
@@ -25452,6 +26007,45 @@
               }
             },
             "description": "Admin request exceeds the listener body limit (request_too_large)",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_request` (reason `precondition_required`): the request carried no `If-Match`, and `auth.require_if_match` is true or the operation itself requires one",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -26075,7 +26669,7 @@
             }
           },
           {
-            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; absent or `*` = unconditional.",
+            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; `*` = unconditional; absent = unconditional unless `auth.require_if_match` is true, then 428 `invalid_request` (reason `precondition_required`).",
             "in": "header",
             "name": "If-Match",
             "required": false,
@@ -26382,13 +26976,20 @@
                 }
               }
             },
-            "description": "`conflict`: base-defined (edit config.yaml) | `version_conflict`: stale `If-Match` (re-read and retry)",
+            "description": "`conflict`: base-defined (edit config.yaml) | `version_conflict`: stale `If-Match` (re-read and retry) | `conflict`: `idempotency_mismatch` or `idempotency_in_flight` (with `Retry-After`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds, sent with reason `idempotency_in_flight`; absent on every other 409.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {
@@ -26422,6 +27023,45 @@
               }
             },
             "description": "Admin request exceeds the listener body limit (request_too_large)",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_request` (reason `precondition_required`): the request carried no `If-Match`, and `auth.require_if_match` is true or the operation itself requires one",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -26645,7 +27285,7 @@
             }
           },
           {
-            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; absent or `*` = unconditional.",
+            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; `*` = unconditional; absent = unconditional unless `auth.require_if_match` is true, then 428 `invalid_request` (reason `precondition_required`).",
             "in": "header",
             "name": "If-Match",
             "required": false,
@@ -26908,13 +27548,20 @@
                 }
               }
             },
-            "description": "`conflict`: base-defined (edit config.yaml) | `version_conflict`: stale `If-Match` (re-read and retry)",
+            "description": "`conflict`: base-defined (edit config.yaml) | `version_conflict`: stale `If-Match` (re-read and retry) | `conflict`: `idempotency_mismatch` or `idempotency_in_flight` (with `Retry-After`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds, sent with reason `idempotency_in_flight`; absent on every other 409.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {
@@ -26948,6 +27595,45 @@
               }
             },
             "description": "Admin request exceeds the listener body limit (request_too_large)",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_request` (reason `precondition_required`): the request carried no `If-Match`, and `auth.require_if_match` is true or the operation itself requires one",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -27589,7 +28275,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "The group's derived current-window usage per (window, member set) enforcement bucket vs its caps: the self-service dashboard read (spend derives from the token ledger x the CURRENT rate card at read time)",
+        "summary": "The group's derived current-window usage per (window, member set) enforcement bucket vs its caps: the self-service dashboard read (spend derives from the ledger's counts, each priced at read time at the rate card in force when it was earned)",
         "x-busbar-required-scope": "read-only",
         "x-busbar-verb": "get_groups_name_usage"
       }
@@ -27973,7 +28659,7 @@
         "operationId": "PostHooks",
         "parameters": [
           {
-            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; absent or `*` = unconditional.",
+            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; `*` = unconditional; absent = unconditional unless `auth.require_if_match` is true, then 428 `invalid_request` (reason `precondition_required`).",
             "in": "header",
             "name": "If-Match",
             "required": false,
@@ -28248,13 +28934,20 @@
                 }
               }
             },
-            "description": "`conflict`: base-defined (edit config.yaml), grant change on an existing definition | `version_conflict`: stale `If-Match` (re-read and retry)",
+            "description": "`conflict`: base-defined (edit config.yaml), grant change on an existing definition | `version_conflict`: stale `If-Match` (re-read and retry) | `conflict`: `idempotency_mismatch` or `idempotency_in_flight` (with `Retry-After`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds, sent with reason `idempotency_in_flight`; absent on every other 409.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {
@@ -28288,6 +28981,45 @@
               }
             },
             "description": "Admin request exceeds the listener body limit (request_too_large)",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_request` (reason `precondition_required`): the request carried no `If-Match`, and `auth.require_if_match` is true or the operation itself requires one",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -28513,7 +29245,7 @@
             }
           },
           {
-            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; absent or `*` = unconditional.",
+            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; `*` = unconditional; absent = unconditional unless `auth.require_if_match` is true, then 428 `invalid_request` (reason `precondition_required`).",
             "in": "header",
             "name": "If-Match",
             "required": false,
@@ -28750,13 +29482,20 @@
                 }
               }
             },
-            "description": "`conflict`: base-defined (edit config.yaml) | `version_conflict`: stale `If-Match` (re-read and retry)",
+            "description": "`conflict`: base-defined (edit config.yaml) | `version_conflict`: stale `If-Match` (re-read and retry) | `conflict`: `idempotency_mismatch` or `idempotency_in_flight` (with `Retry-After`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds, sent with reason `idempotency_in_flight`; absent on every other 409.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {
@@ -28790,6 +29529,45 @@
               }
             },
             "description": "Admin request exceeds the listener body limit (request_too_large)",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_request` (reason `precondition_required`): the request carried no `If-Match`, and `auth.require_if_match` is true or the operation itself requires one",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -29413,7 +30191,7 @@
             }
           },
           {
-            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; absent or `*` = unconditional.",
+            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; `*` = unconditional; absent = unconditional unless `auth.require_if_match` is true, then 428 `invalid_request` (reason `precondition_required`).",
             "in": "header",
             "name": "If-Match",
             "required": false,
@@ -29676,13 +30454,20 @@
                 }
               }
             },
-            "description": "`conflict`: base-defined (edit config.yaml), grant change on an existing definition | `version_conflict`: stale `If-Match` (re-read and retry)",
+            "description": "`conflict`: base-defined (edit config.yaml), grant change on an existing definition | `version_conflict`: stale `If-Match` (re-read and retry) | `conflict`: `idempotency_mismatch` or `idempotency_in_flight` (with `Retry-After`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds, sent with reason `idempotency_in_flight`; absent on every other 409.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {
@@ -29716,6 +30501,45 @@
               }
             },
             "description": "Admin request exceeds the listener body limit (request_too_large)",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_request` (reason `precondition_required`): the request carried no `If-Match`, and `auth.require_if_match` is true or the operation itself requires one",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -29950,6 +30774,15 @@
             }
           },
           {
+            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; `*` = unconditional; absent = unconditional unless `auth.require_if_match` is true, then 428 `invalid_request` (reason `precondition_required`).",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "Optional replay identity: 1..128 ASCII letters, digits, dot, underscore, colon or hyphen; a malformed value is 400 `invalid_request`, never ignored. The authenticated principal and key bind the exact method, path, query and body bytes in the Store before the write runs. An identical retry answers the original outcome with `idempotent-replayed` and changes nothing, even when its If-Match is stale by then; other bytes are 409 `idempotency_mismatch`; a request still running is 409 `idempotency_in_flight` with Retry-After. No Store: 503, nothing done. A failed response does not prove no effect: retry with the same key and bytes, never a new key.",
             "in": "header",
             "name": "Idempotency-Key",
@@ -29977,6 +30810,13 @@
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Quoted configuration generation for If-Match on configuration mutations. Preserve the header verbatim; re-read after a version conflict.",
+                "schema": {
+                  "pattern": "^\"dep_[0-9a-f]{32}\\.[0-9]+\"$",
                   "type": "string"
                 }
               },
@@ -30094,7 +30934,7 @@
                 }
               }
             },
-            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
+            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -30178,13 +31018,20 @@
                 }
               }
             },
-            "description": "`conflict`: base-defined (edit config.yaml) | `version_conflict`: stale `If-Match` (re-read and retry)",
+            "description": "`conflict`: base-defined (edit config.yaml) | `version_conflict`: stale `If-Match` (re-read and retry) | `conflict`: `idempotency_mismatch` or `idempotency_in_flight` (with `Retry-After`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds, sent with reason `idempotency_in_flight`; absent on every other 409.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {
@@ -30218,6 +31065,45 @@
               }
             },
             "description": "Admin request exceeds the listener body limit (request_too_large)",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_request` (reason `precondition_required`): the request carried no `If-Match`, and `auth.require_if_match` is true or the operation itself requires one",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -30412,6 +31298,15 @@
             }
           },
           {
+            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; `*` = unconditional; absent = unconditional unless `auth.require_if_match` is true, then 428 `invalid_request` (reason `precondition_required`).",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "Optional replay identity: 1..128 ASCII letters, digits, dot, underscore, colon or hyphen; a malformed value is 400 `invalid_request`, never ignored. The authenticated principal and key bind the exact method, path, query and body bytes in the Store before the write runs. An identical retry answers the original outcome with `idempotent-replayed` and changes nothing, even when its If-Match is stale by then; other bytes are 409 `idempotency_mismatch`; a request still running is 409 `idempotency_in_flight` with Retry-After. No Store: 503, nothing done. A failed response does not prove no effect: retry with the same key and bytes, never a new key.",
             "in": "header",
             "name": "Idempotency-Key",
@@ -30449,6 +31344,13 @@
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Quoted configuration generation for If-Match on configuration mutations. Preserve the header verbatim; re-read after a version conflict.",
+                "schema": {
+                  "pattern": "^\"dep_[0-9a-f]{32}\\.[0-9]+\"$",
                   "type": "string"
                 }
               },
@@ -30566,7 +31468,7 @@
                 }
               }
             },
-            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
+            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -30650,13 +31552,20 @@
                 }
               }
             },
-            "description": "`conflict`: base-defined (edit config.yaml) | `version_conflict`: stale `If-Match` (re-read and retry)",
+            "description": "`conflict`: base-defined (edit config.yaml) | `version_conflict`: stale `If-Match` (re-read and retry) | `conflict`: `idempotency_mismatch` or `idempotency_in_flight` (with `Retry-After`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds, sent with reason `idempotency_in_flight`; absent on every other 409.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {
@@ -30690,6 +31599,45 @@
               }
             },
             "description": "Admin request exceeds the listener body limit (request_too_large)",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_request` (reason `precondition_required`): the request carried no `If-Match`, and `auth.require_if_match` is true or the operation itself requires one",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -31667,7 +32615,7 @@
             }
           },
           {
-            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; absent or `*` = unconditional.",
+            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; `*` = unconditional; absent = unconditional unless `auth.require_if_match` is true, then 428 `invalid_request` (reason `precondition_required`).",
             "in": "header",
             "name": "If-Match",
             "required": false,
@@ -31692,10 +32640,10 @@
           "content": {
             "application/json": {
               "schema": {
-                "additionalProperties": true,
                 "description": "settings replaces the entire bag, dropping omitted keys; edit explicitly sets/removes top-level keys and preserves all others. Null setting values are values. A setting cannot appear in both set and remove. Never reconstruct a replacement from redacted readback.",
                 "oneOf": [
                   {
+                    "additionalProperties": false,
                     "properties": {
                       "edit": {
                         "additionalProperties": false,
@@ -31724,6 +32672,7 @@
                     "type": "object"
                   },
                   {
+                    "additionalProperties": false,
                     "properties": {
                       "edit": {
                         "additionalProperties": false,
@@ -31985,13 +32934,20 @@
                 }
               }
             },
-            "description": "`conflict`: base-defined (edit config.yaml), a config change landed during the settings push; retry | `version_conflict`: stale `If-Match` (re-read and retry)",
+            "description": "`conflict`: base-defined (edit config.yaml), a config change landed during the settings push; retry | `version_conflict`: stale `If-Match` (re-read and retry) | `conflict`: `idempotency_mismatch` or `idempotency_in_flight` (with `Retry-After`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds, sent with reason `idempotency_in_flight`; absent on every other 409.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {
@@ -32025,6 +32981,45 @@
               }
             },
             "description": "Admin request exceeds the listener body limit (request_too_large)",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_request` (reason `precondition_required`): the request carried no `If-Match`, and `auth.require_if_match` is true or the operation itself requires one",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -33352,6 +34347,9 @@
             "name": "Idempotency-Key",
             "required": false,
             "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:-]+$",
               "type": "string"
             }
           }
@@ -33543,13 +34541,20 @@
                 }
               }
             },
-            "description": "`conflict`: governance is not enabled on this server, no signing key is configured for signed-token minting, an `Idempotency-Key` request is already in flight, the group is at the `limits.max_keys_per_principal` cap, base-defined (edit config.yaml)",
+            "description": "`conflict`: governance is not enabled on this server, no signing key is configured for signed-token minting, the group is at the `limits.max_keys_per_principal` cap, base-defined (edit config.yaml) | `conflict`: `idempotency_replayed` (applied before a restart; the secret cannot be shown again), `idempotency_mismatch` or `idempotency_in_flight` (with `Retry-After`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds, sent with reason `idempotency_in_flight`; absent on every other 409.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {
@@ -33808,7 +34813,7 @@
             }
           },
           {
-            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; absent or `*` = unconditional.",
+            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; `*` = unconditional; absent = unconditional unless `auth.require_if_match` is true, then 428 `invalid_request` (reason `precondition_required`).",
             "in": "header",
             "name": "If-Match",
             "required": false,
@@ -33817,7 +34822,7 @@
             }
           },
           {
-            "description": "Optional replay identity: 1..128 ASCII letters, digits, dot, underscore, colon or hyphen; a malformed value is 400 `invalid_request`, never ignored. The authenticated principal and key bind the exact method, path, query and body bytes in the Store before the write runs. An identical retry answers the original outcome with `idempotent-replayed` and changes nothing, even when its If-Match is stale by then; other bytes are 409 `idempotency_mismatch`; a request still running is 409 `idempotency_in_flight` with Retry-After. No Store: 503, nothing done. A failed response does not prove no effect: retry with the same key and bytes, never a new key.",
+            "description": "Accepted and not consulted: no replay receipt is kept. Guard a retry with `If-Match`.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -34115,6 +35120,45 @@
               }
             }
           },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_request` (reason `precondition_required`): the request carried no `If-Match`, and `auth.require_if_match` is true or the operation itself requires one",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
           "429": {
             "content": {
               "application/json": {
@@ -34327,9 +35371,9 @@
                 }
               },
               "ETag": {
-                "description": "Quoted key version for If-Match on this key's patch or delete operation. Re-read this key after mutation; this is not a configuration-generation ETag.",
+                "description": "Quoted key version for If-Match on this key's patch or delete operation. A patch answers the new one; re-read this key after any other mutation. This is not a configuration-generation ETag.",
                 "schema": {
-                  "pattern": "^\"[0-9a-f]{16}\"$",
+                  "pattern": "^\"[0-9a-f]{32}\"$",
                   "type": "string"
                 }
               },
@@ -34708,7 +35752,7 @@
             }
           },
           {
-            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; absent or `*` = unconditional.",
+            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; `*` = unconditional; absent = unconditional unless `auth.require_if_match` is true, then 428 `invalid_request` (reason `precondition_required`).",
             "in": "header",
             "name": "If-Match",
             "required": false,
@@ -34717,7 +35761,7 @@
             }
           },
           {
-            "description": "Optional replay identity: 1..128 ASCII letters, digits, dot, underscore, colon or hyphen; a malformed value is 400 `invalid_request`, never ignored. The authenticated principal and key bind the exact method, path, query and body bytes in the Store before the write runs. An identical retry answers the original outcome with `idempotent-replayed` and changes nothing, even when its If-Match is stale by then; other bytes are 409 `idempotency_mismatch`; a request still running is 409 `idempotency_in_flight` with Retry-After. No Store: 503, nothing done. A failed response does not prove no effect: retry with the same key and bytes, never a new key.",
+            "description": "Accepted and not consulted: no replay receipt is kept. Guard a retry with `If-Match`.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -34748,12 +35792,19 @@
                 }
               }
             },
-            "description": "Updated metadata",
+            "description": "Updated metadata (+ the new `ETag` header)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "description": "Quoted key version for If-Match on this key's patch or delete operation. A patch answers the new one; re-read this key after any other mutation. This is not a configuration-generation ETag.",
+                "schema": {
+                  "pattern": "^\"[0-9a-f]{32}\"$",
                   "type": "string"
                 }
               },
@@ -35032,6 +36083,45 @@
               }
             }
           },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_request` (reason `precondition_required`): the request carried no `If-Match`, and `auth.require_if_match` is true or the operation itself requires one",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
           "429": {
             "content": {
               "application/json": {
@@ -35227,7 +36317,7 @@
             }
           },
           {
-            "description": "Optional replay identity: 1..128 ASCII letters, digits, dot, underscore, colon or hyphen; a malformed value is 400 `invalid_request`, never ignored. The authenticated principal and key bind the exact method, path, query and body bytes in the Store before the write runs. An identical retry answers the original outcome with `idempotent-replayed` and changes nothing, even when its If-Match is stale by then; other bytes are 409 `idempotency_mismatch`; a request still running is 409 `idempotency_in_flight` with Retry-After. No Store: 503, nothing done. A failed response does not prove no effect: retry with the same key and bytes, never a new key.",
+            "description": "Accepted and not consulted: a revoke is naturally idempotent, so a retry answers the same 200 and leaves the key revoked. No replay receipt is kept.",
             "in": "header",
             "name": "Idempotency-Key",
             "required": false,
@@ -35725,6 +36815,9 @@
             "name": "Idempotency-Key",
             "required": false,
             "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:-]+$",
               "type": "string"
             }
           }
@@ -35777,7 +36870,7 @@
                 }
               }
             },
-            "description": "`invalid_request`: an id or name exceeds its length cap, bad `expires_in` / `expires_at`, malformed `Idempotency-Key` header (1..128 of `A-Z a-z 0-9 . _ : -`); nothing was done",
+            "description": "`invalid_request`: an id or name exceeds its length cap, malformed `Idempotency-Key` header (1..128 of `A-Z a-z 0-9 . _ : -`); nothing was done",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -35952,13 +37045,20 @@
                 }
               }
             },
-            "description": "`conflict`: governance is not enabled on this server, an `Idempotency-Key` request is already in flight",
+            "description": "`conflict`: governance is not enabled on this server | `conflict`: `idempotency_replayed` (applied before a restart; the secret cannot be shown again), `idempotency_mismatch` or `idempotency_in_flight` (with `Retry-After`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds, sent with reason `idempotency_in_flight`; absent on every other 409.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {
@@ -36807,6 +37907,45 @@
               }
             }
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Authenticated but not permitted (error code `forbidden`): the operation requires `read-only` and, for a verb-restricted credential, its own verb",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
           "413": {
             "content": {
               "application/json": {
@@ -37076,6 +38215,45 @@
               "WWW-Authenticate": {
                 "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Authenticated but not permitted (error code `forbidden`): the operation requires `read-only` and, for a verb-restricted credential, its own verb",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
                   "type": "string"
                 }
               },
@@ -37422,6 +38600,45 @@
               }
             }
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Authenticated but not permitted (error code `forbidden`): the operation requires `read-only` and, for a verb-restricted credential, its own verb",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
           "404": {
             "content": {
               "application/json": {
@@ -37657,14 +38874,19 @@
             }
           },
           {
-            "description": "`<field>:<value>`, repeatable: an exact match on a dimension or id field.",
+            "description": "`<field>:<value>`, repeatable (`filter=a:1&filter=b:2`): an exact match on a dimension or id field; a row must match every one.",
+            "explode": true,
             "in": "query",
             "name": "filter",
             "required": false,
             "schema": {
-              "pattern": "^[^:]+:.*$",
-              "type": "string"
-            }
+              "items": {
+                "pattern": "^[^:]+:.*$",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
           },
           {
             "description": "Opaque continuation cursor from `next_cursor`.",
@@ -37786,6 +39008,45 @@
               "WWW-Authenticate": {
                 "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Authenticated but not permitted (error code `forbidden`): the operation requires `read-only` and, for a verb-restricted credential, its own verb",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
                   "type": "string"
                 }
               },
@@ -38036,6 +39297,9 @@
             "name": "Idempotency-Key",
             "required": false,
             "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:-]+$",
               "type": "string"
             }
           }
@@ -38182,7 +39446,7 @@
                 }
               }
             },
-            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
+            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -38266,13 +39530,20 @@
                 }
               }
             },
-            "description": "`conflict`: the same correction is already in the history, `this Idempotency-Key was already used with a different request body`, or `a request with this Idempotency-Key is already in flight`",
+            "description": "`conflict`: the same correction is already in the history, `idempotency_mismatch` (this `Idempotency-Key` was already used with a different request), or `idempotency_in_flight` (a request with this `Idempotency-Key` is still running; with `Retry-After`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds, sent with reason `idempotency_in_flight`; absent on every other 409.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {
@@ -38569,6 +39840,45 @@
               }
             }
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Authenticated but not permitted (error code `forbidden`): the operation requires `read-only` and, for a verb-restricted credential, its own verb",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
           "413": {
             "content": {
               "application/json": {
@@ -38769,6 +40079,45 @@
               "WWW-Authenticate": {
                 "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Authenticated but not permitted (error code `forbidden`): the operation requires `read-only` and, for a verb-restricted credential, its own verb",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
                   "type": "string"
                 }
               },
@@ -39080,6 +40429,45 @@
               }
             }
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Authenticated but not permitted (error code `forbidden`): the operation requires `read-only` and, for a verb-restricted credential, its own verb",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
           "413": {
             "content": {
               "application/json": {
@@ -39305,6 +40693,45 @@
               }
             }
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Authenticated but not permitted (error code `forbidden`): the operation requires `read-only` and, for a verb-restricted credential, its own verb",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
           "413": {
             "content": {
               "application/json": {
@@ -39505,6 +40932,45 @@
               "WWW-Authenticate": {
                 "description": "The Bearer challenge (RFC 6750 §3): `Bearer`.",
                 "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Authenticated but not permitted (error code `forbidden`): the operation requires `read-only` and, for a verb-restricted credential, its own verb",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
                   "type": "string"
                 }
               },
@@ -40364,7 +41830,7 @@
             }
           },
           {
-            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; absent or `*` = unconditional.",
+            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; `*` = unconditional; absent = unconditional unless `auth.require_if_match` is true, then 428 `invalid_request` (reason `precondition_required`).",
             "in": "header",
             "name": "If-Match",
             "required": false,
@@ -40569,13 +42035,20 @@
                 }
               }
             },
-            "description": "`conflict`: another config section still references this definition by bare name (remove the reference first) | `version_conflict`: stale `If-Match` (re-read and retry)",
+            "description": "`conflict`: another config section still references this definition by bare name (remove the reference first) | `version_conflict`: stale `If-Match` (re-read and retry) | `conflict`: `idempotency_mismatch` or `idempotency_in_flight` (with `Retry-After`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds, sent with reason `idempotency_in_flight`; absent on every other 409.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {
@@ -40609,6 +42082,45 @@
               }
             },
             "description": "Admin request exceeds the listener body limit (request_too_large)",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_request` (reason `precondition_required`): the request carried no `If-Match`, and `auth.require_if_match` is true or the operation itself requires one",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -40832,6 +42344,9 @@
             "name": "Idempotency-Key",
             "required": false,
             "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:-]+$",
               "type": "string"
             }
           }
@@ -40978,7 +42493,7 @@
                 }
               }
             },
-            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight, or ``plane `<key>` may not write record kind `<kind>` `` — the named plane does not declare the kind in its `record_kinds`",
+            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), or ``plane `<key>` may not write record kind `<kind>` `` - the named plane does not declare the kind in its `record_kinds`",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -41062,13 +42577,20 @@
                 }
               }
             },
-            "description": "`conflict`: `this Idempotency-Key was already used with a different request body`, or `a request with this Idempotency-Key is already in flight`",
+            "description": "`conflict`: `idempotency_mismatch` (this `Idempotency-Key` was already used with a different request), or `idempotency_in_flight` (a request with this `Idempotency-Key` is still running; with `Retry-After`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds, sent with reason `idempotency_in_flight`; absent on every other 409.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {
@@ -44555,7 +46077,7 @@
                 }
               }
             },
-            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
+            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -45117,6 +46639,45 @@
               }
             }
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Authenticated but not permitted (error code `forbidden`): the operation requires `read-only` and, for a verb-restricted credential, its own verb",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
           "404": {
             "content": {
               "application/json": {
@@ -45337,7 +46898,7 @@
         "operationId": "GetRecordsStream",
         "parameters": [
           {
-            "description": "The `id` of the last event the caller read; the stream resumes with the event after it, so a reconnect misses nothing. An id of another node is 400 `cursor_mismatch` with `details.cursor_node_id`. A malformed id is 400 `invalid_request`.",
+            "description": "The `id` of the last event the caller read; the stream resumes with the event after it, so a reconnect misses nothing. An id of another node is 400 `cursor_mismatch` with `details.cursor_node_id`. A malformed id is 400 `malformed_cursor`. Each name is the `error.reason`; the `error.code` is `invalid_request`.",
             "in": "header",
             "name": "Last-Event-ID",
             "required": false,
@@ -45517,7 +47078,7 @@
                 }
               }
             },
-            "description": "`invalid_request`: an unknown, repeated or malformed query parameter, or `wait`; `malformed_cursor`: a `Last-Event-ID` that is no position of this stream; `cursor_mismatch`: a position of another chain or node",
+            "description": "`invalid_request` (the `error.code` of every 400 here): an unknown, repeated or malformed query parameter, or `wait`; reason `malformed_cursor`: a `Last-Event-ID` that is no position of this stream; reason `cursor_mismatch`: a position of another chain or node",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -45849,7 +47410,7 @@
         "operationId": "PostRestart",
         "parameters": [
           {
-            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; absent or `*` = unconditional.",
+            "description": "Optimistic concurrency: the resource's ETag from a prior read (or the ETag returned by the previous mutation). Stale = 409 `version_conflict` (re-read and retry), nothing changes; `*` = unconditional; absent = unconditional unless `auth.require_if_match` is true, then 428 `invalid_request` (reason `precondition_required`).",
             "in": "header",
             "name": "If-Match",
             "required": false,
@@ -46057,7 +47618,7 @@
                 }
               }
             },
-            "description": "`version_conflict`: stale `If-Match` (re-read and retry) | `conflict`: no process supervisor was detected, so exiting would leave busbar down; re-send with `confirm: true` if a supervisor will restart it, this process has no shutdown channel, so it cannot restart itself",
+            "description": "`conflict`: no process supervisor was detected, so exiting would leave busbar down; re-send with `confirm: true` if a supervisor will restart it, this process has no shutdown channel, so it cannot restart itself | `version_conflict`: stale `If-Match` (re-read and retry)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -46097,6 +47658,45 @@
               }
             },
             "description": "Admin request exceeds the listener body limit (request_too_large)",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_request` (reason `precondition_required`): the request carried no `If-Match`, and `auth.require_if_match` is true or the operation itself requires one",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -46459,6 +48059,45 @@
               }
             }
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Authenticated but not permitted (error code `forbidden`): the operation requires `read-only` and, for a verb-restricted credential, its own verb",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
           "413": {
             "content": {
               "application/json": {
@@ -46779,7 +48418,7 @@
                 }
               }
             },
-            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
+            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -46875,13 +48514,20 @@
                 }
               }
             },
-            "description": "`conflict`: `reviewed_digest_stale` (the review is not current), `decision_in_progress` (another decision on the key holds it), `action_in_flight` (an earlier decision on the key is still settling), `state_conflict` (the key names more than one row, was never sighted, has no authenticity root, or its last sighting failed verification), `outcome_not_applied` (a replay proved the original attempt never applied, with `{operation, decided_at}` in `details`. Read the key with `GET /trust` and review it again before deciding under a new key), `idempotency_mismatch` or `idempotency_in_flight`",
+            "description": "`conflict`: `reviewed_digest_stale` (the review is not current), `decision_in_progress` (another decision on the key holds it), `action_in_flight` (an earlier decision on the key is still settling), `state_conflict` (the key names more than one row, was never sighted, has no authenticity root, or its last sighting failed verification), `outcome_not_applied` (a replay proved the original attempt never applied, with `{operation, decided_at}` in `details`. Read the key with `GET /trust` and review it again before deciding under a new key), `idempotency_mismatch` or `idempotency_in_flight` (with `Retry-After`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds, sent with reason `idempotency_in_flight`; absent on every other 409.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {
@@ -47348,7 +48994,7 @@
                 }
               }
             },
-            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
+            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -47444,13 +49090,20 @@
                 }
               }
             },
-            "description": "`conflict`: `reviewed_digest_stale` (the review is not current), `decision_in_progress` (another decision on the key holds it), `action_in_flight` (an earlier decision on the key is still settling), `state_conflict` (the key names more than one row, was never sighted, has no authenticity root, or its last sighting failed verification), `outcome_not_applied` (a replay proved the original attempt never applied, with `{operation, decided_at}` in `details`. Read the key with `GET /trust` and review it again before deciding under a new key), `idempotency_mismatch` or `idempotency_in_flight`",
+            "description": "`conflict`: `reviewed_digest_stale` (the review is not current), `decision_in_progress` (another decision on the key holds it), `action_in_flight` (an earlier decision on the key is still settling), `state_conflict` (the key names more than one row, was never sighted, has no authenticity root, or its last sighting failed verification), `outcome_not_applied` (a replay proved the original attempt never applied, with `{operation, decided_at}` in `details`. Read the key with `GET /trust` and review it again before deciding under a new key), `idempotency_mismatch` or `idempotency_in_flight` (with `Retry-After`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds, sent with reason `idempotency_in_flight`; absent on every other 409.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {
@@ -48228,6 +49881,45 @@
               }
             }
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Authenticated but not permitted (error code `forbidden`): the operation requires `read-only` and, for a verb-restricted credential, its own verb",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
           "413": {
             "content": {
               "application/json": {
@@ -48591,7 +50283,7 @@
     },
     "/api/v1/admin/{term}/{name}/approve": {
       "post": {
-        "description": "Addressed by the root config term a running plane declares (`{term}`) and the member's name. The plane's own sighting of the member records the item it offers and reports its fingerprint, and approves nothing; this approves that item's trust key `<instance>/<name>/<item>` at that fingerprint, the same decision `POST /trust/approve` makes. The fingerprint must equal the item's current sighting: an item that changed since it was reviewed is 409 `reviewed_digest_stale`, and nothing changes. A member with no sighted item under the term is 404 `unknown_resource`; a name that names more than one sighted item key (two instances of the plane, or two items) is 409 `state_conflict` (approve the key through `POST /trust/approve`). The decision is kept durably before the answer; every attempt is audited once, as `trust_approve` naming the key when the trust book decided, else as `member_approve`. `Idempotency-Key` makes the request replayable as on `POST /trust/approve`, the key binding the member the path names with the body: the same key and body for another member is 409 `idempotency_mismatch`. `x-busbar-trust-effect` classifies every answer: `applied`, `not_applied` or `unknown`.",
+        "description": "Addressed by the root config term a running plane declares (`{term}`) and the member's name. The plane's own sighting of the member records the item it offers and reports its fingerprint, and approves nothing; this approves that item's trust key `<instance>/<name>/<item>` at that fingerprint, the same decision `POST /trust/approve` makes. The fingerprint must equal the item's current sighting: an item that changed since it was reviewed is 409 `reviewed_digest_stale`, and nothing changes. A member with no sighted item under the term is 404 `unknown_resource`; a name that names more than one sighted item key (two instances of the plane, or two items) is 409 `state_conflict` (approve the key through `POST /trust/approve`). The decision is kept durably before the answer; every attempt is audited once, as `trust_approve` naming the key when the trust book decided, else as `member_approve`. `Idempotency-Key` makes the request replayable as on `POST /trust/approve`, the key binding the member the path names with the body: the same key and body for another member is 409 `idempotency_mismatch`. `x-busbar-trust-effect` classifies the effect of the decision: `applied`, `not_applied` or `unknown`. A 401, 403, 413 or 429 is refused before any decision and carries no such header; on any other answer without it, treat the effect as `unknown`.",
         "operationId": "PostTermNameApprove",
         "parameters": [
           {
@@ -48791,7 +50483,7 @@
                 }
               }
             },
-            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope), the verb's per-principal rate class is exhausted, or an idempotent retry is still in flight",
+            "description": "`forbidden`: the credential does not hold `full` (reason `insufficient_scope`, `details.required_scope` and a `WWW-Authenticate` Bearer challenge name the scope)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -48887,13 +50579,20 @@
                 }
               }
             },
-            "description": "`conflict`: `reviewed_digest_stale` (the item changed since it was reviewed), `decision_in_progress`, `action_in_flight`, `state_conflict` (the name names more than one sighted item key, the item has no authenticity root, or its last sighting failed verification), `outcome_not_applied`, `idempotency_mismatch` or `idempotency_in_flight`",
+            "description": "`conflict`: `reviewed_digest_stale` (the item changed since it was reviewed), `decision_in_progress`, `action_in_flight`, `state_conflict` (the name names more than one sighted item key, the item has no authenticity root, or its last sighting failed verification), `outcome_not_applied`, `idempotency_mismatch` or `idempotency_in_flight` (with `Retry-After`)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds, sent with reason `idempotency_in_flight`; absent on every other 409.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {

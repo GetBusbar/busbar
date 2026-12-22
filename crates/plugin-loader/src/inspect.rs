@@ -3,8 +3,9 @@
 
 //! Describe-only inspection of trusted native plugin candidates without permanent admission.
 //!
-//! Each distinct SHA-256 is opened at most once per process under a single global inspection slot
-//! and bounded by [`CAP_IMAGES`] / [`CAP_BYTES`]. Cache and resident hits answer without opening.
+//! Each distinct SHA-256 is described at most once per process under a single global inspection slot
+//! and bounded by [`CAP_IMAGES`] / [`CAP_BYTES`]. Cache and resident hits answer without opening. An
+//! open that only learns the header states other `former_names` allows one more, for the right ones.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -81,6 +82,8 @@ struct Entry {
 struct Cache {
     answers: HashMap<([u8; 32], String), Entry>,
     opened: HashMap<[u8; 32], Opened>,
+    /// Images that could not be opened at all, whatever `former_names` the manifest states.
+    refused: HashMap<[u8; 32], Refusal>,
     cap_warned: Option<Instant>,
 }
 
@@ -100,7 +103,8 @@ fn locked() -> std::sync::MutexGuard<'static, Cache> {
     cache().lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Number of times this process opened the image with `sha256` for inspection (at most 1).
+/// Number of times this process opened the image with `sha256` for inspection: at most 1, or 2 when the
+/// first open was refused for its manifest's `former_names`.
 #[must_use]
 pub fn opens(sha256: &[u8; 32]) -> u32 {
     locked().opened.get(sha256).map_or(0, |o| o.opens)
@@ -173,18 +177,7 @@ pub fn describe(
     late: Box<dyn FnOnce(InspectOutcome) + Send>,
 ) -> (Result<Described, Unanswered>, InspectOutcome) {
     let sha256 = busbar_contract::crypto::sha256(bytes);
-    let refused = |refusal: Refusal, opened: bool| {
-        let reason = Some(refusal.to_string());
-        (
-            Err(Unanswered::Refused(refusal)),
-            InspectOutcome {
-                sha256,
-                opened,
-                outcome: Outcome::Refused,
-                reason,
-            },
-        )
-    };
+    let refused = |refusal, opened| refused(sha256, refusal, opened);
     let v =
         match crate::admit::verify_held(bytes, manifest, trust, &crate::admit::CryptoFacts::FACADE)
         {
@@ -197,16 +190,7 @@ pub fn describe(
     }
     if let Some((header, former)) = crate::admit::resident_header(&v.sha256) {
         if former != v.former_names {
-            return refused(
-                Refusal::new(
-                    RefusalCode::DoorStampMismatch,
-                    "former_names",
-                    former,
-                    v.former_names.clone(),
-                )
-                .named(&v.name),
-                false,
-            );
+            return refused(former_mismatch(&v, former), false);
         }
         let max_out = crate::instance::Ceilings::DEFAULT.max_out;
         let (slots, name, kind) = (Arc::clone(slots), v.name.clone(), v.kind);
@@ -229,24 +213,8 @@ pub fn describe(
         locked().answers.insert(key, entry.clone());
         return answer_hit(&v, entry);
     }
-    let opened_former = locked()
-        .opened
-        .get(&v.sha256)
-        .and_then(|o| o.header_former.clone());
-    if let Some(former) = opened_former.filter(|former| *former != v.former_names) {
-        return refused(
-            Refusal::new(
-                RefusalCode::DoorStampMismatch,
-                "former_names",
-                former,
-                v.former_names.clone(),
-            )
-            .named(&v.name),
-            false,
-        );
-    }
-    if let Some(at_cap) = at_cap(&v) {
-        return at_cap;
+    if let Some(settled) = settled(&v) {
+        return settled;
     }
     let Some(slot) = Slot::try_take(v.sha256) else {
         return (
@@ -259,6 +227,10 @@ pub fn describe(
             },
         );
     };
+    // The slot's last holder may have answered for these bytes, or taken the last room under the cap.
+    if let Some(settled) = settled(&v) {
+        return settled;
+    }
     let shared = Arc::new(Handoff::default());
     let theirs = Arc::clone(&shared);
     let slots = Arc::clone(slots);
@@ -301,6 +273,55 @@ pub fn describe(
     }
 }
 
+fn refused(
+    sha256: [u8; 32],
+    refusal: Refusal,
+    opened: bool,
+) -> (Result<Described, Unanswered>, InspectOutcome) {
+    let reason = Some(refusal.to_string());
+    (
+        Err(Unanswered::Refused(refusal)),
+        InspectOutcome {
+            sha256,
+            opened,
+            outcome: Outcome::Refused,
+            reason,
+        },
+    )
+}
+
+fn former_mismatch(v: &crate::admit::Verified, former: String) -> Refusal {
+    Refusal::new(
+        RefusalCode::DoorStampMismatch,
+        "former_names",
+        former,
+        v.former_names.clone(),
+    )
+    .named(&v.name)
+}
+
+/// What earlier inspections, or the cap, already settle about `v`: it is answered without an open.
+fn settled(v: &crate::admit::Verified) -> Option<(Result<Described, Unanswered>, InspectOutcome)> {
+    let cache = locked();
+    let key = (v.sha256, v.former_names.clone());
+    if let Some(entry) = cache.answers.get(&key).cloned() {
+        return Some(answer_hit(v, entry));
+    }
+    let former = cache
+        .opened
+        .get(&v.sha256)
+        .and_then(|o| o.header_former.clone());
+    let refusal = match former.filter(|former| *former != v.former_names) {
+        Some(former) => Some(former_mismatch(v, former)),
+        None => cache.refused.get(&v.sha256).cloned(),
+    };
+    drop(cache);
+    match refusal {
+        Some(refusal) => Some(refused(v.sha256, refusal, false)),
+        None => at_cap(v),
+    }
+}
+
 fn answer_hit(
     v: &crate::admit::Verified,
     entry: Entry,
@@ -308,13 +329,7 @@ fn answer_hit(
     let answer = if entry.header_former == v.former_names {
         entry.answer
     } else {
-        Err(Refusal::new(
-            RefusalCode::DoorStampMismatch,
-            "former_names",
-            entry.header_former,
-            v.former_names.clone(),
-        )
-        .named(&v.name))
+        Err(former_mismatch(v, entry.header_former))
     };
     let reason = answer.as_ref().err().map(ToString::to_string);
     (
@@ -402,26 +417,22 @@ fn open_and_describe(
     let (opened, staged) = match crate::admit::open_checked(v) {
         Ok(opened) => opened,
         Err(refusal) => {
-            // open_checked closed whatever it opened; the image counts as opened once, and its refusal is cached
-            // under this key so the same request never reopens it.
-            record(false, None);
-            locked().answers.insert(
+            // open_checked closed whatever it opened; the image counts as opened once. Its header's former_names
+            // (or, for a fault of the image itself, the refusal) answers every later request without a reopen.
+            let former = refusal.field == "former_names";
+            record(false, former.then_some(refusal.have.as_str()));
+            let mut cache = locked();
+            if !former {
+                cache.refused.insert(v.sha256, refusal.clone());
+            }
+            cache.answers.insert(
                 (v.sha256, v.former_names.clone()),
                 Entry {
                     answer: Err(refusal.clone()),
                     header_former: v.former_names.clone(),
                 },
             );
-            let reason = Some(refusal.to_string());
-            return (
-                Err(Unanswered::Refused(refusal)),
-                InspectOutcome {
-                    sha256: v.sha256,
-                    opened: true,
-                    outcome: Outcome::Refused,
-                    reason,
-                },
-            );
+            return refused(v.sha256, refusal, true);
         }
     };
     let header_former = opened.former_names().map(str::to_owned).unwrap_or_default();

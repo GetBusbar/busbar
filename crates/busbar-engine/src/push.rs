@@ -7,7 +7,7 @@
 //! delivery), keeps credentials opaque to planes, and delivers via `busbar_host::needs::fetch`.
 
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use busbar_host::carriers::within;
@@ -165,7 +165,7 @@ async fn judge_destination(dest: &str, flags: u32) -> u32 {
         return p::DEST_OBFUSCATED;
     }
     let refuse_private = flags & p::JUDGE_REFUSE_PRIVATE != 0;
-    if let Ok(ip) = host.parse::<IpAddr>() {
+    if let Ok(ip) = lower.parse::<IpAddr>() {
         return judge_ip(ip, refuse_private);
     }
     if refuse_private && is_local_name(&lower) {
@@ -209,6 +209,8 @@ struct HeldTarget {
 /// Process-wide (or per-serving) held push targets and delivery transport/TLS context.
 pub struct PushHub {
     targets: Mutex<Vec<HeldTarget>>,
+    /// Each subject's delivery slots, for as long as a target or an in-flight delivery holds them.
+    slots: Mutex<std::collections::HashMap<String, Weak<Semaphore>>>,
     transport: Arc<Transport>,
     outbound: Arc<Outbound>,
 }
@@ -217,7 +219,7 @@ crate::opaque_debug!(PushHub => "PushHub");
 
 impl PushHub {
     impl_one! {
-        pub fn new(transport: Arc<Transport>, outbound: Arc<Outbound>) -> Self { Self { targets: Mutex::default(), transport, outbound, } }
+        pub fn new(transport: Arc<Transport>, outbound: Arc<Outbound>) -> Self { Self { targets: Mutex::default(), slots: Mutex::default(), transport, outbound, } }
     }
 
     /// Processes all `asks` in intent order, spawning background deliveries as needed, and returns the
@@ -296,10 +298,17 @@ impl PushHub {
         let expires_at_s = now.saturating_add(ttl_s.clamp(1, MAX_TARGET_TTL_S));
         let mut guard = crate::lock_of(&self.targets);
         guard.retain(|t| t.expires_at_s > now);
-        let slots = guard
-            .iter()
-            .find(|t| t.subject == subject)
-            .map_or_else(|| Arc::new(Semaphore::new(8)), |t| Arc::clone(&t.slots));
+        // Deleting and registering again never resets the cap of deliveries still in flight.
+        let slots = {
+            let mut held = crate::lock_of(&self.slots);
+            held.retain(|_, slots| slots.strong_count() > 0);
+            let live = held.get(subject).and_then(Weak::upgrade);
+            live.unwrap_or_else(|| {
+                let fresh = Arc::new(Semaphore::new(8));
+                held.insert(subject.to_owned(), Arc::downgrade(&fresh));
+                fresh
+            })
+        };
         guard
             .retain(|t| !(t.instance == instance && t.subject == subject && t.task == parsed.task));
         check_capacity(&guard, instance, subject)?;
@@ -466,7 +475,7 @@ fn judge_public_https(url: &str) -> Result<(), u32> {
     if is_metadata_host(&lower)
         || is_local_name(&lower)
         || net::is_alternate_ipv4_encoding(&lower)
-        || host.parse::<IpAddr>().is_ok_and(|ip| !is_public_ip(ip))
+        || lower.parse::<IpAddr>().is_ok_and(|ip| !is_public_ip(ip))
     {
         return Err(refused::R_DENIED);
     }

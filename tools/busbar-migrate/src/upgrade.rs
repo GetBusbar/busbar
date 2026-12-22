@@ -55,7 +55,8 @@ pub fn stamped(doc: &Value) -> bool {
 /// path; `None` reads no overlay), then the listener acceptances. The report lines, in rc1's order.
 ///
 /// # Errors
-/// An overlay that is pending its fold under `--config-only`, or that does not read as 1.5.5 read it.
+/// An overlay that is pending its fold under `--config-only`, or that does not read as 1.5.5 read it; a root section
+/// whose 1.6 home is taken; a provider URL credential that has no place to go.
 #[cold]
 #[inline(never)]
 pub fn plan(
@@ -67,14 +68,68 @@ pub fn plan(
     if let Some(config) = config {
         overlay(doc, config, config_only, &mut report)?;
     }
+    movable(doc)?;
+    zero_write_rates(doc, &mut report);
     listeners(doc, &mut report);
-    provider_userinfo(doc);
+    provider_userinfo(doc)?;
     provider_token_urls(doc, config);
     exporters(doc, &mut report);
     strip_metadata_carve_outs(doc, &mut report);
     drop_unusable_metadata_hosts(doc, &mut report);
     migrate_role_bindings(doc, &mut report);
     Ok(report)
+}
+
+/// Refuses a root section whose 1.6 home under `pools` is taken: `stamp::written_moves` would keep only one of the two.
+fn movable(doc: &Value) -> Result<(), Refusal> {
+    let moves: [(&str, &[&str]); 3] = [
+        ("models", &["pools", "models"]),
+        ("per_request_fee", &["pools", "fees", "per_request"]),
+        ("rate_card", &["pools", "rate_card"]),
+    ];
+    for (key, home) in moves {
+        // A step that is no mapping stays where it is, so it ends as taken.
+        let taken = home.iter().try_fold(doc, |at, step| {
+            if at.is_map() {
+                at.get(*step).filter(|value| !value.is_null())
+            } else {
+                Some(at)
+            }
+        });
+        if taken.is_some() && doc.get(key).is_some_and(|value| !value.is_null()) {
+            let home = home.join(".");
+            return Err(refuse(format!(
+                "root `{key}` moves to `{home}` in 1.6.0, which this config already states (or a section above it is \
+                 not a mapping); keep one of the two in config.yaml, then run again; nothing was written"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Drops a zero `cache_write_utok` from each 1.5.5 lane that prices its input: zero meant "no separate write tariff",
+/// so the lane's cache writes take the input rate as an omitted rate does.
+fn zero_write_rates(doc: &mut Value, report: &mut Vec<String>) {
+    let Some(Value::Map(card)) = doc
+        .as_mapping_mut()
+        .and_then(|root| root.get_key_mut("rate_card"))
+    else {
+        return;
+    };
+    for (lane, rates) in card.iter_mut() {
+        let (Some(lane), Value::Map(rates)) = (lane.as_str(), rates) else {
+            continue;
+        };
+        let zero = rates.get_key("cache_write_utok").and_then(Value::as_f64) == Some(0.0);
+        if zero && rates.contains_key("input_utok") && !rates.contains_key("units") {
+            rates.remove_key("cache_write_utok");
+            report.push(format!(
+                "rate_card.{}: removed `cache_write_utok: 0` (no separate write tariff in 1.5.5): cache writes are \
+                 priced at the lane's input rate; set `units.cache_write` to charge another",
+                shown(lane)
+            ));
+        }
+    }
 }
 
 /// Preserves 1.5.5 pool reach on non-empty auth chains (MIGRATE-ON-BOOT):
@@ -231,11 +286,34 @@ fn split_url_userinfo(url: &str) -> Option<(String, String, String)> {
     Some((clean, user.to_owned(), password.to_owned()))
 }
 
+/// One userinfo part percent-decoded, as 1.5.5's client sent it. Refused when it does not decode to text, or when a
+/// `${VAR}` in it holds percent-encoded text, which the lifted reference would present undecoded.
+fn userinfo_part(provider: &str, part: &str) -> Result<String, Refusal> {
+    let decode = |raw: &str| {
+        let bytes = busbar_plugin_sdk::codec::percent_decode_lossy(raw.as_bytes(), false);
+        String::from_utf8(bytes.into_vec()).ok()
+    };
+    let settled = |text: &str| Some(busbar_config::load::interpolate(text).ok()?.0);
+    decode(part)
+        .filter(|text| {
+            !text.contains("${") || settled(text) == settled(part).and_then(|raw| decode(&raw))
+        })
+        .ok_or_else(|| {
+            refuse(format!(
+                "providers.{}.base_url: its user or password cannot be moved out of the URL as written (it is not \
+                 UTF-8 once percent-decoded, or a variable in it holds percent-encoded text); write the credential \
+                 as an `auth-header` identity provider; nothing was written",
+                shown(provider)
+            ))
+        })
+}
+
 /// Strips 1.5.5 `providers.<p>.base_url` userinfo (`http://user:pass@host`) into an explicit
 /// `identity-providers.<p>-basic` (`module: auth-header`, `style: basic`) binding. In memory
 /// `credential` holds the password for first-boot opening; `stamp::write_back` seals it to disk
 /// (`busbar-lift-v1:v1:aead:`) and rewrites `credential: { file: ... }` before patching `config.yaml`.
-fn provider_userinfo(doc: &mut Value) {
+/// Refused when the binding has no place to go: the password is out of the URL and must not be lost.
+fn provider_userinfo(doc: &mut Value) -> Result<(), Refusal> {
     let mut lifted: Vec<(String, String, String)> = Vec::new();
     if let Some(Value::Map(providers)) = doc
         .as_mapping_mut()
@@ -251,6 +329,7 @@ fn provider_userinfo(doc: &mut Value) {
             let Some((clean, user, password)) = split_url_userinfo(url) else {
                 continue;
             };
+            let (user, password) = (userinfo_part(name, &user)?, userinfo_part(name, &password)?);
             let id = format!("{name}-basic");
             fields.insert_key(Value::Text("base_url".into()), Value::Text(clean));
             if !fields.contains_key("auth") {
@@ -260,18 +339,29 @@ fn provider_userinfo(doc: &mut Value) {
         }
     }
     if lifted.is_empty() {
-        return;
+        return Ok(());
     }
     let Some(root) = doc.as_mapping_mut() else {
-        return;
+        return Ok(());
     };
     let idps = root.entry_or_insert_with("identity-providers", || Value::Map(Vec::new()));
-    let Some(map) = idps.as_mapping_mut() else {
-        return;
-    };
+    if idps.is_null() {
+        *idps = Value::Map(Vec::new());
+    }
+    let map = idps.as_mapping_mut().ok_or_else(|| {
+        refuse(
+            "`identity-providers` is not a mapping, so a provider URL's credential cannot move into it; nothing was \
+             written"
+                .to_owned(),
+        )
+    })?;
     for (id, user, password) in lifted {
         if map.contains_key(&id) {
-            continue;
+            return Err(refuse(format!(
+                "identity-providers.{} exists, and the upgrade needs that name for the credential in the provider's \
+                 `base_url`; rename one of the two, then run again; nothing was written",
+                shown(&id)
+            )));
         }
         let inner = Value::Map(vec![(Value::Text("user".into()), Value::Text(user))]);
         let settings = Value::Map(vec![
@@ -288,6 +378,7 @@ fn provider_userinfo(doc: &mut Value) {
         ]);
         map.insert_key(Value::Text(id), entry);
     }
+    Ok(())
 }
 
 /// Drops `security.blocked_metadata_hosts` entries that name no usable host (1.5.5 silently ignored them; 1.6 refuses
@@ -513,13 +604,15 @@ pub(crate) fn marker(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| meta.is_dir()) && path.join(MARKER).is_file()
 }
 
-/// Where the overlay at `path` is read: the held `<overlay>.busbar-folding` a crash left behind the marker, else
-/// `path`.
+/// Where the overlay at `path` is read: the held `<overlay>.busbar-folding` a crash left behind the marker, or before
+/// the marker was put at the then empty `path`; else `path`.
 pub(crate) fn source(path: &Path) -> PathBuf {
     let mut held = path.as_os_str().to_os_string();
     held.push(FOLDING_SUFFIX);
     let held = PathBuf::from(held);
-    if marker(path) && held.is_file() {
+    let gone =
+        || std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    if held.is_file() && (marker(path) || gone()) {
         held
     } else {
         path.to_path_buf()
@@ -573,9 +666,17 @@ fn overlay(
     let o = path.display().to_string();
     let line = |found: &str| format!("overlay: `{o}` (selected by {by}): {found}");
     let read_at = source(&path);
-    let Ok(meta) = std::fs::metadata(&read_at) else {
-        report.push(line("absent"));
-        return Ok(());
+    let meta = match std::fs::metadata(&read_at) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            report.push(line("absent"));
+            return Ok(());
+        }
+        Err(e) => {
+            return Err(refuse(format!(
+                "cannot inspect the 1.5.5 overlay {o}: {e}; nothing was written"
+            )))
+        }
     };
     // 1.5.5 read only an overlay it could write.
     let writable = meta.is_file()
@@ -601,6 +702,10 @@ fn overlay(
         ))
     };
     let text = std::fs::read_to_string(&read_at).map_err(|e| unreadable(&e.to_string()))?;
+    // 1.5.5 read the overlay as JSON only; the YAML reader below takes more.
+    if !busbar_plugin_sdk::json::is_document(text.as_bytes()) {
+        return Err(unreadable("it is not valid JSON"));
+    }
     let parsed: Value = yaml::from_str(&text).map_err(|_| unreadable("it is not valid JSON"))?;
     if !parsed.is_mapping() {
         return Err(unreadable("its top level is not a JSON object"));
@@ -779,15 +884,24 @@ fn overlay(
             .filter(|name| !deleted_hooks.iter().any(|d| d == name))
             .collect();
         if !active.is_empty() {
+            let clash = || {
+                unreadable(
+                    "`global_hooks` clashes with a non-mapping `pools` or a non-list `pools.hooks` in config.yaml",
+                )
+            };
             let pools = pairs.entry_or_insert_with("pools", || Value::Map(Vec::new()));
-            if let Some(pools) = pools.as_mapping_mut() {
-                let list = pools.entry_or_insert_with("hooks", || Value::Array(Vec::new()));
-                if let Value::Array(items) = list {
-                    for name in active {
-                        if !items.iter().any(|v| v.as_str() == Some(name)) {
-                            items.push(Value::Text(name.to_owned()));
-                        }
-                    }
+            if pools.is_null() {
+                *pools = Value::Map(Vec::new());
+            }
+            let pools = pools.as_mapping_mut().ok_or_else(clash)?;
+            let list = pools.entry_or_insert_with("hooks", || Value::Array(Vec::new()));
+            if list.is_null() {
+                *list = Value::Array(Vec::new());
+            }
+            let items = list.as_sequence_mut().ok_or_else(clash)?;
+            for name in active {
+                if !items.iter().any(|v| v.as_str() == Some(name)) {
+                    items.push(Value::Text(name.to_owned()));
                 }
             }
         }

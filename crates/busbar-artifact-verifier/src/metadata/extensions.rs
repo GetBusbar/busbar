@@ -30,8 +30,13 @@ pub const EXT_DECLARES: &str = "declares";
 /// The reference-capable, non-secret settings fields' key in a door's `Statement::extensions`.
 pub const EXT_REFERENCE_FIELDS: &str = "reference_fields";
 
-/// Read the reference-capable paths from [`EXT_REFERENCE_FIELDS`], returning an empty list if absent.
+/// Read the reference-capable paths from [`EXT_REFERENCE_FIELDS`], returning an empty list if absent. A blob that
+/// is not whole entries to its last byte is refused: the entry it hides must not read as absent.
 pub fn reference_fields(extensions: &[u8]) -> Result<Vec<String>, String> {
+    let framed = entries(extensions).map(|(k, v)| 6 + k.len() + v.len());
+    if framed.sum::<usize>() != extensions.len() {
+        return Err("extensions are not whole entries".into());
+    }
     let Some(value) = get(extensions, EXT_REFERENCE_FIELDS) else {
         return Ok(Vec::new());
     };

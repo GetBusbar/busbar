@@ -293,7 +293,8 @@ pub mod route1 {
         if route.auth & (WHO_PUBLIC | WHO_OPTIONAL) != 0 && !(none && adm.money == MONEY_NONE) {
             return Err(RouteFault::OpenCallerScopedOrBilled);
         }
-        if route.flags == ROUTE_CATALOG && !(walk && adm.money == MONEY_NONE && has.render) {
+        let listed = walk && !selected && adm.money == MONEY_NONE && has.render;
+        if route.flags == ROUTE_CATALOG && !listed {
             return Err(RouteFault::Catalog);
         }
         if selected && !(has.select_resources && has.selected_kinds > 0) {
@@ -325,7 +326,7 @@ pub mod route1 {
             WHO_OPTIONAL
         } else if class == crate::plane::CALLER_PUBLIC {
             WHO_PUBLIC
-        } else if flags & ROUTE_ADMIN != 0 {
+        } else if flags & ROUTE_ADMIN != 0 && class == crate::plane::CALLER_HOLDER {
             WHO_OPERATOR
         } else {
             WHO_PRINCIPAL
@@ -582,6 +583,31 @@ pub mod route1 {
             );
         }
 
+        /// A catalog route is exactly the walk: one that also judges selected resources is refused.
+        #[test]
+        fn fix1_a_catalog_route_judges_no_selected_resource() {
+            let catalog = RouteRec {
+                flags: ROUTE_CATALOG,
+                ..DATA
+            };
+            let free = RouteAdmissionRec {
+                money: MONEY_NONE,
+                ..BILLED
+            };
+            let both = RouteAdmissionRec {
+                scope: SCOPE_WALK | SCOPE_SELECTED,
+                ..free
+            };
+            let has = Has {
+                select_resources: true,
+                selected_kinds: 1,
+                ..PLANE
+            };
+            assert_eq!(check(&catalog, Some(&free), has), Ok(()));
+            assert_eq!(check(&catalog, Some(&both), has), Err(RouteFault::Catalog));
+            assert_eq!(check(&DATA, Some(&both), has), Ok(()));
+        }
+
         #[test]
         fn the_load_rules_refuse_what_they_name() {
             let bare = Has {
@@ -678,31 +704,6 @@ pub mod route1 {
                 ),
                 Err(RouteFault::ClassNotAlone)
             );
-        }
-
-        /// A catalog route is exactly the walk: one that also judges selected resources is refused.
-        #[test]
-        fn fix1_a_catalog_route_judges_no_selected_resource() {
-            let catalog = RouteRec {
-                flags: ROUTE_CATALOG,
-                ..DATA
-            };
-            let free = RouteAdmissionRec {
-                money: MONEY_NONE,
-                ..BILLED
-            };
-            let both = RouteAdmissionRec {
-                scope: SCOPE_WALK | SCOPE_SELECTED,
-                ..free
-            };
-            let has = Has {
-                select_resources: true,
-                selected_kinds: 1,
-                ..PLANE
-            };
-            assert_eq!(check(&catalog, Some(&free), has), Ok(()));
-            assert_eq!(check(&catalog, Some(&both), has), Err(RouteFault::Catalog));
-            assert_eq!(check(&DATA, Some(&both), has), Ok(()));
         }
     }
 }

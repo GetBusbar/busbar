@@ -561,6 +561,8 @@ impl Ledger {
     }
 
     impl_one! {
+        // Admission stops an eighth before the bound, so what is already admitted still has its lines kept.
+        pub(super) fn note_room(&self, chain: &Chain) { self.journal_full.store(chain.durable && chain.full(HELD_MOST.0 / 8, HELD_MOST.1 / 8), Ordering::Release); }
         pub(super) fn stamp(&self) { let _ = self.seal_page("live"); }
         // Signs the one-shot `final` page after data-plane drain; no further stamps are signed after it.
         fn stamp_final(&self) -> bool { self.seal_page("final") }
@@ -615,6 +617,7 @@ impl Ledger {
             for _ in 0..held {
                 state.chain.unqueue();
             }
+            self.note_room(&state.chain);
             if state.chain.pending.is_empty() && state.chain.pending.capacity() > 1024 {
                 state.chain.pending.shrink_to(256);
                 state.chain.pending_heads.shrink_to(256);

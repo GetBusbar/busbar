@@ -26,9 +26,18 @@ pub(super) enum Source {
     V6([u8; 6]),
 }
 
+/// Whether `peer` is a loopback, private or link-local IPv4 address, or a loopback or unique-local IPv6 one.
+fn is_near(peer: IpAddr) -> bool {
+    match peer.to_canonical() {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unique_local(),
+    }
+}
+
 impl Source {
+    /// Only a peer on this host or network can be a proxy: any other peer is counted by its own address.
     pub(super) fn of(peer: Option<IpAddr>, forwarded: bool) -> Self {
-        match peer.filter(|_| !forwarded) {
+        match peer.filter(|peer| !forwarded || !is_near(*peer)) {
             Some(IpAddr::V4(v4)) => Self::V4(v4.octets()),
             Some(IpAddr::V6(v6)) => match v6.to_ipv4_mapped() {
                 Some(v4) => Self::V4(v4.octets()),

@@ -118,7 +118,7 @@ pub(crate) fn os_copy(address: usize, out: &mut [u8]) -> std::io::Result<()> {
             task,
             address as u64,
             out.len() as u64,
-            out.as_mut_ptr().addr() as u64,
+            out.as_mut_ptr().expose_provenance() as u64,
             &mut copied,
         )
     };

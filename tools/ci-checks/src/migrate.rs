@@ -197,6 +197,12 @@ impl<'ast> Visit<'ast> for WordScan<'_> {
         self.tokens(mac.tokens.clone());
         visit::visit_macro(self, mac);
     }
+
+    /// A list-style attribute's arguments (`#[error("..")]`) are tokens, not parsed literals.
+    fn visit_meta_list(&mut self, list: &'ast syn::MetaList) {
+        self.tokens(list.tokens.clone());
+        visit::visit_meta_list(self, list);
+    }
 }
 
 /// The migration table's vocabulary that must not come back: metadata keys in any `Cargo.toml` and

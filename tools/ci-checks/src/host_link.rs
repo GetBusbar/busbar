@@ -148,7 +148,14 @@ pub(crate) fn no_host_link(args: &[String]) -> Outcome {
     let metadata: json::Value = json::parse_value(metadata.as_bytes())
         .map_err(|error| format!("cargo metadata: {error}"))?;
     let mut findings = Vec::new();
-    for package in cdylib_packages(&metadata) {
+    let packages = cdylib_packages(&metadata);
+    if packages.is_empty() {
+        findings.push(format!(
+            "{}: no package builds a cdylib, so no plugin graph was checked (§15 rule 11a)",
+            dir.display()
+        ));
+    }
+    for package in packages {
         let tree = run_cargo(
             dir,
             &[

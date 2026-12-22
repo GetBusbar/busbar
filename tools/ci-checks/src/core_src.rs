@@ -522,9 +522,12 @@ pub(crate) fn count_lines(source: &str) -> (usize, usize) {
             }
             continue;
         }
-        if code.starts_with("#[cfg(test)]") {
-            pending = true;
+        if let Some(item) = code.strip_prefix("#[cfg(test)]") {
+            // The item may start, or be whole, on the attribute's own line.
             test += 1;
+            let open = item.matches('{').count() as i64;
+            depth = (open - item.matches('}').count() as i64).max(0);
+            pending = open == 0 && !item.ends_with(';');
             continue;
         }
         if pending {

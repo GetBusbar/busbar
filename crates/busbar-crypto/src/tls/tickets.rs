@@ -8,11 +8,12 @@
 //! config is [`ListenerTickets::install`], which consumes the value: one `ListenerTickets` is one
 //! key domain on exactly one config, so no static, no second listener and no unwrapped ticketer
 //! can hold it. The wrapper enforces what rustls does not:
-//! - **age** — a ticket is resumed only if this listener sealed it at most [`TICKET_MAX_AGE`] ago
+//! - **age**: a ticket is resumed only if this listener sealed it at most [`TICKET_MAX_AGE`] ago
 //!   on its own monotonic clock (rustls rotates keys lazily, so an idle listener's old key would
 //!   otherwise open an old ticket);
-//! - **key failure is never silent** — a seal that fails means resumption is off; it is a WARN on
-//!   `busbar::tls::tickets` at once, then at most once a minute with the suppressed count.
+//! - **key failure is never silent**: a seal that fails means resumption is off; it is a WARN line
+//!   on stderr at once, then at most once a minute with the suppressed count (the binary installs
+//!   no `tracing` subscriber, so an event there would be lost).
 //!
 //! The raw ticketer is not reachable from outside the facade:
 //!
@@ -28,6 +29,7 @@
 //! ```
 
 use core::fmt;
+use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -146,20 +148,19 @@ impl<C: Clock> Sealed<C> {
             return;
         }
         let suppressed = self.suppressed.swap(0, Ordering::Relaxed);
-        tracing::warn!(
-            target: "busbar::tls::tickets",
-            listener = &*self.label,
-            suppressed,
-            "TLS session tickets are failing; resumption is off until the key recovers"
-        );
+        let _ = writeln!(std::io::stderr(), "{}", self.failure_line(suppressed));
+    }
+
+    fn failure_line(&self, suppressed: u64) -> String {
+        format!(" WARN busbar: TLS session tickets are failing on listener `{}`; resumption is off until the key recovers ({suppressed} earlier failures not shown)", self.label)
     }
 
     fn recovered(&self) {
         if self.failing.swap(false, Ordering::Relaxed) {
-            tracing::info!(
-                target: "busbar::tls::tickets",
-                listener = &*self.label,
-                "TLS session tickets recovered"
+            let _ = writeln!(
+                std::io::stderr(),
+                " INFO busbar: TLS session tickets recovered on listener `{}`",
+                self.label
             );
         }
     }
@@ -373,6 +374,14 @@ mod tests {
         inner.fail.store(false, Ordering::Relaxed);
         assert!(t.encrypt(b"session").is_some());
         assert!(!t.failing.load(Ordering::Relaxed), "recovered");
+    }
+
+    #[test]
+    fn the_failure_line_names_the_listener_and_the_count() {
+        let (_, t) = sealed(&Manual::new());
+        let line = t.failure_line(41);
+        assert!(line.starts_with(" WARN busbar: "), "{line}");
+        assert!(line.contains("`data`") && line.contains("(41 "), "{line}");
     }
 
     /// Runs itself again as a child process, whose standard error is what an operator reads.

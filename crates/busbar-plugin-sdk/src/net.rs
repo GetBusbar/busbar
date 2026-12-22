@@ -63,6 +63,10 @@ pub fn canonical_network_authority(raw: &str, default_port: Option<u16>) -> Opti
         format!("[{address}]:{port}")
     } else {
         let host = extract_normalized_authority_host(host)?.to_ascii_lowercase();
+        // UTS #46 can map a non-ASCII spelling onto an alternate IPv4 one.
+        if is_alternate_ipv4_encoding(host.trim_end_matches('.')) {
+            return None;
+        }
         format!("{host}:{port}")
     };
     let _: http::uri::Authority = canonical.parse().ok()?;
@@ -106,7 +110,7 @@ pub fn ipv4_is_internal(v4: &Ipv4Addr) -> bool {
 
 /// Returns true for any IPv6 address excluded by the connection guard.
 pub fn ipv6_is_internal(v6: &Ipv6Addr) -> bool {
-    if v6.is_loopback() {
+    if v6.is_loopback() || is_nat64_local_use(v6) {
         return true;
     }
     if let Some(v4) = embedded_ipv4(v6) {
@@ -135,6 +139,15 @@ pub fn ip_is_cloud_metadata(addr: &IpAddr) -> bool {
     }
     match addr {
         IpAddr::V4(v4) => is_metadata_v4(v4),
+        // The operator picks the prefix length (48, 56, 64 or 96), so the IPv4 address is read at each place
+        // RFC 6052 section 2.2 puts it; byte 8 is never part of it.
+        IpAddr::V6(v6) if is_nat64_local_use(v6) => {
+            let mut o = v6.octets();
+            o.copy_within(9.., 8);
+            [6usize, 7, 8, 11]
+                .iter()
+                .any(|&at| is_metadata_v4(&Ipv4Addr::new(o[at], o[at + 1], o[at + 2], o[at + 3])))
+        }
         IpAddr::V6(v6) => match embedded_ipv4(v6) {
             Some(v4) => is_metadata_v4(&v4),
             None => METADATA_V6.contains(v6),
@@ -160,6 +173,11 @@ pub fn dns_name_is_internal(host: &str) -> bool {
         || host
             .rsplit_once('.')
             .is_some_and(|(_, tld)| tld.eq_ignore_ascii_case("localhost"))
+}
+
+/// The NAT64 local-use prefix `64:ff9b:1::/48` (RFC 8215): translation inside one network, never a public address.
+fn is_nat64_local_use(addr: &Ipv6Addr) -> bool {
+    addr.segments()[..3] == [0x0064, 0xff9b, 1]
 }
 
 /// IPv6 unique-local range `fc00::/7`.
@@ -437,6 +455,7 @@ pub fn host_is_private_or_loopback(host: &str) -> bool {
                 || v6.is_unspecified()
                 || is_unique_local_v6(&v6)
                 || is_link_local_v6(&v6)
+                || is_site_local_v6(&v6)
                 || embedded.is_some_and(|m| {
                     m.is_loopback()
                         || m.is_private()
