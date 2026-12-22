@@ -343,69 +343,32 @@ pub struct Out<'call> {
     closed: Option<&'call mut bool>,
 }
 
+macro_rules! ffi_one { ($($item:item)*) => { $($item)* }; }
+
 impl<'call> Out<'call> {
-    pub(crate) fn new(raw: &'call mut RawOut, host: &'static Host) -> Self {
-        Out {
-            raw,
-            host,
-            closed: None,
-        }
+    ffi_one! {
+        pub(crate) fn new(raw: &'call mut RawOut, host: &'static Host) -> Self { Out { raw, host, closed: None } }
+        pub(crate) fn with_close(raw: &'call mut RawOut, host: &'static Host, closed: &'call mut bool) -> Self { Out { raw, host, closed: Some(closed) } }
+        pub fn host(&self) -> &'static Host { self.host }
+        pub fn reborrow(&mut self) -> Out<'_> { Out { raw: &mut *self.raw, host: self.host, closed: self.closed.as_deref_mut() } }
+        /// Marks the session a plane opener is creating as already retired (`FINISH_CLOSED`) so the entry shim
+        /// drops it before returning `Status::OK` (skipping a separate `end`/`cancel` call). A later session call
+        /// retires by the record it writes, and no other kind retires a session this way.
+        pub fn mark_session_closed(&mut self) { if let Some(closed) = self.closed.as_deref_mut() { *closed = true; } }
+        /// True if [`Self::mark_session_closed`] was invoked on this output handle or a reborrow.
+        pub(crate) fn is_session_closed(&self) -> bool { self.closed.as_deref().copied().unwrap_or(false) }
+        pub fn written(&self) -> usize { self.raw.len }
+        /// True if the current buffer has at least `need` free bytes without growing.
+        #[inline]
+        pub fn has_room(&self, need: usize) -> bool { self.raw.cap.saturating_sub(self.raw.len) >= need }
+        /// Ensures room for `need` additional bytes via `HostFns::grow`; returns false if capacity is exhausted.
+        pub fn room(&mut self, need: usize) -> bool { if self.has_room(need) { return true; } let Some(grow) = self.host.fns.grow else { return false; }; let host = self.host; let raw = &mut *self.raw; host.scoped(|ctx| grow(ctx, raw, need)) && self.raw.cap.saturating_sub(self.raw.len) >= need }
+        /// Appends `bytes`, growing if needed; returns false without writing if capacity is exhausted.
+        pub fn append(&mut self, bytes: &[u8]) -> bool { self.append_with(bytes, false) }
+        /// Appends secret `bytes` byte by byte (avoiding `memcpy`/SIMD staging), growing if needed.
+        pub fn append_secret(&mut self, bytes: &[u8]) -> bool { self.append_with(bytes, true) }
     }
-    pub(crate) fn with_close(
-        raw: &'call mut RawOut,
-        host: &'static Host,
-        closed: &'call mut bool,
-    ) -> Self {
-        Out {
-            raw,
-            host,
-            closed: Some(closed),
-        }
-    }
-    pub fn host(&self) -> &'static Host {
-        self.host
-    }
-    pub fn reborrow(&mut self) -> Out<'_> {
-        Out {
-            raw: &mut *self.raw,
-            host: self.host,
-            closed: self.closed.as_deref_mut(),
-        }
-    }
-    /// Marks the session a plane opener is creating as already retired (`FINISH_CLOSED`) so the entry shim
-    /// drops it before returning `Status::OK` (skipping a separate `end`/`cancel` call). A later session call
-    /// retires by the record it writes, and no other kind retires a session this way.
-    pub fn mark_session_closed(&mut self) {
-        if let Some(closed) = self.closed.as_deref_mut() {
-            *closed = true;
-        }
-    }
-    /// True if [`Self::mark_session_closed`] was invoked on this output handle or a reborrow.
-    pub(crate) fn is_session_closed(&self) -> bool {
-        self.closed.as_deref().copied().unwrap_or(false)
-    }
-    pub fn written(&self) -> usize {
-        self.raw.len
-    }
-    /// True if the current buffer has at least `need` free bytes without growing.
-    #[inline]
-    pub fn has_room(&self, need: usize) -> bool {
-        self.raw.cap.saturating_sub(self.raw.len) >= need
-    }
-    /// Ensures room for `need` additional bytes via `HostFns::grow`; returns false if capacity is exhausted.
-    pub fn room(&mut self, need: usize) -> bool {
-        if self.has_room(need) {
-            return true;
-        }
-        let Some(grow) = self.host.fns.grow else {
-            return false;
-        };
-        let host = self.host;
-        let raw = &mut *self.raw;
-        host.scoped(|ctx| grow(ctx, raw, need)) && self.raw.cap.saturating_sub(self.raw.len) >= need
-    }
-    /// Appends `bytes`, growing if needed; returns false without writing if capacity is exhausted.
-    pub fn append(&mut self, bytes: &[u8]) -> bool {
+    fn append_with(&mut self, bytes: &[u8], secret: bool) -> bool {
         if !self.room(bytes.len()) {
             return false;
         }
@@ -414,14 +377,21 @@ impl<'call> Out<'call> {
         }
         let at = self.raw.len;
         // SAFETY: `room` ensured `cap - len >= bytes.len()` in caller-owned writable storage;
-        // `bytes` is a distinct borrow and the spare region is write-only.
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                bytes.as_ptr(),
-                self.raw.ptr.wrapping_add(at),
+        // `MaybeUninit<u8>` requires no prior initialization, and `bytes` is a distinct borrow.
+        let dst = unsafe {
+            core::slice::from_raw_parts_mut(
+                self.raw
+                    .ptr
+                    .wrapping_add(at)
+                    .cast::<core::mem::MaybeUninit<u8>>(),
                 bytes.len(),
             )
         };
+        if secret {
+            copy_secret_uninit(dst, bytes);
+        } else {
+            dst.write_copy_of_slice(bytes);
+        }
         self.raw.len = at + bytes.len();
         true
     }
@@ -466,7 +436,7 @@ impl<'call> Out<'call> {
         }
         let rest = old - prefix;
         if let Some(buf) = self.view().get_mut(..old) {
-            buf.copy_within(prefix..old, 0);
+            shift_secret_front(buf, prefix, old);
             buf[rest..old].fill(0);
             core::hint::black_box(&buf[rest..old]);
         }
@@ -483,6 +453,18 @@ impl<'call> Out<'call> {
         // exclusively borrowed caller storage that outlives `&mut self`.
         unsafe { core::slice::from_raw_parts_mut(self.raw.ptr, self.raw.len) }
     }
+}
+
+ffi_one! {
+    #[cfg(any(test, feature = "test-support"))] std::thread_local! { static SECRET_COPIED: Cell<usize> = const { Cell::new(0) }; }
+    #[cfg(any(test, feature = "test-support"))] fn note_secret_copied(n: usize) { SECRET_COPIED.with(|c| c.set(c.get().saturating_add(n))); }
+    #[cfg(not(any(test, feature = "test-support")))] const fn note_secret_copied(_: usize) {}
+    /// Bytes moved through FFI protected byte-copy/shift helpers on this thread (test observation only).
+    #[cfg(any(test, feature = "test-support"))] #[must_use] pub fn secret_copied_bytes() -> usize { SECRET_COPIED.with(Cell::get) }
+    #[cfg(any(test, feature = "test-support"))] pub fn reset_secret_copied_bytes() { SECRET_COPIED.with(|c| c.set(0)); }
+    #[inline(never)] fn copy_secret_uninit(dst: &mut [core::mem::MaybeUninit<u8>], src: &[u8]) { note_secret_copied(dst.len().min(src.len())); for (slot, &byte) in dst.iter_mut().zip(src) { slot.write(core::hint::black_box(byte)); } }
+    #[cfg(feature = "host")] #[inline(never)] pub(crate) fn copy_secret_bytes(dst: &mut [u8], src: &[u8]) { note_secret_copied(dst.len().min(src.len())); for (to, &byte) in dst.iter_mut().zip(src) { *to = core::hint::black_box(byte); } }
+    #[inline(never)] fn shift_secret_front(buf: &mut [u8], prefix: usize, end: usize) { note_secret_copied(end.saturating_sub(prefix)); for at in prefix..end { buf[at - prefix] = core::hint::black_box(buf[at]); } }
 }
 
 impl<'e> Ctx<'e> {
@@ -912,6 +894,25 @@ mod tests {
             assert!(g[2..8].iter().all(|b| *b == 0), "the cut is zeroed");
         });
         drop(first);
+    }
+
+    #[test]
+    fn out_append_secret_and_drop_prefix_preserve_bytes() {
+        let mut block = [0xa5u8; 32];
+        let mut raw = RawOut::over(&mut block);
+        let mut out = Out::new(&mut raw, &TEST_HOST);
+        reset_secret_copied_bytes();
+        assert!(out.append(b"pref"));
+        assert_eq!(secret_copied_bytes(), 0);
+        assert!(out.append_secret(b"secret-token"));
+        assert_eq!(secret_copied_bytes(), 12);
+        assert_eq!(out.written(), 16);
+        assert_eq!(out.written_bytes(), b"prefsecret-token");
+        out.drop_reserved_prefix(4);
+        assert_eq!(secret_copied_bytes(), 24);
+        assert_eq!(out.written(), 12);
+        assert_eq!(out.written_bytes(), b"secret-token");
+        assert!(block[12..16].iter().all(|&b| b == 0));
     }
 
     #[test]

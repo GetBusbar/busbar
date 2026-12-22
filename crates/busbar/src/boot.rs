@@ -979,6 +979,7 @@ fn prepare(
             if let Some(next_ov) = nl.overlay { active_ov = Some(next_ov); }
         }
     }
+    drop((seen_stores, active_store_src));
     if settled.plugins.enabled {
         let floors = match store.as_ref() {
             Some(core_store) => read_plugin_floors(core_store).map_err(boot_fatal)?,
@@ -1189,12 +1190,8 @@ fn prepare(
         node.ledger().set_chain_name(&node_id);
     }
     if let Some(ref core_store) = store {
-        node.keys()
-            .attach_store(Arc::clone(core_store))
-            .map_err(boot_fatal)?;
-        node.ledger()
-            .attach_journal_store(Arc::clone(core_store))
-            .map_err(boot_fatal)?;
+        node.keys().attach_store(Arc::clone(core_store)).map_err(boot_fatal)?;
+        node.ledger().attach_journal_store(Arc::clone(core_store)).map_err(boot_fatal)?;
     }
     node.remint(settled.minting());
     node.ledger().set_audit_sink(exports.audit_sender());
@@ -1305,16 +1302,18 @@ fn prepare(
     let tx_guard = staged_tx.as_ref().map(|tx| tx.payload.clone());
     let has_peers = store.as_ref().is_some_and(|s| busbar_engine::audit::has_live_peers_sync(s).unwrap_or(true));
     let allow_digest_replace = if !hop_guards.is_empty() && expected_overlay_cfg.is_none() { expected_boot_gen.is_none() && !has_peers } else { expected_boot_gen.is_none() || !has_peers };
-    let eff_prov = live_overlay_providers.unwrap_or_else(|| settled.providers_source.0.clone());
-    let root_for_verify = live_overlay_root.as_deref().unwrap_or("{}").to_owned();
+    let eff_prov = live_overlay_providers.as_deref().unwrap_or(settled.providers_source.0.as_str());
+    let (root_for_verify, admin_overlay_root) = if admin_listeners.is_empty() { (live_overlay_root, None) } else { (live_overlay_root.clone(), live_overlay_root) };
+    let root_str = root_for_verify.as_deref().unwrap_or("{}");
     let mut boot_reg: busbar_admin::BootRegistration = (None, None);
     let admin_res: Result<Option<Arc<busbar_admin::Admin>>, busbar_host::errors::Refusal> = if admin_listeners.is_empty() {
+        drop(disk_boot_prov);
         if node.store().is_some() {
             let guard = (!argv.config_only).then_some((expected_overlay_cfg.as_deref(), expected_boot_gen.as_deref()));
-            busbar_admin::recover_groups_with(&node, &settled.source.0, &eff_prov, &root_for_verify, guard, tx_guard.as_deref(), allow_digest_replace, argv.config_only).map_err(boot_fatal).map(|reg| { boot_reg = reg; None })
+            busbar_admin::recover_groups_with(&node, &settled.source.0, eff_prov, root_str, guard, tx_guard.as_deref(), allow_digest_replace, argv.config_only).map_err(boot_fatal).map(|reg| { boot_reg = reg; None })
         } else { Ok(None) }
     } else {
-        let boot_ctx = (!argv.config_only).then_some(busbar_admin::BootOverlayContext { disk_boot_source: disk_boot_source.clone(), disk_boot_providers: Some(disk_boot_prov), effective_providers: Some(eff_prov.clone()), root_settings_json: live_overlay_root, expected_overlay_cfg, expected_boot_gen, transition_guard: tx_guard, allow_digest_replace });
+        let boot_ctx = (!argv.config_only).then_some(busbar_admin::BootOverlayContext { disk_boot_source: disk_boot_source.clone(), disk_boot_providers: Some(disk_boot_prov), effective_providers: Some(eff_prov.to_owned()), root_settings_json: admin_overlay_root, expected_overlay_cfg, expected_boot_gen, transition_guard: tx_guard, allow_digest_replace });
         busbar_admin::Admin::try_new_boot(Arc::clone(&node), admin_chain, &settled, release, argv.config_only, boot_ctx).map_err(boot_fatal).map(|a| {
             boot_reg = a.take_boot_registration();
             let admin = a.with_images(&images).with_retired_header(build.retired_header).issuing(issuer).exporting(Arc::clone(&exports)).reloading(config_path, argv.providers.clone());
@@ -1372,29 +1371,14 @@ fn prepare(
     let admin = match admin_res { Ok(a) => a, Err(e) => { cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(e.into()); } };
     // Verify source guards and staged digest before notary; keep transition fence and boot claim held through commit.
     if let Err(e) = verify_hop_guards(&hop_guards, &disk_boot_source) { cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(e.into()); }
-    if !argv.config_only { if let Some(s) = store.as_ref() { if let Err(e) = busbar_admin::verify_boot_digest(s, &settled.source.0, &eff_prov, &root_for_verify) { cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(boot_fatal(e).into()); } } }
-    let ephemeral_store = store.is_none()
-        || busbar_host::image::dir::is_ephemeral_store(&images, &settled.store().0);
-    let headless_records = admin_listeners.is_empty() && ephemeral_store && !exports.has_any();
-    let skip_notary = headless_records
-        && !node.ledger().has_groups()
-        && !node.ledger().has_cards()
-        && staged_tx.is_none();
-    if headless_records {
-        node.ledger().set_records_discard(true);
-    }
-    if skip_notary {
-        node.ledger().set_audit_headless(true);
-    }
-    let notary = if skip_notary {
-        None
-    } else {
-        match busbar_engine::audit::Ledger::notarize(&node, settled.seal_every(), at_rest_key) {
-            Ok(n) => Some(n),
-            Err(e) => { cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(e.into()); }
-        }
-    };
-    let want_boot_dig = (!argv.config_only).then(|| busbar_admin::config_identity(&settled.source.0, &eff_prov, &root_for_verify));
+    if !argv.config_only { if let Some(s) = store.as_ref() { if let Err(e) = busbar_admin::verify_boot_digest(s, &settled.source.0, eff_prov, root_str) { cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(boot_fatal(e).into()); } } }
+    let headless_records = admin_listeners.is_empty() && (store.is_none() || busbar_host::image::dir::is_ephemeral_store(&images, &settled.store().0)) && !exports.has_any();
+    let skip_notary = headless_records && !node.ledger().has_groups() && !node.ledger().has_cards() && staged_tx.is_none();
+    if headless_records { node.ledger().set_records_discard(true); }
+    if skip_notary { node.ledger().set_audit_headless(true); }
+    let notary = if skip_notary { None } else { match busbar_engine::audit::Ledger::notarize(&node, settled.seal_every(), at_rest_key) { Ok(n) => Some(n), Err(e) => { cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(e.into()); } } };
+    let want_boot_dig = (!argv.config_only).then(|| busbar_admin::config_identity(&settled.source.0, eff_prov, root_str));
+    drop((disk_boot_source, root_for_verify, live_overlay_providers, hop_guards));
     if let (Some(s), Some(tx)) = (store.as_ref(), staged_tx.as_ref()) {
         if let Err(e) = busbar_admin::commit_store_transition(s, tx, pending_dep_id, &pending_hw, pending_kf, want_boot_dig.as_deref()) {
             if let Some(n) = notary { n.stop(); } cleanup_boot(&store, &mut boot_claim, &staged_tx); return Err(boot_fatal(e).into());
@@ -1460,9 +1444,14 @@ fn serve(prepared: Prepared) -> Result<u8, Refused> {
                 .map(Listener::addr)
                 .collect();
             if let Some(admin) = admin {
-                admin_running = Some(carriers::serve(admin_listeners, admin)?);
+                admin_running = Some(carriers::serve_named(
+                    admin_listeners,
+                    admin,
+                    "busbar-admin",
+                )?);
             }
             running = Some(carriers::serve(listeners, Arc::clone(&node))?);
+            let _ = carriers::release_boot_pages();
             for addr in addrs {
                 log("INFO", &format!("busbar listening listen={addr}"));
             }

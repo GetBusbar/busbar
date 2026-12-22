@@ -574,43 +574,19 @@ impl DecodeUnwalkedErr {
     }
 }
 
-/// Validates and decodes an OK transport answer in ONE pass into a bounded borrowed
-/// [`TransportBatch`]. Whole-or-nothing: a bad answer returns `Err` and yields no items.
-pub fn decode_batch<'o>(
-    recs: Records<'o>,
-    call: Call<'_>,
-    wire: &mut Wire,
-) -> Result<TransportBatch<'o>, Bad> {
-    // An answer with no records has nothing to check and nothing to deliver; only `begin` (its
-    // SESSION statement), `ingest` and `timer` (their TAKEN) must speak.
-    if recs.rest().is_empty() && !matches!(call, Call::Begin) && call.input().is_none() {
-        return Ok(TransportBatch::empty());
-    }
-    let mut batch = TransportBatch::empty();
-    walk(recs, call, wire, &mut batch)?;
-    Ok(batch)
-}
+macro_rules! sdk_one { ($($i:item)*) => { $($i)* }; }
 
-/// Fuses all three transport FFI answer walks (envelope check, grammar/`Wire` check, and delivery)
-/// into ONE pass over a deferred OK answer (`Unwalked`), returning a borrowed [`TransportBatch`].
-pub fn decode_unwalked_batch<'o>(
-    unwalked: Unwalked<'o>,
-    call: Call<'_>,
-    wire: &mut Wire,
-) -> Result<TransportBatch<'o>, DecodeUnwalkedErr> {
-    let mut bad = None;
-    match unwalked.walk(|recs| {
-        decode_batch(recs, call, wire).map_err(|e| {
-            bad = Some(e);
-            e.reason()
-        })
-    }) {
-        Ok(batch) => Ok(batch),
-        Err(Refusal::Envelope(reason)) => Err(DecodeUnwalkedErr::Envelope(reason)),
-        Err(Refusal::Decode(_)) => Err(DecodeUnwalkedErr::Transport(
-            bad.unwrap_or(Bad::Rec(RecErr::Size)),
-        )),
-    }
+sdk_one! {
+    impl TransportBatch<'_> { pub fn clear(&mut self) { for slot in &mut self.inline[..self.inline_len] { *slot = None; } self.inline_len = 0; self.overflow.clear(); self.pos = 0; } }
+    /// Validates and decodes an OK transport answer in ONE pass into caller-owned `batch`.
+    /// Whole-or-nothing: on error `batch` is cleared and yields no items.
+    pub fn decode_batch_into<'o>(recs: Records<'o>, call: Call<'_>, wire: &mut Wire, batch: &mut TransportBatch<'o>) -> Result<(), Bad> { batch.clear(); if recs.rest().is_empty() && !matches!(call, Call::Begin) && call.input().is_none() { return Ok(()); }; if let Err(bad) = walk(recs, call, wire, batch) { batch.clear(); return Err(bad); } Ok(()) }
+    /// Validates and decodes an OK transport answer in ONE pass into a bounded borrowed [`TransportBatch`].
+    pub fn decode_batch<'o>(recs: Records<'o>, call: Call<'_>, wire: &mut Wire) -> Result<TransportBatch<'o>, Bad> { let mut batch = TransportBatch::empty(); decode_batch_into(recs, call, wire, &mut batch)?; Ok(batch) }
+    /// Fuses all three transport FFI answer walks into ONE pass over a deferred OK answer (`Unwalked`), writing into caller-owned `batch`.
+    pub fn decode_unwalked_batch_into<'o>(unwalked: Unwalked<'o>, call: Call<'_>, wire: &mut Wire, batch: &mut TransportBatch<'o>) -> Result<(), DecodeUnwalkedErr> { let mut bad = None; match unwalked.walk(|recs| decode_batch_into(recs, call, wire, batch).map_err(|e| { bad = Some(e); e.reason() })) { Ok(()) => Ok(()), Err(Refusal::Envelope(reason)) => { batch.clear(); Err(DecodeUnwalkedErr::Envelope(reason)) } Err(Refusal::Decode(_)) => { batch.clear(); Err(DecodeUnwalkedErr::Transport(bad.unwrap_or(Bad::Rec(RecErr::Size)))) } } }
+    /// Fuses all three transport FFI answer walks into ONE pass over a deferred OK answer (`Unwalked`), returning a borrowed [`TransportBatch`].
+    pub fn decode_unwalked_batch<'o>(unwalked: Unwalked<'o>, call: Call<'_>, wire: &mut Wire) -> Result<TransportBatch<'o>, DecodeUnwalkedErr> { let mut batch = TransportBatch::empty(); decode_unwalked_batch_into(unwalked, call, wire, &mut batch)?; Ok(batch) }
 }
 
 /// Sink-delivering wrapper over [`decode_unwalked_batch`].

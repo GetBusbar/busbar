@@ -178,6 +178,43 @@ mod grow_class_tests {
         assert_eq!((buf.len(), len), (64 << 10, 63 * CHUNK));
     }
 
+    #[cfg(test)]
+    #[test]
+    fn out_append_secret_growth_and_arena_lend_use_protected_copy() {
+        let mut lease = OutLease::new(vec![0u8; 4 << 10], 64 << 10).expect("a lease");
+        let first = [0x5au8; 3000];
+        let second = [0x3cu8; 3000];
+        crate::raw::reset_secret_copied_bytes();
+        {
+            let mut out = Out::new(lease.arm(), &HOST);
+            assert!(out.append_secret(&first));
+            assert!(out.append_secret(&second));
+        }
+        assert!(
+            crate::raw::secret_copied_bytes() >= first.len() * 2 + second.len(),
+            "append_secret + host::grow prefix migration must use protected copy"
+        );
+        lease.with_answer(|bytes| {
+            assert_eq!(bytes.len(), first.len() + second.len());
+            assert_eq!(&bytes[..first.len()], &first);
+            assert_eq!(&bytes[first.len()..], &second);
+        });
+        let (buf, len) = lease.into_buf();
+        assert!(buf[len..].iter().all(|&b| b == 0));
+
+        let mut arena = Arena::new(256);
+        let key = b"crypto-material-canary-0123456789";
+        crate::raw::reset_secret_copied_bytes();
+        HOST.scoped(|ctx| {
+            let lent = arena.lend(ctx, key).expect("lend");
+            assert_eq!(lent.get(), key);
+        });
+        assert_eq!(crate::raw::secret_copied_bytes(), key.len());
+        let used = arena.drain();
+        used.fill(0);
+        assert!(used.iter().all(|&b| b == 0));
+    }
+
     #[test]
     fn a_grown_block_leaves_zeroed_over_its_whole_capacity_past_the_answer() {
         let mut lease = OutLease::new(vec![0u8; 4 << 10], 64 << 20).expect("a lease");
@@ -866,7 +903,7 @@ pub fn grow(raw: &mut RawOut, need: usize) -> bool {
             want
         };
         if let (Some(dst), Some(src)) = (next.get_mut(..len), buf.get(..len)) {
-            dst.copy_from_slice(src);
+            crate::raw::copy_secret_bytes(dst, src);
         }
         buf.fill(0);
         core::hint::black_box(&*buf);
@@ -961,7 +998,8 @@ impl Arena {
         let at = self.store.as_mut_ptr().wrapping_add(self.len);
         // SAFETY: `[len, end)` is within `store` and unaliased (append-only); using `as_mut_ptr`
         // preserves provenance of earlier lent slices and `src` is a separate allocation.
-        unsafe { core::ptr::copy_nonoverlapping(src.as_ptr(), at, src.len()) };
+        let dst = unsafe { core::slice::from_raw_parts_mut(at, src.len()) };
+        crate::raw::copy_secret_bytes(dst, src);
         self.len = end;
         Some(RawLent::lent(at.cast_const(), src.len(), ctx))
     }

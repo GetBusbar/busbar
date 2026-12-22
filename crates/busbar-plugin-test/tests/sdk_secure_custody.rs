@@ -680,3 +680,62 @@ mod store_rows;
 #[cfg(target_os = "linux")]
 #[path = "sdk_secure_custody/residue.rs"]
 mod residue;
+
+#[test]
+fn host_out_append_secret_growth_and_control_wire_part_use_protected_copy() {
+    use busbar_plugin_sdk::host_side::out_bufs::{BufQueues, HostOut};
+    use busbar_plugin_sdk::records::{tag, Records, Writer};
+    use busbar_plugin_sdk::secure::{copied_bytes, reset_copied_bytes};
+    use busbar_plugin_sdk::typed::transport::{end, Sink};
+
+    struct OutSink<'a>(&'a mut HostOut);
+    impl Sink for OutSink<'_> {
+        fn __w(&mut self) -> &mut impl Writer {
+            self.0
+        }
+    }
+
+    let mut host_out = BufQueues::global().acquire(64 << 10);
+    let canary = vec![0x5au8; 5000];
+    let ctrl = b"authorization: Bearer ctrl-canary-0123456789";
+
+    reset_copied_bytes();
+    host_out
+        .put_pair(tag::PAIR, "authorization", &canary)
+        .expect("secret pair forces growth");
+    OutSink(&mut host_out)
+        .part(1, end::CONTROL, ctrl)
+        .expect("control wire part");
+    assert!(
+        copied_bytes() >= canary.len() + ctrl.len(),
+        "HostOut secret PAIR + growth + CONTROL WIRE_PART must copy via secure::copy_bytes"
+    );
+    let mut recs = Records::new(host_out.bytes());
+    let pair = recs.next().expect("pair").expect("valid pair");
+    let (name, val) = pair.pair().expect("pair decode");
+    assert_eq!(name, "authorization");
+    assert_eq!(val, canary.as_slice());
+    let wp = recs.next().expect("wire part").expect("valid wire part");
+    assert_eq!(wp.tag, busbar_plugin_sdk::transport::tag::WIRE_PART);
+
+    reset_copied_bytes();
+    OutSink(&mut host_out)
+        .part(1, end::PAYLOAD, b"public-payload-chunk")
+        .expect("payload wire part");
+    assert_eq!(
+        copied_bytes(),
+        0,
+        "PAYLOAD WIRE_PART must stay on the plain copy path"
+    );
+
+    host_out.reset();
+    assert!(host_out.whole().iter().all(|&b| b == 0));
+
+    reset_copied_bytes();
+    host_out
+        .put_bytes(b"unclassified-raw-secret")
+        .expect("put_bytes");
+    assert!(copied_bytes() >= b"unclassified-raw-secret".len());
+    host_out.reset();
+    assert!(host_out.whole().iter().all(|&b| b == 0));
+}

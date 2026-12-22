@@ -249,39 +249,20 @@ pub enum Held<'o> {
 /// Stack buffer capacity for single-walk whole-or-nothing delivery before falling back to a second pass.
 pub const HELD: usize = 32;
 
-/// Validates the entire answer before delivering any item to `sink` or `record` (single pass up to [`HELD`]).
-#[allow(clippy::too_many_arguments)]
-pub fn decode_recording(
-    call: Call,
-    demux: bool,
-    declaration: Declaration<'_>,
-    recs: Records<'_>,
-    sink: &mut dyn FnMut(PlaneOut<'_>),
-    record: &mut dyn FnMut(MetricObsIn<'_>),
-    notes: &mut dyn Notes,
-) -> Result<(), FaultReason> {
-    let mut held: [Option<Held<'_>>; HELD] = [const { None }; HELD];
-    let mut items = 0usize;
-    notes.walked();
-    walk(call, demux, declaration, recs, notes, &mut |item| {
-        if let Some(slot) = held.get_mut(items) {
-            *slot = Some(item);
-        }
-        items += 1;
-    })?;
-    let mut hand = |item: Held<'_>| match item {
-        Held::Out(out) => sink(out),
-        Held::Metric(observation) => record(observation),
-    };
-    if items <= HELD {
-        held[..items]
-            .iter_mut()
-            .filter_map(Option::take)
-            .for_each(&mut hand);
-        return Ok(());
+macro_rules! sdk_one { ($($i:item)*) => { $($i)* }; }
+
+sdk_one! {
+    /// Compact hot-path staged item (`32 B` vs `88 B` for `Option<Held>`) for single-pass delivery.
+    /// Cold variants (`Channel`, `Metric`, `Trust`, `Sight`, `Store`, etc.) fall back to the second walk.
+    enum FastHeld<'o> { Empty, Respond(u16), Header(&'o str, u32, u32), Body(u32, u32), BodyUnchanged, End, Trailers, Forward(bool), WantU(u32, u64), WantText(u32, &'o str), UpCarrier(u32, u32), UpMethod(&'o str), UpPath(&'o str), UpOriginPath, UpScope(&'o str), UpBody(u32, u32), UpBodyUnchanged, UpEnd, UpCut, UpOpen, UpNew(u32, u32, u32), FactU(u32, u64), FactText(u32, &'o str), Ledger(&'o str, u64), LedgerUnread(u8), Finish, FinishClosed }
+    #[inline] fn span_in(base: &[u8], slice: &[u8]) -> Option<(u32, u32)> { if slice.is_empty() { return Some((0, 0)); } let off = slice.as_ptr().addr().checked_sub(base.as_ptr().addr())?; let end = off.checked_add(slice.len())?; if end > base.len() { return None; } Some((u32::try_from(off).ok()?, u32::try_from(slice.len()).ok()?)) }
+    #[inline] fn slice_of(base: &[u8], off: u32, len: u32) -> &[u8] { if len == 0 { return &[]; } let start = off as usize; &base[start..start + len as usize] }
+    impl<'o> FastHeld<'o> {
+        #[inline] fn from_held(base: &[u8], item: Held<'o>) -> Option<Self> { let Held::Out(out) = item else { return None; }; Some(match out { PlaneOut::Respond { status } => Self::Respond(status), PlaneOut::Header(name, val) => { let (o, l) = span_in(base, val)?; Self::Header(name, o, l) } PlaneOut::Body(b) => { let (o, l) = span_in(base, b)?; Self::Body(o, l) } PlaneOut::BodyUnchanged => Self::BodyUnchanged, PlaneOut::End => Self::End, PlaneOut::Trailers => Self::Trailers, PlaneOut::Forward { stream } => Self::Forward(stream), PlaneOut::Want(k, FactRef::U(v)) => Self::WantU(k, v), PlaneOut::Want(k, FactRef::Text(v)) => Self::WantText(k, v), PlaneOut::UpCarrier { carrier, outbound } => Self::UpCarrier(carrier, outbound), PlaneOut::UpMethod(m) => Self::UpMethod(m), PlaneOut::UpPath(p) => Self::UpPath(p), PlaneOut::UpOriginPath => Self::UpOriginPath, PlaneOut::UpScope(s) => Self::UpScope(s), PlaneOut::UpBody(b) => { let (o, l) = span_in(base, b)?; Self::UpBody(o, l) } PlaneOut::UpBodyUnchanged => Self::UpBodyUnchanged, PlaneOut::UpEnd => Self::UpEnd, PlaneOut::UpCut => Self::UpCut, PlaneOut::UpOpen => Self::UpOpen, PlaneOut::UpNew { exchange, carrier, outbound } => Self::UpNew(exchange, carrier, outbound), PlaneOut::Fact(k, FactRef::U(v)) => Self::FactU(k, v), PlaneOut::Fact(k, FactRef::Text(v)) => Self::FactText(k, v), PlaneOut::Ledger { thing, total_micros } => Self::Ledger(thing, total_micros), PlaneOut::LedgerUnread { reason } => Self::LedgerUnread(reason), PlaneOut::Finish => Self::Finish, PlaneOut::FinishClosed => Self::FinishClosed, _ => return None }) }
+        #[inline] fn into_plane_out(self, base: &'o [u8]) -> Option<PlaneOut<'o>> { Some(match self { Self::Empty => return None, Self::Respond(status) => PlaneOut::Respond { status }, Self::Header(name, o, l) => PlaneOut::Header(name, slice_of(base, o, l)), Self::Body(o, l) => PlaneOut::Body(slice_of(base, o, l)), Self::BodyUnchanged => PlaneOut::BodyUnchanged, Self::End => PlaneOut::End, Self::Trailers => PlaneOut::Trailers, Self::Forward(stream) => PlaneOut::Forward { stream }, Self::WantU(k, v) => PlaneOut::Want(k, FactRef::U(v)), Self::WantText(k, v) => PlaneOut::Want(k, FactRef::Text(v)), Self::UpCarrier(carrier, outbound) => PlaneOut::UpCarrier { carrier, outbound }, Self::UpMethod(m) => PlaneOut::UpMethod(m), Self::UpPath(p) => PlaneOut::UpPath(p), Self::UpOriginPath => PlaneOut::UpOriginPath, Self::UpScope(s) => PlaneOut::UpScope(s), Self::UpBody(o, l) => PlaneOut::UpBody(slice_of(base, o, l)), Self::UpBodyUnchanged => PlaneOut::UpBodyUnchanged, Self::UpEnd => PlaneOut::UpEnd, Self::UpCut => PlaneOut::UpCut, Self::UpOpen => PlaneOut::UpOpen, Self::UpNew(exchange, carrier, outbound) => PlaneOut::UpNew { exchange, carrier, outbound }, Self::FactU(k, v) => PlaneOut::Fact(k, FactRef::U(v)), Self::FactText(k, v) => PlaneOut::Fact(k, FactRef::Text(v)), Self::Ledger(thing, total_micros) => PlaneOut::Ledger { thing, total_micros }, Self::LedgerUnread(reason) => PlaneOut::LedgerUnread { reason }, Self::Finish => PlaneOut::Finish, Self::FinishClosed => PlaneOut::FinishClosed }) }
     }
-    notes.walked();
-    walk(call, demux, declaration, recs, notes, &mut hand)
+    /// Validates the entire answer before delivering any item to `sink` or `record` (single pass up to [`HELD`]).
+    #[allow(clippy::too_many_arguments)] pub fn decode_recording(call: Call, demux: bool, declaration: Declaration<'_>, recs: Records<'_>, sink: &mut dyn FnMut(PlaneOut<'_>), record: &mut dyn FnMut(MetricObsIn<'_>), notes: &mut dyn Notes) -> Result<(), FaultReason> { let base = recs.rest(); let mut held: [FastHeld<'_>; HELD] = [const { FastHeld::Empty }; HELD]; let (mut items, mut spilled) = (0usize, false); notes.walked(); walk(call, demux, declaration, recs, notes, &mut |item| { if !spilled { if let Some(slot) = held.get_mut(items) { if let Some(fast) = FastHeld::from_held(base, item) { *slot = fast; } else { spilled = true; } } else { spilled = true; } } items += 1; })?; if !spilled { for slot in &mut held[..items] { if let Some(out) = core::mem::replace(slot, FastHeld::Empty).into_plane_out(base) { sink(out); } } return Ok(()); } let mut hand = |item: Held<'_>| match item { Held::Out(out) => sink(out), Held::Metric(observation) => record(observation) }; notes.walked(); walk(call, demux, declaration, recs, notes, &mut hand) }
 }
 
 /// Retired plane record tag encountered in a refused answer.
@@ -297,6 +278,14 @@ pub fn retired_word(recs: Records<'_>) -> Option<RetiredWord> {
             .contains(&rec.tag)
             .then_some(RetiredWord::Tag(rec.tag))
     })
+}
+
+sdk_one! {
+    const PLANE_TAG_BASE: u16 = 0x0100;
+    const fn tag_bitset(tags: &[u16]) -> [u64; 8] { let mut bits = [0u64; 8]; let mut i = 0; while i < tags.len() { let off = tags[i].wrapping_sub(PLANE_TAG_BASE) as usize; assert!(off < 512, "plane tag outside 0x0100..=0x02FF bitset window"); bits[off >> 6] |= 1u64 << (off & 63); i += 1; } bits }
+    #[inline] const fn bitset_has(bits: &[u64; 8], tag: u16) -> bool { let off = tag.wrapping_sub(PLANE_TAG_BASE) as usize; off < 512 && (bits[off >> 6] & (1u64 << (off & 63))) != 0 }
+    const ADDED_BITS: [u64; 8] = tag_bitset(p::tag::ADDED_LIST);
+    const RETIRED_BITS: [u64; 8] = tag_bitset(&rt::RECORDS);
 }
 
 /// Walks and validates every record in `recs`, enforcing envelope, placement, revision, and cross-record rules.
@@ -320,7 +309,7 @@ pub fn walk<'o>(
     for rec in recs {
         let rec = rec.map_err(fault)?;
         top_level(rec.tag)?;
-        if p::tag::ADDED_LIST.contains(&rec.tag) && !declaration.additions().knows(rec.tag) {
+        if bitset_has(&ADDED_BITS, rec.tag) && !declaration.additions().knows(rec.tag) {
             return Err(FaultReason::UnknownTag(rec.tag));
         }
         if rec.tag == g::METRIC && call != Call::Channel {
@@ -332,11 +321,16 @@ pub fn walk<'o>(
         if rec.tag == t::CHANNEL && !demux {
             return Err(FaultReason::UnknownTag(t::CHANNEL));
         }
-        if rt::RECORDS.contains(&rec.tag) {
+        if bitset_has(&RETIRED_BITS, rec.tag) {
             return Err(misplaced(rec.tag));
         }
         place(call, &mut s, &rec)?;
-        projection_caps(call, declaration, &mut s, &rec, notes)?;
+        if matches!(
+            rec.tag,
+            g::CONVERSATION | t::CONTENT | g::FACT | g::FACT_TEXT
+        ) {
+            projection_caps(call, declaration, &mut s, &rec, notes)?;
+        }
         let out = match rec.tag {
             t::PROJECT_FIELD => project_field(&rec, declaration, &mut s, notes)?,
             t::CONTENT => content(&rec, declaration).map_err(fault)?,

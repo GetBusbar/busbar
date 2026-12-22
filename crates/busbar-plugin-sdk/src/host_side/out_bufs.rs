@@ -34,6 +34,7 @@ pub struct OutBuf {
     len: usize,
     high_water: usize,
     max_out: usize,
+    secret: bool,
 }
 
 impl OutBuf {
@@ -43,6 +44,7 @@ impl OutBuf {
             len: 0,
             high_water: 0,
             max_out,
+            secret: false,
         }
     }
 
@@ -62,6 +64,7 @@ impl OutBuf {
         }
         self.len = 0;
         self.high_water = 0;
+        self.secret = false;
     }
 }
 
@@ -103,7 +106,7 @@ impl HostOut {
     /// Append raw bytes without a record header; leaves buffer unchanged on `Full`.
     pub fn put_bytes(&mut self, bytes: &[u8]) -> Result<(), Full> {
         self.room(bytes.len())?;
-        self.append(bytes);
+        self.append_secret(bytes);
         Ok(())
     }
     pub fn is_held(&self) -> bool {
@@ -138,6 +141,7 @@ impl HostOut {
         held.buf = block;
         held.len = len.min(held.cap());
         held.high_water = 0;
+        held.secret = held.len > 0;
         held.raise(len);
         self.buf = Some(held);
         Some(answer)
@@ -167,6 +171,27 @@ impl HostOut {
     }
 }
 
+impl HostOut {
+    fn append_with(&mut self, bytes: &[u8], secret: bool) {
+        let Some(held) = self.buf.as_mut() else {
+            assert!(bytes.is_empty(), "a write into an empty HostOut");
+            return;
+        };
+        let end = held.len + bytes.len();
+        let Some(dst) = held.buf.get_mut(held.len..end) else {
+            panic!("a record write past the room it made");
+        };
+        if secret {
+            held.secret = true;
+            crate::secure::copy_bytes(dst, bytes);
+        } else {
+            dst.copy_from_slice(bytes);
+        }
+        held.len = end;
+        held.raise(end);
+    }
+}
+
 impl RawWrite for HostOut {
     fn written(&self) -> usize {
         self.buf.as_ref().map_or(0, |held| held.len)
@@ -184,26 +209,24 @@ impl RawWrite for HostOut {
         }
         let mut grown = queues.take(want, held.max_out);
         if let (Some(dst), Some(src)) = (grown.buf.get_mut(..held.len), held.buf.get(..held.len)) {
-            dst.copy_from_slice(src);
+            if held.secret {
+                crate::secure::copy_bytes(dst, src);
+            } else {
+                dst.copy_from_slice(src);
+            }
         }
         grown.len = held.len;
+        grown.secret = held.secret;
         grown.raise(held.len);
         let old = core::mem::replace(held, grown);
         queues.release(old);
         Ok(())
     }
     fn append(&mut self, bytes: &[u8]) {
-        let Some(held) = self.buf.as_mut() else {
-            assert!(bytes.is_empty(), "a write into an empty HostOut");
-            return;
-        };
-        let end = held.len + bytes.len();
-        let Some(dst) = held.buf.get_mut(held.len..end) else {
-            panic!("a record write past the room it made");
-        };
-        dst.copy_from_slice(bytes);
-        held.len = end;
-        held.raise(end);
+        self.append_with(bytes, false);
+    }
+    fn append_secret(&mut self, bytes: &[u8]) {
+        self.append_with(bytes, true);
     }
     fn patch(&mut self, at: usize, bytes: &[u8]) {
         if let Some(held) = self.buf.as_mut() {
@@ -274,6 +297,7 @@ fn grow_give(block: Vec<u8>) {
         len: 0,
         high_water: 0,
         max_out: 0,
+        secret: false,
     });
 }
 
@@ -645,6 +669,7 @@ pub(crate) fn give_back(block: Vec<u8>) {
         len: 0,
         high_water: 0,
         max_out: 0,
+        secret: false,
     });
 }
 
@@ -1387,6 +1412,19 @@ mod tests {
         })
         .join()
         .expect("the thread ran");
+    }
+
+    #[test]
+    fn host_out_append_secret_marks_buffer_and_survives_growth() {
+        let mut out = BufQueues::global().acquire(64 << 10);
+        let secret = [0x5au8; 5000];
+        assert!(out.room(secret.len()).is_ok());
+        out.append_secret(&secret);
+        assert!(out.buf.as_ref().is_some_and(|b| b.secret));
+        assert_eq!(out.bytes(), &secret[..]);
+        out.reset();
+        assert!(out.buf.as_ref().is_some_and(|b| !b.secret));
+        assert!(out.whole().iter().all(|&b| b == 0));
     }
 
     #[test]

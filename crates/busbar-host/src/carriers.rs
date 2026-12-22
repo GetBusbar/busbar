@@ -105,15 +105,16 @@ impl_one! {
     impl BodyStash { fn take(&mut self) -> Vec<u8> { self.bufs.pop().map_or_else(Vec::new, |b| { self.bytes = self.bytes.saturating_sub(b.capacity()); b }) } fn give(&mut self, mut buf: Vec<u8>) { clear_wiped(&mut buf); let cap = buf.capacity(); if cap > 0 && cap <= BODY_STASH_BUF_MAX && self.bufs.len() < BODY_STASH_MAX_BUFS && self.bytes.saturating_add(cap) <= BODY_STASH_MAX_BYTES { self.bytes += cap; self.bufs.push(buf); } } fn clear(&mut self) { self.bufs.clear(); self.bytes = 0; } }
     fn take_body_buf() -> Vec<u8> { BODY_STASH.try_with(|c| c.borrow_mut().take()).unwrap_or_default() }
     fn return_body_buf(mut buf: Vec<u8>) { if BODY_STASH.try_with(|c| c.borrow_mut().give(std::mem::take(&mut buf))).is_err() { clear_wiped(&mut buf); } }
-    const READ_LARGE: usize = 64 * 1024; const READ_LARGE_MAX_BUFS: usize = 2;
-    fn take_read_buf() -> WipedVec { take_read_sized(UPSTREAM_READ) }
+    const READ_INITIAL: usize = 4 * 1024; const READ_LARGE: usize = 64 * 1024; const READ_LARGE_MAX_BUFS: usize = 2; fn grow_read_buf(chunk: &mut WipedVec, n: usize) { if n == chunk.len() && chunk.len() < READ { wipe_bytes(chunk); **chunk = vec![0u8; READ]; } } fn take_read_buf() -> WipedVec { take_read_sized(UPSTREAM_READ) }
     fn take_read_sized(len: usize) -> WipedVec { WipedVec(READ_STASH.try_with(|c| { let mut p = c.borrow_mut(); let at = p.iter().position(|b| b.len() == len)?; Some(p.swap_remove(at)) }).ok().flatten().unwrap_or_else(|| vec![0u8; len])) }
     /// Wipes the `hwm` bytes reads touched (the rest is still zero), then stashes an exact 8 or 64 KiB buffer.
     fn return_read_buf(mut buf: Vec<u8>, hwm: usize) { let len = buf.len(); wipe_bytes(&mut buf[..hwm.min(len)]); let max = match len { UPSTREAM_READ => READ_STASH_MAX_BUFS, READ_LARGE => READ_LARGE_MAX_BUFS, _ => 0 }; if buf.capacity() == len { let _ = READ_STASH.try_with(|c| { let mut p = c.borrow_mut(); if p.iter().filter(|b| b.len() == len).count() < max { p.push(buf); } }); } }
-    fn shift_wiped(out: &mut Vec<u8>, off: usize) { if off >= out.len() { clear_wiped(out); } else if off > 0 { let rest = out.len() - off; out.copy_within(off.., 0); wipe_bytes(&mut out[rest..]); out.truncate(rest); } }
+    fn shift_wiped(out: &mut Vec<u8>, off: usize) { if off >= out.len() { clear_wiped(out); } else if off > 0 { let end = out.len(); let rest = end - off; busbar_plugin_sdk::secure::shift_front(out, off, end); wipe_bytes(&mut out[rest..]); out.truncate(rest); } }
     fn note_worker_activity() { let _ = WORKER_ACTIVITY.try_with(|c| c.set(c.get().wrapping_add(1))); }
     /// Boot teardown: frees this thread's cached blocks and the process-wide shared ones.
     pub fn flush_all() { busbar_plugin_sdk::host_side::BufQueues::flush_local(); busbar_plugin_sdk::host_side::BufQueues::flush_shared(); }
+    /// Drops clean, immutable, boot-only executable/RO pages of the running binary on Linux (no-op elsewhere).
+    pub fn release_boot_pages() -> usize { busbar_plugin_sdk::ffi::os::release_boot_pages() }
     fn flush_leases() { let _ = WORKER_LEASE.try_with(|c| c.borrow_mut().flush()); let _ = PEER_LEASE.try_with(|c| c.borrow_mut().flush()); }
     fn release_worker_idle() { flush_leases(); let _ = BODY_STASH.try_with(|c| c.borrow_mut().clear()); let _ = READ_STASH.try_with(|c| c.borrow_mut().clear()); busbar_plugin_sdk::host_side::BufQueues::flush_local(); let _ = UPSTREAM_CACHE.try_with(|c| { let mut cache = c.borrow_mut(); cache.evict_expired(Instant::now()); for (_, list) in &mut cache.buckets { for (up, _) in list { up.release_idle_bufs(); } } }); crate::needs::conn::sweep_all_idle(); }
     #[derive(Debug)] struct PeerBucket { bytes: AtomicUsize, conns: AtomicUsize }
@@ -320,8 +321,11 @@ impl SecurityHeaders {
             if !add_hsts && !add_nosniff { return None; }
             let hsts = add_hsts.then_some(self.hsts.as_deref()).flatten().map(|v| { let mut r = Reply::new(); let _ = r.put_pair(g::PAIR, "strict-transport-security", v.as_bytes()); r });
             let (hb, nb) = (hsts.as_ref().map_or(&[][..], Reply::as_bytes), if add_nosniff { &NOSNIFF_REC[..] } else { &[] });
-            let mut out = Vec::with_capacity(head.len() + hb.len() + nb.len());
-            out.extend_from_slice(head); out.extend_from_slice(hb); out.extend_from_slice(nb);
+            let (mid, total) = (head.len() + hb.len(), head.len() + hb.len() + nb.len());
+            let mut out = vec![0u8; total];
+            busbar_plugin_sdk::secure::copy_bytes(&mut out[..head.len()], head);
+            busbar_plugin_sdk::secure::copy_bytes(&mut out[head.len()..mid], hb);
+            busbar_plugin_sdk::secure::copy_bytes(&mut out[mid..total], nb);
             Some(out)
         }
     }
@@ -499,7 +503,9 @@ impl_one! {
 impl_one! {
     /// Starts the workers: single-worker listeners accept directly; multi-worker listeners accept on a dedicated
     /// `busbar-accept` thread and hand off raw sockets to the least-active worker's `LocalSet` (`TcpStream::from_std`).
-    pub fn serve<E: Exchange>(listeners: Vec<Listener>, exchange: Arc<E>) -> Result<Running, Refusal> { let workers = listeners.iter().map(|l| l.workers).max().unwrap_or(0); let mut doors: Share = Vec::with_capacity(listeners.len()); for listener in listeners { let door = Door { transport: listener.transport, upgrades: listener.upgrades, tls: listener.tls, gate: listener.gate, security: PreparedSecurity::new(&listener.security), limits: listener.limits }; for socket in listener.sockets { doors.push((socket, door.clone())); } } let ((accept_stop, accept_stopped), (stop, stopped), listeners_open) = (watch::channel(false), watch::channel(false), Arc::new(AtomicUsize::new(workers))); let (mut threads, (ready_tx, ready_rx)) = (Vec::with_capacity(workers + 1), std::sync::mpsc::channel()); let abort = |threads: Vec<JoinHandle<()>>| { let _ = (accept_stop.send(true), stop.send(true)); threads.into_iter().for_each(|t| { let _ = t.join(); }); }; if workers > 1 { let active_counts: Arc<[AtomicUsize]> = (0..workers).map(|_| AtomicUsize::new(0)).collect(); let mut txs = Vec::with_capacity(workers); for n in 0..workers { let (tx, rx) = tokio::sync::mpsc::channel::<Accepted>(HANDOFF_CAP); txs.push(tx); let (ex, s, o, rtx, counts) = (Arc::clone(&exchange), stopped.clone(), Arc::clone(&listeners_open), ready_tx.clone(), Arc::clone(&active_counts)); match std::thread::Builder::new().name(format!("busbar-worker-{n}")).spawn(move || worker_handoff(rx, n, counts, ex, s, o, rtx)) { Ok(t) => threads.push(t), Err(e) => { drop(txs); abort(threads); return Err(Refusal::new(BOOT_FATAL, format!("cannot start a worker: {e}"))); } } } let accept_tx = ready_tx.clone(); match std::thread::Builder::new().name("busbar-accept".into()).spawn(move || accept_driver(doors, txs, active_counts, accept_stopped, accept_tx)) { Ok(t) => threads.push(t), Err(e) => { abort(threads); return Err(Refusal::new(BOOT_FATAL, format!("cannot start accept thread: {e}"))); } } drop(ready_tx); if let Err(why) = collect_worker_ready(workers + 1, &ready_rx) { abort(threads); return Err(Refusal::new(BOOT_FATAL, why)); } return Ok(Running { accept_stop: Some(accept_stop), listeners_open: Some(listeners_open), stop, threads }); }; if workers > 0 { let (ex, a_s, s, o, tx) = (Arc::clone(&exchange), accept_stopped, stopped, Arc::clone(&listeners_open), ready_tx.clone()); match std::thread::Builder::new().name("busbar-worker-0".into()).spawn(move || worker(doors, ex, a_s, s, o, tx)) { Ok(t) => threads.push(t), Err(e) => { abort(threads); return Err(Refusal::new(BOOT_FATAL, format!("cannot start a worker: {e}"))); } } } drop(ready_tx); if let Err(why) = collect_worker_ready(workers, &ready_rx) { abort(threads); return Err(Refusal::new(BOOT_FATAL, why)); } Ok(Running { accept_stop: Some(accept_stop), listeners_open: Some(listeners_open), stop, threads }) }
+    pub fn serve<E: Exchange>(listeners: Vec<Listener>, exchange: Arc<E>) -> Result<Running, Refusal> { serve_named(listeners, exchange, "busbar-worker") }
+    /// Like [`serve`], naming worker threads `{prefix}-{n}` (e.g. `busbar-admin-0` for the admin listener).
+    pub fn serve_named<E: Exchange>(listeners: Vec<Listener>, exchange: Arc<E>, prefix: &str) -> Result<Running, Refusal> { let workers = listeners.iter().map(|l| l.workers).max().unwrap_or(0); let mut doors: Share = Vec::with_capacity(listeners.len()); for listener in listeners { let door = Door { transport: listener.transport, upgrades: listener.upgrades, tls: listener.tls, gate: listener.gate, security: PreparedSecurity::new(&listener.security), limits: listener.limits }; for socket in listener.sockets { doors.push((socket, door.clone())); } } let ((accept_stop, accept_stopped), (stop, stopped), listeners_open) = (watch::channel(false), watch::channel(false), Arc::new(AtomicUsize::new(workers))); let (mut threads, (ready_tx, ready_rx)) = (Vec::with_capacity(workers + 1), std::sync::mpsc::channel()); let abort = |threads: Vec<JoinHandle<()>>| { let _ = (accept_stop.send(true), stop.send(true)); threads.into_iter().for_each(|t| { let _ = t.join(); }); }; if workers > 1 { let active_counts: Arc<[AtomicUsize]> = (0..workers).map(|_| AtomicUsize::new(0)).collect(); let mut txs = Vec::with_capacity(workers); for n in 0..workers { let (tx, rx) = tokio::sync::mpsc::channel::<Accepted>(HANDOFF_CAP); txs.push(tx); let (ex, s, o, rtx, counts) = (Arc::clone(&exchange), stopped.clone(), Arc::clone(&listeners_open), ready_tx.clone(), Arc::clone(&active_counts)); match std::thread::Builder::new().name(format!("{prefix}-{n}")).spawn(move || worker_handoff(rx, n, counts, ex, s, o, rtx)) { Ok(t) => threads.push(t), Err(e) => { drop(txs); abort(threads); return Err(Refusal::new(BOOT_FATAL, format!("cannot start a worker: {e}"))); } } } let accept_tx = ready_tx.clone(); match std::thread::Builder::new().name("busbar-accept".into()).spawn(move || accept_driver(doors, txs, active_counts, accept_stopped, accept_tx)) { Ok(t) => threads.push(t), Err(e) => { abort(threads); return Err(Refusal::new(BOOT_FATAL, format!("cannot start accept thread: {e}"))); } } drop(ready_tx); if let Err(why) = collect_worker_ready(workers + 1, &ready_rx) { abort(threads); return Err(Refusal::new(BOOT_FATAL, why)); } return Ok(Running { accept_stop: Some(accept_stop), listeners_open: Some(listeners_open), stop, threads }); }; if workers > 0 { let (ex, a_s, s, o, tx) = (Arc::clone(&exchange), accept_stopped, stopped, Arc::clone(&listeners_open), ready_tx.clone()); match std::thread::Builder::new().name(format!("{prefix}-0")).spawn(move || worker(doors, ex, a_s, s, o, tx)) { Ok(t) => threads.push(t), Err(e) => { abort(threads); return Err(Refusal::new(BOOT_FATAL, format!("cannot start a worker: {e}"))); } } } drop(ready_tx); if let Err(why) = collect_worker_ready(workers, &ready_rx) { abort(threads); return Err(Refusal::new(BOOT_FATAL, why)); } Ok(Running { accept_stop: Some(accept_stop), listeners_open: Some(listeners_open), stop, threads }) }
 }
 
 impl_one! {
@@ -872,7 +878,7 @@ impl Inbox {
         if self.open.is_empty() {
             return None;
         }
-        let (now_std, now_tk) = (Instant::now(), tokio::time::Instant::now());
+        let (now_std, now_tk) = (cached_now(), cached_tokio_now());
         self.open
             .iter()
             .map(|o| {
@@ -1205,38 +1211,10 @@ impl Answer<'_> {
     }
 }
 
-fn try_write_vectored_plain(
-    tcp: &TcpStream,
-    iov: &[std::io::IoSlice<'_>],
-) -> Result<usize, String> {
-    let res = if iov.len() == 1 {
-        tcp.try_write(iov[0].as_ref())
-    } else {
-        let total: usize = iov.iter().map(|s| s.len()).sum();
-        if total <= 1024 {
-            let mut stack = [0u8; 1024];
-            let mut at = 0;
-            for slice in iov {
-                let b = slice.as_ref();
-                stack[at..at + b.len()].copy_from_slice(b);
-                at += b.len();
-            }
-            let r = tcp.try_write(&stack[..total]);
-            wipe_bytes(&mut stack[..total]);
-            r
-        } else {
-            tcp.try_write_vectored(iov)
-        }
-    };
-    match res {
-        Ok(0) => Err("write: zero bytes".into()),
-        Ok(n) => Ok(n),
-        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(0),
-        Err(e) => Err(format!("write: {e}")),
-    }
-}
-
 impl_one! {
+    struct WipeStack([u8; 1024], usize);
+    impl Drop for WipeStack { fn drop(&mut self) { wipe_bytes(&mut self.0[..self.1]); } }
+    fn try_write_vectored_plain(tcp: &TcpStream, iov: &[std::io::IoSlice<'_>], all_payload: bool) -> Result<usize, String> { let res = if iov.len() == 1 { tcp.try_write(iov[0].as_ref()) } else if all_payload { let total: usize = iov.iter().map(|s| s.len()).sum(); if total <= 1024 { let mut stack = WipeStack([0u8; 1024], total); let mut at = 0; for slice in iov { let b = slice.as_ref(); stack.0[at..at + b.len()].copy_from_slice(b); at += b.len(); } tcp.try_write(&stack.0[..total]) } else { tcp.try_write_vectored(iov) } } else { tcp.try_write_vectored(iov) }; match res { Ok(0) => Err("write: zero bytes".into()), Ok(n) => Ok(n), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(0), Err(e) => Err(format!("write: {e}")) } }
     fn call_stamped<T>(parts: &[&[u8]], stamped: &[u8], f: impl FnOnce(&[&[u8]]) -> T) -> T { if parts.len() <= 4 { let mut adj: [&[u8]; 4] = [&[]; 4]; adj[0] = stamped; adj[1..parts.len()].copy_from_slice(&parts[1..]); f(&adj[..parts.len()]) } else { let mut adj = Vec::with_capacity(parts.len()); adj.push(stamped); adj.extend_from_slice(&parts[1..]); f(&adj) } }
     /// Stamps security response headers onto `parts[0]` when `pieces` includes `E_HEAD`, calling `f` with the slice.
     fn with_stamped_head<T>(security: &PreparedSecurity, tls: bool, pieces: u32, parts: &[&[u8]], f: impl FnOnce(&[&[u8]]) -> T) -> T {
@@ -1244,13 +1222,15 @@ impl_one! {
         let (add_hsts, add_nosniff) = stamp_flags(head, tls && security.hsts_rec.is_some(), security.nosniff);
         if !add_hsts && !add_nosniff { return f(parts); }
         let (hsts, nosniff) = (if add_hsts { security.hsts_rec.as_deref().unwrap_or_default() } else { &[] }, if add_nosniff { &NOSNIFF_REC[..] } else { &[] });
-        let total = head.len() + hsts.len() + nosniff.len();
+        let (mid, total) = (head.len() + hsts.len(), head.len() + hsts.len() + nosniff.len());
         if total <= 1024 {
-            let mut stack = [0u8; 1024]; let mid = head.len() + hsts.len();
-            stack[..head.len()].copy_from_slice(head); stack[head.len()..mid].copy_from_slice(hsts); stack[mid..total].copy_from_slice(nosniff);
-            let res = call_stamped(parts, &stack[..total], f); wipe_bytes(&mut stack[..total]); res
+            let mut stack = WipeStack([0u8; 1024], total);
+            busbar_plugin_sdk::secure::copy_bytes(&mut stack.0[..head.len()], head); busbar_plugin_sdk::secure::copy_bytes(&mut stack.0[head.len()..mid], hsts); busbar_plugin_sdk::secure::copy_bytes(&mut stack.0[mid..total], nosniff);
+            call_stamped(parts, &stack.0[..total], f)
         } else {
-            let mut buf = WipedVec(Vec::with_capacity(total)); buf.extend_from_slice(head); buf.extend_from_slice(hsts); buf.extend_from_slice(nosniff); call_stamped(parts, &buf, f)
+            let mut buf = WipedVec(vec![0u8; total]);
+            busbar_plugin_sdk::secure::copy_bytes(&mut buf[..head.len()], head); busbar_plugin_sdk::secure::copy_bytes(&mut buf[head.len()..mid], hsts); busbar_plugin_sdk::secure::copy_bytes(&mut buf[mid..total], nosniff);
+            call_stamped(parts, &buf, f)
         }
     }
 }
@@ -1288,7 +1268,7 @@ impl Respond for Answer<'_> {
                         arg,
                         effective,
                         self.out,
-                        |iov| try_write_vectored_plain(tcp, iov),
+                        |iov, all_payload| try_write_vectored_plain(tcp, iov, all_payload),
                         &mut on_ev,
                     );
                     if res.is_err() {
@@ -1681,15 +1661,14 @@ async fn serve_conn<E: Exchange>(
         };
     inbox.clear_head_due(&mut head_due);
     if flow.multiplex {
-        serve_conn_h2(
+        return Box::pin(serve_conn_h2(
             tcp,
             (session, out, inbox, flow, None),
             (is_tls, security.clone(), limits, head_due),
             exchange,
             stopped,
-        )
+        ))
         .await;
-        return;
     }
     let mut sleep = new_timer();
     let meta = (
@@ -1726,7 +1705,7 @@ async fn serve_conn<E: Exchange>(
     let mut wake = run_settle!(flow);
     let (mut input, mut chunk, mut first_read, mut preface) = (
         InputBuf::default(),
-        WipedVec(vec![0u8; READ]),
+        WipedVec(vec![0u8; READ_INITIAL]),
         true,
         Vec::new(),
     );
@@ -1798,15 +1777,14 @@ async fn serve_conn<E: Exchange>(
                 None
             };
             if let Some(init) = h2_init {
-                serve_conn_h2(
+                return Box::pin(serve_conn_h2(
                     tcp,
                     (session, out, inbox, Flow::default(), Some(init)),
                     (is_tls, security.clone(), limits, head_due),
                     exchange,
                     stopped.clone(),
-                )
+                ))
                 .await;
-                return;
             }
         }
         let incoming = if h1_prefix.is_empty() {
@@ -1843,6 +1821,7 @@ async fn serve_conn<E: Exchange>(
                 break;
             }
         }
+        grow_read_buf(&mut chunk, n);
     }
 }
 
@@ -2240,7 +2219,7 @@ fn h2_next_deadline(
 impl_one! {
     /// One read of `tcp` into `chunk`, bounded by the earlier of the session's WAKE_AT time `wake` and `deadline`.
     /// A read cut short by either timer takes no bytes (tokio's read is cancel safe).
-    async fn read_or_wake<S: AsyncRead + Unpin + ?Sized>(tcp: &mut S, chunk: &mut [u8], wake: Option<u64>, deadline: Option<tokio::time::Instant>, sleep: &mut Timer) -> ReadStep { let wake_at = wake.map(|at| tokio::time::Instant::from_std(busbar_plugin_sdk::host_side::mono_epoch()) + Duration::from_nanos(at)); let (target, is_deadline) = match (wake_at, deadline) { (None, None) => { let res = tcp.read(chunk).await; busbar_plugin_sdk::host_side::refresh_mono_ns(); return ReadStep::Read(res); } (Some(w), None) => (w, false), (None, Some(d)) => (d, true), (Some(w), Some(d)) if d <= w => (d, true), (Some(w), Some(_)) => (w, false) }; if cached_tokio_now() >= target { let now = tokio::time::Instant::now(); busbar_plugin_sdk::host_side::set_mono_instant(now.into_std()); if now >= target { return if is_deadline { ReadStep::Deadline } else { ReadStep::Wake }; } } let mut parked = false; std::future::poll_fn(|cx| { let mut rbuf = tokio::io::ReadBuf::new(chunk); if let Poll::Ready(res) = Pin::new(&mut *tcp).poll_read(cx, &mut rbuf) { if parked { busbar_plugin_sdk::host_side::refresh_mono_ns(); } return Poll::Ready(ReadStep::Read(res.map(|()| rbuf.filled().len()))); } parked = true; loop { let cur = sleep.deadline(); if sleep.is_elapsed() || target < cur || target.saturating_duration_since(cur) > Duration::from_millis(250) { sleep.as_mut().reset(target); } match sleep.as_mut().poll(cx) { Poll::Ready(()) => { if sleep.deadline() < target { sleep.as_mut().reset(target); continue; } busbar_plugin_sdk::host_side::refresh_mono_ns(); return Poll::Ready(if is_deadline { ReadStep::Deadline } else { ReadStep::Wake }); } Poll::Pending => return Poll::Pending, } } }).await }
+    async fn read_or_wake<S: AsyncRead + Unpin + ?Sized>(tcp: &mut S, chunk: &mut [u8], wake: Option<u64>, deadline: Option<tokio::time::Instant>, sleep: &mut Timer) -> ReadStep { let wake_at = wake.map(|at| tokio::time::Instant::from_std(busbar_plugin_sdk::host_side::mono_epoch()) + Duration::from_nanos(at)); let (target, is_deadline) = match (wake_at, deadline) { (None, None) => { let res = tcp.read(chunk).await; busbar_plugin_sdk::host_side::refresh_mono_ns(); return ReadStep::Read(res); } (Some(w), None) => (w, false), (None, Some(d)) => (d, true), (Some(w), Some(d)) if d <= w => (d, true), (Some(w), Some(_)) => (w, false) }; if cached_tokio_now() >= target { let now = tokio::time::Instant::now(); busbar_plugin_sdk::host_side::set_mono_instant(now.into_std()); if now >= target { return if is_deadline { ReadStep::Deadline } else { ReadStep::Wake }; } } std::future::poll_fn(|cx| { let mut rbuf = tokio::io::ReadBuf::new(chunk); if let Poll::Ready(res) = Pin::new(&mut *tcp).poll_read(cx, &mut rbuf) { busbar_plugin_sdk::host_side::refresh_mono_ns(); return Poll::Ready(ReadStep::Read(res.map(|()| rbuf.filled().len()))); } loop { let cur = sleep.deadline(); if sleep.is_elapsed() || target < cur || target.saturating_duration_since(cur) > Duration::from_millis(250) { sleep.as_mut().reset(target); } match sleep.as_mut().poll(cx) { Poll::Ready(()) => { if sleep.deadline() < target { sleep.as_mut().reset(target); continue; } busbar_plugin_sdk::host_side::refresh_mono_ns(); return Poll::Ready(if is_deadline { ReadStep::Deadline } else { ReadStep::Wake }); } Poll::Pending => return Poll::Pending, } } }).await }
 }
 
 impl_one! {
@@ -2539,7 +2518,7 @@ impl Upstream {
     }
 
     impl_one! {
-        async fn emit_open(&mut self, bits: u32, parts: &[&[u8]]) -> Result<(), String> { self.ended = false; self.stream = 0; let mut opened = None; let flow = if let UpstreamWire::Plain(tcp) = &self.tcp { if self.out.is_empty() { self.session.emit_direct(0, bits, 0, parts, &mut self.out, |iov| try_write_vectored_plain(tcp, iov), &mut |e| { if let Event::Opened(stream) = e { opened = Some(stream); } }).inspect_err(|_| self.closed = true)? } else { self.session.emit(0, bits, 0, parts, &mut self.out, &mut |e| { if let Event::Opened(stream) = e { opened = Some(stream); } })? } } else { self.session.emit(0, bits, 0, parts, &mut self.out, &mut |e| { if let Event::Opened(stream) = e { opened = Some(stream); } })? }; self.apply_flow(flow); self.stream = opened.ok_or("the upstream dial opened no stream")?; if self.out.is_empty() { Ok(()) } else { self.flush_out().await } }
+        async fn emit_open(&mut self, bits: u32, parts: &[&[u8]]) -> Result<(), String> { self.ended = false; self.stream = 0; let mut opened = None; let flow = if let UpstreamWire::Plain(tcp) = &self.tcp { if self.out.is_empty() { self.session.emit_direct(0, bits, 0, parts, &mut self.out, |iov, all_payload| try_write_vectored_plain(tcp, iov, all_payload), &mut |e| { if let Event::Opened(stream) = e { opened = Some(stream); } }).inspect_err(|_| self.closed = true)? } else { self.session.emit(0, bits, 0, parts, &mut self.out, &mut |e| { if let Event::Opened(stream) = e { opened = Some(stream); } })? } } else { self.session.emit(0, bits, 0, parts, &mut self.out, &mut |e| { if let Event::Opened(stream) = e { opened = Some(stream); } })? }; self.apply_flow(flow); self.stream = opened.ok_or("the upstream dial opened no stream")?; if self.out.is_empty() { Ok(()) } else { self.flush_out().await } }
         async fn emit_on(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> { let flow = self.session.emit(self.stream, pieces, arg, parts, &mut self.out, &mut |_| {})?; self.apply_flow(flow); self.flush_out().await }
         /// Reads once bounded by `deadline`, reusing this upstream's internal `Sleep` timer (`Ok(None)` on deadline).
         pub async fn read_until<F: FnMut(Event<'_>) + ?Sized>(&mut self, deadline: Option<tokio::time::Instant>, on: &mut F) -> Result<Option<bool>, String> { self.read_until_coalesced(deadline, false, on).await }
