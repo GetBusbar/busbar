@@ -412,3 +412,15 @@ fn a_writer_without_its_own_put_records_refuses_and_writes_nothing() {
     again.put_text(tag::TEXT, "prior").unwrap();
     assert_eq!(bytes, expected, "the whole backing is byte-identical");
 }
+
+#[test]
+fn wire_part_marks_reply_sensitive_by_default() {
+    let mut reply = Reply::new();
+    reply
+        .put_parts(
+            crate::transport::tag::WIRE_PART,
+            &[&[0u8; 16], b"authorization: Bearer secret-canary"],
+        )
+        .expect("wire part");
+    assert!(reply.secret, "WIRE_PART must default to protected copy");
+}
