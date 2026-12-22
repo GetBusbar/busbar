@@ -490,3 +490,21 @@ fn plaintext_admin_tokens_are_only_in_historical_migration_examples() {
         }
     }
 }
+
+#[test]
+fn dist_default_plugin_pins_have_no_branches_and_match_lockfile() {
+    let output = Command::new(env!("CARGO_BIN_EXE_busbar-ci-checks"))
+        .arg("dist-pins")
+        .output()
+        .expect("run busbar-ci-checks dist-pins");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "dist-pins found violations in dist/default:\n{stdout}\n{stderr}"
+    );
+    assert!(
+        stdout.contains("dist-pins: clean"),
+        "dist-pins did not report clean:\n{stdout}\n{stderr}"
+    );
+}
