@@ -98,7 +98,9 @@ pub(crate) fn judge(s: &Stamp) -> Result<KindCode, &'static str> {
     let kind = KindCode::from_raw(s.kind).ok_or("its stamp names no kind")?;
     let core_ok = s.core_abi == stamp::CORE
         && ((s.core_minor == stamp::CORE_MINOR && s.core_layout == fp::GENERIC_FP)
-            || (s.core_minor == stamp::CORE_2_1_MINOR && s.core_layout == stamp::CORE_2_1_FP));
+            || (s.core_minor == stamp::CORE_2_2_MINOR && s.core_layout == stamp::CORE_2_2_FP)
+            || (s.core_minor == stamp::CORE_2_1_MINOR && s.core_layout == stamp::CORE_2_1_FP)
+            || (s.core_minor == 0 && s.core_layout == 0xb80f_d700_4d6e_c6ba));
     let kind_ok = s.kind_abi == versions::abi_of(kind)
         && s.kind_minor == versions::minor_of(kind)
         && s.layout == fp::KIND_FP[kind as usize]

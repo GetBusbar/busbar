@@ -158,6 +158,7 @@ fn make_cell(
     }
 }
 
+#[cfg(test)]
 pub(super) fn cells_of(sealed: &Sealed) -> Vec<(Cell, i128)> {
     let unit = &sealed.unit;
     let Some(key_id) = unit.key.as_deref().filter(|_| {
@@ -319,6 +320,22 @@ pub(super) fn uses_of(sealed: &Sealed, buckets: &[(String, u64)]) -> Vec<(Use, i
         );
     }
     cells
+}
+
+impl_one! {
+    #[derive(Clone, Copy)] enum CounterRef<'a> { Requests, Unit(&'a str) }
+    impl CounterRef<'_> { fn matches(self, c: &Counter) -> bool { match (self, c) { (Self::Requests, Counter::Requests) => true, (Self::Unit(a), Counter::Unit(b)) => a == b, _ => false } } fn into_owned(self) -> Counter { match self { Self::Requests => Counter::Requests, Self::Unit(u) => Counter::Unit(u.to_owned()) } } }
+    fn lane_eq(lane: &str, inst: &str, member: &str, sep: bool) -> bool { if sep { lane.len() == inst.len() + 1 + member.len() && lane.starts_with(inst) && lane.as_bytes().get(inst.len()) == Some(&(LANE_SEP as u8)) && lane.ends_with(member) } else { lane == member } }
+    fn lane_owned(inst: &str, member: &str, sep: bool) -> String { if sep { let mut s = String::with_capacity(inst.len() + 1 + member.len()); s.push_str(inst); s.push(LANE_SEP); s.push_str(member); s } else { member.to_owned() } }
+    /// Reusable per-batch metering/usage aggregator: coalesces identical `(Cell/Use)` keys across a batch with zero per-unit allocations.
+    #[derive(Debug, Default)] pub(super) struct MeterBatch { pub(super) meters: Vec<(Cell, i128)>, pub(super) uses: Vec<(Use, i128, u128)>, pub(super) first_ms: Option<u64> }
+    impl MeterBatch {
+        pub(super) const FLUSH_AT: usize = 64;
+        pub(super) fn should_flush(&self) -> bool { self.meters.len() >= Self::FLUSH_AT || self.uses.len() >= Self::FLUSH_AT }
+        fn add_meter(&mut self, day: u64, key_id: &str, (inst, m, sep): (&str, &str, bool), prov: &str, (from_ms, ver, group): (u64, &str, &str), counter: CounterRef<'_>, delta: i128) { if let Some((_, acc)) = self.meters.iter_mut().find(|(c, _)| c.day == day && c.priced_from_ms == from_ms && counter.matches(&c.counter) && c.key_id == key_id && c.provider == prov && c.group == group && c.version == ver && lane_eq(&c.lane, inst, m, sep)) { *acc = acc.saturating_add(delta); return; } self.meters.push((Cell { day, key_id: key_id.to_owned(), lane: lane_owned(inst, m, sep), provider: prov.to_owned(), priced_from_ms: from_ms, group: group.to_owned(), version: ver.to_owned(), counter: counter.into_owned() }, delta)); }
+        fn add_use(&mut self, bucket: &str, window: u64, (inst, m, sep): (&str, &str, bool), counter: CounterRef<'_>, era: &str, delta: i128, count_use: bool) { if let Some((_, sd, ld)) = self.uses.iter_mut().find(|(u, _, _)| u.window == window && counter.matches(&u.counter) && u.bucket == bucket && u.era == era && lane_eq(&u.lane, inst, m, sep)) { *sd = sd.saturating_add(delta); if count_use { *ld = ld.saturating_add(delta.unsigned_abs()); } return; } self.uses.push((Use { bucket: bucket.to_owned(), window, lane: lane_owned(inst, m, sep), counter: counter.into_owned(), era: era.to_owned() }, delta, if count_use { delta.unsigned_abs() } else { 0 })); }
+        pub(super) fn add_unit(&mut self, sealed: &Sealed, buckets: &[(String, u64)], (from_ms, ver, era_at): (u64, &str, &str), linked_ms: u64, count_use: bool) { let unit = &sealed.unit; if unit.instance == ADMIN || refused_unbilled(unit) { return; } let m = unit.member.as_deref().unwrap_or_default(); let sess = unit.session_fees.min(sealed.fee_count); let req = sealed.fee_count.saturating_sub(sess); if let Some(key_id) = unit.key.as_deref().filter(|_| unit.money || unit.counted) { self.first_ms.get_or_insert(linked_ms); let seconds = unit.arrived_ms / 1000; let day = seconds - seconds % DAY_S; let (sep, prov) = match unit.provider.as_deref().filter(|p| !p.is_empty()) { Some(p) => (true, p), None => (false, unit.instance.as_ref()) }; let group = unit.group.as_deref().unwrap_or_default(); let lane = (unit.instance.as_ref(), m, sep); self.add_meter(day, key_id, lane, prov, (from_ms, ver, group), CounterRef::Requests, 1); if unit.money { if req > 0 { self.add_meter(day, key_id, ("", "", false), unit.instance.as_ref(), (from_ms, ver, group), CounterRef::Unit(FEE_UNIT), fees(req)); }; if sess > 0 { self.add_meter(day, key_id, ("", "", false), unit.instance.as_ref(), (from_ms, ver, group), CounterRef::Unit(SESSION_FEE_UNIT), fees(sess)); } for (class, micros) in unit.classes.iter().filter(|(_, n)| *n > 0) { self.add_meter(day, key_id, lane, prov, (from_ms, ver, group), CounterRef::Unit(class.as_ref()), i128::from(*micros)); } } }; if !buckets.is_empty() { self.first_ms.get_or_insert(linked_ms); for (bucket, window) in buckets { self.add_use(bucket, *window, ("", "", false), CounterRef::Requests, "", 1, count_use); if req > 0 { self.add_use(bucket, *window, (unit.instance.as_ref(), "", true), CounterRef::Unit(FEE_UNIT), era_at, fees(req), count_use); }; if sess > 0 { self.add_use(bucket, *window, (unit.instance.as_ref(), "", true), CounterRef::Unit(SESSION_FEE_UNIT), era_at, fees(sess), count_use); }; if unit.money { for (class, micros) in unit.classes.iter().filter(|(_, n)| *n > 0) { self.add_use(bucket, *window, (unit.instance.as_ref(), m, true), CounterRef::Unit(class.as_ref()), era_at, i128::from(*micros), count_use); } } } } }
+    }
 }
 
 #[cfg(test)]

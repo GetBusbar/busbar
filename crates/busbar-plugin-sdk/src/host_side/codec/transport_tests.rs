@@ -289,6 +289,14 @@ mod session {
                 end_stream,
                 head,
             } => format!("head {stream} end={end_stream} recs={}", head.count()),
+            TransportOut::SlabHead {
+                stream,
+                end_stream,
+                slab,
+            } => format!(
+                "slab-head {stream} end={end_stream} pairs={}",
+                slab.header().n_pairs
+            ),
             TransportOut::StreamBody {
                 stream,
                 flags,

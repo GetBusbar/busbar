@@ -229,13 +229,27 @@ fn plain_call<M: Image, const S: usize>(
 }
 
 pub(crate) const TAG_PLANE_FINISH_CLOSED: u16 = 0x0209;
+/// Generic `ANSWER_SLAB` tag (`0x0063`); compile-time asserted equal in `busbar-plugin-sdk`.
+pub const TAG_ANSWER_SLAB: u16 = 0x0063;
+/// Fixed `AnswerSlab` header size in bytes (88 bytes).
+pub const SLAB_HEADER_LEN: usize = 88;
+/// Supported `AnswerSlab.version`.
+pub const SLAB_VERSION: u16 = 1;
+/// Byte offset of `AnswerSlab.flags` (`u32` little-endian).
+pub const SLAB_FLAGS_OFF: usize = 4;
+/// `AnswerSlab.flags` bit for `FINISH_CLOSED`.
+pub const SLAB_FLAG_FINISH_CLOSED: u32 = 1 << 14;
+/// Lowest and highest `AnswerSlab.op` values belonging to plane calls (`PLANE_REQUEST..=PLANE_PROBE`).
+pub const SLAB_PLANE_OP_MIN: u16 = 1;
+pub const SLAB_PLANE_OP_MAX: u16 = 8;
 
-/// Whether a FINISH_CLOSED record is in `bytes`: the one reading both sides retire a session by.
+/// Whether a `FINISH_CLOSED` marker (record `0x0209` or a plane `ANSWER_SLAB` with
+/// `SLAB_FLAG_FINISH_CLOSED`) is in `bytes`: the one reading both sides retire a session by.
 pub(crate) fn bytes_have_finish_closed(mut bytes: &[u8]) -> bool {
     while bytes.len() >= 8 {
-        let tag = u16::from_ne_bytes([bytes[0], bytes[1]]);
-        let reserved = u16::from_ne_bytes([bytes[2], bytes[3]]);
-        let Ok(len) = usize::try_from(u32::from_ne_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]))
+        let tag = u16::from_le_bytes([bytes[0], bytes[1]]);
+        let reserved = u16::from_le_bytes([bytes[2], bytes[3]]);
+        let Ok(len) = usize::try_from(u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]))
         else {
             return false;
         };
@@ -245,6 +259,22 @@ pub(crate) fn bytes_have_finish_closed(mut bytes: &[u8]) -> bool {
         }
         if tag == TAG_PLANE_FINISH_CLOSED && reserved == 0 && len == 0 {
             return true;
+        }
+        if tag == TAG_ANSWER_SLAB && reserved == 0 && len >= SLAB_HEADER_LEN {
+            let version = u16::from_le_bytes([rest[0], rest[1]]);
+            let op = u16::from_le_bytes([rest[2], rest[3]]);
+            let flags = u32::from_le_bytes([
+                rest[SLAB_FLAGS_OFF],
+                rest[SLAB_FLAGS_OFF + 1],
+                rest[SLAB_FLAGS_OFF + 2],
+                rest[SLAB_FLAGS_OFF + 3],
+            ]);
+            if version == SLAB_VERSION
+                && (SLAB_PLANE_OP_MIN..=SLAB_PLANE_OP_MAX).contains(&op)
+                && flags & SLAB_FLAG_FINISH_CLOSED != 0
+            {
+                return true;
+            }
         }
         let Some(padded) = len.checked_add(7).map(|n| n & !7) else {
             return false;

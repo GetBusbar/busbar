@@ -44,12 +44,14 @@
 /* A version is first.second per contract: the first number moves when something is changed or removed, the
  * second when something is added. An image carries the core's and its kind's (interface revision C.4). */
 #define BB_CORE 2u
-/* Stamping follows use: BB_CORE_MINOR and BB_GENERIC_FP are the core 2.1 line, which every image that calls no core 2.2
- * algorithm stamps (it loads on a 2.1 Engine). An image that calls BBC_GENERIC_ALG_PBKDF2_HMAC_SHA512,
- * BBC_GENERIC_ALG_AES_CBC_ENCRYPT or BBC_GENERIC_ALG_AES_CBC_DECRYPT stamps BB_CORE_MINOR_2_2 and BB_GENERIC_FP_2_2
- * instead (it needs an Engine that speaks core 2.2; a 2.1 Engine answers those algorithms INVALID). */
+/* Stamping follows use: BB_CORE_MINOR and BB_GENERIC_FP are the core 2.1 line, which every image that uses neither
+ * core 2.2 host algorithms nor core 2.3 AnswerSlab stamps (it loads on a 2.1 Engine). An image that calls
+ * BBC_GENERIC_ALG_PBKDF2_HMAC_SHA512, BBC_GENERIC_ALG_AES_CBC_ENCRYPT or BBC_GENERIC_ALG_AES_CBC_DECRYPT stamps
+ * BB_CORE_MINOR_2_2 and BB_GENERIC_FP_2_2. An image that emits BBC_GENERIC_TAG_ANSWER_SLAB (core 2.3 flat answer
+ * slabs) stamps BB_CORE_MINOR_2_3 and BB_GENERIC_FP_2_3 instead. */
 #define BB_CORE_MINOR 1u
 #define BB_CORE_MINOR_2_2 2u
+#define BB_CORE_MINOR_2_3 3u
 #define BB_SECRET_ABI 2u
 #define BB_SECRET_MINOR 0u
 /* The kind interface revision the image is built against (row 24): its items at or below it are what it knows;
@@ -58,10 +60,11 @@
 #define BB_SECRET_REVISION 1u
 #define BB_KIND_SECRET 2u
 /* The fingerprints a stamp carries: the core line's (core_layout) and the FNV of the kind's section (layout).
- * BB_GENERIC_FP_2_2 is the FNV of busbar/generic.h (core 2.2); BB_GENERIC_FP is core 2.1's, that section less its
- * 2.2 lines. C-HEADER asserts each == the Rust value (CORE_2_1_FP, GENERIC_FP, <kind>::FP). */
-#define BB_GENERIC_FP   0xf437a64c212d7a55ull
+ * BB_GENERIC_FP_2_3 is the FNV of busbar/generic.h (core 2.3); BB_GENERIC_FP_2_2 is core 2.2's (less its 2.3 lines);
+ * BB_GENERIC_FP is core 2.1's (less its 2.2 and 2.3 lines). C-HEADER asserts each == the Rust value. */
+#define BB_GENERIC_FP     0xf437a64c212d7a55ull
 #define BB_GENERIC_FP_2_2 0xc6e4ff8cd1b32340ull
+#define BB_GENERIC_FP_2_3 0xd42edb2086b04351ull
 #define BB_STORE_FP     0x30d421e9e4756a50ull
 #define BB_SECRET_FP    0x0134a70f6eafb221ull
 #define BB_AUTH_FP      0x871494ba5aa6da6full
@@ -184,6 +187,7 @@ enum {
     /* round 31: 0x000A (MIGRATED) retired */ BB_TAG_CONFIG = 0x000B,
     BB_TAG_ERROR = 0x000D, /* round 34 */
     BB_TAG_D_METHODS = 0x0040, BB_TAG_D_SCHEMA = 0x0042, BB_TAG_D_ERRORS = 0x004C, /* round 34 */
+    BB_TAG_ANSWER_SLAB = 0x0063, /* core 2.3: flat answer slab (bb_answer_slab + slot arrays + arena + ext_at) */
     BB_TAG_ENDPOINT = 0x0075, /* round 32: `check`'s answer, bb_endpoint_rec + dest (TRANSPORT-SECURITY-POLICY §2) */
     BB_TAG_BOOT_LINE = 0x0076, /* D295: `narrate`'s answer, bb_boot_line_rec + UTF-8 line */
     BB_TAG_HEALTH = 0x0077, /* rc.2 HANDSHAKE: `health`'s answer, exactly one bb_health_rec + UTF-8 reason */
@@ -204,6 +208,14 @@ typedef struct { uint32_t state, _r; } bb_health_rec; /* rc.2: + reason tail <= 
 #define BB_HEALTH_DOWN 2u
 #define BB_HEALTH_REASON_MAX 256u
 typedef struct { uint64_t deadline_ms; } bb_drain_head; /* rc.2: the `drain` call's head */
+/* Core 2.3 flat AnswerSlab hand-written aliases matching busbar/generic.h canonical definitions. */
+#define BB_SLAB_VERSION 1u
+typedef bbc_generic_span bb_span;
+typedef bbc_generic_answer_slab bb_answer_slab;
+typedef bbc_generic_fact_slot bb_fact_slot;
+typedef bbc_generic_usage_slot bb_usage_slot;
+typedef bbc_generic_part_slot bb_part_slot;
+typedef bbc_generic_pair_slot bb_pair_slot;
 enum { BB_R_UNSUPPORTED = 1, BB_R_INVALID = 2, BB_R_NOT_FOUND = 3, BB_R_DENIED = 4, BB_R_CONFIG = 5,
        BB_R_VERSION = 17 };
 #define BB_F_INTERNAL 4u /* = failed::F_INTERNAL (§4.1); C-HEADER asserts every value in this file */

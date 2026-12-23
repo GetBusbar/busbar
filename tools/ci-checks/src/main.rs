@@ -1283,4 +1283,6 @@ mod core_bytes_tests;
 #[cfg(test)]
 mod abi_frozen_tests;
 #[cfg(test)]
+mod inline_tests_tests;
+#[cfg(test)]
 mod verdict_tests;

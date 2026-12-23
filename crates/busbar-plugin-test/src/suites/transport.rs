@@ -48,7 +48,7 @@ impl Tally {
             TransportOut::Session { .. } => self.sessions += 1,
             TransportOut::StreamBusy => self.busy += 1,
             TransportOut::Close { .. } => self.closes += 1,
-            TransportOut::StreamHead { stream, .. } => {
+            TransportOut::StreamHead { stream, .. } | TransportOut::SlabHead { stream, .. } => {
                 self.stream_ids.insert(*stream);
                 self.heads.push(*stream);
             }

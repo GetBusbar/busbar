@@ -195,6 +195,14 @@ impl Out<'_, '_> {
         self.w.mark_session_closed();
         Ok(())
     }
+
+    /// Writes a core 2.3 `AnswerSlab` atomically into the host output buffer, retiring the session
+    /// when `flags::FINISH_CLOSED` is set.
+    #[cfg(feature = "answer-slab")]
+    #[inline]
+    pub fn write_slab(&mut self, slab: &crate::slab::SlabBuilder<'_>) -> Result<(), Full> {
+        slab.finish(self.w)
+    }
 }
 
 /// An answer staged before it is sent (a commit's operations, a held response, an admin answer).
@@ -797,6 +805,9 @@ pub trait Items {
     fn ending(&mut self) -> &mut Self;
     /// D_SINGLE_ASK: opt into single-ask request (`RQ_INLINE_TARGET`) and coalesced response (`P_HEAD | P_BODY | P_END`).
     fn single_ask(&mut self) -> &mut Self;
+    /// D_ANSWER_SLAB: opt into core 2.3 `ANSWER_SLAB` (`0x0063`) answers.
+    #[cfg(feature = "answer-slab")]
+    fn answer_slab(&mut self) -> &mut Self;
     fn registration_default_protocol(&mut self, word: &str) -> &mut Self;
     /// D_FORMATS: the settings and data formats written and the oldest converted, and whether `check` settles and
     /// the plugin narrates. One item.
@@ -974,6 +985,10 @@ impl Items for Describe<'_> {
     }
     fn single_ask(&mut self) -> &mut Self {
         self.item(tag::D_SINGLE_ASK, &[])
+    }
+    #[cfg(feature = "answer-slab")]
+    fn answer_slab(&mut self) -> &mut Self {
+        self.item(tag::D_ANSWER_SLAB, &[])
     }
     fn registration_default_protocol(&mut self, word: &str) -> &mut Self {
         self.item_text(tag::D_REGISTRATION_DEFAULT_PROTOCOL, word)

@@ -34,7 +34,7 @@ const LINES_MAX: usize = 1_024;
 const RING: u64 = 1024;
 const SCAN_POSITIONS: u64 = 64;
 const CUT_BATCH: u64 = 512;
-const RETAIN_TAIL: u64 = 1024;
+const RETAIN_TAIL: u64 = 512;
 const HELD_MOST: (usize, usize) = (65_536, 64 * 1024 * 1024);
 const RENEW_EVERY: Duration = Duration::from_millis(super::restart::LEASE_TTL_MS / 3);
 const BOOT_FATAL: u16 = 9007;
@@ -323,8 +323,41 @@ impl Chain {
 
     impl_one! {
         fn line(&self, seq: u64) -> Option<&Line> { let first = self.lines.front()?.seq; let at = usize::try_from(seq.checked_sub(first)?).ok()?; self.lines.get(at) }
-        // Encodes `audit.link_line.v1` and hashes the fingerprint in one pass with reused buffers, matching `publish`.
-        pub(super) fn link_unit(&mut self, sealed: &Sealed, node: u64, linked_ms: u64) -> Option<(u64, [u8; 32])> { struct Both<'a>(&'a mut Writer, &'a mut Vec<u8>); impl Both<'_> { fn frame(&mut self, bytes: &[u8]) { self.1.extend_from_slice(&length(bytes)); self.1.extend_from_slice(bytes); } fn text(&mut self, s: &str) { self.0.text(s); self.frame(s.as_bytes()); } fn num(&mut self, n: u64) { self.0.num(n); self.frame(&n.to_be_bytes()); } } let unit = &sealed.unit; let (outcome, step, finish) = ended(unit.end); let (tag, val) = unit.key.as_deref().map_or(("arrival", ""), |k| ("principal", k)); let op_class = if unit.instance == ADMIN { "admin" } else { "data" }; let wall = unit.arrived_ms / 1000; let step_lower = match step { Some("Approve") => "approve", Some("Route") => "route", Some("Admit") => "admit", _ => "" }; self.scratch.clear(); self.hash_buf.clear(); let mut b = Both(&mut self.scratch, &mut self.hash_buf); let zero = 0u64.to_be_bytes(); b.text(tag); b.text(val); b.num(unit.request_id); b.num(0); b.text(op_class); self.text_buf.clear(); let has_dest = if let Some(member) = &unit.member { let _ = write!(self.text_buf, "{}\u{1f}{member}", unit.instance); true } else if !unit.instance.is_empty() && unit.attempts == 0 && unit.end == End::Completed { let _ = write!(self.text_buf, "{}\u{1f}", unit.instance); true } else { false }; b.0.opt_text(has_dest.then_some(self.text_buf.as_str())); b.frame(self.text_buf.as_bytes()); for _ in 0..3 { b.0.num(0); } for raw in [&zero[..], b"", b""] { b.frame(raw); } for n in [wall, 0, node] { b.num(n); } b.text("request"); b.text(outcome); b.0.opt_text(step); b.frame(step_lower.as_bytes()); b.text(finish); b.num(0); b.text("0"); b.num(0); b.num(u64::try_from(unit.classes.len()).unwrap_or(u64::MAX)); for (class, micros) in &unit.classes { b.text(class); self.text_buf.clear(); write_decimal(&mut self.text_buf, u128::from(*micros), MICROS); b.text(&self.text_buf); b.0.num(0); b.frame(b"Count"); b.num(0); } for n in [0, u64::from(sealed.fee_count), 0] { b.num(n); } b.frame(b""); b.text(""); for _ in 0..10 { b.0.num(0); } for _ in 0..4 { b.frame(b""); } for _ in 0..5 { b.frame(&zero); } b.frame(b""); b.num(unit.arrived_ms); self.text_buf.clear(); let _ = write!(self.text_buf, "{}\u{1f}{}\u{1f}{}", unit.group.as_deref().unwrap_or_default(), unit.named.as_deref().unwrap_or_default(), unit.provider.as_deref().unwrap_or_default()); b.text(&self.text_buf); b.0.bytes(&[0; 16]); b.frame(b"00000000000000000000000000000000"); for n in [u64::from(unit.status), 0, unit.total_us, 0, u64::from(unit.attempts)] { b.num(n); } b.0.opt_text(None); b.0.num(0); let (state, reason) = delivery(unit); b.text(state); b.text(reason.unwrap_or_default()); b.num(unit.body_bytes); let (seq, prev) = (self.seq + 1, self.head); b.frame(&linked_ms.to_be_bytes()); b.frame(&seq.to_be_bytes()); b.frame(&prev); let hash = busbar_crypto::sha256(&self.hash_buf); if self.hash_buf.capacity() > 8192 { self.hash_buf.shrink_to(2048); } let mut line = Line { seq, at: 0, prev_hash: prev, hash, wall, text: None, body: Arc::from([]) }; self.frame.clear(); self.frame.text(body::LINK_TAG).text(LINK_V1).num(seq).bytes(&prev).bytes(&line.hash).num(linked_ms); self.frame.extend(self.scratch.as_slice()); let body: Arc<[u8]> = Arc::from(self.frame.as_slice()); line.body = Arc::clone(&body); let head = PendingHead::Known(super::heads::Head { node, seq: line.seq, hash: line.hash, wall: line.wall }); line.at = self.journal(body, linked_ms, head); if line.at == 0 { return None; } let linked = (line.seq, line.hash); self.push(line); Some(linked) }
+        // Encodes `audit.link_line.v1` and hashes the fingerprint in one pass with reused buffers and precomputed constant blocks, matching `publish`.
+        pub(super) fn link_unit(&mut self, sealed: &Sealed, node: u64, linked_ms: u64) -> Option<(u64, [u8; 32])> {
+            const SCRATCH_ZERO3: [u8; 24] = [0; 24]; const SCRATCH_ZERO2: [u8; 16] = [0; 16]; const SCRATCH_EMPTY_ZERO10: [u8; 84] = [0; 84];
+            const SCRATCH_ZERO16: [u8; 20] = { let mut a = [0u8; 20]; a[3] = 16; a };
+            const HASH_ZERO_EMPTY2: [u8; 32] = { let mut a = [0u8; 32]; a[7] = 8; a };
+            const HASH_COUNT_ZERO: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 5, b'C', b'o', b'u', b'n', b't', 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0];
+            const HASH_MID_ZEROS: [u8; 136] = { let mut a = [0u8; 136]; (a[55], a[71], a[87], a[103], a[119]) = (8, 8, 8, 8, 8); a };
+            const HASH_ZERO32: [u8; 40] = { let mut a = [b'0'; 40]; let mut i = 0; while i < 7 { a[i] = 0; i += 1; } a[7] = 32; a };
+            fn frame(buf: &mut Vec<u8>, bytes: &[u8]) { buf.extend_from_slice(&length(bytes)); buf.extend_from_slice(bytes); }
+            fn put_text(w: &mut Writer, h: &mut Vec<u8>, s: &str) { w.text(s); frame(h, s.as_bytes()); }
+            fn put_num(w: &mut Writer, h: &mut Vec<u8>, n: u64) { w.num(n); frame(h, &n.to_be_bytes()); }
+            let (unit, (outcome, step, finish)) = (&sealed.unit, ended(sealed.unit.end));
+            let ((tag, val), op_class, wall) = (unit.key.as_deref().map_or(("arrival", ""), |k| ("principal", k)), if unit.instance == ADMIN { "admin" } else { "data" }, unit.arrived_ms / 1000);
+            let step_lower = match step { Some("Approve") => "approve", Some("Route") => "route", Some("Admit") => "admit", _ => "" };
+            self.scratch.clear(); self.hash_buf.clear(); if self.hash_buf.capacity() < 1024 { self.hash_buf.reserve(1024); }
+            let (w, h) = (&mut self.scratch, &mut self.hash_buf);
+            for s in [tag, val] { put_text(w, h, s); } for n in [unit.request_id, 0] { put_num(w, h, n); } put_text(w, h, op_class);
+            self.text_buf.clear(); let has_dest = if let Some(member) = &unit.member { self.text_buf.push_str(&unit.instance); self.text_buf.push('\u{1f}'); self.text_buf.push_str(member); true } else if !unit.instance.is_empty() && unit.attempts == 0 && unit.end == End::Completed { self.text_buf.push_str(&unit.instance); self.text_buf.push('\u{1f}'); true } else { false };
+            w.opt_text(has_dest.then_some(self.text_buf.as_str())); frame(h, self.text_buf.as_bytes()); w.extend(&SCRATCH_ZERO3); h.extend_from_slice(&HASH_ZERO_EMPTY2);
+            for n in [wall, 0, node] { put_num(w, h, n); } for s in ["request", outcome] { put_text(w, h, s); } w.opt_text(step); frame(h, step_lower.as_bytes()); put_text(w, h, finish); put_num(w, h, 0); put_text(w, h, "0");
+            for n in [0, u64::try_from(unit.classes.len()).unwrap_or(u64::MAX)] { put_num(w, h, n); }
+            for (class, micros) in &unit.classes { put_text(w, h, class); self.text_buf.clear(); write_decimal(&mut self.text_buf, u128::from(*micros), MICROS); put_text(w, h, &self.text_buf); w.extend(&SCRATCH_ZERO2); h.extend_from_slice(&HASH_COUNT_ZERO); }
+            for n in [0, u64::from(sealed.fee_count), 0] { put_num(w, h, n); } w.extend(&SCRATCH_EMPTY_ZERO10); h.extend_from_slice(&HASH_MID_ZEROS); put_num(w, h, unit.arrived_ms);
+            self.text_buf.clear(); self.text_buf.push_str(unit.group.as_deref().unwrap_or_default()); self.text_buf.push('\u{1f}'); self.text_buf.push_str(unit.named.as_deref().unwrap_or_default()); self.text_buf.push('\u{1f}'); self.text_buf.push_str(unit.provider.as_deref().unwrap_or_default());
+            put_text(w, h, &self.text_buf); w.extend(&SCRATCH_ZERO16); h.extend_from_slice(&HASH_ZERO32);
+            for n in [u64::from(unit.status), 0, unit.total_us, 0, u64::from(unit.attempts)] { put_num(w, h, n); }
+            w.extend(&SCRATCH_ZERO2); let (state, reason) = delivery(unit); for s in [state, reason.unwrap_or_default()] { put_text(w, h, s); } put_num(w, h, unit.body_bytes);
+            let (seq, prev) = (self.seq + 1, self.head); for raw in [&linked_ms.to_be_bytes()[..], &seq.to_be_bytes()[..], &prev[..]] { frame(h, raw); }
+            let hash = busbar_crypto::sha256(&self.hash_buf); if self.hash_buf.capacity() > 8192 { self.hash_buf.shrink_to(2048); }
+            let mut line = Line { seq, at: 0, prev_hash: prev, hash, wall, text: None, body: Arc::from([]) };
+            self.frame.clear(); self.frame.text(body::LINK_TAG).text(LINK_V1).num(seq).bytes(&prev).bytes(&line.hash).num(linked_ms); self.frame.extend(self.scratch.as_slice());
+            let body: Arc<[u8]> = Arc::from(self.frame.as_slice()); line.body = Arc::clone(&body);
+            let head = PendingHead::Known(super::heads::Head { node, seq: line.seq, hash: line.hash, wall: line.wall });
+            line.at = self.journal(body, linked_ms, head); if line.at == 0 { return None; } let linked = (line.seq, line.hash); self.push(line); Some(linked)
+        }
     }
 
     impl_one! {
@@ -460,6 +493,7 @@ struct Page {
 
 impl_one! {
     pub(super) fn prune_live_use(live_use: &mut super::UseIndex, keep_a: &[u64], keep_b: &[u64], now: u64) { live_use.retain(|bucket, wins| { let period = bucket.split_once('@').map_or("", |(_, r)| r.split('#').next().unwrap_or("")); let span = match period { "minute" => 60, "hour" => 3600, "day" => 86_400, _ => 31 * 86_400 }; wins.retain(|w, _| *w == 0 || keep_a.contains(w) || keep_b.contains(w) || w.saturating_add(span) > now); !wins.is_empty() }); }
+    async fn plane_drain_task(node: Arc<Node>) { let ledger = node.ledger(); while !ledger.finishing.load(Ordering::Acquire) { let notified = ledger.plane_notify.notified(); tokio::pin!(notified); notified.as_mut().enable(); if !ledger.has_plane_rows() { tokio::select! { () = notified => {} () = carriers::sleep(Duration::from_millis(25)) => {} } continue; } let (ok, count) = ledger.drain_plane_step().await; if !ok || count == 0 { carriers::sleep(Duration::from_millis(5)).await; } } }
 }
 
 impl Ledger {
@@ -481,10 +515,10 @@ impl Ledger {
             }
         }
         *lock(&node.ledger().drained) = Some(finished);
-        let node = Arc::clone(node);
-        let running = carriers::background("busbar-notary", move || {
-            // Money runs on its own task so slow audit flushes never stall billing commits.
-            let money = money_task(Arc::clone(&node), every_ms, opened, drained.clone());
+        let (node, mnode, m_drained) = (Arc::clone(node), Arc::clone(node), drained.clone());
+        let notary_run = carriers::background("busbar-notary", move || {
+            let pnode = Arc::clone(&node);
+            let plane_drain = plane_drain_task(pnode);
             let task = async move {
                 let bind = bind(&node, every_ms, at_rest_key.as_deref()).await;
                 let ok = bind.is_ok();
@@ -506,7 +540,10 @@ impl Ledger {
                     }
                     let ledger = node.ledger();
                     if !settled || !ledger.notary_idle() {
-                        ledger.drain_intake().await;
+                        ledger.flush_intake();
+                        if ledger.has_plane_rows() {
+                            tokio::task::yield_now().await;
+                        }
                         let stamped = ledger.seal_page("live");
                         let flushed = ledger.flush().await;
                         let cut_done = ledger.cut().await;
@@ -516,7 +553,9 @@ impl Ledger {
                         renewed = std::time::Instant::now();
                         ledger.registry_step(false).await;
                     }
+                    tokio::task::yield_now().await;
                 }
+                node.ledger().plane_notify.notify_waiters();
                 // Drain all queued plane audit rows while progress continues; fail shutdown if evidence remains.
                 let mut last_progress = std::time::Instant::now();
                 let max_deadline = last_progress + Duration::from_secs(60);
@@ -554,9 +593,21 @@ impl Ledger {
             };
             vec![
                 Box::pin(task) as std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>,
-                Box::pin(money),
+                Box::pin(plane_drain),
             ]
         })?;
+        // Money runs on its own thread so heavy audit sealing or cutting never stalls billing commits.
+        let money_run = match carriers::background("busbar-money", move || {
+            vec![Box::pin(money_task(mnode, every_ms, opened, m_drained))
+                as std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>]
+        }) {
+            Ok(run) => run,
+            Err(err) => {
+                notary_run.stop();
+                return Err(err);
+            }
+        };
+        let running = notary_run.merge(money_run);
         let ended = |what: &str| {
             Refusal::new(
                 BOOT_FATAL,
@@ -634,25 +685,33 @@ impl Ledger {
             }
             let (rows, next) = self.state().chain.group_with_heads(self.node, &mut run);
             let held = journal.append(&run, &rows).await?;
-            let mut state = self.state();
-            for _ in 0..held {
-                state.chain.unqueue();
+            {
+                let mut state = self.state();
+                for _ in 0..held {
+                    state.chain.unqueue();
+                }
+                self.note_room(&state.chain);
+                let (pending_cap, shrink_to) = if journal.ephemeral() {
+                    (256, 64)
+                } else {
+                    (1024, 256)
+                };
+                if state.chain.pending.is_empty() && state.chain.pending.capacity() > pending_cap {
+                    state.chain.pending.shrink_to(shrink_to);
+                    state.chain.pending_heads.shrink_to(shrink_to);
+                }
+                state
+                    .chain
+                    .joined
+                    .retain(|joined| *joined > journal.sequence());
+                if held < run.len() {
+                    // An earlier commit applied unseen, with its own heads: the store's tip is the next condition.
+                    *stale = true;
+                } else if next.is_some() {
+                    state.chain.heads = next;
+                }
             }
-            self.note_room(&state.chain);
-            if state.chain.pending.is_empty() && state.chain.pending.capacity() > 1024 {
-                state.chain.pending.shrink_to(256);
-                state.chain.pending_heads.shrink_to(256);
-            }
-            state
-                .chain
-                .joined
-                .retain(|joined| *joined > journal.sequence());
-            if held < run.len() {
-                // An earlier commit applied unseen, with its own heads: the store's tip is the next condition.
-                *stale = true;
-            } else if next.is_some() {
-                state.chain.heads = next;
-            }
+            tokio::task::yield_now().await;
         }
         Ok(())
     }
@@ -754,7 +813,10 @@ impl Ledger {
                 {
                     state.chain.spans.pop_front();
                 }
-                false
+                drop(state);
+                !journal.has_pending_deletes()
+                    && journal.sequence().saturating_sub(RETAIN_TAIL)
+                        < through.saturating_add(CUT_BATCH)
             }
             Ok(false) => false,
             Err(why) => {
@@ -921,7 +983,7 @@ impl Ledger {
 
     impl_one! {
         /// Shutdown, after the data plane drained: waits for the notary, money writer, and audit journal worker to finish cleanly.
-        pub fn drain_journal(&self) -> Result<(), String> { self.flush_intake(); self.finishing.store(true, Ordering::Release); let finished = lock(&self.drained).take(); let mut first_err: Option<String> = None; let deadline = std::time::Instant::now() + Duration::from_secs(65); if let Some(finished) = finished { for _ in 0..2 { let left = deadline.saturating_duration_since(std::time::Instant::now()); match finished.recv_timeout(left) { Ok(Ok(())) => {} Ok(Err(why)) => { first_err.get_or_insert(why); } Err(_) => { let msg = "the audit notary or the money writer did not finish within shutdown deadline".to_owned(); warn(&msg); first_err.get_or_insert(msg); break; } } } } let jres = self.journal.drain_pending(deadline); if let Err(why) = jres { first_err.get_or_insert(why); } match first_err { Some(err) => Err(err), None if !self.plane_rows_drained() => Err("plane audit rows remained unpersisted at shutdown".to_owned()), None => Ok(()) } }
+        pub fn drain_journal(&self) -> Result<(), String> { self.flush_intake(); self.finishing.store(true, Ordering::Release); self.intake_notify.notify_waiters(); self.plane_notify.notify_waiters(); let finished = lock(&self.drained).take(); let mut first_err: Option<String> = None; let deadline = std::time::Instant::now() + Duration::from_secs(65); if let Some(finished) = finished { for _ in 0..2 { let left = deadline.saturating_duration_since(std::time::Instant::now()); match finished.recv_timeout(left) { Ok(Ok(())) => {} Ok(Err(why)) => { first_err.get_or_insert(why); } Err(_) => { let msg = "the audit notary or the money writer did not finish within shutdown deadline".to_owned(); warn(&msg); first_err.get_or_insert(msg); break; } } } } let jres = self.journal.drain_pending(deadline); if let Err(why) = jres { first_err.get_or_insert(why); } match first_err { Some(err) => Err(err), None if !self.plane_rows_drained() => Err("plane audit rows remained unpersisted at shutdown".to_owned()), None => Ok(()) } }
     }
 
     fn seal_page(&self, kind: &'static str) -> bool {
@@ -1909,7 +1971,9 @@ async fn money_task(
     let mut swept: Option<std::time::Instant> = None;
     while !ledger.finishing.load(Ordering::Acquire) {
         carriers::sleep(every).await;
-        ledger.flush_intake();
+        if ledger.latch.unsaved() == 0 {
+            ledger.flush_intake();
+        }
         let _ = ledger.record_rates(&store).await;
         ledger.money_tick(&mut writer).await;
         // On a durable shared store, refresh sibling nodes' committed money periodically (skip on single-process Ephemeral).

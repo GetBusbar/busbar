@@ -979,7 +979,9 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    let diff = a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y));
+    let diff = a.iter().zip(b).fold(0u8, |acc, (x, y)| {
+        core::hint::black_box(acc | core::hint::black_box(x ^ y))
+    });
     core::hint::black_box(diff) == 0
 }
 

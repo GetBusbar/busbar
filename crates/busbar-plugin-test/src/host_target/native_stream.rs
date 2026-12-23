@@ -839,6 +839,7 @@ impl Batch {
                 b.len()
             }
             TransportOut::StreamHead { head, .. } => head.rest().len(),
+            TransportOut::SlabHead { slab, .. } => slab.arena().len(),
             _ => 0,
         };
         let Some(total) = self.bytes.checked_add(size) else {
@@ -859,6 +860,9 @@ impl Batch {
             TransportOut::StreamOpened(s) => Output::Opened(s),
             TransportOut::WakeAt(t) => Output::Wake(t),
             TransportOut::StreamHead {
+                stream, end_stream, ..
+            }
+            | TransportOut::SlabHead {
                 stream, end_stream, ..
             } => Output::Head(stream, end_stream),
             TransportOut::StreamBody {

@@ -130,8 +130,6 @@ pub struct Walks {
     pub set_params: Vec<Vec<SetMemberParams>>,
     /// Per set (parallel to `sets`): optional strategy/policy word (e.g. `cheapest`, `fastest`).
     pub set_strategies: Vec<Option<String>>,
-    /// Per set (parallel to `sets`): explicit `repeatable` override (`None` = plane default).
-    pub set_repeatable: Vec<Option<bool>>,
     /// Per set (parallel to `sets`): optional `on_exhausted.fallback` set name.
     pub set_fallback: Vec<Option<String>>,
     /// Per set (parallel to `sets`): whether `weights:` or any member's object form was written (a list of bare names
@@ -476,7 +474,8 @@ impl_one! {
     /// `set`'s `breaker:`, [`BREAKER`] for each field it does not write.
     fn breaker_of(set: &Value) -> Breaker { let trip = set.path("breaker", "trip").and_then(|t| t.u64_of("consecutive_n")); (trip.unwrap_or(BREAKER.0).max(1), set.at_u64("breaker", "base_cooldown_secs").unwrap_or(BREAKER.1).max(1), set.at_u64("breaker", "max_cooldown_secs").unwrap_or(BREAKER.2)) }
     /// `set`'s `failover:` budget, [`FAILOVER`] for each field it does not write.
-    fn failover_of(set: &Value) -> (u64, u64) { (set.at_u64("failover", "max_hops").unwrap_or(FAILOVER.0).max(1), set.at_u64("failover", "timeout_secs").unwrap_or(FAILOVER.1).max(1)) }
+    fn failover_of(set: &Value) -> (u64, u64) { (set.at_u64("failover", "max_hops").unwrap_or(FAILOVER.0).max(1), set.at_u64("failover", "timeout_secs").unwrap_or(FAILOVER.1).clamp(1, 86_400)) }
+    fn pointer_noun<'a>(pointer: &'a str, fallback: &'a str) -> &'a str { let n = pointer.strip_suffix("/*").and_then(|p| p.rsplit('/').next()).filter(|s| !s.is_empty()).unwrap_or(fallback); n.strip_suffix('s').unwrap_or(n) }
     /// One advisory per `limits:` key that is still read for compatibility but that nothing in this release acts on.
     fn inert_limits(doc: &Value) -> Vec<String> { let keys = "idle_conn_timeout_secs idle_conns_per_host max_idle_per_host hard_down_cooldown_secs"; keys.split(' ').filter(|k| doc.path("limits", k).is_some_and(|v| !v.is_null())).map(|k| format!("warning: limits.{k} is accepted for compatibility and has no effect")).collect() }
     /// Whether the written list `names` holds `name`.
@@ -955,7 +954,6 @@ impl Settled {
                 out.sets.push((set.to_owned(), names));
                 out.set_params.push(params);
                 out.set_strategies.push(strat);
-                out.set_repeatable.push(entry.bool_of("repeatable"));
                 out.set_fallback.push(fb);
                 out.set_explicit_weights
                     .push(set_weights.is_some() || listed.iter().any(ValueExt::is_mapping));
@@ -1363,12 +1361,11 @@ impl Settled {
                 lines.extend(section_default(&doc, term));
             }
             for pointer in group_pointers(plane) {
-                let noun = pointer
-                    .strip_suffix("/*")
-                    .and_then(|p| p.rsplit('/').next())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(term);
-                let noun = noun.strip_suffix('s').unwrap_or(noun);
+                let noun = pointer_noun(pointer, term);
+                let member_noun = plane
+                    .members
+                    .first()
+                    .map_or("member", |p| pointer_noun(p, "member"));
                 for (set, entry) in parent(&block, pointer).into_iter().flatten() {
                     let (Some(set), Some(listed)) = (set.as_str(), entry.seq_of("members")) else {
                         continue;
@@ -1379,14 +1376,15 @@ impl Settled {
                             format!("{noun} '{set}' has no members"),
                         ));
                     }
-                    let member_noun = plane
-                        .members
-                        .first()
-                        .and_then(|p| p.strip_suffix("/*"))
-                        .and_then(|p| p.rsplit('/').next())
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.strip_suffix('s').unwrap_or(s))
-                        .unwrap_or("member");
+                    if entry
+                        .path("failover", "timeout_secs")
+                        .is_some_and(|r| !r.as_u64().is_some_and(|t| (1..=86_400).contains(&t)))
+                    {
+                        lines.push(coded(
+                            3106,
+                            format!("{noun} '{set}': failover.timeout_secs must be an integer 1..=86400"),
+                        ));
+                    }
                     for member in listed {
                         if member.u64_of("weight") == Some(0) {
                             let name = member

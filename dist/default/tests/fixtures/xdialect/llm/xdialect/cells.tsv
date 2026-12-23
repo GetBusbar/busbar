@@ -454,11 +454,10 @@ cohere	responses	chat	whole	chat_image	served	-	-
 cohere	gemini	chat	whole	chat_image	served	-	-
 cohere	bedrock	chat	whole	chat_image	served	-	-
 cohere	cohere	chat	whole	chat_image	served	-	-
-# A far end answering a transient status (429, 503) is core's, never the plane's: core records it and fails
-# over before the plane reads it (docs/failover.md:37), and with no other member the walk is exhausted:
-# 503 + Retry-After (failover.md:105) with core's words "no upstream is available for this request"
-# (busbar-kernel refusal.rs R_NO_ROUTE), in the caller's error shape. 1.5.5 alike: walk.rs:100 on_exhausted
-# reject -> handle_status_503 (walk.rs:339), 503 + Retry-After. RULED 2A-sec XD-LLM-OPEN-3 (1) 22:06.
+# A far end answering a transient status (429, 503) is classified by the plane (which triggers failover
+# when another member remains) and saved so that when no backup serves, P_EXHAUSTED replays the provider's
+# actual status (429 / 503), error message (reshaped cross-dialect into the caller's error envelope), and
+# upstream Retry-After without overwriting or injecting Busbar's own Retry-After: 1 (#1874).
 anthropic	anthropic	chat	whole	chat_upstream_429	served	-	-
 anthropic	openai	chat	whole	chat_upstream_429	served	-	-
 anthropic	responses	chat	whole	chat_upstream_429	served	-	-

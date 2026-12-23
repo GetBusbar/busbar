@@ -174,6 +174,8 @@ impl Chain {
         pub fn has_plugin(&self) -> bool { self.0.iter().any(|l| matches!(l, Link::Plugin { auth, .. } if auth.responder().is_none())) }
         /// Walks the chain over `head` (a request head's records), judging core keys against `keys`.
         pub fn authenticate(&self, head: Records<'_>, keys: &Keys) -> Outcome { self.authenticate_for(head, &[], "", &[], keys, None) }
+        /// Synchronous fast path for non-plugin chains (core keys / anonymous) when no async refresh or replay claim is needed.
+        pub fn try_authenticate_sync(&self, head: Records<'_>, keys: &Keys) -> Option<Outcome> { if self.has_plugin() { return None; } let mut waits = None; let out = self.walk(head, &[], "", &[], keys, None, &mut waits); waits.is_none().then_some(out) }
         /// The first responder member's name in this chain, if any.
         pub fn first_responder(&self) -> Option<&str> { self.0.iter().find_map(|l| match l { Link::Plugin { name, auth, .. } if auth.responder().is_some() => Some(name.as_str()), _ => None }) }
     }
@@ -3683,3 +3685,7 @@ mod fix1_tests {
         assert_eq!(names, ["authorization"]);
     }
 }
+
+#[cfg(test)]
+#[path = "authn_tests.rs"]
+mod authn_tests;

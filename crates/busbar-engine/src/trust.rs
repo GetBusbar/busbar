@@ -931,6 +931,35 @@ pub(crate) fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// Worker-cached wall clock in milliseconds anchored to the tick-cached monotonic clock
+/// (re-synced every 100 ms or after 64 consecutive identical monotonic observations).
+pub(crate) fn cached_wall_ms() -> u64 {
+    const RESYNC_NS: u64 = 100_000_000;
+    const SAME_MONO_MAX: u16 = 64;
+    thread_local! {
+        static ANCHOR: std::cell::Cell<(u64, u64, u64, u16)> =
+            const { std::cell::Cell::new((0, 0, 0, 0)) };
+    }
+    let mono = busbar_plugin_sdk::host_side::cached_mono_ns();
+    ANCHOR.with(|c| {
+        let (bm, bw, last_m, same) = c.get();
+        let next_same = if mono == last_m {
+            same.saturating_add(1)
+        } else {
+            0
+        };
+        let d = mono.saturating_sub(bm);
+        if bw != 0 && mono != 0 && mono >= bm && d < RESYNC_NS && next_same < SAME_MONO_MAX {
+            c.set((bm, bw, mono, next_same));
+            bw.saturating_add(d / 1_000_000)
+        } else {
+            let w = now_ms();
+            c.set((mono, w, mono, 0));
+            w
+        }
+    })
+}
+
 impl_one! {
     fn string(text: &str) -> String { json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned()) }
     fn opt(text: Option<&str>) -> String { text.map_or_else(|| "null".to_owned(), string) }
@@ -1184,6 +1213,11 @@ pub async fn kept_rows(store: &CoreStore) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Str
 }
 
 impl TrustBook {
+    impl_one! {
+        /// Whether any sighting quarantine or demotion is queued for store persistence.
+        pub(crate) fn has_owed(&self) -> bool { self.has_owed.load(Ordering::Acquire) }
+    }
+
     /// Flushes queued sighting quarantines and demotions to the store; a row stays queued until it is written.
     pub async fn flush(&self) {
         if !self.has_owed.load(Ordering::Acquire) {

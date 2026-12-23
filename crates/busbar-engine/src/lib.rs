@@ -77,6 +77,12 @@ pub(crate) fn lock_of<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T
 #[cfg(test)]
 mod admin_class_tests;
 #[cfg(test)]
+mod failover_tests;
+#[cfg(test)]
+mod hooks_tests;
+#[cfg(test)]
 mod responder_tests;
 #[cfg(test)]
 mod single_ask_tests;
+#[cfg(test)]
+mod upstream_error_tests;

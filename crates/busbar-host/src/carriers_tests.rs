@@ -1993,3 +1993,162 @@ fn serve_named_sets_admin_thread_name() {
     let _ = addr;
     running.stop();
 }
+
+#[test]
+fn write_to_marks_wrote_only_after_bytes_are_accepted() {
+    use std::io::{Error, ErrorKind};
+
+    struct MockWriter {
+        steps: VecDeque<std::io::Result<usize>>,
+        flush_err: bool,
+    }
+    impl AsyncWrite for MockWriter {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            let next = self.steps.pop_front().unwrap_or(Ok(buf.len()));
+            Poll::Ready(next)
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            if self.flush_err {
+                Poll::Ready(Err(Error::from(ErrorKind::ConnectionReset)))
+            } else {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    let rt = crate::rt::current_thread().expect("rt");
+    rt.block_on(async {
+        let mut w = MockWriter {
+            steps: VecDeque::from([Err(Error::from(ErrorKind::BrokenPipe))]),
+            flush_err: false,
+        };
+        let mut out = b"POST / HTTP/1.1\r\n\r\n".to_vec();
+        let (mut req_at, mut wrote) = (Some(0), false);
+        assert!(write_to(&mut w, &mut out, Some((&mut req_at, &mut wrote)))
+            .await
+            .is_err());
+        assert!(!wrote, "err before write leaves wrote=false");
+        assert_eq!(req_at, Some(0));
+        assert_eq!(out, b"POST / HTTP/1.1\r\n\r\n");
+
+        let mut w = MockWriter {
+            steps: VecDeque::from([Ok(0)]),
+            flush_err: false,
+        };
+        let mut out = b"abc".to_vec();
+        let (mut req_at, mut wrote) = (Some(0), false);
+        assert!(write_to(&mut w, &mut out, Some((&mut req_at, &mut wrote)))
+            .await
+            .is_err());
+        assert!(!wrote, "Ok(0) must leave wrote=false");
+        assert_eq!(req_at, Some(0));
+        assert_eq!(out, b"abc");
+
+        let mut w = MockWriter {
+            steps: VecDeque::from([Ok(3), Err(Error::from(ErrorKind::BrokenPipe))]),
+            flush_err: false,
+        };
+        let mut out = b"abcdef".to_vec();
+        let (mut req_at, mut wrote) = (Some(0), false);
+        assert!(write_to(&mut w, &mut out, Some((&mut req_at, &mut wrote)))
+            .await
+            .is_err());
+        assert!(wrote, "partial write must set wrote=true");
+        assert_eq!(req_at, None);
+        assert_eq!(out, b"def");
+
+        let mut w = MockWriter {
+            steps: VecDeque::from([Ok(4)]),
+            flush_err: true,
+        };
+        let mut out = b"ping".to_vec();
+        let (mut req_at, mut wrote) = (Some(0), false);
+        assert!(write_to(&mut w, &mut out, Some((&mut req_at, &mut wrote)))
+            .await
+            .is_err());
+        assert!(wrote, "flush error must set wrote=true");
+        assert!(out.is_empty());
+
+        // Control-only (stream 0) bytes never mark request transmission.
+        let mut w = MockWriter {
+            steps: VecDeque::from([Ok(6)]),
+            flush_err: false,
+        };
+        let mut out = b"PING\r\n".to_vec();
+        let (mut req_at, mut wrote) = (None, false);
+        assert!(write_to(&mut w, &mut out, Some((&mut req_at, &mut wrote)))
+            .await
+            .is_ok());
+        assert!(!wrote, "control-only write leaves wrote=false");
+        assert!(out.is_empty());
+
+        // Partial write inside stream-0 control prefix leaves wrote=false and shifts req_at.
+        let mut w = MockWriter {
+            steps: VecDeque::from([Ok(3), Err(Error::from(ErrorKind::BrokenPipe))]),
+            flush_err: false,
+        };
+        let mut out = b"CTRLPOST".to_vec();
+        let (mut req_at, mut wrote) = (Some(4), false);
+        assert!(write_to(&mut w, &mut out, Some((&mut req_at, &mut wrote)))
+            .await
+            .is_err());
+        assert!(!wrote, "control prefix write leaves wrote=false");
+        assert_eq!(req_at, Some(1));
+        assert_eq!(out, b"LPOST");
+
+        // Write crossing past stream-0 control prefix into request stream marks wrote=true.
+        let mut w = MockWriter {
+            steps: VecDeque::from([Ok(5), Err(Error::from(ErrorKind::BrokenPipe))]),
+            flush_err: false,
+        };
+        let mut out = b"CTRLPOST".to_vec();
+        let (mut req_at, mut wrote) = (Some(4), false);
+        assert!(write_to(&mut w, &mut out, Some((&mut req_at, &mut wrote)))
+            .await
+            .is_err());
+        assert!(wrote, "write into request stream sets wrote=true");
+        assert_eq!(req_at, None);
+        assert_eq!(out, b"OST");
+
+        // Non-blocking try_write_now_to also tracks request-stream transmission across control prefix.
+        let mut w = MockWriter {
+            steps: VecDeque::from([Ok(4), Err(Error::from(ErrorKind::BrokenPipe))]),
+            flush_err: false,
+        };
+        let mut out = b"CTRLPOST".to_vec();
+        let (mut req_at, mut wrote) = (Some(4), false);
+        assert!(
+            try_write_now_to(&mut w, &mut out, Some((&mut req_at, &mut wrote)))
+                .expect("ready")
+                .is_err()
+        );
+        assert!(
+            !wrote,
+            "exact control-only non-blocking write leaves wrote=false"
+        );
+        assert_eq!(req_at, Some(0));
+        assert_eq!(out, b"POST");
+
+        let mut w = MockWriter {
+            steps: VecDeque::from([Ok(5)]),
+            flush_err: false,
+        };
+        let mut out = b"CTRLPOST".to_vec();
+        let (mut req_at, mut wrote) = (Some(4), false);
+        let _ = try_write_now_to(&mut w, &mut out, Some((&mut req_at, &mut wrote)));
+        assert!(
+            wrote,
+            "non-blocking write past control prefix sets wrote=true"
+        );
+        assert_eq!(req_at, None);
+    });
+}

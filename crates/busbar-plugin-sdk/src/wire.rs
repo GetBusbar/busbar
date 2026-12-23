@@ -128,11 +128,31 @@ pub struct Wire {
     /// connection, whose STREAM_HEADs are the answers of streams it opened, never new streams.
     dialled: bool,
     shutdown: bool,
+    /// Whether this transport instance declared `D_ANSWER_SLAB` (fail closed by default).
+    answer_slab: bool,
 }
 
 impl Wire {
     pub fn new() -> Self {
         Wire::default()
+    }
+
+    /// Configures whether `tag::ANSWER_SLAB` is permitted on this session (`D_ANSWER_SLAB`).
+    #[must_use]
+    pub fn with_answer_slab(mut self, enabled: bool) -> Self {
+        self.answer_slab = enabled;
+        self
+    }
+
+    /// Sets whether `tag::ANSWER_SLAB` is permitted on this session (`D_ANSWER_SLAB`).
+    pub fn set_answer_slab(&mut self, enabled: bool) {
+        self.answer_slab = enabled;
+    }
+
+    /// Whether this session declared `D_ANSWER_SLAB`.
+    #[must_use]
+    pub fn allows_answer_slab(&self) -> bool {
+        self.answer_slab
     }
 
     /// How many streams are open.
@@ -201,69 +221,43 @@ impl Wire {
         self.open.retain(|s| s.id != stream);
     }
 
-    /// Judge the next record of an answer, in answer order.
-    pub fn record<'a>(&mut self, tag_: u16, body: &'a [u8]) -> Result<Part<'a>, Breach> {
-        match tag_ {
-            tag::STREAM_HEAD => {
-                // An accepted connection's new stream (L2): open from here on. On a dialled
-                // connection it is the answer of a stream the dial opened: read, never written, so
-                // nothing opens (the request's WIRE_END already closed its stream).
-                if !self.dialled
-                    && let Ok((head, _)) = StreamHead::read_from_prefix(body)
-                    && self.at(head.stream).is_none()
-                    && head.stream != 0
-                {
-                    self.open.push(Stream::new(head.stream, Vec::new()));
-                }
-                Ok(Part::Other)
-            }
-            tag::STREAM_OPENED => {
-                // A dialled connection's new stream (L2): its id is the record's first eight bytes.
-                let id = body
-                    .get(..8)
-                    .and_then(|b| b.try_into().ok())
-                    .map(u64::from_le_bytes)
-                    .unwrap_or(0);
-                if id != 0 && self.at(id).is_none() {
-                    // What the dial's set said waits here and attaches to the stream it opened: the
-                    // sealed lengths, the body bytes given, and whether the set ended or refused.
-                    // The pending lengths move to the stream: no copy.
-                    let stream = match self.pending.take() {
-                        Some(p) => {
-                            let mut stream = Stream::new(id, p.sealed);
-                            stream.given = p.given;
-                            stream.asked = p.asked;
-                            stream
-                        }
-                        None => Stream::new(id, Vec::new()),
-                    };
-                    self.open.push(stream);
-                }
-                Ok(Part::Other)
-            }
-            tag::WIRE_PART => self.part(body),
-            tag::WIRE_SEALED => self.sealed(body),
-            tag::WIRE_END => self.end(body),
-            _ => Ok(Part::Other),
+    /// Notes an accepted stream head (L2): opens `stream` on server sessions if not already open.
+    pub fn note_head(&mut self, stream: u64) {
+        if !self.dialled && stream != 0 && self.at(stream).is_none() {
+            self.open.push(Stream::new(stream, Vec::new()));
         }
     }
 
-    fn part<'a>(&mut self, body: &'a [u8]) -> Result<Part<'a>, Breach> {
-        let Ok((rec, bytes)) = WirePart::read_from_prefix(body) else {
-            return Err(Breach {
-                rule: Rule::Record,
-                stream: 0,
-            });
-        };
-        let stream = rec.stream;
+    /// Notes a dialled stream opening (L2): attaches pending `asked` state to `stream`.
+    pub fn note_opened(&mut self, id: u64) {
+        if id != 0 && self.at(id).is_none() {
+            let stream = match self.pending.take() {
+                Some(p) => {
+                    let mut stream = Stream::new(id, p.sealed);
+                    stream.given = p.given;
+                    stream.asked = p.asked;
+                    stream
+                }
+                None => Stream::new(id, Vec::new()),
+            };
+            self.open.push(stream);
+        }
+    }
+
+    /// Validates a wire byte slice (`WIRE_CONTROL` or `WIRE_PAYLOAD`) against L2/L3/L7/L9.
+    pub fn check_part<'a>(
+        &mut self,
+        stream: u64,
+        payload: bool,
+        bytes: &'a [u8],
+    ) -> Result<Part<'a>, Breach> {
         let breach = |rule| Breach { rule, stream };
-        if rec._r != 0 || bytes.is_empty() || !matches!(rec.class, WIRE_CONTROL | WIRE_PAYLOAD) {
+        if bytes.is_empty() {
             return Err(breach(Rule::Record));
         }
         if self.shutdown {
             return Err(breach(Rule::L7));
         }
-        let payload = rec.class == WIRE_PAYLOAD;
         if stream == 0 {
             return if payload {
                 Err(breach(Rule::L3))
@@ -291,16 +285,16 @@ impl Wire {
         })
     }
 
-    fn sealed<'a>(&mut self, body: &'a [u8]) -> Result<Part<'a>, Breach> {
-        let Ok(rec) = WireSealed::read_from_bytes(body) else {
-            return Err(Breach {
-                rule: Rule::Record,
-                stream: 0,
-            });
-        };
-        let stream = rec.stream;
+    /// Validates a sealed-head splice (`WIRE_SEALED`) against L2/L3/L7/L9.
+    pub fn check_sealed(
+        &mut self,
+        stream: u64,
+        slot: u32,
+        offset: u32,
+        len: u32,
+    ) -> Result<Part<'static>, Breach> {
         let breach = |rule| Breach { rule, stream };
-        if rec._r != 0 || rec.len == 0 {
+        if len == 0 {
             return Err(breach(Rule::Record));
         }
         if self.shutdown {
@@ -312,48 +306,40 @@ impl Wire {
         let Some(s) = self.at(stream) else {
             return Err(breach(Rule::L2));
         };
-        // Skip slots that need no bytes, then this part must be exactly the next bytes expected.
         let _ = s.covered();
-        let (slot, offset) = s.next;
-        let Some(&whole) = s.sealed.get(slot) else {
+        let (want_slot, want_offset) = s.next;
+        let Some(&whole) = s.sealed.get(want_slot) else {
             return Err(breach(Rule::L9));
         };
-        let end = rec.offset.checked_add(rec.len);
-        if rec.slot as usize != slot || rec.offset != offset || !end.is_some_and(|e| e <= whole) {
+        let end = offset.checked_add(len);
+        if slot as usize != want_slot || offset != want_offset || !end.is_some_and(|e| e <= whole) {
             return Err(breach(Rule::L9));
         }
-        s.next = (slot, offset + rec.len);
+        s.next = (want_slot, want_offset + len);
         Ok(Part::Sealed {
             stream,
-            slot: rec.slot,
-            offset: rec.offset,
-            len: rec.len,
+            slot,
+            offset,
+            len,
         })
     }
 
-    fn end<'a>(&mut self, body: &'a [u8]) -> Result<Part<'a>, Breach> {
-        let Ok(rec) = WireEnd::read_from_bytes(body) else {
-            return Err(Breach {
-                rule: Rule::Record,
-                stream: 0,
-            });
-        };
-        let stream = rec.stream;
+    /// Validates a stream output completion (`WIRE_END`) against L3/L4/L5/L6/L9.
+    pub fn check_end(&mut self, stream: u64, how: u32, arg: u32) -> Result<Part<'static>, Breach> {
         let breach = |rule| Breach { rule, stream };
         if stream == 0 {
             return Err(breach(Rule::L3));
         }
         let Some(at) = self.open.iter().position(|s| s.id == stream) else {
-            // Not open: never opened (L2) or already ended (L4); the validator keeps no ended ids.
             return Err(breach(Rule::L4));
         };
         let Some(s) = self.open.get_mut(at) else {
             return Err(breach(Rule::L4));
         };
-        match rec.how {
+        match how {
             END_FAILED => {}
             END_FLUSH | END_SHUTDOWN => {
-                if !matches!(rec.arg, 0 | END_NO_BODY) {
+                if !matches!(arg, 0 | END_NO_BODY) {
                     return Err(breach(Rule::Record));
                 }
                 if !s.covered() {
@@ -361,11 +347,10 @@ impl Wire {
                 }
                 match s.asked {
                     Asked::Nothing => return Err(breach(Rule::L5)),
-                    // A refusal is not counted (L6).
                     Asked::Refuse => {}
                     Asked::End => {
-                        let whole = s.payload == s.given && rec.arg == 0;
-                        let none = s.payload == 0 && rec.arg == END_NO_BODY;
+                        let whole = s.payload == s.given && arg == 0;
+                        let none = s.payload == 0 && arg == END_NO_BODY;
                         if !(whole || none) {
                             return Err(breach(Rule::L6));
                         }
@@ -376,15 +361,82 @@ impl Wire {
         }
         let payload = s.payload;
         self.open.swap_remove(at);
-        if rec.how == END_SHUTDOWN {
+        if how == END_SHUTDOWN {
             self.shutdown = true;
         }
         Ok(Part::End {
             stream,
-            how: rec.how,
-            arg: rec.arg,
+            how,
+            arg,
             payload,
         })
+    }
+
+    /// Judge the next record of an answer, in answer order.
+    pub fn record<'a>(&mut self, tag_: u16, body: &'a [u8]) -> Result<Part<'a>, Breach> {
+        match tag_ {
+            tag::STREAM_HEAD => {
+                if let Ok((head, _)) = StreamHead::read_from_prefix(body) {
+                    self.note_head(head.stream);
+                }
+                Ok(Part::Other)
+            }
+            tag::STREAM_OPENED => {
+                let id = body
+                    .get(..8)
+                    .and_then(|b| b.try_into().ok())
+                    .map(u64::from_le_bytes)
+                    .unwrap_or(0);
+                self.note_opened(id);
+                Ok(Part::Other)
+            }
+            tag::WIRE_PART => self.part(body),
+            tag::WIRE_SEALED => self.sealed(body),
+            tag::WIRE_END => self.end(body),
+            _ => Ok(Part::Other),
+        }
+    }
+
+    fn part<'a>(&mut self, body: &'a [u8]) -> Result<Part<'a>, Breach> {
+        let Ok((rec, bytes)) = WirePart::read_from_prefix(body) else {
+            return Err(Breach {
+                rule: Rule::Record,
+                stream: 0,
+            });
+        };
+        if rec._r != 0 || !matches!(rec.class, WIRE_CONTROL | WIRE_PAYLOAD) {
+            return Err(Breach {
+                rule: Rule::Record,
+                stream: rec.stream,
+            });
+        }
+        self.check_part(rec.stream, rec.class == WIRE_PAYLOAD, bytes)
+    }
+
+    fn sealed<'a>(&mut self, body: &'a [u8]) -> Result<Part<'a>, Breach> {
+        let Ok(rec) = WireSealed::read_from_bytes(body) else {
+            return Err(Breach {
+                rule: Rule::Record,
+                stream: 0,
+            });
+        };
+        if rec._r != 0 {
+            return Err(Breach {
+                rule: Rule::Record,
+                stream: rec.stream,
+            });
+        }
+        self.check_sealed(rec.stream, rec.slot, rec.offset, rec.len)
+    }
+
+    fn end<'a>(&mut self, body: &'a [u8]) -> Result<Part<'a>, Breach> {
+        let Ok(rec) = WireEnd::read_from_bytes(body) else {
+            return Err(Breach {
+                rule: Rule::Record,
+                stream: 0,
+            });
+        };
+        self.check_end(rec.stream, rec.how, rec.arg)
     }
 }
 

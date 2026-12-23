@@ -34,10 +34,13 @@ const CORE_2_0: &str = "2.0 0xb80fd7004d6ec6ba";
 
 /// Core 2.1's generic fingerprint (`stamp::CORE_2_1_FP`), restated: the `generic.minor 1` revision line.
 const CORE_2_1_FP: u64 = 0xf437_a64c_212d_7a55;
+/// Core 2.2's generic fingerprint (`stamp::CORE_2_2_FP`), restated: the `generic.minor 2` revision line.
+const CORE_2_2_FP: u64 = 0xc6e4_ff8c_d1b3_2340;
+/// Core 2.3's generic fingerprint (`fp::GENERIC_FP`), restated: the `generic.minor 3` revision line.
+const CORE_2_3_FP: u64 = 0xd42e_db20_86b0_4351;
 
-/// `abi.frozen`'s fingerprint (`fp::fp_text`, whitespace skipped) after OWNER-SINGLE-ASK-ABI-2026-12-21:
-/// core 2.2 leaves it byte-identical.
-const ABI_FROZEN_FP: u64 = 0x6b83_2268_d06c_05b2;
+/// `abi.frozen`'s fingerprint (`fp::fp_text`, whitespace skipped) after OWNER-ANSWERSLAB-ABI-2026-12-22.
+const ABI_FROZEN_FP: u64 = 0x664e_aa5f_56ac_7261;
 
 /// The lines core 2.1 adds to the generic section, and its second-number line at 2.0 and at 2.1.
 const CORE_2_1_ADDED: [&str; 1] = ["#define BBC_GENERIC_NEED_FLAG_REC_SEALED ((uint32_t)0x8u)"];
@@ -112,10 +115,67 @@ const CORE_2_2_ADDED: [&str; 3] = [
     "#define BBC_GENERIC_ALG_PBKDF2_HMAC_SHA512 ((uint32_t)0x21u)",
 ];
 const CORE_MINOR_AT_2_2: &str = "#define BBC_GENERIC_CORE_MINOR ((uint32_t)0x2u)";
+const CORE_MINOR_AT_2_3: &str = "#define BBC_GENERIC_CORE_MINOR ((uint32_t)0x3u)";
 
-/// The generic section with core 2.2's lines taken back: the 2.1 section.
+/// The generic section with core 2.3's AnswerSlab lines taken back: the 2.2 section.
+fn at_2_2() -> String {
+    const SLAB_TYPES: [&str; 6] = [
+        "bbc_generic_span",
+        "bbc_generic_answer_slab",
+        "bbc_generic_fact_slot",
+        "bbc_generic_pair_slot",
+        "bbc_generic_part_slot",
+        "bbc_generic_usage_slot",
+    ];
+    const SLAB_STRUCT_DEFS: [&str; 6] = [
+        "#define BBC_GENERIC_STRUCT_ANSWER_SLAB ",
+        "#define BBC_GENERIC_STRUCT_FACT_SLOT ",
+        "#define BBC_GENERIC_STRUCT_PAIR_SLOT ",
+        "#define BBC_GENERIC_STRUCT_PART_SLOT ",
+        "#define BBC_GENERIC_STRUCT_SPAN ",
+        "#define BBC_GENERIC_STRUCT_USAGE_SLOT ",
+    ];
+    let raw = read("include/busbar/generic.h");
+    let lines: Vec<&str> = raw.lines().collect();
+    let mut out = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i] == "typedef struct {" {
+            let start = i;
+            while i < lines.len() && !lines[i].starts_with("} ") {
+                i += 1;
+            }
+            let cname = lines
+                .get(i)
+                .and_then(|l| l.strip_prefix("} "))
+                .and_then(|l| l.strip_suffix(';'))
+                .unwrap_or("");
+            let end = (i + 2).min(lines.len());
+            if !SLAB_TYPES.contains(&cname) {
+                out.extend_from_slice(&lines[start..end]);
+            }
+            i = end;
+            continue;
+        }
+        let line = lines[i];
+        i += 1;
+        if line == CORE_MINOR_AT_2_3 {
+            out.push(CORE_MINOR_AT_2_2);
+        } else if line.starts_with("#define BBC_GENERIC_SLAB_")
+            || line.starts_with("#define BBC_GENERIC_TAG_ANSWER_SLAB ")
+            || SLAB_STRUCT_DEFS.iter().any(|p| line.starts_with(p))
+        {
+            continue;
+        } else {
+            out.push(line);
+        }
+    }
+    out.join("\n")
+}
+
+/// The generic section with core 2.3 and core 2.2's lines taken back: the 2.1 section.
 fn at_2_1() -> String {
-    read("include/busbar/generic.h")
+    at_2_2()
         .lines()
         .filter(|line| !CORE_2_2_ADDED.contains(line))
         .map(|line| {
@@ -130,29 +190,32 @@ fn at_2_1() -> String {
 }
 
 /// Core 2.2 is three host algorithms over the 2.1 line (PBKDF2_HMAC_SHA512 = 33, AES_CBC_ENCRYPT = 100,
-/// AES_CBC_DECRYPT = 101): the source speaks second number 2; the generic section carries their three lines and the
-/// moved second number and nothing else new (with those taken back it is the 2.1 section, CORE_2_1_FP); no struct,
-/// entry or kind moves, so every kind fingerprint stays.
+/// AES_CBC_DECRYPT = 101); core 2.3 adds AnswerSlab over 2.2 without altering any existing item.
 #[test]
 fn core_2_2_adds_the_host_cbc_and_pbkdf2_sha512_algorithms_over_core_2_1() {
-    assert_eq!(versions::CORE_MINOR, 2, "core speaks 2.2");
-    assert_eq!(versions::CORE_CONTRACT.speaks.second, 2);
-    let generic = read("include/busbar/generic.h");
-    let lines: Vec<&str> = generic.lines().collect();
-    assert!(lines.contains(&CORE_MINOR_AT_2_2));
+    assert_eq!(versions::CORE_MINOR, 3, "core speaks 2.3");
+    assert_eq!(versions::CORE_CONTRACT.speaks.second, 3);
+    let at22 = at_2_2();
+    let lines_2_2: Vec<&str> = at22.lines().collect();
+    assert!(lines_2_2.contains(&CORE_MINOR_AT_2_2));
     for added in CORE_2_2_ADDED {
-        assert!(lines.contains(&added), "generic.h states `{added}`");
+        assert!(
+            lines_2_2.contains(&added),
+            "generic.h at 2.2 states `{added}`"
+        );
     }
+    assert_eq!(fp_text(at22.as_bytes()), CORE_2_2_FP);
     assert_eq!(fp_text(at_2_1().as_bytes()), CORE_2_1_FP);
-    assert_ne!(GENERIC_FP, CORE_2_1_FP, "core 2.2 has its own fingerprint");
-    assert_eq!(
-        GENERIC_FP, 0xc6e4_ff8c_d1b3_2340,
-        "the core 2.2 fingerprint"
-    );
+    assert_ne!(GENERIC_FP, CORE_2_1_FP, "core 2.3 has its own fingerprint");
+    assert_ne!(GENERIC_FP, CORE_2_2_FP, "core 2.3 has its own fingerprint");
+    assert_eq!(GENERIC_FP, CORE_2_3_FP, "the core 2.3 fingerprint");
+    let generic = read("include/busbar/generic.h");
+    assert!(generic.lines().any(|l| l == CORE_MINOR_AT_2_3));
+    assert!(generic.contains("#define BBC_GENERIC_TAG_ANSWER_SLAB ((uint16_t)0x0063u)"));
+    assert!(generic.contains("#define BBC_GENERIC_SLAB_VERSION ((uint16_t)0x0001u)"));
 }
 
-/// Core 2.2's numbers are the proposal's, the stamp's 2.1 line is the pinned one, and the core contract still
-/// stamps 2.1, so a dev Engine admits the images that use no core 2.2 algorithm.
+/// Core 2.1 and 2.2 lines stay stamped so a dev Engine admits images using neither core 2.2 nor AnswerSlab.
 #[test]
 fn core_2_2_numbers_and_the_2_1_line_still_stamped() {
     assert_eq!(
@@ -168,24 +231,38 @@ fn core_2_2_numbers_and_the_2_1_line_still_stamped() {
         (1, CORE_2_1_FP)
     );
     assert_eq!(
+        (abi::stamp::CORE_2_2_MINOR, abi::stamp::CORE_2_2_FP),
+        (2, CORE_2_2_FP)
+    );
+    assert_eq!(
         versions::CORE_CONTRACT.stamped,
-        &[versions::Line {
-            version: versions::Version {
-                first: 2,
-                second: 1
+        &[
+            versions::Line {
+                version: versions::Version {
+                    first: 2,
+                    second: 1
+                },
+                wire: CORE_2_1_FP,
             },
-            wire: CORE_2_1_FP,
-        }],
-        "the core 2.1 line is still stamped, so a dev Engine admits it"
+            versions::Line {
+                version: versions::Version {
+                    first: 2,
+                    second: 2
+                },
+                wire: CORE_2_2_FP,
+            },
+        ],
+        "core 2.1 and 2.2 stay stamped so a dev Engine admits them"
     );
 }
 
 /// The frozen part of the pin is untouched, core 2.1 stays its revision line `generic.minor 1` in both files, and
-/// core 2.2 is a revision line of abi.pin alone (`generic.minor 2` with GENERIC_FP): abi.frozen stays byte-identical.
+/// core 2.2 and 2.3 are revision lines of abi.pin alone: abi.frozen stays pinned to ABI_FROZEN_FP.
 #[test]
 fn the_frozen_lines_stay_and_core_2_1_is_a_revision_line() {
     let minor = format!("generic.minor 1 0x{CORE_2_1_FP:016x}");
-    let minor_2_2 = format!("generic.minor 2 0x{GENERIC_FP:016x}");
+    let minor_2_2 = format!("generic.minor 2 0x{CORE_2_2_FP:016x}");
+    let minor_2_3 = format!("generic.minor 3 0x{GENERIC_FP:016x}");
     for name in ["abi.frozen", "abi.pin"] {
         let text = read(name);
         let lines: Vec<&str> = text.lines().collect();
@@ -201,11 +278,16 @@ fn the_frozen_lines_stay_and_core_2_1_is_a_revision_line() {
             name == "abi.pin",
             "core 2.2 is pinned in abi.pin only, as `{minor_2_2}`"
         );
+        assert_eq!(
+            lines.contains(&minor_2_3.as_str()),
+            name == "abi.pin",
+            "core 2.3 is pinned in abi.pin only, as `{minor_2_3}`"
+        );
     }
     assert_eq!(
         fp_text(read("abi.frozen").as_bytes()),
         ABI_FROZEN_FP,
-        "abi.frozen is byte-identical to the frozen file (whitespace aside)"
+        "abi.frozen matches ABI_FROZEN_FP (whitespace aside)"
     );
     let generic = read("include/busbar/generic.h");
     assert_eq!(fp_text(generic.as_bytes()), GENERIC_FP);
@@ -217,17 +299,17 @@ fn the_rc1_plane_additions_share_one_revision_after_the_pre_growth_freeze() {
     // linker contract had no plane kind.
     const PRE_GROWTH_PLANE_REVISION: u32 = 3;
     let release_revision = PRE_GROWTH_PLANE_REVISION + 1;
-    assert_eq!(versions::revision_of(KindCode::Plane), release_revision);
+    assert!(versions::revision_of(KindCode::Plane) >= release_revision);
     assert_eq!(abi::plane::F_MEMBER_REFUSAL_SINCE, release_revision);
     assert_eq!(abi::plane::CH_WATCH_SINCE, release_revision);
     assert_eq!(abi::plane::F_ASK_PENDING_SINCE, release_revision);
     assert_eq!(abi::plane::RQ_INLINE_TARGET_SINCE, release_revision);
 }
 
-/// The revision 4 additions preserve the revision 2 and 3 items and the plane BASE fingerprint.
+/// Plane revision 5 adds D_ANSWER_SLAB while preserving revisions 2..=4 and the plane BASE fingerprint.
 #[test]
 fn plane_revision_4_adds_f_ask_pending_and_keeps_revisions_2_and_3() {
-    assert_eq!(versions::revision_of(KindCode::Plane), 4);
+    assert_eq!(versions::revision_of(KindCode::Plane), 5);
     let added = read("include/busbar/plane.added.h");
     let lines: Vec<&str> = added.lines().collect();
     for want in [
@@ -241,6 +323,8 @@ fn plane_revision_4_adds_f_ask_pending_and_keeps_revisions_2_and_3() {
         "#define BBC_PLANE_TAG_CANDIDATE_TARGET_SINCE \"4;not_stated\"",
         "#define BBC_PLANE_TAG_CL_BODY_UNCHANGED ((uint16_t)0x0207u)",
         "#define BBC_PLANE_TAG_CL_BODY_UNCHANGED_SINCE \"4;not_stated\"",
+        "#define BBC_PLANE_TAG_D_ANSWER_SLAB ((uint16_t)0x01D1u)",
+        "#define BBC_PLANE_TAG_D_ANSWER_SLAB_SINCE \"5;not_stated\"",
         "#define BBC_PLANE_TAG_D_SINGLE_ASK ((uint16_t)0x01D0u)",
         "#define BBC_PLANE_TAG_D_SINGLE_ASK_SINCE \"4;not_stated\"",
         "#define BBC_PLANE_TAG_FINISH_CLOSED ((uint16_t)0x0209u)",
@@ -261,8 +345,38 @@ fn plane_revision_4_adds_f_ask_pending_and_keeps_revisions_2_and_3() {
         "the plane BASE section is untouched"
     );
     let line = format!(
-        "plane.added revision=4 floor=1 minor=0 0x{:016x}",
+        "plane.added revision=5 floor=1 minor=0 0x{:016x}",
         abi::plane::ADDITIONS_FP
+    );
+    for name in ["abi.frozen", "abi.pin"] {
+        assert!(
+            read(name).lines().any(|have| have == line),
+            "{name} pins `{line}`"
+        );
+    }
+}
+
+/// Transport revision 2 adds D_ANSWER_SLAB without touching the transport BASE section.
+#[test]
+fn transport_revision_2_adds_d_answer_slab() {
+    assert_eq!(versions::revision_of(KindCode::Transport), 2);
+    let added = read("include/busbar/transport.added.h");
+    let lines: Vec<&str> = added.lines().collect();
+    for want in [
+        "#define BBC_TRANSPORT_TAG_D_ANSWER_SLAB ((uint16_t)0x018Au)",
+        "#define BBC_TRANSPORT_TAG_D_ANSWER_SLAB_SINCE \"2;not_stated\"",
+    ] {
+        assert!(lines.contains(&want), "transport.added.h states `{want}`");
+    }
+    assert_eq!(fp_text(added.as_bytes()), abi::transport::ADDITIONS_FP);
+    assert_eq!(
+        fp_text(read("include/busbar/transport.h").as_bytes()),
+        0x4d31_1699_dfb9_1ee3,
+        "the transport BASE section is untouched"
+    );
+    let line = format!(
+        "transport.added revision=2 floor=1 minor=0 0x{:016x}",
+        abi::transport::ADDITIONS_FP
     );
     for name in ["abi.frozen", "abi.pin"] {
         assert!(

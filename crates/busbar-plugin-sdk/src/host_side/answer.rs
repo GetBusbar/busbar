@@ -53,6 +53,7 @@ fn ok_generic(t: u16) -> bool {
             | tag::METRIC
             | tag::LEDGER
             | tag::LEDGER_UNREAD
+            | tag::ANSWER_SLAB
             | tag::REC_PRED..=tag::REC_DEL
             | tag::ENDPOINT
             | tag::BOOT_LINE

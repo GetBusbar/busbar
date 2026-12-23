@@ -291,6 +291,13 @@ crate::kind! {
             SCH_DATAGRAM: u32 = 2;
         }
         retired { 0x0100, 0x010B, 0x010C, 0x0110, 0x0111, 0x0180 }
+        added {
+            tags {
+                /// Opt-in describe flag (empty body): transport may emit core 2.3 `ANSWER_SLAB` (`0x0063`) answers.
+                D_ANSWER_SLAB = 0x018A, since = 2, absent = not_stated;
+            }
+            consts {}
+        }
         /// Open a connection or datagram session; emits `SESSION` first after token, plus optional preface/`RENDEZVOUS`.
         sync open fn begin(&self, h: &Host, conn: &ConnInfo<'_>, out: &mut Out<'_>) -> Result<Session, Fail>;
         /// Feed inbound bytes (empty = EOF); answer must include exactly one `TAKEN` record.

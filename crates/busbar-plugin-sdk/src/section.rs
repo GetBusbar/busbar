@@ -21,7 +21,6 @@ pub const PLANE_RESERVED_WORDS: &[&str] = &[
     "affinity",
     "gates",
     crate::plane_words::MEMBER_TIER_KEY,
-    "repeatable",
     RESERVED_WORK_KEY,
     ENTRY_TIMEOUT_KEY,
     "rate_card",

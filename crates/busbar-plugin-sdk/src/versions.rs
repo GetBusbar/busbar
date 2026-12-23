@@ -55,8 +55,10 @@ pub const EXPORT_REVISION: u32 = 1;
 /// the hold role CH_WATCH (F2 §C.1), the fact F_ASK_PENDING (F4 asks on output-gated routes, owner ruling R6.15 (ii)),
 /// and the single-ask plane contract items D_SINGLE_ASK, UP_BODY_UNCHANGED, CL_BODY_UNCHANGED, CANDIDATE_TARGET,
 /// FINISH_CLOSED, and RQ_INLINE_TARGET (owner ruling OWNER-SINGLE-ASK-ABI-2026-12-21).
-pub const PLANE_REVISION: u32 = 4;
-pub const TRANSPORT_REVISION: u32 = 1;
+/// Plane revision 5: D_ANSWER_SLAB (owner ruling OWNER-ANSWERSLAB-ABI-2026-12-22).
+pub const PLANE_REVISION: u32 = 5;
+/// Transport revision 2: D_ANSWER_SLAB (owner ruling OWNER-ANSWERSLAB-ABI-2026-12-22).
+pub const TRANSPORT_REVISION: u32 = 2;
 
 /// The interface revision of `kind`'s contract this source speaks (`<kind>::REVISION`).
 pub const fn revision_of(kind: KindCode) -> u32 {
@@ -201,6 +203,7 @@ pub const COMMON: &[u16] = &[
     crate::records::tag::METRIC,
     crate::records::tag::LEDGER,
     crate::records::tag::LEDGER_UNREAD,
+    crate::records::tag::ANSWER_SLAB,
     crate::records::tag::REC_PRED,
     crate::records::tag::REC_PUT,
     crate::records::tag::REC_DEL,
@@ -559,13 +562,22 @@ pub const CORE_CONTRACT: Contract = Contract {
     },
     wire: crate::fp::GENERIC_FP,
     released: &[],
-    stamped: &[Line {
-        version: Version {
-            first: CORE,
-            second: crate::stamp::CORE_2_1_MINOR,
+    stamped: &[
+        Line {
+            version: Version {
+                first: CORE,
+                second: crate::stamp::CORE_2_1_MINOR,
+            },
+            wire: crate::stamp::CORE_2_1_FP,
         },
-        wire: crate::stamp::CORE_2_1_FP,
-    }],
+        Line {
+            version: Version {
+                first: CORE,
+                second: crate::stamp::CORE_2_2_MINOR,
+            },
+            wire: crate::stamp::CORE_2_2_FP,
+        },
+    ],
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -819,36 +831,28 @@ mod tests {
         assert_eq!(at_2.iter().collect::<Vec<_>>(), [TABLE[0]]);
         let at_3 = Additions::for_image(BASE, TABLE, 3);
         assert!(at_3.knows(0x0300) && at_3.knows(0x0301));
-        // Every kind but the plane, auth and the hook is at revision 1 with every item BASE: no image is sent an
-        // addition.
-        for kind in [
-            KindCode::Store,
-            KindCode::Secret,
-            KindCode::Export,
-            KindCode::Transport,
-        ] {
+        // Every kind but the plane, auth, hook and transport is at revision 1 with every item BASE:
+        // no image is sent an addition.
+        for kind in [KindCode::Store, KindCode::Secret, KindCode::Export] {
             assert_eq!(revision_of(kind), 1, "{}", kind.word());
             assert!(added_of(kind).is_empty(), "{}", kind.word());
             assert!(additions_of(kind, revision_of(kind)).is_empty());
         }
-        // The plane is at revision 4: its one ADDED tag, UP_ORIGIN_PATH (since 2, DESIGN-RULING XD-MCP-4), reaches an
-        // image built at 2 and never one built at 1, which is admitted all the same (floor 1); its ADDED
-        // constants, the want W_PROVIDER (since 3, RULING S-LLM-PROVIDER-MISMATCH) and the fact F_MEMBER_REFUSAL
-        // (since 4, H-OUTBOUND-AUTHZ), are judged by the image's revision.
+        // The plane is at revision 5: UP_ORIGIN_PATH (since 2), W_PROVIDER (since 3),
+        // F_MEMBER_REFUSAL / CH_WATCH / F_ASK_PENDING / single-ask tags (since 4), and
+        // D_ANSWER_SLAB (since 5, OWNER-ANSWERSLAB-ABI-2026-12-22).
         let origin = Added {
             tag: crate::plane::tag::UP_ORIGIN_PATH,
             since: 2,
             absent: Absent::NotStated,
         };
-        // Revision 4 adds the hold role CH_WATCH (since 4, F2 §C.1), stated only by an image built at 4.
-        // Revision 4 adds the fact F_ASK_PENDING (since 4, owner ruling R6.15 (ii)), stated only by an image built at 4.
-        assert_eq!(revision_of(KindCode::Plane), 4);
+        assert_eq!(revision_of(KindCode::Plane), 5);
         assert_eq!(crate::plane::W_PROVIDER_SINCE, 3);
         assert_eq!(crate::plane::F_MEMBER_REFUSAL_SINCE, 4);
         assert_eq!(crate::plane::CH_WATCH_SINCE, 4);
         assert_eq!(crate::plane::F_ASK_PENDING_SINCE, 4);
         assert_eq!(crate::plane::RQ_INLINE_TARGET_SINCE, 4);
-        for (revision, states) in [(1, false), (2, false), (3, true), (4, true)] {
+        for (revision, states) in [(1, false), (2, false), (3, true), (4, true), (5, true)] {
             let at = additions_of(KindCode::Plane, revision);
             assert_eq!(at.revision(), revision);
             assert_eq!(at.revision() >= crate::plane::W_PROVIDER_SINCE, states);
@@ -930,6 +934,11 @@ mod tests {
                 since: 4,
                 absent: Absent::NotStated,
             },
+            Added {
+                tag: crate::plane::tag::D_ANSWER_SLAB,
+                since: 5,
+                absent: Absent::NotStated,
+            },
         ];
         assert_eq!(added_of(KindCode::Plane), &single_ask_added);
         let at_1 = additions_of(KindCode::Plane, 1);
@@ -941,8 +950,23 @@ mod tests {
         assert_eq!(at_2.when_absent(origin.tag), Absent::NotStated);
         assert_eq!(at_2.strict_unknown().count(), 0);
         let at_4 = additions_of(KindCode::Plane, 4);
-        assert_eq!(at_4.iter().collect::<Vec<_>>(), single_ask_added);
+        assert_eq!(at_4.iter().collect::<Vec<_>>(), single_ask_added[..6]);
         assert!(at_4.knows(crate::plane::tag::FINISH_CLOSED));
+        assert!(!at_4.knows(crate::plane::tag::D_ANSWER_SLAB));
+        let at_5 = additions_of(KindCode::Plane, 5);
+        assert_eq!(at_5.iter().collect::<Vec<_>>(), single_ask_added);
+        assert!(at_5.knows(crate::plane::tag::D_ANSWER_SLAB));
+        let tr_slab = Added {
+            tag: crate::transport::tag::D_ANSWER_SLAB,
+            since: 2,
+            absent: Absent::NotStated,
+        };
+        assert_eq!(revision_of(KindCode::Transport), 2);
+        assert_eq!(added_of(KindCode::Transport), &[tr_slab]);
+        let tr_1 = additions_of(KindCode::Transport, 1);
+        assert!(tr_1.is_empty() && !tr_1.knows(tr_slab.tag));
+        let tr_2 = additions_of(KindCode::Transport, 2);
+        assert!(tr_2.knows(tr_slab.tag));
     }
 
     /// d2A R2 (15:28): `knows` answers true only for a BASE tag of the image's own kind. A tag the kind

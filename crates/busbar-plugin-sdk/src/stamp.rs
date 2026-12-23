@@ -12,7 +12,7 @@ mechanism! {
 /// Core contract major version.
 pub const CORE: u32 = 2;
 /// Core contract minor version spoken by this source.
-pub const CORE_MINOR: u32 = 2;
+pub const CORE_MINOR: u32 = 3;
 /// Engine version range bound embedded in [`Stamp`].
 #[repr(C)]
 #[derive(
@@ -81,19 +81,27 @@ pub const STAMP_FLAGS_KNOWN: u32 = 9;
 pub const STAMP_FORMAT: u32 = 1;
 }
 
-/// Core 2.1 minor number stamped when feature `core-2-2` is disabled.
+/// Core 2.1 minor number stamped when neither `core-2-2` nor `answer-slab` is enabled.
 pub const CORE_2_1_MINOR: u32 = 1;
-/// Generic fingerprint for core 2.1 (without core 2.2 algorithm entries).
+/// Generic fingerprint for core 2.1 (without core 2.2 algorithm entries or core 2.3 AnswerSlab).
 pub const CORE_2_1_FP: u64 = 0xf437_a64c_212d_7a55;
-/// Core minor version stamped by `plugin!` (`2` with `core-2-2`, else `1`).
-pub const STAMP_CORE_MINOR: u32 = if cfg!(feature = "core-2-2") {
+/// Core 2.2 minor number stamped when `core-2-2` is enabled without `answer-slab`.
+pub const CORE_2_2_MINOR: u32 = 2;
+/// Generic fingerprint for core 2.2 (without core 2.3 AnswerSlab entries).
+pub const CORE_2_2_FP: u64 = 0xc6e4_ff8c_d1b3_2340;
+/// Core minor version stamped by `plugin!` (`3` with `answer-slab`, `2` with `core-2-2`, else `1`).
+pub const STAMP_CORE_MINOR: u32 = if cfg!(feature = "answer-slab") {
     CORE_MINOR
+} else if cfg!(feature = "core-2-2") {
+    CORE_2_2_MINOR
 } else {
     CORE_2_1_MINOR
 };
 /// Core fingerprint stamped alongside [`STAMP_CORE_MINOR`].
-pub const STAMP_CORE_FP: u64 = if cfg!(feature = "core-2-2") {
+pub const STAMP_CORE_FP: u64 = if cfg!(feature = "answer-slab") {
     crate::fp::GENERIC_FP
+} else if cfg!(feature = "core-2-2") {
+    CORE_2_2_FP
 } else {
     CORE_2_1_FP
 };
@@ -469,10 +477,14 @@ mod tests {
     #[test]
     fn an_image_stamps_core_2_2_only_when_it_can_call_a_core_2_2_algorithm() {
         const AT_2_1: (u32, u64) = (1, 0xf437_a64c_212d_7a55);
-        assert_eq!((CORE, CORE_MINOR), (2, 2), "the source speaks core 2.2");
+        const AT_2_2: (u32, u64) = (2, 0xc6e4_ff8c_d1b3_2340);
+        assert_eq!((CORE, CORE_MINOR), (2, 3), "the source speaks core 2.3");
         assert_ne!(AT_2_1.1, crate::fp::GENERIC_FP);
-        let want = if cfg!(feature = "core-2-2") {
+        assert_ne!(AT_2_2.1, crate::fp::GENERIC_FP);
+        let want = if cfg!(feature = "answer-slab") {
             (CORE_MINOR, crate::fp::GENERIC_FP)
+        } else if cfg!(feature = "core-2-2") {
+            AT_2_2
         } else {
             AT_2_1
         };

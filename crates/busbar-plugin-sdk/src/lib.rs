@@ -87,6 +87,8 @@ pub mod resource_admission;
 pub mod section;
 /// Wiping byte storage shared with the core contract.
 pub mod secure;
+/// Flat core 2.3 `AnswerSlab` wire layout, builder, and single-pass validator.
+pub mod slab;
 pub mod slots;
 /// Closed JSON span grammar.
 #[cfg(feature = "json")]

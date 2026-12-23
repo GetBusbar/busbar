@@ -510,9 +510,10 @@ impl BufQueues {
     }
 }
 
-// Per-thread magazine capacities (classes 0..=2; class 3 is never retained) and refill/spill batch sizes.
-const LOCAL_CAP: [usize; 4] = [8, 1, 1, 0];
-const BATCH: [usize; 4] = [4, 1, 1, 0];
+// Per-thread magazine capacities (classes 0..=1; classes 2..=3 use the shared queue only, bounding
+// per-worker idle RSS) and refill/spill batch sizes.
+const LOCAL_CAP: [usize; 4] = [4, 1, 0, 0];
+const BATCH: [usize; 4] = [2, 1, 0, 0];
 const MAG: usize = 8;
 const TRIM_EVERY: u32 = 1024;
 
@@ -853,9 +854,9 @@ mod tests {
         LOCAL.with(|cell| cell.borrow().mags[class].len)
     }
 
-    /// One crossing of each pooled shape, all on the global queues: a first-poll chain (`req` staged and handed to
-    /// busbar-ffi, `out[0]` answered), a request that grows to class 1, one that grows to class 2, and a sync
-    /// answer the host grows to class 1.
+    /// One crossing of each per-thread pooled shape (classes 0 and 1): a first-poll chain (`req` staged
+    /// and handed to busbar-ffi, `out[0]` answered), a request that grows to class 1, and a sync answer
+    /// the host grows to class 1.
     fn one_round_of_every_class() {
         let mut bufs = ChainBufs::acquire(64 << 20);
         bufs.req
@@ -868,37 +869,44 @@ mod tests {
         block[..len].fill(0);
         give_back(block);
         drop(bufs);
-        for size in [CLASSES[0] + 1, CLASSES[1] + 1] {
-            let mut grown = BufQueues::global().acquire(64 << 20);
-            grown.put(tag::TEXT, &vec![0xA5u8; size]).expect("grows");
-            drop(grown);
-        }
+        let mut grown = BufQueues::global().acquire(64 << 20);
+        grown
+            .put(tag::TEXT, &vec![0xA5u8; CLASSES[0] + 1])
+            .expect("grows");
+        drop(grown);
         sync_out(64 << 20, |out| {
             out.put(tag::TEXT, &vec![0x5Au8; CLASSES[0] + 1])
                 .expect("grows");
         });
     }
 
-    /// Steady-state crossings of classes 0..=2 stay in thread-local magazines with zero shared-queue CAS ops.
+    /// Steady-state crossings of classes 0..=1 stay in thread-local magazines with zero shared-queue
+    /// CAS ops, while 1 MiB class-2 blocks bypass per-thread retention to bound idle RSS.
     #[test]
     fn steady_crossings_of_every_class_do_no_cas_on_the_shared_queues() {
         const ROUNDS: u64 = 32;
-        let ops = std::thread::spawn(|| {
+        let (ops, class2_local) = std::thread::spawn(|| {
             one_round_of_every_class();
             let before = shared_ops();
             for _ in 0..ROUNDS {
                 one_round_of_every_class();
             }
             let after = shared_ops();
-            (after.0 - before.0, after.1 - before.1)
+            let mut large = BufQueues::global().acquire(64 << 20);
+            large
+                .put(tag::TEXT, &vec![0xA5u8; CLASSES[1] + 1])
+                .expect("grows to class 2");
+            drop(large);
+            ((after.0 - before.0, after.1 - before.1), local_blocks(2))
         })
         .join()
         .expect("the rounds ran");
         assert_eq!(
             ops,
             (0, 0),
-            "pops and pushes on the shared queues for {ROUNDS} steady rounds of classes 0-2"
+            "pops and pushes on the shared queues for {ROUNDS} steady rounds of classes 0-1"
         );
+        assert_eq!(class2_local, 0, "class 2 must not be retained per-thread");
     }
 
     /// `grow` recycles class-sized blocks through the thread-local magazine, always returning zeroed storage.

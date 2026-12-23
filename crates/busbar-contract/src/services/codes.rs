@@ -12,26 +12,26 @@
 //! from `abi::sdk::inspection_wire` (and its alias `abi::mechanism::inspection`): opt-in, read-only
 //! host facts through the existing main-call extensions. These are Rust
 
-use crate::records::size_limits::Span;
+use crate::records::size_limits::ByteRange;
 
 mod legacy;
 
-/// One named range of a result's bytes: a key and a value, each a [`Span`] into the bytes
+/// One named range of a result's bytes: a key and a value, each a [`ByteRange`] into the bytes
 /// written, or absent (`offset` = [`SPAN_ABSENT`](crate::records::size_limits::SPAN_ABSENT), `len` = `0`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ItemSpan {
     /// The key.
-    pub key: Span,
+    pub key: ByteRange,
     /// The value.
-    pub value: Span,
+    pub value: ByteRange,
 }
 
 impl ItemSpan {
     /// THE EMPTY DECLARATION: every field zero (NULL lists, empty strings, no flags). A plugin
     pub const ZERO: Self = Self {
-        key: Span::ZERO,
-        value: Span::ZERO,
+        key: ByteRange::ZERO,
+        value: ByteRange::ZERO,
     };
 }
 

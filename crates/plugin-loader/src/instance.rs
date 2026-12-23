@@ -1109,6 +1109,14 @@ impl Registry {
                     spec.name
                 )));
             }
+            if describe.answer_slab
+                && !additions.knows(busbar_plugin_sdk::plane::tag::D_ANSWER_SLAB)
+            {
+                return Err(OpenError::Unknown(format!(
+                    "{}: the plane's describe: describe.answer_slab",
+                    spec.name
+                )));
+            }
             let metrics = metric_sink(KindCode::Plane, spec.name, &opened.described.metrics)?;
             self.remember(&spec, KindCode::Plane, &needs, &refs, None);
             let port: Arc<dyn PlanePort> = Arc::new(
@@ -1184,6 +1192,19 @@ impl Registry {
             .map_err(|_| {
                 OpenError::Unknown(format!("{}: invalid transport declarations", spec.name))
             })?;
+            let additions = self
+                .entry_of(spec.identity)
+                .map_or(busbar_plugin_sdk::versions::Additions::NONE, |entry| {
+                    entry.additions
+                });
+            if declares.answer_slab
+                && !additions.knows(busbar_plugin_sdk::transport::tag::D_ANSWER_SLAB)
+            {
+                return Err(OpenError::Unknown(format!(
+                    "{}: the transport's describe: describe.answer_slab",
+                    spec.name
+                )));
+            }
             let adapter = crate::adapters::transport::TransportAdapter::open_recording(
                 proxy,
                 opened.errors,

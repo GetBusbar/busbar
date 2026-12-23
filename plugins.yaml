@@ -87,8 +87,9 @@ fleet:
   branches: [dev, qa, main]
 
 # Core's own compound words a plugin's vocabulary word may sit inside (core-boundary S2): the rate card is
-# core money (ARCH-PLAN D3), whatever plugin claims one of its words.
-core_compounds: [rate_card]
+# core money (ARCH-PLAN D3), and `user_agent` is the HTTP request header (RFC 9110 section 10.1.5) that the signed core 2.3
+# `slab_known_header` vocabulary names (OWNER-ANSWERSLAB-ABI-2026-12-22), whatever plugin claims one of their words.
+core_compounds: [rate_card, user_agent]
 
 # Words two of core's own kinds define in their interface (PM ruling ZERO-WAVE R1, 23 Nov): the export kind
 # subscribes a sink to `streams[]` and the transport kind carries `streams` on a connection, so core's code says

@@ -120,54 +120,30 @@ impl_one! {
     fn stage_words(def: &Value) -> Vec<&Value> { STAGE_KEYS.into_iter().find_map(|k| def.get(k)).map_or_else(Vec::new, |l| l.as_sequence().map_or_else(|| vec![l], |s| s.iter().collect())) }
 }
 
-/// Every `hooks.<name>` key core does not read, every stage word it does not know and a second stage key, refused.
-pub(crate) fn judge(doc: &Value, out: &mut Vec<String>) {
-    for (name, def) in doc.map_of("hooks").into_iter().flatten() {
-        let at = format!("hooks.{}", name.as_str().unwrap_or_default());
-        crate::rules::unknown_keys(Some(def), HOOK_KEYS, &at, out);
-        if STAGE_KEYS
-            .into_iter()
-            .filter(|k| def.get(*k).is_some())
-            .count()
-            > 1
-        {
-            out.push(format!("{at}: name only one of {}", STAGE_KEYS.join(", ")));
-        }
-        if let Some(g) = def.get("groups").filter(|v| !v.is_null()) {
-            let ok = g
-                .as_sequence()
-                .is_some_and(|s| s.iter().all(|v| v.as_str().is_some_and(|s| !s.is_empty())));
-            if !ok {
-                out.push(format!("{at}.groups: expected a list of group names"));
-            }
-        }
-        for word in stage_words(def) {
-            if word.as_str().and_then(stage_of).is_none() {
-                out.push(format!(
-                    "{at}.phase: unknown stage, expected one of {STAGES}"
-                ));
-            }
-        }
-        judge_guardrails(&at, name.as_str().unwrap_or_default(), def, out);
-    }
-}
-
 impl_one! {
-    fn is_tap(def: &Value) -> bool { def.bool_of("tap").unwrap_or_else(|| def.get("mode").or_else(|| def.get("kind")).and_then(Value::as_str).is_some_and(|m| m == "tap" || m == "notify")) }
+    /// Every `hooks.<name>` key core does not read, every stage word it does not know and a second stage key, refused.
+    pub(crate) fn judge(doc: &Value, out: &mut Vec<String>) {
+        for (name, def) in doc.map_of("hooks").into_iter().flatten() {
+            let at = format!("hooks.{}", name.as_str().unwrap_or_default());
+            crate::rules::unknown_keys(Some(def), HOOK_KEYS, &at, out);
+            if STAGE_KEYS.into_iter().filter(|k| def.get(*k).is_some()).count() > 1 { out.push(format!("{at}: name only one of {}", STAGE_KEYS.join(", "))); }
+            if def.get("groups").filter(|v| !v.is_null()).is_some_and(|g| g.as_sequence().is_none_or(|s| s.iter().any(|v| v.as_str().is_none_or(str::is_empty)))) { out.push(format!("{at}.groups: expected a list of group names")); }
+            for word in stage_words(def) { if word.as_str().and_then(stage_of).is_none() { out.push(format!("{at}.phase: unknown stage, expected one of {STAGES}")); } }
+            for key in ["kind", "mode"] { if def.get(key).filter(|v| !v.is_null()).is_some_and(|k| k.as_str().is_none_or(|m| !matches!(m, "tap" | "notify" | "gate"))) { out.push(format!("{at}.{key}: expected `tap` or `gate`")); } }
+        }
+    }
+    fn is_tap(def: &Value) -> bool { def.bool_of("tap").unwrap_or_else(|| def.get("kind").or_else(|| def.get("mode")).and_then(Value::as_str) != Some("gate")) }
     fn parse_stages(def: &Value) -> Vec<HookStage> { let mut out = Vec::new(); for s in stage_words(def).into_iter().filter_map(|w| w.as_str().and_then(stage_of)) { if !out.contains(&s) { out.push(s); } } out }
-    fn judge_guardrails(at: &str, name: &str, def: &Value, out: &mut Vec<String>) { if def.get("module").or_else(|| def.get("plugin")).and_then(Value::as_str).unwrap_or(name) != "guardrails" { return; } let tap = is_tap(def); let (bad, want) = if tap { ("enforce", "monitor (kind: tap)") } else { ("monitor", "enforce (kind: gate)") }; if let Some(s) = def.get("settings") { if s.str_of("default_mode") == Some(bad) { out.push(format!("{at}.settings.default_mode: {bad} conflicts with {want}")); } for (rk, rv) in s.map_of("rules").into_iter().flatten() { if rv.str_of("mode") == Some(bad) { out.push(format!("{at}.settings.rules.{}.mode: {bad} conflicts with {want}", rk.as_str().unwrap_or_default())); } } } }
-    fn guardrails_default_mode(def: &Value, raw: String, tap: bool) -> String { if def.get("settings").and_then(|s| s.get("default_mode")).is_some() { return raw; } let mode = if tap { "monitor" } else { "enforce" }; if raw == "{}" { format!("{{\"default_mode\":\"{mode}\"}}") } else if let Some(rest) = raw.strip_prefix('{') { format!("{{\"default_mode\":\"{mode}\",{rest}") } else { raw } }
-    /// One `hooks.<name>` definition `def` as the runtime reads it (module default, send/output gate fail-closed).
+    /// One `hooks.<name>` definition `def` as the runtime reads it (default `tap`; explicit `gate` fails closed by default).
     pub fn hook_of(name: &str, def: &Value) -> HookDef {
         let module = def.get("module").or_else(|| def.get("plugin")).and_then(Value::as_str).unwrap_or(name).to_owned();
         let tap = is_tap(def);
-        let raw_settings = settings_of(def);
-        let settings_json = if module == "guardrails" { guardrails_default_mode(def, raw_settings, tap) } else { raw_settings };
+        let settings_json = settings_of(def);
         let grant = match def.get("grant").or_else(|| def.get("prompt")).or_else(|| def.get("content")).and_then(Value::as_str) { Some("rw" | "read_write") => HookGrant::Rw, Some("ro" | "read_only") => HookGrant::Ro, _ => HookGrant::None };
         let stages = parse_stages(def);
-        let on_error = if stages.contains(&HookStage::Output) && !tap { HookOnError::FailClosed } else { match def.str_of("on_error") { Some("fail_open" | "open" | "allow" | "pass" | "weighted" | "nothing") => HookOnError::FailOpen, Some(_) => HookOnError::FailClosed, None if (stages.contains(&HookStage::Send) && !tap) || grant == HookGrant::Rw => HookOnError::FailClosed, None => HookOnError::FailOpen } };
+        let on_error = if stages.contains(&HookStage::Output) && !tap { HookOnError::FailClosed } else { match def.str_of("on_error") { Some("fail_open" | "open" | "allow" | "pass" | "weighted" | "nothing") => HookOnError::FailOpen, Some(_) => HookOnError::FailClosed, None if !tap => HookOnError::FailClosed, None => HookOnError::FailOpen } };
         let timeout_ms = def.u64_of("timeout_ms").filter(|&ms| ms > 0).unwrap_or(5_000);
-        let output_overlap_bytes = def.u64_of("output_overlap_bytes").and_then(|v| usize::try_from(v).ok()).unwrap_or(256);
+        let output_overlap_bytes = def.u64_of("output_overlap_bytes").and_then(|v| usize::try_from(v).ok()).unwrap_or(16 * 1024);
         let (global, expose_message) = (def.bool_of("global").unwrap_or(false), def.bool_of("expose_message").unwrap_or(false));
         let list = |k| def.seq_of(k).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
         let (groups, private_reach) = (list("groups"), list("private_reach"));
@@ -202,13 +178,14 @@ mod tests {
     #[test]
     fn one_hook_definition_reads_as_the_runtime_reads_it() {
         use busbar_plugin_sdk::yaml::{self, prelude::*};
-        let def =
-            yaml::from_str::<Value>("phase: [output]\non_error: fail_open\n").expect("a hook");
+        let def = yaml::from_str::<Value>("kind: gate\nphase: [output]\non_error: fail_open\n")
+            .expect("a hook");
         let hook = super::hook_of("guard", &def);
         assert_eq!(
             hook.module, "guard",
             "no module: the plugin named after the hook"
         );
+        assert!(!hook.tap);
         assert_eq!(
             hook.on_error,
             super::HookOnError::FailClosed,
@@ -219,12 +196,14 @@ mod tests {
     #[test]
     fn hook_kind_tap_marks_tap_true() {
         let settled = crate::load::read(
-            "config_version: 1\nauth: {chain: [anonymous]}\nhooks:\n  t:\n    module: webrequest\n    kind: tap\n",
+            "config_version: 1\nauth: {chain: [anonymous]}\nhooks:\n  t:\n    module: webrequest\n    kind: tap\n  default_tap:\n    module: webrequest\n  g:\n    module: webrequest\n    kind: gate\n",
         )
         .expect("settles");
         let hooks = settled.hooks();
-        assert_eq!(hooks.len(), 1);
+        assert_eq!(hooks.len(), 3);
         assert!(hooks[0].tap, "kind: tap must set tap=true");
+        assert!(hooks[1].tap, "omitted kind must default to tap=true");
+        assert!(!hooks[2].tap, "kind: gate must set tap=false");
     }
 
     #[test]
@@ -232,18 +211,20 @@ mod tests {
         use super::HookOnError;
         let settled = crate::load::read(
             "config_version: 1\nauth: {chain: [anonymous]}\nhooks:\n\
-             \x20 none_def: { module: webrequest }\n\
-             \x20 ro_def: { module: webrequest, prompt: ro }\n\
-             \x20 rw_def: { module: webrequest, prompt: rw }\n\
-             \x20 explicit_nothing: { module: webrequest, prompt: rw, on_error: nothing }\n\
-             \x20 explicit_reject: { module: webrequest, prompt: ro, on_error: reject }\n",
+             \x20 tap_def: { module: webrequest }\n\
+             \x20 gate_none: { module: webrequest, kind: gate }\n\
+             \x20 gate_ro: { module: webrequest, kind: gate, prompt: ro }\n\
+             \x20 gate_rw: { module: webrequest, kind: gate, prompt: rw }\n\
+             \x20 explicit_nothing: { module: webrequest, kind: gate, prompt: rw, on_error: nothing }\n\
+             \x20 explicit_reject: { module: webrequest, kind: gate, prompt: ro, on_error: reject }\n",
         )
         .expect("settles");
         let hooks = settled.hooks();
         let by = |n: &str| hooks.iter().find(|h| h.name == n).expect("hook").on_error;
-        assert_eq!(by("none_def"), HookOnError::FailOpen);
-        assert_eq!(by("ro_def"), HookOnError::FailOpen);
-        assert_eq!(by("rw_def"), HookOnError::FailClosed);
+        assert_eq!(by("tap_def"), HookOnError::FailOpen);
+        assert_eq!(by("gate_none"), HookOnError::FailClosed);
+        assert_eq!(by("gate_ro"), HookOnError::FailClosed);
+        assert_eq!(by("gate_rw"), HookOnError::FailClosed);
         assert_eq!(by("explicit_nothing"), HookOnError::FailOpen);
         assert_eq!(by("explicit_reject"), HookOnError::FailClosed);
     }
@@ -253,7 +234,7 @@ mod tests {
         use super::HookOnError;
         let settled = crate::load::read(
             "config_version: 1\nauth: {chain: [anonymous]}\nhooks:\n\
-             \x20 guard: { module: webrequest, stage: output, on_error: fail_open }\n",
+             \x20 guard: { module: webrequest, kind: gate, stage: output, on_error: fail_open }\n",
         )
         .expect("settles");
         let guard = settled
@@ -261,7 +242,7 @@ mod tests {
             .into_iter()
             .find(|h| h.name == "guard")
             .expect("guard");
-        assert_eq!(guard.output_overlap_bytes, 256);
+        assert_eq!(guard.output_overlap_bytes, 16 * 1024);
         assert_eq!(guard.on_error, HookOnError::FailClosed);
     }
 
@@ -290,12 +271,12 @@ mod tests {
     }
 
     #[test]
-    fn send_gate_defaults_fail_closed_and_guardrails_enforces_tap_gate_symmetry() {
+    fn send_gate_defaults_fail_closed_and_guardrails_passes_settings_through() {
         use super::HookOnError;
         let ok = crate::load::read(
             "config_version: 1\nlisten: 127.0.0.1:8080\nauth: {chain: [anonymous]}\nhooks:\n\
              \x20 guardrails: { kind: gate, stage: send, prompt: ro }\n\
-             \x20 shadow: { module: guardrails, kind: tap, stage: output, prompt: ro }\n\
+             \x20 shadow: { module: guardrails, stage: output, prompt: ro }\n\
              \x20 open_send: { module: webrequest, kind: gate, stage: send, prompt: ro, on_error: pass }\n",
         )
         .expect("settles");
@@ -303,25 +284,26 @@ mod tests {
         let hooks = ok.hooks();
         let gr = hooks.iter().find(|h| h.name == "guardrails").expect("gr");
         assert_eq!(gr.module, "guardrails");
+        assert!(!gr.tap);
         assert_eq!(gr.on_error, HookOnError::FailClosed);
-        assert!(gr.settings_json.contains("\"default_mode\":\"enforce\""));
+        assert_eq!(gr.settings_json, "{}");
         let sh = hooks.iter().find(|h| h.name == "shadow").expect("shadow");
-        assert!(sh.tap);
-        assert!(sh.settings_json.contains("\"default_mode\":\"monitor\""));
+        assert!(sh.tap, "omitted kind defaults to tap");
+        assert_eq!(sh.settings_json, "{}");
         let op = hooks.iter().find(|h| h.name == "open_send").expect("open");
         assert_eq!(op.on_error, HookOnError::FailOpen);
 
         for bad_cfg in [
-            "hooks:\n  g: { module: guardrails, kind: gate, stage: send, prompt: ro, settings: { default_mode: monitor } }\n",
-            "hooks:\n  g: { module: guardrails, kind: gate, stage: send, prompt: ro, settings: { rules: { pii.email: { mode: monitor } } } }\n",
-            "hooks:\n  t: { module: guardrails, kind: tap, stage: send, prompt: ro, settings: { default_mode: enforce } }\n",
-            "hooks:\n  t: { module: guardrails, kind: tap, stage: send, prompt: ro, settings: { rules: { pii.email: { mode: enforce } } } }\n",
+            "hooks:\n  g: { module: guardrails, kind: enforce, stage: send, prompt: ro }\n",
+            "hooks:\n  t: { module: guardrails, kind: monitor, stage: send, prompt: ro }\n",
         ] {
             let doc = format!("config_version: 1\nauth: {{chain: [anonymous]}}\n{bad_cfg}");
             let s = crate::load::read(&doc).expect("settles");
             assert!(
-                s.refusals.iter().any(|r| r.contains("conflicts with")),
-                "must refuse mismatched mode/kind: {bad_cfg} -> {:?}",
+                s.refusals
+                    .iter()
+                    .any(|r| r.contains("expected `tap` or `gate`")),
+                "must refuse invalid kind: {bad_cfg} -> {:?}",
                 s.refusals
             );
         }

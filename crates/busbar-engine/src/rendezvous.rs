@@ -21,7 +21,9 @@ use busbar_plugin_sdk::ffi::{KindCode, Status};
 use busbar_plugin_sdk::host_side::codec::plane::answer::Call as PlaneCall;
 use busbar_plugin_sdk::host_side::codec::plane::out::{FactRef, PlaneOut};
 use busbar_plugin_sdk::host_side::codec::plane::{encode_refusal, encode_upstream_head};
-use busbar_plugin_sdk::host_side::codec::transport::{decode as decode_transport, encode_keying};
+use busbar_plugin_sdk::host_side::codec::transport::{
+    decode_batch as decode_transport_batch, encode_keying,
+};
 use busbar_plugin_sdk::host_side::codec::transport::{encode_path, encode_rendezvous};
 use busbar_plugin_sdk::host_side::codec::transport::{Call as TransportCall, TransportOut};
 use busbar_plugin_sdk::host_side::{host_vt::vt, BufQueues};
@@ -1197,7 +1199,7 @@ fn begin_sync(
         mono_ns: vt::mono(),
     };
     let mut buf = BufQueues::global().acquire(OUT_MAX);
-    let mut wire = Wire::new();
+    let mut wire = Wire::new().with_answer_slab(transport.answer_slab());
     let (handle, ans) = transport
         .proxy()
         .begin(&mut buf, &conn)
@@ -1215,50 +1217,62 @@ fn decode_actions(
     wire: &mut Wire,
 ) -> Result<Vec<Action>, String> {
     let mut actions = Vec::new();
-    decode_transport(recs, call, wire, &mut |out| match out {
-        TransportOut::SendTo {
-            path,
-            secured,
-            bytes,
-        } => actions.push(Action::SendTo {
-            path,
-            secured,
-            bytes: bytes.to_vec(),
-        }),
-        TransportOut::Secure {
-            path,
-            role,
-            alg,
-            peer_fingerprint,
-        } => actions.push(Action::Secure {
-            path,
-            role,
-            alg,
-            fp: peer_fingerprint.to_vec(),
-        }),
-        TransportOut::Rendezvous(desc) => actions.push(Action::Rendezvous(desc.to_owned())),
-        TransportOut::PathTarget(addr) => actions.push(Action::PathTarget(addr.to_owned())),
-        TransportOut::PathProven { path } => actions.push(Action::PathProven(path)),
-        TransportOut::PathBind { path, .. } => actions.push(Action::PathBind(path)),
-        TransportOut::StreamHead { stream, head, .. } => actions.push(Action::StreamHead {
-            stream,
-            raw_pairs: head.rest().to_vec(),
-        }),
-        TransportOut::StreamBody {
-            stream,
-            flags,
-            bytes,
-        } => actions.push(Action::StreamBody {
-            stream,
-            flags,
-            bytes: bytes.to_vec(),
-        }),
-        TransportOut::StreamEnd(stream) => actions.push(Action::StreamEnd(stream)),
-        TransportOut::WakeAt(at) => actions.push(Action::WakeAt(at)),
-        TransportOut::Close { .. } => actions.push(Action::Close),
-        _ => {}
-    })
-    .map_err(|e| format!("datagram decode: {e:?}"))?;
+    for out in
+        decode_transport_batch(recs, call, wire).map_err(|e| format!("datagram decode: {e:?}"))?
+    {
+        match out {
+            TransportOut::SendTo {
+                path,
+                secured,
+                bytes,
+            } => actions.push(Action::SendTo {
+                path,
+                secured,
+                bytes: bytes.to_vec(),
+            }),
+            TransportOut::Secure {
+                path,
+                role,
+                alg,
+                peer_fingerprint,
+            } => actions.push(Action::Secure {
+                path,
+                role,
+                alg,
+                fp: peer_fingerprint.to_vec(),
+            }),
+            TransportOut::Rendezvous(desc) => actions.push(Action::Rendezvous(desc.to_owned())),
+            TransportOut::PathTarget(addr) => actions.push(Action::PathTarget(addr.to_owned())),
+            TransportOut::PathProven { path } => actions.push(Action::PathProven(path)),
+            TransportOut::PathBind { path, .. } => actions.push(Action::PathBind(path)),
+            TransportOut::StreamHead { stream, head, .. } => actions.push(Action::StreamHead {
+                stream,
+                raw_pairs: head.rest().to_vec(),
+            }),
+            TransportOut::SlabHead { stream, slab, .. } => {
+                let mut reply = Reply::new();
+                busbar_plugin_sdk::slab::encode_slab_head(slab, &mut reply)
+                    .map_err(|_| "datagram slab head overflow".to_owned())?;
+                actions.push(Action::StreamHead {
+                    stream,
+                    raw_pairs: reply.as_bytes().to_vec(),
+                });
+            }
+            TransportOut::StreamBody {
+                stream,
+                flags,
+                bytes,
+            } => actions.push(Action::StreamBody {
+                stream,
+                flags,
+                bytes: bytes.to_vec(),
+            }),
+            TransportOut::StreamEnd(stream) => actions.push(Action::StreamEnd(stream)),
+            TransportOut::WakeAt(at) => actions.push(Action::WakeAt(at)),
+            TransportOut::Close { .. } => actions.push(Action::Close),
+            _ => {}
+        }
+    }
     Ok(actions)
 }
 
@@ -1271,6 +1285,31 @@ pub(crate) struct HeldServing {
     pub records: crate::records::Records,
     pub signals: Arc<crate::channel::SignalHub>,
     pub works: Arc<crate::pipeline::WorkBook>,
+    pub hooks: Option<Arc<crate::hooks::HookRuntime>>,
+}
+
+impl_one! {
+    fn held_hooks<'a>(serving: &'a HeldServing, unit: &Unit, active_member: Option<usize>) -> Vec<&'a str> { let mut out: Vec<&'a str> = serving.snapshot.section_hooks.iter().map(String::as_str).collect(); if let Some(set) = unit.named.as_deref().and_then(|n| serving.snapshot.sets.iter().find(|s| s.name == n)) { out.extend(set.hooks.iter().map(String::as_str)); }; if let Some(m) = active_member.and_then(|i| serving.snapshot.members.get(i)) { out.extend(m.hooks.iter().map(String::as_str)); } out }
+    /// Datagram media frames (audio, binary) without `MSG_TEXT` are tagged binary so
+    /// screening hooks apply their opaque/binary policy instead of misparsing media as JSON.
+    fn held_msg_kind(flags: u32) -> u64 { if flags & p::MSG_TEXT != 0 && flags & p::MSG_BINARY == 0 { busbar_plugin_sdk::hook::MESSAGE_TEXT } else { busbar_plugin_sdk::hook::MESSAGE_BINARY } }
+    async fn gate_held_frame(serving: &HeldServing, (unit, group, active_member): (&mut Unit, Option<&str>, Option<usize>), (output, flags): (bool, Option<u32>), (method, path): (&str, &str), bytes: &mut Vec<u8>) -> Result<(), crate::hooks::HookReject> {
+        let Some(hooks) = serving.hooks.as_ref() else { return Ok(()); };
+        let attached = held_hooks(serving, unit, active_member);
+        if (output && !hooks.has_output_work(&attached)) || (!output && !hooks.has_send_work(&attached)) { return Ok(()); }
+        let member = active_member.and_then(|i| serving.snapshot.members.get(i));
+        let (term, provider) = (serving.snapshot.term.as_str(), member.map_or("", |m| m.provider.as_str()));
+        let wire = member.map(|m| m.protocol.as_str()).filter(|s| !s.is_empty()).unwrap_or(term);
+        let mk = flags.map(held_msg_kind);
+        let res = if output {
+            let ct = if mk == Some(busbar_plugin_sdk::hook::MESSAGE_BINARY) { "application/octet-stream" } else { "application/json" };
+            hooks.gate_output((&attached, group), (wire, ct, path), &[], bytes, true, crate::hooks::HookMeta::output(term, provider, mk)).await
+        } else {
+            hooks.gate_send((&attached, group), (method, path, wire), bytes, false, crate::hooks::HookMeta::send(term, provider, "upstream", mk)).await
+        };
+        if let Err(r) = res { unit.hook.clone_from(&r.hook); return Err(r); }
+        Ok(())
+    }
 }
 
 /// Owned handoff state for a held media session spawned onto a detached task after its `201` answer flushes.
@@ -1453,8 +1492,7 @@ async fn drive_held_call(mut call: HeldCall) {
         };
         if let Err(why) = drain_turn(
             serving,
-            &call.grants,
-            call.subject.as_deref(),
+            (&call.grants, call.subject.as_deref(), call.group.as_deref()),
             &mut call.session,
             &mut call.unit,
             (&mut turn, &mut drain_state),
@@ -1808,8 +1846,7 @@ struct DrainState<'a> {
 
 async fn drain_turn(
     serving: &HeldServing,
-    grants: &Grants,
-    subject: Option<&str>,
+    (grants, subject, group): (&Grants, Option<&str>, Option<&str>),
     session: &mut PlaneSession,
     unit: &mut Unit,
     work: (&mut HeldTurn, &mut DrainState<'_>),
@@ -1877,13 +1914,41 @@ async fn drain_turn(
             }
         }
 
-        for (ex, stream, flags, bytes) in turn.ex_msgs.drain(..) {
+        for (ex, stream, flags, mut bytes) in turn.ex_msgs.drain(..) {
             if ex == st.caller_leg.exchange {
+                if gate_held_frame(
+                    serving,
+                    (unit, group, *st.active_member),
+                    (true, Some(flags)),
+                    ("", "/"),
+                    &mut bytes,
+                )
+                .await
+                .is_err()
+                {
+                    unit.end = End::Refused("hook_veto");
+                    *st.finish = true;
+                    return Ok(());
+                }
                 st.caller_leg
                     .emit_msg(stream, flags, &bytes, &mut leg_events)
                     .await?;
             } else if let Some(p_leg) = st.provider_leg.as_mut() {
                 if p_leg.exchange == ex {
+                    if gate_held_frame(
+                        serving,
+                        (unit, group, *st.active_member),
+                        (false, Some(flags)),
+                        ("MSG", "/"),
+                        &mut bytes,
+                    )
+                    .await
+                    .is_err()
+                    {
+                        unit.end = End::Refused("hook_veto");
+                        *st.finish = true;
+                        return Ok(());
+                    }
                     p_leg
                         .emit_msg(stream, flags, &bytes, &mut leg_events)
                         .await?;
@@ -1892,7 +1957,7 @@ async fn drain_turn(
         }
 
         let ups: Vec<HeldUp> = std::mem::take(&mut turn.ups);
-        for up in ups {
+        for mut up in ups {
             if turn.session_closed {
                 break;
             }
@@ -1914,6 +1979,22 @@ async fn drain_turn(
                 }
             } else if let Some(idx) = *st.active_member {
                 let member = &serving.snapshot.members[idx];
+                let (m, p) = (
+                    up.method.as_deref().unwrap_or("POST"),
+                    up.path.as_deref().unwrap_or("/"),
+                );
+                if let Err(r) = gate_held_frame(
+                    serving,
+                    (unit, group, Some(idx)),
+                    (false, None),
+                    (m, p),
+                    &mut up.body,
+                )
+                .await
+                {
+                    emit_up_err(plane, session, up.id, r.status, &r.message, turn, unit)?;
+                    continue;
+                }
                 let cut = (&mut *st.standing, st.life_end);
                 dial_http_up(serving, member, &up, session, unit, turn, cut).await?;
             }
@@ -2049,6 +2130,11 @@ async fn dial_http_up(
         has_hdr("accept-encoding"),
     );
     for (name, val) in &up.headers {
+        if name.eq_ignore_ascii_case("content-length")
+            || name.eq_ignore_ascii_case("transfer-encoding")
+        {
+            continue;
+        }
         head.put_pair(g::PAIR, name, val)
             .map_err(|_| put_err.to_owned())?;
     }
@@ -2072,6 +2158,11 @@ async fn dial_http_up(
     }
     if !has_ae {
         let _ = head.put_pair(g::PAIR, "accept-encoding", b"identity");
+    }
+    if !up.body.is_empty() {
+        let value = u64::try_from(up.body.len()).unwrap_or(u64::MAX);
+        head.put_pod(g::H_BODY_LEN, &busbar_plugin_sdk::records::U64Rec { value })
+            .map_err(|_| put_err)?;
     }
     const MAX_RESP_HEADERS: usize = 128;
     const MAX_RESP_HEADER_BYTES: usize = 64 * 1024;

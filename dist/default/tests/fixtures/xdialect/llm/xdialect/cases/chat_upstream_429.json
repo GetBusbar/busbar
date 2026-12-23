@@ -28,7 +28,7 @@
           ]
         },
         "content_type": "application/json",
-        "status": 503
+        "status": 429
       }
     },
     "openai": {
@@ -54,7 +54,7 @@
           ]
         },
         "content_type": "application/json",
-        "status": 503
+        "status": 429
       }
     },
     "responses": {
@@ -80,7 +80,7 @@
           ]
         },
         "content_type": "application/json",
-        "status": 503
+        "status": 429
       }
     },
     "gemini": {
@@ -107,7 +107,7 @@
           }
         },
         "content_type": "application/json",
-        "status": 503
+        "status": 429
       }
     },
     "bedrock": {
@@ -139,7 +139,7 @@
           }
         },
         "content_type": "application/json",
-        "status": 503
+        "status": 429
       }
     },
     "cohere": {
@@ -159,7 +159,7 @@
           ]
         },
         "content_type": "application/json",
-        "status": 503
+        "status": 429
       }
     }
   },
@@ -341,12 +341,12 @@
         "cohere": "/body/message"
       },
       "value": {
-        "anthropic": "no upstream is available for this request",
-        "openai": "no upstream is available for this request",
-        "responses": "no upstream is available for this request",
-        "gemini": "no upstream is available for this request",
-        "bedrock": "no upstream is available for this request",
-        "cohere": "no upstream is available for this request"
+        "anthropic": "Slow down.",
+        "openai": "Slow down.",
+        "responses": "Slow down.",
+        "gemini": "Slow down.",
+        "bedrock": "Slow down.",
+        "cohere": "Slow down."
       }
     }
   ],

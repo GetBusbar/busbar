@@ -171,6 +171,12 @@ impl<'o> Declare<'_, 'o> {
         self.d.item(tag::D_PACED, &[]);
         self
     }
+    /// D_ANSWER_SLAB: opt into core 2.3 `ANSWER_SLAB` (`0x0063`) answers.
+    #[cfg(feature = "answer-slab")]
+    pub fn answer_slab(&mut self) -> &mut Self {
+        self.d.item(tag::D_ANSWER_SLAB, &[]);
+        self
+    }
     /// The generic describe, for an item no word above names (limits, metrics, paths).
     pub fn generic(&mut self) -> &mut Describe<'o> {
         &mut *self.d
@@ -840,6 +846,12 @@ pub trait Sink {
     #[inline]
     fn append(&mut self, backlog: &Backlog) -> Result<(), Full> {
         self.__w().put_records(&backlog.0)
+    }
+    /// Writes a core 2.3 `AnswerSlab` atomically into this sink.
+    #[cfg(feature = "answer-slab")]
+    #[inline]
+    fn write_slab(&mut self, slab: &crate::slab::SlabBuilder<'_>) -> Result<(), Full> {
+        self.__w().__put_slab(slab)
     }
 }
 impl Sink for Wire<'_, '_> {
