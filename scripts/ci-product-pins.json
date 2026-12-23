@@ -314,6 +314,17 @@
       "sdk": "4f84456fcaac7a6583edad70b5ac2a84757f90b5"
     },
     {
+      "repo": "busbar-plane-passthrough",
+      "url": "https://github.com/GetBusbar/busbar-plane-passthrough",
+      "commit": "98f3c1a2056954204c1361c8d5c844c49913b6ba",
+      "package": "busbar-plane-passthrough-plugin",
+      "kind": "plane",
+      "alias": "passthrough",
+      "image": "libbusbar_plane_passthrough_plugin.so",
+      "lock_sha256": "468c12167d82525eb9e576537c699710e2aae165db9f011cbc292c9db0ac1b5b",
+      "sdk": "7565b716eec675b6a49391626c83b9d43dfe8273"
+    },
+    {
       "repo": "busbar-plane-streaming",
       "url": "https://github.com/GetBusbar/busbar-plane-streaming",
       "commit": "65dd72287817eabacc83e4039a485e18185b6285",
