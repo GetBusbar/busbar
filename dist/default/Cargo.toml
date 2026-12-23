@@ -899,23 +899,29 @@ dimpl = { git = "https://github.com/MattJackson/dimpl", rev = "472c6c5667ac6dd24
 # The assembled distribution links every first-party plugin into one `busbar` test executable
 # and 19 integration test binaries archived by `macos-root-build` (`root-tests.tar.zst`).
 # With full debuginfo the link exhausted the 6 GiB native candidate boundary (qa-nightly 3689
-# job 8075), and with line-tables-only the combined test archive plus dylibs crossed GitLab's
-# 100 MB artifact upload limit (413 Payload Too Large, pipeline 133605 job 652262) once
-# busbar-transport-ws and busbar-transport-grpc were statically linked into dist/default.
-# Dropping debuginfo and stripping std debuginfo keeps the archive well under the limit while
-# leaving symbol names, debug assertions, overflow checks, and every test unchanged. Release
-# and the certified build use their own profiles.
+# job 8075). Dropping debuginfo keeps dev links within the memory budget while leaving debug
+# assertions, overflow checks, and every test unchanged. Release and perf use their own profiles.
 debug = 0
 strip = "debuginfo"
 
-# Test builds run the code this binary links as the shipped build compiles it: optimised, as the
-# root workspace's own tests do (its `[profile.dev.package."*"]`; cargo reads only this manifest's
-# profiles for this workspace, so that one never reached here). Every package but this one is
-# outside this workspace, so the core crates beside it are optimised in tests too (the root itself
-# is opt-level 0 in `test`, below; its speed and memory caps build with `perf`). Debug assertions
-# and overflow checks stay on. `test` only: `cargo build` (build-check's binary) keeps `dev` as it is.
+# `macos-root-build` archives 19 Mach-O binaries (`root-tests.tar.zst`) plus 14 `deps/*.dylib`
+# files into one GitLab artifact zip. On macOS, ld64 already uses unpacked split-debuginfo and CI
+# sets CARGO_PROFILE_TEST_DEBUG=0 globally, so `debug = 0` + `strip = "debuginfo"` left the full
+# Mach-O `__LINKEDIT` symbol tables and `-O3` codegen intact (94.88 MB archive, 413 Payload Too
+# Large on pipeline 133675 job 652889 once transport-ws and transport-grpc were linked). Stripping
+# symbols on `test` removes `__LINKEDIT` symtabs across all 19 binaries, and `opt-level = "s"` on
+# dependency crates keeps tests fast while cutting LLVM inlining and unrolling bloat. `[profile.perf]`
+# inherits from `dev` and stays at `opt-level = 3` for the non-gating perf-cap checks.
+[profile.test]
+strip = "symbols"
+
+# Test builds optimise the linked dependencies for size (`opt-level = "s"`) while keeping the
+# composition root (`busbar-default`, below) at `opt-level = 0` for fast low-RAM compilation.
+# Every package outside this workspace (core crates and linked plugins) uses this setting in `test`;
+# wall-clock and resident-size caps build with `[profile.perf]` (`opt-level = 3`). Debug assertions
+# and overflow checks stay on. `test` only: `cargo build` keeps `dev` as it is.
 [profile.test.package."*"]
-opt-level = 3
+opt-level = "s"
 
 # This package is the composition root (crates/busbar/src, compiled here as `busbar-default`; there
 # is no package named `busbar` in this workspace). ENGINE-TEST-SPLIT 1.1: the gating test build
