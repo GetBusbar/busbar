@@ -30,6 +30,8 @@ type MintedLines<'a> = &'a [(Box<str>, SecureVec)];
 const CORE_HEADERS: [&str; 3] = ["accept-encoding", "content-length", "transfer-encoding"];
 const SIGNAL_CHANNEL_CAP: usize = 64;
 const SLOT_CHANNEL_CAP: usize = 64;
+/// The longest an ask waits for its turn on a `CH_SERIAL` channel.
+const SERIAL_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 const MAX_CHANNEL_ENTRIES: usize = 1024;
 
 #[derive(Clone, Debug)]
@@ -51,7 +53,7 @@ pub(crate) struct ExMsgAsk {
 
 #[derive(Debug)]
 pub(crate) enum ChannelMsg {
-    Message { bytes: Vec<u8>, final_ask: bool },
+    Message { bytes: Vec<u8> },
     Died(String),
 }
 
@@ -72,84 +74,70 @@ pub(crate) struct SignalHub {
 crate::opaque_debug!(SignalHub => "SignalHub(..)");
 
 impl SignalHub {
+    #[cfg(test)]
     pub(crate) fn register(self: &Arc<Self>, key: Vec<u8>, subject: Option<&str>) -> SignalGuard {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let (tx, rx) = mpsc::channel(SIGNAL_CHANNEL_CAP);
-        if let Ok(mut map) = self.subs.lock() {
-            map.entry(key.clone()).or_default().push(SignalSub {
-                id,
-                subject: subject.map(str::to_owned),
-                tx,
-            });
-        }
-        SignalGuard {
-            hub: Arc::clone(self),
-            key,
-            id,
-            rx,
-        }
+        self.register_all(vec![key], subject)
     }
 
     impl_one! {
-        pub(crate) fn signal(&self, flags: u32, key: &[u8], caller_subject: Option<&str>) { self.deliver(key, p::P_SIGNAL, key, (flags & p::LK_CALLER != 0).then_some(caller_subject)); }
-        // A per-caller channel opened with no subject is keyed `""`: its sessions registered none.
-        pub(crate) fn broadcast(&self, key: &[u8], msg: &[u8], per_caller: Option<&str>) { self.deliver(key, p::P_SIGNAL | p::P_TEXT, msg, per_caller.map(|s| (!s.is_empty()).then_some(s))); }
+        /// Registers one session under each of `keys`, on one receiver.
+        pub(crate) fn register_all( self: &Arc<Self>, keys: Vec<Vec<u8>>, subject: Option<&str>, ) -> SignalGuard { let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1; let (tx, rx) = mpsc::channel(SIGNAL_CHANNEL_CAP * keys.len().clamp(1, 16)); let mut guard = SignalGuard { hub: Arc::clone(self), keys: Vec::new(), id, subject: subject.map(str::to_owned), tx, rx, }; guard.add(keys); guard }
     }
 
-    fn deliver(
-        &self,
-        key: &[u8],
-        piece_flags: u32,
-        payload: &[u8],
-        subject_filter: Option<Option<&str>>,
-    ) {
-        let Ok(mut map) = self.subs.lock() else {
-            return;
-        };
-        let Some(list) = map.get_mut(key) else {
-            return;
-        };
-        let mut sent = 0u32;
-        list.retain(|sub| {
-            if sent >= p::MAX_FANOUT || subject_filter.is_some_and(|w| sub.subject.as_deref() != w)
-            {
-                return true;
-            }
-            sent += 1;
-            match sub.tx.try_send((piece_flags, payload.to_vec())) {
-                Ok(()) => true,
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    self.dropped.fetch_add(1, Ordering::Relaxed);
-                    crate::metrics::count("busbar_plane_channel_slot_full_total", &[], 1);
-                    true
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => false,
-            }
-        });
-        if list.is_empty() {
-            map.remove(key);
-        }
+    impl_one! {
+        #[cfg(any(test, feature = "dtls"))] pub(crate) fn signal(&self, flags: u32, key: &[u8], caller_subject: Option<&str>) { self.signal_from(flags, key, (caller_subject, 0)); }
+        /// Signals the sessions under `key` (`LK_CALLER`: the caller's alone), skipping the registration `from` names (0: none).
+        pub(crate) fn signal_from(&self, flags: u32, key: &[u8], (caller_subject, from): (Option<&str>, u64)) { self.deliver(key, (p::P_SIGNAL, key), (flags & p::LK_CALLER != 0).then_some(caller_subject), from); }
+        // A per-caller channel opened with no subject is keyed `""`: its sessions registered none.
+        pub(crate) fn broadcast(&self, key: &[u8], msg: &[u8], per_caller: Option<&str>) { self.deliver(key, (p::P_SIGNAL | p::P_TEXT, msg), per_caller.map(|s| (!s.is_empty()).then_some(s)), 0); }
+    }
+
+    impl_one! {
+        fn deliver( &self, key: &[u8], (piece_flags, payload): (u32, &[u8]), subject_filter: Option<Option<&str>>, from: u64, ) { let Ok(mut map) = self.subs.lock() else { return; }; let Some(list) = map.get_mut(key) else { return; }; let mut sent = 0u32; list.retain(|sub| { if sent >= p::MAX_FANOUT || sub.id == from || subject_filter.is_some_and(|w| sub.subject.as_deref() != w) { return true; } sent += 1; match sub.tx.try_send((piece_flags, payload.to_vec())) { Ok(()) => true, Err(mpsc::error::TrySendError::Full(_)) => { self.dropped.fetch_add(1, Ordering::Relaxed); crate::metrics::count("busbar_plane_channel_slot_full_total", &[], 1); true } Err(mpsc::error::TrySendError::Closed(_)) => false, } }); if list.is_empty() { map.remove(key); } }
     }
 
     impl_one! { fn unregister(&self, key: &[u8], id: u64) { if let Ok(mut map) = self.subs.lock() { if let Some(list) = map.get_mut(key) { list.retain(|sub| sub.id != id); if list.is_empty() { map.remove(key); } } } } }
 }
 
-/// Active `DETACH` registration; unregisters automatically on drop.
+/// Active `DETACH` registration, under every key the session stated; unregisters automatically on drop.
 pub(crate) struct SignalGuard {
     hub: Arc<SignalHub>,
-    key: Vec<u8>,
+    keys: Vec<Vec<u8>>,
     id: u64,
+    subject: Option<String>,
+    tx: mpsc::Sender<(u32, Vec<u8>)>,
     rx: mpsc::Receiver<(u32, Vec<u8>)>,
 }
 
 impl SignalGuard {
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Registers the session under each of `keys` it is not under yet.
+    pub(crate) fn add(&mut self, keys: Vec<Vec<u8>>) {
+        for key in keys {
+            if self.keys.contains(&key) {
+                continue;
+            }
+            if let Ok(mut map) = self.hub.subs.lock() {
+                map.entry(key.clone()).or_default().push(SignalSub {
+                    id: self.id,
+                    subject: self.subject.clone(),
+                    tx: self.tx.clone(),
+                });
+            }
+            self.keys.push(key);
+        }
+    }
+
     pub(crate) async fn recv(&mut self) -> Option<(u32, Vec<u8>)> {
         self.rx.recv().await
     }
 }
 
 impl Drop for SignalGuard {
-    impl_one! { fn drop(&mut self) { self.hub.unregister(&self.key, self.id); } }
+    impl_one! { fn drop(&mut self) { for key in &self.keys { self.hub.unregister(key, self.id); } } }
 }
 
 struct ChannelEntry {
@@ -167,6 +155,8 @@ struct ChannelEntry {
     watch_count: usize,
     waiters: usize,
     slots: HashMap<u64, mpsc::Sender<ChannelMsg>>,
+    /// Each slot's turn on a serial channel, while its attachment lives.
+    turns: HashMap<u64, HeldPermit>,
     ask_line: VecDeque<u64>,
     serial_sem: Arc<Semaphore>,
     child: Option<Arc<Mutex<Option<Child>>>>,
@@ -201,9 +191,13 @@ pub(crate) struct Attachment {
     ready_tail: Vec<u8>,
     writer: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
     serial_sem: Arc<Semaphore>,
-    held_permit: Option<OwnedSemaphorePermit>,
+    held_permit: HeldPermit,
     rx: mpsc::Receiver<ChannelMsg>,
 }
+
+/// The turn a slot's ask holds on a `CH_SERIAL` channel, given back as its final reply is queued: a session that never reads
+/// the reply keeps no other waiting.
+type HeldPermit = Arc<Mutex<Option<OwnedSemaphorePermit>>>;
 
 impl Attachment {
     impl_one! {
@@ -229,45 +223,18 @@ impl Attachment {
             .mark_ready(&self.chan_key, self.generation, tail.to_vec());
     }
 
-    pub(crate) async fn send(&mut self, flags: u32, payload: &[u8]) -> Result<(), String> {
-        if self.watch_only {
-            return Err("CH_WATCH attachment may not write to channel".into());
-        }
-        let Some(writer) = &self.writer else {
-            return Err("channel has no writer (held HTTP channels are receive-only)".into());
-        };
-        let is_ask = flags & p::MSG_ASK != 0;
-        if is_ask && self.serial && self.held_permit.is_none() {
-            let permit = Arc::clone(&self.serial_sem)
-                .acquire_owned()
-                .await
-                .map_err(|_| "channel closed".to_owned())?;
-            self.held_permit = Some(permit);
-        }
-        if is_ask {
-            self.hub
-                .push_ask(&self.chan_key, self.generation, self.slot);
-        }
-        writer
-            .try_send(frame_outbound(self.framing, payload))
-            .map_err(|_| "channel writer full or closed".to_owned())
+    impl_one! {
+        pub(crate) async fn send(&mut self, flags: u32, payload: &[u8]) -> Result<(), String> { if self.watch_only { return Err("CH_WATCH attachment may not write to channel".into()); } let Some(writer) = &self.writer else { return Err("channel has no writer (held HTTP channels are receive-only)".into()); }; let is_ask = flags & p::MSG_ASK != 0; if is_ask && self.serial && crate::lock_of(&self.held_permit).is_none() { let turn = Arc::clone(&self.serial_sem).acquire_owned(); let permit = tokio::time::timeout(SERIAL_WAIT, turn).await.map_err(|_| "the serial channel stayed busy with another ask".to_owned())?.map_err(|_| "channel closed".to_owned())?; *crate::lock_of(&self.held_permit) = Some(permit); }; if is_ask { self.hub.push_ask(&self.chan_key, self.generation, self.slot); } writer.try_send(frame_outbound(self.framing, payload)).map_err(|_| "channel writer full or closed".to_owned()) }
     }
 
     pub(crate) async fn recv(&mut self) -> Option<ChannelMsg> {
-        let msg = self.rx.recv().await?;
-        if let ChannelMsg::Message {
-            final_ask: true, ..
-        } = &msg
-        {
-            self.held_permit = None;
-        }
-        Some(msg)
+        self.rx.recv().await
     }
 }
 
 impl Drop for Attachment {
     fn drop(&mut self) {
-        self.held_permit = None;
+        *crate::lock_of(&self.held_permit) = None;
         self.hub
             .detach(&self.chan_key, self.generation, self.slot, self.watch_only);
     }
@@ -400,6 +367,7 @@ impl Attachment {
         (watch_only, greet): (bool, bool),
         ready_tail: Vec<u8>,
     ) -> Self {
+        let held_permit = HeldPermit::default();
         let (slot, rx) = if watch_only {
             entry.watch_count += 1;
             (0, mpsc::channel(1).1)
@@ -408,6 +376,7 @@ impl Attachment {
             let slot = entry.next_slot;
             let (tx, rx) = mpsc::channel(SLOT_CHANNEL_CAP);
             entry.slots.insert(slot, tx);
+            entry.turns.insert(slot, Arc::clone(&held_permit));
             if greet {
                 entry.greet_slot = Some(slot);
             }
@@ -426,7 +395,7 @@ impl Attachment {
             ready_tail,
             writer: (!watch_only).then(|| entry.writer.clone()).flatten(),
             serial_sem: Arc::clone(&entry.serial_sem),
-            held_permit: None,
+            held_permit,
             rx,
         }
     }
@@ -521,6 +490,7 @@ impl ChannelHub {
                     watch_count: 0,
                     waiters: 0,
                     slots: HashMap::new(),
+                    turns: HashMap::new(),
                     ask_line: VecDeque::new(),
                     serial_sem: Arc::new(Semaphore::new(1)),
                     child: None,
@@ -1000,21 +970,8 @@ impl ChannelHub {
         }
     }
 
-    fn deliver_slot(
-        &self,
-        chan_key: &ChanKey,
-        generation: u64,
-        slot: u64,
-        tx: &mpsc::Sender<ChannelMsg>,
-        bytes: Vec<u8>,
-        final_ask: bool,
-    ) {
-        if let Err(err) = tx.try_send(ChannelMsg::Message { bytes, final_ask }) {
-            if matches!(err, mpsc::error::TrySendError::Full(_)) {
-                crate::metrics::count("busbar_plane_channel_slot_full_total", &[], 1);
-            }
-            self.detach(chan_key, generation, slot, false);
-        }
+    impl_one! {
+        fn deliver_slot( &self, chan_key: &ChanKey, generation: u64, slot: u64, tx: &mpsc::Sender<ChannelMsg>, bytes: Vec<u8>, final_ask: bool, ) { if final_ask { let turn = self.with_entry(chan_key, generation, |e| e.turns.get(&slot).cloned()); if let Some(turn) = turn.flatten() { *crate::lock_of(&turn) = None; } }; if let Err(err) = tx.try_send(ChannelMsg::Message { bytes }) { if matches!(err, mpsc::error::TrySendError::Full(_)) { crate::metrics::count("busbar_plane_channel_slot_full_total", &[], 1); } self.detach(chan_key, generation, slot, false); } }
     }
 
     fn with_entry<R>(
@@ -1075,6 +1032,7 @@ impl ChannelHub {
                 e.watch_count = e.watch_count.saturating_sub(1);
             } else if slot != 0 {
                 e.slots.remove(&slot);
+                e.turns.remove(&slot);
                 e.ask_line.retain(|&s| s != slot);
                 if e.greet_slot == Some(slot) {
                     e.greet_slot = None;
@@ -1445,6 +1403,7 @@ mod tests {
                 watch_count,
                 waiters: 0,
                 slots,
+                turns: HashMap::new(),
                 ask_line: VecDeque::new(),
                 serial_sem: Arc::new(Semaphore::new(1)),
                 child: None,
@@ -1802,3 +1761,7 @@ mod tests {
         assert_eq!(out, [b"c\nd".to_vec()], "a split CRLF is one line end");
     }
 }
+
+#[cfg(test)]
+#[path = "channel_audit_tests.rs"]
+mod audit_w1_tests;

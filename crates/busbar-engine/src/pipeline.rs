@@ -118,6 +118,8 @@ impl_one! {
     /// One attempt admitted on a lane ([`Serving::try_enter_lane`]): its in-flight slot, the breaker generation it entered at, and
     /// whether it is the half-open probe. Dropped unsettled (a cancelled attempt included), it frees both and moves no breaker.
     #[must_use] pub(crate) struct LaneLease<'a> { lane: &'a LaneStats, pub(crate) gen: u64, pub(crate) probe: bool }
+    /// Whether `next` is the lane `prev` was: the member it was named, on the same provider, dialled at the same place.
+    fn same_lane(prev: &crate::snapshot::Member, next: &crate::snapshot::Member) -> bool { (&prev.name, &prev.provider) == (&next.name, &next.provider) && (&prev.scheme, &prev.host, prev.port, &prev.prefix) == (&next.scheme, &next.host, next.port, &next.prefix) }
     impl Drop for LaneLease<'_> { fn drop(&mut self) { self.lane.hot.inflight.fetch_sub(1, Ordering::AcqRel); if self.probe { self.lane.release_probe(self.gen); } } }
     /// Settles the attempt's outcome on the breaker. The half-open probe's closes or reopens it; an attempt older than
     /// the last transition closes nothing, and its failure moves only a closed breaker.
@@ -194,15 +196,18 @@ pub struct Serving {
     pub snapshot: Snapshot,
     pub plane: Arc<Plane>,
     pub transport: Arc<Transport>,
-    spent: Vec<Arc<AtomicU64>>,
-    /// Of `spent`, the slots reserved by attempts still in flight. Both are shared with the next generation under an
-    /// unchanged cap; under another, only what is spent is carried.
-    pending: Vec<Arc<AtomicU64>>,
+    /// Each member's lifetime budget, shared with the next generation under an unchanged cap; under another, only what is
+    /// spent for good is carried.
+    spent: Vec<Arc<Budget>>,
     turns: Vec<SetTurn>,
     set_plans: Vec<SetPlan>,
     member_arcs: Box<[MemberArc]>,
     set_arcs: Box<[Arc<str>]>,
-    pub(crate) lanes: Vec<LaneStats>,
+    /// Each member's lane, shared with the next generation while the member dials the same place: a reload that leaves it
+    /// alone keeps its breaker, its `Retry-After` floor, its probe's verdict and its attempts in flight.
+    pub(crate) lanes: Vec<Arc<LaneStats>>,
+    /// Whether a hook would act on a walk of each set (its fallbacks included), then of each member.
+    hooked: (Vec<bool>, Vec<bool>),
     /// The instance's records (its LOOKUP, STORE and DELETE intents).
     pub(crate) records: crate::records::Records,
     /// The instance's trust book: what its counterparties were seen at and what the operator approved.
@@ -256,12 +261,40 @@ pub(crate) struct WorkEntry {
     pub(crate) expires_at_s: u64,
 }
 
+impl WorkEntry {
+    /// Settled and billed: nothing is left to do for it.
+    fn finished(&self) -> bool {
+        self.settled && self.usage_claimed
+    }
+}
+
 /// Instance-local durable run custody (`WORK_OPEN`, `WORK_FIND`, `WORK_SETTLE`, `RUN_USAGE`).
 #[derive(Default)]
 pub(crate) struct WorkBook {
     runs: std::sync::Mutex<std::collections::HashMap<String, WorkEntry>>,
-    /// Runs per subject, never understated; locked after `runs`.
-    held: std::sync::Mutex<std::collections::HashMap<String, usize>>,
+    /// Each subject's unfinished runs, never understated, and the second they were last counted; locked after `runs`.
+    held: std::sync::Mutex<Shares>,
+    /// The references whose usage was claimed, and those of runs that expired unclaimed, kept past the runs themselves so
+    /// none is billed again; locked after `held`.
+    billed: std::sync::Mutex<Billed>,
+}
+
+type Shares = std::collections::HashMap<String, (usize, u64)>;
+
+/// The run references nothing more is billed for, by the first half of their SHA-256, the oldest forgotten first.
+#[derive(Default)]
+struct Billed {
+    known: std::collections::HashSet<[u8; 16]>,
+    order: std::collections::VecDeque<[u8; 16]>,
+}
+
+impl Billed {
+    const MAX: usize = 4 * WorkBook::MAX_RUNS;
+
+    impl_one! {
+        /// Marks `reference`; false when it was marked already.
+        fn mark(&mut self, reference: &str) -> bool { let digest = busbar_crypto::sha256(reference.as_bytes()); let Some(id) = digest.first_chunk::<16>().copied() else { return false; }; if !self.known.insert(id) { return false; } self.order.push_back(id); if self.order.len() > Self::MAX { if let Some(oldest) = self.order.pop_front() { self.known.remove(&oldest); } } true }
+    }
 }
 
 /// Result of claiming single-billed `RunUsage` ownership from [`WorkBook`].
@@ -282,10 +315,14 @@ impl WorkBook {
     const SETTLED_GRACE_S: u64 = 300;
 
     impl_one! {
-        /// Whether `subject` holds its whole share: only a tally at the cap recounts the live runs.
-        fn share_spent(runs: &std::collections::HashMap<String, WorkEntry>, held: &mut std::collections::HashMap<String, usize>, subject: &str, now_s: u64) -> bool { let Some(n) = held.get_mut(subject).filter(|n| **n >= Self::MAX_PER_SUBJECT) else { return false; }; *n = runs.values().filter(|e| e.expires_at_s > now_s && !(e.settled && e.usage_claimed) && e.subject.as_deref() == Some(subject)).count(); *n >= Self::MAX_PER_SUBJECT }
-        /// Drops expired, then finished, runs from a full book; retallies when that made room.
-        fn reclaim(runs: &mut std::collections::HashMap<String, WorkEntry>, held: &mut std::collections::HashMap<String, usize>, now_s: u64) { runs.retain(|_, e| e.expires_at_s > now_s); if runs.len() >= Self::MAX_RUNS { runs.retain(|_, e| !(e.settled && e.usage_claimed)); }; if runs.len() < Self::MAX_RUNS { held.clear(); for s in runs.values().filter_map(|e| e.subject.as_ref()) { *held.entry(s.clone()).or_default() += 1; } } }
+        /// Whether `subject` holds its whole share. A run that finishes leaves the tally at once; only those that expired are
+        /// missed, so a tally at the cap recounts the live runs, at most once a second.
+        fn share_spent(runs: &std::collections::HashMap<String, WorkEntry>, held: &mut Shares, subject: &str, now_s: u64) -> bool { let Some((n, counted_s)) = held.get_mut(subject).filter(|(n, _)| *n >= Self::MAX_PER_SUBJECT) else { return false; }; if *counted_s != now_s { *counted_s = now_s; *n = runs.values().filter(|e| e.expires_at_s > now_s && !e.finished() && e.subject.as_deref() == Some(subject)).count(); } *n >= Self::MAX_PER_SUBJECT }
+        /// Drops expired, then finished, runs from a full book; retallies when that made room. A run that expired unclaimed is
+        /// billed to no one, should its usage be stated later.
+        fn reclaim(&self, runs: &mut std::collections::HashMap<String, WorkEntry>, held: &mut Shares, now_s: u64) { let mut billed = crate::lock_of(&self.billed); runs.retain(|reference, e| { let live = e.expires_at_s > now_s; if !live { billed.mark(reference); } live }); if runs.len() >= Self::MAX_RUNS { runs.retain(|_, e| !e.finished()); }; if runs.len() < Self::MAX_RUNS { held.clear(); for s in runs.values().filter(|e| !e.finished()).filter_map(|e| e.subject.as_ref()) { held.entry(s.clone()).or_default().0 += 1; } } }
+        /// A run just finished: it leaves its subject's tally.
+        fn release_share(&self, subject: Option<&str>) { let mut held = crate::lock_of(&self.held); if let Some((n, _)) = subject.and_then(|s| held.get_mut(s)) { *n = n.saturating_sub(1); } }
     }
 
     pub(crate) fn open(
@@ -301,12 +338,12 @@ impl WorkBook {
         let mut runs = self.runs.lock().ok()?;
         let mut held = self.held.lock().ok()?;
         if runs.len() >= Self::MAX_RUNS {
-            Self::reclaim(&mut runs, &mut held, now_s);
+            self.reclaim(&mut runs, &mut held, now_s);
         }
         if runs.len() >= Self::MAX_RUNS || Self::share_spent(&runs, &mut held, subject, now_s) {
             return None;
         }
-        *held.entry(subject.to_owned()).or_default() += 1;
+        held.entry(subject.to_owned()).or_default().0 += 1;
         runs.insert(
             reference.clone(),
             WorkEntry {
@@ -353,34 +390,21 @@ impl WorkBook {
         if entry.expires_at_s <= now_s || entry.subject.as_deref() != Some(subject) {
             return false;
         }
+        let was = entry.finished();
         entry.settled = true;
         if entry.usage_claimed {
             entry.expires_at_s = entry.expires_at_s.min(grace);
         }
+        if entry.finished() && !was {
+            self.release_share(Some(subject));
+        }
         true
     }
 
-    pub(crate) fn claim_run_usage(&self, reference: &str, subject: Option<&str>) -> RunClaim {
-        let now_s = crate::authn::now_s();
-        let grace = now_s.saturating_add(Self::SETTLED_GRACE_S);
-        let mut runs = crate::lock_of(&self.runs);
-        let Some(entry) = runs.get_mut(reference) else {
-            return RunClaim::Missing;
-        };
-        if entry.expires_at_s <= now_s {
-            return RunClaim::Expired;
-        }
-        if subject.filter(|s| !s.is_empty()).is_none() || entry.subject.as_deref() != subject {
-            return RunClaim::SubjectMismatch;
-        }
-        if entry.usage_claimed {
-            return RunClaim::AlreadyClaimed;
-        }
-        entry.usage_claimed = true;
-        if entry.settled {
-            entry.expires_at_s = entry.expires_at_s.min(grace);
-        }
-        RunClaim::Claimed(entry.clone())
+    impl_one! {
+        /// Claims `reference`'s final usage, once however often it is stated and however long after the run is gone.
+        /// `Missing` is claimed too: a run this book never held is billed at most once.
+        pub(crate) fn claim_run_usage(&self, reference: &str, subject: Option<&str>) -> RunClaim { let now_s = crate::authn::now_s(); let grace = now_s.saturating_add(Self::SETTLED_GRACE_S); let mut runs = crate::lock_of(&self.runs); let Some(entry) = runs.get_mut(reference) else { return if crate::lock_of(&self.billed).mark(reference) { RunClaim::Missing } else { RunClaim::AlreadyClaimed }; }; if subject.filter(|s| !s.is_empty()).is_none() || entry.subject.as_deref() != subject { return RunClaim::SubjectMismatch; }; if entry.usage_claimed { return RunClaim::AlreadyClaimed; }; if entry.expires_at_s <= now_s { return RunClaim::Expired; } entry.usage_claimed = true; if entry.settled { entry.expires_at_s = entry.expires_at_s.min(grace); self.release_share(subject); } crate::lock_of(&self.billed).mark(reference); RunClaim::Claimed(entry.clone()) }
     }
 }
 
@@ -413,37 +437,44 @@ fn allow_plaintext_refusal_audit(slot: &AtomicU64, now_ms: u64) -> bool {
     .is_ok()
 }
 
-fn reserve_slot<'a>(
-    spent: &'a AtomicU64,
-    pending: &'a AtomicU64,
-    max: u64,
-) -> Option<BudgetGuard<'a>> {
-    spent
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-            (n < max).then(|| n + 1)
-        })
-        .ok()?;
-    pending.fetch_add(1, Ordering::AcqRel);
-    Some(BudgetGuard {
-        slot: Some((spent, pending)),
-    })
+/// One member's `max_requests` slots: those taken, and in the high bits those of them an attempt in flight still holds.
+/// They are one word, so a reload reads both as of the same moment.
+#[derive(Debug, Default)]
+struct Budget(AtomicU64);
+
+/// One held slot in a [`Budget`]'s word.
+const HELD: u64 = 1 << 40;
+
+impl Budget {
+    /// The slots taken, held ones included.
+    fn taken(&self) -> u64 {
+        self.0.load(Ordering::Acquire) % HELD
+    }
+
+    /// The slots spent for good: an attempt in flight settles its own where it reserved it.
+    fn settled(&self) -> u64 {
+        let word = self.0.load(Ordering::Acquire);
+        (word % HELD).saturating_sub(word / HELD)
+    }
 }
 
-/// RAII reservation of one `max_requests` slot on a member (counted in `spent` and, until settled, in `pending`);
-/// refunds on drop unless kept.
+impl_one! {
+    fn reserve_slot(budget: &Budget, max: u64) -> Option<BudgetGuard<'_>> { let max = max.min(HELD - 1); budget.0.fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| { (word % HELD < max).then(|| word + 1 + HELD) }).ok()?; Some(BudgetGuard { slot: Some(budget) }) }
+}
+
+/// RAII reservation of one `max_requests` slot on a member; refunds on drop unless kept.
 pub(crate) struct BudgetGuard<'a> {
-    slot: Option<(&'a AtomicU64, &'a AtomicU64)>,
+    slot: Option<&'a Budget>,
 }
 
 impl BudgetGuard<'_> {
-    impl_one! { pub(crate) fn keep(mut self) { if let Some((_, pending)) = self.slot.take() { pending.fetch_sub(1, Ordering::AcqRel); } } }
+    impl_one! { pub(crate) fn keep(mut self) { if let Some(budget) = self.slot.take() { budget.0.fetch_sub(HELD, Ordering::AcqRel); } } }
 }
 
 impl Drop for BudgetGuard<'_> {
     fn drop(&mut self) {
-        if let Some((spent, pending)) = self.slot.take() {
-            spent.fetch_sub(1, Ordering::AcqRel);
-            pending.fetch_sub(1, Ordering::AcqRel);
+        if let Some(budget) = self.slot.take() {
+            budget.0.fetch_sub(1 + HELD, Ordering::AcqRel);
         }
     }
 }
@@ -487,15 +518,10 @@ impl_one! {
 impl Serving {
     pub fn new(snapshot: Snapshot, plane: Arc<Plane>, transport: Arc<Transport>) -> Self {
         let spent = snapshot.members.iter().map(|_| Arc::default()).collect();
-        let pending = snapshot.members.iter().map(|_| Arc::default()).collect();
         let turns = snapshot.sets.iter().map(|_| SetTurn::default()).collect();
         let set_plans = snapshot.sets.iter().map(compile_set_plan).collect();
         let (member_arcs, set_arcs) = Self::intern_snapshot(&snapshot);
-        let lanes = snapshot
-            .members
-            .iter()
-            .map(|_| LaneStats::default())
-            .collect();
+        let lanes = snapshot.members.iter().map(|_| Arc::default()).collect();
         let plaintext_audited = snapshot
             .members
             .iter()
@@ -509,12 +535,12 @@ impl Serving {
             plane,
             transport,
             spent,
-            pending,
             turns,
             set_plans,
             member_arcs,
             set_arcs,
             lanes,
+            hooked: (Vec::new(), Vec::new()),
             records: crate::records::Records::default(),
             trust,
             minters: Vec::new(),
@@ -580,16 +606,16 @@ impl Serving {
         #[must_use]
         pub fn route_chaining(mut self, chains: Vec<(u32, Arc<Chain>)>) -> Self { self.route_chains = chains; self }
         /// Whether member `at` is within its lifetime budget (`max_requests`).
-        pub(crate) fn within_budget(&self, at: usize) -> bool { let max = self.snapshot.members.get(at).and_then(|m| m.max_requests); max.is_none_or(|max| { self.spent.get(at).is_some_and(|spent| spent.load(Ordering::Acquire) < max) }) }
+        pub(crate) fn within_budget(&self, at: usize) -> bool { let max = self.snapshot.members.get(at).and_then(|m| m.max_requests); max.is_none_or(|max| { self.spent.get(at).is_some_and(|budget| budget.taken() < max) }) }
         /// Atomically reserves one `max_requests` slot on member `at` before dispatch.
         /// Returns `None` when the member's cap is exhausted; otherwise returns a guard that releases
         /// the slot on drop (failure, non-2xx, or cancellation) unless [`BudgetGuard::keep`] is called.
-        pub(crate) fn reserve_budget(&self, at: usize) -> Option<BudgetGuard<'_>> { let Some(max) = self.snapshot.members.get(at).and_then(|m| m.max_requests) else { return Some(BudgetGuard { slot: None }); }; reserve_slot(self.spent.get(at)?, self.pending.get(at)?, max) }
+        pub(crate) fn reserve_budget(&self, at: usize) -> Option<BudgetGuard<'_>> { let Some(max) = self.snapshot.members.get(at).and_then(|m| m.max_requests) else { return Some(BudgetGuard { slot: None }); }; reserve_slot(self.spent.get(at)?, max) }
         fn lane_cap(&self, at: usize) -> Option<u64> { self.snapshot.members.get(at).and_then(|m| m.max_concurrent) }
         /// Whether member `at` may be walked: within its lifetime budget and `max_concurrent`, not down by its active probe, not benched.
         pub(crate) fn lane_usable(&self, at: usize) -> bool { self.within_budget(at) && self.lane_open(at) && self.lanes.get(at).is_none_or(|lane| lane.has_room(self.lane_cap(at)) && !lane.unhealthy.load(Ordering::Acquire)) }
         /// Whether member `at`'s circuit breaker is closed, or past its cooldown with its one half-open probe free to take.
-        pub(crate) fn lane_open(&self, at: usize) -> bool { self.lanes.get(at).is_none_or(LaneStats::admits_now) }
+        pub(crate) fn lane_open(&self, at: usize) -> bool { self.lanes.get(at).is_none_or(|lane| lane.admits_now()) }
         /// Whether member `at` counts toward the node's readiness: [`Self::lane_usable`], but a lane full or being probed is still up.
         fn lane_ready(&self, at: usize) -> bool { self.within_budget(at) && self.lanes.get(at).is_none_or(|lane| { let until = lane.cooldown_until(); (until == 0 || lane_now_ms() >= until) && !lane.unhealthy.load(Ordering::Acquire) }) }
         /// Remaining breaker or provider `Retry-After` cooldown seconds on member `at` (0 when open).
@@ -622,8 +648,20 @@ impl Serving {
         self.has_send_hooks = hooks.has_send_work(&names);
         self.has_output_hooks = hooks.has_output_work(&names);
         self.has_project_hooks = hooks.has_project_work(&names);
+        self.hooked = self.hooked_walks(&hooks);
         self.hooks = Some(hooks);
         self
+    }
+
+    impl_one! {
+        /// Whether `hooks` holds a hook that acts on a walk, by set and by member: a routing word, a route, send or output gate,
+        /// a rewrite. A set's walk may go on to its fallbacks, so theirs count too.
+        fn hooked_walks(&self, hooks: &crate::hooks::HookRuntime) -> (Vec<bool>, Vec<bool>) { let snapshot = &self.snapshot; let acts = |strategy: Option<&str>, own: &[String], members: &[usize]| { let of_members = members.iter().filter_map(|&at| snapshot.members.get(at)); let names: Vec<&str> = (snapshot.section_hooks.iter()).chain(own).chain(of_members.flat_map(|m| &m.hooks)).map(String::as_str).collect(); hooks.has_route_work(strategy, &names) || hooks.has_send_work(&names) || hooks.has_output_work(&names) }; let own: Vec<bool> = (snapshot.sets.iter()).map(|set| acts(set.strategy.as_deref(), &set.hooks, &set.members)).collect(); let after = |at: usize| { let fallback = snapshot.sets.get(at)?.fallback.as_deref()?; snapshot.sets.iter().position(|s| s.name == fallback) }; let sets = (0..own.len()).map(|at| { let mut walked = std::iter::successors(Some(at), |&at| after(at)).take(own.len()); walked.any(|at| own.get(at).copied().unwrap_or(true)) }).collect(); let members = (0..snapshot.members.len()).map(|at| acts(None, &[], &[at])).collect(); (sets, members) }
+    }
+
+    impl_one! {
+        /// Whether a hook of this serving's runtime acts on `walk`.
+        pub(crate) fn walk_is_hooked(&self, walk: Walk<'_>) -> bool { if self.hooks.is_none() { return false; } let known = match walk { Walk::Set(_) => self.set_index(walk).and_then(|at| self.hooked.0.get(at)), Walk::Member(at) => self.hooked.1.get(at), }; known.copied().unwrap_or(true) }
     }
 
     /// Selects the client transport and wire ALPN token for an exchange's `UP_PROTOCOL` word.
@@ -689,7 +727,10 @@ impl Serving {
         fn set_index(&self, walk: Walk<'_>) -> Option<usize> { match walk { Walk::Set(set) => self.snapshot.sets.iter().position(|s| std::ptr::eq(s, set)), Walk::Member(_) => None } }
         /// Draws the turn `walk` starts on (none for a walk that takes no turns), a handed-back one first.
         pub(crate) fn draw_turn(&self, walk: Walk<'_>) -> Option<LeadTurn<'_>> { let at = self.set_index(walk)?; if matches!(self.set_plans.get(at), None | Some(SetPlan::Fixed)) { return None; } let slot = self.turns.get(at)?; let spare = if slot.spare.load(Ordering::Relaxed) == 0 { 0 } else { slot.spare.swap(0, Ordering::Relaxed) }; let turn = if spare == 0 { slot.next.fetch_add(1, Ordering::Relaxed) } else { spare - 1 }; Some(LeadTurn { slot: Some(slot), at, turn }) }
-        fn order_at<'a>(&'a self, walk: Walk<'a>, turn: usize) -> Ordered<'a> { let set = match walk { Walk::Member(at) => return Ordered::One(Some(at)), Walk::Set(set) => set }; let count = set.members.len(); if count <= 1 { return Ordered::One(set.members.first().copied()); } match self.set_index(walk).and_then(|at| self.set_plans.get(at)) { None | Some(SetPlan::Fixed) => Ordered::Rotated { members: &set.members, start: 0, offset: 0 }, Some(SetPlan::Equal) => Ordered::Rotated { members: &set.members, start: turn % count, offset: 0 }, Some(SetPlan::Weighted { total, cum_weights, by_weight }) => { let slot = u64::try_from(turn).unwrap_or(0) % *total; let lead = cum_weights.iter().position(|&acc| slot < acc).unwrap_or(0); Ordered::Weighted { members: &set.members, by_weight, lead: Some(lead), skip: lead, pos: 0 } } } }
+        fn order_at<'a>(&'a self, walk: Walk<'a>, turn: usize) -> Ordered<'a> { let set = match walk { Walk::Member(at) => return Ordered::One(Some(at)), Walk::Set(set) => set }; let count = set.members.len(); if count <= 1 { return Ordered::One(set.members.first().copied()); } match self.set_index(walk).and_then(|at| self.set_plans.get(at)) { None | Some(SetPlan::Fixed) => Ordered::Rotated { members: &set.members, start: 0, offset: 0 }, Some(SetPlan::Equal) => Ordered::Rotated { members: &set.members, start: self.usable_lead(set, turn, |_| 1).unwrap_or(turn % count), offset: 0 }, Some(SetPlan::Weighted { total, cum_weights, by_weight }) => { let slot = u64::try_from(turn).unwrap_or(0) % *total; let lead = self.usable_lead(set, turn, |at| set.weights.get(at).copied().unwrap_or(1)).unwrap_or_else(|| cum_weights.iter().position(|&acc| slot < acc).unwrap_or(0)); Ordered::Weighted { members: &set.members, by_weight, lead: Some(lead), skip: lead, pos: 0 } } } }
+        /// The position leading `turn` among `set`'s usable members alone, by `weight`, so a benched member's share goes to all of
+        /// them; `None` when every member is usable (the precomputed plan stands) or none is.
+        fn usable_lead(&self, set: &crate::snapshot::Set, turn: usize, weight: impl Fn(usize) -> u64) -> Option<usize> { let mut live = [false; 64]; if set.members.len() > live.len() { return None; } let (mut up, mut total) = (0usize, 0u64); for (at, &member) in set.members.iter().enumerate() { if self.lane_usable(member) { live[at] = true; up += 1; total = total.saturating_add(weight(at)); } } if up == set.members.len() || total == 0 { return None; } let slot = u64::try_from(turn).unwrap_or(0) % total; let mut acc = 0u64; (0..set.members.len()).filter(|&at| live[at]).find(|&at| { acc = acc.saturating_add(weight(at)); slot < acc }) }
         /// The member `walk` tries first on `lead`, as the walk itself picks it.
         pub(crate) fn first_usable(&self, walk: Walk<'_>, lead: Option<&LeadTurn<'_>>) -> Option<usize> { self.order_at(walk, lead.map_or(0, |l| l.turn)).find(|&at| self.lane_usable(at)) }
         /// The walk a plane is expected to name next: the last one this worker forwarded here, else the first.
@@ -701,11 +742,11 @@ impl Serving {
         /// Records the outcome of an active health probe on member `at`.
         pub(crate) fn set_probe(&self, at: usize, ok: bool) { if let Some(lane) = self.lanes.get(at) { let _moving = crate::lock_of(&lane.transition); if ok { lane.recover(); } else { lane.streak.fetch_add(1, Ordering::Relaxed); lane.has_failures.store(true, Ordering::Release); } lane.unhealthy.store(!ok, Ordering::Release); } }
         // Releases lane `at` without moving breaker state (caller fault/disconnect or caller-binding auth refusal).
-        pub(crate) fn leave_lane_neutral(&self, at: usize, lease: LaneLease<'_>) { debug_assert!(self.lanes.get(at).is_some_and(|lane| std::ptr::eq(lane, lease.lane))); drop(lease); }
+        pub(crate) fn leave_lane_neutral(&self, at: usize, lease: LaneLease<'_>) { debug_assert!(self.lanes.get(at).is_some_and(|lane| std::ptr::eq(&**lane, lease.lane))); drop(lease); }
         /// Records completion of one attempt on member `at` without a provider `Retry-After` floor.
         pub(crate) fn leave_lane_with(&self, at: usize, lease: LaneLease<'_>, ok: bool, breaker: Breaker) { self.leave_lane_retry(at, lease, ok, breaker, None); }
         /// Records completion of one attempt on member `at`, updating its circuit breaker and honoring any provider `Retry-After` floor.
-        pub(crate) fn leave_lane_retry(&self, at: usize, lease: LaneLease<'_>, ok: bool, breaker: Breaker, retry_after_s: Option<u64>) { debug_assert!(self.lanes.get(at).is_some_and(|lane| std::ptr::eq(lane, lease.lane))); let max_honored = match self.snapshot.max_honored_retry_after_secs { 0 => 86_400, s => s }; lease.settle_retry(ok, breaker, lane_now_ms, retry_after_s, max_honored); }
+        pub(crate) fn leave_lane_retry(&self, at: usize, lease: LaneLease<'_>, ok: bool, breaker: Breaker, retry_after_s: Option<u64>) { debug_assert!(self.lanes.get(at).is_some_and(|lane| std::ptr::eq(&**lane, lease.lane))); let max_honored = match self.snapshot.max_honored_retry_after_secs { 0 => 86_400, s => s }; lease.settle_retry(ok, breaker, lane_now_ms, retry_after_s, max_honored); }
     }
 }
 
@@ -859,6 +900,17 @@ struct WorkerSnap {
     servings: Arc<ServingSet>,
     chain: Arc<Chain>,
     anon: Arc<AnonState>,
+    bindings: Arc<RoleBindings>,
+}
+
+/// One `auth.role_bindings` row: the chain member, the role it binds and the grant that role states.
+type RoleGrant = (String, String, Grants);
+
+/// `auth.role_bindings`, swapped as one: the grant each role binds, and the metering group of each row that states one.
+#[derive(Default)]
+struct RoleBindings {
+    rows: Vec<RoleGrant>,
+    groups: Vec<(String, String, String)>,
 }
 
 /// The serving node's state the pipeline reads.
@@ -880,10 +932,8 @@ pub struct Node {
     chain: ArcSwap<Chain>,
     /// The key table the `keys` members of both chains judge against, and the admin API mints into.
     keys: Arc<Keys>,
-    /// `auth.role_bindings`: each chain member's roles and the grant each binds (an apply or reload swaps them).
-    bindings: ArcSwap<Vec<(String, String, Grants)>>,
-    /// `auth.role_bindings`: each chain member's roles and the optional metering group each binds.
-    binding_groups: ArcSwap<Vec<(String, String, String)>>,
+    /// `auth.role_bindings`: each chain member's roles, with the grant and metering group each binds (an apply or reload swaps them).
+    bindings: ArcSwap<RoleBindings>,
     /// Pre-resolved anonymous grants and metering group (zero-alloc hot path for `Principal::Anonymous`).
     anon: ArcSwap<AnonState>,
     /// `limits.max_inbound_concurrent` plus one, when stated (0: [`INBOUND_MAX`]).
@@ -926,7 +976,7 @@ impl Node {
     impl_one! {
         fn epoch(&self) -> u64 { static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1); *self.id_epoch.0.get_or_init(|| NEXT_EPOCH.fetch_add(1, Ordering::Relaxed)) }
         /// Loads the current `(servings, chain, anon)` generation from a per-worker `Rc` cache (zero global `Arc` RMW on hit; never holds an `ArcSwap` guard across `.await`).
-        fn worker_snap(&self) -> Rc<WorkerSnap> { let ep = self.epoch(); let gen = self.generation.load(Ordering::Acquire); if let Some(snap) = WORKER_SNAP_CACHE.try_with(|c| c.borrow().as_ref().filter(|(e, g, _)| *e == ep && *g == gen).map(|(_, _, s)| Rc::clone(s))).ok().flatten() { return snap; } let snap = Rc::new(WorkerSnap { servings: self.servings.load_full(), chain: self.chain.load_full(), anon: self.anon.load_full() }); if self.generation.load(Ordering::Acquire) == gen { let _ = WORKER_SNAP_CACHE.try_with(|c| { let _old = c.borrow_mut().replace((ep, gen, Rc::clone(&snap))); }); } snap }
+        fn worker_snap(&self) -> Rc<WorkerSnap> { let ep = self.epoch(); let gen = self.generation.load(Ordering::Acquire); if let Some(snap) = WORKER_SNAP_CACHE.try_with(|c| c.borrow().as_ref().filter(|(e, g, _)| *e == ep && *g == gen).map(|(_, _, s)| Rc::clone(s))).ok().flatten() { return snap; } let snap = Rc::new(WorkerSnap { servings: self.servings.load_full(), chain: self.chain.load_full(), anon: self.anon.load_full(), bindings: self.bindings.load_full() }); if self.generation.load(Ordering::Acquire) == gen { let _ = WORKER_SNAP_CACHE.try_with(|c| { let _old = c.borrow_mut().replace((ep, gen, Rc::clone(&snap))); }); } snap }
     }
 
     /// Allocates a globally unique request id using per-thread stride-256 batching.
@@ -981,7 +1031,7 @@ impl Node {
         pub fn signing_by(self, signer: Option<crate::tokens::Signer>) -> Self { match signer { Some(signer) => self.signing(signer), None => self } }
         pub(crate) fn minting(&self) -> Arc<busbar_config::Minting> { self.minting.load_full() }
         pub(crate) fn tree(&self) -> Option<Arc<dyn GroupTree>> { self.tree.get().and_then(std::sync::Weak::upgrade) }
-        pub(crate) fn bound(&self, member: &str, roles: &[String]) -> Option<(Grants, Vec<String>)> { let bindings = self.bindings.load(); let granting = granting(&bindings, member, roles); let names = granting.iter().map(|(_, role, _)| role.clone()).collect(); let grants: Vec<Grants> = granting.into_iter().map(|(_, _, g)| g.clone()).collect(); (!grants.is_empty()).then(|| (Grants::union(grants), names)) }
+        pub(crate) fn bound(&self, member: &str, roles: &[String]) -> Option<(Grants, Vec<String>)> { let bindings = self.bindings.load(); let granting = granting(&bindings.rows, member, roles); let names = granting.iter().map(|(_, role, _)| role.clone()).collect(); let grants: Vec<Grants> = granting.into_iter().map(|(_, _, g)| g.clone()).collect(); (!grants.is_empty()).then(|| (Grants::union(grants), names)) }
         /// This node's key tokens signed by `signer` (`auth.signing_key`).
         #[must_use]
         pub fn signing(mut self, signer: crate::tokens::Signer) -> Self { self.ledger.set_cursor_keys(Some(signer.cursor_keys())); self.keys = Arc::new(Keys::signed_by(Some(signer))); self }
@@ -1044,8 +1094,8 @@ impl Node {
         fn refused_on(principal: &Principal, key: Option<&crate::authn::KeyEntry>, audience: Option<&str>) -> bool { match principal { Principal::Key { .. } | Principal::Delegate { .. } => key.and_then(|e| e.key.audience.as_deref()) != audience, Principal::Identity { facts, .. } => facts.live_until.is_some_and(|t| t <= crate::authn::now_s()) || (audience.is_some() && facts.audience.as_deref() != audience), Principal::Anonymous => false } }
         /// Whether catalog route `r` of `s` lists for a caller judged on route `asked` alone: it is that route, or both sit under the node's own chain and `r` states an audience the caller is bound to.
         fn joins((asked, own_chain): (&Route, bool), (principal, key): (&Principal, Option<&crate::authn::KeyEntry>), (s, r): (&Serving, &Route)) -> bool { std::ptr::eq(r, asked) || (own_chain && !s.route_chains.iter().any(|(id, _)| *id == r.id) && !Self::refused_on(principal, key, r.audience.as_deref())) }
-        /// Redeems a ticket on `route`: one bound to a path there, or to a name of the kind the route walks, which then reaches that name alone and not all its issuer was granted.
-        fn redeem(&self, token: &str, (serving, route): (&Serving, &Route), path: &str) -> Option<crate::authn::Ticket> { let term = serving.snapshot.term.as_str(); let walks = |k: &str| k == "path" || k == term || serving.snapshot.kind(route.id) == Some(k); let mut ticket = self.keys.take_ticket_for(token, |t| t.resource.split_once(':').is_some_and(|(k, _)| walks(k)) && ticket_permits(t, serving, path))?; if let Some((_, name)) = ticket.resource.split_once(':').filter(|r| r.0 != "path") { let mut fields = ticket.grants.fields(); fields.retain(|(f, _)| f.strip_prefix("allowed_") != Some(term)); fields.push((format!("allowed_{term}"), format!("[{}]", busbar_host::errors::quote(name)))); ticket.grants = Grants::of_key(&fields); } Some(ticket) }
+        /// Redeems a ticket on `route`, while the key it was issued to still stands: one bound to a path there, or to a name of the kind the route walks, which then reaches that name alone and not all its issuer was granted.
+        fn redeem(&self, token: &str, (serving, route): (&Serving, &Route), path: &str) -> Option<crate::authn::Ticket> { let term = serving.snapshot.term.as_str(); let walks = |k: &str| k == "path" || k == term || serving.snapshot.kind(route.id) == Some(k); let stands = |t: &crate::authn::Ticket| t.key.as_deref().is_none_or(|key| self.keys.subject_stands(key)); let mut ticket = self.keys.take_ticket_for(token, |t| stands(t) && t.resource.split_once(':').is_some_and(|(k, _)| walks(k)) && ticket_permits(t, serving, path))?; if let Some((_, name)) = ticket.resource.split_once(':').filter(|r| r.0 != "path") { let mut fields = ticket.grants.fields(); fields.retain(|(f, _)| f.strip_prefix("allowed_") != Some(term)); fields.push((format!("allowed_{term}"), format!("[{}]", busbar_host::errors::quote(name)))); ticket.grants = Grants::of_key(&fields); } Some(ticket) }
         /// A token the door verified (as a bearer, or proven under its sender constraint), as the caller it names: refused unless it is bound to exactly the matched route's audience.
         fn issued(verified: VerifiedToken, matched: Option<(&Serving, &Route)>, minted_via: &mut Option<(String, String)>) -> Result<Principal, ()> { if verified.audience.as_deref() != matched.and_then(|(_, r)| r.audience.as_deref()) { return Err(()); } *minted_via = Some((verified.issuer, verified.client_id)); let facts = Facts { audience: verified.audience, bound: verified.bound, ..Facts::default() }; Ok(Principal::Identity { provider: "issuer".to_owned(), subject: verified.subject, operator: false, roles: verified.scopes, replay: None, facts }) }
     }
@@ -1126,38 +1176,9 @@ impl Node {
         true
     }
 
-    /// The role bindings `bindings` judge every principal from now on (an apply or reload).
-    pub fn rebind(&self, bindings: &[busbar_config::Binding]) {
-        let bound: Vec<(String, String, Grants)> = bindings
-            .iter()
-            .map(|binding| {
-                let grants = Grants::stated(
-                    binding
-                        .grants
-                        .iter()
-                        .map(|(field, names)| (field.as_str(), names.clone())),
-                );
-                (binding.member.clone(), binding.role.clone(), grants)
-            })
-            .collect();
-        let anon_grants = granted(&bound, "anonymous", &[]).unwrap_or_default();
-        self.bindings.store(Arc::new(bound));
-        let groups: Vec<(String, String, String)> = bindings
-            .iter()
-            .filter_map(|binding| {
-                binding
-                    .group
-                    .as_ref()
-                    .map(|g| (binding.member.clone(), binding.role.clone(), g.clone()))
-            })
-            .collect();
-        let anon_group = bound_group(&groups, "anonymous", &[]).map(str::to_owned);
-        self.binding_groups.store(Arc::new(groups));
-        self.anon.store(Arc::new(AnonState {
-            grants: anon_grants,
-            group: anon_group,
-        }));
-        self.generation.fetch_add(1, Ordering::Release);
+    impl_one! {
+        /// The role bindings `bindings` judge every principal from now on (an apply or reload).
+        pub fn rebind(&self, bindings: &[busbar_config::Binding]) { let bound: Vec<RoleGrant> = bindings.iter().map(|binding| { let grants = Grants::stated( binding.grants.iter().map(|(field, names)| (field.as_str(), names.clone())), ); (binding.member.clone(), binding.role.clone(), grants) }).collect(); let anon_grants = granted(&bound, "anonymous", &[]).map_or_else(Grants::default, Cow::into_owned); let groups: Vec<(String, String, String)> = bindings.iter().filter_map(|binding| { binding.group.as_ref().map(|g| (binding.member.clone(), binding.role.clone(), g.clone())) }).collect(); let anon_group = bound_group((&bound, &groups), "anonymous", &[]).map(str::to_owned); self.bindings.store(Arc::new(RoleBindings { rows: bound, groups })); self.anon.store(Arc::new(AnonState { grants: anon_grants, group: anon_group, })); self.generation.fetch_add(1, Ordering::Release); }
     }
 
     /// Each opened plane's rate card in `settled`, and the sums it declared (`D_LEDGER_SUM`), by its instance,
@@ -1317,30 +1338,39 @@ impl Node {
                 .readmit_kept(&serving.snapshot.parties, &staged.rows, read_at);
             serving.trust = Arc::clone(&old.trust);
             serving.works = Arc::clone(&old.works);
+            // Sessions detached before the reload hear the signals sent after it.
+            serving.signals = Arc::clone(&old.signals);
             #[cfg(feature = "dtls")]
             {
                 serving.datagram_caps = Arc::clone(&old.datagram_caps);
             }
-            let slots = serving.spent.iter_mut().zip(&mut serving.pending);
-            for (member, (spent, pending)) in serving.snapshot.members.iter().zip(slots) {
+            let slots = serving.spent.iter_mut().zip(&mut serving.lanes);
+            for (member, (spent, lane)) in serving.snapshot.members.iter().zip(slots) {
                 let olds = old.snapshot.members.iter();
-                let mut olds = olds.zip(old.spent.iter().zip(&old.pending));
-                let Some((prev, (used, held))) = olds.find(|(m, _)| m.name == member.name) else {
+                let mut olds = olds.zip(old.spent.iter().zip(&old.lanes));
+                let Some((prev, (used, was))) = olds.find(|(m, _)| m.name == member.name) else {
                     continue;
                 };
+                if same_lane(prev, member) {
+                    // No prober is left to lift the verdict of a probe that is no longer configured.
+                    if member.probe.is_none() {
+                        was.unhealthy.store(false, Ordering::Release);
+                    }
+                    *lane = Arc::clone(was);
+                }
                 let Some((cap, prior)) = member.max_requests.zip(prev.max_requests) else {
                     continue;
                 };
                 if cap == prior {
                     // One unchanged cap is one budget: an attempt in flight across the reload still counts in it.
-                    (*spent, *pending) = (Arc::clone(used), Arc::clone(held));
+                    *spent = Arc::clone(used);
                     continue;
                 }
                 // An in-flight reservation settles on the old generation: carry only what is spent.
-                let inflight = held.load(Ordering::Acquire);
-                let used = used.load(Ordering::Acquire).saturating_sub(inflight);
-                let left = prior.saturating_sub(used);
-                spent.store(cap.saturating_sub(left), Ordering::Release);
+                let left = prior.saturating_sub(used.settled());
+                *spent = Arc::new(Budget(AtomicU64::new(
+                    cap.saturating_sub(left).min(HELD - 1),
+                )));
             }
         }
         if let Some(legacy) = next.iter().find(|s| s.snapshot.legacy) {
@@ -1405,9 +1435,12 @@ impl Node {
                 return Ok(None);
             };
             let subject = ticket.subject.clone();
+            let provider = ticket.provider.clone().unwrap_or_default();
             *ticket_auth = Some(ticket);
             return Ok(Some(Principal::Identity {
-                provider: "ticket".to_owned(),
+                // The caller stays who it was issued to, so a directory hold on it and its own connections still apply; a
+                // key's ticket names no provider.
+                provider,
                 subject,
                 operator: false,
                 roles: Vec::new(),
@@ -1508,7 +1541,6 @@ impl Node {
             }
         }
         let bindings = self.bindings.load();
-        let binding_groups = self.binding_groups.load();
         let (grants, key, group) = if let Some(t) = ticket_auth.as_ref() {
             (t.grants.clone(), t.key.clone(), t.group.clone())
         } else {
@@ -1530,16 +1562,19 @@ impl Node {
                 Principal::Identity {
                     provider, roles, ..
                 } => {
-                    let g = granted(&bindings, provider, roles)
+                    let g = granted(&bindings.rows, provider, roles)
                         .ok_or_else(|| crate::lines::no_grant(env, presented))?;
-                    let grp = bound_group(&binding_groups, provider, roles).map(str::to_owned);
-                    (g, None, grp)
+                    let rows = (&*bindings.rows, &*bindings.groups);
+                    let grp = bound_group(rows, provider, roles).map(str::to_owned);
+                    // Metered per provider and subject, as its HTTP requests are.
+                    (g.into_owned(), identity_key(&principal), grp)
                 }
                 Principal::Anonymous => {
-                    let g = granted(&bindings, "anonymous", &[])
+                    let g = granted(&bindings.rows, "anonymous", &[])
                         .ok_or_else(|| crate::lines::no_grant(env, presented))?;
-                    let grp = bound_group(&binding_groups, "anonymous", &[]).map(str::to_owned);
-                    (g, None, grp)
+                    let rows = (&*bindings.rows, &*bindings.groups);
+                    let grp = bound_group(rows, "anonymous", &[]).map(str::to_owned);
+                    (g.into_owned(), None, grp)
                 }
             }
         };
@@ -1579,7 +1614,7 @@ impl Node {
             }
             Principal::Key { .. } | Principal::Delegate { .. } => None,
         };
-        Cow::Owned(found.unwrap_or_default())
+        found.unwrap_or_default()
     }
 
     /// Whether shutdown began.
@@ -1612,7 +1647,7 @@ impl Node {
     /// `GET /stats`: per-lane health snapshot and group membership scoped to the caller's grants.
     fn stats_json(&self, principal: &Principal) -> String {
         let bindings = self.bindings.load();
-        let grants = self.grants(&bindings, principal);
+        let grants = self.grants(&bindings.rows, principal);
         let servings = self.servings.load();
         let legacy = servings
             .iter()
@@ -1622,12 +1657,16 @@ impl Node {
         for serving in legacy.clone() {
             let term = serving.snapshot.term.as_str();
             for (at, member) in serving.snapshot.members.iter().enumerate() {
-                if !grants.permits(term, &member.name) {
+                // The lanes a caller reaches are those it is granted by name and those of its sets.
+                let mut holding = serving.snapshot.sets.iter();
+                if !grants.permits(term, &member.name)
+                    && !holding.any(|s| s.members.contains(&at) && grants.permits(term, &s.name))
+                {
                     continue;
                 }
                 let lane = serving.lanes.get(at);
                 let unhealthy = lane.is_some_and(|l| l.unhealthy.load(Ordering::Acquire));
-                let until = lane.map_or(0, LaneStats::cooldown_until);
+                let until = lane.map_or(0, |l| l.cooldown_until());
                 let cooldown = until.saturating_sub(lane_now_ms()).div_ceil(1000);
                 let b_until = lane.map_or(0, |l| l.cooldown_until_ms.load(Ordering::Acquire));
                 let breaker_state = match (unhealthy || cooldown > 0, b_until) {
@@ -1646,10 +1685,7 @@ impl Node {
                     (l.hot.total_ok(), n(&l.err), inflight, n(&l.streak))
                 });
                 let budget = member.max_requests.map_or(-1i64, |max| {
-                    let used = serving
-                        .spent
-                        .get(at)
-                        .map_or(0, |s| s.load(Ordering::Acquire));
+                    let used = serving.spent.get(at).map_or(0, |budget| budget.taken());
                     i64::try_from(max.saturating_sub(used)).unwrap_or(i64::MAX)
                 });
                 if !std::mem::replace(&mut first, false) {
@@ -1768,9 +1804,9 @@ impl Node {
     }
 
     impl_one! {
-        async fn serve_admitted_fast(&self, request: &Request, out: &mut DynOut<'_>, snap: &WorkerSnap, (serving, route, principal, key_entry): FastAdmit<'_>) { let id = self.next_request_id(); let is_anon = matches!(principal, Principal::Anonymous); let grants = self.fast_grants(snap, &principal, key_entry.as_deref(), (serving, route), is_anon); let identity_key = match &principal { Principal::Identity { provider, subject, .. } if !subject.is_empty() => Some(crate::connections::caller_id(Some(provider.as_str()), subject)), _ => None }; let caller = (&*grants, subject_str(&principal), &[][..]); let (key, group_owned, group_ref) = self.fast_meter_scope(snap, &principal, key_entry.as_deref(), identity_key.as_deref(), is_anon); let meter = crate::exchange::Meter { ledger: &self.ledger, key, group: group_ref.or(group_owned.as_deref()), keys: Some(&self.keys), held: match &principal { Principal::Key { held, .. } => Some((held, &[][..])), Principal::Delegate { held, ids, .. } => Some((held, ids.as_slice())), _ => None }, operator: false, route_headers: self.route_headers.load(Ordering::Acquire), minted_via: None, ticket_record: &[], node: Some(self), principal: Some(&principal), line: None, head_timeout: self.upstream_timeout_duration() }; pin!(crate::exchange::run_dyn(serving, route, request, id, caller, meter, out.reborrow())).await; if out.has_pending() { flush(out).await; } }
-        fn fast_grants<'a>(&self, snap: &'a WorkerSnap, principal: &Principal, key_entry: Option<&'a crate::authn::KeyEntry>, (serving, route): (&Serving, &Route), is_anon: bool) -> Cow<'a, Grants> { if is_anon { return Cow::Borrowed(&snap.anon.grants); } match principal { Principal::Key { admin: None, .. } => key_entry.map_or_else(|| Cow::Owned(Grants::default()), |e| Cow::Borrowed(&e.grants)), Principal::Delegate { id, scopes, .. } => Cow::Owned(self.delegated(id, scopes, serving, route)), _ => { let bindings = self.bindings.load(); Cow::Owned(self.grants(&bindings, principal).into_owned()) } } }
-        fn fast_meter_scope<'a>(&self, snap: &'a WorkerSnap, principal: &'a Principal, key_entry: Option<&'a crate::authn::KeyEntry>, identity_key: Option<&'a str>, is_anon: bool) -> (Option<&'a str>, Option<String>, Option<&'a str>) { if is_anon { return (None, None, snap.anon.group.as_deref()); } match principal { Principal::Key { id, .. } | Principal::Delegate { id, .. } => (Some(id.as_str()), None, key_entry.and_then(|e| e.key.group.as_deref())), Principal::Identity { provider, roles, .. } => { let bg = self.binding_groups.load(); (Some(identity_key.unwrap_or(provider)), bound_group(&bg, provider, roles).map(str::to_owned), None) } Principal::Anonymous => (None, None, None) } }
+        async fn serve_admitted_fast(&self, request: &Request, out: &mut DynOut<'_>, snap: &WorkerSnap, (serving, route, principal, key_entry): FastAdmit<'_>) { let id = self.next_request_id(); let is_anon = matches!(principal, Principal::Anonymous); let grants = self.fast_grants(snap, &principal, key_entry.as_deref(), (serving, route), is_anon); let identity_key = identity_key(&principal); let caller = (&*grants, subject_str(&principal), &[][..]); let (key, group) = self.fast_meter_scope(snap, &principal, key_entry.as_deref(), identity_key.as_deref(), is_anon); let meter = crate::exchange::Meter { ledger: &self.ledger, key, group, keys: Some(&self.keys), held: match &principal { Principal::Key { held, .. } => Some((held, &[][..])), Principal::Delegate { held, ids, .. } => Some((held, ids.as_slice())), _ => None }, operator: false, route_headers: self.route_headers.load(Ordering::Acquire), minted_via: None, ticket_record: &[], node: Some(self), principal: Some(&principal), line: None, head_timeout: self.upstream_timeout_duration() }; pin!(crate::exchange::run_dyn(serving, route, request, id, caller, meter, out.reborrow())).await; if out.has_pending() { flush(out).await; } }
+        fn fast_grants<'a>(&self, snap: &'a WorkerSnap, principal: &Principal, key_entry: Option<&'a crate::authn::KeyEntry>, (serving, route): (&Serving, &Route), is_anon: bool) -> Cow<'a, Grants> { if is_anon { return Cow::Borrowed(&snap.anon.grants); } match principal { Principal::Key { admin: None, .. } => key_entry.map_or_else(|| Cow::Owned(Grants::default()), |e| Cow::Borrowed(&e.grants)), Principal::Delegate { id, scopes, .. } => Cow::Owned(self.delegated(id, scopes, serving, route)), _ => self.grants(&snap.bindings.rows, principal) } }
+        fn fast_meter_scope<'a>(&self, snap: &'a WorkerSnap, principal: &'a Principal, key_entry: Option<&'a crate::authn::KeyEntry>, identity_key: Option<&'a str>, is_anon: bool) -> (Option<&'a str>, Option<&'a str>) { if is_anon { return (None, snap.anon.group.as_deref()); } match principal { Principal::Key { id, .. } | Principal::Delegate { id, .. } => (Some(id.as_str()), key_entry.and_then(|e| e.key.group.as_deref())), Principal::Identity { provider, roles, .. } => (Some(identity_key.unwrap_or(provider)), bound_group((&snap.bindings.rows, &snap.bindings.groups), provider, roles)), Principal::Anonymous => (None, None) } }
         /// Synchronous fast-path admission for normal data-plane routes (no door, core endpoints, catalog, plugin auth, or errors).
         fn try_admit_fast<'s>(&self, request: &Request, snap: &'s WorkerSnap, (method, path, has_trailer): (&str, &str, bool)) -> Option<FastAdmit<'s>> { let body_cap = self.max_body.load(Ordering::Acquire); if request.over || has_trailer || (body_cap > 0 && request.body.len() > body_cap) || self.door.is_some() || self.keys.is_dirty() { return None; }; if (method == "GET" && (path == crate::token_exchange::PATH || path == crate::connections::CONNECT_PATH || path == "/stats" || path == fct::WELL_KNOWN_PROTECTED_RESOURCE || path.starts_with(fct::WELL_KNOWN_PROTECTED_RESOURCE_PREFIX) || self.connections.load().as_deref().is_some_and(|c| c.has_callback(path)))) || (method == "HEAD" && (path == "/stats" || path == fct::WELL_KNOWN_PROTECTED_RESOURCE || path.starts_with(fct::WELL_KNOWN_PROTECTED_RESOURCE_PREFIX))) || (method == "DELETE" && path.starts_with(DELEGATE_PATH)) || (method == "POST" && (path == crate::token_exchange::PATH || path == crate::token_exchange::DELEGATE)) { return None; } let (serving, route) = snap.servings.matched(method, path)?; if route.flags & (p::ROUTE_CATALOG | p::ROUTE_LINE | p::ROUTE_UPGRADE | p::ROUTE_ADMIN | p::ROUTE_RECOVERY) != 0 { return None; } let route_chain = serving.route_chains.iter().find(|(id, _)| *id == route.id).map(|(_, c)| c.as_ref()); let principal = if route.caller == p::CALLER_PUBLIC { Principal::Anonymous } else { let chain = route_chain.unwrap_or(&snap.chain); match chain.try_authenticate_sync(Records::new(&request.head), &self.keys)? { Outcome::Verified(p) => p, Outcome::Unverified { presented: false } if route.caller == p::CALLER_ANYONE => Principal::Anonymous, _ => return None } }; if self.is_held(&principal) || matches!(principal, Principal::Identity { replay: Some(_), .. }) { return None; } let key_entry = self.key_entry_for(&principal); if Self::refused_on(&principal, key_entry.as_deref(), route.audience.as_deref()) { return None; } Some((serving, route, principal, key_entry)) }
     }
@@ -1947,7 +1983,7 @@ impl Node {
                             (method, path),
                             out,
                             (503, VERIFIER_UNAVAILABLE),
-                            &[],
+                            &[("retry-after", b"1")],
                         );
                         return flush(out).await;
                     }
@@ -2161,19 +2197,10 @@ impl Node {
                         }
                     }
                 }
-                // Metered per provider: two identity providers may each name the same subject.
-                let identity_key = match &principal {
-                    Principal::Identity {
-                        provider, subject, ..
-                    } if !subject.is_empty() => Some(crate::connections::caller_id(
-                        Some(provider.as_str()),
-                        subject,
-                    )),
-                    _ => None,
-                };
+                let identity_key = identity_key(&principal);
                 let caller = (&*grants, subject_str(&principal), extra_catalog.as_slice());
-                let (key, group_owned, group_ref) = if let Some(ticket) = ticket_auth.as_ref() {
-                    (ticket.key.as_deref(), None, ticket.group.as_deref())
+                let (key, group) = if let Some(ticket) = ticket_auth.as_ref() {
+                    (ticket.key.as_deref(), ticket.group.as_deref())
                 } else {
                     self.fast_meter_scope(
                         snap,
@@ -2186,7 +2213,7 @@ impl Node {
                 let meter = crate::exchange::Meter {
                     ledger: &self.ledger,
                     key,
-                    group: group_ref.or(group_owned.as_deref()),
+                    group,
                     keys: Some(&self.keys),
                     held: match &principal {
                         Principal::Key { held, .. } => Some((held, &[][..])),
@@ -2348,6 +2375,8 @@ async fn send_conn_answer(out: &mut DynOut<'_>, ans: crate::connections::Browser
 impl_one! {
     fn subject_str(principal: &Principal) -> Option<&str> { match principal { Principal::Anonymous => None, Principal::Key { id, .. } | Principal::Delegate { id, .. } => Some(id.as_str()), Principal::Identity { subject, .. } if subject == "anonymous" => None, Principal::Identity { subject, .. } => Some(subject.as_str()) } }
     fn subject(principal: &Principal) -> Option<String> { subject_str(principal).map(str::to_owned) }
+    /// The key an identity is metered under: two identity providers may each name the same subject.
+    fn identity_key(principal: &Principal) -> Option<String> { match principal { Principal::Identity { provider, subject, .. } if !subject.is_empty() => Some(crate::connections::caller_id(Some(provider.as_str()), subject)), _ => None } }
 }
 
 /// The text values of every `name` header in `head`.
@@ -2378,6 +2407,7 @@ fn core_allowed(path: &str) -> u32 {
     use busbar_plugin_sdk::codes::route::{METHOD_DELETE, METHOD_GET, METHOD_HEAD, METHOD_POST};
     match path {
         "/healthz" | "/livez" | "/readyz" | "/stats" => METHOD_GET | METHOD_HEAD,
+        p if p == crate::connections::CONNECT_PATH => METHOD_GET,
         p if p == crate::token_exchange::PATH => METHOD_GET | METHOD_POST,
         p if p == crate::token_exchange::DELEGATE => METHOD_POST,
         p if p
@@ -2390,26 +2420,17 @@ fn core_allowed(path: &str) -> u32 {
     }
 }
 
-/// Resolves the metering group bound to `(member, roles)` under `auth.role_bindings`.
-fn bound_group<'a>(
-    groups: &'a [(String, String, String)],
-    member: &str,
-    roles: &[String],
-) -> Option<&'a str> {
-    for role in roles {
-        if let Some((_, _, group)) = groups.iter().find(|(m, r, _)| m == member && r == role) {
-            return Some(group.as_str());
-        }
-    }
-    groups
-        .iter()
-        .find(|(m, r, _)| m == member && r == "*")
-        .map(|(_, _, g)| g.as_str())
+impl_one! {
+    /// The metering group of a principal of `member` holding `roles`: the first in role order that a binding granting it states.
+    /// One granted by a named role is judged by those bindings alone, so `*`'s group is never its own.
+    fn bound_group<'a>( (bindings, groups): (&[RoleGrant], &'a [(String, String, String)]), member: &str, roles: &[String], ) -> Option<&'a str> { let granting = granting(bindings, member, roles); granting.into_iter().find_map(|(_, role, _)| { let row = groups.iter().find(|(m, r, _)| m == member && r == role); row.map(|(_, _, group)| group.as_str()) }) }
 }
 
 /// The `allow` value of METHOD_* bits: the methods they hold, in the vocabulary's order.
 fn allow_value(methods: u32) -> String {
-    let names = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"];
+    let names = [
+        "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE",
+    ];
     let held: Vec<&str> = names
         .iter()
         .enumerate()
@@ -2433,6 +2454,7 @@ pub(crate) trait SyncRespond {
         fn emit_stamped(&self, pieces: u32, arg: u32, parts: &[&[u8]], head_stamped: bool) -> Result<(), String> { let _ = head_stamped; self.emit(pieces, arg, parts) }
         fn with_security_policy(&self, f: &mut dyn FnMut(Option<&str>, bool)) { f(None, false); }
         fn hold(&self, _msg: Msg) {} fn held(&self) -> Option<Msg> { None }
+        fn is_gone(&self) -> bool { false }
     }
     fn cut(&self);
     fn waited(&self, upstream: Duration);
@@ -2471,6 +2493,8 @@ impl<'a> DynOut<'a> {
         pub(crate) fn with_security_policy(&self, f: &mut dyn FnMut(Option<&str>, bool)) { self.sync.with_security_policy(f); }
         pub(crate) fn emit_stamped(&mut self, pieces: u32, arg: u32, parts: &[&[u8]], head_stamped: bool) -> Result<(), String> { self.sync.emit_stamped(pieces, arg, parts, head_stamped) }
         fn set_stamp(&mut self, stamp: crate::authn::Stamp) { self.sync.set_stamp(stamp); }
+        /// Whether the caller has left, as far as its connection shows without a write to it.
+        pub(crate) fn is_gone(&self) -> bool { self.sync.is_gone() }
         /// Synchronizes cancellation with [`drive_loop`] after a `select!`/`timeout` drops a pending `flush`/`message` future.
         pub(crate) async fn cancel_sync(&self) { std::future::poll_fn(|_| match self.state.replace(AsyncState::Idle) { AsyncState::Cancel => { self.state.set(AsyncState::Cancel); Poll::Pending } other => { self.state.set(other); Poll::Ready(()) } }).await; }
     }
@@ -2538,6 +2562,7 @@ impl<R: Respond> SyncRespond for RefCell<Wrapped<'_, R>> {
         fn waited(&self, upstream: Duration) { self.borrow_mut().waited(upstream); }
         fn upgrade(&self) -> bool { self.borrow_mut().upgrade() }
         fn has_pending(&self) -> bool { self.borrow().has_pending() }
+        fn is_gone(&self) -> bool { self.borrow().out.as_deref().is_some_and(Respond::is_gone) }
         fn close(&self, reason: u32) { self.borrow_mut().close(reason); }
         fn set_stamp(&self, stamp: crate::authn::Stamp) { self.borrow_mut().stamp = Some(stamp); }
         fn hold(&self, msg: Msg) { self.borrow_mut().held = Some(msg); } fn held(&self) -> Option<Msg> { self.borrow_mut().held.take() }
@@ -2705,6 +2730,7 @@ impl<R: Respond> Respond for Wrapped<'_, R> {
         fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> { self.emit_stamped(pieces, arg, parts, false) }
         fn emit_stamped(&mut self, pieces: u32, arg: u32, parts: &[&[u8]], head_stamped: bool) -> Result<(), String> { if self.timing.is_none() && self.stamp.is_none() { return self.responder().emit_stamped(pieces, arg, parts, head_stamped); } let Some((head, rest)) = parts.split_first().filter(|_| pieces & t::E_HEAD != 0) else { return self.responder().emit_stamped(pieces, arg, parts, head_stamped); }; let Some(stamped) = decorate_head(head, self.timing, self.stamp.as_ref())? else { return self.responder().emit_stamped(pieces, arg, parts, head_stamped); }; if parts.len() <= 4 { let mut stack = [&[][..]; 4]; stack[0] = stamped.as_slice(); stack[1..parts.len()].copy_from_slice(rest); return self.responder().emit_stamped(pieces, arg, &stack[..parts.len()], head_stamped); } let mut all = Vec::with_capacity(parts.len()); all.push(stamped.as_slice()); all.extend_from_slice(rest); self.responder().emit_stamped(pieces, arg, &all, head_stamped) }
         fn has_pending(&self) -> bool { self.out.as_deref().expect("responder available").has_pending() }
+        fn is_gone(&self) -> bool { self.out.as_deref().is_some_and(Respond::is_gone) }
         fn cut(&mut self) { self.responder().cut(); }
         fn upgrade(&mut self) -> bool { self.responder().upgrade() }
         fn close(&mut self, reason: u32) { self.responder().close(reason); }
@@ -3270,14 +3296,22 @@ fn granting<'b>(
     out
 }
 
-/// The grant `member`'s role bindings give a principal holding `roles` (the union of the granting bindings').
-fn granted(
-    bindings: &[(String, String, Grants)],
+/// The grant `member`'s role bindings give a principal holding `roles`: the one granting binding's own, lent, or the union
+/// of several.
+fn granted<'b>(
+    bindings: &'b [RoleGrant],
     member: &str,
     roles: &[String],
-) -> Option<Grants> {
+) -> Option<Cow<'b, Grants>> {
     let granting = granting(bindings, member, roles);
-    (!granting.is_empty()).then(|| Grants::union(granting.into_iter().map(|(_, _, g)| g.clone())))
+    match granting.as_slice() {
+        [] => None,
+        [(_, _, only)] => Some(Cow::Borrowed(only)),
+        several => {
+            let grants = several.iter().map(|(_, _, g)| g.clone());
+            Some(Cow::Owned(Grants::union(grants)))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3523,22 +3557,17 @@ mod role_binding_tests {
 
     #[test]
     fn reserve_slot_is_atomic_under_concurrency_and_refunds_on_drop() {
-        let (spent, pending) = (Arc::new(AtomicU64::new(99)), Arc::new(AtomicU64::new(0)));
+        let budget = Arc::new(Budget(AtomicU64::new(99)));
         let max = 100u64;
         let n_threads = 32usize;
         let barrier = Arc::new(std::sync::Barrier::new(n_threads));
         let wins = Arc::new(AtomicUsize::new(0));
         let mut handles = Vec::with_capacity(n_threads);
         for _ in 0..n_threads {
-            let (s, q, b, w) = (
-                Arc::clone(&spent),
-                Arc::clone(&pending),
-                Arc::clone(&barrier),
-                Arc::clone(&wins),
-            );
+            let (s, b, w) = (Arc::clone(&budget), Arc::clone(&barrier), Arc::clone(&wins));
             handles.push(std::thread::spawn(move || {
                 b.wait();
-                if let Some(guard) = reserve_slot(&s, &q, max) {
+                if let Some(guard) = reserve_slot(&s, max) {
                     w.fetch_add(1, Ordering::AcqRel);
                     guard.keep();
                 }
@@ -3552,31 +3581,25 @@ mod role_binding_tests {
             1,
             "at most one caller may take the final slot"
         );
-        assert_eq!(spent.load(Ordering::Acquire), 100);
-        assert_eq!(
-            pending.load(Ordering::Acquire),
-            0,
-            "kept reservations settle"
-        );
-        assert!(reserve_slot(&spent, &pending, max).is_none());
+        let counts = |b: &Budget| (b.taken(), b.settled());
+        assert_eq!(counts(&budget), (100, 100), "kept reservations settle");
+        assert!(reserve_slot(&budget, max).is_none());
 
         // Dropping BudgetGuard without .keep() must refund the slot (dispatch failure / non-2xx / cancel).
-        let (refund_spent, held) = (AtomicU64::new(99), AtomicU64::new(0));
+        let refund = Budget(AtomicU64::new(99));
         {
-            let _guard = reserve_slot(&refund_spent, &held, max).expect("reserved");
-            assert_eq!(refund_spent.load(Ordering::Acquire), 100);
+            let _guard = reserve_slot(&refund, max).expect("reserved");
             assert_eq!(
-                held.load(Ordering::Acquire),
-                1,
-                "an in-flight reservation is pending"
+                counts(&refund),
+                (100, 99),
+                "an in-flight reservation is taken and not yet settled"
             );
-            assert!(reserve_slot(&refund_spent, &held, max).is_none());
+            assert!(reserve_slot(&refund, max).is_none());
         }
-        assert_eq!(refund_spent.load(Ordering::Acquire), 99);
-        assert_eq!(held.load(Ordering::Acquire), 0);
-        let guard = reserve_slot(&refund_spent, &held, max).expect("slot freed after drop");
+        assert_eq!(counts(&refund), (99, 99));
+        let guard = reserve_slot(&refund, max).expect("slot freed after drop");
         guard.keep();
-        assert_eq!(refund_spent.load(Ordering::Acquire), 100);
+        assert_eq!(counts(&refund), (100, 100));
     }
 
     #[test]
@@ -3860,7 +3883,7 @@ mod fix1_serving_tests {
     }
 
     /// A serving of the plane `pools`, whose route 1 walks the kind `pool`.
-    fn serving(member: crate::snapshot::Member) -> Serving {
+    pub(super) fn serving(member: crate::snapshot::Member) -> Serving {
         let linked = busbar_host::Linked {
             alias: "engine-fix1-idle-transport",
             plugin: &idle_transport::PLUGIN,
@@ -3893,7 +3916,7 @@ mod fix1_serving_tests {
                 ("allow_caller_credential", vec!["byok".to_owned()]),
             ]),
             group: None,
-            key: Some("vk_1".into()),
+            key: None,
             plane: "pools".into(),
             resource: resource.into(),
             record: Vec::new(),
@@ -4059,3 +4082,7 @@ mod fix1_serving_tests {
         assert_eq!(got.into_inner(), Some(Msg::Message { flags, bytes }));
     }
 }
+
+#[cfg(test)]
+#[path = "pipeline_audit_tests.rs"]
+mod audit_w1_tests;

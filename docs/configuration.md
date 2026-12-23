@@ -1654,7 +1654,7 @@ pools:
 
 **Failover boundary: confirmed non-execution and first upstream byte (RFC 9110 §9.2.2).** Failover runs only when no response byte has reached the client AND non-execution is confirmed: open circuit breaker, pre-write connect/DNS/TLS errors, or explicit pre-execution provider refusals (`429`, `503`, `529`, auth/billing/context-length). Indeterminate post-write transport drops, resets, response-head timeouts (`504`), redirects (`3xx`), and generic `500` server errors stop the walk rather than replaying a potentially executed request. Once streaming has begun (any SSE or event-stream byte sent to the client), an upstream failure cannot fail over; Busbar records the breaker penalty and emits an in-band SSE error event. The client is responsible for retrying at the application level.
 
-**Budget refund.** The lifetime `max_requests` counter is decremented optimistically when a 2xx header is received. If the response body then fails to deliver (transport error after headers), the decrement is reversed, so a partial-body transport failure does not permanently consume a budget slot.
+**Budget refund.** The lifetime `max_requests` counter is decremented optimistically when a 2xx header is received. If the response body then fails to deliver (transport error after headers), the decrement is reversed, so a partial-body transport failure does not permanently consume a budget slot. A `101` session, and a 2xx answer the caller left part-way, keep the slot: the upstream did the work.
 
 ---
 

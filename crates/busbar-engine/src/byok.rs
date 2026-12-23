@@ -110,6 +110,15 @@ pub(crate) fn presented<'h>(
     (!key.is_empty() && !key.contains(['\r', '\n'])).then_some(key)
 }
 
+/// The `WWW-Authenticate` challenge of a request that presents no upstream key (RFC 9110 §15.5.2): the scheme its carrier
+/// takes one in, or the field that carries it bare.
+pub(crate) fn challenge(caller: &Caller) -> Vec<u8> {
+    if caller.bearer {
+        return b"Bearer".to_vec();
+    }
+    format!("ApiKey header=\"{}\"", caller.field).into_bytes()
+}
+
 /// Refusal text naming only the carrier field (never any credential value).
 pub(crate) fn absent(caller: &Caller) -> String {
     format!(

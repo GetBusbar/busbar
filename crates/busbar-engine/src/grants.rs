@@ -46,8 +46,10 @@ impl Grants {
 
     /// Per-plane union across roles; malformed role entries contribute nothing.
     pub fn union(roles: impl IntoIterator<Item = Self>) -> Self {
+        let roles: Vec<Self> = roles.into_iter().collect();
+        let mut seen: std::collections::HashSet<(&str, &str)> = std::collections::HashSet::new();
         let mut out: Vec<(String, Vec<String>)> = Vec::new();
-        for role in roles {
+        for role in &roles {
             for (term, names) in &role.0 {
                 match role.reach(term) {
                     Reach::None => {}
@@ -63,7 +65,7 @@ impl Grants {
                         if let Some((_, held)) = out.get_mut(at) {
                             if !held.iter().any(|h| h == ALL) {
                                 for name in names {
-                                    if !held.contains(name) {
+                                    if seen.insert((term, name)) {
                                         held.push(name.clone());
                                     }
                                 }
