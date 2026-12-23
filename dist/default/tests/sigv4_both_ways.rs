@@ -37,7 +37,7 @@
 #![cfg(unix)]
 #![cfg(linked_section_pools)]
 
-mod common;
+use crate::common;
 
 use busbar_contract::json::{self, JsonValueTrait};
 use std::io::{BufRead, BufReader, Read, Write};

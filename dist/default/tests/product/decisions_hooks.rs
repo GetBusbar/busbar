@@ -11,11 +11,6 @@
 #![cfg(unix)]
 #![cfg(all(linked_section_decisions, linked_section_pools))]
 
-#[path = "../common/mod.rs"]
-mod common;
-#[path = "../e2e_support/mod.rs"]
-mod e2e_support;
-
 mod decisions_hooks {
     use std::io::{Read, Write};
     use std::net::TcpListener;

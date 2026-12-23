@@ -87,6 +87,9 @@ mod c_alias_module_words_boot;
 #[path = "../c_mcp_argguard_destinations.rs"]
 mod c_mcp_argguard_destinations;
 
+#[path = "../cap_perf_streams_2000.rs"]
+mod cap_perf_streams_2000;
+
 #[path = "../cli_config_only.rs"]
 mod cli_config_only;
 
@@ -98,6 +101,9 @@ mod config_rollback;
 
 #[path = "../decisions_catalog.rs"]
 mod decisions_catalog;
+
+#[path = "../product/decisions_hooks.rs"]
+mod decisions_hooks;
 
 #[path = "../decisions_served.rs"]
 mod decisions_served;
@@ -234,11 +240,17 @@ mod e2e_http2_reset_credit;
 #[path = "../e2e_http_delivery.rs"]
 mod e2e_http_delivery;
 
+#[path = "../e2e_idle_connection_memory.rs"]
+mod e2e_idle_connection_memory;
+
 #[path = "../e2e_issuer_always_on.rs"]
 mod e2e_issuer_always_on;
 
 #[path = "../e2e_issuer_metadata.rs"]
 mod e2e_issuer_metadata;
+
+#[path = "../e2e_keepalive_latency.rs"]
+mod e2e_keepalive_latency;
 
 #[path = "../e2e_library_credential_docs.rs"]
 mod e2e_library_credential_docs;
@@ -248,6 +260,9 @@ mod e2e_live_dialects;
 
 #[path = "../e2e_llm_usage_priced.rs"]
 mod e2e_llm_usage_priced;
+
+#[path = "../e2e_load_smoke.rs"]
+mod e2e_load_smoke;
 
 #[path = "../e2e_max_requests.rs"]
 mod e2e_max_requests;
@@ -369,6 +384,9 @@ mod e2e_websocket_upgrade;
 #[path = "../e2e_x_api_key_caller.rs"]
 mod e2e_x_api_key_caller;
 
+#[path = "../e2e_xdialect.rs"]
+mod e2e_xdialect;
+
 #[path = "../export_env_secrets.rs"]
 mod export_env_secrets;
 
@@ -413,6 +431,9 @@ mod logs_are_written_to_stderr;
 
 #[path = "../mcp_open_front_door.rs"]
 mod mcp_open_front_door;
+
+#[path = "../mcp_stdio_serve.rs"]
+mod mcp_stdio_serve;
 
 #[path = "../metrics_scrape.rs"]
 mod metrics_scrape;
@@ -476,6 +497,9 @@ mod shipped_sample_config_serves_the_operator;
 
 #[path = "../signed_route_bound.rs"]
 mod signed_route_bound;
+
+#[path = "../sigv4_both_ways.rs"]
+mod sigv4_both_ways;
 
 #[path = "../source_classifier.rs"]
 mod source_classifier;

@@ -17,8 +17,8 @@
 //! an order of magnitude for a loaded build machine and still tells an answer that leaves in one write
 //! with no hand-over from one that waits between "answer ready" and "written".
 
-mod common;
-mod e2e_support;
+use crate::common;
+use crate::e2e_support;
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpStream};
