@@ -1290,7 +1290,7 @@ pub(crate) struct HeldServing {
 
 impl_one! {
     fn held_hooks<'a>(serving: &'a HeldServing, unit: &Unit, active_member: Option<usize>) -> Vec<&'a str> { let mut out: Vec<&'a str> = serving.snapshot.section_hooks.iter().map(String::as_str).collect(); if let Some(set) = unit.named.as_deref().and_then(|n| serving.snapshot.sets.iter().find(|s| s.name == n)) { out.extend(set.hooks.iter().map(String::as_str)); }; if let Some(m) = active_member.and_then(|i| serving.snapshot.members.get(i)) { out.extend(m.hooks.iter().map(String::as_str)); } out }
-    /// Datagram media frames (e.g. WebRTC audio/binary) without `MSG_TEXT` are tagged binary so
+    /// Datagram media frames (audio, binary) without `MSG_TEXT` are tagged binary so
     /// screening hooks apply their opaque/binary policy instead of misparsing media as JSON.
     fn held_msg_kind(flags: u32) -> u64 { if flags & p::MSG_TEXT != 0 && flags & p::MSG_BINARY == 0 { busbar_plugin_sdk::hook::MESSAGE_TEXT } else { busbar_plugin_sdk::hook::MESSAGE_BINARY } }
     async fn gate_held_frame(serving: &HeldServing, (unit, group, active_member): (&mut Unit, Option<&str>, Option<usize>), (output, flags): (bool, Option<u32>), (method, path): (&str, &str), bytes: &mut Vec<u8>) -> Result<(), crate::hooks::HookReject> {

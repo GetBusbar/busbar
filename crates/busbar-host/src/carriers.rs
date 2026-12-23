@@ -2393,7 +2393,7 @@ impl Upstream {
         pub fn take_cached(t: &Transport, h: &str, p: u16, tls: Option<&crate::tls::Client>, r: crate::egress::Reach) -> Option<Self> { UPSTREAM_CACHE.with(|c| c.borrow_mut().take(cache_ref(t, h, p, tls, r))) }
         /// Returns a clean, reusable upstream connection to this worker's keep-alive cache under `reach`.
         pub fn release_judged(mut self, t: &Transport, h: &str, p: u16, tls: Option<&crate::tls::Client>, r: crate::egress::Reach) { if self.reusable() { self.shrink_idle(); UPSTREAM_CACHE.with(|c| c.borrow_mut().put(cache_ref(t, h, p, tls, r), self)); } }
-        fn shrink_idle(&mut self) { return_read_buf(std::mem::take(&mut self.chunk.0), std::mem::take(&mut self.chunk_hwm)); clear_wiped(&mut self.out); if self.out.capacity() > 8 * 1024 { self.out = WipedVec::default(); }; if self.pending_events.capacity() > 0 { self.pending_events = Vec::new(); } }
+        fn shrink_idle(&mut self) { let hwm = std::mem::take(&mut self.chunk_hwm); if self.chunk.len() > UPSTREAM_READ { return_read_buf(std::mem::take(&mut self.chunk.0), hwm); } else { let end = hwm.min(self.chunk.len()); wipe_bytes(&mut self.chunk[..end]); }; clear_wiped(&mut self.out); if self.out.capacity() > 8 * 1024 { self.out = WipedVec::default(); }; if self.pending_events.capacity() > 0 { self.pending_events = Vec::new(); } }
         fn grow_chunk(&mut self) { let mut full = std::mem::replace(&mut self.chunk, take_read_sized(READ_LARGE)); return_read_buf(std::mem::take(&mut full.0), std::mem::take(&mut self.chunk_hwm)); }
         fn release_idle_bufs(&mut self) { return_read_buf(std::mem::take(&mut self.chunk.0), std::mem::take(&mut self.chunk_hwm)); self.session.release_buf(); self.out = WipedVec::default(); }
     }

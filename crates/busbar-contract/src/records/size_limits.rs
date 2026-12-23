@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Size limits shared by record readers, the answer-validator helpers and the byte [`Span`].
+//! Size limits shared by record readers, the answer-validator helpers and the [`ByteRange`].
 //!
 //! These names are core's own and are defined here: they moved out of the old plugin interface
 //! folder `abi/`, whose `abi::mechanism::check` and `abi::mechanism::call` paths only re-export
@@ -82,18 +82,18 @@ pub const fn bits(v: u64, known: u64, field: &'static str) -> Result<(), Fault> 
 }
 
 /// A byte range of a buffer the call names, in bytes; `offset ==`
-/// [`SPAN_ABSENT`] = absent (distinct from present and empty). THE one
-/// span of every kind.
+/// [`SPAN_ABSENT`] = absent (distinct from present and empty). Core's own
+/// record, never the plugin interface's `Span` (whose zero value is the empty span and which has no absent form).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Span {
+pub struct ByteRange {
     /// Byte offset into the buffer; [`SPAN_ABSENT`] = absent.
     pub offset: u32,
     /// Byte length.
     pub len: u32,
 }
 
-impl Span {
+impl ByteRange {
     /// THE EMPTY DECLARATION: every field zero (NULL lists, empty strings, no flags). A plugin
     pub const ZERO: Self = Self { offset: 0, len: 0 };
 }
