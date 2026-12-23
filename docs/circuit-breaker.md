@@ -131,7 +131,7 @@ On the first trip after a healthy period (`trips_since_recovery == 0`), the cool
 Two important implementation details in the live engine:
 
 - **No jitter**: the lane cooldown formula above is deterministic; no random jitter is added to `cooldown_until_ms`.
-- **No `Retry-After` floor on the breaker**: upstream `Retry-After` headers are not applied as a floor to the lane breaker's cooldown. (When an upstream `429` or `5xx` exhausts a walk with `503`, integer `Retry-After` delta-seconds from the upstream are clamped to `1..=300` seconds for the client-facing `Retry-After` response header only.)
+- **An upstream `Retry-After` holds the lane**: a valid `Retry-After` (delta-seconds or HTTP-date) on a failure charged to the lane benches it until that time, bounded by `limits.max_honored_retry_after_secs`, even below `consecutive_n`. The hold is lane state, so every pool that uses the lane skips it, and neither a concurrent success nor a health probe clears it early.
 
 Default cooldowns (when `breaker:` is omitted or fields are omitted): `base_cooldown_secs: 15`, `max_cooldown_secs: 120` (`base_cooldown_secs` is floored at `1`).
 
