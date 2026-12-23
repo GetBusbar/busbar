@@ -391,8 +391,10 @@ dependencies = [
  "busbar-secret-env",
  "busbar-secret-file",
  "busbar-store-memory",
+ "busbar-transport-grpc",
  "busbar-transport-http",
  "busbar-transport-webrtc",
+ "busbar-transport-ws",
  "bytes",
  "dimpl",
  "futures",
@@ -721,6 +723,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "busbar-transport-grpc"
+version = "1.6.0"
+source = "git+https://github.com/GetBusbar/busbar-transport-grpc?rev=c53be272f8f0315a313a41ae5862181ff1977946#c53be272f8f0315a313a41ae5862181ff1977946"
+dependencies = [
+ "busbar-plugin-sdk",
+ "bytes",
+ "foldhash 0.2.0",
+ "h2",
+ "http",
+ "http-body",
+ "hyper",
+ "percent-encoding",
+ "serde",
+]
+
+[[package]]
 name = "busbar-transport-http"
 version = "1.6.0"
 source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=9ba0363724205e8b2f2ef881d24dddeeefae5ab5#9ba0363724205e8b2f2ef881d24dddeeefae5ab5"
@@ -748,6 +766,16 @@ dependencies = [
  "sctp-proto",
  "str0m",
  "str0m-proto",
+]
+
+[[package]]
+name = "busbar-transport-ws"
+version = "1.6.0"
+source = "git+https://github.com/GetBusbar/busbar-transport-ws?rev=41a3c7b49e27711dc2f93c545bc3ad84d5623778#41a3c7b49e27711dc2f93c545bc3ad84d5623778"
+dependencies = [
+ "busbar-plugin-sdk",
+ "serde",
+ "tungstenite",
 ]
 
 [[package]]
