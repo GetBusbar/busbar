@@ -896,12 +896,17 @@ is = { git = "https://github.com/MattJackson/str0m", rev = "83c513483d114174c5bd
 dimpl = { git = "https://github.com/MattJackson/dimpl", rev = "472c6c5667ac6dd24ea9ede9f447575a4c329d11" }
 
 [profile.dev]
-# The assembled distribution links every first-party plugin into one `busbar` test executable.
-# With full debuginfo that single link exhausted the 6 GiB native candidate boundary (qa-nightly
-# 3689 job 8075 default-runtime, OOMKilled at 2 compile jobs). Line tables keep file:line in
-# panics and backtraces; debug assertions, overflow checks and every test are unchanged. Release
+# The assembled distribution links every first-party plugin into one `busbar` test executable
+# and 19 integration test binaries archived by `macos-root-build` (`root-tests.tar.zst`).
+# With full debuginfo the link exhausted the 6 GiB native candidate boundary (qa-nightly 3689
+# job 8075), and with line-tables-only the combined test archive plus dylibs crossed GitLab's
+# 100 MB artifact upload limit (413 Payload Too Large, pipeline 133605 job 652262) once
+# busbar-transport-ws and busbar-transport-grpc were statically linked into dist/default.
+# Dropping debuginfo and stripping std debuginfo keeps the archive well under the limit while
+# leaving symbol names, debug assertions, overflow checks, and every test unchanged. Release
 # and the certified build use their own profiles.
-debug = "line-tables-only"
+debug = 0
+strip = "debuginfo"
 
 # Test builds run the code this binary links as the shipped build compiles it: optimised, as the
 # root workspace's own tests do (its `[profile.dev.package."*"]`; cargo reads only this manifest's
