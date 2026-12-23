@@ -1761,6 +1761,23 @@ fn serve_once(node: &Node, req: &Request) -> Capture {
     cap
 }
 
+/// Serves `count` numbered POSTs to `pool` one after another on one runtime, so an upstream
+/// connection kept alive by one request is there for the next.
+fn serve_in_turn(node: &Node, pool: &str, count: usize) -> Vec<Capture> {
+    busbar_host::carriers::complete(async {
+        let mut outs = Vec::new();
+        for n in 1..=count {
+            let body = format!(r#"{{"n":{n}}}"#);
+            let req = post_request("/v1/messages", pool, body.as_bytes());
+            let mut cap = Capture::default();
+            Box::pin(node.serve(&req, &mut cap)).await;
+            outs.push(cap);
+        }
+        outs
+    })
+    .expect("runtime")
+}
+
 fn ok_fallback() -> MockServer {
     MockServer::start(
         Vec::new(),
@@ -1854,44 +1871,47 @@ fn post_write_head_timeout_does_not_fail_over_to_fallback() {
 
 #[test]
 fn reused_keepalive_post_write_eof_does_not_replay_or_fail_over() {
-    let primary = MockServer::start(
-        vec![
-            Action::Respond {
-                status: 200,
-                retry_after: None,
-                body: b"ok-1".to_vec(),
-                keep_alive: true,
-            },
+    // `two_member` weighs its members equally, so its lead alternates: one turn goes to the
+    // fallback member before the primary, and its kept-alive connection, leads again.
+    for (pool, fallback_turns) in [("primary", 0), ("two_member", 1)] {
+        let primary = MockServer::start(
+            vec![
+                Action::Respond {
+                    status: 200,
+                    retry_after: None,
+                    body: b"ok-1".to_vec(),
+                    keep_alive: true,
+                },
+                Action::ReadAndEof,
+            ],
             Action::ReadAndEof,
-        ],
-        Action::ReadAndEof,
-    );
-    let fallback = ok_fallback();
-    let node = build_llm_node(primary.port, fallback.port, None);
-    let req1 = post_request("/v1/messages", "two_member", br#"{"n":1}"#);
-    let req2 = post_request("/v1/messages", "two_member", br#"{"n":2}"#);
-    let (out1, out2) = busbar_host::carriers::complete(async {
-        let mut cap1 = Capture::default();
-        Box::pin(node.serve(&req1, &mut cap1)).await;
-        let mut cap2 = Capture::default();
-        Box::pin(node.serve(&req2, &mut cap2)).await;
-        (cap1, cap2)
-    })
-    .expect("runtime");
-    assert_eq!(out1.status, 200);
-    assert_eq!(out1.body, b"ok-1");
-    assert_eq!(
-        primary.conns(),
-        1,
-        "second request must reuse keep-alive connection and never dial a silent retry"
-    );
-    assert_eq!(
-        primary.hits(),
-        2,
-        "primary must NOT receive a third request"
-    );
-    assert_eq!(fallback.hits(), 0, "fallback must NOT receive a request");
-    assert_eq!(out2.status, 502);
+        );
+        let fallback = ok_fallback();
+        let node = build_llm_node(primary.port, fallback.port, None);
+        let outs = serve_in_turn(&node, pool, fallback_turns + 2);
+        let (last, before) = outs.split_last().expect("answers");
+        assert_eq!(before[0].status, 200, "pool {pool}");
+        assert_eq!(before[0].body, b"ok-1", "pool {pool}");
+        for out in &before[1..] {
+            assert_eq!(out.body, b"from-fallback", "pool {pool}");
+        }
+        assert_eq!(
+            primary.conns(),
+            1,
+            "pool {pool}: the last request must reuse the keep-alive connection and never dial a silent retry"
+        );
+        assert_eq!(
+            primary.hits(),
+            2,
+            "pool {pool}: primary must NOT receive a third request"
+        );
+        assert_eq!(
+            fallback.hits(),
+            fallback_turns,
+            "pool {pool}: fallback must NOT receive the request primary already read"
+        );
+        assert_eq!(last.status, 502, "pool {pool}");
+    }
 }
 
 #[test]
@@ -2227,18 +2247,18 @@ fn pre_write_connect_refused_fails_over_to_fallback() {
 #[test]
 fn explicit_provider_refusals_429_529_503_fail_over_to_fallback() {
     for status in [429u16, 529, 503] {
-        let primary = MockServer::start(
-            Vec::new(),
-            Action::Respond {
-                status,
-                retry_after: Some(3),
-                body: b"{}".to_vec(),
-                keep_alive: false,
-            },
-        );
-        let fallback = ok_fallback();
-        let node = build_llm_node(primary.port, fallback.port, None);
-        for pool in ["primary", "two_member"] {
+        for (pool, other) in [("primary", "two_member"), ("two_member", "primary")] {
+            let primary = MockServer::start(
+                Vec::new(),
+                Action::Respond {
+                    status,
+                    retry_after: Some(30),
+                    body: b"{}".to_vec(),
+                    keep_alive: false,
+                },
+            );
+            let fallback = ok_fallback();
+            let node = build_llm_node(primary.port, fallback.port, None);
             let req = post_request("/v1/messages", pool, br#"{"hello":"world"}"#);
             let out = serve_once(&node, &req);
             assert_eq!(
@@ -2246,9 +2266,22 @@ fn explicit_provider_refusals_429_529_503_fail_over_to_fallback() {
                 "explicit HTTP {status} refusal on {pool} must fail over to fallback"
             );
             assert_eq!(out.body, b"from-fallback");
+            assert_eq!(primary.hits(), 1, "status {status} on {pool}");
+            assert_eq!(fallback.hits(), 1, "status {status} on {pool}");
+
+            // The provider's `Retry-After` is a per-lane cooldown, and a lane is shared by every
+            // pool that uses it (docs/configuration.md, "Cooldown details").
+            let req = post_request("/v1/messages", other, br#"{"hello":"world"}"#);
+            let out = serve_once(&node, &req);
+            assert_eq!(out.status, 200, "status {status} on {other}");
+            assert_eq!(out.body, b"from-fallback");
+            assert_eq!(
+                primary.hits(),
+                1,
+                "{other} must not send to a lane {pool} saw refuse {status} with Retry-After"
+            );
+            assert_eq!(fallback.hits(), 2, "status {status} on {other}");
         }
-        assert_eq!(primary.hits(), 2, "status {status}");
-        assert_eq!(fallback.hits(), 2, "status {status}");
     }
 }
 
@@ -2323,53 +2356,54 @@ fn control_only_write_before_failure_still_fails_over() {
 
 #[test]
 fn reused_keepalive_zero_byte_write_failure_recovers_on_fresh_dial() {
-    let primary = MockServer::start(
-        vec![
-            Action::Respond {
+    // As above: `two_member` spends one turn on the fallback before the primary leads again.
+    for (pool, fallback_turns) in [("primary", 0), ("two_member", 1)] {
+        let primary = MockServer::start(
+            vec![Action::Respond {
                 status: 200,
                 retry_after: None,
                 body: b"ok-1".to_vec(),
                 keep_alive: true,
-            },
+            }],
             Action::Respond {
                 status: 200,
                 retry_after: None,
                 body: b"ok-2".to_vec(),
                 keep_alive: false,
             },
-        ],
-        Action::Respond {
-            status: 200,
-            retry_after: None,
-            body: b"ok-2".to_vec(),
-            keep_alive: false,
-        },
-    );
-    let fallback = ok_fallback();
-    let node = build_llm_node_with(
-        primary.port,
-        fallback.port,
-        None,
-        open_fail_reuse_http_transport(),
-        "",
-    );
-    let req1 = post_request("/v1/messages", "two_member", br#"{"n":1}"#);
-    let req2 = post_request("/v1/messages", "two_member", br#"{"n":2}"#);
-    let (out1, out2) = busbar_host::carriers::complete(async {
-        let mut cap1 = Capture::default();
-        Box::pin(node.serve(&req1, &mut cap1)).await;
-        let mut cap2 = Capture::default();
-        Box::pin(node.serve(&req2, &mut cap2)).await;
-        (cap1, cap2)
-    })
-    .expect("runtime");
-    assert_eq!(out1.status, 200);
-    assert_eq!(out1.body, b"ok-1");
-    assert_eq!(out2.status, 200, "zero-byte reuse err recovers");
-    assert_eq!(out2.body, b"ok-2");
-    assert_eq!(primary.conns(), 2, "fresh dial after stale reuse");
-    assert_eq!(primary.hits(), 2);
-    assert_eq!(fallback.hits(), 0, "same member recovered cleanly");
+        );
+        let fallback = ok_fallback();
+        let node = build_llm_node_with(
+            primary.port,
+            fallback.port,
+            None,
+            open_fail_reuse_http_transport(),
+            "",
+        );
+        let outs = serve_in_turn(&node, pool, fallback_turns + 2);
+        let (last, before) = outs.split_last().expect("answers");
+        assert_eq!(before[0].status, 200, "pool {pool}");
+        assert_eq!(before[0].body, b"ok-1", "pool {pool}");
+        for out in &before[1..] {
+            assert_eq!(out.body, b"from-fallback", "pool {pool}");
+        }
+        assert_eq!(
+            last.status, 200,
+            "pool {pool}: zero-byte reuse err recovers"
+        );
+        assert_eq!(last.body, b"ok-2", "pool {pool}");
+        assert_eq!(
+            primary.conns(),
+            2,
+            "pool {pool}: fresh dial after stale reuse"
+        );
+        assert_eq!(primary.hits(), 2, "pool {pool}");
+        assert_eq!(
+            fallback.hits(),
+            fallback_turns,
+            "pool {pool}: same member recovered cleanly"
+        );
+    }
 }
 
 #[test]
