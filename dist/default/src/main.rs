@@ -76,7 +76,9 @@ mod dist_tests {
                 "auth-admin-tokens",
                 "auth-header",
                 "auth-sigv4",
-                "auth-oauth"
+                "auth-oauth",
+                "transport-ws",
+                "transport-grpc"
             ]
         );
     }

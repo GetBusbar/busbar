@@ -522,6 +522,8 @@ fn the_admin_listener_is_served_by_the_linked_http_image_and_lists_it_as_a_trans
 fn the_linked_webrtc_image_is_an_opened_transport_instance() {
     let node = Node::boot(None, true);
     assert_instance(&node, "transport", "busbar-transport-webrtc");
+    assert_instance(&node, "transport", "busbar-transport-ws");
+    assert_instance(&node, "transport", "busbar-transport-grpc");
 }
 
 #[test]
