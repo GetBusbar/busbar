@@ -4899,8 +4899,9 @@ impl<'t> Matrix<'t> {
             Deployment::new(&format!("xdialect-{plane}")).admin_auth("[admin-tokens, keys]");
         for image in &plan.stage {
             deployment = match image.as_str() {
-                "ws-transport" => deployment.staged_image("transport", super::WS_TRANSPORT_IMAGE),
-                "grpc-transport" => deployment.staged_image("transport", super::GRPC_TRANSPORT_IMAGE),
+                // Standard (busbar-default) links busbar-transport-ws and busbar-transport-grpc;
+                // do not stage colliding drop-in copies when a plane fixture lists them.
+                "ws-transport" | "grpc-transport" => deployment,
                 "webhook-signature" => deployment.staged_image("auth", super::WEBHOOK_SIGNATURE_IMAGE),
                 "webrequest-hook" => deployment.staged_image("hook", super::WEBREQUEST_HOOK_IMAGE),
                 other => panic!("XDIALECT {plane}: deploy.yaml stages `{other}`, which this harness does not have"),

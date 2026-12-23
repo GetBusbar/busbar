@@ -35,7 +35,6 @@ use busbar_contract::json::{json, Value};
 use busbar_engine::tokens::Signer as DelegateKeyset;
 use e2e_support::{
     bearer, post_json, realtime, realtime_section, send, Deployment, Key, Node, CHAT, WAIT,
-    WS_TRANSPORT_IMAGE,
 };
 use futures::{SinkExt, StreamExt};
 use tokio::io::AsyncWriteExt;
@@ -194,7 +193,6 @@ fn boot(tag: &str, rt: u16, chat: u16) -> Node {
     realtime(Deployment::new(tag), &format!("ws://127.0.0.1:{rt}"))
         // A credential is never presented over plaintext: the loopback chat provider takes none.
         .keyless_provider("mock", "openai", &format!("http://127.0.0.1:{chat}"))
-        .staged_image("transport", WS_TRANSPORT_IMAGE)
         // The llm plane dials its plaintext loopback provider only under its own audited
         // acceptance.
         // A second pool, `spare`, over the same model: a key granted both can be narrowed to it.

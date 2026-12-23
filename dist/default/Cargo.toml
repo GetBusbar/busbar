@@ -1,6 +1,6 @@
 [package]
-# THE DEFAULT DISTRIBUTION (rc3): the lean rc3 core (crates/busbar-core and the five crates under it)
-# plus the 15 untouched standard plugins compiled in.
+# THE DEFAULT DISTRIBUTION (rc3): the lean rc3 core (crates/busbar and the five crates under it)
+# plus the 19 untouched standard plugins compiled in.
 name = "busbar-default"
 version = "1.6.0"
 repository = "https://github.com/GetBusbar/busbar"
@@ -29,12 +29,14 @@ busbar-crypto = { path = "../../crates/busbar-crypto" }
 # No tracing subscriber or log logger is installed in the shipped rc3 binary; strip dead callsites in release builds.
 tracing = { workspace = true, features = ["release_max_level_off"] }
 log = { workspace = true, features = ["release_max_level_off"] }
-# The 15 linked plugins declared in [package.metadata.busbar.rc3] linked.
+# The 19 linked plugins declared in [package.metadata.busbar.rc3] linked.
 busbar-store-memory = { workspace = true }
 busbar-secret-env = { workspace = true }
 busbar-secret-file = { workspace = true }
 busbar-transport-http = { workspace = true }
 busbar-transport-webrtc = { workspace = true }
+busbar-transport-ws = { workspace = true }
+busbar-transport-grpc = { workspace = true }
 busbar-plane-models = { workspace = true }
 busbar-plane-tools = { workspace = true }
 busbar-plane-agents = { workspace = true }
@@ -70,7 +72,7 @@ crossing-witness = []
 
 # THE RC3 LINKED TABLE (crates/busbar-core/build.rs): `<alias>=<crate>` rows, each crate's `PLUGIN` header.
 [package.metadata.busbar.rc3]
-linked = ["store-memory=busbar-store-memory", "secret-env=busbar-secret-env", "secret-file=busbar-secret-file", "transport-http=busbar-transport-http", "transport-webrtc=busbar-transport-webrtc", "plane-models-door=busbar-plane-models", "plane-decisions=busbar-plane-decisions", "plane-tools-door=busbar-plane-tools", "plane-streams=busbar-plane-streams", "plane-agents-door=busbar-plane-agents", "hooks-ranking=busbar-hook-ranking", "hooks-complexity=busbar-hook-complexity", "hooks-guardrails=busbar-hook-guardrails-plugin", "auth-admin-tokens=busbar-auth-admin-tokens", "auth-header=busbar-auth-header", "auth-sigv4=busbar-auth-sigv4", "auth-oauth=busbar-auth-oauth"]
+linked = ["store-memory=busbar-store-memory", "secret-env=busbar-secret-env", "secret-file=busbar-secret-file", "transport-http=busbar-transport-http", "transport-webrtc=busbar-transport-webrtc", "plane-models-door=busbar-plane-models", "plane-decisions=busbar-plane-decisions", "plane-tools-door=busbar-plane-tools", "plane-streams=busbar-plane-streams", "plane-agents-door=busbar-plane-agents", "hooks-ranking=busbar-hook-ranking", "hooks-complexity=busbar-hook-complexity", "hooks-guardrails=busbar-hook-guardrails-plugin", "auth-admin-tokens=busbar-auth-admin-tokens", "auth-header=busbar-auth-header", "auth-sigv4=busbar-auth-sigv4", "auth-oauth=busbar-auth-oauth", "transport-ws=busbar-transport-ws", "transport-grpc=busbar-transport-grpc"]
 
 # THE ADMIN API DOCUMENT this distribution publishes: the OpenAPI document its admin listener serves at
 # `GET /api/v1/admin/openapi.json`, describing the planes linked here. The admin crate compresses
@@ -80,6 +82,8 @@ document = "openapi.json"
 
 [package.metadata.busbar.always-on]
 transport-webrtc = "busbar-transport-webrtc"
+transport-ws = "busbar-transport-ws"
+transport-grpc = "busbar-transport-grpc"
 plane-models-door = "busbar-plane-models"
 store-memory = "busbar-store-memory"
 secret-env = "busbar-secret-env"
@@ -133,6 +137,8 @@ secret-file = "busbar-secret-file"
 # THE TRANSPORTS: MIN-3 images (the http image carries the `http` dial carrier and the listener slots).
 transport-http = "busbar-transport-http"
 transport-webrtc = "busbar-transport-webrtc"
+transport-ws = "busbar-transport-ws"
+transport-grpc = "busbar-transport-grpc"
 # THE PLANES: MIN-3 images.
 plane-decisions = "busbar-plane-decisions"
 plane-models-door = "busbar-plane-models"
@@ -163,6 +169,10 @@ auth-oauth = "min3-images"
 transport-http = "min3-images"
 # The webrtc transport is a MIN-3 image in the datagram role, admitted as one transport instance.
 transport-webrtc = "min3-images"
+# The ws transport is a MIN-3 image in the framed-duplex role, admitted as one transport instance.
+transport-ws = "min3-images"
+# The grpc transport is a MIN-3 image in the framed-messages role, admitted as one transport instance.
+transport-grpc = "min3-images"
 plane-decisions = "min3-images"
 # MIN-3 planes register their PLUGIN header; open describes their dialects and routes.
 plane-models-door = "min3-images"
@@ -255,24 +265,20 @@ fields = "x-api-key api-key x-goog-api-key x-amz-security-token"
 # `busbar-<package>`, and its post-check refuses any remaining mention. The generator (src/linked_gen.rs `carrier_rows`) refuses an unknown key, a key stated twice, a value
 # that is not a linked row on `min3-images`, and one row under two keys (one image frames one carrier);
 # boot and every config read refuse an assigned image that is not an admitted transport with the
-# carrier's role and declared framing (D_MESSAGES). http (deletion step E3) and rtc (E10) are assigned with their rows' move to
-# `min3-images`; the framed-messages and framed-duplex transports are separate plugins this distribution does not link (owner ruling,
-# PLAN-MECHANICS section 2), so they have no row here: each is an installed carrier below, and `busbar --list-plugins`
-# prints it `(when installed)`.
+# carrier's role and declared framing (D_MESSAGES). Standard links all four carriers (`http`, `rtc`,
+# `framed-messages`, `framed-duplex`) on `min3-images`; unbundled builds (`crates/busbar`) leave them in
+# `[package.metadata.busbar.installed-carriers]` for drop-in loading.
 [package.metadata.busbar.carriers]
 http = "busbar-transport-http"
 rtc = "busbar-transport-webrtc"
-
-# A carrier supplied by a SEPARATELY INSTALLED transport image: `[package.metadata.busbar.installed-carriers]`,
-# one key per carrier, each naming the image's identity (its package name), never a linked row. The carrier has a
-# supplier exactly when the deployment installs an admitted image of that identity (a ws:// provider with none
-# installed is refused at configuration); validation holds an installed image to the carrier's role as it holds a
-# linked one. framed-duplex: the transport-ws plugin (owner ruling: former built-ins are separate plugins), which also
-# takes the upgraded connection of a WebSocket route. framed-messages: the transport-grpc plugin (the same ruling), whose
-# D_PROTOCOL `grpc` is the word the A2A plane's gRPC leg names (T_PROTOCOL), riding the http carrier's stream schemes.
-[package.metadata.busbar.installed-carriers]
 framed-messages = "busbar-transport-grpc"
 framed-duplex = "busbar-transport-ws"
+
+# A carrier supplied by a SEPARATELY INSTALLED transport image: `[package.metadata.busbar.installed-carriers]`,
+# one key per carrier, each naming the image's identity (its package name), never a linked row. Standard links
+# all four carriers above (`http`, `rtc`, `framed-messages`, `framed-duplex`); unbundled builds (`crates/busbar`)
+# keep them here.
+[package.metadata.busbar.installed-carriers]
 
 # The root's own unit modules (the kernel-loop halves of planes that still live in the root), each
 # compiled when its row's cargo feature is on (the node, keyed `node`, in every build) and exporting
@@ -580,6 +586,13 @@ busbar-hook-guardrails-plugin = { git = "https://github.com/GetBusbar/busbar-hoo
 # the image declares its alias `webrtc` as a former name). Its dropped-in cdylib twin and its gates live in
 # that repo's plugin CI. Its media stack (str0m, aes) is pinned in that repo's own manifest.
 busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport-webrtc", rev = "e00d34c4f65fa2bc11dbe5958d4616183649faf4" }
+# THE WEBSOCKET TRANSPORT (kind: transport), a MIN-3 image in the framed-duplex role (RFC 6455 over upgraded
+# HTTP/1.1), pulled at a pinned rev; the logic crate whose `PLUGIN` header the root admits. Uses the workspace's
+# patched tungstenite and draws its handshake SHA-1 and client frame masks through the host.
+busbar-transport-ws = { git = "https://github.com/GetBusbar/busbar-transport-ws", rev = "41a3c7b49e27711dc2f93c545bc3ad84d5623778" }
+# THE GRPC TRANSPORT (kind: transport), a MIN-3 image in the framed-messages role (gRPC over HTTP/2), pulled at
+# a pinned rev; the logic crate whose `PLUGIN` header the root admits. Rides hyper/h2 over the SDK's MemIo.
+busbar-transport-grpc = { git = "https://github.com/GetBusbar/busbar-transport-grpc", rev = "c53be272f8f0315a313a41ae5862181ff1977946" }
 # THE MEMORY STORE (kind: store), pulled at a pinned rev: the logic crate the root links on its store
 # axis in every build (`[package.metadata.busbar.linked] store-memory`) and the plugin loader's `store`
 # both-ways fixture. The kernel names it under no name: its tests link the external testkit's R-FIX3
@@ -606,12 +619,12 @@ busbar-plane-tools = { git = "https://github.com/GetBusbar/busbar-plane-mcp", re
 # 580aefa (integration head) refuses an unknown section member by name and renders the unverified 401 in the
 # route's dialect (D311).
 # 37eb0d3 (decisions !142, on 005aba50, fixtures only): the jev cases declare plane-usage-unread (D330).
-busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "7a1a9a0a675be9b32a2d029ba4256bcebdd85358" }
+busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "8db0ced9e06a2eee228a5bce82d18f321b2b1acd" }
 # Published MIN-3 A2A implementation, linked through its PLUGIN header. c83fd75 (ARCH-E01 phase 2 over 31815b9),
 # 128 commits over 0332e5b (which it contains): its logic crate is busbar-plane-agents (PLANE-RENAME-NOUNS; the
 # alias a2a and identity busbar-plane-a2a stay former_names). It names busbar-contract and busbar-plugin-abi by
 # the github URL, which the [patch] below resolves to this tree's crates. The instance name stays `a2a`.
-busbar-plane-agents = { git = "https://github.com/GetBusbar/busbar-plane-a2a", rev = "43478d94bcb4594cb9108c6b85ce228a40d2355a" }
+busbar-plane-agents = { git = "https://github.com/GetBusbar/busbar-plane-a2a", rev = "ab1a1a81949314a47b8a21e44da69b764f959d8d" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact. 632c0a4 adds the
 # xdialect deploy correction (upstream_model) to 8f49dba: its far-end words (openai_realtime, gemini_live:
 # A3-STREAMS-OWN-WORDS) and session.model membership refusal (PV-7) are unchanged.

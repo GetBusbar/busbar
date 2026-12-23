@@ -19,10 +19,11 @@ far_ends:
   http_json-v10: {transport: http}
   grpc-v10: {transport: grpc, carrier: framed-messages}
 
-# The gRPC transport image (busbar-transport-grpc, the `framed-messages` carrier the distribution names in
-# `[package.metadata.busbar.installed-carriers]`), dropped in: it declares the protocol word `grpc` the plane's gRPC
-# leg names (T_PROTOCOL), so the grpc-v10 agent is dialled over it and its rows run in full as served.
-stage: [grpc-transport]
+# The gRPC transport image (busbar-transport-grpc, the `framed-messages` carrier linked into
+# Standard in `[package.metadata.busbar.carriers]`): it declares the protocol word `grpc` the
+# plane's gRPC leg names (T_PROTOCOL), so the grpc-v10 agent is dialled over it and its rows run
+# in full as served without staging a drop-in archive.
+stage: []
 
 # Each far end serves this card at /.well-known/agent-card.json (and the 0.3 path /.well-known/agent.json) beside the
 # cell's scripted route. `{far_end:<dialect>}` is the far end's base URL. 1.0 cards name supportedInterfaces

@@ -391,8 +391,10 @@ dependencies = [
  "busbar-secret-env",
  "busbar-secret-file",
  "busbar-store-memory",
+ "busbar-transport-grpc",
  "busbar-transport-http",
  "busbar-transport-webrtc",
+ "busbar-transport-ws",
  "bytes",
  "dimpl",
  "futures",
@@ -527,7 +529,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-agents"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=43478d94bcb4594cb9108c6b85ce228a40d2355a#43478d94bcb4594cb9108c6b85ce228a40d2355a"
+source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=ab1a1a81949314a47b8a21e44da69b764f959d8d#ab1a1a81949314a47b8a21e44da69b764f959d8d"
 dependencies = [
  "agui-sdk",
  "base64 0.22.1",
@@ -545,7 +547,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-decisions"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-decisions?rev=7a1a9a0a675be9b32a2d029ba4256bcebdd85358#7a1a9a0a675be9b32a2d029ba4256bcebdd85358"
+source = "git+https://github.com/GetBusbar/busbar-plane-decisions?rev=8db0ced9e06a2eee228a5bce82d18f321b2b1acd#8db0ced9e06a2eee228a5bce82d18f321b2b1acd"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-sdk",
@@ -721,6 +723,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "busbar-transport-grpc"
+version = "1.6.0"
+source = "git+https://github.com/GetBusbar/busbar-transport-grpc?rev=c53be272f8f0315a313a41ae5862181ff1977946#c53be272f8f0315a313a41ae5862181ff1977946"
+dependencies = [
+ "busbar-plugin-sdk",
+ "bytes",
+ "foldhash 0.2.0",
+ "h2",
+ "http",
+ "http-body",
+ "hyper",
+ "percent-encoding",
+ "serde",
+]
+
+[[package]]
 name = "busbar-transport-http"
 version = "1.6.0"
 source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=9ba0363724205e8b2f2ef881d24dddeeefae5ab5#9ba0363724205e8b2f2ef881d24dddeeefae5ab5"
@@ -748,6 +766,16 @@ dependencies = [
  "sctp-proto",
  "str0m",
  "str0m-proto",
+]
+
+[[package]]
+name = "busbar-transport-ws"
+version = "1.6.0"
+source = "git+https://github.com/GetBusbar/busbar-transport-ws?rev=41a3c7b49e27711dc2f93c545bc3ad84d5623778#41a3c7b49e27711dc2f93c545bc3ad84d5623778"
+dependencies = [
+ "busbar-plugin-sdk",
+ "serde",
+ "tungstenite",
 ]
 
 [[package]]

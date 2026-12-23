@@ -24,7 +24,7 @@ use std::time::Duration;
 use busbar_contract::json::json;
 use e2e_support::{
     bearer, chat_answer, delivery, post_json, realtime, realtime_section, Deployment, Key, Node,
-    Scripted, CHAT, WAIT, WS_TRANSPORT_IMAGE,
+    Scripted, CHAT, WAIT,
 };
 use futures::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -225,7 +225,6 @@ const LOOPBACK: &str =
 /// the plane's one grant, `allowed_streams` (configuration.md); an ungranted key is refused 403.
 fn ws_deployment(tag: &str, provider: u16) -> Deployment {
     realtime(Deployment::new(tag), &format!("ws://127.0.0.1:{provider}"))
-        .staged_image("transport", WS_TRANSPORT_IMAGE)
 }
 
 fn ws_node(tag: &str, provider: u16) -> Node {
@@ -573,7 +572,6 @@ fn a_key_over_its_budget_is_refused_before_any_101_and_the_provider_is_never_dia
         &format!("ws://127.0.0.1:{}", provider.port),
     )
     .provider("mock", "openai", &chat.url(""))
-    .staged_image("transport", WS_TRANSPORT_IMAGE)
     .section(&format!(
         "pools:\n  models:\n    chat-model:\n      provider: mock\n  e2e:\n    members:\n      \
          - {{ model: chat-model }}\n  fees: {{ per_request: 100 }}\n{LOOPBACK}  rate_card:\n{}\

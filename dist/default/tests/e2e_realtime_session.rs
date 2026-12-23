@@ -19,9 +19,7 @@ use crate::e2e_support;
 use std::time::Duration;
 
 use busbar_contract::json::{self, json, Value};
-use e2e_support::{
-    bearer, realtime, realtime_section, Deployment, Key, Node, WAIT, WS_TRANSPORT_IMAGE,
-};
+use e2e_support::{bearer, realtime, realtime_section, Deployment, Key, Node, WAIT};
 use futures::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -228,7 +226,6 @@ fn runtime() -> tokio::runtime::Runtime {
 
 fn boot(tag: &str, provider: u16) -> Node {
     realtime(Deployment::new(tag), &format!("ws://127.0.0.1:{provider}"))
-        .staged_image("transport", WS_TRANSPORT_IMAGE)
         // The fake provider is plaintext `ws://` on loopback: only the streaming plane's own
         // audited acceptance admits that dial (configuration.md, "The plaintext rule"; no
         // loopback exemption).
@@ -423,7 +420,6 @@ fn e2e_realtime_finish_budget_still_ends_at_session_max_secs_and_settles_once() 
         Deployment::new("realtime-finish-ceiling"),
         &format!("ws://127.0.0.1:{}", provider.port),
     )
-    .staged_image("transport", WS_TRANSPORT_IMAGE)
     .section(&realtime_section(
         "  insecure_transport: { accept: plaintext, reason: \"loopback finish provider\" }\n\
          \x20 session_max_secs: 5\n\
