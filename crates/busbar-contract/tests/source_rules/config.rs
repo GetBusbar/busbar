@@ -475,12 +475,18 @@ fn parser_rule_requires_the_selected_parser_to_reach_a_call() {
 #[test]
 fn the_admin_config_verbs_parse_with_the_boot_parser() {
     let admin = callers_of("crates/busbar-admin/src/control.rs", "read_with");
-    for verb in ["apply", "apply_doc", "validate_config"] {
+    for verb in ["apply", "apply_doc"] {
         assert!(
             admin.contains(verb),
             "admin `{verb}` does not parse with `busbar_config::load::read_with`: {admin:?}"
         );
     }
+    // A read-only credential may send the dry run, so it parses like boot but reads no environment variable.
+    let dry = callers_of("crates/busbar-admin/src/control.rs", "read_literal");
+    assert!(
+        dry.contains("validate_config") && !admin.contains("validate_config"),
+        "admin `validate_config` does not parse with `busbar_config::load::read_literal`: {dry:?}"
+    );
     let boot = callers_of("crates/busbar-config/src/load.rs", "settle");
     for verb in ["load_as", "read_with"] {
         assert!(

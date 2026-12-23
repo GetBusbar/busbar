@@ -31,6 +31,10 @@ const MINT_FAILED: &str = "could not issue a key";
 const OVER_CEILING: &str =
     "BUSBAR-4062: the key this identity would mint is over the mint ceiling (auth.policy). See \
      https://getbusbar.com/docs/1.6/errors/BUSBAR-4062";
+/// The refusal of an admin key write over its minter's ceilings.
+const OVER_CEILING_ADMIN: &str =
+    "BUSBAR-4062: this key is over the mint ceiling its minter's roles hold (auth.policy). See \
+     https://getbusbar.com/docs/1.6/errors/BUSBAR-4062";
 const SELF_BINDING_MODE: &str = "user-bound";
 
 pub(crate) async fn exchange<R: Respond>(node: &Node, principal: &Principal, out: &mut R) {
@@ -123,13 +127,17 @@ pub(crate) async fn exchange<R: Respond>(node: &Node, principal: &Principal, out
     }
 }
 
-// Computes effective self-serve TTL under `auth.key_ttl`, block max_ttl, and held role ceilings; `None` refuses.
-fn ceiling(
-    minting: &busbar_config::Minting,
+impl_one! {
+    // Computes effective self-serve TTL under `auth.key_ttl`, block max_ttl, and held role ceilings; `None` refuses.
+    fn ceiling(minting: &busbar_config::Minting, roles: &[String], grants: &crate::grants::Grants) -> Option<u64> { let held = held_ceilings(minting, roles); let max = match (minting.max_ttl_secs, role_ttl(&held)) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b), }; let ttl = minting.key_ttl_secs.unwrap_or(SELF_KEY_TTL_S); let ttl = max.map_or(ttl, |max| ttl.min(max)); let granting = !held.is_empty() && held.iter().all(|c| !c.grants.is_empty()); if (granting && grants.listed().is_empty()) || !grants_within(&held, grants) { return None; }; if let Some(block) = &minting.binding_modes { if !block.iter().any(|mode| mode == SELF_BINDING_MODE) { return None; } } let capped = !held.is_empty() && held.iter().all(|c| c.binding_modes.is_some()); let allowed = held.iter().any(|c| { c.binding_modes.as_ref().is_some_and(|modes| modes.iter().any(|mode| mode == SELF_BINDING_MODE)) }); (!capped || allowed).then_some(ttl) }
+}
+
+// The mint ceilings of the roles held.
+fn held_ceilings<'m>(
+    minting: &'m busbar_config::Minting,
     roles: &[String],
-    grants: &crate::grants::Grants,
-) -> Option<u64> {
-    let held: Vec<&busbar_config::Ceiling> = roles
+) -> Vec<&'m busbar_config::Ceiling> {
+    roles
         .iter()
         .filter_map(|role| {
             minting
@@ -138,28 +146,25 @@ fn ceiling(
                 .find(|(r, _)| r == role)
                 .map(|(_, c)| c)
         })
-        .collect();
-    let role_ttl = if held.is_empty() || held.iter().any(|c| c.max_ttl_secs.is_none()) {
-        None
-    } else {
-        held.iter().filter_map(|c| c.max_ttl_secs).max()
-    };
-    let max = match (minting.max_ttl_secs, role_ttl) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    };
-    let ttl = minting.key_ttl_secs.unwrap_or(SELF_KEY_TTL_S);
-    let ttl = max.map_or(ttl, |max| ttl.min(max));
+        .collect()
+}
+
+// The longest lifetime the held ceilings allow, when every one of them states one.
+fn role_ttl(held: &[&busbar_config::Ceiling]) -> Option<u64> {
+    if held.iter().any(|c| c.max_ttl_secs.is_none()) {
+        return None;
+    }
+    held.iter().filter_map(|c| c.max_ttl_secs).max()
+}
+
+// Whether every grant stated is one the held ceilings allow.
+fn grants_within(held: &[&busbar_config::Ceiling], grants: &crate::grants::Grants) -> bool {
     let allows = |list: &[String], name: &str| match list {
         [only] if only == crate::grants::ALL => true,
         _ => name != crate::grants::ALL && list.iter().any(|a| a == name),
     };
     if !held.is_empty() && held.iter().all(|c| !c.grants.is_empty()) {
-        let listed = grants.listed();
-        if listed.is_empty() {
-            return None;
-        }
-        for (term, names) in listed {
+        for (term, names) in grants.listed() {
             let field = if term == crate::grants::CALLER {
                 busbar_config::CALLER_GRANT.to_owned()
             } else {
@@ -179,7 +184,7 @@ fn ceiling(
                     .iter()
                     .all(|name| caps.iter().any(|cap| allows(cap, name.as_str())))
             {
-                return None;
+                return false;
             }
         }
     }
@@ -198,22 +203,20 @@ fn ceiling(
                     .is_some_and(|(_, list)| allows(list.as_slice(), name.as_str()))
             });
             if !capped {
-                return None;
+                return false;
             }
         }
     }
-    if let Some(block) = &minting.binding_modes {
-        if !block.iter().any(|mode| mode == SELF_BINDING_MODE) {
-            return None;
-        }
+    true
+}
+
+impl Node {
+    impl_one! {
+        /// Holds a key write by an admin of `roles` to the mint ceilings those roles hold (`auth.policy.mint_ceilings`):
+        /// the longest lifetime it may state, in seconds (`None`: unlimited), or `Err` when a grant of `fields` (each
+        /// `allowed_<term>` or `allow_caller_credential` and its JSON list) is over them.
+        pub fn mint_ceiling(&self, roles: &[String], fields: &[(String, String)]) -> Result<Option<u64>, &'static str> { let minting = self.minting(); let held = held_ceilings(&minting, roles); if !grants_within(&held, &crate::grants::Grants::of_key(fields)) { return Err(OVER_CEILING_ADMIN); } Ok(role_ttl(&held)) }
     }
-    let capped = !held.is_empty() && held.iter().all(|c| c.binding_modes.is_some());
-    let allowed = held.iter().any(|c| {
-        c.binding_modes
-            .as_ref()
-            .is_some_and(|modes| modes.iter().any(|mode| mode == SELF_BINDING_MODE))
-    });
-    (!capped || allowed).then_some(ttl)
 }
 
 fn safe_subject(sub: &str) -> bool {

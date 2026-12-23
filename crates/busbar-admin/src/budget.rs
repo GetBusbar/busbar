@@ -32,15 +32,10 @@ const CONFIG_PATHS: [(&str, bool); 6] = [
     ("/plugins/rollback", true),
     ("/restart", true),
 ];
-/// Verbs that override path-based mutation classification.
-const DECLARED: [(&str, &str, Class); 1] = [("POST", "/ledger/amend-rate-history", Class::Config)];
 
-/// Classifies an admin mutation for `method` on `rel` (below the admin mount).
+/// Classifies an admin mutation on `rel` (below the admin mount).
 /// Only `identity-providers` and `export` are named-map sections.
-pub(crate) fn classify(method: &str, rel: &str) -> Class {
-    if let Some((_, _, class)) = DECLARED.iter().find(|(m, p, _)| *m == method && *p == rel) {
-        return *class;
-    }
+pub(crate) fn classify(rel: &str) -> Class {
     if rel == "/config/validate" {
         return Class::Crud;
     }
@@ -144,23 +139,21 @@ impl crate::Admin {
         &self,
         who: &crate::Who,
         method: &str,
-        route: &str,
+        (route, raw_route): (&str, &str),
         path: &str,
     ) -> Option<(crate::Answer, bool)> {
         // Plane-handled GETs are also budgeted because they can forward upstream under operator egress.
         let mutating = matches!(method, "POST" | "PUT" | "PATCH" | "DELETE");
-        let plane = self.node.admin_verb_class(method, route);
+        let plane = self.node.admin_verb_class(method, raw_route);
         if !mutating && !(method == "GET" && plane.is_some()) {
             return None;
         }
         let now = crate::now_secs();
         let principal = who.principal.as_str();
-        // Precedence: core-declared verb class, then plane-declared class, then path-based class.
+        // A plane states the class of its own verbs; the rest follow their path.
         let class = match plane {
-            Some(true) if !DECLARED.iter().any(|(m, p, _)| *m == method && *p == route) => {
-                Class::Config
-            }
-            _ => classify(method, route),
+            Some(true) => Class::Config,
+            _ => classify(route),
         };
         let Check::Denied { first } = self.budget.check(principal, class, now) else {
             return None;

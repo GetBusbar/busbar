@@ -86,8 +86,12 @@ busbar_engine::impl_one! {
     fn legacy_probes(actor: &str, key: &str, key_ids: &[String]) -> Vec<(&'static str, [u8; 32])> { let mut out: Vec<_> = ["trust_approve", "trust_revoke", "member_approve", "group_write", "commit_upgrade", "amend_rate_history", "POST", "PUT", "PATCH", "DELETE"].into_iter().map(|v| ("trust.v1", busbar_crypto::sha256(format!("{actor}\0{v}\0{key}").as_bytes()))).chain(std::iter::once(("key.v1", busbar_crypto::sha256(format!("{actor}\0POST\0/keys\0{key}").as_bytes())))).collect(); for id in key_ids { out.push(("key.v1", busbar_crypto::sha256(format!("{actor}\0POST\0/keys/{id}/rotate\0{key}").as_bytes()))); } out }
     fn member_leg_dh(verb: &str, target: &str, body: &[u8]) -> String { if matches!(verb, "member_approve" | "POST" | "PUT" | "PATCH" | "DELETE") { let p = target.split_once('?').map_or(target, |(p, _)| p); let r = p.strip_prefix("/api/v1/admin").unwrap_or(p); crate::hex(&busbar_crypto::sha256(&[r.as_bytes(), b"\0", body].concat())) } else { crate::hex(&busbar_crypto::sha256(body)) } }
     fn adopted_claim(c: &StoredClaim, dh: &str, now: u64, leg: (&str, &str)) -> Vec<u8> { let got = if c.received_at > 0 { c.received_at } else { now }; let done = (c.state == "applied").then(|| c.completed_at.filter(|&t| t > 0).unwrap_or(now)); encode_stored_claim((&c.state, dh, None), (got, done), c.status, c.config_generation, c.answer.as_ref(), Some((leg.0, leg.1, &c.digest))) }
+    /// The refusal of a mint or rotate key whose first use never settled: it is never run again, whatever its age.
+    fn never_settled() -> Answer { Answer::conflict("idempotency_in_flight", "an earlier mint or rotate with this Idempotency-Key never settled; read GET /keys, then send a new Idempotency-Key for a new action") }
+    /// Drops settled replies past the replay window, a one-time secret among them, and blanks those still owed a store write.
+    pub(crate) fn expire(held: &mut BTreeMap<(String, String), Held>, now: u64, ttl: u64) { held.retain(|_, h| h.status <= 1 || h.pending_op.is_some() || now.saturating_sub(h.at) < ttl); for h in held.values_mut() { if h.pending_op.is_some() && now.saturating_sub(h.at) >= ttl { h.clear_cached_response(); } } }
     fn replay_applied(c: StoredClaim, digest: [u8; 32], now: u64, replayed_msg: &str) -> (Answer, Option<Held>, IdempOutcome) { if let Some(ans) = c.answer { let replayed_ans = ans.with(REPLAYED, "true"); let held_row = Held::from_answer(c.received_at, c.completed_at.unwrap_or(now), digest, &replayed_ans, c.config_generation, true, None); (replayed_ans, Some(held_row), IdempOutcome::Replayed) } else { (Answer::conflict("idempotency_replayed", replayed_msg).with(EFFECT, "applied"), None, IdempOutcome::Replayed) } }
-    fn resolve_claim(c: StoredClaim, digest: [u8; 32], dh: &str, leg_dh: Option<&str>, now: u64, ttl: u64, replayed_msg: &str) -> (Answer, Option<Held>, IdempOutcome) { let bad = |code, msg| (Answer::conflict(code, msg).with(EFFECT, "not_applied"), None, IdempOutcome::Refused); if c.digest != dh && leg_dh.is_none_or(|ld| c.digest != ld) { return bad("idempotency_mismatch", "this Idempotency-Key was already used with a different request"); } match c.state.as_str() { "applied" => replay_applied(c, digest, now, replayed_msg), "unknown" | "not_applied" => (Answer::refuse(503, "store_unavailable", "previous attempt with this Idempotency-Key had an unknown outcome; inspect state before retrying"), None, IdempOutcome::Unknown), _ if c.received_at > 0 && now.saturating_sub(c.received_at) >= ttl => (Answer::refuse(503, "store_unavailable", "Idempotency-Key outcome is unknown; inspect state before retrying"), None, IdempOutcome::Unknown), _ => (Answer::conflict("idempotency_in_flight", "a request with this Idempotency-Key is already in flight").with("retry-after", "1"), None, IdempOutcome::Refused) } }
+    fn resolve_claim(c: StoredClaim, digest: [u8; 32], dh: &str, leg_dh: Option<&str>, now: u64, (ttl, replayed_msg, once): (u64, &str, bool)) -> (Answer, Option<Held>, IdempOutcome) { let bad = |code, msg| (Answer::conflict(code, msg).with(EFFECT, "not_applied"), None, IdempOutcome::Refused); if c.digest != dh && leg_dh.is_none_or(|ld| c.digest != ld) { return bad("idempotency_mismatch", "this Idempotency-Key was already used with a different request"); } match c.state.as_str() { "applied" => replay_applied(c, digest, now, replayed_msg), "unknown" | "not_applied" if once => (never_settled(), None, IdempOutcome::Unknown), "unknown" | "not_applied" => (Answer::refuse(503, "store_unavailable", "previous attempt with this Idempotency-Key had an unknown outcome; inspect state before retrying"), None, IdempOutcome::Unknown), _ if once && c.received_at > 0 && now.saturating_sub(c.received_at) >= ttl => (never_settled(), None, IdempOutcome::Unknown), _ if c.received_at > 0 && now.saturating_sub(c.received_at) >= ttl => (Answer::refuse(503, "store_unavailable", "Idempotency-Key outcome is unknown; inspect state before retrying"), None, IdempOutcome::Unknown), _ => (Answer::conflict("idempotency_in_flight", "a request with this Idempotency-Key is already in flight").with("retry-after", "1"), None, IdempOutcome::Refused) } }
 }
 
 busbar_engine::impl_one! {
@@ -167,7 +171,8 @@ pub(crate) async fn operation(
     let found = [&REPLAYS, &*crate::keys::KEY_REPLAYS]
         .into_iter()
         .find_map(|table| {
-            let held = crate::lock_of(table);
+            let mut held = crate::lock_of(table);
+            expire(&mut held, now, REPLAY_SECS);
             render_local_op(key, actor, now, held.get(&(actor.to_owned(), key.to_owned()))?)
         });
     if let Some(body) = found {
@@ -181,7 +186,10 @@ pub(crate) async fn operation(
             Ok(None) => None,
             Err(_) => return unavail(),
         };
-        let Ok(key_ids) = node.keys().authoritative_key_ids_async().await else { return unavail(); };
+        // An earlier build claimed a rotate under its route, so finding one takes a probe per key. Those claims expire.
+        static FIRST: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let recent = FIRST.get_or_init(std::time::Instant::now).elapsed().as_secs() < REPLAY_SECS;
+        let key_ids = if recent { let Ok(ids) = node.keys().authoritative_key_ids_async().await else { return unavail(); }; ids } else { Vec::new() };
         let Ok(scope) = busbar_engine::store::Scope::host_private("busbar.idemp") else { return unavail(); };
         for chunk in legacy_probes(actor, key, &key_ids).chunks(128) {
             let items: Vec<_> = chunk.iter().map(|(schema, lkey)| (&scope, *schema, lkey.as_slice())).collect();
@@ -271,7 +279,9 @@ async fn idemp_guard_inner(store: Option<&std::sync::Arc<busbar_engine::store::C
     let conflict = |code, msg| (not_applied(Answer::conflict(code, msg)), None, IdempOutcome::Refused);
     let mismatch = || conflict("idempotency_mismatch", MISMATCH);
     let in_flight = || (Answer::conflict("idempotency_in_flight", IN_FLIGHT).with("retry-after", "1"), None, IdempOutcome::Refused);
-    let unknown = || (Answer::refuse(503, "store_unavailable", UNKNOWN), None, IdempOutcome::Unknown);
+    let once = !cfg.persist_response;
+    let terms = (cfg.replay_secs, cfg.replayed_msg, once);
+    let unknown = || (if once { never_settled() } else { Answer::refuse(503, "store_unavailable", UNKNOWN) }, None, IdempOutcome::Unknown);
     let unconfirmed_fin = |o: IdempOutcome| (Answer::refuse(503, "store_unavailable", "operation applied but durable idempotency finalization could not be confirmed").with(EFFECT, "applied"), None, o);
     type Slot = (String, String);
     struct IdempGuard<'a>(&'a Mutex<BTreeMap<Slot, Held>>, Slot, [u8; 32], u64, u8);
@@ -284,10 +294,7 @@ async fn idemp_guard_inner(store: Option<&std::sync::Arc<busbar_engine::store::C
     }
     let repair = {
         let mut held = crate::lock_of(cfg.table);
-        held.retain(|_, h| h.status <= 1 || h.pending_op.is_some() || now.saturating_sub(h.at) < cfg.replay_secs);
-        for h in held.values_mut() {
-            if h.pending_op.is_some() && now.saturating_sub(h.at) >= cfg.replay_secs { h.clear_cached_response(); }
-        }
+        expire(&mut held, now, cfg.replay_secs);
         if let Some(first) = held.get_mut(&slot) {
             if first.repairing {
                 return if matches!(first.pending_op, Some(PendingOp::Finalize(..))) { if first.digest == digest && now.saturating_sub(first.at) < cfg.replay_secs { unconfirmed_fin(IdempOutcome::RepairApplied) } else { (Answer::conflict("idempotency_in_flight", IN_FLIGHT).with("retry-after", "1"), None, IdempOutcome::RepairApplied) } } else { in_flight() };
@@ -353,7 +360,7 @@ async fn idemp_guard_inner(store: Option<&std::sync::Arc<busbar_engine::store::C
         Ok(Some(prev)) => {
             let Some(c) = decode_stored_claim(&prev) else { return unavail("corrupt durable Idempotency-Key record"); };
             if !claim_expired(&c, now, cfg.replay_secs) {
-                return resolve_claim(c, digest, &dh, None, now, cfg.replay_secs, cfg.replayed_msg);
+                return resolve_claim(c, digest, &dh, None, now, terms);
             }
             let mut old_del: Option<(String, [u8; 32], Vec<u8>)> = None;
             if let Some((ref ms, ref mkh, _)) = c.legacy_mirror {
@@ -370,7 +377,7 @@ async fn idemp_guard_inner(store: Option<&std::sync::Arc<busbar_engine::store::C
                 if let Some(ref leg_raw) = cur {
                     let Some(cl) = decode_stored_claim(leg_raw) else { return unavail("corrupt legacy Idempotency-Key record"); };
                     if !is_own_mirror(&c, ls, lk, &cl) && (cl.state == "in_flight" || !claim_expired(&cl, now, cfg.replay_secs)) {
-                        return resolve_claim(cl, digest, &dh, Some(ld), now, cfg.replay_secs, cfg.replayed_msg);
+                        return resolve_claim(cl, digest, &dh, Some(ld), now, terms);
                     }
                 }
                 Some(cur)
@@ -391,11 +398,11 @@ async fn idemp_guard_inner(store: Option<&std::sync::Arc<busbar_engine::store::C
                         let Some(c) = decode_stored_claim(&leg_raw) else { return unavail("corrupt legacy Idempotency-Key record"); };
                         if claim_expired(&c, now, cfg.replay_secs) { Some(leg_raw) } else {
                             if c.digest != *ld && c.digest != dh { return mismatch(); }
-                            if c.state != "applied" { return resolve_claim(c, digest, &dh, Some(ld), now, cfg.replay_secs, cfg.replayed_msg); }
+                            if c.state != "applied" { return resolve_claim(c, digest, &dh, Some(ld), now, terms); }
                             match host_cas(s, INST, cfg.schema, &skey, None, &adopted_claim(&c, &dh, now, (ls, lkh))).await {
-                                Ok(true) => return resolve_claim(c, digest, &dh, Some(ld), now, cfg.replay_secs, cfg.replayed_msg),
+                                Ok(true) => return resolve_claim(c, digest, &dh, Some(ld), now, terms),
                                 Ok(false) => return match host_get(s, INST, cfg.schema, &skey).await {
-                                    Ok(Some(cur)) => decode_stored_claim(&cur).map_or_else(|| unavail("corrupt durable Idempotency-Key record"), |cc| resolve_claim(cc, digest, &dh, None, now, cfg.replay_secs, cfg.replayed_msg)),
+                                    Ok(Some(cur)) => decode_stored_claim(&cur).map_or_else(|| unavail("corrupt durable Idempotency-Key record"), |cc| resolve_claim(cc, digest, &dh, None, now, terms)),
                                     _ => unavail("cannot reread adopted Idempotency-Key"),
                                 },
                                 Err(_) => return unavail("cannot adopt legacy Idempotency-Key"),
@@ -490,7 +497,7 @@ async fn replayable_inner(by: &By<'_>, verb: &str, request: &Request, decide: st
         (slot, skey, digest),
         async move {
             let (ans, applied) = decide.await;
-            let indet = !applied && (ans.status >= 500 || crate::keys::is_indeterminate(&ans));
+            let indet = !applied && crate::keys::is_indeterminate(&ans);
             (ans, applied, indet, Some(by.node.ledger().generation()))
         },
     )
@@ -601,6 +608,8 @@ fn decided(
         by.node.ledger().seal_admin(answer.status);
     }
     if is_indet {
+        let mut answer = answer;
+        answer.unsettled = true;
         (answer, false)
     } else {
         (

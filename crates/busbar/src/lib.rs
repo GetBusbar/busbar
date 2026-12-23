@@ -65,7 +65,7 @@ pub fn admit_all(
 
 fn self_test_failed(error: busbar_crypto::Error) -> ! {
     let why = busbar_host::errors::Refusal::new(9007, error.to_string());
-    eprintln!("[error] {why}");
+    boot::say(&format!("[error] {why}"));
     std::process::exit(1)
 }
 

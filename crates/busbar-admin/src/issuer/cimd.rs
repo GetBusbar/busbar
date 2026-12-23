@@ -3,11 +3,12 @@
 
 //! Client ID metadata documents (CIMD): fetches, validates, and caches HTTPS JSON client descriptors.
 //!
-//! Fetches use public egress only (no private addresses, no redirects, 5 KiB max) and cache valid
-//! clients for 5 minutes; fetch or validation failures leave the client unknown.
+//! Fetches use public egress only (no private addresses, no redirects, 5 KiB max) and hold valid
+//! clients in memory for 5 minutes, never in the store; fetch or validation failures leave the client unknown.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::future::Future;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use busbar_host::kinds::Transport;
@@ -17,6 +18,7 @@ use busbar_plugin_sdk::records::Records;
 use oauth_as::client::{Client, ClientAuth, ClientId};
 use oauth_as::grant::GrantType;
 use oauth_as::scope::ScopeSet;
+use tokio::sync::OnceCell;
 
 const MAX_DOCUMENT_BYTES: u64 = 5 * 1024;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -26,15 +28,27 @@ const MAX_CONCURRENT_FETCHES: usize = 16;
 const MAX_FETCHES_PER_SITE: usize = 2;
 const MAX_CLIENT_ID_URL_BYTES: usize = 2048;
 
-/// Cached metadata documents (URL -> expiry) and in-flight fetch counts by host.
+/// What came of asking for a client by its id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Found {
+    /// Its document stands, or its id names no document.
+    Known,
+    /// Its document did not stand, so the client is unknown.
+    Unknown,
+    /// The document was not asked for: a fetch or registration limit is reached. The caller may ask again.
+    Busy,
+}
+
+/// Clients held by document URL (until when), in-flight fetch counts by host, and the fetch running for each URL.
 #[derive(Default)]
 pub(super) struct Documents {
-    held: Mutex<HashMap<String, Instant>>,
+    held: Mutex<HashMap<String, (Instant, Arc<Client>)>>,
     flying: Mutex<HashMap<String, usize>>,
+    asked: Mutex<HashMap<String, Weak<OnceCell<Found>>>>,
 }
 
 /// RAII guard releasing an in-flight fetch slot on drop.
-struct Flight<'d> {
+pub(super) struct Flight<'d> {
     flying: &'d Mutex<HashMap<String, usize>>,
     site: String,
 }
@@ -54,11 +68,23 @@ impl Drop for Flight<'_> {
 impl Documents {
     fn stands(&self, url: &str) -> bool {
         let held = crate::lock_of(&self.held);
-        held.get(url).is_some_and(|until| *until > Instant::now())
+        held.get(url)
+            .is_some_and(|(until, _)| *until > Instant::now())
+    }
+
+    /// The client held for `url`, due for another fetch or not: each request has its document judged first.
+    pub(super) fn client(&self, url: &str) -> Option<Arc<Client>> {
+        let held = crate::lock_of(&self.held);
+        held.get(url).map(|(_, client)| Arc::clone(client))
+    }
+
+    busbar_engine::impl_one! {
+        /// Runs `fetch` for `url`, or waits for the one already running and shares its answer.
+        pub(super) async fn once(&self, url: &str, fetch: impl Future<Output = Found>) -> Found { let running = { let mut asked = crate::lock_of(&self.asked); match asked.get(url).and_then(Weak::upgrade) { Some(running) => running, None => { asked.retain(|_, fetch| fetch.strong_count() > 0); let running = Arc::new(OnceCell::new()); asked.insert(url.to_owned(), Arc::downgrade(&running)); running } } }; *running.get_or_init(|| fetch).await }
     }
 
     /// Reserves an in-flight fetch slot for `site`; returns `None` when global or per-host caps are reached.
-    fn fly(&self, site: &str) -> Option<Flight<'_>> {
+    pub(super) fn fly(&self, site: &str) -> Option<Flight<'_>> {
         let mut flying = crate::lock_of(&self.flying);
         let total: usize = flying.values().sum();
         let here = flying.get(site).copied().unwrap_or(0);
@@ -72,17 +98,17 @@ impl Documents {
         })
     }
 
-    /// Holds `url` for [`DOCUMENT_TTL`]; a full table drops its expired entries, else the one expiring first.
-    fn hold(&self, url: &str) {
+    /// Holds `client` for [`DOCUMENT_TTL`]; a full table drops its expired entries, else the one expiring first.
+    pub(super) fn hold(&self, url: &str, client: Arc<Client>) {
         let now = Instant::now();
         let mut held = crate::lock_of(&self.held);
         if held.len() >= MAX_CACHED_DOCUMENTS && !held.contains_key(url) {
-            let first = held.iter().min_by_key(|(_, until)| **until);
+            let first = held.iter().min_by_key(|(_, (until, _))| *until);
             let first = first.map(|(url, _)| url.clone()).unwrap_or_default();
             held.remove(&first);
-            held.retain(|_, until| *until > now);
+            held.retain(|_, (until, _)| *until > now);
         }
-        held.insert(url.to_owned(), now + DOCUMENT_TTL);
+        held.insert(url.to_owned(), (now + DOCUMENT_TTL, client));
     }
 }
 
@@ -272,68 +298,31 @@ fn materialize(url: &str, body: &[u8], ceiling: &ScopeSet) -> Result<Client, Str
     })
 }
 
-/// Fetches, validates, and registers a CIMD client if `url` is a document URL not currently cached; `false` when
-/// the document did not stand, so a client kept from an earlier fetch is not served either.
-pub(super) async fn resolve(
-    documents: &Documents,
-    egress: Option<&(Arc<Transport>, Arc<Outbound>)>,
-    server: &super::Server,
-    ceiling: &ScopeSet,
-    url: &str,
-    debug: bool,
-) -> bool {
-    let say = |why: &str| {
-        if debug {
-            eprintln!(
-                "DEBUG busbar: core issuer: the client metadata document was not taken; the client is unknown: {why}"
-            );
-        }
-        false
-    };
-    if !is_document_url(url) || documents.stands(url) {
-        return true;
-    }
-    let Some((transport, outbound)) = egress else {
-        return say("no client transport is open to fetch it");
-    };
-    let Some(_flight) = documents.fly(&site_of(url)) else {
-        return say("every fetch allowed for this site or in total is in flight");
-    };
-    let asked = Fetch {
-        method: "GET",
-        url,
-        headers: Records::new(&[]),
-        body: &[],
-        max_body: MAX_DOCUMENT_BYTES,
-        status_only: false,
-        reach: busbar_host::egress::Reach::Public,
-        plaintext: false,
-    };
-    let fetched = tokio::time::timeout(FETCH_TIMEOUT, fetch(transport, outbound, asked)).await;
-    let fetched = match fetched {
-        Ok(Ok(fetched)) => fetched,
-        Ok(Err(e)) => return say(&format!("the fetch was refused or failed ({e:?})")),
-        Err(_) => return say("the fetch's deadline passed"),
-    };
-    match fetched.status {
-        200..=299 => {}
-        s @ 300..=399 => return say(&format!("it answered HTTP {s}, a redirect; a client metadata document is served at its client_id and is never followed elsewhere")),
-        s => return say(&format!("it answered HTTP {s}")),
-    }
-    let client = match materialize(url, &fetched.body, ceiling) {
-        Ok(client) => client,
-        Err(why) => return say(&why),
-    };
-    if let Err(e) = server.register_client(client).await {
-        return say(&format!("the client was not kept: {e}"));
-    }
-    documents.hold(url);
-    true
+/// The debug line saying why a document was not taken. The reason may quote the document, so it is escaped.
+pub(super) fn refusal(why: &str) -> String {
+    format!(
+        "DEBUG busbar: core issuer: the client metadata document was not taken: {}",
+        why.escape_debug()
+    )
+}
+
+busbar_engine::impl_one! {
+    /// Fetches, validates, and holds a CIMD client if `url` is a document URL not currently held. `admitted` is asked
+    /// before the first fetch of a URL. A document that does not stand leaves the client unknown even when an earlier
+    /// one is held.
+    pub(super) async fn resolve(documents: &Documents, egress: Option<&(Arc<Transport>, Arc<Outbound>)>, ceiling: &ScopeSet, url: &str, admitted: impl FnOnce() -> bool, debug: bool) -> Found { if !is_document_url(url) || documents.stands(url) { return Found::Known; } let judged = async { let (found, why) = match fetched(documents, egress, ceiling, url, admitted).await { Ok(client) => { documents.hold(url, Arc::new(client)); return Found::Known; } Err(refused) => refused, }; if debug { busbar_host::say!(0, "{}", refusal(&why)); } found }; documents.once(url, Box::pin(judged)).await }
+    async fn fetched(documents: &Documents, egress: Option<&(Arc<Transport>, Arc<Outbound>)>, ceiling: &ScopeSet, url: &str, admitted: impl FnOnce() -> bool) -> Result<Client, (Found, String)> { let unknown = |why: String| (Found::Unknown, why); let busy = |why: &str| (Found::Busy, why.to_owned()); let Some((transport, outbound)) = egress else { return Err(unknown("no client transport is open to fetch it".to_owned())); }; let Some(_flight) = documents.fly(&site_of(url)) else { return Err(busy("every fetch allowed for this site or in total is in flight")); }; if documents.client(url).is_none() && !admitted() { return Err(busy("its source named too many new clients")); } let asked = Fetch { method: "GET", url, headers: Records::new(&[]), body: &[], max_body: MAX_DOCUMENT_BYTES, status_only: false, reach: busbar_host::egress::Reach::Public, plaintext: false, }; let fetched = tokio::time::timeout(FETCH_TIMEOUT, fetch(transport, outbound, asked)).await; let fetched = fetched.map_err(|_| unknown("the fetch's deadline passed".to_owned()))?.map_err(|e| unknown(format!("the fetch was refused or failed ({e:?})")))?; match fetched.status { 200..=299 => materialize(url, &fetched.body, ceiling).map_err(unknown), s @ 300..=399 => Err(unknown(format!("it answered HTTP {s}, a redirect; a client metadata document is served at its client_id and is never followed elsewhere"))), s => Err(unknown(format!("it answered HTTP {s}"))), } }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn client() -> Arc<Client> {
+        let url = "https://client.example/meta.json";
+        let body = br#"{"client_id":"https://client.example/meta.json","redirect_uris":["https://client.example/cb"]}"#;
+        Arc::new(materialize(url, body, &ScopeSet::empty()).expect("a client"))
+    }
 
     #[test]
     fn non_string_scope_is_rejected_instead_of_granting_full_ceiling() {
@@ -354,9 +343,9 @@ mod tests {
         let id = |n: usize| format!("https://host.example/{n}");
         for n in 0..MAX_CACHED_DOCUMENTS {
             let until = soon + Duration::from_secs(u64::try_from(n).expect("small"));
-            crate::lock_of(&documents.held).insert(id(n), until);
+            crate::lock_of(&documents.held).insert(id(n), (until, client()));
         }
-        documents.hold("https://host.example/new");
+        documents.hold("https://host.example/new", client());
         assert!(documents.stands("https://host.example/new"));
         assert!(!documents.stands(&id(0)));
         assert!(documents.stands(&id(1)));

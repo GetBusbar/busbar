@@ -34,10 +34,15 @@ pub type FipsTier = (&'static str, Option<String>);
 const VERIFIED: FipsTier = ("fips_verified", None);
 
 static FIPS: Mutex<BTreeMap<String, FipsTier>> = Mutex::new(BTreeMap::new());
+/// The SHA-256 of each admitted plugin's archive, by plugin name.
+static ARCHIVES: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
 impl_one! {
     pub fn note_fips(name: &str, tier: Option<FipsTier>) { if let Some(t) = tier { FIPS.lock().unwrap_or_else(PoisonError::into_inner).insert(name.to_owned(), t); } }
     pub fn fips_of(name: &str) -> Option<FipsTier> { FIPS.lock().unwrap_or_else(PoisonError::into_inner).get(name).cloned() }
+    pub(crate) fn note_archive(name: &str, sha256: &str) { if !sha256.is_empty() { ARCHIVES.lock().unwrap_or_else(PoisonError::into_inner).insert(name.to_owned(), sha256.to_owned()); } }
+    /// The lowercase hex SHA-256 of the archive the plugin `name` was admitted from; `None` for a linked one.
+    pub fn archive_of(name: &str) -> Option<String> { ARCHIVES.lock().unwrap_or_else(PoisonError::into_inner).get(name).cloned() }
     /// Returns `(plugin_name, tier)` for admitted images not verified by the active FIPS backend.
     pub fn non_fips() -> Vec<(String, &'static str)> { FIPS.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|(_, t)| t.0 != VERIFIED.0).map(|(n, t)| (n.clone(), t.0)).collect() }
 }

@@ -36,6 +36,10 @@ unicode-normalization = "0.1.25"
 tokio = { version = "1", default-features = false, features = ["rt", "sync", "time", "net"] }
 flate2 = { workspace = true }
 
+[dev-dependencies]
+# The served answers are checked against the served document by the SDK's own schema subset (change_tests.rs).
+busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["json-schema"] }
+
 [build-dependencies]
 flate2 = { workspace = true }
 

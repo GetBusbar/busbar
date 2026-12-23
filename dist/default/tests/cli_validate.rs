@@ -3066,3 +3066,90 @@ fn validate_unknown_provider_key_names_the_key_and_the_options_of_the_providers_
         "each dialect lists its own options"
     );
 }
+
+/// docs/operations.md: `--validate` resolves the `env:` signing key and fails on one that does not resolve, or
+/// that is no 32-byte secret, as boot does; the value is never printed.
+#[cfg(linked_section_pools)]
+#[test]
+fn validate_refuses_a_signing_key_that_boot_refuses() {
+    let dir = fixture_dir("sk-unusable");
+    write_configs(
+        &dir,
+        "auth:\n  chain:\n    - keys\n  signing_key: { env: BUSBAR_SIGNING_KEY }\nidentity-providers:\n  admin-tokens: { module: admin-tokens, settings: { sha256: \"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\" } }\n",
+    );
+    for value in [None, Some("not-a-32-byte-key")] {
+        let mut validate = command(&dir);
+        match value {
+            None => validate.env_remove("BUSBAR_SIGNING_KEY"),
+            Some(value) => validate.env("BUSBAR_SIGNING_KEY", value),
+        };
+        let out = validate.arg("--validate").output().expect("run busbar");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{value:?}: {stderr}");
+        assert!(stderr.contains("auth.signing_key"), "{value:?}: {stderr}");
+        assert!(!stderr.contains("not-a-32-byte-key"), "{stderr}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// docs/operations.md: `--validate` resolves `tls.cert` and `tls.key` and refuses what boot refuses them for.
+#[cfg(linked_section_pools)]
+#[test]
+fn validate_refuses_listener_tls_that_boot_refuses() {
+    let dir = fixture_dir("tls-unusable");
+    let absent = dir.join("absent.pem");
+    let junk = dir.join("junk.pem");
+    std::fs::write(&junk, "not a certificate").unwrap();
+    for (pem, why) in [(&absent, "absent.pem"), (&junk, "contains no certificates")] {
+        write_configs(
+            &dir,
+            &format!(
+                "tls:\n  cert: {{ file: \"{0}\" }}\n  key: {{ file: \"{0}\" }}\n",
+                pem.display()
+            ),
+        );
+        let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
+        assert_eq!(code, 1, "{stdout} {stderr}");
+        assert!(
+            stderr.contains("TLS configuration error for '127.0.0.1:0'") && stderr.contains(why),
+            "{stderr}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A reader that is gone is a write error the run reports (exit 1), never a panic.
+#[cfg(all(unix, linked_section_pools))]
+#[test]
+fn validate_into_a_closed_pipe_reports_the_write_error() {
+    let dir = fixture_dir("closed-pipe");
+    write_configs(&dir, "");
+    let mut child = command(&dir)
+        .arg("--validate")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn busbar");
+    drop(child.stdout.take());
+    let out = child.wait_with_output().expect("wait for busbar");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("cannot write to stdout"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A config path that cannot be read is a failure: the list printed lacks the operator's additions.
+#[test]
+fn print_metadata_blocklist_fails_on_a_named_config_that_cannot_be_read() {
+    let dir = fixture_dir("blocklist-mistyped");
+    let mistyped = dir.join("confg.yaml");
+    let path = mistyped.display().to_string();
+    let (code, stdout, stderr) = run_busbar(&dir, &["-c", &path, "--print-metadata-blocklist"]);
+    assert_eq!(code, 1, "stdout={stdout} stderr={stderr}");
+    assert!(stdout.contains("169.254.0.0/16"), "{stdout}");
+    assert!(
+        stderr.contains("BUSBAR-3014") && stderr.contains(&path),
+        "{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

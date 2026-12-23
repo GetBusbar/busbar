@@ -313,7 +313,7 @@ These are the only fingerprinting headers. The deciding policy and the answering
 
 Logs are written to stderr, never stdout, so stdout stays free for a plane serving its protocol there (the core `--stdio` flag; see [mcp.md](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md)).
 
-Note: the older `crates/busbar-kernel/src/observability/mod.rs` module and its `observability::HOTPATH_LEVEL` constant have been removed from the tree. Entry spans are declared by each plane via `D_HEAD_SPAN` and `D_ROUTE_SPAN` (`crates/busbar-engine/src/snapshot.rs`), and console log filtering is handled by `crates/busbar-core/src/boot.rs`.
+Note: the older `crates/busbar-kernel/src/observability/mod.rs` module and its `observability::HOTPATH_LEVEL` constant have been removed from the tree. Entry spans are declared by each plane via `D_HEAD_SPAN` and `D_ROUTE_SPAN` (`crates/busbar-engine/src/snapshot.rs`), and console log filtering is handled by `crates/busbar/src/boot.rs`.
 
 | Span | Fields | Opened by |
 |---|---|---|
@@ -349,9 +349,9 @@ the first few boot lines before that use `--log` or `info`. The admin configurat
 | `off` or `0` | nothing on the console |
 | comma-separated `target=level` directives, optionally with one bare level | per-target levels by target prefix; the bare level (default `info`) covers every target no directive names, e.g. `busbar=debug,hyper=warn`, `warn,busbar::request=debug` |
 
-Anything else is one warning that names where the value came from (`log:` or `--log`), the value,
-why it does not read and the accepted grammar, and is never fatal: at boot the filter in force is
-`info`; on a reload the filter already in force stays. A bare word that is not a level (`busbar`)
+Anything else is one warning that names where the value came from (`log:` or `--log`), the value
+and the accepted grammar, and is never fatal: a `--log` that does not read is as if
+it were not given, a `log:` leaves the filter in force (`info` at boot). A bare word that is not a level (`busbar`)
 is not read as "this target at trace", because a misspelt level would otherwise switch every
 other target off. Span and field directives (`[forward]=debug`) are not supported: the filter is a
 static per-target table, so every callsite's interest is decided once and cached until the filter

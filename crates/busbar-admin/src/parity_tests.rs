@@ -95,6 +95,7 @@ fn admin(source: &str) -> Admin {
         persisted_overlay_raw: RwLock::new(None),
         exports: None,
         retired_header: None,
+        aside: crate::Aside::default(),
     }
 }
 
@@ -605,12 +606,12 @@ fn the_config_tree_and_the_release_and_plugin_verbs_are_served() {
     );
 
     let broke = call(&admin, &op, "POST", "/chain-break", &[], b"");
-    assert!(
-        broke.refusal.is_some() || broke.status == 204,
-        "served: {}",
-        broke.body
+    assert_eq!(broke.status, 409, "{}", broke.body);
+    assert_eq!(
+        broke.refusal.as_ref().map(|r| r.0),
+        Some("state_conflict"),
+        "the chain is append-only"
     );
-    assert_ne!(broke.status, 404, "{}", broke.body);
 }
 
 #[test]
@@ -628,8 +629,12 @@ fn a_settings_put_keeps_a_section_stated_null() {
         br#"{"security":null}"#,
     );
     assert_eq!(put.status, 200, "{}", put.body);
-    assert!(
-        parsed(&put)["settings"]["security"].is_object(),
+    assert_eq!(
+        strs(
+            &parsed(&put)["settings"]["security"],
+            "blocked_metadata_hosts"
+        ),
+        ["a.example"],
         "null keeps the section: {}",
         put.body
     );
@@ -696,7 +701,9 @@ fn core_process_states_the_linked_crypto_backend_and_info_states_the_same() {
     assert_eq!(info.status, 200, "{}", info.body);
     let info_view = parsed(&info);
     let info_crypto = &info_view["crypto"];
-    for member in five {
+    let two = ["validated_mode", "validation"];
+    assert_eq!(members(info_crypto, &info.body), two, "{}", info.body);
+    for member in two {
         assert_eq!(
             info_crypto[member], crypto[member],
             "/info.crypto.{member} is state.crypto.{member}: {}",

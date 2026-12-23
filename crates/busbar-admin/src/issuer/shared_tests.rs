@@ -93,6 +93,22 @@ pub(crate) mod fixture {
         pub read_calls: u64,
         pub commit_calls: u64,
         pub clock_calls: u64,
+        /// The calls answered before every later one fails; `None` fails none.
+        pub calls_left: Option<u64>,
+    }
+
+    impl Mem {
+        /// Answers a call, unless the test's calls are used up.
+        fn up(&mut self) -> Result<(), Fail> {
+            match &mut self.calls_left {
+                None => Ok(()),
+                Some(0) => Err(down()),
+                Some(left) => {
+                    *left -= 1;
+                    Ok(())
+                }
+            }
+        }
     }
 
     pub type Held = Arc<Mutex<Mem>>;
@@ -129,6 +145,7 @@ pub(crate) mod fixture {
         async fn read(&self, _h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
             let mut kept = lock(&self.0);
             kept.read_calls += 1;
+            kept.up()?;
             let mut reply = Reply::new();
             reply.put_pod(
                 wire::tag::READ_DONE,
@@ -162,7 +179,8 @@ pub(crate) mod fixture {
         }
 
         async fn scan(&self, _h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
-            let kept = lock(&self.0);
+            let mut kept = lock(&self.0);
+            kept.up()?;
             let (ns, prefix, after) = req.with(|request| {
                 let (mut ns, mut prefix, mut after) = ([0u8; 16], Vec::new(), None);
                 for rec in Records::new(request).flatten() {
@@ -215,6 +233,7 @@ pub(crate) mod fixture {
                 };
                 let mut kept = lock(&self.0);
                 kept.commit_calls += 1;
+                kept.up()?;
                 let code = match kept.verdicts.get(&(slot, seq)) {
                     Some(code) => *code,
                     None => {
@@ -254,7 +273,11 @@ pub(crate) mod fixture {
         }
 
         async fn clock(&self, _h: &'static Host, _dataset: ChainBytes) -> Result<Reply, Fail> {
-            lock(&self.0).clock_calls += 1;
+            {
+                let mut kept = lock(&self.0);
+                kept.clock_calls += 1;
+                kept.up()?;
+            }
             let mut reply = Reply::new();
             reply.put_pod(
                 wire::tag::CLOCK,
@@ -589,7 +612,85 @@ fn sealed_oauth_store_fails_closed_on_tamper_wrong_aad_wrong_key_and_plaintext()
     });
 }
 
-fn pending_par(uri: &str) -> oauth_as::par::PushedAuthorizationRequest {
+/// An idle transport, for what only holds one.
+pub(super) mod parts {
+    use std::sync::Arc;
+
+    use busbar_host::kinds::Transport;
+    use busbar_host::{admit, Linked};
+
+    mod idle_transport {
+        use busbar_plugin_sdk::fail::Fail;
+        use busbar_plugin_sdk::host::Host;
+        use busbar_plugin_sdk::need::ChainBytes;
+        use busbar_plugin_sdk::plugin::{Endpoints, Open};
+        use busbar_plugin_sdk::records::Out;
+        use busbar_plugin_sdk::transport::ConnInfo;
+        use busbar_plugin_sdk::Transport;
+
+        pub struct Idle;
+
+        impl Open for Idle {
+            async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                Ok(Idle)
+            }
+            fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                Ok(())
+            }
+        }
+
+        impl Transport for Idle {
+            type Session = Idle;
+
+            fn begin(
+                &self,
+                _h: &Host,
+                _conn: &ConnInfo<'_>,
+                _out: &mut Out<'_>,
+            ) -> Result<Idle, Fail> {
+                Ok(Idle)
+            }
+        }
+
+        busbar_plugin_sdk::plugin!(Transport, Idle, name: "admin-issuer-idle-transport");
+    }
+
+    pub fn transport() -> Arc<Transport> {
+        let linked = Linked {
+            alias: "admin-issuer-idle-transport",
+            plugin: &idle_transport::PLUGIN,
+        };
+        let image = admit(linked, 0).expect("the transport is admitted");
+        Arc::new(Transport::open(&image, "idle-transport").expect("the transport opens"))
+    }
+}
+
+/// A request carrying the head `fields` and `body`.
+pub(super) fn request_with(
+    fields: &[(&str, &str)],
+    body: Vec<u8>,
+) -> busbar_host::carriers::Request {
+    use busbar_plugin_sdk::records::{tag as g, Reply, Writer as _};
+    let mut head = Reply::new();
+    for (name, value) in fields {
+        head.put_pair(g::PAIR, name, value.as_bytes())
+            .expect("pair");
+    }
+    busbar_host::carriers::Request {
+        head: head.as_bytes().to_vec(),
+        body,
+        ..bare_request()
+    }
+}
+
+/// `text` percent-encoded whole, as a query or form value.
+pub(super) fn encoded(text: &str) -> String {
+    let mut out = String::new();
+    busbar_plugin_sdk::codec::push_percent_encoded(&mut out, text.as_bytes(), b"");
+    out
+}
+
+pub(super) fn pending_par(uri: &str) -> oauth_as::par::PushedAuthorizationRequest {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
     // Live by the store's fixed clock and by the system clock oauth-as judges a pushed request with.
     let now = SystemTime::now()
@@ -605,7 +706,7 @@ fn pending_par(uri: &str) -> oauth_as::par::PushedAuthorizationRequest {
     par
 }
 
-fn runtime() -> tokio::runtime::Runtime {
+pub(super) fn runtime() -> tokio::runtime::Runtime {
     busbar_host::rt::current_thread().expect("runtime")
 }
 
@@ -641,11 +742,15 @@ fn a_pushed_request_is_read_without_spending_it_and_its_first_showing_is_claimed
     });
 }
 
-fn fapi_issuer(id: &str) -> super::Issuer {
+pub(super) fn fapi_issuer(id: &str) -> super::Issuer {
     fapi_issuer_with_held(id).0
 }
 
 fn fapi_issuer_with_held(id: &str) -> (super::Issuer, fixture::Held) {
+    issuer_over(id, true)
+}
+
+pub(super) fn issuer_over(id: &str, fapi2: bool) -> (super::Issuer, fixture::Held) {
     use std::time::Duration;
     let (store, held) = fixture::store(id);
     let sealer = busbar_engine::atrest::Sealer::of_material(&[0x55u8; 32]).expect("sealer");
@@ -658,7 +763,7 @@ fn fapi_issuer_with_held(id: &str) -> (super::Issuer, fixture::Held) {
         default_grant: vec!["api:read".to_owned()],
         access_ttl: Duration::from_secs(300),
         refresh_ttl: Duration::from_secs(3600),
-        fapi2: true,
+        fapi2,
         clients: Vec::new(),
     };
     let resources = vec!["http://127.0.0.1:8080/api".to_owned()];
@@ -676,7 +781,7 @@ fn fapi_issuer_with_held(id: &str) -> (super::Issuer, fixture::Held) {
     (issuer, held)
 }
 
-fn bare_request() -> busbar_host::carriers::Request {
+pub(super) fn bare_request() -> busbar_host::carriers::Request {
     busbar_host::carriers::Request {
         stream: 0,
         head: Vec::new(),
@@ -689,7 +794,10 @@ fn bare_request() -> busbar_host::carriers::Request {
     }
 }
 
-fn field<'o>(opened: &'o busbar_engine::pipeline::Opened, name: &str) -> Option<&'o str> {
+pub(super) fn field<'o>(
+    opened: &'o busbar_engine::pipeline::Opened,
+    name: &str,
+) -> Option<&'o str> {
     opened
         .fields
         .iter()
@@ -814,7 +922,6 @@ fn the_consent_page_names_the_pushed_scope_and_redirect_and_marks_a_revisit() {
 
 #[test]
 fn a_staked_answer_passes_the_par_gate_and_spends_the_request_uri_once() {
-    use busbar_plugin_sdk::records::{tag as g, Reply, Writer as _};
     use oauth_as::client::{Client, ClientAuth, ClientId};
     use oauth_as::grant::GrantType;
     use oauth_as::scope::ScopeSet;
@@ -823,17 +930,10 @@ fn a_staked_answer_passes_the_par_gate_and_spends_the_request_uri_once() {
     let issuer = fapi_issuer("par-approved");
     let uri = "urn:ietf:params:oauth:request_uri:pending-4";
     let target = format!("/authorize?client_id=client-par&request_uri={uri}");
-    let with_headers = |headers: &[(&str, &str)], body: Vec<u8>| {
-        let mut h = Reply::new();
-        for (k, v) in headers {
-            h.put_pair(g::PAIR, k, v.as_bytes()).expect("pair");
-        }
-        busbar_host::carriers::Request {
-            head: h.as_bytes().to_vec(),
-            body,
-            ..bare_request()
-        }
-    };
+    let mut par = pending_par(uri);
+    par.state = Some("s1".to_owned());
+    par.code_challenge = Some("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".to_owned());
+    par.code_challenge_method = Some("S256".to_owned());
     runtime().block_on(async {
         let store = issuer.server.store();
         let scope = ScopeSet::from_tokens(["api:read".to_owned()]).expect("scope");
@@ -851,7 +951,7 @@ fn a_staked_answer_passes_the_par_gate_and_spends_the_request_uri_once() {
             .await
             .expect("client");
         let _ = store
-            .put_pushed_authorization_request(pending_par(uri))
+            .put_pushed_authorization_request(par)
             .await
             .expect("pushed");
         let start = issuer.authorize("GET", &target, &bare_request()).await;
@@ -882,15 +982,15 @@ fn a_staked_answer_passes_the_par_gate_and_spends_the_request_uri_once() {
             .and_then(|s| s.split('"').next())
             .expect("csrf token");
         let reference = consent_path.split("&ref=").nth(1).expect("ref param");
-        let mut encoded_back = String::new();
-        busbar_plugin_sdk::codec::push_percent_encoded(&mut encoded_back, target.as_bytes(), b"");
-        let form =
-            format!("return={encoded_back}&ref={reference}&csrf_token={csrf}&answer=approve");
+        let form = format!(
+            "return={}&ref={reference}&csrf_token={csrf}&answer=approve",
+            encoded(&target)
+        );
         let submit = issuer
             .operator(
                 "POST",
                 super::CONSENT_PATH,
-                &with_headers(
+                &request_with(
                     &[("origin", "http://127.0.0.1:9090"), ("cookie", form_cookie)],
                     form.into_bytes(),
                 ),
@@ -909,14 +1009,21 @@ fn a_staked_answer_passes_the_par_gate_and_spends_the_request_uri_once() {
             .authorize(
                 "GET",
                 returned_path,
-                &with_headers(&[("cookie", start_cookie)], Vec::new()),
+                &request_with(&[("cookie", start_cookie)], Vec::new()),
             )
             .await;
-        assert_ne!(
-            field(&done, "location").map(|l| l.contains("/oauth/consent")),
-            Some(true),
-            "approved handle must pass the PAR gate: {}",
-            done.body
+        assert_eq!(done.status, 302, "{}", done.body);
+        let redirect = field(&done, "location").expect("the client's redirect");
+        assert!(
+            redirect.starts_with("https://app.example/cb?") && redirect.contains("state=s1"),
+            "an approved request goes back to its client: {redirect}"
+        );
+        let code = redirect
+            .split(['?', '&'])
+            .find_map(|pair| pair.strip_prefix("code="));
+        assert!(
+            code.is_some_and(|code| !code.is_empty()),
+            "an approved request carries a code: {redirect}"
         );
         assert!(
             store.pushed(uri).await.expect("read").is_none(),
@@ -925,7 +1032,7 @@ fn a_staked_answer_passes_the_par_gate_and_spends_the_request_uri_once() {
     });
 }
 
-fn held_token(access: &str, jkt: Option<&str>) -> oauth_as::token::IssuedToken {
+pub(super) fn held_token(access: &str, jkt: Option<&str>) -> oauth_as::token::IssuedToken {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1253,6 +1360,7 @@ fn durable_groups_and_generation_survive_restart() {
 #[test]
 fn s9_dpop_prove_uses_zero_clocks_and_three_store_calls() {
     use busbar_engine::authn::Constraint;
+    use busbar_engine::pipeline::Door as _;
     use oauth_as::store::Storage as _;
 
     let (issuer, held) = fapi_issuer_with_held("dpop-single-ask");
@@ -1263,6 +1371,8 @@ fn s9_dpop_prove_uses_zero_clocks_and_three_store_calls() {
     runtime().block_on(async {
         let tok = held_token(&token, Some(client.jkt.as_str()));
         let _ = issuer.server.store().put_token(tok).await.expect("held");
+        // The first token this process sees settles `issuer.clients`; every later one costs what is counted here.
+        assert!(issuer.verify(&token).await.is_none());
         {
             let mut m = held
                 .lock()

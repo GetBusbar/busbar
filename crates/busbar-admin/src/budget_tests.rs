@@ -16,7 +16,7 @@ fn a_mutation_is_classed_as_rc1_classes_it() {
         ("PUT", "/identity-providers/x", Class::Config),
         ("PUT", "/tools/server", Class::Crud),
         ("PUT", "/export/x", Class::Config),
-        ("POST", "/ledger/amend-rate-history", Class::Config),
+        ("POST", "/ledger/amend-rate-history", Class::Crud),
         ("POST", "/config/validate", Class::Crud),
         ("POST", "/plugins/inspect", Class::PluginInspect),
         ("POST", "/keys", Class::Crud),
@@ -24,7 +24,7 @@ fn a_mutation_is_classed_as_rc1_classes_it() {
         ("POST", "/hooks", Class::Crud),
         ("PUT", "/toolsx", Class::Crud),
     ] {
-        assert_eq!(classify(method, path), class, "{method} {path}");
+        assert_eq!(classify(path), class, "{method} {path}");
     }
 }
 
@@ -60,3 +60,9 @@ mod views_tests;
 
 #[path = "parity_tests.rs"]
 mod parity_tests;
+
+#[path = "contract_tests.rs"]
+mod contract_tests;
+
+#[path = "change_tests.rs"]
+mod change_tests;

@@ -26,7 +26,10 @@ mod restart;
 
 pub use amend::{hook_fields, Unconfirmed};
 pub(crate) use journal::AUDIT_STORE_INSTANCE;
-pub use journal::{audit_position, audit_position_for, has_live_peers_sync, AdminRow, StreamPage};
+pub use journal::{
+    audit_position, audit_position_for, for_request, has_live_peers_sync, request_audited,
+    AdminRow, RequestIds, StreamPage,
+};
 pub(crate) use money::bucket_id;
 pub use prices::{Amended, Correction};
 
@@ -308,7 +311,7 @@ struct PlaneDrainGuard<'a> {
 }
 
 impl Drop for PlaneDrainGuard<'_> {
-    impl_one! { fn drop(&mut self) { let notify = { let mut q = lock(&self.queue.0); q.in_flight_rows = q.in_flight_rows.saturating_sub(self.rows.len()); q.active_drains = q.active_drains.saturating_sub(1); let mut keep = 0usize; if self.done < self.rows.len() { let rem = &self.rows[self.done..]; keep = rem.len().min(PLANE_ROWS_MAX.saturating_sub(q.queued.len())); let drop_n = rem.len() - keep; for row in rem[..keep].iter().rev() { q.queued.push_front(row.clone()); } if drop_n > 0 { q.unpersisted_overflow = q.unpersisted_overflow.saturating_add(drop_n); eprintln!(" WARN busbar: plane audit overflow capacity exceeded; {drop_n} row(s) unpersisted"); } } sub_plane_slots(&self.queue.2, self.rows.len().saturating_sub(keep)); Arc::clone(&q.drained_notify) }; self.queue.1.notify_all(); notify.notify_waiters(); } }
+    impl_one! { fn drop(&mut self) { let notify = { let mut q = lock(&self.queue.0); q.in_flight_rows = q.in_flight_rows.saturating_sub(self.rows.len()); q.active_drains = q.active_drains.saturating_sub(1); let mut keep = 0usize; if self.done < self.rows.len() { let rem = &self.rows[self.done..]; keep = rem.len().min(PLANE_ROWS_MAX.saturating_sub(q.queued.len())); let drop_n = rem.len() - keep; for row in rem[..keep].iter().rev() { q.queued.push_front(row.clone()); } if drop_n > 0 { q.unpersisted_overflow = q.unpersisted_overflow.saturating_add(drop_n); busbar_host::say!(2, " WARN busbar: plane audit overflow capacity exceeded; {drop_n} row(s) unpersisted"); } } sub_plane_slots(&self.queue.2, self.rows.len().saturating_sub(keep)); Arc::clone(&q.drained_notify) }; self.queue.1.notify_all(); notify.notify_waiters(); } }
 }
 
 /// The counters the limits read.
@@ -1126,7 +1129,7 @@ impl Ledger {
         };
         guard.done = persisted;
         if let Some(why) = err {
-            eprintln!(" WARN busbar: plane audit persist deferred: {why}");
+            busbar_host::say!(2, " WARN busbar: plane audit persist deferred: {why}");
             return (false, guard.done);
         }
         (true, guard.done)

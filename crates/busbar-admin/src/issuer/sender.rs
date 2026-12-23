@@ -104,7 +104,11 @@ impl Issuer {
             return Err(BAD_PROOF);
         }
         let store = self.server.store();
-        let (now, held) = match store.token_at(token).await {
+        let mut kept = store.token_at(token).await;
+        if matches!(kept, Ok((_, Some(_)))) && Box::pin(self.seed()).await {
+            kept = store.token_at(token).await;
+        }
+        let (now, held) = match kept {
             Ok((secs, tok)) => (
                 std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs),
                 tok,

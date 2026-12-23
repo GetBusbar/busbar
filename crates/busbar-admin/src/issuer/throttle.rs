@@ -70,6 +70,16 @@ struct Window {
     in_flight: BTreeMap<Source, u64>,
 }
 
+impl Window {
+    fn admits(&self, source: Source) -> bool {
+        let admitted = self.admitted.get(&source).copied().unwrap_or(0);
+        let in_flight = self.in_flight.get(&source).copied().unwrap_or(0);
+        let tracked = admitted != 0 || in_flight != 0;
+        admitted + in_flight < source.ceiling()
+            && (tracked || self.admitted.len() + self.in_flight.len() < SOURCES)
+    }
+}
+
 impl Registrations {
     fn window(&self) -> std::sync::MutexGuard<'_, Window> {
         static START: OnceLock<Instant> = OnceLock::new();
@@ -88,13 +98,7 @@ impl Registrations {
             .try_with(|a| a.source)
             .unwrap_or(Source::Unattributed);
         let mut w = self.window();
-        let admitted = w.admitted.get(&source).copied().unwrap_or(0);
-        let in_flight = w.in_flight.get(&source).copied().unwrap_or(0);
-        if admitted + in_flight >= source.ceiling() {
-            return RateLimitDecision::Deny;
-        }
-        let untracked = admitted == 0 && in_flight == 0;
-        if untracked && w.admitted.len() + w.in_flight.len() >= SOURCES {
+        if !w.admits(source) {
             return RateLimitDecision::Deny;
         }
         match REGISTERING.try_with(|a| a.held.replace(true)) {
@@ -103,6 +107,16 @@ impl Registrations {
             Err(_) => *w.admitted.entry(source).or_insert(0) += 1,
         }
         RateLimitDecision::Allow
+    }
+
+    /// Counts a client named by a new metadata document against `source`, as a registration is; `false` at its limit.
+    pub(super) fn charge(&self, source: Source) -> bool {
+        let mut w = self.window();
+        let admits = w.admits(source);
+        if admits {
+            *w.admitted.entry(source).or_insert(0) += 1;
+        }
+        admits
     }
 
     busbar_engine::impl_one! {

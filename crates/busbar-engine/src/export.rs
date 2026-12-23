@@ -176,7 +176,8 @@ fn append_to_dest(dest: &ExportDest, bytes: &[u8], durable: bool) -> std::io::Re
             // The batch is already written and fsynced; report rotation fault without re-appending duplicates.
             let labels = [("instance", "disk"), ("fault", "rename")];
             crate::metrics::count("busbar_export_disk_faults_total", &labels, 1);
-            eprintln!(
+            busbar_host::say!(
+                2,
                 "busbar: export disk rotation failed for '{}': {e}",
                 dest.path.display()
             );
@@ -368,14 +369,19 @@ async fn flush_stream_batch(
                 let bytes = payload.unwrap_or_else(|| join_ndjson(batch));
                 if let Err(e) = append_to_dest(target, &bytes, false) {
                     record_drop(export.name(), "attempts_exhausted", count, None);
-                    eprintln!("busbar: export '{}' disk append failed: {e}", export.name());
+                    busbar_host::say!(
+                        2,
+                        "busbar: export '{}' disk append failed: {e}",
+                        export.name()
+                    );
                 } else if written < count {
                     record_drop(export.name(), "refused", count - written, None);
                 }
             }
             None => {
                 record_drop(export.name(), "refused", count, None);
-                eprintln!(
+                busbar_host::say!(
+                    2,
                     "busbar: export '{}' stream {stream} referenced unknown dest {dest}",
                     export.name()
                 );
@@ -395,7 +401,8 @@ async fn flush_stream_batch(
                 "attempts_exhausted"
             };
             record_drop(export.name(), reason, count, None);
-            eprintln!(
+            busbar_host::say!(
+                2,
                 "busbar: export '{}' stream {stream} deliver failed: {why}",
                 export.name()
             );
@@ -446,7 +453,7 @@ fn spawn_audit_worker(
                 due = None;
             }
             if ev_len > max_bytes {
-                eprintln!("busbar: export '{}' audit line ({ev_len} bytes) exceeds exporter max_bytes ({max_bytes}); shipping solo", lane.export.name());
+                busbar_host::say!(2, "busbar: export '{}' audit line ({ev_len} bytes) exceeds exporter max_bytes ({max_bytes}); shipping solo", lane.export.name());
             }
             buf.1 = buf.1.saturating_add(ev_len);
             buf.0.push(ev);
@@ -487,7 +494,7 @@ async fn ship_audit(lane: &AuditLane, buf: &mut AuditBuf, shutdown: &mut watch::
         if fill.0.is_empty() || filled == Some(held) {
             let count = u64::try_from(buf.0.len()).unwrap_or(u64::MAX);
             record_drop(lane.export.name(), "gap", count, None);
-            eprintln!("busbar: export '{}' audit exporter holds position {held}: the lines from {} are no longer held, {count} undelivered", lane.export.name(), held.saturating_add(1));
+            busbar_host::say!(2, "busbar: export '{}' audit exporter holds position {held}: the lines from {} are no longer held, {count} undelivered", lane.export.name(), held.saturating_add(1));
             *buf = (Vec::new(), 0);
             return;
         }
@@ -525,7 +532,8 @@ async fn ship_audit_batch(
             Ok(AuditDeliverOut::Append { dest, .. }) => {
                 let Some(target) = find_dest(dest, destinations) else {
                     record_drop(export.name(), "refused", count, None);
-                    eprintln!(
+                    busbar_host::say!(
+                        2,
                         "busbar: export '{}' audit append referenced unknown dest {dest}",
                         export.name()
                     );
@@ -534,7 +542,8 @@ async fn ship_audit_batch(
                 let owned: Vec<Vec<u8>> = buf.iter().map(|e| e.line.as_bytes().to_vec()).collect();
                 match append_to_dest(target, &join_ndjson(&owned), true) {
                     Ok(()) => break,
-                    Err(e) => eprintln!(
+                    Err(e) => busbar_host::say!(
+                        2,
                         "busbar: export '{}' durable audit append failed (retrying): {e}",
                         export.name()
                     ),
@@ -546,7 +555,7 @@ async fn ship_audit_batch(
         attempts = attempts.saturating_add(1);
         if *shutdown.borrow() && attempts >= 3 {
             record_drop(export.name(), "attempts_exhausted", count, None);
-            eprintln!("busbar: export '{}' audit batch {}..={} undelivered at shutdown after {attempts} attempts", export.name(), first.seq, last.seq);
+            busbar_host::say!(2, "busbar: export '{}' audit batch {}..={} undelivered at shutdown after {attempts} attempts", export.name(), first.seq, last.seq);
             break;
         }
         tokio::select! {

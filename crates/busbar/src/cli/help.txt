@@ -27,13 +27,15 @@ USAGE:
            --transition-action inspect|prepare|check|apply|verify|initialize-fresh|
                                initialize-fresh-and-serve|reauthorize
            [--transition-attestation <attestation.json>]
+           [--fresh-record-bootstrap <bootstrap.json>]
                         principal maintenance using the configured Store.
                         inspect requires --principal-transition - (no input) and prints only
                         config, key, group, overlay and receipt hashes plus admitted auth bindings.
                         prepare reads a specification and prints a plan; initialize-fresh reads
                         a namespace creation receipt. apply requires a fresh cold attestation.
                         initialize-fresh-and-serve requires an explicit exclusive ephemeral-instance
-                        creation receipt, initializes that opened Store, then runs ordinary boot.
+                        creation receipt, initializes that opened Store, then runs ordinary boot;
+                        only it accepts --fresh-record-bootstrap.
                         All other actions exit after maintenance; initialize-fresh requires a
                         durable namespace witness and never authorizes an ephemeral instance.
                         reauthorize requires explicit evidence that a new artifact/settings
@@ -64,15 +66,18 @@ ENVIRONMENT:
 LOGGING:
     --log <filter>      the console log filter for this run; overrides config.yaml `log:` (which is
                         reloadable) and a reload does not replace it. A filter is one level
-                        (off|error|warn|info|debug|trace) or comma-separated target=level
+                        (off|error|warn|info|debug|trace, or 0 to 5) or comma-separated target=level
                         directives, e.g. busbar=debug,hyper=warn (default: info). A filter that
-                        does not read is a warning and info. RUST_LOG is not read.
+                        does not read is a warning and is not used. RUST_LOG is not read.
 
 Flags:
     --config-only       boot from the config file alone: the admin overlay is not read at boot
                         (the Store overlay is left untouched)
 
 ENDPOINTS (once running, listen address from config.yaml `listen`):
-    GET  /stats  /livez  /readyz  /healthz  /metrics
+    GET  /stats  /livez  /readyz  /healthz
+
+    On the admin listener (`admin_listen`), /metrics behind the admin credential:
+    GET  /metrics  /livez  /readyz  /healthz
 
 Docs: https://getbusbar.com   ·   Source:

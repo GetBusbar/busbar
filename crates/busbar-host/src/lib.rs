@@ -39,6 +39,23 @@ pub fn deployment_id() -> Option<String> {
     (raw.0 != [0u8; 16]).then(|| format!("dep_{}", busbar_plugin_sdk::codec::hex_lower(&raw.0)))
 }
 
+/// `eprintln!` held to the console level in force: `say!(2, "...")` is a WARN line ([`console`]).
+#[macro_export]
+macro_rules! say {
+    ($level:expr, $($line:tt)+) => { $crate::console($level, format_args!($($line)+)) };
+}
+
+/// The console level in force: 0 off, 1 error, 2 warn, 3 info, 4 debug, 5 trace.
+static CONSOLE_LEVEL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(3);
+
+impl_one! {
+    pub fn set_console_level(level: u8) { CONSOLE_LEVEL.store(level, std::sync::atomic::Ordering::Relaxed); }
+    /// Whether the console level in force shows a line of `level`; level 0 is always shown.
+    pub fn console_shows(level: u8) -> bool { level <= CONSOLE_LEVEL.load(std::sync::atomic::Ordering::Relaxed) }
+    /// One line of `level` on stderr, when shown. A closed stderr is ignored, where `eprintln!` would panic.
+    pub fn console(level: u8, line: std::fmt::Arguments<'_>) { if console_shows(level) { let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{line}\n")); } }
+}
+
 pub(crate) fn lock_of<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }

@@ -338,13 +338,13 @@ impl Minter {
         }
         let others = std::mem::take(&mut report.1);
         report.0 = Some(now);
-        eprintln!(
+        crate::console(2, format_args!(
             " WARN busbar: the member's upstream credential could not be refreshed; the value held is kept until it \
              expires diag=BUSBAR-8026 plane={plane} member={member} upstream={upstream} reference={} style=shared \
              cause=resolve error_kind={code} failures={failures} retry_in_ms={} expires_in_ms=0 others={others}",
             self.name,
             MIN_INTERVAL.as_millis()
-        );
+        ));
     }
 }
 

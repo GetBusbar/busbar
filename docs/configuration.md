@@ -155,6 +155,17 @@ documentation. Both are judged by their owners, not by this reference.
 When the issuer fetches a client ID metadata document (a `client_id` that is an `https://` URL), it
 reads at most 5 KiB (5,120 bytes) of the document: a document of exactly 5,120 bytes is read, a
 longer one is refused and that `client_id` is an unknown client; a refused document is not cached, and the next request fetches it again.
+A client named this way is held in memory for five minutes and never written to the store. Requests
+for the same document share one fetch, and the first fetch of a document counts against its source's
+registration limit. When that limit, or the number of fetches allowed at once, is reached, the
+answer is `503 temporarily_unavailable` with `Retry-After`, never `invalid_client`. The issuer's
+metadata states `client_id_metadata_document_supported: true` while it can fetch one.
+
+The issuer serves the audiences its routes are bound to: a route's own `audience`, else its plane's
+`canonical_uri`, else the plane's mount below `public_url`. It is built once, at boot. An apply or
+reload that changes `public_url` or that set of audiences while the issuer serves, or that would
+start an issuer that is dormant, is refused with `409 restart_required`. A bare `issuer:` key is the
+same as no `issuer:` block.
 
 #### Binding a route to its auth instances (`<plane>.routes.<id>.auth_instances`)
 
@@ -963,7 +974,8 @@ Three steps; no delegate fails in any step, including a fleet that is mid-rollou
 
 1. Add the NEW key to `auth.signing_keys_verify_only` on every node.
 2. Swap: put the new key in `auth.signing_key` and the OLD key FIRST in `auth.signing_keys_verify_only`, on every node. Applying it re-seals, under the new key, the state the store keeps sealed under the old one (recoverable credentials, the deployment keyset row, the core issuer's kept signing key). When the re-seal is complete, one node logs `auth.signing_key rotation complete: every state the store kept sealed under the previous key is re-sealed under the current one; ...`. If a node logs BUSBAR-8024 (re-seal pending) instead, apply the same configuration again.
-3. After `delegated_mint.max_ttl` has passed, and once that line was logged, remove the old key from `auth.signing_keys_verify_only`.
+   When the core issuer serves, also restart each node after the swap: the issuer reads its keys at boot. The kept signing key is re-sealed at that boot, and the clients, codes and tokens the issuer stores are re-sealed by its sweep, which runs once a minute. Each node logs `every record the issuer keeps is sealed under the current auth.signing_key` when it has found nothing left under the old key; until every restarted node has logged it, keep the old key listed.
+3. After `delegated_mint.max_ttl` has passed, and once that line was logged (and the issuer's by every node, when it serves), remove the old key from `auth.signing_keys_verify_only`.
 
 A configuration that removes `auth.signing_key`, or replaces it without naming the old key FIRST in `auth.signing_keys_verify_only`, or removes the old key before the re-seal is complete, while the store holds state sealed under the old key, is refused with BUSBAR-8040 and the running keys are unchanged: that state would be lost. Rotating `auth.signing_key` still revokes every stored `bbk_` key.
 
@@ -2888,7 +2900,8 @@ running 128", naming its source); it is not refused, so a 1.5.5 configuration th
 boots. On Unix each worker is its own thread, runtime and listening socket, which is what the limit
 protects. Each launch variable that is set is said once at start
 (`BUSBAR-3029`), never echoing its value; one that is not a positive integer is not read and the
-next source decides. The `busbar starting` line states the count (`data_workers`).
+next source decides. The `busbar starting` line states the count of the file (`data_workers`); a stored
+overlay that sets another is said in a `config overlay: data_workers=<n>` line, and is the one that runs.
 Footprint-sensitive sidecars set 1 or 2.
 
 ```yaml

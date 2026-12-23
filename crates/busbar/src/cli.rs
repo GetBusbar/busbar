@@ -181,37 +181,11 @@ fn signing_key() -> (String, String, u8) {
     }
 }
 
-/// `--print-metadata-blocklist`: the built-in metadata denylist, then the operator's `security.blocked_metadata_hosts`, one
-/// entry a line. A config file that does not parse adds nothing and is named on stderr (never its text).
-fn metadata_blocklist(argv: &Argv) -> (String, String, u8) {
-    let path = busbar_config::locate(argv.config.as_deref());
-    let mut stderr = String::new();
-    let read = || {
-        std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| busbar_admin::blocked_hosts(&text))
-    };
-    let added = match path.exists().then(read) {
-        Some(Some(added)) => added,
-        Some(None) => {
-            let path = path.display();
-            let text = format!(
-                "config at {path} did not parse; printing the built-in metadata denylist \
-                 only (security.blocked_metadata_hosts skipped). Run busbar normally to see \
-                 the parse error"
-            );
-            stderr = format!("warning: {}\n", Refusal::new(3014, text));
-            Vec::new()
-        }
-        None => Vec::new(),
-    };
-    let mut stdout = String::new();
-    let added = added.iter().map(String::as_str);
-    for entry in busbar_admin::METADATA.iter().copied().chain(added) {
-        stdout.push_str(entry);
-        stdout.push('\n');
-    }
-    (stdout, stderr, 0)
+impl_one! {
+    /// `--print-metadata-blocklist`: the built-in metadata denylist, then the operator's `security.blocked_metadata_hosts`, one
+    /// entry a line. A config file that does not parse adds nothing and is named on stderr (never its text); one that
+    /// cannot be read is also a failure, unless none was named and none is at the default path.
+    fn metadata_blocklist(argv: &Argv) -> (String, String, u8) { let path = busbar_config::locate(argv.config.as_deref()); let read = std::fs::read_to_string(&path); let default = std::path::Path::new(busbar_config::load::DEFAULT_PATH); let (added, skipped, code) = match read.as_deref().map(busbar_admin::blocked_hosts) { Ok(Some(added)) => (added, None, 0), Ok(None) => (Vec::new(), Some("did not parse".to_owned()), 0), Err(_) if path == default && !path.exists() => (Vec::new(), None, 0), Err(error) => (Vec::new(), Some(format!("cannot be read ({error})")), FAILURE), }; let warned = |why: String| { let path = path.display(); let text = format!("config at {path} {why}; printing the built-in metadata denylist only (security.blocked_metadata_hosts skipped). Run busbar --validate to see why"); format!("warning: {}\n", Refusal::new(3014, text)) }; let stderr = skipped.map(warned).unwrap_or_default(); let mut stdout = String::new(); let added = added.iter().map(String::as_str); for entry in busbar_admin::METADATA.iter().copied().chain(added) { stdout.push_str(entry); stdout.push('\n'); } (stdout, stderr, code) }
 }
 
 /// `--list-plugins`: the plugins directory's inventory under the config's `plugins:` block, from the manifests
@@ -315,7 +289,7 @@ pub(crate) fn run(linked: &[Linked], build: Build, args: &[String]) -> ExitCode 
             (_, Some("--build-info")) => (format!("{}\n", build.info), String::new(), 0),
             (_, Some("--help" | "-h")) => (help(), String::new(), 0),
             (_, Some("--generate-signing-key")) => signing_key(),
-            (_, Some("--validate")) => return ExitCode::from(crate::boot::validate(linked, &argv)),
+            (_, Some("--validate")) => crate::boot::validate(linked, &argv),
             (_, Some("--print-metadata-blocklist")) => metadata_blocklist(&argv),
             (_, Some("--list-plugins")) => list_plugins(&argv),
             (_, Some("--restore")) => restore_config(&argv),
@@ -477,8 +451,16 @@ mod tests {
         )));
         assert!(help.contains("\n    --config-only       boot from the config file alone"));
         assert!(help.contains("(the Store overlay is left untouched)\n\nENDPOINTS (once running"));
+        assert!(help.contains("[--fresh-record-bootstrap <bootstrap.json>]"));
+        // `/metrics` is served by the admin listener alone.
+        let (data, admin) = help
+            .split_once("listen address from config.yaml `listen`):")
+            .and_then(|(_, served)| served.split_once("`admin_listen`"))
+            .expect("the endpoints of both listeners");
+        assert!(data.contains("/stats") && !data.contains("/metrics"));
+        assert!(admin.contains("/metrics"));
         assert!(help.ends_with(
-            "metrics\n\nDocs: https://getbusbar.com   ·   Source: https://github.com/GetBusbar/busbar\n"
+            "healthz\n\nDocs: https://getbusbar.com   ·   Source: https://github.com/GetBusbar/busbar\n"
         ));
     }
 
