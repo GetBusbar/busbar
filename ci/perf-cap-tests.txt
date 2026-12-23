@@ -10,6 +10,6 @@
 # Each test is either named `cap_perf_*` or carries a `// PERF-CAP: <what it caps>` line among the
 # attributes and comments directly above its `fn`. The filters in both nextest configs are generated from this list
 # (busbar-ci-checks `perf_cap_tests_tests`, which checks both).
-busbar-default::cap_perf_streams_2000	cap_perf_streams_2000	dist/default/tests/cap_perf_streams_2000.rs
-busbar-default::e2e_idle_connection_memory	e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held	dist/default/tests/e2e_idle_connection_memory.rs
-busbar-default::e2e_keepalive_latency	e2e_keepalive_latency_plain_kept_alive_round_trip_is_fast	dist/default/tests/e2e_keepalive_latency.rs
+busbar-default::root_1	cap_perf_streams_2000::cap_perf_streams_2000	dist/default/tests/cap_perf_streams_2000.rs
+busbar-default::root_1	e2e_idle_connection_memory::e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held	dist/default/tests/e2e_idle_connection_memory.rs
+busbar-default::root_1	e2e_keepalive_latency::e2e_keepalive_latency_plain_kept_alive_round_trip_is_fast	dist/default/tests/e2e_keepalive_latency.rs

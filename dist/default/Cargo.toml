@@ -415,20 +415,15 @@ str0m-proto = { version = "=0.7.0", default-features = false }
 sctp-proto = { version = "=0.11.0", default-features = false }
 dimpl = { version = "=0.9.0", default-features = false }
 
-# THE ROOT TESTS (CI-SLO, autotests = false above): every tests/*.rs is a module of the combined root_1 test
-# binary (tests/root_1/main.rs), so the suite links once instead of once per file (~190 links of the whole test
-# dependency graph were most of each macos-root shard's `cargo test --no-run`) and avoids duplicating the linked
-# engine and plugins across four binaries in root-tests.tar.zst. A test's id is
-# busbar-default::root_1 <file>::<test>. Separate binaries stay only where something names the binary or a
-# bare test name, or the process is the test's subject:
+# THE ROOT TESTS (CI-SLO, autotests = false above): every tests/*.rs (and tests/product/decisions_hooks.rs) is
+# a module of the combined root_1 test binary (tests/root_1/main.rs), so the suite links once instead of once
+# per file (~190 links of the whole test dependency graph were most of each macos-root shard's
+# `cargo test --no-run`) and keeps root-tests.tar.zst well under the artifact upload limit. A test's id is
+# busbar-default::root_1 <file>::<test>. Separate binaries stay only where the process itself is the test's
+# subject or CI runs it by `--test` name:
 # - freed_memory_holds_no_credential(_h2): each installs its own #[global_allocator];
-# - cap_perf_streams_2000, e2e_idle_connection_memory, e2e_keepalive_latency: ci/perf-cap-tests.txt and the
-#   .config/nextest.toml perf filters name busbar-default::<binary> and the bare test;
-# - e2e_load_smoke, e2e_xdialect, mcp_stdio_serve, sigv4_both_ways: .config/nextest.toml overrides name the
-#   binary or a bare test name (threads, test groups, slow timeouts, serial runs);
 # - default_config_no_outbound: busbar-ci engine-linux-only.yml runs it by --test name;
-# - e2e_no_phone_home: it sets TMPDIR for its own process and reads its own executable;
-# - decisions_hooks: a tests/product file, outside tests/.
+# - e2e_no_phone_home: it sets TMPDIR for its own process and reads its own executable.
 [[test]]
 name = "root_1"
 path = "tests/root_1/main.rs"
@@ -440,40 +435,6 @@ path = "tests/freed_memory_holds_no_credential.rs"
 [[test]]
 name = "freed_memory_holds_no_credential_h2"
 path = "tests/freed_memory_holds_no_credential_h2.rs"
-
-[[test]]
-name = "cap_perf_streams_2000"
-path = "tests/cap_perf_streams_2000.rs"
-
-[[test]]
-name = "e2e_idle_connection_memory"
-path = "tests/e2e_idle_connection_memory.rs"
-
-[[test]]
-name = "e2e_keepalive_latency"
-path = "tests/e2e_keepalive_latency.rs"
-
-[[test]]
-name = "e2e_load_smoke"
-path = "tests/e2e_load_smoke.rs"
-
-[[test]]
-name = "e2e_xdialect"
-path = "tests/e2e_xdialect.rs"
-
-[[test]]
-name = "mcp_stdio_serve"
-path = "tests/mcp_stdio_serve.rs"
-
-[[test]]
-name = "sigv4_both_ways"
-path = "tests/sigv4_both_ways.rs"
-
-# Boots the real binary with the webrequest hook image dropped in and decisions hooks bound (the
-# native path of the cases 239c3bddf6 deleted with the door router).
-[[test]]
-name = "decisions_hooks"
-path = "tests/product/decisions_hooks.rs"
 
 # Boots the image's shipped default, which names the operator credential (`admin-tokens`).
 [[test]]

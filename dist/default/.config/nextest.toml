@@ -12,9 +12,9 @@ experimental = ["setup-scripts"]
 [profile.default]
 default-filter = '''
 not (
-(binary_id(=busbar-default::cap_perf_streams_2000) & test(=cap_perf_streams_2000))
-| (binary_id(=busbar-default::e2e_idle_connection_memory) & test(=e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held))
-| (binary_id(=busbar-default::e2e_keepalive_latency) & test(=e2e_keepalive_latency_plain_kept_alive_round_trip_is_fast))
+(binary_id(=busbar-default::root_1) & test(=cap_perf_streams_2000::cap_perf_streams_2000))
+| (binary_id(=busbar-default::root_1) & test(=e2e_idle_connection_memory::e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held))
+| (binary_id(=busbar-default::root_1) & test(=e2e_keepalive_latency::e2e_keepalive_latency_plain_kept_alive_round_trip_is_fast))
 )
 '''
 
@@ -44,9 +44,9 @@ setup = 'canary-jemalloc'
 
 [profile.perf]
 default-filter = '''
-(binary_id(=busbar-default::cap_perf_streams_2000) & test(=cap_perf_streams_2000))
-| (binary_id(=busbar-default::e2e_idle_connection_memory) & test(=e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held))
-| (binary_id(=busbar-default::e2e_keepalive_latency) & test(=e2e_keepalive_latency_plain_kept_alive_round_trip_is_fast))
+(binary_id(=busbar-default::root_1) & test(=cap_perf_streams_2000::cap_perf_streams_2000))
+| (binary_id(=busbar-default::root_1) & test(=e2e_idle_connection_memory::e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held))
+| (binary_id(=busbar-default::root_1) & test(=e2e_keepalive_latency::e2e_keepalive_latency_plain_kept_alive_round_trip_is_fast))
 '''
 
 [test-groups]
@@ -57,9 +57,9 @@ default-filter = '''
 
 [[profile.default.overrides]]
 filter = '''
-(binary_id(=busbar-default::cap_perf_streams_2000) & test(=cap_perf_streams_2000))
-| (binary_id(=busbar-default::e2e_idle_connection_memory) & test(=e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held))
-| (binary_id(=busbar-default::e2e_keepalive_latency) & test(=e2e_keepalive_latency_plain_kept_alive_round_trip_is_fast))
+(binary_id(=busbar-default::root_1) & test(=cap_perf_streams_2000::cap_perf_streams_2000))
+| (binary_id(=busbar-default::root_1) & test(=e2e_idle_connection_memory::e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held))
+| (binary_id(=busbar-default::root_1) & test(=e2e_keepalive_latency::e2e_keepalive_latency_plain_kept_alive_round_trip_is_fast))
 '''
 test-group = "perf-cap"
 retries = 2
@@ -73,7 +73,7 @@ success-output = "immediate"
 # cap.perf.streams-2000 holds ~4,500 threads and ~4,500 sockets for its whole run; it runs alone so
 # it neither starves nor is starved by the tests beside it.
 [[profile.default.overrides]]
-filter = 'binary(cap_perf_streams_2000)'
+filter = 'binary_id(=busbar-default::root_1) & test(=cap_perf_streams_2000::cap_perf_streams_2000)'
 threads-required = "num-test-threads"
 
 # The gating load smoke (PROD-READINESS, tests/e2e_load_smoke.rs) runs about 95 s by design (boot,
@@ -81,20 +81,20 @@ threads-required = "num-test-threads"
 # it gates. Its clients and the node take four threads' worth of the runner, and it is given a stated
 # limit instead of whatever slow-timeout a profile sets: marked slow at 120 s, stopped at 240 s.
 [[profile.default.overrides]]
-filter = 'binary(e2e_load_smoke)'
+filter = 'binary_id(=busbar-default::root_1) & test(/^e2e_load_smoke::/)'
 threads-required = 4
 slow-timeout = { period = "120s", terminate-after = 2 }
 
 # The MCP cross-dialect table (e2e_xdialect_mcp) was stopped at 120 s in loop 40027 before its older-caller rows ran.
 # Given a stated limit: marked slow at 120 s, stopped at 480 s (172 s in loop 40475; it is not cut, its red-first cases and billing read across rows).
 [[profile.default.overrides]]
-filter = 'binary_id(=busbar-default::e2e_xdialect) & test(=e2e_xdialect_mcp)'
+filter = 'binary_id(=busbar-default::root_1) & test(=e2e_xdialect::e2e_xdialect_mcp)'
 slow-timeout = { period = "120s", terminate-after = 4 }
 
 # The llm table's parts (550 rows in 24 parts, every row several runs) run two at a time, ahead of the rest: in
 # pipeline 52811 four of them failed to connect to their own nodes at one instant (12:30:12.70) at six wide.
 [[profile.default.overrides]]
-filter = 'binary_id(=busbar-default::e2e_xdialect) & test(/^e2e_xdialect_llm_part_/)'
+filter = 'binary_id(=busbar-default::root_1) & test(/^e2e_xdialect::e2e_xdialect_llm_part_/)'
 test-group = "xdialect-llm"
 
 # Every XDIALECT test boots its own node and one far end per upstream dialect and runs its rows at once: all
@@ -102,13 +102,13 @@ test-group = "xdialect-llm"
 # to their own node ("Operation timed out") beside a health probe test that missed its ticks (pipeline 52809
 # macos-root 217243; the engine-owned llm corpus now runs its rows here). Six at a time.
 [[profile.default.overrides]]
-filter = 'binary_id(=busbar-default::e2e_xdialect)'
+filter = 'binary_id(=busbar-default::root_1) & test(/^e2e_xdialect::/)'
 test-group = "xdialect-nodes"
 
 # The LLM cross-dialect table was split into parts; part_00 carries the slowest rows.
 # Marked slow at 120 s, stopped at 240 s.
 [[profile.default.overrides]]
-filter = 'binary_id(=busbar-default::e2e_xdialect) & test(=e2e_xdialect_llm_part_00)'
+filter = 'binary_id(=busbar-default::root_1) & test(=e2e_xdialect::e2e_xdialect_llm_part_00)'
 slow-timeout = { period = "120s", terminate-after = 2 }
 
 # CI (busbar-release pipeline/check/test.yml runs every partition with `--profile ci`). It replaces the
@@ -131,7 +131,7 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 
 # The SigV4 fixture compiles and boots the release product: cold compilation is part of the test.
 [[profile.ci.overrides]]
-filter = 'test(=sigv4_is_verified_inbound_and_signed_outbound)'
+filter = 'test(=sigv4_both_ways::sigv4_is_verified_inbound_and_signed_outbound)'
 slow-timeout = { period = "60s", terminate-after = 20 }
 
 # TEMPORARY (decision 315b, CDT-FLAKY-ADMIN-CUSTODY / CDT-FLAKY-MCP-STDIO): the admin_application
@@ -140,16 +140,16 @@ slow-timeout = { period = "60s", terminate-after = 20 }
 [[profile.ci.overrides]]
 filter = '''
 test(/^distribution::admin_application_/)
-| test(/^(a_bound_session_serves_and_eof_with_a_live_subscription_exits_promptly|a_broken_stdout_ends_the_line_session_without_waiting_for_stdin_eof|a_budgeted_stdio_session_serves_within_budget_and_refuses_over_it|a_door_deployment_with_an_empty_chain_refuses_to_boot|a_governed_deployment_refuses_a_wrong_audience_credential|a_governed_deployment_refuses_an_uncredentialed_stdio_session|a_keyless_admitted_credential_with_no_grant_is_refused|a_real_created_namespace_retains_its_baseline_and_cannot_be_initialized_as_fresh_twice|a_shutdown_signal_ends_a_live_line_session_cleanly|a_stdin_read_error_is_not_a_successful_eof|an_ungranted_tool_is_refused_per_call_on_the_line|the_catalog_sections_are_required_only_when_a_linked_plane_requires_them|the_line_flag_with_no_plane_claiming_the_carrier_refuses_and_binds_nothing)$/)
+| test(/^mcp_stdio_serve::(a_bound_session_serves_and_eof_with_a_live_subscription_exits_promptly|a_broken_stdout_ends_the_line_session_without_waiting_for_stdin_eof|a_budgeted_stdio_session_serves_within_budget_and_refuses_over_it|a_door_deployment_with_an_empty_chain_refuses_to_boot|a_governed_deployment_refuses_a_wrong_audience_credential|a_governed_deployment_refuses_an_uncredentialed_stdio_session|a_keyless_admitted_credential_with_no_grant_is_refused|a_real_created_namespace_retains_its_baseline_and_cannot_be_initialized_as_fresh_twice|a_shutdown_signal_ends_a_live_line_session_cleanly|a_stdin_read_error_is_not_a_successful_eof|an_ungranted_tool_is_refused_per_call_on_the_line|the_catalog_sections_are_required_only_when_a_linked_plane_requires_them|the_line_flag_with_no_plane_claiming_the_carrier_refuses_and_binds_nothing)$/)
 '''
 test-group = "serial-admin-mcp"
 
 # ENV-KEEPALIVE-TIMING: a test that asserts a wall-clock bound runs with no other test beside it.
 [[profile.ci.overrides]]
 filter = '''
-test(=e2e_keepalive_latency_plain_kept_alive_requests_are_not_stalled)
-| test(=e2e_keepalive_latency_plain_kept_alive_round_trip_is_fast)
-| test(=e2e_keepalive_latency_tls_kept_alive_requests_are_not_stalled)
+test(=e2e_keepalive_latency::e2e_keepalive_latency_plain_kept_alive_requests_are_not_stalled)
+| test(=e2e_keepalive_latency::e2e_keepalive_latency_plain_kept_alive_round_trip_is_fast)
+| test(=e2e_keepalive_latency::e2e_keepalive_latency_tls_kept_alive_requests_are_not_stalled)
 '''
 threads-required = "num-test-threads"
 
