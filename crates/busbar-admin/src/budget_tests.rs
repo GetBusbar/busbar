@@ -60,3 +60,6 @@ mod views_tests;
 
 #[path = "parity_tests.rs"]
 mod parity_tests;
+
+#[path = "contract_tests.rs"]
+mod contract_tests;

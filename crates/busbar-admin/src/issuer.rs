@@ -27,7 +27,11 @@ use oauth_as::server::{
 
 mod cimd;
 mod consent;
+#[cfg(test)]
+mod judge_tests;
 mod keep;
+#[cfg(test)]
+mod page_tests;
 mod policy;
 mod sender;
 mod shared;
@@ -35,6 +39,8 @@ mod shared;
 #[path = "issuer/shared_tests.rs"]
 pub(crate) mod shared_tests;
 mod sign;
+#[cfg(test)]
+mod store_tests;
 mod throttle;
 
 pub use consent::CONSENT_PATH;
