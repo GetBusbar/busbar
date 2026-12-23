@@ -94,7 +94,7 @@ Most gateways ask you to pick between protocol breadth, raw overhead, and operat
 
 Measured 2026-11-10 on an m7g.4xlarge pinned to 4 cores, published at [onthebench.ai](https://onthebench.ai) (1.6.0 release measurements will refresh the Busbar column upon publication). Image sizes are compressed registry layers for `getbusbar/busbar:latest` and `ghcr.io/berriai/litellm:main-latest`, linux/amd64.
 
-Three things we will say against ourselves:
+Four things we will say against ourselves:
 
 - **LiteLLM's provider catalogue is far larger than ours**, and if you want an in-process Python router library or out-of-the-box presets for niche providers, that is a real reason to pick it. The protocol row above counts ingress-to-upstream *wire protocol* pairs, not provider presets (any OpenAI-compatible provider is still a YAML entry in your own `providers.yaml`).
 - **LiteLLM Rust has a small footprint** (`12.7 MiB` idle) and is moving quickly, though its streaming and cross-protocol surface is still narrow (`4/36` pairs).

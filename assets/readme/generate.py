@@ -461,6 +461,22 @@ def render_numbers_block(data=None):
         f'{m["steady_state_rss_mib"]:.1f} MiB steady state under sustained load, '
         f'returning to {m["recovered_rss_mib"]:.1f} MiB when the load stops.'
     )
+    if build.startswith("1.5."):
+        caption = (
+            f"*Published baseline: Busbar {build}, AWS m7g.4xlarge (Graviton3), 4-core pin, "
+            f"measured {day} (same-protocol OpenAI cell; across all {len(idles)} cells idle "
+            f"stayed between {lo:.2f} and {hi:.2f} MiB). Updated Busbar 1.6.0 benchmark "
+            "numbers will replace this baseline once the 1.6.0 release run publishes. "
+            "Live benchmark series and methodology: "
+            "[getbusbar.com/performance](https://getbusbar.com/performance/).*"
+        )
+    else:
+        caption = (
+            f"*Busbar {build}, AWS m7g.4xlarge (Graviton3), 4-core pin, measured {day}. "
+            f"Same-protocol OpenAI cell. Across all {len(idles)} cells idle stayed between "
+            f"{lo:.2f} and {hi:.2f} MiB. Live benchmark series and methodology: "
+            "[getbusbar.com/performance](https://getbusbar.com/performance/).*"
+        )
     block = "\n".join([
         NUMBERS_START,
         "<picture>",
@@ -473,10 +489,7 @@ def render_numbers_block(data=None):
         f'  <img src="assets/readme/memory-light.svg" alt="{mem_alt}">',
         "</picture>",
         "",
-        f"*Busbar {build}, AWS m7g.4xlarge (Graviton3), 4-core pin, measured {day}. "
-        f"Same-protocol OpenAI cell. Across all {len(idles)} cells idle stayed between "
-        f"{lo:.2f} and {hi:.2f} MiB. Live benchmark series and methodology: "
-        "[getbusbar.com/performance](https://getbusbar.com/performance/).*",
+        caption,
         NUMBERS_END,
     ])
     if "\u2014" in block or "\u2013" in block:
@@ -489,6 +502,7 @@ def render_field_block(data=None, install=None):
     inst = INSTALL if install is None else install
     src = d["source"]
     build = src["busbar_build"].split("@", 1)[0].rsplit(":", 1)[-1]
+    is_baseline_15 = build.startswith("1.5.")
     day = src["busbar_measured_at"][:10]
     cov = d["coverage"]
     dg = d["diagonal"]
@@ -512,18 +526,41 @@ def render_field_block(data=None, install=None):
     ll_ref = ll_img["image"] if ll_img["image"].startswith("ghcr.io/") else f"ghcr.io/{ll_img['image']}"
     lr = cov["litellm-rust"]
     kg = cov["kong"]
+    bf = cov["bifrost"]
     bb = cov[bb_key]
+
+    bb_col_head = f"Busbar *({build} baseline)*" if is_baseline_15 else f"Busbar {build}"
+    baseline_note = (
+        " (1.6.0 release measurements will refresh the Busbar column upon publication)"
+        if is_baseline_15
+        else ""
+    )
+    bf_p99_ratio = (
+        f" and ~{round(bf['p99'] / bb['p99'])}x higher p99 added latency "
+        f"(`{_fmt_int(bf['p99'])} µs` vs `{_fmt_int(bb['p99'])} µs`)"
+        if bf.get("p99") and bb.get("p99") and bf["p99"] > bb["p99"]
+        else ""
+    )
 
     block = "\n".join([
         FIELD_START,
         "## Why not LiteLLM, Kong or Bifrost",
+        "",
+        "Most gateways ask you to pick between protocol breadth, raw overhead, and "
+        "operational simplicity. Python gateways add hundreds of megabytes of "
+        "dependencies and millisecond latency; general API gateways bolt LLM plugins "
+        "onto proxies that were never designed for streaming model protocols or "
+        "tool-contract governance; narrower proxies cover only a handful of wire "
+        f"pairs. Busbar puts all {total_cells} native model protocol pairs, five "
+        "governed execution planes, and fault-attributed failover inside one Rust "
+        "binary with sub-100 µs p99 overhead.",
         "",
         "<picture>",
         '  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/field-dark.svg">',
         '  <img src="assets/readme/field-light.svg" alt="Wire protocol pairs served, idle resident memory and container image size, comparing Busbar with LiteLLM, Kong and Bifrost.">',
         "</picture>",
         "",
-        f"| | Busbar {build} | LiteLLM&nbsp;Py {ver('litellm-python')} | "
+        f"| | {bb_col_head} | LiteLLM&nbsp;Py {ver('litellm-python')} | "
         f"LiteLLM&nbsp;Rust {ver('litellm-rust')} | Kong {ver('kong')} | Bifrost {ver('bifrost')} |",
         "|---|---|---|---|---|---|",
         row(f"Wire protocol pairs served, of {total_cells}", lambda c: str(c["served"])),
@@ -537,25 +574,32 @@ def render_field_block(data=None, install=None):
         "|---|---|---|",
         f"| Busbar | **{bb_img['compressed_mib']:.2f} MiB**, {bb_img['layers']} layers "
         f"*(1.5.x scratch image; 1.6.0 uses a glibc base for runtime plugin loading)* "
-        f"| one **{hm['busbar_binary_mib']:.2f} MiB** binary *(1.5.x)* |",
+        f"| one **{hm['busbar_binary_mib']:.2f} MiB** binary *(1.5.x baseline)* |",
         f"| LiteLLM | {ll_img['compressed_mib']:.2f} MiB, {ll_img['layers']} layers "
         f"| **{hm['litellm_venv_mib']} MiB** across {hm['litellm_venv_packages']} packages |",
         "",
         f"Measured {day} on an m7g.4xlarge pinned to 4 cores, published at "
-        f"[onthebench.ai](https://onthebench.ai). Image sizes are compressed registry "
+        f"[onthebench.ai](https://onthebench.ai){baseline_note}. Image sizes are compressed registry "
         f"layers for `{bb_img['image']}` and `{ll_ref}`, {bb_img['platform']}.",
         "",
-        "Three things we will say against ourselves:",
+        "Four things we will say against ourselves:",
         "",
-        "- **LiteLLM's provider catalogue is far larger than ours**, and that is a real "
-        "reason to pick it. The coverage row counts ingress-to-upstream *wire protocol* "
-        "pairs, not providers.",
+        "- **LiteLLM's provider catalogue is far larger than ours**, and if you want "
+        "an in-process Python router library or out-of-the-box presets for niche "
+        "providers, that is a real reason to pick it. The protocol row above counts "
+        "ingress-to-upstream *wire protocol* pairs, not provider presets (any "
+        "OpenAI-compatible provider is still a YAML entry in your own `providers.yaml`).",
         f"- **LiteLLM Rust has a small footprint** (`{_fmt_mib(lr['idle_rss_mib'])}` idle) "
-        f"and is improving rapidly, though its streaming and protocol surface is still "
-        f"narrow (`{lr['served']}/{lr['total']}` pairs).",
-        f"- **Kong is a general API gateway** with an LLM plugin bolted on. That is why "
-        f"its streaming row reads {_fmt_ttft_prose(kg['ttft_p50_us'])} and ours reads "
-        f"{_fmt_ttft_prose(bb['ttft_p50_us'])}.",
+        f"and is moving quickly, though its streaming and cross-protocol surface is "
+        f"still narrow (`{lr['served']}/{lr['total']}` pairs).",
+        f"- **Kong is a general API gateway** with a mature non-AI plugin ecosystem "
+        f"and an LLM plugin bolted on. That is why its streaming row reads "
+        f"{_fmt_ttft_prose(kg['ttft_p50_us'])} while Busbar reads "
+        f"{_fmt_ttft_prose(bb['ttft_p50_us'])}, and why Kong makes more sense when you "
+        "specifically want one traditional REST ingress proxy.",
+        f"- **Bifrost covers {bf['served']}/{bf['total']} protocol pairs in Go**, "
+        f"with a larger memory footprint (`{_fmt_mib(bf['idle_rss_mib'])}` idle)"
+        f"{bf_p99_ratio} on this workload.",
         FIELD_END,
     ])
     if "\u2014" in block or "\u2013" in block:
