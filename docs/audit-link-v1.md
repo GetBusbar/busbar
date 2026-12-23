@@ -11,14 +11,18 @@ is needed. A line that carries selected billing evidence is sealed under
 `busbar.audit.billing_link.v1` (journal tag `audit.billing_line.v1`) instead; its fields are on
 [audit-billing-link-v1.md](audit-billing-link-v1.md), and it is vouched for by the page stamps on this page.
 
-The link line (journal tag `audit.link_line.v1`) is the audit line every unit seals on a node that has a
-`store:` (with no store there is no audit book and no line is written). A request whose caller was
-verified to a key, on a route that opens no unit (a listing, a route that moves no money), writes
-exactly one such line too: its principal, the status it was answered, no usage, no fee and no
-billing evidence. Nothing ledgered it, so nothing is counted for it. Answered with a refusal, the
-line states that refusal, never a completed request. That line never waits for its commit, even
-under `advanced.wait_for_commit`. An unverified or public answer writes no line of its own, and a
-refusal of a caller nobody verified is only counted. It is linked to its
+The link line (journal tag `audit.link_line.v1`) is the audit line every unit seals. On a node
+configured with a `store:`, lines are committed durably to the node's audit book (with an in-memory
+ring caching the newest 1,024 lines). On a node without a `store:`, sealed lines are kept only in
+an ephemeral in-memory ring of up to 1,024 lines that is lost on restart (headless deployments with
+no admin listener, durable store, exports, groups, or rate cards disable per-request sealing). A
+request whose caller was verified to a key, on a route that opens no unit (a listing, a route that
+moves no money), writes exactly one such line too: its principal, the status it was answered, no
+usage, no fee and no billing evidence. Nothing ledgered it, so nothing is counted for it. Answered
+with a refusal, an authenticated caller's line states that refusal, never a completed request. That
+line never waits for its commit, even under `advanced.wait_for_commit`. An unverified or public
+answer writes no line of its own, and a door rejection (such as a `401` refusal of an unverified
+caller) is counted only. It is linked to its
 predecessor by a fingerprint and carries no signature of its own. Authorship is proven for a whole
 page of lines at once by a page stamp (`audit.stamp.v1`) over the newest line's fingerprint: a
 stamp over line M, together with the digest-and-link walk from a line up to M, vouches for every

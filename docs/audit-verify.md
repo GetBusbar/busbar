@@ -1,23 +1,23 @@
 # Verify an audit range offline
 
 > **Note:** The standalone `busbar-audit-verify` CLI binary has been retired from the Busbar Engine
-> distribution; managed and offline audit verification is provided through **Busbar Console**.
-> The published digest and verification contracts below ([v7](audit-chain-digest-v7.md),
-> [link-v1](audit-link-v1.md), and [billing-link-v1](audit-billing-link-v1.md)) remain the
-> authoritative specification for verifying captured `/api/v1/admin/audit/*` responses with SHA-256
-> and strict Ed25519 verification.
+> distribution and is no longer built from `busbar-kernel-audit`. Managed and offline audit
+> verification is provided through **Busbar Console**. The published digest and verification
+> contracts below ([v7](audit-chain-digest-v7.md), [link-v1](audit-link-v1.md), and
+> [billing-link-v1](audit-billing-link-v1.md)) remain the authoritative specification for verifying
+> captured `/api/v1/admin/audit/*` responses with SHA-256 and strict Ed25519 verification.
 
-`busbar-audit-verify` (historical CLI interface; superseded by Busbar Console verification) verifies captured audit API responses without starting the busbar server,
-loading plugins, contacting a node, or reading any signing secret. It uses the published
-[v7](audit-chain-digest-v7.md), [link-v1](audit-link-v1.md) and
+The retired `busbar-audit-verify` CLI interface (superseded by Busbar Console verification)
+documented below specifies the offline verification rules for captured audit API responses without
+starting the busbar server, loading plugins, contacting a node, or reading any signing secret. It
+uses the published [v7](audit-chain-digest-v7.md), [link-v1](audit-link-v1.md) and
 [billing-link-v1](audit-billing-link-v1.md) digest contracts, SHA-256 and strict Ed25519
 verification. The older recipe pages ([v2](audit-chain-digest-v2.md), [v4](audit-chain-digest-v4.md),
 [v5](audit-chain-digest-v5.md), [v6](audit-chain-digest-v6.md)) describe what 1.6.0 development
-builds sealed; no release wrote them (1.5.5 named no recipe), and the verifier refuses a record
-naming one as an unknown recipe.
-The recipe pages are embedded in the executable. Linked windows support page stamps signed by
-the Bootstrap key, `live` and `final` pages signed by a per-boot notary key the Bootstrap key
-certified, break notices, and the node's seal row.
+builds sealed; no release wrote them (1.5.5 named no recipe), and a compliant verifier refuses a
+record naming one as an unknown recipe.
+Linked windows support page stamps signed by the Bootstrap key, `live` and `final` pages signed by
+a per-boot notary key the Bootstrap key certified, break notices, and the node's seal row.
 
 ```sh
 busbar-audit-verify --keys trusted-keys.json --range range.json
@@ -87,15 +87,14 @@ head proves an old prefix, not that it is the current tip. A signature proves po
 signing key, not an honest clock or absence of events that were never recorded. A key holder can
 rewrite and re-sign a chain; an independently preserved head detects rewrites affecting its prefix.
 
-What the record cannot prove on its own. `busbar-audit-verify` takes exactly three inputs: the
-trusted keys, one range, and optionally one retained head (`--keys`, `--range`, `--trusted-head`;
-`crates/busbar-kernel-audit/src/bin/busbar-audit-verify.rs:11`). It reads no store, no node list
-and no clock. Two cuts therefore pass without a retained head: a chain cut back to an earlier
-signed stamp (the shorter window reports `signed-consistent-window`), and a chain removed
-altogether (the verifier is never shown it). Each is detected only against evidence you keep
-outside the record: a retained head or stamp (`--trusted-head`) for the first, and your own list
-of the nodes that should have a chain for the second. Every report says so by carrying
-`freshness_verified: false` (`crates/busbar-kernel-audit/src/bin/audit_verify/mod.rs:410`).
+What the record cannot prove on its own. Offline verification takes exactly three inputs: the
+trusted keys, one range, and optionally one retained head (`--keys`, `--range`, `--trusted-head`).
+It reads no store, no node list and no clock. Two cuts therefore pass without a retained head: a
+chain cut back to an earlier signed stamp (the shorter window reports `signed-consistent-window`),
+and a chain removed altogether (the verifier is never shown it). Each is detected only against
+evidence you keep outside the record: a retained head or stamp (`--trusted-head`) for the first,
+and your own list of the nodes that should have a chain for the second. Every report says so by
+carrying `freshness_verified: false`.
 
 Exit status **1** means an input or verification failed; the reason is written to standard error.
 A short API response is reported as an incomplete requested fetch, not automatically as tampering.
@@ -140,6 +139,7 @@ refuses the whole range. A billing_link.v1 line in a legacy envelope, and an env
 Only the fields defined by the published recipe are digested; unrelated JSON additions are not
 authenticated by an audit signature.
 
-For source distributions, build the independent tool with
-`cargo build --locked --release -p busbar-kernel-audit --bin busbar-audit-verify`.
-No busbar server configuration or running deployment is needed to use the resulting executable.
+The standalone `busbar-audit-verify` binary has been retired and is no longer built from
+`busbar-kernel-audit`. Verify captured `/api/v1/admin/audit/*` responses through **Busbar Console**
+or an independent verifier implementing the published SHA-256 and Ed25519 contracts linked above;
+no running busbar server or signing secret is needed for offline verification.
