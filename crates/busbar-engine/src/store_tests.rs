@@ -510,7 +510,7 @@ mod admission_and_format {
         .expect_err("non-empty 1.5.5 IMPORT_NS dataset must be refused loudly");
         assert_eq!(err.code, 9007, "unexpected 1.5.5 import code: {err}");
         assert!(
-            err.to_string().contains("1.5.5"),
+            err.to_string().contains("1.5.5") && err.to_string().contains("busbar-migrate --store"),
             "unexpected 1.5.5 import refusal: {err}"
         );
         assert!(
