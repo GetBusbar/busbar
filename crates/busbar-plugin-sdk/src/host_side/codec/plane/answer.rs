@@ -262,42 +262,87 @@ sdk_one! {
         #[inline] fn into_plane_out(self, base: &'o [u8]) -> Option<PlaneOut<'o>> { Some(match self { Self::Empty => return None, Self::Respond(status) => PlaneOut::Respond { status }, Self::Header(name, o, l) => PlaneOut::Header(name, slice_of(base, o, l)), Self::Body(o, l) => PlaneOut::Body(slice_of(base, o, l)), Self::BodyUnchanged => PlaneOut::BodyUnchanged, Self::End => PlaneOut::End, Self::Trailers => PlaneOut::Trailers, Self::Forward(stream) => PlaneOut::Forward { stream }, Self::WantU(k, v) => PlaneOut::Want(k, FactRef::U(v)), Self::WantText(k, v) => PlaneOut::Want(k, FactRef::Text(v)), Self::UpCarrier(carrier, outbound) => PlaneOut::UpCarrier { carrier, outbound }, Self::UpMethod(m) => PlaneOut::UpMethod(m), Self::UpPath(p) => PlaneOut::UpPath(p), Self::UpOriginPath => PlaneOut::UpOriginPath, Self::UpScope(s) => PlaneOut::UpScope(s), Self::UpBody(o, l) => PlaneOut::UpBody(slice_of(base, o, l)), Self::UpBodyUnchanged => PlaneOut::UpBodyUnchanged, Self::UpEnd => PlaneOut::UpEnd, Self::UpCut => PlaneOut::UpCut, Self::UpOpen => PlaneOut::UpOpen, Self::UpNew(exchange, carrier, outbound) => PlaneOut::UpNew { exchange, carrier, outbound }, Self::FactU(k, v) => PlaneOut::Fact(k, FactRef::U(v)), Self::FactText(k, v) => PlaneOut::Fact(k, FactRef::Text(v)), Self::Ledger(thing, total_micros) => PlaneOut::Ledger { thing, total_micros }, Self::LedgerUnread(reason) => PlaneOut::LedgerUnread { reason }, Self::Finish => PlaneOut::Finish, Self::FinishClosed => PlaneOut::FinishClosed }) }
     }
     /// Validates the entire answer before delivering any item to `sink` or `record` (single pass up to [`HELD`]).
-    #[allow(clippy::too_many_arguments)] pub fn decode_recording(call: Call, demux: bool, declaration: Declaration<'_>, recs: Records<'_>, sink: &mut dyn FnMut(PlaneOut<'_>), record: &mut dyn FnMut(MetricObsIn<'_>), notes: &mut dyn Notes) -> Result<(), FaultReason> { let base = recs.rest(); let mut held: [FastHeld<'_>; HELD] = [const { FastHeld::Empty }; HELD]; let (mut items, mut spilled) = (0usize, false); notes.walked(); walk(call, demux, declaration, recs, notes, &mut |item| { if !spilled { if let Some(slot) = held.get_mut(items) { if let Some(fast) = FastHeld::from_held(base, item) { *slot = fast; } else { spilled = true; } } else { spilled = true; } } items += 1; })?; if !spilled { for slot in &mut held[..items] { if let Some(out) = core::mem::replace(slot, FastHeld::Empty).into_plane_out(base) { sink(out); } } return Ok(()); } let mut hand = |item: Held<'_>| match item { Held::Out(out) => sink(out), Held::Metric(observation) => record(observation) }; notes.walked(); walk(call, demux, declaration, recs, notes, &mut hand) }
+    pub fn decode_recording<'o>(
+        call: Call,
+        demux: bool,
+        declaration: Declaration<'o>,
+        recs: Records<'o>,
+        sink: &mut dyn FnMut(PlaneOut<'o>),
+        record: &mut dyn FnMut(MetricObsIn<'o>),
+        notes: &mut dyn Notes,
+    ) -> Result<(), FaultReason> {
+        let mut probe = recs;
+        if let Some(Ok(first)) = probe.next()
+            && first.tag == g::ANSWER_SLAB
+        {
+            if probe.next().is_some() {
+                return Err(misplaced(g::ANSWER_SLAB));
+            }
+            let cx = SlabCtx {
+                call,
+                demux,
+                declaration,
+            };
+            return decode_plane_slab(cx, first.body, sink, record, notes);
+        }
+        let base = recs.rest();
+        let mut held: [FastHeld<'_>; HELD] = [const { FastHeld::Empty }; HELD];
+        let (mut items, mut spilled) = (0usize, false);
+        notes.walked();
+        walk(call, demux, declaration, recs, notes, &mut |item| {
+            if !spilled {
+                if let Some(slot) = held.get_mut(items) {
+                    if let Some(fast) = FastHeld::from_held(base, item) {
+                        *slot = fast;
+                    } else {
+                        spilled = true;
+                    }
+                } else {
+                    spilled = true;
+                }
+            }
+            items += 1;
+        })?;
+        if !spilled {
+            for slot in &mut held[..items] {
+                if let Some(out) = core::mem::replace(slot, FastHeld::Empty).into_plane_out(base) {
+                    sink(out);
+                }
+            }
+            return Ok(());
+        }
+        let mut hand = |item: Held<'o>| match item {
+            Held::Out(out) => sink(out),
+            Held::Metric(observation) => record(observation),
+        };
+        notes.walked();
+        walk(call, demux, declaration, recs, notes, &mut hand)
+    }
 }
 
-/// Retired plane record tag encountered in a refused answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RetiredWord {
-    Tag(u16),
-}
-
-/// Returns the first retired plane tag at top level in `recs`, if any.
-pub fn retired_word(recs: Records<'_>) -> Option<RetiredWord> {
-    recs.filter_map(Result::ok).find_map(|rec| {
-        p::RETIRED_TAGS
-            .contains(&rec.tag)
-            .then_some(RetiredWord::Tag(rec.tag))
-    })
-}
-
-sdk_one! {
-    const PLANE_TAG_BASE: u16 = 0x0100;
-    const fn tag_bitset(tags: &[u16]) -> [u64; 8] { let mut bits = [0u64; 8]; let mut i = 0; while i < tags.len() { let off = tags[i].wrapping_sub(PLANE_TAG_BASE) as usize; assert!(off < 512, "plane tag outside 0x0100..=0x02FF bitset window"); bits[off >> 6] |= 1u64 << (off & 63); i += 1; } bits }
-    #[inline] const fn bitset_has(bits: &[u64; 8], tag: u16) -> bool { let off = tag.wrapping_sub(PLANE_TAG_BASE) as usize; off < 512 && (bits[off >> 6] & (1u64 << (off & 63))) != 0 }
-    const ADDED_BITS: [u64; 8] = tag_bitset(p::tag::ADDED_LIST);
-    const RETIRED_BITS: [u64; 8] = tag_bitset(&rt::RECORDS);
-}
-
-/// Walks and validates every record in `recs`, enforcing envelope, placement, revision, and cross-record rules.
-pub fn walk<'o>(
+struct SlabCtx<'o> {
     call: Call,
     demux: bool,
     declaration: Declaration<'o>,
-    recs: Records<'o>,
-    notes: &mut dyn Notes,
-    sink: &mut dyn FnMut(Held<'o>),
-) -> Result<(), FaultReason> {
-    let mut s = Seen {
+}
+
+fn expected_slab_op(call: Call) -> Option<u16> {
+    use crate::slab::op;
+    Some(match call {
+        Call::Request => op::PLANE_REQUEST,
+        Call::Upstream => op::PLANE_UPSTREAM,
+        Call::Piece(p::FROM_CLIENT) => op::PLANE_PIECE_CLIENT,
+        Call::Piece(p::FROM_UPSTREAM) => op::PLANE_PIECE_UPSTREAM,
+        Call::Piece(p::FROM_CORE) => op::PLANE_PIECE_CORE,
+        Call::End => op::PLANE_END,
+        Call::Render => op::PLANE_RENDER,
+        Call::Probe => op::PLANE_PROBE,
+        Call::Piece(_) | Call::Channel | Call::Rewrite | Call::Demux | Call::Tick => return None,
+    })
+}
+
+fn init_seen(call: Call, declaration: Declaration<'_>) -> Seen {
+    Seen {
         head: matches!(call, Call::Upstream | Call::Probe),
         inline_ok: declaration.single_ask(),
         piece_has_body: declaration.piece_flags() & p::P_BODY != 0,
@@ -305,54 +350,66 @@ pub fn walk<'o>(
         member_refusal_unknown: declaration.additions().revision() < p::F_MEMBER_REFUSAL_SINCE,
         ask_pending_unknown: declaration.additions().revision() < p::F_ASK_PENDING_SINCE,
         ..Seen::default()
-    };
-    for rec in recs {
-        let rec = rec.map_err(fault)?;
-        top_level(rec.tag)?;
-        if bitset_has(&ADDED_BITS, rec.tag) && !declaration.additions().knows(rec.tag) {
-            return Err(FaultReason::UnknownTag(rec.tag));
-        }
-        if rec.tag == g::METRIC && call != Call::Channel {
-            let observation = crate::host_side::answer::decode_metric(rec.body)
-                .map_err(FaultReason::BadRecords)?;
-            sink(Held::Metric(observation));
-            continue;
-        }
-        if rec.tag == t::CHANNEL && !demux {
-            return Err(FaultReason::UnknownTag(t::CHANNEL));
-        }
-        if bitset_has(&RETIRED_BITS, rec.tag) {
-            return Err(misplaced(rec.tag));
-        }
-        place(call, &mut s, &rec)?;
-        if matches!(
-            rec.tag,
-            g::CONVERSATION | t::CONTENT | g::FACT | g::FACT_TEXT
-        ) {
-            projection_caps(call, declaration, &mut s, &rec, notes)?;
-        }
-        let out = match rec.tag {
-            t::PROJECT_FIELD => project_field(&rec, declaration, &mut s, notes)?,
-            t::CONTENT => content(&rec, declaration).map_err(fault)?,
-            t::OUTPUT => output(&rec, declaration).map_err(fault)?,
-            t::OUTPUT_UNREAD => output_unread(&rec, declaration).map_err(fault)?,
-            g::FACT | g::FACT_TEXT if fact_key(&rec).map_err(fault)? == p::W_NEEDS => {
-                need(&rec, declaration).map_err(fault)?
-            }
-            _ => item(&rec).map_err(fault)?,
-        };
-        if call == Call::Channel
-            && matches!(&out, PlaneOut::Channel { carrier, .. } if *carrier != p::CARRIER_STDIO)
-        {
-            return Err(misplaced(rec.tag));
-        }
-        if matches!(&out, PlaneOut::Channel { flags, .. } if flags & p::CH_WATCH != 0)
-            && declaration.additions().revision() < p::CH_WATCH_SINCE
-        {
-            return Err(misplaced(rec.tag));
-        }
-        sink(Held::Out(out));
     }
+}
+
+fn walk_one_record<'o>(
+    call: Call,
+    demux: bool,
+    declaration: Declaration<'o>,
+    s: &mut Seen,
+    rec: &Rec<'o>,
+    notes: &mut dyn Notes,
+    sink: &mut dyn FnMut(Held<'o>),
+) -> Result<(), FaultReason> {
+    top_level(rec.tag)?;
+    if bitset_has(&ADDED_BITS, rec.tag) && !declaration.additions().knows(rec.tag) {
+        return Err(FaultReason::UnknownTag(rec.tag));
+    }
+    if rec.tag == g::METRIC && call != Call::Channel {
+        let observation =
+            crate::host_side::answer::decode_metric(rec.body).map_err(FaultReason::BadRecords)?;
+        sink(Held::Metric(observation));
+        return Ok(());
+    }
+    if rec.tag == t::CHANNEL && !demux {
+        return Err(FaultReason::UnknownTag(t::CHANNEL));
+    }
+    if bitset_has(&RETIRED_BITS, rec.tag) {
+        return Err(misplaced(rec.tag));
+    }
+    place(call, s, rec)?;
+    if matches!(
+        rec.tag,
+        g::CONVERSATION | t::CONTENT | g::FACT | g::FACT_TEXT
+    ) {
+        projection_caps(call, declaration, s, rec, notes)?;
+    }
+    let out = match rec.tag {
+        t::PROJECT_FIELD => project_field(rec, declaration, s, notes)?,
+        t::CONTENT => content(rec, declaration).map_err(fault)?,
+        t::OUTPUT => output(rec, declaration).map_err(fault)?,
+        t::OUTPUT_UNREAD => output_unread(rec, declaration).map_err(fault)?,
+        g::FACT | g::FACT_TEXT if fact_key(rec).map_err(fault)? == p::W_NEEDS => {
+            need(rec, declaration).map_err(fault)?
+        }
+        _ => item(rec).map_err(fault)?,
+    };
+    if call == Call::Channel
+        && matches!(&out, PlaneOut::Channel { carrier, .. } if *carrier != p::CARRIER_STDIO)
+    {
+        return Err(misplaced(rec.tag));
+    }
+    if matches!(&out, PlaneOut::Channel { flags, .. } if flags & p::CH_WATCH != 0)
+        && declaration.additions().revision() < p::CH_WATCH_SINCE
+    {
+        return Err(misplaced(rec.tag));
+    }
+    sink(Held::Out(out));
+    Ok(())
+}
+
+fn finish_seen(call: Call, s: &Seen) -> Result<(), FaultReason> {
     if s.raised && !s.continues_walk {
         return Err(misplaced(g::FACT_TEXT));
     }
@@ -393,6 +450,475 @@ pub fn walk<'o>(
         return Err(misplaced(t::CHANNEL));
     }
     Ok(())
+}
+
+fn decode_plane_slab<'o>(
+    cx: SlabCtx<'o>,
+    body: &'o [u8],
+    sink: &mut dyn FnMut(PlaneOut<'o>),
+    record: &mut dyn FnMut(MetricObsIn<'o>),
+    notes: &mut dyn Notes,
+) -> Result<(), FaultReason> {
+    use crate::slab::{Span, fact_kind, flags as sf, method, pair_flags, part_cls, validate_slab};
+
+    if !cx.declaration.answer_slab() || !cx.declaration.additions().knows(t::D_ANSWER_SLAB) {
+        return Err(FaultReason::UnknownTag(g::ANSWER_SLAB));
+    }
+    notes.walked();
+    let slab = validate_slab(body).map_err(fault)?;
+    let hdr = slab.header();
+    let Some(want_op) = expected_slab_op(cx.call) else {
+        return Err(misplaced(g::ANSWER_SLAB));
+    };
+    if hdr.op != want_op {
+        return Err(misplaced(g::ANSWER_SLAB));
+    }
+
+    let f = hdr.flags;
+    let mut s = init_seen(cx.call, cx.declaration);
+    let flow = matches!(cx.call, Call::Request | Call::Piece(_));
+    let upstream = matches!(cx.call, Call::Upstream | Call::Probe);
+
+    // Phase 1: seed `Seen` from slab header, facts, parts, pairs, and validate `ext_at`
+    // before delivering any item to `sink` or `record`.
+    if f & sf::FORWARD != 0 {
+        if !matches!(cx.call, Call::Request | Call::Piece(p::FROM_CORE)) {
+            return Err(misplaced(t::FORWARD));
+        }
+        s.forward = true;
+        if cx.call == Call::Request && s.inline_ok {
+            s.head = true;
+        }
+    }
+    let inline = cx.call == Call::Request && s.forward && s.inline_ok;
+
+    if f & sf::UP_ORIGIN_PATH != 0 {
+        if !cx.declaration.additions().knows(t::UP_ORIGIN_PATH) {
+            return Err(FaultReason::UnknownTag(t::UP_ORIGIN_PATH));
+        }
+        if !s.head || !(upstream || inline || flow) {
+            return Err(misplaced(t::UP_ORIGIN_PATH));
+        }
+        s.up = true;
+    }
+    if f & sf::UP_BODY_UNCHANGED != 0 {
+        if !cx.declaration.additions().knows(t::UP_BODY_UNCHANGED) {
+            return Err(FaultReason::UnknownTag(t::UP_BODY_UNCHANGED));
+        }
+        if !(cx.call == Call::Upstream || inline) {
+            return Err(misplaced(t::UP_BODY_UNCHANGED));
+        }
+        s.up = true;
+        s.up_body_unchanged = true;
+    }
+    if f & sf::CL_BODY_UNCHANGED != 0 {
+        if !cx.declaration.additions().knows(t::CL_BODY_UNCHANGED) {
+            return Err(FaultReason::UnknownTag(t::CL_BODY_UNCHANGED));
+        }
+        if cx.call != Call::Piece(p::FROM_UPSTREAM) || !s.piece_has_body {
+            return Err(misplaced(t::CL_BODY_UNCHANGED));
+        }
+        s.client = true;
+        s.cl_body_unchanged = true;
+    }
+    if f & sf::FINISH_CLOSED != 0 {
+        if !cx.declaration.additions().knows(t::FINISH_CLOSED) {
+            return Err(FaultReason::UnknownTag(t::FINISH_CLOSED));
+        }
+        if !flow {
+            return Err(misplaced(t::FINISH_CLOSED));
+        }
+        s.finish_closed = true;
+    }
+    if f & sf::RESPOND != 0 {
+        s.client = true;
+        if cx.call == Call::Render {
+            s.render = 1;
+        }
+    }
+    if f & sf::BODY != 0 {
+        s.client = true;
+        s.cl_body = true;
+        if cx.call == Call::Render {
+            s.render = 2;
+        }
+    }
+    if f & sf::TRAILERS != 0 {
+        s.client = true;
+        s.trailers = true;
+        s.render = 3;
+    }
+    if f & sf::END != 0 {
+        s.client = true;
+        s.render = 4;
+    }
+    if f & sf::UP_BODY != 0 {
+        if cx.call == Call::Request && !inline {
+            return Err(misplaced(t::UP_BODY));
+        }
+        s.up = true;
+        s.up_body = true;
+    }
+    if f & sf::UP_OPEN != 0 {
+        if cx.call != Call::Upstream {
+            return Err(misplaced(t::UP_OPEN));
+        }
+        s.up = true;
+        s.open_body = true;
+    }
+    if f & (sf::UP_END | sf::UP_CUT) != 0 {
+        if cx.call == Call::Request && !inline {
+            return Err(misplaced(if f & sf::UP_END != 0 {
+                t::UP_END
+            } else {
+                t::UP_CUT
+            }));
+        }
+        s.up = true;
+    }
+    if f & sf::HAS_PATH != 0 || hdr.method_id != method::NONE {
+        if !s.head {
+            return Err(misplaced(if hdr.method_id != method::NONE {
+                g::H_METHOD
+            } else {
+                g::H_PATH
+            }));
+        }
+        s.up = true;
+    }
+    if f & sf::HAS_WAKE_AT != 0 {
+        if !flow {
+            return Err(misplaced(t::WAKE_AT));
+        }
+        s.needs_session = true;
+    }
+    if f & (sf::LEDGER_UNREAD_UNREADABLE | sf::LEDGER_UNREAD_TRUNCATED) != 0 {
+        s.usage_unread = true;
+    }
+
+    for fl in slab.facts() {
+        let is_text = fl.kind == fact_kind::TEXT;
+        let text = is_text.then(|| slab.str_span(Span::unpack_u64(fl.value)));
+        if cx.call == Call::Request && PROJECTION_FACTS.contains(&fl.key) {
+            let bit = 1u32 << (fl.key - PROJECTION_FACTS.start());
+            if s.projected & bit != 0 {
+                let synth = Rec {
+                    tag: if is_text { g::FACT_TEXT } else { g::FACT },
+                    body: text.map_or(&[], str::as_bytes),
+                };
+                return Err(over_cap(cx.declaration, "facts", &synth, false, notes));
+            }
+            s.projected |= bit;
+        }
+        if fl.key == p::W_PROVIDER
+            && (s.provider_unknown || !is_text || core::mem::replace(&mut s.provider, true))
+        {
+            return Err(misplaced(g::FACT_TEXT));
+        }
+        if fl.key == p::F_MEMBER_REFUSAL {
+            let ok = !s.member_refusal_unknown
+                && text.is_some_and(|t| !t.is_empty() && t.len() <= p::MEMBER_REFUSAL_MAX)
+                && cx.call == Call::Piece(p::FROM_UPSTREAM)
+                && !core::mem::replace(&mut s.member_refusal, true);
+            if !ok {
+                return Err(misplaced(g::FACT_TEXT));
+            }
+        }
+        if fl.key == p::F_ASK_PENDING {
+            let ok = !s.ask_pending_unknown
+                && !is_text
+                && fl.value <= 1
+                && matches!(cx.call, Call::Piece(p::FROM_UPSTREAM | p::FROM_CORE))
+                && !core::mem::replace(&mut s.ask_pending, true);
+            if !ok {
+                return Err(misplaced(g::FACT));
+            }
+            s.ask_pending_set = fl.value == 1;
+        }
+        if is_want(fl.key) {
+            if !s.forward {
+                if fl.key != p::W_NEEDS || cx.call != Call::Piece(p::FROM_UPSTREAM) {
+                    return Err(misplaced(if is_text { g::FACT_TEXT } else { g::FACT }));
+                }
+                s.raised = true;
+            }
+            if fl.key == p::W_NEEDS {
+                let Some(text) = text else {
+                    return Err(fault(RecErr::Size));
+                };
+                validate_need_text(text, cx.declaration).map_err(fault)?;
+            }
+        }
+    }
+
+    for part in slab.parts() {
+        match part.cls {
+            part_cls::PLANE_MSG => s.client = true,
+            part_cls::PLANE_UP_MSG => {
+                if cx.call == Call::Request && !inline {
+                    return Err(misplaced(t::UP_MSG));
+                }
+                s.up = true;
+                s.up_msg = true;
+            }
+            _ => return Err(misplaced(g::ANSWER_SLAB)),
+        }
+    }
+
+    for (_, _, pair) in slab.pairs() {
+        if pair.flags & pair_flags::UPSTREAM != 0 {
+            if cx.call == Call::Request && !inline {
+                return Err(misplaced(g::PAIR));
+            }
+            s.up = true;
+        } else if upstream {
+            s.up = true;
+        } else {
+            s.client = true;
+        }
+    }
+
+    // Validate `ext_at` records against the slab-seeded `Seen` (forbidding slab-header duplicates
+    // and any extension message/trailer/head record that would replay after a primary terminal).
+    let ext_recs = slab.ext_records();
+    let cl_ended = f & (sf::END | sf::FINISH | sf::FINISH_CLOSED) != 0;
+    let cl_trailers_or_ended = cl_ended || f & sf::TRAILERS != 0;
+    let up_ended = f & (sf::UP_END | sf::UP_CUT | sf::FINISH | sf::FINISH_CLOSED) != 0;
+    let finished = f & (sf::FINISH | sf::FINISH_CLOSED) != 0;
+    for rec in ext_recs {
+        let rec = rec.map_err(fault)?;
+        if matches!(
+            rec.tag,
+            t::FINISH_CLOSED | t::FORWARD | g::H_METHOD | g::ANSWER_SLAB
+        ) {
+            return Err(misplaced(rec.tag));
+        }
+        if cl_trailers_or_ended
+            && matches!(
+                rec.tag,
+                t::RESPOND | t::BODY | t::CL_BODY_UNCHANGED | t::MSG | t::TRAILERS
+            )
+        {
+            return Err(misplaced(rec.tag));
+        }
+        if cl_ended && matches!(rec.tag, g::PAIR | t::END) {
+            return Err(misplaced(rec.tag));
+        }
+        if up_ended
+            && s.up_exchange == 0
+            && matches!(
+                rec.tag,
+                t::UP_BODY
+                    | t::UP_BODY_UNCHANGED
+                    | t::UP_OPEN
+                    | t::UP_MSG
+                    | t::UP_SCOPE
+                    | g::H_PATH
+                    | t::UP_END
+                    | t::UP_CUT
+            )
+        {
+            return Err(misplaced(rec.tag));
+        }
+        if finished && rec.tag == t::FINISH {
+            return Err(misplaced(rec.tag));
+        }
+        walk_one_record(
+            cx.call,
+            cx.demux,
+            cx.declaration,
+            &mut s,
+            &rec,
+            notes,
+            &mut |_| {},
+        )?;
+    }
+
+    finish_seen(cx.call, &s)?;
+
+    // Phase 2: whole answer validated; deliver items in canonical order.
+    if f & sf::FORWARD != 0 {
+        sink(PlaneOut::Forward {
+            stream: f & sf::FWD_STREAM != 0,
+        });
+    }
+    if let Some(m) = slab.method_str() {
+        sink(PlaneOut::UpMethod(m));
+    }
+    if let Some(path) = slab.path() {
+        sink(PlaneOut::UpPath(path));
+        if f & sf::UP_ORIGIN_PATH != 0 {
+            sink(PlaneOut::UpOriginPath);
+        }
+    }
+    for (name, val, pair) in slab.pairs() {
+        let is_up = pair.flags & pair_flags::UPSTREAM != 0
+            || (upstream && pair.flags & pair_flags::TRAILER == 0);
+        if is_up {
+            sink(PlaneOut::Header(name, val));
+        }
+    }
+    if f & sf::UP_BODY_UNCHANGED != 0 {
+        sink(PlaneOut::UpBodyUnchanged);
+    } else if f & sf::UP_BODY != 0 {
+        sink(PlaneOut::UpBody(slab.bytes_span(hdr.body)));
+    }
+    if f & sf::UP_OPEN != 0 {
+        sink(PlaneOut::UpOpen);
+    }
+    for part in slab.parts() {
+        if part.cls == part_cls::PLANE_UP_MSG {
+            sink(PlaneOut::UpMsg {
+                flags: part.flags,
+                bytes: slab.bytes_span(part.bytes),
+            });
+        }
+    }
+    if f & sf::UP_END != 0 {
+        sink(PlaneOut::UpEnd);
+    }
+    if f & sf::UP_CUT != 0 {
+        sink(PlaneOut::UpCut);
+    }
+
+    if f & sf::RESPOND != 0 {
+        sink(PlaneOut::Respond { status: hdr.status });
+    }
+    if !upstream {
+        for (name, val, pair) in slab.pairs() {
+            if pair.flags & (pair_flags::UPSTREAM | pair_flags::TRAILER) == 0 {
+                sink(PlaneOut::Header(name, val));
+            }
+        }
+    }
+    if f & sf::CL_BODY_UNCHANGED != 0 {
+        sink(PlaneOut::BodyUnchanged);
+    } else if f & sf::BODY != 0 {
+        sink(PlaneOut::Body(slab.bytes_span(hdr.body)));
+    }
+    for part in slab.parts() {
+        if part.cls == part_cls::PLANE_MSG {
+            sink(PlaneOut::Msg {
+                flags: part.flags,
+                bytes: slab.bytes_span(part.bytes),
+            });
+        }
+    }
+    if f & sf::TRAILERS != 0 {
+        sink(PlaneOut::Trailers);
+        for (name, val, pair) in slab.pairs() {
+            if pair.flags & pair_flags::TRAILER != 0 {
+                sink(PlaneOut::Header(name, val));
+            }
+        }
+    }
+    if f & sf::END != 0 {
+        sink(PlaneOut::End);
+    }
+
+    for fl in slab.facts() {
+        let v = if fl.kind == fact_kind::TEXT {
+            FactRef::Text(slab.str_span(Span::unpack_u64(fl.value)))
+        } else {
+            FactRef::U(fl.value)
+        };
+        sink(fact(fl.key, v));
+    }
+    for (thing, total_micros) in slab.usage() {
+        sink(PlaneOut::Ledger {
+            thing,
+            total_micros,
+        });
+    }
+    if f & sf::LEDGER_UNREAD_UNREADABLE != 0 {
+        sink(PlaneOut::LedgerUnread {
+            reason: crate::records::ledger::LU_UNREADABLE,
+        });
+    } else if f & sf::LEDGER_UNREAD_TRUNCATED != 0 {
+        sink(PlaneOut::LedgerUnread {
+            reason: crate::records::ledger::LU_TRUNCATED,
+        });
+    }
+    if f & sf::HAS_WAKE_AT != 0 {
+        sink(PlaneOut::WakeAt(hdr.wake_at));
+    }
+
+    if hdr.n_ext > 0 {
+        let mut replay_seen = init_seen(cx.call, cx.declaration);
+        // Replay validated `ext_at` items into `sink` and `record`.
+        let mut deliver = |held: Held<'o>| match held {
+            Held::Out(out) => sink(out),
+            Held::Metric(obs) => record(obs),
+        };
+        for rec in ext_recs {
+            let rec = rec.map_err(fault)?;
+            if rec.tag == g::METRIC && cx.call != Call::Channel {
+                let obs = crate::host_side::answer::decode_metric(rec.body)
+                    .map_err(FaultReason::BadRecords)?;
+                deliver(Held::Metric(obs));
+                continue;
+            }
+            let out = match rec.tag {
+                t::PROJECT_FIELD => project_field(&rec, cx.declaration, &mut replay_seen, notes)?,
+                t::CONTENT => content(&rec, cx.declaration).map_err(fault)?,
+                t::OUTPUT => output(&rec, cx.declaration).map_err(fault)?,
+                t::OUTPUT_UNREAD => output_unread(&rec, cx.declaration).map_err(fault)?,
+                g::FACT | g::FACT_TEXT if fact_key(&rec).map_err(fault)? == p::W_NEEDS => {
+                    need(&rec, cx.declaration).map_err(fault)?
+                }
+                _ => item(&rec).map_err(fault)?,
+            };
+            deliver(Held::Out(out));
+        }
+    }
+
+    if f & sf::FINISH != 0 {
+        sink(PlaneOut::Finish);
+    }
+    if f & sf::FINISH_CLOSED != 0 {
+        sink(PlaneOut::FinishClosed);
+    }
+    Ok(())
+}
+
+/// Retired plane record tag encountered in a refused answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetiredWord {
+    Tag(u16),
+}
+
+/// Returns the first retired plane tag at top level in `recs`, if any.
+pub fn retired_word(recs: Records<'_>) -> Option<RetiredWord> {
+    recs.filter_map(Result::ok).find_map(|rec| {
+        p::RETIRED_TAGS
+            .contains(&rec.tag)
+            .then_some(RetiredWord::Tag(rec.tag))
+    })
+}
+
+sdk_one! {
+    const PLANE_TAG_BASE: u16 = 0x0100;
+    const fn tag_bitset(tags: &[u16]) -> [u64; 8] { let mut bits = [0u64; 8]; let mut i = 0; while i < tags.len() { let off = tags[i].wrapping_sub(PLANE_TAG_BASE) as usize; assert!(off < 512, "plane tag outside 0x0100..=0x02FF bitset window"); bits[off >> 6] |= 1u64 << (off & 63); i += 1; } bits }
+    #[inline] const fn bitset_has(bits: &[u64; 8], tag: u16) -> bool { let off = tag.wrapping_sub(PLANE_TAG_BASE) as usize; off < 512 && (bits[off >> 6] & (1u64 << (off & 63))) != 0 }
+    const ADDED_BITS: [u64; 8] = tag_bitset(p::tag::ADDED_LIST);
+    const RETIRED_BITS: [u64; 8] = tag_bitset(&rt::RECORDS);
+}
+
+/// Walks and validates every record in `recs`, enforcing envelope, placement, revision, and cross-record rules.
+pub fn walk<'o>(
+    call: Call,
+    demux: bool,
+    declaration: Declaration<'o>,
+    recs: Records<'o>,
+    notes: &mut dyn Notes,
+    sink: &mut dyn FnMut(Held<'o>),
+) -> Result<(), FaultReason> {
+    let mut s = init_seen(call, declaration);
+    for rec in recs {
+        let rec = rec.map_err(fault)?;
+        walk_one_record(call, demux, declaration, &mut s, &rec, notes, sink)?;
+    }
+    finish_seen(call, &s)
 }
 
 /// Enforces per-call record placement rules for one record.
@@ -1148,19 +1674,24 @@ pub fn fact_key(rec: &Rec<'_>) -> Result<u32, RecErr> {
     Ok(rec.pod_tail::<FactTextRec>()?.0.key)
 }
 
-/// Validates a `W_NEEDS` record (`<declared-want-key>=<decimal u64>`).
-pub fn need<'o>(rec: &Rec<'o>, declaration: Declaration<'_>) -> Result<PlaneOut<'o>, RecErr> {
-    check(rec.tag == g::FACT_TEXT)?;
-    let (f, text) = rec.pod_tail::<FactTextRec>()?;
-    check(f._r == 0)?;
-    let text = utf8(text)?;
+/// Validates `<declared-want-key>=<decimal u64>` text for `W_NEEDS`.
+fn validate_need_text(text: &str, declaration: Declaration<'_>) -> Result<(), RecErr> {
     let (name, least) = text.split_once('=').ok_or(RecErr::Size)?;
     check(
         declaration.is_want_key(name)
             && !least.is_empty()
             && least.bytes().all(|b| b.is_ascii_digit())
             && least.parse::<u64>().is_ok(),
-    )?;
+    )
+}
+
+/// Validates a `W_NEEDS` record (`<declared-want-key>=<decimal u64>`).
+pub fn need<'o>(rec: &Rec<'o>, declaration: Declaration<'_>) -> Result<PlaneOut<'o>, RecErr> {
+    check(rec.tag == g::FACT_TEXT)?;
+    let (f, text) = rec.pod_tail::<FactTextRec>()?;
+    check(f._r == 0)?;
+    let text = utf8(text)?;
+    validate_need_text(text, declaration)?;
     Ok(PlaneOut::Want(f.key, FactRef::Text(text)))
 }
 

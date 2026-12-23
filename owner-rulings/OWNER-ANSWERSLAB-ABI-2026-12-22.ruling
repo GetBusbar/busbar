@@ -1,0 +1,36 @@
+busbar-owner-ruling v1
+id: OWNER-ANSWERSLAB-ABI-2026-12-22
+
+Approve additive core 2.3 AnswerSlab C-ABI extension, plane revision 5, and
+transport revision 2 for Wave B across compiled-in and external plugins:
+
+1. Core 2.3 (`generic.minor 3`, `GENERIC_FP = 0xd42edb2086b04351`):
+   - Adds generic record tag `ANSWER_SLAB = 0x0063` and `SLAB_VERSION = 1`.
+   - Adds fixed POD layouts `Span` (8B), `AnswerSlab` (88B), `FactSlot` (16B),
+     `UsageSlot` (16B), `PartSlot` (24B), `PairSlot` (20B) and wire vocabulary
+     constants (`slab_op`, `slab_flags`, `slab_method`, `slab_fact_kind`,
+     `slab_part_cls`, `slab_pair_flags`, `slab_known_header`).
+   - Preserves `Entry`, 72-byte `Call`, `RawOut`, core 2.0 BASE, core 2.1
+     (`0xf437a64c212d7a55`), core 2.2 (`0xc6e4ff8cd1b32340`), and all seven
+     kind BASE fingerprints byte-identical.
+   - Enforces "stamping follows use": plugins opt in via Cargo feature
+     `answer-slab` to stamp core 2.3; all other plugins continue to stamp core
+     2.1 or 2.2 unchanged.
+
+2. Plane revision 5 (`plane.added`, `ADDITIONS_FP = 0x6fdc9888037f7fcc`):
+   - Adds `D_ANSWER_SLAB = 0x01D1` (`since = 5, absent = not_stated`).
+
+3. Transport revision 2 (`transport.added`, `ADDITIONS_FP = 0xf62bb5b85fd000eb`):
+   - Adds `D_ANSWER_SLAB = 0x018A` (`since = 2, absent = not_stated`).
+
+4. Q24 custody and uniformity:
+   - Host owns the output buffer; secret bytes live at `[secret_at..arena_len)`
+     and are written exclusively through `RawWrite::append_secret`.
+   - One uniform record path serves both compiled-in (`busbar-host`) and
+     external `.so` (`plugin-loader`) plugins with zero side-channels.
+
+5. Released contract pins (`pins/core.pin`):
+   - Records the ascending released core contract lines in `pins/core.pin` for
+     `release-engine` (`RELEASE_KIND=rc|final`) admission:
+     `2.0 0xb80fd7004d6ec6ba`, `2.1 0xf437a64c212d7a55`,
+     `2.2 0xc6e4ff8cd1b32340`, and `2.3 0xd42edb2086b04351`.

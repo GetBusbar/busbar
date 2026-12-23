@@ -34,9 +34,11 @@ esac
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 frozen="$root/crates/busbar-plugin-sdk/abi.frozen"
+abipin="$root/crates/busbar-plugin-sdk/abi.pin"
 versions="$root/crates/busbar-plugin-sdk/src/versions.rs"
 pins="$root/pins"
 [ -f "$frozen" ] || { echo "released-pins: $frozen is missing (run after the interface move's pin commit)" >&2; exit 1; }
+[ -f "$abipin" ] || { echo "released-pins: $abipin is missing" >&2; exit 1; }
 [ -f "$versions" ] || { echo "released-pins: $versions is missing" >&2; exit 1; }
 
 # The core's numbers (CORE, CORE_MINOR) are declared in the stamp's core block and re-exported by versions.rs.
@@ -67,9 +69,9 @@ line_shape='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*) 0x[0-9a-f]{16}$'
 zero='0x0000000000000000'
 # 0x0 is the move pin commit's placeholder, never a fingerprint (designer 2B-console 19:41 B2): refused before
 # anything is written.
-placeholder="$(grep -E "^(generic|store|secret|auth|hook|export|plane|transport) [0-9]+ ${zero}\$" "$frozen" || true)"
+placeholder="$(grep -E "^(generic|generic\.minor|store|secret|auth|hook|export|plane|transport) [0-9]+ ${zero}\$" "$frozen" "$abipin" || true)"
 if [ -n "$placeholder" ]; then
-  echo "released-pins: crates/busbar-plugin-sdk/abi.frozen holds the 0x0 placeholder (${placeholder//$'\n'/; }): write the pins once CI has computed the real values" >&2
+  echo "released-pins: abi.frozen/abi.pin holds the 0x0 placeholder (${placeholder//$'\n'/; }): write the pins once CI has computed the real values" >&2
   exit 1
 fi
 stale=0
@@ -90,30 +92,41 @@ for row in core:generic:CORE store:store:STORE secret:secret:SECRET auth:auth:AU
     echo "released-pins: ${word}: crates/busbar-plugin-sdk/abi.frozen states first number ${frozen_first}, the source speaks ${first}" >&2
     exit 1
   fi
-  # The core's `generic` line is its frozen BASE (the <first>.0 fingerprint); a core second number above 0 is
-  # released at the fingerprint of its `generic.minor <second> 0x<fp>` revision line (core 2.1, PM ABI ruling).
+  # Build the ascending expected lines for this contract.
+  # For core, `generic` in abi.frozen is <first>.0 (BASE), and each `generic.minor <m>` in
+  # abi.pin for 1..=CORE_MINOR supplies the ascending <first>.<m> released lines.
+  wants=()
   if [ "$word" = core ]; then
-    minor_line="$(grep -E "^generic\.minor ${second} 0x[0-9a-f]{16}\$" "$frozen" || true)"
-    if [ -n "$minor_line" ]; then
-      wire="${minor_line##* }"
-    elif [ "$second" != 0 ]; then
-      echo "released-pins: core ${first}.${second}: crates/busbar-plugin-sdk/abi.frozen has no \`generic.minor ${second} 0x<16 hex>\` line" >&2
-      exit 1
-    fi
-    if [ "$wire" = "$zero" ]; then
-      echo "released-pins: core ${first}.${second}: crates/busbar-plugin-sdk/abi.frozen holds the 0x0 placeholder" >&2
-      exit 1
-    fi
+    wants+=("${first}.0 ${wire}")
+    m=1
+    while [ "$m" -le "$second" ]; do
+      minor_line="$(grep -E "^generic\.minor ${m} 0x[0-9a-f]{16}\$" "$abipin" || true)"
+      if [ -z "$minor_line" ] || [ "$(printf '%s\n' "$minor_line" | wc -l | tr -d ' ')" != 1 ]; then
+        echo "released-pins: core ${first}.${m}: crates/busbar-plugin-sdk/abi.pin has no single \`generic.minor ${m} 0x<16 hex>\` line" >&2
+        exit 1
+      fi
+      minor_wire="${minor_line##* }"
+      if [ "$minor_wire" = "$zero" ]; then
+        echo "released-pins: core ${first}.${m}: crates/busbar-plugin-sdk/abi.pin holds the 0x0 placeholder" >&2
+        exit 1
+      fi
+      wants+=("${first}.${m} ${minor_wire}")
+      m=$((m + 1))
+    done
+  else
+    wants+=("${first}.${second} ${wire}")
   fi
-  want="${first}.${second} ${wire}"
+  for w in "${wants[@]}"; do
+    echo "${word}: ${w}"
+  done
   file="$pins/${word}.pin"
-  echo "${word}: ${want}"
   if [ ! -e "$file" ]; then
     if [ "$check" = 1 ]; then echo "released-pins: pins/${word}.pin is missing" >&2; stale=1; continue; fi
-    printf '%s\n' "$want" >"$file"
+    printf '%s\n' "${wants[@]}" >"$file"
     continue
   fi
   last=""
+  have_lines=()
   while IFS= read -r have || [ -n "$have" ]; do
     if ! [[ "$have" =~ $line_shape ]]; then
       echo "released-pins: pins/${word}.pin: \`${have}\` is not \`<first>.<second> 0x<16 hex>\`" >&2
@@ -127,19 +140,30 @@ for row in core:generic:CORE store:store:STORE secret:secret:SECRET auth:auth:AU
       echo "released-pins: pins/${word}.pin: lines do not ascend at \`${have}\`" >&2
       exit 1
     fi
-    if [ "${have%% *}" = "${first}.${second}" ] && [ "$have" != "$want" ]; then
-      echo "released-pins: pins/${word}.pin: ${first}.${second} is released as \`${have}\`; the tree says \`${want}\`: a released line is never edited" >&2
-      exit 1
-    fi
+    for w in "${wants[@]}"; do
+      if [ "${have%% *}" = "${w%% *}" ] && [ "$have" != "$w" ]; then
+        echo "released-pins: pins/${word}.pin: ${w%% *} is released as \`${have}\`; the tree says \`${w}\`: a released line is never edited" >&2
+        exit 1
+      fi
+    done
+    have_lines+=("$have")
     last="$have"
   done <"$file"
   [ -n "$(tail -c 1 "$file")" ] && { echo "released-pins: pins/${word}.pin does not end in a newline" >&2; exit 1; }
-  if [ "$last" = "$want" ]; then continue; fi
-  if [ -n "$last" ] && [ "$(compare "${last%% *}" "${first}.${second}")" != -1 ]; then
-    echo "released-pins: pins/${word}.pin: the source speaks ${first}.${second}, below the last released line \`${last}\`" >&2
-    exit 1
-  fi
-  if [ "$check" = 1 ]; then echo "released-pins: pins/${word}.pin lacks \`${want}\`" >&2; stale=1; continue; fi
-  printf '%s\n' "$want" >>"$file"
+  for w in "${wants[@]}"; do
+    found=0
+    for h in "${have_lines[@]}"; do
+      if [ "$h" = "$w" ]; then found=1; break; fi
+    done
+    if [ "$found" = 1 ]; then continue; fi
+    if [ -n "$last" ] && [ "$(compare "${last%% *}" "${w%% *}")" != -1 ]; then
+      echo "released-pins: pins/${word}.pin: missing \`${w}\` below last released line \`${last}\`" >&2
+      exit 1
+    fi
+    if [ "$check" = 1 ]; then echo "released-pins: pins/${word}.pin lacks \`${w}\`" >&2; stale=1; continue; fi
+    printf '%s\n' "$w" >>"$file"
+    have_lines+=("$w")
+    last="$w"
+  done
 done
 exit "$stale"

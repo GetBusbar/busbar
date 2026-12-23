@@ -1539,8 +1539,10 @@ each dialect translates, field by field, is listed in the
   interchangeable on its own: you name them, and Busbar checks the claim against fingerprints it
   already computed (the approved tool schema digest on MCP, the approved card fingerprint on A2A)
   before it moves anything, naming both fingerprints when they disagree. Two limits are
-  deliberate: once a dispatch has gone out only operations you listed in `repeatable:` may be sent
-  again, and an accepted A2A task stays pinned to the member that accepted it. An absent section
+  deliberate: once request bytes have been written, a call is moved to another member only on a
+  confirmed pre-execution refusal (`429`, `503`, `529`, or auth/billing/context-length), never on
+  an indeterminate transport drop, timeout, redirect, or generic `500`, and an accepted A2A task
+  stays pinned to the member that accepted it. An absent section
   is exactly the previous behaviour. See [the circuit breaker guide](docs/circuit-breaker.md).
 - **Busbar is an MCP server.** Add an `mcp:` block naming your endpoint's canonical URI and your
   identity provider, and Busbar mounts an MCP endpoint plus the OAuth 2.1 discovery surface that

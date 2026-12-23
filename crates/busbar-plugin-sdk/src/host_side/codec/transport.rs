@@ -63,7 +63,7 @@ pub fn decode_declares<'a>(
     let mut owned: Vec<Box<str>> = Vec::new();
     let mut messages = false;
     let mut idle = false;
-    let (mut flush, mut paced) = (false, false);
+    let (mut flush, mut paced, mut answer_slab) = (false, false, false);
     let bad = |ok: bool| if ok { Ok(()) } else { Err(RecErr::Size) };
     for (item, bytes) in items {
         match item {
@@ -126,6 +126,10 @@ pub fn decode_declares<'a>(
                 bad(bytes.is_empty() && !paced)?;
                 paced = true;
             }
+            tag::D_ANSWER_SLAB => {
+                bad(bytes.is_empty() && !answer_slab)?;
+                answer_slab = true;
+            }
             _ => {}
         }
     }
@@ -137,6 +141,7 @@ pub fn decode_declares<'a>(
         idle,
         flush,
         paced,
+        answer_slab,
     })
 }
 
@@ -224,6 +229,7 @@ pub struct TransportDeclares {
     pub idle: bool,
     pub flush: bool,
     pub paced: bool,
+    pub answer_slab: bool,
 }
 
 pub enum TransportOut<'o> {
@@ -274,6 +280,13 @@ pub enum TransportOut<'o> {
         stream: u64,
         end_stream: bool,
         head: Records<'o>,
+    },
+    /// Stream head carried inside a validated core 2.3 `AnswerSlab` (same in-order slot as
+    /// `StreamHead`; materialized into records via [`crate::slab::encode_slab_head`] when needed).
+    SlabHead {
+        stream: u64,
+        end_stream: bool,
+        slab: crate::slab::ValidatedSlab<'o>,
     },
     StreamBody {
         stream: u64,
@@ -574,19 +587,86 @@ impl DecodeUnwalkedErr {
     }
 }
 
-macro_rules! sdk_one { ($($i:item)*) => { $($i)* }; }
+impl TransportBatch<'_> {
+    pub fn clear(&mut self) {
+        for slot in &mut self.inline[..self.inline_len] {
+            *slot = None;
+        }
+        self.inline_len = 0;
+        self.overflow.clear();
+        self.pos = 0;
+    }
+}
 
-sdk_one! {
-    impl TransportBatch<'_> { pub fn clear(&mut self) { for slot in &mut self.inline[..self.inline_len] { *slot = None; } self.inline_len = 0; self.overflow.clear(); self.pos = 0; } }
-    /// Validates and decodes an OK transport answer in ONE pass into caller-owned `batch`.
-    /// Whole-or-nothing: on error `batch` is cleared and yields no items.
-    pub fn decode_batch_into<'o>(recs: Records<'o>, call: Call<'_>, wire: &mut Wire, batch: &mut TransportBatch<'o>) -> Result<(), Bad> { batch.clear(); if recs.rest().is_empty() && !matches!(call, Call::Begin) && call.input().is_none() { return Ok(()); }; if let Err(bad) = walk(recs, call, wire, batch) { batch.clear(); return Err(bad); } Ok(()) }
-    /// Validates and decodes an OK transport answer in ONE pass into a bounded borrowed [`TransportBatch`].
-    pub fn decode_batch<'o>(recs: Records<'o>, call: Call<'_>, wire: &mut Wire) -> Result<TransportBatch<'o>, Bad> { let mut batch = TransportBatch::empty(); decode_batch_into(recs, call, wire, &mut batch)?; Ok(batch) }
-    /// Fuses all three transport FFI answer walks into ONE pass over a deferred OK answer (`Unwalked`), writing into caller-owned `batch`.
-    pub fn decode_unwalked_batch_into<'o>(unwalked: Unwalked<'o>, call: Call<'_>, wire: &mut Wire, batch: &mut TransportBatch<'o>) -> Result<(), DecodeUnwalkedErr> { let mut bad = None; match unwalked.walk(|recs| decode_batch_into(recs, call, wire, batch).map_err(|e| { bad = Some(e); e.reason() })) { Ok(()) => Ok(()), Err(Refusal::Envelope(reason)) => { batch.clear(); Err(DecodeUnwalkedErr::Envelope(reason)) } Err(Refusal::Decode(_)) => { batch.clear(); Err(DecodeUnwalkedErr::Transport(bad.unwrap_or(Bad::Rec(RecErr::Size)))) } } }
-    /// Fuses all three transport FFI answer walks into ONE pass over a deferred OK answer (`Unwalked`), returning a borrowed [`TransportBatch`].
-    pub fn decode_unwalked_batch<'o>(unwalked: Unwalked<'o>, call: Call<'_>, wire: &mut Wire) -> Result<TransportBatch<'o>, DecodeUnwalkedErr> { let mut batch = TransportBatch::empty(); decode_unwalked_batch_into(unwalked, call, wire, &mut batch)?; Ok(batch) }
+/// Validates and decodes an OK transport answer in ONE pass into caller-owned `batch`.
+/// Whole-or-nothing: on error `batch` is cleared and yields no items.
+pub fn decode_batch_into<'o>(
+    recs: Records<'o>,
+    call: Call<'_>,
+    wire: &mut Wire,
+    batch: &mut TransportBatch<'o>,
+) -> Result<(), Bad> {
+    batch.clear();
+    if recs.rest().is_empty() && !matches!(call, Call::Begin) && call.input().is_none() {
+        return Ok(());
+    }
+    if let Err(bad) = walk(recs, call, wire, batch) {
+        batch.clear();
+        return Err(bad);
+    }
+    Ok(())
+}
+
+/// Validates and decodes an OK transport answer in ONE pass into a bounded borrowed [`TransportBatch`].
+pub fn decode_batch<'o>(
+    recs: Records<'o>,
+    call: Call<'_>,
+    wire: &mut Wire,
+) -> Result<TransportBatch<'o>, Bad> {
+    let mut batch = TransportBatch::empty();
+    decode_batch_into(recs, call, wire, &mut batch)?;
+    Ok(batch)
+}
+
+/// Fuses all three transport FFI answer walks into ONE pass over a deferred OK answer (`Unwalked`),
+/// writing into caller-owned `batch`.
+pub fn decode_unwalked_batch_into<'o>(
+    unwalked: Unwalked<'o>,
+    call: Call<'_>,
+    wire: &mut Wire,
+    batch: &mut TransportBatch<'o>,
+) -> Result<(), DecodeUnwalkedErr> {
+    let mut bad = None;
+    match unwalked.walk(|recs| {
+        decode_batch_into(recs, call, wire, batch).map_err(|e| {
+            bad = Some(e);
+            e.reason()
+        })
+    }) {
+        Ok(()) => Ok(()),
+        Err(Refusal::Envelope(reason)) => {
+            batch.clear();
+            Err(DecodeUnwalkedErr::Envelope(reason))
+        }
+        Err(Refusal::Decode(_)) => {
+            batch.clear();
+            Err(DecodeUnwalkedErr::Transport(
+                bad.unwrap_or(Bad::Rec(RecErr::Size)),
+            ))
+        }
+    }
+}
+
+/// Fuses all three transport FFI answer walks into ONE pass over a deferred OK answer (`Unwalked`),
+/// returning a borrowed [`TransportBatch`].
+pub fn decode_unwalked_batch<'o>(
+    unwalked: Unwalked<'o>,
+    call: Call<'_>,
+    wire: &mut Wire,
+) -> Result<TransportBatch<'o>, DecodeUnwalkedErr> {
+    let mut batch = TransportBatch::empty();
+    decode_unwalked_batch_into(unwalked, call, wire, &mut batch)?;
+    Ok(batch)
 }
 
 /// Sink-delivering wrapper over [`decode_unwalked_batch`].
@@ -618,245 +698,513 @@ pub fn decode(
     Ok(())
 }
 
+#[derive(Default)]
+struct WalkState {
+    seen: bool,
+    upgraded: bool,
+    after_upgrade: bool,
+    // `begin` stated `SESSION`; `STREAM_BUSY` must be alone; `ingest`/`timer` require one `TAKEN`.
+    stated: bool,
+    alone: bool,
+    taken: bool,
+    // Combined slab + extension disposition (prevents duplicate close, duplicate head, or
+    // post-end stream records across primary slab, ordered parts, and `ext_at`).
+    slab_mode: bool,
+    closed: bool,
+    slab_head_stream: Option<u64>,
+    ended_inline: Option<u64>,
+    ended_spill: Vec<u64>,
+}
+
+impl WalkState {
+    fn is_ended(&self, stream: u64) -> bool {
+        self.ended_inline == Some(stream) || self.ended_spill.contains(&stream)
+    }
+
+    fn mark_ended(&mut self, stream: u64) {
+        if self.ended_inline.is_none() {
+            self.ended_inline = Some(stream);
+        } else if !self.is_ended(stream) {
+            self.ended_spill.push(stream);
+        }
+    }
+}
+
+fn finish_walk(call: Call<'_>, state: &WalkState) -> Result<(), Bad> {
+    if matches!(call, Call::Begin) && !state.stated {
+        return Err(GRAMMAR);
+    }
+    if call.input().is_some() && !state.taken {
+        return Err(GRAMMAR);
+    }
+    Ok(())
+}
+
 /// One pass over an OK answer's records (the leading TOKEN of `begin` is already gone, §10.2). A METRIC
 /// record is validated and passed over: `decode_metrics` reads it (§12.17).
 fn walk<'o>(
-    recs: Records<'o>,
+    mut recs: Records<'o>,
     call: Call<'_>,
     wire: &mut Wire,
     batch: &mut TransportBatch<'o>,
 ) -> Result<(), Bad> {
-    let mut seen = false;
-    let mut upgraded = false;
-    let mut after_upgrade = false;
-    // `begin` stated `SESSION`; `STREAM_BUSY` must be alone; `ingest`/`timer` require one `TAKEN`.
-    let mut stated = false;
-    let mut alone = false;
-    let mut taken = false;
-    for rec in recs {
+    let mut state = WalkState::default();
+    while let Some(rec) = recs.next() {
         let rec = rec?;
-        if rec.tag == generic::METRIC {
-            crate::host_side::answer::decode_metric(rec.body)?;
-            continue;
+        if rec.tag == generic::ANSWER_SLAB {
+            if state.seen || !recs.rest().is_empty() {
+                return Err(GRAMMAR);
+            }
+            if !wire.allows_answer_slab() {
+                return Err(Bad::Tag(generic::ANSWER_SLAB));
+            }
+            return decode_transport_slab(rec.body, call, wire, batch);
         }
-        if matches!(rec.tag, generic::LEDGER | generic::LEDGER_UNREAD) {
-            continue;
-        }
-        if alone || (matches!(call, Call::Begin) && !stated && rec.tag != tag::SESSION) {
+        walk_record(rec, call, wire, &mut state, batch)?;
+    }
+    finish_walk(call, &state)
+}
+
+fn decode_transport_slab<'o>(
+    body: &'o [u8],
+    call: Call<'_>,
+    wire: &mut Wire,
+    batch: &mut TransportBatch<'o>,
+) -> Result<(), Bad> {
+    use crate::slab::{flags as sf, op, part_cls, validate_slab};
+
+    let slab = validate_slab(body).map_err(|e| match e {
+        RecErr::Unknown(tag) => Bad::Tag(tag),
+        e => Bad::Rec(e),
+    })?;
+    let hdr = slab.header();
+    let op_matches = matches!(
+        (call, hdr.op),
+        (Call::Begin, op::TRANSPORT_BEGIN)
+            | (Call::Ingest { .. }, op::TRANSPORT_INGEST)
+            | (Call::Emit { .. }, op::TRANSPORT_EMIT)
+            | (Call::Timer, op::TRANSPORT_TIMER)
+            | (Call::Other, op::TRANSPORT_OTHER)
+    );
+    if !op_matches {
+        return Err(GRAMMAR);
+    }
+
+    let f = hdr.flags;
+    let mut state = WalkState {
+        slab_mode: true,
+        ..WalkState::default()
+    };
+
+    if f & sf::T_SESSION != 0 {
+        let multiplex = f & sf::T_SESSION_MULTIPLEX != 0;
+        let stream_window = hdr.stream as u32;
+        let conn_window = (hdr.stream >> 32) as u32;
+        state.stated = true;
+        state.seen = true;
+        batch.push(TransportOut::Session {
+            multiplex,
+            stream_window,
+            conn_window,
+        });
+    }
+
+    if f & sf::T_STREAM_BUSY != 0 {
+        if !call.opens_a_stream() {
             return Err(GRAMMAR);
         }
-        wire.record(rec.tag, rec.body).map_err(Bad::Wire)?;
-        let leftover_ok = core::mem::replace(&mut after_upgrade, false);
-        // After UPGRADE the answer holds at most its one LEFTOVER (§12.27 step 3: the framer writes nothing).
-        if upgraded && !(leftover_ok && rec.tag == tag::LEFTOVER) {
-            return Err(GRAMMAR);
+        wire.busy();
+        state.alone = true;
+        state.seen = true;
+        batch.push(TransportOut::StreamBusy);
+        return finish_walk(call, &state);
+    }
+
+    if f & sf::T_TAKEN != 0 {
+        match call.input() {
+            Some(input) if hdr.taken <= u64::from(input) => {}
+            _ => return Err(GRAMMAR),
         }
-        let out = match rec.tag {
-            // The one set of output rules. The record was judged by the session's validator in the checking
-            // pass (rules L1 to L7 and L9); here it is only read for the engine's writer.
-            tag::WIRE_PART => {
-                let (part, bytes) = rec.pod_tail::<t::WirePart>()?;
+        state.taken = true;
+        state.seen = true;
+        batch.push(TransportOut::Taken(hdr.taken as u32));
+    }
+
+    if f & sf::T_HEAD != 0 {
+        wire.note_head(hdr.stream);
+        state.seen = true;
+        state.slab_head_stream = Some(hdr.stream);
+        if f & sf::T_END_STREAM != 0 {
+            state.mark_ended(hdr.stream);
+        }
+        batch.push(TransportOut::SlabHead {
+            stream: hdr.stream,
+            end_stream: f & sf::T_END_STREAM != 0,
+            slab,
+        });
+    }
+
+    if f & sf::T_BODY != 0 {
+        state.seen = true;
+        batch.push(TransportOut::StreamBody {
+            stream: hdr.stream,
+            flags: 0,
+            bytes: slab.bytes_span(hdr.body),
+        });
+    }
+
+    for part in slab.parts() {
+        let out = match part.cls {
+            part_cls::WIRE_CONTROL | part_cls::WIRE_PAYLOAD => {
+                let payload = part.cls == part_cls::WIRE_PAYLOAD;
+                let bytes = slab.bytes_span(part.bytes);
+                wire.check_part(part.stream, payload, bytes)
+                    .map_err(Bad::Wire)?;
                 TransportOut::WirePart {
                     stream: part.stream,
-                    payload: part.class == t::WIRE_PAYLOAD,
+                    payload,
                     bytes,
                 }
             }
-            tag::WIRE_SEALED => {
-                let sealed = rec.pod::<t::WireSealed>()?;
+            part_cls::WIRE_SEALED => {
+                wire.check_sealed(part.stream, part.flags, part.bytes.off, part.bytes.len)
+                    .map_err(Bad::Wire)?;
                 TransportOut::WireSealed {
-                    stream: sealed.stream,
-                    slot: sealed.slot,
-                    offset: sealed.offset,
-                    len: sealed.len,
+                    stream: part.stream,
+                    slot: part.flags,
+                    offset: part.bytes.off,
+                    len: part.bytes.len,
                 }
             }
-            tag::WIRE_END => {
-                let end = rec.pod::<t::WireEnd>()?;
+            part_cls::WIRE_END => {
+                wire.check_end(part.stream, part.bytes.off, part.bytes.len)
+                    .map_err(Bad::Wire)?;
                 TransportOut::WireEnd {
-                    stream: end.stream,
-                    how: end.how,
-                    arg: end.arg,
+                    stream: part.stream,
+                    how: part.bytes.off,
+                    arg: part.bytes.len,
                 }
             }
-            // `begin`'s statement of what the session is: exactly one, first in the answer.
-            tag::SESSION => {
-                if !matches!(call, Call::Begin) || seen {
+            part_cls::STREAM_BODY => {
+                if state.is_ended(part.stream) {
                     return Err(GRAMMAR);
                 }
-                let s = rec.pod::<t::SessionRec>()?;
-                reserved(s._r)?;
-                bits(s.flags, t::S_MULTIPLEX)?;
-                let multiplex = s.flags & t::S_MULTIPLEX != 0;
-                // The two windows are stated exactly when the session carries several lanes.
-                let windows = (s.stream_window != 0, s.conn_window != 0);
-                if windows != (multiplex, multiplex) {
-                    return Err(GRAMMAR);
-                }
-                stated = true;
-                TransportOut::Session {
-                    multiplex,
-                    stream_window: s.stream_window,
-                    conn_window: s.conn_window,
-                }
-            }
-            // The answer of an `emit` whose pieces include E_HEAD on stream 0 when the session can
-            // carry no more lanes now: alone in its answer, nothing was taken.
-            tag::STREAM_BUSY => {
-                empty(&rec)?;
-                if seen || !call.opens_a_stream() {
-                    return Err(GRAMMAR);
-                }
-                alone = true;
-                // Nothing was opened: what the dial's set said is no longer pending.
-                wire.busy();
-                TransportOut::StreamBusy
-            }
-            // The session will open no further stream; the lanes it carries go on.
-            tag::NO_NEW_STREAMS => {
-                empty(&rec)?;
-                TransportOut::NoNewStreams
-            }
-            tag::CLOSE => {
-                let c = rec.pod::<t::CloseRec>()?;
-                reserved(c._r)?;
-                match c.how {
-                    CLOSE_GRACEFUL => TransportOut::Close { abort: false },
-                    CLOSE_ABORT => TransportOut::Close { abort: true },
-                    _ => return Err(GRAMMAR),
-                }
-            }
-            tag::WAKE_AT => TransportOut::WakeAt(rec.pod::<t::WakeAt>()?.mono_ns),
-            tag::UPGRADE => {
-                if seen || !call.upgrades() {
-                    return Err(GRAMMAR);
-                }
-                upgraded = true;
-                after_upgrade = true;
-                TransportOut::Upgrade {
-                    protocol: rec.text()?,
-                }
-            }
-            tag::LEFTOVER => {
-                if !leftover_ok {
-                    return Err(GRAMMAR);
-                }
-                TransportOut::Leftover(rec.body)
-            }
-            tag::STREAM_HEAD => {
-                let (h, tail) = rec.pod_tail::<t::StreamHead>()?;
-                reserved(h._r)?;
-                bits(h.flags, SH_END_STREAM)?;
-                TransportOut::StreamHead {
-                    stream: h.stream,
-                    end_stream: h.flags & SH_END_STREAM != 0,
-                    head: framed(tail)?,
-                }
-            }
-            tag::STREAM_BODY => {
-                let (b, tail) = rec.pod_tail::<t::StreamBody>()?;
-                reserved(b._r)?;
-                msg_flags(b.flags)?;
                 TransportOut::StreamBody {
-                    stream: b.stream,
-                    flags: b.flags,
-                    bytes: tail,
+                    stream: part.stream,
+                    flags: part.flags,
+                    bytes: slab.bytes_span(part.bytes),
                 }
             }
-            tag::STREAM_END => TransportOut::StreamEnd(stream(&rec)?),
-            tag::STREAM_RESET => {
-                let r = rec.pod::<t::StreamReset>()?;
-                // The far end guarantees it did not act on the stream: the engine may send the
-                // request once more on another connection, recorded, never silently.
-                bits(r.flags, t::RESET_NOT_PROCESSED)?;
-                TransportOut::StreamReset {
-                    stream: r.stream,
-                    code: r.code,
-                    not_processed: r.flags & t::RESET_NOT_PROCESSED != 0,
-                }
-            }
-            tag::STREAM_TRAILERS => {
-                let (f, tail) = rec.pod_tail::<t::StreamFlow>()?;
-                TransportOut::StreamTrailers {
-                    stream: f.stream,
-                    pairs: pairs(tail)?,
-                }
-            }
-            tag::STREAM_OPENED => TransportOut::StreamOpened(stream(&rec)?),
-            tag::STREAM_FULL => TransportOut::StreamFull(stream(&rec)?),
-            tag::STREAM_WRITABLE => TransportOut::StreamWritable(stream(&rec)?),
-            tag::SEND_TO => {
-                let (d, tail) = rec.pod_tail::<t::SendTo>()?;
-                bits(d.flags, DG_SECURED)?;
-                TransportOut::SendTo {
-                    path: d.path,
-                    secured: d.flags & DG_SECURED != 0,
-                    bytes: tail,
-                }
-            }
-            tag::SECURE => {
-                let (sec, tail) = rec.pod_tail::<t::SecureRec>()?;
-                // digest_len 0 is FAULT (§8.7 SecureRec); the tail is exactly the digest.
-                if sec.digest_len == 0 || usize::try_from(sec.digest_len).ok() != Some(tail.len()) {
+            part_cls::STREAM_END => {
+                if state.is_ended(part.stream) {
                     return Err(GRAMMAR);
                 }
-                TransportOut::Secure {
-                    path: sec.path,
-                    role: sec.role,
-                    alg: sec.alg,
-                    peer_fingerprint: tail,
-                }
+                state.mark_ended(part.stream);
+                TransportOut::StreamEnd(part.stream)
             }
-            tag::RENDEZVOUS => TransportOut::Rendezvous(rec.text()?),
-            tag::PATH_TARGET => TransportOut::PathTarget(rec.text()?),
-            tag::PATH_PROVEN => {
-                let p = rec.pod::<t::PathReqRec>()?;
-                if p.from != 0 {
-                    return Err(GRAMMAR);
-                }
-                TransportOut::PathProven { path: p.path }
+            part_cls::STREAM_OPENED => {
+                wire.note_opened(part.stream);
+                TransportOut::StreamOpened(part.stream)
             }
-            tag::PATH_BIND => {
-                let p = rec.pod::<t::PathReqRec>()?;
-                if p.from != 0 {
-                    return Err(GRAMMAR);
-                }
-                TransportOut::PathBind {
-                    path: p.path,
-                    from: None,
-                }
-            }
-            tag::PATH_REBIND => {
-                let p = rec.pod::<t::PathReqRec>()?;
-                TransportOut::PathBind {
-                    path: p.path,
-                    from: Some(p.from),
-                }
-            }
-            // Bytes of input consumed; required once on `ingest`/`timer` and bounded by `input`.
-            tag::TAKEN => {
-                let n = rec.pod::<U32Rec>()?;
-                reserved(n._r)?;
-                match call.input() {
-                    Some(input) if !taken && n.value <= input => {}
-                    _ => return Err(GRAMMAR),
-                }
-                taken = true;
-                TransportOut::Taken(n.value)
-            }
-            other => return Err(Bad::Tag(other)),
+            part_cls::STREAM_RESET => TransportOut::StreamReset {
+                stream: part.stream,
+                code: part.bytes.off,
+                not_processed: part.flags & t::RESET_NOT_PROCESSED != 0,
+            },
+            part_cls::STREAM_FULL => TransportOut::StreamFull(part.stream),
+            part_cls::STREAM_WRITABLE => TransportOut::StreamWritable(part.stream),
+            _ => return Err(GRAMMAR),
         };
-        seen = true;
+        state.seen = true;
         batch.push(out);
     }
-    // `begin` answers with exactly one SESSION, first.
-    if matches!(call, Call::Begin) && !stated {
+
+    if f & sf::T_STREAM_END != 0 {
+        if state.is_ended(hdr.stream) {
+            return Err(GRAMMAR);
+        }
+        state.seen = true;
+        state.mark_ended(hdr.stream);
+        batch.push(TransportOut::StreamEnd(hdr.stream));
+    }
+
+    if f & sf::T_NO_NEW_STREAMS != 0 {
+        state.seen = true;
+        batch.push(TransportOut::NoNewStreams);
+    }
+    if f & sf::HAS_WAKE_AT != 0 {
+        state.seen = true;
+        batch.push(TransportOut::WakeAt(hdr.wake_at));
+    }
+    if f & (sf::T_CLOSE_GRACEFUL | sf::T_CLOSE_ABORT) != 0 {
+        state.seen = true;
+        state.closed = true;
+        batch.push(TransportOut::Close {
+            abort: f & sf::T_CLOSE_ABORT != 0,
+        });
+    }
+
+    // Reject nested slabs and observation records (`METRIC`/`LEDGER`) inside transport `ext_at`
+    // because the loader records observations only from top-level answer records.
+    for rec in slab.ext_records() {
+        let rec = rec?;
+        if matches!(
+            rec.tag,
+            generic::ANSWER_SLAB | generic::METRIC | generic::LEDGER | generic::LEDGER_UNREAD
+        ) {
+            return Err(Bad::Tag(rec.tag));
+        }
+        walk_record(rec, call, wire, &mut state, batch)?;
+    }
+
+    finish_walk(call, &state)
+}
+
+fn walk_record<'o>(
+    rec: Rec<'o>,
+    call: Call<'_>,
+    wire: &mut Wire,
+    state: &mut WalkState,
+    batch: &mut TransportBatch<'o>,
+) -> Result<(), Bad> {
+    if rec.tag == generic::METRIC {
+        crate::host_side::answer::decode_metric(rec.body)?;
+        return Ok(());
+    }
+    if matches!(rec.tag, generic::LEDGER | generic::LEDGER_UNREAD) {
+        return Ok(());
+    }
+    if state.alone || (matches!(call, Call::Begin) && !state.stated && rec.tag != tag::SESSION) {
         return Err(GRAMMAR);
     }
-    // `ingest` and `timer` answer with exactly one TAKEN.
-    if call.input().is_some() && !taken {
+    wire.record(rec.tag, rec.body).map_err(Bad::Wire)?;
+    let leftover_ok = core::mem::replace(&mut state.after_upgrade, false);
+    // After UPGRADE the answer holds at most its one LEFTOVER (§12.27 step 3: the framer writes nothing).
+    if state.upgraded && !(leftover_ok && rec.tag == tag::LEFTOVER) {
         return Err(GRAMMAR);
     }
+    let out = match rec.tag {
+        // The one set of output rules. The record was judged by the session's validator in the checking
+        // pass (rules L1 to L7 and L9); here it is only read for the engine's writer.
+        tag::WIRE_PART => {
+            let (part, bytes) = rec.pod_tail::<t::WirePart>()?;
+            TransportOut::WirePart {
+                stream: part.stream,
+                payload: part.class == t::WIRE_PAYLOAD,
+                bytes,
+            }
+        }
+        tag::WIRE_SEALED => {
+            let sealed = rec.pod::<t::WireSealed>()?;
+            TransportOut::WireSealed {
+                stream: sealed.stream,
+                slot: sealed.slot,
+                offset: sealed.offset,
+                len: sealed.len,
+            }
+        }
+        tag::WIRE_END => {
+            let end = rec.pod::<t::WireEnd>()?;
+            TransportOut::WireEnd {
+                stream: end.stream,
+                how: end.how,
+                arg: end.arg,
+            }
+        }
+        // `begin`'s statement of what the session is: exactly one, first in the answer.
+        tag::SESSION => {
+            if !matches!(call, Call::Begin) || state.seen {
+                return Err(GRAMMAR);
+            }
+            let s = rec.pod::<t::SessionRec>()?;
+            reserved(s._r)?;
+            bits(s.flags, t::S_MULTIPLEX)?;
+            let multiplex = s.flags & t::S_MULTIPLEX != 0;
+            // The two windows are stated exactly when the session carries several lanes.
+            let windows = (s.stream_window != 0, s.conn_window != 0);
+            if windows != (multiplex, multiplex) {
+                return Err(GRAMMAR);
+            }
+            state.stated = true;
+            TransportOut::Session {
+                multiplex,
+                stream_window: s.stream_window,
+                conn_window: s.conn_window,
+            }
+        }
+        // The answer of an `emit` whose pieces include E_HEAD on stream 0 when the session can
+        // carry no more lanes now: alone in its answer, nothing was taken.
+        tag::STREAM_BUSY => {
+            empty(&rec)?;
+            if state.seen || !call.opens_a_stream() {
+                return Err(GRAMMAR);
+            }
+            state.alone = true;
+            // Nothing was opened: what the dial's set said is no longer pending.
+            wire.busy();
+            TransportOut::StreamBusy
+        }
+        // The session will open no further stream; the lanes it carries go on.
+        tag::NO_NEW_STREAMS => {
+            empty(&rec)?;
+            TransportOut::NoNewStreams
+        }
+        tag::CLOSE => {
+            if state.closed {
+                return Err(GRAMMAR);
+            }
+            let c = rec.pod::<t::CloseRec>()?;
+            reserved(c._r)?;
+            state.closed = true;
+            match c.how {
+                CLOSE_GRACEFUL => TransportOut::Close { abort: false },
+                CLOSE_ABORT => TransportOut::Close { abort: true },
+                _ => return Err(GRAMMAR),
+            }
+        }
+        tag::WAKE_AT => TransportOut::WakeAt(rec.pod::<t::WakeAt>()?.mono_ns),
+        tag::UPGRADE => {
+            if state.seen || !call.upgrades() {
+                return Err(GRAMMAR);
+            }
+            state.upgraded = true;
+            state.after_upgrade = true;
+            TransportOut::Upgrade {
+                protocol: rec.text()?,
+            }
+        }
+        tag::LEFTOVER => {
+            if !leftover_ok {
+                return Err(GRAMMAR);
+            }
+            TransportOut::Leftover(rec.body)
+        }
+        tag::STREAM_HEAD => {
+            let (h, tail) = rec.pod_tail::<t::StreamHead>()?;
+            reserved(h._r)?;
+            bits(h.flags, SH_END_STREAM)?;
+            if state.slab_head_stream == Some(h.stream) || state.is_ended(h.stream) {
+                return Err(GRAMMAR);
+            }
+            if state.slab_mode && h.flags & SH_END_STREAM != 0 {
+                state.mark_ended(h.stream);
+            }
+            TransportOut::StreamHead {
+                stream: h.stream,
+                end_stream: h.flags & SH_END_STREAM != 0,
+                head: framed(tail)?,
+            }
+        }
+        tag::STREAM_BODY => {
+            let (b, tail) = rec.pod_tail::<t::StreamBody>()?;
+            reserved(b._r)?;
+            msg_flags(b.flags)?;
+            if state.is_ended(b.stream) {
+                return Err(GRAMMAR);
+            }
+            TransportOut::StreamBody {
+                stream: b.stream,
+                flags: b.flags,
+                bytes: tail,
+            }
+        }
+        tag::STREAM_END => {
+            let id = stream(&rec)?;
+            if state.is_ended(id) {
+                return Err(GRAMMAR);
+            }
+            if state.slab_mode {
+                state.mark_ended(id);
+            }
+            TransportOut::StreamEnd(id)
+        }
+        tag::STREAM_RESET => {
+            let r = rec.pod::<t::StreamReset>()?;
+            // The far end guarantees it did not act on the stream: the engine may send the
+            // request once more on another connection, recorded, never silently.
+            bits(r.flags, t::RESET_NOT_PROCESSED)?;
+            TransportOut::StreamReset {
+                stream: r.stream,
+                code: r.code,
+                not_processed: r.flags & t::RESET_NOT_PROCESSED != 0,
+            }
+        }
+        tag::STREAM_TRAILERS => {
+            let (f, tail) = rec.pod_tail::<t::StreamFlow>()?;
+            if state.is_ended(f.stream) {
+                return Err(GRAMMAR);
+            }
+            TransportOut::StreamTrailers {
+                stream: f.stream,
+                pairs: pairs(tail)?,
+            }
+        }
+        tag::STREAM_OPENED => TransportOut::StreamOpened(stream(&rec)?),
+        tag::STREAM_FULL => TransportOut::StreamFull(stream(&rec)?),
+        tag::STREAM_WRITABLE => TransportOut::StreamWritable(stream(&rec)?),
+        tag::SEND_TO => {
+            let (d, tail) = rec.pod_tail::<t::SendTo>()?;
+            bits(d.flags, DG_SECURED)?;
+            TransportOut::SendTo {
+                path: d.path,
+                secured: d.flags & DG_SECURED != 0,
+                bytes: tail,
+            }
+        }
+        tag::SECURE => {
+            let (sec, tail) = rec.pod_tail::<t::SecureRec>()?;
+            // digest_len 0 is FAULT (§8.7 SecureRec); the tail is exactly the digest.
+            if sec.digest_len == 0 || usize::try_from(sec.digest_len).ok() != Some(tail.len()) {
+                return Err(GRAMMAR);
+            }
+            TransportOut::Secure {
+                path: sec.path,
+                role: sec.role,
+                alg: sec.alg,
+                peer_fingerprint: tail,
+            }
+        }
+        tag::RENDEZVOUS => TransportOut::Rendezvous(rec.text()?),
+        tag::PATH_TARGET => TransportOut::PathTarget(rec.text()?),
+        tag::PATH_PROVEN => {
+            let p = rec.pod::<t::PathReqRec>()?;
+            if p.from != 0 {
+                return Err(GRAMMAR);
+            }
+            TransportOut::PathProven { path: p.path }
+        }
+        tag::PATH_BIND => {
+            let p = rec.pod::<t::PathReqRec>()?;
+            if p.from != 0 {
+                return Err(GRAMMAR);
+            }
+            TransportOut::PathBind {
+                path: p.path,
+                from: None,
+            }
+        }
+        tag::PATH_REBIND => {
+            let p = rec.pod::<t::PathReqRec>()?;
+            TransportOut::PathBind {
+                path: p.path,
+                from: Some(p.from),
+            }
+        }
+        // Bytes of input consumed; required once on `ingest`/`timer` and bounded by `input`.
+        tag::TAKEN => {
+            let n = rec.pod::<U32Rec>()?;
+            reserved(n._r)?;
+            match call.input() {
+                Some(input) if !state.taken && n.value <= input => {}
+                _ => return Err(GRAMMAR),
+            }
+            state.taken = true;
+            TransportOut::Taken(n.value)
+        }
+        other => return Err(Bad::Tag(other)),
+    };
+    state.seen = true;
+    batch.push(out);
     Ok(())
 }
 

@@ -870,6 +870,20 @@ core 2.2 (a 2.1 Engine refuses it at load, naming both versions). A C plugin sta
 FIPS backend applies SP 800-132 to PBKDF2-HMAC-SHA512 as it does to SHA-256 (a password of at least 14 bytes,
 a salt of at least 16 bytes, 1,000 to 10,000 iterations) and answers anything outside it `UNAVAILABLE`.
 
+### Core 2.3 AnswerSlab (stamping follows use)
+
+Core 2.3 adds the additive single-record `ANSWER_SLAB` (`0x0063`) answer container (`OWNER-ANSWERSLAB-ABI-2026-12-22`),
+keeping `Entry`, the 72-byte `Call`, `RawOut`, and every BASE kind fingerprint byte-identical:
+
+- **Opt-in by capability:** Plane plugins declare `D_ANSWER_SLAB` (`0x01D1`, plane revision 5) and transport
+  plugins declare `D_ANSWER_SLAB` (`0x018A`, transport revision 2). The host refuses `ANSWER_SLAB` from any
+  plugin that did not declare it.
+- **Feature-gated SDK API:** `SlabBuilder`, `plane::answer_slab`, `Items::answer_slab`, `Out::write_slab`,
+  `Declare::answer_slab`, and `Sink::write_slab` sit behind the SDK feature `answer-slab`.
+- **Stamping follows use:** A plugin built without `answer-slab` keeps stamping core 2.1 (or 2.2 with `core-2-2`)
+  and loads on older Engines unchanged. Enabling `answer-slab` makes `plugin!` stamp core 2.3
+  (`BB_CORE_MINOR_2_3` / `BB_GENERIC_FP_2_3` for C plugins), requiring a core 2.3 Engine.
+
 ## Plugin secrets
 
 A plugin declares the opaque credential fields it needs in its settings schema. Core resolves

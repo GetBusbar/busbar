@@ -96,6 +96,8 @@ pub const D_ERRORS: u16 = 0x004C;
     pub const LEDGER: u16 = 0x0061;
     /// Answer: single `ledger::LU_*` byte signaling that ledger data could not be read; at most once per answer.
     pub const LEDGER_UNREAD: u16 = 0x0062;
+    /// Answer: core 2.3 flat `AnswerSlab` header + typed slot lists + arena + optional `ext_at` tail.
+    pub const ANSWER_SLAB: u16 = 0x0063;
     /// Atomic record commit: nested `REC_PRED*` then `REC_PUT*`/`REC_DEL*`.
     pub const REC_PRED: u16 = 0x0068; // RecPredRec + key + expected value (PRED_EQUALS only)
     pub const REC_PUT: u16 = 0x0069; // RecPutRec + key + value
@@ -613,11 +615,18 @@ pub trait Writer {
         tag: u16,
         f: impl FnOnce(&mut Nested<'_>) -> Result<(), Full>,
     ) -> Result<(), Full>;
+    /// Internal hook allowing `AnswerSlab` to write directly into a `RawWrite` sink with
+    /// Q24 custody separation.
+    #[cfg(feature = "answer-slab")]
+    #[doc(hidden)]
+    fn __put_slab(&mut self, _slab: &crate::slab::SlabBuilder<'_>) -> Result<(), Full> {
+        Err(Full)
+    }
 }
 
 /// Tags whose payload may carry secrets, credentials, or header values requiring byte-wise
 /// custody copy ([`crate::secure::copy_bytes`]) and drop-time wiping.
-const fn secret_tag(tag: u16) -> bool {
+pub(crate) const fn secret_tag(tag: u16) -> bool {
     matches!(
         tag,
         tag::PAIR
@@ -921,6 +930,8 @@ macro_rules! raw_writer_methods {
         fn put_fact_text(&mut $self, key: u32, value: &str) -> Result<(), crate::records::Full> { crate::records::put_fact_text_in($w, key, value) }
         fn put_metric(&mut $self, id: u32, op: u32, value: f64, labels: &[&str]) -> Result<(), crate::records::Full> { crate::records::put_metric_in($w, id, op, value, labels) }
         fn put_nested(&mut $self, tag: u16, f: impl FnOnce(&mut crate::records::Nested<'_>) -> Result<(), crate::records::Full>) -> Result<(), crate::records::Full> { crate::records::put_nested_in($w, tag, f) }
+        #[cfg(feature = "answer-slab")]
+        fn __put_slab(&mut $self, slab: &crate::slab::SlabBuilder<'_>) -> Result<(), crate::records::Full> { slab.finish_raw($w) }
     };
 }
 #[cfg(feature = "host")]
@@ -1053,6 +1064,12 @@ impl<'a> Fixed<'a> {
         self.append(&ZEROS[..size - HEAD - len]);
         Ok(())
     }
+    /// Encodes a text record via byte-wise protected copy (`append_secret`), for paths carrying
+    /// potential query credentials (`H_PATH`, Q24).
+    #[inline]
+    pub fn put_text_secret(&mut self, tag: u16, s: &str) -> Result<(), Full> {
+        put_parts_mode(self, tag, core::iter::once(s.as_bytes()), true)
+    }
 }
 impl RawWrite for Fixed<'_> {
     fn written(&self) -> usize {
@@ -1117,6 +1134,45 @@ impl Reply {
     }
     pub fn is_empty(&self) -> bool {
         self.buf.is_empty()
+    }
+    pub fn capacity(&self) -> usize {
+        self.buf.capacity()
+    }
+    /// Clears the buffer, wiping any secret bytes before reuse while retaining capacity.
+    pub fn clear(&mut self) {
+        if self.secret {
+            crate::secure::wipe(&mut self.buf);
+            self.secret = false;
+        }
+        self.buf.clear();
+    }
+    /// Marks this reply as holding custody bytes so every subsequent growth, clear, and drop
+    /// wipes the buffer (Q24).
+    #[inline]
+    pub(crate) fn mark_secret(&mut self) {
+        self.secret = true;
+    }
+    /// Encodes a text record via byte-wise protected copy (`append_secret`), marking the reply
+    /// secret before growth.
+    #[inline]
+    pub(crate) fn put_text_secret(&mut self, tag: u16, s: &str) -> Result<(), Full> {
+        self.secret = true;
+        put_parts_mode(self, tag, core::iter::once(s.as_bytes()), true)
+    }
+    #[cfg(all(test, feature = "host", feature = "answer-slab"))]
+    pub(crate) fn is_secret(&self) -> bool {
+        self.secret
+    }
+    /// Encodes a pair record using ordinary copies; callers MUST restrict this to proven-public
+    /// non-secret headers (`crate::slab::is_public_header`) and route all other headers through
+    /// `Writer::put_pair`.
+    #[inline]
+    pub fn put_pair_plain(&mut self, tag: u16, name: &str, value: &[u8]) -> Result<(), Full> {
+        let head = PairRec {
+            name_len: u32::try_from(name.len()).map_err(|_| Full)?,
+            _r: 0,
+        };
+        put_parts_plain(self, tag, &[head.as_bytes(), name.as_bytes(), value])
     }
     /// Consume an empty reply as bounded unframed scratch. Invalid entry consumes and wipes
     /// the reply. Finishing the scratch wipes its bytes and returns this allocation for records.

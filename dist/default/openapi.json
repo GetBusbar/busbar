@@ -56864,13 +56864,6 @@
               ],
               "default": null
             },
-            "repeatable": {
-              "default": [],
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
             "tier": {
               "anyOf": [
                 {
@@ -56909,7 +56902,7 @@
           "x-busbar-runtime-validation": [
             "Member/hook/fallback references, admitted modules and trust scope",
             "Breaker, timeout and queue constraints including resolved failover budget",
-            "Plane-specific member interchangeability and repeatable operation validation"
+            "Plane-specific member interchangeability validation"
           ]
         },
         "PoolAffinity": {
@@ -57137,21 +57130,6 @@
                   ],
                   "default": null
                 },
-                "repeatable": {
-                  "anyOf": [
-                    {
-                      "default": [],
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ],
-                  "default": null
-                },
                 "tier": {
                   "anyOf": [
                     {
@@ -57198,7 +57176,7 @@
               "x-busbar-runtime-validation": [
                 "Member/hook/fallback references, admitted modules and trust scope",
                 "Breaker, timeout and queue constraints including resolved failover budget",
-                "Plane-specific member interchangeability and repeatable operation validation"
+                "Plane-specific member interchangeability validation"
               ]
             },
             {

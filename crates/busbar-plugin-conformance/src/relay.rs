@@ -72,6 +72,20 @@ impl Output {
                 self.pieces
                     .push_back(Piece::Head(head.rest().to_vec(), end_stream));
             }
+            TransportOut::SlabHead {
+                stream,
+                end_stream,
+                slab,
+            } => {
+                let mut reply = busbar_plugin_sdk::records::Reply::new();
+                if busbar_plugin_sdk::slab::encode_slab_head(slab, &mut reply).is_ok() {
+                    self.stream = Some(stream);
+                    self.pieces
+                        .push_back(Piece::Head(reply.as_bytes().to_vec(), end_stream));
+                } else {
+                    self.unexpected = true;
+                }
+            }
             TransportOut::StreamBody {
                 bytes, flags: 0, ..
             } => {

@@ -173,8 +173,6 @@ pub struct Set {
     pub capacities: Vec<Vec<(String, u64)>>,
     /// Optional routing strategy word (e.g. `cheapest`, `fastest`, `least_busy`, `usage`).
     pub strategy: Option<String>,
-    /// Whether a dispatched attempt that failed may be repeated on another member (default: `true` for catalog planes, `false` for section sets).
-    pub repeatable: bool,
     /// Optional fallback member-set name (`on_exhausted.fallback`).
     pub fallback: Option<String>,
     /// Whether `weights:` or any member's object form was written (false = strict config order).
@@ -388,6 +386,8 @@ pub struct Snapshot {
     pub tick_s: u64,
     pub session_ceiling_s: Option<u64>,
     pub retain_max: Option<u64>,
+    /// `limits.max_honored_retry_after_secs`: ceiling on honored upstream `Retry-After` cooldowns (0 = 86400).
+    pub max_honored_retry_after_secs: u64,
 }
 
 impl std::fmt::Debug for Snapshot {
@@ -979,12 +979,6 @@ impl Snapshot {
                     weights,
                     capacities,
                     strategy: walks.set_strategies.get(set_idx).cloned().flatten(),
-                    repeatable: walks
-                        .set_repeatable
-                        .get(set_idx)
-                        .copied()
-                        .flatten()
-                        .unwrap_or(legacy),
                     fallback: walks.set_fallback.get(set_idx).cloned().flatten(),
                     explicit_weights: walks.set_explicit_weights.get(set_idx) == Some(&true),
                     breaker: walks
@@ -1124,6 +1118,7 @@ impl Snapshot {
             tick_s,
             session_ceiling_s,
             retain_max,
+            max_honored_retry_after_secs: settled.max_honored_retry_after_secs(),
         })
     }
 

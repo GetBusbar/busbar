@@ -177,6 +177,7 @@ skip = [
     { crate = "crypto-common@0.2", reason = "follows digest 0.11 (ed25519-dalek 3)" },
     { crate = "cpufeatures@0.3", reason = "sha2 0.11 and curve25519-dalek 5 (ed25519-dalek 3)" },
     { crate = "base64@0.23", reason = "hyper-util and serde-saphyr carry base64 0.23 while workspace crates pin 0.22" },
+    { crate = "winnow@0.7", reason = "toml 0.9 depends on winnow 0.7 while toml_parser 1.1 carries winnow 1.0 (build time only, via busbar-hook-guardrails)" },
 ]
 
 [sources]
@@ -205,6 +206,7 @@ allow-git = [
     "https://github.com/GetBusbar/busbar-transport-http",
     "https://github.com/GetBusbar/busbar-hook-ranking",
     "https://github.com/GetBusbar/busbar-hook-complexity",
+    "https://github.com/GetBusbar/busbar-hook-guardrails",
     "https://github.com/GetBusbar/busbar-store-memory",
     "https://github.com/GetBusbar/busbar-plane-mcp",
     "https://github.com/GetBusbar/busbar-plane-decisions",
@@ -256,6 +258,7 @@ allow-git = [
     "https://github.com/GetBusbar/busbar-export-prometheus",
     "https://github.com/GetBusbar/busbar-export-webhook",
     "https://github.com/GetBusbar/busbar-hook-complexity",
+    "https://github.com/GetBusbar/busbar-hook-guardrails",
     "https://github.com/GetBusbar/busbar-hook-ranking",
     "https://github.com/GetBusbar/busbar-hook-webrequest",
     "https://github.com/GetBusbar/busbar-store-memory",

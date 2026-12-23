@@ -48,6 +48,8 @@ pub use rules::unmappable;
 #[cfg(test)]
 mod cards_tests;
 #[cfg(test)]
+mod hooks_tests;
+#[cfg(test)]
 mod locked_tests;
 #[cfg(test)]
 mod node_tests;

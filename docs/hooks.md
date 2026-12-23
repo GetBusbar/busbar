@@ -1,6 +1,6 @@
 # Hooks: your logic on the request path
 
-Hooks let your policy inspect, steer, or rewrite a request before it reaches an upstream. A **gate** can affect execution; a **tap** observes without deciding. Busbar bounds hook execution and applies the configured `on_error` behavior when a gate fails. Use `on_error: reject` when a request must not continue without its required check. A `prompt: rw` hook that names no `on_error` gets `reject`: a rewrite that fails, or that the plane cannot apply to the request, refuses the request rather than letting the content the hook was meant to change go on unchanged.
+Hooks let your policy inspect, steer, or rewrite a request or response at the transport boundary (`transport <-> hook <-> plane <-> hook <-> transport`). A **tap** (the default) observes off-path without deciding; a **gate** (`kind: gate`) runs inline and can block, restrict, order, or rewrite traffic. Busbar bounds hook execution and fails closed (`on_error: reject`) by default for every gate. Use explicit `on_error: nothing` / `pass` only for optional non-security gates that may proceed unchanged when a hook fails.
 
 When a rewrite fails and `on_error` names a fallback hook, core sends the fallback
 the original request projection, subject to that hook's content grants. Partial or
@@ -75,7 +75,7 @@ Every hook is one of two kinds. That is the only structural distinction: the res
 | `tap` | fire-and-forget (watch) | none: it observes, it never answers |
 | `gate` | fire-and-wait (decide) | one reply arm: nothing / reject / restrict / order / rewrite |
 
-A **tap** watches: logging, audit, metering, shipping records to a SIEM. It can never delay or change a request. A **gate** decides: it can reject the request, restrict which pool members may serve it, re-order the failover walk, or rewrite the request body. The smart router and a prompt compressor are both gates: same wire, same timing, same fail-safe, different reply arm. A screening plugin can be either kind: the [guardrails plugin](#the-guardrails-plugin-160) is a gate for the guardrails you enforce (it masks, strips or blocks inline) and a tap for the ones you monitor (it counts findings on a copy and never changes traffic).
+A **tap** watches: logging, audit, metering, shipping records to a SIEM. It can never delay or change a request. A **gate** decides: it can reject the request or response, restrict which pool members may serve it, re-order the failover walk, or rewrite the payload (`mask`/`strip` with `prompt: rw`). The smart router and a prompt compressor are both gates: same wire, same timing, same fail-safe, different reply arm. A screening plugin can be mounted as either kind: the [guardrails plugin](#the-guardrails-plugin-160) runs audit-only on a `tap` (the default) and executes `audit`, `block`, `mask`, or `strip` inline on a `gate`.
 
 ## Named definitions, referenced by name
 
@@ -125,7 +125,7 @@ refuses to boot.
 pool) or a pool's own `hooks:` list (fires for that pool). The two **combine additively**, deduped by
 name. A hook named in both fires exactly ONCE, at its first position. A pool's `hooks:` list also
 carries its ordering strategy (`weighted`/`cheapest`/`fastest`/`least_busy`/`usage`, a bare name, at
-most one) alongside any number of gates. A definition with no `kind:` defaults to `kind: gate`.
+most one) alongside any number of gates. A definition with no `kind:` defaults to `kind: tap` (audit-only observer); set `kind: gate` explicitly for inline blocking, ordering, restriction, or rewriting (which defaults to `on_error: reject`, fail-closed).
 
 **Scope on the definition.** `phase:` limits WHICH STAGES a hook fires at; which callers it sees
 follows from the pools it is attached to. Caller-group scoping (`groups:` on a definition) is not
@@ -195,24 +195,14 @@ An output gate **fails closed**, and the rules are enforced at startup and on ev
 | `output_window_bytes`, when stated, is 1 to 4194304 and only on an output gate | a window must fit one output document; on any other hook it would do nothing |
 | `on_error` is `reject` (the default; any other terminal or a fallback chain is refused) | a failing, slow or broken screen blocks the response, never waves it through |
 | `timeout_ms` is stated (the 1 ms default is refused) | a missed deadline blocks, so the default would block every response |
-| no `prompt: rw` | output is screened, never rewritten |
-| `prompt: ro` is stated | without it the gate would see shapes only, never the output it screens |
+| `prompt: ro` or `prompt: rw` is stated | `ro` lets the gate inspect and block; `rw` also allows inline rewriting (`mask`/`strip` via `VERB_REWRITE`), with HTTP `Content-Length` updated or stripped automatically |
 | it is never another gate's `on_error` fallback | a fallback runs at the request stage |
 
-A gate on the wire bytes at the 1.6.0 `output` stage, such as the guardrails plugin's, may also be
-`prompt: rw` so it can mask or strip; see [The guardrails plugin](#the-guardrails-plugin-160).
+A gate on the wire bytes at the `send` or `output` stage, such as the guardrails plugin's, uses `prompt: ro` for `audit`/`block` and `prompt: rw` for `mask`/`strip`; see [The guardrails plugin](#the-guardrails-plugin-160).
 
-The gate reads the output from the serving plane's own model of the answer (its results, artifacts
-and events), never from the bytes of a wire dialect, so one gate works across every protocol a plane
-speaks. Only **abstain** allows: a reject blocks, and so does a restrict, an order, a rewrite or a verb
-the core does not know (fail closed). A refusal is answered in the caller's dialect at the gate's status,
-as a request-stage reject is. An output gate costs nothing where none is attached: no response is
-held and nothing is projected.
+Hooks are plane-independent (`transport <-> hook <-> plane <-> hook <-> transport`). At `send` and `output`, core supplies plane-agnostic origin/destination metadata hints (`plane`, `provider`, `direction`, `origin`, `destination` on `P_FIELD`) and framed message kind (`S_MESSAGE_KIND`: text vs binary) alongside `S_WIRE_FORMAT` and `S_CONTENT_TYPE`. Every hook plugin decides whether it supports a given format or plane and handles unknown formats or binary frames via its own policy.
 
-**Where it can be attached.** A plane screens its output only once it states that output to core
-(it declares the type of its output document). Attaching an output gate (to `pools.hooks:`, a
-section's `hooks:` or a pool, server or agent) where the serving plane states none is refused at
-startup, naming the hook: a configured output gate is never silently inert. The five standard plane implementations in the current integration build do not declare the output document type. The engine refuses an attachment on those instances at load. The modes below describe the engine contract for a plane plugin that declares output projection. How a block lands then depends on the kind of answer:
+**Where it can be attached.** Output hooks work uniformly across every plane: Models, MCP (`tools`), A2A (`agents`), Decisions (`decisions`), and Streaming (`streams`, including WebSocket, SSE, and held datagram/media sessions where binary frames are tagged `MESSAGE_BINARY`). Attach them at section level (`<plane>.hooks:`), pool/set level, or member level. How a block or rewrite lands depends on the kind of answer:
 
 - **A request/response answer** is held until it is complete, screened, then released or refused.
   Every output gate the request selects runs at once and sees the stage `output` (`S_STAGE = 4`) with
@@ -436,8 +426,8 @@ A gate answers with exactly one of:
 | Hook is slow | Cut off at `timeout_ms` (default 1 ms; raise it when your hook hits a DB or the network), decision coerced to `on_error` |
 | Hook errors, returns garbage, or is saturated | Same: `on_error` |
 | A rewrite the plane cannot apply to the request | The plane keeps the original; the rewriting hook has failed, so its `on_error` applies (`reject` refuses the request; any other keeps the original) |
-| No `on_error` named | `reject` for a `prompt: rw` hook (a rewrite must not fail open); `reject` for an output gate; `nothing` for other read-only request gates |
-| `on_error: nothing` (default except `prompt: rw`) | **Does not participate**: the failing gate drops out of the decision entirely and can never displace another gate's verdict. The right posture for gates whose job is orthogonal to routing (a compressor, a logger-gate): their failure should never reshape traffic. |
+| No `on_error` named | `reject` (fail closed) for every `kind: gate`; omitted `kind:` defaults to `kind: tap` (observer-only, never fails a request) |
+| `on_error: nothing` / `pass` / `fail_open` | **Does not participate**: the failing non-output gate drops out of the decision entirely and can never displace another gate's verdict. Output gates always fail closed. |
 | `on_error: weighted` | Falls back to the weighted floor: a broken hook is indistinguishable from no hook. Behaviorally identical to `nothing` (in the concurrent reconcile both mean "didn't participate"); the two names exist so a config reads correctly: `weighted` for ordering gates, `nothing` for everything else. |
 | `on_error: first` | Config order, deterministic |
 | `on_error: reject` | Fail closed with a 503, for security gates, where an unscreened request is worse than none. Docs mandate this for security gates. |
@@ -550,24 +540,18 @@ Every guardrail is a pattern, a checksum, a parser or a list: there is no ML mod
 The catalogue, the packs and what each does not cover are at
 [forge.example/guardrails](https://forge.example/guardrails/).
 
-It screens at the `send` and `output` stages that arrive with 1.6.0. `send` sees the upstream-bound
-bytes the plane encoded, just before core sends them; `output` sees the caller-bound bytes before
-core releases them. The plugin reads those bytes in their own wire format: the LLM formats (OpenAI
-Chat and Responses, Anthropic Messages, Gemini, Bedrock Converse and event streams, Cohere), MCP, A2A
-and plain text, plain and streamed.
+It screens at the `send` and `output` stages across all planes. `send` sees the upstream-bound bytes just before core sends them; `output` sees the caller-bound bytes before core releases them. Core supplies plane-agnostic metadata hints (`plane`, `provider`, `direction`, `origin`, `destination`) and `S_MESSAGE_KIND` (text vs binary) on every call. The plugin reads native LLM formats (OpenAI Chat and Responses, Anthropic Messages, Gemini, Bedrock Converse and event streams, Cohere), MCP, A2A, generic JSON/SSE (`decisions`, `streams`), and plain text, and handles binary frames (`opaque: pass | reject`) and unknown formats (`unsupported_format: reject | pass | text`) via explicit policy.
 
-Each guardrail hook runs in strict 1:1 mode-to-kind symmetry (`tap` = monitor, `gate` = enforce; mixing modes in one hook is refused at boot):
+Guardrails uses **four clear actions** (`audit`, `block`, `mask`, `strip`, plus `off` to disable) and **two host hook kinds** (`tap` vs `gate`); there is no `monitor`/`enforce` mode setting:
 
-| Mode | Runs as | What it does | When it cannot screen |
+| Host kind | Default? | What it does | When it cannot screen |
 |---|---|---|---|
-| Monitor | a **tap** (`kind: tap`) on `send` or `output` | Gets a copy after release off-path and counts findings (`would_block`, `logged`, `alerted`). Never blocks, delays or changes traffic. | Drops its copy and counts it |
-| Enforce | a **gate** (`kind: gate`) on `send` or `output` | Inline detect + block before bytes go on. Defaults to `on_error: reject` (fail closed). | Fails closed: the call is refused |
+| `kind: tap` | **Yes (default)** | Audit-only observer off-path: counts `detected`, `audited`, `would_mask`, `would_strip`, `would_block`, and `unscreened`. Never blocks, rewrites, or delays traffic. | Drops its copy and counts `unscreened` |
+| `kind: gate` | Explicit | Inline policy execution before bytes move on: `audit` observes, `block` refuses, `mask` replaces matched spans with placeholders (requires `prompt: rw`), `strip` removes matched spans (requires `prompt: rw`). Defaults to `on_error: reject` (fail closed). | Fails closed: the call is refused |
 
-To shadow-audit some rules while blocking others, mount two hook instances (one `kind: tap` off-path and one `kind: gate` inline). When `module:` is omitted on a named hook (for example `hooks: { guardrails: { ... } }`), it defaults to the instance key; specify `module: guardrails` to mount multiple named instances.
+When `module:` is omitted on a named hook (for example `hooks: { guardrails: { ... } }`), it defaults to the instance key; specify `module: guardrails` to mount multiple named instances (for example a `tap` for audit-only telemetry and a `gate` for inline enforcement).
 
-**Grants and FIPS.** In 1.6.0, guardrails operates in detect + block / shadow-audit mode and requires `prompt: ro` on both taps and gates. Both Standard and FIPS builds link or load guardrails using host-delegated FIPS SHA-256 (`crypto = "host"`, zero embedded crypto crates).
-
-On `send` and `output`, a gate takes `prompt: ro`, defaults to fail-closed (`on_error: reject`), and honors `timeout_ms`; a tap takes `prompt: ro` and runs off-path. Console writes the plugin's settings (`pack`, `default_mode` derived from `kind` when omitted, and per-guardrail `rules`) and builds separate tap and gate instances.
+**Grants and FIPS.** On `send` and `output`, a `tap` or an `audit`/`block`-only `gate` requires `prompt: ro`; a `gate` using `mask` or `strip` requires `prompt: rw` (under `prompt: ro`, an edit rule fails closed rather than silently downgrading). Both Standard and FIPS builds link or load guardrails using host-delegated FIPS SHA-256 (`crypto = "host"`, zero embedded crypto crates).
 
 ## Managing hooks over the API
 

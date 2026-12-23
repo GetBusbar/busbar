@@ -104,6 +104,8 @@ pub struct PlaneDescribe {
     pub ending: bool,
     /// Opt-in flag (`D_SINGLE_ASK`) enabling single-ask request (`RQ_INLINE_TARGET`) and coalesced response framing.
     pub single_ask: bool,
+    /// Opt-in flag (`D_ANSWER_SLAB`) enabling core 2.3 flat `ANSWER_SLAB` (`0x0063`) answers.
+    pub answer_slab: bool,
     pub metric_labels: Vec<(Box<str>, Box<str>)>,
     pub unit_sums: Vec<UnitSumInfo>,
     /// Client headers readable by the plane; empty fails closed (no headers lent).
@@ -520,6 +522,11 @@ pub fn decode_describe(
             t::D_SINGLE_ASK => {
                 if !rec.body.is_empty() || std::mem::replace(&mut d.single_ask, true) {
                     return Err(DescribeInvalid("describe.single_ask"));
+                }
+            }
+            t::D_ANSWER_SLAB => {
+                if !rec.body.is_empty() || std::mem::replace(&mut d.answer_slab, true) {
+                    return Err(DescribeInvalid("describe.answer_slab"));
                 }
             }
             t::D_HELD_PUSH => {
@@ -1261,6 +1268,7 @@ impl<N: Needs> PlaneAdapter<N> {
                     .with_who(&self.proxy.instance().name, &self.over_cap_refusals)
                     .with_additions(self.additions)
                     .with_single_ask(self.describe.single_ask)
+                    .with_answer_slab(self.describe.answer_slab)
             })
             .map_err(|r| PortError::Call(CallError::Fault(fault(r))))
     }

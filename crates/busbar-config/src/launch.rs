@@ -291,6 +291,8 @@ impl Settled {
         fn limits_u64(&self, key: &str) -> Option<u64> { self.doc()?.get("limits")?.get(key)?.as_u64() }
         /// `limits.tls_handshake_timeout_secs`: how long a client has to finish its TLS handshake (default 10).
         pub fn handshake(&self) -> std::time::Duration { std::time::Duration::from_secs(self.limits_u64("tls_handshake_timeout_secs").unwrap_or(10)) }
+        /// `limits.max_honored_retry_after_secs`: ceiling on honored upstream `Retry-After` cooldowns (default 86400).
+        pub fn max_honored_retry_after_secs(&self) -> u64 { self.limits_u64("max_honored_retry_after_secs").filter(|&s| s > 0).unwrap_or(86_400) }
     }
 
     /// `limits.request_body_read_timeout_secs`: first-header, idle, and inter-piece read bound (default 30).

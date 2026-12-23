@@ -56,7 +56,7 @@ const TEXT: &[u8] = b"text/plain; charset=utf-8";
 /// The most body bytes one `emit` of a core answer carries.
 const PIECE: usize = 64 * 1024;
 
-use crate::trust::now_ms as lane_now_ms;
+use crate::trust::cached_wall_ms as lane_now_ms;
 
 /// Cache-line-isolated `AtomicUsize` (eliminates false sharing on hot counters like `Node::inflight`).
 #[repr(align(128))]
@@ -99,6 +99,8 @@ pub(crate) struct LaneStats {
     pub err: AtomicU64,
     pub streak: AtomicU64,
     pub cooldown_until_ms: AtomicU64,
+    /// Provider `Retry-After` floor deadline in ms (never cleared early by concurrent successes or probes).
+    pub retry_after_until_ms: AtomicU64,
     /// Trips since the last success: each doubles the cooldown.
     pub benched: AtomicU64,
     pub trips: AtomicU64,
@@ -119,9 +121,11 @@ impl_one! {
     impl Drop for LaneLease<'_> { fn drop(&mut self) { self.lane.hot.inflight.fetch_sub(1, Ordering::AcqRel); if self.probe { self.lane.release_probe(self.gen); } } }
     /// Settles the attempt's outcome on the breaker. The half-open probe's closes or reopens it; an attempt older than
     /// the last transition closes nothing, and its failure moves only a closed breaker.
-    impl LaneLease<'_> { fn settle_with(self, ok: bool, breaker: Breaker, now: impl FnOnce() -> u64) { let lane = self.lane; if ok { lane.hot.add_ok(); if !lane.has_failures.load(Ordering::Acquire) { return; } }
-        let _moving = crate::lock_of(&lane.transition); let current = self.gen == lane.trip_gen.load(Ordering::Acquire); let probe = self.probe && current;
-        if ok { if current { lane.recover(); } } else if probe || lane.cooldown_until_ms.load(Ordering::Acquire) == 0 { lane.record(probe, breaker, now()); } else { lane.err.fetch_add(1, Ordering::Relaxed); } } #[cfg(test)] fn settle(self, ok: bool, breaker: Breaker, now: u64) { self.settle_with(ok, breaker, || now); } }
+    impl LaneLease<'_> { #[cfg(test)] fn settle_with(self, ok: bool, breaker: Breaker, now: impl FnOnce() -> u64) { self.settle_retry(ok, breaker, now, None, 86_400); }
+        fn settle_retry(self, ok: bool, breaker: Breaker, now: impl FnOnce() -> u64, retry_after_s: Option<u64>, max_honored_s: u64) { let lane = self.lane; if ok { lane.hot.add_ok(); if !lane.has_failures.load(Ordering::Acquire) { return; } }
+            let _moving = crate::lock_of(&lane.transition); let current = self.gen == lane.trip_gen.load(Ordering::Acquire); let probe = self.probe && current;
+            if ok { if current { lane.recover(); } } else if probe || lane.cooldown_until_ms.load(Ordering::Acquire) == 0 { lane.record_with_retry_after(probe, breaker, now(), retry_after_s, max_honored_s); } else { lane.err.fetch_add(1, Ordering::Relaxed); if let Some(ra_ms) = retry_after_s.filter(|&s| s > 0).map(|s| s.min(max_honored_s).saturating_mul(1000)) { lane.retry_after_until_ms.fetch_max(now().saturating_add(ra_ms), Ordering::Release); } } }
+        #[cfg(test)] fn settle(self, ok: bool, breaker: Breaker, now: u64) { self.settle_with(ok, breaker, || now); } }
 }
 
 /// Live per-lane routing status snapshot for admin views.
@@ -143,9 +147,11 @@ impl LaneStats {
     impl_one! {
         /// A success closes the breaker (the caller holds `transition`): no failure streak, no cooldown, no backoff, no probe.
         fn recover(&self) { if !self.has_failures.load(Ordering::Acquire) { return; } self.streak.store(0, Ordering::Release); self.benched.store(0, Ordering::Release); if self.cooldown_until_ms.swap(0, Ordering::AcqRel) != 0 { self.trip_gen.fetch_add(1, Ordering::AcqRel); } self.probing.store(false, Ordering::Release); self.has_failures.store(false, Ordering::Release); }
-        /// Whether the breaker admits an attempt at `now`: closed, or past its cooldown with no half-open probe in flight.
-        fn admits_now(&self) -> bool { let until = self.cooldown_until_ms.load(Ordering::Acquire); until == 0 || (lane_now_ms() >= until && !self.probing.load(Ordering::Acquire)) }
-        fn admits(&self, now: u64) -> bool { let until = self.cooldown_until_ms.load(Ordering::Acquire); until == 0 || (now >= until && !self.probing.load(Ordering::Acquire)) }
+        /// Effective cooldown deadline in ms: the later of the breaker cooldown and any provider `Retry-After` floor.
+        pub(crate) fn cooldown_until(&self) -> u64 { self.cooldown_until_ms.load(Ordering::Acquire).max(self.retry_after_until_ms.load(Ordering::Acquire)) }
+        /// Whether the breaker admits an attempt at `now`: past any provider `Retry-After` floor and either closed or past cooldown with no half-open probe in flight.
+        fn admits_now(&self) -> bool { let (cd, ra) = (self.cooldown_until_ms.load(Ordering::Acquire), self.retry_after_until_ms.load(Ordering::Acquire)); if cd == 0 && ra == 0 { return true; } self.admits(lane_now_ms()) }
+        fn admits(&self, now: u64) -> bool { if now < self.retry_after_until_ms.load(Ordering::Acquire) { return false; } let until = self.cooldown_until_ms.load(Ordering::Acquire); until == 0 || (now >= until && !self.probing.load(Ordering::Acquire)) }
         fn has_room(&self, cap: Option<u64>) -> bool { cap.is_none_or(|cap| (self.hot.inflight.load(Ordering::Acquire) as u64) < cap) }
         /// Gives up the half-open probe won at `gen`, unless the breaker moved since (the token is no longer that probe's).
         fn release_probe(&self, gen: u64) { let _moving = crate::lock_of(&self.transition); if self.trip_gen.load(Ordering::Acquire) == gen { self.probing.store(false, Ordering::Release); } }
@@ -153,16 +159,16 @@ impl LaneStats {
         fn enter_with(&self, cap: Option<u64>, now: impl FnOnce() -> u64) -> Option<LaneLease<'_>> {
             // The generation is read before the deadline a trip publishes first, so no attempt passes for newer than it is.
             let (mut gen, mut probe) = (self.trip_gen.load(Ordering::Acquire), false);
-            // Past the cooldown, the probe is claimed under the lock: a verdict that moved the breaker meanwhile is seen.
-            if self.cooldown_until_ms.load(Ordering::Acquire) != 0 { let now = now(); if !self.admits(now) { return None; } let _moving = crate::lock_of(&self.transition); if !self.admits(now) { return None; } gen = self.trip_gen.load(Ordering::Acquire); probe = self.cooldown_until_ms.load(Ordering::Acquire) != 0; self.probing.store(probe, Ordering::Release); }
+            let (cd, ra) = (self.cooldown_until_ms.load(Ordering::Acquire), self.retry_after_until_ms.load(Ordering::Acquire));
+            if cd != 0 || ra != 0 { let now = now(); if !self.admits(now) { return None; }; if cd != 0 { let _moving = crate::lock_of(&self.transition); if !self.admits(now) { return None; } gen = self.trip_gen.load(Ordering::Acquire); probe = self.cooldown_until_ms.load(Ordering::Acquire) != 0; self.probing.store(probe, Ordering::Release); } }
             // `fetch_update` is the compare-exchange loop: it counts the attempt only while under the cap.
             let entered = match cap { None => { self.hot.inflight.fetch_add(1, Ordering::AcqRel); true } Some(cap) => self.hot.inflight.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| ((n as u64) < cap).then(|| n + 1)).is_ok() };
             if entered { return Some(LaneLease { lane: self, gen, probe }); }; if probe { self.release_probe(gen); } None }
         #[cfg(test)] fn enter(&self, cap: Option<u64>, now: u64) -> Option<LaneLease<'_>> { self.enter_with(cap, || now) }
         /// Counts one failure (the caller holds `transition`). The lane is benched at the threshold, or at once when it is
-        /// the half-open `probe`'s; the probe's token is freed only once the new cooldown stands.
-        fn record(&self, probe: bool, (trip, base, max): Breaker, now: u64) { self.err.fetch_add(1, Ordering::Relaxed); self.has_failures.store(true, Ordering::Release); let streak = self.streak.fetch_add(1, Ordering::AcqRel) + 1; if !probe && (streak < trip || now < self.cooldown_until_ms.load(Ordering::Acquire)) { return; }
-            let doubled = base.saturating_mul(1 << self.benched.fetch_add(1, Ordering::Relaxed).min(20)); self.cooldown_until_ms.store(now.saturating_add(doubled.min(max.max(1)).saturating_mul(1000)), Ordering::Release);
+        /// the half-open `probe`'s; any provider `Retry-After` floor is always enforced independently.
+        fn record_with_retry_after(&self, probe: bool, (trip, base, max): Breaker, now: u64, retry_after_s: Option<u64>, max_honored_s: u64) { self.err.fetch_add(1, Ordering::Relaxed); self.has_failures.store(true, Ordering::Release); let streak = self.streak.fetch_add(1, Ordering::AcqRel) + 1; let ra_ms = retry_after_s.filter(|&s| s > 0).map(|s| s.min(max_honored_s).saturating_mul(1000)); if let Some(ra_ms) = ra_ms { self.retry_after_until_ms.fetch_max(now.saturating_add(ra_ms), Ordering::Release); }; if !probe && (streak < trip || now < self.cooldown_until_ms.load(Ordering::Acquire)) { return; }
+            let doubled = base.saturating_mul(1 << self.benched.fetch_add(1, Ordering::Relaxed).min(20)); let base_ms = doubled.min(max.max(1)).saturating_mul(1000); self.cooldown_until_ms.store(now.saturating_add(ra_ms.map_or(base_ms, |ra| base_ms.max(ra))), Ordering::Release);
             self.trips.fetch_add(1, Ordering::Relaxed); self.last_trip_s.store(now / 1000, Ordering::Relaxed); self.trip_gen.fetch_add(1, Ordering::AcqRel); self.probing.store(false, Ordering::Release); }
     }
 }
@@ -558,6 +564,8 @@ impl Serving {
         #[must_use]
         pub fn with_protocol_transports(mut self, transports: Vec<(String, Arc<Transport>)>) -> Self { self.protocol_transports = transports; self }
         fn declared_transport(&self, word: &str) -> Option<(&Transport, Option<&str>)> { self.protocol_transports.iter().find(|(p, _)| p.eq_ignore_ascii_case(word)).map(|(_, tr)| (tr.as_ref(), tr.alpn())) }
+        /// Whether `member` at index `at` already emitted its plaintext-credential admission audit row.
+        pub(crate) fn is_plaintext_audited(&self, at: usize) -> bool { self.plaintext_audited.get(at).is_some_and(|flag| flag.load(Ordering::Acquire)) }
         /// Marks `member` as having emitted its plaintext-credential admission audit row for this serving;
         /// returns `true` if it was already marked.
         pub(crate) fn mark_plaintext_audited(&self, member: &crate::snapshot::Member) -> bool { self.member_index(member).and_then(|i| self.plaintext_audited.get(i)).is_some_and(|flag| flag.load(Ordering::Acquire) || flag.swap(true, Ordering::AcqRel)) }
@@ -583,9 +591,13 @@ impl Serving {
         /// Whether member `at`'s circuit breaker is closed, or past its cooldown with its one half-open probe free to take.
         pub(crate) fn lane_open(&self, at: usize) -> bool { self.lanes.get(at).is_none_or(LaneStats::admits_now) }
         /// Whether member `at` counts toward the node's readiness: [`Self::lane_usable`], but a lane full or being probed is still up.
-        fn lane_ready(&self, at: usize) -> bool { self.within_budget(at) && self.lanes.get(at).is_none_or(|lane| { let until = lane.cooldown_until_ms.load(Ordering::Acquire); (until == 0 || lane_now_ms() >= until) && !lane.unhealthy.load(Ordering::Acquire) }) }
+        fn lane_ready(&self, at: usize) -> bool { self.within_budget(at) && self.lanes.get(at).is_none_or(|lane| { let until = lane.cooldown_until(); (until == 0 || lane_now_ms() >= until) && !lane.unhealthy.load(Ordering::Acquire) }) }
+        /// Remaining breaker or provider `Retry-After` cooldown seconds on member `at` (0 when open).
+        pub(crate) fn lane_cooldown_s(&self, at: usize) -> u64 { self.lanes.get(at).map_or(0, |l| l.cooldown_until().saturating_sub(lane_now_ms()).div_ceil(1000)) }
+        /// Soonest active cooldown seconds across `walk` and any visited sets (none when no lane is cooling down).
+        pub(crate) fn soonest_cooldown_s(&self, walk: Walk<'_>, visited: &[&str]) -> Option<u64> { let mut best = match walk { Walk::Member(at) => { let s = self.lane_cooldown_s(at); (s > 0).then_some(s) } Walk::Set(_) => None }; for &name in visited { if let Some(set) = self.snapshot.sets.iter().find(|s| s.name == name) { for &at in &set.members { let s = self.lane_cooldown_s(at); if s > 0 { best = Some(best.map_or(s, |b| b.min(s))); } } } } best }
         /// Live lane routing status for admin routing views.
-        pub fn lane_status(&self, at: usize, set_cap: Option<u64>, node_avail: Option<u64>) -> LaneStatus { let mcap = self.snapshot.members.get(at).and_then(|m| m.max_concurrent); let eff_cap = match (mcap, set_cap) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }; let avail_of = |inf: u64| match (eff_cap.map(|c| c.saturating_sub(inf)), node_avail) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }; let Some(l) = self.lanes.get(at) else { return LaneStatus { usable: self.within_budget(at), cooldown_s: 0, available_concurrency: avail_of(0), inflight: 0, latency_us: None, ok: 0, err: 0, dead: !self.within_budget(at), trips: 0, last_trip_ms: None }; }; let u = l.cooldown_until_ms.load(Ordering::Acquire); let cd = u.saturating_sub(lane_now_ms()).div_ceil(1000); let ewma = l.hot.ewma_latency_us.0.load(Ordering::Relaxed); let ts = l.last_trip_s.load(Ordering::Relaxed); let inf = l.hot.inflight.load(Ordering::Relaxed); LaneStatus { usable: self.lane_usable(at), cooldown_s: cd, available_concurrency: avail_of(inf as u64), inflight: inf, latency_us: (ewma > 0).then_some(ewma), ok: l.hot.total_ok(), err: l.err.load(Ordering::Relaxed), dead: l.unhealthy.load(Ordering::Acquire) || !self.within_budget(at), trips: l.trips.load(Ordering::Relaxed), last_trip_ms: (ts > 0).then_some(ts.saturating_mul(1000)) } }
+        pub fn lane_status(&self, at: usize, set_cap: Option<u64>, node_avail: Option<u64>) -> LaneStatus { let mcap = self.snapshot.members.get(at).and_then(|m| m.max_concurrent); let eff_cap = match (mcap, set_cap) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }; let avail_of = |inf: u64| match (eff_cap.map(|c| c.saturating_sub(inf)), node_avail) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }; let Some(l) = self.lanes.get(at) else { return LaneStatus { usable: self.within_budget(at), cooldown_s: 0, available_concurrency: avail_of(0), inflight: 0, latency_us: None, ok: 0, err: 0, dead: !self.within_budget(at), trips: 0, last_trip_ms: None }; }; let u = l.cooldown_until(); let cd = u.saturating_sub(lane_now_ms()).div_ceil(1000); let ewma = l.hot.ewma_latency_us.0.load(Ordering::Relaxed); let ts = l.last_trip_s.load(Ordering::Relaxed); let inf = l.hot.inflight.load(Ordering::Relaxed); LaneStatus { usable: self.lane_usable(at), cooldown_s: cd, available_concurrency: avail_of(inf as u64), inflight: inf, latency_us: (ewma > 0).then_some(ewma), ok: l.hot.total_ok(), err: l.err.load(Ordering::Relaxed), dead: l.unhealthy.load(Ordering::Acquire) || !self.within_budget(at), trips: l.trips.load(Ordering::Relaxed), last_trip_ms: (ts > 0).then_some(ts.saturating_mul(1000)) } }
         /// Records one upstream attempt's duration in microseconds into the lane's EWMA latency (sampled 1-in-16 once seeded).
         pub(crate) fn record_lane_latency(&self, at: usize, us: u64) { if let Some(l) = self.lanes.get(at) { let p = l.hot.ewma_latency_us.0.load(Ordering::Relaxed); if p != 0 && !HotLane::ewma_sample() { return; } let s = us.max(1); l.hot.ewma_latency_us.0.store(if p == 0 { s } else { p.saturating_mul(3).saturating_add(s) / 4 }, Ordering::Relaxed); } }
         /// Enters one attempt on member `at`, atomically under its `max_concurrent` and its breaker; `None`: walk past it.
@@ -690,10 +702,10 @@ impl Serving {
         pub(crate) fn set_probe(&self, at: usize, ok: bool) { if let Some(lane) = self.lanes.get(at) { let _moving = crate::lock_of(&lane.transition); if ok { lane.recover(); } else { lane.streak.fetch_add(1, Ordering::Relaxed); lane.has_failures.store(true, Ordering::Release); } lane.unhealthy.store(!ok, Ordering::Release); } }
         // Releases lane `at` without moving breaker state (caller fault/disconnect or caller-binding auth refusal).
         pub(crate) fn leave_lane_neutral(&self, at: usize, lease: LaneLease<'_>) { debug_assert!(self.lanes.get(at).is_some_and(|lane| std::ptr::eq(lane, lease.lane))); drop(lease); }
-        /// Records completion of one attempt on member `at`, updating its circuit breaker: at the failure threshold the
-        /// lane is benched for the base cooldown, doubled each trip without a success, up to the maximum. A failure that
-        /// lands while it is already benched moves neither; the half-open probe's benches it again at once.
-        pub(crate) fn leave_lane_with(&self, at: usize, lease: LaneLease<'_>, ok: bool, breaker: Breaker) { debug_assert!(self.lanes.get(at).is_some_and(|lane| std::ptr::eq(lane, lease.lane))); lease.settle_with(ok, breaker, lane_now_ms); }
+        /// Records completion of one attempt on member `at` without a provider `Retry-After` floor.
+        pub(crate) fn leave_lane_with(&self, at: usize, lease: LaneLease<'_>, ok: bool, breaker: Breaker) { self.leave_lane_retry(at, lease, ok, breaker, None); }
+        /// Records completion of one attempt on member `at`, updating its circuit breaker and honoring any provider `Retry-After` floor.
+        pub(crate) fn leave_lane_retry(&self, at: usize, lease: LaneLease<'_>, ok: bool, breaker: Breaker, retry_after_s: Option<u64>) { debug_assert!(self.lanes.get(at).is_some_and(|lane| std::ptr::eq(lane, lease.lane))); let max_honored = match self.snapshot.max_honored_retry_after_secs { 0 => 86_400, s => s }; lease.settle_retry(ok, breaker, lane_now_ms, retry_after_s, max_honored); }
     }
 }
 
@@ -1615,9 +1627,10 @@ impl Node {
                 }
                 let lane = serving.lanes.get(at);
                 let unhealthy = lane.is_some_and(|l| l.unhealthy.load(Ordering::Acquire));
-                let until = lane.map_or(0, |l| l.cooldown_until_ms.load(Ordering::Acquire));
+                let until = lane.map_or(0, LaneStats::cooldown_until);
                 let cooldown = until.saturating_sub(lane_now_ms()).div_ceil(1000);
-                let breaker_state = match (unhealthy || cooldown > 0, until) {
+                let b_until = lane.map_or(0, |l| l.cooldown_until_ms.load(Ordering::Acquire));
+                let breaker_state = match (unhealthy || cooldown > 0, b_until) {
                     (true, _) => "open",
                     (false, 0) => "closed",
                     (false, _) => "half_open",
@@ -1702,10 +1715,12 @@ impl Drop for Admitted<'_> {
 
 impl Exchange for Node {
     async fn serve<R: Respond>(&self, request: &Request, out: &mut R) {
-        let timing = self
-            .timing
-            .load(Ordering::Acquire)
-            .then(|| (Instant::now(), Duration::ZERO));
+        let timing = self.timing.load(Ordering::Acquire).then(|| {
+            (
+                busbar_plugin_sdk::host_side::cached_mono_instant(),
+                Duration::ZERO,
+            )
+        });
         let cell = RefCell::new(Wrapped::new(out, timing));
         let state = Cell::new(AsyncState::Idle);
         let mut dyn_out = DynOut::new(&cell, &state);
@@ -1713,6 +1728,8 @@ impl Exchange for Node {
         drive_loop(&cell, &state, inner).await;
     }
 }
+
+impl_one! { type FastAdmit<'s> = (&'s Serving, &'s Route, Principal, Option<Arc<crate::authn::KeyEntry>>); }
 
 impl Node {
     /// One request's answer, through the locked steps.
@@ -1737,12 +1754,25 @@ impl Node {
                     return flush(out).await;
                 }
             }
+            if let Some(fast) = self.try_admit_fast(request, &snap, (method, path, has_trailer)) {
+                return pin!(self.serve_admitted_fast(request, out, &snap, fast)).await;
+            }
             let head = (method, target, path, has_trailer);
-            return pin!(self.answer_admitted(request, out, &snap, head)).await;
+            return Box::pin(self.answer_admitted(request, out, &snap, head)).await;
         } else {
             answer_core(out, 503, UNAVAILABLE, &[("retry-after", b"1")]);
         }
-        flush(out).await;
+        if out.has_pending() {
+            flush(out).await;
+        }
+    }
+
+    impl_one! {
+        async fn serve_admitted_fast(&self, request: &Request, out: &mut DynOut<'_>, snap: &WorkerSnap, (serving, route, principal, key_entry): FastAdmit<'_>) { let id = self.next_request_id(); let is_anon = matches!(principal, Principal::Anonymous); let grants = self.fast_grants(snap, &principal, key_entry.as_deref(), (serving, route), is_anon); let identity_key = match &principal { Principal::Identity { provider, subject, .. } if !subject.is_empty() => Some(crate::connections::caller_id(Some(provider.as_str()), subject)), _ => None }; let caller = (&*grants, subject_str(&principal), &[][..]); let (key, group_owned, group_ref) = self.fast_meter_scope(snap, &principal, key_entry.as_deref(), identity_key.as_deref(), is_anon); let meter = crate::exchange::Meter { ledger: &self.ledger, key, group: group_ref.or(group_owned.as_deref()), keys: Some(&self.keys), held: match &principal { Principal::Key { held, .. } => Some((held, &[][..])), Principal::Delegate { held, ids, .. } => Some((held, ids.as_slice())), _ => None }, operator: false, route_headers: self.route_headers.load(Ordering::Acquire), minted_via: None, ticket_record: &[], node: Some(self), principal: Some(&principal), line: None, head_timeout: self.upstream_timeout_duration() }; pin!(crate::exchange::run_dyn(serving, route, request, id, caller, meter, out.reborrow())).await; if out.has_pending() { flush(out).await; } }
+        fn fast_grants<'a>(&self, snap: &'a WorkerSnap, principal: &Principal, key_entry: Option<&'a crate::authn::KeyEntry>, (serving, route): (&Serving, &Route), is_anon: bool) -> Cow<'a, Grants> { if is_anon { return Cow::Borrowed(&snap.anon.grants); } match principal { Principal::Key { admin: None, .. } => key_entry.map_or_else(|| Cow::Owned(Grants::default()), |e| Cow::Borrowed(&e.grants)), Principal::Delegate { id, scopes, .. } => Cow::Owned(self.delegated(id, scopes, serving, route)), _ => { let bindings = self.bindings.load(); Cow::Owned(self.grants(&bindings, principal).into_owned()) } } }
+        fn fast_meter_scope<'a>(&self, snap: &'a WorkerSnap, principal: &'a Principal, key_entry: Option<&'a crate::authn::KeyEntry>, identity_key: Option<&'a str>, is_anon: bool) -> (Option<&'a str>, Option<String>, Option<&'a str>) { if is_anon { return (None, None, snap.anon.group.as_deref()); } match principal { Principal::Key { id, .. } | Principal::Delegate { id, .. } => (Some(id.as_str()), None, key_entry.and_then(|e| e.key.group.as_deref())), Principal::Identity { provider, roles, .. } => { let bg = self.binding_groups.load(); (Some(identity_key.unwrap_or(provider)), bound_group(&bg, provider, roles).map(str::to_owned), None) } Principal::Anonymous => (None, None, None) } }
+        /// Synchronous fast-path admission for normal data-plane routes (no door, core endpoints, catalog, plugin auth, or errors).
+        fn try_admit_fast<'s>(&self, request: &Request, snap: &'s WorkerSnap, (method, path, has_trailer): (&str, &str, bool)) -> Option<FastAdmit<'s>> { let body_cap = self.max_body.load(Ordering::Acquire); if request.over || has_trailer || (body_cap > 0 && request.body.len() > body_cap) || self.door.is_some() || self.keys.is_dirty() { return None; }; if (method == "GET" && (path == crate::token_exchange::PATH || path == crate::connections::CONNECT_PATH || path == "/stats" || path == fct::WELL_KNOWN_PROTECTED_RESOURCE || path.starts_with(fct::WELL_KNOWN_PROTECTED_RESOURCE_PREFIX) || self.connections.load().as_deref().is_some_and(|c| c.has_callback(path)))) || (method == "HEAD" && (path == "/stats" || path == fct::WELL_KNOWN_PROTECTED_RESOURCE || path.starts_with(fct::WELL_KNOWN_PROTECTED_RESOURCE_PREFIX))) || (method == "DELETE" && path.starts_with(DELEGATE_PATH)) || (method == "POST" && (path == crate::token_exchange::PATH || path == crate::token_exchange::DELEGATE)) { return None; } let (serving, route) = snap.servings.matched(method, path)?; if route.flags & (p::ROUTE_CATALOG | p::ROUTE_LINE | p::ROUTE_UPGRADE | p::ROUTE_ADMIN | p::ROUTE_RECOVERY) != 0 { return None; } let route_chain = serving.route_chains.iter().find(|(id, _)| *id == route.id).map(|(_, c)| c.as_ref()); let principal = if route.caller == p::CALLER_PUBLIC { Principal::Anonymous } else { let chain = route_chain.unwrap_or(&snap.chain); match chain.try_authenticate_sync(Records::new(&request.head), &self.keys)? { Outcome::Verified(p) => p, Outcome::Unverified { presented: false } if route.caller == p::CALLER_ANYONE => Principal::Anonymous, _ => return None } }; if self.is_held(&principal) || matches!(principal, Principal::Identity { replay: Some(_), .. }) { return None; } let key_entry = self.key_entry_for(&principal); if Self::refused_on(&principal, key_entry.as_deref(), route.audience.as_deref()) { return None; } Some((serving, route, principal, key_entry)) }
     }
 
     /// An admitted request's answer (inside the inbound cap), through the locked steps.
@@ -2051,22 +2081,14 @@ impl Node {
                 let is_anon = ticket_auth.is_none() && matches!(principal, Principal::Anonymous);
                 let grants = if let Some(ticket) = ticket_auth.as_ref() {
                     Cow::Borrowed(&ticket.grants)
-                } else if is_anon {
-                    Cow::Borrowed(&snap.anon.grants)
                 } else {
-                    match &principal {
-                        Principal::Key { admin: None, .. } => key_entry.as_deref().map_or_else(
-                            || Cow::Owned(Grants::default()),
-                            |e| Cow::Borrowed(&e.grants),
-                        ),
-                        Principal::Delegate { id, scopes, .. } => {
-                            Cow::Owned(self.delegated(id, scopes, serving, route))
-                        }
-                        _ => {
-                            let bindings = self.bindings.load();
-                            Cow::Owned(self.grants(&bindings, &principal).into_owned())
-                        }
-                    }
+                    self.fast_grants(
+                        snap,
+                        &principal,
+                        key_entry.as_deref(),
+                        (serving, route),
+                        is_anon,
+                    )
                 };
                 // Refuse callers holding no grant on this plane before judging 413 body cap or 400 trailers,
                 // while letting normal requests reach the plane to preserve protocol-native envelopes.
@@ -2149,34 +2171,18 @@ impl Node {
                     )),
                     _ => None,
                 };
-                let subject = subject(&principal);
-                let caller = (&*grants, subject.as_deref(), extra_catalog.as_slice());
-                let (key, group_owned, group_ref): (Option<&str>, Option<String>, Option<&str>) =
-                    if let Some(ticket) = ticket_auth.as_ref() {
-                        (ticket.key.as_deref(), None, ticket.group.as_deref())
-                    } else if is_anon {
-                        (None, None, snap.anon.group.as_deref())
-                    } else {
-                        match &principal {
-                            Principal::Key { id, .. } | Principal::Delegate { id, .. } => (
-                                Some(id.as_str()),
-                                None,
-                                key_entry.as_deref().and_then(|e| e.key.group.as_deref()),
-                            ),
-                            Principal::Identity {
-                                provider, roles, ..
-                            } => {
-                                let binding_groups = self.binding_groups.load();
-                                (
-                                    Some(identity_key.as_deref().unwrap_or(provider)),
-                                    bound_group(&binding_groups, provider, roles)
-                                        .map(str::to_owned),
-                                    None,
-                                )
-                            }
-                            Principal::Anonymous => (None, None, None),
-                        }
-                    };
+                let caller = (&*grants, subject_str(&principal), extra_catalog.as_slice());
+                let (key, group_owned, group_ref) = if let Some(ticket) = ticket_auth.as_ref() {
+                    (ticket.key.as_deref(), None, ticket.group.as_deref())
+                } else {
+                    self.fast_meter_scope(
+                        snap,
+                        &principal,
+                        key_entry.as_deref(),
+                        identity_key.as_deref(),
+                        is_anon,
+                    )
+                };
                 let meter = crate::exchange::Meter {
                     ledger: &self.ledger,
                     key,
@@ -2227,7 +2233,9 @@ impl Node {
                 }
             }
         }
-        flush(out).await;
+        if out.has_pending() {
+            flush(out).await;
+        }
     }
 }
 
@@ -2337,14 +2345,9 @@ async fn send_conn_answer(out: &mut DynOut<'_>, ans: crate::connections::Browser
     flush(out).await;
 }
 
-// Verified caller subject (`ID_SUBJECT`): key id (root key id for delegates) or plugin subject; `None` for anonymous.
-fn subject(principal: &Principal) -> Option<String> {
-    match principal {
-        Principal::Anonymous => None,
-        Principal::Key { id, .. } | Principal::Delegate { id, .. } => Some(id.clone()),
-        Principal::Identity { subject, .. } if subject == "anonymous" => None,
-        Principal::Identity { subject, .. } => Some(subject.clone()),
-    }
+impl_one! {
+    fn subject_str(principal: &Principal) -> Option<&str> { match principal { Principal::Anonymous => None, Principal::Key { id, .. } | Principal::Delegate { id, .. } => Some(id.as_str()), Principal::Identity { subject, .. } if subject == "anonymous" => None, Principal::Identity { subject, .. } => Some(subject.as_str()) } }
+    fn subject(principal: &Principal) -> Option<String> { subject_str(principal).map(str::to_owned) }
 }
 
 /// The text values of every `name` header in `head`.
@@ -2841,14 +2844,14 @@ mod tests {
         let lane = LaneStats::default();
         let until = || lane.cooldown_until_ms.load(Ordering::Acquire);
         for _ in 0..2 {
-            lane.record(false, busbar_config::BREAKER, 100);
+            lane.record_with_retry_after(false, busbar_config::BREAKER, 100, None, 86_400);
         }
         assert_eq!(until(), 0);
-        lane.record(false, busbar_config::BREAKER, 100);
+        lane.record_with_retry_after(false, busbar_config::BREAKER, 100, None, 86_400);
         assert_eq!(until(), 15_100);
-        lane.record(false, busbar_config::BREAKER, 200);
+        lane.record_with_retry_after(false, busbar_config::BREAKER, 200, None, 86_400);
         assert_eq!(until(), 15_100);
-        lane.record(false, busbar_config::BREAKER, 15_100);
+        lane.record_with_retry_after(false, busbar_config::BREAKER, 15_100, None, 86_400);
         assert_eq!(until(), 45_100);
         lane.recover();
         assert_eq!(until(), 0);
@@ -3098,7 +3101,6 @@ mod tests {
             weights: vec![1, 3, 2],
             capacities: Vec::new(),
             strategy: None,
-            repeatable: true,
             fallback: None,
             explicit_weights: true,
             breaker: busbar_config::BREAKER,

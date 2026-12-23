@@ -274,8 +274,10 @@ const INTAKE_BLOCK_CAP: usize = 256;
 const INTAKE_SPARE_BLOCKS: usize = 2;
 const PLANE_ROWS_MAX: usize = 4096;
 impl_one! {
+    type EraCache = (Option<(u64, [u8; 20])>, Option<(u64, String)>, u64, String);
+    type MeterUnit<'a> = (&'a Sealed, &'a [(String, u64)], Option<(u64, [u8; 20])>, u64);
     type Priced = (u32, Option<(Vec<u128>, u128)>, Option<(u64, [u8; 20])>, Vec<(String, u64)>); type PriceBooks<'a> = (&'a [Group], &'a [Arc<prices::Entry>], &'a prices::Book, &'a [(String, RateCard)]); type IntakeItem = (Unit, u64, usize, Option<Priced>); type PreparedUnit = (Unit, u64, Priced, bool); type PlaneAudit = (Mutex<PlaneAuditQueue>, std::sync::Condvar, AtomicUsize);
-    #[derive(Debug, Default)] struct IntakeBufs { detached: Vec<(usize, Vec<IntakeItem>)>, prepared: Vec<PreparedUnit> }
+    #[derive(Debug, Default)] struct IntakeBufs { detached: Vec<(usize, Vec<IntakeItem>)>, prepared: Vec<PreparedUnit>, meter: money::MeterBatch }
     #[derive(Debug, Default)] struct IntakeQueue { blocks: VecDeque<Vec<IntakeItem>>, spares: Vec<Vec<IntakeItem>> }
     impl IntakeQueue { fn push(&mut self, item: IntakeItem) { if self.blocks.back().is_none_or(|b| b.len() >= INTAKE_BLOCK_CAP) { let block = self.spares.pop().unwrap_or_else(|| Vec::with_capacity(INTAKE_BLOCK_CAP)); self.blocks.push_back(block); }; if let Some(back) = self.blocks.back_mut() { back.push(item); } } fn detach(&mut self, shard: usize, dst: &mut Vec<(usize, Vec<IntakeItem>)>) -> usize { let mut taken = 0usize; while let Some(block) = self.blocks.pop_front() { taken += block.len(); if !block.is_empty() { dst.push((shard, block)); } else { self.recycle(block); } } taken } fn recycle(&mut self, mut block: Vec<IntakeItem>) { block.clear(); if self.spares.len() < INTAKE_SPARE_BLOCKS && block.capacity() == INTAKE_BLOCK_CAP { self.spares.push(block); } } }
     #[repr(align(128))] #[derive(Debug, Default)] struct IntakeShard(Mutex<IntakeQueue>);
@@ -340,6 +342,7 @@ struct State {
         String,
         &'static str,
         crate::metrics::SeriesHandle,
+        u64,
     )>,
     metric_durations: Vec<(
         String,
@@ -1029,8 +1032,41 @@ impl Ledger {
 
     impl_one! {
         fn intake_shard(&self) -> &Mutex<IntakeQueue> { static NEXT: AtomicUsize = AtomicUsize::new(0); thread_local! { static IDX: usize = NEXT.fetch_add(1, Ordering::Relaxed); } &self.intake.0[IDX.with(|&i| i) % self.intake.0.len()].0 }
-        /// Drains all per-worker fixed-capacity intake blocks into `state`, sealing each block in place and recycling up to 2 spares per shard.
-        pub(super) fn flush_intake(&self) { if self.intake_len.load(Ordering::Acquire) == 0 && !self.intake_draining.load(Ordering::Acquire) { return; } let mut bufs = lock(&self.intake_drain); self.intake_draining.store(true, Ordering::Release); let _reset = DrainReset(&self.intake_draining); bufs.detached.clear(); for (idx, shard) in self.intake.0.iter().enumerate() { let taken = lock(&shard.0).detach(idx, &mut bufs.detached); if taken > 0 { self.intake_len.fetch_sub(taken, Ordering::AcqRel); } } let mut detached = std::mem::take(&mut bufs.detached); for (idx, mut block) in detached.drain(..) { self.seal_block(&mut block, &mut bufs.prepared); lock(&self.intake.0[idx].0).recycle(block); } if detached.capacity() > 64 { detached.shrink_to(16); } bufs.detached = detached; if bufs.prepared.capacity() > INTAKE_BLOCK_CAP { bufs.prepared.shrink_to(INTAKE_BLOCK_CAP); } }
+    }
+
+    /// Drains all per-worker fixed-capacity intake blocks into `state`, sealing each block in place
+    /// and recycling up to 2 spares per shard.
+    pub(super) fn flush_intake(&self) {
+        if self.intake_len.load(Ordering::Acquire) == 0
+            && !self.intake_draining.load(Ordering::Acquire)
+        {
+            return;
+        }
+        let mut bufs = lock(&self.intake_drain);
+        self.intake_draining.store(true, Ordering::Release);
+        let _reset = DrainReset(&self.intake_draining);
+        let IntakeBufs {
+            detached,
+            prepared,
+            meter,
+        } = &mut *bufs;
+        detached.clear();
+        for (idx, shard) in self.intake.0.iter().enumerate() {
+            let taken = lock(&shard.0).detach(idx, detached);
+            if taken > 0 {
+                self.intake_len.fetch_sub(taken, Ordering::AcqRel);
+            }
+        }
+        for (idx, mut block) in detached.drain(..) {
+            self.seal_block(&mut block, prepared, meter);
+            lock(&self.intake.0[idx].0).recycle(block);
+        }
+        if detached.capacity() > 64 {
+            detached.shrink_to(16);
+        }
+        if prepared.capacity() > INTAKE_BLOCK_CAP {
+            prepared.shrink_to(INTAKE_BLOCK_CAP);
+        }
     }
 
     /// The notary's drain: the queued units sealed, then plane audit rows journaled off the request path.
@@ -1107,6 +1143,8 @@ impl Ledger {
     }
 
     impl_one! {
+        fn flush_meter_batch(&self, state: &mut State, batch: &mut money::MeterBatch, store: bool) { let had = !batch.meters.is_empty() || !batch.uses.is_empty(); let first_ms = batch.first_ms.take(); for (c, d) in batch.meters.drain(..) { let live = state.live_meter.entry(c.clone()).or_default(); *live = live.saturating_add(d.unsigned_abs()); if store { let slot = state.pending.entry(money::Row::Meter(c)).or_default(); *slot = slot.saturating_add(d); } } for (c, sd, ld) in batch.uses.drain(..) { if ld > 0 { let live = state.live_use.entry(c.bucket.clone()).or_default().entry(c.window).or_default().entry(c.clone()).or_default(); *live = live.saturating_add(ld); }; if store { let slot = state.pending.entry(money::Row::Use(c)).or_default(); *slot = slot.saturating_add(sd); } } if store && had { if let Some(ms) = first_ms { self.latch.stamp(ms); } } }
+        fn meter_batch_add(&self, state: &mut State, batch: &mut money::MeterBatch, era_cache: &mut EraCache, (sealed, buckets, era, chained_ms): MeterUnit<'_>, (store, count_use): (bool, bool)) { if era != era_cache.0 { era_cache.0 = era; era_cache.1 = Self::era_ref(era); era_cache.2 = u64::MAX; era_cache.3.clear(); } let (from_ms, ver) = era_cache.1.as_ref().map_or((0, ""), |(f, v)| (*f, v.as_str())); let era_at = if !buckets.is_empty() && !ver.is_empty() { let d = (sealed.unit.arrived_ms / 1000) / DAY_S * DAY_S; if d != era_cache.2 { era_cache.2 = d; era_cache.3.clear(); let _ = write!(era_cache.3, "{d}@{ver}"); } era_cache.3.as_str() } else { "" }; batch.add_unit(sealed, buckets, (from_ms, ver, era_at), chained_ms, count_use); if batch.should_flush() { self.flush_meter_batch(state, batch, store); } }
         fn record_money_rows(&self, state: &mut State, cells: Vec<(money::Cell, i128)>, uses: Vec<(money::Use, i128)>, unit_day: u64, era: &Option<(u64, String)>, linked_ms: u64, (store, count_use): (bool, bool)) { for (mut c, d) in cells { if let Some((from, version)) = era { (c.priced_from_ms, c.version) = (*from, version.clone()); } let live = state.live_meter.entry(c.clone()).or_default(); *live = live.saturating_add(d.unsigned_abs()); if store { let slot = state.pending.entry(money::Row::Meter(c)).or_default(); *slot = slot.saturating_add(d); self.latch.stamp(linked_ms); } } for (mut c, d) in uses { if c.counter != money::Counter::Requests { if let Some((_, version)) = era { c.era = format!("{unit_day}@{version}"); } }; if count_use { let live = state.live_use.entry(c.bucket.clone()).or_default().entry(c.window).or_default().entry(c.clone()).or_default(); *live = live.saturating_add(d.unsigned_abs()); }; if store { let slot = state.pending.entry(money::Row::Use(c)).or_default(); *slot = slot.saturating_add(d); self.latch.stamp(linked_ms); } } }
         /// Atomically checks billing availability, invokes `claim` to take one-time `RunUsage` ownership, and meters its rows under the ledger state lock.
         pub(crate) fn try_admit_and_meter_run(&self, claim: impl FnOnce() -> Option<(Unit, UsageClasses)>) -> Result<(), ()> { let (tree, staged, book, mut state) = (self.tree(), lock(&self.staged), read(&self.prices), self.state()); if self.money_unavailable() { return Err(()); } let Some((unit, classes)) = claim() else { return Ok(()); }; let cells = money::run_cells_of(&unit, &classes); let buckets = budget_buckets(&tree.groups, unit.group.as_deref(), unit.key.as_deref(), unit.named.as_deref(), unit.arrived_ms / 1000); let uses = money::run_uses_of(&unit, &classes, &buckets); if cells.is_empty() && uses.is_empty() { return Ok(()); } let linked_ms = now_ms(); let price_ms = if unit.arrived_ms != 0 { unit.arrived_ms } else { linked_ms }; let unit_day = (unit.arrived_ms / 1000) / DAY_S * DAY_S; let era = Self::entry_at(&staged, &book, price_ms).map(|e| (e.from, format!("{}{}", prices::VERSION_PREFIX, prices::id(&e.key)))); self.record_money_rows(&mut state, cells, uses, unit_day, &era, linked_ms, (self.latch.live(), true)); Ok(()) }
@@ -1118,7 +1156,12 @@ impl Ledger {
     }
 
     /// Prices, links, meters, and records one bounded block of ended units under a single `state` lock acquisition.
-    fn seal_block(&self, batch: &mut Vec<IntakeItem>, prepared: &mut Vec<PreparedUnit>) {
+    fn seal_block(
+        &self,
+        batch: &mut Vec<IntakeItem>,
+        prepared: &mut Vec<PreparedUnit>,
+        meter: &mut money::MeterBatch,
+    ) {
         let accounted_intake: usize = batch.iter().map(|(_, _, n, _)| *n).sum();
         let snap = self.pricing_snap();
         let (tree, staged, prices_book) = (self.tree(), lock(&self.staged), read(&self.prices));
@@ -1236,6 +1279,7 @@ impl Ledger {
         let reg = crate::metrics::registry();
         let record_metrics = !reg.is_off();
         let mut emitted = Vec::new();
+        let mut era_cache = (None, None, u64::MAX, String::new());
         let mut state = self.state();
         for (unit, chained_ms, priced, counted) in prepared.drain(..) {
             let (fee_count, costs, era, buckets) = priced;
@@ -1247,14 +1291,13 @@ impl Ledger {
             };
             let chain_link = state.chain.link_unit(&sealed, self.node, chained_ms);
             if sealed.unit.key.is_some() || !buckets.is_empty() {
-                let unit_day = (sealed.unit.arrived_ms / 1000) / DAY_S * DAY_S;
-                let (cells, uses) = (money::cells_of(&sealed), money::uses_of(&sealed, &buckets));
-                if !cells.is_empty() || !uses.is_empty() {
-                    let (era_str, to) = (Self::era_ref(era), (store, !counted));
-                    self.record_money_rows(
-                        &mut state, cells, uses, unit_day, &era_str, chained_ms, to,
-                    );
-                }
+                self.meter_batch_add(
+                    &mut state,
+                    meter,
+                    &mut era_cache,
+                    (&sealed, &buckets, era, chained_ms),
+                    (store, !counted),
+                );
             }
             if record_metrics && sealed.unit.instance != ADMIN {
                 let outcome = match sealed.unit.end {
@@ -1275,16 +1318,15 @@ impl Ledger {
                 ];
                 if let Some(e) = state
                     .metric_counters
-                    .iter()
+                    .iter_mut()
                     .find(|e| e.0 == plane && e.1 == ingress && e.2 == set_name && e.3 == outcome)
                 {
-                    e.4.count_add(1);
+                    e.5 += 1;
                 } else if let Some(h) = reg.handle(
                     busbar_plugin_sdk::export::FAMILY_COUNTER,
                     "busbar_plane_requests_total",
                     &labels,
                 ) {
-                    h.count_add(1);
                     if state.metric_counters.len() < 256 {
                         state.metric_counters.push((
                             plane.into(),
@@ -1292,7 +1334,10 @@ impl Ledger {
                             set_name.into(),
                             outcome,
                             h,
+                            1,
                         ));
+                    } else {
+                        h.count_add(1);
                     }
                 }
                 let dur_s = f64::from(u32::try_from(sealed.unit.total_us).unwrap_or(u32::MAX))
@@ -1348,7 +1393,13 @@ impl Ledger {
                 }
             }
         }
+        self.flush_meter_batch(&mut state, meter, store);
         if record_metrics {
+            for (_, _, _, _, h, n) in &mut state.metric_counters {
+                if *n > 0 {
+                    h.count_add(std::mem::take(n));
+                }
+            }
             let now = std::time::Instant::now();
             let width = reg.width();
             for (_, _, _, h, durs) in &mut state.metric_durations {
@@ -1405,7 +1456,7 @@ impl Ledger {
         /// True when any plane rate sheet has priced lanes.
         #[must_use]
         pub fn has_cards(&self) -> bool { self.has_cards.load(Ordering::Acquire) }
-        fn seal_one(&self, unit: Unit, linked_ms: u64) { let (mut single, mut prepared) = (vec![(unit, linked_ms, 0, None)], Vec::with_capacity(1)); self.seal_block(&mut single, &mut prepared); }
+        fn seal_one(&self, unit: Unit, linked_ms: u64) { let (mut single, mut prepared, mut meter) = (vec![(unit, linked_ms, 0, None)], Vec::with_capacity(1), money::MeterBatch::default()); self.seal_block(&mut single, &mut prepared, &mut meter); }
         /// Audit (step 10): the unit is priced and sealed.
         pub fn seal(&self, unit: Unit) { self.seal_with_slots(unit, 0); }
         /// Audit (step 10) transferring `held_slots` pre-reserved plane-audit slots atomically into intake.

@@ -17,7 +17,8 @@ use busbar_plugin_sdk::host_side::codec::transport::{
 };
 use busbar_plugin_sdk::host_side::out_bufs::{sync_out, HostOut};
 use busbar_plugin_sdk::host_side::scrub::{fail_text, Scrub};
-use busbar_plugin_sdk::records::Reply;
+use busbar_plugin_sdk::records::{RecErr, Records, Reply};
+use busbar_plugin_sdk::slab::encode_slab_head;
 use busbar_plugin_sdk::transport::{
     self as t, ConnInfo, DG_SECURED, EV_KEYING, EV_PATH, EV_RENDEZVOUS, E_HEAD, FB_CLIENT,
     FB_SERVER, ROLE_CLIENT, ROLE_SERVER,
@@ -156,7 +157,45 @@ impl TransportAdapter {
         let batch = decode_batch(a.records(), call, wire).map_err(|bad| self.fault(bad))?;
         super::record_answer(a, self.sinks())
             .map_err(|e| PortError::Call(self.proxy.instance().charge(e)))?;
-        batch.for_each(sink);
+        // Pre-encode every `SlabHead` before delivering any item so overflow fails whole-or-nothing.
+        let mut head_buf = Reply::new();
+        let mut extra_heads: Vec<Reply> = Vec::new();
+        let mut head_count = 0usize;
+        for i in 0..batch.len() {
+            if let Some(TransportOut::SlabHead { slab, .. }) = batch.peek_at(i) {
+                if head_count == 0 {
+                    encode_slab_head(*slab, &mut head_buf)
+                        .map_err(|_| self.fault(Bad::Rec(RecErr::Size)))?;
+                } else {
+                    let mut extra = Reply::new();
+                    encode_slab_head(*slab, &mut extra)
+                        .map_err(|_| self.fault(Bad::Rec(RecErr::Size)))?;
+                    extra_heads.push(extra);
+                }
+                head_count += 1;
+            }
+        }
+        let mut next_head = 0usize;
+        for item in batch {
+            match item {
+                TransportOut::SlabHead {
+                    stream, end_stream, ..
+                } => {
+                    let bytes = if next_head == 0 {
+                        head_buf.as_bytes()
+                    } else {
+                        extra_heads[next_head - 1].as_bytes()
+                    };
+                    next_head += 1;
+                    sink(TransportOut::StreamHead {
+                        stream,
+                        end_stream,
+                        head: Records::new(bytes),
+                    });
+                }
+                other => sink(other),
+            }
+        }
         Ok(())
     }
 
@@ -243,6 +282,8 @@ impl TransportPort for TransportAdapter {
             let Some(mut handle) = handle else {
                 return Err(self.fault(Bad::Token));
             };
+            // Gate `ANSWER_SLAB` on the transport's declared `D_ANSWER_SLAB` capability.
+            handle.wire.set_answer_slab(self.declares.answer_slab);
             // Upgraded connections start with stream 1 already open for the adopting 101 response.
             if info.flags & t::CONN_UPGRADED != 0 {
                 handle.wire.adopt(1);

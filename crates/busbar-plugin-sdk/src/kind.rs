@@ -1878,9 +1878,10 @@ pub mod tests {
         // every real kind but the plane, auth and the hook is at 1 with nothing ADDED.
         // Plane revision 4 adds the ADDED constant F_MEMBER_REFUSAL (since 4, H-OUTBOUND-AUTHZ); auth revision 2 adds
         // the ADDED tags L_CHALLENGE and L_PRIOR_GRANT and the ADDED constant STYLE_CHALLENGE (since 2).
-        // Plane revision 4 also adds the ADDED constant CH_WATCH (since 4, F2 §C.1): one revision 4 with
-        // F_MEMBER_REFUSAL. Plane revision 4 adds the ADDED constant F_ASK_PENDING (since 4, owner ruling R6.15 (ii)).
-        assert_eq!(crate::plane::REVISION, 4);
+        // Plane revision 5 adds D_ANSWER_SLAB (since 5, OWNER-ANSWERSLAB-ABI-2026-12-22) on top of
+        // revisions 2..=4 (UP_ORIGIN_PATH, W_PROVIDER, F_MEMBER_REFUSAL, CH_WATCH, F_ASK_PENDING,
+        // and the single-ask tags).
+        assert_eq!(crate::plane::REVISION, 5);
         assert_eq!(
             (
                 crate::plane::F_ASK_PENDING,
@@ -1958,11 +1959,16 @@ pub mod tests {
                     since: 4,
                     absent: crate::versions::Absent::NotStated,
                 },
+                crate::versions::Added {
+                    tag: crate::plane::tag::D_ANSWER_SLAB,
+                    since: 5,
+                    absent: crate::versions::Absent::NotStated,
+                },
             ]
         );
         assert_eq!(
             crate::plane::tag::ADDED_LIST,
-            &[0x0205_u16, 0x01D0, 0x0206, 0x0207, 0x0208, 0x0209]
+            &[0x0205_u16, 0x01D0, 0x0206, 0x0207, 0x0208, 0x0209, 0x01D1]
         );
         // Hook revision 2 (guardrails E2) adds the ADDED tag PRIOR_TAIL and the ADDED constants STAGE_SEND, the
         // send/output facts and their values (since 2).

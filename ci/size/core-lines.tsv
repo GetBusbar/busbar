@@ -343,19 +343,23 @@
 # Core crate consolidation PR 1 + Loop 8 single-JSON serde_json swap (retiring external sonic-rs fork, faststr,
 # sonic-number, and sonic-simd via in-house #![forbid(unsafe_code)] RFC 8259 borrowed deserializer, Binary64Deserializer,
 # and SafeSerializer in busbar-plugin-sdk) + Loop 8 hot-path/RSS/hardening fixes; total 159834 -> 161966 (RC3 59901 / 60500).
-busbar	1864
-busbar-admin	9226
+# Wave B core 2.3 AnswerSlab + flat H1 passthrough + batched audit metering (OWNER-ANSWERSLAB-ABI-2026-12-22):
+# idiomatic AnswerSlab POD layout, zero-alloc SlabBuilder, single-pass host validator, plane r5 and transport r2
+# D_ANSWER_SLAB opt-in, unified TransportOut::SlabHead across busbar-host and plugin-loader, Q24 custody,
+# unpacked flat H1 passthrough, and batched audit chain; zero *_one! packing macros in slab.rs, RC3 59959 / 60500.
+busbar	1853
+busbar-admin	9225
 busbar-artifact-verifier	4761
-busbar-config	5545
+busbar-config	5544
 busbar-contract	16624
 busbar-crypto	3453
 busbar-crypto-backend	1797
-busbar-engine	33380
-busbar-ffi	5038
-busbar-host	9737
+busbar-engine	33397
+busbar-ffi	5059
+busbar-host	9798
 busbar-kernel-breaker	1736
-busbar-plugin-sdk	41567
+busbar-plugin-sdk	44575
 busbar-ports	2735
 busbar-seal	41
-plugin-loader	18805
-total	156309
+plugin-loader	18872
+total	159470

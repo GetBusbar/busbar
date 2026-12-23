@@ -34,6 +34,8 @@ pub struct Declaration<'a> {
     piece_flags: u32,
     /// Whether a `request` answer may state its upstream exchange inline (true until the host says otherwise).
     single_ask: bool,
+    /// Whether the plane declared `D_ANSWER_SLAB` (fail closed by default).
+    answer_slab: bool,
 }
 
 impl<'a> Declaration<'a> {
@@ -49,6 +51,7 @@ impl<'a> Declaration<'a> {
             additions: ENGINE_ADDITIONS,
             piece_flags: 0,
             single_ask: true,
+            answer_slab: false,
         }
     }
 
@@ -66,6 +69,7 @@ impl<'a> Declaration<'a> {
             additions: ENGINE_ADDITIONS,
             piece_flags: 0,
             single_ask: true,
+            answer_slab: false,
         })
     }
 
@@ -144,6 +148,20 @@ impl<'a> Declaration<'a> {
     /// Whether a `request` answer may state its upstream exchange inline ([`Self::with_single_ask`]).
     pub const fn single_ask(self) -> bool {
         self.single_ask
+    }
+
+    /// States whether the plane declared `D_ANSWER_SLAB`: without it `tag::ANSWER_SLAB` faults `UnknownTag`.
+    #[must_use]
+    pub const fn with_answer_slab(self, answer_slab: bool) -> Self {
+        Self {
+            answer_slab,
+            ..self
+        }
+    }
+
+    /// Whether this plane declared `D_ANSWER_SLAB` ([`Self::with_answer_slab`]).
+    pub const fn answer_slab(self) -> bool {
+        self.answer_slab
     }
 
     /// Whether `name` is a capacity name (D_WANT_KEY) this plane declared.

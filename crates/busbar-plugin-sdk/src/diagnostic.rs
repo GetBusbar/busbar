@@ -332,11 +332,11 @@ pub const CONFIG_RESERVED_NAME: Diagnostic = Diagnostic {
     slug: "config-reserved-name",
     title: "A registration is named with a reserved word",
     severity: Severity::Fatal,
-    summary: "Inside a section that registers named entries (`<kind>s:` — the root term each plane \
+    summary: "Inside a section that registers named entries (`<kind>s:`, the root term each plane \
               declares), a few keys belong to Busbar: the \
               section-level `hooks`, `upstream_credentials` and `usage_observations`, and the \
               core-owned settings: the member-set key each plane declares, `routes`, `insecure_transport`, `breaker`, `on_exhausted`, \
-              `affinity`, `gates`, `tier`, `repeatable`, `work`, `timeout`, `rate_card` and `fees`. \
+              `affinity`, `gates`, `tier`, `work`, `expected_units`, `timeout`, `rate_card` and `fees`. \
               A registration that takes one \
               of those names cannot be told apart from the setting, so the configuration is refused \
               at `--validate` and at startup.",

@@ -872,6 +872,8 @@ crate::kind! {
                 /// Empty terminal marker in `request` or `piece`: all final records have been emitted and
                 /// the session slot is retired inside this call (skips `end` and `cancel`).
                 FINISH_CLOSED = 0x0209, since = 4, absent = not_stated;
+                /// Opt-in describe flag (empty body): plane may emit core 2.3 `ANSWER_SLAB` (`0x0063`) answers.
+                D_ANSWER_SLAB = 0x01D1, since = 5, absent = not_stated;
             }
             consts {
                 /// Forward want (`FACT_TEXT`): restrict walk candidates to members served by the named configured provider.
@@ -976,6 +978,12 @@ crate::kind! {
             /// coalesced response (`P_HEAD | P_BODY | P_END`) framing.
             pub fn single_ask(d: &mut crate::plugin::Describe<'_>) {
                 d.item(tag::D_SINGLE_ASK, &[]);
+            }
+
+            /// Emit `D_ANSWER_SLAB` to opt into core 2.3 `ANSWER_SLAB` (`0x0063`) answers.
+            #[cfg(feature = "answer-slab")]
+            pub fn answer_slab(d: &mut crate::plugin::Describe<'_>) {
+                d.item(tag::D_ANSWER_SLAB, &[]);
             }
 
             /// Zero-alloc borrowed view of a host-provided `CANDIDATE_TARGET` record carried in

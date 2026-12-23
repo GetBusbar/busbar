@@ -26,6 +26,7 @@ use busbar_plugin_sdk::records::{tag as g, Reply, Writer as _};
 use busbar_plugin_sdk::secure::SecureVec;
 
 const BOOT_FATAL: u16 = 9007;
+type ViewFacts<'a> = (&'a [(u32, Vf<'a>)], &'a [(&'a str, Vf<'a>)]);
 const TAP_QUEUE_CAP: usize = 4096;
 /// Bytes every queued tap view may hold together; a view past it is dropped and counted.
 static TAP_BYTES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64 << 20);
@@ -56,6 +57,19 @@ impl_one! {
 }
 
 const POLICY_REFUSED_MSG: &str = "the request was refused by policy";
+
+impl_one! {
+    /// Plane-agnostic origin/destination metadata hints supplied by the engine via `P_FIELD`
+    /// alongside optional framed `S_MESSAGE_KIND` (`MESSAGE_TEXT` / `MESSAGE_BINARY`).
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct HookMeta<'a> { pub plane: &'a str, pub provider: &'a str, pub direction: &'a str, pub origin: &'a str, pub destination: &'a str, pub message_kind: Option<u64> }
+    impl<'a> HookMeta<'a> {
+        pub fn send(plane: &'a str, provider: &'a str, default_dest: &'a str, message_kind: Option<u64>) -> Self { Self { plane, provider, direction: "send", origin: "client", destination: if provider.is_empty() { default_dest } else { provider }, message_kind } }
+        pub fn output(plane: &'a str, provider: &'a str, message_kind: Option<u64>) -> Self { Self { plane, provider, direction: "output", origin: if provider.is_empty() { plane } else { provider }, destination: "client", message_kind } }
+    }
+    fn meta_fields(meta: HookMeta<'_>) -> Vec<(&'static str, Vf<'_>)> { [("plane", meta.plane), ("provider", meta.provider), ("direction", meta.direction), ("origin", meta.origin), ("destination", meta.destination)].into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k, Vf::Text(v))).collect() }
+    fn content_mime<'a>(wire: &'a str, ct: &'a str, is_binary: bool) -> &'a str { if ct.contains('/') { ct } else if wire.contains('/') { wire } else if is_binary { "application/octet-stream" } else { "application/json" } }
+}
 
 /// Per-unit inputs for `POINT_ROUTE` (`HookRuntime::rank_route`).
 pub struct RouteView<'a> {
@@ -362,6 +376,8 @@ impl HookRuntime {
         #[must_use]
         pub fn has_output_work(&self, attached: &[&str]) -> bool { self.output_gates.iter().any(|b| is_active(b, attached)) || self.output_taps.iter().any(|b| is_active(b, attached)) }
         #[must_use]
+        pub fn has_rw_output_gate(&self, attached: &[&str]) -> bool { self.output_gates.iter().any(|b| is_active(b, attached) && b.grant == HookGrant::Rw) }
+        #[must_use]
         pub fn has_notify_work(&self, attached: &[&str]) -> bool { self.notify_taps.iter().any(|b| is_active(b, attached)) }
         /// Refuses a request its plane cannot rewrite when a fail-closed rewrite hook is in scope for it.
         pub(crate) fn unrewritable(&self, (attached, group): (&[&str], Option<&str>)) -> Result<(), HookReject> { let required = self.route_gates.iter().find(|b| in_scope(b, attached, group) && b.on_error == HookOnError::FailClosed && b.grant == HookGrant::Rw && (b.hook.meta().points & (1 << h::POINT_REWRITE) != 0)); required.map_or(Ok(()), |b| Err(reject(Some(&b.name), 503, "plane does not support required request rewrite"))) }
@@ -618,155 +634,58 @@ impl HookRuntime {
         Ok(())
     }
 
-    async fn run_content_gate(
-        bound: &BoundHook,
-        sigs: &[(u32, Vf<'_>)],
-        wire_format: &str,
-        body: &mut Vec<u8>,
-        prior_tail: Option<&[u8]>,
-        stage: &str,
-    ) -> Result<bool, HookReject> {
-        let granted = bound.grant != HookGrant::None;
-        let mime = if wire_format.contains('/') {
-            wire_format
-        } else {
-            "application/json"
-        };
-        let hv = hook_view(sigs, &[], granted.then_some(body.as_slice()), Some(mime));
-        let fail_closed = stage == "output" || bound.on_error == HookOnError::FailClosed;
-        let Some(view) = encode_view_bytes(&hv, granted.then_some(prior_tail).flatten()) else {
-            return if fail_closed {
-                Err(reject(
-                    Some(&bound.name),
-                    503,
-                    format!("{stage} gate view exceeded limit"),
-                ))
-            } else {
-                Ok(false)
-            };
-        };
-        match bound.hook.call(h::POINT_ROUTE, &view, bound.timeout).await {
-            Ok(out) if out.verb == h::VERB_REJECT => {
-                Err(verb_reject(Some(&bound.name), bound.expose_message, &out))
+    impl_one! {
+        async fn run_content_gate(bound: &BoundHook, (sigs, fields): ViewFacts<'_>, mime: &str, body: &mut Vec<u8>, prior_tail: Option<&[u8]>, stage: &str) -> Result<bool, HookReject> {
+            let granted = bound.grant != HookGrant::None;
+            let hv = hook_view_with_fields(sigs, fields, &[], granted.then_some(body.as_slice()), Some(mime));
+            let fail_closed = stage == "output" || bound.on_error == HookOnError::FailClosed;
+            let Some(view) = encode_view_bytes(&hv, granted.then_some(prior_tail).flatten()) else { return if fail_closed { Err(reject(Some(&bound.name), 503, format!("{stage} gate view exceeded limit"))) } else { Ok(false) }; };
+            match bound.hook.call(h::POINT_ROUTE, &view, bound.timeout).await {
+                Ok(out) if out.verb == h::VERB_REJECT => Err(verb_reject(Some(&bound.name), bound.expose_message, &out)),
+                Ok(out) if out.verb == h::VERB_REWRITE => if bound.grant != HookGrant::Rw { Err(reject(Some(&bound.name), 500, format!("{stage} hook rewrite is not permitted"))) } else { Ok(out.rewrite.map(|next| *body = next).is_some()) },
+                Ok(_) => Ok(false),
+                Err(why) if fail_closed => Err(reject(Some(&bound.name), 503, why)),
+                Err(_) => Ok(false),
             }
-            Ok(out) if out.verb == h::VERB_REWRITE => {
-                if stage == "output" || bound.grant != HookGrant::Rw {
-                    return Err(reject(
-                        Some(&bound.name),
-                        500,
-                        format!("{stage} hook rewrite is not permitted"),
-                    ));
-                }
-                Ok(out.rewrite.map(|next| *body = next).is_some())
+        }
+        /// Runs inline `STAGE_SEND` gates (fail-closed; `GRANT_RO` refuses rewrites) and send taps; returns whether `body` changed.
+        pub async fn gate_send(&self, (attached, group): (&[&str], Option<&str>), (method, path, wire_format): (&str, &str, &str), body: &mut Vec<u8>, resend: bool, meta: HookMeta<'_>) -> Result<bool, HookReject> {
+            let (mut rewritten, fields) = (false, meta_fields(meta));
+            let mime = content_mime(wire_format, "", meta.message_kind == Some(h::MESSAGE_BINARY));
+            for bound in self.send_gates.iter().filter(|b| in_scope(b, attached, group)) {
+                let ms = u64::try_from(bound.timeout.as_millis()).unwrap_or(5000);
+                let mut sigs = vec![(h::S_STAGE, Vf::U(h::STAGE_SEND)), (h::S_GRANT, Vf::U(grant_u64(bound.grant))), (h::S_WIRE_FORMAT, Vf::Text(wire_format)), (h::S_METHOD, Vf::Text(method)), (h::S_PATH, Vf::Text(path)), (h::S_DEADLINE_MS, Vf::U(ms)), (h::S_FINAL, Vf::U(1))];
+                if resend { sigs.push((h::S_RESEND, Vf::U(1))); }
+                if let Some(mk) = meta.message_kind { sigs.push((h::S_MESSAGE_KIND, Vf::U(mk))); }
+                rewritten |= Self::run_content_gate(bound, (&sigs, &fields), mime, body, None, "send").await?;
             }
-            Ok(_) => Ok(false),
-            Err(why) if fail_closed => Err(reject(Some(&bound.name), 503, why)),
-            Err(_) => Ok(false),
-        }
-    }
-
-    /// Runs inline `STAGE_SEND` gates (fail-closed; `GRANT_RO` refuses rewrites) and send taps; returns whether `body` changed.
-    pub async fn gate_send(
-        &self,
-        (attached, group): (&[&str], Option<&str>),
-        method: &str,
-        path: &str,
-        wire_format: &str,
-        body: &mut Vec<u8>,
-        resend: bool,
-    ) -> Result<bool, HookReject> {
-        let mut rewritten = false;
-        for bound in self
-            .send_gates
-            .iter()
-            .filter(|b| in_scope(b, attached, group))
-        {
-            let ms = u64::try_from(bound.timeout.as_millis()).unwrap_or(5000);
-            let mut sigs = vec![
-                (h::S_STAGE, Vf::U(h::STAGE_SEND)),
-                (h::S_GRANT, Vf::U(grant_u64(bound.grant))),
-                (h::S_WIRE_FORMAT, Vf::Text(wire_format)),
-                (h::S_METHOD, Vf::Text(method)),
-                (h::S_PATH, Vf::Text(path)),
-                (h::S_DEADLINE_MS, Vf::U(ms)),
-                (h::S_FINAL, Vf::U(1)),
-            ];
-            if resend {
-                sigs.push((h::S_RESEND, Vf::U(1)));
+            if let Some(tx) = &self.tap_tx {
+                let mut sigs = vec![(h::S_STAGE, Vf::U(h::STAGE_SEND)), (h::S_GRANT, Vf::U(h::GRANT_RO)), (h::S_WIRE_FORMAT, Vf::Text(wire_format)), (h::S_METHOD, Vf::Text(method)), (h::S_PATH, Vf::Text(path)), (h::S_FINAL, Vf::U(1))];
+                if resend { sigs.push((h::S_RESEND, Vf::U(1))); }
+                if let Some(mk) = meta.message_kind { sigs.push((h::S_MESSAGE_KIND, Vf::U(mk))); }
+                emit_taps(tx, &self.send_taps, (attached, group), (&sigs, &fields), (body, None, mime));
             }
-            rewritten |=
-                Self::run_content_gate(bound, &sigs, wire_format, body, None, "send").await?;
+            Ok(rewritten)
         }
-        if let Some(tx) = &self.tap_tx {
-            let sigs = [
-                (h::S_STAGE, Vf::U(h::STAGE_SEND)),
-                (h::S_GRANT, Vf::U(h::GRANT_RO)),
-                (h::S_WIRE_FORMAT, Vf::Text(wire_format)),
-                (h::S_METHOD, Vf::Text(method)),
-                (h::S_PATH, Vf::Text(path)),
-                (h::S_FINAL, Vf::U(1)),
-            ];
-            emit_taps(
-                tx,
-                &self.send_taps,
-                (attached, group),
-                &sigs,
-                body,
-                wire_format,
-            );
-        }
-        Ok(rewritten)
-    }
-
-    /// Screens a `STAGE_OUTPUT` response chunk/window with optional `PRIOR_TAIL` (fail-closed).
-    pub async fn gate_output(
-        &self,
-        (attached, group): (&[&str], Option<&str>),
-        (wire_format, content_type, path): (&str, &str, &str),
-        prior_tail: &[u8],
-        body: &mut Vec<u8>,
-        final_window: bool,
-    ) -> Result<(), HookReject> {
-        let mime = if content_type.is_empty() {
-            wire_format
-        } else {
-            content_type
-        };
-        for bound in self
-            .output_gates
-            .iter()
-            .filter(|b| in_scope(b, attached, group))
-        {
-            let ms = u64::try_from(bound.timeout.as_millis()).unwrap_or(5000);
-            let mut sigs = vec![
-                (h::S_STAGE, Vf::U(h::STAGE_OUTPUT)),
-                (h::S_GRANT, Vf::U(grant_u64(bound.grant))),
-                (h::S_WIRE_FORMAT, Vf::Text(wire_format)),
-                (h::S_PATH, Vf::Text(path)),
-                (h::S_DEADLINE_MS, Vf::U(ms)),
-                (
-                    h::S_RELEASE_LEN,
-                    Vf::U(u64::try_from(body.len()).unwrap_or(0)),
-                ),
-            ];
-            if final_window {
-                sigs.push((h::S_FINAL, Vf::U(1)));
+        /// Screens a `STAGE_OUTPUT` response chunk/window with optional `PRIOR_TAIL` (fail-closed); returns whether `body` changed.
+        pub async fn gate_output(&self, (attached, group): (&[&str], Option<&str>), (wire_format, content_type, path): (&str, &str, &str), prior_tail: &[u8], body: &mut Vec<u8>, final_window: bool, meta: HookMeta<'_>) -> Result<bool, HookReject> {
+            let (mut rewritten, fields) = (false, meta_fields(meta));
+            let mime = content_mime(wire_format, content_type, meta.message_kind == Some(h::MESSAGE_BINARY));
+            for bound in self.output_gates.iter().filter(|b| in_scope(b, attached, group)) {
+                let ms = u64::try_from(bound.timeout.as_millis()).unwrap_or(5000);
+                let mut sigs = vec![(h::S_STAGE, Vf::U(h::STAGE_OUTPUT)), (h::S_GRANT, Vf::U(grant_u64(bound.grant))), (h::S_WIRE_FORMAT, Vf::Text(wire_format)), (h::S_PATH, Vf::Text(path)), (h::S_DEADLINE_MS, Vf::U(ms)), (h::S_RELEASE_LEN, Vf::U(u64::try_from(body.len()).unwrap_or(0)))];
+                if final_window { sigs.push((h::S_FINAL, Vf::U(1))); }
+                if let Some(mk) = meta.message_kind { sigs.push((h::S_MESSAGE_KIND, Vf::U(mk))); }
+                rewritten |= Self::run_content_gate(bound, (&sigs, &fields), mime, body, Some(prior_tail), "output").await?;
             }
-            Self::run_content_gate(bound, &sigs, mime, body, Some(prior_tail), "output").await?;
-        }
-        if let Some(tx) = &self.tap_tx {
-            let mut sigs = vec![
-                (h::S_STAGE, Vf::U(h::STAGE_OUTPUT)),
-                (h::S_GRANT, Vf::U(h::GRANT_RO)),
-                (h::S_WIRE_FORMAT, Vf::Text(wire_format)),
-                (h::S_PATH, Vf::Text(path)),
-            ];
-            if final_window {
-                sigs.push((h::S_FINAL, Vf::U(1)));
+            if let Some(tx) = &self.tap_tx {
+                let mut sigs = vec![(h::S_STAGE, Vf::U(h::STAGE_OUTPUT)), (h::S_GRANT, Vf::U(h::GRANT_RO)), (h::S_WIRE_FORMAT, Vf::Text(wire_format)), (h::S_PATH, Vf::Text(path))];
+                if final_window { sigs.push((h::S_FINAL, Vf::U(1))); }
+                if let Some(mk) = meta.message_kind { sigs.push((h::S_MESSAGE_KIND, Vf::U(mk))); }
+                emit_taps(tx, &self.output_taps, (attached, group), (&sigs, &fields), (body, Some(prior_tail), mime));
             }
-            emit_taps(tx, &self.output_taps, (attached, group), &sigs, body, mime);
+            Ok(rewritten)
         }
-        Ok(())
     }
 
     /// Dispatches fire-and-forget `POINT_NOTIFY` post-exchange summary taps.
@@ -793,32 +712,16 @@ impl HookRuntime {
             if let Some(m) = member {
                 sigs.push((h::S_STAGE_MEMBER, Vf::Text(m)));
             }
-            send_tap(tx, bound, &hook_view(&sigs, &[], None, None));
+            send_tap(tx, bound, &hook_view(&sigs, &[], None, None), None);
         }
     }
 }
 
 impl_one! {
-    fn emit_taps(tx: &tokio::sync::mpsc::Sender<TapJob>, taps: &[BoundHook], (attached, group): (&[&str], Option<&str>), sigs: &[(u32, hcodec::ViewFact<'_>)], body: &[u8], wire_format: &str) { for bound in taps.iter().filter(|b| in_scope(b, attached, group)) { send_tap(tx, bound, &hook_view(sigs, &[], (bound.grant != HookGrant::None).then_some(body), Some(wire_format))); } }
-    fn send_tap(tx: &tokio::sync::mpsc::Sender<TapJob>, bound: &BoundHook, hv: &hcodec::HookView<'_>) { let Some(view) = encode_view_bytes(hv, None) else { return; }; let held = TAP_BYTES.try_acquire_many(u32::try_from(view.len()).unwrap_or(u32::MAX)).ok(); if held.is_none_or(|_held| tx.try_send(TapJob { hook: Arc::clone(&bound.hook), point: h::POINT_NOTIFY, view, timeout: bound.timeout, _held }).is_err()) { crate::metrics::count("busbar_tap_notifications_dropped_total", &[], 1); } }
-}
-
-const fn hook_view<'a>(
-    signals: &'a [(u32, hcodec::ViewFact<'a>)],
-    candidates: &'a [hcodec::CandidateIn<'a>],
-    conversation: Option<&'a [u8]>,
-    content_type: Option<&'a str>,
-) -> hcodec::HookView<'a> {
-    hcodec::HookView {
-        signals,
-        fields: &[],
-        candidates,
-        budgets: &[],
-        conversation,
-        content_type,
-        body: None,
-        identity: None,
-    }
+    fn emit_taps(tx: &tokio::sync::mpsc::Sender<TapJob>, taps: &[BoundHook], (attached, group): (&[&str], Option<&str>), (sigs, fields): ViewFacts<'_>, (body, prior_tail, wire_format): (&[u8], Option<&[u8]>, &str)) { for bound in taps.iter().filter(|b| in_scope(b, attached, group)) { let granted = bound.grant != HookGrant::None; send_tap(tx, bound, &hook_view_with_fields(sigs, fields, &[], granted.then_some(body), Some(wire_format)), granted.then_some(prior_tail).flatten()); } }
+    fn send_tap(tx: &tokio::sync::mpsc::Sender<TapJob>, bound: &BoundHook, hv: &hcodec::HookView<'_>, prior_tail: Option<&[u8]>) { let Some(view) = encode_view_bytes(hv, prior_tail) else { return; }; let held = TAP_BYTES.try_acquire_many(u32::try_from(view.len()).unwrap_or(u32::MAX)).ok(); if held.is_none_or(|_held| tx.try_send(TapJob { hook: Arc::clone(&bound.hook), point: h::POINT_NOTIFY, view, timeout: bound.timeout, _held }).is_err()) { crate::metrics::count("busbar_tap_notifications_dropped_total", &[], 1); } }
+    const fn hook_view<'a>(signals: &'a [(u32, hcodec::ViewFact<'a>)], candidates: &'a [hcodec::CandidateIn<'a>], conversation: Option<&'a [u8]>, content_type: Option<&'a str>) -> hcodec::HookView<'a> { hook_view_with_fields(signals, &[], candidates, conversation, content_type) }
+    const fn hook_view_with_fields<'a>(signals: &'a [(u32, hcodec::ViewFact<'a>)], fields: &'a [(&'a str, hcodec::ViewFact<'a>)], candidates: &'a [hcodec::CandidateIn<'a>], conversation: Option<&'a [u8]>, content_type: Option<&'a str>) -> hcodec::HookView<'a> { hcodec::HookView { signals, fields, candidates, budgets: &[], conversation, content_type, body: None, identity: None } }
 }
 
 struct ChildCapture {

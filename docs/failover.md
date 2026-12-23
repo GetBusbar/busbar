@@ -8,23 +8,23 @@ This page is the **models plane's** failover. MCP and A2A failover pools live un
 
 ## The first-byte boundary
 
-<svg viewBox="0 0 760 200" role="img" aria-label="A timeline split at the first byte reaching the client: before it, Busbar can transparently reroute connect errors, timeouts, 429s, and 5xxs, bounded by a per-request failover budget (max_hops 3 and timeout_secs 120s); after it, no failover is possible because the client already holds tokens." style="width:100%;height:auto;max-width:760px;font-family:ui-sans-serif,system-ui,sans-serif;">
+<svg viewBox="0 0 760 200" role="img" aria-label="A timeline split at the failover safety boundary: Busbar transparently reroutes pre-write connect/TLS failures and explicit pre-execution refusals (429, 503, 529, auth/billing/context-length), bounded by a per-request failover budget (max_hops 3, timeout_secs); indeterminate post-write drops, resets, head timeouts, redirects, generic 500s, and mid-stream failures do not silently replay." style="width:100%;height:auto;max-width:760px;font-family:ui-sans-serif,system-ui,sans-serif;">
   <rect x="0" y="0" width="760" height="200" fill="#111a2e"/>
   <!-- divider marker -->
-  <text x="420" y="24" text-anchor="middle" fill="#e6edf7" font-size="12" font-weight="700">first byte reaches client</text>
+  <text x="420" y="24" text-anchor="middle" fill="#e6edf7" font-size="12" font-weight="700">delivery committed / first byte</text>
   <line x1="420" y1="32" x2="420" y2="150" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4 4"/>
   <!-- green (before) -->
   <rect x="56" y="46" width="360" height="72" rx="12" fill="#16210b" stroke="#a3e635" stroke-opacity="0.5" stroke-width="2"/>
-  <text x="236" y="70" text-anchor="middle" fill="#bef264" font-size="15" font-weight="700">Failover window</text>
-  <text x="236" y="89" text-anchor="middle" fill="#bef264" font-size="10.5">connect · timeout · 429 · 5xx  →  reroute</text>
-  <text x="236" y="108" text-anchor="middle" fill="#bef264" font-size="9" fill-opacity="0.85">bounded: max_hops 3 · timeout_secs 120s</text>
+  <text x="236" y="70" text-anchor="middle" fill="#bef264" font-size="15" font-weight="700">Safe failover window</text>
+  <text x="236" y="89" text-anchor="middle" fill="#bef264" font-size="10.5">connect/TLS · 429 · 503 · 529  →  reroute</text>
+  <text x="236" y="108" text-anchor="middle" fill="#bef264" font-size="9" fill-opacity="0.85">bounded: max_hops 3 · timeout_secs 120s (RFC 9110 §9.2.2)</text>
   <!-- red (after) -->
   <rect x="424" y="46" width="280" height="72" rx="12" fill="#2a1416" stroke="#f87171" stroke-opacity="0.55" stroke-width="2"/>
-  <text x="564" y="76" text-anchor="middle" fill="#fca5a5" font-size="15" font-weight="700">No failover</text>
-  <text x="564" y="97" text-anchor="middle" fill="#fca5a5" font-size="10.5">client already holds tokens</text>
+  <text x="564" y="76" text-anchor="middle" fill="#fca5a5" font-size="15" font-weight="700">No silent replay</text>
+  <text x="564" y="97" text-anchor="middle" fill="#fca5a5" font-size="10.5">post-write drop/timeout · 3xx · 500 · mid-stream</text>
   <!-- captions -->
-  <text x="236" y="138" text-anchor="middle" fill="#94a3b8" font-size="11">The bulk of real provider failures land here.</text>
-  <text x="564" y="138" text-anchor="middle" fill="#94a3b8" font-size="11">Mid-stream death → SSE error; client retries.</text>
+  <text x="236" y="138" text-anchor="middle" fill="#94a3b8" font-size="11">Confirmed non-execution fails over cleanly.</text>
+  <text x="564" y="138" text-anchor="middle" fill="#94a3b8" font-size="11">Returns 502/504 or SSE error; client decides retry.</text>
   <!-- time axis -->
   <line x1="56" y1="160" x2="700" y2="160" stroke="#94a3b8" stroke-width="1.5"/>
   <polygon points="700,155 712,160 700,165" fill="#94a3b8"/>
@@ -32,9 +32,10 @@ This page is the **models plane's** failover. MCP and A2A failover pools live un
   <text x="712" y="178" text-anchor="end" fill="#94a3b8" font-size="10.5">time →</text>
 </svg>
 
-Failover is bounded by when the upstream starts streaming a response body to the client. Before the first upstream byte reaches the client, any transport or pre-response failure (connect error, timeout waiting for headers, transient upstream response) transparently fails over to another pool member. From the client's perspective, the request is still in flight.
+Failover follows **RFC 9110 §9.2.2** safe-replay semantics as well as the first-byte boundary. Busbar fails over to another pool member only when non-execution is confirmed and no response byte has reached the client:
 
-**This pre-first-byte window covers the bulk of real provider failures**: connect errors and timeouts, `429` rate-limit responses, and `5xx` errors returned on the response headers all arrive *before* any body byte, so they fail over transparently. A failure only becomes unrecoverable once the upstream has already streamed a byte to the client and *then* dies mid-generation.
+- **Safe to fail over:** open circuit breaker, pre-write connect/DNS/TLS failures (no request bytes written to the upstream), and explicit pre-execution provider refusals (`429` rate limit, `503` service unavailable, `529` overloaded, and auth/billing/context-length refusals).
+- **Never silently replayed:** indeterminate post-write transport failures (EOF, TCP reset, write error, or response-head timeout after request bytes were written), redirects (`3xx`, refused without following or replaying), generic `500` server errors whose execution state is unknown, and mid-stream failures after the client has begun receiving bytes. In those cases Busbar records the breaker failure and stops the walk: core returns `502` (or `504` on response-head timeout) when the transport failed, the upstream redirected, or a non-saving plane rejected the `500`, while a plane that retains or renders the `500` replays the upstream `500` to the caller (and streaming responses emit an in-band SSE error).
 
 **Why mid-stream failover is impossible: for every gateway, not just Busbar.** A streaming response is a stateful continuation. Once a byte has been sent, you cannot un-send it: the client has already rendered those tokens. A replacement provider cannot *resume* the first provider's half-finished generation either, it would start a brand-new completion from the prompt, so splicing its fresh output onto the partial stream produces duplicated or contradictory text. The only alternatives are to resend the whole response (the client sees tokens twice) or abandon the partial, neither is transparent. This is a property of streaming itself, so no transparent gateway (LiteLLM and OpenRouter included) does mid-stream failover; it is physics, not a missing feature.
 
@@ -56,9 +57,13 @@ Already-tried lanes are accumulated in an `excluded` set across hops for the lif
 
 ## Catching hangs
 
-Some providers fail by hanging: they accept the connection and never return response headers. During a pool walk, pre-header waits are bounded by the pool's remaining `failover.timeout_secs` budget (`before_head` in `crates/busbar-engine/src/exchange.rs`) and the global upstream request timeout (`limits.upstream_request_timeout_secs`). Once response headers begin flowing to the client, the pre-header timeout no longer cancels the attempt.
+Some providers fail by hanging: they accept the connection and never return response headers. Three separate deadlines guard this window:
 
-Note: although `attempt_timeout_ms` is accepted in member configuration for schema compatibility, per-model and per-member `attempt_timeout_ms` overrides are not currently enforced by the engine. Tune `failover.timeout_secs` on the pool (and `limits.upstream_request_timeout_secs`) to bound pre-header hangs. See the [configuration reference](https://getbusbar.com/docs/configuration/#per-attempt-timeouts-attempt_timeout_ms).
+- **Connect & TLS handshake (10 s):** fixed per-attempt dial/handshake deadline (`dial_judged`). Expires before any request byte is written, so Busbar penalizes the lane and fails over immediately.
+- **Response-head timeout (`limits.upstream_request_timeout_secs`, default `300` s):** starts after dial and initial request send complete, waiting for upstream response headers. If it expires after request bytes were written, Busbar records a breaker failure, stops the walk, and returns `504` rather than risking a duplicate generation on another member (RFC 9110 §9.2.2).
+- **Outer failover deadline (`failover.timeout_secs`, default `120` s):** wall-clock budget across credential lookup, dial, send, and response headers for all hops of a pool walk. If it expires **before** any request bytes are written, the walk stops with `503` without penalizing an unreached lane; if it expires **after** request bytes were written without a response head, Busbar records a breaker failure, stops the walk, and returns `504`.
+
+Note: although `attempt_timeout_ms` is accepted in member configuration for schema compatibility, per-model and per-member `attempt_timeout_ms` overrides are not currently enforced by the engine. None of these deadlines cuts a stream once response headers arrive. See the [configuration reference](https://getbusbar.com/docs/configuration/#per-attempt-timeouts-attempt_timeout_ms).
 
 ## Context-length failover
 
@@ -104,14 +109,14 @@ pools:
 
 Two exhaustion behaviors are supported in the current engine:
 
-- **`reject`** (default): return `503` with `Retry-After`. When no member is eligible to attempt (all members are tripped, unhealthy, budget-exhausted, or excluded), Busbar returns `503` with `Retry-After: 1`. When at least one member was attempted and the walk ends in a `503`, `Retry-After` carries the last upstream `Retry-After` delta-seconds clamped to `1..=300` (defaulting to `1` when absent).
+- **`reject`** (default): when Busbar itself sheds without a saved provider response (all members benched, unhealthy, budget-exhausted, refused by egress policy, pre-write failover deadline expiry, or a plane that rejects without retaining provider failures), return `503` with `Retry-After` (the soonest active breaker or provider cooldown expiry across the walk's pools, or `1` when no member has an active cooldown; connection failures before response headers and `3xx` redirects return `502`, and post-write response-head timeouts return `504`). When one or more upstream members answered with a retryable error (`429`, `503`, `529`) or indeterminate `500`, no backup member served, and the plane retained the failure, the plane replays the last provider's actual HTTP status (with cross-dialect `529` mapped to `503`), error body (reshaped into the caller's dialect envelope across dialects), and upstream `Retry-After` wire header (delta-seconds including `0`, or HTTP-date) without overwriting it or injecting a synthetic `Retry-After: 1` when absent.
 - **`{ fallback_set: <name> }`**: route to another named pool (upgraded configs using `fallback_pool` or `fallback` are also accepted). Loop-guarded at runtime: up to 5 pools are walked per request, and cycles back to a visited pool are stopped.
 
 Note: `least_bad` dispatch and `{ queue: { max_ms: <ms> } }` bounded waiting are not implemented in the current engine. Configuring `least_bad` or `queue` is treated as having no fallback set and falls through to `reject`.
 
 The full value reference lives in **[Configuration → `on_exhausted`](/docs/configuration/#on_exhausted)**.
 
-A `503` from pool exhaustion sets `Retry-After` so clients and upstream proxies know how long to back off. The `/metrics` counter `busbar_requests_total{outcome="exhausted"}` tracks these. A rising exhausted rate combined with a falling `busbar_upstream_attempts_total` for the pool's lanes indicates breakers are tripping faster than they recover; check `busbar_breaker_trips_total` and `/stats` for individual lane state.
+A synthetic `503` from Busbar pool exhaustion (when no saved provider error is replayed) sets `Retry-After` so clients and upstream proxies know how long to back off; when a plane replays a saved provider error, the provider's own status and `Retry-After` presence or absence stand. On `/metrics`, `busbar_plane_requests_total` tracks request outcomes (`outcome="refused"` when all members are ineligible/`no_route`, `outcome="error"` on failed/5xx responses). A rising error/refused rate combined with a falling `busbar_upstream_attempts_total` for the pool's lanes indicates breakers are tripping faster than they recover; check `busbar_breaker_trips_total` and `/stats` for individual lane state.
 
 Multi-hop fallback chains (`primary → overflow → emergency`, up to 5 pools deep) work as long as they do not loop back to a visited pool. Runtime loops are caught by the loop guard and result in a `503`.
 

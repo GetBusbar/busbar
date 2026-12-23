@@ -6,24 +6,41 @@ ADV-1.6.0-3
 
 ## Classification
 
-Working-as-designed circuit-breaker behavior, not a defect. Recorded as an advisory because it
-is surprising to a client integrator and sits inside SECURITY.md's Scope item "Denial of service
-against the gateway or its circuit breaker" / "The circuit breaker mis-attributing a client
-fault as an upstream fault (or vice versa)." Measured here to answer the mis-attribution
-question directly: it is not a mis-attribution.
+Superseded in 1.6.0 (GitHub #1874). Previously recorded as an advisory describing shipped 1.5.x
+behavior (not a SECURITY.md-scoped vulnerability) because it sits inside SECURITY.md's Scope
+item "Denial of service against the gateway or its circuit breaker" / "The circuit breaker
+mis-attributing a client fault as an upstream fault (or vice versa)." Measured here to answer the
+mis-attribution question directly: it is not a mis-attribution.
 
 ## Summary
 
-When a single-member lane's upstream answers `429 Too Many Requests`, Busbar's own client-facing
-response for that request is `503 Service Unavailable` with kind `overloaded`, not a relayed 429.
-This is shipped behavior across the 1.5.x line and is the 1.6.0 behavior too.
+On 1.5.x (and early 1.6.0 builds before the #1874 fix), when a single-member lane's upstream
+answered `429 Too Many Requests`, Busbar's own client-facing response for that request was
+`503 Service Unavailable` with kind `overloaded`, not a relayed 429.
 
-### Mechanism
+Starting with the 1.6.0 fixes for GitHub #1874 and #1875, the engine no longer short-circuits
+upstream `429`/`5xx` response heads before feeding them to the plane: the plane classifies the
+error (still triggering failover on explicit pre-execution refusals `429`, `503`, `529`, and
+auth/billing/context-length when another eligible member exists, while stopping without replaying
+indeterminate `500` errors per RFC 9110 section 9.2.2) and, where the plane retains provider
+failures (such as `busbar-plane-llm`), `P_EXHAUSTED` replays the provider's actual HTTP status,
+body (reshaped into the caller's dialect envelope across dialects), non-governed headers on
+same-dialect replays, and any upstream `Retry-After` wire header (delta-seconds including `0`, or
+an HTTP-date) across both same-dialect and cross-dialect replays without overwriting it or
+manufacturing a synthetic `Retry-After: 1` when absent. Busbar returns its own synthetic `503` with
+`Retry-After` (the soonest active breaker or provider cooldown expiry across the walk's pools, or
+`1` when no member has an active cooldown) whenever no saved provider response is replayed (e.g.,
+all members benched or unhealthy, egress refusal, failover deadline expiry before any request byte
+is written, or a plane that rejects without retaining provider failures), while transport failures,
+3xx redirects, and unsaved indeterminate failures return `502` (or `504` on post-write response-head
+timeout).
 
-1. In the live request walk (`crates/busbar-engine/src/exchange.rs`), on repeatable walks before the
-   first response byte reaches the client, an upstream `429` is handled as a transient upstream
-   fault alongside `408` and `5xx` rather than being relayed verbatim. (The standalone classifier
-   crate `crates/busbar-kernel-breaker/src/classify.rs` and `port.rs` likewise maps
+### Mechanism (historical 1.5.x behavior)
+
+1. In earlier builds (`crates/busbar-engine/src/exchange.rs`), before the first response byte
+   reached the client, an upstream `429` was handled as a transient upstream fault alongside `408`
+   and `5xx` rather than being relayed verbatim. (The standalone classifier crate
+   `crates/busbar-kernel-breaker/src/classify.rs` and `port.rs` likewise maps
    `WireFault::RateLimit` to `Disposition::TransientUpstream`.)
 2. Recording the failure against the lane breaker (`LaneStats::record` in
    `crates/busbar-engine/src/pipeline.rs`) depends on credential ownership and the consecutive
@@ -45,7 +62,7 @@ This is shipped behavior across the 1.5.x line and is the 1.6.0 behavior too.
 
 ## Affected versions
 
-Every 1.5.x release and 1.6.0.
+Every 1.5.x release (fixed in 1.6.0 via GitHub #1874).
 
 ## Impact
 
@@ -70,30 +87,36 @@ integrator awareness, not as a fix-tracked defect.
 
 ## Evidence
 
-- `crates/busbar-engine/src/exchange.rs`: treats upstream `429` on repeatable pre-first-byte walks
-  as transient, clamps integer `Retry-After` to `1..=300` seconds (default `1`), and exempts
-  caller-owned credentials via `callers_fault`.
-- `crates/busbar-engine/src/pipeline.rs`: `LaneStats::record` trips only once `streak >= trip`
-  (default `consecutive_n: 3` from `crates/busbar-config/src/planes.rs`); `UNAVAILABLE` handles
-  gateway capacity refusals with `503` and `Retry-After: 1`.
+- `crates/busbar-engine/src/exchange.rs` (prior to #1874): treated upstream `429` on pre-first-byte
+  walks as a core-short-circuited transient, clamped integer `Retry-After` to `1..=300` seconds
+  (default `1`), and exempted caller-owned credentials via `callers_fault`.
+- `crates/busbar-engine/src/pipeline.rs`: `LaneStats::record_with_retry_after` trips once
+  `streak >= trip` (default `consecutive_n: 3` from `crates/busbar-config/src/planes.rs`) and
+  honors upstream `Retry-After` cooldowns bounded by `limits.max_honored_retry_after_secs`;
+  `UNAVAILABLE` handles gateway capacity refusals with `503` and `Retry-After: 1`.
 - `crates/busbar-kernel-breaker/src/classify.rs` and `port.rs`: standalone breaker classifier maps
   `WireFault::RateLimit` to `Disposition::TransientUpstream` and carries `retry_after`.
-- The client-facing 503 for an exhausted LLM lane is the LLM plane plugin's; it was not re-measured
-  from this tree.
 
 ## Remediation / operator action
 
-No code change proposed. Keying off the presence of `Retry-After` or assuming a unique `overloaded`
+Upgrade to 1.6.0 (with the #1874 fix): an exhausted pool or single-member lane on a saving plane
+now replays the upstream's own status code (`429`, `500`, `503`, `529`, with cross-dialect `529`
+mapped to `503`), error body (reshaped across dialects), and `Retry-After` wire header presence or
+absence directly, while multi-member failover pools still fail over to healthy backups on confirmed
+pre-execution refusals. Synthetic gateway-level `503` exhaustion (all members benched or unhealthy,
+egress refusal, pre-write failover deadline expiry, or planes that reject without retaining provider
+failures) answers `503` with `Retry-After` equal to the soonest active cooldown expiry across the
+walk's pools (or `1` when none is cooling down), while connection failures before response headers
+and `3xx` redirects return `502` (or `504` on post-write response-head timeout).
+
+On 1.5.x, keying off the presence of `Retry-After` or assuming a unique `overloaded`
 kind is not a reliable way to distinguish an upstream `429` from gateway-level saturation, because
 Busbar's own capacity refusals (`503` with `error.code: "unavailable"`) and no-eligible-member pool
 exhaustion responses also emit `503` with `Retry-After: 1`. Operators and client integrators should
 distinguish gateway capacity refusals from plane exhaustion by inspecting the error payload
 (`error.code: "unavailable"` for core capacity shedding versus the plane's exhaustion response),
 rely on operator metrics and logs to separate upstream rate limits from gateway saturation, or
-configure a multi-member pool so a single upstream's rate limit does not exhaust the pool. If
-distinguishing 429-from-upstream as a first-class client-visible status is wanted, that is a
-wire-contract change scoped beyond this advisory (it would mean relaying upstream status codes
-verbatim, which the gateway does not do today by design).
+configure a multi-member pool so a single upstream's rate limit does not exhaust the pool.
 
 ## Backport
 
