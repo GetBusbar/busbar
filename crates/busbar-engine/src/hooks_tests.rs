@@ -422,6 +422,7 @@ fn opened(defs: &str) -> Result<HookRuntime, String> {
     let images = [
         admit("hooks-test-wire-screen", &wire_screen_fx::PLUGIN, 1),
         admit("hooks-test-observer", &observer_fx::PLUGIN, 2),
+        admit("hooks-test-forwarder", &forwarder_fx::PLUGIN, 3),
     ];
     let yaml = format!("config_version: 1\nauth:\n  chain: [anonymous]\nhooks:\n{defs}");
     let settled = busbar_config::load::read(&yaml).expect("config");
@@ -515,4 +516,65 @@ fn a_hooks_metric_records_are_kept_under_its_name() {
         family.samples.iter().find(of).map(|s| s.value)
     };
     assert_eq!((count("clean"), count("found")), (Some(2.0), Some(1.0)));
+}
+
+/// A plugin that works on the request document: it decides and rewrites at the request stage.
+struct Forwarder;
+
+impl Open for Forwarder {
+    async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+        Ok(Self)
+    }
+    fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+        Ok(())
+    }
+    fn describe(d: &mut Describe<'_>) {
+        let mut points = [0u8; 8];
+        let mask = (1u32 << hook::POINT_ROUTE) | (1u32 << hook::POINT_REWRITE);
+        points[..4].copy_from_slice(&mask.to_le_bytes());
+        d.schema(r#"{"type":"object"}"#);
+        d.methods(hook::M_ON);
+        d.item(hook::tag::D_POINTS, &points);
+    }
+}
+
+impl Hook for Forwarder {
+    fn on(&self, h: &Host, point: u32, view: Bytes<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
+        Observer.on(h, point, view, out)
+    }
+}
+
+mod forwarder_fx {
+    use super::*;
+    busbar_plugin_sdk::plugin!(Hook, Forwarder, name: "hooks-test-forwarder");
+}
+
+#[test]
+fn a_gate_that_works_on_the_request_document_is_asked_there_alone() {
+    let def = "  guard: { module: hooks-test-forwarder, kind: gate, prompt: ro }\n";
+    let hooks = opened(def).expect("hooks open");
+    assert!(hooks.has_route_work(None, &["guard"]));
+    assert!(!hooks.has_send_work(&["guard"]), "never asked twice");
+}
+
+#[test]
+fn a_hooks_metrics_reach_the_hooks_scope_and_its_status() {
+    let def =
+        "  guard: { module: hooks-test-wire-screen, kind: gate, prompt: ro, phase: [send] }\n";
+    let hooks = opened(def).expect("hooks open");
+    assert_eq!(sent_through(&hooks, "pools", b"none"), None);
+    let mut families = crate::metrics::registry().default_families();
+    families.retain(crate::metrics::of_hooks);
+    assert!(families.iter().any(|f| f.name == "screened_total"));
+    let mine =
+        r#"{"name":"screened_total","type":"counter","value":1,"labels":{"verdict":"clean"}}"#;
+    assert_eq!(crate::metrics::hook_samples_json("guard"), mine);
+    assert_eq!(crate::metrics::hook_samples_json("other"), "");
+
+    // A reload that keeps the hook keeps its series; a configuration without it serves none.
+    let reloaded = opened(def).expect("hooks reopen");
+    drop(hooks);
+    assert_eq!(crate::metrics::hook_samples_json("guard"), mine);
+    drop(reloaded);
+    assert_eq!(crate::metrics::hook_samples_json("guard"), "");
 }
