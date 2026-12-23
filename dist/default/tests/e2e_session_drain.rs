@@ -30,7 +30,6 @@ use std::time::{Duration, Instant};
 use busbar_contract::json::{json, Value};
 use e2e_support::{
     bearer, chat_answer, realtime, realtime_section, Deployment, Node, ADMIN_TOKEN, CHAT, WAIT,
-    WS_TRANSPORT_IMAGE,
 };
 use futures::{SinkExt, StreamExt};
 use tokio::io::AsyncWriteExt;
@@ -177,7 +176,6 @@ fn boot(rt: u16, chat: u16) -> Node {
     )
     .durable_store()
     .keyless_provider("mock", "openai", &format!("http://127.0.0.1:{chat}"))
-    .staged_image("transport", WS_TRANSPORT_IMAGE)
     .section(
         "pools:\n  models:\n    chat-model:\n      provider: mock\n  e2e:\n    members:\n      \
              - { model: chat-model }\n  \

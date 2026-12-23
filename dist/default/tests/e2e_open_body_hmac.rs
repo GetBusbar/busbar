@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use busbar_contract::{crypto::hmac_sha256, json};
 use bytes::Bytes;
-use e2e_support::{bearer, ws_open, Deployment, Node, WsSession, WAIT, WS_TRANSPORT_IMAGE};
+use e2e_support::{bearer, ws_open, Deployment, Node, WsSession, WAIT};
 use futures::SinkExt;
 use h2::server::SendResponse;
 use open_body_tls::{pki, server_config, Pki};
@@ -197,11 +197,7 @@ fn node_with(
 
     let mut deployment = Deployment::new(tag);
     deployment.upstream_request_timeout_secs = head_budget.map(|budget| budget.as_secs());
-    for (kind, variable) in [
-        ("plane", PLANE_IMAGE),
-        ("auth", AUTH_IMAGE),
-        ("transport", WS_TRANSPORT_IMAGE),
-    ] {
+    for (kind, variable) in [("plane", PLANE_IMAGE), ("auth", AUTH_IMAGE)] {
         crate::common::needs_dropped_in_plugins(variable);
         std::env::var_os(variable)
             .unwrap_or_else(|| panic!("busbar-ci-checks test-libs must provide {variable}"));

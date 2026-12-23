@@ -32,7 +32,7 @@ use base64::Engine as _;
 use busbar_contract::json::{self, json, Value};
 use e2e_support::{
     bearer, gemini_live, gemini_section, realtime, realtime_section, ws_open, Deployment, Node,
-    WsSession, REALTIME_PROTOCOL, WAIT, WEBHOOK_SIGNATURE_IMAGE, WS_TRANSPORT_IMAGE,
+    WsSession, REALTIME_PROTOCOL, WAIT, WEBHOOK_SIGNATURE_IMAGE,
 };
 use futures::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -311,7 +311,6 @@ fn boot_gemini(far_end: u16) -> Node {
         Deployment::new("live-gemini"),
         &format!("ws://127.0.0.1:{far_end}"),
     )
-    .staged_image("transport", WS_TRANSPORT_IMAGE)
     .section(&gemini_section(PLAINTEXT))
     .boot()
 }
@@ -506,7 +505,6 @@ async fn serve_telephony(
 
 fn twilio_deployment(deployment: Deployment, binding: &str, settings: &str) -> Deployment {
     deployment
-        .staged_image("transport", WS_TRANSPORT_IMAGE)
         .staged_image("auth", WEBHOOK_SIGNATURE_IMAGE)
         .identity(
             "twilio",
@@ -835,11 +833,9 @@ fn budget_session(door: BudgetDoor) {
     let deploy = match door {
         BudgetDoor::Realtime => deploy
             .keyless_non_llm_provider("rt", REALTIME_PROTOCOL, &url)
-            .staged_image("transport", WS_TRANSPORT_IMAGE)
             .section(&realtime_section(&settings)),
         BudgetDoor::Gemini => deploy
             .keyless_non_llm_provider("gm", "gemini_live", &url)
-            .staged_image("transport", WS_TRANSPORT_IMAGE)
             .section(&gemini_section(&settings)),
         BudgetDoor::Twilio => twilio_deployment(
             deploy.keyless_non_llm_provider("rt", REALTIME_PROTOCOL, &url),
