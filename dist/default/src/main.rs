@@ -239,6 +239,8 @@ mod dist_tests {
                 PlaneOut::UpMethod(m) => m.clone_into(&mut method),
                 PlaneOut::UpPath(at) => at.clone_into(&mut path),
                 PlaneOut::UpBody(b) => sent += b.len(),
+                // A same-dialect request goes out as the caller sent it: core sends the body it holds.
+                PlaneOut::UpBodyUnchanged => sent += body.len(),
                 _ => {}
             },
             &mut Silent,
