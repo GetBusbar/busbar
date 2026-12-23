@@ -12,7 +12,7 @@ use crate::e2e_support;
 
 use busbar_contract::json::json;
 use e2e_support::{
-    bearer, chat_answer, post_json, send, Deployment, Node, Reply, Scripted, ADMIN_TOKEN,
+    bearer, chat_answer, post_json_kept, send_kept, Deployment, Node, Reply, Scripted, ADMIN_TOKEN,
 };
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -71,7 +71,7 @@ fn prometheus_node(tag: &str, upstream: &Scripted) -> Node {
 /// the admitted scrape sink answers it behind core's admin route, CC-40).
 fn scrape(node: &Node, path: &str) -> Reply {
     let authorization = bearer(ADMIN_TOKEN);
-    send(
+    send_kept(
         node.admin,
         "GET",
         path,
@@ -111,9 +111,9 @@ fn kind_rank(kind: &str) -> u8 {
 #[test]
 fn every_counter_precedes_every_gauge_precedes_every_distribution() {
     let upstream = Scripted::start(200, &chat_answer(3, 2));
-    let node = prometheus_node("metrics-kind-order", &upstream);
+    let node = prometheus_node("metrics-kind-order", &upstream).kept_alive();
     let token = key(&node, "metrics-kind-order");
-    let answered = post_json(node.data, "/v1/chat/completions", &token, e2e_support::CHAT);
+    let answered = post_json_kept(node.data, "/v1/chat/completions", &token, e2e_support::CHAT);
     assert_eq!(answered.status, 200, "served: {}", answered.text());
 
     let deadline = Instant::now() + e2e_support::WAIT;
@@ -166,7 +166,7 @@ fn samples(body: &str) -> Vec<&str> {
 #[test]
 fn a_flood_of_caller_chosen_label_values_never_grows_the_scraped_series() {
     let upstream = Scripted::start(200, &chat_answer(3, 2));
-    let node = prometheus_node("metrics-label-flood", &upstream);
+    let node = prometheus_node("metrics-label-flood", &upstream).kept_alive();
     let token = key(&node, "metrics-label-flood");
     let flood = |n: usize| {
         let body = json!({
@@ -174,13 +174,13 @@ fn a_flood_of_caller_chosen_label_values_never_grows_the_scraped_series() {
             "messages": [{ "role": "user", "content": "hi" }]
         })
         .to_string();
-        let _ = post_json(node.data, "/v1/chat/completions", &token, body.as_bytes());
+        let _ = post_json_kept(node.data, "/v1/chat/completions", &token, body.as_bytes());
     };
     // The baseline holds every label set a served request and a refused one leave: one of each.
-    let answered = post_json(node.data, "/v1/chat/completions", &token, e2e_support::CHAT);
+    let answered = post_json_kept(node.data, "/v1/chat/completions", &token, e2e_support::CHAT);
     assert_eq!(answered.status, 200, "served: {}", answered.text());
     flood(0);
-    let again = post_json(node.data, "/v1/chat/completions", &token, e2e_support::CHAT);
+    let again = post_json_kept(node.data, "/v1/chat/completions", &token, e2e_support::CHAT);
     assert_eq!(again.status, 200, "served: {}", again.text());
     let before = steady(&node);
 
@@ -188,7 +188,7 @@ fn a_flood_of_caller_chosen_label_values_never_grows_the_scraped_series() {
         flood(n);
     }
     // A served request makes the sink take a fresh snapshot after the flood.
-    let again = post_json(node.data, "/v1/chat/completions", &token, e2e_support::CHAT);
+    let again = post_json_kept(node.data, "/v1/chat/completions", &token, e2e_support::CHAT);
     assert_eq!(
         again.status,
         200,

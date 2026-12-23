@@ -43,7 +43,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use busbar_contract::json::{json, Value};
-use e2e_support::{bearer, chat_answer, send, Reply, Scripted, ADMIN_TOKEN};
+use e2e_support::{bearer, chat_answer, forget_kept, send_kept, Reply, Scripted, ADMIN_TOKEN};
 
 /// The root terms of the five planes the default distribution links: what a case's config
 /// references, one section per plane.
@@ -126,6 +126,8 @@ struct Node {
 
 impl Drop for Node {
     fn drop(&mut self) {
+        forget_kept(self.data);
+        forget_kept(self.admin);
         let _ = self.child.kill();
         let _ = self.child.wait();
         if std::thread::panicking() {
@@ -147,7 +149,7 @@ impl Node {
     fn operator(&self, method: &str, path: &str, body: Option<&Value>) -> Reply {
         let body = body.map(Value::to_string).unwrap_or_default();
         let authorization = bearer(ADMIN_TOKEN);
-        send(
+        send_kept(
             self.admin,
             method,
             path,
@@ -167,7 +169,7 @@ impl Node {
             headers.push(("Authorization", authorization.as_str()));
         }
         let body: &[u8] = if method == "GET" { b"" } else { b"{}" };
-        send(self.data, method, path, &headers, body)
+        send_kept(self.data, method, path, &headers, body)
     }
 }
 
@@ -424,7 +426,8 @@ fn run(case: Case) {
     let mut failures: Vec<String> = Vec::new();
 
     // (2) health answers.
-    if !common::boot::healthz_answers(node.data) {
+    let health = send_kept(node.data, "GET", "/healthz", &[], &[]);
+    if health.status != 200 {
         failures.push(format!("{label}: /healthz did not answer 200"));
     }
 
