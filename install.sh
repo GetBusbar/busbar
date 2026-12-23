@@ -39,16 +39,16 @@ INSTALL_DIR="${BUSBAR_INSTALL_DIR:-$(pwd)}"
 # The Busbar release signing key (release/engine-artifacts.pub in GetBusbar/busbar): the key every
 # release's SHA256SUMS is signed with. A signature by any other key is refused.
 RELEASE_KEY='-----BEGIN PUBLIC KEY-----
-MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE7yh8s4NJYAzeF13c0ucTn2xXHley
-H+Sv3IqC0fBOXLCu7i0wBua2q5xuO9LLqusKyIlRRVQkacDVGgvHtHx/hg==
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAExi7cLOPeoR7smTiDRe0n4S0jUSLJ
+M5WesFY20TpHSSnNrt8i2x8E1scWGbYheDqmlEeeCwjoitDWN0r3jocPLg==
 -----END PUBLIC KEY-----'
 
 # The QA release-candidate key (release/engine-artifacts.qa.pub): release candidates (BUSBAR_STAGE=qa, published
 # only on qa.example) are signed with it, never with the key above. A rotation changes this block and the
 # engine's committed key together (marketing src/data/release-keys.mjs pins the same bytes).
 RELEASE_KEY_QA='-----BEGIN PUBLIC KEY-----
-MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAELgfDoFWtGuMmanUIYQpH63MY7asu
-ebjXgkpAv9YzM7axV3SNIV6xOKqP8r6ETzkef8i60+o1Nrlxw0U7GXjrdw==
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAERV8iF0p/GYZwhZTnmbMm2bKgY6wY
+WRtb6MlMix24uxBjBxqqtIbxRTPp7h36o8tyw6MA0jVjQsMKwdcng161sQ==
 -----END PUBLIC KEY-----'
 
 say() { printf '\033[1;36mbusbar\033[0m %s\n' "$1"; }
