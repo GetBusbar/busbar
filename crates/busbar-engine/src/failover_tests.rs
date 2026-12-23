@@ -1289,7 +1289,7 @@ impl MockServer {
                         }));
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(5));
+                        thread::sleep(Duration::from_millis(1));
                     }
                     Err(_) => break,
                 }
@@ -1314,6 +1314,15 @@ impl MockServer {
 
     fn conns(&self) -> usize {
         self.conns.load(Ordering::Acquire)
+    }
+
+    fn wait_conns(&self, expected: usize) {
+        for _ in 0..500 {
+            if self.conns() >= expected {
+                return;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
@@ -2343,6 +2352,7 @@ fn control_only_write_before_failure_still_fails_over() {
     );
     let req = post_request("/v1/messages", "two_member", br#"{"op":"ctrl"}"#);
     let out = serve_once(&node, &req);
+    primary.wait_conns(1);
     assert_eq!(primary.conns(), 1, "primary accepted control conn");
     assert_eq!(primary.hits(), 0, "no request bytes reached primary");
     assert_eq!(
