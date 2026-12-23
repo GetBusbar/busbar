@@ -90,6 +90,8 @@ mod c_leak;
 mod c_lend_custody;
 #[path = "c_lift.rs"]
 mod c_lift;
+#[path = "c_loader_judgement.rs"]
+mod c_loader_judgement;
 #[path = "c_mcp_argguard.rs"]
 mod c_mcp_argguard;
 #[path = "c_migrate.rs"]
