@@ -837,6 +837,7 @@ fn hold_budget_dried_tracks_concurrent_live_sessions_without_double_counting_or_
         vec![group.clone()],
     ));
     let unit_with = |minor: u64| Unit {
+        arrived_ms: crate::trust::now_ms(),
         instance: Cow::Borrowed("llm"),
         member: Some(Arc::from("m1")),
         group: Some("g".to_owned()),
