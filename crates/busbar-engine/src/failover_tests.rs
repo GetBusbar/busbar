@@ -306,8 +306,16 @@ mod http1_tx {
         s.pending_wire = None;
         out.put_pod(tag::STREAM_OPENED, &StreamFlow { stream: id })
             .map_err(full)?;
+        // Every credential line it was handed, so a test can count them on the wire.
+        let credentials: String = Records::new(head_bytes.get())
+            .flatten()
+            .filter(|rec| rec.tag == g::PAIR)
+            .filter_map(|rec| rec.pair().ok())
+            .filter(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+            .map(|(name, value)| format!("{name}: {}\r\n", String::from_utf8_lossy(value)))
+            .collect();
         let req_head = format!(
-            "{method} {path} HTTP/1.1\r\nhost: {authority}\r\ncontent-length: {}\r\nconnection: keep-alive\r\n\r\n",
+            "{method} {path} HTTP/1.1\r\nhost: {authority}\r\ncontent-length: {}\r\n{credentials}connection: keep-alive\r\n\r\n",
             body.len()
         );
         let end = pieces & tp::E_END != 0;
@@ -737,7 +745,7 @@ mod llm_plane {
                 t::UP_CARRIER,
                 &p::UpCarrier {
                     carrier: p::CARRIER_DEFAULT,
-                    outbound: p::OUTBOUND_NONE,
+                    outbound: p::OUTBOUND_DEFAULT,
                 },
             )?;
             out.put_text(g::H_METHOD, "POST")?;
@@ -1615,6 +1623,11 @@ fn build_llm_node_with(
 }
 
 fn build_byok_llm_node(p1: u16) -> Node {
+    build_byok_llm_node_with(p1, None)
+}
+
+/// As [`build_byok_llm_node`], its members holding the operator's own `credential`.
+fn build_byok_llm_node_with(p1: u16, credential: Option<&str>) -> Node {
     let catalog =
         format!("primary_p:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:{p1}\"\n");
     let cfg = "\
@@ -1662,8 +1675,11 @@ pools:
         legacy: true,
         ..PlaneSpec::default()
     };
-    let snapshot =
+    let mut snapshot =
         Snapshot::compile(&settled, Some(&spec), plane.describe()).expect("snapshot compiles");
+    for member in &mut snapshot.members {
+        member.credential = credential.map(|line| crate::snapshot::Secret(line.to_owned()));
+    }
     let (chain, _) = Chain::open(&[], &[Member::Anonymous], None, None, &|_| 0).expect("chain");
     let node =
         Node::new(vec![Serving::new(snapshot, plane, open_http_transport())]).authenticating(chain);
@@ -2490,3 +2506,6 @@ fn active_health_probe_delivers_429_503_529_to_plane_without_interception() {
         );
     }
 }
+
+#[path = "failover_audit_tests.rs"]
+mod audit_w1;

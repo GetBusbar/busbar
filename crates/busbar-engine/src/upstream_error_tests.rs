@@ -33,6 +33,8 @@ const BODY_ONLY_RA_HEADER: &str = "x-test-body-only-retry-after";
 const WAKE_AT_HEADER: &str = "x-test-wake-at";
 const NO_SAVE_HEADER: &str = "x-test-no-save";
 const HEAD_SAVE_HEADER: &str = "x-test-head-save";
+const PROVIDER_HEADER: &str = "x-test-provider";
+const UPSTREAM_HEADER: &str = "x-test-upstream";
 
 mod fixture_plane {
     use busbar_plugin_sdk::codes::route::METHOD_POST;
@@ -48,7 +50,8 @@ mod fixture_plane {
 
     use super::{
         BODY_ONLY_RA_HEADER, HEAD_SAVE_HEADER, NO_SAVE_HEADER, OMIT_REPLAY_RA_HEADER,
-        REWRITE_RA_HEADER, ROOT_TERM, ROUTE_ID, ROUTE_PATH, TARGET_HEADER, WAKE_AT_HEADER,
+        PROVIDER_HEADER, REWRITE_RA_HEADER, ROOT_TERM, ROUTE_ID, ROUTE_PATH, TARGET_HEADER,
+        UPSTREAM_HEADER, WAKE_AT_HEADER,
     };
 
     struct SavedFailure {
@@ -226,6 +229,14 @@ mod fixture_plane {
             let head_save = header_str(req, HEAD_SAVE_HEADER).is_some();
             out.put_pod(pt::FORWARD, &p::Forward { flags: 0, _r: 0 })?;
             out.put_fact_text(p::W_MEMBER, target)?;
+            for (header, want) in [
+                (PROVIDER_HEADER, p::W_PROVIDER),
+                (UPSTREAM_HEADER, p::W_UPSTREAM),
+            ] {
+                if let Some(name) = header_str(req, header) {
+                    out.put_fact_text(want, name)?;
+                }
+            }
             Ok(PlaneSession {
                 omit_replay_ra,
                 rewrite_ra,
@@ -1776,3 +1787,6 @@ fn breaker_honors_upstream_retry_after_floor_and_refunds_failed_budget() {
         "mixed synthetic 503 Retry-After must reflect active cooldown expiry, got {ra3}"
     );
 }
+
+#[path = "upstream_error_audit_tests.rs"]
+mod audit_w1;

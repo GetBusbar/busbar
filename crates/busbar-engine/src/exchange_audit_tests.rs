@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! What one exchange keeps, counts and refuses: whose records it writes, the unit it seals however it ends, the bytes and
+//! budget slots it counts, and the refusals core words itself.
+
+use super::*;
+
+fn client(state: &Cell<crate::pipeline::AsyncState>) -> ToClient<'_> {
+    ToClient::new(crate::pipeline::DynOut::new(&Discard, state))
+}
+
+fn idle() -> Cell<crate::pipeline::AsyncState> {
+    Cell::new(crate::pipeline::AsyncState::Idle)
+}
+
+#[test]
+fn a_callers_scope_is_its_providers_and_its_subjects_together() {
+    let of = |provider, subject| {
+        let who = Who {
+            subject: Some(subject),
+            provider,
+            listener: 0,
+        };
+        who.scope().map(Cow::into_owned)
+    };
+    assert_ne!(of(Some("corp"), "alice"), of(Some("partner"), "alice"));
+    assert_eq!(of(None, "vk_1").as_deref(), Some("vk_1"), "a key's own id");
+    assert_eq!(of(Some("corp"), "").as_deref(), Some(""), "no subject");
+    assert_eq!(Who::default().scope(), None);
+
+    let state = idle();
+    let mut alice = client(&state);
+    alice.who.subject = Some("alice");
+    let bare = alice.caller();
+    alice.who.provider = Some("corp");
+    let corp = alice.caller();
+    alice.who.provider = Some("partner");
+    assert!(bare != corp && corp != alice.caller());
+}
+
+#[test]
+fn a_runs_usage_is_billed_once_and_never_for_an_expired_or_foreign_run() {
+    let book = crate::pipeline::WorkBook::default();
+    let unit = Unit::default();
+    let classes = || vec![(Cow::Borrowed("input"), 5_000_000)];
+    let billed = |subject, run: &str| {
+        apply_run_usage_classes(&book, Some(subject), run, classes(), &unit).is_some()
+    };
+    let run = book
+        .open(Some("alice"), Some("k"), None, "t")
+        .expect("open");
+    assert!(!billed("bob", &run), "another caller's run");
+    assert!(billed("alice", &run), "and its own is still unclaimed");
+    assert!(!billed("alice", &run));
+    assert!(billed("alice", "from-before-a-restart"));
+    assert!(!billed("alice", "from-before-a-restart"));
+}
+
+#[test]
+fn a_unit_dropped_before_it_is_sealed_is_still_billed() {
+    let ledger = Ledger::default();
+    ledger.declare(vec![("llm".into(), "input".into())]);
+    let (works, route, state) = (
+        crate::pipeline::WorkBook::default(),
+        Route::default(),
+        idle(),
+    );
+    let mut client = client(&state);
+    client.unit = Unit {
+        instance: "llm".into(),
+        member: Some("m".into()),
+        key: Some("vk_1".into()),
+        money: true,
+        arrived_ms: crate::trust::now_ms(),
+        ..Unit::default()
+    };
+    client.unit.ledger("input", 2_000_000);
+    drop(Unsealed {
+        client,
+        works: &works,
+        route: &route,
+        ledger: &ledger,
+        since: cached_mono(),
+        live: true,
+    });
+    let usage = ledger.usage(&|_| None);
+    assert!(usage.contains(r#""input":{"count":2"#), "{usage}");
+    assert!(usage.contains(r#""id":"vk_1""#), "{usage}");
+}
+
+#[test]
+fn a_dropped_answer_leaves_only_the_bytes_that_were_sent() {
+    let state = idle();
+    let mut unsent = client(&state);
+    unsent.start_head(200).expect("fits");
+    unsent.take(PlaneOut::Body(b"never sent"));
+    assert_eq!(unsent.unit.body_bytes, 10);
+    unsent.clear_pending_response();
+    assert_eq!(unsent.unit.body_bytes, 0);
+
+    let mut cut = client(&state);
+    (cut.began, cut.output_gate_buf) = (true, Some(Vec::new()));
+    cut.unit.body_bytes = 7;
+    cut.take(PlaneOut::Body(b"held"));
+    cut.clear_pending_response();
+    assert_eq!(cut.unit.body_bytes, 7);
+}
+
+#[test]
+fn a_gated_body_past_its_bound_fails_the_answer() {
+    let state = idle();
+    let mut gated = client(&state);
+    gated.output_gate_buf = Some(Vec::new());
+    gated.take(PlaneOut::Body(&vec![0u8; MAX_OUTPUT_GATE_BYTES]));
+    assert!(gated.error.is_none(), "the bound itself fits");
+    gated.take(PlaneOut::Body(b"x"));
+    assert_eq!(
+        gated.error.as_deref(),
+        Some("output gate buffer exceeded limit")
+    );
+
+    let mut framed = client(&state);
+    framed.output_gate_buf = Some(Vec::new());
+    let piece = vec![0u8; MAX_OUTPUT_GATE_BYTES / 2];
+    for _ in 0..2 {
+        framed.take(PlaneOut::Msg {
+            flags: t::MSG_TEXT,
+            bytes: &piece,
+        });
+    }
+    assert!(framed.error.is_none());
+    framed.take(PlaneOut::Msg {
+        flags: t::MSG_TEXT,
+        bytes: b"x",
+    });
+    assert!(framed.error.is_some(), "messages are counted together");
+}
+
+#[test]
+fn an_output_tail_keeps_its_last_bytes_and_no_more() {
+    let mut tail = b"abc".to_vec();
+    push_output_tail(&mut tail, b"de", 4);
+    assert_eq!(tail, b"bcde");
+    push_output_tail(&mut tail, b"0123456789", 4);
+    assert_eq!(tail, b"6789");
+    push_output_tail(&mut tail, b"", 4);
+    push_output_tail(&mut tail, b"zz", 0);
+    assert_eq!(tail, b"6789");
+}
+
+#[test]
+fn a_session_or_an_answer_the_caller_left_spends_its_budget_slot() {
+    let state = idle();
+    let mut c = client(&state);
+    let mut spends = |upstream: u32, status: u16, end: End, began: bool| {
+        (c.unit.status, c.unit.end, c.began) = (status, end, began);
+        spends_budget(upstream, &c)
+    };
+    assert!(spends(200, 200, End::Completed, true));
+    assert!(spends(101, 101, End::Failed, true), "a served session");
+    assert!(spends(200, 200, End::CallerGone, true), "left part-way");
+    assert!(!spends(200, 200, End::CallerGone, false), "before any byte");
+    assert!(!spends(200, 200, End::Failed, true), "the body failed");
+    assert!(!spends(500, 500, End::Completed, true));
+}
+
+#[test]
+fn every_admission_refusal_has_its_own_status() {
+    use busbar_config::Metric;
+    let refused = |metric| crate::audit::Refused {
+        metric,
+        text: String::new(),
+        retry_s: None,
+        disabled: false,
+        stalled: false,
+        unit_budget: false,
+        unpriced: false,
+    };
+    let said = |over: &crate::audit::Refused| {
+        let (status, _, reason) = over_refusal(over);
+        (status, reason)
+    };
+    assert_eq!(said(&refused(Metric::Budget)), (429, "budget"));
+    assert_eq!(said(&refused(Metric::Requests)), (429, "rate_limited"));
+    let unit_budget = crate::audit::Refused {
+        unit_budget: true,
+        ..refused(Metric::Budget)
+    };
+    assert_eq!(said(&unit_budget), (402, "budget"));
+    let frozen = crate::audit::Refused {
+        disabled: true,
+        ..refused(Metric::Budget)
+    };
+    assert_eq!(said(&frozen), (403, "denied"));
+    let stalled = crate::audit::Refused {
+        stalled: true,
+        disabled: true,
+        ..refused(Metric::Budget)
+    };
+    assert_eq!(said(&stalled), (503, "durability_unavailable"));
+}
+
+#[test]
+fn a_media_session_that_names_no_member_needs_a_grant_on_the_plane() {
+    let key = crate::authn::Principal::Key {
+        id: "k1".into(),
+        admin: None,
+        held: crate::authn::Held {
+            g: "1".into(),
+            exp: 0,
+        },
+    };
+    let allowed = |field: &str| {
+        let grants = Grants::stated([(field, vec!["one".to_owned()])]);
+        rv_accept_allowed(Some("alice"), Some(&key), &grants, "media", None)
+    };
+    assert!(allowed("allowed_media"));
+    assert!(!allowed("allowed_other"));
+}
+
+#[test]
+fn an_exchange_one_answer_opened_takes_no_record_of_the_next() {
+    let mut ups = Ups::default();
+    assert!(ups.take(&PlaneOut::UpNew {
+        exchange: 1,
+        carrier: p::CARRIER_DEFAULT,
+        outbound: p::OUTBOUND_NONE,
+    }));
+    let message = PlaneOut::UpMsg {
+        flags: p::MSG_TEXT,
+        bytes: b"for the live exchange",
+    };
+    ups.open = false;
+    assert!(!ups.take(&message), "it is the live exchange's to send");
+    assert!(ups.out[0].chunks.is_empty());
+}
+
+#[test]
+fn an_upstream_key_that_is_missing_is_challenged_for() {
+    let caller = |field: &str, bearer| crate::snapshot::Caller {
+        field: field.to_owned(),
+        bearer,
+    };
+    let said = |caller| crate::byok::challenge(&caller);
+    assert_eq!(said(caller("authorization", true)), b"Bearer");
+    assert_eq!(
+        said(caller("x-upstream-key", false)),
+        b"ApiKey header=\"x-upstream-key\""
+    );
+}
