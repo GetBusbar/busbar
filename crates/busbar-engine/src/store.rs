@@ -1023,7 +1023,8 @@ async fn admit_format(store: &CoreStore) -> Result<(), busbar_host::errors::Refu
                 format!(
                     "Store contains {} unimported 1.5.5 record(s) in `busbar.import.r0`; refusing \
                      to open over a 1.5.5 dataset so keys, ledger, usage, and audit history are \
-                     not silently lost; core did not stamp a format manifest or consume 1.5.5 rows",
+                     not silently lost; run `busbar-migrate --store <config.yaml>` to import \
+                     1.5.5 records first; core did not stamp a format manifest or consume 1.5.5 rows",
                     imp.rows.len()
                 ),
             ));

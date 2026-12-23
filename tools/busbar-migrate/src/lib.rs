@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod edit;
+pub mod import_r0;
 pub mod sealer;
 pub mod stamp;
 pub mod upgrade;
@@ -110,4 +111,17 @@ pub fn write_back_file(
 /// Returns a coded [`Refusal`] when authentication or replacement fails.
 pub fn restore_file(config_path: &Path) -> Result<(), Refusal> {
     stamp::restore_original(config_path, sealer::Sealer::load)
+}
+
+/// Opens the store configured in `config_path` via the standard `Store` plugin ABI (`busbar-host`),
+/// drains `busbar.import.r0` into 1.6.0 engine records, and deletes `R0_SUMMARY` in the final
+/// commit to trigger the store plugin's freeze step.
+///
+/// Returns `Ok(None)` when the store is ephemeral (`memory`) or `busbar.import.r0` is empty.
+///
+/// # Errors
+/// Returns a coded [`Refusal`] when the config is unstamped, the store plugin cannot be opened,
+/// or the R0 record import refuses.
+pub fn migrate_store(config_path: &Path) -> Result<Option<import_r0::Report>, Refusal> {
+    import_r0::host::migrate_store(config_path)
 }

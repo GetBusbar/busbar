@@ -388,7 +388,9 @@ name = "busbar-migrate"
 version = "1.6.0"
 dependencies = [
  "busbar-config",
+ "busbar-contract",
  "busbar-crypto",
+ "busbar-host",
  "busbar-plugin-sdk",
 ]
 
