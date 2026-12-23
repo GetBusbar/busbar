@@ -8,7 +8,7 @@ use crate::{HookGrant, HookOnError, HookStage};
 #[test]
 fn omitted_kind_defaults_to_tap_and_explicit_gate_defaults_fail_closed() {
     let settled = crate::load::read(
-        "config_version: 1\nauth: {chain: [anonymous]}\nhooks:\n\
+        "config_version: 1\nlisten: 127.0.0.1:8080\nauth: {chain: [anonymous]}\nhooks:\n\
          \x20 obs: { module: guardrails, stage: output, prompt: ro }\n\
          \x20 rw_gate: { module: guardrails, kind: gate, stages: [send, output], prompt: rw, settings: { rules: { pii.payment-card: { action: mask } } } }\n\
          \x20 route_gate: { module: router, kind: gate, stage: route }\n\
@@ -50,7 +50,7 @@ fn omitted_kind_defaults_to_tap_and_explicit_gate_defaults_fail_closed() {
 #[test]
 fn tap_with_rw_stays_fail_open_and_mode_is_validated_alongside_kind() {
     let ok = crate::load::read(
-        "config_version: 1\nauth: {chain: [anonymous]}\nhooks:\n\
+        "config_version: 1\nlisten: 127.0.0.1:8080\nauth: {chain: [anonymous]}\nhooks:\n\
          \x20 rw_tap: { module: guardrails, kind: tap, stage: output, prompt: rw }\n",
     )
     .expect("settles");
@@ -62,7 +62,7 @@ fn tap_with_rw_stays_fail_open_and_mode_is_validated_alongside_kind() {
     assert_eq!(rw_tap.output_overlap_bytes, 16 * 1024);
 
     let bad = crate::load::read(
-        "config_version: 1\nauth: {chain: [anonymous]}\nhooks:\n\
+        "config_version: 1\nlisten: 127.0.0.1:8080\nauth: {chain: [anonymous]}\nhooks:\n\
          \x20 mixed: { module: guardrails, kind: gate, mode: enforce, stage: send }\n",
     )
     .expect("settles");
