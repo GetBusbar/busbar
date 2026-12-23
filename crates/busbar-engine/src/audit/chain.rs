@@ -33,8 +33,8 @@ const ED25519: &str = "ed25519";
 const LINES_MAX: usize = 1_024;
 const RING: u64 = 1024;
 const SCAN_POSITIONS: u64 = 64;
-const CUT_BATCH: u64 = 128;
-const RETAIN_TAIL: u64 = 256;
+const CUT_BATCH: u64 = 512;
+const RETAIN_TAIL: u64 = 512;
 const HELD_MOST: (usize, usize) = (65_536, 64 * 1024 * 1024);
 const RENEW_EVERY: Duration = Duration::from_millis(super::restart::LEASE_TTL_MS / 3);
 const BOOT_FATAL: u16 = 9007;
@@ -493,6 +493,7 @@ struct Page {
 
 impl_one! {
     pub(super) fn prune_live_use(live_use: &mut super::UseIndex, keep_a: &[u64], keep_b: &[u64], now: u64) { live_use.retain(|bucket, wins| { let period = bucket.split_once('@').map_or("", |(_, r)| r.split('#').next().unwrap_or("")); let span = match period { "minute" => 60, "hour" => 3600, "day" => 86_400, _ => 31 * 86_400 }; wins.retain(|w, _| *w == 0 || keep_a.contains(w) || keep_b.contains(w) || w.saturating_add(span) > now); !wins.is_empty() }); }
+    async fn plane_drain_task(node: Arc<Node>) { let ledger = node.ledger(); while !ledger.finishing.load(Ordering::Acquire) { let notified = ledger.plane_notify.notified(); tokio::pin!(notified); notified.as_mut().enable(); if !ledger.has_plane_rows() { tokio::select! { () = notified => {} () = carriers::sleep(Duration::from_millis(25)) => {} } continue; } let (ok, count) = ledger.drain_plane_step().await; if !ok || count == 0 { carriers::sleep(Duration::from_millis(5)).await; } } }
 }
 
 impl Ledger {
@@ -514,10 +515,10 @@ impl Ledger {
             }
         }
         *lock(&node.ledger().drained) = Some(finished);
-        let node = Arc::clone(node);
-        let running = carriers::background("busbar-notary", move || {
-            // Money runs on its own task so slow audit flushes never stall billing commits.
-            let money = money_task(Arc::clone(&node), every_ms, opened, drained.clone());
+        let (node, mnode, m_drained) = (Arc::clone(node), Arc::clone(node), drained.clone());
+        let notary_run = carriers::background("busbar-notary", move || {
+            let pnode = Arc::clone(&node);
+            let plane_drain = plane_drain_task(pnode);
             let task = async move {
                 let bind = bind(&node, every_ms, at_rest_key.as_deref()).await;
                 let ok = bind.is_ok();
@@ -539,7 +540,10 @@ impl Ledger {
                     }
                     let ledger = node.ledger();
                     if !settled || !ledger.notary_idle() {
-                        ledger.drain_intake().await;
+                        ledger.flush_intake();
+                        if ledger.has_plane_rows() {
+                            tokio::task::yield_now().await;
+                        }
                         let stamped = ledger.seal_page("live");
                         let flushed = ledger.flush().await;
                         let cut_done = ledger.cut().await;
@@ -549,7 +553,9 @@ impl Ledger {
                         renewed = std::time::Instant::now();
                         ledger.registry_step(false).await;
                     }
+                    tokio::task::yield_now().await;
                 }
+                node.ledger().plane_notify.notify_waiters();
                 // Drain all queued plane audit rows while progress continues; fail shutdown if evidence remains.
                 let mut last_progress = std::time::Instant::now();
                 let max_deadline = last_progress + Duration::from_secs(60);
@@ -587,9 +593,21 @@ impl Ledger {
             };
             vec![
                 Box::pin(task) as std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>,
-                Box::pin(money),
+                Box::pin(plane_drain),
             ]
         })?;
+        // Money runs on its own thread so heavy audit sealing or cutting never stalls billing commits.
+        let money_run = match carriers::background("busbar-money", move || {
+            vec![Box::pin(money_task(mnode, every_ms, opened, m_drained))
+                as std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>]
+        }) {
+            Ok(run) => run,
+            Err(err) => {
+                notary_run.stop();
+                return Err(err);
+            }
+        };
+        let running = notary_run.merge(money_run);
         let ended = |what: &str| {
             Refusal::new(
                 BOOT_FATAL,
@@ -691,6 +709,8 @@ impl Ledger {
             } else if next.is_some() {
                 state.chain.heads = next;
             }
+            drop(state);
+            tokio::task::yield_now().await;
         }
         Ok(())
     }
@@ -792,7 +812,10 @@ impl Ledger {
                 {
                     state.chain.spans.pop_front();
                 }
-                false
+                drop(state);
+                !journal.has_pending_deletes()
+                    && journal.sequence().saturating_sub(RETAIN_TAIL)
+                        < through.saturating_add(CUT_BATCH)
             }
             Ok(false) => false,
             Err(why) => {
@@ -959,7 +982,7 @@ impl Ledger {
 
     impl_one! {
         /// Shutdown, after the data plane drained: waits for the notary, money writer, and audit journal worker to finish cleanly.
-        pub fn drain_journal(&self) -> Result<(), String> { self.flush_intake(); self.finishing.store(true, Ordering::Release); let finished = lock(&self.drained).take(); let mut first_err: Option<String> = None; let deadline = std::time::Instant::now() + Duration::from_secs(65); if let Some(finished) = finished { for _ in 0..2 { let left = deadline.saturating_duration_since(std::time::Instant::now()); match finished.recv_timeout(left) { Ok(Ok(())) => {} Ok(Err(why)) => { first_err.get_or_insert(why); } Err(_) => { let msg = "the audit notary or the money writer did not finish within shutdown deadline".to_owned(); warn(&msg); first_err.get_or_insert(msg); break; } } } } let jres = self.journal.drain_pending(deadline); if let Err(why) = jres { first_err.get_or_insert(why); } match first_err { Some(err) => Err(err), None if !self.plane_rows_drained() => Err("plane audit rows remained unpersisted at shutdown".to_owned()), None => Ok(()) } }
+        pub fn drain_journal(&self) -> Result<(), String> { self.flush_intake(); self.finishing.store(true, Ordering::Release); self.intake_notify.notify_waiters(); self.plane_notify.notify_waiters(); let finished = lock(&self.drained).take(); let mut first_err: Option<String> = None; let deadline = std::time::Instant::now() + Duration::from_secs(65); if let Some(finished) = finished { for _ in 0..2 { let left = deadline.saturating_duration_since(std::time::Instant::now()); match finished.recv_timeout(left) { Ok(Ok(())) => {} Ok(Err(why)) => { first_err.get_or_insert(why); } Err(_) => { let msg = "the audit notary or the money writer did not finish within shutdown deadline".to_owned(); warn(&msg); first_err.get_or_insert(msg); break; } } } } let jres = self.journal.drain_pending(deadline); if let Err(why) = jres { first_err.get_or_insert(why); } match first_err { Some(err) => Err(err), None if !self.plane_rows_drained() => Err("plane audit rows remained unpersisted at shutdown".to_owned()), None => Ok(()) } }
     }
 
     fn seal_page(&self, kind: &'static str) -> bool {
@@ -1947,7 +1970,9 @@ async fn money_task(
     let mut swept: Option<std::time::Instant> = None;
     while !ledger.finishing.load(Ordering::Acquire) {
         carriers::sleep(every).await;
-        ledger.flush_intake();
+        if ledger.latch.unsaved() == 0 {
+            ledger.flush_intake();
+        }
         let _ = ledger.record_rates(&store).await;
         ledger.money_tick(&mut writer).await;
         // On a durable shared store, refresh sibling nodes' committed money periodically (skip on single-process Ephemeral).

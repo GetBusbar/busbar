@@ -455,7 +455,7 @@ fn socket(addr: SocketAddr) -> std::io::Result<std::net::TcpListener> {
 pub struct Running {
     accept_stop: Option<watch::Sender<bool>>,
     listeners_open: Option<Arc<std::sync::atomic::AtomicUsize>>,
-    stop: watch::Sender<bool>,
+    stops: Vec<watch::Sender<bool>>,
     threads: Vec<JoinHandle<()>>,
 }
 
@@ -475,13 +475,11 @@ impl Running {
         }
     }
 
-    /// Stops every worker: closes all listening sockets first, then drains open sessions/requests.
-    pub fn stop(mut self) {
-        self.stop_accepting();
-        let _ = self.stop.send(true);
-        for thread in self.threads {
-            let _ = thread.join();
-        }
+    impl_one! {
+        /// Combines two running worker groups so [`Self::stop`] stops and joins both.
+        pub fn merge(mut self, mut other: Self) -> Self { self.stops.append(&mut other.stops); self.threads.append(&mut other.threads); self }
+        /// Stops every worker: closes all listening sockets first, then drains open sessions/requests.
+        pub fn stop(mut self) { self.stop_accepting(); for stop in self.stops { let _ = stop.send(true); } for thread in self.threads { let _ = thread.join(); } }
     }
 }
 
@@ -505,7 +503,7 @@ impl_one! {
     /// `busbar-accept` thread and hand off raw sockets to the least-active worker's `LocalSet` (`TcpStream::from_std`).
     pub fn serve<E: Exchange>(listeners: Vec<Listener>, exchange: Arc<E>) -> Result<Running, Refusal> { serve_named(listeners, exchange, "busbar-worker") }
     /// Like [`serve`], naming worker threads `{prefix}-{n}` (e.g. `busbar-admin-0` for the admin listener).
-    pub fn serve_named<E: Exchange>(listeners: Vec<Listener>, exchange: Arc<E>, prefix: &str) -> Result<Running, Refusal> { let workers = listeners.iter().map(|l| l.workers).max().unwrap_or(0); let mut doors: Share = Vec::with_capacity(listeners.len()); for listener in listeners { let door = Door { transport: listener.transport, upgrades: listener.upgrades, tls: listener.tls, gate: listener.gate, security: PreparedSecurity::new(&listener.security), limits: listener.limits }; for socket in listener.sockets { doors.push((socket, door.clone())); } } let ((accept_stop, accept_stopped), (stop, stopped), listeners_open) = (watch::channel(false), watch::channel(false), Arc::new(AtomicUsize::new(workers))); let (mut threads, (ready_tx, ready_rx)) = (Vec::with_capacity(workers + 1), std::sync::mpsc::channel()); let abort = |threads: Vec<JoinHandle<()>>| { let _ = (accept_stop.send(true), stop.send(true)); threads.into_iter().for_each(|t| { let _ = t.join(); }); }; if workers > 1 { let active_counts: Arc<[AtomicUsize]> = (0..workers).map(|_| AtomicUsize::new(0)).collect(); let mut txs = Vec::with_capacity(workers); for n in 0..workers { let (tx, rx) = tokio::sync::mpsc::channel::<Accepted>(HANDOFF_CAP); txs.push(tx); let (ex, s, o, rtx, counts) = (Arc::clone(&exchange), stopped.clone(), Arc::clone(&listeners_open), ready_tx.clone(), Arc::clone(&active_counts)); match std::thread::Builder::new().name(format!("{prefix}-{n}")).spawn(move || worker_handoff(rx, n, counts, ex, s, o, rtx)) { Ok(t) => threads.push(t), Err(e) => { drop(txs); abort(threads); return Err(Refusal::new(BOOT_FATAL, format!("cannot start a worker: {e}"))); } } } let accept_tx = ready_tx.clone(); match std::thread::Builder::new().name("busbar-accept".into()).spawn(move || accept_driver(doors, txs, active_counts, accept_stopped, accept_tx)) { Ok(t) => threads.push(t), Err(e) => { abort(threads); return Err(Refusal::new(BOOT_FATAL, format!("cannot start accept thread: {e}"))); } } drop(ready_tx); if let Err(why) = collect_worker_ready(workers + 1, &ready_rx) { abort(threads); return Err(Refusal::new(BOOT_FATAL, why)); } return Ok(Running { accept_stop: Some(accept_stop), listeners_open: Some(listeners_open), stop, threads }); }; if workers > 0 { let (ex, a_s, s, o, tx) = (Arc::clone(&exchange), accept_stopped, stopped, Arc::clone(&listeners_open), ready_tx.clone()); match std::thread::Builder::new().name(format!("{prefix}-0")).spawn(move || worker(doors, ex, a_s, s, o, tx)) { Ok(t) => threads.push(t), Err(e) => { abort(threads); return Err(Refusal::new(BOOT_FATAL, format!("cannot start a worker: {e}"))); } } } drop(ready_tx); if let Err(why) = collect_worker_ready(workers, &ready_rx) { abort(threads); return Err(Refusal::new(BOOT_FATAL, why)); } Ok(Running { accept_stop: Some(accept_stop), listeners_open: Some(listeners_open), stop, threads }) }
+    pub fn serve_named<E: Exchange>(listeners: Vec<Listener>, exchange: Arc<E>, prefix: &str) -> Result<Running, Refusal> { let workers = listeners.iter().map(|l| l.workers).max().unwrap_or(0); let mut doors: Share = Vec::with_capacity(listeners.len()); for listener in listeners { let door = Door { transport: listener.transport, upgrades: listener.upgrades, tls: listener.tls, gate: listener.gate, security: PreparedSecurity::new(&listener.security), limits: listener.limits }; for socket in listener.sockets { doors.push((socket, door.clone())); } } let ((accept_stop, accept_stopped), (stop, stopped), listeners_open) = (watch::channel(false), watch::channel(false), Arc::new(AtomicUsize::new(workers))); let (mut threads, (ready_tx, ready_rx)) = (Vec::with_capacity(workers + 1), std::sync::mpsc::channel()); let abort = |threads: Vec<JoinHandle<()>>| { let _ = (accept_stop.send(true), stop.send(true)); threads.into_iter().for_each(|t| { let _ = t.join(); }); }; if workers > 1 { let active_counts: Arc<[AtomicUsize]> = (0..workers).map(|_| AtomicUsize::new(0)).collect(); let mut txs = Vec::with_capacity(workers); for n in 0..workers { let (tx, rx) = tokio::sync::mpsc::channel::<Accepted>(HANDOFF_CAP); txs.push(tx); let (ex, s, o, rtx, counts) = (Arc::clone(&exchange), stopped.clone(), Arc::clone(&listeners_open), ready_tx.clone(), Arc::clone(&active_counts)); match std::thread::Builder::new().name(format!("{prefix}-{n}")).spawn(move || worker_handoff(rx, n, counts, ex, s, o, rtx)) { Ok(t) => threads.push(t), Err(e) => { drop(txs); abort(threads); return Err(Refusal::new(BOOT_FATAL, format!("cannot start a worker: {e}"))); } } } let accept_tx = ready_tx.clone(); match std::thread::Builder::new().name("busbar-accept".into()).spawn(move || accept_driver(doors, txs, active_counts, accept_stopped, accept_tx)) { Ok(t) => threads.push(t), Err(e) => { abort(threads); return Err(Refusal::new(BOOT_FATAL, format!("cannot start accept thread: {e}"))); } } drop(ready_tx); if let Err(why) = collect_worker_ready(workers + 1, &ready_rx) { abort(threads); return Err(Refusal::new(BOOT_FATAL, why)); } return Ok(Running { accept_stop: Some(accept_stop), listeners_open: Some(listeners_open), stops: vec![stop], threads }); }; if workers > 0 { let (ex, a_s, s, o, tx) = (Arc::clone(&exchange), accept_stopped, stopped, Arc::clone(&listeners_open), ready_tx.clone()); match std::thread::Builder::new().name(format!("{prefix}-0")).spawn(move || worker(doors, ex, a_s, s, o, tx)) { Ok(t) => threads.push(t), Err(e) => { abort(threads); return Err(Refusal::new(BOOT_FATAL, format!("cannot start a worker: {e}"))); } } } drop(ready_tx); if let Err(why) = collect_worker_ready(workers, &ready_rx) { abort(threads); return Err(Refusal::new(BOOT_FATAL, why)); } Ok(Running { accept_stop: Some(accept_stop), listeners_open: Some(listeners_open), stops: vec![stop], threads }) }
 }
 
 impl_one! {
@@ -566,7 +564,7 @@ where
     Ok(Running {
         accept_stop: None,
         listeners_open: None,
-        stop,
+        stops: vec![stop],
         threads: vec![thread],
     })
 }

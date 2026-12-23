@@ -1239,15 +1239,31 @@ impl_one! {
 
 type OwnedCasOp = (String, String, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
 
-async fn host_cas_ops_async(store: &CoreStore, owned: &[OwnedCasOp]) -> Result<bool, String> {
-    let scopes: Vec<_> = owned
+/// Atomically CAS-writes one or more host-private records asynchronously (`expected: None` requires absent).
+pub async fn host_cas_batch(
+    store: &CoreStore,
+    writes: &[HostCasWrite<'_>],
+) -> Result<bool, String> {
+    let muts: Vec<HostCasMut<'_>> = writes
         .iter()
-        .map(|(i, ..)| host_scope(i))
+        .map(|&(i, s, k, e, v)| (i, s, k, e, Some(v)))
+        .collect();
+    host_cas_mut_batch(store, &muts).await
+}
+
+/// Atomically applies one or more host-private CAS puts or deletes asynchronously.
+pub async fn host_cas_mut_batch(
+    store: &CoreStore,
+    muts: &[HostCasMut<'_>],
+) -> Result<bool, String> {
+    let scopes: Vec<_> = muts
+        .iter()
+        .map(|&(i, ..)| host_scope(i))
         .collect::<Result<_, _>>()?;
-    let mut ops = Vec::with_capacity(owned.len() * 2);
-    for (sc, (_, schema, key, exp, val)) in scopes.iter().zip(owned) {
-        ops.push(op_cond(sc, schema, key, exp.as_deref()));
-        ops.push(op_write(sc, schema, key, val.as_deref()));
+    let mut ops = Vec::with_capacity(muts.len() * 2);
+    for (sc, &(_, schema, key, exp, val)) in scopes.iter().zip(muts) {
+        ops.push(op_cond(sc, schema, key, exp));
+        ops.push(op_write(sc, schema, key, val));
     }
     Ok(store
         .commit(&ops)
@@ -1256,65 +1272,12 @@ async fn host_cas_ops_async(store: &CoreStore, owned: &[OwnedCasOp]) -> Result<b
         == Outcome::Applied)
 }
 
-/// Atomically CAS-writes one or more host-private records asynchronously (`expected: None` requires absent).
-pub async fn host_cas_batch(
-    store: &CoreStore,
-    writes: &[HostCasWrite<'_>],
-) -> Result<bool, String> {
-    let owned: Vec<_> = writes
-        .iter()
-        .map(|&(i, s, k, e, v)| owned_cas(i, s, k, e, Some(v)))
-        .collect();
-    host_cas_ops_async(store, &owned).await
-}
-
-/// Atomically applies one or more host-private CAS puts or deletes asynchronously.
-pub async fn host_cas_mut_batch(
-    store: &CoreStore,
-    muts: &[HostCasMut<'_>],
-) -> Result<bool, String> {
-    let owned: Vec<_> = muts
-        .iter()
-        .map(|&(i, s, k, e, v)| owned_cas(i, s, k, e, v))
-        .collect();
-    host_cas_ops_async(store, &owned).await
-}
-
-/// Conditionally writes one host-private record asynchronously (`expected: None` requires absent).
-pub async fn host_cas(
-    store: &CoreStore,
-    instance: &str,
-    schema: &str,
-    key: &[u8],
-    expected: Option<&[u8]>,
-    value: &[u8],
-) -> Result<bool, String> {
-    host_cas_ops_async(
-        store,
-        &[owned_cas(instance, schema, key, expected, Some(value))],
-    )
-    .await
-}
-
-/// Atomically deletes a host-private record asynchronously if its current bytes equal `expected`.
-pub async fn host_del_if(
-    store: &CoreStore,
-    instance: &str,
-    schema: &str,
-    key: &[u8],
-    expected: &[u8],
-) -> Result<bool, String> {
-    host_cas_ops_async(
-        store,
-        &[owned_cas(instance, schema, key, Some(expected), None)],
-    )
-    .await
-}
-
-fn host_cas_ops_sync(store: &Arc<CoreStore>, owned: Vec<OwnedCasOp>) -> Result<bool, String> {
-    run_sync(store, move |store| async move {
-        host_cas_ops_async(&store, &owned).await
-    })
+impl_one! {
+    /// Conditionally writes one host-private record asynchronously (`expected: None` requires absent).
+    pub async fn host_cas(store: &CoreStore, instance: &str, schema: &str, key: &[u8], expected: Option<&[u8]>, value: &[u8]) -> Result<bool, String> { host_cas_mut_batch(store, &[(instance, schema, key, expected, Some(value))]).await }
+    /// Atomically deletes a host-private record asynchronously if its current bytes equal `expected`.
+    pub async fn host_del_if(store: &CoreStore, instance: &str, schema: &str, key: &[u8], expected: &[u8]) -> Result<bool, String> { host_cas_mut_batch(store, &[(instance, schema, key, Some(expected), None)]).await }
+    fn host_cas_ops_sync(store: &Arc<CoreStore>, owned: Vec<OwnedCasOp>) -> Result<bool, String> { run_sync(store, move |store| async move { let muts: Vec<HostCasMut<'_>> = owned.iter().map(|(i, s, k, e, v)| (i.as_str(), s.as_str(), k.as_slice(), e.as_deref(), v.as_deref())).collect(); host_cas_mut_batch(&store, &muts).await }) }
 }
 
 /// Streams host-private records under `(instance, schema)` strictly after `start_after` asynchronously.
