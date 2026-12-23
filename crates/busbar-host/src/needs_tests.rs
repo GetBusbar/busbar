@@ -3,7 +3,12 @@
 
 //! Egress destination guard tests ([`super::judged`]).
 
-use super::{judged, Reach};
+use busbar_plugin_sdk::host_side::needs::NeedErr;
+use busbar_plugin_sdk::net;
+use busbar_plugin_sdk::records::Records;
+
+use super::{fetch, judged, Fetch, Reach};
+use crate::tls::Outbound;
 
 const EVERY: [Reach; 3] = [Reach::Public, Reach::Loopback, Reach::Private];
 
@@ -142,4 +147,49 @@ fn allow_private_widens_plugin_fetch_classes_but_not_loopback_allowed() {
         super::effective_reach(Reach::Public, true, LOOPBACK_ALLOWED),
         Reach::Public
     );
+}
+
+/// One FETCH of a scripted server that answers `script`, then closes.
+async fn fetched(script: &'static [u8]) -> Result<Vec<u8>, NeedErr> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("address");
+    let serve = async {
+        let (mut peer, _) = listener.accept().await.expect("accept");
+        let mut asked = [0u8; 3];
+        peer.read_exact(&mut asked).await.expect("the request");
+        peer.write_all(script).await.expect("the answer");
+    };
+    let transport = crate::script_tests::opened("scripted-fetch");
+    let url = format!("http://{addr}/");
+    let outbound = Outbound::default();
+    let asked = Fetch {
+        method: "GET",
+        url: &url,
+        headers: Records::new(&[]),
+        body: &[],
+        max_body: 0,
+        status_only: false,
+        reach: Reach::Private,
+        plaintext: true,
+    };
+    let (answer, ()) = tokio::join!(fetch(&transport, &outbound, asked), serve);
+    answer.map(|answer| answer.body.to_vec())
+}
+
+#[tokio::test]
+async fn an_answer_cut_before_its_end_is_no_answer() {
+    assert_eq!(fetched(b"H1\nB1 whole\nE1\n").await, Ok(b"whole".to_vec()));
+    for cut in [&b"H1\nB1 half\n"[..], b"H1\nB1 half\nR1\n"] {
+        assert_eq!(fetched(cut).await, Err(NeedErr::Unavailable));
+    }
+}
+
+#[test]
+fn the_check_refuses_every_metadata_name_the_dial_refuses() {
+    for host in ["metadata.azure.com", "metadata.goog", "metadata.packet.net"] {
+        assert!(net::host_is_cloud_metadata(host), "{host}");
+    }
 }

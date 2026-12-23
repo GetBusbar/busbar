@@ -2152,3 +2152,334 @@ fn write_to_marks_wrote_only_after_bytes_are_accepted() {
         assert_eq!(req_at, None);
     });
 }
+
+/// Answers a scripted request by its body: `panic` unwinds, `hold` keeps the answer's end back in the transport, and
+/// `full` keeps its stream full, then sends `after`. Any other body is answered at once.
+struct Scripted;
+
+impl Exchange for Scripted {
+    async fn serve<R: Respond>(&self, request: &Request, out: &mut R) {
+        let mut head = Reply::new();
+        head.put_pod(g::H_STATUS, &U32Rec { value: 200, _r: 0 })
+            .expect("a head");
+        let head = head.as_bytes();
+        let body = request.body.as_slice();
+        assert_ne!(body, b"panic", "the handler panics on request");
+        if matches!(body, b"hold" | b"full") {
+            let _ = out.emit(t::E_HEAD | t::E_BODY, 0, &[head, body]);
+            if out.flush().await.is_ok() && body == b"full" {
+                let _ = out.emit(t::E_BODY, 0, &[b"after"]);
+            }
+            let _ = out.emit(t::E_END, 0, &[&[]]);
+        } else {
+            let _ = out.emit(t::E_HEAD | t::E_END, 0, &[head, &[]]);
+        }
+    }
+}
+
+/// The peer's end of a scripted connection, and what it has read.
+struct Peer {
+    wire: tokio::io::DuplexStream,
+    seen: Vec<u8>,
+}
+
+impl Peer {
+    async fn send(&mut self, script: &str) {
+        self.wire
+            .write_all(script.as_bytes())
+            .await
+            .expect("the connection takes the script");
+    }
+
+    /// Reads until `mark` was seen: false once the connection ended, or `within_ms` passed, without it.
+    async fn sees_in(&mut self, mark: &str, within_ms: u64) -> bool {
+        let due = tokio::time::Instant::now() + Duration::from_millis(within_ms);
+        loop {
+            if String::from_utf8_lossy(&self.seen).contains(mark) {
+                return true;
+            }
+            let mut chunk = [0u8; 512];
+            match tokio::time::timeout_at(due, self.wire.read(&mut chunk)).await {
+                Ok(Ok(n)) if n > 0 => self.seen.extend_from_slice(&chunk[..n]),
+                _ => return false,
+            }
+        }
+    }
+
+    async fn sees(&mut self, mark: &str) -> bool {
+        self.sees_in(mark, 5_000).await
+    }
+}
+
+/// One scripted connection (`alpn` `h2`: a multiplexed one) served over a duplex while `client` drives its peer.
+fn scripted<T, F: Future<Output = T>>(
+    alpn: &str,
+    limits: &ConnLimits,
+    stop: &LocalStop,
+    client: impl FnOnce(Peer) -> F,
+) -> T {
+    let transport = Arc::new(crate::script_tests::opened("scripted"));
+    let security = PreparedSecurity::default();
+    let rt = crate::rt::current_thread().expect("runtime");
+    tokio::task::LocalSet::new().block_on(&rt, async {
+        let (near, far) = tokio::io::duplex(64 * 1024);
+        let meta = ServeConnMeta {
+            peer: "127.0.0.1:41234".parse().expect("peer addr"),
+            peer_cert: None,
+            local: "127.0.0.1:443",
+            alpn,
+            is_tls: false,
+            security: &security,
+            limits,
+            head_start: Instant::now(),
+        };
+        let served = serve_conn(
+            ConnStream::Duplex(near),
+            meta,
+            (transport, Arc::from([])),
+            Arc::new(Scripted),
+            stop.clone(),
+        );
+        let peer = Peer {
+            wire: far,
+            seen: Vec::new(),
+        };
+        let both = async { tokio::join!(client(peer), served).0 };
+        within(Duration::from_secs(30), both)
+            .await
+            .expect("the connection ends once its peer is gone")
+    })
+}
+
+fn quick(read_ms: u64) -> ConnLimits {
+    ConnLimits {
+        read_timeout: Duration::from_millis(read_ms),
+        ..ConnLimits::default()
+    }
+}
+
+async fn pause(ms: u64) {
+    tokio::time::sleep(Duration::from_millis(ms)).await;
+}
+
+#[test]
+fn a_drain_answers_the_request_whose_body_is_still_arriving() {
+    for alpn in ["h2", ""] {
+        let stop = LocalStop::new();
+        let answered = scripted(alpn, &ConnLimits::default(), &stop, |mut peer| {
+            let stop = stop.clone();
+            async move {
+                peer.send("H1\nB1 the first half\n").await;
+                pause(50).await;
+                stop.trigger();
+                pause(50).await;
+                let _ = peer.wire.write_all(b"B1 the rest\nE1\n").await;
+                peer.sees("end 1").await
+            }
+        });
+        assert!(answered, "alpn {alpn:?}: the upload was dropped by a drain");
+    }
+}
+
+#[test]
+fn a_late_http2_upload_ends_its_own_stream_alone() {
+    let (reset, answered) = scripted(
+        "h2",
+        &quick(100),
+        &LocalStop::new(),
+        |mut peer| async move {
+            peer.send("H1\nH3\nB3 hold\nE3\n").await;
+            let reset = peer.sees("reset 1").await;
+            let _ = peer.wire.write_all(b"W3\n").await;
+            (reset, peer.sees("end 3").await)
+        },
+    );
+    assert!(reset, "the late upload's stream is reset");
+    assert!(answered, "another stream's answer is finished");
+}
+
+#[test]
+fn an_http2_answer_still_being_delivered_is_neither_idle_nor_drained() {
+    for drain in [false, true] {
+        let stop = LocalStop::new();
+        let whole = scripted("h2", &quick(100), &stop, |mut peer| {
+            let stop = stop.clone();
+            async move {
+                peer.send("H1\nB1 hold\nE1\n").await;
+                assert!(peer.sees("head 1 200").await);
+                if drain {
+                    stop.trigger();
+                }
+                pause(400).await;
+                let _ = peer.wire.write_all(b"W1\n").await;
+                peer.sees("end 1").await
+            }
+        });
+        assert!(whole, "drain {drain}: the answer was cut");
+    }
+}
+
+#[test]
+fn an_answer_waits_while_its_http2_stream_is_full() {
+    let limits = ConnLimits::default();
+    let (early, after) = scripted("h2", &limits, &LocalStop::new(), |mut peer| async move {
+        peer.send("H1\nB1 full\nE1\n").await;
+        assert!(peer.sees("head 1 200").await);
+        let early = peer.sees_in("body 1 after", 200).await;
+        peer.send("W1\n").await;
+        (early, peer.sees("body 1 after").await)
+    });
+    assert!(!early, "nothing is framed on a stream that takes no more");
+    assert!(after, "the answer goes on once the stream is writable");
+}
+
+#[test]
+fn an_http2_stream_kept_full_past_the_write_timeout_is_reset() {
+    let limits = ConnLimits {
+        write_timeout: Duration::from_millis(100),
+        ..ConnLimits::default()
+    };
+    let reset = scripted("h2", &limits, &LocalStop::new(), |mut peer| async move {
+        peer.send("H1\nB1 full\nE1\n").await;
+        peer.sees(&format!("reset 1 {}", t::RESET_STALLED)).await
+    });
+    assert!(reset, "a peer that does not read loses its stream");
+}
+
+#[test]
+fn an_http2_handler_that_panics_resets_its_stream() {
+    let limits = ConnLimits::default();
+    let reset = scripted("h2", &limits, &LocalStop::new(), |mut peer| async move {
+        peer.send("H1\nB1 panic\nE1\n").await;
+        peer.sees("reset 1").await
+    });
+    assert!(reset, "its caller is told at once");
+}
+
+#[test]
+fn a_late_http1_body_is_answered_408() {
+    let refused = scripted("", &quick(100), &LocalStop::new(), |mut peer| async move {
+        peer.send("H1\nB1 a first piece\n").await;
+        peer.sees("head 1 408").await
+    });
+    assert!(refused, "the caller learns why its connection ends");
+}
+
+#[test]
+fn small_bodies_of_one_connection_do_not_make_the_next_one_too_large() {
+    let mut inbox = Inbox {
+        max_body: 1024,
+        ..Inbox::default()
+    };
+    for stream in [1, 3, 5] {
+        inbox.take(Event::Head {
+            stream,
+            end: false,
+            head: Records::new(&[]),
+        });
+        inbox.take(Event::Body {
+            stream,
+            flags: 0,
+            bytes: &[b'x'; 512],
+        });
+        inbox.take(Event::End(stream));
+    }
+    assert_eq!(inbox.done.len(), 3);
+    for request in &inbox.done {
+        assert!(!request.over, "each body is under the per-request cap");
+        assert!(!request.budget_exhausted, "and the connection has room");
+    }
+}
+
+/// A scripted client session over a loopback socket, and its peer's end.
+async fn scripted_upstream() -> (Upstream, TcpStream) {
+    let transport = crate::script_tests::opened("scripted-upstream");
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("address");
+    let socket = TcpStream::connect(addr).await.expect("connect");
+    let (peer, _) = listener.accept().await.expect("accept");
+    let up = Upstream::over(&transport, "localhost", socket, None, None)
+        .await
+        .expect("a session");
+    (up, peer)
+}
+
+#[test]
+fn an_upstream_that_keeps_reading_is_not_cut_however_long_the_write_takes() {
+    let rt = crate::rt::current_thread().expect("runtime");
+    rt.block_on(async {
+        let (mut up, mut peer) = scripted_upstream().await;
+        up.out = WipedVec(vec![0; 32 * 1024 * 1024]);
+        let reads = async {
+            let mut chunk = vec![0u8; 512 * 1024];
+            while peer.read(&mut chunk).await.is_ok_and(|n| n > 0) {
+                pause(5).await;
+            }
+        };
+        let sent = tokio::select! {
+            sent = up.flush_within(Duration::from_millis(150)) => sent,
+            () = reads => panic!("the upstream closed early"),
+        };
+        assert_eq!(sent, Ok(()), "it took bytes all along");
+    });
+}
+
+#[test]
+fn a_cancelled_upstream_flush_keeps_its_clock() {
+    let rt = crate::rt::current_thread().expect("runtime");
+    rt.block_on(async {
+        let (mut up, _peer) = scripted_upstream().await;
+        up.out = WipedVec(vec![0; 64 * 1024 * 1024]);
+        let mut cut = None;
+        for _ in 0..40 {
+            let flush = up.flush_within(Duration::from_millis(300));
+            cut = within(Duration::from_millis(50), flush).await;
+            if cut.is_some() {
+                break;
+            }
+        }
+        assert_eq!(cut, Some(Err("upstream write timed out".to_owned())));
+        assert!(up.closed);
+    });
+}
+
+#[test]
+fn what_an_upstream_said_is_not_lost_to_the_write_that_fails_after_it() {
+    let rt = crate::rt::current_thread().expect("runtime");
+    rt.block_on(async {
+        let (mut up, mut peer) = scripted_upstream().await;
+        // The ping's answer cannot be written.
+        let UpstreamWire::Plain(tcp) = &up.tcp else {
+            panic!("a plain socket");
+        };
+        socket2::SockRef::from(tcp)
+            .shutdown(std::net::Shutdown::Write)
+            .expect("shut the write side");
+        peer.write_all(b"B1 the last words\nP0\n")
+            .await
+            .expect("write");
+        let (more, events) = up.read_events().await.expect("the events come first");
+        assert!(more, "the failure is still to be told");
+        assert!(
+            matches!(&events[..], [UpEvent::Body { bytes, .. }] if bytes == b"the last words"),
+            "{events:?}"
+        );
+        assert!(up.read_events().await.is_err(), "then the failure");
+    });
+}
+
+#[test]
+fn a_pooled_upstream_is_not_reused_once_the_blocked_hosts_change() {
+    let rt = crate::rt::current_thread().expect("runtime");
+    rt.block_on(async {
+        let (mut up, _peer) = scripted_upstream().await;
+        up.ended = true;
+        assert!(up.idle_alive(), "a clean connection is reused");
+        crate::needs::set_blocked_metadata_hosts(vec!["203.0.113.77".into()]);
+        assert!(
+            !up.idle_alive(),
+            "its address was judged under another list"
+        );
+        crate::needs::set_blocked_metadata_hosts(Vec::new());
+    });
+}

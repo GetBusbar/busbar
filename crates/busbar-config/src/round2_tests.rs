@@ -262,3 +262,17 @@ fn fix1_a_delegation_label_that_is_not_text_is_refused() {
     let ok = labels("{team: sre, level: \"3\"}");
     assert!(!says(&ok, "principals.labels"), "{:?}", ok.refusals);
 }
+
+#[test]
+fn a_proxy_resolution_that_is_no_mode_is_refused() {
+    let read = |mode: &str| {
+        let text = format!("outbound:\n  proxy_resolution: {mode}\n");
+        crate::outbound::read(&doc(&text))
+    };
+    for mode in ["local", "proxy", "null"] {
+        assert!(read(mode).is_ok(), "{mode}");
+    }
+    for mode in ["remote", "true", "[proxy]"] {
+        assert!(read(mode).is_err(), "{mode}");
+    }
+}
