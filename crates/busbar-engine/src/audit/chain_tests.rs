@@ -643,7 +643,7 @@ fn link_unit_constant_blocks_recompute_identically() {
         (parsed1.seq, parsed1.hash, parsed1.prev_hash),
         (seq1, hash1, [0; 32])
     );
-    assert!(parsed1.rendered_text().contains("\"request_id\":\"42\""));
+    assert!(parsed1.rendered_text().contains("\"unit_key\":\"42\""));
 
     let bare = Sealed {
         unit: Unit {
