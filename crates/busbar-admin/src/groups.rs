@@ -997,6 +997,17 @@ mod tests {
         for (name, limit) in [
             ("bad-of", r#"{"budget":1000,"of":5,"per":"day"}"#),
             ("bad-exhaust", r#"{"requests":10,"on_exhaust":1}"#),
+            ("no-window", r#"{"requests":10}"#),
+            ("dead-window", r#"{"budget":10,"window":"month"}"#),
+            ("in-flight-window", r#"{"concurrent":10,"per":"day"}"#),
+            (
+                "typo-finish",
+                r#"{"budget":10,"per":"day","on_exhaustion":"finsh"}"#,
+            ),
+            (
+                "dead-downgrade",
+                r#"{"budget":10,"per":"day","on_exhaust":"downgrade"}"#,
+            ),
         ] {
             let body = format!(r#"{{"name":"{name}","config":{{"limits":[{limit}]}}}}"#);
             let res = groups

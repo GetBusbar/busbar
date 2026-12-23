@@ -708,3 +708,113 @@ fn meter_batch_matches_per_unit_cells_and_uses_exactly() {
     }
     assert!(overflow.should_flush());
 }
+
+type Refusing = fn() -> Result<u32, busbar_plugin_sdk::fail::Fail>;
+
+/// The store's two refusals: its database is at capacity, or it refuses the call outright.
+fn full() -> Result<u32, busbar_plugin_sdk::fail::Fail> {
+    Ok(busbar_plugin_sdk::store::COMMIT_CAPACITY_REFUSED)
+}
+
+fn refused_outright() -> Result<u32, busbar_plugin_sdk::fail::Fail> {
+    use busbar_plugin_sdk::fail::{refused, Fail};
+    Err(Fail::refused_because(refused::R_DENIED, "read-only"))
+}
+
+/// `n` metering cells of one day, each owed `delta`.
+fn owed(n: u64, delta: i128) -> BTreeMap<Row, i128> {
+    (0..n)
+        .map(|i| {
+            let row = Row::Meter(Cell {
+                key_id: format!("vk_{i}"),
+                ..cell(Counter::Requests)
+            });
+            (row, delta)
+        })
+        .collect()
+}
+
+#[test]
+fn a_store_that_refuses_and_recovers_loses_no_money() {
+    let cases: [(&str, Refusing); 2] = [
+        ("money-refused-full", full),
+        ("money-refused-outright", refused_outright),
+    ];
+    for (name, answer) in cases {
+        let (store, held) = crate::journal::fixture::store(name);
+        crate::journal::fixture::run(async {
+            let mut writer = Writer::open(&store, 7).await.expect("open writer");
+            let mut left = 60;
+            crate::audit::lock(&held).on_commit = Some(Box::new(move |_| {
+                left -= 1;
+                (left >= 0).then(answer)
+            }));
+            let mut taken = Some(owed(5, 3));
+            for _ in 0..400 {
+                writer.tick(|| taken.take().unwrap_or_default()).await;
+                if !writer.has_pending() {
+                    break;
+                }
+            }
+            assert!(!writer.is_terminal(), "{name}");
+            assert!(!writer.has_pending(), "{name}: every delta is committed");
+            assert!(!writer.has_unbilled(), "{name}: no cell was dropped");
+            let stored = hydrate_day(&store, 86_400, 0).await.expect("reads");
+            assert_eq!(stored.len(), 5, "{name}");
+            assert!(stored.values().all(|n| *n == 3), "{name}: {stored:?}");
+        });
+    }
+}
+
+#[test]
+fn a_tick_that_commits_before_it_is_deferred_reports_progress() {
+    let (store, held) = crate::journal::fixture::store("money-partial-progress");
+    crate::journal::fixture::run(async {
+        let mut writer = Writer::open(&store, 7).await.expect("open writer");
+        writer.rows = 1;
+        let mut commits = 0;
+        crate::audit::lock(&held).on_commit = Some(Box::new(move |_| {
+            use busbar_plugin_sdk::fail::{failed, Fail};
+            commits += 1;
+            (commits > 1).then(|| Err(Fail::failed_because(failed::F_UNAVAILABLE, "away")))
+        }));
+        assert_eq!(writer.tick(|| owed(2, 1)).await, Tick::Committed);
+        assert!(writer.has_pending(), "the second batch still waits");
+        assert_eq!(writer.tick(BTreeMap::new).await, Tick::Held);
+    });
+}
+
+#[test]
+fn a_halved_batch_grows_back_once_the_store_takes_it() {
+    let (store, _held) = crate::journal::fixture::store("money-batch-regrows");
+    crate::journal::fixture::run(async {
+        let mut writer = Writer::open(&store, 7).await.expect("open writer");
+        writer.rows = 1;
+        assert_eq!(writer.tick(|| owed(600, 1)).await, Tick::Committed);
+        assert_eq!(writer.rows, CHUNK_ROWS);
+    });
+}
+
+#[test]
+fn a_wanted_window_is_read_without_the_partition_index() {
+    let (store, _held) = crate::journal::fixture::store("money-hydrate-no-index");
+    crate::journal::fixture::run(async {
+        let mut writer = Writer::open(&store, 7).await.expect("open writer");
+        let used = Use {
+            bucket: "g".to_owned(),
+            window: 60,
+            lane: String::new(),
+            counter: Counter::Requests,
+            era: String::new(),
+        };
+        let owed = BTreeMap::from([(Row::Use(used.clone()), 4)]);
+        assert_eq!(writer.tick(|| owed).await, Tick::Committed);
+        // An index the read depended on would stop at this row, and grow with every window ever written.
+        let junk = [(USAGE, framed(b'P', &[b"junk"]), Some(&b"junk"[..]))];
+        store.commit_raw(&[], &junk).await.expect("an index row");
+        let (_, uses) = hydrate(&store, (0, &[60, 60, 120]), 0)
+            .await
+            .expect("the window reads");
+        assert_eq!(uses, BTreeMap::from([(used, 4)]), "read once");
+    });
+}

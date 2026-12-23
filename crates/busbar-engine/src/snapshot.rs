@@ -2308,6 +2308,10 @@ fn callback_path_of(settings: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+#[path = "snapshot_tests.rs"]
+mod refusal_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

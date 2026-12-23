@@ -27,6 +27,7 @@ const OBSERVED_AT: u64 = 1_800_000_000;
 
 type Gate = (mpsc::Sender<()>, mpsc::Receiver<()>);
 type ScanHook = Box<dyn FnMut(&mut Kept) + Send>;
+type CommitHook = Box<dyn FnMut(&[Vec<u8>]) -> Option<Result<u32, Fail>> + Send>;
 
 /// What one store holds, and what it is told to do next.
 #[derive(Default)]
@@ -40,6 +41,8 @@ pub(crate) struct Kept {
     verdicts: BTreeMap<(u32, u64), u32>,
     /// Commit answers still to withhold (a commit is sent three times before it is given up).
     pub(crate) lose: u32,
+    /// Asked first of every commit, with the keys it writes: `Some` is the answer, and nothing is applied.
+    pub(crate) on_commit: Option<CommitHook>,
     /// Whether each of the next reads fails, the next one first.
     pub(crate) reads: VecDeque<bool>,
     /// Runs during every read.
@@ -87,6 +90,12 @@ impl Fixture {
     fn evaluate(&self, request: &[u8]) -> Result<u32, Fail> {
         let commit = decode_commit(Records::new(request)).map_err(|_| down())?;
         let mut kept = lock(&self.0);
+        if let Some(hook) = kept.on_commit.as_mut() {
+            let keys: Vec<Vec<u8>> = commit.mutations.iter().map(|m| m.key.to_vec()).collect();
+            if let Some(answer) = hook(&keys) {
+                return answer;
+            }
+        }
         let apply = |kept: &mut Kept| {
             let held = commit.predicates.iter().all(|c| {
                 let row = kept.rows.get(&(c.namespace, c.key.to_vec()));
