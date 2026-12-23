@@ -1252,9 +1252,10 @@ async fn run_forward<'s, 'm>(
     let resolved = named
         .as_deref()
         .and_then(|name| snapshot.walk(name).map(|walk| (name, walk)));
-    if let (Some((name, _)), Some(standing)) = (resolved.as_ref(), client.standing.as_mut()) {
-        standing.walked = Some((term.to_owned(), (*name).to_owned()));
-    }
+    let walk_term = |walk: Walk<'_>| match walk {
+        Walk::Set(set) if set.caller.is_some() => crate::grants::CALLER,
+        _ => term,
+    };
     match resolved {
         None if sighted.is_err() => {
             warn("a sighting fetch was stated outside an operator egress, or pins no member; no member is reached");
@@ -1301,17 +1302,13 @@ async fn run_forward<'s, 'm>(
                 )?;
             }
         }
-        Some((name, walk))
-            if !match walk {
-                Walk::Set(set) if set.caller.is_some() => {
-                    grants.permits(crate::grants::CALLER, name)
-                }
-                _ => grants.permits(term, name),
-            } =>
-        {
+        Some((name, walk)) if !grants.permits(walk_term(walk), name) => {
             return Ok(true);
         }
         Some((name, walk)) => {
+            if let Some(standing) = client.standing.as_mut() {
+                standing.walked = Some((walk_term(walk).to_owned(), name.to_owned()));
+            }
             let next_named = matches!(walk, Walk::Set(_)).then_some(name);
             let mut refused_key = false;
             if let Walk::Set(Set {

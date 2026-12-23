@@ -344,7 +344,7 @@ static KEPT: Mutex<std::collections::BTreeMap<u16, Vec<TcpStream>>> =
     Mutex::new(std::collections::BTreeMap::new());
 
 /// Close and forget the kept connections to `port` (its node is gone).
-fn forget_kept(port: u16) {
+pub fn forget_kept(port: u16) {
     KEPT.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(&port);
@@ -462,6 +462,43 @@ pub fn send(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body:
     let mut raw = Vec::new();
     let _ = stream.read_to_end(&mut raw);
     Reply::parse(&raw)
+}
+
+/// One HTTP/1.1 request on a kept-alive connection ([`kept_exchange`]), reusing one socket per
+/// port so high-volume probe loops do not exhaust loopback ephemeral ports in TIME_WAIT.
+pub fn send_kept(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> Reply {
+    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
+    for (name, value) in headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
+    }
+    if method != "GET" || !body.is_empty() {
+        head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    head.push_str("\r\n");
+    let raw = kept_exchange(port, method, &head, body, Duration::from_secs(30))
+        .expect("connect to the node");
+    Reply::parse(&raw)
+}
+
+/// A JSON POST carrying this bearer on a kept-alive connection ([`send_kept`]).
+pub fn post_json_kept(port: u16, path: &str, token: &str, body: &[u8]) -> Reply {
+    let authorization = bearer(token);
+    send_kept(
+        port,
+        "POST",
+        path,
+        &[
+            ("Authorization", authorization.as_str()),
+            ("Content-Type", "application/json"),
+        ],
+        body,
+    )
 }
 
 /// A JSON POST carrying this bearer.
