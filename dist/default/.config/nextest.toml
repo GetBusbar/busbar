@@ -54,6 +54,7 @@ default-filter = '''
 "serial-admin-mcp" = { max-threads = 1 }
 "xdialect-nodes" = { max-threads = 6 }
 "xdialect-llm" = { max-threads = 2 }
+"plugin-matrix" = { max-threads = 4 }
 
 [[profile.default.overrides]]
 filter = '''
@@ -104,6 +105,12 @@ test-group = "xdialect-llm"
 [[profile.default.overrides]]
 filter = 'binary_id(=busbar-default::root_1) & test(/^e2e_xdialect::/)'
 test-group = "xdialect-nodes"
+
+# Each plugin_matrix case boots two full nodes (the case and its all-five reference) and probes every
+# plane route. Running all 14 side by side alongside xdialect-llm saturated macOS loopback (pipeline 133762).
+[[profile.default.overrides]]
+filter = 'binary_id(=busbar-default::root_1) & test(/^plugin_matrix::/)'
+test-group = "plugin-matrix"
 
 # The LLM cross-dialect table was split into parts; part_00 carries the slowest rows.
 # Marked slow at 120 s, stopped at 240 s.
