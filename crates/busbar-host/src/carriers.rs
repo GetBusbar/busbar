@@ -239,6 +239,8 @@ pub trait Respond {
         fn message(&mut self) -> impl Future<Output = Msg> { std::future::ready(Msg::Gone) }
         /// Whether framed wire bytes are waiting for [`Respond::flush`].
         fn has_pending(&self) -> bool { true }
+        /// Whether the caller has left, as far as its connection shows with nothing written to it.
+        fn is_gone(&self) -> bool { false }
         /// Core ends the connection itself, for `reason` (CR_*): the transport writes its goodbye (E_CLOSE).
         fn close(&mut self, reason: u32) { let _ = reason; self.cut(); }
         /// Effective security response headers policy `(hsts_if_tls, nosniff)` for inline stamping.
@@ -1341,6 +1343,7 @@ impl Respond for Answer<'_> {
             self.batch_started = None; if sent.is_err() { self.write_timeout = None; } sent
         }
         fn has_pending(&self) -> bool { !self.out.is_empty() }
+        fn is_gone(&self) -> bool { self.write_timeout.is_none() || self.tcp.read_closed() }
         fn cut(&mut self) { self.close = true; }
         fn upgrade(&mut self) -> bool { self.upgraded }
     }
@@ -1515,6 +1518,21 @@ impl AsyncWrite for ConnStream {
         fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> { match self.get_mut() { Self::Plain(s) => Pin::new(s).poll_write(cx, buf), Self::Tls(s) => Pin::new(&mut **s).poll_write(cx, buf), #[cfg(test)] Self::Duplex(s) => Pin::new(s).poll_write(cx, buf) } }
         fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> { match self.get_mut() { Self::Plain(s) => Pin::new(s).poll_flush(cx), Self::Tls(s) => Pin::new(&mut **s).poll_flush(cx), #[cfg(test)] Self::Duplex(s) => Pin::new(s).poll_flush(cx) } }
         fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> { match self.get_mut() { Self::Plain(s) => Pin::new(s).poll_shutdown(cx), Self::Tls(s) => Pin::new(&mut **s).poll_shutdown(cx), #[cfg(test)] Self::Duplex(s) => Pin::new(s).poll_shutdown(cx) } }
+    }
+}
+
+impl ConnStream {
+    /// Whether the peer closed its sending side, learned from the socket's readiness without taking a byte.
+    fn read_closed(&self) -> bool {
+        let tcp = match self {
+            Self::Plain(tcp) => tcp,
+            Self::Tls(tls) => tls.0.get_ref().0,
+            #[cfg(test)]
+            Self::Duplex(_) => return false,
+        };
+        let ready = std::pin::pin!(tcp.ready(tokio::io::Interest::READABLE));
+        let polled = ready.poll(&mut Context::from_waker(std::task::Waker::noop()));
+        matches!(polled, Poll::Ready(Ok(state)) if state.is_read_closed())
     }
 }
 
@@ -1816,6 +1834,8 @@ struct H2Shared {
     taken_gen: u64,
     flushed_gen: u64,
     write_err: bool,
+    /// The peer closed the connection's read side: no stream of it has a caller left to wait for.
+    rd_closed: bool,
     reset_streams: BTreeSet<u64>,
 }
 
@@ -1851,6 +1871,7 @@ impl Respond for H2Answer {
     impl_one! {
         fn emit_stamped(&mut self, pieces: u32, arg: u32, parts: &[&[u8]], head_stamped: bool) -> Result<(), String> { let run_emit = |effective: &[&[u8]]| { let st = &mut *self.shared.borrow_mut(); st.closed_for(self.stream)?; let flow = st.session.emit(self.stream, pieces, arg, effective, &mut st.out, &mut |_| {})?; st.note(flow); Ok::<bool, String>(!st.out.is_empty()) }; let has_out = if head_stamped { run_emit(parts)? } else { with_stamped_head(&self.security, self.tls, pieces, parts, run_emit)? }; if has_out { self.flush_notify.notify_one(); } Ok(()) }
         fn has_pending(&self) -> bool { !self.shared.borrow().out.is_empty() }
+        fn is_gone(&self) -> bool { let st = self.shared.borrow(); st.rd_closed || st.closed_for(self.stream).is_err() }
         fn cut(&mut self) { let mut st = self.shared.borrow_mut(); if st.closed_for(self.stream).is_ok() { st.control(self.stream, t::E_RESET, 0); } drop(st); self.flush_notify.notify_one(); }
     }
 
@@ -1902,6 +1923,7 @@ async fn serve_conn_h2<E: Exchange>(
         taken_gen: 0,
         flushed_gen: 0,
         write_err: false,
+        rd_closed: false,
         reset_streams: BTreeSet::new(),
     }));
     let (flush_notify, flushed_notify, done_notify) = (
@@ -2084,6 +2106,7 @@ async fn serve_conn_h2<E: Exchange>(
                 if n == 0 {
                     rd_eof = true;
                     let st = &mut *shared.borrow_mut();
+                    st.rd_closed = true;
                     let _ = st.session.ingest(&[], &mut st.out, &mut |e| inbox.take(e));
                     st.drain_credits(&mut inbox);
                 } else if let Err(e) = ingest(&mut inbox, &mut input, chunk.get(..n).unwrap_or_default()) {

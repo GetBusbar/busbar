@@ -579,7 +579,10 @@ crate::impl_one! {
     static CARRIERS_SNAP: std::sync::LazyLock<arc_swap::ArcSwap<CarrierList>> = std::sync::LazyLock::new(|| arc_swap::ArcSwap::from_pointee(CarrierList::default()));
     thread_local! { static WORKER_CARRIERS: std::cell::RefCell<(u64, Arc<CarrierList>)> = std::cell::RefCell::new((0, Arc::new(CarrierList::default()))); }
     /// Worker-local cached snapshot of every admitted auth instance's D_CARRIER header names.
-    pub fn carriers_snapshot() -> Arc<CarrierList> { let gen = CARRIERS_GEN.load(Ordering::Acquire); WORKER_CARRIERS.with(|c| { let mut cur = c.borrow_mut(); if cur.0 != gen { cur.1 = CARRIERS_SNAP.load_full(); cur.0 = gen; } Arc::clone(&cur.1) }) }
+    pub fn carriers_snapshot() -> Arc<CarrierList> { WORKER_CARRIERS.with(|c| { fresh_carriers(c); Arc::clone(&c.borrow().1) }) }
+    fn fresh_carriers(held: &std::cell::RefCell<(u64, Arc<CarrierList>)>) { let gen = CARRIERS_GEN.load(Ordering::Acquire); if held.borrow().0 != gen { *held.borrow_mut() = (gen, CARRIERS_SNAP.load_full()); } }
+    /// Lends `read` the worker's list as it stands, without counting a reference to it on every request.
+    pub(crate) fn with_carriers<R>(read: impl FnOnce(&[String]) -> R) -> R { WORKER_CARRIERS.with(|c| { fresh_carriers(c); read(&c.borrow().1) }) }
     /// Registers one or more admitted D_CARRIER header names (withheld from every plane, upstream and responder).
     pub fn register_carriers<S: AsRef<str>>(names: &[S]) { let _g = CARRIERS_LOCK.lock().unwrap_or_else(PoisonError::into_inner); let cur = CARRIERS_SNAP.load(); let fresh: Vec<String> = names.iter().map(AsRef::as_ref).filter(|n| !cur.iter().any(|c| c == n)).map(str::to_owned).collect(); if !fresh.is_empty() { let mut next = Vec::with_capacity(cur.len() + fresh.len()); next.extend(cur.iter().cloned()); next.extend(fresh); CARRIERS_SNAP.store(Arc::new(CarrierList(next.into_boxed_slice()))); CARRIERS_GEN.fetch_add(1, Ordering::Release); } }
 }

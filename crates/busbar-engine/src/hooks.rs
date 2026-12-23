@@ -83,6 +83,14 @@ pub struct RouteView<'a> {
     pub skip_gates: Option<&'a [&'a str]>,
 }
 
+/// The rewrite hooks one request ran across every set its walk entered, and its document as they left it.
+#[derive(Debug, Default)]
+pub struct Rewrites {
+    pub ran: Vec<String>,
+    /// `None` until a hook changed it.
+    pub doc: Option<Vec<u8>>,
+}
+
 /// Owned projection fact emitted by a plane under `RQ_PROJECT`.
 #[derive(Clone, Debug)]
 pub enum ProjectFact {
@@ -97,6 +105,8 @@ pub struct ChildContext<'a> {
     pub key: Option<&'a str>,
     pub group: Option<&'a str>,
     pub subject: Option<&'a str>,
+    /// The identity provider that verified `subject` (none for a key's id): a child is its caller, not that name's.
+    pub provider: Option<&'a str>,
 }
 
 #[derive(Clone, Debug)]
@@ -533,22 +543,27 @@ impl HookRuntime {
         Ok(())
     }
 
-    /// Runs attached `rw` `POINT_REWRITE` hooks over the projected content document, returning rewritten bytes if changed.
+    /// Runs the attached `rw` `POINT_REWRITE` hooks this request has not run yet over its document as they left it in
+    /// `done` (`doc` before any ran); returns whether they changed it.
     pub async fn rewrite_request(
         &self,
         (attached, group): (&[&str], Option<&str>),
         signals: &[(u32, Vf<'_>)],
-        doc: &[u8],
-        content_type: Option<&str>,
-    ) -> Result<Option<Vec<u8>>, HookReject> {
-        let mut current = doc.to_vec();
+        (doc, content_type): (&[u8], Option<&str>),
+        done: &mut Rewrites,
+    ) -> Result<bool, HookReject> {
         let mut changed = false;
         for bound in self.route_gates.iter().filter(|b| {
             in_scope(b, attached, group)
                 && b.grant == HookGrant::Rw
                 && (b.hook.meta().points & (1 << h::POINT_REWRITE) != 0)
         }) {
-            let hv = hook_view(signals, &[], Some(&current), content_type);
+            if done.ran.contains(&bound.name) {
+                continue;
+            }
+            done.ran.push(bound.name.clone());
+            let current = done.doc.as_deref().unwrap_or(doc);
+            let hv = hook_view(signals, &[], Some(current), content_type);
             let Some(view) = encode_view_bytes(&hv, None) else {
                 if bound.on_error == HookOnError::FailClosed {
                     return Err(reject(
@@ -569,7 +584,7 @@ impl HookRuntime {
                 }
                 Ok(out) if out.verb == h::VERB_REWRITE => {
                     if let Some(next) = out.rewrite {
-                        current = next;
+                        done.doc = Some(next);
                         changed = true;
                     }
                 }
@@ -580,7 +595,7 @@ impl HookRuntime {
                 Err(_) => {}
             }
         }
-        Ok(changed.then_some(current))
+        Ok(changed)
     }
 
     fn apply_route_outcome(
@@ -750,6 +765,7 @@ struct HookChildRunner {
     key: Option<String>,
     group: Option<String>,
     subject: Option<String>,
+    provider: Option<String>,
     once: Mutex<Option<ChildOutcome>>,
 }
 
@@ -765,6 +781,7 @@ impl HookChildRunner {
             key: ctx.key.map(str::to_owned),
             group: ctx.group.map(str::to_owned),
             subject: ctx.subject.map(str::to_owned),
+            provider: ctx.provider.map(str::to_owned),
             once: Mutex::new(None),
         }
     }
@@ -822,6 +839,15 @@ impl ChildDispatch for HookChildRunner {
                 self.subject.clone(),
             );
             let (child_id, head_timeout) = (self.child_id, self.upstream_timeout);
+            let identity = self.provider.clone().zip(subject.clone());
+            let principal = identity.map(|(provider, subject)| crate::authn::Principal::Identity {
+                provider,
+                subject,
+                operator: false,
+                roles: Vec::new(),
+                replay: None,
+                facts: busbar_host::kinds::Facts::default(),
+            });
             let (tx, rx) = tokio::sync::oneshot::channel();
             let _guard = AbortOnDrop(tokio::task::spawn_local(async move {
                 let serving = &servings[idx];
@@ -846,7 +872,7 @@ impl ChildDispatch for HookChildRunner {
                     minted_via: None,
                     ticket_record: &[],
                     node: None,
-                    principal: None,
+                    principal: principal.as_ref(),
                     line: None,
                     head_timeout,
                 };

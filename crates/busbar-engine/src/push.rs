@@ -256,7 +256,7 @@ impl PushHub {
                 }
                 PushAsk::DeleteTarget { check, raw } => {
                     answered = true;
-                    let status = self.delete_target(instance, subject, &raw);
+                    let status = self.delete_target(instance, (subject, provider), &raw);
                     put(&mut out, p::tag::PUSH_TARGET, check, status)?;
                 }
                 PushAsk::Held { ttl_s, raw } => {
@@ -284,6 +284,9 @@ impl PushHub {
         if !stands() {
             return Err(refused::R_AUTH_REQUIRED);
         }
+        // Held per provider: two identity providers may each name the same subject.
+        let owner = crate::connections::caller_id(provider, subject);
+        let subject = owner.as_str();
         if ttl_s == 0 {
             return Err(refused::R_INVALID);
         }
@@ -328,20 +331,8 @@ impl PushHub {
         Ok(reference)
     }
 
-    fn delete_target(&self, instance: &str, subject: Option<&str>, raw: &[u8]) -> u32 {
-        let Some(subject) = subject.filter(|s| !s.is_empty()) else {
-            return refused::R_AUTH_REQUIRED;
-        };
-        let Some(task) = push::held_ref(raw) else {
-            return refused::R_INVALID;
-        };
-        let now = crate::authn::now_s();
-        let mut guard = crate::lock_of(&self.targets);
-        guard.retain(|t| {
-            t.expires_at_s > now
-                && !(t.instance == instance && t.task == task && t.subject == subject)
-        });
-        0
+    impl_one! {
+        fn delete_target( &self, instance: &str, (subject, provider): (Option<&str>, Option<&str>), raw: &[u8], ) -> u32 { let Some(subject) = subject.filter(|s| !s.is_empty()) else { return refused::R_AUTH_REQUIRED; }; let subject = crate::connections::caller_id(provider, subject); let Some(task) = push::held_ref(raw) else { return refused::R_INVALID; }; let now = crate::authn::now_s(); let mut guard = crate::lock_of(&self.targets); guard.retain(|t| { t.expires_at_s > now && !(t.instance == instance && t.task == task && t.subject == subject) }); 0 }
     }
 
     fn spawn_push(
@@ -726,7 +717,7 @@ mod tests {
             Arc::clone(&targets[0].slots)
         };
         let in_flight = register().try_acquire_many_owned(8).expect("eight slots");
-        let deleted = hub.delete_target("plane", Some("caller"), task.as_bytes());
+        let deleted = hub.delete_target("plane", (Some("caller"), None), task.as_bytes());
         assert_eq!(deleted, 0);
         assert!(
             register().try_acquire_owned().is_err(),

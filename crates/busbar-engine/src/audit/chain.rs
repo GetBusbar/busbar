@@ -1504,7 +1504,7 @@ fn ended(end: End) -> (&'static str, Option<&'static str>, &'static str) {
         End::Refused("denied" | "not_trusted" | "revoked") => {
             ("Refused(Approve, ScopeDenied)", Some("Approve"), "Error")
         }
-        End::Refused("not_found" | "no_route") => {
+        End::Refused("not_found" | "no_route" | "provider_unserved") => {
             ("Refused(Route, NoDestination)", Some("Route"), "Error")
         }
         End::Refused("rate_limited") => ("Refused(Admit, RateLimited)", Some("Admit"), "Error"),
