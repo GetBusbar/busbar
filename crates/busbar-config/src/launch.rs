@@ -28,9 +28,12 @@ impl Settled {
             .map(|n| n.min(MAX_WORKERS))
     }
 
-    /// The `log:` filter the document states.
+    /// The `log:` filter the document states; a numeric level (`log: 3`) reads as its digits.
     pub fn log(&self) -> Option<String> {
-        self.doc()?.get("log")?.as_str().map(str::to_owned)
+        let doc = self.doc()?;
+        let log = doc.get("log")?;
+        let number = || log.as_u64().map(|level| level.to_string());
+        log.as_str().map(str::to_owned).or_else(number)
     }
 
     /// Returns true if `config.locked: true` (read-only to the admin API).

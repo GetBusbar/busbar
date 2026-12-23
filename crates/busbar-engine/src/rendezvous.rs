@@ -113,7 +113,7 @@ pub fn open_datagram(images: &[Image]) -> Option<Arc<Transport>> {
     match Transport::open(image, "datagram") {
         Ok(tr) => Some(Arc::new(tr)),
         Err(why) => {
-            eprintln!(" WARN busbar: datagram transport refused open: {why}");
+            busbar_host::say!(2, " WARN busbar: datagram transport refused open: {why}");
             None
         }
     }
@@ -1336,7 +1336,7 @@ pub(crate) struct HeldCall {
 
 impl_one! {
     fn reprice_held((serving, ledger, hold): (&HeldServing, &Arc<Ledger>, &mut Option<OwnedHold>), group: Option<&str>, unit: &Unit, (set, idx, member): (Option<&str>, usize, &str)) -> bool { if let Some(acc) = unit.named.as_deref() { if set.is_some_and(|s| s != acc) || !serving.snapshot.sets.iter().any(|s| s.name == acc && s.members.contains(&idx)) { return true; } } else if set.is_some() { return true; }; let scope = (group, Some(unit.instance.as_ref()), unit.named.as_deref()); let c = [member]; if let Some(h) = hold.as_mut() { h.reprice_for_candidates(scope, &c, Some(unit.arrived_ms), unit.money).is_err() } else if group.is_some() { ledger.admit_with_candidates(scope, Some(c.as_slice()), Some(unit.arrived_ms), unit.money, 1).map(|h| *hold = Some(h.into_owned(Arc::clone(ledger)))).is_err() } else { false } }
-    fn end_held_budget(plane: &Plane, turn: &mut HeldTurn, (session, unit, ledger): (&mut PlaneSession, &mut Unit, &Ledger), reason: u32) { if turn.session_closed || !plane.describe().flatten().any(|r| r.tag == p::tag::D_ENDING) { return; } let mut raw = [0u8; 16]; raw[..4].copy_from_slice(&reason.to_le_bytes()); let mut buf = Plane::buffer(); if let Ok(ans) = Plane::piece(session, &mut buf, p::FROM_CORE, p::P_ENDING, &raw) { if let Err(why) = turn.absorb_piece(plane, p::FROM_CORE, p::P_ENDING, &raw, &ans, unit) { eprintln!(" WARN busbar: held media ending absorb error: {why}"); ledger.record_plane_audit_overflow(1); } } }
+    fn end_held_budget(plane: &Plane, turn: &mut HeldTurn, (session, unit, ledger): (&mut PlaneSession, &mut Unit, &Ledger), reason: u32) { if turn.session_closed || !plane.describe().flatten().any(|r| r.tag == p::tag::D_ENDING) { return; } let mut raw = [0u8; 16]; raw[..4].copy_from_slice(&reason.to_le_bytes()); let mut buf = Plane::buffer(); if let Ok(ans) = Plane::piece(session, &mut buf, p::FROM_CORE, p::P_ENDING, &raw) { if let Err(why) = turn.absorb_piece(plane, p::FROM_CORE, p::P_ENDING, &raw, &ans, unit) { busbar_host::say!(2, " WARN busbar: held media ending absorb error: {why}"); ledger.record_plane_audit_overflow(1); } } }
     /// Whether a budget check is due at `now`: one each [`BUDGET_TICK`], however many events wake the call.
     fn budget_due(at: &mut Instant, now: Instant) -> bool { let due = now >= *at; if due { *at = now + BUDGET_TICK; } due }
     fn finalize_held_end(unit: &mut Unit, hold: &mut Option<OwnedHold>, (close_reason, dispatched): (&str, bool)) { if unit.end == End::Completed && matches!(close_reason, "error" | "upstream_error" | "dial_failed" | "liveness" | "unforwarded") { unit.end = End::Failed; } else if unit.end == End::Completed && close_reason == "no_route" { unit.end = End::Refused("no_route"); } else if matches!(close_reason, "budget" | "denied") { unit.end = End::Refused(if close_reason == "budget" { "budget" } else { "denied" }); if !dispatched && unit.classes.is_empty() && unit.session_fees == 0 && unit.request_fees.unwrap_or(0) == 0 { if let Some(h) = hold.as_mut() { h.refund(); } } else { unit.attempts = unit.attempts.max(1); } } }
@@ -1502,7 +1502,7 @@ async fn drive_held_call(mut call: HeldCall) {
         )
         .await
         {
-            eprintln!(" WARN busbar: held media turn error: {why}");
+            busbar_host::say!(2, " WARN busbar: held media turn error: {why}");
             close_reason = "error";
             break;
         }
@@ -1556,7 +1556,10 @@ async fn drive_held_call(mut call: HeldCall) {
                     call.grants.permits(term, &walk_name) || call.grants.permits(term, &m.name);
                 if !permitted || is_byok {
                     let name = &m.name;
-                    eprintln!(" WARN busbar: held media forward denied for member '{name}'");
+                    busbar_host::say!(
+                        2,
+                        " WARN busbar: held media forward denied for member '{name}'"
+                    );
                     close_reason = "denied";
                     break;
                 }
@@ -1585,13 +1588,16 @@ async fn drive_held_call(mut call: HeldCall) {
                         if let Err(why) =
                             turn.absorb(plane, PlaneCall::Upstream, &ans, &mut call.unit)
                         {
-                            eprintln!(" WARN busbar: held media upstream absorb error: {why}");
+                            busbar_host::say!(
+                                2,
+                                " WARN busbar: held media upstream absorb error: {why}"
+                            );
                             close_reason = "error";
                             break;
                         }
                     }
                     Err(why) => {
-                        eprintln!(" WARN busbar: held media upstream error: {why}");
+                        busbar_host::say!(2, " WARN busbar: held media upstream error: {why}");
                         close_reason = "upstream_error";
                         break;
                     }
@@ -1637,7 +1643,10 @@ async fn drive_held_call(mut call: HeldCall) {
                                 &ans,
                                 &mut call.unit,
                             ) {
-                                eprintln!(" WARN busbar: held media dial absorb error: {why}");
+                                busbar_host::say!(
+                                    2,
+                                    " WARN busbar: held media dial absorb error: {why}"
+                                );
                                 close_reason = "error";
                                 break;
                             }
@@ -1645,7 +1654,7 @@ async fn drive_held_call(mut call: HeldCall) {
                         continue;
                     }
                     Err(why) => {
-                        eprintln!(" WARN busbar: dial datagram leg failed: {why}");
+                        busbar_host::say!(2, " WARN busbar: dial datagram leg failed: {why}");
                         close_reason = "dial_failed";
                         break;
                     }
@@ -1722,7 +1731,10 @@ async fn drive_held_call(mut call: HeldCall) {
                             &ans,
                             &mut call.unit,
                         ) {
-                            eprintln!(" WARN busbar: held media timer absorb error: {why}");
+                            busbar_host::say!(
+                                2,
+                                " WARN busbar: held media timer absorb error: {why}"
+                            );
                             close_reason = "error";
                             break;
                         }
@@ -1750,7 +1762,7 @@ async fn drive_held_call(mut call: HeldCall) {
                     if let Err(why) =
                         turn.absorb_piece(plane, from, flags, &bytes, &ans, &mut call.unit)
                     {
-                        eprintln!(" WARN busbar: held media event absorb error: {why}");
+                        busbar_host::say!(2, " WARN busbar: held media event absorb error: {why}");
                         close_reason = "error";
                         break 'call;
                     }
@@ -1769,12 +1781,17 @@ async fn drive_held_call(mut call: HeldCall) {
         let end_ctx = (&mut call.session, &mut call.unit, call.ledger.as_ref());
         end_held_budget(plane, &mut turn, end_ctx, p::END_REVOKED);
     }
-    eprintln!(" INFO busbar: media_session_closed reason=\"{close_reason}\"");
+    busbar_host::say!(
+        3,
+        " INFO busbar: media_session_closed reason=\"{close_reason}\""
+    );
     let mut buf = Plane::buffer();
     let end_ok = if turn.session_closed {
         call.session.retire();
         turn.admit_runs(serving, call.subject.as_deref(), &call.unit)
-            .inspect_err(|why| eprintln!(" WARN busbar: held media end run admission error: {why}"))
+            .inspect_err(|why| {
+                busbar_host::say!(2, " WARN busbar: held media end run admission error: {why}")
+            })
             .is_ok()
     } else {
         match Plane::end(call.session, &mut buf) {
@@ -1782,11 +1799,14 @@ async fn drive_held_call(mut call: HeldCall) {
                 Ok(()) => turn
                     .admit_runs(serving, call.subject.as_deref(), &call.unit)
                     .inspect_err(|why| {
-                        eprintln!(" WARN busbar: held media end run admission error: {why}")
+                        busbar_host::say!(
+                            2,
+                            " WARN busbar: held media end run admission error: {why}"
+                        )
                     })
                     .is_ok(),
                 Err(why) => {
-                    eprintln!(" WARN busbar: held media end absorb error: {why}");
+                    busbar_host::say!(2, " WARN busbar: held media end absorb error: {why}");
                     if why.contains("plane audit") {
                         call.ledger.record_plane_audit_overflow(1);
                     }
@@ -1794,7 +1814,7 @@ async fn drive_held_call(mut call: HeldCall) {
                 }
             },
             Err(why) => {
-                eprintln!(" WARN busbar: held media end error: {why}");
+                busbar_host::say!(2, " WARN busbar: held media end error: {why}");
                 false
             }
         }

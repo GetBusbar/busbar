@@ -17,8 +17,10 @@ use busbar_host::carriers::Request;
 use busbar_plugin_sdk::codec;
 use busbar_plugin_sdk::records::Records;
 use oauth_as::http::{ApprovalDecision, ApprovalRequest, Body};
-use oauth_as::store::Storage as _;
+use oauth_as::store::{Storage as _, StorageError};
+use oauth_as::DeviceApprovalError;
 
+use super::cimd::Found;
 use super::Issuer;
 
 /// The start cookie S, scoped to `/authorize` so it never reaches the admin listener's pages.
@@ -42,6 +44,7 @@ const PAGE_NO_REQUEST: &str = "<!doctype html><meta charset=utf-8><title>busbar<
 /// The consent page's notice that this pushed request was shown before (rc1's revisit mark).
 const PAGE_REVISIT: &str = "<p id=\"revisit\">This request was shown before.</p>";
 const PAGE_NO_SESSION: &str = "<!doctype html><meta charset=utf-8><title>busbar</title><p>This server could not start a session. Try again, and tell your operator if it persists.</p>";
+const PAGE_STORE_DOWN: &str = "<!doctype html><meta charset=utf-8><title>busbar</title><p>This server could not reach its records. Try again, and tell your operator if it persists.</p>";
 const PAGE_UNRESOLVED_GRANT: &str = "<!doctype html><meta charset=utf-8><title>busbar</title><p>This server could not resolve the requested permissions. Try again, and tell your operator if it persists.</p>";
 const PAGE_FORBIDDEN: &str = "<!doctype html><meta charset=utf-8><title>busbar</title><p>This form has expired or did not come from this page. Go back, reload it and try again.</p>";
 const NO_APPROVAL_PAGE: &[u8] = br#"{"error":"access_denied","error_description":"this server has no operator approval page a browser can reach (admin_listen is not a loopback address)"}"#;
@@ -157,6 +160,22 @@ fn page(status: u16, html: String) -> Opened {
     }
 }
 
+/// A `503` for a store that could not do `what`, its cause logged.
+fn store_down(what: &str, why: &StorageError) -> Opened {
+    super::say("WARN", &format!("the store could not {what}: {why}"));
+    page(503, PAGE_STORE_DOWN.to_owned())
+}
+
+busbar_engine::impl_one! {
+    /// Where a redirect URI sends the credential: an `https` one by its host, any other whole, since its host alone
+    /// would hide which app or local listener receives it.
+    fn destination(uri: String) -> String { let host = uri.parse::<http::Uri>().ok().filter(|_| scheme_of(&uri).eq_ignore_ascii_case("https")).and_then(|u| { u.authority().map(|a| a.as_str().rsplit('@').next().unwrap_or_default().to_owned()) }); host.filter(|h| !h.is_empty()).unwrap_or(uri) }
+}
+
+fn scheme_of(uri: &str) -> &str {
+    uri.split_once(':').map_or("", |(scheme, _)| scheme)
+}
+
 /// A `302` to `location`, never cached and naming no referrer.
 fn found(location: &str) -> Opened {
     let mut opened = page(302, String::new());
@@ -261,21 +280,10 @@ fn response(opened: Opened) -> oauth_as::http::Response {
 }
 
 impl Issuer {
-    /// rc1's `prepare`: the browser session the store holds an answer for is live here, and the answer staked for
-    /// this exact request and T is spent from the store into memory, where the approval hook takes it.
-    async fn prepare(&self, session: &str, target: &str, handle: Option<&str>) {
-        let store = self.server.store();
-        if !matches!(store.session_subject(session).await, Ok(Some(s)) if s == SUBJECT) {
-            return;
-        }
-        self.sessions.open(session);
-        let (Some(handle), Some(client_id)) = (handle, query_value(target, "client_id")) else {
-            return;
-        };
-        let key = handled_key(&client_id, target, handle);
-        if let Ok(Some(approve)) = store.spend(session, &key).await {
-            self.sessions.stake(session, key, approve);
-        }
+    busbar_engine::impl_one! {
+        /// rc1's `prepare`: the browser session the store holds an answer for is live here, and the answer staked for
+        /// this exact request and T is spent from the store into memory, where the approval hook takes it.
+        async fn prepare(&self, session: &str, target: &str, handle: Option<&str>) -> Result<(), StorageError> { let store = self.server.store(); if store.session_subject(session).await?.as_deref() != Some(SUBJECT) { return Ok(()); } self.sessions.open(session); let (Some(handle), Some(client_id)) = (handle, query_value(target, "client_id")) else { return Ok(()); }; let key = handled_key(&client_id, target, handle); if let Some(approve) = store.spend(session, &key).await? { self.sessions.stake(session, key, approve); } Ok(()) }
     }
 
     /// rc1's `pushed_request_gate`: a PENDING pushed request of the named client reaches the library only once an
@@ -290,8 +298,9 @@ impl Issuer {
         handle: Option<&str>,
     ) -> Option<Opened> {
         let uri = query_value(target, "request_uri")?;
-        let Ok(pushed) = self.server.store().pushed(&uri).await else {
-            return Some(page(503, PAGE_UNRESOLVED_GRANT.to_owned()));
+        let pushed = match self.server.store().pushed(&uri).await {
+            Ok(pushed) => pushed,
+            Err(e) => return Some(store_down("read a pushed request", &e)),
         };
         let client_id = pushed?.client_id;
         // A request object beside it (RFC 9126 s4) is refused too: the library would spend the handle ignoring it.
@@ -323,7 +332,9 @@ impl Issuer {
         };
         let (target, handle) = split_handle(target).map_or((target, None), |(t, h)| (t, Some(h)));
         let session = session_of(&start);
-        self.prepare(&session, target, handle).await;
+        if let Err(e) = self.prepare(&session, target, handle).await {
+            return store_down("read the operator's answer", &e);
+        }
         // HEAD too: the library answers it through its GET handler, spending the handle alike.
         let gate = self
             .consent_url
@@ -341,7 +352,7 @@ impl Issuer {
             }
         };
         let json = opened.kind.starts_with(b"application/json");
-        if (400..500).contains(&opened.status) && json {
+        if opened.status >= 400 && json {
             opened = error_page(opened.status, opened.body.as_bytes());
         }
         if minted {
@@ -373,16 +384,8 @@ impl Issuer {
         })
     }
 
-    async fn open_form_session(
-        &self,
-        key_for: impl FnOnce(&str) -> String,
-    ) -> Option<(String, String)> {
-        let (form, csrf) = (new_handle()?, new_handle()?);
-        let key = busbar_crypto::sha256(key_for(&csrf).as_bytes());
-        let store = self.server.store();
-        store.open_session(&form, SUBJECT, SESSION_TTL).await.ok()?;
-        store.stake(&form, &key, true, SESSION_TTL).await.ok()?;
-        Some((form, csrf))
+    busbar_engine::impl_one! {
+        async fn open_form_session(&self, key_for: impl FnOnce(&str) -> String) -> Result<(String, String), Opened> { let (Some(form), Some(csrf)) = (new_handle(), new_handle()) else { return Err(page(503, PAGE_NO_SESSION.to_owned())); }; let key = busbar_crypto::sha256(key_for(&csrf).as_bytes()); let store = self.server.store(); let down = |e: StorageError| store_down("keep a form's session", &e); let opened = store.open_session(&form, SUBJECT, SESSION_TTL).await; opened.map_err(down)?; let staked = store.stake(&form, &key, true, SESSION_TTL).await; staked.map_err(down)?; Ok((form, csrf)) }
     }
 
     async fn device_screen(&self, target: &str, admin_origin: &str) -> Opened {
@@ -413,13 +416,14 @@ impl Issuer {
                         .to_owned(),
                 );
             }
-            Err(_) => return page(503, PAGE_NO_SESSION.to_owned()),
+            Err(e) => return store_down("look up a device code", &e),
         };
-        let Some((form, csrf)) = self
+        let (form, csrf) = match self
             .open_form_session(|c| format!("device:{c}:{code}"))
             .await
-        else {
-            return page(503, PAGE_NO_SESSION.to_owned());
+        {
+            Ok(opened) => opened,
+            Err(refused) => return refused,
         };
         let raw_scope = grant.scope.to_string();
         let html = format!(
@@ -447,22 +451,10 @@ impl Issuer {
         )
     }
 
-    async fn spend_csrf(
-        &self,
-        head: Records<'_>,
-        cookie_name: &str,
-        csrf: Option<String>,
-        key_text: impl FnOnce(&str) -> String,
-    ) -> bool {
-        let store = self.server.store();
-        match (cookie(head, cookie_name), csrf.filter(|t| !t.is_empty())) {
-            (Some(id), Some(csrf)) => {
-                let key = busbar_crypto::sha256(key_text(&csrf).as_bytes());
-                matches!(store.session_subject(id).await, Ok(Some(s)) if s == SUBJECT)
-                    && matches!(store.spend(id, &key).await, Ok(Some(true)))
-            }
-            _ => false,
-        }
+    busbar_engine::impl_one! {
+        /// Spends the form's one-time token: the page to answer with when the form is not this page's, or the store did
+        /// not answer.
+        async fn spend_csrf(&self, head: Records<'_>, cookie_name: &str, csrf: Option<String>, key_text: impl FnOnce(&str) -> String) -> Result<(), Opened> { let forbidden = || page(403, PAGE_FORBIDDEN.to_owned()); let down = |e: StorageError| store_down("read a form's session", &e); let store = self.server.store(); let id = cookie(head, cookie_name).ok_or_else(forbidden)?; let csrf = csrf.filter(|t| !t.is_empty()).ok_or_else(forbidden)?; let key = busbar_crypto::sha256(key_text(&csrf).as_bytes()); let subject = store.session_subject(id).await.map_err(down)?; if subject.as_deref() != Some(SUBJECT) { return Err(forbidden()); } match store.spend(id, &key).await.map_err(down)? { Some(true) => Ok(()), _ => Err(forbidden()), } }
     }
 
     async fn device_submit(&self, request: &Request, admin_origin: &str) -> Opened {
@@ -478,13 +470,13 @@ impl Issuer {
         else {
             return page(400, PAGE_NO_REQUEST.to_owned());
         };
-        if !self
+        if let Err(refused) = self
             .spend_csrf(head, "busbar_as_device", val("csrf_token"), |c| {
                 format!("device:{c}:{code}")
             })
             .await
         {
-            return page(403, PAGE_FORBIDDEN.to_owned());
+            return refused;
         }
         let res = match val("action").as_deref() {
             Some("approve") => self
@@ -501,6 +493,7 @@ impl Issuer {
         };
         match res {
             Ok(h) => page(200, format!("<!doctype html><meta charset=utf-8>{h}")),
+            Err(DeviceApprovalError::Storage(e)) => store_down("keep a device answer", &e),
             Err(_) => page(400, PAGE_NO_REQUEST.to_owned()),
         }
     }
@@ -513,19 +506,25 @@ impl Issuer {
             return page(400, PAGE_NO_REQUEST.to_owned());
         };
         let client_id = query_value(&back, "client_id").unwrap_or_else(|| "(unnamed)".to_owned());
+        // A client named by its metadata document is held in memory only, so this node may not have it yet.
+        match self.find_client(&client_id, None).await {
+            Found::Known => {}
+            Found::Unknown => return page(400, PAGE_NO_REQUEST.to_owned()),
+            Found::Busy => return page(503, PAGE_UNRESOLVED_GRANT.to_owned()),
+        }
+        let store = self.server.store();
         let id = oauth_as::client::ClientId::new(client_id.as_str());
-        let Ok(client) = oauth_as::store::Storage::get_client(self.server.store(), &id).await
-        else {
-            return page(503, PAGE_UNRESOLVED_GRANT.to_owned());
+        let client = match store.get_client(&id).await {
+            Ok(client) => client,
+            Err(e) => return store_down("read a client", &e),
         };
         // rc1's `pending_request`: a pushed request's own scope and redirect URI (read, never spent), its revisit marked.
-        let store = self.server.store();
         // A named handle that is not this client's pending request has nothing to consent to.
         let pushed = match query_value(&back, "request_uri") {
             Some(uri) => match store.pushed(&uri).await {
                 Ok(Some(p)) if p.client_id.as_str() == client_id => Some((uri, p)),
                 Ok(_) => return page(400, PAGE_NO_REQUEST.to_owned()),
-                Err(_) => return page(503, PAGE_UNRESOLVED_GRANT.to_owned()),
+                Err(e) => return store_down("read a pushed request", &e),
             },
             None => None,
         };
@@ -563,25 +562,28 @@ impl Issuer {
                     _ => None,
                 })
         });
-        let host = redirect.map(|uri| {
-            uri.parse::<http::Uri>()
-                .ok()
-                .and_then(|u| {
-                    u.authority()
-                        .map(|a| a.as_str().rsplit('@').next().unwrap_or_default().to_owned())
-                })
-                .filter(|h| !h.is_empty())
-                .unwrap_or(uri)
-        });
-        let Some((form, csrf)) = self
+        let app = redirect
+            .as_deref()
+            .map(scheme_of)
+            .filter(|s| !s.eq_ignore_ascii_case("https") && !s.eq_ignore_ascii_case("http"))
+            .map(|scheme| {
+                format!(
+                    "<p>That is not a website: the app that opens <strong>{}:</strong> links receives it.</p>",
+                    Escaped(scheme)
+                )
+            })
+            .unwrap_or_default();
+        let host = redirect.map(destination);
+        let (form, csrf) = match self
             .open_form_session(|c| form_key(c, &reference, &back))
             .await
-        else {
-            return page(503, PAGE_NO_SESSION.to_owned());
+        {
+            Ok(opened) => opened,
+            Err(refused) => return refused,
         };
         let name = client.as_deref().and_then(|c| c.name.clone());
         let html = format!(
-            "<!doctype html><meta charset=utf-8><title>busbar — authorize</title><h1>Authorize this client?</h1><p>Client: <code>{client}</code></p><p>Name (self-asserted by the client, not verified): <code>{name}</code></p><p>Requesting: <code>{scope}</code></p><p>Sends the credential to: <code>{host}</code></p>{revisit}<form method=post action=\"{CONSENT_PATH}\"><input type=hidden name=return value=\"{back}\"><input type=hidden name=ref value=\"{reference}\"><input type=hidden name=\"csrf_token\" value=\"{csrf}\"><button type=submit id=approve name=answer value=approve>Approve</button><button type=submit id=deny name=answer value=deny>Deny</button></form>",
+            "<!doctype html><meta charset=utf-8><title>busbar — authorize</title><h1>Authorize this client?</h1><p>Client: <code>{client}</code></p><p>Name (self-asserted by the client, not verified): <code>{name}</code></p><p>Requesting: <code>{scope}</code></p><p>Sends the credential to: <code>{host}</code></p>{app}{revisit}<form method=post action=\"{CONSENT_PATH}\"><input type=hidden name=return value=\"{back}\"><input type=hidden name=ref value=\"{reference}\"><input type=hidden name=\"csrf_token\" value=\"{csrf}\"><button type=submit id=approve name=answer value=approve>Approve</button><button type=submit id=deny name=answer value=deny>Deny</button></form>",
             client = Escaped(&client_id),
             name = Escaped(name.as_deref().unwrap_or("(none given)")),
             scope = Escaped(if scope.is_empty() { "no scopes" } else { &scope }),
@@ -615,28 +617,28 @@ impl Issuer {
             Some("deny") => false,
             _ => return page(400, PAGE_NO_REQUEST.to_owned()),
         };
-        if !self
+        if let Err(refused) = self
             .spend_csrf(head, CONSENT_FORM_COOKIE, value("csrf_token"), |c| {
                 form_key(c, &reference, &back)
             })
             .await
         {
-            return page(403, PAGE_FORBIDDEN.to_owned());
+            return refused;
         }
         let store = self.server.store();
         let Some(handle) = new_handle() else {
             return page(503, PAGE_NO_SESSION.to_owned());
         };
         let opened = store.open_session(&reference, SUBJECT, SESSION_TTL).await;
-        if opened.is_err() {
-            return page(503, PAGE_NO_SESSION.to_owned());
+        if let Err(e) = opened {
+            return store_down("keep the operator's answer", &e);
         }
         self.sessions.open(&reference);
         if let Some(cid) = query_value(&back, "client_id") {
             let key = handled_key(&cid, &back, &handle);
             let staked = store.stake(&reference, &key, approve, SESSION_TTL).await;
-            if staked.is_err() {
-                return page(503, PAGE_NO_SESSION.to_owned());
+            if let Err(e) = staked {
+                return store_down("keep the operator's answer", &e);
             }
         }
         let sep = if back.contains('?') { '&' } else { '?' };

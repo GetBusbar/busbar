@@ -277,7 +277,7 @@ busbar -c ./config.yaml --print-metadata-blocklist
 - The built-in set always prints, so the flag works before a deployment is wired up.
 - Your `security.blocked_metadata_hosts` entries are appended when the config (`-c`/`--config`,
   else `BUSBAR_CONFIG`) interpolates and parses. If it does not, the flag prints the built-in set
-  alone and says so on stderr. A file that cannot be read is skipped silently, so check the path.
+  alone and says so on stderr. A named file that cannot be read is also a failure: exit `1`.
 - Every host printed is refused for every outbound connection; there are no allow-overrides
   (BUSBAR-3136). See [`security`](configuration.md#security).
 
@@ -315,7 +315,8 @@ unaffected. Listeners, request handling and credential refresh continue for
 balancer's health-check period times its failure threshold, see
 [`shutdown`](configuration.md#shutdown)). Then listeners drain and the fixed 20-second engine
 drain starts. Repeated requests do not restart the allowance. A persistence safety failure skips the
-allowance; a second OS signal skips it and ends the drain at once.
+allowance; a second OS signal skips it and cuts the requests still open at once. The spend of what
+completed is saved in either case.
 
 Set the supervisor grace period to at least `deregister_delay + 20s + 6s + operator margin`: 26 s
 before margin with the default, so the Kubernetes example uses 40 s. The allowance cannot
@@ -328,8 +329,8 @@ During a rolling deploy, remove the draining node from rotation when readiness f
 | Status | Meaning | Operator action |
 |---|---|---|
 | 0 | Clean: the writer retired | none |
-| 75 | Completed spend is durable, but the writer did not retire | safe to restart |
-| 70 | Spend not persisted (`unpersisted` or `in_doubt` non-empty at the cut) | investigate the stderr evidence before restarting; money-loss signal |
+| 75 | Completed spend is durable, but the writer did not retire or the audit tail was not all saved | safe to restart |
+| 70 | Spend not persisted, or not known to be | investigate the stderr evidence before restarting; money-loss signal |
 | 143 | Signalled before the listener came up | restart |
 
 - **systemd:** set `SuccessExitStatus=75`, never 70, so a 70 exit stays a failure that alerts.

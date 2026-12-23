@@ -116,6 +116,11 @@ impl Versions {
         self.get(n).map_or_else(
             || unknown(n),
             |ver| {
+                let globals = ver.global_hooks.iter().cloned().map(Value::Text).collect();
+                let doc = Value::Map(vec![(
+                    Value::Text("global_hooks".into()),
+                    Value::Array(globals),
+                )]);
                 let mut hooks_json = String::from("{");
                 for (i, (name, cfg)) in ver.hooks.iter().enumerate() {
                     if i > 0 {
@@ -123,7 +128,7 @@ impl Versions {
                     }
                     hooks_json.push_str(&quote(name));
                     hooks_json.push(':');
-                    hooks_json.push_str(&crate::control::hook_item_json(name, cfg));
+                    hooks_json.push_str(&crate::control::hook_item_json_in(name, cfg, &doc));
                 }
                 hooks_json.push('}');
                 let globals: Vec<String> = ver.global_hooks.iter().map(|g| quote(g)).collect();

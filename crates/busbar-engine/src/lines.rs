@@ -341,7 +341,7 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
     const MAX_INFLIGHT: usize = 64;
     let servings = node.servings();
     let fail = |msg: String| {
-        eprintln!("busbar: {msg}");
+        busbar_host::say!(2, "busbar: {msg}");
         1
     };
     let (serving_idx, route) = match pick_line_serving(&servings) {

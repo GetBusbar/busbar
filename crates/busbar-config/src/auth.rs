@@ -15,6 +15,8 @@ const GRANT: &str = "allowed_";
 /// Role-binding grant allowing callers to supply their own upstream key (`upstream_credentials: passthrough`).
 pub const CALLER_GRANT: &str = "allow_caller_credential";
 const CHAIN_INVALID: u16 = 3115;
+const KEYS_CAP: &str = "max_keys_per_principal";
+const GROUPS_CAP: &str = "max_auto_provisioned_groups";
 
 /// Guarded encoded JSON settings bytes for an identity provider: redacted in `Debug` and wiped on drop.
 #[derive(Clone, PartialEq, Eq)]
@@ -318,6 +320,13 @@ impl Settled {
                     .map(str::trim)
                     .filter(|s| matches!(*s, "read-only" | "full"))
                     .map(str::to_owned);
+                // `verbs: "*"` is every verb, exactly `admin_scope: full`.
+                let every_verb = binding.str_of("verbs").map(str::trim) == Some("*");
+                let admin_scope = if every_verb {
+                    Some("full".to_owned())
+                } else {
+                    admin_scope
+                };
                 out.push(Binding {
                     member: member.to_owned(),
                     role: role.as_str().unwrap_or_default().to_owned(),
@@ -328,6 +337,26 @@ impl Settled {
             }
         }
         out
+    }
+
+    impl_one! {
+        /// The admin operations each role is granted by name: `(provider, role, verbs)` for every binding whose `verbs:`
+        /// is a list (`"*"` is read by [`Self::bindings`] as the `full` scope).
+        pub fn verb_bindings(&self) -> Vec<(String, String, Vec<String>)> { let doc = self.document(); let mut out = Vec::new(); for (member, roles) in doc.at_map("auth", "role_bindings").into_iter().flatten() { for (role, binding) in roles.pairs() { let (Some(member), Some(role)) = (member.as_str(), role.as_str()) else { continue; }; if let Some(verbs) = binding.seq_of("verbs") { let verbs = verbs.iter().filter_map(Value::as_str); out.push((member.to_owned(), role.to_owned(), verbs.map(str::to_owned).collect(),)); } } } out }
+        /// Refuses a `role_bindings.<provider>.<role>.verbs` that is neither `"*"` nor a list of `known` admin operations.
+        pub fn judge_verbs(&self, known: impl Fn(&str) -> bool) -> Vec<String> { let doc = self.document(); let mut out = Vec::new(); for (module, roles) in doc.at_map("auth", "role_bindings").into_iter().flatten() { let module = module.as_str().unwrap_or_default(); for (role, binding) in roles.pairs() { let Some(verbs) = binding.get("verbs").filter(|v| !v.is_null()) else { continue; }; let at = format!("role_bindings.{module}.{}.verbs", role.as_str().unwrap_or_default()); let mut refuse = |why: String| { out.push(Refusal::new(ROLE_BINDING_INVALID, why).to_string()); }; if verbs.as_str().map(str::trim) == Some("*") { continue; }; if !crate::load::all_text(verbs) { refuse(format!("{at} must be \"*\" or a list of admin operation names, such as [get_keys, post_keys]")); continue; } for verb in verbs.items().iter().filter_map(Value::as_str) { if !known(verb) { refuse(format!("{at} names `{verb}`, which is no admin operation; use the operation names of the admin API")); } } } } out }
+    }
+
+    /// The anti-sprawl caps `(limits.max_keys_per_principal, limits.max_auto_provisioned_groups)`, `0` when unlimited.
+    pub fn sprawl_caps(&self) -> (u64, u64) {
+        let doc = self.document();
+        let cap = |key: &str| doc.at_u64("limits", key).unwrap_or(0);
+        (cap(KEYS_CAP), cap(GROUPS_CAP))
+    }
+
+    impl_one! {
+        /// Refuses an anti-sprawl cap that is no whole number: read as absent, it would cap nothing.
+        pub fn judge_sprawl_caps(&self) -> Vec<String> { let doc = self.document(); [KEYS_CAP, GROUPS_CAP].into_iter().filter(|key| { doc.path("limits", key).is_some_and(|v| !v.is_null() && v.as_u64().is_none()) }).map(|key| format!("limits.{key} must be a whole number (0: unlimited)")).collect() }
     }
 
     /// Validates that every `role_bindings.<module>.<role>.allowed_<term>` field names a loaded plane term.

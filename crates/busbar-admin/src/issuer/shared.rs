@@ -8,10 +8,11 @@
 //! claim rows (`CoreStore::redeem`), and background expiry sweeping.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use busbar_engine::atrest::Sealer;
+use busbar_engine::atrest::{Sealer, AEAD};
 use busbar_engine::store::{Claim, CoreStore, Op, Outcome, Scope};
 use busbar_plugin_sdk::codec;
 use busbar_plugin_sdk::secure::SecureVec;
@@ -21,7 +22,7 @@ use oauth_as::consent::ConsentRecord;
 use oauth_as::device::{normalize_user_code, DeviceGrant, DeviceGrantState};
 use oauth_as::par::PushedAuthorizationRequest;
 use oauth_as::store::{RevocationWindow, Storage, StorageError, WriteOutcome};
-use oauth_as::token::{IssuedToken, RefreshTokenRecord};
+use oauth_as::token::{IssuedToken, RefreshTokenRecord, RefreshTokenState};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +38,13 @@ const MAX_CELL_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const REGISTERED_CLIENT_IDLE: Duration = Duration::from_secs(24 * 60 * 60);
 
 const SUBJECTS: &str = "ix.subj";
+/// The rows holding spent refresh tokens, one each: a presented one still revokes its family, and none weighs on
+/// the client's bucket.
+const SPENT_REFRESH: &str = "rt-spent";
+/// The most spent records one bucket write moves to their own rows (a bucket of an earlier build holds them all).
+const SPENT_PER_WRITE: usize = 64;
+/// The most orphan index rows one commit of the sweep deletes.
+const ORPHANS_PER_COMMIT: usize = 64;
 
 busbar_engine::impl_one! {
     pub(super) fn kind(name: &str) -> String { format!("{LABEL}{name}") }
@@ -114,24 +122,6 @@ impl Bucket {
         fn idle(&self) -> bool { self.records() == 0 && self.pushed.is_empty() && self.consents.is_empty() }
         fn holds_nothing(&self) -> bool { self.client.is_none() && self.client_barrier.is_none() && self.consent_barriers.is_empty() && self.idle() }
     }
-
-    fn holds(&self, ix: &str, key: &str) -> bool {
-        let is = |value: &str| digest(value) == key;
-        match ix {
-            "tok" => self.tokens.contains_key(key),
-            "rt" => self.refresh.contains_key(key),
-            "code" => self.codes.contains_key(key),
-            "par" => self.pushed.keys().any(|k| is(k.as_str())),
-            "dev" => self.devices.keys().any(|k| is(k.as_str())),
-            "cons" => self.consents.keys().any(|k| is(k.as_str())),
-            _ => {
-                self.tokens
-                    .values()
-                    .any(|t| t.family_id.as_deref().is_some_and(is))
-                    || self.refresh.values().any(|r| is(&r.family_id))
-            }
-        }
-    }
 }
 
 /// The index rows (`ix.*` name, row id) that lead to `bucket`'s records.
@@ -151,6 +141,31 @@ fn index_keys(bucket: &Bucket) -> BTreeSet<(&'static str, String)> {
     ];
     let named = |(ix, ids): (&'static str, Vec<String>)| ids.into_iter().map(move |id| (ix, id));
     plain.into_iter().flat_map(named).collect()
+}
+
+busbar_engine::impl_one! {
+    /// The user codes (digest, device code) of `bucket`'s device grants.
+    fn user_codes(bucket: &Bucket) -> BTreeMap<String, String> { let code_of = |d: &DeviceGrant| { (digest(&normalize_user_code(&d.user_code)), d.device_code.clone(),) }; bucket.devices.values().map(code_of).collect() }
+}
+
+/// What a bucket's records were indexed under before a change to it.
+struct Indexes {
+    keys: BTreeSet<(&'static str, String)>,
+    codes: BTreeMap<String, String>,
+}
+
+impl Indexes {
+    fn of(bucket: &Bucket) -> Self {
+        Self {
+            keys: index_keys(bucket),
+            codes: user_codes(bucket),
+        }
+    }
+}
+
+busbar_engine::impl_one! {
+    /// Takes up to [`SPENT_PER_WRITE`] spent refresh records out of `bucket`, by row id.
+    fn take_spent(bucket: &mut Bucket) -> Vec<(String, RefreshTokenRecord)> { let ids: Vec<String> = bucket.refresh.iter().filter(|(_, r)| r.state == RefreshTokenState::Spent).take(SPENT_PER_WRITE).map(|(id, _)| id.clone()).collect(); ids.iter().filter_map(|id| bucket.refresh.remove_entry(id)).collect() }
 }
 
 /// Versioned envelope wrapping a persisted cell body.
@@ -270,28 +285,70 @@ enum Row {
     Delete(String, String),
 }
 
+/// The at-rest keys: the current one seals, and it or an earlier one (`auth.signing_keys_verify_only`) opens.
+pub(super) struct Ring {
+    current: Sealer,
+    earlier: Vec<Sealer>,
+}
+
+impl From<Sealer> for Ring {
+    fn from(current: Sealer) -> Self {
+        Self::new(current, Vec::new())
+    }
+}
+
+impl Ring {
+    pub(super) fn new(current: Sealer, earlier: Vec<Sealer>) -> Self {
+        Self { current, earlier }
+    }
+
+    pub(super) fn seal(&self, meta: [&str; 4], plain: &[u8]) -> Result<String, String> {
+        self.current.seal_credential(meta, plain)
+    }
+
+    pub(super) fn open(&self, meta: [&str; 4], envelope: &str) -> Option<SecureVec> {
+        std::iter::once(&self.current)
+            .chain(&self.earlier)
+            .find_map(|key| key.open_credential(meta, envelope))
+    }
+
+    /// Whether `envelope` is sealed under one of the earlier keys.
+    pub(super) fn stale(&self, envelope: &[u8]) -> bool {
+        let kid = envelope
+            .strip_prefix(AEAD.as_bytes())
+            .and_then(|rest| rest.split(|b| *b == b':').next());
+        kid.is_some_and(|kid| self.earlier.iter().any(|key| key.kid().as_bytes() == kid))
+    }
+}
+
 /// `oauth-as` storage over `CoreStore`, sealing cell bodies at rest.
 pub(super) struct Kept {
     store: Arc<CoreStore>,
     scope: Scope,
-    sealer: Sealer,
+    ring: Ring,
+    /// Whether a sweep has found every row sealed under the current at-rest key.
+    resealed: AtomicBool,
+    /// Clients named by their metadata document: held in memory, never written to the store.
+    pub(super) documents: super::cimd::Documents,
 }
 
 impl Kept {
-    pub(super) fn sealed(store: Arc<CoreStore>, sealer: Sealer) -> Result<Self, String> {
+    pub(super) fn sealed(store: Arc<CoreStore>, ring: impl Into<Ring>) -> Result<Self, String> {
         let scope = Scope::host_private(INSTANCE).map_err(|e| format!("oauth_as store: {e:?}"))?;
         Ok(Self {
             store,
             scope,
-            sealer,
+            ring: ring.into(),
+            resealed: AtomicBool::new(false),
+            documents: super::cimd::Documents::default(),
         })
     }
 
     fn open_cell(&self, schema: &str, id: &str, raw: &[u8]) -> Result<SecureVec, StorageError> {
         let text = std::str::from_utf8(raw)
             .map_err(|_| StorageError::new("oauth_as store: sealed cell is not utf-8"))?;
-        self.sealer
-            .open_credential([INSTANCE, schema, id, "cell"], text)
+        self.ring
+            .open([INSTANCE, schema, id, "cell"], text)
             .ok_or_else(|| StorageError::new("oauth_as store: sealed cell failed authentication"))
     }
 
@@ -302,8 +359,8 @@ impl Kept {
         mut plain: Vec<u8>,
     ) -> Result<Vec<u8>, StorageError> {
         let out = self
-            .sealer
-            .seal_credential([INSTANCE, schema, id, "cell"], &plain)
+            .ring
+            .seal([INSTANCE, schema, id, "cell"], &plain)
             .map(String::into_bytes)
             .map_err(|e| StorageError::new(format!("oauth_as store: seal failed: {e}")));
         plain.fill(0);
@@ -565,6 +622,7 @@ impl Kept {
                 Some(c) => (c.v, c.at, c.e, c.b),
                 None => (0, 0, String::new(), Bucket::default()),
             };
+            let before = Indexes::of(&value);
             if value.id != client_id {
                 client_id.clone_into(&mut value.id);
             }
@@ -586,6 +644,12 @@ impl Kept {
                 .ok_or_else(|| err("cell version exhausted"))?;
             let epoch = if v == 0 { nonce()? } else { epoch };
             let schema = atomic("bucket");
+            for (row_id, record) in take_spent(&mut value) {
+                let spent = kind(SPENT_REFRESH);
+                let sealed = self.encode_sealed(&spent, &row_id, SPENT_REFRESH, &record)?;
+                rows.push(Row::Put(spent, row_id.clone(), sealed));
+                rows.push(Row::Delete(ix_atomic("rt"), row_id));
+            }
             let cell = Cell {
                 v: next,
                 b: &value,
@@ -598,11 +662,8 @@ impl Kept {
             } else {
                 self.encode_sealed(&schema, &id, "bucket", &cell)?
             };
-            Self::push_guarded(&mut rows, schema.clone(), &id, raw.clone(), written);
-            let prev: Option<Cell<Bucket>> =
-                self.live_of_sealed(&schema, &id, "bucket", raw.as_deref())?;
-            self.indexes(&mut rows, &value, prev.map(|c| c.b), now)
-                .await?;
+            Self::push_guarded(&mut rows, schema, &id, raw, written);
+            self.indexes(&mut rows, &value, &before, now).await?;
             if self.commit(&rows).await? {
                 return Ok(true);
             }
@@ -617,12 +678,11 @@ impl Kept {
         &self,
         rows: &mut Vec<Row>,
         bucket: &Bucket,
-        previous: Option<Bucket>,
+        before: &Indexes,
         now: u64,
     ) -> Result<(), StorageError> {
         // A row a record already had stands as long as its bucket holds the record, so only new ones are written.
-        let known = previous.as_ref().map(index_keys).unwrap_or_default();
-        for (ix, id) in index_keys(bucket).difference(&known) {
+        for (ix, id) in index_keys(bucket).difference(&before.keys) {
             let schema = ix_atomic(ix);
             let row = IndexRow {
                 client: bucket.id.clone(),
@@ -641,22 +701,20 @@ impl Kept {
         for (id, ()) in subjects {
             let (raw, cell) = self.cell::<SubjectIndex>(SUBJECTS, &id).await?;
             let mut cell = cell.map_or_else(|| Cell::fresh(SubjectIndex::default()), Ok)?;
+            // Every client the subject consented to shares this row, so it is written only when it changes.
+            if !cell.b.touch(&bucket.id, now) {
+                continue;
+            }
             cell.next("subject index", &id, now)?;
-            cell.b.touch(&bucket.id, now);
             let sealed = self.encode_sealed(&subj_schema, &id, SUBJECTS, &cell)?;
             Self::push_guarded(rows, subj_schema.clone(), &id, raw, sealed);
         }
-        let code_of = |d: &DeviceGrant| {
-            (
-                digest(&normalize_user_code(&d.user_code)),
-                d.device_code.clone(),
-            )
-        };
-        let codes: BTreeMap<String, String> = bucket.devices.values().map(code_of).collect();
-        let released: BTreeMap<String, String> = previous
+        let codes = user_codes(bucket);
+        let released: BTreeMap<String, String> = before
+            .codes
             .iter()
-            .flat_map(|p| p.devices.values().map(code_of))
-            .filter(|(id, _)| !codes.contains_key(id))
+            .filter(|(id, _)| !codes.contains_key(*id))
+            .map(|(id, owner)| (id.clone(), owner.clone()))
             .collect();
         let held = codes.into_iter().map(|(id, owner)| (id, owner, true));
         let freed = released.into_iter().map(|(id, owner)| (id, owner, false));
@@ -863,6 +921,12 @@ impl Kept {
         Ok(bar.times.is_some())
     }
 
+    busbar_engine::impl_one! {
+        /// The spent refresh record kept in its own row for `rt`, with the row as read; `None` once its family, its
+        /// client or its consent was revoked.
+        async fn spent_refresh(&self, rt: &str) -> Result<Option<(Vec<u8>, RefreshTokenRecord)>, StorageError> { let (schema, id) = (kind(SPENT_REFRESH), digest(rt)); let Some(raw) = self.read(&schema, &id).await? else { return Ok(None); }; let plain = self.open_cell(&schema, &id, &raw)?; let record: RefreshTokenRecord = decode(SPENT_REFRESH, plain.as_slice())?; if self.family_barred(Some(&record.family_id)).await? { return Ok(None); } let bucket = self.bucket(record.client_id.as_str()).await?; let barred = bucket.barred(record.subject.as_deref(), record.grant_established_at); Ok((!barred).then_some((raw, record))) }
+    }
+
     /// Records a family revocation barrier and removes the family's credentials from its client bucket atomically.
     async fn revoke_family(
         &self,
@@ -889,12 +953,9 @@ impl Kept {
             if let Some(owner) = owner {
                 let bucket_id = digest(&owner.client);
                 let (bucket_raw, bucket) = self.cell::<Bucket>("bucket", &bucket_id).await?;
-                rows.push(Row::Guard(
-                    bkt_s.clone(),
-                    bucket_id.clone(),
-                    bucket_raw.clone(),
-                ));
+                rows.push(Row::Guard(bkt_s.clone(), bucket_id.clone(), bucket_raw));
                 if let Some(mut bucket) = bucket {
+                    let indexed = Indexes::of(&bucket.b);
                     bucket.b.id.clone_from(&owner.client);
                     let before = bucket.b.tokens.len() + bucket.b.refresh.len();
                     bucket
@@ -907,14 +968,7 @@ impl Kept {
                         bucket.next("bucket", &bucket_id, now)?;
                         let sealed = self.encode_sealed(&bkt_s, &bucket_id, "bucket", &bucket)?;
                         rows.push(Row::Put(bkt_s.clone(), bucket_id.clone(), sealed));
-                        let prev = self.live_of_sealed::<Cell<Bucket>>(
-                            &bkt_s,
-                            &bucket_id,
-                            "bucket",
-                            bucket_raw.as_deref(),
-                        )?;
-                        self.indexes(&mut rows, &bucket.b, prev.map(|c| c.b), now)
-                            .await?;
+                        self.indexes(&mut rows, &bucket.b, &indexed, now).await?;
                     }
                 }
             }
@@ -1101,57 +1155,30 @@ impl Kept {
         }
     }
 
-    /// Sweeps expired buckets, idle dynamic clients, barriers, claims, sessions, stakes, and orphan indexes.
-    async fn sweep(&self, now: SystemTime) -> Result<u64, StorageError> {
-        let mut removed = 0u64;
-        let warn = |line: String| super::say("WARN", &line);
-        for name in ["replay", "spent", "shown"] {
-            if let Err(e) = Box::pin(self.store.sweep_claims(INSTANCE, &kind(name))).await {
-                warn(format!(
-                    "oauth_as: lapsed {name} claims were not reclaimed this tick: {e:?}"
-                ));
-            }
-        }
-        let tables = [
-            "bucket", "family", "replay", "session", "stake", "uc", SUBJECTS, "ix.tok", "ix.rt",
-            "ix.code", "ix.par", "ix.dev", "ix.cons", "ix.fam",
-        ];
-        for name in tables {
-            let schema = if matches!(name, "replay" | "session" | "stake") {
-                kind(name)
-            } else {
-                atomic(name)
-            };
-            let mut after: Option<Vec<u8>> = None;
-            loop {
-                let scan = self.store.scan(&self.scope, &schema, b"", after.as_deref());
-                let page = match Box::pin(scan).await {
-                    Ok(page) => page,
-                    Err(e) => {
-                        warn(format!(
-                            "oauth_as: the {name} rows were not swept this tick: {e:?}"
-                        ));
-                        break;
-                    }
-                };
-                for (key, value) in page.rows {
-                    let Ok(key_str) = std::str::from_utf8(&key) else {
-                        super::say("WARN", &format!("oauth_as: non-utf8 {name} key skipped"));
-                        continue;
-                    };
-                    let raw = value.as_slice().to_vec();
-                    match self.sweep_row(name, &schema, key_str, raw, now).await {
-                        Ok(n) => removed += n,
-                        Err(e) => warn(format!(
-                            "oauth_as: a lapsed {name} row was not reclaimed this tick: {e}"
-                        )),
-                    }
-                }
-                let Some(next) = page.next else { break };
-                after = Some(next);
-            }
-        }
-        Ok(removed)
+    busbar_engine::impl_one! {
+        /// Sweeps expired buckets, idle dynamic clients, barriers, claims, sessions, stakes, and orphan indexes.
+        async fn sweep(&self, now: SystemTime) -> Result<u64, StorageError> { let mut removed = 0u64;
+        // Whether some row is, or may be, still sealed under an earlier at-rest key.
+        let mut stale = false; let warn = |line: String| super::say("WARN", &line); for name in ["replay", "spent", "shown"] { if let Err(e) = Box::pin(self.store.sweep_claims(INSTANCE, &kind(name))).await { warn(format!("oauth_as: lapsed {name} claims were not reclaimed this tick: {e:?}")); } } let tables = ["bucket", "family", "replay", "session", "stake", SPENT_REFRESH, "uc", SUBJECTS, "ix.tok", "ix.rt", "ix.code", "ix.par", "ix.dev", "ix.cons", "ix.fam"]; for name in tables { let index = name.strip_prefix("ix.").filter(|_| name != SUBJECTS); let schema = if matches!(name, "replay" | "session" | "stake" | SPENT_REFRESH) { kind(name) } else { atomic(name) }; let mut after: Option<Vec<u8>> = None; loop { let scan = self.store.scan(&self.scope, &schema, b"", after.as_deref()); let page = match Box::pin(scan).await { Ok(page) => page, Err(e) => { warn(format!("oauth_as: the {name} rows were not swept this tick: {e:?}")); stale = true; break; } };
+        // Index rows past their grace period, by the client they name: a bucket is read once per page.
+        let mut indexed: BTreeMap<String, Vec<(String, Vec<u8>)>> = BTreeMap::new(); for (key, value) in page.rows { let Ok(key_str) = std::str::from_utf8(&key) else { super::say("WARN", &format!("oauth_as: non-utf8 {name} key skipped")); continue; }; let raw = value.as_slice().to_vec(); if self.ring.stale(&raw) { stale = true; if let Err(e) = Box::pin(self.reseal(&schema, key_str, raw)).await { warn(format!("oauth_as: a {name} row was not sealed under the current key this tick: {e}")); } continue; } let swept = if index.is_some() { let lapsed = self.lapsed_index(&schema, key_str, &raw, secs_of(now)); Box::pin(lapsed).await.map(|client| { if let Some(client) = client { let rows = indexed.entry(client).or_default(); rows.push((key_str.to_owned(), raw)); } 0 }) } else { Box::pin(self.sweep_row(name, &schema, key_str, raw, now)).await }; match swept { Ok(n) => removed += n, Err(e) => warn(format!("oauth_as: a lapsed {name} row was not reclaimed this tick: {e}")), } } for (client, rows) in indexed { let ix = index.unwrap_or_default(); let swept = self.sweep_orphans(ix, &schema, &client, &rows); if let Err(e) = Box::pin(swept).await { warn(format!("oauth_as: lapsed {name} rows were not reclaimed this tick: {e}")); } } let Some(next) = page.next else { break }; after = Some(next); } } let rotating = !self.ring.earlier.is_empty(); if rotating && !stale && !self.resealed.swap(true, Ordering::Relaxed) { super::say("INFO", "every record the issuer keeps is sealed under the current auth.signing_key; it no longer needs auth.signing_keys_verify_only"); } Ok(removed) }
+    }
+
+    /// Seals a row kept under an earlier at-rest key with the current one, unless it changed meanwhile.
+    async fn reseal(&self, schema: &str, key: &str, raw: Vec<u8>) -> Result<(), StorageError> {
+        let plain = self.open_cell(schema, key, &raw)?;
+        let sealed = self.seal_plain(schema, key, plain.as_slice().to_vec())?;
+        let mut rows = Vec::new();
+        Self::push_guarded(&mut rows, schema.to_owned(), key, Some(raw), sealed);
+        self.commit(&rows).await.map(drop)
+    }
+
+    busbar_engine::impl_one! {
+        /// The client an index row past its grace period names. A row an earlier build retired is deleted here.
+        async fn lapsed_index(&self, schema: &str, key: &str, raw: &[u8], now: u64) -> Result<Option<String>, StorageError> { let Some(live) = body(raw)? else { let rows = [Row::Guard(schema.to_owned(), key.to_owned(), Some(raw.to_vec())), Row::Delete(schema.to_owned(), key.to_owned())]; return self.commit(&rows).await.map(|_| None); }; let plain = self.open_cell(schema, key, live)?; let row: IndexRow = decode("index", plain.as_slice())?; let lapsed = !row.key.is_empty() && now.saturating_sub(row.at) > INDEX_GRACE_SECS; Ok(lapsed.then_some(row.client)) }
+        /// Deletes those of `client`'s index `rows` (id, value as read) whose record its bucket no longer holds. The ids
+        /// are digests of random values, so no later record takes a deleted one.
+        async fn sweep_orphans(&self, ix: &str, schema: &str, client: &str, rows: &[(String, Vec<u8>)]) -> Result<(), StorageError> { let bucket_id = digest(client); let (bucket_raw, bucket) = self.cell::<Bucket>("bucket", &bucket_id).await?; let keys = bucket.map(|c| index_keys(&c.b)).unwrap_or_default(); let held: BTreeSet<&str> = keys.iter().filter(|(name, _)| *name == ix).map(|(_, id)| id.as_str()).collect(); let orphans: Vec<_> = rows.iter().filter(|(id, _)| !held.contains(id.as_str())).collect(); for batch in orphans.chunks(ORPHANS_PER_COMMIT) { let mut ops = vec![Row::Guard(atomic("bucket"), bucket_id.clone(), bucket_raw.clone())]; for (id, raw) in batch { ops.push(Row::Guard(schema.to_owned(), id.clone(), Some(raw.clone()))); ops.push(Row::Delete(schema.to_owned(), id.clone())); } self.commit(&ops).await?; } Ok(()) }
     }
 
     async fn sweep_row(
@@ -1186,6 +1213,18 @@ impl Kept {
             ];
             return Ok(u64::from(self.commit(&rows).await? && name == "replay"));
         }
+        if name == SPENT_REFRESH {
+            let plain = self.open_cell(schema, key, &raw)?;
+            let record: RefreshTokenRecord = decode(name, plain.as_slice())?;
+            if record.expires_at.is_none_or(|exp| now < exp) {
+                return Ok(0);
+            }
+            let rows = [
+                Row::Guard(schema.to_owned(), key.to_owned(), Some(raw)),
+                Row::Delete(schema.to_owned(), key.to_owned()),
+            ];
+            return self.commit(&rows).await.map(u64::from);
+        }
         let Some(live) = body(&raw)? else {
             return Ok(0);
         };
@@ -1194,7 +1233,7 @@ impl Kept {
         match name {
             "bucket" => {
                 let mut cell = decode::<Cell<Bucket>>(name, live)?;
-                let acts = match lapse(&mut cell.b, cell.at, now) {
+                let acts = match settle(&mut cell.b, cell.at, now) {
                     Swap::Keep(_) => false,
                     Swap::Write(_) => true,
                     Swap::Retire(_, changed) => {
@@ -1205,7 +1244,7 @@ impl Kept {
                     return Ok(0);
                 }
                 Ok(self
-                    .update(&cell.b.id, None, now_s, |b, at| Ok(lapse(b, at, now)))
+                    .update(&cell.b.id, None, now_s, |b, at| Ok(settle(b, at, now)))
                     .await?
                     .unwrap_or(0))
             }
@@ -1261,25 +1300,7 @@ impl Kept {
                 }
                 self.sweep_subject(&cell, raw, now_s).await.map(|()| 0)
             }
-            _ => {
-                let row = decode::<IndexRow>(name, live)?;
-                if row.key.is_empty() || now_s.saturating_sub(row.at) <= INDEX_GRACE_SECS {
-                    return Ok(0);
-                }
-                let bucket_id = digest(&row.client);
-                let (bucket_raw, bucket) = self.cell::<Bucket>("bucket", &bucket_id).await?;
-                if bucket
-                    .is_some_and(|c| c.b.holds(name.strip_prefix("ix.").unwrap_or(""), &row.key))
-                {
-                    return Ok(0);
-                }
-                let rows = [
-                    Row::Guard(schema.to_owned(), row.key.clone(), Some(raw)),
-                    Row::Guard(atomic("bucket"), bucket_id, bucket_raw),
-                    Row::Put(schema.to_owned(), row.key, tombstone()?),
-                ];
-                self.commit(&rows).await.map(|_| 0)
-            }
+            _ => Ok(0),
         }
     }
 
@@ -1436,6 +1457,15 @@ pub(super) fn lapse(b: &mut Bucket, at: u64, now: SystemTime) -> Swap<u64> {
     }
 }
 
+/// [`lapse`], which also writes a bucket still holding spent refresh records so that they move to their own rows.
+fn settle(b: &mut Bucket, at: u64, now: SystemTime) -> Swap<u64> {
+    let spent = |r: &RefreshTokenRecord| r.state == RefreshTokenState::Spent;
+    match lapse(b, at, now) {
+        Swap::Keep(n) if b.refresh.values().any(spent) => Swap::Write(n),
+        lapsed => lapsed,
+    }
+}
+
 fn count(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
@@ -1449,6 +1479,9 @@ fn empty_identity(what: &str) -> StorageError {
 
 impl Storage for Kept {
     async fn get_client(&self, client_id: &ClientId) -> Result<Option<Arc<Client>>, StorageError> {
+        if let Some(client) = self.documents.client(client_id.as_str()) {
+            return Ok(Some(client));
+        }
         Ok(self.bucket(client_id.as_str()).await?.client.map(Arc::new))
     }
 
@@ -1687,13 +1720,8 @@ impl Storage for Kept {
         .await
     }
 
-    async fn get_refresh_token(
-        &self,
-        rt: &str,
-    ) -> Result<Option<Arc<RefreshTokenRecord>>, StorageError> {
-        let k = digest(rt);
-        self.lookup("rt", rt, |mut b| b.refresh.remove(&k).map(Arc::new))
-            .await
+    busbar_engine::impl_one! {
+        async fn get_refresh_token(&self, rt: &str) -> Result<Option<Arc<RefreshTokenRecord>>, StorageError> { let k = digest(rt); let held = self.lookup("rt", rt, |mut b| b.refresh.remove(&k)).await?; if let Some(record) = held { return Ok(Some(Arc::new(record))); } let spent = self.spent_refresh(rt).await?; Ok(spent.map(|(_, record)| Arc::new(record))) }
     }
 
     async fn rotate_refresh_token(
@@ -1756,12 +1784,10 @@ impl Storage for Kept {
         Ok(rotated)
     }
 
-    async fn take_refresh_token(
-        &self,
-        rt: &str,
-    ) -> Result<Option<RefreshTokenRecord>, StorageError> {
-        let k = digest(rt);
-        self.take("rt", rt, |b| b.refresh.remove(&k)).await
+    busbar_engine::impl_one! {
+        async fn take_refresh_token(&self, rt: &str) -> Result<Option<RefreshTokenRecord>, StorageError> { let k = digest(rt); let held = self.take("rt", rt, |b| b.refresh.remove(&k)).await?; if held.is_some() { return Ok(held); }
+        // A conflict is read again: another node may only have sealed the row under a newer key.
+        for _ in 0..SWAP_ATTEMPTS { let Some((raw, record)) = self.spent_refresh(rt).await? else { return Ok(None); }; let schema = kind(SPENT_REFRESH); let rows = [Row::Guard(schema.clone(), k.clone(), Some(raw)), Row::Delete(schema, k.clone())]; if self.commit(&rows).await? { return Ok(Some(record)); } } Err(err("spent refresh token repeatedly conflicted")) }
     }
 
     async fn revoke_token_family(

@@ -1344,7 +1344,8 @@ impl Node {
             }
         }
         if let Some(legacy) = next.iter().find(|s| s.snapshot.legacy) {
-            eprintln!(
+            busbar_host::say!(
+                3,
                 " INFO busbar: {} {}, {} {}",
                 legacy.snapshot.members.len(),
                 fct::BOOT_MEMBER_NOUN,
@@ -2767,7 +2768,7 @@ impl Respond for AdminCapture {
 }
 
 pub(crate) fn warn(line: &str) {
-    eprintln!(" WARN busbar: {line}");
+    busbar_host::say!(2, " WARN busbar: {line}");
 }
 
 impl_one! {

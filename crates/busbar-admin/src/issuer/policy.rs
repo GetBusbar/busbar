@@ -109,6 +109,8 @@ pub(super) struct Provisioned {
 }
 
 const CLIENT_FIELDS: [&str; 4] = ["client_id", "redirect_uris", "device_authorization", "jwks"];
+/// The members of a `jwks` key read as text.
+const JWK_TEXT: [&str; 8] = ["kty", "crv", "alg", "kid", "x", "y", "n", "e"];
 
 /// Parses and validates static `issuer.clients` entries.
 pub(super) fn clients(value: Option<&Value>) -> Result<Vec<Provisioned>, String> {
@@ -138,6 +140,13 @@ pub(super) fn clients(value: Option<&Value>) -> Result<Vec<Provisioned>, String>
         if out.iter().any(|c| c.client_id == client_id) {
             return Err(refuse("the client_id is declared twice"));
         }
+        let stated = |field: &str| entry.get(field).filter(|v| !v.is_null());
+        if stated("redirect_uris").is_some_and(|v| v.as_sequence().is_none()) {
+            return no("redirect_uris: invalid type, expected a sequence");
+        }
+        if stated("device_authorization").is_some_and(|v| v.as_bool().is_none()) {
+            return no("device_authorization: invalid type, expected a boolean");
+        }
         let redirect_uris: Vec<String> = entry
             .seq_of("redirect_uris")
             .into_iter()
@@ -163,6 +172,15 @@ pub(super) fn clients(value: Option<&Value>) -> Result<Vec<Provisioned>, String>
         let rsa = kty == "RSA";
         let mut keys = Vec::new();
         for key in jwks {
+            let mistyped = |v: &Value| !v.is_null() && v.as_str().is_none();
+            let name = JWK_TEXT
+                .into_iter()
+                .find(|name| key.get(*name).is_some_and(mistyped));
+            if let Some(name) = name {
+                return Err(refuse(&format!(
+                    "a jwks key's `{name}`: invalid type, expected a string"
+                )));
+            }
             if field(key, "kty").as_deref() != Some(kty.as_str()) {
                 return Err(refuse(
                     "a client's keys must share one algorithm: all EC (ES256) or all RSA (PS256)",

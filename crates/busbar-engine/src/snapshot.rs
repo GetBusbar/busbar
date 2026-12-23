@@ -298,7 +298,8 @@ impl BearerLease {
                 *misses = misses.saturating_add(1);
                 if *misses >= 2 || cached.is_none() {
                     if cached.take().is_some() {
-                        eprintln!(
+                        busbar_host::say!(
+                            2,
                             " WARN busbar: BUSBAR-8027: member '{member}' upstream credential revoked at source; dropping cached credential"
                         );
                     }

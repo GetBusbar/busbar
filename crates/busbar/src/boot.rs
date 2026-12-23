@@ -33,30 +33,23 @@ fn stamp() -> String {
     )
 }
 
-/// Whether `raw` is a valid `--log` directive list (`level` or `target=level`, comma-separated).
-fn valid_log_filter(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return false;
+const DEBUG: u8 = 4;
+
+impl_one! {
+    /// The console level (0 off to 5 trace) the log filter `raw` gives busbar's own lines, or `None` when it does not
+    /// read: `target=level` directives and at most one bare level for every other target (`info` unless stated).
+    fn log_level(raw: &str) -> Option<u8> { const WORDS: [&str; 6] = ["off", "error", "warn", "info", "debug", "trace"]; let level = |word: &str| { let word = word.trim(); (0u8..).zip(WORDS).find(|(n, known)| known.eq_ignore_ascii_case(word) || n.to_string() == word).map(|(n, _)| n) }; let (mut bare, mut named) = (None::<u8>, None::<(usize, u8)>); for part in raw.split(',').filter(|_| !raw.trim().is_empty()) { let Some((target, word)) = part.split_once('=') else { if bare.replace(level(part)?).is_some() { return None; } continue; }; let (target, at) = (target.trim(), level(word)?); let legal = |b: u8| b.is_ascii_alphanumeric() || b"_-:.".contains(&b); if target.is_empty() || !target.bytes().all(legal) { return None; }
+    // Every line is written under the target `busbar`: the longest prefix of it a directive names wins.
+    if "busbar".starts_with(target) { named = named.max(Some((target.len(), at))); } } named.map(|(_, at)| at).or(bare).or(Some(3)) }
+    /// The level the filter `raw`, stated by `source`, puts in force; one that does not read is said and not used.
+    fn log_filter(source: &str, raw: &str) -> Option<u8> { let level = log_level(raw); if level.is_none() { log("WARN", &format!("the log filter from {source} is not used ({raw:?}); use a level or directive such as `info` or `busbar=debug`")); } level }
+}
+
+/// Puts the document's `log:` in force (`info` when it states none); one that does not read changes nothing.
+fn follow_log(settled: &busbar_config::Settled) {
+    if let Some(level) = log_filter("`log:`", &settled.log().unwrap_or_default()) {
+        busbar_host::set_console_level(level);
     }
-    let is_level = |s: &str| {
-        matches!(
-            s.to_ascii_lowercase().as_str(),
-            "error" | "warn" | "info" | "debug" | "trace" | "off"
-        )
-    };
-    trimmed.split(',').all(|part| {
-        let part = part.trim();
-        if let Some((target, level)) = part.split_once('=') {
-            !target.is_empty()
-                && target
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'.'))
-                && is_level(level.trim())
-        } else {
-            is_level(part)
-        }
-    })
 }
 
 fn settle(argv: &Argv) -> Result<(std::path::PathBuf, busbar_config::Settled), Refusal> {
@@ -68,7 +61,7 @@ fn settle(argv: &Argv) -> Result<(std::path::PathBuf, busbar_config::Settled), R
 /// A 1.5.5 launcher's retired variables, one BUSBAR-3029 line each, before the configuration is read.
 fn retired_notices() {
     for note in busbar_config::retired::notices() {
-        eprintln!("[warn] {note}");
+        say(&format!("[warn] {note}"));
     }
 }
 
@@ -76,10 +69,22 @@ const BOOT_FATAL: u16 = 9007;
 const VALIDATE_INVALID: u16 = 3015;
 const PLUGIN_PREFLIGHT: u16 = 6009;
 const SECTION_INVALID: u16 = 3129;
+/// Exit status: completed spend is durable, but the drain left the audit tail or the writer open.
+const DRAIN_INCOMPLETE: u8 = 75;
+/// Exit status: completed spend may not be saved.
+const SPEND_UNSAVED: u8 = 70;
 
 impl_one! {
-    /// One log line on stderr, in rc1's `TIMESTAMP LEVEL message fields` shape.
-    fn log(level: &str, line: &str) { eprintln!("{} {level:>5} {line}", stamp()); }
+    /// One log line on stderr, in rc1's `TIMESTAMP LEVEL message fields` shape, when the log filter shows its level.
+    fn log(level: &str, line: &str) { busbar_host::console(log_level(level).unwrap_or(0), format_args!("{} {level:>5} {line}", stamp())); }
+    /// One line on stderr that no log filter hides: a refusal, or the open-relay notice.
+    pub(crate) fn say(line: &str) { busbar_host::console(0, format_args!("{line}")); }
+    fn data_workers(settled: &busbar_config::Settled) -> usize { settled.workers().unwrap_or_else(carriers::workers) }
+    fn tls_refusal(addr: &str, why: &str) -> Refusal { boot_fatal(format!("TLS configuration error for '{addr}': {why}")) }
+    /// The WARN line of a transport that did not open: what it would carry takes another transport.
+    fn unopened(alias: &str, why: &Refusal) -> String { format!("transport `{alias}` did not open and is not used: {why}") }
+    /// The exit status of a drain that failed for `why`: anything but the audit tail alone is a possible money loss.
+    fn drain_status(why: &str, money_held: bool) -> u8 { let audit = ["shutdown ended with unpersisted", "plane audit rows", "audit journal"]; if !money_held && audit.iter().any(|at| why.starts_with(at)) { DRAIN_INCOMPLETE } else { SPEND_UNSAVED } }
     fn boot_fatal(why: impl Into<String>) -> Refusal { Refusal::new(BOOT_FATAL, why.into()) }
     fn section_invalid(term: &str, text: &str) -> String { Refusal::new(SECTION_INVALID, format!("`{term}:` {text}")).to_string() }
     fn settled_chains(images: &[Image], settled: &busbar_config::Settled) -> busbar_config::Chains { let ops = busbar_host::image::dir::operator_modules(images); let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect(); settled.chains_with_operators(&op_refs) }
@@ -147,6 +152,7 @@ fn judge_config(
     let mut refusals = settled.judge_planes(specs, words);
     refusals.extend(settled.judge_rate_cards(specs, &priced(images)));
     refusals.extend(settled.judge_bindings(specs));
+    refusals.extend(busbar_admin::judge(settled));
     let ops = busbar_host::image::dir::operator_modules(images);
     let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
     refusals.extend(settled.judge_mint_path(&op_refs));
@@ -255,7 +261,9 @@ fn servings(
             continue;
         };
         let open_name = keys.first().map_or(img.alias.as_ref(), String::as_str);
-        let Ok(tr) = Transport::open(img, open_name).map(Arc::new) else {
+        let tried = Transport::open(img, open_name)
+            .inspect_err(|why| log("WARN", &unopened(&img.alias, why)));
+        let Ok(tr) = tried.map(Arc::new) else {
             continue;
         };
         let extra = tr.messages().then(|| Transport::schemes(img));
@@ -401,24 +409,19 @@ fn servings(
         }
     }
     if !seats.is_empty() {
-        let key = busbar_engine::store::at_rest_key(settled);
-        let public_url = settled.public_url();
-        if let (Some(records), Some(key), Some(public_url)) = (plugin_records, key, public_url) {
-            if let Some(connections) = busbar_engine::connections::Connections::new(
-                records,
-                &key,
-                &public_url,
-                seats,
-                audiences,
-            ) {
-                let connections = Arc::new(connections);
-                for serving in &mut out {
-                    serving.set_connections(Some(Arc::clone(&connections)));
-                }
-            }
+        let connections = caller_connections(settled, plugin_records, seats, audiences)?;
+        let connections = Arc::new(connections);
+        for serving in &mut out {
+            serving.set_connections(Some(Arc::clone(&connections)));
         }
     }
     Ok(out)
+}
+
+impl_one! {
+    /// The custody of the connections callers make themselves (`seats`). A setting it cannot work without is refused by
+    /// name: without it every call would ask the caller to connect, with nowhere to do so.
+    fn caller_connections(settled: &busbar_config::Settled, records: Option<Arc<busbar_engine::store::PluginRecords>>, seats: Vec<busbar_engine::connections::Seat>, audiences: std::collections::BTreeSet<Box<str>>) -> Result<busbar_engine::connections::Connections, String> { let member = seats.first().map(|seat| seat.upstream.clone()); let missing = |what: &str| { let member = member.as_deref().unwrap_or_default(); let why = format!("`{member}`: callers connect to it themselves, which needs {what}"); boot_fatal(why).to_string() }; let needs_key = || missing("`auth.signing_key` (at least 32 bytes)"); let key = busbar_engine::store::at_rest_key(settled).ok_or_else(needs_key)?; let public_url = settled.public_url().ok_or_else(|| missing("`public_url`"))?; let records = records.ok_or_else(|| missing("a `store:`"))?; busbar_engine::connections::Connections::new(records, &key, &public_url, seats, audiences).ok_or_else(needs_key) }
 }
 
 /// An apply's or reload's next generation (`settled`), judged, opened and compiled as boot judges, opens and
@@ -506,19 +509,12 @@ fn rebuild(
     Ok((servings, chain, admin_chain))
 }
 
-/// Validate a stamped config and run the same plane checks as boot.
-pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
+/// Validate a stamped config and run the same plane checks as boot: the text for stdout and stderr, and the exit code.
+pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> (String, String, u8) {
     crate::self_test_passed();
     match validate_inner(built_in, argv) {
-        Ok(()) => 0,
-        Err(Refused::One(refusal)) => {
-            eprintln!("[error] {refusal}");
-            1
-        }
-        Err(Refused::Config(items)) => {
-            eprintln!("{}", listed(VALIDATE_INVALID, &items));
-            1
-        }
+        Ok(report) => (report, String::new(), 0),
+        Err(refused) => (String::new(), refused.text(VALIDATE_INVALID) + "\n", 1),
     }
 }
 
@@ -533,7 +529,11 @@ fn check_subsystems(images: &[Image], planes: &[(&Image, busbar_config::Plane)],
     checked(busbar_engine::store::check(images, settled));
     let chains = settled_chains(images, settled);
     for members in [&chains.data, &chains.admin] { checked(busbar_engine::Chain::check(images, members, &settled.unset, &provider_accept(settled))); }
-    refusals.extend(busbar_engine::secrets::SecretCustody::check(images, settled));
+    let secrets = busbar_engine::secrets::SecretCustody::check(images, settled);
+    // A signing key already refused is not refused twice, and one written with an unset `${VAR}` cannot be judged.
+    let judged = secrets.iter().any(|why| why.starts_with("auth.signing_key")) || settled.signing_key().is_some_and(|key| !matches!(key, busbar_config::Key::Module { .. }) && unjudged(settled, &key));
+    if !judged { if let Err(why) = busbar_engine::tokens::Signer::configured(settled) { refusals.push(why); } }
+    refusals.extend(secrets);
     refusals.extend(busbar_engine::hooks::HookRuntime::check(images, settled));
     refusals.extend(busbar_engine::export::ExportHub::check(images, settled));
     for (image, plane) in planes {
@@ -547,7 +547,20 @@ fn check_subsystems(images: &[Image], planes: &[(&Image, busbar_config::Plane)],
 }
 }
 
-fn validate_inner(built_in: &[Linked], argv: &Argv) -> Result<(), Refused> {
+impl_one! {
+    /// The bytes of a reference no secret plugin serves, read as `--validate` reads them. Why one cannot be read never
+    /// carries its value.
+    fn read_offline(key: &busbar_config::Key) -> Result<Option<busbar_host::tls::Wiped>, String> { use busbar_config::Key; let text = match key { Key::Env(name) => std::env::var(name).map_err(|_| "it is unset or not UTF-8".to_owned())?, Key::File(path) => std::fs::read_to_string(path).map_err(|e| e.to_string())?, Key::Text(text) => text.clone(), Key::Module { .. } | Key::None => return Ok(None), }; Ok(Some(text.into())) }
+    /// Whether `--validate` cannot judge what `key` names: a secret plugin serves it, or it is written with a `${VAR}` unset
+    /// here (which reads as the variable's name).
+    fn unjudged(settled: &busbar_config::Settled, key: &busbar_config::Key) -> bool { use busbar_config::Key; let named = match key { Key::Module { .. } => return true, Key::Text(text) => text.clone(), Key::Env(_) | Key::File(_) | Key::None => key.reference(), }; settled.unset.iter().any(|name| named.contains(name)) }
+    /// What boot refuses the listeners' `tls:` and `admin_tls:` material for. A reference that cannot be judged here is
+    /// left out, and with it the pairing of certificate and key.
+    fn check_listeners(settled: &busbar_config::Settled) -> Vec<String> { let mut refusals = Vec::new(); for (slot, addr) in settled.listeners() { let Some(Ok(refs)) = settled.tls(slot) else { continue; }; let ca = refs.client_ca.as_ref().map(|key| ("client_ca", key)); let stated: Vec<_> = [("cert", &refs.cert), ("key", &refs.key)].into_iter().chain(ca).collect(); if stated.iter().any(|(_, key)| unjudged(settled, key)) { for (what, key) in stated { if let (false, Err(why)) = (unjudged(settled, key), read(what, key, &read_offline)) { refusals.push(tls_refusal(addr, &why).to_string()); } } } else if let Err(why) = secured(settled, &read_offline, slot, addr) { refusals.push(why.to_string()); } } refusals }
+}
+
+fn validate_inner(built_in: &[Linked], argv: &Argv) -> Result<String, Refused> {
+    use std::fmt::Write as _;
     retired_notices();
     let (path, settled) = settle(argv)?;
     let mut images = crate::admit_all(built_in)?;
@@ -580,12 +593,13 @@ fn validate_inner(built_in: &[Linked], argv: &Argv) -> Result<(), Refused> {
     let plugins = preflight.map_err(|why| Refusal::new(PLUGIN_PREFLIGHT, why))?;
     let (sub_refusals, reach) = check_subsystems(&images, &planes, &settled);
     refusals.extend(sub_refusals);
+    refusals.extend(check_listeners(&settled));
     if !refusals.is_empty() {
         return Err(Refused::Config(refusals));
     }
     busbar_engine::Snapshot::check(&settled)?;
-    println!(
-        "ok: config valid \u{2014} {} provider(s), {} member(s), {} member group(s)\n  config:    {}\n  providers: {}",
+    let mut report = format!(
+        "ok: config valid \u{2014} {} provider(s), {} member(s), {} member group(s)\n  config:    {}\n  providers: {}\n",
         settled.providers.len(),
         settled.member_count(&specs),
         settled.member_sets(&specs),
@@ -593,20 +607,21 @@ fn validate_inner(built_in: &[Linked], argv: &Argv) -> Result<(), Refused> {
         settled.providers_path.display(),
     );
     for line in reach.into_iter().chain(settled.advisories(&specs)) {
-        println!("  {line}");
+        let _ = writeln!(report, "  {line}");
     }
     let crypto = crypto_line(busbar_crypto::BACKEND, busbar_crypto::supports);
     for line in plugins.iter().chain(&crypto) {
-        println!("{line}");
+        let _ = writeln!(report, "{line}");
     }
     if !settled.unset.is_empty() {
-        println!(
+        let _ = writeln!(
+            report,
             "  note: {} env var(s) referenced but unset here \u{2014} required at runtime: {}",
             settled.unset.len(),
             settled.unset.join(", ")
         );
     }
-    Ok(())
+    Ok(report)
 }
 
 /// Formats the `--validate` line listing crypto algorithms refused by `backend` in `alg::ALL` order.
@@ -629,12 +644,8 @@ pub(crate) fn serve_with_store(
 ) -> u8 {
     match boot(built_in, build, argv, preopened) {
         Ok(code) => code,
-        Err(Refused::One(refusal)) => {
-            eprintln!("[error] {refusal}");
-            1
-        }
-        Err(Refused::Config(items)) => {
-            eprintln!("{}", listed(BOOT_FATAL, &items));
+        Err(refused) => {
+            say(&refused.text(BOOT_FATAL));
             1
         }
     }
@@ -644,6 +655,11 @@ pub(crate) fn serve_with_store(
 enum Refused {
     One(Refusal),
     Config(Vec<String>),
+}
+
+impl_one! {
+    /// What is printed of it: the refusal, or the list under `code`.
+    impl Refused { fn text(&self, code: u16) -> String { match self { Self::One(refusal) => format!("[error] {refusal}"), Self::Config(items) => listed(code, items) } } }
 }
 
 impl From<Refusal> for Refused {
@@ -675,7 +691,7 @@ fn said_at_start(settled: &busbar_config::Settled, images: &[Image]) {
         log("INFO", &line);
     }
     let extra = busbar_admin::blocked_hosts(&settled.source.0).unwrap_or_default();
-    let blocked = busbar_admin::METADATA.len() - 2 + extra.len();
+    let blocked = busbar_admin::METADATA.len() + extra.len();
     busbar_host::needs::set_blocked_metadata_hosts(extra);
     log(
         "INFO",
@@ -709,10 +725,11 @@ fn said_then(settled: &busbar_config::Settled, images: &[Image]) {
     }
 }
 
-fn read(
+/// Reads one PEM reference through `resolve`: SecretCustody at boot, [`read_offline`] under `--validate`.
+fn read<B: AsRef<[u8]>>(
     what: &str,
     key: &busbar_config::Key,
-    custody: &busbar_engine::secrets::SecretCustody,
+    resolve: &impl Fn(&busbar_config::Key) -> Result<Option<B>, String>,
 ) -> Result<(String, busbar_host::tls::Wiped), String> {
     use busbar_config::Key;
     let (module, src, kind) = match key {
@@ -733,8 +750,7 @@ fn read(
         ),
         Key::Text(_) | Key::None => ("the inline value".into(), String::new(), "value"),
     };
-    let resolved = custody
-        .resolve_key_sync(key)
+    let resolved = resolve(key)
         .map_err(|why| {
             if matches!(key, Key::Env(_) | Key::File(_)) {
                 format!("secret {src} cannot resolve: {why}")
@@ -743,12 +759,13 @@ fn read(
             }
         })
         .and_then(|opt| {
-            let bytes = opt.ok_or_else(|| "the inline value is empty".to_owned())?;
+            let held = opt.ok_or_else(|| "the inline value is empty".to_owned())?;
+            let bytes = held.as_ref();
             if bytes.is_empty() && !src.is_empty() {
                 return Err(format!("secret {src} resolved to an EMPTY {kind}; a secret must be non-empty (fail-closed)"));
             }
             // Checked in place: the one copy made is the wiped one, on the refusal path too.
-            let text = std::str::from_utf8(bytes.as_slice())
+            let text = std::str::from_utf8(bytes)
                 .map_err(|_| format!("secret {src} is not valid UTF-8 PEM"))?;
             Ok((key.reference(), text.to_owned().into()))
         });
@@ -758,18 +775,18 @@ fn read(
 /// The TLS a listener terminates, from the `tls:` or `admin_tls:` block its slot names (fail closed: material that
 /// cannot be read, parsed or paired refuses the boot, naming the listener once). `None`: the slot serves plaintext
 /// (the config's `*_insecure_transport` acceptance, judged at load).
-fn secured(
+fn secured<B: AsRef<[u8]>>(
     settled: &busbar_config::Settled,
-    custody: &busbar_engine::secrets::SecretCustody,
+    resolve: &impl Fn(&busbar_config::Key) -> Result<Option<B>, String>,
     slot: &str,
     addr: &str,
 ) -> Result<Option<carriers::Tls>, Refusal> {
-    let fail = |why: String| boot_fatal(format!("TLS configuration error for '{addr}': {why}"));
+    let fail = |why: String| tls_refusal(addr, &why);
     let Some(refs) = settled.tls(slot) else {
         return Ok(None);
     };
     let refs = refs.map_err(fail)?;
-    let get = |what: &str, key: &busbar_config::Key| read(what, key, custody).map_err(fail);
+    let get = |what: &str, key: &busbar_config::Key| read(what, key, resolve).map_err(fail);
     let (cert, key) = (get("cert", &refs.cert)?, get("key", &refs.key)?);
     let ca = refs
         .client_ca
@@ -852,49 +869,33 @@ fn prepare(
 ) -> Result<Prepared, Refused> {
     retired_notices();
     let release = busbar_artifact_verifier::metadata::release::RELEASE;
+    // `--log` is in force from here on. Without one, `info` is until the configuration is read, then `log:`.
+    let log_flag = argv.log.as_deref().and_then(|raw| log_filter("--log", raw));
+    if let Some(level) = log_flag {
+        busbar_host::set_console_level(level);
+    }
     if argv.config_only {
         log("WARN", OVERLAY_IGNORED);
     }
     let (config_path, mut settled) = settle(argv)?;
-    // The effective `log:` is the console filter unless `--log` names one.
+    if log_flag.is_none() {
+        follow_log(&settled);
+    }
     if std::env::var_os("RUST_LOG").is_some_and(|v| !v.is_empty()) {
         log(
             "WARN",
             "RUST_LOG is set and is ignored; use --log or `log:` in config.yaml",
         );
     }
-    let cli_log = argv.log.as_deref().filter(|raw| {
-        if valid_log_filter(raw) {
-            true
-        } else {
-            log(
-                "WARN",
-                &format!(
-                    "the log filter from --log is not used ({raw:?}); use a level or directive such as `info` or `busbar=debug`"
-                ),
-            );
-            false
-        }
-    });
-    let filter = cli_log.map(str::to_owned).or_else(|| settled.log());
-    let lower = filter.as_deref().map(str::to_ascii_lowercase);
-    let debug = lower
-        .as_deref()
-        .is_some_and(|filter| filter.contains("debug") || filter.contains("trace"));
-    let quiet = lower
-        .as_deref()
-        .is_some_and(|filter| matches!(filter.trim(), "off" | "error" | "warn"));
-    let workers = settled.workers().unwrap_or_else(carriers::workers);
-    if !quiet {
-        log(
-            "INFO",
-            &format!(
-                "busbar starting version=\"{release}\" crypto_backend=\"{}\" crypto_module=\"{}\" data_workers={workers}",
-                busbar_crypto::BACKEND,
-                busbar_crypto::module_version()
-            ),
-        );
-    }
+    let mut workers = data_workers(&settled);
+    log(
+        "INFO",
+        &format!(
+            "busbar starting version=\"{release}\" crypto_backend=\"{}\" crypto_module=\"{}\" data_workers={workers}",
+            busbar_crypto::BACKEND,
+            busbar_crypto::module_version()
+        ),
+    );
     // Boot reads strictly (rc1's EnvSubst::Strict): an unset interpolated variable refuses it.
     if let Some(name) = settled.unset.first() {
         return Err(boot_fatal(format!("config.yaml: unset environment variable: {name}")).into());
@@ -1015,13 +1016,17 @@ fn prepare(
         if !o_refusals.is_empty() { return Err(Refused::Config(o_refusals)); }
         let extra = busbar_admin::blocked_hosts(&overlaid.source.0).ok_or_else(|| boot_fatal("config overlay: invalid document while parsing security.blocked_metadata_hosts"))?;
         busbar_host::needs::set_blocked_metadata_hosts(extra);
+        // Read from the file before the overlay was: the overlay's values are the ones in force.
+        let new_log = overlaid.log() != settled.log();
         (live_overlay_providers, live_overlay_root, settled) = (Some(catalog), overlay_root, overlaid);
+        if log_flag.is_none() && new_log { follow_log(&settled); }
+        let stated = std::mem::replace(&mut workers, data_workers(&settled));
+        if stated != workers { log("INFO", &format!("config overlay: data_workers={workers}")); }
     }
+    let debug = busbar_host::console_shows(DEBUG);
     // Said of the chain this node serves: an overlay may have opened the file's chain, or closed it.
     if settled_chains(&images, &settled).data.contains(&busbar_config::Member::Anonymous) {
-        eprintln!(
-            "[error] BUSBAR-8014: OPEN RELAY: `auth: {{ chain: [anonymous] }}` serves callers that present no credential"
-        );
+        say("[error] BUSBAR-8014: OPEN RELAY: `auth: { chain: [anonymous] }` serves callers that present no credential");
     }
     let pending_dep_id = publish_deployment_id(store.as_ref(), hop_guards.is_empty())?;
     let (mut pending_hw, mut pending_kf) = (Vec::new(), None);
@@ -1069,7 +1074,9 @@ fn prepare(
             .flat_map(|img| {
                 let words = Transport::upgrade_words(img);
                 let first = words.first()?;
-                let tr = Arc::new(Transport::open(img, first).ok()?);
+                let tried = Transport::open(img, first)
+                    .inspect_err(|why| log("WARN", &unopened(&img.alias, why)));
+                let tr = Arc::new(tried.ok()?);
                 Some(
                     words
                         .into_iter()
@@ -1089,7 +1096,8 @@ fn prepare(
         let share = settled.listeners().count();
         for (slot, addr) in settled.listeners() {
             let image = carriers::supplier(&images, slot)?;
-            let tls = secured(&settled, &custody, slot, addr)?;
+            let resolve = |key: &busbar_config::Key| custody.resolve_key_sync(key);
+            let tls = secured(&settled, &resolve, slot, addr)?;
             let transport = match opened
                 .iter()
                 .find(|(alias, _)| alias.as_ref() == image.alias.as_ref())
@@ -1183,7 +1191,7 @@ fn prepare(
     );
     // The issuer: its public paths answer before Authenticate while its preconditions hold.
     let door =
-        busbar_admin::issuer::build(&settled, &node).map_err(|why| Refused::Config(vec![why]))?;
+        busbar_admin::issuer::build(&settled, &node, debug).map_err(|why| Refused::Config(vec![why]))?;
     let issuer = door.clone();
     let node = Arc::new(node.opening(Some(busbar_admin::issuer::door(door))));
     if let Some(node_id) = settled.node_id() {
@@ -1319,11 +1327,18 @@ fn prepare(
             let admin = a.with_images(&images).with_retired_header(build.retired_header).issuing(issuer).exporting(Arc::clone(&exports)).reloading(config_path, argv.providers.clone());
             let admin = match opened.first() {
                 Some((_, transport)) => {
-                    let (transport, images, store, opening, reload_node) = (Arc::clone(transport), Arc::clone(&images), store.clone(), opening.clone(), Arc::clone(&node));
-                    admin.rebuilding(move |settled| { let built = rebuild(&images, settled, &transport, store.as_ref(), &opening)?; busbar_engine::authn::UNKNOWN_KEY_REFRESH_S.store(settled.unknown_key_refresh_s(), std::sync::atomic::Ordering::Relaxed); audit_hook_private_reach(&reload_node, settled); Ok(built) })
+                    let (transport, images, store, opening) = (Arc::clone(transport), Arc::clone(&images), store.clone(), opening.clone());
+                    admin.rebuilding(move |settled| { rebuild(&images, settled, &transport, store.as_ref(), &opening) })
                 }
                 None => admin,
             };
+            // What a generation sets process-wide or audits as applied: only once it is in force.
+            let live_node = Arc::clone(&node);
+            let admin = admin.published(move |settled| {
+                busbar_engine::authn::UNKNOWN_KEY_REFRESH_S.store(settled.unknown_key_refresh_s(), std::sync::atomic::Ordering::Relaxed);
+                if log_flag.is_none() { follow_log(settled); }
+                audit_hook_private_reach(&live_node, settled);
+            });
             let (val_images, boot_plugins, val_store) = (Arc::clone(&images), settled.plugins.clone(), store.clone());
             let admin = admin.validating(move |cand| {
                 let mut errs = cand.refusals.clone();
@@ -1352,7 +1367,6 @@ fn prepare(
                 errs.extend(judge_config(active_imgs, cand, &val_specs, &val_words));
                 errs.extend(busbar_admin::issuer::judge(cand));
                 errs.extend(busbar_engine::snapshot::judge_styled(active_imgs, cand));
-                if let Err(why) = busbar_engine::tokens::Signer::configured(cand) { errs.push(why); }
                 errs.extend(check_subsystems(active_imgs, &val_planes, cand).0);
                 if let Err(r) = busbar_engine::Snapshot::check(cand) { errs.push(r.to_string()); }
                 errs
@@ -1462,8 +1476,9 @@ fn serve(prepared: Prepared) -> Result<u8, Refused> {
     log("INFO", "shutdown signal received");
     log("INFO", "shutdown drain: phase=requests");
     node.stop();
-    if let Some(delay) = deregister_delay {
-        std::thread::sleep(delay);
+    // A `--stdio` run has no listener a balancer must stop using first.
+    if let Some(delay) = deregister_delay.filter(|_| !stdio) {
+        carriers::pause(delay);
     }
     for r in [&mut running, &mut admin_running].into_iter().flatten() {
         r.stop_accepting();
@@ -1479,8 +1494,9 @@ fn serve(prepared: Prepared) -> Result<u8, Refused> {
     node.sweep_unverified(true);
     // The data plane drained: every line it linked is vouched for by the final page before the notary stops.
     if let Err(why) = node.ledger().drain_journal() {
-        log("ERROR", &format!("shutdown drain incomplete: {why}"));
-        exit_code = 1;
+        exit_code = drain_status(&why, node.ledger().money_unavailable());
+        let line = format!("BUSBAR-9019: shutdown drain incomplete (exit {exit_code}): {why}");
+        log("ERROR", &line);
     }
     node.ledger().set_audit_sink(None);
     node.ledger().set_exports(None);
@@ -1595,3 +1611,7 @@ fn semver_less(a: &str, b: &str) -> bool { matches!((parse_semver(a), parse_semv
 #[cfg(test)]
 #[path = "boot_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "boot_settings_tests.rs"]
+mod settings_tests;

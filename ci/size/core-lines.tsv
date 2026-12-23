@@ -1,3 +1,5 @@
+# Codeaudit Wave 2, admin and bin (23 Dec 2026): total 159470 -> 159734 (+264; the tree stood at 159370), rows re-taken at the counted lines. Recorded in
+# CORE-SIZE-PLAN Admissions; ACK pending.
 # rc1 Engine batch (mr/rc1-engine-batch, 8 Dec 2026): every row re-taken from the merged tree by the core_lines rule (count replica
 # ENGFIX scratch-5040/cl.pl, which gives dev a5207dbb5f its 439994). The admission notes below each measured one source alone; merged,
 # the 6011 dead-code cut (plugin-loader -154), the LIM removals and the kernel fixes net out: total 439994 -> 439905 (-89; plugin-loader lib.rs drops the orphaned highwater lint gate, -15).
@@ -347,19 +349,19 @@
 # idiomatic AnswerSlab POD layout, zero-alloc SlabBuilder, single-pass host validator, plane r5 and transport r2
 # D_ANSWER_SLAB opt-in, unified TransportOut::SlabHead across busbar-host and plugin-loader, Q24 custody,
 # unpacked flat H1 passthrough, and batched audit chain; zero *_one! packing macros in slab.rs, RC3 59959 / 60500.
-busbar	1853
-busbar-admin	9225
+busbar	1815
+busbar-admin	9469
 busbar-artifact-verifier	4761
-busbar-config	5544
+busbar-config	5541
 busbar-contract	16624
 busbar-crypto	3453
 busbar-crypto-backend	1797
-busbar-engine	33397
+busbar-engine	33447
 busbar-ffi	5059
-busbar-host	9798
+busbar-host	9810
 busbar-kernel-breaker	1736
-busbar-plugin-sdk	44575
+busbar-plugin-sdk	44574
 busbar-ports	2735
 busbar-seal	41
 plugin-loader	18872
-total	159470
+total	159734

@@ -119,7 +119,7 @@ impl Party {
 }
 
 impl_one! {
-    fn audit(action: &str, party: &str, detail: &str) { eprintln!(" INFO busbar::audit: {action} party={party} detail={detail}"); }
+    fn audit(action: &str, party: &str, detail: &str) { busbar_host::say!(3, " INFO busbar::audit: {action} party={party} detail={detail}"); }
     fn text(digest: &[u8; 32]) -> String { format!("sha256:{}", codec::hex_lower(digest)) }
     fn digest(text: &str) -> Option<[u8; 32]> { codec::hex_decode(text.strip_prefix("sha256:")?.as_bytes())?.as_slice().try_into().ok() }
 }

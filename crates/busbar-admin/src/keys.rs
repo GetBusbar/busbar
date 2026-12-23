@@ -17,11 +17,93 @@ use crate::groups::Groups;
 use crate::{hex, quote, Answer};
 
 const SCOPES: [&str; 2] = ["full", "read-only"];
+/// The lifetime of a key whose mint states none.
+const DEFAULT_TTL_S: u64 = 90 * 86_400;
 
 #[cfg(test)]
 fn route(keys: &Keys, groups: &Groups, method: &str, route: &str, body: &[u8]) -> Option<Answer> {
     route_query(keys, groups, method, route, "", body, None)
 }
+
+/// The longest lifetime (seconds) a key write may state under the minter's role ceilings, given its grants.
+type CeilingOf<'a> = dyn Fn(&[(String, String)]) -> Result<Option<u64>, &'static str> + 'a;
+
+/// Who asks for a key write, and what its grants are judged against.
+#[derive(Clone, Copy)]
+pub(crate) struct Caller<'a> {
+    pub(crate) scope: &'a str,
+    /// The verbs it is held to (`admin.verbs`), when it is.
+    pub(crate) verbs: Option<&'a [String]>,
+    pub(crate) ceiling: Option<&'a CeilingOf<'a>>,
+    /// The member sets a key may be granted under `allow_caller_credential`, when they are known.
+    pub(crate) caller_sets: Option<&'a [String]>,
+    pub(crate) if_match: Option<&'a str>,
+}
+
+impl<'a> Caller<'a> {
+    /// A caller of `scope` and `verbs` alone.
+    #[cfg(test)]
+    pub(crate) fn plain(scope: &'a str, verbs: Option<&'a [String]>) -> Self {
+        Self {
+            scope,
+            verbs,
+            ceiling: None,
+            caller_sets: None,
+            if_match: None,
+        }
+    }
+
+    /// Whether an admin grant (`scope`, `verbs`) is no broader than this caller's own.
+    fn covers(&self, scope: &str, verbs: Option<&[String]>) -> bool {
+        let scoped = self.scope == "full" || scope != "full";
+        let held = self.verbs.is_none_or(|own| {
+            verbs.is_some_and(|asked| asked.iter().all(|v| own.iter().any(|h| h == v)))
+        });
+        scoped && held
+    }
+
+    busbar_engine::impl_one! {
+        /// Refuses a write on `key` when its stored admin grant is broader than this caller's.
+        fn admits(&self, key: &Key) -> Result<(), Answer> { let broader = key.admin.as_deref().is_some_and(|scope| !self.covers(scope, key.admin_verbs.as_deref())); if broader { return Err(Answer::refuse(403, "insufficient_scope", "this admin key holds broader permissions than the caller; only an unrestricted admin may change it")); } self.unmoved(key) }
+    }
+
+    /// Holds the caller's `If-Match` to the row the store is about to change.
+    fn unmoved(&self, key: &Key) -> Result<(), Answer> {
+        crate::check_etag(self.if_match, false, "key", || Some(key_etag(key)))
+    }
+
+    /// The ceiling on a write stating `grants`: its longest lifetime in seconds, or the refusal.
+    fn capped(&self, grants: &[(String, String)]) -> Result<Option<u64>, Answer> {
+        self.ceiling
+            .map_or(Ok(None), |judge| judge(grants))
+            .map_err(|why| Answer::refuse(403, "insufficient_scope", why))
+    }
+
+    busbar_engine::impl_one! {
+        /// Refuses an `allow_caller_credential` name that is no passthrough member set of the running configuration.
+        fn known_sets(&self, grants: &[(String, String)]) -> Result<(), Answer> { let Some(sets) = self.caller_sets else { return Ok(()); }; let asked = grants.iter().filter(|(field, _)| field == busbar_config::CALLER_GRANT).flat_map(|(_, list)| list_of(list)); for name in asked { if name != "*" && !sets.contains(&name) { return Err(body_err(format!("BUSBAR-3188: `allow_caller_credential` names `{name}`, which is no passthrough member set of the running configuration"))); } } Ok(()) }
+    }
+}
+
+busbar_engine::impl_one! {
+    fn body_err(why: impl Into<String>) -> Answer { Answer::bad("malformed_body", why) }
+    fn field_err(field: &str, want: &str) -> Answer { body_err(format!("invalid `{field}`: expected {want}")) }
+    fn no_object() -> Answer { body_err("the request body is not a valid JSON object") }
+}
+
+/// A group a key write provisioned (`true`) or took back (`false`), and the generation that did.
+pub(crate) type GroupEvent = Option<(String, u64, bool)>;
+
+busbar_engine::impl_one! {
+    /// The names a grant's JSON list holds.
+    fn list_of(json: &str) -> Vec<String> { let doc = busbar_plugin_sdk::yaml::from_str::<Value>(json).ok(); let items = doc.as_ref().and_then(Value::as_sequence); items.into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect() }
+}
+
+/// The longest key name, and 1.5.5's bounds on a key's labels.
+const NAME_MAX: usize = 256;
+const LABELS_MAX: usize = 16;
+const LABEL_NAME_MAX: usize = 64;
+const LABEL_VALUE_MAX: usize = 256;
 
 const KEY_REPLAY_SECS: u64 = 600;
 
@@ -29,7 +111,7 @@ pub(crate) static KEY_REPLAYS: LazyLock<Mutex<BTreeMap<(String, String), crate::
     LazyLock::new(Mutex::default);
 
 busbar_engine::impl_one! {
-    pub(crate) fn is_indeterminate(answer: &Answer) -> bool { answer.refusal.as_deref().is_some_and(|(r, _)| *r == "store_indeterminate") }
+    pub(crate) fn is_indeterminate(answer: &Answer) -> bool { answer.unsettled || answer.refusal.as_deref().is_some_and(|(r, _)| *r == "store_indeterminate") }
 }
 
 /// Computes the hex ETag digest over a key's mutable metadata fields, shared by HTTP `ETag` and body `etag`.
@@ -123,18 +205,25 @@ pub(crate) async fn with_idempotency(
         },
     )
     .await;
-    (
-        ans,
-        outcome,
-        did_apply.load(std::sync::atomic::Ordering::Relaxed),
-    )
+    let applied = did_apply.load(std::sync::atomic::Ordering::Relaxed);
+    if applied {
+        forget_secret_later();
+    }
+    (ans, outcome, applied)
+}
+
+busbar_engine::impl_one! {
+    /// Drops a retained one-time secret once its replay window has passed, whether or not another request comes.
+    fn forget_secret_later() { if let Ok(runtime) = tokio::runtime::Handle::try_current() { runtime.spawn(async { tokio::time::sleep(std::time::Duration::from_secs(KEY_REPLAY_SECS)).await; let mut held = crate::lock_of(&KEY_REPLAYS); crate::trust::expire(&mut held, crate::now_secs(), KEY_REPLAY_SECS); }); } }
 }
 
 busbar_engine::impl_one! {
     fn key_not_found(id: &str) -> Answer { Answer::refuse(404, "unknown_resource", format!("key `{id}` not found")) }
-    fn finish_pin(pin: Option<crate::groups::GroupPin<'_>>, keys: &Keys, commit: bool) -> Result<Option<u64>, Answer> { match pin { Some(p) if commit => { p.commit(); Ok(None) } Some(p) => p.rollback(keys), None => Ok(None) } }
+    /// Settles a write's group pin: the group event it leaves to record, as `(group, generation, created)`.
+    fn settle_pin(pin: Option<crate::groups::GroupPin<'_>>, name: Option<&str>, keys: &Keys, commit: bool) -> Result<GroupEvent, Answer> { let Some(p) = pin else { return Ok(None); }; let gen = if commit { p.commit() } else { p.rollback(keys)? }; Ok(name.zip(gen).map(|(n, g)| (n.to_owned(), g, commit))) }
 }
 
+#[cfg(test)]
 pub(crate) fn route_query(
     keys: &Keys,
     groups: &Groups,
@@ -144,46 +233,15 @@ pub(crate) fn route_query(
     body: &[u8],
     audit: Option<KeyAudit<'_>>,
 ) -> Option<Answer> {
-    if route == "/keys" {
-        let full = ("full", None);
-        return match method {
-            "GET" | "HEAD" => Some(list_page(keys, query)),
-            "POST" => Some(mint_issuing_audited(
-                keys,
-                groups,
-                body,
-                &[],
-                full,
-                audit,
-                None,
-            )),
-            _ => None,
-        };
-    }
-    let rest = route.strip_prefix("/keys/")?;
-    match (method, rest.split_once('/')) {
-        ("GET" | "HEAD", None) => Some(keys.get(rest).map_or_else(
-            || key_not_found(rest),
-            |key| Answer::new(200, view(&key, None)).tagged(key_etag(&key)),
-        )),
-        ("PATCH", None) => Some(patch(keys, groups, rest, body, audit)),
-        ("DELETE", None) => Some(match keys.delete_with(rest, audit) {
-            Ok(Some(_)) => Answer::new(204, ""),
-            Ok(None) => key_not_found(rest),
-            Err(why) => store_err("delete_key", &why),
-        }),
-        ("POST", Some((id, "rotate"))) => Some(match keys.rotate_with(id, audit) {
-            Ok(Some((key, token))) => Answer::new(200, view(&key, Some(&token))),
-            Ok(None) => key_not_found(id),
-            Err(why) => store_err("rotate_key", &why),
-        }),
-        ("POST", Some((id, "revoke"))) => Some(match keys.revoke_with(id, audit) {
-            Ok(Some(key)) => Answer::new(200, format!(r#"{{"revoked":{}}}"#, quote(&key.id))),
-            Ok(None) => key_not_found(id),
-            Err(why) => store_err("revoke_key", &why),
-        }),
-        _ => None,
-    }
+    let full = Caller::plain("full", None);
+    route_as(
+        keys, groups, method, route, query, body, audit, &full, &mut None,
+    )
+}
+
+busbar_engine::impl_one! {
+    /// The key routes for `caller`.
+    pub(crate) fn route_as(keys: &Keys, groups: &Groups, method: &str, route: &str, query: &str, body: &[u8], audit: Option<KeyAudit<'_>>, caller: &Caller<'_>, recorded: &mut GroupEvent) -> Option<Answer> { if route == "/keys" { return match method { "GET" | "HEAD" => Some(list_page(keys, query)), "POST" => Some(mint_issuing_audited(keys, groups, body, &[], caller, audit, recorded)), _ => None, }; } let rest = route.strip_prefix("/keys/")?; match (method, rest.split_once('/')) { ("GET" | "HEAD", None) => Some(keys.get(rest).map_or_else(|| key_not_found(rest), |key| Answer::new(200, view(keys, &key, None)).tagged(key_etag(&key)))), ("PATCH", None) => Some(patch(keys, groups, rest, body, audit, caller, recorded)), ("DELETE", None) => Some(match keys.delete_checked(rest, audit, |key| caller.unmoved(key)) { Ok(Some(Ok(_))) => Answer::new(204, ""), Ok(Some(Err(refused))) => refused, Ok(None) => key_not_found(rest), Err(why) => store_err("delete_key", &why), }), ("POST", Some((id, "rotate"))) => Some(match keys.rotate_checked(id, audit, |key| caller.admits(key)) { Ok(Some(Ok((key, token, exp)))) => { Answer::new(200, view(keys, &key, Some((token.as_str(), exp)))) } Ok(Some(Err(refused))) => refused, Ok(None) => key_not_found(id), Err(why) => store_err("rotate_key", &why), }), ("POST", Some((id, "revoke"))) => Some(match keys.revoke_with(id, audit) { Ok(Some(key)) => Answer::new(200, format!(r#"{{"revoked":{}}}"#, quote(&key.id))), Ok(None) => key_not_found(id), Err(why) => store_err("revoke_key", &why), }), _ => None, } }
 }
 
 #[cfg(test)]
@@ -199,7 +257,8 @@ fn mint_issuing(
     shapes: &[(String, IssuedShape)],
     caller: (&str, Option<&[String]>),
 ) -> Answer {
-    mint_issuing_audited(keys, groups, body, shapes, caller, None, None)
+    let caller = Caller::plain(caller.0, caller.1);
+    mint_issuing_audited(keys, groups, body, shapes, &caller, None, &mut None)
 }
 
 /// Handles `POST /keys`, validating grants, optional group provisioning, and issued auth-plugin credentials.
@@ -208,25 +267,32 @@ pub(crate) fn mint_issuing_audited(
     groups: &Groups,
     body: &[u8],
     shapes: &[(String, IssuedShape)],
-    caller: (&str, Option<&[String]>),
+    caller: &Caller<'_>,
     audit: Option<KeyAudit<'_>>,
-    provisioned_out: Option<&mut Option<(String, u64, bool)>>,
+    recorded: &mut GroupEvent,
 ) -> Answer {
-    let (caller_scope, caller_verbs) = caller;
-    if caller_scope != "full" {
+    if caller.scope != "full" {
         let msg = "admin credential does not hold the required permission";
-        return Answer::refuse(403, "forbidden", msg);
+        return Answer::refuse(403, "insufficient_scope", msg);
     }
     let Some(doc) = crate::object(body) else {
-        return Answer::new(400, "");
+        return no_object();
     };
-    let opt_str = |v: Option<&Value>| match v.filter(|v| !v.is_null()) {
+    let opt_str = |field: &str| match doc.get(field).filter(|v| !v.is_null()) {
         None => Ok(None),
-        Some(v) => v.as_str().map(|s| Some(s.to_owned())).ok_or(()),
+        Some(v) => v
+            .as_str()
+            .map(|s| Some(s.to_owned()))
+            .ok_or_else(|| field_err(field, "a string")),
     };
     let admin = doc.get("admin").filter(|admin| !admin.is_null());
-    if admin.is_some_and(|a| crate::control::unknown_field(a, &["scope", "verbs"]).is_some()) {
-        return Answer::new(400, "");
+    if admin.is_some_and(|a| !a.is_mapping()) {
+        return field_err("admin", "an object with `scope` and `verbs`");
+    }
+    if let Some(other) = admin.and_then(|a| crate::control::unknown_field(a, &["scope", "verbs"])) {
+        return body_err(format!(
+            "unknown field `{other}` in `admin`, expected `scope` or `verbs`"
+        ));
     }
     let scope = match admin {
         None => None,
@@ -236,48 +302,65 @@ pub(crate) fn mint_issuing_audited(
             .filter(|s| SCOPES.contains(s))
         {
             Some(scope) => Some(scope.to_owned()),
-            None => return Answer::new(400, ""),
+            None => return field_err("admin.scope", "`read-only` or `full`"),
         },
     };
-    let opt_str_list = |v: Option<&Value>| -> Result<Option<Vec<String>>, ()> {
+    let opt_str_list = |field: &str, v: Option<&Value>| -> Result<Option<Vec<String>>, Answer> {
         v.filter(|v| !v.is_null())
             .map(|l| {
                 l.as_sequence()
                     .and_then(|s| s.iter().map(|i| i.as_str().map(str::to_owned)).collect())
-                    .ok_or(())
+                    .ok_or_else(|| field_err(field, "a list of strings"))
             })
             .transpose()
     };
-    let Ok(admin_verbs) = opt_str_list(admin.and_then(|a| a.get("verbs"))) else {
-        return Answer::new(400, "");
+    let admin_verbs = match opt_str_list("admin.verbs", admin.and_then(|a| a.get("verbs"))) {
+        Ok(verbs) => verbs,
+        Err(refused) => return refused,
     };
-    if let (Some(allowed), Some(_)) = (caller_verbs, &scope) {
-        if admin_verbs
-            .as_ref()
-            .is_none_or(|req| req.iter().any(|v| !allowed.iter().any(|h| h == v)))
-        {
-            let msg = "cannot mint an admin key with broader permissions than the caller";
-            return Answer::refuse(403, "forbidden", msg);
-        }
+    if let Some(unknown) = admin_verbs
+        .iter()
+        .flatten()
+        .find(|verb| !crate::known_verb(verb))
+    {
+        return body_err(format!(
+            "`admin.verbs` names `{unknown}`, which is no admin operation"
+        ));
+    }
+    if scope
+        .as_deref()
+        .is_some_and(|scope| !caller.covers(scope, admin_verbs.as_deref()))
+    {
+        let msg = "cannot mint an admin key with broader permissions than the caller";
+        return Answer::refuse(403, "insufficient_scope", msg);
     }
     const KNOWN_FIELDS: &str =
         "name admin group parent audience expires_at expires_in issue labels";
     let mut grants = Vec::new();
     for (field, list) in doc.as_mapping().into_iter().flatten() {
-        let Some(field) = field.as_str() else {
-            return Answer::new(400, "");
-        };
+        let field = field.as_str().unwrap_or_default();
         if is_grant(field) && is_str_list(list) {
             grants.push((field.to_owned(), crate::control::to_json(list)));
-        } else if is_grant(field) || !KNOWN_FIELDS.split(' ').any(|k| k == field) {
-            return Answer::new(400, "");
+        } else if is_grant(field) {
+            return field_err(field, "a list of strings");
+        } else if !KNOWN_FIELDS.split(' ').any(|k| k == field) {
+            return body_err(format!("unknown field `{field}`"));
         }
     }
-    let Ok(labels) = parse_labels(doc.get("labels")) else {
-        return Answer::new(400, "");
+    if let Err(refused) = caller.known_sets(&grants) {
+        return refused;
+    }
+    let longest = match caller.capped(&grants) {
+        Ok(longest) => longest,
+        Err(refused) => return refused,
     };
-    let Ok(issue) = opt_str_list(doc.get("issue")) else {
-        return Answer::new(400, "");
+    let labels = match parse_labels(doc.get("labels")) {
+        Ok(labels) => labels,
+        Err(refused) => return refused,
+    };
+    let issue = match opt_str_list("issue", doc.get("issue")) {
+        Ok(issue) => issue,
+        Err(refused) => return refused,
     };
     let issued = match issue.as_deref().unwrap_or(&[]) {
         [] => None,
@@ -287,28 +370,56 @@ pub(crate) fn mint_issuing_audited(
         },
         _ => return Answer::bad("malformed_body", "`issue` names more than one kind; a mint issues at most one"),
     };
-    let (Ok(name), Ok(group), Ok(parent), Ok(audience), Ok(expires_in)) = (
-        opt_str(doc.get("name")),
-        opt_str(doc.get("group")),
-        opt_str(doc.get("parent")),
-        opt_str(doc.get("audience")),
-        opt_str(doc.get("expires_in")),
-    ) else {
-        return Answer::new(400, "");
+    let (name, group, parent, audience, expires_in) = match (
+        opt_str("name"),
+        opt_str("group"),
+        opt_str("parent"),
+        opt_str("audience"),
+        opt_str("expires_in"),
+    ) {
+        (Ok(n), Ok(g), Ok(p), Ok(a), Ok(e)) => (n, g, p, a, e),
+        (Err(e), ..)
+        | (_, Err(e), ..)
+        | (_, _, Err(e), ..)
+        | (_, _, _, Err(e), _)
+        | (.., Err(e)) => return e,
     };
+    let Some(name) = name else {
+        return body_err("missing field `name`");
+    };
+    if name.len() > NAME_MAX {
+        let why = format!(
+            "`name` is {} bytes; it must be at most {NAME_MAX}",
+            name.len()
+        );
+        return Answer::bad("overlong", why);
+    }
+    if audience.as_deref().is_some_and(|a| a.trim().is_empty()) {
+        return field_err("audience", "a non-empty string");
+    }
+    if audience.is_some() && issued.is_some() {
+        return body_err("`audience` cannot be combined with `issue`: an issued credential is bound to no audience");
+    }
     // The token's expiry: `expires_at` (Unix seconds) or `expires_in` (`<n>s`, `m`, `h` or `d`), never both.
     let exp = match (doc.get("expires_at").filter(|v| !v.is_null()), expires_in) {
         (None, None) => None,
         (Some(at), None) => match at.as_u64() {
             Some(at) if at <= now_s() => return past(),
             Some(at) => Some(at),
-            None => return Answer::new(400, ""),
+            None => return field_err("expires_at", "a Unix time in whole seconds"),
         },
         (None, Some(span)) => match lifetime(&span) {
             Some(secs) => Some(now_s().saturating_add(secs)),
-            None => return Answer::new(400, ""),
+            None => return field_err("expires_in", "a duration such as `30m`, `24h` or `7d`"),
         },
-        (Some(_), Some(_)) => return Answer::new(400, ""),
+        (Some(_), Some(_)) => {
+            let why = "`expires_in` and `expires_at` are mutually exclusive; set at most one";
+            return Answer::bad("key_expiry_fields", why);
+        }
+    };
+    let exp = match within(longest, exp) {
+        Ok(exp) => exp,
+        Err(refused) => return refused,
     };
     let pin = match (group.as_deref(), parent.as_deref()) {
         (None, Some(_)) => return Answer::bad("parent_without_group", "`parent` was given without `group`; `parent` names the group to auto-provision `group` under, so `group` is required with it"),
@@ -321,7 +432,7 @@ pub(crate) fn mint_issuing_audited(
     let provision = pin.as_ref().is_some_and(|p| p.provisioned);
     let provisioned_gen = pin.as_ref().and_then(|p| p.committed_gen);
     let asked = Mint {
-        name: name.unwrap_or_default(),
+        name,
         admin: scope,
         admin_verbs,
         group: group.clone(),
@@ -334,15 +445,11 @@ pub(crate) fn mint_issuing_audited(
     let minted = keys.mint_audited_guarded(asked, issued, audit, group_guard, provisioned_gen);
     match minted {
         Ok((key, token, credential)) => {
-            let _ = finish_pin(pin, keys, true);
-            if let (Some(gname), Some(gen)) =
-                (group.as_ref().filter(|_| provision), provisioned_gen)
-            {
-                if let Some(slot) = provisioned_out {
-                    *slot = Some((gname.clone(), gen, true));
-                }
+            if let Ok(event) = settle_pin(pin, group.as_deref(), keys, true) {
+                *recorded = event;
             }
-            let mut body = view(&key, Some(&token));
+            let signed_to = key.expires_at.unwrap_or_default();
+            let mut body = view(keys, &key, Some((token.as_str(), signed_to)));
             body.pop();
             if let (Some((kind, _)), Some((public_id, secret))) = (issued, credential) {
                 let (k, p, s) = (quote(kind), quote(&public_id), quote(&secret));
@@ -356,24 +463,9 @@ pub(crate) fn mint_issuing_audited(
         }
         Err(why) => {
             let indet = why.starts_with("indeterminate:");
-            let rb = finish_pin(pin, keys, indet);
-            if indet {
-                if let (Some(gname), Some(gen)) =
-                    (group.as_ref().filter(|_| provision), provisioned_gen)
-                {
-                    if let Some(slot) = provisioned_out {
-                        *slot = Some((gname.clone(), gen, true));
-                    }
-                }
-            } else if let Ok(Some(rb_gen)) = rb {
-                if let (Some(gname), Some(slot)) =
-                    (group.as_ref().filter(|_| provision), provisioned_out)
-                {
-                    *slot = Some((gname.clone(), rb_gen, false));
-                }
-            }
-            if let Err(rb_err) = rb {
-                return rb_err;
+            match settle_pin(pin, group.as_deref(), keys, indet) {
+                Ok(event) => *recorded = event,
+                Err(refused) => return refused,
             }
             store_err("create_key", &why)
         }
@@ -386,7 +478,10 @@ fn is_str_list(v: &Value) -> bool {
 }
 
 fn store_err(op: &str, why: &str) -> Answer {
-    eprintln!("ERROR busbar: admin store operation failed operation={op} error={why}");
+    busbar_host::say!(
+        1,
+        "ERROR busbar: admin store operation failed operation={op} error={why}"
+    );
     if why.starts_with("indeterminate:") {
         let msg = "store commit outcome indeterminate; check resource state before retrying";
         Answer::refuse(503, "store_indeterminate", msg)
@@ -395,9 +490,18 @@ fn store_err(op: &str, why: &str) -> Answer {
             "stale_if_match",
             "group configuration changed during key mutation",
         )
+    } else if let Some(over) = why.strip_prefix(busbar_engine::authn::OVER_KEY_CAP) {
+        Answer::conflict("at_key_cap", over)
+    } else if why.ends_with("no signing key is configured") {
+        Answer::conflict("no_signing_key", "signed-token keys are unavailable: no signing key is configured; set auth.signing_key (`busbar --generate-signing-key` writes one)")
     } else {
         Answer::new(500, "")
     }
+}
+
+busbar_engine::impl_one! {
+    /// The expiry a write may state under a ceiling of `longest` seconds: the ceiling where it states none, refused past it.
+    fn within(longest: Option<u64>, exp: Option<u64>) -> Result<Option<u64>, Answer> { let Some(longest) = longest else { return Ok(exp); }; let latest = now_s().saturating_add(longest); match exp { Some(at) if at > latest => Err(Answer::refuse(403, "insufficient_scope", format!("this expiry is past the mint ceiling the minter's roles hold ({longest} s, auth.policy.mint_ceilings)"))), Some(at) => Ok(Some(at)), None => Ok(Some(latest.min(now_s().saturating_add(DEFAULT_TTL_S)))), } }
 }
 
 /// Handles `PATCH /keys/{id}` for `enabled`, `group`, `expires_at`, `labels`, and `allowed_<term>` grants.
@@ -407,9 +511,11 @@ fn patch(
     id: &str,
     body: &[u8],
     audit: Option<KeyAudit<'_>>,
+    caller: &Caller<'_>,
+    recorded: &mut GroupEvent,
 ) -> Answer {
     let Some(doc) = crate::object(body) else {
-        return Answer::new(400, "");
+        return no_object();
     };
     let pairs = doc.as_mapping().map_or(&[][..], Vec::as_slice);
     let (mut enabled, mut group, mut expires_at, mut labels, mut grants) =
@@ -420,7 +526,7 @@ fn patch(
             ("group", value) if value.is_null() => group = Some(None),
             ("group", value) => match value.as_str() {
                 Some(name) => group = Some(Some(name.to_owned())),
-                None => return Answer::new(400, ""),
+                None => return field_err("group", "a group name or null"),
             },
             ("expires_at", value) if value.is_null() => expires_at = Some(None),
             ("expires_at", value) if value.as_u64().is_some() => {
@@ -431,19 +537,39 @@ fn patch(
             }
             ("labels", value) => match parse_labels(Some(value)) {
                 Ok(parsed) => labels = Some(parsed),
-                Err(()) => return Answer::new(400, ""),
+                Err(refused) => return refused,
             },
             (field, list) if is_grant(field) && is_str_list(list) => {
                 grants.push((field.to_owned(), crate::control::to_json(list)));
             }
-            _ => return Answer::new(400, ""),
+            ("enabled", _) => return field_err("enabled", "a boolean"),
+            ("expires_at", _) => {
+                return field_err("expires_at", "a Unix time in whole seconds or null")
+            }
+            (field, _) if is_grant(field) => return field_err(field, "a list of strings"),
+            (field, _) => return body_err(format!("unknown field `{field}`")),
         }
+    }
+    if let Err(refused) = caller.known_sets(&grants) {
+        return refused;
+    }
+    match caller.capped(&grants) {
+        Ok(Some(longest)) => match expires_at {
+            Some(None) => return Answer::refuse(403, "insufficient_scope", "the minter's roles hold a mint ceiling (auth.policy.mint_ceilings), so this key's expiry cannot be cleared"),
+            Some(asked) => {
+                if let Err(refused) = within(Some(longest), asked) {
+                    return refused;
+                }
+            }
+            None => {}
+        },
+        Ok(None) => {}
+        Err(refused) => return refused,
     }
     let group_pin = match group.as_ref().and_then(|g| g.as_deref()) {
         Some(name) => match groups.acquire_for_mint(name, None) {
             Ok(pin) => Some(pin),
-            Err(e) if e.status >= 500 => return e,
-            Err(_) => return Answer::new(400, ""),
+            Err(refused) => return refused,
         },
         None => None,
     };
@@ -451,8 +577,10 @@ fn patch(
         .as_ref()
         .and_then(crate::groups::GroupPin::gen_guard);
     let changed = keys.try_change_guarded(id, audit, group_guard, |key| {
+        caller.admits(key)?;
         if enabled == Some(true) && key.revoked {
-            return Err("BUSBAR-4044: a revoked key is never re-enabled");
+            let why = "BUSBAR-4044: a revoked key is never re-enabled";
+            return Err(Answer::conflict("key_revoked", why));
         }
         if let Some(enabled) = enabled {
             key.enabled = enabled;
@@ -479,12 +607,14 @@ fn patch(
         || changed
             .as_ref()
             .is_err_and(|w| w.starts_with("indeterminate:"));
-    if let Err(rb_err) = finish_pin(group_pin, keys, commit) {
-        return rb_err;
+    let named = group.as_ref().and_then(|g| g.as_deref());
+    match settle_pin(group_pin, named, keys, commit) {
+        Ok(event) => *recorded = event,
+        Err(refused) => return refused,
     }
     match changed {
-        Ok(Some(Ok(key))) => Answer::new(200, view(&key, None)).tagged(key_etag(&key)),
-        Ok(Some(Err(why))) => Answer::conflict("state_conflict", why),
+        Ok(Some(Ok(key))) => Answer::new(200, view(keys, &key, None)).tagged(key_etag(&key)),
+        Ok(Some(Err(refused))) => refused,
         Ok(None) => key_not_found(id),
         Err(why) => store_err("patch_key", &why),
     }
@@ -509,21 +639,13 @@ fn lifetime(span: &str) -> Option<u64> {
 
 busbar_engine::impl_one! {
     fn is_grant(field: &str) -> bool { field.starts_with("allowed_") || field == busbar_config::CALLER_GRANT }
-    pub(crate) fn misnamed_grant(grants: &[String], body: &[u8]) -> bool { crate::object(body).as_ref().and_then(Value::as_mapping).into_iter().flatten().filter_map(|(f, _)| f.as_str()).any(|f| f.starts_with("allowed_") && !grants.iter().any(|g| g == f)) }
+    /// Refuses a body stating an `allowed_*` grant no loaded plane declares.
+    pub(crate) fn misnamed_grant(grants: &[String], body: &[u8]) -> Option<Answer> { let doc = crate::object(body)?; let field = doc.as_mapping()?.iter().filter_map(|(f, _)| f.as_str()).find(|f| f.starts_with("allowed_") && !grants.iter().any(|g| g == f))?; Some(body_err(format!("`{field}` names no loaded plane's grant; this node takes {}", grants.join(", ")))) }
 }
 
-/// Parses a `labels` object (or absent/`null` -> empty map). Refuses non-string keys or values.
-fn parse_labels(value: Option<&Value>) -> Result<BTreeMap<String, String>, ()> {
-    let Some(value) = value.filter(|v| !v.is_null()) else {
-        return Ok(BTreeMap::new());
-    };
-    value
-        .as_mapping()
-        .ok_or(())?
-        .iter()
-        .map(|(k, v)| Some((k.as_str()?.to_owned(), v.as_str()?.to_owned())))
-        .collect::<Option<_>>()
-        .ok_or(())
+busbar_engine::impl_one! {
+    /// Parses a `labels` object (or absent/`null` -> empty map), refusing names or values that are no text or too long.
+    fn parse_labels(value: Option<&Value>) -> Result<BTreeMap<String, String>, Answer> { let bad = |why: String| Answer::bad("invalid_labels", why); let Some(value) = value.filter(|v| !v.is_null()) else { return Ok(BTreeMap::new()); }; let labels: BTreeMap<String, String> = value.as_mapping().and_then(|pairs| { pairs.iter().map(|(k, v)| Some((k.as_str()?.to_owned(), v.as_str()?.to_owned()))).collect() }).ok_or_else(|| bad("`labels` must be an object of text values".to_owned()))?; if labels.len() > LABELS_MAX { return Err(bad(format!("too many labels: {} (max {LABELS_MAX})", labels.len()))); } for (name, text) in &labels { if name.is_empty() || name.len() > LABEL_NAME_MAX || text.len() > LABEL_VALUE_MAX { return Err(bad(format!("a label name must be 1 to {LABEL_NAME_MAX} bytes and its value at most {LABEL_VALUE_MAX}"))); } } Ok(labels) }
 }
 
 busbar_engine::impl_one! {
@@ -583,7 +705,7 @@ fn list_page(keys: &Keys, query: &str) -> Answer {
         limit,
         &cur_prefix,
         |k| k.id.clone(),
-        |key| view(key, None),
+        |key| view(keys, key, None),
     )
 }
 
@@ -602,7 +724,8 @@ fn state(key: &Key) -> &'static str {
     }
 }
 
-fn view(key: &Key, token: Option<&str>) -> String {
+/// A key's `KeyView`; `token` adds a just-signed token and the Unix second it is signed to expire at.
+fn view(keys: &Keys, key: &Key, token: Option<(&str, u64)>) -> String {
     let secs = |value: Option<u64>| value.map_or_else(|| "null".to_owned(), |at| at.to_string());
     let mut out = String::with_capacity(512);
     let _ = write!(
@@ -638,10 +761,34 @@ fn view(key: &Key, token: Option<&str>) -> String {
         },
     );
     let etag = key_etag_raw(key);
+    if let Some(audience) = key.audience.as_deref() {
+        let _ = write!(out, r#","aud":{}"#, quote(audience));
+    }
+    let revocation = key.revoked_at.filter(|_| key.revoked).map_or_else(
+        || "null".to_owned(),
+        |at| format!(r#"{{"reason":"revoked","at":{at}}}"#),
+    );
+    let issued: Vec<String> = keys
+        .issued_ids(&key.id)
+        .iter()
+        .map(|(kind, id)| {
+            format!(
+                r#"{{"public_id":{},"kind":{},"slot":0,"created_at":{}}}"#,
+                quote(id),
+                quote(kind),
+                key.created_at
+            )
+        })
+        .collect();
+    let _ = write!(
+        out,
+        r#","revocation":{revocation},"credentials":[{}]"#,
+        issued.join(",")
+    );
     let _ = write!(
         out,
         r#","expires_at":{},"deleted_at":{},"minted_by":null,"minted_via":null,"idp_subject":{},"binding_mode":null,"admin":{admin},"rotation":{{"generation":"{}","rotated_at":{},"count":"{}"}},"origin":"created","etag":{},"state":{}"#,
-        secs(key.expires_at),
+        secs(token.map(|(_, exp)| exp).or(key.expires_at)),
         secs(key.deleted_at),
         crate::opt_quote(key.idp.as_ref().map(|(_, subject)| subject.as_str())),
         key.rotation_count.saturating_add(1),
@@ -650,7 +797,7 @@ fn view(key: &Key, token: Option<&str>) -> String {
         quote(&etag),
         quote(state(key)),
     );
-    if let Some(token) = token {
+    if let Some((token, _)) = token {
         let _ = write!(out, r#","token":{}"#, quote(token));
     }
     out.push('}');
@@ -786,7 +933,7 @@ mod tests {
             br#"{"name":"k","allowed_streams":["*"],"group":"g"}"#,
             br#"{"name":"k"}"#,
         ] {
-            assert!(!misnamed_grant(&grants, body));
+            assert!(misnamed_grant(&grants, body).is_none());
         }
         for field in [
             "allowed_pool",
@@ -796,7 +943,10 @@ mod tests {
             "allowed_mcp_tools",
         ] {
             let body = format!(r#"{{"name":"k","{field}":["*"]}}"#);
-            assert!(misnamed_grant(&grants, body.as_bytes()), "{field}");
+            assert!(
+                misnamed_grant(&grants, body.as_bytes()).is_some(),
+                "{field}"
+            );
         }
     }
 }
@@ -1048,7 +1198,7 @@ mod issue_tests {
 
         // Body `etag` must match the HTTP `ETag` / `If-Match` value.
         let key = keys.list().into_iter().next().expect("minted key");
-        let body = view(&key, None);
+        let body = view(&keys, &key, None);
         let expected_hdr = key_etag(&key);
         let unquoted = expected_hdr.trim_matches('"');
         assert!(
@@ -1057,14 +1207,12 @@ mod issue_tests {
         );
 
         // Explicit `admin.verbs: []` stays deny-all (never wildcard None), and `enabled`/`labels` advance `key_etag`.
-        let empty_v = mint_issuing_audited(
+        let empty_v = mint_issuing(
             &keys,
             &groups,
             br#"{"name":"deny-all","admin":{"scope":"full","verbs":[]}}"#,
             &[],
             ("full", None),
-            None,
-            None,
         );
         assert_eq!(empty_v.status, 201);
         assert!(

@@ -21,6 +21,7 @@ mod streams;
 mod trust;
 mod usage;
 mod versions;
+mod wire;
 
 use busbar_config::load::DocExt as _;
 use std::borrow::Cow;
@@ -30,7 +31,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use busbar_config::Settled;
-use busbar_engine::pipeline::{whole, Opened, TOO_LARGE, UNAVAILABLE};
+use busbar_engine::pipeline::{whole, Opened};
 use busbar_engine::{Chain, Link, Node, Outcome, Principal, Serving};
 use busbar_host::carriers::{Exchange, Request, Respond};
 use busbar_host::errors::quote;
@@ -49,6 +50,7 @@ pub use groups::{
 pub use reads::{blocked_hosts, METADATA};
 
 use groups::Groups;
+use wire::refusal;
 
 const MOUNT: &str = "/api/v1/admin";
 const API_REVISION: u32 = 1;
@@ -68,6 +70,8 @@ pub(crate) struct Answer {
     config_version: Option<u64>,
     stream: Option<Box<streams::Feed>>,
     fields: Vec<(&'static str, String)>,
+    /// Whether the store may have applied what this refusal reports: its `Idempotency-Key` stays claimed.
+    unsettled: bool,
 }
 
 pub(crate) fn query_of(head: Records<'_>) -> &str {
@@ -159,6 +163,10 @@ struct OpSpec {
     segs: Vec<String>,
     verb: String,
     full: bool,
+    /// The audit action its rows state (`x-busbar-audit-action`), when it writes any.
+    action: Option<String>,
+    /// Whether it is served below the admin mount.
+    mounted: bool,
 }
 
 static OPENAPI_OPS: std::sync::LazyLock<Vec<OpSpec>> = std::sync::LazyLock::new(|| {
@@ -190,6 +198,11 @@ static OPENAPI_OPS: std::sync::LazyLock<Vec<OpSpec>> = std::sync::LazyLock::new(
                 segs: segs.clone(),
                 verb: verb.to_owned(),
                 full: op.get("x-busbar-required-scope").and_then(|v| v.as_str()) == Some("full"),
+                action: op
+                    .get("x-busbar-audit-action")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned),
+                mounted: path.starts_with(MOUNT),
             });
         }
     }
@@ -201,16 +214,58 @@ busbar_engine::impl_one! {
     fn always_allowed_verb(v: &str) -> bool { matches!(v, "get_whoami" | "get_openapi_json" | "get_operations_key") }
 }
 
+/// Whether `verb` names an admin operation of the served document.
+pub(crate) fn known_verb(verb: &str) -> bool {
+    OPENAPI_OPS.iter().any(|op| op.verb == verb)
+}
+
+/// The operation of the served document `method` on `route` is.
+fn op_of(method: &str, route: &str) -> Option<&'static OpSpec> {
+    let segs: Vec<&str> = route.trim_start_matches('/').split('/').collect();
+    OPENAPI_OPS.iter().find(|op| op.matches(method, &segs))
+}
+
+/// The audit action of `method` on `route`, for an operation that writes rows.
+pub(crate) fn audit_action(method: &str, route: &str) -> Option<&'static str> {
+    op_of(method, route)?.action.as_deref()
+}
+
+busbar_engine::impl_one! {
+    /// `405` with the methods `route` takes, when it is a core route served under others than `method`.
+    fn wrong_method(method: &str, route: &str) -> Option<Answer> { let segs: Vec<&str> = route.trim_start_matches('/').split('/').collect(); let named = |op: &&OpSpec| op.mounted && op.segs.first().is_some_and(|s| !s.starts_with('{')); let mut takes: Vec<&str> = Vec::new(); for op in OPENAPI_OPS.iter().filter(named).filter(|op| op.at(&segs)) { takes.push(&op.method); if op.method == "GET" { takes.push("HEAD"); } } takes.sort_unstable(); takes.dedup(); if takes.is_empty() || takes.contains(&method) { return None; } let allow = takes.join(", "); let why = format!("this path takes {allow}, not {method}"); Some(Answer::refuse(405, "method_not_allowed", why).with("allow", allow)) }
+}
+
+/// Why `settled` cannot be served: a role binding naming no admin operation, a cap that is no number, a base group
+/// the tree cannot read. One judgement for `--validate`, boot, apply and reload.
+pub fn judge(settled: &Settled) -> Vec<String> {
+    let mut out = settled.judge_verbs(known_verb);
+    out.extend(settled.judge_sprawl_caps());
+    out.extend(groups::judge(&settled.source.0));
+    out
+}
+
 impl OpSpec {
     busbar_engine::impl_one! {
-        fn matches(&self, method: &str, segs: &[&str]) -> bool { let m = if method == "HEAD" { "GET" } else { method }; if self.method != m { return false; } else if self.segs.len() == segs.len() { return self.segs.iter().zip(segs).all(|(p, s)| !s.is_empty() && (p.starts_with('{') || p == s)); } self.segs.last().is_some_and(|p| p == "{target}") && segs.len() > self.segs.len() && self.segs[..self.segs.len() - 1].iter().zip(segs).all(|(p, s)| !s.is_empty() && (p.starts_with('{') || p == s)) && segs[self.segs.len() - 1..].iter().all(|s| !s.is_empty()) }
+        fn matches(&self, method: &str, segs: &[&str]) -> bool { let m = if method == "HEAD" { "GET" } else { method }; self.method == m && self.at(segs) }
+        /// Whether its path is `segs`.
+        fn at(&self, segs: &[&str]) -> bool { if self.segs.len() == segs.len() { return self.segs.iter().zip(segs).all(|(p, s)| !s.is_empty() && (p.starts_with('{') || p == s)); } self.segs.last().is_some_and(|p| p == "{target}") && segs.len() > self.segs.len() && self.segs[..self.segs.len() - 1].iter().zip(segs).all(|(p, s)| !s.is_empty() && (p.starts_with('{') || p == s)) && segs[self.segs.len() - 1..].iter().all(|s| !s.is_empty()) }
     }
 }
 
 impl Who {
     busbar_engine::impl_one! {
         /// Whether this principal is permitted to call `(method, route)` using canonical OpenAPI verbs and required scopes.
-        fn permits(&self, method: &str, route: &str) -> bool { let segs: Vec<&str> = route.trim_start_matches('/').split('/').collect(); match OPENAPI_OPS.iter().find(|op| op.matches(method, &segs)) { Some(op) => (!op.full || self.scope == "full") && self.verbs.as_ref().is_none_or(|vs| always_allowed_verb(&op.verb) || vs.iter().any(|h| h == &op.verb)), None => (matches!(method, "GET" | "HEAD") || self.scope == "full") && self.verbs.is_none() } }
+        fn permits(&self, method: &str, route: &str) -> bool { let read = matches!(method, "GET" | "HEAD"); match op_of(method, route) { Some(op) => (!op.full || self.scope == "full") && self.verbs.as_ref().is_none_or(|vs| always_allowed_verb(&op.verb) || vs.iter().any(|h| h == &op.verb)), None if read => self.reads_all(), None => self.scope == "full" && self.verbs.is_none() } }
+        /// Whether it holds every read: a verb list that names them all (a `read-only` role beside a `verbs:` one) is one.
+        fn reads_all(&self) -> bool { self.verbs.as_ref().is_none_or(|vs| !vs.is_empty() && OPENAPI_OPS.iter().filter(|op| !op.full).all(|op| vs.contains(&op.verb))) }
+    }
+
+    busbar_engine::impl_one! {
+        /// What `roles` of the identity provider `provider` hold: `(scope, verbs)`, the union of their bindings under the
+        /// provider's ceiling; `None` when no binding grants any admin authority.
+        fn bound(live: &Live, provider: &str, roles: &[String]) -> Option<(&'static str, Option<Vec<String>>)> { let ceil = live.idp_max_scope.iter().find(|(p, _)| *p == provider); let capped = ceil.is_none_or(|(_, s)| s != "full"); let holds = |m: &str, r: &str| m == provider && (r == "*" || roles.iter().any(|h| h == r)); let scopes: Vec<&str> = live.admin_bindings.iter().filter(|(m, r, _)| holds(m, r)).map(|(_, _, s)| s.as_str()).collect(); let (full, reads) = (scopes.contains(&"full"), !scopes.is_empty()); let named: Vec<&String> = live.verb_bindings.iter().filter(|(m, r, _)| holds(m, r)).flat_map(|(_, _, verbs)| verbs).collect(); if full && !capped { return Some(("full", None)); } else if full || (reads && named.is_empty()) { return Some(("read-only", None)); } else if named.is_empty() { return None; }
+        // A named verb is held whatever scope it needs, within the ceiling.
+        let mut verbs = std::collections::BTreeSet::new(); let mut scope = "read-only"; for op in OPENAPI_OPS.iter() { let asked = named.iter().any(|v| **v == op.verb); if (asked && !(op.full && capped)) || (reads && !op.full) { verbs.insert(op.verb.clone()); if op.full { scope = "full"; } } } (!verbs.is_empty()).then(|| (scope, Some(verbs.into_iter().collect()))) }
     }
 
     fn of(outcome: Outcome, keys: &busbar_engine::Keys, live: &Live) -> Option<Self> {
@@ -222,23 +277,11 @@ impl Who {
                 roles,
                 ..
             }) => {
-                let (scope, kind) = if operator {
-                    ("full", "operator")
+                let ((scope, verbs), kind) = if operator {
+                    (("full", None), "operator")
                 } else {
-                    let ceil = live.idp_max_scope.iter().find(|(p, _)| *p == provider);
-                    let ceil = ceil.map_or("read-only", |(_, s)| s.as_str());
-                    let mut got = None;
-                    for (m, r, s) in &live.admin_bindings {
-                        if *m == provider && (r == "*" || roles.iter().any(|h| h == r)) {
-                            if s == "full" {
-                                got = Some("full");
-                            } else if got.is_none() && s == "read-only" {
-                                got = Some("read-only");
-                            }
-                        }
-                    }
-                    let f = got? == "full" && ceil == "full";
-                    (if f { "full" } else { "read-only" }, "identity_provider")
+                    let held = Self::bound(live, &provider, &roles)?;
+                    (held, "identity_provider")
                 };
                 let mut norm_roles = roles;
                 norm_roles.sort();
@@ -250,7 +293,7 @@ impl Who {
                     kind,
                     id: provider,
                     scope: scope.into(),
-                    verbs: None,
+                    verbs,
                     roles: norm_roles,
                 })
             }
@@ -273,7 +316,8 @@ impl Who {
         }
     }
 
-    fn view(&self, req_im: bool) -> String {
+    fn view(&self, req_im: bool, expires_at: Option<u64>) -> String {
+        let exp = expires_at.map_or_else(|| "null".to_owned(), |at| at.to_string());
         let subject = self.principal.strip_prefix(&format!("{}:", self.id));
         let (id, prov) = match self.kind {
             "key" => (quote(&self.id), "null".to_owned()),
@@ -293,9 +337,22 @@ impl Who {
             .collect();
         let vs = quoted_join(&verbs.into_iter().collect::<Vec<_>>());
         format!(
-            r#"{{"principal":{p},"credential":{{"kind":{k},"id":{id},"provider":{prov},"expires_at":null}},"scope":{s},"verbs":[{vs}],"verbs_all":{va},"require_if_match":{req_im}}}"#
+            r#"{{"principal":{p},"credential":{{"kind":{k},"id":{id},"provider":{prov},"expires_at":{exp}}},"scope":{s},"verbs":[{vs}],"verbs_all":{va},"require_if_match":{req_im}}}"#
         )
     }
+}
+
+/// Why a request has no admin principal: its credential was refused, or nothing could judge it now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unjudged {
+    Refused,
+    Unavailable,
+}
+
+/// The answer while the admin auth chain cannot judge a credential: retryable, never a verdict on it.
+fn auth_unavailable() -> Answer {
+    let why = "the admin auth provider cannot judge this credential now; retry";
+    Answer::refuse(503, "service_unavailable", why).with("retry-after", "1")
 }
 
 /// Opened auth plugin verifier available for `PUT /admin-auth` chain composition.
@@ -331,8 +388,10 @@ impl LoadedPlugin {
             quote(&self.version),
         );
         let (loader, fips) = (if bundled { "compiled-in" } else { "plugin" }, self.fips());
+        let archive = (!bundled).then(|| busbar_host::image::archive_of(&self.name));
+        let sha = opt_quote(archive.flatten().as_deref());
         format!(
-            r#"{{"file":{f},"name":{n},"kind":{k},"version":{v},"archive_sha256":null,"type":{k},"loader":"{loader}","active":null,"target":{n},"has_schema":false{fips}}}"#
+            r#"{{"file":{f},"name":{n},"kind":{k},"version":{v},"archive_sha256":{sha},"type":{k},"loader":"{loader}","active":null,"target":{n},"has_schema":false{fips}}}"#
         )
     }
 
@@ -343,10 +402,21 @@ impl LoadedPlugin {
     }
 }
 
+/// The SHA-256 of the running executable, read once; `None` where `/proc/self/exe` cannot be read.
+fn executable_sha256() -> Option<&'static str> {
+    static SUM: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| {
+        let bytes = std::fs::read("/proc/self/exe").ok()?;
+        Some(hex(&busbar_crypto::sha256(&bytes)))
+    });
+    SUM.as_deref()
+}
+
 busbar_engine::impl_one! {
-    /// Renders the `core/process` instance view with `state.crypto` and its state schema.
-    fn process_json() -> String { format!(r#"{{"id":"process","name":"process","kind":"core","state":{{"crypto":{}}},"state_schema":{{"type":"object","required":["crypto"],"properties":{{"crypto":{{"type":"object","required":["backend","module","api","validated_mode","validation"],"properties":{{"backend":{{"type":"string"}},"module":{{"type":"string"}},"api":{{"type":"integer"}},"validated_mode":{{"type":"boolean"}},"validation":{{"type":["string","null"]}}}}}}}}}},"views":[]}}"#, crypto_json()) }
-    /// Renders the linked crypto backend status shared by `/info.crypto` and `core/process`.
+    /// The `core/process` instance's state.
+    pub(crate) fn process_state() -> String { format!(r#"{{"crypto":{}}}"#, crypto_json()) }
+    /// The JSON Schema of [`process_state`].
+    pub(crate) const PROCESS_SCHEMA: &str = r#"{"type":"object","required":["crypto"],"properties":{"crypto":{"type":"object","required":["backend","module","api","validated_mode","validation"],"properties":{"backend":{"type":"string"},"module":{"type":"string"},"api":{"type":"integer"},"validated_mode":{"type":"boolean"},"validation":{"type":["string","null"]}}}}}"#;
+    /// Renders the linked crypto backend status of `core/process`.
     fn crypto_json() -> String { format!(r#"{{"backend":{},"module":{},"api":{},"validated_mode":{},"validation":{}}}"#, quote(busbar_crypto::BACKEND), quote(busbar_crypto::module_version()), busbar_crypto::API, busbar_crypto::VALIDATED_MODE, opt_quote(busbar_crypto::VALIDATION)) }
 }
 
@@ -355,6 +425,17 @@ pub type Rebuild =
     dyn Fn(&Settled) -> Result<(Vec<Serving>, Chain, Chain), Vec<String>> + Send + Sync;
 
 struct Rebuilder(Box<Rebuild>);
+
+/// What runs once a generation is published ([`Admin::published`]).
+struct Published(Box<dyn Fn(&Settled) + Send + Sync>);
+
+/// Process-local state no configuration states.
+#[derive(Default)]
+struct Aside {
+    published: Option<Published>,
+    /// When each readiness reason now holding was first seen, in epoch milliseconds.
+    unready_since: std::sync::Mutex<std::collections::BTreeMap<&'static str, u64>>,
+}
 
 /// The configuration in force: its text, its provider library, `GET /config`'s members, and its paired
 /// durable generation + process-local version (published as one immutable `Arc<Live>` snapshot).
@@ -376,6 +457,8 @@ struct Live {
     telemetry_disabled: bool,
     require_if_match: bool,
     admin_bindings: Vec<(String, String, String)>,
+    /// `(provider, role, verbs)` of every binding granting admin operations by name.
+    verb_bindings: Vec<(String, String, Vec<String>)>,
     idp_max_scope: Vec<(String, String)>,
     listeners: (String, Option<String>),
     tls: Vec<(&'static str, Result<busbar_config::TlsRefs, String>)>,
@@ -385,7 +468,7 @@ struct Live {
 
 impl Default for Live {
     busbar_engine::impl_one! {
-        fn default() -> Self { Self { generation: 0, version: 0, digest: String::new(), source: busbar_config::Source::default(), providers: Vec::new(), configured: String::new(), effective_public: Value::Map(Vec::new()), base_public: Value::Map(Vec::new()), overlay_public: Value::Map(Vec::new()), desired_revision: String::new(), desired_status: "absent", reload_to_apply: Vec::new(), root_settings_json: "{}".into(), telemetry_disabled: false, require_if_match: false, admin_bindings: Vec::new(), idp_max_scope: Vec::new(), listeners: (String::new(), None), tls: Vec::new(), admin_require_mtls: false, plugins: busbar_host::image::dir::Plugins::default() } }
+        fn default() -> Self { Self { generation: 0, version: 0, digest: String::new(), source: busbar_config::Source::default(), providers: Vec::new(), configured: String::new(), effective_public: Value::Map(Vec::new()), base_public: Value::Map(Vec::new()), overlay_public: Value::Map(Vec::new()), desired_revision: String::new(), desired_status: "absent", reload_to_apply: Vec::new(), root_settings_json: "{}".into(), telemetry_disabled: false, require_if_match: false, admin_bindings: Vec::new(), verb_bindings: Vec::new(), idp_max_scope: Vec::new(), listeners: (String::new(), None), tls: Vec::new(), admin_require_mtls: false, plugins: busbar_host::image::dir::Plugins::default() } }
     }
 }
 
@@ -396,7 +479,7 @@ impl Live {
     }
 
     busbar_engine::impl_one! {
-        fn from_settled(settled: &Settled, generation: u64, version: u64) -> Self { let admin_bindings = settled.bindings().into_iter().filter_map(|b| b.admin_scope.map(|s| (b.member, b.role, s))).collect(); let doc = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null); let eff = control::project_public_config(&doc, Some(settled)); let eff_json = control::to_json(&eff); let digest = hex(&busbar_crypto::sha256(eff_json.as_bytes())); let configured = configured(settled, &eff); Self { generation, version, digest, source: settled.source.clone(), providers: settled.providers.clone(), configured, effective_public: eff.clone(), base_public: eff, overlay_public: Value::Map(Vec::new()), desired_revision: String::new(), desired_status: "absent", reload_to_apply: Vec::new(), root_settings_json: "{}".into(), telemetry_disabled: !settled.telemetry_enabled(), require_if_match: settled.require_if_match(), admin_bindings, idp_max_scope: settled.admin_idp_max_scopes(), listeners: (settled.listen.clone(), settled.admin_listen.clone()), tls: settled.tls.clone(), admin_require_mtls: !matches!(doc.get("admin_require_mtls"), Some(Value::Bool(false))), plugins: settled.plugins.clone() } }
+        fn from_settled(settled: &Settled, generation: u64, version: u64) -> Self { let admin_bindings = settled.bindings().into_iter().filter_map(|b| b.admin_scope.map(|s| (b.member, b.role, s))).collect(); let doc = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null); let eff = control::project_public_config(&doc, Some(settled)); let eff_json = control::to_json(&eff); let digest = hex(&busbar_crypto::sha256(eff_json.as_bytes())); let configured = configured(settled, &eff); Self { generation, version, digest, source: settled.source.clone(), providers: settled.providers.clone(), configured, effective_public: eff.clone(), base_public: eff, overlay_public: Value::Map(Vec::new()), desired_revision: String::new(), desired_status: "absent", reload_to_apply: Vec::new(), root_settings_json: "{}".into(), telemetry_disabled: !settled.telemetry_enabled(), require_if_match: settled.require_if_match(), admin_bindings, verb_bindings: settled.verb_bindings(), idp_max_scope: settled.admin_idp_max_scopes(), listeners: (settled.listen.clone(), settled.admin_listen.clone()), tls: settled.tls.clone(), admin_require_mtls: !matches!(doc.get("admin_require_mtls"), Some(Value::Bool(false))), plugins: settled.plugins.clone() } }
     }
 }
 
@@ -453,6 +536,7 @@ pub struct Admin {
     typed_overrides: RwLock<Value>,
     overlay_base_digest: RwLock<String>,
     persisted_overlay_raw: RwLock<Option<Vec<u8>>>,
+    aside: Aside,
 }
 
 /// Authoritative boot-time overlay context resolved before advancing durable config generation.
@@ -502,13 +586,15 @@ impl Admin {
         let (_, init_hooks) = control::overlay_caches(&parsed, &[]);
         let servings = node.servings();
         let known_sets: Vec<&str> = servings.iter().flat_map(|s| s.snapshot.set_names()).collect();
+        // Read before the groups register this boot in the Store, so a refusal here leaves no claim behind.
+        let kept_chain = if config_only { None } else { control::load_persisted_admin_auth(&node, &verifiers)? };
         let boot_guard = exp_cfg.as_ref().zip(exp_gen.as_ref()).map(|(c, g)| (c.as_deref(), g.as_deref()));
         let (groups, boot_reg) = Groups::try_from_config_boot(&settled.source.0, &settled.source.0, &prov, &root_json, boot_guard, tx_guard.as_deref(), allow_dig_rep, node.store().cloned(), config_only, &known_sets)?;
         let (boot_gen, history) = (groups.generation(), versions::Versions::default());
         history.record_with(0, "system", "boot", init_hooks.clone(), control::global_hooks_of(&settled.source.0));
         let node_id = settled.node_id().or_else(|| busbar_crypto::random::<8>().ok().map(|b| format!("node_{}", hex(&b))));
         let init_chain = Arc::new(chain);
-        let active = if config_only { Arc::clone(&init_chain) } else { control::load_persisted_admin_auth(&node, &verifiers)?.map_or_else(|| Arc::clone(&init_chain), Arc::new) };
+        let active = kept_chain.map_or_else(|| Arc::clone(&init_chain), Arc::new);
         drop(servings);
         let mut init_live = Live::from_settled(settled, boot_gen, 0);
         init_live.root_settings_json = root_json.into();
@@ -520,8 +606,9 @@ impl Admin {
             instances: Vec::new(), planes: Vec::new(), release, config_only, locked, hooks_store: RwLock::new(init_hooks), started_at_ms, incarnation, node_id,
             auth_modules: vec!["keys".to_owned()], hook_plugins: Vec::new(), loaded_plugins: Vec::new(), grants: Vec::new(), shapes: Vec::new(),
             versions: history, issuer: None, exports: None, retired_header: None, budget: budget::Budget::default(), next_id: AtomicU64::new(1),
-            boot_reg: std::sync::Mutex::new(boot_reg), doc_stages: RwLock::new(init_doc_stages), prov_stages: RwLock::new(init_prov_stages), typed_overrides: RwLock::new(init_typed_ov), overlay_base_digest: RwLock::new(init_base_dig), persisted_overlay_raw: RwLock::new(init_persisted_raw),
+            boot_reg: std::sync::Mutex::new(boot_reg), doc_stages: RwLock::new(init_doc_stages), prov_stages: RwLock::new(init_prov_stages), typed_overrides: RwLock::new(init_typed_ov), overlay_base_digest: RwLock::new(init_base_dig), persisted_overlay_raw: RwLock::new(init_persisted_raw), aside: Aside::default(),
         };
+        admin.adopt_caps(settled);
         { let mut lg = wlock(&admin.live); let mut l = (**lg).clone(); admin.refresh_live_views(&mut l); *lg = Arc::new(l); }
         admin.meter_groups();
         Ok(admin)
@@ -657,6 +744,21 @@ impl Admin {
         self
     }
 
+    /// This admin side running `after` once for each generation it publishes, after the commit and never for a
+    /// refused one.
+    #[must_use]
+    pub fn published(mut self, after: impl Fn(&Settled) + Send + Sync + 'static) -> Self {
+        self.aside.published = Some(Published(Box::new(after)));
+        self
+    }
+
+    /// Holds mints and rebinds to `settled`'s anti-sprawl caps.
+    pub(crate) fn adopt_caps(&self, settled: &Settled) {
+        let (keys, leaves) = settled.sprawl_caps();
+        self.node.keys().cap_group_keys(keys);
+        self.groups.cap_auto_provisioned(leaves);
+    }
+
     /// Registers boot's side-effect-free validator for `POST /config/validate` dry-run checks.
     #[must_use]
     pub fn validating(
@@ -684,40 +786,39 @@ impl Admin {
 
     busbar_engine::impl_one! {
         fn chain(&self) -> Arc<Chain> { Arc::clone(&rlock(&self.chain)) }
-        fn who_req(&self, request: &Request) -> Option<Who> { self.who_with(Records::new(&request.head), &request.peer.map(|ip| ip.to_string()).unwrap_or_default(), request.tls_peer_cert.as_deref().unwrap_or(&[])) }
-        fn who_req_no_replay(&self, request: &Request) -> Option<Who> { let outcome = self.chain().authenticate_for_recheck(Records::new(&request.head), &[], &request.peer.map(|ip| ip.to_string()).unwrap_or_default(), request.tls_peer_cert.as_deref().unwrap_or(&[]), self.node.keys(), None); Who::of(outcome, self.node.keys(), &self.live()) }
-        /// Revalidates a queued admin write under the serialization lock against live chain, keys, identity, roles, and verbs.
-        pub(crate) fn revalidate_write(&self, request: &Request, who: &Who, method: &str, route: &str) -> Result<Who, Answer> { let Some(fresh) = self.who_req_no_replay(request) else { return Err(Answer::refuse(403, "forbidden", "admin credential no longer valid for write admission")); }; let (mut r1, mut r2) = (who.roles.clone(), fresh.roles.clone()); r1.sort(); r1.dedup(); r2.sort(); r2.dedup(); if fresh.principal != who.principal || fresh.kind != who.kind || fresh.id != who.id || r1 != r2 { return Err(Answer::refuse(403, "forbidden", "admin identity or roles changed before write admission")); } else if let Some(refused) = self.denied(&fresh, method, route) { return Err(refused); } Ok(fresh) }
         /// Extracts audit attribution headers and computes canonical `op_{digest}` when `Idempotency-Key` is present.
-        pub(crate) fn request_audit_meta(method: &str, target: &str, body: &[u8], head: Records<'_>) -> (Option<String>, Option<String>, Option<String>, Option<bool>) { let uncond = Some(header(head, "if-match").is_some_and(|v| v.trim() == "*")); let crid = header(head, "x-request-id").filter(|s| !s.is_empty() && s.len() <= 128).map(str::to_owned); let trace = header(head, "traceparent").and_then(|s| s.split('-').nth(1)).filter(|t| t.len() == 32 && t.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_owned); let op = header(head, "idempotency-key").filter(|s| !s.is_empty() && s.len() <= 128).map(|_| format!("op_{}", hex(&trust::request_digest(method, target, body)))); (crid, trace, op, uncond) }
+        pub(crate) fn request_audit_meta(method: &str, target: &str, body: &[u8], head: Records<'_>) -> (Option<String>, Option<String>, Option<String>, Option<bool>) { let uncond = Some(header(head, "if-match").is_some_and(|v| v.trim() == "*")); let crid = wire::client_request_id(head).map(str::to_owned); let trace = wire::trace(head).map(|(id, _)| id.to_owned()); let op = header(head, "idempotency-key").filter(|s| !s.is_empty() && s.len() <= 128).map(|_| format!("op_{}", hex(&trust::request_digest(method, target, body)))); (crid, trace, op, uncond) }
     }
 
-    fn who_with(&self, head: Records<'_>, peer: &str, tls_peer_cert: &[u8]) -> Option<Who> {
-        let outcome =
-            self.chain()
-                .authenticate_for(head, &[], peer, tls_peer_cert, self.node.keys(), None);
+    /// The admin principal `request` authenticates as, claiming its credential's replay nonce.
+    fn who_req(&self, request: &Request) -> Result<Who, Unjudged> {
+        let peer = request.peer.map(|ip| ip.to_string()).unwrap_or_default();
+        let cert = request.tls_peer_cert.as_deref().unwrap_or(&[]);
+        self.who_with(Records::new(&request.head), &peer, cert)
+    }
+
+    busbar_engine::impl_one! {
+        /// [`Self::who_req`] for a request already admitted once: its nonce is not claimed again.
+        fn who_again(&self, request: &Request) -> Result<Who, Unjudged> { let peer = request.peer.map(|ip| ip.to_string()).unwrap_or_default(); let cert = request.tls_peer_cert.as_deref().unwrap_or(&[]); let (head, keys) = (Records::new(&request.head), self.node.keys()); let outcome = self.chain().authenticate_for_recheck(head, &[], &peer, cert, keys, None); if outcome == Outcome::Unavailable { return Err(Unjudged::Unavailable); } Who::of(outcome, keys, &self.live()).ok_or(Unjudged::Refused) }
+        /// Judges a queued admin write again under the serialization lock. One whose authority no longer stands is refused
+        /// with one `admin.forbidden` row naming the principal it was admitted as and why.
+        pub(crate) fn revalidate_write(&self, request: &Request, who: &Who, method: &str, route: &str) -> Result<Who, Answer> { let why = match self.who_again(request) { Err(Unjudged::Unavailable) => return Err(auth_unavailable()), Ok(fresh) => { let sorted = |w: &Who| { let mut roles = w.roles.clone(); roles.sort(); roles.dedup(); roles }; let same = (&fresh.principal, fresh.kind, &fresh.id) == (&who.principal, who.kind, &who.id) && sorted(&fresh) == sorted(who); if same && fresh.permits(method, route) { return Ok(fresh); } "binding_or_ceiling_changed" } Err(Unjudged::Refused) if who.kind == "key" => "key_not_standing", Err(Unjudged::Refused) => { let chain = control::chain_names(&self.chain()); if chain.contains(&who.id) { "credential_rotated" } else { "provider_removed" } } }; let data = format!(r#"{{"reason":"{why}"}}"#); self.node.ledger().admin_typed(&busbar_engine::audit::AdminRow { action: "admin.forbidden", resource: route, outcome: "rejected", actor: &who.principal, data: &data,..Default::default() }); Err(self.scope_refusal(method, route, "the admin credential's authority changed before this write was admitted")) }
+        /// Whether the caller of an open stream still holds the read it opened, else the closing reason and message.
+        fn stream_stands(&self, request: &Request, who: &Who, route: &str) -> Result<(), (&'static str, &'static str)> { match self.who_again(request) { Ok(fresh) if fresh.principal == who.principal && fresh.permits("GET", route) => Ok(()), Err(Unjudged::Unavailable) => { Err(("unavailable", "the credential cannot be judged now")) } _ => Err(("unauthorized", "the credential no longer holds this read")), } }
+        /// `403 insufficient_scope` naming the scope and verb `method` on `route` needs.
+        fn scope_refusal(&self, method: &str, route: &str, why: &str) -> Answer { let op = op_of(method, route); let read = matches!(method, "GET" | "HEAD"); let scope = match op { Some(op) if !op.full => "read-only", None if read => "read-only", _ => "full", }; let verb = opt_quote(op.map(|op| op.verb.as_str())); let details = format!(r#"{{"required_scope":"{scope}","required_verb":{verb}}}"#); Answer::refuse_details(403, "insufficient_scope", why, details).with("www-authenticate", format!(r#"Bearer error="insufficient_scope", scope="{scope}""#)) }
+        fn who_with(&self, head: Records<'_>, peer: &str, tls_peer_cert: &[u8]) -> Result<Who, Unjudged> { let outcome = self.chain().authenticate_for(head, &[], peer, tls_peer_cert, self.node.keys(), None); if outcome == Outcome::Unavailable { return Err(Unjudged::Unavailable); }
         // Claim one-time replay nonces under an admin-only namespace separate from the data chain.
-        if let Outcome::Verified(Principal::Identity {
-            provider,
-            replay: Some((key, ttl)),
-            ..
-        }) = &outcome
-        {
-            let scope = format!("admin:{provider}");
-            if self.node.keys().claim_replay(&scope, key, *ttl) != Some(true) {
-                return None;
-            }
-        }
-        Who::of(outcome, self.node.keys(), &self.live())
+        if let Outcome::Verified(Principal::Identity { provider, replay: Some((key, ttl)),.. }) = &outcome { let scope = format!("admin:{provider}"); match self.node.keys().claim_replay(&scope, key, *ttl) { Some(true) => {} Some(false) => return Err(Unjudged::Refused), None => return Err(Unjudged::Unavailable), } } Who::of(outcome, self.node.keys(), &self.live()).ok_or(Unjudged::Refused) }
     }
 
-    /// Audits a rejected non-read key route attempt (`key.create`, `key.update`, `key.delete`, `key.rotate`, `key.revoke`).
+    /// Audits a rejected non-read key route attempt (`key.create`, `key.patch`, `key.delete`, `key.rotate`, `key.revoke`).
     /// Applied mutations commit their audit row atomically inside `Keys` in the same store transaction.
     fn audit_key_rejected(&self, who: &Who, method: &str, route: &str) {
         let rest = route.strip_prefix("/keys/").map(|r| (r, r.split_once('/')));
         let (act, res) = match (method, rest) {
             ("POST", None) if route == "/keys" => ("key.create", "key".to_owned()),
-            ("PATCH", Some((r, None))) => ("key.update", format!("key:{r}")),
+            ("PATCH", Some((r, None))) => ("key.patch", format!("key:{r}")),
             ("DELETE", Some((r, None))) => ("key.delete", format!("key:{r}")),
             ("POST", Some((_, Some((id, "rotate"))))) => ("key.rotate", format!("key:{id}")),
             ("POST", Some((_, Some((id, "revoke"))))) => ("key.revoke", format!("key:{id}")),
@@ -726,7 +827,10 @@ impl Admin {
         };
         let (ledger, p) = (self.node.ledger(), &who.principal);
         if let Err(why) = ledger.try_admin(act, &res, "rejected", p) {
-            eprintln!("ERROR busbar: audit persist failed action={act} resource={res} error={why}");
+            busbar_host::say!(
+                1,
+                "ERROR busbar: audit persist failed action={act} resource={res} error={why}"
+            );
         }
     }
 
@@ -739,15 +843,11 @@ impl Admin {
         if self.budget.check(&who.principal, c, now_secs())
             == (budget::Check::Denied { first: true })
         {
-            if is_key_mutation(method, route) {
-                self.audit_key_rejected(who, method, route);
-            } else {
-                let ledger = self.node.ledger();
-                ledger.admin("admin.forbidden", route, "rejected", &who.principal);
-            }
+            let ledger = self.node.ledger();
+            ledger.admin("admin.forbidden", route, "rejected", &who.principal);
         }
         let msg = "admin credential does not hold the required permission";
-        Some(Answer::refuse(403, "forbidden", msg))
+        Some(self.scope_refusal(method, route, msg))
     }
 
     /// The engine's ledger judges the group tree in force: taken again after a write published a generation.
@@ -760,7 +860,7 @@ impl Admin {
 
     #[cfg(test)]
     fn who(&self, head: Records<'_>) -> Option<Who> {
-        self.who_with(head, "", &[])
+        self.who_with(head, "", &[]).ok()
     }
 
     busbar_engine::impl_one! {
@@ -780,7 +880,7 @@ impl Admin {
         let reasons = self.node.readiness_reasons();
         let (ready, dep) = (reasons.is_empty(), busbar_host::deployment_id());
         let (snap, ts) = (self.live(), now_ms());
-        let reasons_j: Vec<String> = reasons.into_iter().map(quote).collect();
+        let reasons_j = self.readiness_json(&reasons, ts);
         let proof = self.incarnation.as_deref().and_then(|inc| {
             let d = dep.as_deref().unwrap_or("");
             let n = self.node_id.as_deref().unwrap_or("");
@@ -802,7 +902,10 @@ impl Admin {
         let hp = quoted_join(&self.hook_plugins);
         let (pl_j, inc_q) = (pl.join(","), opt_quote(self.incarnation.as_deref()));
         let (gen, dig_q) = (snap.generation, quote(&snap.digest));
-        let (st, r_j) = (self.started_at_ms, reasons_j.join(","));
+        let (st, r_j) = (self.started_at_ms, reasons_j);
+        let exe = executable_sha256().map_or_else(String::new, |sum| {
+            format!(r#","executable_sha256":{}"#, quote(sum))
+        });
         let overlay = format!(
             r#"{{"code":"overlay_ignored","message":"booted with --config-only: the persisted config overlay was not merged; a later reload or apply re-merges it","since_ms":{st}}}"#
         );
@@ -812,10 +915,25 @@ impl Admin {
         .into_iter()
         .collect();
         warn.extend(lp.iter().filter_map(|p| p.fips_warning(st)));
-        let (warn, crypto) = (warn.join(","), crypto_json());
+        let (warn, validated) = (warn.join(","), busbar_crypto::VALIDATED_MODE);
+        let crypto = format!(
+            r#"{{"validated_mode":{validated},"validation":{}}}"#,
+            opt_quote(busbar_crypto::VALIDATION)
+        );
         format!(
-            r#"{{"version":{ver},"api_revision":{API_REVISION},"deployment_id":{dep_q},"node_id":{nid_q},"engine_identity":{id_j},"build":{{"arch":{arch},"auth_modules":[{am}],"hook_plugins":[{hp}],"plugins_loaded":[{pl_j}],"weighted_floor":true}},"incarnation":{inc_q},"started_at_ms":{st},"config_generation":{gen},"config_digest":{dig_q},"warnings":[{warn}],"readiness":{{"ready":{ready},"reasons":[{r_j}]}},"crypto":{crypto}}}"#
+            r#"{{"version":{ver},"api_revision":{API_REVISION},"deployment_id":{dep_q},"node_id":{nid_q},"engine_identity":{id_j},"build":{{"arch":{arch},"auth_modules":[{am}],"hook_plugins":[{hp}],"plugins_loaded":[{pl_j}],"weighted_floor":true{exe}}},"incarnation":{inc_q},"started_at_ms":{st},"config_generation":{gen},"config_digest":{dig_q},"warnings":[{warn}],"readiness":{{"ready":{ready},"reasons":[{r_j}]}},"crypto":{crypto}}}"#
         )
+    }
+
+    busbar_engine::impl_one! {
+        /// `InfoReadiness.reasons`: each condition as its catalogued code and the moment this node first saw it hold.
+        fn readiness_json(&self, reasons: &[&'static str], now: u64) -> String { let mut since = lock_of(&self.aside.unready_since); since.retain(|reason, _| reasons.contains(reason)); let rows: Vec<String> = reasons.iter().map(|&reason| { let at = *since.entry(reason).or_insert(now); let code = match reason { "no_usable_lanes" => "BUSBAR-5053",
+        // `draining`: the process is shutting down.
+        _ => "BUSBAR-9027", }; format!(r#"{{"code":"{code}","since_ms":{at}}}"#) }).collect(); rows.join(",") }
+        /// `GET /auth`: the data listener's chain, its upstream-credential mode, and whether it admits anyone.
+        fn data_auth(&self) -> Answer { let doc = yaml::from_str::<Value>(&self.live().source.0).unwrap_or(Value::Null); let auth = doc.get("auth"); let mut chain: Vec<&str> = auth.and_then(|a| a.seq_of("chain")).into_iter().flatten().filter_map(Value::as_str).collect(); let written = auth.and_then(|a| a.get("chain")).is_some_and(|c| !c.is_null()); if !written || (chain.is_empty() && doc.get("config_version").is_none()) { chain = vec!["anonymous"]; } let mode = auth.and_then(|a| a.get("upstream_credentials")); let mode = mode.and_then(|m| m.as_str().or_else(|| m.str_of("mode"))).unwrap_or("own"); let open = chain.contains(&"anonymous"); Answer::new(200, format!(r#"{{"chain":[{}],"upstream_credentials":{},"open":{open}}}"#, quoted_join(&chain), quote(mode))) }
+        /// When the credential behind `who` expires: a key's as its presented token was signed.
+        fn credential_expiry(&self, who: &Who, head: Records<'_>) -> Option<u64> { if who.kind != "key" { return None; } let keys = self.node.keys(); header(head, "authorization").and_then(|line| line.split_once(' ')).filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer")).and_then(|(_, token)| keys.verified(token.trim())).filter(|(id, ..)| *id == who.id).map(|(_, _, held)| held.exp).or_else(|| keys.get(&who.id).and_then(|key| key.expires_at)) }
     }
 
     busbar_engine::impl_one! {
@@ -831,7 +949,7 @@ impl Admin {
         if module.is_some_and(|v| v.as_str().is_none()) {
             return Answer::bad("malformed_body", "`module` must be a string or null");
         }
-        self.node.keys().flush_caches();
+        let flushed = self.node.keys().flush_caches();
         let ledger = self.node.ledger();
         ledger.admin(
             "auth.cache_flush",
@@ -839,13 +957,21 @@ impl Admin {
             "applied",
             &who.principal,
         );
-        let m = opt_quote(module.and_then(Value::as_str));
-        Answer::new(200, format!(r#"{{"flushed":true,"module":{m}}}"#))
+        Answer::new(200, format!(r#"{{"flushed":{flushed}}}"#))
     }
 
-    /// `POST /restart` (`RestartReq`): held to its `If-Match`, accepted `202` once it drains.
-    fn restart(&self, who: &Who, head: Records<'_>, body: &[u8]) -> Answer {
-        if let Err(refused) = self.precondition(head) {
+    /// Holds `POST /restart` to its `If-Match`: the config ETag, or the bare quoted `config_version` it took first.
+    fn restart_precondition(&self, head: Records<'_>) -> Result<(), Answer> {
+        let bare = format!("\"{}\"", self.live().version);
+        if header(head, "if-match").is_some_and(|asked| asked.trim() == bare) {
+            return Ok(());
+        }
+        self.precondition(head)
+    }
+
+    /// Judges `POST /restart` (`RestartReq`) without acting on it: `202` when the node may drain and exit.
+    fn judge_restart(&self, head: Records<'_>, body: &[u8]) -> Answer {
+        if let Err(refused) = self.restart_precondition(head) {
             return refused;
         }
         let empty = || body.is_empty().then(|| Value::Map(Vec::new()));
@@ -866,19 +992,23 @@ impl Admin {
                 "no process supervisor detected; pass {\"confirm\":true} to confirm draining and exiting",
             );
         }
-        // Queued while the notary can still commit it: the node stops next.
-        self.node
-            .ledger()
-            .admin("admin.restart", "/restart", "applied", &who.principal);
-        self.node.stop();
-        busbar_host::carriers::request_shutdown();
         let inc = opt_quote(self.incarnation.as_deref());
+        let key = header(head, "idempotency-key")
+            .map_or_else(String::new, |k| format!(r#","operation_key":{}"#, quote(k)));
         Answer::new(
             202,
             format!(
-                r#"{{"restarting":true,"incarnation_before":{inc},"note":"draining live requests and exiting for supervisor restart"}}"#
+                r#"{{"restarting":true,"incarnation_before":{inc},"note":"draining live requests and exiting for supervisor restart"{key}}}"#
             ),
         )
+    }
+
+    busbar_engine::impl_one! {
+        /// `POST /restart`: the drain is requested once its `Idempotency-Key` claim is settled, so a retry after the
+        /// restart replays the answer instead of restarting again.
+        async fn restart(&self, who: &Who, request: &Request) -> Answer { let accepted = std::cell::Cell::new(false); let decide = async { let answer = self.judge_restart(Records::new(&request.head), &request.body); accepted.set(answer.status < 300); (answer, accepted.get()) }; let by = trust::By::of(&self.node, &who.principal, request); let answer = trust::replayable(&by, "restart", request, decide, |_, _, _| {}).await; if accepted.get() {
+        // Queued while the notary can still commit it: the node stops next.
+        self.node.ledger().admin("admin.restart", "/restart", "applied", &who.principal); self.node.stop(); busbar_host::carriers::request_shutdown(); } answer }
     }
 
     busbar_engine::impl_one! {
@@ -920,11 +1050,18 @@ impl Admin {
             ("GET" | "HEAD", "/config/diff") => tagged(self.versions.diff(q)),
             ("GET" | "HEAD", "/config/settings") => self.get_settings(),
             ("POST", "/config/validate") => self.validate_config(body),
-            ("GET" | "HEAD", "/auth" | "/admin-auth") => tagged(self.admin_auth()),
-            ("POST", "/auth/cache/flush") => { let _s = self.admin_auth_lock.lock().await; let fw; let w = if reauth { fw = match self.revalidate_write(request, who, m, r) { Ok(v) => v, Err(e) => return e }; &fw } else { who }; self.flush_auth_cache(w, body) }
-            ("POST", "/restart") => { let _s = self.admin_auth_lock.lock().await; let fw; let w = if reauth { fw = match self.revalidate_write(request, who, m, r) { Ok(v) => v, Err(e) => return e }; &fw } else { who }; self.restart(w, head, body) }
+            ("GET" | "HEAD", "/auth") => tagged(self.data_auth()),
+            ("GET" | "HEAD", "/admin-auth") => tagged(self.admin_auth()),
+            ("POST", "/auth/cache/flush") => {
+                let _s = self.admin_auth_lock.lock().await;
+                let fw; let w = if reauth { fw = match self.revalidate_write(request, who, m, r) { Ok(v) => v, Err(e) => return e }; &fw } else { who };
+                let decide = async { let a = self.flush_auth_cache(w, body); let ok = a.status < 300; (a, ok) };
+                let by = trust::By::of(&self.node, &w.principal, request);
+                trust::replayable(&by, "cache_flush", request, decide, |_, _, _| {}).await
+            }
+            ("POST", "/restart") => { let _s = self.admin_auth_lock.lock().await; let fw; let w = if reauth { fw = match self.revalidate_write(request, who, m, r) { Ok(v) => v, Err(e) => return e }; &fw } else { who }; Box::pin(self.restart(w, request)).await }
             ("GET" | "HEAD", "/whoami") => {
-                let mut view = who.view(snap.require_if_match);
+                let mut view = who.view(snap.require_if_match, self.credential_expiry(who, head));
                 view.pop();
                 let rate = self.budget.rates(&who.principal, now_secs());
                 Answer::new(200, format!(r#"{view},"rate":{rate}}}"#))
@@ -962,14 +1099,12 @@ impl Admin {
             ("GET" | "HEAD", "/kinds") => planes::list(&self.planes, &self.node.servings(), &self.instances, self.configured_kind_counts(), q),
             _ => {
                 let lei = raw_header(head, "last-event-id");
-                let des_doc = yaml::from_str::<Value>(&rlock(&self.desired_source)).unwrap_or(Value::Null);
                 if let Some(a) = r
                     .strip_prefix("/config/versions/")
                     .filter(|_| read)
                     .map(|v| self.versions.one(v))
                     .or_else(|| self.route_hooks(m, r, body).map(tagged))
                     .or_else(|| self.route_overlay_and_plugins(m, r, body))
-                    .or_else(|| planes::instances(&self.planes, &self.node.servings(), &des_doc, m, r, q))
                     .or_else(|| self.route_kinds(m, r, q))
                 {
                     return a;
@@ -991,7 +1126,7 @@ impl Admin {
                     let fresh_w;
                     let who = if reauth { fresh_w = match self.revalidate_write(request, who, m, r) { Ok(w) => w, Err(refused) => return refused }; &fresh_w } else { who };
                     let by = trust::By::of(&self.node, &who.principal, request);
-                    let act = match m { "POST" => "group.create", "DELETE" => "group.delete", _ => "group.update" };
+                    let act = audit_action(m, r).unwrap_or("group.patch");
                     let decide = async {
                         let meta_own = Self::request_audit_meta(m, target, body, head);
                         let meta = (meta_own.0.as_deref(), meta_own.1.as_deref(), meta_own.2.as_deref(), meta_own.3);
@@ -1013,7 +1148,7 @@ impl Admin {
                     };
                     return trust::replayable(&by, "group_write", request, decide, |_, _, _| {}).await;
                 }
-                if let Some(answer) = g.route_query(k, m, r, q, body) {
+                if let Some(answer) = g.route_read(m, r, q) {
                     return tagged(answer);
                 }
                 let _policy_serial = if is_key_mutation(m, r) { Some(self.admin_auth_lock.lock().await) } else { None };
@@ -1022,17 +1157,19 @@ impl Admin {
                 let audit = Some((self.node.ledger(), eff_who.principal.as_str()));
                 let is_mint = (m, r) == ("POST", "/keys");
                 let is_rot = m == "POST" && r.starts_with("/keys/") && r.ends_with("/rotate");
-                let mut provisioned: Option<(String, u64, bool)> = None;
-                let run_keys = || {
-                    if (is_mint || (m == "PATCH" && r.starts_with("/keys/")))
-                        && keys::misnamed_grant(&self.grants, body)
-                    {
-                        Answer::new(400, "")
+                let mut provisioned: keys::GroupEvent = None;
+                let ceiling = |grants: &[(String, String)]| self.node.mint_ceiling(&eff_who.roles, grants);
+                let servings = self.node.servings();
+                let caller_sets: Vec<String> = servings.iter().flat_map(|s| &s.snapshot.sets).filter(|set| set.caller.is_some()).map(|set| set.name.clone()).collect();
+                let caller = keys::Caller { scope: eff_who.scope.as_str(), verbs: eff_who.verbs.as_deref(), ceiling: Some(&ceiling), caller_sets: Some(&caller_sets), if_match: header(head, "if-match").filter(|_| matches!(m, "PATCH" | "DELETE")) };
+                let mut run_keys = || {
+                    let misnamed = (is_mint || (m == "PATCH" && r.starts_with("/keys/"))).then(|| keys::misnamed_grant(&self.grants, body)).flatten();
+                    if let Some(refused) = misnamed {
+                        refused
                     } else if is_mint {
-                        let caller = (eff_who.scope.as_str(), eff_who.verbs.as_deref());
-                        keys::mint_issuing_audited(k, g, body, &self.shapes, caller, audit, Some(&mut provisioned))
+                        keys::mint_issuing_audited(k, g, body, &self.shapes, &caller, audit, &mut provisioned)
                     } else {
-                        keys::route_query(k, g, m, r, q, body, audit)
+                        keys::route_as(k, g, m, r, q, body, audit, &caller, &mut provisioned)
                             .unwrap_or_else(|| Answer::new(404, ""))
                     }
                 };
@@ -1040,13 +1177,24 @@ impl Admin {
                     let (st, ik) = (self.node.store(), raw_header(head, "idempotency-key"));
                     keys::with_idempotency(st, g, &eff_who.principal, m, target, ik, body, run_keys)
                         .await
-                } else {
-                    let _g = is_key_mutation(m, r).then(|| lock_of(&self.key_write_lock));
-                    let kid = r.strip_prefix("/keys/").filter(|x| matches!(m, "PATCH" | "DELETE") && !x.is_empty() && !x.contains('/'));
-                    let stale = kid.and_then(|id| keys::check_key_if_match(k, id, header(head, "if-match"), self.live().require_if_match).err());
-                    let a = stale.unwrap_or_else(run_keys);
+                } else if is_key_mutation(m, r) {
+                    let ran = std::cell::Cell::new(false);
+                    let decide = async {
+                        ran.set(true);
+                        let _g = lock_of(&self.key_write_lock);
+                        let kid = r.strip_prefix("/keys/").filter(|x| matches!(m, "PATCH" | "DELETE") && !x.is_empty() && !x.contains('/'));
+                        let stale = kid.and_then(|id| keys::check_key_if_match(k, id, header(head, "if-match"), self.live().require_if_match).err());
+                        let a = stale.unwrap_or_else(run_keys);
+                        let ok = a.status < 300;
+                        (a, ok)
+                    };
+                    let by = trust::By::of(&self.node, &eff_who.principal, request);
+                    let a = trust::replayable(&by, "key_write", request, decide, |_, _, _| {}).await;
                     let ok = a.status < 300;
-                    (a, trust::IdempOutcome::Executed, ok)
+                    let outcome = if ran.get() { trust::IdempOutcome::Executed } else if ok { trust::IdempOutcome::Replayed } else { trust::IdempOutcome::Refused };
+                    (a, outcome, ok && ran.get())
+                } else {
+                    (run_keys(), trust::IdempOutcome::Executed, false)
                 };
                 if let Some((gname, gen, is_create)) = provisioned {
                     let act = if is_create { "group.create" } else { "group.delete" };
@@ -1083,6 +1231,8 @@ enum AdminAction<'a> {
     Stream {
         id: String,
         feed: Box<streams::Feed>,
+        who: Box<Who>,
+        route: &'a str,
     },
     Verb {
         id: String,
@@ -1100,17 +1250,22 @@ impl Exchange for Admin {
                 AdminAction::Whole(opened) => emit_opened(out, &opened),
                 AdminAction::Metrics { head, payload } => emit_metrics(out, head.as_bytes(), &payload),
                 AdminAction::Cut => out.cut(),
-                AdminAction::Stream { id, feed } => return streams::serve(&self.node, *feed, &id, out).await,
+                AdminAction::Stream { id, feed, who, route } => {
+                    let stands = || self.stream_stands(request, &who, route);
+                    return streams::serve(&self.node, *feed, &id, &stands, out).await;
+                }
                 AdminAction::Verb { id, answer, who, method, route } => {
                     let mut answer = *answer;
-                    let is_mut = !matches!(method, "GET" | "HEAD");
-                    let _s = if is_mut { Some(self.admin_auth_lock.lock().await) } else { None };
-                    if let Some(refused) = is_mut.then(|| self.revalidate_write(request, &who, method, route).err()).flatten() { answer = refused; }
-                    else if Box::pin(self.node.admin_verb(method, route, request, out)).await { if let Err(why) = out.flush().await { eprintln!(" WARN busbar: admin answer not written: {why}"); } return; }
-                    emit_opened(out, &Self::pack_answer(&id, answer));
+                    let ids = wire::ids_of(Records::new(&request.head), &id);
+                    // The authority is judged again under the write lock, then the lock is released: the plane's
+                    // exchange waits on its upstream, and every other admin write waits on the lock.
+                    let refused = if matches!(method, "GET" | "HEAD") { None } else { let _s = self.admin_auth_lock.lock().await; busbar_engine::audit::for_request(ids, async { self.revalidate_write(request, &who, method, route).err() }).await };
+                    if let Some(refused) = refused { answer = refused; }
+                    else if Box::pin(self.node.admin_verb(method, route, request, out)).await { if let Err(why) = out.flush().await { busbar_host::say!(2, " WARN busbar: admin answer not written: {why}"); } return; }
+                    emit_opened(out, &Self::pack_echoing(Records::new(&request.head), &id, answer));
                 }
             }
-            if let Err(why) = out.flush().await { eprintln!(" WARN busbar: admin answer not written: {why}"); }
+            if let Err(why) = out.flush().await { busbar_host::say!(2, " WARN busbar: admin answer not written: {why}"); }
         }
     }
 }
@@ -1123,17 +1278,18 @@ impl Admin {
             let head = Records::new(&request.head);
             let (method, target) = method_and_target(head);
             let path = target.split_once('?').map_or(target, |(path, _)| path);
-            let route = path.strip_prefix(MOUNT).filter(|rest| rest.is_empty() || rest.starts_with('/'));
+            let raw_route = path.strip_prefix(MOUNT).filter(|rest| rest.is_empty() || rest.starts_with('/'));
             if let Some((status, body)) = self.node.probe(method, path) {
                 AdminAction::Whole(Opened { status, kind: TEXT.to_vec(), fields: Vec::new(), body: body.to_owned() })
             } else if request.budget_exhausted {
-                AdminAction::Whole(Opened { status: 503, kind: JSON.to_vec(), fields: vec![("cache-control".to_owned(), b"no-store".to_vec()), ("retry-after".to_owned(), b"1".to_vec())], body: UNAVAILABLE.to_owned() })
+                AdminAction::Whole(self.pack_error_answer(Answer::refuse(503, "service_unavailable", "this node is at capacity; retry").with("retry-after", "1")))
             } else if request.over {
-                AdminAction::Whole(Opened { status: 413, kind: JSON.to_vec(), fields: vec![("cache-control".to_owned(), b"no-store".to_vec())], body: TOO_LARGE.to_owned() })
+                AdminAction::Whole(self.pack_refusal(413))
             } else if let Some(owner) = self.issuer.as_deref().filter(|_| path == issuer::CONSENT_PATH || path == issuer::OPERATOR_DEVICE_PATH) {
                 // Consent/device routes perform durable writes (including GET session/form/PAR) and hold the shared write lock.
                 match self.who_req(request) {
-                    Some(who) if who.scope == "full" && who.permits(method, path) => {
+                    Err(Unjudged::Unavailable) => AdminAction::Whole(self.pack_error_answer(auth_unavailable())),
+                    Ok(who) if who.scope == "full" && who.permits(method, path) => {
                         let _s = self.admin_auth_lock.lock().await;
                         match self.revalidate_write(request, &who, method, path) {
                             Ok(fw) if fw.scope == "full" && fw.permits(method, path) => {}
@@ -1141,17 +1297,23 @@ impl Admin {
                         }
                         AdminAction::Whole(Box::pin(owner.operator(method, target, request)).await.unwrap_or_else(issuer::not_found))
                     }
-                    who => AdminAction::Whole(self.pack_refusal(if who.is_some() { 403 } else { 401 })),
+                    who => AdminAction::Whole(self.pack_refusal(if who.is_ok() { 403 } else { 401 })),
                 }
-            } else if let Some(route) = route {
+            } else if let Some(raw_route) = raw_route {
                 let who = self.who_req(request);
                 let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed));
+                let decoded = match wire::decoded(raw_route) {
+                    Ok(route) => route,
+                    Err(refused) => return AdminAction::Whole(Self::pack_echoing(head, &id, if who.is_ok() { refused } else { Answer::new(401, "") })),
+                };
+                let route = decoded.as_str();
                 let n = &self.node;
-                let mut answer = match &who {
-                    Some(who) => {
+                let answering = async { match &who {
+                    Err(Unjudged::Unavailable) => auth_unavailable(),
+                    Ok(who) => {
                         if let Some(refused) = self.denied(who, method, route) {
                             refused
-                        } else if let Some((refused, first)) = self.spend(who, method, route, path) {
+                        } else if let Some((refused, first)) = self.spend(who, method, (route, raw_route), path) {
                             if first && is_key_mutation(method, route) { self.audit_key_rejected(who, method, route); }
                             else if first && (method, route) == ("POST", "/config/rollback") {
                                 let mo = Self::request_audit_meta(method, target, &request.body, head);
@@ -1179,30 +1341,41 @@ impl Admin {
                             if a.is_none() { a = Box::pin(self.config_write_checked(who, m, r, q, true)).await; }
                             let answer = match a { Some(x) => x, None => Box::pin(self.route_async_checked(who, m, r, q, true)).await };
                             self.meter_groups();
+                            // Every refused write leaves one row: a handler that wrote none is audited here.
+                            let served = answer.status != 404 || answer.refusal.is_some();
+                            if is_mut && served && answer.status >= 400 && !busbar_engine::audit::request_audited() {
+                                if let Some(action) = audit_action(m, r) { n.ledger().admin_async(action, r, "rejected", &who.principal).await; }
+                            }
                             answer
                         }
                     }
-                    None => {
+                    Err(Unjudged::Refused) => {
                         let retired = self.retired_header.filter(|&r| header(head, r).is_some());
                         if let Some(r) = retired.filter(|_| header(head, "authorization").is_none()) {
                             if self.budget.check("\0retired_header", budget::Class::Forbidden, now_secs()) == (budget::Check::Denied { first: true }) {
-                                eprintln!(" WARN busbar: admin request presented retired header {r}");
+                                busbar_host::say!(2, " WARN busbar: admin request presented retired header {r}");
                                 n.ledger().admin_async("admin.retired_header", r, "rejected", "anonymous").await;
                             }
                             Answer::refuse(401, "credential_invalid", format!("{r} is retired; send the operator credential in Authorization: Bearer <token>"))
                         } else {
-                            if let Some(r) = retired { if self.budget.check("\0retired_header_auth", budget::Class::Forbidden, now_secs()) == (budget::Check::Denied { first: true }) { eprintln!(" WARN busbar: admin request presented retired header {r}"); } }
+                            if let Some(r) = retired { if self.budget.check("\0retired_header_auth", budget::Class::Forbidden, now_secs()) == (budget::Check::Denied { first: true }) { busbar_host::say!(2, " WARN busbar: admin request presented retired header {r}"); } }
                             if raw_header(head, "authorization").is_some() && self.budget.check("\0admin_auth", budget::Class::Forbidden, now_secs()) == (budget::Check::Denied { first: true }) { n.ledger().admin_async("admin.auth_failed", route, "rejected", "anonymous").await; }
                             if let Some(reason) = n.keys().admin_cred_reason(head) { Answer::refuse(401, reason, "missing or invalid admin credential (Bearer)") } else { Answer::new(401, "") }
                         }
                     }
-                };
-                if answer.status == 404 && answer.refusal.is_none() && answer.body.is_empty() {
-                    if let Some(who) = who.filter(|w| w.scope == "full") { return AdminAction::Verb { id, answer: Box::new(answer), who: Box::new(who), method, route }; }
+                } };
+                let mut answer = busbar_engine::audit::for_request(wire::ids_of(head, &id), Box::pin(answering)).await;
+                if let Ok(who) = who {
+                    // A route core does not serve is a plane's, matched on the path as it was sent.
+                    if answer.status == 404 && answer.refusal.is_none() && answer.body.is_empty() {
+                        let answer = wrong_method(method, route).unwrap_or(answer);
+                        if who.scope == "full" || matches!(method, "GET" | "HEAD") { return AdminAction::Verb { id, answer: Box::new(answer), who: Box::new(who), method, route: raw_route }; }
+                        return AdminAction::Whole(Self::pack_echoing(head, &id, answer));
+                    }
+                    if let Some(feed) = answer.stream.take() { return AdminAction::Stream { id, feed, who: Box::new(who), route: raw_route }; }
                 }
-                if let Some(feed) = answer.stream.take() { return AdminAction::Stream { id, feed }; }
-                AdminAction::Whole(Self::pack_answer(&id, answer))
-            } else if method == "GET" && (path == "/metrics" || path == "/metrics/hooks" || self.exports.as_deref().is_some_and(|h| h.has_scope(path))) {
+                AdminAction::Whole(Self::pack_echoing(head, &id, answer))
+            } else if matches!(method, "GET" | "HEAD") && (path == "/metrics" || path == "/metrics/hooks" || self.exports.as_deref().is_some_and(|h| h.has_scope(path))) {
                 self.dispatch_metrics(request, path)
             } else if (method == "GET" && path.starts_with("/metrics/")) || issuer::owns_path(path) || path.starts_with("/.well-known/") {
                 AdminAction::Whole(self.pack_refusal(404))
@@ -1212,9 +1385,13 @@ impl Admin {
         }
         fn dispatch_metrics(&self, request: &Request, path: &str) -> AdminAction<'static> {
             let head = Records::new(&request.head);
-            let Some(who) = self.who_req(request) else { return AdminAction::Whole(self.pack_refusal(401)); };
-            if !who.permits("GET", path) { return AdminAction::Whole(self.pack_refusal(403)); }
-            if rlock(&self.live).telemetry_disabled { return AdminAction::Whole(self.pack_error_answer(&Answer::refuse(503, "telemetry_disabled", "telemetry is disabled"))); }
+            let who = match self.who_req(request) {
+                Ok(who) => who,
+                Err(Unjudged::Refused) => return AdminAction::Whole(self.pack_refusal(401)),
+                Err(Unjudged::Unavailable) => return AdminAction::Whole(self.pack_error_answer(auth_unavailable())),
+            };
+            if !who.permits("GET", path) { return AdminAction::Whole(self.pack_error_answer(self.scope_refusal("GET", path, "admin credential does not hold the required permission"))); }
+            if rlock(&self.live).telemetry_disabled { return AdminAction::Whole(self.pack_error_answer(Answer::refuse(503, "telemetry_disabled", "telemetry is disabled"))); }
             let repr = negotiate_metrics(header(head, "accept"));
             let gzip = accepts_gzip(header(head, "accept-encoding"));
             if repr != MetricsRepr::Json {
@@ -1222,7 +1399,7 @@ impl Admin {
                     return match res {
                         Ok((ct, b)) if repr == MetricsRepr::OpenMetrics && !ct.contains("json") => pack_metrics(OPENMETRICS_CT, text_to_openmetrics(&String::from_utf8_lossy(&b)).into_bytes(), gzip),
                         Ok((ct, b)) => pack_metrics(ct.as_bytes(), b, gzip),
-                        Err(why) => AdminAction::Whole(Opened { status: 500, kind: JSON.to_vec(), fields: Vec::new(), body: format!(r#"{{"error":{{"code":"export_failed","message":{}}}}}"#, quote(&why)) }),
+                        Err(why) => { busbar_host::say!(1, "ERROR busbar: export of {path} failed: {why}"); AdminAction::Whole(self.pack_refusal(500)) }
                     };
                 }
             }
@@ -1231,15 +1408,27 @@ impl Admin {
             let (ct, body) = render_builtin_metrics(&fams, repr);
             pack_metrics(ct, body.into_bytes(), gzip)
         }
-        fn pack_answer(id: &str, answer: Answer) -> Opened { let body = if answer.status >= 400 { refusal(&answer, id) } else { answer.body.into_owned() }; let mut fields = vec![("cache-control".to_owned(), b"no-store".to_vec()), ("x-request-id".to_owned(), id.as_bytes().to_vec())]; if answer.status == 401 { fields.push(("www-authenticate".to_owned(), CHALLENGE.to_vec())); } fields.extend(answer.etag.map(|etag| ("etag".to_owned(), String::from(etag).into_bytes()))); fields.extend(answer.fields.into_iter().map(|(n, v)| (n.to_owned(), v.into_bytes()))); Opened { status: answer.status, kind: JSON.to_vec(), fields, body } }
-        fn pack_error_answer(&self, answer: &Answer) -> Opened { let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed)); let body = refusal(answer, &id); let mut fields = vec![("x-request-id".to_owned(), id.into_bytes())]; if answer.status == 401 { fields.push(("www-authenticate".to_owned(), CHALLENGE.to_vec())); } Opened { status: answer.status, kind: JSON.to_vec(), fields, body } }
-        fn pack_refusal(&self, status: u16) -> Opened { self.pack_error_answer(&Answer::new(status, "")) }
+        fn pack_error_answer(&self, answer: Answer) -> Opened { let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed)); Self::pack_answer(&id, answer) }
+        fn pack_refusal(&self, status: u16) -> Opened { self.pack_error_answer(Answer::new(status, "")) }
+    }
+}
+
+impl Admin {
+    busbar_engine::impl_one! {
+        fn pack_answer(id: &str, answer: Answer) -> Opened { let refused = answer.status >= 400; let body = if refused { refusal(&answer, id) } else { answer.body.into_owned() }; let mut fields = vec![("cache-control".to_owned(), b"no-store".to_vec()), ("x-request-id".to_owned(), id.as_bytes().to_vec())]; let scoped = answer.status == 403 && answer.refusal.as_deref().is_none_or(|(reason, _)| *reason == "insufficient_scope"); let challenged = answer.fields.iter().any(|(n, _)| *n == "www-authenticate"); if answer.status == 401 { fields.push(("www-authenticate".to_owned(), CHALLENGE.to_vec())); } else if scoped && !challenged { let line = br#"Bearer error="insufficient_scope", scope="full""#; fields.push(("www-authenticate".to_owned(), line.to_vec())); }; if let Some(etag) = answer.etag { fields.push(("etag".to_owned(), String::from(etag).into_bytes())); } let own = answer.fields.into_iter(); fields.extend(own.map(|(n, v)| (n.to_owned(), v.into_bytes()))); Opened { status: answer.status, kind: JSON.to_vec(), fields, body, } }
+    }
+
+    /// [`Self::pack_answer`] with the request's own ids echoed.
+    fn pack_echoing(head: Records<'_>, id: &str, answer: Answer) -> Opened {
+        let mut opened = Self::pack_answer(id, answer);
+        opened.fields.extend(wire::echoed(head, id));
+        opened
     }
 }
 
 busbar_engine::impl_one! {
     fn emit_opened<R: Respond>(out: &mut R, o: &Opened) { let f: Vec<_> = o.fields.iter().map(|(n, v)| (n.as_str(), v.as_slice())).collect(); whole(out, o.status, &o.kind, &o.body, &f); }
-    fn emit_metrics<R: Respond>(out: &mut R, head: &[u8], payload: &[u8]) { use busbar_plugin_sdk::transport as t; let sent = out.emit(t::E_HEAD, 0, &[head]).and_then(|()| { for piece in payload.chunks(64 * 1024) { out.emit(t::E_BODY, 0, &[piece])?; } out.emit(t::E_END, 0, &[&[]]) }); if let Err(why) = sent { eprintln!(" WARN busbar: {why}"); out.cut(); } }
+    fn emit_metrics<R: Respond>(out: &mut R, head: &[u8], payload: &[u8]) { use busbar_plugin_sdk::transport as t; let sent = out.emit(t::E_HEAD, 0, &[head]).and_then(|()| { for piece in payload.chunks(64 * 1024) { out.emit(t::E_BODY, 0, &[piece])?; } out.emit(t::E_END, 0, &[&[]]) }); if let Err(why) = sent { busbar_host::say!(2, " WARN busbar: {why}"); out.cut(); } }
 }
 
 const OPENMETRICS_CT: &[u8] = b"application/openmetrics-text; version=1.0.0; charset=utf-8";
@@ -1296,6 +1485,10 @@ fn negotiate_metrics(accept: Option<&str>) -> MetricsRepr {
     }
     let mut best = ((0.0, 0u8, 0usize), Pt);
     for (i, r) in [Pt, Om, Json].into_iter().enumerate() {
+        // `q=0` says never.
+        if got[i].1 <= 0.0 {
+            continue;
+        }
         let key = (got[i].1, got[i].0, usize::MAX - got[i].2);
         if key > best.0 {
             best = (key, r);
@@ -1391,7 +1584,7 @@ fn pack_metrics(ct: &[u8], body: Vec<u8>, gzip: bool) -> AdminAction<'static> {
             payload,
         },
         Err(_) => {
-            eprintln!(" WARN busbar: metrics head overflow");
+            busbar_host::say!(2, " WARN busbar: metrics head overflow");
             AdminAction::Cut
         }
     }
@@ -1425,7 +1618,14 @@ fn render_builtin_metrics(
         let mut fams = Vec::with_capacity(families.len());
         for f in families {
             let mut ss = Vec::with_capacity(f.samples.len());
+            let mut names: Vec<&str> = Vec::new();
             for s in &f.samples {
+                let quantile = (s.role == SAMPLE_QUANTILE).then_some("quantile");
+                for name in s.labels.iter().map(|(k, _)| k.as_str()).chain(quantile) {
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
                 let pair = |k: &str, v: &str| format!("{}:{}", quote(k), quote(v));
                 let mut ls: Vec<_> = s.labels.iter().map(|(k, v)| pair(k, v)).collect();
                 if s.role == SAMPLE_QUANTILE {
@@ -1440,12 +1640,19 @@ fn render_builtin_metrics(
                 ss.push(format!(r#"{{{name}"labels":{{{l}}},"value":{v}}}"#));
             }
             let (n, k, h) = (quote(&f.name), quote(kind(f.kind)), quote(&f.help));
+            let core = f.name.starts_with("busbar_");
+            let owner = if core { "core" } else { "plugin" };
             fams.push(format!(
-                r#"{{"name":{n},"type":{k},"help":{h},"samples":[{}]}}"#,
+                r#"{{"name":{n},"type":{k},"labels":[{}],"help":{h},"owner":"{owner}","series":[{}]}}"#,
+                quoted_join(&names),
                 ss.join(",")
             ));
         }
-        return (JSON, format!(r#"{{"families":[{}]}}"#, fams.join(",")));
+        let families = fams.join(",");
+        return (
+            JSON,
+            format!(r#"{{"families":[{families}],"cursor":null}}"#),
+        );
     }
     let esc = |s: &str| {
         s.replace('\\', "\\\\")
@@ -1481,40 +1688,11 @@ fn render_builtin_metrics(
     }
 }
 
-/// Formats a refused response envelope unless the answer already carries an explicit body with no reason.
-fn refusal(answer: &Answer, id: &str) -> String {
-    let stale = matches!(answer.refusal.as_deref(), Some(("stale_if_match", _)));
-    let row = match answer.status {
-        400 => "BUSBAR-8105|invalid_request|malformed_body|the request body is not a valid JSON object for this resource",
-        401 => "BUSBAR-8102|unauthorized|credential_invalid|missing or invalid admin credential (Bearer)",
-        403 => "BUSBAR-8104|forbidden|insufficient_scope|the credential's admin scope does not allow this request",
-        404 => "BUSBAR-8101|not_found|unknown_resource|resource not found",
-        410 => "BUSBAR-8105|invalid_request|cursor_expired|cursor is no longer retained",
-        428 => "BUSBAR-8105|invalid_request|precondition_required|a precondition the request must state is missing",
-        409 if stale => "BUSBAR-8106|version_conflict|stale_if_match|the resource changed",
-        409 => "BUSBAR-8107|conflict|state_conflict|the request conflicts with the current state",
-        429 => "BUSBAR-8108|rate_limited|mutation_budget|rate_limited",
-        500 => "BUSBAR-8109|internal||internal error",
-        503 => "BUSBAR-8110|unavailable|unavailable|the request could not be served now; retry",
-        _ => return answer.body.clone().into_owned(),
-    };
-    let mut parts = row.splitn(4, '|');
-    let (catalog, code) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-    let (reason, message) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-    let (reason, message) = answer
-        .refusal
-        .as_deref()
-        .map_or((reason, message), |(r, m)| (*r, m.as_str()));
-    let details = (!answer.body.is_empty()).then_some(answer.body.as_ref());
-    envelope(catalog, code, reason, message, id, details)
-}
-
 busbar_engine::impl_one! {
     fn opt_quote(s: Option<&str>) -> String { s.map_or_else(|| "null".to_owned(), quote) }
     pub(crate) fn object(body: &[u8]) -> Option<Value> { yaml::from_str::<Value>(std::str::from_utf8(body).ok()?).ok().filter(Value::is_mapping) }
     fn hex(bytes: &[u8]) -> String { busbar_plugin_sdk::codec::hex_lower(bytes) }
     pub(crate) fn make_cursor(prefix: &str, last: &str) -> String { format!("{prefix}{}", hex(last.as_bytes())) }
-    fn envelope(cat: &str, code: &str, rsn: &str, msg: &str, id: &str, det: Option<&str>) -> String { let retry = matches!(code, "unavailable" | "rate_limited"); format!(r#"{{"code":"{cat}","error":{{"code":"{code}","reason":{},"message":{},"request_id":"{id}","retryable":{retry},"details":{}}}}}"#, opt_quote((!rsn.is_empty()).then_some(rsn)), quote(msg), det.unwrap_or("{}")) }
     fn configured(settled: &Settled, eff: &Value) -> String { configured_for(settled, eff, &[]) }
     fn configured_for(settled: &Settled, eff: &Value, planes: &[planes::PlaneKind]) -> String { let auth_j = eff.get("auth").map(control::to_json).unwrap_or_else(|| "{}".to_owned()); let mut out = format!(r#""auth":{auth_j},"planes":["#); let mut plane_terms: Vec<&str> = planes.iter().map(|p| p.term.as_str()).collect(); if plane_terms.is_empty() { if let Some(term) = busbar_engine::audit::first_plane_term() { plane_terms.push(term); } } let mut emitted_plane = false; for term in plane_terms { let bag = settled.block_json(term); if bag != "{}" { let inst = busbar_engine::audit::instance_of(term); let safe = yaml::from_str::<Value>(&bag).map(|v| control::to_json(&control::project_plane_section(term, &v))).unwrap_or_else(|_| "{}".to_owned()); if emitted_plane { out.push(','); } emitted_plane = true; let _ = write!(out, r#"{{"instance":{},"settings":{safe}}}"#, quote(inst)); } } out.push_str(r#"],"providers":["#); for (n, p) in settled.providers.iter().enumerate() { let sep = if n == 0 { "" } else { "," }; let prov_doc = eff.get("providers").and_then(|m| m.get(&p.name)); let auth_st = prov_doc.and_then(|d| d.str_of("auth_style")).map(quote).unwrap_or_else(|| "null".to_owned()); let proto_ov = prov_doc.and_then(|d| d.str_of("protocol_override")).map(quote).unwrap_or_else(|| "null".to_owned()); let health_j = prov_doc.and_then(|d| d.get("health")).map(control::to_json).unwrap_or_else(|| "null".to_owned()); let _ = write!(out, r#"{sep}{{"name":{},"protocol":{},"protocol_override":{proto_ov},"auth_style":{auth_st},"health":{health_j},"base_url_present":{},"accepts_plaintext":{},"allow_private":{}}}"#, quote(&p.name), quote(&p.protocol), !p.base_url.is_empty(), p.accepts_plaintext, p.private_reach); } let hooks = settled.hooks(); let h = hooks.iter().map(|h| quote(&h.name)).collect::<Vec<_>>().join(","); let g = hooks.iter().filter(|h| h.global).map(|h| quote(&h.name)).collect::<Vec<_>>().join(","); let sec_j = control::to_json(eff); let cat_val = eff.get("provider_catalog").and_then(|c| c.get("public")); let cat_j = cat_val.map(control::to_json).unwrap_or_else(|| "{}".to_owned()); let mut lib_names: Vec<&str> = cat_val.and_then(Value::as_mapping).into_iter().flatten().filter_map(|(k, _)| k.as_str()).collect(); lib_names.sort(); let lib_j = quoted_join(&lib_names); let _ = write!(out, r#"],"provider_catalog":{{"public":{cat_j}}},"sections":{sec_j},"library":[{lib_j}],"hooks":[{h}],"global_hooks":[{g}]"#); out }
 }
@@ -1620,7 +1798,6 @@ fn now_secs() -> u64 {
 
 busbar_engine::impl_one! {
     /// Recovers persisted groups overlay (or advances boot generation in `--config-only` mode) for admin-less boots.
-    pub fn recover_groups(node: &Node, source: &str, config_only: bool) -> Result<(), String> { recover_groups_with(node, source, "", "{}", None, None, true, config_only).map(|_| ()) }
     pub fn recover_groups_with(node: &Node, source: &str, providers: &str, root_settings_json: &str, boot_guard: Option<groups::BootGuard<'_>>, tx_guard: Option<&[u8]>, allow_digest_replace: bool, config_only: bool) -> Result<BootRegistration, String> { let servings = node.servings(); let known_sets: Vec<&str> = servings.iter().flat_map(|s| s.snapshot.set_names()).collect(); let (g, reg) = groups::Groups::try_from_config_boot(source, source, providers, root_settings_json, boot_guard, tx_guard, allow_digest_replace, node.store().cloned(), config_only, &known_sets)?; g.publish_to(node.ledger()); Ok(reg) }
 }
 
@@ -1631,7 +1808,7 @@ fn is_key_mutation(method: &str, route: &str) -> bool {
 impl busbar_engine::pipeline::GroupTree for Admin {
     busbar_engine::impl_one! {
         /// Holds the provisioned personal group pin and its authoritative generation guard across self-service key issuance.
-        fn with_leaf(&self, leaf: &str, parent: &str, keys: &busbar_engine::authn::Keys, run: &mut dyn FnMut(Option<busbar_engine::store::HostCasGuard<'_>>) -> Result<(), busbar_engine::authn::SelfMint>) -> Result<(), busbar_engine::authn::SelfMint> { let fb = || "the group cannot be provisioned".to_owned(); let pin = self.groups.acquire_for_mint(leaf, Some(parent)).map_err(|r| busbar_engine::authn::SelfMint::Failed(r.refusal.map_or_else(fb, |refusal| refusal.1)))?; let (prov, cgen) = (pin.provisioned, pin.committed_gen); let res = run(pin.gen_guard()); let kept = matches!(&res, Ok(())) || matches!(&res, Err(busbar_engine::authn::SelfMint::Failed(why)) if why.starts_with("indeterminate:")); if kept { pin.commit(); if let Some(gen) = cgen.filter(|_| prov) { let _ = self.publish_group_event(gen, "system", Some(&format!("group.create group:{leaf}"))); self.node.ledger().admin_typed(&busbar_engine::audit::AdminRow { action: "group.create", resource: &format!("/groups/{leaf}"), outcome: "applied", actor: "system", config_generation: Some(gen), ..Default::default() }); } } else if let Ok(Some(rb_gen)) = pin.rollback(keys) { let _ = self.publish_group_event(rb_gen, "system", Some(&format!("group.delete group:{leaf}"))); self.node.ledger().admin_typed(&busbar_engine::audit::AdminRow { action: "group.delete", resource: &format!("/groups/{leaf}"), outcome: "applied", actor: "system", config_generation: Some(rb_gen), ..Default::default() }); } for (rb_name, rb_gen) in self.groups.drain_pending_rollbacks(keys) { let _ = self.publish_group_event(rb_gen, "system", Some(&format!("group.delete group:{rb_name}"))); self.node.ledger().admin_typed(&busbar_engine::audit::AdminRow { action: "group.delete", resource: &format!("/groups/{rb_name}"), outcome: "applied", actor: "system", config_generation: Some(rb_gen), ..Default::default() }); } self.meter_groups(); res }
+        fn with_leaf(&self, leaf: &str, parent: &str, keys: &busbar_engine::authn::Keys, run: &mut dyn FnMut(Option<busbar_engine::store::HostCasGuard<'_>>) -> Result<(), busbar_engine::authn::SelfMint>) -> Result<(), busbar_engine::authn::SelfMint> { let fb = || "the group cannot be provisioned".to_owned(); let pin = self.groups.acquire_for_mint(leaf, Some(parent)).map_err(|r| busbar_engine::authn::SelfMint::Failed(r.refusal.map_or_else(fb, |refusal| refusal.1)))?; let res = run(pin.gen_guard()); let kept = matches!(&res, Ok(())) || matches!(&res, Err(busbar_engine::authn::SelfMint::Failed(why)) if why.starts_with("indeterminate:")); if kept { if let Some(gen) = pin.commit() { let _ = self.publish_group_event(gen, "system", Some(&format!("group.create group:{leaf}"))); self.node.ledger().admin_typed(&busbar_engine::audit::AdminRow { action: "group.create", resource: &format!("/groups/{leaf}"), outcome: "applied", actor: "system", config_generation: Some(gen), ..Default::default() }); } } else if let Ok(Some(rb_gen)) = pin.rollback(keys) { let _ = self.publish_group_event(rb_gen, "system", Some(&format!("group.delete group:{leaf}"))); self.node.ledger().admin_typed(&busbar_engine::audit::AdminRow { action: "group.delete", resource: &format!("/groups/{leaf}"), outcome: "applied", actor: "system", config_generation: Some(rb_gen), ..Default::default() }); } for (rb_name, rb_gen) in self.groups.drain_pending_rollbacks(keys) { let _ = self.publish_group_event(rb_gen, "system", Some(&format!("group.delete group:{rb_name}"))); self.node.ledger().admin_typed(&busbar_engine::audit::AdminRow { action: "group.delete", resource: &format!("/groups/{rb_name}"), outcome: "applied", actor: "system", config_generation: Some(rb_gen), ..Default::default() }); } self.meter_groups(); res }
     }
 }
 
@@ -1724,6 +1901,7 @@ pub(crate) mod tests {
             persisted_overlay_raw: RwLock::new(None),
             exports: None,
             retired_header: None,
+            aside: Aside::default(),
         }
     }
 
@@ -1773,7 +1951,7 @@ pub(crate) mod tests {
         let who = judge(Some(full_token.as_str())).expect("admitted");
         assert_eq!(who.principal, format!("key:{full}"));
         assert_eq!(who.scope, "full");
-        assert!(who.view(false).contains(r#""scope":"full""#));
+        assert!(who.view(false, None).contains(r#""scope":"full""#));
         assert_eq!(judge(Some(data_token.as_str())), None);
         assert_eq!(judge(None), None, "no credential");
         assert_eq!(judge(Some("bbk_not.a.signed.key")), None);
@@ -1918,7 +2096,7 @@ pub(crate) mod tests {
         let audit = admin.route(&who, "GET", "/audit", &request(&[], b""));
         for action in [
             r#""action":"key.create""#,
-            r#""action":"key.update""#,
+            r#""action":"key.patch""#,
             r#""action":"key.rotate""#,
             r#""action":"key.revoke""#,
             r#""action":"key.delete""#,
@@ -1992,7 +2170,7 @@ pub(crate) mod tests {
         TEST_NOW_SECS.with(|c| c.set(Some(1_700_000_000)));
         let _clock_pin = ClockPin;
 
-        // 1) Read-only caller rejected by outer permission gate -> 403 and audited once per window as rejected key.create.
+        // 1) Read-only caller rejected by the outer permission gate -> 403 and audited once per window as admin.forbidden.
         let r403 = call("POST", "/api/v1/admin/keys", &ro_token, br#"{"name":"x"}"#);
         assert_eq!(r403.status, 403);
         let r403_dup = call("POST", "/api/v1/admin/keys", &ro_token, br#"{"name":"y"}"#);
@@ -2000,7 +2178,7 @@ pub(crate) mod tests {
         let audit_after_403 = admin
             .node
             .ledger()
-            .audit("action=key.create")
+            .audit("action=admin.forbidden")
             .expect("audit");
         assert_eq!(
             audit_after_403.matches(r#""outcome":"rejected""#).count(),
@@ -2017,7 +2195,7 @@ pub(crate) mod tests {
         let forbidden = admin
             .node
             .ledger()
-            .audit("action=admin.forbidden")
+            .audit("action=admin.forbidden&resource=/trust")
             .expect("audit");
         assert_eq!(
             forbidden.matches(r#""outcome":"rejected""#).count(),
@@ -2146,7 +2324,7 @@ pub(crate) mod tests {
             "live chain must stay intact on lockout refusal"
         );
 
-        // Definite 500 (no signing key) releases Idempotency-Key so retry succeeds once configured.
+        // A definite refusal (no signing key) releases Idempotency-Key so retry succeeds once configured.
         let (r5_store, _r5_held) =
             crate::issuer::shared_tests::fixture::store("mint-idemp-r5-nosign");
         let r5_node = Arc::new(
@@ -2160,14 +2338,14 @@ pub(crate) mod tests {
             &[("Idempotency-Key", "mint-idem-r5-nosign")],
             br#"{"name":"ns"}"#,
         );
-        assert_eq!(r5_admin.route(&who, "POST", "/keys", &req_ns).status, 500);
+        assert_eq!(r5_admin.route(&who, "POST", "/keys", &req_ns).status, 409);
         r5_admin.node.keys().resign(Some(
             busbar_engine::tokens::Signer::of_secret(&[7; 32]).expect("s"),
         ));
         assert_eq!(
             r5_admin.route(&who, "POST", "/keys", &req_ns).status,
             201,
-            "definite 500 must release Idempotency-Key reservation"
+            "a definite refusal must release the Idempotency-Key reservation"
         );
 
         // Clearing an already-empty /overlay/root is a no-op (changed:false, version/ETag unchanged).
@@ -2254,7 +2432,7 @@ pub(crate) mod tests {
             verbs: None,
             roles: Vec::new(),
         };
-        assert!(who.view(true).contains(r#""require_if_match":true"#));
+        assert!(who.view(true, None).contains(r#""require_if_match":true"#));
     }
 
     #[test]
@@ -2301,7 +2479,9 @@ pub(crate) mod tests {
             !denied_who.permits("GET", "/trust"),
             "explicit empty admin_verbs must deny all routes"
         );
-        assert!(denied_who.view(false).contains(r#""verbs_all":false"#));
+        assert!(denied_who
+            .view(false, None)
+            .contains(r#""verbs_all":false"#));
         let who = Who {
             verbs: None,
             ..denied_who
@@ -2310,7 +2490,7 @@ pub(crate) mod tests {
             who.permits("GET", "/trust"),
             "unrestricted admin_verbs (None) must allow all verbs of scope"
         );
-        assert!(who.view(false).contains(r#""verbs_all":true"#));
+        assert!(who.view(false, None).contains(r#""verbs_all":true"#));
 
         // 1) /info carries real config_digest, node_id, engine_identity proof, and readiness invariant.
         let info_ready = admin.route(&who, "GET", "/info", &Request::default());
@@ -2431,9 +2611,9 @@ pub(crate) mod tests {
         );
         let info_draining = admin.route(&who, "GET", "/info", &Request::default());
         assert!(
-            info_draining
-                .body
-                .contains(r#""readiness":{"ready":false,"reasons":["draining"]}"#),
+            info_draining.body.contains(
+                r#""readiness":{"ready":false,"reasons":[{"code":"BUSBAR-9027","since_ms":"#
+            ),
             "draining node must report ready:false with draining reason: {}",
             info_draining.body
         );
@@ -2530,13 +2710,13 @@ pub(crate) mod tests {
         ];
         let (_, body) = render_builtin_metrics(&fams, MetricsRepr::Json);
         let doc = busbar_plugin_sdk::json::parse_value(body.as_bytes()).expect("valid JSON");
-        let of = &doc["families"][0]["samples"];
+        let of = &doc["families"][0]["series"];
         assert_eq!(of[0]["labels"]["quantile"].as_str(), Some("0.5"), "{body}");
         assert_eq!(of[0]["labels"]["pool"].as_str(), Some("fast"), "{body}");
         assert_eq!(of[1]["name"].as_str(), Some("busbar_wait_seconds_sum"));
         assert_eq!(of[2]["name"].as_str(), Some("busbar_wait_seconds_count"));
         assert_eq!(of[2]["value"].as_f64(), Some(3.0));
-        let edge = &doc["families"][1]["samples"][0];
+        let edge = &doc["families"][1]["series"][0];
         assert!(edge["value"].is_null() && edge.get("value").is_some());
     }
 
@@ -2875,6 +3055,12 @@ pub(crate) mod tests {
                 .and_then(|v| v.as_array())
                 .expect("items2");
             assert!(!items2.is_empty(), "{path}: {b2}");
+            for item in items2 {
+                assert!(
+                    !items.contains(item),
+                    "page 2 repeats a row of page 1: {path}: {b2}"
+                );
+            }
         }
     }
 
@@ -3373,12 +3559,12 @@ pub(crate) mod tests {
                 .status
         };
         assert_eq!(send("PATCH", &stale, patch), 409);
-        assert_eq!(rejected("key.update"), 1);
+        assert_eq!(rejected("key.patch"), 1);
         assert_eq!(send("DELETE", &stale, b""), 409);
         assert_eq!(rejected("key.delete"), 1);
         Arc::make_mut(&mut *wlock(&admin.live)).require_if_match = true;
         assert_eq!(send("PATCH", &[], patch), 428);
-        assert_eq!(rejected("key.update"), 2);
+        assert_eq!(rejected("key.patch"), 2);
     }
 
     #[test]
@@ -3426,7 +3612,7 @@ pub(crate) mod tests {
         let alice = who("corp", "alice");
         assert_ne!(alice.principal, who("other", "alice").principal);
         assert_ne!(who("corp", "key:vk_1").principal, "key:vk_1");
-        let view = alice.view(false);
+        let view = alice.view(false, None);
         assert!(view.contains(r#""id":"alice","provider":"corp""#), "{view}");
     }
 

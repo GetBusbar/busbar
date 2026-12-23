@@ -18,7 +18,8 @@ fn main() -> std::process::ExitCode {
     let rest = std::env::args_os().skip(1);
     // Never a lossy copy: a path with its bytes replaced names another file.
     let Ok(args) = rest.map(|a| a.into_string()).collect::<Result<Vec<_>, _>>() else {
-        eprintln!("[error] BUSBAR-9102: arguments must be valid UTF-8; try 'busbar --help'");
+        let line = "[error] BUSBAR-9102: arguments must be valid UTF-8; try 'busbar --help'\n";
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
         return std::process::ExitCode::from(2);
     };
     busbar::main(LINKED, BUILD, &args)

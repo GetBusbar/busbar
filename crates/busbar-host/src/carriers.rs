@@ -94,7 +94,7 @@ impl_one! {
     fn alpn_str(raw: Option<&[u8]>, fallback: &str) -> String { raw.and_then(|p| std::str::from_utf8(p).ok()).unwrap_or(fallback).to_owned() }
     fn new_timer() -> Timer { Box::pin(tokio::time::sleep(Duration::ZERO)) }
     pub fn request_shutdown() { SHUTDOWN_TRIGGER.notify_waiters(); }
-    fn warn(what: &str, why: &str) { eprintln!(" WARN busbar: connection {what} failed: {why}"); }
+    fn warn(what: &str, why: &str) { crate::console(2, format_args!(" WARN busbar: connection {what} failed: {why}")); }
     struct WorkerLease { budget: Option<&'static BodyBudget>, reserve: usize, avail: usize }
     impl WorkerLease { fn flush(&mut self) { if let Some(b) = self.budget.take() { b.release(std::mem::take(&mut self.avail)); } } fn align(&mut self, b: &'static BodyBudget, r: usize) { if self.budget.is_some_and(|cur| !std::ptr::eq(cur, b) || self.reserve != r) { self.flush(); } } }
     impl Drop for WorkerLease { fn drop(&mut self) { self.flush(); } }
@@ -596,8 +596,10 @@ impl_one! {
 
 impl_one! {
     fn accept_driver(doors: Share, txs: Vec<tokio::sync::mpsc::Sender<Accepted>>, active_counts: Arc<[AtomicUsize]>, mut accept_stopped: watch::Receiver<bool>, ready: std::sync::mpsc::Sender<Result<(), String>>) { let Ok(runtime) = crate::rt::current_thread().map_err(|e| { let _ = ready.send(Err(format!("cannot start accept runtime: {e}"))); }) else { return; }; tokio::task::LocalSet::new().block_on(&runtime, async move { let mut handles: Vec<tokio::task::JoinHandle<()>> = Vec::with_capacity(doors.len()); for (socket, door) in doors { let Ok(listener) = TcpListener::from_std(socket).map_err(|e| { let _ = ready.send(Err(format!("cannot register listener socket: {e}"))); }) else { for h in handles { h.abort(); let _ = h.await; } return; }; handles.push(tokio::task::spawn_local(accept_handoff(listener, door, txs.clone(), Arc::clone(&active_counts), accept_stopped.clone()))); } drop(txs); let _ = ready.send(Ok(())); let _ = accept_stopped.wait_for(|s| *s).await; for h in handles { h.abort(); let _ = h.await; } }); }
-    async fn accept_handoff(listener: TcpListener, door: Door, txs: Vec<tokio::sync::mpsc::Sender<Accepted>>, active_counts: Arc<[AtomicUsize]>, mut accept_stopped: watch::Receiver<bool>) { let (n_workers, mut rr, mut backoff) = (txs.len(), 0usize, Duration::ZERO); loop { let res = tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, res = listener.accept() => res }; match res { Ok((stream, peer)) => { let Some(slot) = Slot::take(&door.gate) else { drop(stream); door.gate.refused.fetch_add(1, Ordering::AcqRel); backoff = (backoff * 2).clamp(BACKOFF_FIRST, BACKOFF_CAP); let at = listener.local_addr().map(|a| a.to_string()).unwrap_or_default(); eprintln!(" WARN busbar: listen: a connection past the listener's cap was closed unanswered; accepting again after the backoff listen={at} peer={peer} max_conns={} backoff_ms={}", door.gate.max, backoff.as_millis()); tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, () = tokio::time::sleep(backoff) => {} } continue; }; backoff = Duration::ZERO; let Ok(stream) = stream.into_std() else { continue; }; let (mut best, mut best_load) = (rr % n_workers, active_counts[rr % n_workers].load(Ordering::Relaxed)); for step in 1..n_workers { let idx = (rr + step) % n_workers; let load = active_counts[idx].load(Ordering::Relaxed); if load < best_load { best = idx; best_load = load; } } rr = rr.wrapping_add(1); let mut pending = Some(Accepted { stream, peer, accepted_at: cached_now(), door: door.clone(), slot, count_guard: None }); for step in 0..n_workers { let Some(mut acc) = pending.take() else { break }; let idx = (best + step) % n_workers; active_counts[idx].fetch_add(1, Ordering::Relaxed); acc.count_guard = Some(CountDrop(Arc::clone(&active_counts), idx)); match txs[idx].try_send(acc) { Ok(()) => break, Err(tokio::sync::mpsc::error::TrySendError::Full(mut back)) => { back.count_guard = None; pending = Some(back); } Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => return } }; if let Some(mut acc) = pending { active_counts[best].fetch_add(1, Ordering::Relaxed); acc.count_guard = Some(CountDrop(Arc::clone(&active_counts), best)); tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, res = txs[best].send(acc) => if res.is_err() { return; } } } } Err(e) if e.kind() == std::io::ErrorKind::ConnectionAborted => {} Err(_) => { backoff = (backoff * 2).clamp(BACKOFF_FIRST, BACKOFF_CAP); tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, () = tokio::time::sleep(backoff) => {} } } } } }
-    fn worker_handoff<E: Exchange>(mut rx: tokio::sync::mpsc::Receiver<Accepted>, _worker_idx: usize, _active_counts: Arc<[AtomicUsize]>, exchange: Arc<E>, stopped: watch::Receiver<bool>, listeners_open: Arc<AtomicUsize>, ready: std::sync::mpsc::Sender<Result<(), String>>) { let mut ready = Some(ready); let Ok(runtime) = crate::rt::current_thread().map_err(|e| { listeners_open.fetch_sub(1, Ordering::Release); if let Some(tx) = ready.take() { let _ = tx.send(Err(format!("cannot start a worker runtime: {e}"))); } }) else { return; }; tokio::task::LocalSet::new().block_on(&runtime, async move { let (active, drained, local_stop) = (Rc::new(Cell::new(0usize)), Rc::new(Notify::new()), LocalStop::new()); let (stop_done, idle_reaper) = (spawn_stop_mirror(stopped, local_stop.clone()), spawn_idle_reaper(local_stop.clone())); let handoff = { let (active, drained, local_stop, listeners_open) = (Rc::clone(&active), Rc::clone(&drained), local_stop.clone(), Arc::clone(&listeners_open)); tokio::task::spawn_local(async move { while let Some(acc) = rx.recv().await { let Ok(stream) = TcpStream::from_std(acc.stream) else { continue; }; active.set(active.get() + 1); let (guard, cd, ex, stop) = (ConnGuard { active: Rc::clone(&active), drained: Rc::clone(&drained) }, acc.count_guard, Arc::clone(&exchange), local_stop.clone()); tokio::task::spawn_local(async move { let _cd = cd; conn(stream, acc.peer, acc.accepted_at, acc.door, (acc.slot, guard), ex, stop).await; }); } listeners_open.fetch_sub(1, Ordering::Release); }) }; if let Some(tx) = ready.take() { let _ = tx.send(Ok(())); } let _ = stop_done.await; let _ = handoff.await; idle_reaper.abort(); let _ = idle_reaper.await; let deadline = tokio::time::Instant::now() + Duration::from_secs(20); while active.get() > 0 { if tokio::time::timeout_at(deadline, drained.notified()).await.is_err() { break; } } }); }
+    async fn accept_handoff(listener: TcpListener, door: Door, txs: Vec<tokio::sync::mpsc::Sender<Accepted>>, active_counts: Arc<[AtomicUsize]>, mut accept_stopped: watch::Receiver<bool>) { let (n_workers, mut rr, mut backoff) = (txs.len(), 0usize, Duration::ZERO); loop { let res = tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, res = listener.accept() => res }; match res { Ok((stream, peer)) => { let Some(slot) = Slot::take(&door.gate) else { drop(stream); door.gate.refused.fetch_add(1, Ordering::AcqRel); backoff = (backoff * 2).clamp(BACKOFF_FIRST, BACKOFF_CAP); let at = listener.local_addr().map(|a| a.to_string()).unwrap_or_default(); crate::console(2, format_args!(" WARN busbar: listen: a connection past the listener's cap was closed unanswered; accepting again after the backoff listen={at} peer={peer} max_conns={} backoff_ms={}", door.gate.max, backoff.as_millis())); tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, () = tokio::time::sleep(backoff) => {} } continue; }; backoff = Duration::ZERO; let Ok(stream) = stream.into_std() else { continue; }; let (mut best, mut best_load) = (rr % n_workers, active_counts[rr % n_workers].load(Ordering::Relaxed)); for step in 1..n_workers { let idx = (rr + step) % n_workers; let load = active_counts[idx].load(Ordering::Relaxed); if load < best_load { best = idx; best_load = load; } } rr = rr.wrapping_add(1); let mut pending = Some(Accepted { stream, peer, accepted_at: cached_now(), door: door.clone(), slot, count_guard: None }); for step in 0..n_workers { let Some(mut acc) = pending.take() else { break }; let idx = (best + step) % n_workers; active_counts[idx].fetch_add(1, Ordering::Relaxed); acc.count_guard = Some(CountDrop(Arc::clone(&active_counts), idx)); match txs[idx].try_send(acc) { Ok(()) => break, Err(tokio::sync::mpsc::error::TrySendError::Full(mut back)) => { back.count_guard = None; pending = Some(back); } Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => return } }; if let Some(mut acc) = pending { active_counts[best].fetch_add(1, Ordering::Relaxed); acc.count_guard = Some(CountDrop(Arc::clone(&active_counts), best)); tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, res = txs[best].send(acc) => if res.is_err() { return; } } } } Err(e) if e.kind() == std::io::ErrorKind::ConnectionAborted => {} Err(_) => { backoff = (backoff * 2).clamp(BACKOFF_FIRST, BACKOFF_CAP); tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, () = tokio::time::sleep(backoff) => {} } } } } }
+    fn worker_handoff<E: Exchange>(mut rx: tokio::sync::mpsc::Receiver<Accepted>, _worker_idx: usize, _active_counts: Arc<[AtomicUsize]>, exchange: Arc<E>, stopped: watch::Receiver<bool>, listeners_open: Arc<AtomicUsize>, ready: std::sync::mpsc::Sender<Result<(), String>>) { let mut ready = Some(ready); let Ok(runtime) = crate::rt::current_thread().map_err(|e| { listeners_open.fetch_sub(1, Ordering::Release); if let Some(tx) = ready.take() { let _ = tx.send(Err(format!("cannot start a worker runtime: {e}"))); } }) else { return; }; tokio::task::LocalSet::new().block_on(&runtime, async move { let (active, drained, local_stop) = (Rc::new(Cell::new(0usize)), Rc::new(Notify::new()), LocalStop::new()); let (stop_done, idle_reaper) = (spawn_stop_mirror(stopped, local_stop.clone()), spawn_idle_reaper(local_stop.clone())); let handoff = { let (active, drained, local_stop, listeners_open) = (Rc::clone(&active), Rc::clone(&drained), local_stop.clone(), Arc::clone(&listeners_open)); tokio::task::spawn_local(async move { while let Some(acc) = rx.recv().await { let Ok(stream) = TcpStream::from_std(acc.stream) else { continue; }; active.set(active.get() + 1); let (guard, cd, ex, stop) = (ConnGuard { active: Rc::clone(&active), drained: Rc::clone(&drained) }, acc.count_guard, Arc::clone(&exchange), local_stop.clone()); tokio::task::spawn_local(async move { let _cd = cd; conn(stream, acc.peer, acc.accepted_at, acc.door, (acc.slot, guard), ex, stop).await; }); } listeners_open.fetch_sub(1, Ordering::Release); }) }; if let Some(tx) = ready.take() { let _ = tx.send(Ok(())); } let _ = stop_done.await; let _ = handoff.await; idle_reaper.abort(); let _ = idle_reaper.await; drained_or_cut(&active, &drained).await; }); }
+    /// Waits for the open connections to end: at most 20 s, and not past one more stop signal.
+    async fn drained_or_cut(active: &Cell<usize>, drained: &Notify) { let mut cut = DRAIN_CUT.subscribe(); let ended = async { while active.get() > 0 { drained.notified().await; } }; tokio::select! { () = ended => {} _ = cut.wait_for(|cut| *cut) => {} () = tokio::time::sleep(Duration::from_secs(20)) => {} } }
 }
 
 /// One worker: its runtime, its sockets, until the stop, draining open connections cleanly.
@@ -668,15 +670,7 @@ fn worker<E: Exchange>(
         let _ = accept_reaper.await;
         idle_reaper.abort();
         let _ = idle_reaper.await;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-        while active.get() > 0 {
-            if tokio::time::timeout_at(deadline, drained.notified())
-                .await
-                .is_err()
-            {
-                break;
-            }
-        }
+        drained_or_cut(&active, &drained).await;
     });
 }
 
@@ -706,11 +700,11 @@ async fn accept<E: Exchange>(
                         .local_addr()
                         .map(|a| a.to_string())
                         .unwrap_or_default();
-                    eprintln!(
+                    crate::console(2, format_args!(
                         " WARN busbar: listen: a connection past the listener's cap was closed unanswered; accepting again after the backoff listen={at} peer={peer} max_conns={} backoff_ms={}",
                         door.gate.max,
                         backoff.as_millis()
-                    );
+                    ));
                     tokio::time::sleep(backoff).await;
                     continue;
                 };
@@ -2541,13 +2535,25 @@ impl Upstream {
 static SHUTDOWN_TRIGGER: std::sync::LazyLock<tokio::sync::Notify> =
     std::sync::LazyLock::new(tokio::sync::Notify::new);
 
+/// Set by one more stop signal once [`until_signal`] has returned: the waits of the shutdown end at once.
+static DRAIN_CUT: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::Sender::new(false));
+
+/// Waits `delay` while the listeners serve on; one more stop signal ends the wait.
+pub fn pause(delay: Duration) {
+    let until = Instant::now() + delay;
+    while !*DRAIN_CUT.borrow() && Instant::now() < until {
+        let left = until.saturating_duration_since(Instant::now());
+        std::thread::sleep(left.min(Duration::from_millis(50)));
+    }
+}
+
 /// Blocks until SIGTERM, SIGINT, or [`request_shutdown`]. `ready` runs once the handlers are installed, so a signal
 /// sent after it has returned is never the default (fatal) action.
 pub fn until_signal(ready: impl FnOnce() -> Result<(), Refusal>) -> Result<(), Refusal> {
     let fatal = |why: String| Refusal::new(BOOT_FATAL, why);
     let runtime = crate::rt::current_thread()
         .map_err(|e| fatal(format!("cannot start the control runtime: {e}")))?;
-    runtime.block_on(async move {
+    let stopped: Result<Signals, Refusal> = runtime.block_on(async move {
         let mut signals =
             Signals::new().map_err(|e| fatal(format!("cannot watch for signals: {e}")))?;
         let shutdown = SHUTDOWN_TRIGGER.notified();
@@ -2558,8 +2564,17 @@ pub fn until_signal(ready: impl FnOnce() -> Result<(), Refusal>) -> Result<(), R
             () = signals.recv() => {}
             () = &mut shutdown => {}
         }
-        Ok(())
-    })
+        Ok(signals)
+    });
+    // The same handlers watch on, so a second signal is never missed; without the thread the drain runs its course.
+    let mut signals = stopped?;
+    let watch = move || {
+        runtime.block_on(signals.recv());
+        DRAIN_CUT.send_replace(true);
+    };
+    let watcher = std::thread::Builder::new().name("busbar-signal".into());
+    let _ = watcher.spawn(watch);
+    Ok(())
 }
 
 /// Completes on the next process stop signal (SIGTERM/SIGINT on Unix, Ctrl-C elsewhere).

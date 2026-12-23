@@ -23,6 +23,11 @@ const IDLE_POLLS: u32 = 300;
 /// Slow-reader flush deadline before disconnecting.
 const SLOW_READER_DUE: Duration = Duration::from_secs(30);
 const PAGE: usize = 32;
+/// How long a stream serves before its caller's authority is judged again.
+const STANDING_DUE: Duration = Duration::from_secs(2);
+
+/// Whether a stream's caller still holds the read it opened, else the closing reason and message.
+pub(crate) type Stands<'a> = dyn Fn() -> Result<(), (&'static str, &'static str)> + 'a;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Feed {
@@ -81,8 +86,8 @@ async fn close_stream<R: Respond>(out: &mut R, reason: &str, message: Option<&st
     let _ = carriers::within(Duration::from_secs(5), out.flush()).await;
 }
 
-/// Streams `feed` to `out` until the client disconnects or the node drains.
-pub(crate) async fn serve<R: Respond>(node: &Node, feed: Feed, id: &str, out: &mut R) {
+/// Streams `feed` to `out` until the client disconnects, its credential stops standing or the node drains.
+pub(crate) async fn serve<R: Respond>(node: &Node, feed: Feed, id: &str, stands: &Stands<'_>, out: &mut R) {
     let opened = {
         let mut head = Reply::new();
         let status = U32Rec { value: 200, _r: 0 };
@@ -95,8 +100,13 @@ pub(crate) async fn serve<R: Respond>(node: &Node, feed: Feed, id: &str, out: &m
     };
     if !opened { out.cut(); return; }
     let (mut feed, mut idle) = (feed, 0u32);
+    let mut judged = std::time::Instant::now();
     loop {
         if node.is_stopping() { close_stream(out, "draining", Some("node is shutting down")).await; return; }
+        if judged.elapsed() >= STANDING_DUE {
+            if let Err((reason, message)) = stands() { close_stream(out, reason, Some(message)).await; return; }
+            judged = std::time::Instant::now();
+        }
         let (name, res, cur) = match &mut feed {
             Feed::Audit { query, after, limit } => ("audit", node.ledger().audit_from_scanned_async(query, *after, PAGE.min(*limit)).await, after),
             Feed::Records { query, from, limit } => ("record", node.ledger().records_from_scanned(query, *from, PAGE.min(*limit)).map_err(RecordErr::into_pair), from),
@@ -207,7 +217,7 @@ mod tests {
         }
         let rt = busbar_host::rt::current_thread().expect("rt");
         let mut cap = Cap::default();
-        rt.block_on(serve(&node, *feed, "r_1", &mut cap));
+        rt.block_on(serve(&node, *feed, "r_1", &|| Ok(()), &mut cap));
         let sent = cap.chunks.concat();
         assert!(sent.contains(r#""provider":"openai""#), "{sent}");
         assert!(!sent.contains(r#""provider":"anthropic""#), "{sent}");
@@ -255,7 +265,7 @@ mod tests {
         let open_res = open_sync(&node, "/audit/stream", "", None).expect("open");
         let feed = open_res.stream.expect("feed");
         let mut cap = DrainCap::default();
-        rt.block_on(serve(&node, *feed, "r_stop", &mut cap));
+        rt.block_on(serve(&node, *feed, "r_stop", &|| Ok(()), &mut cap));
         let out = cap.seen.concat();
         assert!(out.contains(r#""reason":"draining""#), "{out}");
     }

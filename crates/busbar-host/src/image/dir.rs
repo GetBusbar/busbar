@@ -107,7 +107,7 @@ impl Found {
         fn ready(&self) -> Option<&Manifest> { self.manifest.as_ref().filter(|_| self.verdict.is_ok()) }
         fn invalid(file: String, why: String) -> Self { Self { file, archive_sha256: String::new(), manifest: None, lib: Vec::new(), verdict: Err(Refused::Invalid(why)), fips: None } }
         fn callout(&self) -> Option<String> { let (m, (s, why)) = (self.ready()?, self.fips.as_ref().filter(|t| t.0 != "fips_verified")?); Some(format!("    BUSBAR-6022: plugin '{}' (alias '{}', file '{}', status={s}): {}", m.name, m.alias, self.file, why.as_deref().unwrap_or("not verified as FIPS-compliant"))) }
-        fn admitted(&self, name: &str) { if let Some(c) = self.callout() { eprintln!(" WARN busbar: {}", c.trim_start()); } crate::image::note_fips(name, self.fips.clone()); }
+        fn admitted(&self, name: &str) { if let Some(c) = self.callout() { crate::console(2, format_args!(" WARN busbar: {}", c.trim_start())); } crate::image::note_fips(name, self.fips.clone()); crate::image::note_archive(name, &self.archive_sha256); }
     }
 }
 
@@ -711,7 +711,7 @@ mod fips_callout_tests {
         let allow = AllowReason::Untrusted;
         Found {
             file: "acme-store-x.tar.gz".into(),
-            archive_sha256: String::new(),
+            archive_sha256: "ab".repeat(32),
             manifest: Some(manifest),
             lib: Vec::new(),
             verdict: Ok(Verdict::Allowed {
@@ -750,5 +750,7 @@ mod fips_callout_tests {
             crate::image::fips_of("acme-store-x-admitted").map(|t| t.0),
             Some("unverified")
         );
+        let archive = crate::image::archive_of("acme-store-x-admitted");
+        assert_eq!(archive, Some("ab".repeat(32)), "the archive's own digest");
     }
 }
