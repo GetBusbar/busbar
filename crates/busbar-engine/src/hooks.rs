@@ -639,20 +639,28 @@ impl HookRuntime {
         }
         /// Screens a `STAGE_OUTPUT` response chunk/window with optional `PRIOR_TAIL` (fail-closed); returns whether `body` changed.
         pub async fn gate_output(&self, (attached, group): (&[&str], Option<&str>), (wire_format, content_type, path): (&str, &str, &str), prior_tail: &[u8], body: &mut Vec<u8>, final_window: bool, meta: HookMeta<'_>) -> Result<bool, HookReject> {
+            self.gate_output_window((attached, group), (wire_format, content_type, path), prior_tail, body, (0, final_window), meta).await
+        }
+        /// Screens a `STAGE_OUTPUT` response window with `holdback` trailing bytes retained before release (`S_RELEASE_LEN`).
+        pub async fn gate_output_window(&self, (attached, group): (&[&str], Option<&str>), (wire_format, content_type, path): (&str, &str, &str), prior_tail: &[u8], body: &mut Vec<u8>, (holdback, final_window): (usize, bool), meta: HookMeta<'_>) -> Result<bool, HookReject> {
             let (mut rewritten, fields) = (false, meta_fields(meta));
             let mime = content_mime(wire_format, content_type, meta.message_kind == Some(h::MESSAGE_BINARY));
             for bound in self.output_gates.iter().filter(|b| in_scope(b, attached, group)) {
                 let ms = u64::try_from(bound.timeout.as_millis()).unwrap_or(5000);
-                let mut sigs = vec![(h::S_STAGE, Vf::U(h::STAGE_OUTPUT)), (h::S_GRANT, Vf::U(grant_u64(bound.grant))), (h::S_WIRE_FORMAT, Vf::Text(wire_format)), (h::S_PATH, Vf::Text(path)), (h::S_DEADLINE_MS, Vf::U(ms)), (h::S_RELEASE_LEN, Vf::U(u64::try_from(body.len()).unwrap_or(0)))];
+                let rel = if final_window { body.len() } else { body.len().saturating_sub(holdback) };
+                let mut sigs = vec![(h::S_STAGE, Vf::U(h::STAGE_OUTPUT)), (h::S_GRANT, Vf::U(grant_u64(bound.grant))), (h::S_WIRE_FORMAT, Vf::Text(wire_format)), (h::S_PATH, Vf::Text(path)), (h::S_DEADLINE_MS, Vf::U(ms)), (h::S_RELEASE_LEN, Vf::U(u64::try_from(rel).unwrap_or(0)))];
                 if final_window { sigs.push((h::S_FINAL, Vf::U(1))); }
                 if let Some(mk) = meta.message_kind { sigs.push((h::S_MESSAGE_KIND, Vf::U(mk))); }
                 rewritten |= Self::run_content_gate(bound, (&sigs, &fields), mime, body, Some(prior_tail), "output").await?;
             }
+            let tap_len = if final_window { body.len() } else { body.len().saturating_sub(holdback) };
             if let Some(tx) = &self.tap_tx {
-                let mut sigs = vec![(h::S_STAGE, Vf::U(h::STAGE_OUTPUT)), (h::S_GRANT, Vf::U(h::GRANT_RO)), (h::S_WIRE_FORMAT, Vf::Text(wire_format)), (h::S_PATH, Vf::Text(path))];
-                if final_window { sigs.push((h::S_FINAL, Vf::U(1))); }
-                if let Some(mk) = meta.message_kind { sigs.push((h::S_MESSAGE_KIND, Vf::U(mk))); }
-                emit_taps(tx, &self.output_taps, (attached, group), (&sigs, &fields), (body, Some(prior_tail), mime));
+                if tap_len > 0 || final_window {
+                    let mut sigs = vec![(h::S_STAGE, Vf::U(h::STAGE_OUTPUT)), (h::S_GRANT, Vf::U(h::GRANT_RO)), (h::S_WIRE_FORMAT, Vf::Text(wire_format)), (h::S_PATH, Vf::Text(path))];
+                    if final_window { sigs.push((h::S_FINAL, Vf::U(1))); }
+                    if let Some(mk) = meta.message_kind { sigs.push((h::S_MESSAGE_KIND, Vf::U(mk))); }
+                    emit_taps(tx, &self.output_taps, (attached, group), (&sigs, &fields), (&body[..tap_len], Some(prior_tail), mime));
+                }
             }
             Ok(rewritten)
         }
