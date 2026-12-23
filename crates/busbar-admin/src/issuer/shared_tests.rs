@@ -922,7 +922,6 @@ fn the_consent_page_names_the_pushed_scope_and_redirect_and_marks_a_revisit() {
 
 #[test]
 fn a_staked_answer_passes_the_par_gate_and_spends_the_request_uri_once() {
-    use busbar_plugin_sdk::records::{tag as g, Reply, Writer as _};
     use oauth_as::client::{Client, ClientAuth, ClientId};
     use oauth_as::grant::GrantType;
     use oauth_as::scope::ScopeSet;
@@ -931,17 +930,10 @@ fn a_staked_answer_passes_the_par_gate_and_spends_the_request_uri_once() {
     let issuer = fapi_issuer("par-approved");
     let uri = "urn:ietf:params:oauth:request_uri:pending-4";
     let target = format!("/authorize?client_id=client-par&request_uri={uri}");
-    let with_headers = |headers: &[(&str, &str)], body: Vec<u8>| {
-        let mut h = Reply::new();
-        for (k, v) in headers {
-            h.put_pair(g::PAIR, k, v.as_bytes()).expect("pair");
-        }
-        busbar_host::carriers::Request {
-            head: h.as_bytes().to_vec(),
-            body,
-            ..bare_request()
-        }
-    };
+    let mut par = pending_par(uri);
+    par.state = Some("s1".to_owned());
+    par.code_challenge = Some("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM".to_owned());
+    par.code_challenge_method = Some("S256".to_owned());
     runtime().block_on(async {
         let store = issuer.server.store();
         let scope = ScopeSet::from_tokens(["api:read".to_owned()]).expect("scope");
@@ -959,7 +951,7 @@ fn a_staked_answer_passes_the_par_gate_and_spends_the_request_uri_once() {
             .await
             .expect("client");
         let _ = store
-            .put_pushed_authorization_request(pending_par(uri))
+            .put_pushed_authorization_request(par)
             .await
             .expect("pushed");
         let start = issuer.authorize("GET", &target, &bare_request()).await;
@@ -990,15 +982,15 @@ fn a_staked_answer_passes_the_par_gate_and_spends_the_request_uri_once() {
             .and_then(|s| s.split('"').next())
             .expect("csrf token");
         let reference = consent_path.split("&ref=").nth(1).expect("ref param");
-        let mut encoded_back = String::new();
-        busbar_plugin_sdk::codec::push_percent_encoded(&mut encoded_back, target.as_bytes(), b"");
-        let form =
-            format!("return={encoded_back}&ref={reference}&csrf_token={csrf}&answer=approve");
+        let form = format!(
+            "return={}&ref={reference}&csrf_token={csrf}&answer=approve",
+            encoded(&target)
+        );
         let submit = issuer
             .operator(
                 "POST",
                 super::CONSENT_PATH,
-                &with_headers(
+                &request_with(
                     &[("origin", "http://127.0.0.1:9090"), ("cookie", form_cookie)],
                     form.into_bytes(),
                 ),
@@ -1017,14 +1009,21 @@ fn a_staked_answer_passes_the_par_gate_and_spends_the_request_uri_once() {
             .authorize(
                 "GET",
                 returned_path,
-                &with_headers(&[("cookie", start_cookie)], Vec::new()),
+                &request_with(&[("cookie", start_cookie)], Vec::new()),
             )
             .await;
-        assert_ne!(
-            field(&done, "location").map(|l| l.contains("/oauth/consent")),
-            Some(true),
-            "approved handle must pass the PAR gate: {}",
-            done.body
+        assert_eq!(done.status, 302, "{}", done.body);
+        let redirect = field(&done, "location").expect("the client's redirect");
+        assert!(
+            redirect.starts_with("https://app.example/cb?") && redirect.contains("state=s1"),
+            "an approved request goes back to its client: {redirect}"
+        );
+        let code = redirect
+            .split(['?', '&'])
+            .find_map(|pair| pair.strip_prefix("code="));
+        assert!(
+            code.is_some_and(|code| !code.is_empty()),
+            "an approved request carries a code: {redirect}"
         );
         assert!(
             store.pushed(uri).await.expect("read").is_none(),
@@ -1361,6 +1360,7 @@ fn durable_groups_and_generation_survive_restart() {
 #[test]
 fn s9_dpop_prove_uses_zero_clocks_and_three_store_calls() {
     use busbar_engine::authn::Constraint;
+    use busbar_engine::pipeline::Door as _;
     use oauth_as::store::Storage as _;
 
     let (issuer, held) = fapi_issuer_with_held("dpop-single-ask");
@@ -1371,6 +1371,8 @@ fn s9_dpop_prove_uses_zero_clocks_and_three_store_calls() {
     runtime().block_on(async {
         let tok = held_token(&token, Some(client.jkt.as_str()));
         let _ = issuer.server.store().put_token(tok).await.expect("held");
+        // The first token this process sees settles `issuer.clients`; every later one costs what is counted here.
+        assert!(issuer.verify(&token).await.is_none());
         {
             let mut m = held
                 .lock()

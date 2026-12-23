@@ -127,7 +127,7 @@ fn a_hook_reads_as_the_flat_hook_view_with_settings_key_names_only() {
     assert_eq!(strs(&view, "settings_keys"), ["b", "url"]);
     assert_eq!(strs(&view, "signals"), ["s1"]);
     assert_eq!(strs(&view, "phase"), ["notify", "route"]);
-    assert_eq!(strs(&view, "fires_at"), ["route", "notify"]);
+    assert_eq!(strs(&view, "fires_at"), ["request", "response"]);
     assert_eq!(strs(&view, "groups"), ["team-a"]);
     assert!(strs(&view, "attachments").is_empty(), "{body}");
 }
@@ -156,7 +156,7 @@ fn a_bare_hook_reads_with_the_hook_view_defaults() {
     assert_eq!(view["timeout_ms"].as_u64(), Some(250));
     assert!(strs(&view, "settings_keys").is_empty(), "{body}");
     assert!(strs(&view, "phase").is_empty(), "{body}");
-    assert_eq!(strs(&view, "fires_at"), ["route"]);
+    assert_eq!(strs(&view, "fires_at"), ["request"]);
 }
 
 #[test]

@@ -69,6 +69,9 @@ mod blank_secret_refused;
 #[path = "../boot_lines_neutrality.rs"]
 mod boot_lines_neutrality;
 
+#[path = "../boot_settings_in_force.rs"]
+mod boot_settings_in_force;
+
 #[path = "../boot_tls_refusal_once.rs"]
 mod boot_tls_refusal_once;
 
