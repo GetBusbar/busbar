@@ -3,7 +3,7 @@
 
 #![cfg(all(linked_section_tools, feature = "test-harness"))]
 
-mod common;
+use crate::common;
 
 use busbar_contract::json;
 use std::path::{Path, PathBuf};

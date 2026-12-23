@@ -21,7 +21,7 @@
 
 #![cfg(target_os = "linux")]
 
-mod common;
+use crate::common;
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpStream};
@@ -148,7 +148,7 @@ fn in_child(name: &str, connections: usize, body: fn()) {
          if [ \"$n\" != unlimited ] && [ \"$n\" -lt {need} ]; then \
            echo \"e2e_idle_connection_memory: this host allows $n open files, the case needs {need}\" >&2; exit 3; \
          fi; \
-         exec \"$0\" --exact {name} --nocapture",
+         exec \"$0\" --exact e2e_idle_connection_memory::{name} --nocapture",
         need = connections * 2 + 512
     );
     let out = Command::new("sh")

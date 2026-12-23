@@ -4,7 +4,7 @@
 #![cfg(unix)]
 #![cfg(linked_section_pools)]
 
-mod common;
+use crate::common;
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -43,7 +43,7 @@ fn cap_perf_streams_2000() {
          if [ \"$n\" != unlimited ] && [ \"$n\" -lt {need} ]; then \
            echo \"cap.perf.streams-2000: this host allows $n open files, the cell needs {need}\" >&2; exit 3; \
          fi; \
-         exec \"$0\" --exact cap_perf_streams_2000 --nocapture",
+         exec \"$0\" --exact cap_perf_streams_2000::cap_perf_streams_2000 --nocapture",
         need = STREAMS * 2 + 512
     );
     let out = Command::new("sh")
