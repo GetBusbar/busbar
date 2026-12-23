@@ -16,7 +16,9 @@ use busbar_plugin_sdk::hook::{self, Verdict as HookVerdict};
 use busbar_plugin_sdk::host::Host;
 use busbar_plugin_sdk::need::ChainBytes;
 use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_sdk::records::{tag as g, FactRec, FactTextRec, Out, Records, Writer as _};
+use busbar_plugin_sdk::records::{
+    metric, tag as g, FactRec, FactTextRec, Out, Records, Writer as _,
+};
 use busbar_plugin_sdk::types::Bytes;
 use busbar_plugin_sdk::Hook;
 
@@ -299,4 +301,218 @@ hooks:
             Some("send")
         );
     }));
+}
+
+/// A content screen that reads the wire only, as a packaged one may: at `send` it rejects a card number, at the request
+/// stage it has no opinion. It counts each call it screened (`screened_total{verdict}`).
+struct WireScreen;
+
+impl Open for WireScreen {
+    async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+        Ok(Self)
+    }
+    fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+        Ok(())
+    }
+    fn describe(d: &mut Describe<'_>) {
+        let mut points = [0u8; 8];
+        let mask = (1u32 << hook::POINT_ROUTE) | (1u32 << hook::POINT_NOTIFY);
+        points[..4].copy_from_slice(&mask.to_le_bytes());
+        d.schema(r#"{"type":"object"}"#);
+        d.methods(hook::M_ON);
+        d.item(hook::tag::D_POINTS, &points);
+        d.metric(
+            7,
+            metric::MX_COUNTER,
+            "screened_total",
+            "Calls screened, by verdict",
+            &["verdict"],
+        );
+    }
+}
+
+impl Hook for WireScreen {
+    fn on(&self, _h: &Host, point: u32, view: Bytes<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
+        let (mut stage, mut content) = (0, &[][..]);
+        for rec in Records::new(view.get()).flatten() {
+            match rec.tag {
+                g::FACT => {
+                    if let Ok(fact) = rec.pod::<FactRec>() {
+                        if fact.key == hook::S_STAGE {
+                            stage = fact.value;
+                        }
+                    }
+                }
+                hook::tag::CONTENT => content = rec.body,
+                _ => {}
+            }
+        }
+        let screened = stage == hook::STAGE_SEND;
+        let found = screened && content.windows(4).any(|w| w == b"4111");
+        let (verb, reject_status) = if found && point == hook::POINT_ROUTE {
+            (hook::VERB_REJECT, 422)
+        } else {
+            (hook::VERB_ABSTAIN, 0)
+        };
+        out.put_pod(
+            hook::tag::VERDICT,
+            &HookVerdict {
+                verb,
+                reject_status,
+            },
+        )
+        .map_err(Fail::from)?;
+        if screened {
+            let verdict = if found { "found" } else { "clean" };
+            out.put_metric(7, metric::MX_ADD, 1.0, &[verdict])
+                .map_err(Fail::from)?;
+        }
+        Ok(())
+    }
+}
+
+mod wire_screen_fx {
+    use super::*;
+    busbar_plugin_sdk::plugin!(Hook, WireScreen, name: "hooks-test-wire-screen");
+}
+
+/// A plugin that only observes: it answers `POINT_NOTIFY` and no decision point.
+struct Observer;
+
+impl Open for Observer {
+    async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+        Ok(Self)
+    }
+    fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+        Ok(())
+    }
+    fn describe(d: &mut Describe<'_>) {
+        let mut points = [0u8; 8];
+        points[..4].copy_from_slice(&(1u32 << hook::POINT_NOTIFY).to_le_bytes());
+        d.schema(r#"{"type":"object"}"#);
+        d.methods(hook::M_ON);
+        d.item(hook::tag::D_POINTS, &points);
+    }
+}
+
+impl Hook for Observer {
+    fn on(&self, _h: &Host, _point: u32, _view: Bytes<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
+        out.put_pod(
+            hook::tag::VERDICT,
+            &HookVerdict {
+                verb: hook::VERB_ABSTAIN,
+                reject_status: 0,
+            },
+        )
+        .map_err(Fail::from)
+    }
+}
+
+mod observer_fx {
+    use super::*;
+    busbar_plugin_sdk::plugin!(Hook, Observer, name: "hooks-test-observer");
+}
+
+/// The hook runtime of the `hooks:` definitions `defs` over the fixture plugins, or why it is refused.
+fn opened(defs: &str) -> Result<HookRuntime, String> {
+    let admit = |alias, plugin, n| {
+        busbar_host::admit(busbar_host::Linked { alias, plugin }, n).expect("admit fixture")
+    };
+    let transport = admit("hooks-test-dummy-transport", &dummy_transport_fx::PLUGIN, 0);
+    let images = [
+        admit("hooks-test-wire-screen", &wire_screen_fx::PLUGIN, 1),
+        admit("hooks-test-observer", &observer_fx::PLUGIN, 2),
+    ];
+    let yaml = format!("config_version: 1\nauth:\n  chain: [anonymous]\nhooks:\n{defs}");
+    let settled = busbar_config::load::read(&yaml).expect("config");
+    let transport = Arc::new(Transport::open(&transport, "listen").expect("transport"));
+    let opening = Opening::new(transport, Arc::new(settled.outbound.clone()), None);
+    HookRuntime::open(&images, &settled, &opening, None).map_err(|refusal| refusal.to_string())
+}
+
+/// What the gate `guard` answers when `body` is about to be sent on `plane`: the refusal's status, or `None` when it passes.
+fn sent_through(hooks: &HookRuntime, plane: &str, body: &[u8]) -> Option<u16> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio");
+    let meta = HookMeta::send(plane, "p", "upstream", Some(hook::MESSAGE_TEXT));
+    let mut body = body.to_vec();
+    let line = ("POST", "/v1/x", plane);
+    rt.block_on(hooks.gate_send((&["guard"], None), line, &mut body, false, meta))
+        .err()
+        .map(|reject| reject.status)
+}
+
+#[test]
+fn a_prompt_gate_that_states_no_phase_screens_what_is_sent_on_every_plane() {
+    let hooks = opened("  guard: { module: hooks-test-wire-screen, kind: gate, prompt: ro }\n")
+        .expect("hooks open");
+    for plane in ["pools", "tools", "agents", "decisions", "streams"] {
+        assert_eq!(
+            sent_through(&hooks, plane, br#"{"card":"4111"}"#),
+            Some(422),
+            "{plane}: a gate shown the prompt must screen it"
+        );
+        assert_eq!(
+            sent_through(&hooks, plane, br#"{"card":"none"}"#),
+            None,
+            "{plane}"
+        );
+    }
+}
+
+#[test]
+fn a_prompt_tap_that_states_no_phase_is_shown_what_is_sent() {
+    let hooks = opened("  audit: { module: hooks-test-wire-screen, kind: tap, prompt: ro }\n")
+        .expect("hooks open");
+    assert!(hooks.has_send_work(&["audit"]), "shown the sent content");
+    assert!(hooks.has_notify_work(&["audit"]), "and the outcome");
+}
+
+#[test]
+fn a_gate_its_plugin_would_never_screen_with_is_refused() {
+    for def in [
+        "module: hooks-test-observer, kind: gate, prompt: ro",
+        "module: hooks-test-observer, kind: gate, prompt: ro, phase: [request]",
+        "module: hooks-test-wire-screen, kind: gate, phase: [send]",
+        "module: hooks-test-wire-screen, kind: gate, phase: [output]",
+    ] {
+        let refused = opened(&format!("  guard: {{ {def} }}\n")).expect_err(def);
+        assert!(refused.contains("hooks.guard"), "{def}: {refused}");
+    }
+}
+
+#[test]
+fn a_hooks_metric_records_are_kept_under_its_name() {
+    let hooks = opened(
+        "  guard: { module: hooks-test-wire-screen, kind: gate, prompt: ro, phase: [send] }\n",
+    )
+    .expect("hooks open");
+    for (body, passes) in [("none", true), ("none", true), ("4111", false)] {
+        assert_eq!(
+            sent_through(&hooks, "pools", body.as_bytes()).is_none(),
+            passes
+        );
+    }
+    let families = crate::metrics::registry().default_families();
+    let family = families
+        .iter()
+        .find(|f| f.name == "screened_total")
+        .expect("the declared metric is served");
+    let count = |verdict: &str| {
+        let labels = [
+            ("kind", "hook"),
+            ("instance", "guard"),
+            ("verdict", verdict),
+        ];
+        let of = |s: &&crate::metrics::Sample| {
+            s.labels
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .eq(labels)
+        };
+        family.samples.iter().find(of).map(|s| s.value)
+    };
+    assert_eq!((count("clean"), count("found")), (Some(2.0), Some(1.0)));
 }

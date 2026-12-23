@@ -74,3 +74,47 @@ fn tap_with_rw_stays_fail_open_and_mode_is_validated_alongside_kind() {
         bad.refusals
     );
 }
+
+/// The refusals of one `hooks.x` definition.
+fn refused(def: &str) -> Vec<String> {
+    let text = format!(
+        "config_version: 1\nlisten: 127.0.0.1:8080\nauth: {{chain: [anonymous]}}\nhooks:\n  x: {{ module: m, {def} }}\n"
+    );
+    crate::load::read(&text).expect("settles").refusals
+}
+
+#[test]
+fn a_gate_that_states_only_an_observing_stage_is_refused() {
+    let bad = refused("kind: gate, prompt: ro, phase: [response]");
+    assert!(
+        bad.iter()
+            .any(|r| r.contains("hooks.x.phase") && r.contains("never screen")),
+        "{bad:?}"
+    );
+    for good in [
+        "kind: tap, prompt: ro, phase: [response]",
+        "kind: gate, prompt: ro, phase: [request, response]",
+        "kind: gate, prompt: ro, phase: [send, output]",
+        "kind: gate, prompt: ro",
+    ] {
+        assert!(refused(good).is_empty(), "{good}: {:?}", refused(good));
+    }
+}
+
+#[test]
+fn a_gates_keys_without_a_kind_are_refused_rather_than_read_as_a_tap() {
+    for def in [
+        "prompt: ro, on_error: reject",
+        "on_empty: weighted",
+        "prompt: rw",
+    ] {
+        let bad = refused(def);
+        assert!(
+            bad.iter().any(|r| r.contains("write `kind: gate`")),
+            "{def}: {bad:?}"
+        );
+        let good = refused(&format!("kind: gate, {def}"));
+        assert!(good.is_empty(), "{def}: {good:?}");
+    }
+    assert!(refused("prompt: ro").is_empty(), "a plain tap");
+}
