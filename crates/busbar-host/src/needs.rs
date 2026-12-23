@@ -253,7 +253,7 @@ const FETCH_DEADLINE: Duration = Duration::from_secs(30);
 
 /// Per-instance NEED handler answering scoped `SECRET`, `RECORD`, `DIRECTORY`, `FETCH`, and connection NEEDs.
 pub struct Bound {
-    transport: Arc<Transport>,
+    transport: Option<Arc<Transport>>,
     outbound: Arc<Outbound>,
     name: Box<str>,
     secrets: Vec<SecureVec>,
@@ -763,7 +763,8 @@ impl Bound {
             reach,
             plaintext,
         };
-        let fetched = fetch_with(&self.transport, &self.outbound, trust_override, asked)
+        let transport = self.transport.as_deref().ok_or(NeedErr::Denied)?;
+        let fetched = fetch_with(transport, &self.outbound, trust_override, asked)
             .await
             .inspect_err(|e| {
                 if matches!(e, NeedErr::Denied) {
@@ -948,7 +949,7 @@ type Audited = Arc<std::sync::Mutex<Vec<(Box<str>, Instant)>>>;
 /// Shared NEED environment passed into plugin `open` chains and cloned into per-instance [`Bound`] handlers.
 #[derive(Clone)]
 pub struct Opening {
-    transport: Arc<Transport>,
+    transport: Option<Arc<Transport>>,
     outbound: Arc<Outbound>,
     records: Option<Arc<dyn Records>>,
     directory: Option<Arc<dyn Directory>>,
@@ -972,6 +973,19 @@ const AUDIT_REMEMBERED: usize = 4096;
 impl Opening {
     pub fn new(
         transport: Arc<Transport>,
+        outbound: Arc<Outbound>,
+        records: Option<Arc<dyn Records>>,
+    ) -> Self {
+        Self::with_transport(Some(transport), outbound, records)
+    }
+
+    /// Network-only `Opening` without an HTTP fetch transport (for standalone store migration).
+    pub fn network_only(outbound: Arc<Outbound>) -> Self {
+        Self::with_transport(None, outbound, None)
+    }
+
+    fn with_transport(
+        transport: Option<Arc<Transport>>,
         outbound: Arc<Outbound>,
         records: Option<Arc<dyn Records>>,
     ) -> Self {
@@ -1042,7 +1056,7 @@ impl Opening {
     /// The NEED answers of the instance `name`, whose CHECK froze `frozen`.
     pub(crate) fn bound(&self, name: &str, frozen: Box<[Endpoint]>) -> Bound {
         Bound {
-            transport: Arc::clone(&self.transport),
+            transport: self.transport.clone(),
             outbound: Arc::clone(&self.outbound),
             name: name.into(),
             secrets: self.secrets.clone(),

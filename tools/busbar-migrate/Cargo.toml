@@ -17,8 +17,10 @@ bench = false
 
 [dependencies]
 busbar-config = { path = "../../crates/busbar-config" }
+busbar-contract = { path = "../../crates/busbar-contract" }
 busbar-crypto = { path = "../../crates/busbar-crypto", default-features = false }
-busbar-plugin-sdk = { path = "../../crates/busbar-plugin-sdk", features = ["config", "codec"] }
+busbar-host = { path = "../../crates/busbar-host" }
+busbar-plugin-sdk = { path = "../../crates/busbar-plugin-sdk", features = ["config", "codec", "json"] }
 
 [lints]
 workspace = true

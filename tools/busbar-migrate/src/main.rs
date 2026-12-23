@@ -12,6 +12,7 @@ use std::process::ExitCode;
 fn usage() {
     eprintln!(
         "usage: busbar-migrate [--config-only] <config.yaml>\n       \
+         busbar-migrate --store <config.yaml>\n       \
          busbar-migrate --restore <config.yaml>"
     );
 }
@@ -31,6 +32,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let mut restore = false;
+    let mut store = false;
     let mut config_only = false;
     let mut target: Option<PathBuf> = None;
     let mut args = args.iter();
@@ -38,6 +40,10 @@ fn main() -> ExitCode {
         let path = match arg.to_str() {
             Some("--restore") => {
                 restore = true;
+                continue;
+            }
+            Some("--store") => {
+                store = true;
                 continue;
             }
             Some("--config-only") => {
@@ -69,10 +75,30 @@ fn main() -> ExitCode {
         usage();
         return ExitCode::from(2);
     };
+    if (restore && store) || (store && config_only) {
+        eprintln!("[error] --store cannot be combined with --restore or --config-only");
+        usage();
+        return ExitCode::from(2);
+    }
     if restore {
         match busbar_migrate::restore_file(&path) {
             Ok(()) => {
                 println!("restored {}", path.display());
+                ExitCode::SUCCESS
+            }
+            Err(refusal) => {
+                eprintln!("[error] {refusal}");
+                ExitCode::FAILURE
+            }
+        }
+    } else if store {
+        match busbar_migrate::migrate_store(&path) {
+            Ok(Some(report)) => {
+                println!("{report}");
+                ExitCode::SUCCESS
+            }
+            Ok(None) => {
+                println!("no 1.5.5 records to import for {}", path.display());
                 ExitCode::SUCCESS
             }
             Err(refusal) => {

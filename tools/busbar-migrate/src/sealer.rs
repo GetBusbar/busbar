@@ -52,7 +52,7 @@ impl Sealer {
         Self::of_material(&raw).map_err(|e| fatal(format!("CONFIG: {e}")))
     }
 
-    fn of_material(material: &[u8]) -> Result<Self, String> {
+    pub fn of_material(material: &[u8]) -> Result<Self, String> {
         let expand = |label: &[u8]| {
             let mut out = SecureVec::zeroed(32);
             busbar_crypto::hkdf_sha256(&[], material, label, &mut out).map(|()| out)
@@ -78,7 +78,11 @@ impl Sealer {
         aad
     }
 
-    fn seal_credential(&self, meta: [&str; 4], plain: &[u8]) -> Result<String, String> {
+    pub fn kid(&self) -> &str {
+        &self.kid
+    }
+
+    pub fn seal_credential(&self, meta: [&str; 4], plain: &[u8]) -> Result<String, String> {
         let mut buf = SecureVec::from(plain.to_vec());
         let (nonce, tag) = self
             .key
@@ -93,7 +97,7 @@ impl Sealer {
         ))
     }
 
-    fn open_credential(&self, meta: [&str; 4], envelope: &str) -> Option<SecureVec> {
+    pub fn open_credential(&self, meta: [&str; 4], envelope: &str) -> Option<SecureVec> {
         let mut parts = envelope.strip_prefix(AEAD)?.splitn(3, ':');
         let (kid, nonce, body) = (parts.next()?, parts.next()?, parts.next()?);
         let nonce = <[u8; 12]>::try_from(base64url_decode(nonce.as_bytes())?.as_slice()).ok()?;
