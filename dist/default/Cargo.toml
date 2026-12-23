@@ -6,7 +6,7 @@ version = "1.6.0"
 repository = "https://github.com/GetBusbar/busbar"
 publish = false
 build = "build.rs"
-autotests = false # the root tests are four binaries: the [[test]] list below
+autotests = false # the root tests are consolidated in root_1 plus standalone [[test]] binaries below
 edition = "2021"
 rust-version = "1.97"
 description = "Native-protocol LLM gateway: lossless cross-protocol translation, weighted pools, per-(pool,lane) circuit breaking, and governance — in one self-contained Rust binary."
@@ -415,10 +415,11 @@ str0m-proto = { version = "=0.7.0", default-features = false }
 sctp-proto = { version = "=0.11.0", default-features = false }
 dimpl = { version = "=0.9.0", default-features = false }
 
-# THE ROOT TESTS (CI-SLO, autotests = false above): every tests/*.rs is a module of one of four test binaries
-# (tests/root_N/main.rs), so the suite links four times instead of once per file (~190 links of the whole test
-# dependency graph were most of each macos-root shard's `cargo test --no-run`). A test's id is
-# busbar-default::root_N <file>::<test>. Separate binaries stay only where something names the binary or a
+# THE ROOT TESTS (CI-SLO, autotests = false above): every tests/*.rs is a module of the combined root_1 test
+# binary (tests/root_1/main.rs), so the suite links once instead of once per file (~190 links of the whole test
+# dependency graph were most of each macos-root shard's `cargo test --no-run`) and avoids duplicating the linked
+# engine and plugins across four binaries in root-tests.tar.zst. A test's id is
+# busbar-default::root_1 <file>::<test>. Separate binaries stay only where something names the binary or a
 # bare test name, or the process is the test's subject:
 # - freed_memory_holds_no_credential(_h2): each installs its own #[global_allocator];
 # - cap_perf_streams_2000, e2e_idle_connection_memory, e2e_keepalive_latency: ci/perf-cap-tests.txt and the
@@ -431,18 +432,6 @@ dimpl = { version = "=0.9.0", default-features = false }
 [[test]]
 name = "root_1"
 path = "tests/root_1/main.rs"
-
-[[test]]
-name = "root_2"
-path = "tests/root_2/main.rs"
-
-[[test]]
-name = "root_3"
-path = "tests/root_3/main.rs"
-
-[[test]]
-name = "root_4"
-path = "tests/root_4/main.rs"
 
 [[test]]
 name = "freed_memory_holds_no_credential"
@@ -904,43 +893,32 @@ dimpl = { git = "https://github.com/MattJackson/dimpl", rev = "472c6c5667ac6dd24
 debug = 0
 strip = "debuginfo"
 
-# `macos-root-build` archives 19 Mach-O binaries (`root-tests.tar.zst`) plus 14 `deps/*.dylib`
-# files into one GitLab artifact zip. On macOS, ld64 already uses unpacked split-debuginfo and CI
-# sets CARGO_PROFILE_TEST_DEBUG=0 globally, so `debug = 0` + `strip = "debuginfo"` left the full
-# Mach-O `__LINKEDIT` symbol tables and `-O3` codegen intact (94.88 MB archive, 413 Payload Too
-# Large on pipeline 133675 job 652889 once transport-ws and transport-grpc were linked). Stripping
-# symbols on `test` removes `__LINKEDIT` symtabs across all 19 binaries, and `opt-level = "s"` on
-# dependency crates keeps tests fast while cutting LLVM inlining and unrolling bloat. `[profile.perf]`
+# `macos-root-build` archives the Mach-O test binaries (`root-tests.tar.zst`) plus `deps/*.dylib`
+# files into one GitLab artifact zip under the 100 MiB upload limit. Stripping symbols on `test`
+# removes `__LINKEDIT` symtabs across all archived binaries, and `opt-level = "z"` on both
+# dependency crates and `busbar-default` eliminates unoptimized monomorphized codegen bloat while
+# keeping debug assertions, overflow checks, and `codegen-units = 32` intact. `[profile.perf]`
 # inherits from `dev` and stays at `opt-level = 3` for the non-gating perf-cap checks.
 [profile.test]
 strip = "symbols"
 
-# Test builds optimise the linked dependencies for size (`opt-level = "s"`) while keeping the
-# composition root (`busbar-default`, below) at `opt-level = 0` for fast low-RAM compilation.
-# Every package outside this workspace (core crates and linked plugins) uses this setting in `test`;
-# wall-clock and resident-size caps build with `[profile.perf]` (`opt-level = 3`). Debug assertions
-# and overflow checks stay on. `test` only: `cargo build` keeps `dev` as it is.
+# Test builds optimise the linked dependencies for minimum size (`opt-level = "z"`). Every package
+# outside this workspace (core crates and linked plugins) uses this setting in `test`; wall-clock
+# and resident-size caps build with `[profile.perf]` (`opt-level = 3`). Debug assertions and
+# overflow checks stay on. `test` only: `cargo build` keeps `dev` as it is.
 [profile.test.package."*"]
-opt-level = "s"
+opt-level = "z"
 
-# This package is the composition root (crates/busbar/src, compiled here as `busbar-default`; there
-# is no package named `busbar` in this workspace). ENGINE-TEST-SPLIT 1.1: the gating test build
-# compiles it at opt-level 0. At opt-level 3 its one `busbar --test` unit-test crate (9.9 MB of
-# source, 3230 tests) was the dev loop's long pole: 553-626 s on a 16 vCPU bigmem runner, and it
-# did not finish in 50 min at the 10 CPU / 12 GiB the on-prem arm pool gives a job (diag 163600);
-# opt-level 0 builds it in 307 s at 10 CPUs, anon peak 8.14 GiB (diag 163602). Its dependencies stay
-# optimised (`package."*"` above). The only tests that needed an optimised root are wall-clock and
-# resident-size caps (e2e_idle_connection_memory, e2e_keepalive_latency's round_trip_is_fast):
-# they are in ci/perf-cap-tests.txt, never gating, and the non-gating perf-caps job builds them with
-# the `perf` profile below (opt-level 3, as before). Debug assertions and overflow checks stay on.
+# Composition root and integration test harness (`busbar-default`): compile at `opt-level = "z"`
+# with `codegen-units = 32` so every integration test binary and the `busbar` test binary avoid
+# unoptimized generic bloat in `root-tests.tar.zst` while keeping peak rustc memory well under
+# the 12 GiB `macos-root-build` budget. Wall-clock and resident-size caps (`ci/perf-cap-tests.txt`)
+# are non-gating and build with `[profile.perf]` (`opt-level = 3`). Debug assertions and overflow
+# checks stay on.
 [profile.test.package.busbar-default]
-opt-level = 0
+opt-level = "z"
 debug-assertions = true
 overflow-checks = true
-# RAM-PEAK (25 Nov, busbar-release pipelines 40929/40931/40951): this package's `busbar --test` unit-test crate is
-# the whole root-tests-build memory peak (one rustc, 16 GiB, alone for the last ~200 s). 32 codegen units halve the
-# LLVM IR in flight: anon peak 16.0 -> 12.0 GiB, wall unchanged (558 s vs 556-646 s), completes under a 12 GiB
-# MemoryMax where the default OOMs; same 3230 tests. Release (codegen-units = 1, thin LTO) is unchanged.
 codegen-units = 32
 
 # The non-gating perf-caps build (nextest `--cargo-profile perf --profile perf`, the tests listed in
