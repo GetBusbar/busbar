@@ -816,3 +816,101 @@ fn budget_dried_counts_concurrent_reserved_holds() {
         "releasing concurrent hold must clear its reservation from budget_dried"
     );
 }
+
+#[test]
+fn hold_budget_dried_tracks_concurrent_live_sessions_without_double_counting_or_leaking() {
+    let group = Group {
+        name: "g".into(),
+        parent: None,
+        limits: vec![Limit::new(Metric::Budget, 100, Some(Per::Day))],
+    };
+    let ledger = Arc::new(Ledger::new(
+        vec![(
+            "llm".into(),
+            RateCard {
+                lanes: vec![("m1".into(), vec![("input".into(), 10_000_000)])],
+                fee_minor: 0,
+                session_fee_minor: 0,
+                invalid_fees: false,
+            },
+        )],
+        vec![group.clone()],
+    ));
+    let unit_with = |minor: u64| Unit {
+        instance: Cow::Borrowed("llm"),
+        member: Some(Arc::from("m1")),
+        group: Some("g".to_owned()),
+        money: true,
+        classes: vec![(Cow::Borrowed("input"), minor * MICROS)],
+        request_fees: Some(0),
+        ..Unit::default()
+    };
+
+    // Three concurrent live sessions with zero initial admission estimate share a 100-minor ceiling.
+    let mut h1 = ledger
+        .admit(Some("g"), true)
+        .expect("admit s1")
+        .into_owned(Arc::clone(&ledger));
+    let mut h2 = ledger.admit(Some("g"), true).expect("admit s2");
+    let mut h3 = ledger.admit(Some("g"), true).expect("admit s3");
+
+    let u1 = unit_with(40);
+    let u2 = unit_with(40);
+    let u3 = unit_with(25);
+    assert!(!h1.budget_dried(Some("g"), &u1), "40 < 100");
+    assert!(!h2.budget_dried(Some("g"), &u2), "40 + 40 = 80 < 100");
+    assert!(
+        h3.budget_dried(Some("g"), &u3),
+        "40 + 40 + 25 = 105 >= 100 must exhaust concurrent ceiling"
+    );
+    assert!(
+        ledger.admit(Some("g"), true).is_err(),
+        "new admission must be refused once live session reservations exhaust the ceiling"
+    );
+
+    // Drop s3 without sealing; seal s2's 40 and drop its hold; s1 grows to 60 (40 + 60 = 100).
+    drop(h3);
+    ledger.seal(u2);
+    drop(h2);
+    let u1_more = unit_with(60);
+    assert!(
+        h1.budget_dried(Some("g"), &u1_more),
+        "sealed 40 + live 60 = 100 must hit ceiling"
+    );
+    // Drop s1 without sealing: only s2's sealed 40 remains, so 50 more is still under 100.
+    drop(h1);
+    assert!(
+        !ledger.budget_dried(Some("g"), &unit_with(50)),
+        "dropped hold must release its reservation without leaking"
+    );
+
+    // A single session whose admission estimate equals the full budget cap must not self-kill at 0
+    // or double-count its own reservation against its own accrued spend.
+    let exact_cap_ledger = Ledger::new(
+        vec![(
+            "llm".into(),
+            RateCard {
+                lanes: vec![("m1".into(), vec![("input".into(), 10_000_000)])],
+                fee_minor: 100,
+                session_fee_minor: 0,
+                invalid_fees: false,
+            },
+        )],
+        vec![group],
+    );
+    let mut held = exact_cap_ledger
+        .admit(Some("g"), true)
+        .expect("admit at exact cap");
+    assert!(
+        !held.budget_dried(Some("g"), &unit_with(0)),
+        "own initial reservation equal to cap must not kill session at zero spend"
+    );
+    assert!(
+        !held.budget_dried(Some("g"), &unit_with(99)),
+        "own reservation must not double-count against own 99 minor spend"
+    );
+    assert!(
+        held.budget_dried(Some("g"), &unit_with(100)),
+        "100 minor spend must hit the 100 minor ceiling"
+    );
+}
