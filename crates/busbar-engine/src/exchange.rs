@@ -2725,6 +2725,7 @@ impl_one! {
     async fn before_head(left: Duration, answered: &Cell<bool>, sent: &Cell<bool>, attempt: impl std::future::Future<Output = Result<Tried, String>>) -> Result<Tried, String> { { let mut attempt = pin!(attempt); match tokio::time::timeout(left, attempt.as_mut()).await { Ok(done) => return done, Err(_) if answered.get() => return attempt.await, Err(_) => {} } } Ok(if sent.get() { Tried::timed_out() } else { Tried::fail(503, refused::R_NO_ROUTE, NO_UPSTREAM, true) }) }
 }
 
+#[cfg(test)]
 async fn exchanges(
     serving: &Serving,
     session: &mut SessionHandle,
