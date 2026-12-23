@@ -162,8 +162,16 @@
     }
   ],
   "units": {
-    "per_request": 1,
-    "characters": 5
+    "per_request": 1
+  },
+  "units_by_upstream": {
+    "openai": {
+      "characters": 5
+    },
+    "gemini": {
+      "input": 3,
+      "output": 8
+    }
   },
   "set": {
     "gemini": [

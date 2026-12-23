@@ -21,6 +21,11 @@ and instead replays the provider's status and translated error message on exhaus
 `xdialect/cases/chat_upstream_429.json`, `xdialect/cases/chat_upstream_503.json`, and the matching
 comment in `xdialect/cells.tsv`.
 
+`xdialect/cases/speech_text.json` diverges too: a Gemini speech answer that reports `usageMetadata` is
+billed the tokens it reports (`input`, `output`), as a transcription is, and only an answer that counts
+nothing itself (OpenAI's bare audio) is billed the `characters` of its request, so the case states its
+units by upstream.
+
 `docs/protocols.md` is the same revision's `docs/protocols.md`, byte for byte: the cases' `dropped` rows
 name lines of it (`doc: docs/protocols.md`), read from this directory as the plane repository root
 (`busbar_plugin_test::spec::plane_root` stops at a directory holding this file).
