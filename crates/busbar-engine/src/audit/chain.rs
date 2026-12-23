@@ -685,31 +685,32 @@ impl Ledger {
             }
             let (rows, next) = self.state().chain.group_with_heads(self.node, &mut run);
             let held = journal.append(&run, &rows).await?;
-            let mut state = self.state();
-            for _ in 0..held {
-                state.chain.unqueue();
+            {
+                let mut state = self.state();
+                for _ in 0..held {
+                    state.chain.unqueue();
+                }
+                self.note_room(&state.chain);
+                let (pending_cap, shrink_to) = if journal.ephemeral() {
+                    (256, 64)
+                } else {
+                    (1024, 256)
+                };
+                if state.chain.pending.is_empty() && state.chain.pending.capacity() > pending_cap {
+                    state.chain.pending.shrink_to(shrink_to);
+                    state.chain.pending_heads.shrink_to(shrink_to);
+                }
+                state
+                    .chain
+                    .joined
+                    .retain(|joined| *joined > journal.sequence());
+                if held < run.len() {
+                    // An earlier commit applied unseen, with its own heads: the store's tip is the next condition.
+                    *stale = true;
+                } else if next.is_some() {
+                    state.chain.heads = next;
+                }
             }
-            self.note_room(&state.chain);
-            let (pending_cap, shrink_to) = if journal.ephemeral() {
-                (256, 64)
-            } else {
-                (1024, 256)
-            };
-            if state.chain.pending.is_empty() && state.chain.pending.capacity() > pending_cap {
-                state.chain.pending.shrink_to(shrink_to);
-                state.chain.pending_heads.shrink_to(shrink_to);
-            }
-            state
-                .chain
-                .joined
-                .retain(|joined| *joined > journal.sequence());
-            if held < run.len() {
-                // An earlier commit applied unseen, with its own heads: the store's tip is the next condition.
-                *stale = true;
-            } else if next.is_some() {
-                state.chain.heads = next;
-            }
-            drop(state);
             tokio::task::yield_now().await;
         }
         Ok(())
