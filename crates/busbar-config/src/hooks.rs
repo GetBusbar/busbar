@@ -130,16 +130,19 @@ impl_one! {
             if def.get("groups").filter(|v| !v.is_null()).is_some_and(|g| g.as_sequence().is_none_or(|s| s.iter().any(|v| v.as_str().is_none_or(str::is_empty)))) { out.push(format!("{at}.groups: expected a list of group names")); }
             for word in stage_words(def) { if word.as_str().and_then(stage_of).is_none() { out.push(format!("{at}.phase: unknown stage, expected one of {STAGES}")); } }
             for key in ["kind", "mode"] { if def.get(key).filter(|v| !v.is_null()).is_some_and(|k| k.as_str().is_none_or(|m| !matches!(m, "tap" | "notify" | "gate"))) { out.push(format!("{at}.{key}: expected `tap` or `gate`")); } }
+            if !is_tap(def) && !stage_words(def).is_empty() && parse_stages(def).iter().all(|s| *s == HookStage::Notify) { out.push(format!("{at}.phase: a gate decides at `request`, `send` or `output`; `response` only observes, so this gate would never screen anything (state a deciding stage, or `kind: tap` to observe)")); }
+            if ["kind", "mode", "tap"].iter().all(|k| def.get(*k).is_none_or(Value::is_null)) { if let Some(only) = ["on_error", "on_empty"].into_iter().find(|k| def.get(*k).is_some_and(|v| !v.is_null())).or_else(|| (grant_of(def) == HookGrant::Rw).then_some("prompt: rw")) { out.push(format!("{at}: `{only}` is a gate's, but no `kind:` is written and the default is `tap`, which only observes and never blocks: write `kind: gate` (1.5.5's default), or drop it")); } }
         }
     }
     fn is_tap(def: &Value) -> bool { def.bool_of("tap").unwrap_or_else(|| def.get("kind").or_else(|| def.get("mode")).and_then(Value::as_str) != Some("gate")) }
+    fn grant_of(def: &Value) -> HookGrant { match def.get("grant").or_else(|| def.get("prompt")).or_else(|| def.get("content")).and_then(Value::as_str) { Some("rw" | "read_write") => HookGrant::Rw, Some("ro" | "read_only") => HookGrant::Ro, _ => HookGrant::None } }
     fn parse_stages(def: &Value) -> Vec<HookStage> { let mut out = Vec::new(); for s in stage_words(def).into_iter().filter_map(|w| w.as_str().and_then(stage_of)) { if !out.contains(&s) { out.push(s); } } out }
     /// One `hooks.<name>` definition `def` as the runtime reads it (default `tap`; explicit `gate` fails closed by default).
     pub fn hook_of(name: &str, def: &Value) -> HookDef {
         let module = def.get("module").or_else(|| def.get("plugin")).and_then(Value::as_str).unwrap_or(name).to_owned();
         let tap = is_tap(def);
         let settings_json = settings_of(def);
-        let grant = match def.get("grant").or_else(|| def.get("prompt")).or_else(|| def.get("content")).and_then(Value::as_str) { Some("rw" | "read_write") => HookGrant::Rw, Some("ro" | "read_only") => HookGrant::Ro, _ => HookGrant::None };
+        let grant = grant_of(def);
         let stages = parse_stages(def);
         let on_error = if stages.contains(&HookStage::Output) && !tap { HookOnError::FailClosed } else { match def.str_of("on_error") { Some("fail_open" | "open" | "allow" | "pass" | "weighted" | "nothing") => HookOnError::FailOpen, Some(_) => HookOnError::FailClosed, None if !tap => HookOnError::FailClosed, None => HookOnError::FailOpen } };
         let timeout_ms = def.u64_of("timeout_ms").filter(|&ms| ms > 0).unwrap_or(5_000);
@@ -153,23 +156,15 @@ impl_one! {
     }
 }
 
-impl Settled {
-    /// Configured top-level `hooks.<name>` definitions, in document order.
-    pub fn hooks(&self) -> Vec<HookDef> {
-        self.named("hooks", |name, def| Some(hook_of(name, def)))
-    }
-
-    /// Whether `telemetry.enabled` is true (default true unless explicitly `false`).
-    #[must_use]
-    pub fn telemetry_enabled(&self) -> bool {
-        self.document()
-            .at_bool("telemetry", "enabled")
-            .unwrap_or(true)
-    }
-
-    /// Hook names explicitly attached under `<term>.hooks`.
-    pub fn plane_hooks(&self, term: &str) -> Vec<String> {
-        crate::planes::hook_names_of(self.document().path(term, "hooks"))
+impl_one! {
+    impl Settled {
+        /// Configured top-level `hooks.<name>` definitions, in document order.
+        pub fn hooks(&self) -> Vec<HookDef> { self.named("hooks", |name, def| Some(hook_of(name, def))) }
+        /// Whether `telemetry.enabled` is true (default true unless explicitly `false`).
+        #[must_use]
+        pub fn telemetry_enabled(&self) -> bool { self.document().at_bool("telemetry", "enabled").unwrap_or(true) }
+        /// Hook names explicitly attached under `<term>.hooks`.
+        pub fn plane_hooks(&self, term: &str) -> Vec<String> { crate::planes::hook_names_of(self.document().path(term, "hooks")) }
     }
 }
 

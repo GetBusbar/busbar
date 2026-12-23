@@ -139,11 +139,7 @@ pub struct HookRuntime {
     tap_tx: Option<tokio::sync::mpsc::Sender<TapJob>>,
 }
 
-fn find_hook_image<'a>(images: &'a [Image], module: &str) -> Option<&'a Image> {
-    images
-        .iter()
-        .find(|img| img.kind == KindCode::Hook && img.answers_to(module))
-}
+impl_one! { fn find_hook_image<'a>(images: &'a [Image], module: &str) -> Option<&'a Image> { images.iter().find(|img| img.kind == KindCode::Hook && img.answers_to(module)) } }
 
 /// The tap worker's queue; a worker that cannot start refuses the boot, so no tap is installed dead.
 fn spawn_tap_worker() -> Result<tokio::sync::mpsc::Sender<TapJob>, Refusal> {
@@ -157,10 +153,30 @@ fn spawn_tap_worker() -> Result<tokio::sync::mpsc::Sender<TapJob>, Refusal> {
     Ok(tx)
 }
 
-fn grant_u64(grant: HookGrant) -> u64 {
-    match grant {
-        HookGrant::Rw => h::GRANT_RW,
-        HookGrant::Ro | HookGrant::None => h::GRANT_RO,
+impl_one! {
+    fn grant_u64(grant: HookGrant) -> u64 { match grant { HookGrant::Rw => h::GRANT_RW, HookGrant::Ro | HookGrant::None => h::GRANT_RO } }
+    /// The stages hook `def` binds to: the ones it states, else its default. A gate shown the content screens it at the request
+    /// stage and on the wire (`send`), which every plane reaches; a plugin that works on the request document alone (it answers a
+    /// routing word or the request-stage rewrite) stays there. A tap shown the content gets the sent bytes beside the outcome.
+    /// Refused: a stage the plugin cannot serve, and a gate its plugin is never asked for, which would pass everything unscreened.
+    fn stages_of(def: &HookDef, meta: &busbar_host::kinds::HookMeta) -> Result<Vec<HookStage>, String> {
+        use HookStage::{Notify, Output, Route, Send};
+        let serves = |point: u32| meta.points & (1 << point) != 0;
+        let (asked, rewrites) = (serves(h::POINT_ROUTE), def.grant == HookGrant::Rw && serves(h::POINT_REWRITE));
+        let binds = hcodec::bind_send_output(meta.points, meta.revision, def.tap);
+        let stages = match def.grant {
+            _ if !def.stages.is_empty() => def.stages.clone(),
+            HookGrant::None if def.tap => vec![Notify],
+            _ if def.tap => if binds.is_ok() { vec![Send, Notify] } else { vec![Notify] },
+            HookGrant::None => vec![Route],
+            HookGrant::Ro if asked && (!meta.words.is_empty() || serves(h::POINT_REWRITE)) => vec![Route],
+            HookGrant::Rw if !asked && rewrites => vec![Route],
+            HookGrant::Ro | HookGrant::Rw => vec![Route, Send],
+        };
+        if stages.iter().any(|s| matches!(s, Send | Output)) { binds.map_err(|why| format!("cannot bind at send/output stage: {why:?}"))?; }
+        if !def.tap && def.grant == HookGrant::None && stages.iter().any(|s| matches!(s, Send | Output)) { return Err("a gate at `send` or `output` needs `prompt: ro` or `prompt: rw`: without it the gate is never shown the content it screens".to_owned()); }
+        if !def.tap && stages.contains(&Route) && !asked && !rewrites { return Err("its plugin answers no request-stage call under this grant, so this gate would pass every request unscreened; state the `phase:` it serves, or `kind: tap`".to_owned()); }
+        Ok(stages)
     }
 }
 
@@ -176,28 +192,7 @@ fn encode_view_bytes(hv: &hcodec::HookView<'_>, prior_tail: Option<&[u8]>) -> Op
     Some(SecureVec::from(view.as_bytes()))
 }
 
-fn apply_order(eligible: &mut Vec<usize>, orig: &[usize], order: &[u32]) {
-    if order.is_empty() {
-        return;
-    }
-    let mut reordered = Vec::with_capacity(eligible.len());
-    for &idx in order {
-        let Ok(pos) = usize::try_from(idx) else {
-            continue;
-        };
-        if let Some(&member_at) = orig.get(pos) {
-            if eligible.contains(&member_at) && !reordered.contains(&member_at) {
-                reordered.push(member_at);
-            }
-        }
-    }
-    for &member_at in eligible.iter() {
-        if !reordered.contains(&member_at) {
-            reordered.push(member_at);
-        }
-    }
-    *eligible = reordered;
-}
+impl_one! { fn apply_order(eligible: &mut Vec<usize>, orig: &[usize], order: &[u32]) { if order.is_empty() { return; } let mut reordered = Vec::with_capacity(eligible.len()); for &idx in order { let Ok(pos) = usize::try_from(idx) else { continue; }; if let Some(&member_at) = orig.get(pos) { if eligible.contains(&member_at) && !reordered.contains(&member_at) { reordered.push(member_at); } } } for &member_at in eligible.iter() { if !reordered.contains(&member_at) { reordered.push(member_at); } } *eligible = reordered; } }
 
 impl HookRuntime {
     /// `--validate` check over configured `hooks.<name>` definitions (image admission, dry-run CHECK,
@@ -216,12 +211,7 @@ impl HookRuntime {
             let check = Hook::describe_meta(img)
                 .map_err(|r| r.text)
                 .and_then(|meta| {
-                    if def.stages.contains(&HookStage::Send)
-                        || def.stages.contains(&HookStage::Output)
-                    {
-                        hcodec::bind_send_output(meta.points, meta.revision, def.tap)
-                            .map_err(|err| format!("cannot bind at send/output stage: {err:?}"))?;
-                    }
+                    stages_of(&def, &meta)?;
                     crate::secrets::SecretCustody::bind_check(img, &def.settings_json)
                         .map_err(|r| r.text)
                 })
@@ -275,19 +265,8 @@ impl HookRuntime {
             for w in &bound.hook.meta().words {
                 rt.word_hooks.insert(w.clone(), Arc::clone(&bound.hook));
             }
-            let stages = if def.stages.is_empty() {
-                if def.tap {
-                    vec![HookStage::Notify]
-                } else if def.grant == HookGrant::Rw
-                    && bound.hook.validate_send_output(false).is_ok()
-                {
-                    vec![HookStage::Route, HookStage::Send]
-                } else {
-                    vec![HookStage::Route]
-                }
-            } else {
-                def.stages.clone()
-            };
+            let stages = stages_of(&def, bound.hook.meta())
+                .map_err(|why| Refusal::new(BOOT_FATAL, format!("hooks.{}: {why}", def.name)))?;
             for stage in stages {
                 let dst = match (stage, def.tap) {
                     (HookStage::Route, false) => &mut rt.route_gates,
@@ -333,24 +312,15 @@ impl HookRuntime {
             .holding_all(secrets)
             .trusting(trust)
             .reaching(def.private_reach.clone());
-        let hook = Arc::new(Hook::open(
+        let hook = Hook::open(
             img,
             &def.name,
             bound_json.as_bytes(),
             &held,
             Accept(def.accept),
-        )?);
-        if def.stages.contains(&HookStage::Send) || def.stages.contains(&HookStage::Output) {
-            hook.validate_send_output(def.tap).map_err(|err| {
-                Refusal::new(
-                    BOOT_FATAL,
-                    format!(
-                        "hooks.{}: cannot bind at send/output stage: {err:?}",
-                        def.name
-                    ),
-                )
-            })?;
-        }
+        )?;
+        let sink = crate::metrics::HookMetrics::of(&def.name, &hook.meta().metrics);
+        let hook = Arc::new(hook.recording(sink));
         Ok(BoundHook {
             name: def.name.clone(),
             hook,

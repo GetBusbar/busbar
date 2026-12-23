@@ -8229,7 +8229,8 @@ mod tests {
             }
             fn describe(d: &mut Describe<'_>) {
                 let mut points = [0u8; 8];
-                points[..4].copy_from_slice(&(1u32 << hook::POINT_REWRITE).to_le_bytes());
+                let mask = (1u32 << hook::POINT_ROUTE) | (1u32 << hook::POINT_REWRITE);
+                points[..4].copy_from_slice(&mask.to_le_bytes());
                 d.schema(r#"{"type":"object"}"#);
                 d.methods(hook::M_ON);
                 d.item(hook::tag::D_POINTS, &points);

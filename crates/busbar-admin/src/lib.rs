@@ -1227,7 +1227,7 @@ impl Admin {
                 }
             }
             let mut fams = busbar_engine::metrics::registry().default_families();
-            if path == "/metrics/hooks" { fams.retain(|f| f.name.starts_with("busbar_hook_")); }
+            if path == "/metrics/hooks" { fams.retain(busbar_engine::metrics::of_hooks); }
             let (ct, body) = render_builtin_metrics(&fams, repr);
             pack_metrics(ct, body.into_bytes(), gzip)
         }

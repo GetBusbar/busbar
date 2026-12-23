@@ -446,6 +446,11 @@ Hook definitions use `module:` and `phase: [...]`. Old overlay hooks are convert
 spellings; for example, `at: response` becomes `phase: [response]`. Read `fires_at` for effective
 stages. An omitted phase list selects the four core phases, not every future phase.
 
+A hook with no `kind:` was a gate in 1.5.5 and is an observing tap in 1.6.0. The upgrade writes `kind: gate` on each
+one, and `phase: [request]` on each gate that does not name `request`, which is where a 1.5.5 gate always decided, so it
+keeps blocking what it blocked. One report line names each hook it changed. A gate that states no `on_error` now refuses
+the request (503) when it fails, where 1.5.5 let it through; the report says so, and `on_error: nothing` keeps the old way.
+
 Cloud-metadata exceptions `security.allow_metadata_hosts`, `security.allow_all_metadata` and
 `providers.<name>.allow_metadata_hosts` are removed with one warning (BUSBAR-3411) that names every
 removed path and never an entry value; the same key in a providers catalog entry is removed with

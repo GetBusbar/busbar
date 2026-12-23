@@ -36,6 +36,7 @@ use crate::image::{Image, OUT_MAX, PLUGIN_REFUSED};
 pub use crate::instance::Declined;
 use crate::needs::Opening;
 
+use busbar_plugin_sdk::host_side::answer::{decode_metrics, MetricObsIn};
 pub use busbar_plugin_sdk::host_side::{answer::Answer, codec::auth::AuthIn};
 pub use busbar_plugin_sdk::transport::{ROLE_CLIENT, ROLE_SERVER};
 
@@ -1366,10 +1367,26 @@ pub struct HookOutcome {
     pub rewrite: Option<Vec<u8>>,
 }
 
+/// One `D_METRIC` a hook image declares (`kind`: `MX_*`; `keys` are its label keys, in order).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HookMetric {
+    pub id: u32,
+    pub kind: u32,
+    pub name: String,
+    pub help: String,
+    pub keys: Vec<String>,
+}
+
+/// Where a hook instance's `METRIC` observations are recorded.
+pub trait MetricSink: Send + Sync {
+    fn record(&self, seen: MetricObsIn<'_>);
+}
+
 /// Decoded describe metadata for a `KindCode::Hook` image.
 #[derive(Clone, Debug)]
 pub struct HookMeta {
     pub points: u32,
+    pub metrics: Vec<HookMetric>,
     pub words: Vec<Box<str>>,
     pub revision: u32,
     pub is_io: bool,
@@ -1381,6 +1398,7 @@ pub struct Hook {
     proxy: HookProxy,
     meta: HookMeta,
     bound: Arc<crate::needs::Bound>,
+    metrics: Option<Arc<dyn MetricSink>>,
 }
 
 impl Hook {
@@ -1391,7 +1409,7 @@ impl Hook {
         let items = describe_kind(image, KindCode::Hook, "hook")?;
         let words = hcodec::decode_words(Records::new(&items))
             .map_err(|e| fail(&format!("invalid D_WORD: {e:?}")))?;
-        let mut points = 0u32;
+        let (mut points, mut metrics) = (0u32, Vec::new());
         for rec in Records::new(&items) {
             let rec = rec.map_err(|e| fail(&format!("malformed describe record: {e:?}")))?;
             if rec.tag == h::tag::D_POINTS {
@@ -1399,11 +1417,15 @@ impl Hook {
                     .pod::<h::Points>()
                     .map_err(|_| fail("malformed D_POINTS"))?;
                 points |= p.mask;
+            } else if rec.tag == generic::D_METRIC {
+                let declared = Self::metric_decl(&rec, &metrics);
+                metrics.push(declared.ok_or_else(|| fail("invalid D_METRIC"))?);
             }
         }
         let (methods, facts) = image.masks();
         Ok(HookMeta {
             points,
+            metrics,
             words,
             revision: image.revision,
             is_io: methods & h::M_ON_IO != 0,
@@ -1424,69 +1446,45 @@ impl Hook {
         let proxy = HookProxy::bind(instance)
             .ok_or_else(|| refused(format!("plugin `{}` is not a hook", image.alias)))?;
         let bound = Arc::new(opening.bound(name, frozen).accepting(accept));
-        Ok(Self { proxy, meta, bound })
+        Ok(Self {
+            proxy,
+            meta,
+            bound,
+            metrics: None,
+        })
     }
 
     impl_one! {
         /// `--validate` dry-run check of a hook instance.
         pub fn check(image: &Image, name: &str, config: &[u8], accept: Accept) -> Result<Vec<String>, Refusal> { let _ = Self::describe_meta(image)?; image.check::<h::Marker>(name, config, accept) }
         pub fn meta(&self) -> &HookMeta { &self.meta }
+        /// Records this instance's `METRIC` observations into `sink`.
+        #[must_use]
+        pub fn recording(mut self, sink: Option<Arc<dyn MetricSink>>) -> Self { self.metrics = sink; self }
+        /// A `D_METRIC` item: names `[a-z_][a-z0-9_]{0,63}` outside core's `busbar_` families, at most 8 distinct label keys (`kind` and `instance` are core's), each id and name once.
+        fn metric_decl(rec: &busbar_plugin_sdk::records::Rec<'_>, seen: &[HookMetric]) -> Option<HookMetric> { let word = |s: &str| s.len() <= 64 && s.starts_with(|c: char| c == '_' || c.is_ascii_lowercase()) && s.bytes().all(|b| b == b'_' || b.is_ascii_lowercase() || b.is_ascii_digit()); let (decl, tail) = rec.pod_tail::<busbar_plugin_sdk::records::MetricDecl>().ok()?; let mut texts = Records::new(tail).map(|r| r.ok().filter(|r| r.tag == generic::TEXT).and_then(|r| r.text().ok().map(str::to_owned))); let (name, help) = (texts.next()??, texts.next()??); let keys = texts.collect::<Option<Vec<String>>>()?; let keys_ok = keys.len() <= 8 && keys.iter().enumerate().all(|(n, k)| word(k) && k != "kind" && k != "instance" && !keys[..n].contains(k)); ((1..=3).contains(&decl.kind) && word(&name) && !name.starts_with("busbar_") && keys_ok && seen.iter().all(|m| m.id != decl.id && m.name != name)).then_some(HookMetric { id: decl.id, kind: decl.kind, name, help, keys }) }
         pub fn name(&self) -> &str { &self.proxy.instance().name }
         /// Validates revision and `D_POINTS` for binding at `STAGE_SEND` / `STAGE_OUTPUT`.
         pub fn validate_send_output(&self, tap: bool) -> Result<(), hcodec::SendOutputBind> { hcodec::bind_send_output(self.meta.points, self.meta.revision, tap) }
     }
 
-    fn decode_outcome(&self, point: u32, answer: &Answer<'_>) -> Result<HookOutcome, String> {
-        let inst = self.proxy.instance();
-        let scrub_text = |s: &str| scrub::fail_text(&inst.scrub, s).into_owned();
-        if answer.status != Status::OK {
-            let msg = answer.fail().map_or_else(
-                || format!("status {}", answer.status.0),
-                |(_, t)| scrub_text(t),
-            );
-            return Err(format!("hook '{}' failed: {msg}", inst.name));
+    impl_one! {
+        /// The verdict of an OK answer, after its `METRIC` records reach the instance's sink (a malformed one faults the call). At `POINT_NOTIFY` only the metrics are read.
+        fn decode_outcome(&self, point: u32, answer: &Answer<'_>) -> Result<HookOutcome, String> {
+            let inst = self.proxy.instance();
+            let scrub_text = |s: &str| scrub::fail_text(&inst.scrub, s).into_owned();
+            if answer.status != Status::OK { let msg = answer.fail().map_or_else(|| format!("status {}", answer.status.0), |(_, t)| scrub_text(t)); return Err(format!("hook '{}' failed: {msg}", inst.name)); }
+            let record = || decode_metrics(answer, &mut |seen| if let Some(sink) = &self.metrics { sink.record(seen); }).map_err(|e| format!("hook '{}' malformed metric: {e:?}", inst.name));
+            if point == h::POINT_NOTIFY { record()?; return Ok(HookOutcome { verb: h::VERB_ABSTAIN, ..HookOutcome::default() }); }
+            let (v, _) = hcodec::decode_verdict(answer.records()).map_err(|e| format!("hook '{}' malformed verdict: {e:?}", inst.name))?;
+            record()?;
+            let reject_status = (v.verb == h::VERB_REJECT).then(|| v.reject_status.filter(|s| (400..=499).contains(s)).unwrap_or(403));
+            Ok(HookOutcome { verb: v.verb, reject_status, order: v.order, restrict: v.restrict, message: v.message.map(scrub_text), rewrite: v.rewrite })
         }
-        if point == h::POINT_NOTIFY {
-            return Ok(HookOutcome {
-                verb: h::VERB_ABSTAIN,
-                ..HookOutcome::default()
-            });
-        }
-        let (v, _) = hcodec::decode_verdict(answer.records())
-            .map_err(|e| format!("hook '{}' malformed verdict: {e:?}", inst.name))?;
-        let reject_status = (v.verb == h::VERB_REJECT).then(|| {
-            v.reject_status
-                .filter(|s| (400..=499).contains(s))
-                .unwrap_or(403)
-        });
-        Ok(HookOutcome {
-            verb: v.verb,
-            reject_status,
-            order: v.order,
-            restrict: v.restrict,
-            message: v.message.map(scrub_text),
-            rewrite: v.rewrite,
-        })
-    }
-
-    /// Zero-spawn sync hot-path call (`M_ON`).
-    pub fn call_sync(&self, point: u32, view_bytes: &[u8]) -> Result<HookOutcome, String> {
-        let mut buf = BufQueues::global().acquire(OUT_MAX);
-        let answer = self
-            .proxy
-            .on(&mut buf, point, view_bytes)
-            .map_err(|e| format!("hook '{}' on() fault: {e:?}", self.proxy.instance().name))?;
-        self.decode_outcome(point, &answer)
-    }
-
-    /// Calls `M_ON` synchronously when `!is_io`, or `M_ON_IO` asynchronously with `timeout`.
-    pub async fn call(
-        &self,
-        point: u32,
-        view_bytes: &[u8],
-        timeout: std::time::Duration,
-    ) -> Result<HookOutcome, String> {
-        self.call_with_child(point, view_bytes, timeout, None).await
+        /// Zero-spawn sync hot-path call (`M_ON`).
+        pub fn call_sync(&self, point: u32, view_bytes: &[u8]) -> Result<HookOutcome, String> { let mut buf = BufQueues::global().acquire(OUT_MAX); let answer = self.proxy.on(&mut buf, point, view_bytes).map_err(|e| format!("hook '{}' on() fault: {e:?}", self.proxy.instance().name))?; self.decode_outcome(point, &answer) }
+        /// Calls `M_ON` synchronously when `!is_io`, or `M_ON_IO` asynchronously with `timeout`.
+        pub async fn call(&self, point: u32, view_bytes: &[u8], timeout: std::time::Duration) -> Result<HookOutcome, String> { self.call_with_child(point, view_bytes, timeout, None).await }
     }
 
     /// Calls `M_ON` or `M_ON_IO` with an optional per-call `op::CHILD` handler.
