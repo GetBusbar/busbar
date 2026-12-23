@@ -12,12 +12,13 @@ the checkout. A C compiler (`cc`) is needed to build the crypto backend (AWS-LC)
 cargo build --locked -p busbar --bin busbar          # the core binary, target/debug/busbar
 cargo test --locked -p <crate>                        # one crate's tests
 cargo install cargo-nextest --locked                  # the runner CI uses
-cargo nextest run --locked --workspace --features busbar-kernel/openapi-schema,busbar-core-admin/openapi-schema
-cargo test --locked --workspace --doc --features busbar-kernel/openapi-schema,busbar-core-admin/openapi-schema
+cargo nextest run --locked --workspace --features busbar-plugin-sdk/memio
+cargo test --locked --workspace --doc --features busbar-plugin-sdk/memio
 ```
 
-CI runs the workspace tests in the `macos-native` job (`cargo nextest`, then the doctests), with the kernel
-unit tests in `macos-kernel`, the loom models in `macos-loom` and the Linux-only tests in `linux-only`. Their
+CI runs the workspace tests in the `macos-native` job (`cargo nextest`, then the doctests), with the
+loom models in `macos-loom`, history-backed contract checks in `history-checks`, and Linux-only tests
+in `linux-only` (selected via `ci/engine-crates.env`). Their
 JUnit goes to `ci-reports/junit` and is judged by `verdict` and `macos-verdict`. The root `busbar-default`
 tests run only in the release candidate (pushes to `qa` and `qa-rehearsal`, and rc tags), not on merge requests
 or `dev`. The pipeline is `pipeline/engine.yml` in busbar-release; the full job list is in

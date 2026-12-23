@@ -2,7 +2,7 @@
 
 Busbar exposes separate liveness and readiness probes, per-lane topology, and Prometheus metrics. This page documents each, plus the signals worth alerting on.
 
-Cross-references: [Circuit breaker](/docs/circuit-breaker/) · [In-flight failover](/docs/failover/) · [Configuration](/docs/configuration/#export) · [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md) and [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md) (what each of the other two planes emits).
+Cross-references: [Circuit breaker](/docs/circuit-breaker/) · [In-flight failover](/docs/failover/) · [Configuration](/docs/configuration/#export) · [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md), [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md), [Decisions](https://github.com/GetBusbar/busbar-plane-decisions/blob/main/docs/decisions.md), and [Streams](https://github.com/GetBusbar/busbar-plane-streaming/blob/main/docs/voice.md).
 
 ## /livez and /readyz
 
@@ -119,9 +119,9 @@ A refusal issued before a plane's handler runs is counted too: a `401` on an aud
 endpoint appears as `busbar_plane_requests_total{plane="tools",outcome="client_error"}`. That is
 deliberate, and it is the signal an operator most often has nothing else to see.
 
-> **Note:** `busbar_requests_total` and `busbar_request_duration_seconds` are model-plane-only and have no `plane` label. Per-plane request counts for MCP and A2A
+> **Note:** `busbar_requests_total` and `busbar_request_duration_seconds` are model-plane-only and have no `plane` label. Per-plane request counts for non-model planes (such as MCP and A2A)
 > live on `busbar_plane_requests_total` / `busbar_plane_request_duration_seconds` families.
-> For one query spanning all three planes, sum the model and plane families together; their label
+> For one query spanning all planes, sum the model and plane families together; their label
 > sets are identical apart from the `plane` label the new families add.
 
 | Metric | Type | Labels | What to watch for |

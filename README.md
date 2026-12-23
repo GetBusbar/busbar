@@ -16,14 +16,14 @@ Point any SDK at one URL, reach any model, MCP tool, or A2A agent, keep provider
 </p>
 <p align="center">
   <a href="https://github.com/GetBusbar/busbar"><img src="https://img.shields.io/badge/Rust-single%20binary-DEA584?style=flat-square&logo=rust&logoColor=white" alt="Rust single binary"></a>
-  <a href="https://github.com/GetBusbar/busbar-plane-llm"><img src="https://img.shields.io/badge/protocols-36%20LLM%20%C2%B7%20MCP%20%C2%B7%20A2A-10B981?style=flat-square" alt="Protocols: 36 LLM, MCP, A2A"></a>
+  <a href="https://github.com/GetBusbar/busbar-plane-llm"><img src="https://img.shields.io/badge/protocols-36%20LLM%20%C2%B7%20MCP%20%C2%B7%20A2A%20%C2%B7%20Decisions%20%C2%B7%20Streams-10B981?style=flat-square" alt="Protocols: 36 LLM, MCP, A2A, Decisions, Streams"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2563EB?style=flat-square" alt="License: Apache 2.0"></a>
   <a href="https://getbusbar.com/docs/"><img src="https://img.shields.io/badge/docs-getbusbar.com-0A66C2?style=flat-square&logo=bookstack&logoColor=white" alt="Docs"></a>
   <a href="https://discord.com/invite/nnK5evXERp"><img src="https://img.shields.io/badge/Discord-community-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord"></a>
 </p>
 
 ```text
-Applications and agents → Busbar → Models (36 pairs + Realtime), MCP tools, and A2A agents
+Applications and agents → Busbar → Models (36 pairs), MCP tools, A2A agents, Decisions, and Realtime streams
 ```
 
 <picture>
@@ -31,16 +31,20 @@ Applications and agents → Busbar → Models (36 pairs + Realtime), MCP tools, 
   <img src="assets/readme/matrix-light.svg" alt="Six by six matrix of ingress protocol against upstream protocol. All 36 pairs served. The same-protocol diagonal is forwarded byte for byte.">
 </picture>
 
-Six model wire protocols, first class on both sides: OpenAI, OpenAI Responses, Anthropic, Gemini, Cohere, and Bedrock Converse, plus Realtime over WebRTC, WebSocket, and SSE. Full matrix: [protocols](https://github.com/GetBusbar/busbar-plane-llm/blob/dev/docs/protocols.md).
+Six model wire protocols, first class on both sides: OpenAI, OpenAI Responses, Anthropic, Gemini, Cohere, and Bedrock Converse, plus Realtime voice and media over WebRTC, WebSocket, and Twilio Media Streams. Full matrix: [protocols](https://github.com/GetBusbar/busbar-plane-llm/blob/dev/docs/protocols.md).
 
 Same-protocol routes are byte-for-byte identical to calling the provider directly, because Busbar forwards your original bytes rather than re-serializing them. Cross-protocol, every modelled field arrives in the target's native shape.
 
-In **1.6.0**, the same single-binary boundary governs **three execution planes** and **modular signed plugins**:
+### Five execution planes, one boundary
 
-- **Models:** 36 native protocol pairs, Realtime (WebRTC / WebSocket / SSE), weighted pools, fault-attributed circuit breaking, in-flight failover, virtual keys, and group spend budgets.
-- **MCP tools:** Caller grants, OAuth 2.1 / OIDC caller connections, approved tool schemas, approval gates, per-tool budgets, and schema-drift quarantine.
-- **A2A agents:** Agent card verification and pinning, JSON-RPC / REST / gRPC delegation, egress SSRF guards, and target-bound credentials.
-- **Modular plugins:** Signed, runtime-loaded plugins for planes, transports (HTTP/1.1, HTTP/2, gRPC, WebSocket, WebRTC), auth (OIDC, FAPI 2.0, DPoP, OAuth 2.1), hooks, durable stores, secrets, and telemetry exports.
+In **Busbar 1.6.0**, the same single-binary enforcement boundary ships **five compiled-in execution planes** alongside **modular signed plugins** (all admitted through one Ed25519-signed memory ABI):
+
+- **Models (`llm` / `pools:`):** Six native model wire protocols on both ingress and upstream (OpenAI Chat, OpenAI Responses, Anthropic, Gemini, Cohere v2, Bedrock Converse), covering all 36 protocol pairs. Same-protocol traffic streams byte for byte; cross-protocol requests translate through a superset IR so native features survive wherever the target supports them. Weighted pools, fault-attributed circuit breaking, pre-first-byte in-flight failover, virtual keys, and hierarchical group spend budgets run on one hot path ([protocols](https://github.com/GetBusbar/busbar-plane-llm/blob/dev/docs/protocols.md)).
+- **MCP tools (`mcp` / `tools:`):** Governs Model Context Protocol tool servers at the network boundary with caller grants, OAuth 2.1 and OIDC caller connections, and pinned tool schemas. Schema-drift quarantine blocks silent tool-definition changes until reviewed, per-tool approval gates and budgets bound execution before a tool runs, and verified failover pools reroute across identical deployments only when their approved schema digests match ([MCP guide](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md)).
+- **A2A agents (`a2a` / `agents:`):** Fronts external Agent2Agent servers over JSON-RPC, HTTP+JSON (A2A 0.3 and 1.0), and gRPC (A2A 1.0) with agent-card verification and SPKI pinning. Busbar keeps caller push-notification webhooks and credentials off remote agents by proxying callbacks through its own SSRF-guarded push queue, tracks task ownership per caller scope, and pins accepted tasks to the member that accepted them ([A2A guide](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md)).
+- **Decisions (`decisions` / `decisions:`):** Routes and meters structured decision and classification traffic (`jev`, `nanojev`, `openai-decisions`, opt-in `gemini-decisions`, and versioned `/busbar/decisions/v1/classify`) through the same provider catalog, auth bindings, rate cards, and policy hooks as model traffic. Supports JSON and multipart image payloads while billing exact micro-unit decision counts and token usage ([Decisions guide](https://github.com/GetBusbar/busbar-plane-decisions/blob/main/docs/decisions.md)).
+- **Realtime and voice streams (`streaming` / `streams:`):** Runs live, bidirectional voice and realtime sessions across OpenAI Realtime (WebSocket, browser WebRTC SDP calls, ephemeral tickets, and sideband sockets), Gemini Live, and Twilio Media Streams telephony (8 kHz u-law). Bridges callers and backends across dialects with automatic sample-rate transcoding, enforces locked server-side session instructions and duration ceilings (up to 3,600 seconds), and meters every turn and audio second at the boundary ([Voice guide](https://github.com/GetBusbar/busbar-plane-streaming/blob/main/docs/voice.md)).
+- **Modular signed plugins:** Seven plugin kinds (`store`, `secret`, `auth`, `hook`, `export`, `plane`, `transport`) share one Ed25519-signed `.tar.gz` artifact format, one memory ABI (`busbar_plugin`), and one fail-closed loader. Extend the binary with durable stores, secret managers, OIDC / FAPI 2.0 / DPoP auth, policy hooks, telemetry exporters, or gRPC and WebSocket transports without recompiling ([plugins](docs/plugins.md)).
 
 Self-hosted, always. No hosted service, no signup, nothing phones home. Provider credentials stay in your config, inside your infrastructure, at the enforcement boundary.
 
@@ -59,7 +63,7 @@ Self-hosted, always. No hosted service, no signup, nothing phones home. Provider
   <img src="assets/readme/memory-light.svg" alt="Resident set size flat at 7.4 MiB idle, 21.5 MiB steady state under sustained load, returning to 15.7 MiB when the load stops.">
 </picture>
 
-*Busbar 1.5.5, AWS m7g.4xlarge (Graviton3), 4-core pin, measured 2026-11-10. Same-protocol OpenAI cell. Across all 36 cells idle stayed between 7.41 and 7.45 MiB. Live benchmark series and methodology: [getbusbar.com/performance](https://getbusbar.com/performance/).*
+*Published baseline: Busbar 1.5.5, AWS m7g.4xlarge (Graviton3), 4-core pin, measured 2026-11-10 (same-protocol OpenAI cell; across all 36 cells idle stayed between 7.41 and 7.45 MiB). Updated Busbar 1.6.0 benchmark numbers will replace this baseline once the 1.6.0 release run publishes. Live benchmark series and methodology: [getbusbar.com/performance](https://getbusbar.com/performance/).*
 <!-- onthebench:numbers:end -->
 
 ---
@@ -67,12 +71,14 @@ Self-hosted, always. No hosted service, no signup, nothing phones home. Provider
 <!-- onthebench:field:start -->
 ## Why not LiteLLM, Kong or Bifrost
 
+Most gateways ask you to pick between protocol breadth, raw overhead, and operational simplicity. Python gateways add hundreds of megabytes of dependencies and millisecond latency; general API gateways bolt LLM plugins onto proxies that were never designed for streaming model protocols or tool-contract governance; narrower proxies cover only a handful of wire pairs. Busbar puts all 36 native model protocol pairs, five governed execution planes, and fault-attributed failover inside one Rust binary with sub-100 µs p99 overhead.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/field-dark.svg">
   <img src="assets/readme/field-light.svg" alt="Wire protocol pairs served, idle resident memory and container image size, comparing Busbar with LiteLLM, Kong and Bifrost.">
 </picture>
 
-| | Busbar 1.5.5 | LiteLLM&nbsp;Py 1.108.3 | LiteLLM&nbsp;Rust 1.108.3 | Kong 3.9.4 | Bifrost 2.5.0 |
+| | Busbar *(1.5.5 baseline)* | LiteLLM&nbsp;Py 1.108.3 | LiteLLM&nbsp;Rust 1.108.3 | Kong 3.9.4 | Bifrost 2.5.0 |
 |---|---|---|---|---|---|
 | Wire protocol pairs served, of 36 | **36** | 25 | 4 | 7 | 34 |
 | Added latency p99, µs | **89** | 9,522 | 279 | 410 | 1,057 |
@@ -83,16 +89,17 @@ Self-hosted, always. No hosted service, no signup, nothing phones home. Provider
 
 | | Container image | Install |
 |---|---|---|
-| Busbar | **5.74 MiB**, 3 layers *(1.5.x scratch image; 1.6.0 uses a glibc base for runtime plugin loading)* | one **12.39 MiB** binary *(1.5.x)* |
+| Busbar | **5.74 MiB**, 3 layers *(1.5.x scratch image; 1.6.0 uses a glibc base for runtime plugin loading)* | one **12.39 MiB** binary *(1.5.x baseline)* |
 | LiteLLM | 360.77 MiB, 21 layers | **558 MiB** across 107 packages |
 
-Measured 2026-11-10 on an m7g.4xlarge pinned to 4 cores, published at [onthebench.ai](https://onthebench.ai). Image sizes are compressed registry layers for `getbusbar/busbar:latest` and `ghcr.io/berriai/litellm:main-latest`, linux/amd64.
+Measured 2026-11-10 on an m7g.4xlarge pinned to 4 cores, published at [onthebench.ai](https://onthebench.ai) (1.6.0 release measurements will refresh the Busbar column upon publication). Image sizes are compressed registry layers for `getbusbar/busbar:latest` and `ghcr.io/berriai/litellm:main-latest`, linux/amd64.
 
 Three things we will say against ourselves:
 
-- **LiteLLM's provider catalogue is far larger than ours**, and that is a real reason to pick it. The coverage row counts ingress-to-upstream *wire protocol* pairs, not providers.
-- **LiteLLM Rust has a small footprint** (`12.7 MiB` idle) and is improving rapidly, though its streaming and protocol surface is still narrow (`4/36` pairs).
-- **Kong is a general API gateway** with an LLM plugin bolted on. That is why its streaming row reads 106 ms and ours reads 118 µs.
+- **LiteLLM's provider catalogue is far larger than ours**, and if you want an in-process Python router library or out-of-the-box presets for niche providers, that is a real reason to pick it. The protocol row above counts ingress-to-upstream *wire protocol* pairs, not provider presets (any OpenAI-compatible provider is still a YAML entry in your own `providers.yaml`).
+- **LiteLLM Rust has a small footprint** (`12.7 MiB` idle) and is moving quickly, though its streaming and cross-protocol surface is still narrow (`4/36` pairs).
+- **Kong is a general API gateway** with a mature non-AI plugin ecosystem and an LLM plugin bolted on. That is why its streaming row reads 106 ms while Busbar reads 118 µs, and why Kong makes more sense when you specifically want one traditional REST ingress proxy.
+- **Bifrost covers 34/36 protocol pairs in Go**, with a larger memory footprint (`160 MiB` idle) and ~12x higher p99 added latency (`1,057 µs` vs `89 µs`) on this workload.
 <!-- onthebench:field:end -->
 
 Every cell is published with its own verdict and reason at [onthebench.ai](https://onthebench.ai). The harness is open source, so you can disagree with it in public. &nbsp; [Busbar vs LiteLLM](https://getbusbar.com/vs/litellm/) &nbsp;·&nbsp; [Performance](https://getbusbar.com/performance/)
@@ -328,20 +335,20 @@ spec:
 
 ## What else is in the box
 
-Fault-attributed circuit breaking and in-flight failover, weighted pools with session affinity and per-lane concurrency caps, native TLS and mTLS with no reverse proxy in front, virtual keys and OAuth 2.1 / OIDC / FAPI 2.0 / DPoP auth with group budgets and spend tracking, MCP tool governance and A2A agent trust, built-in and out-of-process policy hooks, hash-chained tamper-evident audit records, a verified provider catalogue, and observability over open standards: Prometheus / OpenMetrics, OTLP, and per-request log webhooks.
+Fault-attributed circuit breaking and in-flight failover, weighted pools with sticky routing and per-lane concurrency caps, native TLS and mTLS with no reverse proxy in front, virtual keys and OAuth 2.1 / OIDC / FAPI 2.0 / DPoP auth with group budgets and spend tracking, MCP tool governance, A2A agent trust, structured decisions and live voice/realtime streaming, built-in and out-of-process policy hooks, hash-chained tamper-evident audit records, a verified provider catalogue, and observability over open standards: Prometheus / OpenMetrics, OTLP, and per-request log webhooks.
 
-The SemVer-protected contract is the runtime: the data-plane HTTP surface and supported wire-protocol contracts do not break inside a major version. `config.yaml` is an operator artifact outside that freeze; breaking config changes ship with first-boot migration and a loud fail-closed boot rather than a silent behaviour change.
+The SemVer-protected contract is the runtime: the data-plane HTTP surface and supported wire-protocol contracts do not break inside a major version. `config.yaml` is an operator artifact outside that freeze; breaking config changes ship with a standalone migration tool (`busbar-migrate`) and a loud fail-closed boot rather than a silent behaviour change.
 
 ---
 
 ## Upgrading from 1.5
 
-Your 1.5.5 config, virtual keys, and durable store data carry over to 1.6.0. The first 1.6.0 boot upgrades the configuration cleanly and refuses ambiguous inputs rather than guessing. See the [1.5.5 to 1.6.0 migration guide](docs/migration-1.6.md) for every change and verification step.
+Your 1.5.5 config, virtual keys, and durable store data carry over to 1.6.0. Run the standalone `busbar-migrate` binary (`busbar-migrate <config.yaml>`) to upgrade and stamp your 1.5.5 configuration with encrypted backup and `--restore` rollback before starting 1.6.0; booting 1.6.0 on an unstamped 1.5.x config fails closed with `BUSBAR-9007` rather than guessing. See the [1.5.5 to 1.6.0 migration guide](docs/migration-1.6.md) for every change and verification step.
 
 ---
 
 ## Docs & contributing
 
-Single Rust binary, MSRV 1.98, Apache-2.0. User docs at [getbusbar.com/docs](https://getbusbar.com/docs/); repository docs in [`docs/`](docs/): [getting started](docs/getting-started.md), [architecture](docs/architecture.md), [plugins](docs/plugins.md), [roadmap](docs/roadmap.md), [testing](docs/testing.md), [security practices](docs/security/achievements.md), and [what CI checks](docs/ci.md).
+Single Rust binary, MSRV 1.97 (CI toolchain 1.98.0), Apache-2.0. User docs at [getbusbar.com/docs](https://getbusbar.com/docs/); repository docs in [`docs/`](docs/): [getting started](docs/getting-started.md), [architecture](docs/architecture.md), [plugins](docs/plugins.md), [roadmap](docs/roadmap.md), [testing](docs/testing.md), [security practices](docs/security/achievements.md), and [what CI checks](docs/ci.md).
 
 Plugin repositories build against this engine through the `engine-green` tag, which CI moves only when the engine's full `dev` pipeline is green. Contributing & governance: [CONTRIBUTING.md](CONTRIBUTING.md) and [GOVERNANCE.md](GOVERNANCE.md).

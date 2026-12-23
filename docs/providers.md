@@ -158,8 +158,8 @@ refused for every host, loopback included, unless the block of the plane that di
 explicit, audited `insecure_transport: { accept: plaintext, reason: "..." }` (BUSBAR-3141), as in the
 `pools:` block above. A credential is never sent in clear to a host that is not loopback, whatever
 the acceptance says: such a dial is refused (BUSBAR-5051, verdict `plaintext`). Serve such a
-provider over `https://`, or give it `api_key: none`. The first boot of a
-1.5.5 configuration that names an `http://` provider writes the acceptance for you (BUSBAR-3162). Consent is the operator's and lives in `config.yaml` only (see [consent](configuration.md#consent-allow_private-and-insecure_transport)): the catalog entry above states the endpoint and nothing else.
+provider over `https://`, or give it `api_key: none`. Standalone `busbar-migrate` writes the
+acceptance for you when upgrading a 1.5.5 configuration that names an `http://` provider (BUSBAR-3162). Consent is the operator's and lives in `config.yaml` only (see [consent](configuration.md#consent-allow_private-and-insecure_transport)): the catalog entry above states the endpoint and nothing else.
 
 ### A provider behind a private certificate authority
 

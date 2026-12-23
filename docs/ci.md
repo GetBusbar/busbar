@@ -34,9 +34,9 @@ side.
 | `compile-all` | builds every workspace target, tests and examples |
 | `macos-test-libs` | builds the plugin test images and the `busbar-ci-checks` tool the other macOS jobs use |
 | `macos-native` | the workspace tests with `cargo nextest` (the tests that read Git history are excluded), then the doctests |
-| `macos-kernel` | the `busbar-kernel` unit tests, in two shards (`1/2`, `2/2`) |
 | `macos-loom` | the loom models |
-| `history-checks` | the three tests that read Git history: `busbar-crypto` `backend_pin` and `contract_pin`, and `busbar-kernel` `architecture` |
+| `history-checks` | the tests that read Git history (`busbar-crypto` `backend_pin` and `contract_pin`, per `ci/engine-crates.env`) |
+| `test-cover` | instruments workspace tests with `llvm-tools` and publishes a self-hosted `busbar.coverage/1` receipt |
 | `linux-only-build`, `linux-tests-build`, `linux-only` | the tests that only run on Linux: the first two cross-build them for aarch64 Linux, `linux-only` runs the prebuilt set |
 | `system-hammer` | the unit and integration tests of the load tool in `tools/system-hammer` |
 | `sdk-standalone` | the SDK crate copied out of the workspace, built and tested alone (on a merge request only when the change touches its inputs) |
@@ -87,5 +87,5 @@ suites (`testing/conformance/suites.tsv`) in its own repository.
 
 ## Known gaps
 
-- No coverage job and no Miri job run in this pipeline. `fuzz` runs on the dev schedule only.
+- No Miri job runs in this pipeline. `fuzz` runs on the dev schedule only.
 - No sanitizer runs over `busbar-ffi`.
