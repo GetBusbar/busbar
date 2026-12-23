@@ -15,6 +15,12 @@ corpus; the engine owns this copy so updating the product cannot silently remove
 `xdialect/shapes.tsv` verifies every vendor document's digest when the table is loaded. A row that fails
 against the product is a translation finding, never quarantined here.
 
+Three engine-owned expectation files diverge from `60265adedf3dacdc949d5ccc04b385491c2dd16b` for GitHub
+#1874 (where the engine stopped short-circuiting upstream `429`/`503` heads into synthetic `503` refusals
+and instead replays the provider's status and translated error message on exhaustion):
+`xdialect/cases/chat_upstream_429.json`, `xdialect/cases/chat_upstream_503.json`, and the matching
+comment in `xdialect/cells.tsv`.
+
 `docs/protocols.md` is the same revision's `docs/protocols.md`, byte for byte: the cases' `dropped` rows
 name lines of it (`doc: docs/protocols.md`), read from this directory as the plane repository root
 (`busbar_plugin_test::spec::plane_root` stops at a directory holding this file).

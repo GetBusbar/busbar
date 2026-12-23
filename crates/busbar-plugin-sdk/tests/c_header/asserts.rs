@@ -230,16 +230,18 @@ pub fn generate() -> String {
 
     // Constants.
     eq("BB_CORE", versions::CORE.into());
-    // Stamping follows use: the default stamp pair is core 2.1's, the `_2_2` pair the line the source speaks.
+    // Stamping follows use: the default stamp pair is core 2.1's, `_2_2` is core 2.2's, and `_2_3` is core 2.3's.
     eq("BB_CORE_MINOR", abi::stamp::CORE_2_1_MINOR.into());
-    eq("BB_CORE_MINOR_2_2", versions::CORE_MINOR.into());
+    eq("BB_CORE_MINOR_2_2", abi::stamp::CORE_2_2_MINOR.into());
+    eq("BB_CORE_MINOR_2_3", versions::CORE_MINOR.into());
     eq("BB_SECRET_MINOR", abi::secret::MINOR.into());
     eq("BB_SECRET_REVISION", abi::secret::REVISION.into());
     eq("BB_SECRET_ABI", versions::SECRET.into());
     eq("BB_SECRET_ABI", abi::secret::ABI.into());
     eq("BB_KIND_SECRET", KindCode::Secret as u64);
     eq("BB_GENERIC_FP", abi::stamp::CORE_2_1_FP);
-    eq("BB_GENERIC_FP_2_2", abi::fp::GENERIC_FP);
+    eq("BB_GENERIC_FP_2_2", abi::stamp::CORE_2_2_FP);
+    eq("BB_GENERIC_FP_2_3", abi::fp::GENERIC_FP);
     eq("BB_STORE_FP", abi::store::FP);
     eq("BB_SECRET_FP", abi::secret::FP);
     eq("BB_AUTH_FP", abi::auth::FP);
@@ -294,6 +296,7 @@ pub fn generate() -> String {
         ("BB_TAG_D_METHODS", tag::D_METHODS),
         ("BB_TAG_D_SCHEMA", tag::D_SCHEMA),
         ("BB_TAG_D_ERRORS", tag::D_ERRORS),
+        ("BB_TAG_ANSWER_SLAB", tag::ANSWER_SLAB),
         ("BB_TAG_ENDPOINT", tag::ENDPOINT),
         ("BB_TAG_BOOT_LINE", tag::BOOT_LINE),
         ("BB_TAG_HEALTH", tag::HEALTH),
@@ -305,5 +308,134 @@ pub fn generate() -> String {
     eq("BB_FAIL_TEXT_WIRE_MAX", FAIL_TEXT_WIRE_MAX as u64);
     eq("BB_HEALTH_REASON_MAX", HEALTH_REASON_MAX as u64);
     eq("BB_SECRET_REQUIRED", abi::secret::M_RESOLVE);
+    // Core 2.3 AnswerSlab C-header layout and wire vocabulary assertions.
+    eq("BB_SLAB_VERSION", abi::slab::SLAB_VERSION.into());
+    eq("BBC_GENERIC_SLAB_VERSION", abi::slab::SLAB_VERSION.into());
+    eq("BBC_GENERIC_TAG_ANSWER_SLAB", tag::ANSWER_SLAB.into());
+    eq(
+        "BBC_PLANE_TAG_D_ANSWER_SLAB",
+        abi::plane::tag::D_ANSWER_SLAB.into(),
+    );
+    eq(
+        "BBC_TRANSPORT_TAG_D_ANSWER_SLAB",
+        abi::transport::tag::D_ANSWER_SLAB.into(),
+    );
+    eq("sizeof(bb_span)", size_of::<abi::slab::Span>() as u64);
+    eq(
+        "sizeof(bb_answer_slab)",
+        size_of::<abi::slab::AnswerSlab>() as u64,
+    );
+    eq(
+        "sizeof(bb_fact_slot)",
+        size_of::<abi::slab::FactSlot>() as u64,
+    );
+    eq(
+        "sizeof(bb_usage_slot)",
+        size_of::<abi::slab::UsageSlot>() as u64,
+    );
+    eq(
+        "sizeof(bb_part_slot)",
+        size_of::<abi::slab::PartSlot>() as u64,
+    );
+    eq(
+        "sizeof(bb_pair_slot)",
+        size_of::<abi::slab::PairSlot>() as u64,
+    );
+    eq(
+        "offsetof(bb_answer_slab, flags)",
+        offset_of!(abi::slab::AnswerSlab, flags) as u64,
+    );
+    eq(
+        "offsetof(bb_answer_slab, path)",
+        offset_of!(abi::slab::AnswerSlab, path) as u64,
+    );
+    eq(
+        "offsetof(bb_answer_slab, lists_at)",
+        offset_of!(abi::slab::AnswerSlab, lists_at) as u64,
+    );
+    eq(
+        "offsetof(bb_answer_slab, ext_at)",
+        offset_of!(abi::slab::AnswerSlab, ext_at) as u64,
+    );
+    for (name, val) in [
+        (
+            "BBC_GENERIC_SLAB_OP_PLANE_REQUEST",
+            abi::slab::op::PLANE_REQUEST as u64,
+        ),
+        (
+            "BBC_GENERIC_SLAB_OP_PLANE_PROBE",
+            abi::slab::op::PLANE_PROBE as u64,
+        ),
+        (
+            "BBC_GENERIC_SLAB_OP_TRANSPORT_BEGIN",
+            abi::slab::op::TRANSPORT_BEGIN as u64,
+        ),
+        (
+            "BBC_GENERIC_SLAB_OP_TRANSPORT_INGEST",
+            abi::slab::op::TRANSPORT_INGEST as u64,
+        ),
+        (
+            "BBC_GENERIC_SLAB_OP_TRANSPORT_EMIT",
+            abi::slab::op::TRANSPORT_EMIT as u64,
+        ),
+        (
+            "BBC_GENERIC_SLAB_OP_TRANSPORT_OTHER",
+            abi::slab::op::TRANSPORT_OTHER as u64,
+        ),
+        (
+            "BBC_GENERIC_SLAB_FLAGS_RESPOND",
+            abi::slab::flags::RESPOND as u64,
+        ),
+        (
+            "BBC_GENERIC_SLAB_FLAGS_FINISH_CLOSED",
+            abi::slab::flags::FINISH_CLOSED as u64,
+        ),
+        (
+            "BBC_GENERIC_SLAB_FLAGS_BODY_SECRET",
+            abi::slab::flags::BODY_SECRET as u64,
+        ),
+        (
+            "BBC_GENERIC_SLAB_FLAGS_T_HEAD",
+            abi::slab::flags::T_HEAD as u64,
+        ),
+        (
+            "BBC_GENERIC_SLAB_METHOD_POST",
+            abi::slab::method::POST as u64,
+        ),
+        (
+            "BBC_GENERIC_SLAB_METHOD_CUSTOM",
+            abi::slab::method::CUSTOM as u64,
+        ),
+        (
+            "BBC_GENERIC_SLAB_FACT_KIND_TEXT",
+            abi::slab::fact_kind::TEXT as u64,
+        ),
+        (
+            "BBC_GENERIC_SLAB_PART_CLS_WIRE_CONTROL",
+            abi::slab::part_cls::WIRE_CONTROL as u64,
+        ),
+        (
+            "BBC_GENERIC_SLAB_PART_CLS_PLANE_UP_MSG",
+            abi::slab::part_cls::PLANE_UP_MSG as u64,
+        ),
+        (
+            "BBC_GENERIC_SLAB_PAIR_FLAGS_PUBLIC",
+            abi::slab::pair_flags::PUBLIC as u64,
+        ),
+        (
+            "BBC_GENERIC_SLAB_PAIR_FLAGS_ALL",
+            abi::slab::pair_flags::ALL as u64,
+        ),
+        (
+            "BBC_GENERIC_SLAB_KNOWN_HEADER_CONTENT_TYPE",
+            abi::slab::known_header::CONTENT_TYPE as u64,
+        ),
+        (
+            "BBC_GENERIC_SLAB_KNOWN_HEADER_AUTHORIZATION",
+            abi::slab::known_header::AUTHORIZATION as u64,
+        ),
+    ] {
+        eq(name, val);
+    }
     c
 }

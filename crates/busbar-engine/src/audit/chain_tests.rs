@@ -580,3 +580,92 @@ fn typed_pending_heads_match_frame_fold_and_idle_tick_is_noop() {
     ledger.seal(u);
     assert!(!ledger.notary_idle());
 }
+
+#[test]
+fn link_unit_constant_blocks_recompute_identically() {
+    // Golden hashes and body digests captured from pre-B5 `Chain::link_unit` at `77651986b96`.
+    const GOLDEN_HASH1: [u8; 32] = [
+        0xc6, 0xde, 0xa5, 0x3d, 0x36, 0xb6, 0x83, 0x94, 0x7c, 0x85, 0x96, 0x03, 0xd2, 0x69, 0x1d,
+        0x2a, 0x22, 0xb6, 0x0e, 0xee, 0x9c, 0xf7, 0xf8, 0x6a, 0xfe, 0x48, 0x75, 0x6a, 0xd6, 0x08,
+        0xcf, 0xf8,
+    ];
+    const GOLDEN_BODY1_SHA256: [u8; 32] = [
+        0x6c, 0xc4, 0xc2, 0x4b, 0xb8, 0x62, 0xc8, 0xd5, 0xd6, 0x89, 0xe3, 0x25, 0x42, 0x8e, 0x8c,
+        0x21, 0x2a, 0x7f, 0x1f, 0x8b, 0x3a, 0x23, 0x07, 0x3e, 0xc0, 0x7e, 0x89, 0x30, 0x6d, 0x9a,
+        0x65, 0x51,
+    ];
+    const GOLDEN_HASH2: [u8; 32] = [
+        0x58, 0xfa, 0xed, 0xa9, 0x73, 0x7c, 0x0b, 0xd7, 0xb5, 0x46, 0x5a, 0x81, 0xe8, 0x0a, 0xff,
+        0x2d, 0x77, 0x1c, 0xda, 0x15, 0x2b, 0x1a, 0xb9, 0x55, 0xa9, 0xb6, 0xa6, 0x99, 0xd2, 0x04,
+        0x1d, 0xc3,
+    ];
+    const GOLDEN_BODY2_SHA256: [u8; 32] = [
+        0x57, 0x6c, 0x98, 0x88, 0xbe, 0x55, 0xee, 0x69, 0x3b, 0x70, 0x7c, 0x4f, 0xb6, 0xd7, 0x05,
+        0xfb, 0x0f, 0x55, 0xf9, 0x6a, 0xb0, 0xd7, 0xd1, 0x56, 0xc0, 0x3e, 0xdd, 0x0b, 0x19, 0xfe,
+        0x15, 0xe9,
+    ];
+
+    let mut chain = Chain::default();
+    let full = Sealed {
+        unit: Unit {
+            request_id: 42,
+            instance: std::borrow::Cow::Borrowed("models"),
+            key: Some("vk_test".to_owned()),
+            group: Some("eng".to_owned()),
+            named: Some(Arc::from("chat")),
+            member: Some(Arc::from("gpt-4")),
+            provider: Some(Arc::from("openai")),
+            arrived_ms: 1_700_000_000_123,
+            status: 200,
+            total_us: 9_876,
+            attempts: 1,
+            body_bytes: 512,
+            classes: vec![
+                (std::borrow::Cow::Borrowed("input_tokens"), 100),
+                (std::borrow::Cow::Borrowed("output_tokens"), 250),
+            ],
+            ..Unit::default()
+        },
+        fee_count: 2,
+        ..Sealed::default()
+    };
+    let (seq1, hash1) = chain
+        .link_unit(&full, 7, 1_700_000_000_200)
+        .expect("full unit linked");
+    let line1 = chain.line(seq1).expect("line 1 held");
+    assert_eq!(line1.hash, hash1);
+    assert_eq!(hash1, GOLDEN_HASH1);
+    assert_eq!(line1.body.len(), 645);
+    assert_eq!(busbar_crypto::sha256(&line1.body), GOLDEN_BODY1_SHA256);
+    assert!(recomputes(&line1.body, line1.at));
+    let parsed1 = line_from_body(&line1.body, line1.at).expect("line 1 parses");
+    assert_eq!(
+        (parsed1.seq, parsed1.hash, parsed1.prev_hash),
+        (seq1, hash1, [0; 32])
+    );
+    assert!(parsed1.rendered_text().contains("\"request_id\":\"42\""));
+
+    let bare = Sealed {
+        unit: Unit {
+            request_id: 43,
+            instance: std::borrow::Cow::Borrowed("models"),
+            arrived_ms: 1_700_000_001_000,
+            end: End::Refused("denied"),
+            ..Unit::default()
+        },
+        ..Sealed::default()
+    };
+    let (seq2, hash2) = chain
+        .link_unit(&bare, 7, 1_700_000_001_050)
+        .expect("bare unit linked");
+    let line2 = chain.line(seq2).expect("line 2 held");
+    assert_eq!(hash2, GOLDEN_HASH2);
+    assert_eq!(line2.body.len(), 563);
+    assert_eq!(busbar_crypto::sha256(&line2.body), GOLDEN_BODY2_SHA256);
+    assert!(recomputes(&line2.body, line2.at));
+    let parsed2 = line_from_body(&line2.body, line2.at).expect("line 2 parses");
+    assert_eq!(
+        (parsed2.seq, parsed2.hash, parsed2.prev_hash),
+        (seq2, hash2, hash1)
+    );
+}

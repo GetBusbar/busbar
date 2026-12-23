@@ -161,9 +161,10 @@ fn a_bare_hook_reads_with_the_hook_view_defaults() {
 
 #[test]
 fn an_output_gate_hook_view_reads_fail_closed_as_the_runtime_runs_it() {
-    let cfg =
-        yaml::from_str::<yaml::Value>("module: guard\nphase: [output]\non_error: fail_open\n")
-            .expect("a hook definition");
+    let cfg = yaml::from_str::<yaml::Value>(
+        "module: guard\nkind: gate\nphase: [output]\non_error: fail_open\n",
+    )
+    .expect("a hook definition");
     let view = parsed(&hook_item_json("guard", &cfg));
     assert_eq!(view["kind"].as_str(), Some("gate"));
     assert_eq!(

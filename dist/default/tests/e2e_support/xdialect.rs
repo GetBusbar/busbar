@@ -6316,14 +6316,41 @@ impl<'t> Matrix<'t> {
                 }),
             content_type: side["content_type"].as_str().map(str::to_ascii_lowercase),
         };
-        // A transient far status exhausts core's walk: its 503 states Retry-After.
+        // A synthetic 503 from walk exhaustion (far status != 503, no upstream Retry-After) states
+        // Retry-After as delta-seconds; a replayed transient upstream error preserves the scripted
+        // upstream's exact Retry-After header (including exact absence when omitted).
         if run == Run::Whole && matches!(caller_transport, Transport::Http | Transport::SigV4) {
             let far_status = up["answer"]["status"]
                 .as_u64()
                 .and_then(|s| u16::try_from(s).ok())
                 .unwrap_or(200);
-            if expect.status == 503 {
+            let scripted_ra = up["answer"]["headers"].as_object().and_then(|h| {
+                h.iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
+                    .and_then(|(_, v)| v.as_str())
+            });
+            let got_ra: Vec<&str> = read
+                .headers
+                .iter()
+                .filter(|(k, _)| k == "retry-after")
+                .map(|(_, v)| v.as_str())
+                .collect();
+            let translated_529 = far_status == 529 && expect.status == 503;
+            let replayed_transient =
+                transient_status(far_status) && (expect.status == far_status || translated_529);
+            if expect.status == 503 && !replayed_transient && scripted_ra.is_none() {
                 faults.extend(retry_after_holds(far_status, &read));
+            } else if replayed_transient {
+                let want: Vec<&str> = scripted_ra.into_iter().collect();
+                if got_ra != want {
+                    faults.push(Fault::product(
+                        3,
+                        format!(
+                            "the far end answered {far_status} with Retry-After {want:?}, \
+                             but the caller read {got_ra:?}"
+                        ),
+                    ));
+                }
             }
         }
         let stream = if run == Run::Whole {

@@ -1001,10 +1001,12 @@ auth:
 hooks:
   rw_only:
     module: single-ask-rw-only
+    kind: gate
     grant: rw
     stages: [route]
   custom_rank:
     module: single-ask-word-hook
+    kind: gate
     stages: [route]
 ";
     let settled = busbar_config::load::read(yaml).expect("config");

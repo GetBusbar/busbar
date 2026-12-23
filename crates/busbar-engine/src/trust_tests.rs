@@ -777,3 +777,20 @@ fn fix1_a_flapping_counterparty_crowds_out_no_other_owed_row() {
         "the demotion is still owed once the store is back"
     );
 }
+
+#[test]
+fn cached_wall_ms_tracks_wall_clock() {
+    busbar_plugin_sdk::host_side::refresh_mono_ns();
+    let live = now_ms();
+    let cached = cached_wall_ms();
+    assert!(cached.abs_diff(live) < 250);
+    // Repeated calls with an unchanged monotonic reading re-anchor after 64 observations.
+    let mut latest = cached;
+    for _ in 0..70 {
+        latest = cached_wall_ms();
+    }
+    assert!(latest.abs_diff(now_ms()) < 250);
+    busbar_plugin_sdk::host_side::clear_mono_cache();
+    let after = cached_wall_ms();
+    assert!(after >= cached.saturating_sub(250));
+}

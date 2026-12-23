@@ -609,3 +609,102 @@ fn fix1_prune_shared_deletes_a_large_window_in_bounded_commits() {
         assert!(left.is_empty());
     });
 }
+
+#[test]
+fn meter_batch_matches_per_unit_cells_and_uses_exactly() {
+    let mut batch = MeterBatch::default();
+    let admin = Sealed {
+        unit: Unit {
+            instance: Cow::Borrowed(ADMIN),
+            key: Some("vk_admin".to_owned()),
+            money: true,
+            ..Unit::default()
+        },
+        fee_count: 1,
+        ..Sealed::default()
+    };
+    let refused = Sealed {
+        unit: Unit {
+            instance: Cow::Borrowed("models"),
+            key: Some("vk_1".to_owned()),
+            end: End::Refused("denied"),
+            attempts: 0,
+            money: true,
+            ..Unit::default()
+        },
+        ..Sealed::default()
+    };
+    let buckets = vec![("group:eng@minute".to_owned(), 1_700_000_040u64)];
+    batch.add_unit(&admin, &buckets, (1000, "v1", "1699920000@v1"), 10, true);
+    batch.add_unit(&refused, &buckets, (1000, "v1", "1699920000@v1"), 11, true);
+    assert!(batch.meters.is_empty());
+    assert!(batch.uses.is_empty());
+    assert_eq!(batch.first_ms, None);
+
+    let unit_a = Sealed {
+        unit: Unit {
+            instance: Cow::Borrowed("models"),
+            key: Some("vk_1".to_owned()),
+            group: Some("eng".to_owned()),
+            member: Some(std::sync::Arc::from("gpt-4")),
+            provider: Some(std::sync::Arc::from("openai")),
+            arrived_ms: 1_700_000_050_000,
+            money: true,
+            session_fees: 1,
+            classes: vec![
+                (Cow::Borrowed("input_tokens"), 250),
+                (Cow::Borrowed("output_tokens"), 750),
+            ],
+            ..Unit::default()
+        },
+        fee_count: 3,
+        ..Sealed::default()
+    };
+    let era = (500u64, "v1");
+    let day = (unit_a.unit.arrived_ms / 1000) / DAY_S * DAY_S;
+    let era_at = format!("{day}@v1");
+    batch.add_unit(&unit_a, &buckets, (era.0, era.1, &era_at), 100, true);
+    batch.add_unit(&unit_a, &buckets, (era.0, era.1, &era_at), 200, false);
+    assert_eq!(batch.first_ms, Some(100));
+
+    let mut expected_meters: BTreeMap<Cell, i128> = BTreeMap::new();
+    let mut expected_uses_store: BTreeMap<Use, i128> = BTreeMap::new();
+    let mut expected_uses_live: BTreeMap<Use, u128> = BTreeMap::new();
+    for count_use in [true, false] {
+        for (mut c, d) in cells_of(&unit_a) {
+            (c.priced_from_ms, c.version) = (era.0, era.1.to_owned());
+            *expected_meters.entry(c).or_default() += d;
+        }
+        for (mut u, d) in uses_of(&unit_a, &buckets) {
+            if u.counter != Counter::Requests {
+                u.era.clone_from(&era_at);
+            }
+            *expected_uses_store.entry(u.clone()).or_default() += d;
+            if count_use {
+                *expected_uses_live.entry(u).or_default() += d.unsigned_abs();
+            }
+        }
+    }
+    assert_eq!(batch.meters.len(), expected_meters.len());
+    for (c, d) in &batch.meters {
+        assert_eq!(expected_meters.get(c), Some(d));
+    }
+    assert_eq!(batch.uses.len(), expected_uses_store.len());
+    for (u, sd, ld) in &batch.uses {
+        assert_eq!(expected_uses_store.get(u), Some(sd));
+        assert_eq!(expected_uses_live.get(u).copied().unwrap_or(0), *ld);
+    }
+
+    let mut overflow = MeterBatch::default();
+    for i in 0..MeterBatch::FLUSH_AT {
+        let mut unit = unit_a.unit.clone();
+        unit.key = Some(format!("vk_{i}"));
+        let s = Sealed {
+            unit,
+            fee_count: unit_a.fee_count,
+            ..Sealed::default()
+        };
+        overflow.add_unit(&s, &[], (0, "", ""), 300 + i as u64, true);
+    }
+    assert!(overflow.should_flush());
+}
