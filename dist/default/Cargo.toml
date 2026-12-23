@@ -888,19 +888,34 @@ dimpl = { git = "https://github.com/MattJackson/dimpl", rev = "472c6c5667ac6dd24
 # The assembled distribution links every first-party plugin into one `busbar` test executable
 # and 19 integration test binaries archived by `macos-root-build` (`root-tests.tar.zst`).
 # With full debuginfo the link exhausted the 6 GiB native candidate boundary (qa-nightly 3689
-# job 8075). Dropping debuginfo keeps dev links within the memory budget while leaving debug
-# assertions, overflow checks, and every test unchanged. Release and perf use their own profiles.
+# job 8075). Dropping debuginfo and stripping symbols keeps dev links and `deps/*.dylib`
+# proc-macros within the memory and artifact budgets while leaving debug assertions, overflow
+# checks, and every test unchanged. Release and perf use their own profiles.
 debug = 0
-strip = "debuginfo"
+strip = "symbols"
+
+# Size-optimize proc-macro dylibs and build scripts in dev/test builds so `deps/*.dylib`
+# artifacts stay small under the 100 MiB `macos-root-build` GitLab artifact upload limit.
+[profile.dev.build-override]
+opt-level = "z"
+debug = 0
+codegen-units = 16
 
 # `macos-root-build` archives the Mach-O test binaries (`root-tests.tar.zst`) plus `deps/*.dylib`
 # files into one GitLab artifact zip under the 100 MiB upload limit. Stripping symbols on `test`
-# removes `__LINKEDIT` symtabs across all archived binaries, and `opt-level = "z"` on both
-# dependency crates and `busbar-default` eliminates unoptimized monomorphized codegen bloat while
-# keeping debug assertions, overflow checks, and `codegen-units = 32` intact. `[profile.perf]`
-# inherits from `dev` and stays at `opt-level = 3` for the non-gating perf-cap checks.
+# removes `__LINKEDIT` symtabs across all archived binaries, and `opt-level = "z"` on `test`,
+# dependency crates, `build-override` proc-macros, and `busbar-default` eliminates unoptimized
+# monomorphized codegen bloat while keeping debug assertions, overflow checks, and
+# `codegen-units = 32` intact. `[profile.perf]` inherits from `dev` and stays at `opt-level = 3`
+# for the non-gating perf-cap checks.
 [profile.test]
+opt-level = "z"
 strip = "symbols"
+
+[profile.test.build-override]
+opt-level = "z"
+debug = 0
+codegen-units = 16
 
 # Test builds optimise the linked dependencies for minimum size (`opt-level = "z"`). Every package
 # outside this workspace (core crates and linked plugins) uses this setting in `test`; wall-clock
