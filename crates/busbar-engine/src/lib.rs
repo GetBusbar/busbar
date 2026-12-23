@@ -86,3 +86,5 @@ mod responder_tests;
 mod single_ask_tests;
 #[cfg(test)]
 mod upstream_error_tests;
+#[cfg(test)]
+mod zerodefect_tests;
