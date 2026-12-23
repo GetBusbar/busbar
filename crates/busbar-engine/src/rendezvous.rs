@@ -1466,7 +1466,10 @@ async fn drive_held_call(mut call: HeldCall) {
     'call: loop {
         // Once a tick, never once a datagram.
         if budget_due(&mut budget_at, Instant::now())
-            && call.ledger.budget_dried(call.group.as_deref(), &call.unit)
+            && call.hold.as_mut().map_or_else(
+                || call.ledger.budget_dried(call.group.as_deref(), &call.unit),
+                |h| h.budget_dried(call.group.as_deref(), &call.unit),
+            )
         {
             close_reason = "budget";
             call.caller_leg.close(t::CR_REVOKED).await;
@@ -1561,7 +1564,10 @@ async fn drive_held_call(mut call: HeldCall) {
                 let g = call.group.as_deref();
                 let ctx = (serving, &call.ledger, &mut call.hold);
                 if reprice_held(ctx, g, &call.unit, target)
-                    || call.ledger.budget_dried(g, &call.unit)
+                    || call.hold.as_mut().map_or_else(
+                        || call.ledger.budget_dried(g, &call.unit),
+                        |h| h.budget_dried(g, &call.unit),
+                    )
                 {
                     close_reason = "budget";
                     call.caller_leg.close(t::CR_REVOKED).await;
