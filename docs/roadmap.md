@@ -6,8 +6,9 @@ What Busbar 1.6.0 includes, and what Busbar has decided not to do. The
 
 ## In 1.6.0
 
-1.6.0 is a drop-in upgrade for a 1.5.5 deployment: the first boot migrates the configuration and the
-core's own records, and every difference an operator will see is listed in the
+1.6.0 is a managed upgrade for a 1.5.5 deployment: the standalone `busbar-migrate` CLI upgrades
+and stamps the 1.5.5 configuration in place (with rollback via `--restore`), the first 1.6.0 boot
+migrates the core's own store records, and every difference an operator will see is listed in the
 [migration guide](migration-1.6.md). It also includes:
 
 - Verifiable release assurance: signed releases, provenance and an SBOM per release, and

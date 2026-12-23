@@ -9,7 +9,7 @@ Busbar keeps serving through provider failures. That reliability is not one feat
 
 **Resilience**: what happens when a backend misbehaves (the guides in this section):
 
-- **[Circuit breaker](/docs/circuit-breaker/)** - fault-attributed breaking that classifies each failure and benches only the target at fault. It runs on all three planes: pool members, MCP tool servers and A2A agents, one state machine and [one config struct in three places](/docs/circuit-breaker/#the-breaker-on-the-mcp-and-a2a-planes). On MCP and A2A it buys failing fast rather than paying a timeout per call, an operator signal naming the dead server or agent, and — where the operator has declared substitutable deployments as a [`pools:` failover pool](/docs/circuit-breaker/#failover-on-mcp-and-a2a-the-same-server-deployed-twice) — reroute to a verified twin before the first byte. Busbar never decides two registrations are interchangeable on its own: the operator names them and busbar checks the pins it already computed. What stays deliberately narrower than the models plane is what happens *after* a dispatch has gone out: only operator-listed `repeatable:` operations move, and an accepted A2A task is pinned to the member that accepted it.
+- **[Circuit breaker](/docs/circuit-breaker/)** - fault-attributed breaking that classifies each failure and benches only the target at fault. It runs across pool-bearing planes (model pool members, MCP tool servers, and A2A agents): one state machine and [one config struct in three places](/docs/circuit-breaker/#the-breaker-on-the-mcp-and-a2a-planes). On MCP and A2A it buys failing fast rather than paying a timeout per call, an operator signal naming the dead server or agent, and (where the operator has declared substitutable deployments as a [`pools:` failover pool](/docs/circuit-breaker/#failover-on-mcp-and-a2a-the-same-server-deployed-twice)) reroute to a verified twin before the first byte. Busbar never decides two registrations are interchangeable on its own: the operator names them and busbar checks the pins it already computed. What stays deliberately narrower than the models plane is what happens *after* a dispatch has gone out: replay after dispatch is off by default on MCP and A2A unless the pool explicitly sets `repeatable: true`, and an accepted A2A task is pinned to the member that accepted it.
 - **[In-flight failover](/docs/failover/)** - reroute a failing request before the first byte, even on a streaming request, across protocols.
 - **[Health and observability](/docs/observability/)** - `/healthz`, `/stats`, `/metrics`, and the signals to watch.
 
@@ -52,9 +52,8 @@ providers:
   anthropic:
     api_key: { env: ANTHROPIC_KEY }
     health:
-      mode: dead
+      mode: active
       interval_secs: 30
-      timeout_secs: 5
   openai:
     api_key: { env: OPENAI_KEY }
   gemini:
@@ -115,7 +114,7 @@ pools:
     members:
       - model: claude-haiku
         weight: 1
-    on_exhausted: least_bad    # try an eligible member if a slot is available
+    on_exhausted: reject       # return 503 with Retry-After once overflow is also exhausted
 
 plugins:
   enabled: true                          # a durable store is a signed store plugin
@@ -132,8 +131,8 @@ What this achieves:
 - **Fast trip**: two consecutive failures opens a member's breaker in the `primary` pool with a 5-second initial cooldown. Organic traffic triggers failover to the next member within the 30-second deadline.
 - **Context-length failover**: if `claude-sonnet` rejects a request as too long (200k context), Busbar excludes `claude-sonnet` and retries to `gemini-flash` (1M context) without penalizing the `claude-sonnet` lane.
 - **Session affinity**: callers with `x-session-id` headers stay pinned to the same member while it is healthy.
-- **Overflow**: if all primary members are exhausted, traffic spills to `claude-haiku`. If haiku is also exhausted, `least_bad` tries the eligible member with the soonest recovery. If no eligible member can admit the request, the pool sheds it.
-- **Health probing**: `anthropic` lanes are re-probed on trip (`mode: dead`), so a recovered Anthropic backend is brought back promptly without waiting for organic traffic to probe it.
+- **Overflow**: if all primary members are exhausted, traffic spills to `claude-haiku`. If haiku is also exhausted, `reject` returns `503` with `Retry-After`.
+- **Health probing**: `anthropic` lanes are actively probed every 30 seconds (`mode: active`), so a dark backend is marked unhealthy before organic traffic hits it and recovers automatically once healthy.
 - **Governance**: each team gets a signed, expiring virtual key bound to a `groups:` entry: every limit (requests, tokens, budget, concurrency) lives on the group, and the spend derives from the rate card above. Mint keys with `POST /api/v1/admin/keys`.
 
 To mint a key for the search team, bind it to the `search-team` group declared above, with a label for external reporting:

@@ -282,7 +282,7 @@ The operator is asserting only *"these names are the same deployment"*, and that
 
 When the breaker is Open the request never left busbar, so sending it to an equivalent deployment duplicates nothing. That is the case an agent never learns about, and it is on by default.
 
-Once a call **has** gone out, moving it is a genuine repeat of work an upstream may already have done — and two deployments of the same image makes that worse, not better, because both are wired to the same downstream. `send_email` is not retried. `charge_card` is not retried. A section pool accepts a `repeatable:` list. Listing an operation there does not by itself authorize core to replay a dispatched call.
+Once a call **has** gone out, moving it is a genuine repeat of work an upstream may already have done, and two deployments of the same image make that worse, not better, because both are wired to the same downstream. `send_email` is not retried. `charge_card` is not retried. A section pool accepts an optional `repeatable:` boolean (default `false` on MCP and A2A) to override whether a dispatched call on that pool may be retried on another member; leaving it unset or `false` refuses replay after dispatch.
 
 The two rules compose, and the composition is the whole safety story: **move a call only when the pins match AND nothing has been sent.**
 

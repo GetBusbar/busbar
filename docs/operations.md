@@ -48,7 +48,7 @@ What stays per node:
 - **Circuit-breaker and target health.** Each node learns upstream health from its own traffic, on
   every plane. A new node re-learns within seconds; nothing needs sharing.
 - **Governance state in `store: memory` is per-instance; enforcement is per-node either
-  way.** The `store:` block is optional and literal in 1.6.0: absent means no store, and features that keep records are refused by name (BUSBAR-3120); the first 1.6.0 boot of a 1.5.5 config inserts `store: {module: memory}`; `memory` is ephemeral RAM per instance. A cluster-shared
+  way.** The `store:` block is optional and literal in 1.6.0: absent means no store, and features that keep records are refused by name (BUSBAR-3120); standalone `busbar-migrate` inserts `store: {module: memory}` when upgrading a 1.5.5 config; `memory` is ephemeral RAM per instance. A cluster-shared
   store plugin genuinely shares keys and the token ledger across N nodes (but
   NOT the durable audit log - see below), and each node's write-behind flush ships
   ADDITIVE per-(model, tier) token deltas so the store converges on the true fleet
@@ -110,7 +110,7 @@ SIGTERM/SIGINT (a probe kill or pod deletion, inside `terminationGracePeriodSeco
 the first start, retires its own writer on the way out (`BUSBAR-9017`), and the next start takes
 over at once.
 
-**The 1.5.5 upgrade boot.** The first boot of 1.6.0 over a 1.5.5 dataset adds M, all migration time
+**The 1.5.5 upgrade boot.** The first boot of 1.6.0 over a 1.5.5 dataset (after standalone `busbar-migrate` stamps the config) adds M, all store migration time
 before the listener binds: each store's data step, any pre-admission check, and the import of 1.5.5
 records. M grows with the 1.5.5 audit and usage history; raise the startup budget by M for that boot
 (measure it on a copy). A store's data step (and a pre-admission check) is one transaction that a
@@ -212,9 +212,9 @@ config:
   (edit config.yaml and `POST /config/reload` instead), and the Store overlay is ignored.
 - Mutable management requires the Store's atomic conditional-record capability. Every mutation
   persists before its config generation is published; failed persistence refuses the mutation.
-- 1.5.5 `config.overlay` file/boolean selectors are refused by configuration parsing. The first
-  1.6.0 boot of a 1.5.5 config removes the selector, keeps `config.locked`, and imports the old file
-  overlay into the Store. Serving does not read `BUSBAR_CONFIG_OVERLAY` or use files as overlay
+- 1.5.5 `config.overlay` file/boolean selectors are refused by configuration parsing. Standalone
+  `busbar-migrate` removes the selector, keeps `config.locked`, and folds the old file overlay
+  into `config.yaml` (with encrypted backups) before 1.6.0 boots. Serving does not read `BUSBAR_CONFIG_OVERLAY` or use files as overlay
   state. A read-only config directory has no effect on Store persistence.
 - The base `store:` is the overlay anchor. Boot opens that Store and recovers the complete overlay
   before opening hooks, planes or exporters. An unavailable, incomplete, corrupt or newer Store
