@@ -102,6 +102,7 @@ hooks:                                     # THE definition map
     on_error: reject
   rtr:
     module: <forwarder-hook-plugin>       # out-of-process forwarder
+    kind: gate                             # it decides; with no `kind:` it would only observe
     settings: { url: "https://hooks.internal/rtr" }   # settings are the plugin's own
     timeout_ms: 50                         # a network hop needs more than the 1 ms default
 
@@ -125,7 +126,7 @@ refuses to boot.
 pool) or a pool's own `hooks:` list (fires for that pool). The two **combine additively**, deduped by
 name. A hook named in both fires exactly ONCE, at its first position. A pool's `hooks:` list also
 carries its ordering strategy (`weighted`/`cheapest`/`fastest`/`least_busy`/`usage`, a bare name, at
-most one) alongside any number of gates. A definition with no `kind:` defaults to `kind: tap` (audit-only observer); set `kind: gate` explicitly for inline blocking, ordering, restriction, or rewriting (which defaults to `on_error: reject`, fail-closed).
+most one) alongside any number of gates. A definition with no `kind:` defaults to `kind: tap` (audit-only observer); set `kind: gate` explicitly for inline blocking, ordering, restriction, or rewriting (which defaults to `on_error: reject`, fail-closed). A definition that writes `on_error`, `on_empty` or `prompt: rw` but no `kind:` is refused at load, because those are a gate's keys and a tap never blocks.
 
 **Scope on the definition.** `phase:` limits WHICH STAGES a hook fires at; which callers it sees
 follows from the pools it is attached to. Caller-group scoping (`groups:` on a definition) is not
@@ -133,9 +134,23 @@ implemented in this release: a definition naming `groups:` is refused at load ra
 firing for every caller. A key a definition does not take, or a `phase:` word that names no stage,
 is refused the same way.
 
+**Where a gate screens.** A gate is never bound to a place where it would pass traffic unscreened:
+
+| A `kind: gate` definition | Where it runs |
+|---|---|
+| `prompt: ro` or `rw`, no `phase:` | At `request` on the request document, and at `send` on the bytes that go upstream, on every plane. Output is screened only when `phase:` names `output`. |
+| The same, on a plugin that works on the request document alone (it answers a routing word, or for `ro` the request-stage rewrite point, as a forwarding plugin does) | At `request`, once |
+| No `prompt:`, no `phase:` | At `request`, on shapes only |
+| `phase:` stated | Exactly the stages it states |
+| `phase:` naming only `response` | Refused at load: `response` observes and never decides |
+| `send` or `output` without `prompt: ro` or `rw` | Refused at start: the gate would never see what it screens |
+| A stage its plugin does not answer | Refused at start |
+
+A gate bound to `request` alone does not see the later messages of a WebSocket, realtime or held session; state `phase: [send]` (and `output`) to screen those.
+
 **Gates fire concurrently.** All of a request's decision gates (the pool's own and every all-pools attach) fire at once against the same candidate set, then reconcile deterministically: any **reject** wins (the lowest-`priority` gate's status surfaces, and its message when that gate sets `expose_message: true`), **restrict**s intersect, and with several **order**s the last in the priority chain wins, re-validated against the post-restrict set. Added latency is the slowest gate, not the sum.
 
-**A hook picks its observation stages** with `phase:`, a **LIST**. Omitting `phase:` means exactly these four core stages:
+**A hook picks its observation stages** with `phase:`, a **LIST**. Omitting `phase:` on a tap means these core stages (a tap granted the prompt is shown the content as it is sent upstream, on every plane):
 
 | `phase:` member | Observes | Extra payload |
 |---|---|---|
@@ -505,8 +520,8 @@ hook's decision logic is the same on either path.
   records (`id`, `add` for a counter, `set` for a gauge, `observe` for a summary, a finite value and
   the label values in declared order). Busbar records them under the hook's configured name, labelled
   `kind="hook"` and `instance="<name>"`, at most 256 label sets per metric per instance (the excess is
-  dropped and audited `plugin_metric_cardinality` once). An observation of an undeclared id is
-  dropped and audited `plugin_metric_undeclared` once per instance and id; a malformed `METRIC`
+  dropped and logged once). An observation of an undeclared id, or one that does not fit its
+  declaration, is dropped and logged once per instance and id; a malformed `METRIC`
   record is a fault of that call. A series survives a reload that keeps the hook's name and its
   declaration. The admin `GET /metrics/hooks` and an exporter's hooks scope serve them for every
   hook the running configuration defines; a summary is served as `<name>_sum` and `<name>_count`

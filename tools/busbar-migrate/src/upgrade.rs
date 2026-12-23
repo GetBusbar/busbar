@@ -77,6 +77,7 @@ pub fn plan(
     strip_metadata_carve_outs(doc, &mut report);
     drop_unusable_metadata_hosts(doc, &mut report);
     migrate_role_bindings(doc, &mut report);
+    hook_defaults(doc, &mut report);
     Ok(report)
 }
 
@@ -215,6 +216,44 @@ fn migrate_role_bindings(doc: &mut Value, report: &mut Vec<String>) {
              this binding keeps 1.5.5's access",
             shown(&provider)
         ));
+    }
+}
+
+/// Writes out what 1.5.5 read into a hook definition: a hook with no `kind:` was a gate (1.6.0's default is a tap, which
+/// never blocks), and a gate decided on the request whatever its `phase:` said (1.6.0 binds it to the stages it states).
+fn hook_defaults(doc: &mut Value, report: &mut Vec<String>) {
+    let Some(Value::Map(hooks)) = doc.as_mapping_mut().and_then(|r| r.get_key_mut("hooks")) else {
+        return;
+    };
+    let text = |word: &str| Value::Text(word.into());
+    for (name, def) in hooks.iter_mut() {
+        let (Some(name), Value::Map(def)) = (name.as_str(), def) else {
+            continue;
+        };
+        let mut wrote = Vec::new();
+        if def.get_key("kind").is_none_or(Value::is_null) {
+            def.insert_key(text("kind"), text("gate"));
+            wrote.push(
+                "`kind: gate` (no `kind:` was a gate in 1.5.5, and is an observing tap in 1.6.0)",
+            );
+        }
+        if def.get_key("kind").and_then(Value::as_str) != Some("gate") {
+            continue;
+        }
+        let on_request = def
+            .get_key("phase")
+            .and_then(Value::as_sequence)
+            .is_some_and(|words| words.iter().any(|w| w.as_str() == Some("request")));
+        if !on_request {
+            def.insert_key(text("phase"), Value::Array(vec![text("request")]));
+            wrote.push("`phase: [request]` (where a 1.5.5 gate always decided)");
+        }
+        if def.get_key("on_error").is_none_or(Value::is_null) {
+            wrote.push("no `on_error`: 1.6.0 refuses the request (503) when this gate fails, where 1.5.5 let it through; write `on_error: nothing` to keep that");
+        }
+        if !wrote.is_empty() {
+            report.push(format!("hooks.{}: {}", shown(name), wrote.join("; ")));
+        }
     }
 }
 

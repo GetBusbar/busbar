@@ -787,7 +787,7 @@ impl ExportHub {
         let (export, scope) = self.pull_scopes.get(path)?;
         let mut families = crate::metrics::registry().default_families();
         // `/metrics/hooks` serves the hook families alone, as the built-in scope does.
-        families.retain(|f| path != "/metrics/hooks" || f.name.starts_with("busbar_hook_"));
+        families.retain(|f| path != "/metrics/hooks" || crate::metrics::of_hooks(f));
         let label_vecs: Vec<Vec<LabelGroup<'_>>> = families
             .iter()
             .map(|f| {

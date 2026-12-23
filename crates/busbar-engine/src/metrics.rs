@@ -9,11 +9,14 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasher as _, Hash as _, Hasher as _, RandomState};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock, Weak};
 use std::time::{Duration, Instant};
 
+use busbar_host::kinds::{HookMetric, MetricSink};
 use busbar_plugin_sdk::export::{FAMILY_COUNTER, FAMILY_GAUGE, FAMILY_SUMMARY, SAMPLE_COUNT};
 use busbar_plugin_sdk::export::{SAMPLE_QUANTILE, SAMPLE_SUM, SAMPLE_VALUE};
+use busbar_plugin_sdk::host_side::answer::MetricObsIn;
+use busbar_plugin_sdk::records::metric as mx;
 use sketches_ddsketch::{Config, DDSketch};
 
 pub(crate) const CATALOGUE: &str = include_str!("metrics/catalogue.tsv");
@@ -241,8 +244,41 @@ impl Registry {
                 }),
             }
         }
+        hook_families(&mut out);
         out
     }
+}
+
+const HOOK_SETS: usize = 256;
+static HOOKS: Mutex<Vec<Weak<HookMetrics>>> = Mutex::new(Vec::new());
+
+impl_one! {
+    /// One label set of a declared metric: its label values, and `[value or sum, count, min, max]`.
+    type HookSet = (Vec<String>, [f64; 4]);
+    /// What one configured hook's plugin declared (`D_METRIC`) and observed (`METRIC`), kept while a configuration defines the hook.
+    pub struct HookMetrics { hook: String, decls: Vec<HookMetric>, sets: Vec<Mutex<Vec<HookSet>>>, told: Mutex<Vec<(u32, &'static str)>> }
+    impl HookMetrics {
+        /// The recorder of hook `hook` (none when it declares no metric): the live one while its declaration is unchanged, so a reload keeps the series.
+        pub fn of(hook: &str, decls: &[HookMetric]) -> Option<Arc<dyn MetricSink>> { if decls.is_empty() { return None; } let mut live = crate::lock_of(&HOOKS); live.retain(|held| held.strong_count() > 0); let kept = live.iter().filter_map(Weak::upgrade).find(|m| m.hook == hook && m.decls == decls); let mine = kept.unwrap_or_else(|| { let made = Arc::new(Self { hook: hook.to_owned(), decls: decls.to_vec(), sets: decls.iter().map(|_| Mutex::default()).collect(), told: Mutex::default() }); live.push(Arc::downgrade(&made)); made }); Some(mine) }
+        #[cold] fn dropped(&self, id: u32, why: &'static str) { let mut told = crate::lock_of(&self.told); if told.len() < HOOK_SETS && !told.contains(&(id, why)) { told.push((id, why)); crate::pipeline::warn(&format!("hooks.{}: metric {id} {why}; its observations are dropped", self.hook)); } }
+    }
+    impl MetricSink for HookMetrics {
+        fn record(&self, seen: MetricObsIn<'_>) {
+            let Some((decl, sets)) = self.decls.iter().zip(&self.sets).find(|(d, _)| d.id == seen.id) else { return self.dropped(seen.id, "is not declared"); };
+            let fits = matches!((decl.kind, seen.op), (mx::MX_COUNTER, mx::MX_ADD) | (mx::MX_GAUGE, mx::MX_SET) | (mx::MX_SUMMARY, mx::MX_OBSERVE)) && seen.value.is_finite() && (decl.kind != mx::MX_COUNTER || seen.value >= 0.0) && seen.labels().count() == decl.keys.len();
+            if !fits { return self.dropped(seen.id, "does not fit its declaration"); }
+            let cut = |v: &'_ str| v.floor_char_boundary(64); let mut sets = crate::lock_of(sets);
+            let at = sets.iter().position(|(held, _)| held.iter().map(String::as_str).eq(seen.labels().map(|v| &v[..cut(v)])));
+            let at = match at { Some(at) => at, None if sets.len() >= HOOK_SETS => { drop(sets); return self.dropped(seen.id, "passed 256 label sets"); } None => { sets.push((seen.labels().map(|v| v[..cut(v)].to_owned()).collect(), [0.0, 0.0, f64::INFINITY, f64::NEG_INFINITY])); sets.len() - 1 } };
+            let Some((_, [value, count, min, max])) = sets.get_mut(at) else { return; };
+            *value = if decl.kind == mx::MX_GAUGE { seen.value } else { *value + seen.value }; *count += 1.0; *min = min.min(seen.value); *max = max.max(seen.value);
+        }
+    }
+    /// Whether `family` is served at `/metrics/hooks`: core's hook families and every metric a hook declared.
+    pub fn of_hooks(family: &Family) -> bool { family.name.starts_with("busbar_hook_") || (!family.name.starts_with("busbar_") && family.samples.iter().any(|s| s.labels.iter().any(|(k, v)| k == "kind" && v == "hook"))) }
+    fn hook_families(out: &mut Vec<Family>) { let live: Vec<Arc<HookMetrics>> = crate::lock_of(&HOOKS).iter().filter_map(Weak::upgrade).collect(); for m in &live { for (decl, sets) in m.decls.iter().zip(&m.sets) { let parts: &[(&str, u32, usize)] = match decl.kind { mx::MX_COUNTER => &[("", FAMILY_COUNTER, 0)], mx::MX_GAUGE => &[("", FAMILY_GAUGE, 0)], _ => &[("_sum", FAMILY_COUNTER, 0), ("_count", FAMILY_COUNTER, 1), ("_min", FAMILY_GAUGE, 2), ("_max", FAMILY_GAUGE, 3)] }; let sets = crate::lock_of(sets); for &(suffix, kind, at) in parts.iter().filter(|_| !sets.is_empty()) { let name = format!("{}{suffix}", decl.name); let samples = sets.iter().map(|(values, held)| Sample { role: SAMPLE_VALUE, bound: f64::NAN, value: held[at], labels: [("kind", "hook"), ("instance", m.hook.as_str())].into_iter().chain(decl.keys.iter().map(String::as_str).zip(values.iter().map(String::as_str))).map(|(k, v)| (k.to_owned(), v.to_owned())).collect() }); match out.iter_mut().find(|f| f.name == name) { Some(held) if held.kind == kind => held.samples.extend(samples), Some(_) => {} None => { let samples = samples.collect(); out.push(Family { name, help: decl.help.clone(), kind, samples }); } } } } } }
+    /// The `metrics` of `GET /hooks/{name}/status`: hook `hook`'s own samples, their labels without `kind` and `instance`.
+    pub fn hook_samples_json(hook: &str) -> String { let quote = busbar_host::errors::quote; let mut families = Vec::new(); hook_families(&mut families); let mut rows = Vec::new(); for f in &families { for s in f.samples.iter().filter(|s| s.labels.iter().any(|(k, v)| k == "instance" && v == hook)) { let labels: Vec<String> = s.labels.iter().skip(2).map(|(k, v)| format!("{}:{}", quote(k), quote(v))).collect(); rows.push(format!(r#"{{"name":{},"type":"{}","value":{},"labels":{{{}}}}}"#, quote(&f.name), if f.kind == FAMILY_COUNTER { "counter" } else { "gauge" }, s.value, labels.join(","))); } } rows.join(",") }
 }
 
 impl_one! {
