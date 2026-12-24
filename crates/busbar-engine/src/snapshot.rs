@@ -965,7 +965,7 @@ impl Snapshot {
             None => sets,
         };
         // The trust book's counterparties: every non-catalog registration, plus any catalog member
-        // (pools, decisions, streams) that sets `verify_ttl` or has a `trust.<term>.<name>` entry.
+        // that sets `verify_ttl` or has a `trust.<term>.<name>` entry.
         let approvals = settled.approvals(term);
         let mut parties = Vec::new();
         let mut verify_policies = Vec::new();
