@@ -3,7 +3,7 @@
 
 //! Platform-specific OS wrappers that require `unsafe` (`linux_mem`, `worker`, `mac_acl`, `win_file`, `win_job`).
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 pub mod linux_mem;
 #[cfg(target_os = "macos")]
 pub mod mac_acl;
