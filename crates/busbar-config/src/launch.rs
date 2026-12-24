@@ -3,7 +3,7 @@
 
 //! Boot-time settings read from a settled document: workers, log filter, listener TLS, and plaintext rules.
 
-use crate::load::{document, DocExt as _, Key, Settled};
+use crate::load::{DocExt as _, Key, Settled};
 use busbar_plugin_sdk::yaml::prelude::*;
 
 use busbar_host::errors::Refusal;
@@ -11,8 +11,8 @@ use busbar_host::errors::Refusal;
 const MAX_WORKERS: usize = 128;
 
 impl Settled {
-    fn doc(&self) -> Option<Value> {
-        document(&self.source.0).ok()
+    fn doc(&self) -> Option<std::sync::Arc<Value>> {
+        Some(self.document())
     }
 
     /// The data workers the config states, in 1.5.5's order (retired worker vars around `advanced.worker_threads`);
@@ -85,19 +85,7 @@ fn pem_ref(value: &Value) -> Option<Key> {
     if let Value::Text(text) = value {
         return Some(Key::Text(text.clone()));
     }
-    if let Some(module_key) = crate::load::parse_module_key(value) {
-        return Some(module_key);
-    }
-    // Exactly one key, `env` or `file`, naming text: anything else is no reference.
-    let [(name, target)] = value.as_mapping()?.as_slice() else {
-        return None;
-    };
-    let target = target.as_str()?;
-    match name.as_str()? {
-        "env" => Some(Key::Env(target.to_owned())),
-        "file" => Some(Key::File(target.into())),
-        _ => None,
-    }
+    crate::load::parse_module_key(value).or_else(|| crate::load::env_or_file(value))
 }
 
 /// The `tls:` and `admin_tls:` blocks the document writes, read once at load: `(slot, references or why not)`.
@@ -191,7 +179,7 @@ pub(crate) fn loopback_only(address: &str) -> bool {
 }
 
 fn acceptance(key: &str, value: &Value) -> Result<(), String> {
-    if crate::rules::acceptance_words(key, value)? != [1] {
+    if crate::rules::acceptance_at(key, value)? != 1 {
         return Err(format!(
             "BUSBAR-3163: {key}.accept names unverified_tls: a listener serves TLS or plaintext, so the only word it \
              accepts is plaintext"
@@ -200,7 +188,11 @@ fn acceptance(key: &str, value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn listener_address<'a>(doc: &'a Value, slot: &str, default: &'a str) -> Option<&'a str> {
+pub(crate) fn listener_address<'a>(
+    doc: &'a Value,
+    slot: &str,
+    default: &'a str,
+) -> Option<&'a str> {
     match doc.get(slot) {
         Some(Value::Null) => None,
         Some(a) => a.as_str().filter(|text| {

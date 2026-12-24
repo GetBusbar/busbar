@@ -82,21 +82,6 @@ pub use registry::{
 };
 pub use stage::{install_native_load_guard, sweep_dead_staging, NativeLoadGuard};
 
-pub fn intern_name(name: &str) -> &'static str {
-    use std::collections::HashSet;
-    use std::sync::{Mutex, OnceLock};
-    static INTERNED: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
-    let set = INTERNED.get_or_init(|| Mutex::new(HashSet::new()));
-    let mut guard = set.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(existing) = guard.get(name) {
-        return existing;
-    }
-
-    let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
-    guard.insert(leaked);
-    leaked
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub fn plugin_library_filename(crate_snake: &str) -> String {
     #[cfg(target_os = "windows")]

@@ -387,3 +387,19 @@ fn lift_1_5_5_inherits_zero_cache_write_and_ttl_classes() {
         Some(2_000)
     );
 }
+
+#[test]
+fn a_members_own_lane_wins_over_the_wildcard_whatever_the_order() {
+    let lane = |name: &str, rate: u128| (name.to_owned(), vec![("input".to_owned(), rate)]);
+    let mut card = crate::RateCard {
+        lanes: vec![lane("*", 7), lane("m", 3)],
+        ..crate::RateCard::default()
+    };
+    for _ in 0..2 {
+        assert_eq!(card.lane("m").map(|rates| rates[0].1), Some(3));
+        assert_eq!(card.lane("other").map(|rates| rates[0].1), Some(7));
+        card.lanes.reverse();
+    }
+    card.lanes.retain(|(name, _)| name != "*");
+    assert_eq!(card.lane("other"), None);
+}

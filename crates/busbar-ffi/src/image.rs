@@ -5,7 +5,7 @@
 //! Admitted libraries are intentionally leaked so their `'static` headers stay mapped for process lifetime.
 
 use crate::header::{LinkedPlugin, Plugin, StampBytes, stamp_kind};
-use crate::raw::{Bytes, KindCode, Shared};
+use crate::raw::{KindCode, Shared};
 use crate::vt::{Entry, Kind};
 
 /// Reason an image failed to open or pass admission checks.
@@ -29,7 +29,9 @@ pub fn stamp_of(header: &Plugin) -> &StampBytes {
     unsafe { &*header.stamp_ptr() }
 }
 
-fn table_of(header: &Plugin) -> &[Option<Entry>] {
+/// The bounds-checked header's entry table; empty when it states more than `ENTRIES_MAX` entries, which admission
+/// refuses.
+pub(crate) fn table_of(header: &Plugin) -> &[Option<Entry>] {
     let p = header.table_ptr();
     let Some(len) = usize::try_from(header.entry_count())
         .ok()
@@ -73,17 +75,14 @@ impl core::fmt::Debug for Admitted {
 impl Admitted {
     /// Admits a compiled-in plugin header.
     pub fn linked(plugin: &'static LinkedPlugin) -> Result<Admitted, ImageError> {
-        let admitted = Admitted {
-            plugin: Shared::new(core::ptr::from_ref(plugin.header())),
-        };
-        match admitted.null_field() {
-            Some(field) => Err(ImageError::Null(field)),
-            None => Ok(admitted),
-        }
+        Admitted::from_header(plugin.header())
     }
 
     /// Admits a `'static` plugin header (compiled-in or permanently leaked by the loader).
     pub fn from_header(plugin: &'static Plugin) -> Result<Admitted, ImageError> {
+        if plugin.entry_count() > crate::header::ENTRIES_MAX as u32 {
+            return Err(ImageError::Header("entries"));
+        }
         let admitted = Admitted {
             plugin: Shared::new(core::ptr::from_ref(plugin)),
         };
@@ -101,8 +100,7 @@ impl Admitted {
 
     /// Returns `former_names` as UTF-8, or empty if invalid UTF-8.
     pub fn former_names(&self) -> &'static str {
-        let names: Bytes<'static> = self.header().former_names_raw().bytes();
-        core::str::from_utf8(names.get()).unwrap_or("")
+        core::str::from_utf8(self.header().former_names_raw().get()).unwrap_or("")
     }
 
     pub fn stamp(&self) -> &'static StampBytes {

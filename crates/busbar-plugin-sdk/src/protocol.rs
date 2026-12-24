@@ -97,9 +97,13 @@ pub fn sse_line_spans(bytes: &[u8]) -> Vec<(usize, usize)> {
     spans
 }
 
+/// The most storage an [`SseFrames`] keeps across frames that no longer need it.
+const SSE_KEPT: usize = 64 << 10;
+
 /// Incremental SSE frame reassembler yielding zero-copy frames from a single buffer.
 ///
-/// Compacts consumed bytes on [`push`](Self::push) and zeroes reclaimed/replaced storage on growth and drop.
+/// Compacts consumed bytes on [`push`](Self::push), gives back storage past 64 KiB once its frames are consumed,
+/// and zeroes reclaimed/replaced storage on growth and drop.
 #[derive(Clone, Default)]
 pub struct SseFrames {
     buf: Vec<u8>,
@@ -146,9 +150,13 @@ impl SseFrames {
             .len()
             .checked_add(chunk.len())
             .expect("SSE buffer length overflow");
-        if required > self.buf.capacity() {
+        let held = self.buf.capacity();
+        // Storage one large frame needed goes back once what is live fits the kept size again.
+        let peak = held > SSE_KEPT && required <= SSE_KEPT;
+        if required > held || peak {
             // Allocate fresh storage and zero the old buffer so live bytes are never left behind on realloc.
-            let mut grown = Vec::with_capacity(required.max(self.buf.capacity().saturating_mul(2)));
+            let room = if peak { 0 } else { held.saturating_mul(2) };
+            let mut grown = Vec::with_capacity(required.max(room));
             grown.extend_from_slice(&self.buf);
             self.buf.zeroize();
             self.buf = grown;

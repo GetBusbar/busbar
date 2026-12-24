@@ -21,10 +21,10 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use busbar_config::errors::Refusal;
+use busbar_config::stamp::{create_like, replace, sibling, sync_parent};
+pub use busbar_config::stamp::{directory, fatal, io_refusal};
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
-/// rc1's BOOT_FATAL_ERROR, the code a refused upgrade write stops boot with.
-const BOOT_FATAL: u16 = 9007;
 /// The format this busbar stamps (`busbar_contract::upgrade::CONFIG_FORMAT`).
 const FORMAT: u64 = 1;
 /// The variable naming the external 32-byte recovery key the original is sealed under.
@@ -33,34 +33,6 @@ pub const RECOVERY_KEY_ENV: &str = "BUSBAR_MIGRATION_RECOVERY_KEY_FILE";
 const MAX_CONFIG_BYTES: u64 = 16 * 1024 * 1024;
 /// The largest 1.5.5 overlay archived (rc1's `MAX_OVERLAY_BYTES`).
 const MAX_OVERLAY_BYTES: u64 = 64 * 1024 * 1024;
-
-/// A refused upgrade write: rc1's BOOT_FATAL_ERROR with `text`.
-pub fn fatal(text: String) -> Refusal {
-    Refusal::new(BOOT_FATAL, text)
-}
-
-/// rc1's refusal of a file step: `CONFIG: <what> <path>: <error>; nothing was written`.
-pub fn io_refusal(path: &Path, what: &str, error: &std::io::Error) -> Refusal {
-    fatal(format!(
-        "CONFIG: {what} {}: {error}; nothing was written",
-        path.display()
-    ))
-}
-
-/// `<file><suffix>` beside `file`.
-fn sibling(file: &Path, suffix: &str) -> PathBuf {
-    let mut name = file.file_name().unwrap_or_default().to_os_string();
-    name.push(suffix);
-    file.with_file_name(name)
-}
-
-/// The directory `file` sits in (`.` for a bare name).
-pub fn directory(file: &Path) -> PathBuf {
-    match file.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
-        _ => PathBuf::from("."),
-    }
-}
 
 /// One of rc1's rollback archives: its marker, its sealed context kind and its size bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,61 +89,6 @@ pub trait Seal {
     fn open(&self, archive: &Archive, public_id: &str, sealed: &[u8]) -> Result<Vec<u8>, Refusal>;
     /// SHA-256 of `bytes`, lower-case hex (the overlay index's digests).
     fn digest(&self, bytes: &[u8]) -> String;
-}
-
-/// `bytes` to `<target>.busbar-new.<pid>` (`O_EXCL`, 0600 then `like`'s mode, fsynced); its path.
-fn create_like(like: &Path, target: &Path, bytes: &[u8]) -> Result<PathBuf, Refusal> {
-    let fresh = sibling(target, &format!(".busbar-new.{}", std::process::id()));
-    let _ = fs::remove_file(&fresh);
-    let written = (|| -> std::io::Result<Option<(u32, u32)>> {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        options.mode(0o600);
-        let mut file = options.open(&fresh)?;
-        #[cfg(unix)]
-        {
-            let source = fs::metadata(like)?;
-            let mode = source.permissions().mode() & 0o7777;
-            file.set_permissions(fs::Permissions::from_mode(mode))?;
-            // Another owner's file stays this process's when it may not hand it over; the mode is kept.
-            let _ = std::os::unix::fs::fchown(&file, Some(source.uid()), Some(source.gid()));
-            let set = file.metadata()?.permissions().mode() & 0o7777;
-            if set != mode {
-                return Ok(Some((mode, set)));
-            }
-        }
-        #[cfg(not(unix))]
-        let _ = like;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok(None)
-    })();
-    match written {
-        Ok(None) => Ok(fresh),
-        Ok(Some((mode, set))) => {
-            let _ = fs::remove_file(&fresh);
-            Err(fatal(format!(
-                "CONFIG: {} did not take the mode {mode:o} of {} (it has {set:o}); the upgrade keeps the source's \
-                 mode. Nothing was renamed",
-                fresh.display(),
-                like.display()
-            )))
-        }
-        Err(error) => {
-            let _ = fs::remove_file(&fresh);
-            Err(io_refusal(&fresh, "cannot write", &error))
-        }
-    }
-}
-
-/// Renames `fresh` over `target`, then fsyncs the directory.
-fn replace(fresh: &Path, target: &Path) -> Result<(), Refusal> {
-    if let Err(error) = fs::rename(fresh, target) {
-        let _ = fs::remove_file(fresh);
-        return Err(io_refusal(target, "cannot replace", &error));
-    }
-    sync_parent(target)
 }
 
 /// The temporaries only a dead holder leaves beside config.yaml (rc1's `LEFTOVERS`): a new file is written only under
@@ -620,16 +537,6 @@ fn keep(
         _ => return Err(invalid(path)),
     }
     sync_parent(path)
-}
-
-fn sync_parent(path: &Path) -> Result<(), Refusal> {
-    #[cfg(unix)]
-    File::open(directory(path))
-        .and_then(|dir| dir.sync_all())
-        .map_err(|error| io_refusal(path, "cannot fsync the directory of", &error))?;
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
 }
 
 /// rc1's refusal when a 1.5.5 wrote the overlay during its retirement.

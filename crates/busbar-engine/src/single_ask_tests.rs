@@ -1022,12 +1022,13 @@ hooks:
         child: None,
         group: None,
         skip_gates: None,
+        identity: None,
+        order: &[],
     };
     let mut eligible = Vec::new();
     run(async {
         rt.rank_route(
             (Some("customrank"), &["rw_only", "custom_rank"]),
-            &[],
             &rv,
             &mut eligible,
         )

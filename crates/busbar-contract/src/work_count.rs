@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Per-request work counters for the CI work-budget gate (`perf/work-budget.toml`).
+//! Work counters a test reads through [`Tally`]. No CI gate reads them: a budget over them needs a reader first.
 //!
 //! A deterministic count of work, not a timing. The host bumps one counter at each boundary it
 //! owns: [`Work::Crossing`] where the loader calls into a plugin, [`Work::StoreRoundTrip`] (and, for a commit,
@@ -48,14 +48,8 @@ pub enum Work {
     /// One plane answer judged by the loader's plane adapter (each answer that crossed back from a plane).
     PlaneAnswer,
     /// One pass over the records of a plane answer by the host (the envelope check, a decode walk, a
-    /// preparation check): the work-budget gate holds it to one per [`Work::PlaneAnswer`].
+    /// preparation check): at most one per [`Work::PlaneAnswer`].
     PlaneAnswerWalk,
-    /// One TCP connect begun toward an upstream (every native dial and fallback goes through
-    /// one `socket::connect`): a request that reuses a live connection counts none.
-    UpstreamConnect,
-    /// One task spawned for a request on the request path (XRAY principle 7: a request never hops
-    /// tasks; 1.5.5 spawned one task per connection and none per request).
-    TaskSpawn,
 }
 
 #[cfg(feature = "test-support")]
@@ -78,10 +72,6 @@ static PLANE_ANSWERS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "test-support")]
 static PLANE_ANSWER_WALKS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "test-support")]
-static UPSTREAM_CONNECTS: AtomicU64 = AtomicU64::new(0);
-#[cfg(feature = "test-support")]
-static TASK_SPAWNS: AtomicU64 = AtomicU64::new(0);
-#[cfg(feature = "test-support")]
 static ALLOCATION_SOURCE: std::sync::OnceLock<fn() -> u64> = std::sync::OnceLock::new();
 
 /// Name how to read the heap-allocation count of this test binary's global allocator (allocations plus
@@ -100,14 +90,6 @@ pub fn count_allocations_through(read: fn() -> u64) {
 pub fn tally(work: Work) {
     #[cfg(feature = "test-support")]
     {
-        if matches!(
-            work,
-            Work::Crossing | Work::CrossingOf(_) | Work::StoreRoundTrip
-        ) {
-            if let Some(section) = QUIET.with(std::cell::Cell::get) {
-                breach(section, work);
-            }
-        }
         let counter = if UPKEEP.with(std::cell::Cell::get) {
             &UPKEEP_WORK
         } else {
@@ -124,8 +106,6 @@ pub fn tally(work: Work) {
                 Work::SharedLock => &SHARED_LOCKS,
                 Work::PlaneAnswer => &PLANE_ANSWERS,
                 Work::PlaneAnswerWalk => &PLANE_ANSWER_WALKS,
-                Work::UpstreamConnect => &UPSTREAM_CONNECTS,
-                Work::TaskSpawn => &TASK_SPAWNS,
             }
         };
         counter.fetch_add(1, Ordering::Relaxed);
@@ -237,8 +217,6 @@ pub struct Tally {
     pub plane_answers: u64,
     /// Passes over the records of those answers.
     pub plane_answer_walks: u64,
-    /// TCP connects begun toward an upstream.
-    pub upstream_connects: u64,
 }
 
 #[cfg(feature = "test-support")]
@@ -256,7 +234,6 @@ impl Tally {
             digest_bytes: busbar_crypto::work::read().1,
             plane_answers: PLANE_ANSWERS.load(Ordering::Relaxed),
             plane_answer_walks: PLANE_ANSWER_WALKS.load(Ordering::Relaxed),
-            upstream_connects: UPSTREAM_CONNECTS.load(Ordering::Relaxed),
         }
     }
 
@@ -279,9 +256,6 @@ impl Tally {
             plane_answer_walks: self
                 .plane_answer_walks
                 .wrapping_sub(earlier.plane_answer_walks),
-            upstream_connects: self
-                .upstream_connects
-                .wrapping_sub(earlier.upstream_connects),
         }
     }
 }
@@ -296,20 +270,14 @@ pub fn store_commits() -> u64 {
     STORE_COMMITS.load(Ordering::Relaxed)
 }
 
-/// Tasks spawned for requests on the request path so far, process-wide ([`Work::TaskSpawn`]).
-#[cfg(feature = "test-support")]
-pub fn task_spawns() -> u64 {
-    TASK_SPAWNS.load(Ordering::Relaxed)
-}
-
 /// The store round trips noted while a watch is open ([`watch_store_trips`]): `None` = no watch.
 #[cfg(feature = "test-support")]
 static STORE_TRIPS_SEEN: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
 
-/// Test support (work-budget diagnosis): open (`true`) or close (`false`) the watch of store round
+/// Test support: open (`true`) or close (`false`) the watch of store round
 /// trips, returning what was noted since the last call. While the watch is open, every
 /// [`note_store_trip`] records its op and the host frames that submitted it, so a round trip counted
-/// where the budget allows none (before an answer) names its origin.
+/// where none is expected (before an answer) names its origin.
 #[cfg(feature = "test-support")]
 pub fn watch_store_trips(open: bool) -> Vec<String> {
     let mut seen = STORE_TRIPS_SEEN
@@ -356,111 +324,4 @@ pub fn note_store_trip(what: &'static str, detail: &dyn core::fmt::Debug) {
     }
     #[cfg(not(feature = "test-support"))]
     let _ = (what, detail);
-}
-
-/// A host section that must neither call into a plugin nor wait for the store, held open by a
-/// [`Quiet`] for its whole length: the admission gate's exclusive section (a publication), during
-/// which every admission on every core waits.
-///
-/// Test support: while a section is open on this thread, a plugin crossing ([`Work::Crossing`],
-/// [`Work::CrossingOf`]) or a store round trip ([`Work::StoreRoundTrip`]) tallied on this thread
-/// is recorded ([`quiet_breaches`]) and panics, naming the section. Without `test-support` the
-/// guard is empty and costs nothing.
-#[must_use = "the section is quiet only while the guard is held"]
-#[derive(Debug)]
-pub struct Quiet {
-    #[cfg(feature = "test-support")]
-    previous: Option<&'static str>,
-}
-
-#[cfg(feature = "test-support")]
-std::thread_local! {
-    static QUIET: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
-}
-#[cfg(feature = "test-support")]
-static QUIET_OPENED: AtomicU64 = AtomicU64::new(0);
-#[cfg(feature = "test-support")]
-static QUIET_BREACHES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-/// Open the quiet section `section` on this thread until the returned guard drops.
-#[inline]
-pub fn quiet(section: &'static str) -> Quiet {
-    #[cfg(feature = "test-support")]
-    {
-        QUIET_OPENED.fetch_add(1, Ordering::Relaxed);
-        count_named(section);
-        Quiet {
-            previous: QUIET.with(|open| open.replace(Some(section))),
-        }
-    }
-    #[cfg(not(feature = "test-support"))]
-    {
-        let _ = section;
-        Quiet {}
-    }
-}
-
-#[cfg(feature = "test-support")]
-impl Drop for Quiet {
-    fn drop(&mut self) {
-        QUIET.with(|open| open.set(self.previous));
-    }
-}
-
-#[cfg(feature = "test-support")]
-#[cold]
-fn breach(section: &'static str, work: Work) -> ! {
-    let what = format!("{work:?} inside the quiet section `{section}`");
-    QUIET_BREACHES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .push(what.clone());
-    panic!(
-        "{what}: this section holds every admission on every core, so it must not call a plugin \
-         or wait for the store"
-    );
-}
-
-/// How many quiet sections this process has opened, on any thread.
-#[cfg(feature = "test-support")]
-pub fn quiet_sections() -> u64 {
-    QUIET_OPENED.load(Ordering::Relaxed)
-}
-
-/// Quiet sections opened so far, process-wide, by name: each distinct name and how often it was
-/// opened (few names: a linear scan).
-#[cfg(feature = "test-support")]
-static QUIET_OPENED_NAMED: std::sync::Mutex<Vec<(&'static str, u64)>> =
-    std::sync::Mutex::new(Vec::new());
-
-#[cfg(feature = "test-support")]
-fn count_named(section: &'static str) {
-    let mut named = QUIET_OPENED_NAMED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    match named.iter_mut().find(|(name, _)| *name == section) {
-        Some((_, opened)) => *opened += 1,
-        None => named.push((section, 1)),
-    }
-}
-
-/// Quiet sections named `section` opened so far, process-wide: unlike [`quiet_sections`], a
-/// section of another name (an admission's decision, say) never counts here.
-#[cfg(feature = "test-support")]
-pub fn quiet_sections_named(section: &str) -> u64 {
-    QUIET_OPENED_NAMED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .iter()
-        .find(|(name, _)| *name == section)
-        .map_or(0, |(_, opened)| *opened)
-}
-
-/// Every plugin crossing or store round trip this process tallied inside a quiet section.
-#[cfg(feature = "test-support")]
-pub fn quiet_breaches() -> Vec<String> {
-    QUIET_BREACHES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
 }

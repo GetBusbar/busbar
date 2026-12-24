@@ -4,13 +4,18 @@
 //! Tests for endpoint freezing, private-reach checks, and FETCH admission ([`crate::egress`]).
 
 use busbar_plugin_sdk::need::{egress, need_flag, op};
-use busbar_plugin_sdk::net::IpAddr;
+use busbar_plugin_sdk::net::{IpAddr, ReachOrigin};
 use busbar_plugin_sdk::records::{endpoint_purpose, tag, Reply, Writer as _};
 
 use crate::egress::{
-    admitted, admitted_with_consent, authority_of, host_of, judged, operator_reach, transported,
-    Accept, Check, Endpoint, Host, Reach,
+    admitted, admitted_with_consent, authority_of, host_of, judged, lifts, operator_reach,
+    transported, Accept, Check, Endpoint, Host, Reach,
 };
+
+fn reach(written: &[&str]) -> Vec<ReachOrigin> {
+    let parsed = written.iter().map(|entry| ReachOrigin::parse(entry));
+    parsed.collect::<Result<_, _>>().expect("exact origins")
+}
 
 fn fetch(class: u32, dest: &str) -> Endpoint {
     let flags = need_flag::TLS_REQUIRED | (class << need_flag::EGRESS_SHIFT);
@@ -40,19 +45,19 @@ fn a_private_reach_class_reaches_only_a_frozen_endpoint() {
         admitted(&frozen, "https://idp.internal:8443/token", oi),
         Some(Reach::Public)
     );
-    let lifts = vec!["https://idp.internal:8443".to_owned()];
+    let consent = reach(&["https://idp.internal:8443"]);
     assert_eq!(
         admitted_with_consent(
             &frozen,
             "https://idp.internal:8443/token",
             oi,
             false,
-            &lifts
+            &consent
         ),
         Some(Reach::Private)
     );
     assert_eq!(
-        admitted_with_consent(&frozen, "https://other.internal:8443/", oi, false, &lifts),
+        admitted_with_consent(&frozen, "https://other.internal:8443/", oi, false, &consent),
         None
     );
     assert_eq!(
@@ -154,6 +159,7 @@ fn a_check_answer_holding_settled_records_or_boot_lines_unstated_is_refused() {
         config,
         describe: &[],
         defer: false,
+        private_reach: &[],
     };
     let https = need_flag::TLS_REQUIRED;
     let plain = endpoint(op::FETCH, https, "https://idp.example/token");
@@ -180,51 +186,88 @@ fn a_check_answer_holding_settled_records_or_boot_lines_unstated_is_refused() {
 }
 
 #[test]
-fn private_reach_covers_both_fetch_urls_and_open_authorities() {
-    use crate::egress::private_reach_covers;
-    assert!(!private_reach_covers(&[], "10.0.0.5:6379"));
-    assert!(private_reach_covers(
-        &["10.0.0.5:6379".to_owned()],
-        "10.0.0.5:6379"
-    ));
-    assert!(!private_reach_covers(
-        &["10.0.0.5:6380".to_owned()],
-        "10.0.0.5:6379"
-    ));
-    assert!(private_reach_covers(
-        &["10.0.0.5".to_owned()],
-        "10.0.0.5:6379"
-    ));
-    assert!(private_reach_covers(
-        &["10.0.0.0/8".to_owned()],
-        "10.0.0.5:6379"
-    ));
-    assert!(private_reach_covers(
-        &["[::1]:6379".to_owned()],
-        "[::1]:6379"
-    ));
-    assert!(private_reach_covers(
-        &["https://10.0.0.5:443".to_owned()],
-        "https://10.0.0.5:443"
-    ));
-    assert!(!private_reach_covers(
-        &["http://10.0.0.5:443".to_owned()],
-        "https://10.0.0.5:443"
-    ));
-    assert!(!private_reach_covers(
-        &["https://10.0.0.5:443".to_owned()],
-        "10.0.0.5:443"
-    ));
-    assert!(private_reach_covers(
-        &["tcp://10.0.0.5:6379".to_owned()],
-        "tcp://10.0.0.5:6379"
-    ));
-    assert!(!private_reach_covers(
-        &["tls://10.0.0.5:6379".to_owned()],
-        "tcp://10.0.0.5:6379"
-    ));
-    assert!(!private_reach_covers(
-        &["https://10.0.0.5".to_owned()],
-        "tcp://10.0.0.5:6379"
-    ));
+fn private_reach_lifts_only_its_own_origin() {
+    let fetch = fetch(egress::OPERATOR_INFRASTRUCTURE, "https://10.0.0.5:443");
+    let open = |tls: u32| {
+        let flags = tls | (egress::OPERATOR_INFRASTRUCTURE << need_flag::EGRESS_SHIFT);
+        Endpoint::of(op::OPEN, flags, "10.0.0.5:6379").expect("a readable endpoint")
+    };
+    let (plain, tls) = (open(need_flag::TLS_NONE), open(need_flag::TLS_REQUIRED));
+    assert!(!lifts(&[], &plain));
+    let tcp = reach(&["tcp://10.0.0.5:6379"]);
+    assert!(lifts(&tcp, &plain) && lifts(&tcp, &tls));
+    assert!(!lifts(&reach(&["tcp://10.0.0.5:6380"]), &plain));
+    assert!(!lifts(&reach(&["https://10.0.0.5:6379"]), &tls));
+    assert!(lifts(&reach(&["https://10.0.0.5"]), &fetch));
+    assert!(!lifts(&reach(&["https://10.0.0.5:8443"]), &fetch));
+    assert!(!lifts(&reach(&["tcp://10.0.0.5:443"]), &fetch));
+}
+
+#[test]
+fn a_private_reach_entry_the_instance_does_not_declare_is_refused_at_check() {
+    let answer = endpoint(
+        op::FETCH,
+        need_flag::TLS_REQUIRED,
+        "https://idp.internal:8443/token",
+    );
+    let check = |private_reach: &[ReachOrigin]| {
+        judged(
+            &answer,
+            &Check {
+                name: "x",
+                module: "m",
+                accept: Accept::default(),
+                config: b"{}",
+                describe: &[],
+                defer: false,
+                private_reach,
+            },
+        )
+        .map(|(frozen, _)| frozen.len())
+    };
+    assert_eq!(check(&reach(&["https://idp.internal:8443"])), Ok(1));
+    let refused = check(&reach(&["https://idp.internal:8443", "https://10.0.0.5"]));
+    assert!(
+        refused.as_ref().is_err_and(|why| why.starts_with(
+            "BUSBAR-3166: x (module m) sets private_reach entry `https://10.0.0.5:443`"
+        )),
+        "{refused:?}"
+    );
+}
+
+const CLASSES: [u32; 5] = [
+    egress::DEFAULT,
+    egress::PROVIDER,
+    egress::OPERATOR_INFRASTRUCTURE,
+    egress::OPEN_WEB,
+    egress::LOOPBACK_ALLOWED,
+];
+
+#[test]
+fn private_is_refused_in_every_class_without_the_operators_reach() {
+    let private: IpAddr = "10.0.0.9".parse().expect("an address");
+    let url = "https://10.0.0.9:8443/token";
+    for class in CLASSES {
+        let frozen = [fetch(class, "https://10.0.0.9:8443")];
+        let reach = |lifts: &[ReachOrigin]| {
+            let reach = admitted_with_consent(&frozen, url, class, false, lifts);
+            reach.expect("a declared endpoint")
+        };
+        let refused = |reach| crate::needs::refused_address(private, reach).is_some();
+        assert!(refused(reach(&[])), "class {class}");
+        let lift = [ReachOrigin::parse("https://10.0.0.9:8443").expect("an exact origin")];
+        assert!(!refused(reach(&lift)), "class {class}, consented");
+    }
+}
+
+#[test]
+fn a_configured_open_web_target_keeps_its_class_and_is_refused_a_private_address() {
+    let frozen = [fetch(egress::OPEN_WEB, "https://hooks.example.com")];
+    let url = "https://hooks.example.com/in";
+    let reach = admitted(&frozen, url, egress::OPEN_WEB).expect("admitted");
+    assert_eq!(reach, Reach::Public, "being written lifts nothing");
+    let private: IpAddr = "192.168.1.4".parse().expect("an address");
+    assert!(crate::needs::refused_address(private, reach).is_some());
+    let infrastructure = egress::OPERATOR_INFRASTRUCTURE;
+    assert_eq!(admitted(&frozen, url, infrastructure), None);
 }

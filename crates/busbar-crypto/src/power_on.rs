@@ -18,12 +18,24 @@ use std::thread::JoinHandle;
 
 use crate::Error;
 
+type Check = fn() -> Result<(), Error>;
+
+/// A started self-test whose verdict nobody has taken yet.
+enum Run {
+    /// On its own thread.
+    Thread(JoinHandle<Result<(), Error>>),
+    /// No thread could be spawned: it ran on the starter's, with this verdict.
+    Here(Result<(), Error>),
+}
+
 /// One process's power-on state (the static below; a test makes its own).
 pub(crate) struct PowerOn {
     /// Calls may pass without waiting: no self-test was started, or the started one passed.
     open: AtomicBool,
     started: AtomicBool,
-    thread: Mutex<Option<JoinHandle<Result<(), Error>>>>,
+    /// Held from before the gate closes until the started self-test is here to be waited for, so a
+    /// call that meets the closed gate always finds it.
+    run: Mutex<Option<Run>>,
     verdict: OnceLock<Result<(), Error>>,
     failure: OnceLock<fn(Error) -> !>,
 }
@@ -33,6 +45,19 @@ static PROCESS: PowerOn = PowerOn::new();
 thread_local! {
     /// The self-test's own thread: its calls through the facade are the test, never held by it.
     static TESTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `check` as the self-test: this thread's own crypto calls pass the gate until it returns, or
+/// its first would wait for the verdict it is there to make.
+fn as_the_test(check: Check) -> Result<(), Error> {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TESTING.set(self.0);
+        }
+    }
+    let _restore = Restore(TESTING.replace(true));
+    check()
 }
 
 /// Start the power-on self-test on its own thread. `on_failure` receives a failed verdict wherever a
@@ -58,54 +83,58 @@ impl PowerOn {
         Self {
             open: AtomicBool::new(true),
             started: AtomicBool::new(false),
-            thread: Mutex::new(None),
+            run: Mutex::new(None),
             verdict: OnceLock::new(),
             failure: OnceLock::new(),
         }
     }
 
-    pub(crate) fn start_with(&self, check: fn() -> Result<(), Error>, on_failure: fn(Error) -> !) {
+    pub(crate) fn start_with(&self, check: Check, on_failure: fn(Error) -> !) {
+        self.start_on(check, on_failure, |check| {
+            std::thread::Builder::new()
+                .name("busbar-self-test".into())
+                .spawn(move || as_the_test(check))
+        });
+    }
+
+    /// [`Self::start_with`] on the thread `spawn` makes. With no thread the self-test runs here,
+    /// before this returns; a call on another thread waits for it either way.
+    fn start_on(
+        &self,
+        check: Check,
+        on_failure: fn(Error) -> !,
+        spawn: impl FnOnce(Check) -> std::io::Result<JoinHandle<Result<(), Error>>>,
+    ) {
+        let mut run = self.run.lock().unwrap_or_else(PoisonError::into_inner);
+        // Under the lock, so a second starter returns only once the gate is closed.
         if self.started.swap(true, Ordering::AcqRel) {
             return;
         }
         let _ = self.failure.set(on_failure);
         self.open.store(false, Ordering::Release);
-        let spawned = std::thread::Builder::new()
-            .name("busbar-self-test".into())
-            .spawn(move || {
-                TESTING.with(|testing| testing.set(true));
-                check()
-            });
-        match spawned {
-            Ok(handle) => {
-                *self.thread.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
-            }
-            Err(_) => self.run_here(check),
+        let spawned = spawn(check);
+        let here = spawned.is_err();
+        *run = Some(spawned.map_or_else(|_| Run::Here(as_the_test(check)), Run::Thread));
+        drop(run);
+        if here {
+            let _ = self.verdict();
         }
-    }
-
-    /// No thread to run it on: the self-test runs here, before anything else, as before. This thread is the test's
-    /// own meanwhile, or its first crypto call would wait on the verdict it is there to make.
-    fn run_here(&self, check: fn() -> Result<(), Error>) {
-        TESTING.set(true);
-        let _ = self.verdict.set(check());
-        TESTING.set(false);
-        let passed = matches!(self.verdict.get(), Some(Ok(())));
-        self.open.store(passed, Ordering::Release);
     }
 
     pub(crate) fn verdict(&self) -> Result<(), Error> {
         *self.verdict.get_or_init(|| {
-            let handle = self
-                .thread
+            let run = self
+                .run
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .take();
-            let verdict = match handle {
-                Some(handle) => handle.join().unwrap_or(Err(Error::SelfTest(
+            let verdict = match run {
+                Some(Run::Thread(handle)) => handle.join().unwrap_or(Err(Error::SelfTest(
                     "the self-test thread ended without a verdict",
                 ))),
-                None => crate::self_test(),
+                Some(Run::Here(verdict)) => verdict,
+                // Not started. A start meanwhile closes the gate, which must not hold this test.
+                None => as_the_test(crate::self_test),
             };
             if verdict.is_ok() {
                 self.open.store(true, Ordering::Release);
@@ -241,13 +270,11 @@ mod tests {
                 Err(Error::SelfTest("its own calls would wait for it"))
             }
         }
-        type Check = fn() -> Result<(), Error>;
         let cases: [(Check, Result<(), Error>); 2] =
             [(check, Ok(())), (failing_check, failing_check())];
         for (run, verdict) in cases {
             let state = PowerOn::new();
-            state.open.store(false, Ordering::Release);
-            state.run_here(run);
+            state.start_on(run, panic_on_failure, |_| Err(std::io::Error::other("no")));
             assert_eq!(state.verdict(), verdict);
             assert_eq!(state.open.load(Ordering::Acquire), verdict.is_ok());
             assert!(!TESTING.get(), "later calls on this thread are gated again");
@@ -262,3 +289,7 @@ mod tests {
         assert_eq!(state.verdict(), Ok(()));
     }
 }
+
+#[cfg(test)]
+#[path = "power_on_tests.rs"]
+mod race_tests;

@@ -229,6 +229,7 @@ impl Image {
             config,
             describe: &describe,
             defer: false,
+            private_reach: &[],
         };
         let (frozen, _) = judged(said.records().rest(), &check).map_err(planned)?;
         Ok(frozen)
@@ -399,6 +400,7 @@ impl Image {
             config,
             describe: &describe,
             defer: opening.is_none(),
+            private_reach: opening.flatten().map_or(&[][..], |o| &o.private_reach),
         };
         judged(answer.answer().records().rest(), &check).map_err(|why| {
             if why.starts_with("BUSBAR-3164") {

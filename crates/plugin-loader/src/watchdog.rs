@@ -97,6 +97,9 @@ impl Watchdog {
                     drop(ready.take());
                     std::thread::park_timeout(Duration::from_millis(100));
                 }
+                // What crossed since the last tick still belongs in the verdict.
+                #[cfg(feature = "crossing-witness")]
+                crate::abi_crossings::tick();
             })
             .map_err(|error| format!("plugin watchdog thread: {error}"))?;
         let _ = started.recv();
@@ -131,7 +134,7 @@ pub(crate) fn scan_once(table: &SlotTable) {
             table.hung(slot, epoch, entry, busy_ms, &Holder::of(held))
         },
     );
-    table.tend(crate::instance::unix_now());
+    table.tend(crate::instance::steady_now());
     table
         .scrubs()
         .visit(busbar_plugin_sdk::host_side::scrub::Scrub::reclaim);

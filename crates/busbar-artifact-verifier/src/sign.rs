@@ -262,11 +262,6 @@ pub(crate) fn parse_release_keys_guarded(
     Ok(keys)
 }
 
-#[must_use]
-pub fn embedded_release_keys() -> Vec<FirstPartyKey> {
-    try_embedded_release_keys().unwrap_or_default()
-}
-
 /// Resolve the embedded trust anchors, reporting invalid build-time configuration.
 pub fn try_embedded_release_keys() -> Result<Vec<FirstPartyKey>, String> {
     configured_roots(option_env!("BUSBAR_RELEASE_PUBKEY"))
@@ -284,15 +279,6 @@ fn configured_roots(spec: Option<&str>) -> Result<Vec<FirstPartyKey>, String> {
 fn release_key_parse_error(spec: Option<&str>) -> Option<String> {
     spec.and_then(|s| parse_release_keys(s).err())
         .map(|e| e.to_string())
-}
-
-pub fn embedded_release_pubkey() -> Option<VerifyingKey> {
-    embedded_release_keys()
-        .into_iter()
-        .find_map(|root| match root.key {
-            ReleaseKey::Ed25519(key) => Some(key),
-            ReleaseKey::P256(_) => None,
-        })
 }
 
 pub const RETIRED_RELEASE_KEYS: &[(&str, &str)] = &[(
@@ -717,12 +703,13 @@ impl AllowReason {
 /// non-allowlisted publisher) is REJECTED - logged and skipped, never `dlopen`ed.
 #[derive(Clone, Default)]
 pub struct TrustPolicy {
-    /// The embedded busbar release public key ([`embedded_release_pubkey`]). `None` in a build with
+    /// The embedded busbar release public key ([`try_embedded_release_keys`]). `None` in a build with
     /// no embedded key: first-party plugins then cannot verify (they are treated as unsigned).
     pub first_party_key: Option<VerifyingKey>,
     /// Named release roots. When nonempty these replace the compatibility single-key field.
     pub first_party_keys: Vec<FirstPartyKey>,
-    /// Permanently revoked library SHA-256 digests, with their operator-facing reason.
+    /// Permanently revoked library SHA-256 digests (hex of either case), with their operator-facing
+    /// reason.
     pub revoked: BTreeMap<String, String>,
     /// Highest authenticated keys-document version accepted by this deployment's Store.
     pub release_keys_floor: u64,
@@ -1502,6 +1489,12 @@ pub fn native_stamp(bytes: &[u8]) -> Result<Option<busbar_plugin_sdk::stamp::Sta
     }
 }
 
+/// Whether the image's own stamp declares external cryptography, as [`evaluate_with_fips`] takes it.
+#[must_use]
+pub fn declares_external_crypto(bytes: &[u8]) -> bool {
+    matches!(native_stamp(bytes), Ok(Some(stamp)) if crate::scan::text(&stamp.crypto) == "external")
+}
+
 fn validate_native_manifest(
     m: &Manifest,
     stamp: &busbar_plugin_sdk::stamp::Stamp,
@@ -1707,8 +1700,8 @@ pub fn validate_abi(
 /// Whether the linked crypto backend admits a dropped-in plugin that is not busbar's own release:
 /// `busbar_crypto::EXTERNAL_PLUGINS`, the backend's required compile-time answer (IF §5.2 round
 /// 13; `false` in a FIPS build, CRYPTO-SEAM §9 "no external"). It is the whole gate: no operator
-/// switch, no config key, and no field a plugin states (a stamp's or manifest's own crypto claim
-/// is never read).
+/// switch, no config key, and no field a plugin states (a stamp's own crypto claim never admits; it
+/// only refuses, under `fips_strict`).
 fn backend_admits_external() -> bool {
     crypto::EXTERNAL_PLUGINS && !fips_backend_selected()
 }
@@ -1740,6 +1733,50 @@ pub fn is_fips_active() -> bool {
     !backend_admits_external() || crypto::VALIDATED_MODE
 }
 
+fn fips_note(status: FipsStatus, why: std::fmt::Arguments<'_>) -> FipsClassification {
+    FipsClassification {
+        status,
+        reason: Some(format!("engine is running in FIPS mode; {why}")),
+    }
+}
+
+/// The classification that holds whatever the trust verdict: a known non-FIPS plugin, or one whose
+/// stamp declares external cryptography.
+fn classify_stated(
+    manifest: &Manifest,
+    known_non_fips: &BTreeMap<String, String>,
+    external_crypto_stamp: bool,
+) -> Option<FipsClassification> {
+    let name = &manifest.name;
+    if let Some(why) = known_non_fips_reason(manifest, known_non_fips) {
+        return Some(fips_note(
+            FipsStatus::KnownNonFips,
+            format_args!("plugin '{name}' ({why})"),
+        ));
+    }
+    external_crypto_stamp.then(|| {
+        fips_note(
+            FipsStatus::Unverified,
+            format_args!("plugin '{name}' {EXTERNAL_CRYPTO}"),
+        )
+    })
+}
+
+const EXTERNAL_CRYPTO: &str =
+    "declares external cryptography and is not verified as FIPS-compliant";
+
+fn known_non_fips_reason<'a>(
+    manifest: &Manifest,
+    known: &'a BTreeMap<String, String>,
+) -> Option<&'a str> {
+    lookup_known_non_fips(
+        &manifest.name,
+        &manifest.alias,
+        &manifest.former_names,
+        known,
+    )
+}
+
 /// Classifies a plugin's FIPS compliance tier when FIPS mode is active (`None` on non-FIPS builds).
 #[must_use]
 pub fn classify_fips(
@@ -1752,69 +1789,31 @@ pub fn classify_fips(
     if !is_fips_active() {
         return None;
     }
-    if let Some(why) = lookup_known_non_fips(
-        &manifest.name,
-        &manifest.alias,
-        &manifest.former_names,
-        known_non_fips,
-    ) {
-        return Some(FipsClassification {
-            status: FipsStatus::KnownNonFips,
-            reason: Some(format!(
-                "engine is running in FIPS mode; plugin '{}' ({why})",
-                manifest.name
-            )),
-        });
+    let stated = classify_stated(manifest, known_non_fips, external_crypto_stamp);
+    if stated.is_some() {
+        return stated;
     }
-    if external_crypto_stamp {
-        return Some(FipsClassification {
-            status: FipsStatus::Unverified,
-            reason: Some(format!(
-                "engine is running in FIPS mode; plugin '{}' declares external cryptography and \
-                 is not verified as FIPS-compliant",
-                manifest.name
-            )),
-        });
-    }
+    let name = &manifest.name;
+    let unverified = |why: std::fmt::Arguments<'_>| fips_note(FipsStatus::Unverified, why);
     Some(match verdict {
         Verdict::Trusted {
             first_party: true, ..
-        } => {
-            let backend = selected_backend();
-            match crate::release_trust::fips_attested(attest, backend) {
-                Ok(()) => FipsClassification {
-                    status: FipsStatus::FipsVerified,
-                    reason: None,
-                },
-                Err(missing) => FipsClassification {
-                    status: FipsStatus::Unverified,
-                    reason: Some(format!(
-                        "engine is running in FIPS mode; first-party plugin '{}' cannot be \
-                         verified as FIPS-compliant ({missing})",
-                        manifest.name
-                    )),
-                },
-            }
-        }
-        Verdict::Trusted {
-            publisher,
-            first_party: false,
-        } => FipsClassification {
-            status: FipsStatus::Unverified,
-            reason: Some(format!(
-                "engine is running in FIPS mode; third-party plugin '{}' (publisher '{publisher}') \
-                 cannot be verified as FIPS-compliant",
-                manifest.name
+        } => match crate::release_trust::fips_attested(attest, selected_backend()) {
+            Ok(()) => FipsClassification {
+                status: FipsStatus::FipsVerified,
+                reason: None,
+            },
+            Err(missing) => unverified(format_args!(
+                "first-party plugin '{name}' cannot be verified as FIPS-compliant ({missing})"
             )),
         },
-        Verdict::Allowed { reason, .. } => FipsClassification {
-            status: FipsStatus::Unverified,
-            reason: Some(format!(
-                "engine is running in FIPS mode; plugin '{}' ({reason}) cannot be verified as \
-                 FIPS-compliant",
-                manifest.name
-            )),
-        },
+        Verdict::Trusted { publisher, .. } => unverified(format_args!(
+            "third-party plugin '{name}' (publisher '{publisher}') cannot be verified as \
+             FIPS-compliant"
+        )),
+        Verdict::Allowed { reason, .. } => unverified(format_args!(
+            "plugin '{name}' ({reason}) cannot be verified as FIPS-compliant"
+        )),
     })
 }
 
@@ -1825,43 +1824,20 @@ pub fn classify_rejected_fips(
     known_non_fips: &BTreeMap<String, String>,
     external_crypto_stamp: bool,
 ) -> FipsClassification {
-    if let Some(why) = lookup_known_non_fips(
-        &manifest.name,
-        &manifest.alias,
-        &manifest.former_names,
-        known_non_fips,
-    ) {
-        return FipsClassification {
-            status: FipsStatus::KnownNonFips,
-            reason: Some(format!(
-                "engine is running in FIPS mode; plugin '{}' ({why})",
-                manifest.name
-            )),
-        };
-    }
-    if external_crypto_stamp {
-        return FipsClassification {
-            status: FipsStatus::Unverified,
-            reason: Some(format!(
-                "engine is running in FIPS mode; plugin '{}' declares external cryptography and \
-                 is not verified as FIPS-compliant",
-                manifest.name
-            )),
-        };
-    }
-    FipsClassification {
-        status: FipsStatus::Unverified,
-        reason: Some(format!(
-            "engine is running in FIPS mode; plugin '{}' cannot be verified as FIPS-compliant",
-            manifest.name
-        )),
-    }
+    classify_stated(manifest, known_non_fips, external_crypto_stamp).unwrap_or_else(|| {
+        let name = &manifest.name;
+        fips_note(
+            FipsStatus::Unverified,
+            format_args!("plugin '{name}' cannot be verified as FIPS-compliant"),
+        )
+    })
 }
 
 /// FIPS ADMISSION. By default (`fips_strict == false`) a FIPS build admits every plugin the trust
 /// policy admits (classification/callouts surface on boot, `--validate`, `/info`, `/plugins`, and
 /// audit). When `fips_strict == true`, non-FIPS and unverified plugins fail closed cleanly:
-/// - known non-FIPS plugins and external/third-party/unverified plugins refuse [`RejectKind::ExternalCrypto`],
+/// - known non-FIPS plugins, plugins whose stamp declares external cryptography (busbar's own too,
+///   whatever their seal attests) and third-party/unverified plugins refuse [`RejectKind::ExternalCrypto`],
 /// - unattested first-party plugins refuse [`RejectKind::CryptoUnattested`],
 ///
 /// while hard trust refusals (`Tampered`, `Revoked`, `RetiredKey`, `PublisherScope`,
@@ -1872,17 +1848,13 @@ fn backend_admission(
     attest: Option<&crate::release_trust::Attest>,
     fips_strict: bool,
     known_non_fips: &BTreeMap<String, String>,
+    external_crypto_stamp: bool,
 ) -> Result<Verdict, Rejected> {
     if !is_fips_active() || !fips_strict {
         return judged;
     }
-    let known_why = lookup_known_non_fips(
-        &manifest.name,
-        &manifest.alias,
-        &manifest.former_names,
-        known_non_fips,
-    );
-    if let Some(why) = known_why {
+    let stated = external_crypto_stamp.then_some(EXTERNAL_CRYPTO);
+    if let Some(why) = known_non_fips_reason(manifest, known_non_fips).or(stated) {
         let should_override = match &judged {
             Ok(_) => true,
             Err(rejected) => matches!(
@@ -2138,7 +2110,8 @@ pub(crate) fn evaluate_against_with_fips_evidence(
     let digest = verifier
         .sha256_hex(bytes)
         .map_err(|error| error.map_refused(bad_input))?;
-    if let Some(why) = policy.revoked.get(&digest) {
+    let mut revoked = policy.revoked.iter();
+    if let Some((_, why)) = revoked.find(|(listed, _)| listed.eq_ignore_ascii_case(&digest)) {
         return Err(Rejected::new(
             RejectKind::Revoked,
             format!(
@@ -2437,6 +2410,7 @@ pub(crate) fn evaluate_against_with_fips_evidence(
         attest.as_ref(),
         policy.fips_strict,
         &policy.known_non_fips,
+        external_crypto_stamp,
     )
     .map(|verdict| {
         let fips = classify_fips(

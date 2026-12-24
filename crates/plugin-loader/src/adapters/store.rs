@@ -28,7 +28,7 @@ use busbar_plugin_sdk::host_side::needs::Needs;
 use busbar_plugin_sdk::host_side::out_bufs::{sync_bufs, HostOut};
 use busbar_plugin_sdk::host_side::scrub::Scrub;
 use busbar_plugin_sdk::kinds::store::store as wire;
-use busbar_plugin_sdk::records::Full;
+use busbar_plugin_sdk::records::{Full, RecErr};
 use busbar_plugin_sdk::types::Status;
 
 use crate::instance::{ErrorBook, OpenError};
@@ -201,10 +201,10 @@ impl<N: Needs> PersistenceBackend for StoreAdapter<N> {
     fn read(&self, request: Arc<Read>) -> Call<'_, ReadResult> {
         let n = request.addresses.len();
         Box::pin(self.state.call(Op::Read(request), move |a, info| {
-            let read = codec::decode_read(a, n).map_err(|_| Failure::Corrupt)?;
+            let read = codec::decode_read(a, n)?;
             let (ReadResult::Values { observed_at, .. }
             | ReadResult::TimeGuardFailed { observed_at }) = &read;
-            authority(info, observed_at, false)?;
+            authority(info, observed_at)?;
             Ok(read)
         }))
     }
@@ -214,9 +214,7 @@ impl<N: Needs> PersistenceBackend for StoreAdapter<N> {
         Box::pin(async move {
             match self
                 .state
-                .call(operation, move |a, _| {
-                    codec::decode_scan(a, &request).map_err(|_| Failure::Corrupt)
-                })
+                .call(operation, move |a, _| codec::decode_scan(a, &request))
                 .await?
             {
                 ScanOutcome::Page(page) => Ok(page),
@@ -230,15 +228,15 @@ impl<N: Needs> PersistenceBackend for StoreAdapter<N> {
             let verdict = self
                 .state
                 .call(Op::Commit(candidate, key), |a, info| {
-                    let verdict = codec::decode_commit_verdict(a).map_err(|_| Failure::Unknown)?;
+                    let verdict = codec::decode_commit_verdict(a)?;
                     match &verdict {
                         CommitVerdict::Decided(Decision::TimeGuardFailed { observed_at }) => {
-                            authority(info, observed_at, true)?;
+                            authority(info, observed_at)?;
                         }
                         CommitVerdict::CapacityRefused { authority }
                             if *authority != info.clock_authority =>
                         {
-                            return Err(Failure::Unknown);
+                            return Err(RecErr::Reserved);
                         }
                         _ => {}
                     }
@@ -253,11 +251,7 @@ impl<N: Needs> PersistenceBackend for StoreAdapter<N> {
     }
 
     fn clock(&self, dataset: DatasetId) -> Call<'_, ClockObservation> {
-        Box::pin(self.state.call(Op::Clock(dataset), |a, info| {
-            let clock = codec::decode_clock(a).map_err(|_| Failure::Corrupt)?;
-            authority(info, &clock, false)?;
-            Ok(clock)
-        }))
+        Box::pin(self.state.call(Op::Clock(dataset), decode_clock))
     }
 
     fn max_commit_bytes(&self) -> Option<usize> {
@@ -298,7 +292,20 @@ impl<N: Needs> State<N> {
         };
         let mut drv = Driver::new(&*self.needs, caller(inst));
         match proxy.clock_probe(&mut drv, req).await {
-            Ok(_) => Probed::Answered,
+            Ok(owned) => {
+                let answer = owned.answer();
+                if answer.status != Status::OK {
+                    return Probed::Failed;
+                }
+                match decode_clock(&answer, &self.info) {
+                    Ok(_) => Probed::Answered,
+                    Err(e) => {
+                        // The probe's answer was never counted as accepted, so this is a plain fault.
+                        inst.fault(super::record_fault(e));
+                        Probed::Faulted
+                    }
+                }
+            }
             Err(CallError::Fault(_)) => Probed::Faulted,
             Err(_) => Probed::Failed,
         }
@@ -307,7 +314,7 @@ impl<N: Needs> State<N> {
     async fn call<T: Send + 'static>(
         self: &Arc<Self>,
         op: Op,
-        decode: impl FnOnce(&Answer<'_>, &BackendInfo) -> Result<T, Failure> + Send + 'static,
+        decode: impl FnOnce(&Answer<'_>, &BackendInfo) -> Result<T, RecErr> + Send + 'static,
     ) -> Result<T, Failure> {
         let commit = matches!(op, Op::Commit(..));
         match &self.lane {
@@ -329,7 +336,7 @@ impl<N: Needs> State<N> {
     async fn exec<T>(
         &self,
         op: &Op,
-        decode: impl FnOnce(&Answer<'_>, &BackendInfo) -> Result<T, Failure>,
+        decode: impl FnOnce(&Answer<'_>, &BackendInfo) -> Result<T, RecErr>,
     ) -> Result<T, Failure> {
         let commit = matches!(op, Op::Commit(..));
         admit(&self.info, op)?;
@@ -367,7 +374,16 @@ impl<N: Needs> State<N> {
         if answer.status != Status::OK {
             return Err(status_failure(answer.status, commit));
         }
-        let result = decode(&answer, &self.info)?;
+        // A malformed answer is charged to the instance; a commit it answered may still have applied.
+        let malformed = |reason: FaultReason| {
+            inst.charge(reason);
+            if commit {
+                Failure::Unknown
+            } else {
+                Failure::Corrupt
+            }
+        };
+        let result = decode(&answer, &self.info).map_err(|e| malformed(super::record_fault(e)))?;
         super::record_answer(
             &answer,
             super::Sinks {
@@ -376,13 +392,7 @@ impl<N: Needs> State<N> {
                 key: busbar_ports::ledger::LedgerKey::NONE,
             },
         )
-        .map_err(|_| {
-            if commit {
-                Failure::Unknown
-            } else {
-                Failure::Corrupt
-            }
-        })?;
+        .map_err(malformed)?;
         Ok(result)
     }
 }
@@ -452,14 +462,19 @@ fn admit(info: &BackendInfo, op: &Op) -> Result<(), Failure> {
     }
 }
 
-fn authority(info: &BackendInfo, seen: &ClockObservation, commit: bool) -> Result<(), Failure> {
+/// Refuse an observation from another clock than the one the store's `info` named.
+fn authority(info: &BackendInfo, seen: &ClockObservation) -> Result<(), RecErr> {
     if seen.authority == info.clock_authority {
         Ok(())
-    } else if commit {
-        Err(Failure::Unknown)
     } else {
-        Err(Failure::Corrupt)
+        Err(RecErr::Reserved)
     }
+}
+
+fn decode_clock(a: &Answer<'_>, info: &BackendInfo) -> Result<ClockObservation, RecErr> {
+    let clock = codec::decode_clock(a)?;
+    authority(info, &clock)?;
+    Ok(clock)
 }
 
 /// A chain that ended without an answer. A commit may have executed (the kernel resolves it by readback); a read

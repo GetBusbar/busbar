@@ -45,7 +45,7 @@ pub enum InstanceNameRefusal {
         first: String,
         second: String,
     },
-    /// A plane's alias or identity collides with a core config section key.
+    /// A plane's alias, identity or section key collides with a core config section key.
     CoreKey {
         field: &'static str,
         word: String,
@@ -115,6 +115,14 @@ pub fn plane_sections<'a>(
             });
         }
         let key = section_key(root_term, word);
+        // A declared root term makes the section key another word than the instance name.
+        if is_core_key(key) {
+            return Err(InstanceNameRefusal::CoreKey {
+                field: "section key",
+                word: key.to_owned(),
+                identity: identity.to_owned(),
+            });
+        }
         if let Some(first) = by_key.get(key).and_then(|name| by_name.get(name)) {
             return Err(InstanceNameRefusal::SharedKey {
                 key: key.to_owned(),

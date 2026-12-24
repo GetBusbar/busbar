@@ -3,12 +3,23 @@
 
 //! Egress destination guard tests ([`super::judged`]).
 
-use super::{judged, Reach};
+use std::net::SocketAddr;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use busbar_plugin_sdk::host_side::needs::NeedErr;
+use busbar_plugin_sdk::net;
+use busbar_plugin_sdk::records::Records;
+use tokio::net::TcpStream;
+
+use super::{each, fetch, fetch_with, judged, judged_by, Fetch, NotDialled, Reach};
+use crate::tls::Outbound;
 
 const EVERY: [Reach; 3] = [Reach::Public, Reach::Loopback, Reach::Private];
 
 async fn says(host: &str, reach: Reach) -> Result<(), String> {
-    judged(host, 443, reach).await.map(drop)
+    let said = judged(host, 443, reach).await;
+    said.map(drop).map_err(|why| why.to_string())
 }
 
 #[tokio::test]
@@ -142,4 +153,178 @@ fn allow_private_widens_plugin_fetch_classes_but_not_loopback_allowed() {
         super::effective_reach(Reach::Public, true, LOOPBACK_ALLOWED),
         Reach::Public
     );
+}
+
+/// One FETCH of a scripted server that answers `script`, then closes.
+async fn fetched(script: &'static [u8]) -> Result<Vec<u8>, NeedErr> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("address");
+    let serve = async {
+        let (mut peer, _) = listener.accept().await.expect("accept");
+        let mut asked = [0u8; 3];
+        peer.read_exact(&mut asked).await.expect("the request");
+        peer.write_all(script).await.expect("the answer");
+    };
+    let transport = crate::script_tests::opened("scripted-fetch");
+    let url = format!("http://{addr}/");
+    let outbound = Outbound::default();
+    let asked = Fetch {
+        method: "GET",
+        url: &url,
+        headers: Records::new(&[]),
+        body: &[],
+        max_body: 0,
+        status_only: false,
+        reach: Reach::Private,
+        plaintext: true,
+    };
+    let (answer, ()) = tokio::join!(fetch(&transport, &outbound, asked), serve);
+    answer.map(|answer| answer.body.to_vec())
+}
+
+#[tokio::test]
+async fn an_answer_cut_before_its_end_is_no_answer() {
+    assert_eq!(fetched(b"H1\nB1 whole\nE1\n").await, Ok(b"whole".to_vec()));
+    for cut in [&b"H1\nB1 half\n"[..], b"H1\nB1 half\nR1\n"] {
+        assert_eq!(fetched(cut).await, Err(NeedErr::Unavailable));
+    }
+}
+
+#[test]
+fn the_check_refuses_every_metadata_name_the_dial_refuses() {
+    for host in ["metadata.azure.com", "metadata.goog", "metadata.packet.net"] {
+        assert!(net::host_is_cloud_metadata(host), "{host}");
+    }
+}
+
+fn at(ip: &str) -> SocketAddr {
+    SocketAddr::new(ip.parse().expect("an address"), 443)
+}
+
+/// What the guard says of `host` when it resolves to `found`.
+async fn resolving(host: &str, reach: Reach, found: &[&str]) -> Result<usize, NotDialled> {
+    let found = found.iter().map(|ip| at(ip)).collect();
+    let judged = judged_by(host, 443, reach, std::future::ready(Ok(found))).await;
+    judged.map(|addrs| addrs.len())
+}
+
+#[tokio::test]
+async fn every_address_a_name_resolves_to_is_judged() {
+    let name = "rebound.example.com";
+    let public = ["203.0.114.7", "2606:4700::1"];
+    let said = resolving(name, Reach::Public, &public).await;
+    assert!(matches!(said, Ok(2)), "{said:?}");
+    for bad in ["10.0.0.9", "127.0.0.1", "::1", "fd12::9", "169.254.169.254"] {
+        for found in [vec![bad], vec!["203.0.114.7", bad]] {
+            let said = resolving(name, Reach::Public, &found).await;
+            assert!(matches!(said, Err(NotDialled::Refused(_))), "{found:?}");
+        }
+    }
+    let said = resolving(name, Reach::Private, &["10.0.0.9"]).await;
+    assert!(matches!(said, Ok(1)), "{said:?}");
+    for reach in EVERY {
+        let said = resolving(name, reach, &["169.254.169.254"]).await;
+        assert!(matches!(said, Err(NotDialled::Refused(_))), "{reach:?}");
+    }
+    let said = resolving(name, Reach::Public, &[]).await;
+    assert!(matches!(said, Err(NotDialled::Unresolved(_))), "{said:?}");
+}
+
+#[tokio::test]
+async fn an_address_that_never_answers_leaves_the_others_their_time() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let live = listener.local_addr().expect("address");
+    let silent = at("192.0.2.1");
+    let until = Instant::now() + Duration::from_millis(1_000);
+    let addrs = [silent, live];
+    let dialled = each(&addrs, until, |addr, _| async move {
+        if addr == silent {
+            std::future::pending::<()>().await;
+        }
+        let tcp = TcpStream::connect(addr).await;
+        tcp.map_err(|e| NotDialled::Failed(e.to_string()))
+    });
+    let tcp = dialled.await.expect("the second address answers");
+    assert_eq!(tcp.peer_addr().expect("peer"), live);
+    let until = Instant::now() + Duration::from_millis(50);
+    let late = each(&[silent], until, |_, _| std::future::pending()).await;
+    assert_eq!(late.map(drop).map_err(|e| e.need()), Err(NeedErr::Timeout));
+}
+
+#[tokio::test]
+async fn a_refused_dial_is_audited_once_a_minute_per_host_and_reason() {
+    static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    super::audit_dials(Box::new(|host, reason| {
+        crate::lock_of(&TOLD).push(format!("{host} {reason}"));
+    }));
+    let host = "audited.example.com";
+    for _ in 0..2 {
+        for ip in ["169.254.169.254", "10.0.0.9"] {
+            let _ = resolving(host, Reach::Public, &[ip]).await;
+        }
+    }
+    let _ = resolving(host, Reach::Private, &["10.0.0.9"]).await;
+    let mut told = crate::lock_of(&TOLD).clone();
+    told.retain(|line| line.starts_with(host));
+    let metadata = format!("{host} metadata");
+    assert_eq!(told, [metadata, format!("{host} internal")]);
+}
+
+#[tokio::test]
+async fn a_server_that_says_nothing_does_not_hold_a_fetch() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let url = format!("http://{}/", listener.local_addr().expect("address"));
+    let transport = crate::script_tests::opened("scripted-quiet");
+    let asked = Fetch {
+        method: "GET",
+        url: &url,
+        headers: Records::new(&[]),
+        body: &[],
+        max_body: 0,
+        status_only: false,
+        reach: Reach::Private,
+        plaintext: true,
+    };
+    let outbound = Outbound::default();
+    let how = (None, Duration::from_millis(100));
+    let answer = fetch_with(&transport, &outbound, how, asked).await;
+    assert_eq!(answer.map(|a| a.status), Err(NeedErr::Timeout));
+}
+
+#[tokio::test]
+async fn a_redirect_is_the_answer_and_is_not_followed() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let url = format!("http://{}/", listener.local_addr().expect("address"));
+    let transport = crate::script_tests::opened("scripted-redirect");
+    let outbound = Outbound::default();
+    let asked = Fetch {
+        method: "GET",
+        url: &url,
+        headers: Records::new(&[]),
+        body: &[],
+        max_body: 0,
+        status_only: false,
+        reach: Reach::Private,
+        plaintext: true,
+    };
+    let serve = async {
+        let (mut peer, _) = listener.accept().await.expect("accept");
+        let mut asked = [0u8; 3];
+        peer.read_exact(&mut asked).await.expect("the request");
+        peer.write_all(b"H1 302\nE1\n").await.expect("the answer");
+        let again = tokio::time::timeout(Duration::from_millis(200), listener.accept());
+        assert!(again.await.is_err(), "nothing else is asked for");
+    };
+    let (answer, ()) = tokio::join!(fetch(&transport, &outbound, asked), serve);
+    assert_eq!(answer.map(|a| a.status), Ok(302));
 }

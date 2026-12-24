@@ -85,6 +85,14 @@ fn the_watermark_is_rc1s() {
     assert_eq!(Watermark::decode(8, &bytes), None, "another node's");
 }
 
+/// The metering cells `sealed` adds to an empty batch, unpriced and in no era.
+fn cells_of(sealed: &Sealed) -> Vec<(Cell, i128)> {
+    let mut batch = MeterBatch::default();
+    batch.add_unit(sealed, &[], (0, "", ""), 1, true);
+    assert!(batch.uses.is_empty(), "no bucket, no budget cell");
+    batch.meters
+}
+
 #[test]
 fn a_units_money_is_its_metering_cells() {
     let sealed = |key: Option<&str>, end: End| Sealed {
@@ -121,6 +129,34 @@ fn a_units_money_is_its_metering_cells() {
     let mut free = sealed(Some("vk_1"), End::Completed);
     free.unit.money = false;
     assert!(cells_of(&free).is_empty(), "a route that moves no money");
+    free.unit.counted = true;
+    assert_eq!(
+        cells_of(&free),
+        vec![(cell(Counter::Requests), 1)],
+        "a counted route is metered by its requests alone"
+    );
+    let mut unserved = sealed(Some("vk_1"), End::Completed);
+    unserved.unit.provider = None;
+    let on_plane = |counter| Cell {
+        lane: "chat".to_owned(),
+        provider: "llm".to_owned(),
+        ..cell(counter)
+    };
+    assert_eq!(
+        cells_of(&unserved),
+        vec![
+            (on_plane(Counter::Requests), 1),
+            (
+                Cell {
+                    lane: String::new(),
+                    ..on_plane(Counter::Unit("per_request".to_owned()))
+                },
+                1_000_000
+            ),
+            (on_plane(Counter::Unit("input".to_owned())), 3_000_000),
+        ],
+        "a registration is billed on its plane, with no provider"
+    );
     assert!(cells_of(&sealed(None, End::Completed)).is_empty(), "no key");
     assert!(
         cells_of(&sealed(Some("vk_1"), End::Refused("budget"))).is_empty(),
@@ -599,6 +635,10 @@ fn fix1_prune_shared_deletes_a_large_window_in_bounded_commits() {
         for chunk in rows.chunks(64) {
             store.commit_raw(&[], chunk).await.expect("usage rows");
         }
+        // The lifetime window and a window inside the horizon are current budgets.
+        for live in [0, 2_000] {
+            seed_shared(&store, live, value).await;
+        }
         let before = crate::audit::lock(&held).generation;
         assert_eq!(
             prune_shared(&store, HORIZON_S + 1_000).await,
@@ -607,11 +647,31 @@ fn fix1_prune_shared_deletes_a_large_window_in_bounded_commits() {
         assert_eq!(crate::audit::lock(&held).generation - before, 2);
         let left = scan(&store, namespace, b"U").await.expect("reads");
         assert!(left.is_empty());
+        for live in [0u64, 2_000] {
+            let kept = partition(&SHARED_USAGE, &[&live.to_be_bytes()]);
+            let kept = scan(&store, kept, b"U").await.expect("reads");
+            assert_eq!(kept.len(), 1, "window {live} is never pruned");
+        }
     });
 }
 
+/// One frozen shared usage row of bucket `g` in `window`, with its index row.
+async fn seed_shared(store: &CoreStore, window: u64, value: &[u8]) {
+    let index = index_value(window);
+    let row = framed(b'U', &[&SHARED_USAGE, b"g", &window.to_be_bytes()]);
+    let writes = [
+        (SHARED_USAGE, index_key(window), Some(index.as_slice())),
+        (
+            partition(&SHARED_USAGE, &[&window.to_be_bytes()]),
+            row,
+            Some(value),
+        ),
+    ];
+    store.commit_raw(&[], &writes).await.expect("a shared row");
+}
+
 #[test]
-fn meter_batch_matches_per_unit_cells_and_uses_exactly() {
+fn a_meter_batch_sums_its_units_per_cell_and_bucket() {
     let mut batch = MeterBatch::default();
     let admin = Sealed {
         unit: Unit {
@@ -667,33 +727,64 @@ fn meter_batch_matches_per_unit_cells_and_uses_exactly() {
     batch.add_unit(&unit_a, &buckets, (era.0, era.1, &era_at), 200, false);
     assert_eq!(batch.first_ms, Some(100));
 
-    let mut expected_meters: BTreeMap<Cell, i128> = BTreeMap::new();
-    let mut expected_uses_store: BTreeMap<Use, i128> = BTreeMap::new();
-    let mut expected_uses_live: BTreeMap<Use, u128> = BTreeMap::new();
-    for count_use in [true, false] {
-        for (mut c, d) in cells_of(&unit_a) {
-            (c.priced_from_ms, c.version) = (era.0, era.1.to_owned());
-            *expected_meters.entry(c).or_default() += d;
-        }
-        for (mut u, d) in uses_of(&unit_a, &buckets) {
-            if u.counter != Counter::Requests {
-                u.era.clone_from(&era_at);
-            }
-            *expected_uses_store.entry(u.clone()).or_default() += d;
-            if count_use {
-                *expected_uses_live.entry(u).or_default() += d.unsigned_abs();
-            }
-        }
-    }
-    assert_eq!(batch.meters.len(), expected_meters.len());
-    for (c, d) in &batch.meters {
-        assert_eq!(expected_meters.get(c), Some(d));
-    }
-    assert_eq!(batch.uses.len(), expected_uses_store.len());
-    for (u, sd, ld) in &batch.uses {
-        assert_eq!(expected_uses_store.get(u), Some(sd));
-        assert_eq!(expected_uses_live.get(u).copied().unwrap_or(0), *ld);
-    }
+    let meter = |lane: &str, provider: &str, counter| Cell {
+        day,
+        key_id: "vk_1".to_owned(),
+        lane: lane.to_owned(),
+        provider: provider.to_owned(),
+        priced_from_ms: era.0,
+        group: "eng".to_owned(),
+        version: era.1.to_owned(),
+        counter,
+    };
+    let unit = |name: &str| Counter::Unit(name.to_owned());
+    // Two of the three fees are per request; both units count twice in the store.
+    assert_eq!(
+        batch.meters,
+        vec![
+            (meter("models\u{1f}gpt-4", "openai", Counter::Requests), 2),
+            (meter("", "models", unit("per_request")), 4_000_000),
+            (meter("", "models", unit("per_session")), 2_000_000),
+            (
+                meter("models\u{1f}gpt-4", "openai", unit("input_tokens")),
+                500
+            ),
+            (
+                meter("models\u{1f}gpt-4", "openai", unit("output_tokens")),
+                1_500
+            ),
+        ]
+    );
+    let used = |lane: &str, counter: Counter| Use {
+        bucket: buckets[0].0.clone(),
+        window: buckets[0].1,
+        lane: lane.to_owned(),
+        era: if counter == Counter::Requests {
+            String::new()
+        } else {
+            era_at.clone()
+        },
+        counter,
+    };
+    // Only the first unit counts live: the second was counted when it ended.
+    assert_eq!(
+        batch.uses,
+        vec![
+            (used("", Counter::Requests), 2, 1),
+            (
+                used("models\u{1f}", unit("per_request")),
+                4_000_000,
+                2_000_000
+            ),
+            (
+                used("models\u{1f}", unit("per_session")),
+                2_000_000,
+                1_000_000
+            ),
+            (used("models\u{1f}gpt-4", unit("input_tokens")), 500, 250),
+            (used("models\u{1f}gpt-4", unit("output_tokens")), 1_500, 750),
+        ]
+    );
 
     let mut overflow = MeterBatch::default();
     for i in 0..MeterBatch::FLUSH_AT {
@@ -707,4 +798,265 @@ fn meter_batch_matches_per_unit_cells_and_uses_exactly() {
         overflow.add_unit(&s, &[], (0, "", ""), 300 + i as u64, true);
     }
     assert!(overflow.should_flush());
+}
+
+type Refusing = fn() -> Result<u32, busbar_plugin_sdk::fail::Fail>;
+
+/// The store's two refusals: its database is at capacity, or it refuses the call outright.
+fn full() -> Result<u32, busbar_plugin_sdk::fail::Fail> {
+    Ok(busbar_plugin_sdk::store::COMMIT_CAPACITY_REFUSED)
+}
+
+fn refused_outright() -> Result<u32, busbar_plugin_sdk::fail::Fail> {
+    use busbar_plugin_sdk::fail::{refused, Fail};
+    Err(Fail::refused_because(refused::R_DENIED, "read-only"))
+}
+
+/// `n` metering cells of one day, each owed `delta`.
+fn owed(n: u64, delta: i128) -> BTreeMap<Row, i128> {
+    (0..n)
+        .map(|i| {
+            let row = Row::Meter(Cell {
+                key_id: format!("vk_{i}"),
+                ..cell(Counter::Requests)
+            });
+            (row, delta)
+        })
+        .collect()
+}
+
+#[test]
+fn a_store_that_refuses_and_recovers_loses_no_money() {
+    let cases: [(&str, Refusing); 2] = [
+        ("money-refused-full", full),
+        ("money-refused-outright", refused_outright),
+    ];
+    for (name, answer) in cases {
+        let (store, held) = crate::journal::fixture::store(name);
+        crate::journal::fixture::run(async {
+            let mut writer = Writer::open(&store, 7).await.expect("open writer");
+            let mut left = 60;
+            crate::audit::lock(&held).on_commit = Some(Box::new(move |_| {
+                left -= 1;
+                (left >= 0).then(answer)
+            }));
+            let mut taken = Some(owed(5, 3));
+            for _ in 0..400 {
+                writer.tick(|| taken.take().unwrap_or_default()).await;
+                if !writer.has_pending() {
+                    break;
+                }
+            }
+            assert!(!writer.is_terminal(), "{name}");
+            assert!(!writer.has_pending(), "{name}: every delta is committed");
+            assert!(!writer.has_unbilled(), "{name}: no cell was dropped");
+            let stored = hydrate_day(&store, 86_400, 0).await.expect("reads");
+            assert_eq!(stored.len(), 5, "{name}");
+            assert!(stored.values().all(|n| *n == 3), "{name}: {stored:?}");
+        });
+    }
+}
+
+#[test]
+fn a_tick_that_commits_before_it_is_deferred_reports_progress() {
+    let (store, held) = crate::journal::fixture::store("money-partial-progress");
+    crate::journal::fixture::run(async {
+        let mut writer = Writer::open(&store, 7).await.expect("open writer");
+        writer.rows = 1;
+        let mut commits = 0;
+        crate::audit::lock(&held).on_commit = Some(Box::new(move |_| {
+            use busbar_plugin_sdk::fail::{failed, Fail};
+            commits += 1;
+            (commits > 1).then(|| Err(Fail::failed_because(failed::F_UNAVAILABLE, "away")))
+        }));
+        assert_eq!(writer.tick(|| owed(2, 1)).await, Tick::Committed);
+        assert!(writer.has_pending(), "the second batch still waits");
+        assert_eq!(writer.tick(BTreeMap::new).await, Tick::Held);
+    });
+}
+
+#[test]
+fn a_halved_batch_grows_back_once_the_store_takes_it() {
+    let (store, _held) = crate::journal::fixture::store("money-batch-regrows");
+    crate::journal::fixture::run(async {
+        let mut writer = Writer::open(&store, 7).await.expect("open writer");
+        writer.rows = 1;
+        assert_eq!(writer.tick(|| owed(600, 1)).await, Tick::Committed);
+        assert_eq!(writer.rows, CHUNK_ROWS);
+    });
+}
+
+#[test]
+fn a_wanted_window_is_read_without_the_partition_index() {
+    let (store, _held) = crate::journal::fixture::store("money-hydrate-no-index");
+    crate::journal::fixture::run(async {
+        let mut writer = Writer::open(&store, 7).await.expect("open writer");
+        let used = Use {
+            bucket: "g".to_owned(),
+            window: 60,
+            lane: String::new(),
+            counter: Counter::Requests,
+            era: String::new(),
+        };
+        let owed = BTreeMap::from([(Row::Use(used.clone()), 4)]);
+        assert_eq!(writer.tick(|| owed).await, Tick::Committed);
+        // An index the read depended on would stop at this row, and grow with every window ever written.
+        let junk = [(USAGE, framed(b'P', &[b"junk"]), Some(&b"junk"[..]))];
+        store.commit_raw(&[], &junk).await.expect("an index row");
+        let (_, uses) = hydrate(&store, (0, &[60, 60, 120]), 0)
+            .await
+            .expect("the window reads");
+        assert_eq!(uses, BTreeMap::from([(used, 4)]), "read once");
+    });
+}
+
+fn used(window: u64) -> Use {
+    Use {
+        bucket: "g".to_owned(),
+        window,
+        lane: String::new(),
+        counter: Counter::Requests,
+        era: String::new(),
+    }
+}
+
+/// Ticks `writer` until it owes nothing, or `most` times.
+async fn settle(writer: &mut Writer<'_>, deltas: BTreeMap<Row, i128>, most: usize) {
+    let mut taken = Some(deltas);
+    for _ in 0..most {
+        writer.tick(|| taken.take().unwrap_or_default()).await;
+        if !writer.has_pending() {
+            return;
+        }
+    }
+}
+
+#[test]
+fn only_the_cell_a_committing_store_keeps_refusing_is_dropped() {
+    let (store, held) = crate::journal::fixture::store("money-poison-cell");
+    crate::journal::fixture::run(async {
+        let mut writer = Writer::open(&store, 7).await.expect("open writer");
+        let deltas = owed(9, 2);
+        let poison = deltas.keys().nth(4).expect("a cell").key(7);
+        crate::audit::lock(&held).on_commit = Some(Box::new(move |keys: &[Vec<u8>]| {
+            keys.contains(&poison).then(refused_outright)
+        }));
+        settle(&mut writer, deltas, 200).await;
+        assert!(!writer.has_pending() && !writer.is_terminal());
+        assert!(writer.has_unbilled(), "the refused cell is named");
+        let stored = hydrate_day(&store, 86_400, 0).await.expect("reads");
+        assert_eq!(stored.len(), 8, "every other cell is billed");
+    });
+}
+
+#[test]
+fn a_store_that_takes_only_the_watermark_refuses_money_not_a_cell() {
+    // A full or restricted database may still take the watermark's overwrite, and no new row.
+    let cases: [(&str, Refusing); 2] = [
+        ("money-rows-full", full),
+        ("money-rows-refused", refused_outright),
+    ];
+    for (name, answer) in cases {
+        let (store, held) = crate::journal::fixture::store(name);
+        crate::journal::fixture::run(async {
+            let mut writer = Writer::open(&store, 7).await.expect("open writer");
+            crate::audit::lock(&held).on_commit = Some(Box::new(move |keys: &[Vec<u8>]| {
+                (keys.len() > 1).then(answer)
+            }));
+            let mut taken = Some(owed(3, 2));
+            for _ in 0..100 {
+                let tick = writer.tick(|| taken.take().unwrap_or_default()).await;
+                assert_eq!(tick, Tick::Held, "{name}: no money applied");
+            }
+            assert!(!writer.has_unbilled(), "{name}: nothing is dropped");
+            crate::audit::lock(&held).on_commit = None;
+            settle(&mut writer, BTreeMap::new(), 20).await;
+            assert!(!writer.has_pending() && !writer.has_unbilled(), "{name}");
+            let stored = hydrate_day(&store, 86_400, 0).await.expect("reads");
+            assert_eq!(stored.len(), 3, "{name}");
+        });
+    }
+}
+
+#[test]
+fn a_refusal_of_a_batch_that_applied_adopts_it() {
+    let (store, _held) = crate::journal::fixture::store("money-refused-applied");
+    crate::journal::fixture::run(async {
+        let mut writer = Writer::open(&store, 7).await.expect("open writer");
+        writer.carry = owed(2, 5);
+        writer.held = writer.batch().expect("a batch");
+        assert!(matches!(writer.send().await, Sent::Applied));
+        assert_eq!(writer.refused(None).await, Tick::Committed);
+        assert_eq!(writer.mark.seq, 1);
+        assert!(!writer.has_pending(), "nothing is carried twice");
+        assert_eq!(writer.tick(|| owed(2, 1)).await, Tick::Committed);
+        let stored = hydrate_day(&store, 86_400, 0).await.expect("reads");
+        assert!(stored.values().all(|n| *n == 6), "{stored:?}");
+    });
+}
+
+#[test]
+fn a_late_delta_adds_to_the_total_evicted_from_memory() {
+    let (store, _held) = crate::journal::fixture::store("money-late-delta");
+    crate::journal::fixture::run(async {
+        let mut writer = Writer::open(&store, 7).await.expect("open writer");
+        let (old, window) = (Row::Meter(cell(Counter::Requests)), Row::Use(used(60)));
+        let both = |n| BTreeMap::from([(old.clone(), n), (window.clone(), n)]);
+        assert_eq!(writer.tick(|| both(40)).await, Tick::Committed);
+        writer.evict_inactive(10 * DAY_S, &[]);
+        assert!(writer.own.is_empty() && writer.indexed.is_empty());
+        assert_eq!(writer.tick(|| both(2)).await, Tick::Committed);
+        let (meters, uses) = hydrate(&store, (86_400, &[60]), 0).await.expect("reads");
+        assert_eq!(meters.get(&cell(Counter::Requests)), Some(&42));
+        assert_eq!(uses.get(&used(60)), Some(&42));
+    });
+}
+
+#[test]
+fn a_nodes_own_rows_are_left_out_of_its_siblings_sum() {
+    let requests = cell(Counter::Requests);
+    let rows = vec![
+        (requests.key(7), encode_total(&requests.counter, 2)),
+        (requests.key(8), encode_total(&requests.counter, 5)),
+    ];
+    let siblings = sum(&rows, Cell::parse, |cell| &cell.counter, 7);
+    assert_eq!(siblings, Ok(BTreeMap::from([(requests, 5)])));
+}
+
+#[test]
+fn node_rows_past_the_horizon_go_with_their_index_a_bounded_pass_at_a_time() {
+    let (store, _held) = crate::journal::fixture::store("money-prune-nodes");
+    crate::journal::fixture::run(async {
+        let mut writer = Writer::open(&store, 7).await.expect("open writer");
+        let expired = (1..=PRUNE_WINDOWS as u64 + 1).map(|n| n * 60);
+        let live = [0, HORIZON_S];
+        let deltas: BTreeMap<Row, i128> = expired
+            .chain(live)
+            .map(|window| (Row::Use(used(window)), 1))
+            .chain(owed(1, 1))
+            .collect();
+        assert_eq!(writer.tick(|| deltas).await, Tick::Committed);
+        let now = 2 * HORIZON_S;
+        assert_eq!(prune_nodes(&store, now).await, Ok(true), "more may wait");
+        assert_eq!(prune_nodes(&store, now).await, Ok(false));
+        let index = scan(&store, USAGE, b"P").await.expect("reads");
+        let left: Vec<_> = index.iter().filter_map(|(k, v)| index_time(k, v)).collect();
+        assert_eq!(left, live, "lifetime and current windows stay");
+        let (meters, uses) = hydrate(&store, (86_400, &[0, 60, HORIZON_S]), 0)
+            .await
+            .expect("reads");
+        assert_eq!(uses.len(), 2);
+        assert_eq!(meters.len(), 1, "metering is the operator's to retain");
+    });
+}
+
+#[test]
+fn the_latch_reads_the_monotonic_clock() {
+    let latch = Latch::default();
+    // Read against the wall clock, these stamps would be decades old.
+    latch.open(mono_ms(), 60_000);
+    latch.stamp(mono_ms());
+    assert!(!latch.is_stalled());
+    let (first, second) = (mono_ms(), mono_ms());
+    assert!(second >= first);
 }

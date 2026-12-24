@@ -130,7 +130,7 @@ impl Judge for Envelope {
 }
 
 /// Cold-path call gate: admits `FAULTED` streak calls or claims a single-flight recovery probe
-/// via atomic CAS, settling with `NoVerdict` on drop if cancelled.
+/// under the slot table's cold mutex, settling with `NoVerdict` on drop if cancelled.
 struct Probe {
     slot: u32,
     epoch: u32,
@@ -139,25 +139,37 @@ struct Probe {
     streak: bool,
 }
 
+/// How often [`Probe::claim`] reads a state that keeps moving under it before refusing the call.
+const CLAIM_LOOKS: u32 = 4;
+
 impl Probe {
+    /// `Ok(None)` when the instance went live again since the caller looked: the call needs no guard.
     #[cold]
-    fn claim(inst: &Instance) -> Result<Probe, CallError> {
-        let streak = inst.faulted();
-        if streak || inst.claim_probe() {
-            Ok(Probe {
-                slot: inst.slot,
-                epoch: inst.epoch(),
-                won: if streak {
-                    0
-                } else {
-                    crate::instance::probe_won(inst.slot)
-                },
-                settled: false,
-                streak,
-            })
-        } else {
-            Err(CallError::Quarantined)
+    fn claim(inst: &Instance) -> Result<Option<Probe>, CallError> {
+        let guard = |won: Option<u64>| Probe {
+            slot: inst.slot,
+            epoch: inst.epoch(),
+            won: won.unwrap_or(0),
+            settled: false,
+            streak: won.is_none(),
+        };
+        // Any read below may race a transition, so look again a few times while the state admits a call.
+        for _ in 0..CLAIM_LOOKS {
+            if !inst.may_enter() {
+                break;
+            }
+            if inst.is_live() {
+                return Ok(None);
+            }
+            if inst.faulted() {
+                return Ok(Some(guard(None)));
+            }
+            let won = crate::instance::claim_probe(inst.slot, inst.epoch());
+            if won.is_some() {
+                return Ok(Some(guard(won)));
+            }
         }
+        Err(CallError::Quarantined)
     }
 
     #[cold]
@@ -213,8 +225,9 @@ pub fn plain_as<'o, K: Kind, J: Judge>(
     envelope: J,
 ) -> Result<J::Out<'o>, CallError> {
     if !to.inst.is_live() {
-        let probe = Probe::claim(&to.inst)?;
-        return probe.settle(plain_entered(to, method, call, list, buf, envelope));
+        if let Some(probe) = Probe::claim(&to.inst)? {
+            return probe.settle(plain_entered(to, method, call, list, buf, envelope));
+        }
     }
     plain_entered(to, method, call, list, buf, envelope)
 }
@@ -259,8 +272,9 @@ pub fn opens_as<'o, K: Kind, J: Judge>(
     envelope: J,
 ) -> Result<(Option<Sess<K>>, J::Out<'o>), CallError> {
     if !to.inst.is_live() {
-        let probe = Probe::claim(&to.inst)?;
-        return probe.settle(opens_entered(to, method, call, list, buf, envelope));
+        if let Some(probe) = Probe::claim(&to.inst)? {
+            return probe.settle(opens_entered(to, method, call, list, buf, envelope));
+        }
     }
     opens_entered(to, method, call, list, buf, envelope)
 }
@@ -313,8 +327,9 @@ pub fn on_as<'o, K: Kind, J: Judge>(
     envelope: J,
 ) -> Result<J::Out<'o>, CallError> {
     if !s.inst.is_live() {
-        let probe = Probe::claim(&s.inst)?;
-        return probe.settle(on_entered(s, method, call, list, buf, envelope));
+        if let Some(probe) = Probe::claim(&s.inst)? {
+            return probe.settle(on_entered(s, method, call, list, buf, envelope));
+        }
     }
     on_entered(s, method, call, list, buf, envelope)
 }
@@ -350,8 +365,9 @@ pub fn on_fixed<'o, K: Kind>(
     buf: &'o mut [u8],
 ) -> Result<(Answer<'o>, usize), CallError> {
     if !s.inst.is_live() {
-        let probe = Probe::claim(&s.inst)?;
-        return probe.settle(on_fixed_entered(s, method, call, list, buf));
+        if let Some(probe) = Probe::claim(&s.inst)? {
+            return probe.settle(on_fixed_entered(s, method, call, list, buf));
+        }
     }
     on_fixed_entered(s, method, call, list, buf)
 }
@@ -402,8 +418,9 @@ pub fn ends_as<'o, K: Kind, J: Judge>(
 ) -> Result<J::Out<'o>, CallError> {
     if !s.inst.is_live() {
         // Refused: `s` drops here and the boundary crate cancels the token.
-        let probe = Probe::claim(&s.inst)?;
-        return probe.settle(ends_entered(s, method, call, buf, envelope));
+        if let Some(probe) = Probe::claim(&s.inst)? {
+            return probe.settle(ends_entered(s, method, call, buf, envelope));
+        }
     }
     ends_entered(s, method, call, buf, envelope)
 }
@@ -444,9 +461,10 @@ where
 {
     if !to.inst.is_live() {
         // Held across the call: a dropped probe future releases the probe.
-        let probe = Probe::claim(&to.inst)?;
-        let answer = chain_entered(to, drv, method, at, req, lends, pack).await;
-        return probe.settle(answer);
+        if let Some(probe) = Probe::claim(&to.inst)? {
+            let answer = chain_entered(to, drv, method, at, req, lends, pack).await;
+            return probe.settle(answer);
+        }
     }
     chain_entered(to, drv, method, at, req, lends, pack).await
 }

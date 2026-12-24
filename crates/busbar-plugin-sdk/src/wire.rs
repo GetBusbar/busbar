@@ -120,6 +120,7 @@ struct Pending {
 /// The output state of one transport session.
 #[derive(Default)]
 pub struct Wire {
+    /// Sorted by id: every record is judged by a lookup here, on sessions that hold hundreds of streams.
     open: Vec<Stream>,
     /// What an `emit` of E_HEAD on stream 0 (a dial) said, waiting for the STREAM_OPENED of its answer:
     /// the sealed lengths, the body bytes given, and whether the set ended or refused the message.
@@ -160,8 +161,14 @@ impl Wire {
         self.open.len()
     }
 
+    /// The index of `stream` in `open`, or where it would be opened.
+    fn find(&self, stream: u64) -> Result<usize, usize> {
+        self.open.binary_search_by_key(&stream, |s| s.id)
+    }
+
     fn at(&mut self, stream: u64) -> Option<&mut Stream> {
-        self.open.iter_mut().find(|s| s.id == stream)
+        let at = self.find(stream).ok()?;
+        self.open.get_mut(at)
     }
 
     /// The engine is about to `emit` on `stream`: `pieces` as it sends them, `body` = the bytes of its
@@ -211,26 +218,32 @@ impl Wire {
     /// A session begun with CONN_UPGRADED serves the upgraded exchange as `stream` (1): it is open from
     /// `begin`, before any record. Called by the adapter before it judges the `begin` answer.
     pub fn adopt(&mut self, stream: u64) {
-        if stream != 0 && self.at(stream).is_none() {
-            self.open.push(Stream::new(stream, Vec::new()));
+        if stream != 0
+            && let Err(at) = self.find(stream)
+        {
+            self.open.insert(at, Stream::new(stream, Vec::new()));
         }
     }
 
     /// The engine itself ended `stream` without the transport (a session cut, a reset it sent).
     pub fn forget(&mut self, stream: u64) {
-        self.open.retain(|s| s.id != stream);
+        if let Ok(at) = self.find(stream) {
+            self.open.remove(at);
+        }
     }
 
     /// Notes an accepted stream head (L2): opens `stream` on server sessions if not already open.
     pub fn note_head(&mut self, stream: u64) {
-        if !self.dialled && stream != 0 && self.at(stream).is_none() {
-            self.open.push(Stream::new(stream, Vec::new()));
+        if !self.dialled {
+            self.adopt(stream);
         }
     }
 
     /// Notes a dialled stream opening (L2): attaches pending `asked` state to `stream`.
     pub fn note_opened(&mut self, id: u64) {
-        if id != 0 && self.at(id).is_none() {
+        if id != 0
+            && let Err(at) = self.find(id)
+        {
             let stream = match self.pending.take() {
                 Some(p) => {
                     let mut stream = Stream::new(id, p.sealed);
@@ -240,7 +253,7 @@ impl Wire {
                 }
                 None => Stream::new(id, Vec::new()),
             };
-            self.open.push(stream);
+            self.open.insert(at, stream);
         }
     }
 
@@ -330,7 +343,7 @@ impl Wire {
         if stream == 0 {
             return Err(breach(Rule::L3));
         }
-        let Some(at) = self.open.iter().position(|s| s.id == stream) else {
+        let Ok(at) = self.find(stream) else {
             return Err(breach(Rule::L4));
         };
         let Some(s) = self.open.get_mut(at) else {
@@ -360,7 +373,7 @@ impl Wire {
             _ => return Err(breach(Rule::Record)),
         }
         let payload = s.payload;
-        self.open.swap_remove(at);
+        self.open.remove(at);
         if how == END_SHUTDOWN {
             self.shutdown = true;
         }
@@ -687,3 +700,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "wire_tests.rs"]
+mod side_tests;

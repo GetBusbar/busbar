@@ -901,8 +901,8 @@ auth:
 |---|---|---|---|---|
 | `module` | string | **yes** | n/a | Which `kind: auth` plugin (or built-in) backs this provider: the built-in `keys` / `admin-tokens`, or a `kind: auth` plugin name/alias. The SAME module may back SEVERAL named providers (different issuers, different ceilings). The NAME is the instance. |
 | `settings` | map | no | `{}` | The module's own opaque config, pushed verbatim (SecretRef-typed values resolve first). |
-| `max_admin_scope` | string | no | `read-only` | This provider's ADMIN ceiling, regardless of what `role_bindings` grants. The accepted tokens are exactly `read-only` \| `full`; any other value (including `none`) is an unknown scope token, but the value is checked only when an `auth.chain` or `auth.admin_auth` entry names this provider: then `--validate`/boot refuse it, and on a provider no chain names it is not checked. OMIT the key to get the MOST RESTRICTIVE default (`read-only`). There is no lower ceiling to write. The built-in `admin-tokens` operator credential is exempt (full by definition). `full` from an external IdP is always an explicit opt-in. To give a provider NO admin authority at all, leave this omitted and grant no `admin_scope` under its `role_bindings`. |
-| `token` | n/a | no | n/a | The 1.5 operator credential. Refused in 1.6.0: the operator credential is the `admin-tokens` provider's `settings: { sha256: ... }` (`busbar-migrate` converts it). |
+| `max_admin_scope` | string | no | `read-only` | This provider's ADMIN ceiling, regardless of what `role_bindings` grants. The accepted tokens are exactly `read-only` \| `full`; any other value (including `none`) is refused by `--validate` and boot, whether or not a chain names this provider. OMIT the key to get the MOST RESTRICTIVE default (`read-only`). There is no lower ceiling to write. The built-in `admin-tokens` operator credential is exempt (full by definition). `full` from an external IdP is always an explicit opt-in. To give a provider NO admin authority at all, leave this omitted and grant no `admin_scope` under its `role_bindings`. |
+| `token` | string or SecretRef | no | n/a | The 1.5 operator credential, still read for a provider that takes one (it is handed to the plugin with its `settings`). Prefer the `admin-tokens` provider's `settings: { sha256: ... }` (`busbar-migrate` converts it). |
 | `browser_login` | map | no | none | Serves hosted sign-in for this provider at `/auth/token`. A configured block, including `{}`, adds a button to the `GET /auth/token` page: a redirect sign-in for a plugin that declares one (GitHub, OIDC), whose identity provider returns the browser to `<public_url>/auth/token`. A provider whose plugin offers a credential login (a username and password form), such as LDAP, gets that form at `/auth/token`; Busbar forwards only those two fields to the plugin. It needs top-level `public_url` set to an absolute `https` URL with no user info (`http` only for a loopback host: 127.0.0.0/8, `::1`, `localhost`). It is refused without `auth.signing_key` (the login cookie, the sealed plugin state and the attempt limiter are keyed from it on every node). A redirect sign-in sends the browser only to the origin of the authorization endpoint the provider's settings name (`authorize_base`, `authorization_endpoint` or `authorize_url`; `https`, or `http` only on a loopback host: 127.0.0.0/8, `::1`, `localhost`); no other setting (an OIDC `issuer`, which is not an authorization endpoint, `api_base`, a token endpoint, `jwks_url`) qualifies, so an OIDC provider names its `authorization_endpoint`, and an authorization URL on any other origin is refused (502) and audited. Boot and reload are refused when `public_url` breaks that rule, when `auth.signing_key` is unset, or when the provider's native auth plugin declares no login; the message names `identity-providers.<name>.browser_login` and carries its code: BUSBAR-3179 (`public_url`), BUSBAR-3182 (`auth.signing_key`), BUSBAR-3178 (the plugin or its instance cannot serve the login). A redirect provider whose settings name no authorization endpoint (for GitHub, set `authorize_base` explicitly) refuses neither: that login is left unserved, warned under BUSBAR-3177 at boot, on reload and by `--validate`. Omit the block for a verifier-only provider. `max_failures` (1..=100) and `failure_window` (1m..=24h) override `auth.login_limits.per_account` for this provider's credential form. The 1.5.5 upgrade moves legacy `client_id` and `client_secret` into the provider's `settings`. |
 
 **Where did `auth.upstream_credentials` go?** To `pools.upstream_credentials`: whose credential reaches the provider is a ROUTING property, not an inbound-auth one. See [`pools`](#pools).
@@ -998,8 +998,8 @@ still hold independent grants.
 |---|---|
 | `allowed_pools` | DATA-PLANE grant: pools this role may target. See the grant rule below: `["*"]` = every pool, `[]` = none, a list = those pools. |
 | `allowed_<root term>` | PLANE grant: the names of a plane's items this role may use. The key is `allowed_` plus the plane's root term exactly as the plane declares it, never with an `s` appended: `allowed_pools`, `allowed_tools`, `allowed_agents`, `allowed_decisions`, `allowed_streams`. Any other spelling (`allowed_streamss`, `allowed_mcp_servers`, `allowed_tool`) is refused. A list = those items, `["*"]` = every item of that kind, `[]` = none. The plane's own documentation names its kinds. |
-| `allow_caller_credential` | 1.6.0. The CALLER-CREDENTIAL grant (BYOK): the member sets whose members are `upstream_credentials: passthrough` this role may use, bringing its own provider key; `["*"]` = every such set. A passthrough member set is reached by this grant ONLY (no `allowed_<root term>` list reaches it), judged by the ordinary reach check before any credential is read, so a keys- or plugin-verified principal with the grant is admitted, limited, attributed and audited as itself. The caller presents its key on the ONE carrier assembly fixed for the member: the first head field the provider's protocol declares for it (its plane's `D_PROTOCOL_CALLER_CARRIER`, in preference order) that no reader of the seat's gate reads: no position of the data chain (a cookie carrier takes the field `cookie`; a position whose image declares no carrier may read anything, so no passthrough member is admitted beside it), nor the `keys` member's carriers, nor `authorization` when `auth.signing_key` opens core's ticket verifier (which reads it). On an open relay (`chain: [anonymous]`) nothing reads `authorization`, so a protocol declaring it carries the caller's key there (the 1.5.5 recipe); `--validate` prints it. A plane may not declare `cookie`, `proxy-authorization` or the admin token carrier as such a field, nor the grant kind `caller_credential` as its own (BUSBAR-3186). A credential the chain consumed is never sent upstream: a passthrough member whose every declared carrier the chain reads is refused (BUSBAR-3414), as is one whose protocol declares none (BUSBAR-3413), a member set mixing passthrough members with other sources or providers (BUSBAR-3415), a passthrough set whose `on_exhausted` fallback leads to a set that is not a passthrough set of the same provider and carrier, or another set whose fallback leads into a passthrough set (BUSBAR-3184), and a name here that is no passthrough member set, or any grant in a configuration resolved with no admitted plane (BUSBAR-3416). `["*"]` is the list's only entry or absent. Absent = none. A virtual key states the same grant under the same word on `POST /keys` and `PATCH /keys/{id}` (a name that is no passthrough member set of the running configuration is a `400`, BUSBAR-3188); `auth.policy.mint_ceilings.<role>.allow_caller_credential` caps what a minter holding that role may mint of it. A ceiling caps grants only once it states a grant field: naming `allow_caller_credential` in a role's ceiling makes that ceiling cap EVERY grant (a kind it does not name is then capped at none), and a ceiling that states other grant fields but not this one caps it at none. A minter holding `key.create` under no ceiling, or under one that states no grant field, may mint this grant, as it may any plane grant: the grant lends only the caller's OWN provider key. A grant naming a set that is later deleted grants nothing; a set created again under that name is reached by it again, as a plane grant's names are. Busbar cannot tell a key-level `429` from a provider-wide one, so a `429` on a passthrough member is read as the caller's and its breaker records nothing: a set of passthrough members never backs off on `429`. The 1.5.5 upgrade writes `["*"]` on the `anonymous` binding it writes for a `chain: []` open relay (BUSBAR-8014 at every boot). Pricing: a passthrough unit is metered and limited as any other and priced as configured (the operator's rate), pending a product ruling. |
-| `group` | The `groups:` bucket this role's principals charge through. Absent = no group (authed + unlimited). With several bound groups the first in role order wins. |
+| `allow_caller_credential` | 1.6.0. The CALLER-CREDENTIAL grant (BYOK): the member sets, and the members called by their own name, that are `upstream_credentials: passthrough` (by their own word or the section's default) this role may use, bringing its own provider key; `["*"]` = every such one. A passthrough member set is reached by this grant ONLY (no `allowed_<root term>` list reaches it), judged by the ordinary reach check before any credential is read, so a keys- or plugin-verified principal with the grant is admitted, limited, attributed and audited as itself. The caller presents its key on the ONE carrier assembly fixed for the member: the first head field the provider's protocol declares for it (its plane's `D_PROTOCOL_CALLER_CARRIER`, in preference order) that no reader of the seat's gate reads: no position of the data chain (a cookie carrier takes the field `cookie`; a position whose image declares no carrier may read anything, so no passthrough member is admitted beside it), nor the `keys` member's carriers, nor `authorization` when `auth.signing_key` opens core's ticket verifier (which reads it). On an open relay (`chain: [anonymous]`) nothing reads `authorization`, so a protocol declaring it carries the caller's key there (the 1.5.5 recipe); `--validate` prints it. A plane may not declare `cookie`, `proxy-authorization` or the admin token carrier as such a field, nor the grant kind `caller_credential` as its own (BUSBAR-3186). A credential the chain consumed is never sent upstream: a passthrough member whose every declared carrier the chain reads is refused (BUSBAR-3414), as is one whose protocol declares none (BUSBAR-3413), a member set mixing passthrough members with other sources or providers (BUSBAR-3415), a passthrough set whose `on_exhausted` fallback leads to a set that is not a passthrough set of the same provider and carrier, or another set whose fallback leads into a passthrough set (BUSBAR-3184), and a name here that is no passthrough member set, or any grant in a configuration resolved with no admitted plane (BUSBAR-3416). `["*"]` is the list's only entry or absent. Absent = none. A virtual key states the same grant under the same word on `POST /keys` and `PATCH /keys/{id}` (a name that is no passthrough member set of the running configuration is a `400`, BUSBAR-3188); `auth.policy.mint_ceilings.<role>.allow_caller_credential` caps what a minter holding that role may mint of it. A ceiling caps grants only once it states a grant field: naming `allow_caller_credential` in a role's ceiling makes that ceiling cap EVERY grant (a kind it does not name is then capped at none), and a ceiling that states other grant fields but not this one caps it at none. A minter holding `key.create` under no ceiling, or under one that states no grant field, may mint this grant, as it may any plane grant: the grant lends only the caller's OWN provider key. A grant naming a set that is later deleted grants nothing; a set created again under that name is reached by it again, as a plane grant's names are. Busbar cannot tell a key-level `429` from a provider-wide one, so a `429` on a passthrough member is read as the caller's and its breaker records nothing: a set of passthrough members never backs off on `429`. The 1.5.5 upgrade writes `["*"]` on the `anonymous` binding it writes for a `chain: []` open relay (BUSBAR-8014 at every boot). Pricing: a passthrough unit is metered and limited as any other and priced as configured (the operator's rate), pending a product ruling. |
+| `group` | The `groups:` bucket this role's principals charge through; it must be defined there (an unknown name is refused, BUSBAR-3114). Absent = no group (authed + unlimited). With several bound groups the first in role order wins. |
 | `admin_scope` | The admin authority this role grants: `read-only` \| `full` (see [admin-api.md](admin-api.md#authentication--scopes)). Absent = none. A principal holds the highest scope its bound roles grant, then the asserting provider's `max_admin_scope` ceiling caps it (a `read-only` ceiling, which is the default and the recommended posture for an external IdP, reduces a `full` grant to `read-only`). Omitting `admin_scope` here is how a role gets no admin authority at all. |
 | *the role `"*"`* | 1.6.0. Binds the principals 1.5.5 admitted with no grant: a principal that asserts no roles, and, when the provider's table binds no other role, every principal the provider identifies. It grants what its fields state, like any role. A principal whose roles a named binding grants is judged by those alone; one asserting only roles the table does not name is still refused. 1.6.0 refuses a signed-in principal no binding grants (401), so the 1.6.0 upgrade writes `"*": { allowed_pools: ["*"] }` (every pool, no budget) for each data-plane provider whose users 1.5.5 admitted that way, with a warning: it keeps 1.5.5's access and is yours to tighten or remove. Every migrated key and binding keeps `allowed_pools` as it had it, or gets `["*"]` when it had none (see the grant rule below). |
 | `verbs` | 1.6.0. The PER-VERB admin allow-list this role grants: `"*"` (every verb, exactly `admin_scope: full`) or a list of admin operation names from the closed verb table, e.g. `[get_keys, post_keys, get_ledger_totals]` (the snake-case operation names of the [admin API](admin-api.md), the 1.6.0 verbs by their own names). A named verb is admitted whatever scope it needs; any verb the list does not name is `403 forbidden`, the same answer a missing scope gets. `admin_scope` stays the 1.5.5 shorthand beside it (`read-only` = every read, `full` = every verb), and a principal holds the UNION of both across its bound roles. The provider's `max_admin_scope` caps a named verb as it caps `admin_scope`. Absent = only what `admin_scope` grants, as in 1.5.5. Any other shape, or a name the table does not declare, fails `--validate`/boot. |
@@ -1083,7 +1083,7 @@ groups:
 ### `groups`
 
 The ONE limit tree. A group is a named enforcement bucket: an ordered list of generic limits plus
-an optional `parent` forming an acyclic chain (any depth). Keys are pure auth and carry no limits;
+an optional `parent` forming an acyclic chain (at most 32 deep). Keys are pure auth and carry no limits;
 a key binds to at most one group at mint, and every request walks the chain UP through `parent`,
 enforcing EVERY limit of EVERY group (AND, atomically, all-or-nothing charging).
 
@@ -1109,9 +1109,9 @@ groups:
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
-| `parent` | string | none | The parent group; must exist; the chain must be acyclic (validated with paste-ready fixes). Any depth. |
+| `parent` | string | none | The parent group; must exist; the chain must be acyclic (validated with paste-ready fixes) and at most 32 groups deep. |
 | `enabled` | bool | `true` | `false` FREEZES the group: every request charging through it (its own keys and every descendant's) is rejected with a 403 naming the group, while its usage history is kept. |
-| `limits` | list | `[]` | Each entry has exactly ONE metric key: `requests`, `tokens`, or `budget` with a required `per:` window (`minute` \| `hour` \| `day` \| `month` \| `total`), or `concurrent` with NO `per:` (instantaneous). An optional `pool: <name>` on a windowed metric scopes the limit to that pool's traffic (see below); the pool must exist. A metric repeated for the same window + pool scope keeps the most restrictive amount. A `budget` limit also takes `on_exhaust`/`downgrade_to` and `on_exhaustion: finish` (see below). |
+| `limits` | list | `[]` | Each entry has exactly ONE metric key: `requests`, `tokens`, or `budget` with a required `per:` window (`minute` \| `hour` \| `day` \| `month` \| `total`), or `concurrent` with NO `per:` (instantaneous). An optional `pool: <name>` on a windowed metric scopes the limit to that pool's traffic (see below); the pool must exist. A metric repeated for the same window + pool scope keeps the most restrictive amount. A `budget` limit also takes `on_exhaustion: finish` (see below). `window:` is not a limit key: write `per:`. |
 | `child_default` | `{ limits: [...] }` | none | The limit template stamped onto any CHILD group auto-provisioned under this one (see below). Provisioning-time only: it never affects THIS group's own enforcement. |
 
 **Metric semantics:**
@@ -1130,7 +1130,7 @@ groups:
   member it will dial first, admits it, then carries it. At admission the request holds its expected
   usage (the plane's [`expected_units`](#reserved-settings-busbar-owns), rounded up) priced at that member's rate, on
   every `budget` of its chain: spent + every hold in flight + this hold must fit the amount, or the
-  request is refused (or downgraded, below) before anything is dialled. When the walk falls back to
+  request is refused before anything is dialled. When the walk falls back to
   another member, the hold is re-held at that member's price (topped up or released); a fallback whose
   hold does not fit is refused with the budget's code and that member is never dialled. A walk that
   cannot know its member before the call holds the price of its dearest candidate. The hold is given
@@ -1162,32 +1162,12 @@ non-2xx refunds mirror the admission exactly: they touch only the buckets the re
 charged. The named pool must exist in `pools:`. A dangling qualifier fails validation (it would
 be an unenforced budget).
 
-**Budgets that teach (`on_exhaust: downgrade`).** A pool-scoped `budget` limit may declare what
-its exhaustion does instead of refusing:
-
-```yaml
-groups:
-  dev-team:
-    limits:
-      - { budget: 5000, per: month, pool: frontier,
-          on_exhaust: downgrade, downgrade_to: value }   # exhausted → reroute, don't refuse
-      - { budget: 5000, per: month, pool: value }
-```
-
-When the frontier budget runs dry, a frontier request is **re-admitted and dispatched through
-`value`**. The caller's expensive calls get cheaper, not blocked. The charge lands on the
-effective pool's buckets (accounting follows the traffic), the key's pool ACL is re-checked on
-every hop (a downgrade can never route a key into a pool it may not use: a denied hop falls back
-to the plain quota rejection), and cascades are cycle-bounded. Absent (or `on_exhaust: block`),
-exhaustion rejects with the vendor's quota status, today's default. `downgrade` requires
-`downgrade_to:` naming a different existing pool, a `pool:` scope, and the `budget` metric (all
-validated at the door).
-
-A budget is dry for the downgrade when what is spent plus what requests in flight hold reaches its
-amount; the request is then re-routed before its member is chosen, and holds at the price of the member
-chosen in `value`. A request whose own hold does not fit a budget that is not dry is refused with the
-vendor's quota status naming the budget and its `downgrade_to` (it is not re-routed after its member
-was chosen); so is a fallback whose re-held price does not fit.
+**Rerouting a dry budget (`on_exhaust: downgrade`) is not available in 1.6.0.** 1.5.5 could re-admit a
+request through the pool named in `downgrade_to` when a pool-scoped budget ran dry. This release does
+not reroute, so a limit that states `on_exhaust: downgrade` or `downgrade_to` fails validation, naming
+the group, instead of loading a rule nothing applies. Remove both keys: a budget that runs dry refuses
+the request with the vendor's quota status, which is also what `on_exhaust: block` (still accepted)
+states. To serve callers from a cheaper pool, name that pool in the request or give it its own budget.
 
 **Live sessions and streams (`on_exhaustion`).** A budget is a hard ceiling for a SESSION or
 STREAM unit: a realtime voice session, a WebSocket session, a held stream. At each usage report
@@ -1241,41 +1221,8 @@ other limit's.
 
 ### `pricing`
 
-One pricing table for every plugin kind. A price is `rate(subject, thing)`:
-
-- **subject** is `<kind>/<instance>[/<lane>]`, built by Busbar from what it knows (the instance that
-  answered, and for a plane the member it routed to), never from plugin text. Only planes have lanes.
-- **thing** is a ledger thing the plugin declares (`D_LEDGER`, `[a-z0-9_.:]{1,64}`, `.` separates a
-  qualifier such as `output.priority`), or a sum it declares.
-- **rate** is abstract micro-units per ONE unit of the thing, read exactly (the same scale as a plane's
-  `rate_card`; a string keeps a fraction exact, `"0.3"`).
-
-Only trailing wildcards are allowed: `<kind>/*` prices every instance of a kind, `plane/<term>/*` every lane
-of one plane, `plane/*` every plane. The most specific entry that matches a subject wins as a whole: its
-things are never merged with a wildcard's, so each price comes from one line. A thing no matching entry
-prices is recorded, never billed (Busbar warns once per subject and thing). A principal with a spend
-`budget` is refused `409 unpriced_class` for a member whose usage cannot be priced, never served at
-nothing; a spend budget holds a request's expected usage at the price of the member Busbar routes to
-(see [`budget`](#groups)).
-
-Every row a plugin states (`{thing, total}`, the request's latest total of the thing in millionths) is
-audited as it is stated and posted to the principal of the request it was stated for. The rows an auth
-instance states while it verifies a data request's credential are kept for that request and posted with
-its usage once it is admitted; rows stated for no admitted request are recorded under the stating
-plugin's system identity, never billed to a principal.
-
-```yaml
-pricing:
-  auth/corp-ldap:            { connections: 1000000 }   # "LDAP: 1 per connection"
-  plane/pools/claude-sonnet: { input: 3, output: 15, cache_read: "0.3", cache_write: "3.75" }
-  plane/pools/*:             { input: 5, output: 25 }   # any other member of `pools`
-  hook/headroom:             { checks: "0.01" }
-  export/*:                  { records: 0 }             # explicitly free
-```
-
-A plane's own `<term>.rate_card.<lane>.units` stays a permanent alias of `plane/<term>/<lane>`; writing the
-same subject both ways is refused. A plane's fees stay `<term>.fees`. Prices set here start a rate era when
-the configuration is applied; a signed rate-history amendment of the same subject wins over it.
+Not available in this release: a config that sets it is refused at load (BUSBAR-3171), because a setting that is accepted and does nothing is a lie. Price a plane's usage under that plane's own `rate_card` and `fees`
+(see [Reserved settings](#reserved-settings-busbar-owns)).
 
 ### `rate_card` and `per_request_fee`
 
@@ -1491,8 +1438,7 @@ hooks:                                                 # the DEFINITION map (def
   audit:
     module: <hook-plugin>                              # a `kind: hook` plugin alias
     kind: tap
-    phase: [request, response]                         # a LIST of stages; omit = all four
-    on_error: nothing
+    phase: [request, response]                         # a LIST of stages
   pii:
     module: <hook-plugin>                              # a `kind: hook` plugin
     settings: { }                                      # the plugin's own settings
@@ -1542,10 +1488,10 @@ with a pool's own value differently, by TYPE:
 
 - The `cheapest` strategy derives each member's cost scalar from `pools.rate_card`
   (members carry no cost fields).
-- All decision gates (the pool's own and every all-pools attach) fire **concurrently** per request
-  and reconcile deterministically: any `reject` wins (the lowest-`priority` gate's status surfaces, and its message when
-  the gate sets `expose_message: true`), `restrict`s intersect (an empty intersection applies that gate's `on_empty`,
-  fail-closed by default), and with multiple `order`s the last in the chain wins. A restriction
+- The decision gates (the pool's own and every all-pools attach) run **one after another** per request, lowest
+  `priority` first: the first `reject` ends it (its message shown when the gate sets `expose_message: true`), each
+  `restrict` narrows what is left (an empty result applies that gate's `on_empty`, fail-closed by default), and with
+  multiple `order`s the last wins. A restriction
   persists across every failover hop.
 
 **Hook definition fields** (`hooks.<name>`, alongside the module's opaque `settings`; full model in
@@ -1555,17 +1501,17 @@ with a pool's own value differently, by TYPE:
 |---|---|---|---|
 | `module` | string | **required** | The `kind: hook` plugin backing this named instance, by signed-manifest name/alias. The same module may back several named hooks. |
 | `settings` | map | `{}` | The plugin's own opaque config, pushed to it via the `configure` wire message. Its keys are the plugin's own documentation; any outbound call it makes goes through the [destination guard](#advanced). |
-| `groups` | n/a | n/a | Not implemented in this release: a definition naming `groups` is refused at load instead of firing for every caller. Any other key a definition does not take, and a `phase` word that names no stage, are refused too. |
-| `phase` | list<string> | all four stages | The pipeline stages this hook fires at: `request` \| `candidate` \| `routing` \| `response`. A **LIST**. Omitting `phase:` means exactly those four core stages. `output` makes the hook an [output gate](hooks.md#output-gates): a gate whose only phase is `output`; it is never part of the omitted default. |
-| `kind` | `tap` \| `gate` | `gate` | `gate` = fire-and-wait (may rank/reject/restrict/rewrite); `tap` = fire-and-forget observation. |
-| `output_window_bytes` | integer | `4194304` | Output gates only: how many bytes of a streamed answer are held back and screened at a time (1 to 4194304). Several output gates on one request hold the smallest. Stated on any other hook, it is refused at startup. See [output gates](hooks.md#output-gates). |
-| `timeout_ms` | integer | `1` | Hard wall-clock deadline for a gate decision. Raise it when the hook does I/O. On timeout the decision is coerced to `on_error`. An output gate must state its own; at the default it is refused at startup. |
-| `on_error` | keyword or ref | `nothing` | `reject` for a `prompt: rw` hook and an output gate (which accepts no other value); otherwise `nothing`. Fallback when a gate times out / errors / saturates: a bare terminal (`nothing` \| `weighted` \| `reject` \| `first`) or a structured hook reference `{ hook: <name> }` (a chain, proven terminating at boot). A gate's deliberate `reject` reply is a decision, not a failure. |
+| `groups` | list<string> | every caller | The groups this hook fires for: a request whose key belongs to none of them (or to no group) never reaches it. A key a definition does not take, a value of the wrong type, and a `phase` word that names no stage are refused at load. |
+| `phase` | list<string> | by `kind` and `prompt` | The pipeline stages this hook fires at: `request` (also `route`, `routing`, `candidate`), `send`, `output`, `response`. A **LIST**. Omitted, a tap observes `response` (and `send` when it is granted the prompt), and a gate decides at `request` (and `send` when granted). `output` makes a gate an [output gate](hooks.md#output-gates); it is never part of a default. |
+| `kind` | `tap` \| `gate` | `tap` | `gate` = fire-and-wait (may rank/reject/restrict/rewrite); `tap` = fire-and-forget observation. |
+| `output_overlap_bytes` | integer | `16384` | Output gates: how many bytes at the end of each window of a streamed answer are held back and shown again with the next (0 to 4194304), so a match split across two is seen. Several output gates on one request hold the largest. See [output gates](hooks.md#output-gates). |
+| `timeout_ms` | integer | `5000` | Hard wall-clock deadline, in milliseconds, of a call to a hook that does I/O. On timeout the decision is coerced to `on_error`. `0`, a quoted number or anything but a whole number is refused. |
+| `on_error` | keyword or ref | `reject` | A gate fails closed unless this says otherwise (an output gate always does; a tap decides nothing, so it takes none). Fallback when a gate times out / errors / saturates: a bare terminal (`nothing` \| `weighted` \| `reject` \| `first`) or a structured hook reference `{ hook: <name> }` (a chain, proven terminating at boot). A gate's deliberate `reject` reply is a decision, not a failure. |
 | `on_empty` | string | `reject` | A restrict gate's empty-intersection behavior: `reject` (fail closed, 503) or `weighted` (advisory escape). |
 | `prompt` | `no` \| `ro` \| `rw` | `no` | Prompt-content grant: `ro` sends the prompt read-only; `rw` additionally allows a `rewrite` reply. `rw` on a tap is a startup error. |
 | `user` | `no` \| `ro` | `no` | Caller-identity grant: governance key id/name (never the secret) + the body's end-user field. |
-| `priority` | integer | `0` | Chain ordering key: orders the rewrite transform chain and tie-breaks the reconcile. |
-| `signals` | list<string> | `[]` | Typed signals this hook requests from the signal catalog (names are the catalog's; an unknown name fails parse). Omission grants no additional signal. Declaring a signal here is what makes the engine compute and project it. |
+| `priority` | integer | `0` | The order gates run in, lowest first; equal ones keep the document's order. |
+| `signals` | list<string> | `[]` | The projection signals this hook reads: `request_text_complete`, `total_chars`, `stream`. Any other name is refused. |
 | `expose_message` | bool | `false` | Whether this gate's `reject` message reaches the caller. Off, a refusal is stated in Busbar's words only (`the request was refused by policy`, at the gate's status). On, the message is sanitized, capped at 300 characters and appended to that text (`the request was refused by policy: <message>`); a message naming a plugin error code is dropped. |
 
 The per-member `tier` and `tags` fields documented in [Members and weights](#members-and-weights)
@@ -1633,7 +1579,7 @@ A `context_length` classification is suppressed on any 5xx response, so it canno
 
 **Omitting the `breaker` block** uses the built-in defaults `(consecutive_n: 3, base_cooldown_secs: 15, max_cooldown_secs: 120)`.
 
-**A plugin instance is configured elsewhere.** Each plugin instance has a breaker cell of its own, tuned under [`plugins.breakers`](#pluginsbreakers), not here.
+**A plugin instance is not configured here.** Its breaker is fixed: see [Circuit breaker → Plugin instances](circuit-breaker.md#plugin-instances).
 
 ---
 
@@ -1863,39 +1809,18 @@ plugins:
 | `trust.fips_strict` | bool | no | `false` | Strict FIPS enforcement toggle (`false` default). When `false` on a FIPS backend, all trust-admitted plugins (`fips_verified`, `known_non_fips`, `unverified`) load with `BUSBAR-6022` warnings in `--validate`/boot, `/api/v1/admin/info`, `/api/v1/admin/plugins`, and `plugin.fips.non_compliant` audit records. When `true`, `known_non_fips` and `unverified` plugins are refused (BUSBAR-6002). |
 | `fetch` | list | no | empty | Tarballs Busbar downloads into `dir` before the plugin preflight: at boot (a miss is fatal) and on `POST /plugins/reload` (a miss warns, BUSBAR-6001, and keeps the current artifact). Each entry is exactly one of `{ release: "org/repo@tag", sha256? }` (1.5.5's `github:` key is moved to `release:` by the migrator; downloaded from `https://getbusbar.com/download/<repo>/<tag>/<repo>.tar.gz`; `org` is not part of the URL), `{ url: "https://…/plugin.tar.gz", sha256? }` or `{ env: VAR }` (the variable holds a URL, optionally `url@sha256`); a complete-archive pin is required before dropped native bootstrap/check/migration code executes (see [Plugins](plugins.md#how-plugins-are-secured)); a URL must end in a tarball filename, and an unknown key fails the parse. `sha256` is an integrity pin and the download-skip cache key (a file in `dir` already hashing to it means no network); signature verification remains the trust gate. `--validate` does no network, so it does not fetch. |
 | `min_versions` | map | no | empty | Anti-downgrade floors: manifest `name` -> minimum `version`. A floored plugin must prove (trusted signature at/above the floor) that it meets it; no opt-in flag can bypass a floor. First-party plugins are automatically floored at the highest accepted version of each plugin on this host. |
-| `breakers` | map | no | empty | Each plugin instance's breaker cell, by instance name: a partial overlay on its kind's defaults. See [`plugins.breakers`](#pluginsbreakers). |
 
 **Fail-closed guarantees:** with plugins enabled, ANY invalid tarball or manifest in `dir` (unparseable, missing/malformed fields, sha256 mismatch, unsupported `abi_version`) aborts boot naming the file and reason; any name/alias conflict between loadable plugins aborts boot naming both. `busbar --validate` checks operator inputs and local artifacts without network access, Store opening or overlay recovery. Authorized native grammar/check callbacks may execute; they require the bootstrap archive authorization described in [Plugins](plugins.md#how-plugins-are-secured). Validation does not prove plugin opening, readiness or backend reachability. `busbar --list-plugins` remains manifest-only.
 
 #### `plugins.breakers`
 
-Each plugin instance (auth, store, secret, hook, export, plane, transport) has one breaker cell of its own: the same cell as an upstream member's, with the same states and single recovery probe (see [Circuit breaker → Plugin instances](circuit-breaker.md#plugin-instances)). This map is the one place to tune it, for every kind, keyed by the instance name: the entry's key under `identity-providers`, `export`, `hooks` or `secrets`, `store` for the store, the plane's section name for a plane, and the image's identity for a transport (one instance per admitted transport image, dropped into the plugin folder or linked into the build alike; a transport has no section of its own). A key that names no instance Busbar opens is refused (BUSBAR-3110) at boot, on every apply and by `--validate`. With no entry an instance takes its kind's defaults:
-
-| Kind | `base_cooldown_secs` | `max_cooldown_secs` | `trip.consecutive_n` |
-|---|---|---|---|
-| auth, store | `2` (nothing is admitted or billed while one is open, so it retries sooner) | `120` | `3` |
-| secret, hook, export, plane, transport | `15` | `120` | `3` |
-
-```yaml
-plugins:
-  breakers:
-    corp:                       # an identity-providers entry (auth)
-      max_cooldown_secs: 60     # base 2 s and 3 faults in a row are kept: auth's defaults
-    store:
-      trip: { consecutive_n: 5 }
-```
-
-| Field | Type | Default | Notes |
-|---|---|---|---|
-| `base_cooldown_secs` | integer | the kind's | The cooldown a trip arms. `>= 1`. |
-| `max_cooldown_secs` | integer | `120` | The ceiling the doubling stops at. `>= 1`, `>= base_cooldown_secs` and `<= 3600` (a plugin breaker closes by itself; a longer ceiling is refused, BUSBAR-3110). |
-| `trip.consecutive_n` | integer | `3` | Faults in a row that open the cell. `>= 1`. |
-
-An entry is a partial overlay: every field is optional, and a field it omits keeps the instance's **kind** default (an auth entry that writes only `max_cooldown_secs` keeps the 2 s base, not the 15 s an upstream member set defaults to). The merged value is what is validated, so `base_cooldown_secs: 200` alone is refused against the default 120 s ceiling. A plugin cell always trips on faults in a row, because a plugin's healthy call is not counted, so the upstream keys `trip.mode`, `trip.window_secs`, `trip.threshold` and `trip.min_requests` are not taken: they fail the parse, naming the key, as any unknown key does. An entry whose name no section configures is refused, naming the configured instances; that refusal and an out-of-range value are BUSBAR-3110. All of these refuse at boot, on every apply and at `--validate`. The defaults are starting values, to be tuned from the counters.
+Not available in 1.6.0. A plugin instance's breaker is fixed and takes no settings (see
+[Circuit breaker → Plugin instances](circuit-breaker.md#plugin-instances)). A configuration that states
+`plugins.breakers` is refused at boot, on every apply and by `--validate`. Remove the block.
 
 ### `secrets`
 
-Module-level `open()` configuration for `kind: secret` plugins: each entry names its plugin with `module:` (a 1.5.5 module-keyed entry gets `module:` written from its key by the upgrade; an entry without `module` is refused, BUSBAR-3015) and is conventionally keyed by that module name or alias: `secrets.<module>.settings` is delivered to the plugin's `open()` (any secret-reference value in it, such as `token: { env: VAULT_TOKEN }` where an admitted secret module declares the `env` shorthand, is resolved through that module before it crosses the ABI). Absent, every secret plugin opens with `{}`. A secret module linked into the build takes no module-level config and must not appear here. The entry rejects unknown keys. See [plugins.md](plugins.md) for the Vault example.
+Module-level `open()` configuration for `kind: secret` plugins: each entry names its plugin with `module:` (a 1.5.5 module-keyed entry gets `module:` written from its key by the upgrade; an entry without `module` takes its own key as the module) and is conventionally keyed by that module name or alias: `secrets.<module>.settings` is delivered to the plugin's `open()` (any secret-reference value in it, such as `token: { env: VAULT_TOKEN }` where an admitted secret module declares the `env` shorthand, is resolved through that module before it crosses the ABI). Absent, every secret plugin opens with `{}`. A secret module linked into the build takes no module-level config and must not appear here. The entry rejects unknown keys. See [plugins.md](plugins.md) for the Vault example.
 
 ### `trust`
 
@@ -2303,8 +2228,8 @@ Busbar validates the merged config before accepting any traffic. Fatal errors ab
 | Hook plugin subsystem disabled | A `hooks.<name>.module` names a plugin while `plugins.enabled` is false, or the tarball is not installed in `plugins.dir` |
 | Hook outbound destination refused | A hook plugin's outbound call to a destination the [destination guard](#advanced) refuses (a metadata host always; request-derived private addresses) |
 | `prompt: rw` on a `kind: tap` hook | A tap observes; it can never rewrite |
-| Groups tree faults | A `parent` that does not exist (paste-ready stub) or a cycle (the path is printed); any acyclic depth is accepted |
-| Malformed group limit | A limit without exactly one metric key, a windowed metric without `per:`, or `concurrent` with a `per:` |
+| Groups tree faults | A `parent` that does not exist (paste-ready stub), a cycle (the path is printed), or a chain of more than 32 groups |
+| Malformed group limit | A limit without exactly one metric key, a windowed metric without `per:`, `concurrent` with a `per:`, a `window:` key, an `on_exhaustion` other than `finish` on a `budget`, or `on_exhaust: downgrade` / `downgrade_to` |
 | Breaker `max_cooldown < base_cooldown` | Cooldown ceiling below the base |
 | Rate card incomplete | rate_card (or a plane's rate_card) present but missing an entry for a configured model or lane (a paste-ready zeroed stub of the missing entries is printed) |
 | Rate card names an unknown model or class | A `rate_card` key that is not a configured model, or a `units:` key the plane does not declare |
@@ -2332,17 +2257,11 @@ Busbar validates the merged config before accepting any traffic. Fatal errors ab
 ### Login attempt limits
 
 The admin API limits refused admin credentials by source; a source busbar cannot tell (BUSBAR-4036)
-is not counted. Tune it with
-`auth.login_limits.admin.max_failures` and `auth.login_limits.admin.window` (1m..=24h).
-
-The other `auth.login_limits` settings apply to hosted sign-in at `/auth/token`: the credential
-form a credential plugin serves (LDAP's) and, through
-`per_source.max_submissions_per_minute`, redirect starts. They do not apply to bearer-token exchange.
-`per_account` and `per_source` take `max_failures` and `window` (1m..=24h),
-`per_source` also `max_submissions_per_minute`, and `global` takes `max_failures_per_minute`;
-`per_source.enabled: false` and `global.enabled: false` turn those two off (logged at every boot).
+is not counted. Hosted sign-in at `/auth/token` limits its credential form (LDAP's) and its redirect
+starts; bearer-token exchange is not limited. The limits are the built-in ones below:
+`auth.login_limits` is not available in this release and is refused at load (BUSBAR-3171).
 Redirect sign-in starts (GitHub, OIDC) and credential form submissions draw from the same
-per-source budget, `per_source.max_submissions_per_minute`: each start calls the login plugin, so
+per-source budget: each start calls the login plugin, so
 once one source has spent that many of either kind in a minute, the next of either kind is
 answered 429 with `Retry-After` before the plugin is called. Each redirect callback (the return
 from the identity provider, a replayed or mismatched one included) spends that budget too, and
@@ -2404,8 +2323,8 @@ provider. An out-of-range value is refused (BUSBAR-3133).
   calling the plugin (BUSBAR-4039, BUSBAR-4035). Two names the normaliser cannot fold (a
   sAMAccountName and a UPN with a different prefix) are two budgets; `CORP\alice` and `EMEA\alice`
   share one (only stricter).
-- **Per source.** An IPv4 address, or an IPv6 /64 with /48 (100) and /32 (500) aggregates. See
-  `client_address.trusted_proxies`. Unknown sources share one per-source budget for their
+- **Per source.** An IPv4 address, or an IPv6 /64 with /48 (100) and /32 (500) aggregates,
+  told by the socket address. Unknown sources share one per-source budget for their
   redirect starts, callbacks and credential form submissions (a submission there reserves no
   failure). While the node's source table (65,536
   buckets) is full of live sources, a new source shares that one budget too.
@@ -2423,7 +2342,6 @@ The durability tuning, normally omitted:
 ```yaml
 advanced:
   usage_flush_interval_ms: 100      # write-behind flush cadence for in-memory usage/budget counters
-  wait_for_commit: false            # arriving with the audit change: answer before or after the records commit
 ```
 
 Nothing else is chosen here. The other keys older configurations wrote under
@@ -2435,24 +2353,9 @@ and on every apply. The [advanced settings reference](#advanced-settings-referen
 
 ### `client_address`
 
-Who may state a client's address for it.
-
-```yaml
-client_address:
-  trusted_proxies: [10.0.0.0/8, 192.0.2.10]   # ingresses/load balancers whose forwarded client address is believed
-  header: x-forwarded-for                     # x-forwarded-for (default) or forwarded
-```
-
-`trusted_proxies` decides **who sent a request** for the login attempt limiter and the admin door.
-The forwarding header is read only when the socket peer is inside `trusted_proxies`, right to left
-past trusted hops; an unreadable hop makes the client unknown, never the proxy. A private or
-loopback peer that sends `X-Forwarded-For` while `trusted_proxies` is empty is unknown too, and
-warns BUSBAR-4036: **set `trusted_proxies` when an ingress fronts busbar**, or every user shares the
-ingress's budget. IPv4-mapped IPv6 peers are their IPv4 address. Cost of a wrong list: listing an
-address you do not control lets its sender claim any client address and so avoid the per-source
-limit; leaving the ingress out makes all users share one budget. A bad entry, or a header other than
-the two, is refused at boot. Both keys are **boot-time** (restart to apply; an edit is reported as
-pending restart). Before 1.6.0 they were `advanced.trusted_proxies` and `advanced.forwarded_header`.
+Not available in this release: a config that sets it is refused at load (BUSBAR-3171), because a setting that is accepted and does nothing is a lie. A client is told
+apart by its socket address, so behind an ingress every client shares the ingress's login budget: limit by client
+address at the ingress.
 
 ### `shutdown`
 
@@ -2595,26 +2498,17 @@ pending restart).
 ```yaml
 outbound:
   block_private_addresses: true     # the destination guard refuses private/loopback dials (global switch)
-  proxy_resolution: local           # local (engine resolves and judges) or proxy (proxy resolves)
-  http1_only: false                 # speak only HTTP/1.1 upstream
-  h2_prior_knowledge: false         # speak HTTP/2 without negotiation, cleartext included
+  proxy_resolution: local           # who resolves a proxied name: local or proxy
   tls: { roots: bundled }           # the outbound TLS trust store, below
 ```
 
-Before 1.6.0 these were `advanced.block_private_addresses`, `advanced.proxy_resolution`,
-`advanced.upstream_http1_only`, `advanced.upstream_h2_prior_knowledge` and `advanced.tls`; an old
-key is carried here with one warning line. The HTTP transport still receives the two protocol
-switches under the settings paths its own schema names (`advanced.upstream_http1_only`,
-`advanced.upstream_h2_prior_knowledge`): only the operator's key moved.
+Before 1.6.0 these were `advanced.block_private_addresses`, `advanced.proxy_resolution` and `advanced.tls`; an old
+key is carried here with one warning line (a value written here wins).
 
-**`http1_only`** pins the client that talks to providers and other upstreams to HTTP/1.1. By
-default TLS dials negotiate HTTP/2 or HTTP/1.1 by ALPN and cleartext dials speak HTTP/1.1. When to
-change it: an upstream or middlebox that handles HTTP/2 badly. Cost: no HTTP/2 multiplexing.
-**`h2_prior_knowledge`** speaks HTTP/2 directly, with no negotiation, including to cleartext
-(`http://`) upstreams: the one way to reach an h2c-only upstream. Cost: a far end that does not
-speak HTTP/2 fails. Both can be `true`; `http1_only` wins (the rule lives in the HTTP transport,
-`door::offer_for`). `BUSBAR_UPSTREAM_HTTP1_ONLY` and `BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE` in a 1.5.5
-launcher are applied over these keys, as 1.5.5 applied them, with one `BUSBAR-3029` line each.
+**`http1_only` and `h2_prior_knowledge` are not available in this release.** The HTTP transport negotiates
+HTTP/2 or HTTP/1.1 by ALPN on TLS dials and speaks HTTP/1.1 on cleartext ones. Setting one to anything but its
+default is refused at load (BUSBAR-3171). `BUSBAR_UPSTREAM_HTTP1_ONLY` and `BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE`
+in a 1.5.5 launcher are not read; one `BUSBAR-3029` line each says so.
 
 **`block_private_addresses`** (default `true`): the destination guard refuses outbound connections
 to a destination that is, or resolves to, a private, loopback, link-local or similar address (see
@@ -2628,17 +2522,21 @@ opens only that entry's configured origin. Cloud-metadata addresses stay refused
 proxy the judged address; `proxy` sends the name and, when the name does not resolve on the engine
 host, leaves the address check to the proxy. When to change it: split-horizon DNS where names
 resolve only at the proxy. **Risk with `proxy`:** the destination guard cannot judge an address it
-never sees.
+never sees. Any other value is refused.
+
+Provider and other upstream dials and every plugin or engine fetch go through the proxy, by a
+`CONNECT` tunnel for `https://` and `http://` targets alike. `HTTPS_PROXY` covers the first,
+`HTTP_PROXY` the second, `ALL_PROXY` what neither covers; each is read in lower case too, and an
+empty variable counts as unset. The proxy itself is an `http://` URL: with any other scheme every
+dial it covers fails, none goes around it. Loopback targets and what `NO_PROXY` lists (a host, a
+domain, `host:port`, an address, a CIDR block or `*`) are dialled directly, and so is a connection a
+plugin opens itself (a database, a directory).
 
 **Operator opt-out, scope of `block_private_addresses: false`.** The switch opens private reach in every
 egress class to hosts a runtime plugin chooses, not only to hosts you wrote. Leave it
 `true` when any dropped-in plugin is enabled; `busbar --validate`, every boot and every apply print one warning
-when it is `false` (saying so when `plugins.enabled` is `true` too). With `proxy_resolution: proxy` and a proxy selected for the target, a
-name that does not resolve on the engine host (no answer, or the lookup failed) is handed to the proxy
-as `name:port` without the engine judging an address (`ProxyResolution::Proxy`): that is an operator
-mode, and the proxy's own egress policy is the only check on that origin. Core still judges the name
-itself first (literals, alternate encodings, metadata and localhost names), every address a name does
-resolve to, and the proxy hop itself, in the operator-infrastructure class (2). The egress proxy you configure
+when it is `false` (saying so when `plugins.enabled` is `true` too). Through a proxy the engine still resolves the name, judges every address and tells the
+proxy the judged address; it judges the proxy hop itself in the operator-infrastructure class (2). The egress proxy you configure
 is your own infrastructure: it is reached even on a private or loopback address with no allowlist entry (cloud
 metadata and link-local stay refused), and that never lends reach to the destinations dialled through it. The unspecified addresses (`0.0.0.0`, `::`), the limited broadcast `255.255.255.255` and multicast
 (`224.0.0.0/4`, `ff00::/8`), also in their IPv4-mapped, -compatible and NAT64 forms, are refused in
@@ -2758,7 +2656,6 @@ apply (the next published configuration generation) is enough.
 
 | Key | Type and unit | Default | Allowed range | What it does | Applies |
 |---|---|---|---|---|---|
-| `advanced.wait_for_commit` | boolean | `false` | `true` / `false` | Whether a metered response's last byte waits until its audit line is committed. Administrative changes always wait. | on apply (next generation) |
 | `advanced.usage_flush_interval_ms` | integer, milliseconds | `100` | 1 to 946,080,000,000 (30 years); `0` is raised to 1 with one warning | How often in-memory usage and budget counters are written out. | on apply |
 | `advanced.worker_threads` | positive integer, data-plane workers | one per CPU core the process may use (its CPU affinity and, on Linux, its container CPU limit) | 1 or more, at most 128 run; `0`, a negative number or a non-number is refused, naming the key | How many data-plane workers the engine runs. `BUSBAR_WORKER_THREADS`, when set to a positive integer, wins over it; it wins over `TOKIO_WORKER_THREADS`, as in 1.5.5. Not in `PUT /config/settings`. | on restart |
 
@@ -2770,69 +2667,28 @@ stored overlay or document edit), never written back, one warning line each:
 | `advanced.rate_sweep_interval` | Removed: the usage writer's tick sweeps the budget tables. |
 | `advanced.allow_destinations` | Removed: a registration's own `allow_private`. |
 | `advanced.shutdown.deregister_delay` | Moved to [`shutdown.deregister_delay`](#shutdown) (default now none). |
-| `advanced.trusted_proxies` | Moved to [`client_address.trusted_proxies`](#client_address). |
-| `advanced.forwarded_header` | Moved to [`client_address.header`](#client_address). |
+| `advanced.trusted_proxies`, `advanced.forwarded_header` | Ignored: see [`client_address`](#client_address). |
 | `advanced.response_headers.server_timing` | Moved to [`telemetry.response_headers.server_timing`](#telemetryresponse_headers). |
 | `advanced.block_private_addresses` | Moved to [`outbound.block_private_addresses`](#outbound). |
 | `advanced.proxy_resolution` | Moved to [`outbound.proxy_resolution`](#outbound). |
-| `advanced.upstream_http1_only` | Moved to [`outbound.http1_only`](#outbound). |
-| `advanced.upstream_h2_prior_knowledge` | Moved to [`outbound.h2_prior_knowledge`](#outbound). |
+| `advanced.upstream_http1_only`, `advanced.upstream_h2_prior_knowledge` | Ignored: not settings of this release (see [`outbound`](#outbound)). |
 | `advanced.tls` | Moved to [`outbound.tls`](#advancedtls). |
 
 #### `advanced.wait_for_commit`
 
-Decides whether a metered response's last byte is released before or after a record of that
-response is committed.
+Not available in this release: `true` is refused at load (BUSBAR-3171). A metered response is released as soon as
+the transport has it; its audit line is staged in the node's audit book and written by the background flusher
+every `advanced.usage_flush_interval_ms`. Administrative changes are acknowledged only after their record is
+committed.
 
-- `false` (the default): the response is released as soon as the transport has it. Nothing on the
-  request signs or waits for the store's commit of its own line. The request's audit line is
-  built and its content hashed on the request path, then staged in the node's audit book under a
-  short lock that every core of the node shares (it covers the clock read, the link trailer and
-  the stage). One background flusher writes every core's lines in a single group commit every
-  `advanced.usage_flush_interval_ms`. A hook that is handed request content or identity is the one
-  exception that waits: its content-access record is committed before the hook is called, and a
-  failed commit refuses the request (see [hooks](hooks.md)). A refused request that names
-  nobody (bad credential, no route) writes no line of its own. Each core counts such refusals by
-  (listener, step, reason, status), and each flush writes one line per count that is not zero:
-  "N requests refused for reason R on listener L between T1 and T2".
-- `true`: a metered response puts one line in its core's outbox, asks the flusher to flush at
-  once, and releases its last byte only after the group commit that holds that line. If the
-  response's deadline passes first, the response is not released. A verified answer on a route
-  that opens no unit (a listing) is not metered: its one line is staged and never waited for, in
-  both modes.
+**What can be lost:** if the engine crashes (kill, power loss), audit lines staged since the last group commit are
+lost even though their clients already received answers: at most one flush interval (100 ms by default). On a normal
+shutdown the flusher makes one last flush.
 
-Administrative changes (configuration edits, key changes, every operator action through the admin
-API) are acknowledged only after their record is committed, whatever this is set to.
-
-The value belongs to the configuration generation a request was admitted under. A changed value
-applies on a configuration apply, with no restart, and only requests admitted under the new
-generation see it. A request never sees it change while it runs.
-
-When to change it: set `true` when you must be able to prove that every answer a client received
-has a committed record, for example under an audit obligation. Leave it `false` for the lowest
-latency.
-
-Cost: with `true`, every request is slower by the time the commit takes, and that time is added to
-every answer. With `false` there is no added wait.
-
-**What can be lost with `false`:** if the engine crashes (kill, power loss), audit lines still in a
-core's outbox can be lost even though their clients already received answers. That covers lines
-handed over since the last group commit, at most one flush interval (100 ms by default; for audit
-lines the flusher clamps the interval to 1 to 1,000 ms) while the store commits, or one interval
-plus 2 seconds while it cannot (see below), and the refusal counts of that window.
-This setting does not decide how money is recorded. Spend and request counts follow
-`advanced.usage_flush_interval_ms` below in both modes. On a normal shutdown the flusher makes one
-last flush when shutdown begins.
-
-**When the flusher cannot commit** (store down, disk full) for longer than the stall limit (the larger of 2 seconds and three flush intervals), new
-billable requests are refused with the "durability unavailable" refusal, and `BUSBAR-2060` is
-logged once. Service resumes by itself after the next good commit. See
+**When the flusher cannot commit** (store down, disk full) for longer than the stall limit (the larger of 2 seconds
+and three flush intervals), new billable requests are refused with the "durability unavailable" refusal, and
+`BUSBAR-2060` is logged once. Service resumes by itself after the next good commit. See
 [operations.md](operations.md#audit-flusher-stall).
-
-```yaml
-advanced:
-  wait_for_commit: true
-```
 
 #### `advanced.usage_flush_interval_ms`
 
@@ -2960,9 +2816,9 @@ outbound:
 * **Validation at boot** (every operator anchor): the PEM parses and holds only certificates; each
   is an X.509 v3 CA (`basicConstraints CA:TRUE`, and `keyCertSign` when `keyUsage` is present);
   `notBefore` (five minutes' tolerance) `<= now < notAfter`; rustls accepts it. A failure refuses
-  the boot with BUSBAR-3137 naming the key, the index, the source and the destination it scopes.
+  the boot naming the key, the index, the source and the destination it scopes.
   A self-signed server certificate (`CA:FALSE`) is not an anchor: list the CA that issued it.
-  Malformed entries are BUSBAR-3148; a wildcard over a single label (`*.internal`) is BUSBAR-3145.
+  Malformed entries, and a wildcard over a single label (`*.internal`), refuse the boot with BUSBAR-9007.
 * **Fingerprints and audit**: every accepted anchor logs one BUSBAR-3138 line (SHA-256 of the DER,
   subject, issuer, notAfter, scope) and writes one `config.tls_trust_anchor` audit record; the base
   set logs its count and a SHA-256 over the sorted set.
@@ -3038,6 +2894,8 @@ share a **256 MiB** process budget. Of that total, **32 MiB** is reserved for th
 piece is charged before it is queued; the charge remains until the request ends,
 including while its body is assembled and dispatched. Exhaustion refuses the
 stream with **503**; the configured per-request body limit still uses **413**.
+One source address, and so one connection, holds at most **64 MiB** of bodies (or one request's
+limit, if that is larger, on the connection): past it a request is refused with 503 too.
 The budget counts charged buffer bytes and excludes allocator overhead.
 
 Datagram claim doors share a process-wide maximum of **1,024 associations** and
@@ -3053,7 +2911,9 @@ the admin HTTP listener: at least **1 KiB/s** averaged over the read after a
 **10-second** grace period, plus a total read deadline derived from the current
 translation-body byte cap divided by 1 KiB/s. The inter-piece timeout still
 applies. Periodic small pieces cannot reset the total deadline or bypass the
-throughput floor; a violation refuses the request as deadline exceeded.
+throughput floor. A violation refuses that request alone: HTTP/1 answers **408** and closes the
+connection; HTTP/2 resets the request's stream, and the connection's other streams go on. Time in
+which the listener itself reads nothing (it is writing to the client) does not count.
 
 The native listener requires the first complete request headers within
 `limits.request_body_read_timeout_secs` (default **30 seconds**) of opening the connection.
@@ -3085,6 +2945,12 @@ peer that stops reading, or reads one byte at a time, loses the connection when
 the deadline passes: the transport is dropped directly (no protocol shutdown a
 stalled peer could block) and its connection slot is released. A drain close by
 core is bounded by the shorter of that deadline and the drain grace.
+
+On HTTP/2 a stream whose window the client keeps closed pauses its answer, and the read of the
+upstream behind it, instead of buffering it: at most about 256 KiB of an answer waits per stream. A
+stream still full after `limits.upstream_request_timeout_secs` is reset, and a connection left with
+nothing but undelivered answers closes once none of them has moved for that long.
+
 
 ### Held member notification streams
 

@@ -187,9 +187,10 @@ impl Plugin {
     pub fn lifecycle(&self) -> Lifecycle {
         (self.health, self.drain)
     }
+    /// The former names as the image states them: bytes, since nothing has checked that they are UTF-8.
     #[cfg(feature = "host")]
-    pub fn former_names_raw(&self) -> Str<'static> {
-        self.former_names
+    pub fn former_names_raw(&self) -> crate::raw::Bytes<'static> {
+        self.former_names.bytes()
     }
 }
 
@@ -286,12 +287,47 @@ mod fixture {
 
     crate::export!(PLUGIN);
 
+    /// A header that states more entries than a table may hold.
+    #[cfg(feature = "host")]
+    static OVERFULL: Plugin = {
+        let mut header = plugin::<Fixture, kind::Secret, 1>(&TABLE, &STAMP, Str::EMPTY).0;
+        header.entries = ENTRIES_MAX as u32 + 1;
+        header
+    };
+
     #[test]
     fn the_fixture_header_has_every_entry() {
         assert_eq!(PLUGIN.plugin().null_field(), None);
         assert!(KindCode::from_raw(stamp_kind(&STAMP)).is_some());
         assert_eq!(stamp_kind(&STAMP), KindCode::Secret as u32);
         assert_eq!(PLUGIN.plugin().entry_count(), 1);
-        assert_eq!(PLUGIN.plugin().size() as usize, size_of::<Plugin>());
+        // The frozen `bb_plugin`: its size, and where each field lies.
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert_eq!((size_of::<Plugin>(), align_of::<Plugin>()), (96, 8));
+            assert_eq!(PLUGIN.plugin().size(), 96);
+            assert_eq!(
+                [
+                    PLUGIN_SIZE_AT,
+                    PLUGIN_ENTRIES_AT,
+                    PLUGIN_STAMP_AT,
+                    PLUGIN_TABLE_AT,
+                    PLUGIN_DESCRIBE_AT,
+                    PLUGIN_OPEN_AT,
+                    PLUGIN_RESUME_AT,
+                    PLUGIN_CANCEL_AT,
+                    PLUGIN_CLOSE_AT,
+                    PLUGIN_FORMER_NAMES_AT,
+                    PLUGIN_HEALTH_AT,
+                    PLUGIN_DRAIN_AT,
+                ],
+                [0, 4, 8, 16, 24, 32, 40, 48, 56, 64, 80, 88]
+            );
+        }
+        #[cfg(feature = "host")]
+        assert!(matches!(
+            crate::image::Admitted::from_header(&OVERFULL),
+            Err(crate::image::ImageError::Header("entries"))
+        ));
     }
 }

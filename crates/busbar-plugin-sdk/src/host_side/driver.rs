@@ -365,15 +365,22 @@ impl<'a, N: Needs> Driver<'a, N> {
     pub fn caller(&self) -> &Caller<'a> {
         &self.caller
     }
-    /// Attaches store-migration authority (honored only for `Store` open chains).
+    /// Attaches store-migration authority (honored only for `Store` open chains, whichever of this and
+    /// [`Self::for_open`] is called first).
     pub fn with_store_migration(
-        mut self,
+        self,
         admission: Arc<crate::host_side::entry::StoreMigrationAdmission>,
     ) -> Self {
-        if self.open && self.caller.kind == KindCode::Store {
-            self.store_migration = Some(admission);
+        Driver {
+            store_migration: Some(admission),
+            ..self
         }
-        self
+    }
+    /// The store-migration authority this chain's steps run under.
+    fn migration(&self) -> Option<&Arc<crate::host_side::entry::StoreMigrationAdmission>> {
+        self.store_migration
+            .as_ref()
+            .filter(|_| self.open && self.caller.kind == KindCode::Store)
     }
     /// Marks this driver as an image-owned `open` chain (audits faults instead of quarantining).
     pub fn for_open(self) -> Self {
@@ -425,13 +432,9 @@ impl<'a, N: Needs> Driver<'a, N> {
         };
         let first = {
             let ChainBufs { req, out, .. } = &mut guard.bufs;
-            step(
-                caller.slot,
-                entry,
-                self.store_migration.as_ref(),
-                &mut out[0],
-                |lease| start(req, lease),
-            )
+            step(caller.slot, entry, self.migration(), &mut out[0], |lease| {
+                start(req, lease)
+            })
         };
         self.run_started(max_out, sized, guard, first).await
     }
@@ -492,17 +495,18 @@ impl<'a, N: Needs> Driver<'a, N> {
             }
             let next = 1 - cur;
             let resumed = {
-                let results = guard.bufs.results.bytes().to_vec();
-                resume_tap(caller.slot, &results);
                 let Some(chain) = guard.chain.as_mut() else {
                     return Err(self.fault(FaultReason::MissingToken));
                 };
+                resume_tap(caller.slot, guard.bufs.results.bytes());
+                // The block itself is lent, never copied: it may hold secrets, and goes back zeroed.
+                let (results, _) = crate::host_side::proxy::staged(&mut guard.bufs.results);
                 step(
                     caller.slot,
                     ENTRY_RESUME,
-                    self.store_migration.as_ref(),
+                    self.migration(),
                     &mut guard.bufs.out[next],
-                    |lease| chain.resume(results, lease),
+                    |lease| chain.resume_with(results, lease),
                 )
             };
             guard.bufs.out[cur].reset();
@@ -1215,7 +1219,7 @@ fn decode_record<'a>(rec: &NeedRec, args: [&'a [u8]; 4]) -> Result<RecordNeed<'a
     }
 }
 
-/// A COMMIT's nested records: REC_PRED* then REC_PUT/REC_DEL, 1..=MAX_OPS, each well formed (§12.5).
+/// A COMMIT's nested records: REC_PRED* then REC_PUT/REC_DEL, 1..=MAX_OPS, each well formed with a key (§12.5).
 fn commit_records(arg: &[u8]) -> Result<Records<'_>, NeedErr> {
     let recs = Records::new(arg);
     let allowed = commit::REC_CALLER;
@@ -1230,7 +1234,7 @@ fn commit_records(arg: &[u8]) -> Result<Records<'_>, NeedErr> {
                 let (head, tail) = rec.pod_tail::<RecPredRec>().map_err(|_| INVALID)?;
                 ensure(head.flags & !(commit::PRED_MASK | allowed) == 0)?;
                 let key = usize::try_from(head.key_len).map_err(|_| INVALID)?;
-                ensure(key <= tail.len())?;
+                ensure((1..=tail.len()).contains(&key))?;
                 match head.flags & commit::PRED_MASK {
                     commit::PRED_ABSENT | commit::PRED_PRESENT => ensure(key == tail.len())?,
                     commit::PRED_EQUALS => {}
@@ -1241,12 +1245,13 @@ fn commit_records(arg: &[u8]) -> Result<Records<'_>, NeedErr> {
                 mutating = true;
                 let (head, tail) = rec.pod_tail::<RecPutRec>().map_err(|_| INVALID)?;
                 ensure(head.flags & !allowed == 0)?;
-                ensure(usize::try_from(head.key_len).map_err(|_| INVALID)? <= tail.len())?;
+                let key = usize::try_from(head.key_len).map_err(|_| INVALID)?;
+                ensure((1..=tail.len()).contains(&key))?;
             }
             tag::REC_DEL => {
                 mutating = true;
-                let (head, _) = rec.pod_tail::<RecDelRec>().map_err(|_| INVALID)?;
-                ensure(head.flags & !allowed == 0 && head._r == 0)?;
+                let (head, key) = rec.pod_tail::<RecDelRec>().map_err(|_| INVALID)?;
+                ensure(head.flags & !allowed == 0 && head._r == 0 && !key.is_empty())?;
             }
             _ => return Err(INVALID),
         }
@@ -2018,3 +2023,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "driver_tests.rs"]
+mod side_tests;

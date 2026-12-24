@@ -708,10 +708,11 @@ fn a_full_journal_reopens_while_refused_clients_keep_retrying() {
         retry(&ledger, &refused);
     }
     let (clients, count) = (Arc::clone(&ledger), Arc::clone(&refused));
-    lock(&held).on_commit = Some(Box::new(move || {
+    lock(&held).on_commit = Some(Box::new(move |_| {
         for _ in 0..256 {
             retry(&clients, &count);
         }
+        None
     }));
     assert!(crate::journal::fixture::run(ledger.flush()));
     ledger.flush_intake();

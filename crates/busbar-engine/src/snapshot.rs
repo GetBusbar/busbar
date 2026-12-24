@@ -15,15 +15,14 @@ use busbar_host::Image;
 use busbar_plugin_sdk::auth::tag::D_OUTBOUND_STYLE as OUTBOUND_STYLE;
 use busbar_plugin_sdk::json;
 use busbar_plugin_sdk::plane::{tag as pt, HeadRouteRec, RouteAdmissionRec, RouteCallerRec};
-use busbar_plugin_sdk::plane::{
-    RouteHeaderRec, RouteMediaRec, RouteRec, CALLER_SIGNED, MONEY_UNIT,
-};
+use busbar_plugin_sdk::plane::{RouteHeaderRec, RouteRec, CALLER_SIGNED, MONEY_UNIT};
 use busbar_plugin_sdk::plane::{ROUTE_ADMIN, ROUTE_LINE, ROUTE_RECOVERY, SCOPE_WALK};
 use busbar_plugin_sdk::records::{tag as g, Records, U32Rec, U64Rec};
 use busbar_plugin_sdk::secure::SecureVec;
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 const BOOT_FATAL: u16 = 9007;
+const CREDENTIAL_UNRESOLVED: u16 = 8020;
 pub const LEGACY_TERM: &str = crate::frozen_customer_text::LEGACY_TERM;
 
 /// One of the plane's routes: its id, method bits (METHOD_*), class (ROUTE_*), caller class, admission scope
@@ -49,8 +48,6 @@ pub struct Route {
     pub auth_instances: Vec<String>,
     /// Per-route `routes.<id>.media.listen` UDP bind address, when configured.
     pub media_listen: Option<std::net::IpAddr>,
-    /// `D_ROUTE_MEDIA` flags (`MS_REMOTE | MS_MIRROR_ONLY`), plus bit 31 when `accepts > 0`.
-    pub media_flags: u32,
     /// Declared entry span name (`D_ROUTE_SPAN`), when present.
     pub span: Option<String>,
     pub pattern: String,
@@ -123,6 +120,9 @@ pub struct Member {
     pub params: Vec<(String, String)>,
     /// Hook names attached directly to this member entry (`hooks: [...]`).
     pub hooks: Vec<String>,
+    /// The carrier a call that names this member presents its own upstream key on, when the member is `passthrough` (its own
+    /// word or the block's default); an empty field refuses every such call.
+    pub caller: Option<Caller>,
 }
 
 impl Member {
@@ -171,6 +171,8 @@ pub struct Set {
     pub weights: Vec<u64>,
     /// Per-member numeric capacities (parallel to `members`, e.g. `context_max`).
     pub capacities: Vec<Vec<(String, u64)>>,
+    /// Per-member tier and tags (parallel to `members`).
+    pub labels: Vec<busbar_config::Labels>,
     /// Optional routing strategy word (e.g. `cheapest`, `fastest`, `least_busy`, `usage`).
     pub strategy: Option<String>,
     /// Optional fallback member-set name (`on_exhausted.fallback`).
@@ -189,7 +191,7 @@ pub struct Set {
 }
 
 /// Header field carrying a passthrough set's caller-supplied upstream key.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Caller {
     pub field: String,
     pub bearer: bool,
@@ -212,13 +214,13 @@ pub struct BearerLease {
     ttl: std::time::Duration,
     fast: arc_swap::ArcSwapOption<(Secret, std::time::Instant)>,
     state: std::sync::Mutex<(Option<Secret>, std::time::Instant, u8)>,
-    refresh: tokio::sync::Mutex<()>,
+    refresh: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Outcome of resolving a leased registration bearer (`BearerLease::resolve_async`).
 pub enum Lease {
-    Value(String),
-    Absent,
+    /// The `Bearer <secret>` header value, wiped on drop.
+    Value(Secret),
     Revoked,
 }
 
@@ -237,82 +239,49 @@ impl BearerLease {
             ttl,
             fast,
             state: std::sync::Mutex::new((initial, now, 0)),
-            refresh: tokio::sync::Mutex::new(()),
+            refresh: Arc::default(),
         }
     }
 
-    fn fresh_or_stale(&self) -> (Option<Lease>, Option<String>) {
+    fn fresh_or_stale(&self) -> (Option<Lease>, Option<Secret>) {
         if let Some((s, _)) = self
             .fast
             .load()
             .as_deref()
             .filter(|(_, at)| at.elapsed() < self.ttl)
         {
-            return (Some(Lease::Value(s.0.clone())), None);
+            return (Some(Lease::Value(s.clone())), None);
         }
         let guard = crate::lock_of(&self.state);
         let (cached, checked, misses) = &*guard;
         if checked.elapsed() < self.ttl {
             if let Some(s) = cached.as_ref() {
-                return (Some(Lease::Value(s.0.clone())), None);
+                return (Some(Lease::Value(s.clone())), None);
             }
             if *misses > 0 {
                 return (Some(Lease::Revoked), None);
             }
         }
-        (None, cached.as_ref().map(|s| s.0.clone()))
+        (None, cached.clone())
     }
 
-    /// Current `Bearer <secret>` header value, or [`Lease::Revoked`] once two consecutive scheduled renewals fail.
-    /// Renewals run asynchronously outside any std lock, with single-flight coalescing and stale-while-revalidate.
-    pub async fn resolve_async(&self, member: &str) -> Lease {
-        let (fresh, stale) = self.fresh_or_stale();
-        if let Some(lease) = fresh {
-            return lease;
-        }
-        let _refresh = match self.refresh.try_lock() {
-            Ok(g) => g,
-            Err(_) => match stale {
-                Some(val) => return Lease::Value(val),
-                None => self.refresh.lock().await,
-            },
-        };
-        if let (Some(lease), _) = self.fresh_or_stale() {
-            return lease;
-        }
-        let resolved = resolve_text_async(&self.key, self.custody.as_ref()).await;
-        let now = std::time::Instant::now();
-        let mut guard = crate::lock_of(&self.state);
-        let (cached, checked, misses) = &mut *guard;
-        *checked = now;
-        match resolved {
-            Some(val) => {
-                let header = format!("Bearer {val}");
-                let secret = Secret(header.clone());
-                self.fast.store(Some(Arc::new((secret.clone(), now))));
-                *cached = Some(secret);
-                *misses = 0;
-                Lease::Value(header)
-            }
-            None => {
-                *misses = misses.saturating_add(1);
-                if *misses >= 2 || cached.is_none() {
-                    if cached.take().is_some() {
-                        busbar_host::say!(
-                            2,
-                            " WARN busbar: BUSBAR-8027: member '{member}' upstream credential revoked at source; dropping cached credential"
-                        );
-                    }
-                    self.fast.store(None);
-                    Lease::Revoked
-                } else {
-                    cached.as_ref().map_or(Lease::Absent, |s| {
-                        self.fast.store(Some(Arc::new((s.clone(), now))));
-                        Lease::Value(s.0.clone())
-                    })
-                }
-            }
-        }
+    impl_one! {
+        /// Current `Bearer <secret>` header value, or [`Lease::Revoked`] once two consecutive scheduled renewals fail.
+        /// One renewal runs at a time, on a thread of its own that always records its result: a caller that goes away
+        /// while the source hangs never hides the miss. Meanwhile the others are served the stale value.
+        pub async fn resolve_async(self: &Arc<Self>, member: &str) -> Lease { let (fresh, stale) = self.fresh_or_stale(); if let Some(lease) = fresh { return lease; } let turn = match Arc::clone(&self.refresh).try_lock_owned() { Ok(turn) => turn, Err(_) => match stale { Some(val) => return Lease::Value(val), None => Arc::clone(&self.refresh).lock_owned().await, }, }; if let (Some(lease), _) = self.fresh_or_stale() { return lease; } let (say, said) = tokio::sync::oneshot::channel(); let (lease, name) = (Arc::clone(self), member.to_owned()); let renewal = move || { let now = lease.settle(&name, lease.read()); drop(turn); let _gone = say.send(now); }; let thread = std::thread::Builder::new().name("busbar-lease".to_owned()); if thread.spawn(renewal).is_err() { return self.settle(member, None); } said.await.unwrap_or(Lease::Revoked) }
+    }
+
+    /// The source, read now.
+    fn read(&self) -> Option<Secret> {
+        let value = resolve_secret(&self.key, self.custody.as_ref()).ok()??;
+        let text = std::str::from_utf8(value.as_slice()).ok()?;
+        Some(Secret(format!("Bearer {text}")))
+    }
+
+    impl_one! {
+        /// Records one renewal: a value starts a new lease; a miss keeps the cached value for one more, then drops it.
+        fn settle(&self, member: &str, resolved: Option<Secret>) -> Lease { let now = std::time::Instant::now(); let mut guard = crate::lock_of(&self.state); let (cached, checked, misses) = &mut *guard; *checked = now; if let Some(secret) = resolved { self.fast.store(Some(Arc::new((secret.clone(), now)))); *cached = Some(secret.clone()); *misses = 0; return Lease::Value(secret); } *misses = misses.saturating_add(1); if let Some(secret) = cached.as_ref().filter(|_| *misses < 2) { self.fast.store(Some(Arc::new((secret.clone(), now)))); return Lease::Value(secret.clone()); }; if cached.take().is_some() { busbar_host::say!(2, " WARN busbar: BUSBAR-8027: member '{member}' upstream credential revoked at source; dropping cached credential"); } self.fast.store(None); Lease::Revoked }
     }
 }
 
@@ -465,7 +434,6 @@ impl Snapshot {
         let mut protocol_auth: Vec<(String, String, String)> = Vec::new();
         let mut empty_walk = Vec::new();
         let mut issuing = Vec::new();
-        let mut media_routes: Vec<RouteMediaRec> = Vec::new();
         let mut route_spans: Vec<(u32, String)> = Vec::new();
         let mut head_spans: Vec<HeadSpan> = Vec::new();
         let mut enveloped = Vec::new();
@@ -511,7 +479,6 @@ impl Snapshot {
                 pt::D_ROUTE_CALLER => callers.extend(rec.pod::<RouteCallerRec>()),
                 pt::D_ROUTE_EMPTY_WALK => empty_walk.extend(rec.pod::<U32Rec>().map(|r| r.value)),
                 pt::D_ROUTE_ISSUES => issuing.extend(rec.pod::<U32Rec>().map(|r| r.value)),
-                pt::D_ROUTE_MEDIA => media_routes.extend(rec.pod::<RouteMediaRec>()),
                 pt::D_ROUTE_SPAN => {
                     if let Ok((hdr, tail)) = rec.pod_tail::<RouteHeaderRec>() {
                         if let Ok(name) = std::str::from_utf8(tail) {
@@ -660,16 +627,13 @@ impl Snapshot {
         let term = spec.map_or(LEGACY_TERM, |spec| spec.term.as_str());
         let adopts = spec.map_or(&[][..], |spec| spec.adopts.as_slice());
         let default_aud = plane_audience(settled, term, adopts, mount.as_deref());
+        let written = settled.route_blocks(term);
         for route in &mut routes {
-            route.audience =
-                route_audience(settled, term, route.id).or_else(|| default_aud.clone());
-            route.auth_instances = settled.route_auth_instances(term, route.id);
-            route.media_listen = settled
-                .route_media_listen(term, route.id)
-                .and_then(|s| s.parse::<std::net::IpAddr>().ok());
-            if let Some(mr) = media_routes.iter().find(|m| m.route == route.id) {
-                route.media_flags = mr.flags | if mr.accepts > 0 { 1 << 31 } else { 0 };
-            }
+            route.audience = written.audience(route.id).or_else(|| default_aud.clone());
+            route.auth_instances = written.auth_instances(route.id);
+            route.media_listen = written
+                .media_listen(route.id)
+                .map_err(|why| Refusal::new(BOOT_FATAL, why))?;
             if let Some((_, name)) = route_spans.iter().find(|(id, _)| *id == route.id) {
                 route.span = Some(name.clone());
             }
@@ -720,7 +684,7 @@ impl Snapshot {
         // Omit signed routes that no opened auth instance verifies and emit a boot warning.
         let mut said = Vec::new();
         routes.retain(|route| {
-            let unbound = route.caller == CALLER_SIGNED && !settled.binds_route(term, route.id);
+            let unbound = route.caller == CALLER_SIGNED && route.auth_instances.is_empty();
             if unbound {
                 said.push(format!(
                     "route '{}/{id}' ({}) is not served: no signature verifier is configured for this route (a \
@@ -765,6 +729,7 @@ impl Snapshot {
         } else {
             term
         };
+        let plane_plaintext = settled.accept(&[term]) & 1 != 0;
         for entry in entries {
             let refuse =
                 |why: &str| Refusal::new(BOOT_FATAL, format!("{section}.{}: {why}", entry.name));
@@ -773,28 +738,26 @@ impl Snapshot {
             let (provider, url) = (entry.provider.as_deref(), entry.url.as_deref());
             if let (None, Some(url)) = (provider, url) {
                 // A registration: its own URL, in the plane's own protocol, with no provider credential.
-                let Some(origin) = Origin::of(url) else {
-                    if legacy {
-                        return Err(refuse(&format!("`{url}` is no http(s) URL")));
-                    }
-                    continue;
-                };
+                let origin = Origin::of(url).ok_or_else(|| refuse(&no_url(url)))?;
                 // Its client config: the outbound store's trust for its host, its own `tls:` on top.
                 let tls = if origin.scheme == "https" || origin.scheme == "wss" {
                     match client_for(settled, entry.tls.as_ref(), &origin.host) {
                         Ok(client) => Some(client),
-                        Err(why) if legacy => return Err(refuse(&format!("the TLS trust: {why}"))),
-                        Err(_) => continue,
+                        Err(why) => return Err(refuse(&format!("the TLS trust: {why}"))),
                     }
                 } else {
                     None
                 };
-                let plane_plaintext = settled.accept(&[term]) & 1 != 0;
-                let initial_bearer = entry
-                    .bearer
-                    .as_ref()
-                    .and_then(|key| resolve_text(key, custody))
-                    .map(|key| Secret(format!("Bearer {key}")));
+                // An unleased bearer that does not resolve refuses the generation; a leased one is retried by its lease.
+                let resolved = match entry.bearer.as_ref().map(|key| resolve_text(key, custody)) {
+                    Some(Err(why)) if entry.bearer_cache_max_s.is_none() => {
+                        let what = format!("{section}.{}: `auth.bearer`", entry.name);
+                        return Err(unresolved(&what, &why));
+                    }
+                    Some(resolved) => resolved.unwrap_or_default(),
+                    None => None,
+                };
+                let initial_bearer = resolved.map(|key| Secret(format!("Bearer {key}")));
                 let bearer_lease = match (entry.bearer.as_ref(), entry.bearer_cache_max_s) {
                     (Some(key), Some(secs)) => Some(Arc::new(BearerLease::new(
                         key.clone(),
@@ -817,12 +780,8 @@ impl Snapshot {
                     connection: entry.connection.clone(),
                     connect_callback: entry.connect_callback.clone(),
                     tls,
-                    accepts_plaintext: entry.accepts_plaintext
-                        || plane_plaintext
-                        || settled.upgraded,
-                    private_reach: entry.allow_private
-                        || settled.upgraded
-                        || settled.outbound.allow_private,
+                    accepts_plaintext: entry.accepts_plaintext || plane_plaintext,
+                    private_reach: entry.allow_private || settled.outbound.allow_private,
                     ..Self::base_inline(entry, spec, max_requests)
                 });
                 continue;
@@ -843,15 +802,8 @@ impl Snapshot {
                 }
                 continue;
             };
-            let Some(origin) = Origin::of(&provider.base_url) else {
-                if legacy {
-                    return Err(refuse(&format!(
-                        "`{}` is no http(s) URL",
-                        provider.base_url
-                    )));
-                }
-                continue;
-            };
+            let origin = Origin::of(&provider.base_url)
+                .ok_or_else(|| refuse(&no_url(&provider.base_url)))?;
             // One client config per provider entry, built once here: the outbound store's trust for its host, the
             // entry's own `tls:` on top.
             let tls = if origin.scheme == "https" || origin.scheme == "wss" {
@@ -866,11 +818,10 @@ impl Snapshot {
                             clients.push((provider.name.as_str(), client.clone()));
                             client
                         }
-                        Err(why) if legacy => {
+                        Err(why) => {
                             let why = format!("the TLS trust of `{}`: {why}", provider.name);
                             return Err(refuse(&why));
                         }
-                        Err(_) => continue,
                     },
                 };
                 Some(client)
@@ -906,6 +857,12 @@ impl Snapshot {
                     None => None,
                 },
             };
+            let credential = match provider.api_key.as_ref().filter(|_| binds) {
+                Some(key) => resolve_text(key, custody).map_err(|why| {
+                    unresolved(&format!("provider '{}' api_key", provider.name), &why)
+                })?,
+                None => None,
+            };
             members.push(Member {
                 name: entry.name.clone(),
                 provider: provider.name.clone(),
@@ -924,12 +881,7 @@ impl Snapshot {
                 port: origin.port,
                 authority: origin.authority,
                 prefix: origin.prefix,
-                credential: provider
-                    .api_key
-                    .as_ref()
-                    .filter(|_| binds)
-                    .and_then(|key| resolve_text(key, custody))
-                    .map(|key| Secret(format!("Bearer {key}"))),
+                credential: credential.map(|key| Secret(format!("Bearer {key}"))),
                 bearer_lease: None,
                 mints,
                 connection: entry.connection.clone(),
@@ -941,17 +893,14 @@ impl Snapshot {
                 max_requests,
                 max_concurrent: entry.max_concurrent,
                 tls,
-                accepts_plaintext: provider.accepts_plaintext
-                    || (settled.accept(&[term]) & 1 != 0)
-                    || settled.upgraded,
+                accepts_plaintext: provider.accepts_plaintext || plane_plaintext,
                 upstream_name: entry.upstream_name.clone(),
-                private_reach: provider.private_reach
-                    || settled.upgraded
-                    || settled.outbound.allow_private,
+                private_reach: provider.private_reach || settled.outbound.allow_private,
                 provider_json: project_provider(&provider.extra, &schema_keys),
                 command: None,
                 params: entry.params.clone(),
                 hooks: entry.hooks.clone(),
+                caller: None,
             });
         }
         let sets = walks
@@ -963,6 +912,7 @@ impl Snapshot {
                 let mut idx_list = Vec::new();
                 let mut weights = Vec::new();
                 let mut capacities = Vec::new();
+                let mut labels = Vec::new();
                 for (m_idx, n) in listed.iter().enumerate() {
                     if let Some(pos) = members.iter().position(|m: &Member| m.name == *n) {
                         idx_list.push(pos);
@@ -972,6 +922,13 @@ impl Snapshot {
                             .unwrap_or((1, Vec::new()));
                         weights.push(w);
                         capacities.push(caps);
+                        let of_set = walks.set_labels.get(set_idx);
+                        labels.push(
+                            of_set
+                                .and_then(|l| l.get(m_idx))
+                                .cloned()
+                                .unwrap_or_default(),
+                        );
                     }
                 }
                 Set {
@@ -979,6 +936,7 @@ impl Snapshot {
                     members: idx_list,
                     weights,
                     capacities,
+                    labels,
                     strategy: walks.set_strategies.get(set_idx).cloned().flatten(),
                     fallback: walks.set_fallback.get(set_idx).cloned().flatten(),
                     explicit_weights: walks.set_explicit_weights.get(set_idx) == Some(&true),
@@ -998,10 +956,11 @@ impl Snapshot {
             })
             .collect::<Vec<Set>>();
         // Passthrough sets (BYOK): each fixed to the one carrier its callers present their own key on.
-        let sets = if spec.is_some() {
-            crate::byok::assemble(settled, term, sets, &members, &carriers)?
-        } else {
-            sets
+        let sets = match spec {
+            Some(plane) => {
+                crate::byok::assemble(settled, plane, &routes, sets, &mut members, &carriers)?
+            }
+            None => sets,
         };
         // The trust book's counterparties: each registration of a plane the catalog does not serve, with its
         // `trust.<term>` approval (none: nothing approved).
@@ -1159,6 +1118,8 @@ impl Snapshot {
     impl_one! {
         /// The walk `name` names: a member set first (the group the operator named wins), else one member.
         pub fn walk(&self, name: &str) -> Option<Walk<'_>> { if let Some(set) = self.sets.iter().find(|s| s.name == name) { return Some(Walk::Set(set)); } self.members.iter().position(|m| m.name == name).map(Walk::Member) }
+        /// The carrier the callers of `walk` present their own upstream key on, when it takes one: Busbar's key is then never sent.
+        pub(crate) fn caller_of<'s>(&'s self, walk: Walk<'s>) -> Option<&'s Caller> { match walk { Walk::Set(set) => set.caller.as_ref(), Walk::Member(at) => self.members.get(at)?.caller.as_ref() } }
     }
 
     impl_one! {
@@ -1316,11 +1277,10 @@ impl_one! { fn key_matches(allowed: &[(String, bool)], key: &str) -> bool { allo
 #[must_use]
 pub fn judge_providers(images: &[Image], settled: &Settled) -> Vec<String> {
     let mut refusals = Vec::new();
-    if settled.upgraded
-        || !settled
-            .providers
-            .iter()
-            .any(|p| !p.extra.is_empty() && !p.protocol.is_empty())
+    if !settled
+        .providers
+        .iter()
+        .any(|p| !p.extra.is_empty() && !p.protocol.is_empty())
     {
         return refusals;
     }
@@ -1431,42 +1391,65 @@ fn secret_of(key: &CfgKey) -> Option<SecureVec> {
     trim_secret(key, crate::secrets::SecretCustody::read_static(key)?)
 }
 
+/// `key`'s value: `None` when it states none. With custody (a generation that will serve) every other key resolves or
+/// says why, naming its module and never its value; `Err` never carries a plugin's own text.
 fn resolve_secret(
     key: &CfgKey,
     custody: Option<&crate::secrets::SecretCustody>,
-) -> Option<SecureVec> {
-    if let Some(Ok(Some(value))) = custody.map(|c| c.resolve_key_sync(key)) {
-        return trim_secret(key, value);
-    }
-    secret_of(key)
+) -> Result<Option<SecureVec>, String> {
+    let Some(custody) = custody else {
+        return Ok(secret_of(key));
+    };
+    let module = match key {
+        CfgKey::None => return Ok(None),
+        CfgKey::Text(_) => "inline",
+        CfgKey::Env(_) => "env",
+        CfgKey::File(_) => "file",
+        CfgKey::Module { module, .. } => module.as_str(),
+    };
+    let why = |class: &str| format!("(secret module '{module}') did not resolve: {class}");
+    let read = match key {
+        // A build that links no `env` or `file` module reads the source itself; a sealed file is never its own value.
+        CfgKey::Env(_) | CfgKey::File(_) if !custody.admits(module) => {
+            let sealed = busbar_config::stamp::LIFTED.marker;
+            secret_of(key).filter(|v| !v.as_slice().starts_with(sealed))
+        }
+        _ => custody
+            .resolve_key_coded_sync(key)
+            .map_err(|(code, _)| why(crate::secrets::SecretCustody::class_text(code)))?
+            .and_then(|value| trim_secret(key, value)),
+    };
+    read.map(Some)
+        .ok_or_else(|| why("unset, unreadable or empty"))
 }
 
 fn resolve_text(
-    key: &busbar_config::Key,
+    key: &CfgKey,
     custody: Option<&crate::secrets::SecretCustody>,
-) -> Option<String> {
-    if let Some(sec) = resolve_secret(key, custody) {
-        return std::str::from_utf8(sec.as_slice()).ok().map(str::to_owned);
+) -> Result<Option<String>, String> {
+    let Some(value) = resolve_secret(key, custody)? else {
+        return Ok(None);
+    };
+    match std::str::from_utf8(value.as_slice()) {
+        Ok(text) => Ok(Some(text.to_owned())),
+        Err(_) if custody.is_none() => Ok(None),
+        Err(_) => Err("resolved to a value that is not UTF-8 text".to_owned()),
     }
-    key.value()
 }
 
-async fn resolve_text_async(
-    key: &busbar_config::Key,
-    custody: Option<&crate::secrets::SecretCustody>,
-) -> Option<String> {
-    let sec = match custody {
-        Some(c) => trim_secret(key, c.resolve_key_coded(key).await.ok()??),
-        None if matches!(key, busbar_config::Key::File(_)) => {
-            let k = key.clone();
-            tokio::task::spawn_blocking(move || secret_of(&k))
-                .await
-                .ok()
-                .flatten()
-        }
-        None => secret_of(key),
-    };
-    sec.and_then(|s| std::str::from_utf8(s.as_slice()).ok().map(str::to_owned))
+/// The refusal of a stated credential that did not resolve (BUSBAR-8020); `what` names it.
+fn unresolved(what: &str, why: &str) -> Refusal {
+    Refusal::new(CREDENTIAL_UNRESOLVED, format!("{what} {why}"))
+}
+
+/// The refusal text of `url`, which gives no dial origin: never the user name or password it may hold.
+fn no_url(url: &str) -> String {
+    if url.contains('@') {
+        let why = "its URL is no http(s) URL (not shown: it may hold a user name or password)";
+        return why.to_owned();
+    }
+    let shown = busbar_host::image::fetch::printable_url(url);
+    format!("`{shown}` is no http(s) URL")
 }
 
 /// Whether at least one configured plane declares a `ROUTE_LINE` route (`--stdio`).
@@ -1513,192 +1496,10 @@ enum MinterKey<'s> {
     Authored(&'s str),
 }
 
-/// Each member's minting binding (by member index; `None` for a member that mints nothing), opened over `images` on
-/// `transport` with the outbound store's trust and optional [`crate::secrets::SecretCustody`].
-pub fn minters_with(
-    images: &[Image],
-    settled: &Settled,
-    snapshot: &Snapshot,
-    transport: &Arc<busbar_host::kinds::Transport>,
-    records: Option<&Arc<dyn busbar_host::needs::Records>>,
-    audit: Option<&busbar_host::needs::Opening>,
-    custody: Option<&crate::secrets::SecretCustody>,
-) -> Result<Vec<Option<Arc<Minter>>>, Refusal> {
-    let refused = judge_bindings(images, settled, snapshot);
-    if !refused.is_empty() {
-        return Err(Refusal::new(BOOT_FATAL, refused.join("; ")));
-    }
-    let outbound = Arc::new(settled.outbound.clone());
-    let mut opened: Vec<(MinterKey<'_>, Arc<Minter>)> = Vec::new();
-    let mut out = Vec::with_capacity(snapshot.members.len());
-    let open_minter = |spec: mint::Spec<'_>| {
-        Minter::open(
-            images,
-            spec,
-            Arc::clone(transport),
-            Arc::clone(&outbound),
-            audit,
-        )
-        .map(Arc::new)
-    };
-    for member in &snapshot.members {
-        let Some(style) = &member.mints else {
-            out.push(None);
-            continue;
-        };
-        let Some(provider) = member.backing(settled) else {
-            if let Some((name, module, config, word)) =
-                snapshot.authored.iter().find(|(n, _, _, _)| n == style)
-            {
-                if let Some((_, minter)) =
-                    opened.iter().find(|(k, _)| *k == MinterKey::Authored(name))
-                {
-                    out.push(Some(Arc::clone(minter)));
-                    continue;
-                }
-                let (bound_cfg, bound_secret) = match custody.and_then(|c| {
-                    mint::owner(
-                        images,
-                        name,
-                        word.as_deref().unwrap_or_default(),
-                        Some(module),
-                    )
-                    .ok()
-                    .map(|img| (c, img))
-                }) {
-                    Some((c, img)) => {
-                        let (rewritten, secrets, _) = c.bind_config(img, config)?;
-                        (Some(rewritten), secrets.into_iter().next())
-                    }
-                    None => (None, None),
-                };
-                let spec = mint::Spec {
-                    provider: &member.name,
-                    style: word.as_deref().unwrap_or_default(),
-                    credential: bound_secret,
-                    records: records.cloned(),
-                    name: Some(name),
-                    module: Some(module),
-                    config: Some(bound_cfg.as_deref().unwrap_or(config)),
-                    accept: Accept(settled.accept(&["identity-providers", name])),
-                    ..Default::default()
-                };
-                let minter = open_minter(spec)?;
-                opened.push((MinterKey::Authored(name), Arc::clone(&minter)));
-                out.push(Some(minter));
-            } else if let Some(connection) = member.connection.as_deref() {
-                let inst_name = format!("{}-{}-connection", snapshot.term, member.name);
-                let spec = mint::Spec {
-                    provider: &member.name,
-                    style,
-                    records: records.cloned(),
-                    settings: Some(connection),
-                    name: Some(&inst_name),
-                    accept: Accept(u8::from(member.accepts_plaintext)),
-                    ..Default::default()
-                };
-                out.push(Some(open_minter(spec)?));
-            } else {
-                out.push(None);
-            }
-            continue;
-        };
-        if let Some((_, minter)) = opened
-            .iter()
-            .find(|(k, _)| *k == MinterKey::Provider(&provider.name))
-        {
-            out.push(Some(Arc::clone(minter)));
-            continue;
-        }
-        let mut legacy_keyfile_defer = false;
-        let credential = match provider.api_key.as_ref() {
-            None | Some(CfgKey::None) => None,
-            Some(key) => match (settled.upgraded && style == "jwt-bearer", key) {
-                (true, CfgKey::Env(var)) => match std::env::var(var) {
-                    Ok(val) if !val.trim_start().starts_with('{') => {
-                        let ok = !val.is_empty()
-                            && !val.chars().any(char::is_control)
-                            && std::fs::metadata(&val).is_ok_and(|m| m.is_file());
-                        if !ok {
-                            return Err(Refusal::new(
-                                BOOT_FATAL,
-                                format!("CONFIG: `auth.{}-outbound`: `/credential` was not converted to an existing key file", provider.name),
-                            ));
-                        }
-                        let fk = CfgKey::File(std::path::PathBuf::from(&val));
-                        match custody.map(|c| c.resolve_key_coded_sync(&fk)) {
-                            Some(Ok(bytes)) => bytes,
-                            Some(Err(_)) => {
-                                legacy_keyfile_defer = true;
-                                None
-                            }
-                            None => resolve_secret(&fk, None),
-                        }
-                    }
-                    _ => resolve_secret(key, custody),
-                },
-                _ => match custody {
-                    Some(c) => match c.resolve_key_coded_sync(key) {
-                        Ok(bytes) => bytes,
-                        Err((code, _))
-                            if matches!(key, CfgKey::File(_) | CfgKey::Module { .. }) =>
-                        {
-                            let m = match key {
-                                CfgKey::File(_) => "file",
-                                CfgKey::Module { module, .. } => module.as_str(),
-                                _ => "env",
-                            };
-                            let class = crate::secrets::SecretCustody::class_text(code);
-                            return Err(Refusal::new(
-                                8020,
-                                format!("provider '{}' api_key (secret module '{m}') did not resolve: {class}", provider.name),
-                            ));
-                        }
-                        Err(_) => None,
-                    },
-                    None => resolve_secret(key, None),
-                },
-            },
-        };
-        if legacy_keyfile_defer {
-            out.push(None);
-            continue;
-        }
-        let mut bound = Bound::of(snapshot, member, provider, style);
-        let mut authored_secret: Option<SecureVec> = None;
-        if let (Some(_), Some(c), Some(cfg)) = (bound.module, custody, bound.config.as_deref()) {
-            if let Ok(img) = mint::owner(images, &bound.name, &bound.style, bound.module) {
-                let (rewritten, secrets, _) = c.bind_config(img, cfg)?;
-                bound.config = Some(rewritten);
-                authored_secret = secrets.into_iter().next();
-            }
-        }
-        let spec = mint::Spec {
-            provider: &provider.name,
-            style: &bound.style,
-            credential: if bound.module.is_some() {
-                authored_secret
-            } else {
-                credential
-            },
-            token_url: provider.token_url.as_deref(),
-            scope: provider.scope.as_deref(),
-            records: records.cloned(),
-            settings: bound.settings,
-            name: Some(&bound.name),
-            module: bound.module,
-            config: bound.config.as_deref(),
-            accept: Accept(match bound.module {
-                Some(_) => settled.accept(&["identity-providers", &bound.name]),
-                None => provider.accept,
-            }),
-            private_reach: provider.token_private_reach.clone(),
-        };
-        let minter = open_minter(spec)?;
-        opened.push((MinterKey::Provider(&provider.name), Arc::clone(&minter)));
-        out.push(Some(minter));
-    }
-    Ok(out)
+impl_one! {
+    /// Each member's minting binding (by member index; `None` for a member that mints nothing), opened over `images` on
+    /// `transport` with the outbound store's trust and optional [`crate::secrets::SecretCustody`].
+    pub fn minters_with(images: &[Image], settled: &Settled, snapshot: &Snapshot, transport: &Arc<busbar_host::kinds::Transport>, records: Option<&Arc<dyn busbar_host::needs::Records>>, audit: Option<&busbar_host::needs::Opening>, custody: Option<&crate::secrets::SecretCustody>,) -> Result<Vec<Option<Arc<Minter>>>, Refusal> { let refused = judge_bindings(images, settled, snapshot); if !refused.is_empty() { return Err(Refusal::new(BOOT_FATAL, refused.join("; "))); } let outbound = Arc::new(settled.outbound.clone()); let mut opened: Vec<(MinterKey<'_>, Arc<Minter>)> = Vec::new(); let mut out = Vec::with_capacity(snapshot.members.len()); let open_minter = |spec: mint::Spec<'_>| { Minter::open(images, spec, Arc::clone(transport), Arc::clone(&outbound), audit,).map(Arc::new) }; for member in &snapshot.members { let Some(style) = &member.mints else { out.push(None); continue; }; let Some(provider) = member.backing(settled) else { if let Some((name, module, config, word)) = snapshot.authored.iter().find(|(n, _, _, _)| n == style) { if let Some((_, minter)) = opened.iter().find(|(k, _)| *k == MinterKey::Authored(name)) { out.push(Some(Arc::clone(minter))); continue; } let (bound_cfg, bound_secret) = match custody.and_then(|c| { mint::owner(images, name, word.as_deref().unwrap_or_default(), Some(module),).ok().map(|img| (c, img)) }) { Some((c, img)) => { let (rewritten, secrets, _) = c.bind_config(img, config)?; (Some(rewritten), secrets.into_iter().next()) } None => (None, None), }; let spec = mint::Spec { provider: &member.name, style: word.as_deref().unwrap_or_default(), credential: bound_secret, records: records.cloned(), name: Some(name), module: Some(module), config: Some(bound_cfg.as_deref().unwrap_or(config)), accept: Accept(settled.accept(&["identity-providers", name])),..Default::default() }; let minter = open_minter(spec)?; opened.push((MinterKey::Authored(name), Arc::clone(&minter))); out.push(Some(minter)); } else if let Some(connection) = member.connection.as_deref() { let inst_name = format!("{}-{}-connection", snapshot.term, member.name); let spec = mint::Spec { provider: &member.name, style, records: records.cloned(), settings: Some(connection), name: Some(&inst_name), accept: Accept(u8::from(member.accepts_plaintext)),..Default::default() }; out.push(Some(open_minter(spec)?)); } else { out.push(None); } continue; }; if let Some((_, minter)) = opened.iter().find(|(k, _)| *k == MinterKey::Provider(&provider.name)) { out.push(Some(Arc::clone(minter))); continue; } let credential = match provider.api_key.as_ref() { None | Some(CfgKey::None) => None, Some(key) => match custody { Some(c) => match c.resolve_key_coded_sync(key) { Ok(bytes) => bytes, Err((code, _)) if matches!(key, CfgKey::File(_) | CfgKey::Module { .. }) => { let m = match key { CfgKey::File(_) => "file", CfgKey::Module { module, .. } => module.as_str(), _ => "env", }; let class = crate::secrets::SecretCustody::class_text(code); return Err(Refusal::new(CREDENTIAL_UNRESOLVED, format!("provider '{}' api_key (secret module '{m}') did not resolve: {class}", provider.name),)); } Err(_) => None, }, None => secret_of(key), }, }; let mut bound = Bound::of(snapshot, member, provider, style); let mut authored_secret: Option<SecureVec> = None; if let (Some(_), Some(c), Some(cfg)) = (bound.module, custody, bound.config.as_deref()) { if let Ok(img) = mint::owner(images, &bound.name, &bound.style, bound.module) { let (rewritten, secrets, _) = c.bind_config(img, cfg)?; bound.config = Some(rewritten); authored_secret = secrets.into_iter().next(); } } let spec = mint::Spec { provider: &provider.name, style: &bound.style, credential: if bound.module.is_some() { authored_secret } else { credential }, token_url: provider.token_url.as_deref(), scope: provider.scope.as_deref(), records: records.cloned(), settings: bound.settings, name: Some(&bound.name), module: bound.module, config: bound.config.as_deref(), accept: Accept(match bound.module { Some(_) => settled.accept(&["identity-providers", &bound.name]), None => provider.accept, }), private_reach: provider.token_private_reach.clone(), }; let minter = open_minter(spec)?; opened.push((MinterKey::Provider(&provider.name), Arc::clone(&minter))); out.push(Some(minter)); } Ok(out) }
 }
 
 // Resolved outbound auth binding for one member (implicit style or authored `identity-providers` instance).
@@ -1875,18 +1676,6 @@ pub fn judge_styled(images: &[busbar_host::Image], settled: &Settled) -> Vec<Str
         let unresolved =
             |why: &str| format!("{name}: /credential: the secret reference at /credential {why}");
         let value = secret_of(key);
-        // Upgraded jwt-bearer env vars naming a key file path are converted at first boot, not refused here.
-        if settled.upgraded && word == "jwt-bearer" {
-            if let busbar_config::Key::Env(_) = key {
-                let is_json = value
-                    .as_ref()
-                    .and_then(|v| std::str::from_utf8(v.as_slice()).ok())
-                    .is_some_and(|s| s.trim_start().starts_with('{'));
-                if !is_json {
-                    continue;
-                }
-            }
-        }
         if declares(
             image,
             busbar_plugin_sdk::auth::tag::D_JUDGE_CREDENTIAL,
@@ -2004,7 +1793,22 @@ pub fn judge_bindings(
     // authored instance -> (provider, fill) per member reaching it.
     let mut reached: Vec<(String, String, Option<String>)> = Vec::new();
     for member in &snapshot.members {
-        let (Some(style), Some(provider)) = (&member.mints, member.backing(settled)) else {
+        let Some(style) = &member.mints else {
+            continue;
+        };
+        let Some(provider) = member.backing(settled) else {
+            // A registration mints through its own `connection`, or the authored instance its `auth:` names.
+            let bound = member.connection.is_some()
+                || snapshot.authored.iter().any(|(name, ..)| name == style);
+            if !bound {
+                push(
+                    format!(
+                        "{}.{}: `auth: {style}` names no `identity-providers` entry that states `settings`",
+                        snapshot.term, member.name
+                    ),
+                    &mut out,
+                );
+            }
             continue;
         };
         let bound = Bound::of(snapshot, member, provider, style);
@@ -2147,7 +1951,6 @@ impl Snapshot {
     }
 }
 
-/// A method's METHOD_* bit.
 /// The route of `routes` `method` and `path` match with the most literal segments (the first on a tie), and how many.
 fn best<'r>(routes: &'r [Route], method: &str, path: &str) -> Option<(usize, &'r Route)> {
     let bit = method_bit(method)?;
@@ -2163,6 +1966,7 @@ fn best<'r>(routes: &'r [Route], method: &str, path: &str) -> Option<(usize, &'r
     best
 }
 
+/// A method's METHOD_* bit.
 fn method_bit(method: &str) -> Option<u32> {
     Some(match method {
         "POST" => 1 << 2,
@@ -2177,6 +1981,7 @@ fn method_bit(method: &str) -> Option<u32> {
         _ => return None,
     })
 }
+
 /// Whether `path` matches `pattern` (empty segments skipped on both; a literal matches exactly, `{name}` one
 /// segment, a terminal `{*name}` the rest): the count of literal segments matched.
 fn matches(pattern: &str, path: &str) -> Option<usize> {
@@ -2206,7 +2011,8 @@ struct Origin {
 impl Origin {
     fn of(url: &str) -> Option<Self> {
         let (scheme, rest) = url.split_once("://")?;
-        let default = match scheme {
+        let scheme = scheme.to_ascii_lowercase();
+        let default = match scheme.as_str() {
             "http" | "ws" => 80,
             "https" | "wss" => 443,
             _ => return None,
@@ -2214,6 +2020,10 @@ impl Origin {
         let (authority, tail) = rest
             .find(['/', '?', '#'])
             .map_or((rest, ""), |at| rest.split_at(at));
+        // A URL never carries the credential: `user@` is no part of a dial host.
+        if authority.contains('@') {
+            return None;
+        }
         let path = tail.split(['?', '#']).next().unwrap_or("");
         let (host, port) = match authority.rsplit_once(':') {
             Some((host, port)) if !port.contains(']') => (host, port.parse().ok()?),
@@ -2224,7 +2034,7 @@ impl Origin {
         }
         let authority = if port == default { host } else { authority }.to_owned();
         Some(Self {
-            scheme: scheme.to_owned(),
+            scheme,
             host: host.trim_matches(['[', ']']).to_owned(),
             port,
             authority,
@@ -2272,25 +2082,6 @@ fn authorization_servers(settled: &Settled, term: &str, adopts: &[String]) -> Ve
     words.map(str::to_owned).collect()
 }
 
-/// An explicit per-route audience (`<term>.routes.<id>.audience`), when written.
-fn route_audience(settled: &Settled, term: &str, id: u32) -> Option<String> {
-    let doc: Value = yaml::from_str(&settled.source.0).ok()?;
-    let routes = doc
-        .get(term)
-        .and_then(|block| block.get("routes"))
-        .and_then(Value::as_mapping)?;
-    for (key, value) in routes {
-        let matched = key
-            .as_str()
-            .and_then(|s| s.parse::<u32>().ok())
-            .or_else(|| key.as_u64().and_then(|n| u32::try_from(n).ok()));
-        if matched == Some(id) {
-            return value.str_of("audience").map(str::to_owned);
-        }
-    }
-    None
-}
-
 /// Path component of `settings.redirect_uri` (or top-level `redirect_uri`) on an authored identity-provider JSON bag.
 fn callback_path_of(settings: &str) -> Option<String> {
     let doc = busbar_plugin_sdk::json::parse_value(settings.as_bytes()).ok()?;
@@ -2306,6 +2097,10 @@ fn callback_path_of(settings: &str) -> Option<String> {
     let path = &tail[..tail.find(['?', '#']).unwrap_or(tail.len())];
     (!path.is_empty()).then(|| path.to_owned())
 }
+
+#[cfg(test)]
+#[path = "snapshot_tests.rs"]
+mod refusal_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2389,13 +2184,12 @@ mod tests {
             audience: None,
             auth_instances: Vec::new(),
             media_listen: None,
-            media_flags: 0,
             span: None,
             pattern: pattern.into(),
         };
         let snapshot = Snapshot {
             routes: vec![
-                route(9, 4, "/{provider}/v1/chat/completions"),
+                route(9, 4, "/{provider}/chat/completions"),
                 route(2, 4, "/v1/chat/completions"),
             ],
             ..Snapshot::default()
@@ -2403,6 +2197,11 @@ mod tests {
         assert_eq!(
             snapshot.route("POST", "/v1/chat/completions").map(|r| r.id),
             Some(2)
+        );
+        assert_eq!(
+            snapshot.route("POST", "/eu/chat/completions").map(|r| r.id),
+            Some(9),
+            "the pattern route matches the same shape"
         );
         assert_eq!(snapshot.route("GET", "/v1/chat/completions"), None);
         assert_eq!(method_bit("DELETE"), Some(1 << 5));
@@ -2681,6 +2480,7 @@ mod binding_tests {
             bearer_lease: None,
             mints: None,
             connection: None,
+            caller: None,
             connect_callback: None,
             probe: None,
             max_requests: None,
@@ -2728,72 +2528,57 @@ pools:
         );
     }
 
+    fn leased(key: CfgKey, ttl: Duration, cached: &str) -> Arc<BearerLease> {
+        let cached = Some(Secret(cached.to_owned()));
+        Arc::new(BearerLease::new(key, None, ttl, cached))
+    }
+
+    async fn served(lease: &Arc<BearerLease>) -> Option<String> {
+        match lease.resolve_async("m").await {
+            Lease::Value(value) => Some(value.0.clone()),
+            Lease::Revoked => None,
+        }
+    }
+
     #[tokio::test]
     async fn bearer_lease_fast_path_serves_cached_and_refreshes_after_ttl() {
-        let lease = BearerLease::new(
-            busbar_config::Key::Text("secret-v2".into()),
-            None,
-            std::time::Duration::from_secs(60),
-            Some(Secret("Bearer secret-v1".into())),
-        );
-        assert!(matches!(
-            lease.resolve_async("m").await,
-            Lease::Value(ref v) if v == "Bearer secret-v1"
-        ));
-        let expired = BearerLease::new(
-            busbar_config::Key::Text("secret-v2".into()),
-            None,
-            std::time::Duration::ZERO,
-            Some(Secret("Bearer secret-v1".into())),
-        );
-        assert!(matches!(
-            expired.resolve_async("m").await,
-            Lease::Value(ref v) if v == "Bearer secret-v2"
-        ));
+        let key = || CfgKey::Text("secret-v2".into());
+        let lease = leased(key(), Duration::from_secs(60), "Bearer secret-v1");
+        assert_eq!(served(&lease).await.as_deref(), Some("Bearer secret-v1"));
+        let expired = leased(key(), Duration::ZERO, "Bearer secret-v1");
+        assert_eq!(served(&expired).await.as_deref(), Some("Bearer secret-v2"));
     }
 
     #[tokio::test]
     async fn bearer_lease_first_miss_grants_full_ttl_grace_before_revoking() {
-        let missing = busbar_config::Key::File(std::path::PathBuf::from(
-            "/nonexistent/busbar-lease-grace-test-secret",
-        ));
-        let ttl = std::time::Duration::from_millis(60);
-        let lease = BearerLease::new(missing, None, ttl, Some(Secret("Bearer cached".into())));
-        // Expire initial lease so the next request triggers the 1st renewal miss.
-        tokio::time::sleep(ttl + std::time::Duration::from_millis(10)).await;
-        assert!(matches!(
-            lease.resolve_async("m").await,
-            Lease::Value(ref v) if v == "Bearer cached"
-        ));
-        // Immediate follow-up requests within the grace TTL MUST still serve the cached secret.
-        assert!(matches!(
-            lease.resolve_async("m").await,
-            Lease::Value(ref v) if v == "Bearer cached"
-        ));
-        assert!(matches!(
-            lease.resolve_async("m").await,
-            Lease::Value(ref v) if v == "Bearer cached"
-        ));
-        // After the full grace TTL elapses, the 2nd scheduled miss revokes the credential.
-        tokio::time::sleep(ttl + std::time::Duration::from_millis(10)).await;
-        assert!(matches!(lease.resolve_async("m").await, Lease::Revoked));
+        let missing = CfgKey::File("/nonexistent/busbar-lease-grace-test-secret".into());
+        // Far longer than the test: only `lapse` ends a lease, never a slow runner.
+        let ttl = Duration::from_secs(10);
+        let lease = leased(missing, ttl, "Bearer cached");
+        let lapse = || {
+            let past = std::time::Instant::now().checked_sub(ttl);
+            crate::lock_of(&lease.state).1 = past.expect("the host is up longer than a lease");
+            lease.fast.store(None);
+        };
+        // The first renewal misses: the cached secret is served for one full lease more.
+        lapse();
+        for _ in 0..3 {
+            assert_eq!(served(&lease).await.as_deref(), Some("Bearer cached"));
+        }
+        assert_eq!(crate::lock_of(&lease.state).2, 1, "one scheduled miss");
+        // The second scheduled miss revokes the credential.
+        lapse();
+        assert_eq!(served(&lease).await, None);
         // Stale-while-revalidate: while a refresh is held, concurrent callers receive stale cached value.
-        let swr = BearerLease::new(
-            busbar_config::Key::Text("new-secret".into()),
-            None,
-            std::time::Duration::ZERO,
-            Some(Secret("Bearer stale".into())),
+        let swr = leased(
+            CfgKey::Text("new-secret".into()),
+            Duration::ZERO,
+            "Bearer stale",
         );
         let hold = swr.refresh.lock().await;
-        assert!(matches!(
-            swr.resolve_async("m").await,
-            Lease::Value(ref v) if v == "Bearer stale"
-        ));
+        assert_eq!(served(&swr).await.as_deref(), Some("Bearer stale"));
         drop(hold);
-        assert!(matches!(
-            swr.resolve_async("m").await,
-            Lease::Value(ref v) if v == "Bearer new-secret"
-        ));
+        assert_eq!(served(&swr).await.as_deref(), Some("Bearer new-secret"));
     }
 
     #[test]

@@ -349,19 +349,21 @@
 # idiomatic AnswerSlab POD layout, zero-alloc SlabBuilder, single-pass host validator, plane r5 and transport r2
 # D_ANSWER_SLAB opt-in, unified TransportOut::SlabHead across busbar-host and plugin-loader, Q24 custody,
 # unpacked flat H1 passthrough, and batched audit chain; zero *_one! packing macros in slab.rs, RC3 59959 / 60500.
-busbar	1815
-busbar-admin	9467
-busbar-artifact-verifier	4761
-busbar-config	5541
-busbar-contract	16624
-busbar-crypto	3453
-busbar-crypto-backend	1797
-busbar-engine	33483
-busbar-ffi	5059
-busbar-host	9827
-busbar-kernel-breaker	1736
-busbar-plugin-sdk	44574
-busbar-ports	2735
+# Codeaudit Wave 1 and 2 consolidated: rows re-taken (counted by hand under the core-lines rule, CI measures; exact on the merge with dev after !4486 and !4488). It goes down: the breaker
+# unit, budget, classifier and port no production code called are gone (busbar-kernel-breaker 1736 -> 748).
+busbar	1828
+busbar-admin	9465
+busbar-artifact-verifier	4727
+busbar-config	5738
+busbar-contract	16517
+busbar-crypto	3482
+busbar-crypto-backend	1796
+busbar-engine	33310
+busbar-ffi	5303
+busbar-host	9866
+busbar-kernel-breaker	748
+busbar-plugin-sdk	44919
+busbar-ports	2586
 busbar-seal	41
-plugin-loader	18872
-total	159785
+plugin-loader	19101
+total	159427

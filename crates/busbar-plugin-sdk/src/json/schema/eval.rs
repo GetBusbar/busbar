@@ -693,9 +693,35 @@ fn equal(a: &Value, b: &Value, cx: &mut Cx) -> Result<bool, Fail> {
     })
 }
 
-/// An instance for a refusal, bounded.
+/// Text that takes its first bytes, more than [`SHOWN`] characters of them, and refuses the write after.
+#[derive(Default)]
+struct Head(Vec<u8>);
+
+impl Head {
+    const ROOM: usize = 4 * (SHOWN + 2);
+}
+
+impl std::io::Write for Head {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let n = bytes.len().min(Self::ROOM - self.0.len());
+        self.0.extend_from_slice(&bytes[..n]);
+        // Zero for a non-empty write is `WriteZero` to every caller of `write_all`.
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// An instance for a refusal, bounded: only the part shown is ever serialized.
 fn shown(v: &Value) -> String {
-    cut(crate::json::to_string(v).unwrap_or_else(|_| String::from("<value>")))
+    let mut head = Head::default();
+    let written = crate::json::to_writer(&mut head, v);
+    if written.is_err() && head.0.len() < Head::ROOM {
+        return String::from("<value>");
+    }
+    // The room may end inside a character; `cut` ends the text before it.
+    cut(String::from_utf8_lossy(&head.0).into_owned())
 }
 
 /// `text`, its characters past [`SHOWN`] replaced by `...`.

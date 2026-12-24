@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use busbar_host::errors::Refusal;
+use busbar_plugin_sdk::net::ReachOrigin;
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 pub const ENV: &str = "BUSBAR_CONFIG";
@@ -50,7 +51,7 @@ impl std::fmt::Debug for Key {
 }
 
 pub(crate) const SECRET_FILE_MAX: u64 = 16 * 1024 * 1024;
-fn read_secret_file(path: &Path) -> Option<String> {
+pub(crate) fn read_secret_file(path: &Path) -> Option<String> {
     use std::io::Read;
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
@@ -206,7 +207,7 @@ pub struct Provider {
     pub tls: Option<busbar_host::tls::Trust>,
     /// True only when explicitly authorized (`allow_private: true`) to reach private/loopback addresses.
     pub private_reach: bool,
-    pub token_private_reach: Vec<String>,
+    pub token_private_reach: Vec<ReachOrigin>,
     pub extra: std::collections::BTreeMap<String, String>,
 }
 
@@ -243,7 +244,6 @@ pub struct Settled {
     pub unset: Vec<String>,
     pub refusals: Vec<String>,
     pub migration: Vec<String>,
-    pub upgraded: bool,
     pub plugins: busbar_host::image::dir::Plugins,
     pub outbound: busbar_host::tls::Outbound,
     pub server_timing: bool,
@@ -251,12 +251,25 @@ pub struct Settled {
     pub security_headers: busbar_host::carriers::SecurityHeaders,
     pub source: Source,
     pub tls: Vec<(&'static str, Result<crate::launch::TlsRefs, String>)>,
-    pub read: Source,
+    pub(crate) doc: Parsed,
+}
+
+/// [`Settled::source`] parsed once, each old `advanced:` key carried to its new home: never printed, and equal whenever the
+/// sources are.
+#[derive(Clone)]
+pub(crate) struct Parsed(std::sync::Arc<Value>);
+
+impl_one! {
+    impl PartialEq for Parsed { fn eq(&self, _: &Self) -> bool { true } }
+    impl Eq for Parsed {}
+    impl std::fmt::Debug for Parsed { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Parsed(<redacted>)") } }
 }
 
 impl Settled {
-    pub(crate) fn document(&self) -> Value {
-        document(&self.source.0).unwrap_or(Value::Null)
+    impl_one! {
+        pub(crate) fn document(&self) -> std::sync::Arc<Value> { std::sync::Arc::clone(&self.doc.0) }
+        /// Takes over `other`'s config text (the file as it reads after a store write-back).
+        pub fn adopt_source(&mut self, other: &Self) { self.source.clone_from(&other.source); self.doc.clone_from(&other.doc); }
     }
 
     /// Maps each string-named entry of top-level map `term`, in document order, skipping `None`s.
@@ -326,7 +339,7 @@ impl Settled {
     /// reads it (1 plaintext, 2 unverified TLS); 0 when it states none.
     pub fn accept(&self, path: &[&str]) -> u8 {
         let doc = self.document();
-        let block = path.iter().try_fold(&doc, |node, key| node.get(*key));
+        let block = path.iter().try_fold(&*doc, |node, key| node.get(*key));
         block
             .and_then(|block| block.get("insecure_transport"))
             .filter(|value| !value.is_null())
@@ -393,28 +406,26 @@ fn read_file(path: &Path) -> Result<String, Refusal> {
 /// Reads and settles the config file at `path` and its provider catalog (`--providers`, else `providers_file:`,
 /// else `providers.yaml` beside the config file; a missing catalog is an empty one).
 pub fn load(path: &Path, providers: Option<&str>) -> Result<Settled, Refusal> {
-    load_as(path, providers, false)
+    load_as(path, providers)
 }
 
-/// [`load`], with `--config-only` stated or not: an unstamped document is read as the 1.5.5 upgrade plans it
-/// ([`crate::upgrade`]), and under `--config-only` a 1.5.5 overlay still pending its fold refuses it.
-pub fn load_as(
-    path: &Path,
-    providers: Option<&str>,
-    _config_only: bool,
-) -> Result<Settled, Refusal> {
+/// The one `config_version` this release reads.
+const CONFIG_VERSION: u64 = 1;
+
+/// [`load`]: the file as written, which must carry the current `config_version` stamp.
+pub fn load_as(path: &Path, providers: Option<&str>) -> Result<Settled, Refusal> {
     let raw = read_file(path)?;
     let (text, unset) = interpolate(&raw)?;
     let doc = document(&text)?;
-    if doc.get("config_version").is_none() {
+    let stamp = doc.get("config_version").map(Value::as_u64);
+    if stamp != Some(Some(CONFIG_VERSION)) {
         let p = path.display();
-        return Err(Refusal::new(
-            BOOT_FATAL,
-            format!(
-                "CONFIG: {p} is an unstamped 1.5.x config (missing `config_version: 1`); \
-                 run `busbar-migrate {p}` first"
-            ),
-        ));
+        let why = if stamp.is_none() {
+            format!("is an unstamped 1.5.x config (missing `config_version: 1`); run `busbar-migrate {p}` first")
+        } else {
+            format!("states a `config_version` this release does not read; the current one is {CONFIG_VERSION}")
+        };
+        return Err(Refusal::new(BOOT_FATAL, format!("CONFIG: {p} {why}")));
     }
     let (catalog, catalog_path) = resolve_catalog(path, &doc, providers)?;
     settle(&doc, text, unset, &catalog, catalog_path)
@@ -422,12 +433,11 @@ pub fn load_as(
 
 impl_one! {
     /// Like [`load_as`], also returning the canonical interpolated provider catalog text.
-    pub fn load_as_with_catalog(path: &Path, providers: Option<&str>, _config_only: bool) -> Result<(Settled, String), Refusal> { let raw = read_file(path)?; let (text, unset) = interpolate(&raw)?; let doc = document(&text)?; if doc.get("config_version").is_none() { let p = path.display(); return Err(Refusal::new(BOOT_FATAL, format!("CONFIG: {p} is an unstamped 1.5.x config (missing `config_version: 1`); run `busbar-migrate {p}` first"))); } let (catalog, catalog_path) = resolve_catalog(path, &doc, providers)?; let settled = settle(&doc, text, unset, &catalog, catalog_path)?; let prov = settled.providers_source.0.clone(); Ok((settled, prov)) }
+    pub fn load_as_with_catalog(path: &Path, providers: Option<&str>) -> Result<(Settled, String), Refusal> { let settled = load_as(path, providers)?; let prov = settled.providers_source.0.clone(); Ok((settled, prov)) }
     pub fn same_section(a: &str, b: &str, key: &str) -> bool { let get = |s: &str| document(s).ok().and_then(|d| d.get(key).cloned()).unwrap_or(Value::Null); yaml::same_tree(&get(a), &get(b)) }
     pub fn same_tree(a: &str, b: &str) -> bool { match (document(a), document(b)) { (Ok(va), Ok(vb)) => yaml::same_tree(&va, &vb), _ => false } }
 }
 
-/// Settles an in-memory planned 1.5.5 -> 1.6.0 config document for `path` without writing to disk.
 /// Removes removed 1.5.5 `notes:` fields from catalog entries (`true` when any changed).
 pub fn strip_legacy_catalog_notes(catalog: &mut Value) -> bool {
     let Value::Map(entries) = catalog else {
@@ -442,29 +452,6 @@ pub fn strip_legacy_catalog_notes(catalog: &mut Value) -> bool {
         }
     }
     changed
-}
-
-pub fn load_planned(
-    path: &Path,
-    text: String,
-    unset: Vec<String>,
-    mut report: Vec<String>,
-    read: String,
-) -> Result<Settled, Refusal> {
-    let doc = document(&text)?;
-    let (mut catalog, catalog_path) = resolve_catalog(path, &doc, None)?;
-    if let Ok(mut cat_doc) = yaml::from_str::<Value>(&catalog) {
-        if strip_legacy_catalog_notes(&mut cat_doc) {
-            if let Ok(cleaned) = yaml::to_string(&cat_doc) {
-                catalog = cleaned;
-            }
-        }
-    }
-    let mut settled = settle(&doc, text, unset, &catalog, catalog_path)?;
-    settled.migration.append(&mut report);
-    settled.read = Source(read);
-    settled.upgraded = true;
-    Ok(settled)
 }
 
 fn resolve_catalog(
@@ -483,7 +470,13 @@ fn resolve_catalog(
     let catalog = match std::fs::read_to_string(&catalog_path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => String::new(),
-        Err(_) => read_file(&catalog_path)?,
+        Err(e) => {
+            let at = catalog_path.display();
+            let why = format!(
+                "cannot read provider catalog '{at}': {e} (set `providers_file:` or --providers)"
+            );
+            return Err(Refusal::new(BOOT_FATAL, why));
+        }
     };
     Ok((catalog, catalog_path))
 }
@@ -511,7 +504,9 @@ impl_one! {
     pub fn read_literal(text: &str, catalog: &str, providers_path: PathBuf) -> Result<Settled, Refusal> { settle_literal(&document(text)?, text.to_owned(), Vec::new(), catalog.to_owned(), providers_path) }
     fn settle(doc: &Value, text: String, mut unset: Vec<String>, catalog: &str, providers_path: PathBuf) -> Result<Settled, Refusal> { let (catalog, more) = interpolate(catalog)?; for name in more { if !unset.contains(&name) { unset.push(name); } } settle_literal(doc, text, unset, catalog, providers_path) }
     /// Whether the interpolated tree `real` has the shape of `inert` (each `${VAR}` an [`INERT`] scalar): the same keys, lengths and node kinds, and every scalar no variable touches unchanged.
-    fn same_shape(real: &Value, inert: &Value) -> bool { match (real.as_mapping(), inert.as_mapping(), real.as_sequence(), inert.as_sequence()) { (Some(a), Some(b), ..) => a.len() == b.len() && a.iter().zip(b).all(|((ak, av), (bk, bv))| same_shape(ak, bk) && same_shape(av, bv)), (.., Some(a), Some(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_shape(a, b)), (None, None, None, None) => inert.as_str().is_some_and(|t| t.contains(INERT)) || yaml::same_tree(real, inert), _ => false } }
+    fn same_shape(real: &Value, inert: &Value) -> bool { match (real.as_mapping(), inert.as_mapping(), real.as_sequence(), inert.as_sequence()) { (Some(a), Some(b), ..) => a.len() == b.len() && a.iter().zip(b).all(|((ak, av), (bk, bv))| same_shape(ak, bk) && same_shape(av, bv)), (.., Some(a), Some(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_shape(a, b)), (None, None, None, None) => inert.as_str().is_some_and(|t| t.contains(INERT) && !cut_short(real, t)) || yaml::same_tree(real, inert), _ => false } }
+    /// Whether `real`, the scalar one whole `${VAR}` (`inert`) was read as, lost the rest of the variable's value to a ` #` comment.
+    fn cut_short(real: &Value, inert: &str) -> bool { let name = inert.strip_prefix(INERT).and_then(|rest| rest.strip_suffix("__")); let Some(value) = name.and_then(|name| std::env::var(name).ok()) else { return false; }; match real.as_str() { Some(text) => value.trim().strip_prefix(text).is_some_and(|rest| rest.trim_start().starts_with('#')), None => value.contains('#') } }
 }
 
 const INERT: &str = "__BUSBAR_INTERP_PLACEHOLDER_";
@@ -585,6 +580,8 @@ fn settle_literal(
     catalog_text: String,
     providers_path: PathBuf,
 ) -> Result<Settled, Refusal> {
+    let (doc, _) = crate::strict::carried(doc);
+    let doc = &doc;
     let address = |key: &str| match doc.get(key) {
         None => Ok(None),
         Some(value) => value
@@ -598,7 +595,7 @@ fn settle_literal(
         yaml::from_str(&catalog_text)
             .map_err(|e| Refusal::new(BOOT_FATAL, format!("{}: {e}", providers_path.display())))?
     };
-    let (providers, provider_refusals) = library(doc.get("providers"), &catalog)?;
+    let (providers, provider_refusals) = library(doc.get("providers"), &catalog, &providers_path)?;
     let mut judged = crate::rules::judge(doc, &providers);
     judged.refusals.extend(provider_refusals);
     let admin_listen = match doc.get("admin_listen") {
@@ -621,7 +618,6 @@ fn settle_literal(
         unset,
         refusals: judged.refusals,
         migration: judged.migration,
-        upgraded: false,
         plugins: crate::plugins::read(doc)?,
         outbound: crate::outbound::read(doc)?,
         server_timing: crate::outbound::server_timing(doc),
@@ -629,7 +625,7 @@ fn settle_literal(
         security_headers: crate::outbound::security_headers(doc)?,
         source: Source(text),
         tls: crate::launch::tls_blocks(doc),
-        read: Source::default(),
+        doc: Parsed(std::sync::Arc::new(doc.clone())),
     })
 }
 
@@ -637,6 +633,7 @@ fn settle_literal(
 fn library(
     config: Option<&Value>,
     catalog: &Value,
+    catalog_path: &Path,
 ) -> Result<(Vec<Provider>, Vec<String>), Refusal> {
     if !catalog.is_null() && catalog.as_mapping().is_none() {
         return Err(refuse("providers.yaml must be a mapping".into()));
@@ -646,6 +643,8 @@ fn library(
     }
     let mut out: Vec<Provider> = Vec::new();
     let mut refusals: Vec<String> = Vec::new();
+    // Each provider's probing as stated so far: whether it is active, and its interval.
+    let mut probing: Vec<(bool, u64)> = Vec::new();
     let has_catalog = catalog.as_mapping().is_some_and(|m| !m.is_empty());
     let entries = catalog.pairs().iter().map(|pair| (false, pair)).chain(
         config
@@ -686,42 +685,59 @@ fn library(
                     name: name.to_owned(),
                     ..Default::default()
                 });
+                probing.push((false, PROBE_INTERVAL_SECS));
                 out.len() - 1
             }
         };
         let provider = out.get_mut(at).ok_or_else(|| refuse("provider".into()))?;
         let text = |field: &str| entry.str_of(field).map(str::to_owned);
+        // A credential and a consent are the operator document's: a catalog states facts about endpoints.
+        let consent = ["api_key", "allow_private", "insecure_transport"];
+        for key in consent
+            .into_iter()
+            .filter(|key| !from_config && entry.get(*key).is_some())
+        {
+            let file = catalog_path.display();
+            refusals.push(format!("providers.{name}.{key} is written in the provider catalog {file}: write it under `providers.{name}` in config.yaml"));
+        }
         provider.protocol = text("protocol").unwrap_or(std::mem::take(&mut provider.protocol));
         // A registration's library entry states its connection as `url`.
         // Explicit `allow_private: true` is required for private reach (inline `base_url` is never implicit consent).
         let base_url = text("base_url").or_else(|| text("url"));
         provider.base_url = base_url.unwrap_or(std::mem::take(&mut provider.base_url));
         provider.private_reach |= from_config && entry.bool_of("allow_private") == Some(true);
-        let reach = entry.seq_of("private_reach").filter(|_| from_config);
-        for (i, item) in reach.into_iter().flatten().enumerate() {
-            let s = item.as_str().map(str::trim).unwrap_or("");
-            if private_origin(s) {
-                provider.token_private_reach.push(s.to_owned());
-            } else {
-                refusals.push(format!("providers.{name}.private_reach[{i}]: invalid entry (must be https:// or loopback-IP http:// origin)"));
+        if from_config {
+            match crate::hooks::private_reach(&format!("providers.{name}"), entry) {
+                Ok(reach) => provider.token_private_reach.extend(reach),
+                Err(why) => refusals.push(why),
             }
         }
         provider.style = text("auth").or(provider.style.take());
         provider.token_url = text("token_url").or(provider.token_url.take());
         provider.scope = text("scope").or(provider.scope.take());
         // Only a plaintext acceptance accepts plaintext; a null or malformed one is refused, never read as one.
-        if let Some(value) = entry.get("insecure_transport") {
+        if let Some(value) = entry.get("insecure_transport").filter(|_| from_config) {
             let at = format!("providers.{name}.insecure_transport");
             let judged = crate::rules::acceptance_at(&at, value);
             provider.accept = *judged.as_ref().unwrap_or(&0);
             provider.accepts_plaintext = provider.accept & 1 != 0;
             provider.acceptance_refused = judged.err();
         }
-        provider.tls = crate::outbound::provider(name, entry)?.or(provider.tls.take());
-        if let Some(health) = entry.get("health") {
-            let active = health.str_of("mode") == Some("active");
-            let secs = health.u64_of("interval_secs");
-            provider.probe_secs = active.then_some(secs.unwrap_or(PROBE_INTERVAL_SECS).max(1));
+        provider.tls =
+            crate::outbound::provider(&format!("providers.{name}"), entry)?.or(provider.tls.take());
+        if let Some(health) = entry.get("health").filter(|v| !v.is_null()) {
+            judge_health(&format!("providers.{name}.health"), health, &mut refusals);
+            if let Some((active, secs)) = probing.get_mut(at) {
+                // A field this entry leaves out keeps what the catalog's stated.
+                *active = health.str_of("mode").map_or(*active, |m| m == "active");
+                *secs = health.u64_of("interval_secs").unwrap_or(*secs);
+                provider.probe_secs = active.then_some((*secs).max(1));
+            }
+        }
+        // Read by nothing here: whose key goes upstream is the member's, the set's or the section's to say.
+        let whose = entry.get("upstream_credentials").filter(|v| !v.is_null());
+        if whose.is_some_and(|v| v.as_str() != Some("own")) {
+            refusals.push(format!("providers.{name}.upstream_credentials is not a provider's setting; write it on the member, its member set or the section"));
         }
         const CORE_PROVIDER_KEYS: &str = "protocol base_url url api_key auth token_url scope \
             insecure_transport tls health allow_private private_reach upstream_credentials";
@@ -731,11 +747,15 @@ fn library(
                 .filter(|k| !CORE_PROVIDER_KEYS.split(' ').any(|w| w == *k))
             {
                 let mut encoded = String::new();
-                json(v, &mut encoded);
+                // `error_map` merges per code, the deployment's entry winning; any other key is replaced whole.
+                match provider.extra.get(k).filter(|_| k == "error_map") {
+                    Some(stated) => json(&merged(stated, v), &mut encoded),
+                    None => json(v, &mut encoded),
+                }
                 provider.extra.insert(k.to_owned(), encoded);
             }
         }
-        match entry.get("api_key") {
+        match entry.get("api_key").filter(|_| from_config) {
             None => {}
             Some(Value::Text(key)) if key == "none" => provider.api_key = Some(Key::None),
             Some(Value::Text(key)) => provider.api_key = Some(Key::Text(key.clone())),
@@ -755,32 +775,11 @@ fn library(
     Ok((out, refusals))
 }
 
-/// A `private_reach` entry: an `https://` origin, or an `http://` one on a loopback IP.
-fn private_origin(s: &str) -> bool {
-    let port_ok = |p: &str| p.parse::<u16>().is_ok_and(|n| n > 0);
-    let https = s.strip_prefix("https://").map(|r| (false, r));
-    let Some((is_http, rest)) = https.or_else(|| s.strip_prefix("http://").map(|r| (true, r)))
-    else {
-        return false;
-    };
-    let auth = rest.strip_suffix('/').unwrap_or(rest);
-    let host = if let Some((h, t)) = auth.strip_prefix('[').and_then(|v| v.split_once(']')) {
-        (h.parse::<std::net::Ipv6Addr>().is_ok()
-            && (t.is_empty() || t.strip_prefix(':').is_some_and(port_ok)))
-        .then_some(h)
-    } else if auth.contains(['[', ']', '@', '*', '/', '?', '#']) {
-        None
-    } else {
-        match auth.split_once(':') {
-            Some((h, p)) => (!h.is_empty() && port_ok(p)).then_some(h),
-            None => (!auth.is_empty()).then_some(auth),
-        }
-    };
-    host.is_some_and(|h| {
-        !is_http
-            || h.parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
-    })
+impl_one! {
+    /// The JSON map `stated` with each entry of `new` written over it (a numeric code is its text).
+    fn merged(stated: &str, new: &Value) -> Value { let Ok(Value::Map(mut out)) = yaml::from_str::<Value>(stated) else { return new.clone(); }; for (code, class) in new.pairs() { let code = code.as_u64().map_or_else(|| code.clone(), |n| Value::Text(n.to_string())); out.insert_key(code, class.clone()); } Value::Map(out) }
+    /// Refuses a `health:` block the prober would read as another one: an unknown key or mode, or an interval past the clock's range.
+    fn judge_health(at: &str, health: &Value, out: &mut Vec<String>) { if !health.is_mapping() { out.push(format!("{at} must be a mapping")); } crate::rules::unknown_keys(Some(health), "mode interval_secs timeout_secs unhealthy_threshold healthy_threshold", at, out); let stated = |key: &str| health.get(key).filter(|v| !v.is_null()); if stated("mode").is_some_and(|m| !matches!(m.as_str(), Some("active" | "passive" | "none"))) { out.push(format!("{at}.mode must be `active`, `passive` or `none`")); } let most = crate::rules::MAX_DURATION_SECS; if stated("interval_secs").is_some_and(|v| v.as_u64().is_none_or(|secs| secs > most)) { out.push(coded(3117, format!("{at}.interval_secs must be a whole number of at most {most} s (30 years)"))); } }
 }
 
 /// `shutdown.deregister_delay` as written (whole seconds, `<n>ms` or `<n><s|m|h|d>`), when it reads and is at most 300 s.
@@ -800,14 +799,15 @@ pub(crate) fn deregister(value: &Value) -> Option<std::time::Duration> {
 
 /// Extracts `{env: NAME}` or `{file: PATH}` from a YAML mapping value.
 pub(crate) fn env_or_file(value: &Value) -> Option<Key> {
-    value
-        .str_of("env")
-        .map(|env| Key::Env(env.to_owned()))
-        .or_else(|| {
-            value
-                .str_of("file")
-                .map(|file| Key::File(PathBuf::from(file)))
-        })
+    // Exactly one key, naming text: `{file: X, env: OLD}` is no reference rather than either one.
+    let [(name, target)] = value.as_mapping()?.as_slice() else {
+        return None;
+    };
+    match (name.as_str()?, target.as_str()?) {
+        ("env", name) => Some(Key::Env(name.to_owned())),
+        ("file", path) => Some(Key::File(PathBuf::from(path))),
+        _ => None,
+    }
 }
 
 impl_one! {
@@ -995,7 +995,7 @@ mod tests {
             "config_version: 1\nproviders_file: does-not-exist.yaml\n",
         )
         .expect("write cfg");
-        let res = load_as(&cfg, None, false);
+        let res = load_as(&cfg, None);
         let _ = std::fs::remove_dir_all(&dir);
         let err = res.expect_err("missing explicit providers_file must fail");
         assert!(err.text.contains("does-not-exist.yaml"), "{}", err.text);
@@ -1068,7 +1068,7 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let cfg = dir.join("config.yaml");
         std::fs::write(&cfg, "listen: \"127.0.0.1:8080\"\n").expect("write cfg");
-        let err = load_as(&cfg, None, false).expect_err("unstamped 1.5.x config must be refused");
+        let err = load_as(&cfg, None).expect_err("unstamped 1.5.x config must be refused");
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
             err.to_string().contains("busbar-migrate"),
@@ -1106,47 +1106,6 @@ mod tests {
             custom.request_body_read_timeout(),
             std::time::Duration::from_secs(12)
         );
-    }
-
-    #[test]
-    fn load_planned_normalizes_legacy_catalog_notes() {
-        let dir = std::env::temp_dir().join(format!(
-            "busbar-config-planned-notes-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::create_dir_all(&dir);
-        let cfg = dir.join("config.yaml");
-        let cat = dir.join("providers.yaml");
-        std::fs::write(
-            &cat,
-            "openai:\n  protocol: openai\n  base_url: https://api.openai.com/v1\n  notes: legacy-note\n",
-        )
-        .expect("write cat");
-        let cfg_text = "config_version: 1\nproviders:\n  openai:\n    api_key: {env: OPENAI_KEY}\n";
-        let settled = load_planned(
-            &cfg,
-            cfg_text.to_owned(),
-            Vec::new(),
-            Vec::new(),
-            cfg_text.to_owned(),
-        )
-        .expect("planned config settles");
-        let cleaned = "openai:\n  protocol: openai\n  base_url: https://api.openai.com/v1\n";
-        let eff = read_with(
-            &settled.source.0,
-            cleaned,
-            dir.join("providers.busbar-1.6.yaml"),
-        )
-        .expect("cleaned catalog settles");
-        assert_eq!(eff.providers, settled.providers);
-        assert!(
-            !settled
-                .providers
-                .iter()
-                .any(|p| p.extra.contains_key("notes")),
-            "legacy notes must be stripped during planning"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

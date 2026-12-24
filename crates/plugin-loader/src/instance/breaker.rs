@@ -8,7 +8,8 @@
 //! the slot table's mutex; healthy calls record nothing, so the breaker trips on consecutive faults.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, OnceLock, PoisonError};
+use std::time::Instant;
 
 use busbar_kernel_breaker::cell::{
     BreakerCell, BreakerState, BreakerVerdict, FailureEffect, ProbeAdmit,
@@ -24,10 +25,27 @@ use super::{report_health, HealthCause, HealthState, SlotCell, SlotRecord, SlotT
 /// Resolves `(kind, instance_name)` to its [`BreakerCfg`].
 pub type BreakerCfgs = Arc<dyn Fn(KindCode, &str) -> BreakerCfg + Send + Sync>;
 
-pub(crate) fn unix_now() -> u64 {
+fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
+}
+
+/// Seconds on the monotonic clock, counted from the Unix time of the process's first reading. Every breaker
+/// deadline is armed and compared on it, so a wall-clock step never stretches or ends a cooldown.
+pub(crate) fn steady_now() -> u64 {
+    static START: OnceLock<(Instant, u64)> = OnceLock::new();
+    let (at, unix) = START.get_or_init(|| (Instant::now(), unix_now()));
+    unix.saturating_add(at.elapsed().as_secs())
+}
+
+/// `at` (read on [`steady_now`], which reads `steady` while the wall clock reads `unix`) as the Unix seconds an
+/// operator is shown; 0 (none) stays 0.
+fn shown(at: u64, steady: u64, unix: u64) -> u64 {
+    if at == 0 || steady.abs_diff(unix) <= 1 {
+        return at;
+    }
+    at.saturating_add(unix).saturating_sub(steady)
 }
 
 pub(crate) struct PluginBreaker {
@@ -212,7 +230,7 @@ impl SlotTable {
         rec: &SlotRecord,
         breaker: &PluginBreaker,
     ) {
-        let now = unix_now();
+        let now = steady_now();
         let mut moved = false;
         let mut tripped = false;
         loop {
@@ -252,7 +270,9 @@ impl SlotTable {
         }
         if let Some(word) = word {
             let value = watch::word(word);
-            let closes = moved.then(|| breaker.opened.load(Ordering::Relaxed));
+            // Only a hang that itself opened a serving slot may close it on return. A slot already open
+            // for faults, or a hung recovery probe, recovers through its cooldown.
+            let closes = tripped.then(|| breaker.opened.load(Ordering::Relaxed));
             self.tend_locked(slot, epoch, (value != 0).then_some((word, value)), closes);
         }
     }
@@ -378,8 +398,11 @@ impl SlotTable {
         }
         if state == HealthState::Open {
             breaker.opened.fetch_add(1, Ordering::Relaxed);
+            // Answers seen before this opening say nothing about the recovery probe that follows it.
+            breaker.answered.store(0, Ordering::Relaxed);
+            breaker.ripe.store(0, Ordering::Relaxed);
         }
-        let cooldown_until = breaker.cell.cooldown_until();
+        let cooldown_until = shown(breaker.cell.cooldown_until(), now, unix_now());
         match state {
             HealthState::Stopped => tracing::error!(
                 kind = rec.kind.word(),
@@ -445,11 +468,15 @@ impl SlotTable {
     /// Snapshot of the breaker for `slot`.
     pub fn breaker(&self, slot: u32) -> Option<BreakerView> {
         let e = self.entry(slot)?;
-        let (cell, rec, breaker) = (
-            e.cell.load_full()?,
-            e.record.load_full()?,
-            e.breaker.load_full()?,
-        );
+        // A lease stores its cell last and clears it first, so an unchanged cell around the other two
+        // loads proves that all three belong to one lease.
+        let (cell, rec, breaker) = loop {
+            let cell = e.cell.load_full()?;
+            let (rec, breaker) = (e.record.load_full(), e.breaker.load_full());
+            if Arc::ptr_eq(&cell, &e.cell.load_full()?) {
+                break (cell, rec?, breaker?);
+            }
+        };
         let st = cell.state(cell.epoch())?;
         let state = match st {
             SlotCell::LIVE | SlotCell::FAULTED => "closed",
@@ -460,12 +487,13 @@ impl SlotTable {
             _ => "open",
         };
         let last = breaker.last.load(Ordering::Relaxed);
+        let (steady, unix) = (steady_now(), unix_now());
         Some(BreakerView {
             kind: rec.kind.word(),
             instance: Arc::clone(&rec.name),
             state,
-            since: breaker.since.load(Ordering::Relaxed),
-            cooldown_until: breaker.cell.cooldown_until(),
+            since: shown(breaker.since.load(Ordering::Relaxed), steady, unix),
+            cooldown_until: shown(breaker.cell.cooldown_until(), steady, unix),
             ok: breaker.cell.ok_count(),
             err: breaker.cell.err_count(),
             trips: breaker.trips.load(Ordering::Relaxed),
@@ -494,7 +522,7 @@ impl SlotTable {
         rec: &SlotRecord,
         breaker: &PluginBreaker,
     ) {
-        let now = unix_now();
+        let now = steady_now();
         if integrity(reason) {
             if cell.stop(epoch) {
                 self.moved(
@@ -592,7 +620,7 @@ impl SlotTable {
                 HealthState::Reopened,
                 HealthCause::Operator,
                 false,
-                unix_now(),
+                steady_now(),
             );
             return Reopen::Reopened;
         }
@@ -675,10 +703,13 @@ impl SlotTable {
         due
     }
 
-    pub(crate) fn probe_won(&self, slot: u32) -> u64 {
-        self.entry(slot)
-            .and_then(|e| e.breaker.load_full())
-            .map_or(0, |breaker| breaker.cell.probe_epoch())
+    /// Claim the armed recovery probe and return its generation. Both happen under the cold mutex, so
+    /// a probe re-armed by a later tick is never taken for the claimed one.
+    pub(crate) fn claim_probe(&self, slot: u32, epoch: u32) -> Option<u64> {
+        let _cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
+        let e = self.entry(slot)?;
+        let (cell, breaker) = (e.cell.load_full()?, e.breaker.load_full()?);
+        cell.claim_probe(epoch).then(|| breaker.cell.probe_epoch())
     }
 
     /// Settle recovery probe generation `won`; stale generations are ignored so a late settlement
@@ -696,7 +727,7 @@ impl SlotTable {
         if cell.state(epoch).is_none() || breaker.cell.probe_epoch() != won {
             return;
         }
-        let now = unix_now();
+        let now = steady_now();
         match probed {
             Probed::Served | Probed::Answered => {
                 self.probe_answered_locked(epoch, &cell, &rec, &breaker, probed, now);
@@ -735,6 +766,7 @@ impl SlotTable {
 
 impl SlotTable {
     /// Longest remaining cooldown (seconds) across open/probing instances of `kind`, or `None`.
+    /// `now` is a [`steady_now`] reading.
     /// Lock-free single `Acquire` load.
     pub fn open_cooldown(&self, kind: KindCode, now: u64) -> Option<u64> {
         let at = KindCode::ALL.iter().position(|code| *code == kind)?;
@@ -820,6 +852,14 @@ impl SlotTable {
         };
         if cell.state(epoch) == Some(out) {
             breaker.answered.fetch_add(1, Ordering::Relaxed);
+            // The slot opened between the check and the count: take the streak answer back.
+            if streak && cell.state(epoch) == Some(SlotCell::OPEN) {
+                let _ = breaker.answered.fetch_update(
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                    |pending| pending.checked_sub(1),
+                );
+            }
         }
     }
 
@@ -894,3 +934,7 @@ impl SlotTable {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "breaker_tests.rs"]
+mod tests;

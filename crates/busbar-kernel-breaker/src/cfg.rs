@@ -12,8 +12,7 @@ pub enum TripMode {
     Consecutive,
 }
 
-/// The upstream defaults (designer 2A-sec-B K6: one home; the kernel's config defaults and the plugin cell's
-/// defaults read these).
+/// The upstream defaults, which a plugin cell's defaults read.
 /// Width of the `ErrorRate` sliding window, in seconds.
 pub const DEFAULT_WINDOW_SECS: u64 = 30;
 /// Error fraction that trips an `ErrorRate` cell.
@@ -103,15 +102,6 @@ pub const PLUGIN_BASE_COOLDOWN_SECS: u64 = DEFAULT_BASE_COOLDOWN_SECS;
 /// The cooldown ceiling of every kind: the upstream default.
 pub const PLUGIN_MAX_COOLDOWN_SECS: u64 = DEFAULT_MAX_COOLDOWN_SECS;
 
-/// The most an operator may raise a plugin cell's cooldown ceiling to (`plugins.breakers.<instance>.max_cooldown_secs`):
-/// one hour. A plugin breaker closes by itself; a ceiling of days would be a quarantine by configuration.
-pub const PLUGIN_COOLDOWN_CEILING_SECS: u64 = 3_600;
-
-/// The most faults in a row an operator may set to open a plugin cell (`plugins.breakers.<instance>.trip.consecutive_n`,
-/// designer 2A-sec-B K7): bounded like the cooldown, since a count no plugin ever reaches is a breaker that never
-/// opens, by configuration.
-pub const PLUGIN_CONSECUTIVE_CEILING: u32 = 100;
-
 /// The base cooldown a plugin instance of `kind` takes when its configuration states none.
 #[must_use]
 pub const fn plugin_base_cooldown_secs(kind: busbar_contract::plugin::Kind) -> u64 {
@@ -124,7 +114,7 @@ pub const fn plugin_base_cooldown_secs(kind: busbar_contract::plugin::Kind) -> u
     }
 }
 
-/// The cell configuration of a plugin instance of `kind` with no `plugins.breakers` entry of its own:
+/// The cell configuration of a plugin instance of `kind`:
 /// one [`BreakerCell`](crate::cell::BreakerCell) per instance, standing alone (no unit around it).
 /// Its trip is [`TripMode::Consecutive`] after [`PLUGIN_CONSECUTIVE_N`] faults; its cooldown
 /// starts at the kind's base and doubles to [`PLUGIN_MAX_COOLDOWN_SECS`]; a stated wait is

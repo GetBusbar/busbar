@@ -31,8 +31,6 @@ config: |
     admin_auth: [admin-tokens]
     signing_key: { file: "{WORK}/signing.key" }
     key_ttl: 1h
-    login_limits:
-      per_source: { enabled: false }
     role_bindings:
       gh-user:
         "github-v2:{MOCK_B64URL}:user:583231": { group: team }

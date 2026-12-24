@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use busbar_plugin_sdk::host_side::needs::{ConnId, NeedErr, NeedOut, OpenNeed, TlsMode};
 use busbar_plugin_sdk::host_side::{transport_verdict, Accept, Caller, Verdict};
 use busbar_plugin_sdk::need::{egress, need_flag, op, open_flag};
+use busbar_plugin_sdk::net::ReachOrigin;
 use busbar_plugin_sdk::secure::SecureVec;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
@@ -21,8 +22,8 @@ use tokio::net::TcpStream;
 use tokio::net::UnixStream;
 use tokio_rustls::client::TlsStream;
 
-use crate::egress::{private_reach_covers, Endpoint, Reach};
-use crate::needs::{dial_err, judged, split_host_port};
+use crate::egress::{lifts, Endpoint, Reach};
+use crate::needs::{audit_refused, blocked_generation, connect, judged, split_host_port};
 use crate::tls::{self, ClientOpts, Outbound, Trust};
 
 const MAX_CONNS_PER_CHAIN: usize = 8;
@@ -100,6 +101,8 @@ pub(crate) struct CacheKey {
     tls: TlsPhase,
     trust_digest: [u8; 32],
     cert_digest: [u8; 32],
+    /// The blocked-hosts list its address was judged under: a changed list reuses nothing dialled before it.
+    blocked: u64,
 }
 
 pub(crate) struct HeldConn {
@@ -149,12 +152,11 @@ pub(crate) struct OpenPolicy<'a> {
     pub(crate) trust_handles: &'a HashMap<u32, Trust>,
     pub(crate) cert_handles: &'a HashMap<u32, SecureVec>,
     pub(crate) unix_paths: &'a [Box<str>],
-    pub(crate) private_reach: &'a [String],
+    pub(crate) private_reach: &'a [ReachOrigin],
 }
 
-fn open_reach(p: &OpenPolicy<'_>, class: u32, ep: &Endpoint, tls: bool) -> Result<Reach, NeedErr> {
-    let dest = format!("{}://{}", if tls { "tls" } else { "tcp" }, ep.dest);
-    let c = private_reach_covers(p.private_reach, &dest);
+fn open_reach(p: &OpenPolicy<'_>, class: u32, ep: &Endpoint) -> Result<Reach, NeedErr> {
+    let c = lifts(p.private_reach, ep);
     let global = p.outbound.allow_private && matches!(class, egress::DEFAULT | egress::PROVIDER);
     match class {
         egress::OPERATOR_INFRASTRUCTURE if p.frozen.contains(ep) => {
@@ -318,137 +320,8 @@ impl ConnCache {
         });
     }
 
-    pub(crate) async fn open(
-        &self,
-        cx: &Caller<'_>,
-        n: OpenNeed<'_>,
-        policy: &OpenPolicy<'_>,
-        res: &mut NeedOut<'_>,
-    ) -> Result<(), NeedErr> {
-        if cx.chain == 0 {
-            return Err(NeedErr::Denied);
-        }
-        let budget = step_budget(cx, CONNECT_TIMEOUT)?;
-        if let Some(unix) = unix_rules(n.dest, n.tls, n.egress, policy.unix_paths) {
-            let path = unix?;
-            return self.open_unix(cx, path, n.egress, budget, res).await;
-        }
-        if n.egress > egress::LOOPBACK_ALLOWED {
-            return Err(NeedErr::Denied);
-        }
-        let bits = tls_bits(n.tls);
-        if n.egress == egress::OPEN_WEB && bits == need_flag::TLS_NONE {
-            return Err(NeedErr::Denied);
-        }
-        if matches!(
-            transport_verdict(policy.accept, bits, n.dest),
-            Verdict::Refuse
-        ) {
-            return Err(NeedErr::Denied);
-        }
-        let (host, port_text) = split_host_port(n.dest).ok_or(NeedErr::Invalid)?;
-        let parsed = port_text.and_then(|p| p.parse::<u16>().ok());
-        let port: u16 = parsed.filter(|p| *p > 0).ok_or(NeedErr::Invalid)?;
-        if host.is_empty() {
-            return Err(NeedErr::Invalid);
-        }
-        let flags = bits | (n.egress << need_flag::EGRESS_SHIFT);
-        let endpoint = Endpoint::of(op::OPEN, flags, n.dest).ok_or(NeedErr::Invalid)?;
-        let reach = open_reach(policy, n.egress, &endpoint, !matches!(n.tls, TlsMode::None))?;
-        let (sni, alpn, trust_h, cert_h) = tls_parts(n.tls);
-        let effective_sni = if sni.is_empty() { host } else { sni };
-        if !matches!(n.tls, TlsMode::None) && !sni.is_empty() {
-            let sni_norm = sni.trim_end_matches('.');
-            let host_norm = host.trim_end_matches('.');
-            if !sni_norm.eq_ignore_ascii_case(host_norm) {
-                return Err(NeedErr::Denied);
-            }
-        }
-        let mat = if matches!(n.tls, TlsMode::None) {
-            TlsMaterials::default()
-        } else {
-            resolve_tls_materials(policy, host, trust_h, cert_h)?
-        };
-        let probe_phase = match n.tls {
-            TlsMode::None => TlsPhase::None,
-            TlsMode::Required { .. } | TlsMode::Mutual { .. } => TlsPhase::Direct,
-            TlsMode::Inband { .. } => TlsPhase::Upgraded,
-        };
-        let key = CacheKey {
-            instance: cx.instance,
-            dest: endpoint.dest,
-            sni: if matches!(n.tls, TlsMode::None) {
-                Box::from("")
-            } else {
-                Box::from(effective_sni.to_ascii_lowercase())
-            },
-            alpn: Box::from(alpn),
-            class: n.egress,
-            tls: probe_phase,
-            trust_digest: mat.trust_digest,
-            cert_digest: mat.cert_digest,
-        };
-        if let Some(reused) = self.pop_idle(&key) {
-            let fl = open_flag::REUSED
-                | (u64::from(matches!(n.tls, TlsMode::Inband { .. })) * open_flag::TLS_DONE);
-            let held = HeldConn {
-                stream: reused.stream,
-                key,
-                socket_id: reused.id,
-                alpn: reused.alpn,
-                clear_left: None,
-            };
-            return self.finish_open(cx, held, fl, res);
-        }
-        let addrs = tokio::time::timeout(budget, judged(host, port, reach))
-            .await
-            .map_err(|_| NeedErr::Timeout)?
-            .map_err(|why| dial_err(&why))?;
-        let until = Instant::now() + step_budget(cx, CONNECT_TIMEOUT)?;
-        let mut dialled = Err(NeedErr::Unavailable);
-        for (at, addr) in addrs.iter().enumerate() {
-            // Each address gets an equal share of what is left, so one that never answers does not spend it all.
-            let untried = u32::try_from(addrs.len() - at).unwrap_or(u32::MAX);
-            let share = until.saturating_duration_since(Instant::now()) / untried;
-            match tokio::time::timeout(share, TcpStream::connect(addr)).await {
-                Ok(Ok(tcp)) => {
-                    let _ = tcp.set_nodelay(true);
-                    dialled = Ok(tcp);
-                    break;
-                }
-                Ok(Err(_)) => dialled = Err(NeedErr::Unavailable),
-                Err(_) => dialled = Err(NeedErr::Timeout),
-            }
-        }
-        let tcp = dialled?;
-        let clear_left = matches!(n.tls, TlsMode::Inband { .. }).then_some(CLEAR_MAX);
-        let (stream, out_alpn, out_flags) = match n.tls {
-            TlsMode::None | TlsMode::Inband { .. } => (ConnStream::Plain(tcp), Box::from(""), 0),
-            TlsMode::Required { .. } | TlsMode::Mutual { .. } => {
-                let client = tls::Client::with_opts(&ClientOpts {
-                    trust: &mat.trust,
-                    alpn,
-                    client_cert: mat.cert,
-                })
-                .map_err(|_| NeedErr::Tls)?;
-                let left = step_budget(cx, CONNECT_TIMEOUT)?;
-                let up = tokio::time::timeout(left, tls::upgrade(&client, effective_sni, tcp))
-                    .await
-                    .map_err(|_| NeedErr::Timeout)?
-                    .map_err(|_| NeedErr::Tls)?;
-                let stream = ConnStream::Tls(Box::new(up.stream));
-                (stream, up.alpn, resumed_flag(up.resumed))
-            }
-        };
-        let socket_id = self.next_socket.fetch_add(1, Ordering::Relaxed) + 1;
-        let held = HeldConn {
-            stream,
-            key,
-            socket_id,
-            alpn: out_alpn,
-            clear_left,
-        };
-        self.finish_open(cx, held, out_flags, res)
+    impl_one! {
+        pub(crate) async fn open(&self, cx: &Caller<'_>, n: OpenNeed<'_>, policy: &OpenPolicy<'_>, res: &mut NeedOut<'_>,) -> Result<(), NeedErr> { if cx.chain == 0 { return Err(NeedErr::Denied); } let budget = step_budget(cx, CONNECT_TIMEOUT)?; if let Some(unix) = unix_rules(n.dest, n.tls, n.egress, policy.unix_paths) { let path = unix?; return self.open_unix(cx, path, n.egress, budget, res).await; }; if n.egress > egress::LOOPBACK_ALLOWED { return Err(NeedErr::Denied); } let (host, port_text) = split_host_port(n.dest).ok_or(NeedErr::Invalid)?; let refuse = |reason: &str| { audit_refused(host, reason); NeedErr::Denied }; let bits = tls_bits(n.tls); if n.egress == egress::OPEN_WEB && bits == need_flag::TLS_NONE { return Err(refuse("plaintext")); }; if matches!(transport_verdict(policy.accept, bits, n.dest), Verdict::Refuse) { return Err(refuse("plaintext")); } let parsed = port_text.and_then(|p| p.parse::<u16>().ok()); let port: u16 = parsed.filter(|p| *p > 0).ok_or(NeedErr::Invalid)?; if host.is_empty() { return Err(NeedErr::Invalid); } let flags = bits | (n.egress << need_flag::EGRESS_SHIFT); let endpoint = Endpoint::of(op::OPEN, flags, n.dest).ok_or(NeedErr::Invalid)?; let reach = open_reach(policy, n.egress, &endpoint).map_err(|_| refuse("undeclared"))?; let (sni, alpn, trust_h, cert_h) = tls_parts(n.tls); let effective_sni = if sni.is_empty() { host } else { sni }; if !matches!(n.tls, TlsMode::None) && !sni.is_empty() { let sni_norm = sni.trim_end_matches('.'); let host_norm = host.trim_end_matches('.'); if !sni_norm.eq_ignore_ascii_case(host_norm) { return Err(NeedErr::Denied); } } let mat = if matches!(n.tls, TlsMode::None) { TlsMaterials::default() } else { resolve_tls_materials(policy, host, trust_h, cert_h)? }; let probe_phase = match n.tls { TlsMode::None => TlsPhase::None, TlsMode::Required { .. } | TlsMode::Mutual { .. } => TlsPhase::Direct, TlsMode::Inband { .. } => TlsPhase::Upgraded, }; let key = CacheKey { instance: cx.instance, dest: endpoint.dest, sni: if matches!(n.tls, TlsMode::None) { Box::from("") } else { Box::from(effective_sni.to_ascii_lowercase()) }, alpn: Box::from(alpn), class: n.egress, tls: probe_phase, trust_digest: mat.trust_digest, cert_digest: mat.cert_digest, blocked: blocked_generation(), }; if let Some(reused) = self.pop_idle(&key) { let fl = open_flag::REUSED | (u64::from(matches!(n.tls, TlsMode::Inband { .. })) * open_flag::TLS_DONE); let held = HeldConn { stream: reused.stream, key, socket_id: reused.id, alpn: reused.alpn, clear_left: None, }; return self.finish_open(cx, held, fl, res); } let addrs = tokio::time::timeout(budget, judged(host, port, reach)).await.map_err(|_| NeedErr::Timeout)?.map_err(|why| why.need())?; let until = Instant::now() + step_budget(cx, CONNECT_TIMEOUT)?; let tcp = connect(&addrs, until).await.map_err(|why| why.need())?; let clear_left = matches!(n.tls, TlsMode::Inband { .. }).then_some(CLEAR_MAX); let (stream, out_alpn, out_flags) = match n.tls { TlsMode::None | TlsMode::Inband { .. } => (ConnStream::Plain(tcp), Box::from(""), 0), TlsMode::Required { .. } | TlsMode::Mutual { .. } => { let client = tls::Client::with_opts(&ClientOpts { trust: &mat.trust, alpn, client_cert: mat.cert, }).map_err(|_| NeedErr::Tls)?; let left = step_budget(cx, CONNECT_TIMEOUT)?; let up = tokio::time::timeout(left, tls::upgrade(&client, effective_sni, tcp)).await.map_err(|_| NeedErr::Timeout)?.map_err(|_| NeedErr::Tls)?; let stream = ConnStream::Tls(Box::new(up.stream)); (stream, up.alpn, resumed_flag(up.resumed)) } }; let socket_id = self.next_socket.fetch_add(1, Ordering::Relaxed) + 1; let held = HeldConn { stream, key, socket_id, alpn: out_alpn, clear_left, }; self.finish_open(cx, held, out_flags, res) }
     }
 
     fn finish_open(
@@ -489,6 +362,7 @@ impl ConnCache {
                 tls: TlsPhase::None,
                 trust_digest: [0u8; 32],
                 cert_digest: [0u8; 32],
+                blocked: 0,
             };
             if let Some(reused) = self.pop_idle(&key) {
                 let held = HeldConn {
@@ -667,6 +541,10 @@ impl ConnCache {
 mod tests {
     use super::*;
 
+    fn origin(written: &str) -> ReachOrigin {
+        ReachOrigin::parse(written).expect("an exact origin")
+    }
+
     fn open_ep(egress_class: u32, dest: &str) -> Endpoint {
         let flags = need_flag::TLS_NONE | (egress_class << need_flag::EGRESS_SHIFT);
         Endpoint::of(op::OPEN, flags, dest).expect("valid OPEN endpoint")
@@ -689,38 +567,40 @@ mod tests {
             unix_paths: &[],
             private_reach: &[],
         };
-        let reach = open_reach(&no_consent, egress::OPERATOR_INFRASTRUCTURE, &ep, false)
+        let reach = open_reach(&no_consent, egress::OPERATOR_INFRASTRUCTURE, &ep)
             .expect("frozen endpoint judged");
         assert_eq!(reach, Reach::Public);
         assert!(
             judged("10.0.0.5", 6379, reach)
                 .await
-                .is_err_and(|why| why.contains("is refused")),
+                .is_err_and(|why| why.to_string().contains("is refused")),
             "private IP must be refused without private_reach consent"
         );
 
-        let wrong_port = ["10.0.0.5:6380".to_owned()];
+        let wrong_port = [origin("tcp://10.0.0.5:6380")];
         let wrong_policy = OpenPolicy {
             private_reach: &wrong_port,
             ..no_consent
         };
         assert_eq!(
-            open_reach(&wrong_policy, egress::OPERATOR_INFRASTRUCTURE, &ep, false),
+            open_reach(&wrong_policy, egress::OPERATOR_INFRASTRUCTURE, &ep),
             Ok(Reach::Public)
         );
-        // `tls://` consent must NOT authorize plaintext OPEN, only TLS OPEN.
-        let tls_only = ["tls://10.0.0.5:6379".to_owned()];
-        let tls_policy = OpenPolicy {
-            private_reach: &tls_only,
+        // An `https://` consent covers fetches only: neither a plaintext nor a TLS OPEN.
+        let web_only = [origin("https://10.0.0.5:6379")];
+        let web_policy = OpenPolicy {
+            private_reach: &web_only,
             ..no_consent
         };
         assert_eq!(
-            open_reach(&tls_policy, egress::OPERATOR_INFRASTRUCTURE, &ep, false),
+            open_reach(&web_policy, egress::OPERATOR_INFRASTRUCTURE, &ep),
             Ok(Reach::Public)
         );
+        let tls_ep = Endpoint::of(op::OPEN, need_flag::TLS_REQUIRED, "10.0.0.5:6379")
+            .expect("valid TLS OPEN endpoint");
         assert_eq!(
-            open_reach(&tls_policy, egress::OPERATOR_INFRASTRUCTURE, &ep, true),
-            Ok(Reach::Private)
+            open_reach(&web_policy, egress::DEFAULT, &tls_ep),
+            Ok(Reach::Public)
         );
         // `OPEN_WEB` does NOT inherit global `outbound.allow_private`.
         let allow_global = Outbound {
@@ -732,16 +612,16 @@ mod tests {
             ..no_consent
         };
         assert_eq!(
-            open_reach(&global_policy, egress::OPEN_WEB, &ep, true),
+            open_reach(&global_policy, egress::OPEN_WEB, &ep),
             Ok(Reach::Public)
         );
 
-        let consent = ["10.0.0.5:6379".to_owned()];
+        let consent = [origin("tcp://10.0.0.5:6379")];
         let consented = OpenPolicy {
             private_reach: &consent,
             ..no_consent
         };
-        let reach = open_reach(&consented, egress::OPERATOR_INFRASTRUCTURE, &ep, false)
+        let reach = open_reach(&consented, egress::OPERATOR_INFRASTRUCTURE, &ep)
             .expect("consented endpoint judged");
         assert_eq!(reach, Reach::Private);
         assert!(
@@ -751,12 +631,7 @@ mod tests {
 
         let unfrozen = open_ep(egress::OPERATOR_INFRASTRUCTURE, "10.0.0.6:6379");
         assert_eq!(
-            open_reach(
-                &consented,
-                egress::OPERATOR_INFRASTRUCTURE,
-                &unfrozen,
-                false
-            ),
+            open_reach(&consented, egress::OPERATOR_INFRASTRUCTURE, &unfrozen),
             Err(NeedErr::Denied)
         );
     }
@@ -778,17 +653,16 @@ mod tests {
             unix_paths: &[],
             private_reach: &[],
         };
-        let reach = open_reach(&no_consent, egress::LOOPBACK_ALLOWED, &ep, false).expect("frozen");
+        let reach = open_reach(&no_consent, egress::LOOPBACK_ALLOWED, &ep).expect("frozen");
         assert_eq!(reach, Reach::Loopback);
         assert!(judged("10.0.0.5", 6379, reach).await.is_err());
 
-        let consent = ["10.0.0.0/8".to_owned()];
+        let consent = [origin("tcp://10.0.0.5:6379")];
         let consented = OpenPolicy {
             private_reach: &consent,
             ..no_consent
         };
-        let reach =
-            open_reach(&consented, egress::LOOPBACK_ALLOWED, &ep, false).expect("consented");
+        let reach = open_reach(&consented, egress::LOOPBACK_ALLOWED, &ep).expect("consented");
         assert_eq!(reach, Reach::Private);
         assert!(judged("10.0.0.5", 6379, reach).await.is_ok());
     }

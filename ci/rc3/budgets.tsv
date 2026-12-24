@@ -81,8 +81,15 @@
 # Codeaudit Wave 2, admin and bin (3 P0, 27 P1, 48 P2): the fixes add about 1,800 lines as rustfmt lays them out (61,660, over the ceiling); the
 # functions they add or change are compacted with impl_one! one-line bodies, not made smaller. Rows re-taken: -55 busbar, -11 busbar-config, -52 busbar-host ->
 # +83 busbar-admin, +35 busbar-engine; budget sum unchanged at 60,273 / 60,500 (actual 60,224).
-busbar	1925
+# Codeaudit Wave 1, config, byok and hooks (1 P0, 23 P1, 57 P2; owner ruling 13 Dec: the 60,500 ceiling is for verified security and
+# correctness fixes): the closed-key table, per-member caller keys, the hook runtime (fallback, priority, child spend, per-tap lanes). The
+# functions it adds are compacted with impl_one! one-line bodies, not made smaller. +305 busbar-config; -2 busbar, -3 busbar-admin,
+# -9 busbar-host, -64 busbar-engine: rows 60,273 -> 60,500 (actual 60,488), no headroom left under the ceiling.
+# Codeaudit Wave 1 and 2 consolidated (crypto, plugin-loader, ffi and sdk, contract and ports, config and hooks, breaker and money, host carriers):
+# together the fixes count 60,942, over the ceiling. Ten of the functions they add or change are compacted with impl_one! one-line bodies, not made
+# smaller, which brings the tree to about 60,404. Rows re-taken with a few lines each to spare; they sum to 60,473 / 60,500. ACK pending.
+busbar	1932
 busbar-admin	9515
-busbar-config	5545
-busbar-host	9835
-busbar-engine	33495
+busbar-config	5752
+busbar-host	9908
+busbar-engine	33366

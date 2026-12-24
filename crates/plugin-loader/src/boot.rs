@@ -75,8 +75,11 @@ impl Uses {
                 }
 
                 (KindCode::Secret, Some(map)) => {
-                    for m in map.keys() {
-                        uses.modules.push((code, m.clone(), m.clone()));
+                    // An entry that names no `module:` is opened from the plugin of its own name.
+                    for (name, entry) in map {
+                        let module = entry.get("module").and_then(|m| m.as_str());
+                        let module = module.unwrap_or(name).to_string();
+                        uses.modules.push((code, name.clone(), module));
                     }
                 }
 
@@ -533,15 +536,11 @@ fn instance_settings<'d>(
     match kind {
         KindCode::Transport => None,
         KindCode::Plane => at(doc.get(instance), instance.to_string()),
-        KindCode::Secret => {
-            let key = kind_of(kind).root_key()?;
-            at(doc.get(key)?.get(instance), format!("{key}.{instance}"))
-        }
         KindCode::Store => {
             let key = kind_of(kind).root_key()?;
             at(doc.get(key)?.get("settings"), format!("{key}.settings"))
         }
-        KindCode::Auth | KindCode::Hook | KindCode::Export => {
+        KindCode::Secret | KindCode::Auth | KindCode::Hook | KindCode::Export => {
             let key = kind_of(kind).root_key()?;
             at(
                 doc.get(key)?.get(instance)?.get("settings"),

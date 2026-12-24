@@ -46,6 +46,8 @@ pub struct Outbound {
     pub destinations: Vec<Destination>,
     /// When true (`outbound.block_private_addresses: false`), allows provider-egress fetches to private IPs.
     pub allow_private: bool,
+    /// `outbound.proxy_resolution: proxy`: the egress proxy resolves the names dialled through it.
+    pub proxy_resolves: bool,
 }
 
 /// Per-destination override under `outbound.tls.destinations`.
@@ -923,6 +925,7 @@ mod tests {
             },
             destinations: vec![entry(false)],
             allow_private: false,
+            proxy_resolves: false,
         };
         let trust = outbound.trust("127.0.0.1");
         assert_eq!(trust.roots, Roots::None);
@@ -1015,6 +1018,7 @@ mod tests {
                 },
             ],
             allow_private: false,
+            proxy_resolves: false,
         };
         let t = outbound.trust("api.example.com");
         assert_eq!(t.roots, Roots::Bundled);

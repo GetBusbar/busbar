@@ -5,5 +5,5 @@
 BUSBAR_PROVIDERS|1|providers|read as the providers catalog path, as 1.5.5 read it, unless --providers names one; set `providers_file:` in config.yaml (default: providers.yaml beside config.yaml) or pass --providers, then remove it from the launcher
 BUSBAR_WORKER_THREADS|0|workers|chooses the data-plane worker count, as 1.5.5 ordered it: it wins over `advanced.worker_threads`; set that key in config.yaml, then remove it from the launcher
 TOKIO_WORKER_THREADS|0|workers|chooses the data-plane worker count when `advanced.worker_threads` is unset, as 1.5.5 ordered it; set that key in config.yaml, then remove it from the launcher
-BUSBAR_UPSTREAM_HTTP1_ONLY|0|upstream|applied over `outbound.http1_only`, as 1.5.5 applied it; set that key in config.yaml, then remove it from the launcher
-BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE|0|upstream|applied over `outbound.h2_prior_knowledge`, as 1.5.5 applied it; set that key in config.yaml, then remove it from the launcher
+BUSBAR_UPSTREAM_HTTP1_ONLY|0|upstream|does not read it, and `outbound.http1_only`, which took it over, is not available in this release: the HTTP transport chooses the protocol; remove it from the launcher
+BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE|0|upstream|does not read it, and `outbound.h2_prior_knowledge`, which took it over, is not available in this release: the HTTP transport chooses the protocol; remove it from the launcher

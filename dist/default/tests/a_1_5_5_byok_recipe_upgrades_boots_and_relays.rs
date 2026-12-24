@@ -217,6 +217,31 @@ fn the_1_5_5_byok_recipe_upgrades_boots_and_relays_the_callers_own_key() {
         !answer.contains(CALLER_KEY) && !gateway.log().contains(CALLER_KEY),
         "the caller's key is never echoed or logged"
     );
+
+    // BY NAME: the model called directly takes the caller's key too, and with none is refused before any upstream call.
+    let by_name = |key| {
+        common::chat_spend::http(
+            gateway.data,
+            "POST",
+            "/v1/chat/completions",
+            key,
+            Some(r#"{"model":"test-model","messages":[{"role":"user","content":"hi"}]}"#),
+        )
+    };
+    let (status, answer) = by_name(None);
+    assert_eq!(status, 401, "no key of the caller's own: {answer}");
+    assert_eq!(by_name(Some(CALLER_KEY)).0, 200);
+    let heads = heads.lock().unwrap();
+    let chats = heads
+        .iter()
+        .filter(|head| head.contains("chat/completions"));
+    assert_eq!(
+        chats.count(),
+        2,
+        "the refused call never reached the upstream"
+    );
+    assert!(!heads.iter().any(|head| head.contains(LANE_KEY)));
+    drop(heads);
     drop(gateway);
     let _ = std::fs::remove_dir_all(&dir);
 }

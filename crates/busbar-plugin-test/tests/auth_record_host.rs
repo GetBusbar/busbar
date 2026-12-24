@@ -69,7 +69,7 @@ impl busbar_plugin_sdk::Auth for RecordAuth {
             }
         } else if command == "get" {
             match need::record(Record::Get { key: KEY }).await? {
-                RecordOut::Value(Some(value)) => String::from_utf8(value).unwrap(),
+                RecordOut::Value(Some(value)) => String::from_utf8(value.to_vec()).unwrap(),
                 RecordOut::Value(None) => "absent".to_owned(),
                 _ => panic!("GET answer"),
             }

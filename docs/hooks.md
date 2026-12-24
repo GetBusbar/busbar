@@ -93,7 +93,7 @@ hooks:                                     # THE definition map
   audit:
     module: <audit-hook-plugin>          # your signed audit tap
     kind: tap
-    phase: [response]                      # a LIST of stages; omit = all four
+    phase: [response]                      # a LIST of stages
     prompt: ro
   pii-eng:
     module: <pii-hook-plugin>
@@ -104,7 +104,7 @@ hooks:                                     # THE definition map
     module: <forwarder-hook-plugin>       # out-of-process forwarder
     kind: gate                             # it decides; with no `kind:` it would only observe
     settings: { url: "https://hooks.internal/rtr" }   # settings are the plugin's own
-    timeout_ms: 50                         # a network hop needs more than the 1 ms default
+    timeout_ms: 50                         # the default is 5000; a missed deadline is a failure
 
 pools:
   hooks: [audit]                           # RESERVED all-pools attach: fires for EVERY pool
@@ -129,10 +129,10 @@ carries its ordering strategy (`weighted`/`cheapest`/`fastest`/`least_busy`/`usa
 most one) alongside any number of gates. A definition with no `kind:` defaults to `kind: tap` (audit-only observer); set `kind: gate` explicitly for inline blocking, ordering, restriction, or rewriting (which defaults to `on_error: reject`, fail-closed). A definition that writes `on_error`, `on_empty` or `prompt: rw` but no `kind:` is refused at load, because those are a gate's keys and a tap never blocks.
 
 **Scope on the definition.** `phase:` limits WHICH STAGES a hook fires at; which callers it sees
-follows from the pools it is attached to. Caller-group scoping (`groups:` on a definition) is not
-implemented in this release: a definition naming `groups:` is refused at load rather than silently
-firing for every caller. A key a definition does not take, or a `phase:` word that names no stage,
-is refused the same way.
+follows from the pools it is attached to and from `groups:`, a list of group names: a definition that
+names groups fires only for a request whose key belongs to one of them, and a request with no group is
+outside every scope. A key a definition does not take, or a `phase:` word that names no stage, is
+refused at load, and so is a value of the wrong type (`global: "yes"`, `timeout_ms: "50"`).
 
 **Where a gate screens.** A gate is never bound to a place where it would pass traffic unscreened:
 
@@ -148,21 +148,22 @@ is refused the same way.
 
 A gate bound to `request` alone does not see the later messages of a WebSocket, realtime or held session; state `phase: [send]` (and `output`) to screen those.
 
-**Gates fire concurrently.** All of a request's decision gates (the pool's own and every all-pools attach) fire at once against the same candidate set, then reconcile deterministically: any **reject** wins (the lowest-`priority` gate's status surfaces, and its message when that gate sets `expose_message: true`), **restrict**s intersect, and with several **order**s the last in the priority chain wins, re-validated against the post-restrict set. Added latency is the slowest gate, not the sum.
+**Gates run one after another**, in `priority` order (lowest first; equal ones in the document's order), after the pool's ordering strategy. The first **reject** ends the request at that gate's status (its message shown when that gate sets `expose_message: true`), each **restrict** narrows the candidates the ones before it left, and with several **order**s the last one wins over the candidates that are left. Added latency is the sum of the gates, so keep a chain short and its `timeout_ms` tight.
 
-**A hook picks its observation stages** with `phase:`, a **LIST**. Omitting `phase:` on a tap means these core stages (a tap granted the prompt is shown the content as it is sent upstream, on every plane):
+**A hook picks its observation stages** with `phase:`, a **LIST**. A tap with no `phase:` observes `response`; granted the prompt, it is also shown the content as it is sent upstream, on every plane:
 
 | `phase:` member | Observes | Extra payload |
 |---|---|---|
 | `request` | the effective (post-rewrite) request | prompt text per the `prompt: ro` grant |
-| `candidate` | the routing decision | surviving candidate count |
-| `routing` | every dispatch attempt | `attempt_number`, `model` (the dispatched member), `remaining_candidates`, `previous_failure` |
+| `candidate`, `routing`, `route` | other words for `request`: the same one call | none |
+| `send` (`pre_send`) | the bytes that go upstream, at each attempt | the body per the `prompt: ro` grant |
+| `output` | the answer, window by window | the output per the `prompt: ro` grant |
 | `response` | the outcome | `outcome` + `status`, including the **synthetic rejected completion**, so an audit tap sees denials, not just served traffic |
 
-A stage word outside these four and `output` (for example an older `route`, `attempt` or
-`completion`) is rejected at boot; the error lists the accepted words. `output` is not an
-observation stage: it makes a gate an [output gate](#output-gates), and an omitted `phase:` never
-includes it.
+A request-stage tap is shown each request once, however many members it fails over to, and the
+outcome once. `notify`, `tap` and `post` are other words for `response`. Any other word (for example an
+older `attempt` or `completion`) is rejected at boot; the error lists the accepted words. On a gate,
+`output` makes it an [output gate](#output-gates), and an omitted `phase:` never includes it.
 
 Stage payloads ride a top-level `stage` object on the (shape-only) per-request projection, with
 only the stage's own fields present:
@@ -186,30 +187,29 @@ projects identity on **gate decision payloads only**; tap and transform payloads
 
 A request-stage gate decides before anything is sent upstream. An **output gate** screens what the
 upstream answered (a model's reply, a tool's result, an agent's artifact) and can block it before
-the caller receives it: the place for DLP, PII and content policy on responses. It is a gate whose
-only phase is `output`:
+the caller receives it: the place for DLP, PII and content policy on responses. It is a gate that
+names `output` in its `phase:`:
 
 ```yaml
 hooks:
   dlp-out:
     module: <dlp-hook-plugin>
     kind: gate
-    phase: [output]          # the only phase: an output gate decides at this one stage
+    phase: [output]          # it may name `request` and `send` too
     prompt: ro               # REQUIRED: the gate is shown the output it screens
-    user: ro                 # optional: the caller and the request's end user
-    timeout_ms: 300          # REQUIRED: a missed deadline blocks the response
-    # output_window_bytes: 4096  # a stream is held back and screened this many bytes at a time
-    # on_error: reject       # the default and the only accepted value
+    timeout_ms: 300          # a missed deadline blocks the response (default 5000)
+    # output_overlap_bytes: 16384  # how much of the last window is shown again with the next
+    # on_error: reject       # an output gate always fails closed
 ```
 
 An output gate **fails closed**, and the rules are enforced at startup and on every admin hook write:
 
 | Rule | Why |
 |---|---|
-| `kind: gate`, and `output` is its only phase | it decides; a `response` tap already observes how a request ended |
-| `output_window_bytes`, when stated, is 1 to 4194304 and only on an output gate | a window must fit one output document; on any other hook it would do nothing |
-| `on_error` is `reject` (the default; any other terminal or a fallback chain is refused) | a failing, slow or broken screen blocks the response, never waves it through |
-| `timeout_ms` is stated (the 1 ms default is refused) | a missed deadline blocks, so the default would block every response |
+| `kind: gate` | it decides; a `response` tap already observes how a request ended |
+| `output_overlap_bytes`, when stated, is 0 to 4194304 (default 16384) | it is held back at the end of each window, so a match split across two is still seen |
+| it fails closed whatever `on_error` says, and a fallback hook (`on_error: { hook: .. }`) is refused | a failing, slow or broken screen blocks the response, never waves it through |
+| `timeout_ms`, when stated, is a whole number of at least 1 | a missed deadline blocks |
 | `prompt: ro` or `prompt: rw` is stated | `ro` lets the gate inspect and block; `rw` also allows inline rewriting (`mask`/`strip` via `VERB_REWRITE`), with HTTP `Content-Length` updated or stripped automatically |
 | it is never another gate's `on_error` fallback | a fallback runs at the request stage |
 
@@ -227,11 +227,11 @@ Hooks are plane-independent (`transport <-> hook <-> plane <-> hook <-> transpor
   is still billed (the upstream cost was incurred), and the response stage, the unit summary and
   the per-request record report `rejected_by_gate`.
 - **A streamed answer** is released in bounded windows, each screened before it is sent: the stream
-  is held until `output_window_bytes` bytes for the caller are waiting (default 4194304, the most one
-  output document carries; with several output gates the smallest window) or the stream ends. The
+  holds back its last `output_overlap_bytes` bytes (default 16384; with several output gates the
+  largest) until more arrives or the stream ends. The
   window's gates see the output stated for it, led by the last part of the previous window, so text
-  split across two windows is still seen whole. A smaller window streams sooner and screens more
-  often. A block of the first window (nothing sent yet) is answered as a whole refusal in the
+  split across two windows is still seen whole. A smaller overlap streams sooner and catches only
+  shorter matches. A block of the first window (nothing sent yet) is answered as a whole refusal in the
   caller's dialect at the gate's status, reported `rejected_by_gate`, and billed the usage observed
   so far. A block of a later window ends the stream with the dialect's error event; what was released
   before it stays released.
@@ -361,7 +361,7 @@ By default a hook sees **shapes, not content**: sizes, counts, flags, live lane 
 | Grant | Levels | Adds |
 |---|---|---|
 | `prompt:` | `no` (default) · `ro` · `rw` | `ro` sends the flattened system + messages text (for PII screening, guardrails, audit). This **includes reasoning/thinking text** (Anthropic `thinking`, Bedrock `reasoningText`, Responses `reasoning`) when a client replays it into a multi-turn body, since a screening hook must see everything the provider receives (see "What a gate receives" below for the redacted-reasoning exception). `rw` additionally lets a **gate** return the `rewrite` arm. On the 1.6.0 `send` and `output` stages a hook is shown the wire bytes instead of this projection, and an `rw` gate's rewrite replaces those bytes (see [The guardrails plugin](#the-guardrails-plugin-160)). |
-| `user:` | `no` (default) · `ro` | `ro` sends caller identity: the governance key's `id`/`name` and the body's end-user field. Never the secret/token, under any configuration. |
+| `user:` | `no` (default) · `ro` | `ro` sends caller identity, to a request-stage gate: the governance key's `id`/`name` and the body's end-user field. Never the secret/token, under any configuration. |
 
 Grants are a monotonic trust ladder (`no ⊂ ro ⊂ rw`) and are **immutable after registration**: you cannot register a hook with `prompt: no`, wire it in, then quietly raise it to `rw`. `rw` on a `tap` is a boot error (a tap never replies, so it can never rewrite).
 
@@ -404,14 +404,14 @@ For `kind: hook` plugins, the manifest `needs` field (set with `--needs-prompt r
 A gate answers with exactly one of:
 
 - **nothing / abstain**: no opinion; Busbar proceeds as it normally would.
-- **reject** (`{"reject": {"status": 451, "message": "..."}}`): no upstream is dispatched; the caller gets a dialect-native error. Status clamped to 400 to 499 (default 403) so the caller's SDK catches the right typed class (429 → rate-limit, 401 → auth, …). The error text is Busbar's own (`the request was refused by policy`); the hook's message is appended, sanitized and capped at 300 characters, only when the hook definition sets `expose_message: true`, so nothing a hook says reaches a caller unless the operator chose to show it. Fail-closed: a malformed reject degrades to the defaults, never to silently routing the request. With `prompt: ro`, this is the PII-screen primitive: see content, say no, before it leaves your network.
-- **restrict** (`{"restrict": {"tags_any": ["baa"]}}`): only members carrying one of those `tags` may serve. The restriction **persists across failover** (every hop stays inside the surviving set); an empty intersection follows the gate's `on_empty` (default `reject`, fail-closed).
+- **reject** (`{"reject": {"status": 451, "message": "..."}}`): no upstream is dispatched; the caller gets a dialect-native error. Status clamped to 400 to 499 (default 403) so the caller's SDK catches the right typed class (429 → rate-limit, 401 → auth, …). The error text is Busbar's own (`the request was refused by policy`); the hook's message is appended (`the request was refused by policy: <message>`), put on one line and capped at 300 characters, only when the hook definition sets `expose_message: true`, so nothing a hook says reaches a caller unless the operator chose to show it. Fail-closed: a malformed reject degrades to the defaults, never to silently routing the request. With `prompt: ro`, this is the PII-screen primitive: see content, say no, before it leaves your network.
+- **restrict** (`{"restrict": {"tags_any": ["baa"]}}`): only members carrying one of those `tags` (the ones their member entry states; a member's name is never a tag) may serve. The restriction **persists across failover** (every hop stays inside the surviving set); an empty intersection follows the gate's `on_empty` (default `reject`, fail-closed).
 - **order** (`{"order": [idx, ...]}`): rank the surviving candidates, most-preferred first (omitted members are demoted, not excluded). That order becomes the failover walk: Busbar tries your first choice, and on a pre-first-byte failure walks to your second. You choose the order; the breaker, concurrency caps, and failover budget still apply.
 - **rewrite** (`{"rewrite": {"messages": [...], "tools": [...]}}`): replace the request body (compression, redaction). Requires `prompt: rw`. Note the asymmetry: a hook *receives* messages as `{role, text}` (the flattened projection) but *replies* in body form (`{role, content}`); the system prompt is not rewritable; and a forwarded reply is capped (the plugin documents the cap, 64 KiB for the first-party forwarder), which bounds very large rewrites through the forwarder. Body-only: a rewrite never changes routing, the principal, or the target dialect. It fires **before dispatch and before the routing decision**, so both the decision and every upstream see the rewritten body, and it persists across failover. Token accounting (budgets, metrics) is on the provider-reported usage of the rewritten body: the savings are real and measured. A malformed/oversized rewrite, or one the plane answers it cannot apply to this request (`R_INVALID`: the plane keeps the original), is the hook's failure and follows `on_error`. A `prompt: rw` hook that names no `on_error` fails closed (`reject`: a 503, and the unmodified body goes nowhere); an optional transformation such as a compressor sets `on_error: nothing` to proceed with the body **unmodified** instead. Either way a broken rewrite never corrupts a request, and the hook's audit record says `modify` only for a rewrite the plane applied (one it could not apply is recorded `pass`, failed). Pre-existing hazard, not introduced by reasoning-text projection but now more visible because of it: the write-back is **not index-aligned**. A hook that echoes what it was projected as literal `{role, content}` text loses every image/`tool_use`/`tool_result`/`signature`/cache-control block in that turn (only its text survives), and now also promotes any projected reasoning text (or the redacted-reasoning marker) into a real, visible content block shipped upstream. If your `rw` hook only inspects and passes through, prefer returning no `rewrite` (abstain) over echoing the projection verbatim.
 
 ## Ordering
 
-- **`priority: <n>`** is the one ordering knob: it orders the rewrite transform chain (each rewrite sees the prior's output) and tie-breaks the concurrent decision reconcile: which reject's message surfaces, and which `order` counts as "last". Ties keep the all-pools `pools.hooks:` attaches first, then config order.
+- **`priority: <n>`** is the one ordering knob: gates run lowest first, so it decides which reject is reached, which rewrite sees the other's output, and which `order` is the last. Ties keep the document's order.
 - A pool that names no strategy gets the zero-cost inline `weighted` backstop.
 
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 340" role="img" aria-label="Choose what a failed check means. Required security checks: on_error: reject. Optional checks may continue or use a fallback." style="width:100%;height:auto;font-family:ui-sans-serif,system-ui,sans-serif">
@@ -438,17 +438,17 @@ A gate answers with exactly one of:
 
 | Failure | What happens |
 |---|---|
-| Hook is slow | Cut off at `timeout_ms` (default 1 ms; raise it when your hook hits a DB or the network), decision coerced to `on_error` |
+| Hook is slow | Cut off at `timeout_ms` (default 5000; it applies to a plugin that does I/O), decision coerced to `on_error` |
 | Hook errors, returns garbage, or is saturated | Same: `on_error` |
 | A rewrite the plane cannot apply to the request | The plane keeps the original; the rewriting hook has failed, so its `on_error` applies (`reject` refuses the request; any other keeps the original) |
 | No `on_error` named | `reject` (fail closed) for every `kind: gate`; omitted `kind:` defaults to `kind: tap` (observer-only, never fails a request) |
 | `on_error: nothing` / `pass` / `fail_open` | **Does not participate**: the failing non-output gate drops out of the decision entirely and can never displace another gate's verdict. Output gates always fail closed. |
-| `on_error: weighted` | Falls back to the weighted floor: a broken hook is indistinguishable from no hook. Behaviorally identical to `nothing` (in the concurrent reconcile both mean "didn't participate"); the two names exist so a config reads correctly: `weighted` for ordering gates, `nothing` for everything else. |
-| `on_error: first` | Config order, deterministic |
-| `on_error: reject` | Fail closed with a 503, for security gates, where an unscreened request is worse than none. Docs mandate this for security gates. |
+| `on_error: weighted` | Falls back to the weighted floor: a broken hook is indistinguishable from no hook. Behaviorally identical to `nothing`; the two names exist so a config reads correctly: `weighted` for ordering gates, `nothing` for everything else. |
+| `on_error: first` | The candidates left go back to config order, deterministic |
+| `on_error: reject` | Fail closed with a 503, for security gates, where an unscreened request is worse than none. The caller is told only `a required policy check could not be completed`; the reason is logged with the hook's name. |
 | `on_error: { hook: <name> }` | **A named fallback** (structured ref): when this gate fails, that hook fires in its place (its decision is honored exactly as a primary's, projected per **its own** grants). Its own `on_error` chains further; Busbar proves at boot that every chain terminates: an unknown name, a tap, or a cycle is a startup error. `weighted`/`reject`/`first` are the reserved chain terminals; a ranking strategy name (`cheapest`, …) is also a valid, infallible fallback. |
 
-A `tap`, being fire-and-forget, has no `on_error` to speak of: its reply is discarded, its errors swallowed, its delivery bounded and dropped-under-pressure. It can never delay, reorder, or fail a request.
+A `tap`, being fire-and-forget, has no `on_error` to speak of: its reply is discarded, its errors swallowed, its delivery bounded and dropped under pressure. Each tap has its own queue and worker (4,096 notifications and 64 MiB of content), so a slow tap delays or drops only its own; every drop is counted in `busbar_tap_notifications_dropped_total`. It can never delay, reorder, or fail a request.
 
 ## The wire, precisely
 
@@ -481,7 +481,7 @@ of the receiving service must know:
   must ride a 2xx response body. Redirects are never followed and a 3xx body is not a verdict.
   A `notify` acknowledges a 2xx/3xx response head without interpreting its body; any other final
   status logs a dropped notification and never fails the served request.
-- **Deadlines.** The gate's `timeout_ms` deadline (default 1 ms; raise it for a network hop)
+- **Deadlines.** The gate's `timeout_ms` deadline (default 5000 ms)
   caps the call. A forwarder may apply its own per-call timeout as well (see the plugin's
   documentation). Either timeout is a failed call handled by `on_error`.
 - **Transform precedence.** A `transform` reply is read as **reject > rewrite > abstain**: a

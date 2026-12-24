@@ -207,22 +207,46 @@ fn parent_is_trusted(parent: &std::path::Path) -> Result<std::fs::Metadata, Stri
     Ok(meta)
 }
 
+/// Create `dir`, which must not exist yet, readable and writable by this process's user alone.
 #[cfg(unix)]
-fn private_dir_builder() -> std::fs::DirBuilder {
+fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder
+    builder.create(dir)
 }
 
+/// A protected DACL (nothing inherited from the shared temp directory) granting full access to the
+/// directory's owner (`OW`) and the system (`SY`) alone, and handed down to every file staged in it.
 #[cfg(windows)]
-fn private_dir_builder() -> std::fs::DirBuilder {
-    std::fs::DirBuilder::new()
+const PRIVATE_DIR_SDDL: &str = "D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)";
+
+/// Create `dir`, which must not exist yet, with [`PRIVATE_DIR_SDDL`] in force from its creation.
+#[cfg(windows)]
+fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt as _;
+    let path: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let sddl: Vec<u16> = PRIVATE_DIR_SDDL.encode_utf16().chain([0]).collect();
+    if busbar_ffi::os::win_job::create_private_directory(&path, &sddl) {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(
+            "the directory exists already, or cannot be created with an owner-only DACL",
+        ))
+    }
 }
 
-#[cfg(any(unix, windows))]
+/// Where this process's staging directory is created. Windows uses the temp directory itself: a shared
+/// parent of a fixed name could be created, and so owned, by another user first, while the process's own
+/// directory is created exclusively, under a random name, with its DACL already in force.
+#[cfg(windows)]
+fn ensure_staging_parent(temp_base: &std::path::Path) -> Result<PathBuf, String> {
+    Ok(temp_base.to_path_buf())
+}
+
+#[cfg(unix)]
 fn ensure_staging_parent(temp_base: &std::path::Path) -> Result<PathBuf, String> {
     let parent = staging_parent_in(temp_base);
-    match private_dir_builder().create(&parent) {
+    match create_private_dir(&parent) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(e) => {
@@ -232,20 +256,15 @@ fn ensure_staging_parent(temp_base: &std::path::Path) -> Result<PathBuf, String>
             ));
         }
     }
-    let _meta = parent_is_trusted(&parent)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        if _meta.permissions().mode() & 0o077 != 0 {
-            std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).map_err(
-                |e| {
-                    format!(
-                        "cannot restrict plugin staging parent {} to 0700: {e}",
-                        parent.display()
-                    )
-                },
-            )?;
-        }
+    let meta = parent_is_trusted(&parent)?;
+    use std::os::unix::fs::PermissionsExt as _;
+    if meta.permissions().mode() & 0o077 != 0 {
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).map_err(|e| {
+            format!(
+                "cannot restrict plugin staging parent {} to 0700: {e}",
+                parent.display()
+            )
+        })?;
     }
     Ok(parent)
 }
@@ -311,7 +330,7 @@ fn ensure_staging_dir(state: &mut StagingState) -> Result<PathBuf, String> {
     let name = format!("{STAGING_PREFIX}{}-{}", std::process::id(), random_hex(8)?);
     let dir = ensure_staging_parent(&std::env::temp_dir())?.join(name);
 
-    private_dir_builder().create(&dir).map_err(|e| {
+    create_private_dir(&dir).map_err(|e| {
         format!(
             "cannot create private plugin staging dir {}: {e}",
             dir.display()

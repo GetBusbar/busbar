@@ -704,19 +704,23 @@ fn decode_plane_slab<'o>(
         if cl_ended && matches!(rec.tag, g::PAIR | t::END) {
             return Err(misplaced(rec.tag));
         }
+        // A PAIR is the upstream's here; in a piece's answer it is the client's, which may outlive the upstream.
         if up_ended
             && s.up_exchange == 0
-            && matches!(
-                rec.tag,
-                t::UP_BODY
-                    | t::UP_BODY_UNCHANGED
-                    | t::UP_OPEN
-                    | t::UP_MSG
-                    | t::UP_SCOPE
-                    | g::H_PATH
-                    | t::UP_END
-                    | t::UP_CUT
-            )
+            && ((rec.tag == g::PAIR && (upstream || inline))
+                || matches!(
+                    rec.tag,
+                    t::UP_CARRIER
+                        | t::T_PROTOCOL
+                        | t::UP_BODY
+                        | t::UP_BODY_UNCHANGED
+                        | t::UP_OPEN
+                        | t::UP_MSG
+                        | t::UP_SCOPE
+                        | g::H_PATH
+                        | t::UP_END
+                        | t::UP_CUT
+                ))
         {
             return Err(misplaced(rec.tag));
         }

@@ -348,7 +348,7 @@ Metrics, `/stats` and the signals to alert on are documented in
 
 Each request hands its audit line to its own core's outbox. One flusher commits every core's lines
 to the store as a group, every `advanced.usage_flush_interval_ms` (see
-[`advanced.wait_for_commit`](configuration.md#advancedwait_for_commit)).
+[`advanced.wait_for_commit`](configuration.md#advancedwait_for_commit), not available in this release).
 
 **What you see when it cannot commit** (store unreachable, disk full, the journal's custody failed):
 
@@ -388,11 +388,9 @@ active probes and in-flight failover sit on top. The full reference is on its ow
 For triage: `/stats` shows each lane's `breaker_state`, `availability` and `dead_reason`; a rising
 `outcome="exhausted"` on `busbar_requests_total` means pools are running out of healthy members.
 
-A plugin instance has a breaker cell of its own ([Circuit breaker → Plugin instances](circuit-breaker.md#plugin-instances)):
-a trip arms its kind's base cooldown (2 s for auth and store, 15 s for the other kinds) and each
-failed recovery probe doubles it to the 120 s ceiling. To tune one instance, write
-`plugins.breakers.<instance>` ([Configuration → `plugins.breakers`](configuration.md#pluginsbreakers));
-what it omits keeps the kind's default, and a name no section configures is refused.
+A plugin instance has a breaker of its own ([Circuit breaker → Plugin instances](circuit-breaker.md#plugin-instances)):
+an opened instance is served again two seconds after its last fault, once its hung calls have returned.
+It takes no settings, and a `plugins.breakers` block is refused.
 
 <a id="governance--the-admin-api"></a>
 

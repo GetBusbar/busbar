@@ -65,12 +65,6 @@ filter = '''
 test-group = "perf-cap"
 retries = 2
 
-# The per-request work-budget gate prints its counts (`WORK-COUNT section=<s> <item>=<n>`) for
-# perf/work-budget.toml; show them in the log when it passes, not only when it fails.
-[[profile.default.overrides]]
-filter = 'test(/work_budget::/)'
-success-output = "immediate"
-
 # cap.perf.streams-2000 holds ~4,500 threads and ~4,500 sockets for its whole run; it runs alone so
 # it neither starves nor is starved by the tests beside it.
 [[profile.default.overrides]]

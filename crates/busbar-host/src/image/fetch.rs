@@ -4,10 +4,10 @@
 //! Plugin tarball fetcher (`plugins.fetch`): verifies SHA-256 pins before unpack/signature checks
 //! and installs atomically via a sibling temp file.
 
-use std::{fs::OpenOptions, io::Write as _, path::Path};
+use std::{fs::OpenOptions, io::Write as _, path::Path, time::Duration};
 
 use busbar_artifact_verifier::{sign, supported_abi, tarball};
-use busbar_plugin_sdk::{codec::hex_lower, records::Records};
+use busbar_plugin_sdk::{codec::hex_lower, host_side::needs::NeedErr, records::Records};
 
 use crate::egress::Reach;
 use crate::image::dir::{policy_with, Plugins};
@@ -16,6 +16,8 @@ use crate::needs::{fetch, Fetch};
 use crate::tls::Outbound;
 
 const FETCH_MAX_BYTES: u64 = 128 * 1024 * 1024;
+/// The longest one tarball may take: a server that trickles never holds boot for good.
+const FETCH_MAX_TIME: Duration = Duration::from_secs(600);
 
 /// One `plugins.fetch` entry specifying a tarball URL, optional SHA-256 hex pin, and local filename.
 #[derive(Clone, PartialEq, Eq)]
@@ -141,8 +143,9 @@ async fn fetch_one(
         reach,
         plaintext: false,
     };
-    let fetched = fetch(transport, outbound, req)
+    let fetched = crate::carriers::within(FETCH_MAX_TIME, fetch(transport, outbound, req))
         .await
+        .unwrap_or(Err(NeedErr::Timeout))
         .map_err(|e| miss(format!("download failed ({e:?})")))?;
     let st = fetched.status;
     if st != 200 {

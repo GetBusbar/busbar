@@ -24,6 +24,9 @@ pub mod kinds;
 pub mod mint;
 pub mod needs;
 pub mod rt;
+#[cfg(test)]
+#[path = "script_tests.rs"]
+pub(crate) mod script_tests;
 pub mod store;
 pub mod tls;
 

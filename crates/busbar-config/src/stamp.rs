@@ -50,7 +50,9 @@ pub fn io_refusal(path: &Path, what: &str, error: &std::io::Error) -> Refusal {
     fatal(why)
 }
 
-fn sibling(file: &Path, suffix: &str) -> PathBuf {
+/// `<file><suffix>` beside `file`.
+#[must_use]
+pub fn sibling(file: &Path, suffix: &str) -> PathBuf {
     let mut name = file.file_name().unwrap_or_default().to_os_string();
     name.push(suffix);
     file.with_file_name(name)
@@ -65,7 +67,8 @@ pub fn directory(file: &Path) -> PathBuf {
     }
 }
 
-fn create_like(like: &Path, target: &Path, bytes: &[u8]) -> Result<PathBuf, Refusal> {
+/// `bytes` written beside `target` with `like`'s mode and owner (its group's bits only when the group was kept), fsynced; its path.
+pub fn create_like(like: &Path, target: &Path, bytes: &[u8]) -> Result<PathBuf, Refusal> {
     let fresh = sibling(target, &format!(".busbar-new.{}", std::process::id()));
     let _ = fs::remove_file(&fresh);
     let written = (|| -> std::io::Result<Option<(u32, u32)>> {
@@ -110,7 +113,8 @@ fn create_like(like: &Path, target: &Path, bytes: &[u8]) -> Result<PathBuf, Refu
     }
 }
 
-fn sync_parent(path: &Path) -> Result<(), Refusal> {
+/// Fsyncs the directory `path` sits in.
+pub fn sync_parent(path: &Path) -> Result<(), Refusal> {
     #[cfg(unix)]
     File::open(directory(path))
         .and_then(|dir| dir.sync_all())
@@ -123,7 +127,8 @@ fn sync_parent(path: &Path) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn replace(fresh: &Path, target: &Path) -> Result<(), Refusal> {
+/// Renames `fresh` over `target`, then fsyncs the directory.
+pub fn replace(fresh: &Path, target: &Path) -> Result<(), Refusal> {
     if let Err(error) = fs::rename(fresh, target) {
         let _ = fs::remove_file(fresh);
         return Err(io_refusal(target, "cannot replace", &error));
@@ -168,6 +173,17 @@ fn lock(config: &Path) -> Result<File, Refusal> {
     }
 }
 
+/// What writing a store's settled settings back came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WriteBack {
+    /// The file already states them (or has no `store:` block to state them in).
+    Unchanged,
+    /// The file's new text.
+    Written(String),
+    /// They were not written, and why: the store settles them again at the next boot.
+    Skipped(&'static str),
+}
+
 impl_one! {
     /// Each `${VAR}` scalar of `raw` with what it was `read` as (the same tree, interpolated).
     fn template_slots<'v>(raw: &'v Value, read: &'v Value, out: &mut Vec<(&'v str, &'v Value)>) { if let Some(text) = raw.as_str().filter(|t| t.contains("${")) { out.push((text, read)); } for (raw, read) in raw.items().iter().zip(read.items()) { template_slots(raw, read, out); } for ((rk, rv), (k, v)) in raw.pairs().iter().zip(read.pairs()) { template_slots(rk, k, out); template_slots(rv, v, out); } }
@@ -175,14 +191,17 @@ impl_one! {
     fn reads_alike(raw: &Value, interp: &str, new: &Value, text: &str) -> bool { let now = crate::load::interpolate(text).and_then(|(text, _)| crate::load::document(&text)); let (Ok(was), Ok(now)) = (crate::load::document(interp), now) else { return false; }; let (mut old, mut slots) = (Vec::new(), Vec::new()); template_slots(raw, &was, &mut old); template_slots(new, &now, &mut slots); slots.iter().all(|(slot, read)| old.iter().all(|(s, r)| s != slot || yaml::same_tree(r, read))) }
     /// Puts `existing`'s `${VAR}` text back over its resolved values in `settled`; a templated value whose new shape no longer lines up is kept whole, so no resolved secret is written.
     fn keep_template_slots(existing: &Value, settled: &mut Value) { if let (Some(old), Some(new)) = (existing.as_mapping(), settled.as_mapping_mut()) { for (k, new) in new.iter_mut() { if let Some((_, old)) = old.iter().find(|(ok, _)| ok == k) { keep_template_slots(old, new); } } return; }; if let (Some(old), Some(new)) = (existing.as_sequence(), settled.as_sequence_mut()) { if old.len() == new.len() { for (old, new) in old.iter().zip(new.iter_mut()) { keep_template_slots(old, new); } return; } } let mut slots = Vec::new(); template_slots(existing, existing, &mut slots); if !slots.is_empty() { *settled = existing.clone(); } }
+    /// Whether `settled` still states what a `${VAR}` of `existing` (raw; read as in `interp`) resolves to: its whole value, or a variable's own of 8 characters or more.
+    fn writes_resolved(existing: &Value, interp: &str, settled: &Value) -> bool { let was = crate::load::document(interp).ok(); let Some(was) = was.as_ref().and_then(|doc| doc.path("store", "settings")) else { return false; }; let (mut slots, mut read) = (Vec::new(), Vec::new()); template_slots(existing, was, &mut slots); for (slot, value) in slots { read.extend(value.as_str().map(|v| (v.to_owned(), true))); let names = slot.split("${").skip(1).filter_map(|rest| rest.split_once('}')); read.extend(names.filter_map(|(name, _)| std::env::var(name).ok()).filter(|v| v.len() >= 8).map(|v| (v, false))); } states(settled, &read) }
+    /// Whether a text of `value` is one of `read` (`true`), or holds one (`false`).
+    fn states(value: &Value, read: &[(String, bool)]) -> bool { value.as_str().is_some_and(|text| read.iter().any(|(v, whole)| !v.is_empty() && (text == v || (!whole && text.contains(v.as_str()))))) || value.items().iter().any(|v| states(v, read)) || value.pairs().iter().any(|(k, v)| states(k, read) || states(v, read)) }
     /// The mode the replacement takes: `mode`, less the group's bits when the file could not keep its group.
     #[cfg(unix)]
     fn kept_mode(mode: u32, source_gid: u32, got_gid: u32) -> u32 { if source_gid == got_gid { mode } else { mode & !0o070 } }
     /// Writes a store plugin's settled/migrated settings bag (`tag::CONFIG`) back to `config_path` under the config directory lock, preserving permissions and `${VAR}` slots.
-    pub fn write_back_store_settings(config_path: &Path, settled_json: &[u8], expected_settled_source: Option<&str>) -> Result<Option<String>, Refusal> {
-        let Ok(settled_text) = std::str::from_utf8(settled_json) else { return Ok(None); };
-        let Ok(mut settled_val) = yaml::from_str::<Value>(settled_text) else { return Ok(None); };
-        if !settled_val.is_mapping() { return Ok(None); }
+    pub fn write_back_store_settings(config_path: &Path, settled_json: &[u8], expected_settled_source: Option<&str>) -> Result<WriteBack, Refusal> {
+        let settled_val = std::str::from_utf8(settled_json).ok().and_then(|text| yaml::from_str::<Value>(text).ok());
+        let Some(mut settled_val) = settled_val.filter(Value::is_mapping) else { return Ok(WriteBack::Skipped("the store's settled settings are not a mapping")); };
         let meta = fs::symlink_metadata(config_path).map_err(|e| io_refusal(config_path, "cannot stat", &e))?;
         if meta.file_type().is_symlink() { return Err(fatal(format!("CONFIG: {} is a symlink; refusing to replace it with settled store settings", config_path.display()))); }
         let _guard = lock(config_path)?;
@@ -191,23 +210,24 @@ impl_one! {
         if let Some(exp) = expected_settled_source {
             if !crate::load::same_tree(&interp, exp) { return Err(fatal(format!("CONFIG: {} changed concurrently before store settings write-back; retry", config_path.display()))); }
         }
-        let Ok(mut doc) = yaml::from_str::<Value>(&raw) else { return Ok(None); };
+        let Ok(mut doc) = yaml::from_str::<Value>(&raw) else { return Ok(WriteBack::Skipped("the file as written, before its variables are read, is not YAML")); };
         let before = doc.clone();
-        let Some(store_map) = doc.as_mapping_mut().and_then(|m| m.iter_mut().find(|(k, _)| k.as_str() == Some("store")).map(|(_, v)| v)).and_then(Value::as_mapping_mut) else { return Ok(None); };
+        let Some(store_map) = doc.as_mapping_mut().and_then(|m| m.iter_mut().find(|(k, _)| k.as_str() == Some("store")).map(|(_, v)| v)).and_then(Value::as_mapping_mut) else { return Ok(WriteBack::Unchanged); };
         if let Some((_, cur)) = store_map.iter().find(|(k, _)| k.as_str() == Some("settings")) {
             keep_template_slots(cur, &mut settled_val);
+            if writes_resolved(cur, &interp, &settled_val) { return Ok(WriteBack::Skipped("the store moved a `${VAR}` setting to another key, and its resolved value is never written to the file")); }
             let (mut cur_json, mut new_json) = (String::new(), String::new());
             crate::load::json(cur, &mut cur_json);
             crate::load::json(&settled_val, &mut new_json);
-            if cur_json == new_json { return Ok(None); }
+            if cur_json == new_json { return Ok(WriteBack::Unchanged); }
         }
         if let Some((_, cur)) = store_map.iter_mut().find(|(k, _)| k.as_str() == Some("settings")) { *cur = settled_val; } else { store_map.push((Value::Text("settings".into()), settled_val)); }
         let mut out = String::new();
         crate::load::json(&doc, &mut out);
         out.push('\n');
-        if !reads_alike(&before, &interp, &doc, &out) { return Ok(None); }
+        if !reads_alike(&before, &interp, &doc, &out) { return Ok(WriteBack::Skipped("the rewritten file would not read back as the one it replaces")); }
         let fresh = create_like(config_path, config_path, out.as_bytes())?;
-        replace(&fresh, config_path).map(|()| Some(out))
+        replace(&fresh, config_path).map(|()| WriteBack::Written(out))
     }
 }
 

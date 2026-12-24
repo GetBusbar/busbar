@@ -202,7 +202,7 @@ pub struct Checks {
 pub struct Verified {
     /// The id of the root key (from the compiled-in list) that signed the keys document.
     pub root: String,
-    /// The key ids whose signatures met the role's threshold.
+    /// The key ids whose signatures met the role's threshold; signatures past it are not checked.
     pub signers: Vec<String>,
     pub keys_version: u64,
     pub targets_version: u64,
@@ -471,33 +471,35 @@ pub(crate) fn verify_release_guarded(
         ),
         ReleaseDocuments::Parsed(keys, _) => std::borrow::Cow::Borrowed(keys),
     };
+    // A signature list is not itself signed, so its length is the sender's choice: each key id gets
+    // one verification, its first signature's, and none runs once the threshold is met.
+    let mut untried = BTreeMap::new();
+    for root in roots {
+        let id = verifier
+            .key_id(&root.key)
+            .map_err(|error| error.map_refused(malformed("root key")))?;
+        untried.entry(id).or_insert(root);
+    }
     let mut vouching: Vec<&str> = Vec::new();
     let mut retired = None;
     for (keyid, sig) in &keys.signatures {
-        let mut matched_root = None;
-        for root in roots {
-            if verifier
-                .key_id(&root.key)
-                .map_err(|error| error.map_refused(malformed("root key")))?
-                == *keyid
-            {
-                matched_root = Some(root);
-                break;
-            }
+        if vouching.len() >= ROOT_THRESHOLD {
+            break;
         }
-        if let Some(root) = matched_root {
-            if verifier
-                .verify(&root.key, &keys.signed_bytes, sig)
-                .map_err(VerificationError::Unavailable)?
-            {
-                if let Some(why) = root.retired_reason() {
-                    retired.get_or_insert_with(|| SealRefusal::RetiredRoot {
-                        id: root.id.clone(),
-                        why: why.to_string(),
-                    });
-                } else if !vouching.contains(&root.id.as_str()) {
-                    vouching.push(&root.id);
-                }
+        let Some(root) = untried.remove(keyid) else {
+            continue;
+        };
+        if verifier
+            .verify(&root.key, &keys.signed_bytes, sig)
+            .map_err(VerificationError::Unavailable)?
+        {
+            if let Some(why) = root.retired_reason() {
+                retired.get_or_insert_with(|| SealRefusal::RetiredRoot {
+                    id: root.id.clone(),
+                    why: why.to_string(),
+                });
+            } else if !vouching.contains(&root.id.as_str()) {
+                vouching.push(&root.id);
             }
         }
     }
@@ -549,8 +551,12 @@ pub(crate) fn verify_release_guarded(
     }
     let (mut signers, mut revoked): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     let mut retired_signer = None;
+    let mut untried: BTreeSet<&String> = role.keyids.iter().collect();
     for (keyid, sig) in &targets.signatures {
-        if signers.contains(keyid) || revoked.contains(keyid) || !role.keyids.contains(keyid) {
+        if signers.len() as u64 >= role.threshold {
+            break;
+        }
+        if !untried.remove(keyid) {
             continue;
         }
         let Some(key) = kd.keys.get(keyid) else {
@@ -683,3 +689,7 @@ mod clock_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/release_trust_tests.rs"]
+mod tests;

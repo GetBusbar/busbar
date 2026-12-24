@@ -3,7 +3,7 @@
 
 //! Parsing of `outbound.tls`, per-provider `tls:`, and `telemetry.response_headers`.
 
-use crate::load::{refuse, DocExt as _};
+use crate::load::{refuse, DocExt as _, Key};
 use std::sync::Arc;
 
 use busbar_host::carriers::SecurityHeaders;
@@ -16,16 +16,17 @@ fn source(at: &str, value: &Value) -> Result<String, Refusal> {
     if let Some(text) = value.as_str() {
         return Ok(text.to_owned());
     }
-    if let Some(path) = value.str_of("file") {
-        return std::fs::read_to_string(path)
-            .map_err(|e| refuse(format!("{at}: cannot read {path}: {e}")));
+    match crate::load::env_or_file(value) {
+        Some(Key::File(path)) => crate::load::read_secret_file(&path).ok_or_else(|| {
+            let path = path.display();
+            refuse(format!("{at}: cannot read {path}: it must be a readable regular file of UTF-8 text, at most 16 MiB"))
+        }),
+        Some(Key::Env(name)) => std::env::var(&name)
+            .map_err(|_| refuse(format!("{at}: the environment variable {name} is not set"))),
+        _ => Err(refuse(format!(
+            "{at}: a PEM source is inline text, {{file: PATH}} or {{env: NAME}}"
+        ))),
     }
-    if let Some(name) = value.str_of("env") {
-        return std::env::var(name)
-            .map_err(|_| refuse(format!("{at}: the environment variable {name} is not set")));
-    }
-    let why = format!("{at}: a PEM source is inline text, {{file: PATH}} or {{env: NAME}}");
-    Err(refuse(why))
 }
 
 /// The items of a one-or-many value (absent and null: none).
@@ -91,97 +92,18 @@ fn client_identity(at: &str, value: Option<&Value>) -> Result<Option<Wiped>, Ref
     Ok(Some(Wiped::new(source(at, v)?)))
 }
 
-pub(crate) fn read(doc: &Value) -> Result<Outbound, Refusal> {
-    let mut out = Outbound::default();
-    let Some(outbound) = doc.get("outbound") else {
-        return Ok(out);
-    };
-    out.allow_private = outbound.bool_of("block_private_addresses") == Some(false);
-    let Some(tls) = outbound.get("tls").filter(|v| !v.is_null()) else {
-        return Ok(out);
-    };
-    const KEYS: &str = "roots trust_anchors client_identity destinations";
-    closed("outbound.tls", tls, KEYS)?;
-    match tls.get("roots").filter(|v| !v.is_null()) {
-        None => {}
-        Some(v) if v.as_str() == Some("bundled") => out.base.roots = Roots::Bundled,
-        Some(v) if v.as_str() == Some("system") => out.base.roots = Roots::System,
-        Some(v) if v.as_str() == Some("none") => out.base.roots = Roots::None,
-        Some(_) => {
-            return Err(refuse(
-                "outbound.tls.roots: must be `bundled`, `system` or `none`".into(),
-            ))
-        }
-    }
-    out.base.anchors = sources("outbound.tls.trust_anchors", tls.get("trust_anchors"))?;
-    out.base.client_identity =
-        client_identity("outbound.tls.client_identity", tls.get("client_identity"))?;
-    let entries = match tls.get("destinations").filter(|v| !v.is_null()) {
-        None => None,
-        Some(v) => Some(
-            v.as_sequence()
-                .ok_or_else(|| refuse("outbound.tls.destinations: must be a list".into()))?,
-        ),
-    };
-    for (i, entry) in entries.into_iter().flatten().enumerate() {
-        let at = format!("outbound.tls.destinations[{i}]");
-        let Some(matches) = entry.str_of("match").filter(|s| !s.trim().is_empty()) else {
-            let why = format!("{at}: `match` names a host, a *.domain, an IP or a CIDR");
-            return Err(refuse(why));
-        };
-        if let Some(domain) = matches.trim().strip_prefix("*.") {
-            let domain = domain.trim_end_matches('.');
-            if !domain.contains('.') || domain.starts_with('.') || domain.contains('*') {
-                return Err(refuse(format!(
-                    "{at}.match `{matches}`: single-label or nested wildcards are refused; name at least two labels (e.g. `*.example.com`)"
-                )));
-            }
-        }
-        if entry.bool_of("plaintext") == Some(true) {
-            return Err(refuse(
-                "`plaintext` on an `outbound.tls.destinations` entry is refused: set `insecure_transport: \
-                 { accept: plaintext, reason: \"...\" }` on the instance that needs it"
-                    .into(),
-            ));
-        }
-        let pin_only = match entry.get("verify").filter(|v| !v.is_null()) {
-            None => false,
-            Some(v) if v.as_str() == Some("pin") => true,
-            Some(v) if v.as_str() == Some("chain") => false,
-            Some(_) => return Err(refuse(format!("{at}.verify: must be `pin` or `chain`"))),
-        };
-        const KEYS: &str = "match plaintext verify pin_spki_sha256 pin_spki trust_anchors client_identity include_roots";
-        let pins = pins_of(&at, entry, KEYS)?;
-        if pin_only && pins.is_empty() {
-            return Err(refuse(format!(
-                "outbound.tls.destinations entry `{matches}` sets `verify: pin` but lists no `pin_spki_sha256` pin"
-            )));
-        }
-        out.destinations.push(Destination {
-            matches: matches.to_owned(),
-            trust: Trust {
-                roots: Roots::None,
-                anchors: sources(&format!("{at}.trust_anchors"), entry.get("trust_anchors"))?,
-                pins,
-                pin_only,
-                client_identity: client_identity(
-                    &format!("{at}.client_identity"),
-                    entry.get("client_identity"),
-                )?,
-            },
-            include_roots: entry.bool_of("include_roots") == Some(true),
-        });
-    }
-    Ok(out)
+impl_one! {
+    pub(crate) fn read(doc: &Value) -> Result<Outbound, Refusal> { let mut out = Outbound::default(); let Some(outbound) = doc.get("outbound") else { return Ok(out); }; out.allow_private = outbound.bool_of("block_private_addresses") == Some(false); let resolution = outbound.get("proxy_resolution").filter(|v| !v.is_null()); out.proxy_resolves = match resolution.map(Value::as_str) { None | Some(Some("local")) => false, Some(Some("proxy")) => true, Some(_) => { return Err(refuse("outbound.proxy_resolution: must be `local` or `proxy`".into(),)) } }; let Some(tls) = outbound.get("tls").filter(|v| !v.is_null()) else { return Ok(out); }; const KEYS: &str = "roots trust_anchors client_identity destinations"; closed("outbound.tls", tls, KEYS)?; match tls.get("roots").filter(|v| !v.is_null()) { None => {} Some(v) if v.as_str() == Some("bundled") => out.base.roots = Roots::Bundled, Some(v) if v.as_str() == Some("system") => out.base.roots = Roots::System, Some(v) if v.as_str() == Some("none") => out.base.roots = Roots::None, Some(_) => { return Err(refuse("outbound.tls.roots: must be `bundled`, `system` or `none`".into(),)) } } out.base.anchors = sources("outbound.tls.trust_anchors", tls.get("trust_anchors"))?; out.base.client_identity = client_identity("outbound.tls.client_identity", tls.get("client_identity"))?; let entries = match tls.get("destinations").filter(|v| !v.is_null()) { None => None, Some(v) => Some(v.as_sequence().ok_or_else(|| refuse("outbound.tls.destinations: must be a list".into()))?,), }; for (i, entry) in entries.into_iter().flatten().enumerate() { let at = format!("outbound.tls.destinations[{i}]"); let Some(matches) = entry.str_of("match").filter(|s| !s.trim().is_empty()) else { let why = format!("{at}: `match` names a host, a *.domain, an IP or a CIDR"); return Err(refuse(why)); }; if let Some(domain) = matches.trim().strip_prefix("*.") { let domain = domain.trim_end_matches('.'); if !domain.contains('.') || domain.starts_with('.') || domain.contains('*') { return Err(refuse(format!("{at}.match `{matches}`: single-label or nested wildcards are refused; name at least two labels (e.g. `*.example.com`)"))); } }; if entry.bool_of("plaintext") == Some(true) { return Err(refuse("`plaintext` on an `outbound.tls.destinations` entry is refused: set `insecure_transport: { accept: plaintext, reason: \"...\" }` on the instance that needs it".into(),)); } let pin_only = match entry.get("verify").filter(|v| !v.is_null()) { None => false, Some(v) if v.as_str() == Some("pin") => true, Some(v) if v.as_str() == Some("chain") => false, Some(_) => return Err(refuse(format!("{at}.verify: must be `pin` or `chain`"))), }; const KEYS: &str = "match plaintext verify pin_spki_sha256 pin_spki trust_anchors client_identity include_roots"; let pins = pins_of(&at, entry, KEYS)?; if pin_only && pins.is_empty() { return Err(refuse(format!("outbound.tls.destinations entry `{matches}` sets `verify: pin` but lists no `pin_spki_sha256` pin"))); } out.destinations.push(Destination { matches: matches.to_owned(), trust: Trust { roots: Roots::None, anchors: sources(&format!("{at}.trust_anchors"), entry.get("trust_anchors"))?, pins, pin_only, client_identity: client_identity(&format!("{at}.client_identity"), entry.get("client_identity"),)?, }, include_roots: entry.bool_of("include_roots") == Some(true), }); } Ok(out) }
 }
 
-/// A provider entry's own `tls:` block (`trust:` an operator CA for this upstream, `pin_spki:` its key pins), on top
+/// The `tls:` block of the provider entry or registration written at `at` (`trust:` an operator CA for this
+/// upstream, `pin_spki:` its key pins), on top
 /// of the outbound store.
-pub(crate) fn provider(name: &str, entry: &Value) -> Result<Option<Trust>, Refusal> {
+pub(crate) fn provider(at: &str, entry: &Value) -> Result<Option<Trust>, Refusal> {
     let Some(tls) = entry.get("tls").filter(|tls| !matches!(tls, Value::Null)) else {
         return Ok(None);
     };
-    let at = format!("providers.{name}.tls");
+    let at = format!("{at}.tls");
     Ok(Some(Trust {
         roots: Roots::Bundled,
         anchors: sources(&format!("{at}.trust"), tls.get("trust"))?,
@@ -201,11 +123,8 @@ impl_one! {
 
 /// Parses `telemetry.response_headers` HSTS and `nosniff` settings (default: HSTS 1 year over TLS, `nosniff` on).
 pub(crate) fn security_headers(doc: &Value) -> Result<SecurityHeaders, Refusal> {
-    let Some(rh) = ["telemetry", "advanced"]
-        .iter()
-        .find_map(|root| doc.get(root).and_then(|r| r.get("response_headers")))
-        .filter(|v| !v.is_null())
-    else {
+    let stated = doc.path("telemetry", "response_headers");
+    let Some(rh) = stated.filter(|v| !v.is_null()) else {
         return Ok(SecurityHeaders::default());
     };
     let nosniff = match rh.get("content_type_options").filter(|v| !v.is_null()) {
@@ -267,13 +186,9 @@ fn parse_hsts(v: &Value) -> Result<Option<Arc<str>>, Refusal> {
 }
 
 fn response_header(doc: &Value, name: &str) -> bool {
-    ["telemetry", "advanced"].iter().any(|root| {
-        doc.get(root)
-            .and_then(|r| r.get("response_headers"))
-            .and_then(|h| h.get(name))
-            .and_then(Value::as_bool)
-            == Some(true)
-    })
+    // An old `advanced.response_headers` key was carried here, never over a value written here (`strict::carried`).
+    let headers = doc.path("telemetry", "response_headers");
+    headers.and_then(|h| h.bool_of(name)) == Some(true)
 }
 
 #[cfg(test)]

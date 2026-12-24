@@ -881,9 +881,9 @@ impl Ledger {
                 self.money_terminal.store(true, Ordering::Release);
             } else if tick == super::money::Tick::Committed {
                 if writer.has_pending() {
-                    self.latch.progress(now_ms());
+                    self.latch.progress(super::money::mono_ms());
                 } else {
-                    self.latch.committed(now_ms());
+                    self.latch.committed(super::money::mono_ms());
                 }
             }
             (tick, adopted)
@@ -1923,12 +1923,13 @@ async fn money_task(
     }
     ledger
         .latch
-        .open(now_ms(), super::money::stall_limit(every_ms));
+        .open(super::money::mono_ms(), super::money::stall_limit(every_ms));
     let _ = opened.send(Ok(()));
     let every = Duration::from_millis(every_ms.max(50));
     let ephemeral = store.store().info().durability == busbar_host::store::Durability::Ephemeral;
     let mut last_cold = std::time::Instant::now();
     let mut swept: Option<std::time::Instant> = None;
+    let mut prune_at = std::time::Instant::now();
     while !ledger.finishing.load(Ordering::Acquire) {
         carriers::sleep(every).await;
         if ledger.latch.unsaved() == 0 {
@@ -1951,6 +1952,17 @@ async fn money_task(
             if let Err(why) = super::money::prune_shared(&store, now_ms() / 1000).await {
                 warn(&format!("the usage ledger: pruning past the 31-day horizon failed; retained for retry: {why}"));
             }
+        }
+        // The per-node budget rows past the same horizon, a bounded pass at a time: a backlog goes on a second later.
+        if std::time::Instant::now() >= prune_at {
+            let more = match super::money::prune_nodes(&store, now_ms() / 1000).await {
+                Ok(more) => more,
+                Err(why) => {
+                    warn(&format!("the usage ledger: pruning per-node rows past the 31-day horizon failed; retained for retry: {why}"));
+                    false
+                }
+            };
+            prune_at = std::time::Instant::now() + Duration::from_secs(if more { 1 } else { 3600 });
         }
     }
     ledger.flush_intake();

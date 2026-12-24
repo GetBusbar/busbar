@@ -3,28 +3,27 @@
 
 //! Config-document reads for operator metadata-denylist additions not yet on [`busbar_config::Settled`].
 
+use std::sync::LazyLock;
+
+use busbar_plugin_sdk::net::METADATA_HOSTS;
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
-/// Canonical built-in cloud-metadata denylist (enforced across host egress, plane JUDGE, and `/config`).
-pub const METADATA: [&str; 17] = [
+const METADATA_ADDRESSES: &[&str] = &[
     "169.254.0.0/16",
     "100.100.100.200",
     "168.63.129.16",
     "192.0.0.192",
     "fd00:ec2::254",
-    "metadata",
-    "metadata.goog",
-    "metadata.google.internal",
-    "metadata.internal",
-    "metadata.azure.com",
-    "metadata.azure.internal",
-    "metadata.tencentyun.com",
-    "metadata.platformequinix.com",
-    "instance-data",
-    "instance-data.ec2.internal",
-    "fd00:ec2::23",
-    "fe80::/10",
 ];
+/// Canonical built-in cloud-metadata denylist (enforced across host egress, plane JUDGE, and `/config`).
+pub static METADATA: LazyLock<Vec<&str>> = LazyLock::new(|| {
+    [
+        METADATA_ADDRESSES,
+        METADATA_HOSTS,
+        &["fd00:ec2::23", "fe80::/10"],
+    ]
+    .concat()
+});
 
 pub fn blocked_hosts(text: &str) -> Option<Vec<String>> {
     let doc = yaml::from_str::<Value>(text).ok()?;

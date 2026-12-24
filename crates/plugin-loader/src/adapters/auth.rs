@@ -109,8 +109,28 @@ impl<N: Needs> AuthAdapter<N> {
         self.proxy.instance()
     }
 
+    /// Judge a parsed answer: `decode` an OK one and keep what it recorded, or report its failure. A
+    /// malformed answer is charged to the instance.
+    fn judged<T>(
+        &self,
+        a: &Answer<'_>,
+        key: busbar_ports::ledger::LedgerKey,
+        decode: impl FnOnce(&Answer<'_>) -> Result<T, RecErr>,
+    ) -> Result<T, PortError> {
+        let judged = if a.status == Status::OK {
+            decode(a)
+                .map_err(fault)
+                .and_then(|value| super::accepted(a, self.sinks(key), value))
+        } else {
+            Err(self.plugin_error(a))
+        };
+        judged.map_err(|e| super::charged(self.inst(), e))
+    }
+
     fn plugin_error(&self, a: &Answer<'_>) -> PortError {
-        let (code, text) = a.fail().unwrap_or((0, ""));
+        let Some((code, text)) = a.fail() else {
+            return missing_fail();
+        };
         let error = self.errors.resolve(a.fail_error(), &self.undeclared);
         plugin_error(
             a.status,
@@ -139,21 +159,10 @@ impl<N: Needs> AuthAdapter<N> {
         key: busbar_ports::ledger::LedgerKey,
     ) -> Result<VerifyAnswer, PortError> {
         let a = a.map_err(PortError::Call)?;
-        if a.status == Status::OK {
-            let value = if let Some(mask) = self.responder {
-                let result =
-                    decode_respond_ok(a.records(), mask & method_bit != 0).map_err(fault)?;
-                VerifyAnswer::Responded(result)
-            } else {
-                match decode_verify_ok(a.records()).map_err(fault)? {
-                    VerifyOk::Identity(id) => VerifyAnswer::Identity(id),
-                    VerifyOk::IssuedWanted(id) => VerifyAnswer::IssuedWanted(id),
-                }
-            };
-            return super::accepted(&a, self.sinks(key), value);
-        }
         if a.status == Status::REFUSED {
-            let (code, text) = a.fail().unwrap_or((0, ""));
+            let Some((code, text)) = a.fail() else {
+                return Err(super::charged(self.inst(), missing_fail()));
+            };
             return match verify_refusal(code, text, &self.inst().scrub) {
                 Ok(v) => Ok(v),
                 Err(PortError::Refused { code, text, .. }) => Err(PortError::Refused {
@@ -164,7 +173,16 @@ impl<N: Needs> AuthAdapter<N> {
                 Err(e) => Err(e),
             };
         }
-        Err(self.plugin_error(&a))
+        self.judged(&a, key, |a| {
+            if let Some(mask) = self.responder {
+                return decode_respond_ok(a.records(), mask & method_bit != 0)
+                    .map(VerifyAnswer::Responded);
+            }
+            Ok(match decode_verify_ok(a.records())? {
+                VerifyOk::Identity(id) => VerifyAnswer::Identity(id),
+                VerifyOk::IssuedWanted(id) => VerifyAnswer::IssuedWanted(id),
+            })
+        })
     }
 
     fn verify_sync(
@@ -283,12 +301,9 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
                 .login(&mut drv, crate::call::at(&cx), req, code)
                 .await
                 .map_err(PortError::Call)?;
-            let a = owned.answer();
-            if a.status != Status::OK {
-                return Err(self.plugin_error(&a));
-            }
-            let value = decode_login(code, connect, a.records()).map_err(fault)?;
-            super::accepted(&a, self.sinks(cx.ledger), value)
+            self.judged(&owned.answer(), cx.ledger, |a| {
+                decode_login(code, connect, a.records())
+            })
         })
     }
 
@@ -314,12 +329,9 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
                 .outbound(&mut drv, crate::call::at(&cx), req)
                 .await
                 .map_err(PortError::Call)?;
-            let a = owned.answer();
-            if a.status != Status::OK {
-                return Err(self.plugin_error(&a));
-            }
-            let value = decode_outbound(a.records(), framed).map_err(fault)?;
-            super::accepted(&a, self.sinks(cx.ledger), value)
+            self.judged(&owned.answer(), cx.ledger, |a| {
+                decode_outbound(a.records(), framed)
+            })
         })
     }
 
@@ -345,12 +357,9 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
                 .frame(&mut drv, crate::call::at(&cx), req)
                 .await
                 .map_err(PortError::Call)?;
-            let a = owned.answer();
-            if a.status != Status::OK {
-                return Err(self.plugin_error(&a));
-            }
-            let value = enc::decode_frame(a.records(), payload_len).map_err(fault)?;
-            super::accepted(&a, self.sinks(cx.ledger), value)
+            self.judged(&owned.answer(), cx.ledger, |a| {
+                enc::decode_frame(a.records(), payload_len)
+            })
         })
     }
 
@@ -371,12 +380,7 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
                 .refresh(&mut drv, crate::call::at(&cx), req)
                 .await
                 .map_err(PortError::Call)?;
-            let a = owned.answer();
-            if a.status != Status::OK {
-                return Err(self.plugin_error(&a));
-            }
-            let value = decode_refresh(a.records()).map_err(fault)?;
-            super::accepted(&a, self.sinks(cx.ledger), value)
+            self.judged(&owned.answer(), cx.ledger, |a| decode_refresh(a.records()))
         })
     }
 
@@ -401,12 +405,7 @@ impl<N: Needs> AuthPort for AuthAdapter<N> {
                 .serve(&mut drv, crate::call::at(&cx), req)
                 .await
                 .map_err(PortError::Call)?;
-            let a = owned.answer();
-            if a.status != Status::OK {
-                return Err(self.plugin_error(&a));
-            }
-            let value = enc::decode_serve(&a).map_err(fault)?;
-            super::accepted(&a, self.sinks(cx.ledger), value)
+            self.judged(&owned.answer(), cx.ledger, enc::decode_serve)
         })
     }
 }
@@ -516,10 +515,11 @@ pub fn decode_login(step: u32, connect: bool, records: Records<'_>) -> Result<Lo
 }
 
 fn fault(e: RecErr) -> PortError {
-    PortError::Call(CallError::Fault(match e {
-        RecErr::Unknown(tag) => FaultReason::UnknownTag(tag),
-        other => FaultReason::BadRecords(other),
-    }))
+    PortError::Call(CallError::Fault(super::record_fault(e)))
+}
+
+fn missing_fail() -> PortError {
+    PortError::Call(CallError::Fault(FaultReason::MissingFail))
 }
 
 fn over_max_out() -> PortError {

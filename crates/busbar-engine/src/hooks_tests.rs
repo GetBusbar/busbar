@@ -431,8 +431,8 @@ fn opened(defs: &str) -> Result<HookRuntime, String> {
     HookRuntime::open(&images, &settled, &opening, None).map_err(|refusal| refusal.to_string())
 }
 
-/// What the gate `guard` answers when `body` is about to be sent on `plane`: the refusal's status, or `None` when it passes.
-fn sent_through(hooks: &HookRuntime, plane: &str, body: &[u8]) -> Option<u16> {
+/// What the gate `gate` answers when `body` is about to be sent on `plane`: the refusal's status, or `None` when it passes.
+fn sent_through((hooks, gate): (&HookRuntime, &str), plane: &str, body: &[u8]) -> Option<u16> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -440,7 +440,7 @@ fn sent_through(hooks: &HookRuntime, plane: &str, body: &[u8]) -> Option<u16> {
     let meta = HookMeta::send(plane, "p", "upstream", Some(hook::MESSAGE_TEXT));
     let mut body = body.to_vec();
     let line = ("POST", "/v1/x", plane);
-    rt.block_on(hooks.gate_send((&["guard"], None), line, &mut body, false, meta))
+    rt.block_on(hooks.gate_send((&[gate], None), line, &mut body, false, meta))
         .err()
         .map(|reject| reject.status)
 }
@@ -451,12 +451,12 @@ fn a_prompt_gate_that_states_no_phase_screens_what_is_sent_on_every_plane() {
         .expect("hooks open");
     for plane in ["pools", "tools", "agents", "decisions", "streams"] {
         assert_eq!(
-            sent_through(&hooks, plane, br#"{"card":"4111"}"#),
+            sent_through((&hooks, "guard"), plane, br#"{"card":"4111"}"#),
             Some(422),
             "{plane}: a gate shown the prompt must screen it"
         );
         assert_eq!(
-            sent_through(&hooks, plane, br#"{"card":"none"}"#),
+            sent_through((&hooks, "guard"), plane, br#"{"card":"none"}"#),
             None,
             "{plane}"
         );
@@ -487,12 +487,12 @@ fn a_gate_its_plugin_would_never_screen_with_is_refused() {
 #[test]
 fn a_hooks_metric_records_are_kept_under_its_name() {
     let hooks = opened(
-        "  guard: { module: hooks-test-wire-screen, kind: gate, prompt: ro, phase: [send] }\n",
+        "  counted: { module: hooks-test-wire-screen, kind: gate, prompt: ro, phase: [send] }\n",
     )
     .expect("hooks open");
     for (body, passes) in [("none", true), ("none", true), ("4111", false)] {
         assert_eq!(
-            sent_through(&hooks, "pools", body.as_bytes()).is_none(),
+            sent_through((&hooks, "counted"), "pools", body.as_bytes()).is_none(),
             passes
         );
     }
@@ -504,7 +504,7 @@ fn a_hooks_metric_records_are_kept_under_its_name() {
     let count = |verdict: &str| {
         let labels = [
             ("kind", "hook"),
-            ("instance", "guard"),
+            ("instance", "counted"),
             ("verdict", verdict),
         ];
         let of = |s: &&crate::metrics::Sample| {
@@ -560,21 +560,21 @@ fn a_gate_that_works_on_the_request_document_is_asked_there_alone() {
 #[test]
 fn a_hooks_metrics_reach_the_hooks_scope_and_its_status() {
     let def =
-        "  guard: { module: hooks-test-wire-screen, kind: gate, prompt: ro, phase: [send] }\n";
+        "  scoped: { module: hooks-test-wire-screen, kind: gate, prompt: ro, phase: [send] }\n";
     let hooks = opened(def).expect("hooks open");
-    assert_eq!(sent_through(&hooks, "pools", b"none"), None);
+    assert_eq!(sent_through((&hooks, "scoped"), "pools", b"none"), None);
     let mut families = crate::metrics::registry().default_families();
     families.retain(crate::metrics::of_hooks);
     assert!(families.iter().any(|f| f.name == "screened_total"));
     let mine =
         r#"{"name":"screened_total","type":"counter","value":1,"labels":{"verdict":"clean"}}"#;
-    assert_eq!(crate::metrics::hook_samples_json("guard"), mine);
+    assert_eq!(crate::metrics::hook_samples_json("scoped"), mine);
     assert_eq!(crate::metrics::hook_samples_json("other"), "");
 
     // A reload that keeps the hook keeps its series; a configuration without it serves none.
     let reloaded = opened(def).expect("hooks reopen");
     drop(hooks);
-    assert_eq!(crate::metrics::hook_samples_json("guard"), mine);
+    assert_eq!(crate::metrics::hook_samples_json("scoped"), mine);
     drop(reloaded);
-    assert_eq!(crate::metrics::hook_samples_json("guard"), "");
+    assert_eq!(crate::metrics::hook_samples_json("scoped"), "");
 }

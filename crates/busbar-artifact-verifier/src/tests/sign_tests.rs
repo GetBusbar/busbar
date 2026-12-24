@@ -202,3 +202,102 @@ fn canonical_fields_match_the_wire_manifest_with_only_signature_omitted() {
         );
     }
 }
+
+/// Busbar's own release whose seal attests every FIPS gate for the selected (test) FIPS backend.
+fn attested_first_party() -> (Manifest, Verdict, crate::release_trust::Attest) {
+    let gates = crate::release_trust::FIPS_GATES;
+    (
+        Manifest {
+            name: "fixture-store".into(),
+            version: "1.6.0".into(),
+            ..Manifest::default()
+        },
+        Verdict::Trusted {
+            publisher: FIRST_PARTY_PUBLISHER.into(),
+            first_party: true,
+        },
+        crate::release_trust::Attest {
+            backend: "fips".into(),
+            gates: gates
+                .map(|gate| (gate.to_owned(), "passed".to_owned()))
+                .into(),
+        },
+    )
+}
+
+#[test]
+fn fips_strict_refuses_an_attested_first_party_plugin_whose_stamp_declares_external_crypto() {
+    let _fips = FipsBackend::link();
+    let (manifest, verdict, attest) = attested_first_party();
+    let known = BTreeMap::new();
+    let admit = |strict, stamp| {
+        backend_admission(
+            &manifest,
+            Ok(verdict.clone()),
+            Some(&attest),
+            strict,
+            &known,
+            stamp,
+        )
+    };
+    assert!(admit(true, false).is_ok(), "attested, and host crypto only");
+    assert!(admit(false, true).is_ok(), "fips_strict is off");
+    let refused = admit(true, true).expect_err("fips_strict admits no unverified plugin");
+    assert_eq!(refused.kind, RejectKind::ExternalCrypto);
+    assert!(refused.reason.contains(EXTERNAL_CRYPTO), "{refused}");
+
+    let classified = classify_fips(&manifest, &verdict, Some(&attest), &known, true).unwrap();
+    assert_eq!(classified.status, FipsStatus::Unverified);
+}
+
+#[test]
+fn an_external_crypto_stamp_never_hides_a_hard_trust_refusal() {
+    let _fips = FipsBackend::link();
+    let (manifest, _, _) = attested_first_party();
+    for (kind, answered) in [
+        (RejectKind::Tampered, RejectKind::Tampered),
+        (RejectKind::Revoked, RejectKind::Revoked),
+        (RejectKind::Unsigned, RejectKind::ExternalCrypto),
+    ] {
+        let judged = Err(Rejected::new(kind, "refused".into()));
+        let refused = backend_admission(&manifest, judged, None, true, &BTreeMap::new(), true);
+        assert_eq!(refused.unwrap_err().kind, answered);
+    }
+}
+
+#[test]
+fn a_revoked_digest_is_refused_whatever_its_case() {
+    let library = b"a revoked library";
+    let digest = sha256_hex(library);
+    assert_ne!(digest, digest.to_ascii_uppercase());
+    for listed in [digest.clone(), digest.to_ascii_uppercase()] {
+        let policy = TrustPolicy {
+            revoked: BTreeMap::from([(listed, "the test's reason".into())]),
+            allow_untrusted: true,
+            ..TrustPolicy::default()
+        };
+        let refused = evaluate(library, &Manifest::default(), &policy).unwrap_err();
+        assert_eq!(refused.kind, RejectKind::Revoked, "{refused}");
+    }
+}
+
+#[test]
+fn a_manifest_version_with_an_empty_identifier_is_refused() {
+    let mut manifest = Manifest {
+        name: "fixture-store".into(),
+        alias: "fixture-store".into(),
+        kind: "store".into(),
+        publisher: "fixture-publisher".into(),
+        ..Manifest::default()
+    };
+    for (version, valid) in [
+        ("1.0.0-rc.1+build.7", true),
+        ("1.0.0-", false),
+        ("1.0.0-a..b", false),
+        ("1.0.0+", false),
+    ] {
+        manifest.version = version.into();
+        let judged = validate_identity_for(&manifest, "busbar", false);
+        assert_eq!(judged.is_ok(), valid, "{version}: {:?}", judged.err());
+    }
+}

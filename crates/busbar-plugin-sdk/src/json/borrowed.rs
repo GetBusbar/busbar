@@ -17,7 +17,7 @@ use serde::de::{
     VariantAccess, Visitor,
 };
 
-use super::{Category, JsonType};
+use super::{Category, JsonType, MAX_JSON_DEPTH};
 
 /// The exact-number map key emitted by [`from_slice_borrowed`] / [`from_slice_borrowed_native`]
 /// during `deserialize_any`. Its address (checked via [`is_number_token`]) distinguishes a parser
@@ -30,9 +30,6 @@ const BORROWED_RAW_TOKEN: &str = "$busbar::BorrowedRaw";
 /// `serde_json` raw-value newtype tag (refused on physical JSON values in borrowed mode so a
 /// physical object cannot spoof a synthetic `serde_json` number lexeme).
 const RAW_VALUE_TOKEN: &str = "$serde_json::private::RawValue";
-
-/// Maximum container nesting depth admitted by the borrowed reader.
-const MAX_BORROWED_DEPTH: usize = 254;
 
 /// Whether `s` is [`NUMBER_TOKEN`] itself (same data pointer and length), not merely equal text.
 #[must_use]
@@ -655,7 +652,7 @@ impl<'de> BorrowedDeserializer<'de> {
     }
 
     fn enter_container(&mut self) -> Result<(), BorrowedError> {
-        if self.depth >= MAX_BORROWED_DEPTH {
+        if self.depth >= MAX_JSON_DEPTH {
             return Err(self.err(Category::Syntax, "JSON nesting exceeds maximum depth"));
         }
         self.depth += 1;

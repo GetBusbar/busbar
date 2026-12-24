@@ -81,15 +81,7 @@ pub(crate) async fn answer_judges(asks: &mut Vec<JudgeAsk>) -> Result<Option<Vec
     Ok(Some(out.as_bytes().to_vec()))
 }
 
-const EXTRA_METADATA_HOSTS: &[&str] = &[
-    "metadata",
-    "metadata.goog",
-    "metadata.azure.com",
-    "metadata.azure.internal",
-    "metadata.packet.net",
-];
-
-impl_one! { fn is_metadata_host(lower: &str) -> bool { net::METADATA_HOSTS.iter().chain(EXTRA_METADATA_HOSTS).any(|m| lower.eq_ignore_ascii_case(m)) } }
+impl_one! { fn is_metadata_host(lower: &str) -> bool { net::METADATA_HOSTS.iter().any(|m| lower.eq_ignore_ascii_case(m)) } }
 
 impl_one! {
     /// The address the guards read: an IPv6 address's embedded IPv4 one (loopback excepted), else itself.

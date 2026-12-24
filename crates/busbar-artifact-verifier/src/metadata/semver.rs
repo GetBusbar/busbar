@@ -8,7 +8,9 @@
 //!   (not strict SemVer) and compare numerically, without narrowing: length, then bytes.
 //! - A pre-release (after the first `-`) sorts below its release. Its `.`-separated identifiers compare
 //!   left to right: all-digit identifiers numerically without leading zeros or narrowing, others by
-//!   ASCII bytes, numeric below alphanumeric; a shorter list of equal prefix is lower.
+//!   ASCII bytes, numeric below alphanumeric; a shorter list of equal prefix is lower. An empty
+//!   identifier (`1.0.0-`, `1.0.0-a..b`: no manifest may hold one, a value stored earlier may) is
+//!   below every other, so it never clears a floor that has a real one there.
 //! - Build metadata (after the first `+`) never counts.
 //!
 //! Stored floors and high-water marks are read under this same grammar, so a value admitted before is
@@ -74,8 +76,13 @@ fn numeric(a: &str, b: &str) -> Ordering {
     a.len().cmp(&b.len()).then_with(|| a.cmp(b))
 }
 
-fn is_numeric(id: &str) -> bool {
-    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+/// The class an identifier sorts in: empty, then all digits, then the rest.
+fn class(id: &str) -> u8 {
+    match id {
+        "" => 0,
+        _ if id.bytes().all(|b| b.is_ascii_digit()) => 1,
+        _ => 2,
+    }
 }
 
 fn compare(a: &Version<'_>, b: &Version<'_>) -> Ordering {
@@ -98,11 +105,9 @@ fn compare(a: &Version<'_>, b: &Version<'_>) -> Ordering {
                     (None, Some(_)) => return Ordering::Less,
                     (Some(_), None) => return Ordering::Greater,
                     (Some(x), Some(y)) => {
-                        let order = match (is_numeric(x), is_numeric(y)) {
-                            (true, true) => numeric(x, y),
-                            (true, false) => Ordering::Less,
-                            (false, true) => Ordering::Greater,
-                            (false, false) => x.cmp(y),
+                        let order = match (class(x), class(y)) {
+                            (1, 1) => numeric(x, y),
+                            (a, b) => a.cmp(&b).then_with(|| x.cmp(y)),
                         };
                         if order != Ordering::Equal {
                             return order;

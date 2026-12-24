@@ -219,8 +219,9 @@ impl<'r> NeedOut<'r> {
             .try_fold(0usize, |n, p| n.checked_add(p.len()))
             .ok_or(NeedErr::Limit)?;
         self.reserve(n)?;
+        // Any of it may be a secret (a resolved secret, an opened record, bytes read off a connection).
         for p in parts {
-            self.out.append(p);
+            self.out.append_secret(p);
         }
         if part == 1 {
             self.second = true;

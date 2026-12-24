@@ -128,7 +128,8 @@ use busbar_plugin_sdk::host_side::out_bufs::BufQueues;
 use busbar_plugin_sdk::host_side::scrub::Scrub;
 use busbar_plugin_sdk::host_side::watch::ENTRY_OPEN;
 use busbar_plugin_sdk::records::{
-    tag, FormatsRec, MaskRec, MetricDecl, Rec, RecErr, Records, Reply, U64Rec, Writer, FMT_KNOWN,
+    tag, CeilingRec, FormatsRec, MaskRec, MetricDecl, Rec, RecErr, Records, Reply, U64Rec, Writer,
+    FMT_KNOWN,
 };
 use busbar_plugin_sdk::types::{KindCode, Status};
 
@@ -244,8 +245,13 @@ fn decode_metric(rec: &Rec<'_>, seen: &[MetricInfo]) -> Result<MetricInfo, Refus
         if rec.tag != tag::TEXT || label_keys.len() == 8 {
             return Err(bad("label keys"));
         }
-        label_keys.push(rec.text().map_err(|_| bad("label key"))?.into());
+        let key = rec.text().map_err(|_| bad("label key"))?;
+        if label_keys.iter().any(|held| **held == *key) {
+            return Err(bad("a repeated label key"));
+        }
+        label_keys.push(key.into());
     }
+    // Keys are distinct within each metric, so equal counts and one-way containment are set equality.
     if seen.iter().any(|prior| {
         busbar_ports::metric::declared_names_overlap((name, head.kind), (&prior.name, prior.kind))
             && prior.label_keys.len() == label_keys.len()
@@ -370,6 +376,15 @@ pub(crate) fn decode_described(
                 ledger_things.push(thing);
             }
             tag::D_LEDGER_SUM => ledger_sums.push(rec.body),
+            tag::D_CEILING => {
+                rec.pod::<CeilingRec>().map_err(|_| {
+                    invalid("describe.ceiling", "a malformed item", "one CeilingRec")
+                })?;
+            }
+            tag::D_MAX_OUT => {
+                rec.pod::<U64Rec>()
+                    .map_err(|_| invalid("describe.max_out", "a malformed item", "one U64Rec"))?;
+            }
             _ => {}
         }
         items.push((rec.tag, rec.body.to_vec()));
@@ -535,9 +550,9 @@ fn frame_styles(items: &[(u16, Vec<u8>)], methods: u64) -> Result<(), Refusal> {
     let want = "STYLE_FRAME with M_FRAME and STYLE_PER_REQUEST, without STYLE_CALLER";
     for (t, body) in items.iter().filter(|(t, _)| *t == at::D_STYLE_FLAGS) {
         let rec = Rec { tag: *t, body };
-        let Ok((flags, style)) = rec.pod_tail::<MaskRec>() else {
-            continue;
-        };
+        let (flags, style) = rec
+            .pod_tail::<MaskRec>()
+            .map_err(|_| invalid("describe.style_flags", "a malformed item", want))?;
         let mask = flags.mask;
         if mask & a::STYLE_FRAME == 0 {
             continue;
@@ -562,9 +577,9 @@ fn challenge_styles(items: &[(u16, Vec<u8>)]) -> Result<(), Refusal> {
     let want = "STYLE_CHALLENGE with STYLE_CALLER";
     for (t, body) in items.iter().filter(|(t, _)| *t == at::D_STYLE_FLAGS) {
         let rec = Rec { tag: *t, body };
-        let Ok((flags, style)) = rec.pod_tail::<MaskRec>() else {
-            continue;
-        };
+        let (flags, style) = rec
+            .pod_tail::<MaskRec>()
+            .map_err(|_| invalid("describe.style_flags", "a malformed item", want))?;
         if flags.mask & a::STYLE_CHALLENGE != 0 && flags.mask & a::STYLE_CALLER == 0 {
             return Err(invalid(
                 "describe.style_flags",
@@ -1205,6 +1220,8 @@ pub(crate) struct Prepared {
 pub(crate) struct Opened {
     pub instance: Arc<Instance>,
     pub answer: OwnedAnswer,
+    /// What the open settled, staged for the write-back once the adapter is built.
+    pub settled: Option<Settled>,
     pub described: Described,
     pub errors: &'static ErrorBook,
     pub dests: u32,
@@ -1640,17 +1657,18 @@ impl Registry {
         if quarantined {
             return Err(OpenError::Call(CallError::Quarantined));
         }
-        self.settle(s, id, &answer.answer(), &described, &scrub)?;
+        let settled = self.settle(s, id, &answer.answer(), &described, &scrub)?;
         Ok(Opened {
             instance,
             answer,
+            settled,
             described,
             errors,
             dests,
         })
     }
 
-    /// Unbind, validate against secret leaks / unwritten hosts / duplicate keys, and stage settled config.
+    /// Unbind settled config and validate it against secret leaks / unwritten hosts / duplicate keys.
     fn settle(
         &self,
         s: &InstanceSpec<'_>,
@@ -1658,7 +1676,7 @@ impl Registry {
         answer: &Answer<'_>,
         described: &Described,
         scrub: &Scrub,
-    ) -> Result<(), OpenError> {
+    ) -> Result<Option<Settled>, OpenError> {
         let fault = |e: RecErr| OpenError::Call(CallError::Fault(FaultReason::BadRecords(e)));
         let Some(out) = for_purpose(
             answer.records(),
@@ -1672,17 +1690,13 @@ impl Registry {
             ))
         })?
         else {
-            if s.purpose == OpenPurpose::ConvertUnstamped {
-                self.keep_settled(
-                    s.name,
-                    Settled {
-                        config_json: SecureVec::from(s.config_json),
-                        core_cfg: Vec::new(),
-                        answered: false,
-                    },
-                );
-            }
-            return Ok(());
+            return Ok(
+                (s.purpose == OpenPurpose::ConvertUnstamped).then(|| Settled {
+                    config_json: SecureVec::from(s.config_json),
+                    core_cfg: Vec::new(),
+                    answered: false,
+                }),
+            );
         };
         let unmarked = strip_marker(out.config, s.name)?;
         let config_json = self
@@ -1798,15 +1812,11 @@ impl Registry {
                 }
             }
         }
-        self.keep_settled(
-            s.name,
-            Settled {
-                config_json,
-                core_cfg,
-                answered: true,
-            },
-        );
-        Ok(())
+        Ok(Some(Settled {
+            config_json,
+            core_cfg,
+            answered: true,
+        }))
     }
 
     pub(crate) async fn dry_run<K: Kind>(

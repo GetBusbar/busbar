@@ -48,7 +48,9 @@ pub(crate) fn judge(doc: &Value, providers: &[Provider]) -> Judged {
     }
     // A hook's unread keys and invalid stage or group shapes are refused stamped or not: never silently ignored.
     crate::hooks::judge(doc, &mut refusals);
+    crate::auth::judge_shapes(doc, &mut refusals);
     if stamped {
+        crate::strict::judge(doc, &mut refusals);
         auth_keys(doc, &mut refusals);
         crate::auth::judge_durations(doc, &mut refusals);
         match doc.get("config").filter(|v| !v.is_null()) {
@@ -89,7 +91,7 @@ pub(crate) fn judge(doc: &Value, providers: &[Provider]) -> Judged {
     acceptances(doc, &mut refusals);
     budgets(doc, &mut refusals);
     crate::money::judge_groups(doc, &mut refusals);
-    browser_login(doc, &mut refusals);
+    browser_login(doc, stamped, &mut refusals);
     published_names(doc, &mut refusals);
     crate::exports::judge(doc, &mut refusals);
     crate::node::judge(doc, &mut refusals);
@@ -105,6 +107,12 @@ pub(crate) fn judge(doc: &Value, providers: &[Provider]) -> Judged {
     }
     for provider in providers {
         refusals.extend(provider.acceptance_refused.clone());
+        if holds_userinfo(&provider.base_url) {
+            refusals.push(format!(
+                "providers.{}.base_url holds a user name or password: remove it and state the credential in `api_key`",
+                provider.name
+            ));
+        }
         credential(provider, stamped, &mut refusals);
     }
     let migration = match open_relay(doc).filter(|_| !stamped) {
@@ -120,6 +128,13 @@ pub(crate) fn judge(doc: &Value, providers: &[Provider]) -> Judged {
         refusals,
         migration,
     }
+}
+
+/// Whether `url`'s authority carries `user[:password]@`.
+fn holds_userinfo(url: &str) -> bool {
+    url.split_once("://")
+        .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
+        .is_some_and(|authority| authority.contains('@'))
 }
 
 const ACCEPT_MISSING: &str = "is missing: name plaintext, unverified_tls or both";
@@ -247,7 +262,8 @@ fn acceptances(doc: &Value, out: &mut Vec<String>) {
 
 // Non-loopback `admin_listen` requires `admin_tls.client_ca` unless `admin_require_mtls: false`.
 fn admin_mtls(doc: &Value, out: &mut Vec<String>) {
-    let Some(admin) = doc.str_of("admin_listen") else {
+    let default = crate::load::DEFAULT_ADMIN_LISTEN;
+    let Some(admin) = crate::launch::listener_address(doc, "admin_listen", default) else {
         return;
     };
     // Judged on the parsed block, never the raw key: a `client_ca` the reader refused is no mTLS.
@@ -276,10 +292,6 @@ fn admin_mtls(doc: &Value, out: &mut Vec<String>) {
     }
 }
 
-const AUTH_KEYS: &str = "unknown_key_refresh_s require_if_match signing_key \
-    signing_keys_verify_only chain admin_auth role_bindings key_ttl policy login_limits \
-    verdict_cache outbound one_time_tokens";
-
 fn unknown_key(keys: &str, name: &str, prefix: &str) -> String {
     let expected: Vec<String> = keys.split(' ').map(|k| format!("`{k}`")).collect();
     let tail = expected.join(", ");
@@ -302,24 +314,23 @@ pub(crate) fn unknown_keys(block: Option<&Value>, keys: &str, at: &str, out: &mu
 }
 
 fn auth_keys(doc: &Value, out: &mut Vec<String>) {
-    unknown_keys(doc.get("auth"), AUTH_KEYS, "auth", out);
     let bad = |v: &Value| {
         !v.is_null() && !matches!(v.as_str().map(str::trim), Some("read-only" | "full"))
     };
-    let mut chk = |p: &Value, k: &str, v: Option<&Value>| {
-        if v.is_some_and(bad) {
-            let n = p.as_str().unwrap_or_default();
-            out.push(format!("{k}.{n}: must be `read-only` or `full`"));
+    let name = |key: &Value| key.as_str().unwrap_or_default().to_owned();
+    let mut chk = |at: String, scope: Option<&Value>| {
+        if scope.is_some_and(bad) {
+            out.push(format!("{at}: must be `read-only` or `full`"));
         }
     };
     for (p, e) in pairs_of(doc.get("identity-providers")) {
-        let scope = e.get("max_admin_scope");
-        chk(p, "identity-providers.max_admin_scope", scope);
+        let at = format!("identity-providers.{}.max_admin_scope", name(p));
+        chk(at, e.get("max_admin_scope"));
     }
     for (m, roles) in pairs_of(doc.path("auth", "role_bindings")) {
-        let k = m.as_str().unwrap_or("role_bindings");
         for (r, b) in pairs_of(Some(roles)) {
-            chk(r, k, b.get("admin_scope"));
+            let at = format!("auth.role_bindings.{}.{}.admin_scope", name(m), name(r));
+            chk(at, b.get("admin_scope"));
         }
     }
 }
@@ -387,8 +398,8 @@ fn public_url(doc: &Value, out: &mut Vec<String>) {
         return;
     };
     let rest = url.split_once("://").map_or("", |(_, rest)| rest);
-    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
-    if authority.contains('@') {
+    // A bare origin holds no `@`: one anywhere (a mistyped `https:/user:pw@host` too) is userinfo, never echoed.
+    if url.contains('@') {
         out.push(
             "public_url must not carry userinfo (a name or password before '@') in its authority; it is handed \
              to clients verbatim as their base URL"
@@ -397,15 +408,17 @@ fn public_url(doc: &Value, out: &mut Vec<String>) {
         return;
     }
     let https = net::scheme_is(url, "https");
+    let shown = busbar_host::image::fetch::printable_url(url);
     if !https && !net::scheme_is(url, "http") {
-        let why = format!("public_url must be an absolute http(s) URL (got '{url}')");
+        let why = format!("public_url must be an absolute http(s) URL (got '{shown}')");
         out.push(why);
         return;
     }
     let Some(host) = net::extract_normalized_host(url) else {
-        out.push(format!("public_url '{url}' has no host"));
+        out.push(format!("public_url '{shown}' has no host"));
         return;
     };
+    let url = shown;
     if !https && !net::host_is_private_or_loopback(&host) {
         out.push(format!(
             "public_url must use https for a public host (got '{url}'); plaintext http is permitted only for \
@@ -509,30 +522,48 @@ fn storeless(doc: &Value, out: &mut Vec<String>) {
     }
 }
 
-fn browser_login(doc: &Value, out: &mut Vec<String>) {
-    let has_public_url = doc
-        .str_of("public_url")
-        .is_some_and(|s| !s.trim().is_empty());
+impl_one! {
+    /// Refuses the `browser_login` `login` written `at` on a deployment that cannot serve it, and an attempt limit out of range.
+    fn hosted_login(doc: &Value, at: &str, login: &Value, out: &mut Vec<String>) {
+        let url = doc.str_of("public_url").map(str::trim).unwrap_or_default();
+        let host = net::extract_normalized_host(url).unwrap_or_default();
+        let carries = !url.contains('@') && !host.is_empty() && (net::scheme_is(url, "https") || (net::scheme_is(url, "http") && net::host_is_loopback(&host)));
+        if !url.is_empty() && !carries { out.push(coded(3179, format!("{at} needs `public_url` to be an absolute https URL with no user info (http only for a loopback host)"))); }
+        if doc.path("auth", "signing_key").is_none_or(|k| k.is_null() || k.as_str() == Some("none")) { out.push(coded(3182, format!("{at} needs `auth.signing_key`: the login cookie and the attempt limiter are keyed from it on every node"))); }
+        let stated = |key: &str| login.get(key).filter(|v| !v.is_null());
+        let window = |v: &Value| matches!(v.as_str().map(busbar_plugin_sdk::duration::parse_duration_secs), Some(Ok(60..=86_400)));
+        if stated("max_failures").is_some_and(|v| v.as_u64().is_none_or(|n| !(1..=100).contains(&n))) { out.push(coded(3133, format!("{at}.max_failures must be 1 to 100"))); }
+        if stated("failure_window").is_some_and(|v| !window(v)) { out.push(coded(3133, format!("{at}.failure_window must be a duration from 1m to 24h"))); }
+    }
+}
+
+fn browser_login(doc: &Value, stamped: bool, out: &mut Vec<String>) {
+    let public_url = doc.str_of("public_url").map(str::trim);
+    let has_public_url = public_url.is_some_and(|s| !s.is_empty());
     let providers = doc.map_of("identity-providers");
     for (name, def) in providers.into_iter().flatten() {
-        let Some(login) = def.get("browser_login") else {
+        let Some(login) = def.get("browser_login").filter(|v| !v.is_null()) else {
             continue;
         };
+        let at = format!(
+            "identity-providers.{}.browser_login",
+            name.as_str().unwrap_or_default()
+        );
+        if stamped {
+            hosted_login(doc, &at, login, out);
+        }
         if let Some(key) = login
             .get("client_secret")
             .and_then(crate::load::env_or_file)
             .filter(|k| k.value().is_none())
         {
             out.push(format!(
-                "identity-providers.{}.browser_login.client_secret: {} did not resolve (unset, unreadable or empty)",
-                name.as_str().unwrap_or_default(),
+                "{at}.client_secret: {} did not resolve (unset, unreadable or empty)",
                 key.reference()
             ));
         }
         if !has_public_url {
-            let id = name.as_str().unwrap_or_default();
-            let msg =
-                format!("identity-providers.{id}.browser_login requires top-level `public_url`");
+            let msg = format!("{at} requires top-level `public_url`");
             out.push(coded(3113, msg));
         }
     }
@@ -805,13 +836,13 @@ fn budgets(doc: &Value, out: &mut Vec<String>) {
     }
 }
 
-const MAX_DURATION_SECS: u64 = 30 * 365 * 86_400;
+pub(crate) const MAX_DURATION_SECS: u64 = 30 * 365 * 86_400;
 const CEILED: &str = "limits.upstream_request_timeout_secs limits.idle_conn_timeout_secs \
     limits.hard_down_cooldown_secs limits.tls_handshake_timeout_secs \
     limits.request_body_read_timeout_secs limits.max_honored_retry_after_secs \
     health.default_probe_interval_secs health.default_probe_timeout_secs \
     advanced.usage_flush_interval_ms routing.default_policy_timeout_ms";
-const AT_LEAST_ONE: [&str; 8] = [
+const AT_LEAST_ONE: [&str; 9] = [
     "limits.upstream_request_timeout_secs must be >= 1 (0 would time out every upstream call instantly)",
     "limits.request_body_read_timeout_secs must be >= 1 (0 would abort every request whose body is not instantly \
      buffered)",
@@ -821,8 +852,10 @@ const AT_LEAST_ONE: [&str; 8] = [
     "health.default_probe_interval_secs must be >= 1",
     "health.default_probe_timeout_secs must be >= 1",
     "routing.default_policy_timeout_ms must be >= 1 (0 would make every policy decision time out instantly)",
+    "advanced.worker_threads must be >= 1 (0 would start no data worker); leave it out for one per core",
 ];
-const BOUNDED: [(u64, u64, &str); 5] = [
+const BOUNDED: [(u64, u64, &str); 6] = [
+    (1, 1_000, "audit.seal_every ({v}) must be 1 to 1000 milliseconds"),
     (1, u64::MAX, "limits.caller_watch_reauth_s must be a positive representable duration"),
     (0, 4096, "limits.plane_watch_lines must be at most 4096"),
     (0, u64::MAX >> 1, "limits.watch_memory_bytes exceeds addressable storage"),

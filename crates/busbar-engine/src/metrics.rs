@@ -210,7 +210,8 @@ impl Registry {
         pub fn total(&self, name: &'static str, labels: Labels<'_>, value: u64) { if let Some(s) = self.series(FAMILY_COUNTER, name, labels) { s.value.fetch_max(value, Ordering::AcqRel); } }
         pub fn set(&self, name: &'static str, labels: Labels<'_>, value: f64) { if let Some(s) = self.series(FAMILY_GAUGE, name, labels) { s.value.store(value.to_bits(), Ordering::Release); s.set_at.store(self.began.elapsed().as_secs(), Ordering::Release); } }
         pub fn observe(&self, name: &'static str, labels: Labels<'_>, value: f64) { let w = self.width(); if let Some(s) = self.series(FAMILY_SUMMARY, name, labels) { crate::lock_of(&s.rolling).add(value, Instant::now(), w); } }
-        pub fn default_families(&self) -> Vec<Family> { self.families((crate::frozen_customer_text::METRIC_LABEL_GROUP, crate::frozen_customer_text::METRIC_LABEL_MEMBER)) }
+        /// Every family in the default words, the listeners' own refusal count read as it stands.
+        pub fn default_families(&self) -> Vec<Family> { let refused = busbar_host::carriers::listener_cap_refusals(); if refused > 0 { self.total("busbar_listener_cap_refusals_total", &[], refused); } self.families((crate::frozen_customer_text::METRIC_LABEL_GROUP, crate::frozen_customer_text::METRIC_LABEL_MEMBER)) }
     }
 
     /// Snapshots all active families ordered by `(kind, name, labels)`, pruning gauges idle past 24h.

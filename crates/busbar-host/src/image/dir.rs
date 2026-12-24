@@ -216,10 +216,13 @@ fn examine(path: &Path, policy: &TrustPolicy) -> Found {
         match sign::validate_structure(&manifest, &lib, &supported_abi, sign::HOST_IDENTITY) {
             Err(r) if digest_mismatch(&manifest, &lib) => (Err(Refused::Tampered(r)), None),
             Err(r) => (Err(Refused::Invalid(r)), None),
-            Ok(()) => match sign::evaluate_with_fips(&lib, &manifest, policy, false) {
-                Ok((v, _, f)) => (Ok(v), f.map(|f| (f.status.as_str(), f.reason))),
-                Err(rej) => (Err(Refused::Skipped(rej.kind, rej.reason)), None),
-            },
+            Ok(()) => {
+                let external = sign::is_fips_active() && sign::declares_external_crypto(&lib);
+                match sign::evaluate_with_fips(&lib, &manifest, policy, external) {
+                    Ok((v, _, f)) => (Ok(v), f.map(|f| (f.status.as_str(), f.reason))),
+                    Err(rej) => (Err(Refused::Skipped(rej.kind, rej.reason)), None),
+                }
+            }
         };
     Found {
         file,

@@ -5,7 +5,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 
@@ -25,11 +28,15 @@ use busbar_plugin_sdk::host_side::Caller;
 use busbar_plugin_sdk::records::{tag as g, Reply, Writer as _};
 use busbar_plugin_sdk::secure::SecureVec;
 
+use crate::pipeline::warn;
+
 const BOOT_FATAL: u16 = 9007;
 type ViewFacts<'a> = (&'a [(u32, Vf<'a>)], &'a [(&'a str, Vf<'a>)]);
+/// What a request-stage view shows: `(the content, the caller, the routing word asked)`.
+type Shown<'a> = (bool, bool, Option<&'a str>);
 const TAP_QUEUE_CAP: usize = 4096;
-/// Bytes every queued tap view may hold together; a view past it is dropped and counted.
-static TAP_BYTES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64 << 20);
+/// Bytes one tap's queued views may hold together; a view past it is dropped and counted.
+const TAP_BYTES: usize = 64 << 20;
 
 /// Refusal decided by a hook gate (`VERB_REJECT` or fail-closed error).
 #[derive(Clone, Debug)]
@@ -40,23 +47,24 @@ pub struct HookReject {
 }
 
 fn reject(hook: Option<&str>, status: u16, message: impl Into<String>) -> HookReject {
-    let clamped = if (400..=599).contains(&status) {
-        status
-    } else {
-        403
-    };
     HookReject {
-        status: clamped,
+        status,
         message: message.into(),
         hook: hook.map(str::to_owned),
     }
 }
 
 impl_one! {
-    fn verb_reject(hook: Option<&str>, expose: bool, out: &busbar_host::kinds::HookOutcome) -> HookReject { reject(hook, out.reject_status.unwrap_or(403), if expose { out.message.as_deref().unwrap_or(POLICY_REFUSED_MSG) } else { POLICY_REFUSED_MSG }) }
+    /// A gate's own refusal: at its status when that is a 4xx, else 403 (a 5xx, which a client retries, is core's alone), in
+    /// core's words, its message appended when the operator exposes it.
+    fn verb_reject(bound: &BoundHook, out: &busbar_host::kinds::HookOutcome) -> HookReject { let status = out.reject_status.filter(|s| (400..=499).contains(s)).unwrap_or(403); let said = out.message.as_deref().filter(|_| bound.expose_message).and_then(exposed); reject(Some(&bound.name), status, said.unwrap_or_else(|| POLICY_REFUSED_MSG.to_owned())) }
+    /// Core's sentence with a hook's `message` after it: one line, at most 300 characters, never one naming an error code.
+    fn exposed(message: &str) -> Option<String> { let line: String = message.chars().map(|c| if c.is_control() { ' ' } else { c }).take(300).collect(); let line = line.trim(); (!line.is_empty() && !line.contains("BUSBAR-")).then(|| format!("{POLICY_REFUSED_MSG}: {line}")) }
 }
 
 const POLICY_REFUSED_MSG: &str = "the request was refused by policy";
+/// What the caller is told of a gate that failed closed; why it failed is logged with the hook's name, never sent.
+const GATE_FAILED_MSG: &str = "a required policy check could not be completed";
 
 impl_one! {
     /// Plane-agnostic origin/destination metadata hints supplied by the engine via `P_FIELD`
@@ -81,6 +89,10 @@ pub struct RouteView<'a> {
     pub child: Option<ChildContext<'a>>,
     pub group: Option<&'a str>,
     pub skip_gates: Option<&'a [&'a str]>,
+    /// The caller's key id and name, shown to a gate granted `user: ro`.
+    pub identity: Option<(&'a str, &'a str)>,
+    /// The walked members in config order (`on_error: first`).
+    pub order: &'a [usize],
 }
 
 /// The rewrite hooks one request ran across every set its walk entered, and its document as they left it.
@@ -105,8 +117,28 @@ pub struct ChildContext<'a> {
     pub key: Option<&'a str>,
     pub group: Option<&'a str>,
     pub subject: Option<&'a str>,
+    /// The unit's child calls: one per hook, whichever of its walks asks.
+    pub slots: &'a ChildSlots,
     /// The identity provider that verified `subject` (none for a key's id): a child is its caller, not that name's.
     pub provider: Option<&'a str>,
+}
+
+/// One unit's child calls by hook name.
+pub type ChildSlots = Mutex<HashMap<String, Arc<ChildSlot>>>;
+
+/// A hook's one child call: the first ask claims and makes it, every other waits for its outcome, and an ask after the
+/// claimant stopped waiting is refused, never sent again.
+#[derive(Debug, Default)]
+pub struct ChildSlot {
+    claimed: AtomicBool,
+    outcome: tokio::sync::OnceCell<ChildOutcome>,
+}
+
+/// What a hook's child call may spend, in nano-units of the cost unit, and whether it went past it.
+#[derive(Debug)]
+pub(crate) struct ChildCap {
+    pub(crate) nanos: u128,
+    pub(crate) over: std::cell::Cell<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -114,18 +146,30 @@ struct BoundHook {
     name: String,
     hook: Arc<Hook>,
     on_error: HookOnError,
+    fallback: Option<String>,
+    keep_on_empty: bool,
     timeout: Duration,
     grant: HookGrant,
+    user: bool,
     output_overlap_bytes: usize,
     expose_message: bool,
     global: bool,
     groups: Vec<String>,
     child_dispatch: Option<Arc<HookChildDispatch>>,
+    /// A linked hook asked by a routing word it declares, with no definition of its own.
+    word: bool,
+    tap: Option<TapLane>,
 }
 
 impl_one! {
     fn is_active(bound: &BoundHook, attached: &[&str]) -> bool { bound.global || attached.iter().any(|&name| name == bound.name) }
     fn in_scope(bound: &BoundHook, attached: &[&str], group: Option<&str>) -> bool { is_active(bound, attached) && (bound.groups.is_empty() || group.is_some_and(|g| bound.groups.iter().any(|x| x == g))) }
+    fn serves(bound: &BoundHook, point: u32) -> bool { bound.hook.meta().points & (1 << point) != 0 }
+    fn rewrites(bound: &BoundHook) -> bool { bound.grant == HookGrant::Rw && serves(bound, h::POINT_REWRITE) }
+    /// The linked strategy hook `hook` as the word `word` asks it: shapes only, and its failure leaves the order as it was.
+    fn strategy(word: &str, hook: &Arc<Hook>) -> BoundHook { BoundHook { name: word.to_owned(), hook: Arc::clone(hook), on_error: HookOnError::FailOpen, fallback: None, keep_on_empty: true, timeout: Duration::from_secs(2), grant: HookGrant::None, user: false, output_overlap_bytes: 0, expose_message: false, global: false, groups: Vec::new(), child_dispatch: None, word: true, tap: None } }
+    /// Whether `next` can decide wherever `gate` (bound at `stages`) does, under its own grants.
+    fn stands_in(gate: &BoundHook, stages: &[HookStage], next: &BoundHook) -> bool { let sends = stages.contains(&HookStage::Send); (!serves(gate, h::POINT_ROUTE) || serves(next, h::POINT_ROUTE)) && (!rewrites(gate) || rewrites(next)) && (!sends || next.grant != HookGrant::None) }
 }
 
 struct TapJob {
@@ -133,36 +177,46 @@ struct TapJob {
     point: u32,
     view: SecureVec,
     timeout: Duration,
-    _held: tokio::sync::SemaphorePermit<'static>,
+    _held: tokio::sync::OwnedSemaphorePermit,
+}
+
+/// One tap's own queue: a slow or hung tap delays no other, and a runtime a reload replaced holds none of its bytes.
+#[derive(Clone, Debug)]
+struct TapLane {
+    tx: tokio::sync::mpsc::Sender<TapJob>,
+    bytes: Arc<tokio::sync::Semaphore>,
 }
 
 /// Process-level hook runtime attached to each `Serving`.
 #[derive(Debug, Default)]
 pub struct HookRuntime {
-    word_hooks: HashMap<Box<str>, Arc<Hook>>,
+    word_hooks: HashMap<Box<str>, BoundHook>,
+    /// Every gate by its name, for the `on_error: {hook: ..}` chains.
+    gates: HashMap<String, BoundHook>,
     route_gates: Vec<BoundHook>,
+    route_taps: Vec<BoundHook>,
     send_gates: Vec<BoundHook>,
     send_taps: Vec<BoundHook>,
     output_gates: Vec<BoundHook>,
     output_taps: Vec<BoundHook>,
     notify_taps: Vec<BoundHook>,
-    tap_tx: Option<tokio::sync::mpsc::Sender<TapJob>>,
 }
 
 impl_one! { fn find_hook_image<'a>(images: &'a [Image], module: &str) -> Option<&'a Image> { images.iter().find(|img| img.kind == KindCode::Hook && img.answers_to(module)) } }
 
-/// The tap worker's queue; a worker that cannot start refuses the boot, so no tap is installed dead.
-fn spawn_tap_worker() -> Result<tokio::sync::mpsc::Sender<TapJob>, Refusal> {
+/// The queue and worker of the tap `name`; a worker that cannot start refuses the boot, so no tap is installed dead.
+/// The worker ends once every sender is dropped and what they queued is delivered.
+fn spawn_tap_worker(name: &str) -> Result<TapLane, Refusal> {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<TapJob>(TAP_QUEUE_CAP);
-    crate::export::spawn_rt("busbar-hook-taps".into(), async move {
+    crate::export::spawn_rt("busbar-hook-tap".into(), async move {
         while let Some(job) = rx.recv().await {
             let _ = job.hook.call(job.point, &job.view, job.timeout).await;
         }
     })
-    .map_err(|why| Refusal::new(BOOT_FATAL, format!("hooks: the tap worker: {why}")))?;
-    Ok(tx)
+    .map_err(|why| Refusal::new(BOOT_FATAL, format!("hooks.{name}: the tap worker: {why}")))?;
+    let bytes = Arc::new(tokio::sync::Semaphore::new(TAP_BYTES));
+    Ok(TapLane { tx, bytes })
 }
-
 impl_one! {
     fn grant_u64(grant: HookGrant) -> u64 { match grant { HookGrant::Rw => h::GRANT_RW, HookGrant::Ro | HookGrant::None => h::GRANT_RO } }
     /// The stages hook `def` binds to: the ones it states, else its default. A gate shown the content screens it at the request
@@ -209,8 +263,15 @@ impl HookRuntime {
     /// and revision/points validation for `STAGE_SEND`/`STAGE_OUTPUT`).
     #[must_use]
     pub fn check(images: &[Image], settled: &Settled) -> Vec<String> {
-        let mut refusals = Vec::new();
-        for def in settled.hooks() {
+        let defs = settled.hooks();
+        let hooks = images.iter().filter(|i| i.kind == KindCode::Hook);
+        let words: Vec<Box<str>> = hooks
+            .filter_map(|i| Hook::describe_meta(i).ok())
+            .flat_map(|meta| meta.words)
+            .collect();
+        let words: Vec<&str> = words.iter().map(AsRef::as_ref).collect();
+        let mut refusals = busbar_config::judge_fallbacks(&defs, &words);
+        for def in defs {
             let Some(img) = find_hook_image(images, &def.module) else {
                 refusals.push(format!(
                     "hooks.{}: hook module '{}' is not admitted",
@@ -236,7 +297,7 @@ impl HookRuntime {
         refusals
     }
 
-    /// Opens linked `D_WORD` routing hooks and all configured `hooks.<name>` instances.
+    /// Opens linked `D_WORD` routing hooks and all configured `hooks.<name>` instances, gates in `priority` order.
     pub fn open(
         images: &[Image],
         settled: &Settled,
@@ -260,40 +321,75 @@ impl HookRuntime {
             {
                 continue;
             }
-            let Ok(opened) = Hook::open(img, img.alias.as_ref(), b"{}", opening, Accept::default())
-            else {
-                continue;
+            let opened = Hook::open(img, img.alias.as_ref(), b"{}", opening, Accept::default());
+            let opened = match opened {
+                Ok(opened) => Arc::new(opened),
+                Err(why) => {
+                    let words = meta.words.join("`, `");
+                    warn(&format!("the routing hook of `{words}` did not open ({}): a member set that names one keeps its default order", why.text));
+                    continue;
+                }
             };
-            let opened = Arc::new(opened);
             for w in &meta.words {
-                rt.word_hooks.insert(w.clone(), Arc::clone(&opened));
+                rt.word_hooks.insert(w.clone(), strategy(w, &opened));
             }
         }
 
-        for def in settled.hooks() {
-            let bound = Self::open_def(images, &def, opening, custody)?;
-            for w in &bound.hook.meta().words {
-                rt.word_hooks.insert(w.clone(), Arc::clone(&bound.hook));
+        let refused =
+            |name: &str, why: &str| Refusal::new(BOOT_FATAL, format!("hooks.{name}: {why}"));
+        let mut defs = settled.hooks();
+        // Stable: equal priorities keep the document's order.
+        defs.sort_by_key(|def| def.priority);
+        let mut bound_at: Vec<(BoundHook, Vec<HookStage>)> = Vec::new();
+        for def in &defs {
+            let mut bound = Self::open_def(images, def, opening, custody)?;
+            let stages =
+                stages_of(def, bound.hook.meta()).map_err(|why| refused(&def.name, &why))?;
+            if def.tap {
+                bound.tap = Some(spawn_tap_worker(&def.name)?);
             }
-            let stages = stages_of(&def, bound.hook.meta())
-                .map_err(|why| Refusal::new(BOOT_FATAL, format!("hooks.{}: {why}", def.name)))?;
-            for stage in stages {
+            for w in &bound.hook.meta().words {
+                rt.word_hooks.insert(w.clone(), bound.clone());
+            }
+            for stage in &stages {
                 let dst = match (stage, def.tap) {
                     (HookStage::Route, false) => &mut rt.route_gates,
+                    (HookStage::Route, true) => &mut rt.route_taps,
                     (HookStage::Send, false) => &mut rt.send_gates,
                     (HookStage::Send, true) => &mut rt.send_taps,
                     (HookStage::Output, false) => &mut rt.output_gates,
                     (HookStage::Output, true) => &mut rt.output_taps,
-                    (HookStage::Notify, _) | (HookStage::Route, true) => &mut rt.notify_taps,
+                    (HookStage::Notify, _) => &mut rt.notify_taps,
                 };
                 dst.push(bound.clone());
             }
+            bound_at.push((bound, stages));
         }
-
-        let has_taps =
-            !rt.send_taps.is_empty() || !rt.output_taps.is_empty() || !rt.notify_taps.is_empty();
-        rt.tap_tx = has_taps.then(spawn_tap_worker).transpose()?;
+        let words: Vec<&str> = rt.word_hooks.keys().map(AsRef::as_ref).collect();
+        if let Some(why) = busbar_config::judge_fallbacks(&defs, &words)
+            .into_iter()
+            .next()
+        {
+            return Err(Refusal::new(BOOT_FATAL, why));
+        }
+        for (gate, _) in bound_at.iter().filter(|(b, _)| b.tap.is_none()) {
+            rt.gates.insert(gate.name.clone(), gate.clone());
+        }
+        for (gate, stages) in &bound_at {
+            let next = gate.fallback.as_deref().and_then(|name| rt.gate(name));
+            if let Some(next) = next.filter(|next| !stands_in(gate, stages, next)) {
+                let why = format!("`on_error` names `{}`, which does not decide everywhere this gate does under its own `prompt:` grant", next.name);
+                return Err(refused(&gate.name, &why));
+            }
+        }
         Ok(rt)
+    }
+
+    impl_one! {
+        /// The gate a fallback names: a defined one, else the linked hook of that routing word.
+        fn gate(&self, name: &str) -> Option<&BoundHook> { self.gates.get(name).or_else(|| self.word_hooks.get(name)) }
+        /// What the failure of `bound` comes to: the gate that runs in its place, a refusal in core's words, or no say.
+        fn fault(&self, bound: &BoundHook, why: &str) -> Result<Option<&BoundHook>, HookReject> { warn(&format!("hook `{}` failed: {why}", bound.name)); match bound.fallback.as_deref().and_then(|name| self.gate(name)) { Some(next) => Ok(Some(next)), None if bound.on_error == HookOnError::FailClosed => Err(reject(Some(&bound.name), 503, GATE_FAILED_MSG)), None => Ok(None) } }
     }
 
     fn open_def(
@@ -335,22 +431,29 @@ impl HookRuntime {
             name: def.name.clone(),
             hook,
             on_error: def.on_error,
+            fallback: def.fallback.clone(),
+            keep_on_empty: def.keep_on_empty,
             timeout: Duration::from_millis(def.timeout_ms),
             grant: def.grant,
+            user: def.user,
             output_overlap_bytes: def.output_overlap_bytes,
             expose_message: def.expose_message,
             global: def.global,
             groups: def.groups.clone(),
             child_dispatch: def.child_dispatch.clone().map(Arc::new),
+            word: false,
+            tap: None,
         })
     }
 
     impl_one! {
         #[must_use]
-        pub fn has_route_work(&self, strategy: Option<&str>, attached: &[&str]) -> bool { self.route_gates.iter().any(|b| is_active(b, attached)) || strategy.is_some_and(|w| self.word_hooks.contains_key(w)) || attached.iter().any(|&w| self.word_hooks.contains_key(w)) }
+        pub fn has_route_work(&self, strategy: Option<&str>, attached: &[&str]) -> bool { self.route_gates.iter().chain(&self.route_taps).any(|b| is_active(b, attached)) || strategy.is_some_and(|w| self.word_hooks.contains_key(w)) || attached.iter().any(|&w| self.word_hooks.contains_key(w)) }
         /// Whether any route gate (global, section, or any entry/set) requests request-body projection (`RQ_PROJECT`).
         #[must_use]
-        pub fn has_project_work(&self, attached: &[&str]) -> bool { self.route_gates.iter().any(|b| is_active(b, attached) && b.grant != HookGrant::None) }
+        pub fn has_project_work(&self, attached: &[&str]) -> bool { self.route_gates.iter().chain(&self.route_taps).any(|b| is_active(b, attached) && b.grant != HookGrant::None) }
+        /// Whether a request-stage gate that `attached` or a fallback chain may ask is granted `user: ro`.
+        pub(crate) fn wants_user(&self, attached: &[&str]) -> bool { self.gates.values().any(|b| b.user) && self.route_gates.iter().any(|b| is_active(b, attached)) }
         #[must_use]
         pub fn has_send_work(&self, attached: &[&str]) -> bool { self.send_gates.iter().any(|b| is_active(b, attached)) || self.send_taps.iter().any(|b| is_active(b, attached)) }
         #[must_use]
@@ -365,179 +468,75 @@ impl HookRuntime {
         pub fn max_output_overlap(&self, attached: &[&str]) -> usize { self.output_gates.iter().filter(|b| is_active(b, attached)).map(|h| h.output_overlap_bytes).max().unwrap_or(0) }
     }
 
-    /// Invokes matching `D_WORD` strategy hooks and attached `POINT_ROUTE` gates (fail-closed on veto/error).
+    /// Asks the walk's strategy hook and its attached `POINT_ROUTE` gates, in priority order: a refusal ends it, a
+    /// restriction narrows `eligible` and an order ranks it. A gate that fails comes to what [`Self::fault`] says.
     pub async fn rank_route(
         &self,
         (strategy, attached): (Option<&str>, &[&str]),
-        members: &[crate::snapshot::Member],
         rv: &RouteView<'_>,
         eligible: &mut Vec<usize>,
     ) -> Result<(), HookReject> {
-        let orig_eligible = eligible.clone();
-        let hv = hook_view(rv.signals, rv.candidates, None, None);
-        let Some(base_view) = encode_view_bytes(&hv, None) else {
-            return if let Some(b) = self.route_gates.iter().find(|b| {
-                in_scope(b, attached, rv.group)
-                    && !rv.skip_gates.is_some_and(|ran| is_active(b, ran))
-                    && b.on_error == HookOnError::FailClosed
-            }) {
-                Err(reject(
-                    Some(&b.name),
-                    503,
-                    "route gate view encoding failed",
-                ))
-            } else {
-                Ok(())
-            };
-        };
+        let orig = eligible.clone();
         let word = strategy.or_else(|| {
             attached.iter().copied().find(|&w| {
                 self.word_hooks.contains_key(w) && !self.route_gates.iter().any(|b| b.name == w)
             })
         });
+        let asked = |b: &BoundHook, attached: &[&str]| {
+            in_scope(b, attached, rv.group)
+                && !rv.skip_gates.is_some_and(|ran| is_active(b, ran))
+                && serves(b, h::POINT_ROUTE)
+        };
         let bound_word = word.and_then(|w| {
             self.route_gates.iter().find(|b| {
-                in_scope(b, attached, rv.group)
-                    && !rv.skip_gates.is_some_and(|ran| is_active(b, ran))
-                    && (b.hook.meta().points & (1 << h::POINT_ROUTE) != 0)
+                asked(b, attached)
                     && (b.name == w || b.hook.meta().words.iter().any(|x| x.as_ref() == w))
             })
         });
-        let mut ran_word: Option<Arc<Hook>> = None;
-        if let (Some(word), None) = (word, bound_word) {
-            let hook = self.word_hooks.get(word);
-            // A configured gate named as the strategy keeps its own scope, timeout and error policy.
-            let same = |b: &&BoundHook| hook.is_some_and(|h| Arc::ptr_eq(&b.hook, h));
-            let cfg = self.route_gates.iter().find(same);
-            let runs = cfg.is_none_or(|b| {
-                in_scope(b, &[b.name.as_str()], rv.group)
-                    && !rv.skip_gates.is_some_and(|ran| is_active(b, ran))
-            });
-            if let Some(hook) = hook.filter(|_| runs) {
-                ran_word = Some(Arc::clone(hook));
-                let mut sigs = rv.signals.to_vec();
-                sigs.push((h::S_ROUTING_POLICY, Vf::Text(word)));
-                let whv = hcodec::HookView {
-                    signals: &sigs,
-                    ..hv
+        // A configured gate named as the strategy keeps its own scope, timeout and error policy.
+        let ranked = word
+            .filter(|_| bound_word.is_none())
+            .and_then(|w| self.word_hooks.get(w))
+            .filter(|b| b.word || asked(b, &[b.name.as_str()]));
+        let same =
+            |a: Option<&BoundHook>, b: &BoundHook| a.is_some_and(|a| Arc::ptr_eq(&a.hook, &b.hook));
+        let gates = self.route_gates.iter();
+        let gates = gates.filter(|b| asked(b, attached) && !same(ranked, b));
+        // Gates shown the same things share one encoded view.
+        let mut shared: Option<(Shown<'_>, SecureVec)> = None;
+        for first in ranked.into_iter().chain(gates) {
+            let mut next = Some(first);
+            while let Some(bound) = next.take() {
+                let policy = if bound.word {
+                    Some(bound.name.as_str())
+                } else {
+                    word.filter(|_| same(ranked.or(bound_word), bound))
                 };
-                let fail_closed = cfg.is_some_and(|b| b.on_error == HookOnError::FailClosed);
-                let timeout = cfg.map_or(Duration::from_secs(2), |b| b.timeout);
-                let name = Some(cfg.map_or(word, |b| b.name.as_str()));
-                match encode_view_bytes(&whv, None) {
-                    Some(wview) => match hook.call(h::POINT_ROUTE, &wview, timeout).await {
-                        Ok(outcome) => Self::apply_route_outcome(
-                            name,
-                            cfg.is_some_and(|b| b.expose_message),
-                            &outcome,
-                            members,
-                            &orig_eligible,
-                            eligible,
-                        )?,
-                        Err(why) if fail_closed => return Err(reject(name, 503, why)),
-                        Err(_) => {}
-                    },
-                    None if fail_closed => {
-                        return Err(reject(name, 503, "strategy hook view encoding failed"))
-                    }
-                    None => {}
+                let key = (bound.grant != HookGrant::None, bound.user, policy);
+                if shared.as_ref().is_none_or(|(k, _)| *k != key) {
+                    shared = route_view(rv, key).map(|view| (key, view));
                 }
-            }
-        }
-        for bound in self.route_gates.iter().filter(|b| {
-            in_scope(b, attached, rv.group)
-                && !rv.skip_gates.is_some_and(|ran| is_active(b, ran))
-                && (b.hook.meta().points & (1 << h::POINT_ROUTE) != 0)
-                && !ran_word.as_ref().is_some_and(|h| Arc::ptr_eq(h, &b.hook))
-        }) {
-            let policy_word =
-                word.filter(|_| bound_word.is_some_and(|bw| Arc::ptr_eq(&bw.hook, &bound.hook)));
-            let content_slice = (bound.grant != HookGrant::None)
-                .then_some(rv.content)
-                .flatten()
-                .filter(|(b, _)| !b.is_empty());
-            let has_content = content_slice.is_some();
-            let custom_view = if policy_word.is_some()
-                || has_content
-                || !rv.project_facts.is_empty()
-                || !rv.project_fields.is_empty()
-            {
-                let mut sigs = rv.signals.to_vec();
-                if let Some(pw) = policy_word {
-                    sigs.push((h::S_ROUTING_POLICY, Vf::Text(pw)));
-                }
-                let mut fields: Vec<(&str, Vf<'_>)> = Vec::new();
-                for (key, val) in rv.project_facts {
-                    if *key == PJ_END_USER || (*key == PJ_TEXT_COMPLETE && !has_content) {
-                        continue;
+                let runner: Option<Arc<dyn ChildDispatch>> =
+                    bound.child_dispatch.as_ref().zip(rv.child).map(|(g, ctx)| {
+                        Arc::new(HookChildRunner::new(&bound.name, Arc::clone(g), ctx)) as _
+                    });
+                let called = match &shared {
+                    Some((_, view)) => {
+                        let hook = &bound.hook;
+                        hook.call_with_child(h::POINT_ROUTE, view, bound.timeout, runner)
+                            .await
                     }
-                    let vf = match val {
-                        ProjectFact::U(n) => Vf::U(*n),
-                        ProjectFact::Text(s) => Vf::Text(s.as_str()),
-                    };
-                    sigs.push((*key, vf));
-                    let fname = match *key {
-                        PJ_TOTAL_CHARS => Some("total_chars"),
-                        PJ_STREAM => Some("stream"),
-                        PJ_TEXT_COMPLETE => Some("request_text_complete"),
-                        _ => None,
-                    };
-                    if let Some(name) = fname {
-                        if !rv.project_fields.iter().any(|(n, _)| n == name) {
-                            fields.push((name, vf));
+                    None => Err("its view could not be encoded".to_owned()),
+                };
+                match called {
+                    Ok(out) => apply_route_outcome(bound, &out, rv, &orig, eligible)?,
+                    Err(why) => {
+                        next = self.fault(bound, &why)?;
+                        if next.is_none() && bound.on_error == HookOnError::First {
+                            eligible.sort_by_key(|at| rv.order.iter().position(|o| o == at));
                         }
                     }
                 }
-                for (name, val) in rv.project_fields {
-                    if name != "end_user" && (name != "request_text_complete" || has_content) {
-                        fields.push((name.as_str(), Vf::Text(val.as_str())));
-                    }
-                }
-                let (conversation, content_type) =
-                    content_slice.map_or((None, None), |(b, ct)| (Some(b), ct));
-                let bhv = hcodec::HookView {
-                    signals: &sigs,
-                    fields: &fields,
-                    conversation,
-                    content_type,
-                    ..hv
-                };
-                match encode_view_bytes(&bhv, None) {
-                    Some(v) => Some(v),
-                    None if bound.on_error == HookOnError::FailClosed => {
-                        return Err(reject(
-                            Some(&bound.name),
-                            503,
-                            "route gate view encoding failed",
-                        ));
-                    }
-                    None => continue,
-                }
-            } else {
-                None
-            };
-            let view = custom_view.as_deref().unwrap_or(base_view.as_slice());
-            let runner: Option<Arc<dyn ChildDispatch>> =
-                bound.child_dispatch.as_ref().zip(rv.child).map(|(g, ctx)| {
-                    Arc::new(HookChildRunner::new(&bound.name, Arc::clone(g), ctx)) as _
-                });
-            let call_out = bound
-                .hook
-                .call_with_child(h::POINT_ROUTE, view, bound.timeout, runner)
-                .await;
-            match call_out {
-                Ok(out) => Self::apply_route_outcome(
-                    Some(&bound.name),
-                    bound.expose_message,
-                    &out,
-                    members,
-                    &orig_eligible,
-                    eligible,
-                )?,
-                Err(why) if bound.on_error == HookOnError::FailClosed => {
-                    return Err(reject(Some(&bound.name), 503, why));
-                }
-                Err(_) => {}
             }
         }
         Ok(())
@@ -553,102 +552,113 @@ impl HookRuntime {
         done: &mut Rewrites,
     ) -> Result<bool, HookReject> {
         let mut changed = false;
-        for bound in self.route_gates.iter().filter(|b| {
-            in_scope(b, attached, group)
-                && b.grant == HookGrant::Rw
-                && (b.hook.meta().points & (1 << h::POINT_REWRITE) != 0)
-        }) {
-            if done.ran.contains(&bound.name) {
+        let asked = |b: &&BoundHook| in_scope(b, attached, group) && rewrites(b);
+        for first in self.route_gates.iter().filter(asked) {
+            if done.ran.contains(&first.name) {
                 continue;
             }
-            done.ran.push(bound.name.clone());
-            let current = done.doc.as_deref().unwrap_or(doc);
-            let hv = hook_view(signals, &[], Some(current), content_type);
-            let Some(view) = encode_view_bytes(&hv, None) else {
-                if bound.on_error == HookOnError::FailClosed {
-                    return Err(reject(
-                        Some(&bound.name),
-                        503,
-                        "rewrite gate view encoding failed",
-                    ));
-                }
-                continue;
-            };
-            match bound
-                .hook
-                .call(h::POINT_REWRITE, &view, bound.timeout)
-                .await
-            {
-                Ok(out) if out.verb == h::VERB_REJECT => {
-                    return Err(verb_reject(Some(&bound.name), bound.expose_message, &out));
-                }
-                Ok(out) if out.verb == h::VERB_REWRITE => {
-                    if let Some(next) = out.rewrite {
-                        done.doc = Some(next);
-                        changed = true;
+            done.ran.push(first.name.clone());
+            let mut next = Some(first);
+            while let Some(bound) = next.take() {
+                let shown = done.doc.as_deref().unwrap_or(doc);
+                let hv = hook_view(signals, &[], Some(shown), content_type);
+                let called = match encode_view_bytes(&hv, None) {
+                    Some(view) => {
+                        let hook = &bound.hook;
+                        hook.call(h::POINT_REWRITE, &view, bound.timeout).await
                     }
+                    None => Err("its view could not be encoded".to_owned()),
+                };
+                match called {
+                    Ok(out) if out.verb == h::VERB_REJECT => return Err(verb_reject(bound, &out)),
+                    Ok(out) if out.verb == h::VERB_REWRITE => {
+                        if let Some(next) = out.rewrite {
+                            done.doc = Some(next);
+                            changed = true;
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(why) => next = self.fault(bound, &why)?,
                 }
-                Ok(_) => {}
-                Err(why) if bound.on_error == HookOnError::FailClosed => {
-                    return Err(reject(Some(&bound.name), 503, why));
-                }
-                Err(_) => {}
             }
         }
         Ok(changed)
     }
+}
 
-    fn apply_route_outcome(
-        hook: Option<&str>,
-        expose_message: bool,
-        outcome: &busbar_host::kinds::HookOutcome,
-        members: &[crate::snapshot::Member],
-        orig: &[usize],
-        eligible: &mut Vec<usize>,
-    ) -> Result<(), HookReject> {
-        match outcome.verb {
-            h::VERB_PREFER | h::VERB_PRIORITIZE => apply_order(eligible, orig, &outcome.order),
-            h::VERB_RESTRICT => eligible.retain(|&at| {
-                members
-                    .get(at)
-                    .is_some_and(|m| outcome.restrict.iter().any(|r| r.as_ref() == m.name))
-            }),
-            h::VERB_REJECT => return Err(verb_reject(hook, expose_message, outcome)),
+impl_one! {
+    /// The view of a gate granted `(content, user)` and asked by the routing word `policy`, over the unit's `rv`.
+    fn route_view(rv: &RouteView<'_>, (granted, user, policy): Shown<'_>) -> Option<SecureVec> {
+        let content = rv.content.filter(|(b, _)| granted && !b.is_empty());
+        let mut sigs = rv.signals.to_vec();
+        sigs.extend(policy.map(|word| (h::S_ROUTING_POLICY, Vf::Text(word))));
+        if let Some((id, name)) = rv.identity.filter(|_| user) { sigs.extend([(h::S_KEY_ID, Vf::Text(id)), (h::S_KEY_NAME, Vf::Text(name))]); }
+        let mut fields: Vec<(&str, Vf<'_>)> = Vec::new();
+        for (key, val) in rv.project_facts {
+            let (shown, named) = match *key { PJ_END_USER => (user, None), PJ_TEXT_COMPLETE => (content.is_some(), Some("request_text_complete")), PJ_TOTAL_CHARS => (true, Some("total_chars")), PJ_STREAM => (true, Some("stream")), _ => (true, None) };
+            if !shown { continue; }
+            let vf = match val { ProjectFact::U(n) => Vf::U(*n), ProjectFact::Text(s) => Vf::Text(s.as_str()) };
+            sigs.push((*key, vf));
+            fields.extend(named.filter(|name| !rv.project_fields.iter().any(|(n, _)| n == name)).map(|name| (name, vf)));
+        }
+        for (name, val) in rv.project_fields {
+            let shown = match name.as_str() { "end_user" => user, "request_text_complete" => content.is_some(), _ => true };
+            if shown { fields.push((name.as_str(), Vf::Text(val.as_str()))); }
+        }
+        let (body, kind) = (content.map(|c| c.0), content.and_then(|c| c.1));
+        encode_view_bytes(&hook_view_with_fields(&sigs, &fields, rv.candidates, body, kind), None)
+    }
+    /// Applies the answer `out` of `bound` to the candidates `eligible` holds (`orig` as the gate was shown them). A restriction
+    /// names tags, never members: one named like a tag it does not carry stays out.
+    fn apply_route_outcome(bound: &BoundHook, out: &busbar_host::kinds::HookOutcome, rv: &RouteView<'_>, orig: &[usize], eligible: &mut Vec<usize>) -> Result<(), HookReject> {
+        match out.verb {
+            h::VERB_PREFER | h::VERB_PRIORITIZE => apply_order(eligible, orig, &out.order),
+            h::VERB_RESTRICT => {
+                let candidate = |at: &usize| { let shown = orig.iter().position(|o| o == at); rv.candidates.iter().find(|c| usize::try_from(c.rec.index).ok() == shown) };
+                let tagged = |at: &usize| candidate(at).is_some_and(|c| c.tags.iter().any(|tag| out.restrict.iter().any(|r| r.as_ref() == *tag)));
+                let kept: Vec<usize> = eligible.iter().copied().filter(tagged).collect();
+                if !kept.is_empty() || !bound.keep_on_empty { *eligible = kept; }
+            }
+            h::VERB_REJECT => return Err(verb_reject(bound, out)),
             _ => {}
         }
         Ok(())
     }
+}
 
+impl HookRuntime {
     impl_one! {
-        async fn run_content_gate(bound: &BoundHook, (sigs, fields): ViewFacts<'_>, mime: &str, body: &mut Vec<u8>, prior_tail: Option<&[u8]>, stage: &str) -> Result<bool, HookReject> {
+        /// Shows one send or output gate `body` and applies its answer; returns whether `body` changed. A gate that cannot be asked is the inner `Err`.
+        async fn run_content_gate(bound: &BoundHook, (sigs, fields): ViewFacts<'_>, mime: &str, body: &mut Vec<u8>, prior_tail: Option<&[u8]>, stage: &str) -> Result<Result<bool, String>, HookReject> {
             let granted = bound.grant != HookGrant::None;
             let hv = hook_view_with_fields(sigs, fields, &[], granted.then_some(body.as_slice()), Some(mime));
-            let fail_closed = stage == "output" || bound.on_error == HookOnError::FailClosed;
-            let Some(view) = encode_view_bytes(&hv, granted.then_some(prior_tail).flatten()) else { return if fail_closed { Err(reject(Some(&bound.name), 503, format!("{stage} gate view exceeded limit"))) } else { Ok(false) }; };
+            let Some(view) = encode_view_bytes(&hv, granted.then_some(prior_tail).flatten()) else { return Ok(Err(format!("its {stage} view exceeded the limit"))); };
             match bound.hook.call(h::POINT_ROUTE, &view, bound.timeout).await {
-                Ok(out) if out.verb == h::VERB_REJECT => Err(verb_reject(Some(&bound.name), bound.expose_message, &out)),
-                Ok(out) if out.verb == h::VERB_REWRITE => if bound.grant != HookGrant::Rw { Err(reject(Some(&bound.name), 500, format!("{stage} hook rewrite is not permitted"))) } else { Ok(out.rewrite.map(|next| *body = next).is_some()) },
-                Ok(_) => Ok(false),
-                Err(why) if fail_closed => Err(reject(Some(&bound.name), 503, why)),
-                Err(_) => Ok(false),
+                Ok(out) if out.verb == h::VERB_REJECT => Err(verb_reject(bound, &out)),
+                Ok(out) if out.verb == h::VERB_REWRITE => if bound.grant != HookGrant::Rw { Err(reject(Some(&bound.name), 500, format!("{stage} hook rewrite is not permitted"))) } else { Ok(Ok(out.rewrite.map(|next| *body = next).is_some())) },
+                Ok(_) => Ok(Ok(false)),
+                Err(why) => Ok(Err(why)),
             }
         }
         /// Runs inline `STAGE_SEND` gates (fail-closed; `GRANT_RO` refuses rewrites) and send taps; returns whether `body` changed.
         pub async fn gate_send(&self, (attached, group): (&[&str], Option<&str>), (method, path, wire_format): (&str, &str, &str), body: &mut Vec<u8>, resend: bool, meta: HookMeta<'_>) -> Result<bool, HookReject> {
             let (mut rewritten, fields) = (false, meta_fields(meta));
             let mime = content_mime(wire_format, "", meta.message_kind == Some(h::MESSAGE_BINARY));
-            for bound in self.send_gates.iter().filter(|b| in_scope(b, attached, group)) {
-                let ms = u64::try_from(bound.timeout.as_millis()).unwrap_or(5000);
-                let mut sigs = vec![(h::S_STAGE, Vf::U(h::STAGE_SEND)), (h::S_GRANT, Vf::U(grant_u64(bound.grant))), (h::S_WIRE_FORMAT, Vf::Text(wire_format)), (h::S_METHOD, Vf::Text(method)), (h::S_PATH, Vf::Text(path)), (h::S_DEADLINE_MS, Vf::U(ms)), (h::S_FINAL, Vf::U(1))];
-                if resend { sigs.push((h::S_RESEND, Vf::U(1))); }
-                if let Some(mk) = meta.message_kind { sigs.push((h::S_MESSAGE_KIND, Vf::U(mk))); }
-                rewritten |= Self::run_content_gate(bound, (&sigs, &fields), mime, body, None, "send").await?;
+            for first in self.send_gates.iter().filter(|b| in_scope(b, attached, group)) {
+                let mut next = Some(first);
+                while let Some(bound) = next.take() {
+                    let ms = u64::try_from(bound.timeout.as_millis()).unwrap_or(5000);
+                    let mut sigs = vec![(h::S_STAGE, Vf::U(h::STAGE_SEND)), (h::S_GRANT, Vf::U(grant_u64(bound.grant))), (h::S_WIRE_FORMAT, Vf::Text(wire_format)), (h::S_METHOD, Vf::Text(method)), (h::S_PATH, Vf::Text(path)), (h::S_DEADLINE_MS, Vf::U(ms)), (h::S_FINAL, Vf::U(1))];
+                    if resend { sigs.push((h::S_RESEND, Vf::U(1))); }
+                    if let Some(mk) = meta.message_kind { sigs.push((h::S_MESSAGE_KIND, Vf::U(mk))); }
+                    match Self::run_content_gate(bound, (&sigs, &fields), mime, body, None, "send").await? { Ok(changed) => rewritten |= changed, Err(why) => next = self.fault(bound, &why)? }
+                }
             }
-            if let Some(tx) = &self.tap_tx {
+            if !self.send_taps.is_empty() {
                 let mut sigs = vec![(h::S_STAGE, Vf::U(h::STAGE_SEND)), (h::S_GRANT, Vf::U(h::GRANT_RO)), (h::S_WIRE_FORMAT, Vf::Text(wire_format)), (h::S_METHOD, Vf::Text(method)), (h::S_PATH, Vf::Text(path)), (h::S_FINAL, Vf::U(1))];
                 if resend { sigs.push((h::S_RESEND, Vf::U(1))); }
                 if let Some(mk) = meta.message_kind { sigs.push((h::S_MESSAGE_KIND, Vf::U(mk))); }
-                emit_taps(tx, &self.send_taps, (attached, group), (&sigs, &fields), (body, None, mime));
+                emit_taps(&self.send_taps, (attached, group), (&sigs, &fields), (body, None, mime));
             }
             Ok(rewritten)
         }
@@ -666,18 +676,33 @@ impl HookRuntime {
                 let mut sigs = vec![(h::S_STAGE, Vf::U(h::STAGE_OUTPUT)), (h::S_GRANT, Vf::U(grant_u64(bound.grant))), (h::S_WIRE_FORMAT, Vf::Text(wire_format)), (h::S_PATH, Vf::Text(path)), (h::S_DEADLINE_MS, Vf::U(ms)), (h::S_RELEASE_LEN, Vf::U(u64::try_from(rel).unwrap_or(0)))];
                 if final_window { sigs.push((h::S_FINAL, Vf::U(1))); }
                 if let Some(mk) = meta.message_kind { sigs.push((h::S_MESSAGE_KIND, Vf::U(mk))); }
-                rewritten |= Self::run_content_gate(bound, (&sigs, &fields), mime, body, Some(prior_tail), "output").await?;
+                match Self::run_content_gate(bound, (&sigs, &fields), mime, body, Some(prior_tail), "output").await? { Ok(changed) => rewritten |= changed, Err(why) => { self.fault(bound, &why)?; } }
             }
             let tap_len = if final_window { body.len() } else { body.len().saturating_sub(holdback) };
-            if let Some(tx) = &self.tap_tx {
-                if tap_len > 0 || final_window {
-                    let mut sigs = vec![(h::S_STAGE, Vf::U(h::STAGE_OUTPUT)), (h::S_GRANT, Vf::U(h::GRANT_RO)), (h::S_WIRE_FORMAT, Vf::Text(wire_format)), (h::S_PATH, Vf::Text(path))];
-                    if final_window { sigs.push((h::S_FINAL, Vf::U(1))); }
-                    if let Some(mk) = meta.message_kind { sigs.push((h::S_MESSAGE_KIND, Vf::U(mk))); }
-                    emit_taps(tx, &self.output_taps, (attached, group), (&sigs, &fields), (&body[..tap_len], Some(prior_tail), mime));
-                }
+            if !self.output_taps.is_empty() && (tap_len > 0 || final_window) {
+                let mut sigs = vec![(h::S_STAGE, Vf::U(h::STAGE_OUTPUT)), (h::S_GRANT, Vf::U(h::GRANT_RO)), (h::S_WIRE_FORMAT, Vf::Text(wire_format)), (h::S_PATH, Vf::Text(path))];
+                if final_window { sigs.push((h::S_FINAL, Vf::U(1))); }
+                if let Some(mk) = meta.message_kind { sigs.push((h::S_MESSAGE_KIND, Vf::U(mk))); }
+                emit_taps(&self.output_taps, (attached, group), (&sigs, &fields), (&body[..tap_len], Some(prior_tail), mime));
             }
             Ok(rewritten)
+        }
+    }
+
+    /// Shows the request-stage taps the request as it goes to its first walk: `content` (after any rewrite) to those granted it.
+    pub(crate) fn notify_request(
+        &self,
+        (attached, group): (&[&str], Option<&str>),
+        signals: &[(u32, Vf<'_>)],
+        content: Option<(&[u8], Option<&str>)>,
+    ) {
+        for bound in self
+            .route_taps
+            .iter()
+            .filter(|b| in_scope(b, attached, group))
+        {
+            let (body, kind) = content.filter(|_| bound.grant != HookGrant::None).unzip();
+            send_tap(bound, &hook_view(signals, &[], body, kind.flatten()), None);
         }
     }
 
@@ -689,9 +714,6 @@ impl HookRuntime {
         member: Option<&str>,
         outcome: &str,
     ) {
-        let Some(tx) = &self.tap_tx else {
-            return;
-        };
         for bound in self
             .notify_taps
             .iter()
@@ -705,14 +727,15 @@ impl HookRuntime {
             if let Some(m) = member {
                 sigs.push((h::S_STAGE_MEMBER, Vf::Text(m)));
             }
-            send_tap(tx, bound, &hook_view(&sigs, &[], None, None), None);
+            send_tap(bound, &hook_view(&sigs, &[], None, None), None);
         }
     }
 }
 
 impl_one! {
-    fn emit_taps(tx: &tokio::sync::mpsc::Sender<TapJob>, taps: &[BoundHook], (attached, group): (&[&str], Option<&str>), (sigs, fields): ViewFacts<'_>, (body, prior_tail, wire_format): (&[u8], Option<&[u8]>, &str)) { for bound in taps.iter().filter(|b| in_scope(b, attached, group)) { let granted = bound.grant != HookGrant::None; send_tap(tx, bound, &hook_view_with_fields(sigs, fields, &[], granted.then_some(body), Some(wire_format)), granted.then_some(prior_tail).flatten()); } }
-    fn send_tap(tx: &tokio::sync::mpsc::Sender<TapJob>, bound: &BoundHook, hv: &hcodec::HookView<'_>, prior_tail: Option<&[u8]>) { let Some(view) = encode_view_bytes(hv, prior_tail) else { return; }; let held = TAP_BYTES.try_acquire_many(u32::try_from(view.len()).unwrap_or(u32::MAX)).ok(); if held.is_none_or(|_held| tx.try_send(TapJob { hook: Arc::clone(&bound.hook), point: h::POINT_NOTIFY, view, timeout: bound.timeout, _held }).is_err()) { crate::metrics::count("busbar_tap_notifications_dropped_total", &[], 1); } }
+    fn emit_taps(taps: &[BoundHook], (attached, group): (&[&str], Option<&str>), (sigs, fields): ViewFacts<'_>, (body, prior_tail, wire_format): (&[u8], Option<&[u8]>, &str)) { for bound in taps.iter().filter(|b| in_scope(b, attached, group)) { let granted = bound.grant != HookGrant::None; send_tap(bound, &hook_view_with_fields(sigs, fields, &[], granted.then_some(body), Some(wire_format)), granted.then_some(prior_tail).flatten()); } }
+    /// Queues `hv` on the tap's own lane; a view that cannot be encoded, or that its lane has no room for, is dropped and counted.
+    fn send_tap(bound: &BoundHook, hv: &hcodec::HookView<'_>, prior_tail: Option<&[u8]>) { let queued = bound.tap.as_ref().is_some_and(|lane| { let Some(view) = encode_view_bytes(hv, prior_tail) else { return false; }; let room = u32::try_from(view.len()).unwrap_or(u32::MAX); let held = Arc::clone(&lane.bytes).try_acquire_many_owned(room).ok(); held.is_some_and(|_held| lane.tx.try_send(TapJob { hook: Arc::clone(&bound.hook), point: h::POINT_NOTIFY, view, timeout: bound.timeout, _held }).is_ok()) }); if !queued { crate::metrics::count("busbar_tap_notifications_dropped_total", &[], 1); } }
     const fn hook_view<'a>(signals: &'a [(u32, hcodec::ViewFact<'a>)], candidates: &'a [hcodec::CandidateIn<'a>], conversation: Option<&'a [u8]>, content_type: Option<&'a str>) -> hcodec::HookView<'a> { hook_view_with_fields(signals, &[], candidates, conversation, content_type) }
     const fn hook_view_with_fields<'a>(signals: &'a [(u32, hcodec::ViewFact<'a>)], fields: &'a [(&'a str, hcodec::ViewFact<'a>)], candidates: &'a [hcodec::CandidateIn<'a>], conversation: Option<&'a [u8]>, content_type: Option<&'a str>) -> hcodec::HookView<'a> { hcodec::HookView { signals, fields, candidates, budgets: &[], conversation, content_type, body: None, identity: None } }
 }
@@ -722,6 +745,8 @@ struct ChildCapture {
     body: Vec<u8>,
     limit: usize,
     over: bool,
+    /// Set once the hook no longer waits: the exchange then sees its caller gone, meters what it used and is sealed.
+    gone: Arc<AtomicBool>,
 }
 
 impl Respond for ChildCapture {
@@ -739,17 +764,22 @@ impl Respond for ChildCapture {
     }
 
     async fn flush(&mut self) -> Result<(), String> {
-        Ok(())
+        let gone = self.gone.load(Ordering::Acquire);
+        (!gone)
+            .then_some(())
+            .ok_or_else(|| "the hook stopped waiting for its child call".to_owned())
     }
 
     fn cut(&mut self) {}
 }
 
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
+/// Tells the child exchange its hook is gone when the hook's call ends first. The exchange is never aborted: the
+/// provider may already bill what was sent, so it runs to its own seal.
+struct GoneOnDrop(Arc<AtomicBool>);
 
-impl Drop for AbortOnDrop {
+impl Drop for GoneOnDrop {
     fn drop(&mut self) {
-        self.0.abort();
+        self.0.store(true, Ordering::Release);
     }
 }
 
@@ -766,146 +796,75 @@ struct HookChildRunner {
     group: Option<String>,
     subject: Option<String>,
     provider: Option<String>,
-    once: Mutex<Option<ChildOutcome>>,
+    once: Arc<ChildSlot>,
 }
 
 impl HookChildRunner {
-    fn new(hook_name: &str, grant: Arc<HookChildDispatch>, ctx: ChildContext<'_>) -> Self {
-        Self {
-            hook_name: hook_name.to_owned(),
-            grant,
-            servings: ctx.node.servings(),
-            ledger: ctx.node.ledger_arc(),
-            upstream_timeout: ctx.node.upstream_timeout_duration(),
-            child_id: ctx.node.next_request_id(),
-            key: ctx.key.map(str::to_owned),
-            group: ctx.group.map(str::to_owned),
-            subject: ctx.subject.map(str::to_owned),
-            provider: ctx.provider.map(str::to_owned),
-            once: Mutex::new(None),
+    impl_one! {
+        fn new(hook_name: &str, grant: Arc<HookChildDispatch>, ctx: ChildContext<'_>) -> Self {
+            let once = Arc::clone(crate::lock_of(ctx.slots).entry(hook_name.to_owned()).or_default());
+            let own = |text: Option<&str>| text.map(str::to_owned);
+            Self { hook_name: hook_name.to_owned(), grant, servings: ctx.node.servings(), ledger: ctx.node.ledger_arc(), upstream_timeout: ctx.node.upstream_timeout_duration(), child_id: ctx.node.next_request_id(), key: own(ctx.key), group: own(ctx.group), subject: own(ctx.subject), provider: own(ctx.provider), once }
         }
-    }
-
-    fn cache(&self, outcome: ChildOutcome) -> ChildOutcome {
-        let mut slot = crate::lock_of(&self.once);
-        slot.get_or_insert(outcome).clone()
+        /// The serving the grant names, once the call's expected cost is known to fit the grant.
+        fn granted(&self, spend: u128) -> Result<usize, NeedErr> {
+            let grant = &self.grant;
+            let found = self.servings.iter().enumerate().find_map(|(idx, s)| { let (_, route) = s.snapshot.matched(&grant.operation, &grant.target)?; let walk = s.snapshot.walk(&grant.target_binding)?; (s.snapshot.term == grant.plane).then_some((idx, s, route, walk)) });
+            let (idx, serving, route, walk) = found.filter(|_| self.key.is_some()).ok_or(NeedErr::Denied)?;
+            let members = crate::exchange::expected_members(serving, walk);
+            let expected = self.ledger.expected_cost(crate::audit::instance_of(&serving.snapshot.term), &members, route.charges.as_deref());
+            if route.money && expected > spend { Err(NeedErr::Limit) } else { Ok(idx) }
+        }
+        async fn call(&self, body: Vec<u8>) -> ChildOutcome {
+            if body.len() > self.grant.max_input_bytes { return Err(NeedErr::Limit); }
+            let grant = Arc::clone(&self.grant);
+            let spend = u128::from(grant.max_budget_micros).saturating_mul(1_000);
+            let idx = self.granted(spend)?;
+            let mut head = Reply::new();
+            head.put_text(g::H_METHOD, &grant.operation).and_then(|()| head.put_text(g::H_PATH, &grant.target)).and_then(|()| head.put_pair(g::PAIR, "content-type", b"application/json")).map_err(|_| NeedErr::Unavailable)?;
+            let req = Request { head: head.as_bytes().to_vec(), body, ..Request::default() };
+            let (servings, ledger) = (Arc::clone(&self.servings), Arc::clone(&self.ledger));
+            let (key, group, subject) = (self.key.clone(), self.group.clone(), self.subject.clone());
+            let (child_id, head_timeout) = (self.child_id, self.upstream_timeout);
+            let identity = self.provider.clone().zip(subject.clone());
+            let principal = identity.map(|(provider, subject)| crate::authn::Principal::Identity { provider, subject, operator: false, roles: Vec::new(), replay: None, facts: busbar_host::kinds::Facts::default() });
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let gone = Arc::new(AtomicBool::new(false));
+            let _guard = GoneOnDrop(Arc::clone(&gone));
+            tokio::task::spawn_local(async move {
+                let serving = &servings[idx];
+                let Some((_, route)) = serving.snapshot.matched(&grant.operation, &grant.target) else { let _ = tx.send(Err(NeedErr::Denied)); return; };
+                let field = format!("allowed_{}", grant.plane);
+                let grants = crate::grants::Grants::stated([(field.as_str(), vec![grant.target_binding.clone()])]);
+                let cap = ChildCap { nanos: spend, over: std::cell::Cell::new(false) };
+                let meter = crate::exchange::Meter { ledger: &ledger, key: key.as_deref(), group: group.as_deref(), keys: None, held: None, operator: false, route_headers: false, minted_via: None, ticket_record: &[], node: None, principal: principal.as_ref(), line: None, head_timeout, cap: Some(&cap) };
+                let mut out = ChildCapture { status: 0, body: Vec::new(), limit: grant.max_output_bytes, over: false, gone: Arc::clone(&gone) };
+                let caller = (&grants, subject.as_deref(), &[][..]);
+                let mut run = Box::pin(crate::exchange::run(serving, route, &req, child_id, caller, meter, &mut out));
+                if tokio::time::timeout(Duration::from_millis(grant.timeout_ms), &mut run).await.is_err() { gone.store(true, Ordering::Release); let _ = tx.send(Err(NeedErr::Timeout)); run.await; return; }
+                drop(run);
+                let _ = tx.send(match out.status { _ if out.over || cap.over.get() => Err(NeedErr::Limit), 402 | 403 | 429 => Err(NeedErr::Denied), 0 => Err(NeedErr::Unavailable), status => Ok((status, out.body)) });
+            });
+            rx.await.unwrap_or(Err(NeedErr::Unavailable))
+        }
     }
 }
 
 impl ChildDispatch for HookChildRunner {
     fn dispatch<'a>(&'a self, cx: &'a Caller<'_>, payload: &'a [u8]) -> Answer<'a, (u16, Vec<u8>)> {
-        let (caller_name, body) = (cx.name.to_owned(), payload.to_vec());
+        let (named, body) = (cx.name == self.hook_name, payload.to_vec());
         Box::pin(async move {
-            if caller_name != self.hook_name {
+            if !named {
                 return Err(NeedErr::Denied);
             }
-            if let Some(kept) = crate::lock_of(&self.once).clone() {
-                return kept;
-            }
-            if body.len() > self.grant.max_input_bytes {
-                return self.cache(Err(NeedErr::Limit));
-            }
-            let grant = Arc::clone(&self.grant);
-            let servings = Arc::clone(&self.servings);
-            let Some(idx) = self.key.as_ref().and_then(|_| {
-                servings.iter().position(|s| {
-                    s.snapshot.term == grant.plane
-                        && s.snapshot
-                            .matched(&grant.operation, &grant.target)
-                            .is_some()
-                        && s.snapshot.walk(&grant.target_binding).is_some()
-                })
-            }) else {
-                return self.cache(Err(NeedErr::Denied));
-            };
-            let mut head = Reply::new();
-            if head
-                .put_text(g::H_METHOD, &grant.operation)
-                .and_then(|()| head.put_text(g::H_PATH, &grant.target))
-                .and_then(|()| head.put_pair(g::PAIR, "content-type", b"application/json"))
-                .is_err()
-            {
-                return self.cache(Err(NeedErr::Unavailable));
-            }
-            let req = Request {
-                head: head.as_bytes().to_vec(),
-                body,
-                ..Request::default()
-            };
-            let (ledger, key, group, subject) = (
-                Arc::clone(&self.ledger),
-                self.key.clone(),
-                self.group.clone(),
-                self.subject.clone(),
-            );
-            let (child_id, head_timeout) = (self.child_id, self.upstream_timeout);
-            let identity = self.provider.clone().zip(subject.clone());
-            let principal = identity.map(|(provider, subject)| crate::authn::Principal::Identity {
-                provider,
-                subject,
-                operator: false,
-                roles: Vec::new(),
-                replay: None,
-                facts: busbar_host::kinds::Facts::default(),
+            // Asks made side by side wait for the one call.
+            let made = self.once.outcome.get_or_init(|| async {
+                if self.once.claimed.swap(true, Ordering::AcqRel) {
+                    return Err(NeedErr::Limit);
+                }
+                self.call(body).await
             });
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            let _guard = AbortOnDrop(tokio::task::spawn_local(async move {
-                let serving = &servings[idx];
-                let Some((_, route)) = serving.snapshot.matched(&grant.operation, &grant.target)
-                else {
-                    let _ = tx.send(Err(NeedErr::Denied));
-                    return;
-                };
-                let field = format!("allowed_{}", grant.plane);
-                let grants = crate::grants::Grants::stated([(
-                    field.as_str(),
-                    vec![grant.target_binding.clone()],
-                )]);
-                let meter = crate::exchange::Meter {
-                    ledger: &ledger,
-                    key: key.as_deref(),
-                    group: group.as_deref(),
-                    keys: None,
-                    held: None,
-                    operator: false,
-                    route_headers: false,
-                    minted_via: None,
-                    ticket_record: &[],
-                    node: None,
-                    principal: principal.as_ref(),
-                    line: None,
-                    head_timeout,
-                };
-                let mut cap = ChildCapture {
-                    status: 0,
-                    body: Vec::new(),
-                    limit: grant.max_output_bytes,
-                    over: false,
-                };
-                let run = Box::pin(crate::exchange::run(
-                    serving,
-                    route,
-                    &req,
-                    child_id,
-                    (&grants, subject.as_deref(), &[][..]),
-                    meter,
-                    &mut cap,
-                ));
-                let outcome = match tokio::time::timeout(
-                    Duration::from_millis(grant.timeout_ms),
-                    run,
-                )
-                .await
-                {
-                    Err(_) => Err(NeedErr::Timeout),
-                    Ok(()) if cap.over => Err(NeedErr::Limit),
-                    Ok(()) if matches!(cap.status, 402 | 403 | 429) => Err(NeedErr::Denied),
-                    Ok(()) if cap.status == 0 => Err(NeedErr::Unavailable),
-                    Ok(()) => Ok((cap.status, cap.body)),
-                };
-                let _ = tx.send(outcome);
-            }));
-            self.cache(rx.await.unwrap_or(Err(NeedErr::Unavailable)))
+            made.await.clone()
         })
     }
 }

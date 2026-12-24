@@ -926,9 +926,11 @@ impl Items for Describe<'_> {
         self.item_parts(tag::D_ROUTE_SPAN, &[rec.as_bytes(), span.as_bytes()])
     }
     fn route_charges(&mut self, route: u32, names: &[&str]) -> &mut Self {
+        // A name no body can state fails the describe, as one that does not fit would: dropped, the route would
+        // charge every class.
         match crate::vocab::route1::charges_body(route, names) {
             Some(body) => self.item(tag::D_ROUTE_CHARGES, &body),
-            None => self,
+            None => self.refuse(),
         }
     }
     fn refusal_envelope(&mut self, route: u32) -> &mut Self {

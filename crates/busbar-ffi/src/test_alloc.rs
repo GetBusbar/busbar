@@ -79,8 +79,10 @@ impl Freeing<'_> {
 #[cfg(target_os = "linux")]
 static MEMORY: std::sync::OnceLock<Option<std::fs::File>> = std::sync::OnceLock::new();
 
-/// Pre-opens `/proc/self/mem` on Linux so allocator hooks do not allocate on first read.
-pub(crate) fn prepare_os_copy() {
+/// Pre-opens `/proc/self/mem` on Linux so allocator hooks do not allocate on first read. A test that installs an
+/// [`Observing`] allocator calls this before it watches anything: the open itself allocates and frees, which
+/// would re-enter an observer that holds a lock.
+pub fn prepare_os_copy() {
     #[cfg(target_os = "linux")]
     MEMORY.get_or_init(|| std::fs::File::open("/proc/self/mem").ok());
 }
@@ -252,7 +254,9 @@ unsafe impl<O: Observer> GlobalAlloc for Observing<O> {
     }
 }
 
+// The test reads freed bytes back through the OS copy, which only these systems have.
 #[cfg(test)]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod tests {
     use std::alloc::{GlobalAlloc, Layout};
     use std::sync::Mutex;

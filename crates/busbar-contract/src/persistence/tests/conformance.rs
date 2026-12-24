@@ -80,7 +80,8 @@ pub trait Subject {
     /// connection cuts it, and the store is restarted over the same data before that call returns (the subject's
     /// [`Subject::backend`] is then the restarted one). Answers whether it armed. A subject that drives the store
     /// through the plugin boundary cannot reach inside a commit and answers `false` (the default); a store crate's
-    /// native subject answers `true`, and a store is released with `FB_ATOMIC_COMMIT` only when that run is green.
+    /// native subject answers `true`. Nothing in this repository runs that native case: each store crate calls it from
+    /// its own suite and asserts that the returned cut count is above 0.
     fn interrupt_next_commit(&self, writes: usize) -> bool {
         let _ = writes;
         false
@@ -1169,16 +1170,14 @@ async fn at_the_bound(b: &dyn PersistenceBackend, bound: usize) {
 /// `false`), which a store's native subject must not answer.
 pub async fn interrupted_commit_is_all_or_nothing(subject: &impl Subject) -> usize {
     bootstrap(subject.backend()).await;
-    let keys: Vec<Address> = (0..ATOMIC_KEYS).map(|n| at(&numbered("c/", n))).collect();
-    let seed = candidate(
-        subject.backend(),
-        REGISTRAR,
-        op(800),
-        vec![],
-        (0..ATOMIC_KEYS)
-            .map(|n| put(&numbered("c/", n), b"0"))
-            .collect(),
-    );
+    // Every address the candidate writes: one left out of the readback hides a commit torn at it.
+    let written = |value: &[u8]| -> Vec<Mutation> {
+        let rows = (0..ATOMIC_KEYS).map(|n| put(&numbered("c/", n), value));
+        rows.chain([put(b"c/marker", value)]).collect()
+    };
+    let mut keys: Vec<Address> = (0..ATOMIC_KEYS).map(|n| at(&numbered("c/", n))).collect();
+    keys.push(at(b"c/marker"));
+    let seed = candidate(subject.backend(), REGISTRAR, op(800), vec![], written(b"0"));
     assert!(matches!(
         commit(subject.backend(), &seed, slot(0, 1)).await,
         Decision::Applied(_)
@@ -1186,16 +1185,12 @@ pub async fn interrupted_commit_is_all_or_nothing(subject: &impl Subject) -> usi
     let mut current = b"0".to_vec();
     for cut in 0..MAX_CUTS {
         let next = (cut + 1).to_string().into_bytes();
-        let mut mutations: Vec<Mutation> = (0..ATOMIC_KEYS)
-            .map(|n| put(&numbered("c/", n), &next))
-            .collect();
-        mutations.push(put(b"c/marker", &next));
         let c = candidate(
             subject.backend(),
             REGISTRAR,
             op(900 + cut as u64),
             vec![exact(&numbered("c/", 0), &current)],
-            mutations,
+            written(&next),
         );
         let key = slot(1, cut as u64 + 1);
         if !subject.interrupt_next_commit(cut) {

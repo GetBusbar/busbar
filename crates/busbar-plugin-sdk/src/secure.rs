@@ -359,6 +359,19 @@ impl From<Vec<u8>> for SecureVec {
     }
 }
 
+/// The bytes as an array, copied straight out of custody; the wrong length hands the value back unread.
+impl<const N: usize> TryFrom<SecureVec> for [u8; N] {
+    type Error = SecureVec;
+    fn try_from(v: SecureVec) -> Result<Self, SecureVec> {
+        if v.as_slice().len() != N {
+            return Err(v);
+        }
+        let mut out = [0; N];
+        copy_bytes(&mut out, v.as_slice());
+        Ok(out)
+    }
+}
+
 /// One exact copy of `b`.
 impl From<&[u8]> for SecureVec {
     fn from(b: &[u8]) -> Self {

@@ -8,7 +8,8 @@
 //! Callers of `Entry`, `CancelFn`, and `CloseFn` must guarantee:
 //! - The function belongs to the same admitted image as `inst`; non-null `inst` is a live `Inst` from that image.
 //! - `call` and `out` remain valid for the call, texts are UTF-8, and any blob marked in `Call::pairs` is a valid `&[Pair]`.
-//! - Async start/resume blobs stay immutable and allocated until the chain retires.
+//! - An async start's blobs stay immutable and allocated until the chain retires; a resume's until that chain's next
+//!   resume returns or the chain retires.
 //! - Each live session or chain token has at most one concurrent caller; `close` never overlaps any call.
 
 use core::ffi::c_void;

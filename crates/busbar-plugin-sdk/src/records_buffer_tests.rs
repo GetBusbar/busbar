@@ -516,3 +516,15 @@ fn memio_wire_part_protects_control_and_keeps_payload_plain() {
     assert_eq!(crate::secure::copied_bytes(), 0);
     assert!(!pay.secret);
 }
+
+/// The chaining state a held stream updates per frame is kept as the seed it starts from is.
+#[test]
+fn the_next_chaining_state_is_a_secret() {
+    let mut reply = Reply::new();
+    crate::secure::reset_copied_bytes();
+    reply
+        .put(crate::auth::tag::FR_CHAIN_NEXT, b"chaining-state")
+        .expect("fits");
+    assert!(reply.secret, "wiped on drop");
+    assert_eq!(crate::secure::copied_bytes(), b"chaining-state".len());
+}

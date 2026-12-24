@@ -1071,7 +1071,7 @@ fn note_retired_word(who: &str, refusals: &RetiredRefusals, recs: Records<'_>) {
     }
 }
 
-/// One pass over a plane answer's records (`perf/work-budget.toml`: one per plane answer).
+/// One pass over a plane answer's records (one per plane answer).
 #[inline]
 fn tally_walk() {
     busbar_contract::work_count::tally(busbar_contract::work_count::Work::PlaneAnswerWalk);
@@ -1112,13 +1112,57 @@ fn one_walk(
     declaration: Declaration<'_>,
     sink: &mut dyn FnMut(PlaneOut<'_>),
     record: &mut dyn FnMut(MetricObsIn<'_>),
+    opened: Option<bool>,
 ) -> Result<(), Judged> {
+    let mut disagrees = None;
     answer
         .walk(|recs| {
-            decode_recording(call, demux, declaration, recs, sink, record)
-                .inspect_err(|_| note_retired_word(who, refusals, recs))
+            // Judged before the decode, which delivers and records as soon as the records are valid.
+            disagrees = opened.and_then(|opened| token_disagrees(opened, recs));
+            let decoded = match disagrees {
+                None => decode_recording(call, demux, declaration, recs, sink, record),
+                // Nothing is delivered. The decoder's own refusal of the answer, if any, comes first.
+                Some(reason) => {
+                    decode_recording(call, demux, declaration, recs, &mut |_| {}, &mut |_| {})
+                        .and(Err(reason))
+                }
+            };
+            decoded.inspect_err(|_| note_retired_word(who, refusals, recs))
         })
-        .map_err(Judged::from)
+        .map_err(|refusal| match Judged::from(refusal) {
+            // Charged like an envelope fault: the token is the envelope's.
+            Judged::Decode(reason)
+                if reason == CLOSED_WITH_TOKEN && disagrees == Some(CLOSED_WITH_TOKEN) =>
+            {
+                Judged::Envelope(reason)
+            }
+            judged => judged,
+        })
+}
+
+/// An opener minted a session and closed it in the same answer.
+const CLOSED_WITH_TOKEN: FaultReason = FaultReason::BadRecords(RecErr::Reserved);
+
+/// Whether an opener's OK answer disagrees with its token (`opened`): it must either mint one session
+/// or state `FINISH_CLOSED`, never both and never neither.
+fn token_disagrees(opened: bool, recs: Records<'_>) -> Option<FaultReason> {
+    let flags_at = core::mem::offset_of!(busbar_plugin_sdk::slab::AnswerSlab, flags);
+    let closed = recs.filter_map(Result::ok).any(|rec| match rec.tag {
+        t::FINISH_CLOSED => true,
+        g::ANSWER_SLAB => rec
+            .body
+            .get(flags_at..)
+            .and_then(|flags| flags.first_chunk::<4>())
+            .is_some_and(|flags| {
+                u32::from_ne_bytes(*flags) & busbar_plugin_sdk::slab::flags::FINISH_CLOSED != 0
+            }),
+        _ => false,
+    });
+    match (opened, closed) {
+        (true, true) => Some(CLOSED_WITH_TOKEN),
+        (false, false) => Some(FaultReason::MissingToken),
+        _ => None,
+    }
 }
 
 /// Translate a `REFUSED` or `FAILED` answer into a scrubbed [`PortError`].
@@ -1318,13 +1362,16 @@ impl<N: Needs> PlaneAdapter<N> {
         answer: DeferredAnswer<'_>,
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
-        self.finish_deferred_with_flags(call, 0, answer, sink)
+        self.finish_deferred_with_flags(call, 0, None, answer, sink)
     }
 
+    /// `opened`: for an opener, whether its answer minted a session. The two must agree before any
+    /// item is delivered or metric kept.
     fn finish_deferred_with_flags(
         &self,
         call: Call,
         piece_flags: u32,
+        opened: Option<bool>,
         answer: DeferredAnswer<'_>,
         sink: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
@@ -1355,6 +1402,7 @@ impl<N: Needs> PlaneAdapter<N> {
             declaration,
             sink,
             &mut |observation| self.record_metric(observation, true),
+            opened,
         )
         .map_err(|judged| match judged {
             Judged::Envelope(envelope) => self.charged(envelope),
@@ -1670,17 +1718,10 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
                 .proxy
                 .request_as(out, NOW, &req, body, Envelope::Deferred)
                 .map_err(PortError::Call)?;
-            let mut closed = false;
-            self.finish_deferred(Call::Request, answer, &mut |item| {
-                closed |= matches!(item, PlaneOut::FinishClosed);
-                sink(item);
-            })?;
-            match session {
-                Some(_) if closed => Err(self.charged(FaultReason::BadRecords(RecErr::Reserved))),
-                Some(s) => Ok(s),
-                None if closed => Ok(self.proxy.retired_session()),
-                None => Err(no_token()),
-            }
+            let opened = Some(session.is_some());
+            self.finish_deferred_with_flags(Call::Request, 0, opened, answer, sink)?;
+            // An accepted answer without a token stated `FINISH_CLOSED`: its session is already over.
+            Ok(session.unwrap_or_else(|| self.proxy.retired_session()))
         })
     }
 
@@ -1748,7 +1789,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
             let answer =
                 session_calls::piece_as(s, out, NOW, from, exchange, flags, bytes, envelope)
                     .map_err(PortError::Call)?;
-            self.finish_deferred_with_flags(Call::Piece(from), flags, answer, sink)
+            self.finish_deferred_with_flags(Call::Piece(from), flags, None, answer, sink)
         })
     }
 
@@ -1868,7 +1909,8 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
                 .proxy
                 .probe_as(out, NOW, &view, Envelope::Deferred)
                 .map_err(PortError::Call)?;
-            self.finish_deferred(Call::Probe, answer, sink)?;
+            let opened = Some(session.is_some());
+            self.finish_deferred_with_flags(Call::Probe, 0, opened, answer, sink)?;
             session.ok_or_else(no_token)
         })
     }

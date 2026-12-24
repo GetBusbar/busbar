@@ -262,3 +262,189 @@ fn fix1_a_delegation_label_that_is_not_text_is_refused() {
     let ok = labels("{team: sre, level: \"3\"}");
     assert!(!says(&ok, "principals.labels"), "{:?}", ok.refusals);
 }
+
+#[test]
+fn a_proxy_resolution_that_is_no_mode_is_refused() {
+    let read = |mode: &str| {
+        let text = format!("outbound:\n  proxy_resolution: {mode}\n");
+        crate::outbound::read(&doc(&text))
+    };
+    for mode in ["local", "proxy", "null"] {
+        assert!(read(mode).is_ok(), "{mode}");
+    }
+    for mode in ["remote", "true", "[proxy]"] {
+        assert!(read(mode).is_err(), "{mode}");
+    }
+}
+
+#[test]
+fn a_limits_window_and_exhaustion_words_are_refused_when_they_would_be_ignored() {
+    let limit = |text: &str| {
+        settled(&format!(
+            "groups:\n  g:\n    child_default: {{limits: [{text}]}}\n    limits: [{text}]\n"
+        ))
+    };
+    for (bad, word) in [
+        ("{requests: 1000}", "needs `per`"),
+        ("{budget: 5000, per: null}", "needs `per`"),
+        ("{budget: 5000, window: month}", "`window` is not"),
+        ("{concurrent: 5, per: minute}", "takes no `per`"),
+        (
+            "{budget: 5, per: day, on_exhaustion: finsh}",
+            "`on_exhaustion`",
+        ),
+        (
+            "{budget: 5, per: day, on_exhaustion: null}",
+            "`on_exhaustion`",
+        ),
+        (
+            "{requests: 5, per: day, on_exhaustion: finish}",
+            "`on_exhaustion`",
+        ),
+        (
+            "{budget: 5, per: day, on_exhaust: finish}",
+            "`on_exhaustion: finish`",
+        ),
+        (
+            "{budget: 5, per: day, on_exhaust: reroute}",
+            "`on_exhaust` takes",
+        ),
+        (
+            "{budget: 5, per: day, pool: a, on_exhaust: downgrade, downgrade_to: b}",
+            "not available",
+        ),
+    ] {
+        let s = limit(bad);
+        for at in ["groups.g.limits", "groups.g.child_default.limits"] {
+            assert!(
+                s.refusals
+                    .iter()
+                    .any(|r| r.starts_with(at) && r.contains(word)),
+                "{at} {bad}: {:?}",
+                s.refusals
+            );
+        }
+    }
+    for fine in [
+        "{requests: 1000, per: total}",
+        "{concurrent: 5}",
+        "{concurrent: 5, per: null}",
+        "{budget: 5, per: day, on_exhaustion: finish}",
+        "{budget: 5, of: points, per: day, on_exhaustion: finish}",
+        "{budget: 5, per: day, on_exhaust: block}",
+    ] {
+        let s = limit(fine);
+        let own = s.refusals.iter().any(|r| r.starts_with("groups.g."));
+        assert!(!own, "{fine}: {:?}", s.refusals);
+    }
+}
+
+#[test]
+fn a_limit_view_without_its_window_or_with_a_dead_word_is_no_limit() {
+    let view = |rest: &str| {
+        crate::Limit::of_view(&format!(r#"{{"metric":"budget","amount":5{rest}}}"#)).is_some()
+    };
+    assert!(view(r#","per":"day""#));
+    for bad in [
+        "",
+        r#","per":"day","on_exhaustion":"finsh""#,
+        r#","per":"day","on_exhaust":"downgrade","downgrade_to":"b""#,
+    ] {
+        assert!(!view(bad), "{bad}");
+    }
+    let concurrent = r#"{"metric":"concurrent","amount":5,"per":"day"}"#;
+    assert_eq!(crate::Limit::of_view(concurrent), None);
+}
+
+#[test]
+fn an_audit_block_core_would_not_read_as_written_is_refused() {
+    for (bad, word) in [
+        ("{seal_every: \"500ms\"}", "audit.seal_every"),
+        ("{seal_every: -5}", "audit.seal_every"),
+        ("{seal_every: 0}", "audit.seal_every"),
+        ("{seal_every: 1001}", "audit.seal_every"),
+        ("{seal_every: 1.5}", "audit.seal_every"),
+        ("{seal_evry: 5}", "audit: unknown field `seal_evry`"),
+        ("5", "audit must be a mapping"),
+    ] {
+        let s = settled(&format!("audit: {bad}\n"));
+        assert!(says(&s, word), "{bad}: {:?}", s.refusals);
+    }
+    for (fine, every) in [("{seal_every: 1000}", 1000), ("{to: siem}", 1), ("{}", 1)] {
+        let s = settled(&format!("audit: {fine}\n"));
+        assert!(
+            !says(&s, "audit:") && !says(&s, "audit.seal_every"),
+            "{fine}: {:?}",
+            s.refusals
+        );
+        assert_eq!(s.seal_every(), every, "{fine}");
+    }
+}
+
+#[test]
+fn a_plugin_breaker_block_nothing_reads_is_refused() {
+    let s = settled("plugins:\n  breakers:\n    store: {trip: {consecutive_n: 20}}\n");
+    assert!(says(&s, "plugins.breakers"), "{:?}", s.refusals);
+    let none = settled("plugins: {enabled: false}\n");
+    assert!(!says(&none, "plugins.breakers"), "{:?}", none.refusals);
+}
+
+#[test]
+fn a_probe_interval_the_clock_cannot_add_is_refused() {
+    let probed = |secs: &str| {
+        settled(&format!(
+            "providers:\n  x:\n    base_url: \"https://a.example\"\n    api_key: none\n    \
+             health: {{mode: active, interval_secs: {secs}}}\n"
+        ))
+    };
+    let s = probed("18446744073709551615");
+    assert!(
+        says(&s, "providers.x.health.interval_secs"),
+        "{:?}",
+        s.refusals
+    );
+    let fine = probed("60");
+    assert!(!says(&fine, "interval_secs"), "{:?}", fine.refusals);
+    assert_eq!(fine.providers[0].probe_secs, Some(60));
+}
+
+#[test]
+fn a_provider_url_holding_a_password_is_refused_without_it() {
+    let at = |url: &str| {
+        settled(&format!(
+            "providers:\n  x: {{base_url: \"{url}\", api_key: none}}\n"
+        ))
+    };
+    let s = at("https://svc:s3cret@gateway.example/v1");
+    assert!(says(&s, "providers.x.base_url"), "{:?}", s.refusals);
+    assert!(!says(&s, "s3cret"), "{:?}", s.refusals);
+    let fine = at("https://gateway.example/v1/@me");
+    assert!(!says(&fine, "base_url"), "{:?}", fine.refusals);
+}
+
+#[test]
+fn a_media_listener_that_is_no_bare_address_is_refused_by_its_path() {
+    let plane = crate::Plane {
+        term: "streams".into(),
+        members: vec!["/models/*".into()],
+        ..crate::Plane::default()
+    };
+    let judged = |listen: &str| {
+        let s = settled(&format!(
+            "streams:\n  routes:\n    \"2\": {{media: {{listen: {listen}}}}}\n"
+        ));
+        s.judge_planes(std::slice::from_ref(&plane), &[])
+    };
+    let at = "streams.routes.2.media.listen";
+    for bad in ["\"203.0.113.5:4000\"", "media.example", "\"\"", "null", "5"] {
+        let refused = judged(bad);
+        assert!(refused.iter().any(|r| r.contains(at)), "{bad}: {refused:?}");
+    }
+    for fine in ["\"203.0.113.5\"", "\"2001:db8::1\""] {
+        let refused = judged(fine);
+        assert!(
+            !refused.iter().any(|r| r.contains(at)),
+            "{fine}: {refused:?}"
+        );
+    }
+}

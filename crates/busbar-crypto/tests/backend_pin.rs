@@ -23,6 +23,9 @@ use std::process::Command;
 #[path = "../../../tools/ci-checks/src/git_history.rs"]
 mod git_history;
 
+#[path = "support/fetch_lock.rs"]
+mod fetch_lock;
+
 const BACKEND: &str = "crates/busbar-crypto-backend";
 const CORE_URL: &str = "https://github.com/GetBusbar/busbar";
 
@@ -105,6 +108,7 @@ fn backend_rev_carries_this_commits_backend() {
     let want = git(&["rev-parse", &format!("HEAD:{BACKEND}")]).unwrap();
     let commit = format!("{rev}^{{commit}}");
     if git(&["cat-file", "-e", &commit]).is_err() {
+        let _one_at_a_time = fetch_lock::hold(&root());
         // `--no-write-fetch-head`: the architecture tests read FETCH_HEAD as their base candidate.
         git(&[
             "fetch",

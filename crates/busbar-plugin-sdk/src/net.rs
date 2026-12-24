@@ -73,16 +73,25 @@ pub fn canonical_network_authority(raw: &str, default_port: Option<u16>) -> Opti
     Some(canonical.into_boxed_str())
 }
 
+mod reach;
+pub use reach::ReachOrigin;
+
 pub use std::net::{
     AddrParseError, IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6,
 };
 
-/// Well-known cloud metadata and internal DNS names.
+/// Well-known cloud metadata and internal DNS names: the one list the check, the dial, a plane's judge and
+/// `--print-metadata-blocklist` read.
 pub const METADATA_HOSTS: &[&str] = &[
+    "metadata",
+    "metadata.goog",
     "metadata.google.internal",
     "metadata.internal",
+    "metadata.azure.com",
+    "metadata.azure.internal",
     "metadata.tencentyun.com",
     "metadata.platformequinix.com",
+    "metadata.packet.net",
     "instance-data",
     "instance-data.ec2.internal",
 ];
@@ -427,7 +436,12 @@ pub fn host_is_link_local_v6(host: &str) -> bool {
     matches!(host_ip(host), Some(IpAddr::V6(v6)) if is_link_local_v6(&v6))
 }
 
-/// Whether the normalized host names localhost or a private, local, unspecified or shared address.
+/// `0.0.0.0/8`, "this network" (RFC 1122 §3.2.1.3): hosts that route it at all route it to themselves.
+fn is_this_network_v4(ip: &Ipv4Addr) -> bool {
+    ip.octets()[0] == 0
+}
+
+/// Whether the normalized host names localhost or a private, local, this-network or shared address.
 pub fn host_is_private_or_loopback(host: &str) -> bool {
     // Defensively strip a trailing FQDN-root dot, like dns_name_is_internal and
     // host_is_cloud_metadata do, so a non-normalized "localhost." or "127.0.0.1." is
@@ -446,7 +460,7 @@ pub fn host_is_private_or_loopback(host: &str) -> bool {
             v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
-                || v4.is_unspecified()
+                || is_this_network_v4(&v4)
                 || is_cgnat_shared_v4(&v4)
         }
         Some(IpAddr::V6(v6)) => {
@@ -460,7 +474,7 @@ pub fn host_is_private_or_loopback(host: &str) -> bool {
                     m.is_loopback()
                         || m.is_private()
                         || m.is_link_local()
-                        || m.is_unspecified()
+                        || is_this_network_v4(&m)
                         || is_cgnat_shared_v4(&m)
                 })
         }
@@ -1066,17 +1080,28 @@ pub enum IpNetError {
 }
 
 impl IpNet {
-    /// Read `entry`: an IP, or `IP/prefix` (IPv6 may be bracketed). Trims, lowercases, drops one
-    /// trailing dot. `Ok(None)` when `entry` is not IP-shaped at all (a host name, for a list that
-    /// also takes names); `Err` when it is IP-shaped and wrong.
+    /// Read `entry`: an IP, or `IP/prefix`. Trims and drops one trailing dot. An IPv6 address, or the
+    /// whole network, may stand in one matching pair of brackets; nothing else may. `Ok(None)` when
+    /// `entry` is not IP-shaped at all (a host name, for a list that also takes names); `Err` when it
+    /// is IP-shaped and wrong.
     pub fn read(entry: &str) -> Result<Option<IpNet>, IpNetError> {
-        let e = entry.trim().trim_start_matches('[').trim_end_matches(']');
-        let e = e.strip_suffix('.').unwrap_or(e).to_ascii_lowercase();
+        let e = entry.trim();
+        let e = e.strip_suffix('.').unwrap_or(e);
+        if let Some((inner, after)) = e.strip_prefix('[').and_then(|e| e.split_once(']'))
+            && (after.is_empty() || after.starts_with('/'))
+        {
+            return match Self::read_bare(&format!("{inner}{after}"))? {
+                Some(net) if net.addr.is_ipv4() => Err(IpNetError::NotNetwork),
+                net => Ok(net),
+            };
+        }
+        Self::read_bare(e)
+    }
+
+    /// [`Self::read`] of an entry with no brackets left: one still in it is no IP.
+    fn read_bare(e: &str) -> Result<Option<IpNet>, IpNetError> {
         if let Some((ip, len)) = e.split_once('/') {
-            let ip: IpAddr = ip
-                .trim_end_matches(']')
-                .parse()
-                .map_err(|_| IpNetError::NotNetwork)?;
+            let ip: IpAddr = ip.parse().map_err(|_| IpNetError::NotNetwork)?;
             let len: u8 = len.parse().map_err(|_| IpNetError::NotNetwork)?;
             if len > Self::full(ip) {
                 return Err(IpNetError::NotNetwork);

@@ -1544,7 +1544,10 @@ async fn drive_held_call(mut call: HeldCall) {
                 wanted
                     .as_deref()
                     .and_then(|name| match serving.snapshot.walk(name)? {
-                        Walk::Member(idx) => Some((idx, name.to_owned(), false, false)),
+                        Walk::Member(idx) => {
+                            let byok = serving.snapshot.members[idx].caller.is_some();
+                            Some((idx, name.to_owned(), byok, false))
+                        }
                         Walk::Set(set) => {
                             let idx = set.members.first().copied()?;
                             Some((idx, set.name.clone(), set.caller.is_some(), true))

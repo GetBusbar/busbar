@@ -202,6 +202,16 @@ impl<'a> Bytes<'a> {
     pub(crate) fn addr(self) -> usize {
         self.ptr.get().addr()
     }
+    /// A view as only a broken or hostile peer states one: any pointer, any length. Never read.
+    #[cfg(test)]
+    #[cfg(all(feature = "host", not(loom)))]
+    pub(crate) const fn stated(ptr: *const u8, len: usize) -> Bytes<'static> {
+        Bytes {
+            ptr: Shared::new(ptr),
+            len,
+            _l: PhantomData,
+        }
+    }
     #[cfg(feature = "host")]
     pub fn span(self) -> (usize, usize) {
         (self.ptr.get().addr(), self.len)
@@ -316,6 +326,12 @@ impl RawOut {
             cap: buf.len(),
         }
     }
+    /// An answer block as only a broken or hostile peer states one.
+    #[cfg(test)]
+    #[cfg(all(feature = "host", not(loom)))]
+    pub(crate) const fn stated(ptr: *mut u8, len: usize, cap: usize) -> RawOut {
+        RawOut { ptr, len, cap }
+    }
     #[cfg(feature = "host")]
     pub(crate) fn repoint(&mut self, buf: &mut [u8]) {
         self.ptr = buf.as_mut_ptr();
@@ -375,8 +391,12 @@ impl<'call> Out<'call> {
         if bytes.is_empty() {
             return true;
         }
+        // The host answers into blocks a plugin built: null storage has no room, whatever its `cap` says.
+        if self.raw.ptr.is_null() {
+            return false;
+        }
         let at = self.raw.len;
-        // SAFETY: `room` ensured `cap - len >= bytes.len()` in caller-owned writable storage;
+        // SAFETY: `room` ensured `cap - len >= bytes.len()` in caller-owned, non-null writable storage;
         // `MaybeUninit<u8>` requires no prior initialization, and `bytes` is a distinct borrow.
         let dst = unsafe {
             core::slice::from_raw_parts_mut(
@@ -581,7 +601,8 @@ static NEXT_THREAD: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU3
 std::thread_local! {
     static THREAD: Cell<u32> = const { Cell::new(0) };
     static SERIAL: Cell<u64> = const { Cell::new(0) };
-    static CURRENT: Cell<Option<ChainId>> = const { Cell::new(None) };
+    // The chain being polled and its step: 0 at the first poll, one more at each resume.
+    static CURRENT: Cell<Option<(ChainId, u64)>> = const { Cell::new(None) };
 }
 
 /// Claims the next thread number, or None for good once they run out: a wrapped number would repeat a live id.
@@ -611,12 +632,12 @@ impl ChainId {
 
 /// RAII guard setting `CURRENT` for a chain poll and restoring it on exit or unwind.
 pub(crate) struct CurrentGuard {
-    prev: Option<ChainId>,
+    prev: Option<(ChainId, u64)>,
 }
 impl CurrentGuard {
-    pub(crate) fn enter(id: ChainId) -> CurrentGuard {
+    pub(crate) fn enter(id: ChainId, step: u64) -> CurrentGuard {
         CurrentGuard {
-            prev: CURRENT.replace(Some(id)),
+            prev: CURRENT.replace(Some((id, step))),
         }
     }
 }
@@ -630,33 +651,49 @@ impl Drop for CurrentGuard {
     }
 }
 
-/// Chain-scoped byte handle (`Send`, `!Sync`); readable only while its owning chain is being polled.
+/// Chain-scoped byte handle (`Send`, `!Sync`); readable only while its owning chain is being polled. The chain's start
+/// arguments read at every step; the results of one resume read in that step and the next, as long as the host
+/// keeps them.
 pub struct ChainBytes {
     ptr: Shared<u8>,
     len: usize,
     id: ChainId,
+    /// The step whose resume lent the bytes, or 0 for the chain's start arguments.
+    step: u64,
     _ns: PhantomData<Cell<()>>,
 }
 
 impl ChainBytes {
     pub(crate) fn of(bytes: Bytes<'_>, id: &ChainId) -> ChainBytes {
+        ChainBytes::of_step(bytes, id, 0)
+    }
+    /// The results lent by the resume that began `step` (1 or later).
+    pub(crate) fn of_step(bytes: Bytes<'_>, id: &ChainId, step: u64) -> ChainBytes {
         ChainBytes {
             ptr: bytes.ptr,
             len: bytes.len,
             id: *id,
+            step,
             _ns: PhantomData,
         }
     }
-    /// Accesses the bytes if this chain is currently being polled on this thread; panics otherwise.
+    /// Whether this chain is being polled on this thread, at a step the host still keeps the bytes for.
+    fn readable(&self) -> bool {
+        CURRENT.get().is_some_and(|(id, now)| {
+            id == self.id && (self.step == 0 || now.saturating_sub(self.step) <= 1)
+        })
+    }
+    /// Accesses the bytes if this chain is currently being polled on this thread and the host still keeps them; panics
+    /// otherwise.
     pub fn with<R>(&self, f: impl for<'a> FnOnce(&'a [u8]) -> R) -> R {
-        if CURRENT.get() != Some(self.id) {
-            panic!("busbar-ffi: a ChainBytes read outside its own chain (StaleHandle)");
+        if !self.readable() {
+            panic!("busbar-ffi: a ChainBytes read outside its own chain or step (StaleHandle)");
         }
         if self.len == 0 {
             return f(&[]);
         }
-        // SAFETY: host retains chain argument/result buffers immutably until token retirement, and
-        // `CURRENT == Some(self.id)` proves this chain is active on this thread right now.
+        // SAFETY: the host keeps start arguments immutably until token retirement and one resume's results until the
+        // next resume returns; `readable` proves this chain is active on this thread within that time.
         f(unsafe { core::slice::from_raw_parts(self.ptr.get(), self.len) })
     }
     pub fn len(&self) -> usize {
@@ -946,7 +983,7 @@ mod tests {
         };
         let handle = ChainBytes::of(Bytes::new(&data), &id);
         {
-            let _current = CurrentGuard::enter(id);
+            let _current = CurrentGuard::enter(id, 0);
             assert_eq!(handle.to_vec(), b"chain");
         }
         let stale = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| handle.to_vec()));

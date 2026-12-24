@@ -331,7 +331,7 @@ button for each such provider:
   settings name no authorization endpoint is left unserved (BUSBAR-3177, a warning): its button is
   not shown and the other logins serve. Redirect sign-in starts draw from the
   same per-source budget as credential form submissions,
-  `auth.login_limits.per_source.max_submissions_per_minute` a minute across both (429 past it).
+  the built-in per-source budget (30 a minute) across both (429 past it).
 - **LDAP signs in through a credential form.** Busbar serves a username and password form and
   forwards only those two fields to the plugin. The [login attempt limits](configuration.md#login-attempt-limits)
   apply. A plaintext `ldap://` directory is refused (BUSBAR-3160) unless the instance declares
@@ -540,7 +540,7 @@ or place the annotation on an integer alternative. The keyword accepts null only
 opaque settings are unaffected. The profile does not replace lifecycle checks for relationships
 between fields or deployment-wide constraints.
 
-The canonical implementation is `crates/plugin-loader/src/integer_token.rs`. Its validator
+The canonical implementation is `crates/busbar-plugin-sdk/src/json/schema/compile.rs`. Its validator
 compiles the declared profile. Tests pair the profile with the real lifecycle parser using original JSON bytes, before
 any normalization.
 

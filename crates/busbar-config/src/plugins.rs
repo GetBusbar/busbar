@@ -143,17 +143,19 @@ pub(crate) fn read(doc: &Value) -> Result<Plugins, Refusal> {
             (name, words(p.get("plugins")), keys.collect())
         })
         .collect();
+    // An unquoted `1.10` reads as the number 1.1, a lower floor than the one written: a version is text or refused.
+    let floor = |(name, version): &(Value, Value)| match (name.as_str(), version.as_str()) {
+        (Some(name), Some(version)) => Ok((name.to_owned(), version.to_owned())),
+        _ => {
+            let name = name.as_str().unwrap_or("<a name that is not text>");
+            let why = format!("plugins.min_versions.{name} must be a version written as text; quote it, such as \"1.10\"");
+            Err(refuse(why))
+        }
+    };
     let min_versions = map(block.and_then(|b| b.get("min_versions")))
         .iter()
-        .filter_map(|(k, v)| {
-            let f = match v {
-                Value::Text(s) => Some(s.clone()),
-                Value::Integer(n) => Some(i128::from(*n).to_string()),
-                _ => v.as_f64().map(|n| n.to_string()),
-            }?;
-            Some((k.as_str()?.to_owned(), f))
-        })
-        .collect();
+        .map(floor)
+        .collect::<Result<_, _>>()?;
     let identity: Vec<(String, String)> = map(doc.get("identity-providers"))
         .iter()
         .filter_map(|(n, d)| {
@@ -265,12 +267,17 @@ mod tests {
     }
 
     #[test]
-    fn non_boolean_revoked_fails_closed_and_numeric_min_version_is_preserved() {
+    fn non_boolean_revoked_fails_closed_and_numeric_min_version_is_refused() {
         let p = plugins(
-            "plugins:\n  min_versions:\n    foo: 1.6\n  trust:\n    publishers:\n      - {name: acme, plugins: [a], keys: [{public_key: ab, revoked: \"true\"}]}\n",
+            "plugins:\n  min_versions:\n    foo: \"1.6\"\n  trust:\n    publishers:\n      - {name: acme, plugins: [a], keys: [{public_key: ab, revoked: \"true\"}]}\n",
         );
         assert_eq!(p.publishers[0].2, vec![("ab".to_owned(), true)]);
         assert_eq!(p.min_versions.get("foo").map(String::as_str), Some("1.6"));
+        let doc = busbar_plugin_sdk::yaml::from_str("plugins: { min_versions: { foo: 1.10 } }");
+        assert!(
+            read(&doc.expect("a document")).is_err(),
+            "1.10 would be read as 1.1"
+        );
     }
 
     #[test]

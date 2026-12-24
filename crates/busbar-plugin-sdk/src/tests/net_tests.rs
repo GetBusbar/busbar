@@ -913,3 +913,124 @@ fn the_grant_and_deny_readings_of_loopback_decide_each_spelling_once() {
     assert!(ip_may_be_loopback(ip("::127.0.0.1")));
     assert!(!ip_may_be_loopback(ip("::ffff:10.0.0.1")));
 }
+
+mod reach {
+    use crate::need::{egress, need_flag, op};
+    use crate::net::ReachOrigin;
+
+    fn origin(written: &str) -> ReachOrigin {
+        ReachOrigin::parse(written).unwrap_or_else(|why| panic!("{written}: {why}"))
+    }
+
+    fn dialled(endpoint_op: u32, tls: u32, dest: &str) -> ReachOrigin {
+        let flags = tls | (egress::OPERATOR_INFRASTRUCTURE << need_flag::EGRESS_SHIFT);
+        ReachOrigin::of_endpoint(endpoint_op, flags, dest).expect("a network endpoint")
+    }
+
+    #[test]
+    fn an_entry_is_an_exact_origin() {
+        for (written, shown) in [
+            ("https://IdP.Internal", "https://idp.internal:443"),
+            ("https://10.0.0.5:8443", "https://10.0.0.5:8443"),
+            ("http://127.0.0.1", "http://127.0.0.1:80"),
+            ("http://localhost:*", "http://localhost:*"),
+            ("https://[::1]:*", "https://[::1]:*"),
+            ("tcp://10.0.0.5:5432", "tcp://10.0.0.5:5432"),
+        ] {
+            assert_eq!(origin(written).to_string(), shown, "{written}");
+        }
+        for refused in [
+            "",
+            "10.0.0.5",
+            "10.0.0.5:6379",
+            "10.0.0.0/8",
+            "https://10.0.0.0/8",
+            "https://10.0.0.1-10.0.0.9",
+            "https://10.0.0.5:*",
+            "https://*.corp.internal",
+            "https://h/path",
+            "https://h/",
+            "https://u@h",
+            "http://10.0.0.5",
+            "http://app.localhost",
+            "tls://10.0.0.5:6379",
+            "tcp://10.0.0.5",
+            "tcp://127.0.0.1:*",
+        ] {
+            assert!(ReachOrigin::parse(refused).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_web_entry_never_covers_a_raw_open() {
+        let tls_open = dialled(op::OPEN, need_flag::TLS_REQUIRED, "db.internal:5432");
+        let plain_open = dialled(op::OPEN, need_flag::TLS_NONE, "127.0.0.1:5432");
+        assert!(!origin("https://db.internal:5432").covers(&tls_open));
+        assert!(!origin("http://127.0.0.1:*").covers(&plain_open));
+        assert!(!origin("https://127.0.0.1:*").covers(&dialled(
+            op::OPEN,
+            need_flag::TLS_MUTUAL,
+            "127.0.0.1:5432"
+        )));
+        assert!(origin("tcp://db.internal:5432").covers(&tls_open));
+        assert!(origin("tcp://127.0.0.1:5432").covers(&plain_open));
+    }
+
+    #[test]
+    fn an_entry_covers_only_its_own_fetch_origin() {
+        let https = dialled(
+            op::FETCH,
+            need_flag::TLS_REQUIRED,
+            "https://idp.internal:443",
+        );
+        assert!(origin("https://idp.internal").covers(&https));
+        assert!(!origin("https://idp.internal:8443").covers(&https));
+        assert!(!origin("tcp://idp.internal:443").covers(&https));
+        let http = dialled(op::FETCH, need_flag::TLS_NONE, "http://127.0.0.1:4318");
+        assert!(origin("http://127.0.0.1:*").covers(&http));
+        assert!(!origin("https://127.0.0.1:*").covers(&http));
+        assert!(!origin("http://localhost:*").covers(&http));
+        assert_eq!(
+            ReachOrigin::of_endpoint(op::OPEN, need_flag::TLS_NONE, "unix:/run/db.sock"),
+            None
+        );
+    }
+}
+
+#[test]
+fn all_of_this_network_is_internal() {
+    for host in [
+        "0.0.0.0",
+        "0.0.0.1",
+        "0.255.255.255",
+        "::ffff:0.1.2.3",
+        "0.1.2.3.",
+    ] {
+        assert!(host_is_private_or_loopback(host), "{host}");
+    }
+    assert!(!host_is_private_or_loopback("1.0.0.1"));
+}
+
+#[test]
+fn network_brackets_match_and_hold_only_ipv6() {
+    let v6 = IpNet::parse("2001:db8::/32").unwrap();
+    for spelled in ["[2001:db8::]/32", "[2001:db8::/32]", " [2001:DB8::]/32. "] {
+        assert_eq!(IpNet::parse(spelled), Ok(v6), "{spelled}");
+    }
+    assert!(IpNet::parse("[::1]").is_ok());
+    for spelled in [
+        "[2001:db8::/32",
+        "2001:db8::]/32",
+        "[[2001:db8::]]/32",
+        "[192.0.2.0]/24",
+        "192.0.2.0]/24",
+        "[192.0.2.1]",
+    ] {
+        assert_eq!(
+            IpNet::parse(spelled),
+            Err(IpNetError::NotNetwork),
+            "{spelled}"
+        );
+    }
+    assert_eq!(IpNet::read("[::1]:443"), Ok(None), "a host and port");
+}

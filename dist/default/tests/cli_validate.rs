@@ -603,13 +603,14 @@ fn print_metadata_blocklist_prints_builtin_plus_blocked() {
             "metadata.azure.internal",
             "metadata.tencentyun.com",
             "metadata.platformequinix.com",
+            "metadata.packet.net",
             "instance-data",
             "instance-data.ec2.internal",
             "fd00:ec2::23",
             "fe80::/10",
             "internal-metadata.example",
         ],
-        "1.5.5's eleven lines in their order, the two enforced entries it never listed, then the \
+        "1.5.5's eleven lines in their order, the enforced entries it never listed, then the \
          operator's additions; stderr={stderr}"
     );
     let _ = std::fs::remove_dir_all(&dir);

@@ -270,6 +270,7 @@ impl LineSession {
             principal: Some(&self.admission.principal),
             line: Some(&ctx),
             head_timeout: self.node.upstream_timeout_duration(),
+            cap: None,
         };
         let adm = &self.admission;
         let caller = (&adm.grants, adm.subject.as_deref(), &[][..]);

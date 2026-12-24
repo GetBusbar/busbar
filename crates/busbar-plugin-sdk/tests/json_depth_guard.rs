@@ -208,3 +208,25 @@ fn past_string_body_swar_matches_byte_scan_on_boundaries_and_all_byte_values() {
     }
     assert_eq!(past_string_body(br#"abc""#, usize::MAX), None);
 }
+
+/// The borrowed reader stops at the depth every other reader stops at.
+#[test]
+fn the_borrowed_reader_keeps_the_same_depth() {
+    use busbar_plugin_sdk::json::{BorrowedRaw, from_slice_borrowed, from_slice_borrowed_native};
+    for (depth, reads) in [(MAX_JSON_DEPTH, true), (MAX_JSON_DEPTH + 1, false)] {
+        let mut bytes = vec![b'['; depth];
+        bytes.resize(2 * depth, b']');
+        let mut decoded = vec![0; bytes.len()];
+        assert_eq!(
+            from_slice_borrowed::<BorrowedRaw<'_>>(&bytes, &mut decoded).is_ok(),
+            reads,
+            "{depth}"
+        );
+        let mut decoded = vec![0; bytes.len()];
+        assert_eq!(
+            from_slice_borrowed_native::<BorrowedRaw<'_>>(&bytes, &mut decoded).is_ok(),
+            reads,
+            "{depth}, native"
+        );
+    }
+}

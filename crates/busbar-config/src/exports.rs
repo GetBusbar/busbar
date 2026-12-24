@@ -3,7 +3,7 @@
 
 //! Parsing and validation of `export:` plugin instances and `uninstalled: { accept: skip }` rules.
 
-use crate::load::{document, settings_of, DocExt as _, Settled};
+use crate::load::{settings_of, DocExt as _, Settled};
 use std::path::PathBuf;
 
 use busbar_host::errors::Refusal;
@@ -106,9 +106,8 @@ fn reason_at<'v>(accepted: &'v Value, at: &str) -> Result<&'v str, String> {
 
 /// Every `export:` instance judged at static load time. When `plugins.enabled` is true, unknown-module
 /// refusals are deferred to `Settled::judge_exports` once dropped-in export images are admitted.
-pub(crate) fn judge(doc: &Value, refusals: &mut Vec<String>) -> Vec<String> {
+pub(crate) fn judge(doc: &Value, refusals: &mut Vec<String>) {
     let plugins_enabled = doc.at_bool("plugins", "enabled").unwrap_or(false);
-    let mut skipped = Vec::new();
     let instances = doc.map_of("export");
     for (name, def) in instances.into_iter().flatten() {
         let name = name.as_str().unwrap_or_default();
@@ -167,14 +166,7 @@ pub(crate) fn judge(doc: &Value, refusals: &mut Vec<String>) -> Vec<String> {
         }
         if let Some(accepted) = def.get("uninstalled") {
             let at = format!("export.{name}.uninstalled");
-            match reason_at(accepted, &at) {
-                Err(why) => refusals.push(refuse(why)),
-                Ok(reason) => skipped.push(format!(
-                    "export.{name}: no installed export plugin answers to `{module}`, so the instance is skipped \
-                     and exports nothing ({at} accepts it: {reason}). Install the export plugin that answers to \
-                     `{module}` (its identity or a former name), then remove the acceptance"
-                )),
-            }
+            refusals.extend(reason_at(accepted, &at).err().map(refuse));
             continue;
         }
         if !plugins_enabled {
@@ -184,10 +176,17 @@ pub(crate) fn judge(doc: &Value, refusals: &mut Vec<String>) -> Vec<String> {
             )));
         }
     }
-    skipped
 }
 
 impl Settled {
+    impl_one! {
+        /// One line per instance skipped under its `uninstalled` acceptance: no plugin `installed` answers to its module.
+        pub fn skipped_exports(&self, installed: impl Fn(&str) -> bool) -> Vec<String> {
+            let skipped = |e: ExportConfig| { let reason = e.skip_reason.filter(|_| !installed(&e.module))?; let (name, module) = (e.name, e.module); Some(format!("export.{name}: no installed export plugin answers to `{module}`, so the instance is skipped and exports nothing (export.{name}.uninstalled accepts it: {reason}). Install the export plugin that answers to `{module}` (its identity or a former name), then remove the acceptance")) };
+            self.exports().into_iter().filter_map(skipped).collect()
+        }
+    }
+
     /// Configured `export.<name>` instances, in document order.
     pub fn exports(&self) -> Vec<ExportConfig> {
         self.named("export", |name, def| {
@@ -222,7 +221,7 @@ impl Settled {
 
     /// Configured `audit.to` exporter instance name, when present.
     pub fn audit_export(&self) -> Option<String> {
-        let doc = document(&self.source.0).ok()?;
+        let doc = self.document();
         doc.get("audit")?
             .get("to")?
             .as_str()
