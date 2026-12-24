@@ -29,7 +29,7 @@ use busbar_plugin_sdk::records::{tag, MaskRec, Records, U64Rec};
 
 use crate::egress::{judged, Accept, Check, Endpoint};
 use crate::image::{Image, HOST, OUT_MAX, PLUGIN_REFUSED, STORE_OUT_MAX};
-use crate::needs::{Host, Opening};
+use crate::needs::{Bound, Host, Opening};
 
 const OPEN_DEADLINE: Duration = Duration::from_secs(30);
 
@@ -322,24 +322,27 @@ impl Image {
         fn migration_refused(&self, name: &str, count: u64) -> Refusal { self.refused(name, format!("STORE: {count} recoverable credential(s) require `auth.signing_key` before migrating; configure `auth.signing_key` and boot again (nothing was written)")) }
         fn build_parts(&self, name: &str, id: u64, scrub: Arc<Scrub>, lease: SlotLease) -> InstanceParts { let (methods, facts) = self.masks(); let max_out = out_bound(self.kind, &self.describe().unwrap_or_default()); InstanceParts { image: Arc::new(Mapped::Linked), identity: Arc::from(self.name.as_str()), name: Arc::from(name), id, slot: lease.slot, cell: Arc::clone(&lease.cell), epoch: EPOCH, limits: InstanceLimits::default(), max_out, methods, facts, scrub, tether: Box::new(lease) } }
         fn extract_settled_cfg(answer: &busbar_plugin_sdk::host_side::OwnedAnswer) -> Option<Vec<u8>> { answer.answer().records().flatten().find(|r| r.tag == tag::CONFIG).map(|r| r.body.to_vec()) }
+        fn run_check<'a, K: Kind>(image: &'a Image, name: &'a str, config: &'a [u8]) -> OpenFut<'a, Result<(busbar_plugin_sdk::host_side::OwnedAnswer, bool), String>> { Box::pin(async move { let Finished { answer, instance } = image.chain::<K, _>(name, config, &Host, true, 0, None).await?; Ok((answer, instance.is_some())) }) } fn run_open<'a, K: Kind>(image: &'a Image, name: &'a str, config: &'a [u8], bound: Option<&'a Bound>, id: u64, migration: Option<Arc<StoreMigrationAdmission>>) -> OpenFut<'a, Result<ErasedOpen, String>> { Box::pin(async move { let Finished { answer, instance } = match bound { Some(b) => image.chain::<K, _>(name, config, b, false, id, migration).await?, None => image.chain::<K, _>(name, config, &Host, false, id, migration).await?, }; let make: Option<Box<dyn FnOnce(InstanceParts) -> Arc<Instance>>> = instance.map(|live| Box::new(move |parts| Instance::new::<K>(parts, live)) as _); Ok(ErasedOpen { answer, make }) }) } fn open_ops<K: Kind>() -> OpenOps { OpenOps { kind: K::CODE, check: Self::run_check::<K>, open: Self::run_open::<K> } } fn opened<K: Kind>(&self, name: &str, config: &[u8], opening: Option<&Opening>, accept: Accept, migration: Option<Arc<StoreMigrationAdmission>>) -> Result<Opened, Refusal> { self.opened_inner(Self::open_ops::<K>(), name, config, opening, accept, migration) } async fn checked<K: Kind>(&self, name: &str, config: &[u8], accept: Accept, opening: Option<Option<&Opening>>) -> Result<(Box<[Endpoint]>, Vec<String>), Refusal> { self.checked_inner(K::CODE, name, config, accept, opening, Self::run_check::<K>).await }
     }
 
-    fn opened<K: Kind>(
+    fn opened_inner(
         &self,
+        ops: OpenOps,
         name: &str,
         config: &[u8],
         opening: Option<&Opening>,
         accept: Accept,
         migration: Option<Arc<StoreMigrationAdmission>>,
     ) -> Result<Opened, Refusal> {
-        if self.kind != K::CODE {
+        let OpenOps { kind, check, open } = ops;
+        if self.kind != kind {
             return Err(self.refused(name, "it is another kind of plugin".into()));
         }
         self.on_runtime(name, async {
             let (frozen, _) = self
-                .checked::<K>(name, config, accept, Some(opening))
+                .checked_inner(kind, name, config, accept, Some(opening), check)
                 .await?;
-            let bound = match K::CODE {
+            let bound = match kind {
                 KindCode::Transport => None,
                 _ => opening.map(|opening| opening.bound(name, frozen.clone()).accepting(accept)),
             };
@@ -348,47 +351,39 @@ impl Image {
                 busbar_plugin_sdk::host_side::scrub::fail_text(&scrub, &text).into_owned()
             };
             let (lease, id) = lease_slot(self.kind, name, &scrub);
-            let opened = match &bound {
-                Some(b) => {
-                    self.chain::<K, _>(name, config, b, false, id, migration.clone())
-                        .await
-                }
-                None => {
-                    self.chain::<K, _>(name, config, &Host, false, id, migration.clone())
-                        .await
-                }
-            };
+            let opened = open(self, name, config, bound.as_ref(), id, migration.clone()).await;
             if let Some(count) = migration.as_ref().and_then(|a| a.first_refused()) {
                 let _denied = MigrationScope::deny();
                 drop(opened);
                 return Err(self.migration_refused(name, count));
             }
-            let Finished { answer, instance } =
+            let ErasedOpen { answer, make } =
                 opened.map_err(|why| self.refused(name, mask(why)))?;
-            let Some(live) = instance else {
+            let Some(make) = make else {
                 return Err(self.refused(name, mask(said(&answer))));
             };
             let settled_cfg = Self::extract_settled_cfg(&answer);
             let parts = self.build_parts(name, id, scrub, lease);
-            Ok((Instance::new::<K>(parts, live), frozen, settled_cfg))
+            Ok((make(parts), frozen, settled_cfg))
         })
     }
 
-    async fn checked<K: Kind>(
+    async fn checked_inner(
         &self,
+        kind: KindCode,
         name: &str,
         config: &[u8],
         accept: Accept,
         opening: Option<Option<&Opening>>,
+        run_check: CheckRunner,
     ) -> Result<(Box<[Endpoint]>, Vec<String>), Refusal> {
-        if self.kind != K::CODE {
+        if self.kind != kind {
             return Err(self.refused(name, "it is another kind of plugin".into()));
         }
-        let Finished { answer, instance } = self
-            .chain::<K, _>(name, config, &Host, true, 0, None)
+        let (answer, has_instance) = run_check(self, name, config)
             .await
             .map_err(|why| self.refused(name, why))?;
-        if instance.is_some() {
+        if has_instance {
             return Err(self.refused(name, format!("{name}: CHECK returned a live instance")));
         }
         if answer.answer().status != Status::OK {
@@ -478,6 +473,8 @@ impl Image {
         })
     }
 }
+
+impl_one! { type OpenFut<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + 'a>>; type CheckRunner = for<'a> fn(&'a Image, &'a str, &'a [u8]) -> OpenFut<'a, Result<(busbar_plugin_sdk::host_side::OwnedAnswer, bool), String>>; type OpenRunner = for<'a> fn(&'a Image, &'a str, &'a [u8], Option<&'a Bound>, u64, Option<Arc<StoreMigrationAdmission>>) -> OpenFut<'a, Result<ErasedOpen, String>>; struct ErasedOpen { answer: busbar_plugin_sdk::host_side::OwnedAnswer, make: Option<Box<dyn FnOnce(InstanceParts) -> Arc<Instance>>> } struct OpenOps { kind: KindCode, check: CheckRunner, open: OpenRunner } }
 
 /// Structured refusal from a dry-run `CHECK` or probe.
 #[derive(Clone, Debug, PartialEq, Eq)]

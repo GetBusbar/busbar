@@ -471,7 +471,7 @@ unsafe_code = "forbid"
 # 4fbd141 (llm !318, on 6e4f6b1b): only a chat answer is walked by the chat answer grammar (no false
 # `data from openai` drop on image/transcription answers; e2e_xdialect check 4, !3428).
 # 37540d2b (llm perf-3b): hot-path optimizations on top of 087298de (zero dep delta).
-busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "e75e4efe1dc1b89a13b32e11cc9327d68ff88c0e" }
+busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "66dfad5ccdbc61a89b37d51e38a32c40502cf30d" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "6a7083e0afc572478c2dd47bfa30fc20ab58391a" }
 busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "6a7083e0afc572478c2dd47bfa30fc20ab58391a" }
@@ -497,7 +497,7 @@ busbar-secret-file = { git = "https://github.com/GetBusbar/busbar-secret-file", 
 # 029438ab2d (rc1 hotfix on 85c2ce29, busbar-transport-http!128): an HTTP/2 dial refuses a sealed query value
 # (R_UNSUPPORTED) before hyper sees it; hyper's HTTP/2 client loses the target's sealed places (W-FORK-LABELS).
 # 76e7cb5614 (dev): carries 4cdbcc7 (dial scratch removal + END waker reuse) and bd39242 (O(N) HTTP/1.1 header grouping).
-busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-http", rev = "2e1f4c917b0d0aed7bb0f0d6ab01c33bfe8fec7a" }
+busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-http", rev = "31e7aa043281bf9d2b8f42e7aa37fb072fec2d51" }
 # THE OUTBOUND HEADER STYLES (kind: auth): the logic crate the root links on its `auths` axis
 # (row `auth-header`), pulled at a pinned rev (P5; OWNER Q99 keep the split). The pin ranks
 # 1.5.5's `bearer` and `api-key` first (arch-audit u29 F1, busbar-auth-header #35).
@@ -529,7 +529,7 @@ busbar-auth-sigv4 = { git = "https://github.com/GetBusbar/busbar-auth-sigv4", re
 # `linked_hook_ranking` tests prove the double states what this door states.
 busbar-hook-ranking = { git = "https://github.com/GetBusbar/busbar-hook-ranking", rev = "01bd1f3c9fd488c71d78783e61bc5b7aa3a28a42" }
 busbar-hook-complexity = { git = "https://github.com/GetBusbar/busbar-hook-complexity", rev = "f572eefb59cdcd21e1982cf82c7fffb169fd3343" }
-busbar-hook-guardrails-plugin = { git = "https://github.com/GetBusbar/busbar-hook-guardrails", rev = "99029b4554ce5a58cc7feae79be5af087a17ec0d" }
+busbar-hook-guardrails-plugin = { git = "https://github.com/GetBusbar/busbar-hook-guardrails", rev = "81bd24e2ec07e1a51520599a0b945cba4f34a7cd" }
 # THE WEBRTC TRANSPORT (kind: transport), a MIN-3 image in the datagram role (ICE, SRTP, SCTP), pulled at a
 # pinned rev; the logic crate whose `PLUGIN` header the root admits. The pin is its dev head e186b43c68 (sctp-proto
 # 0.11.0, busbar-transport-webrtc!119: the crates.io sctp-proto this root names, one copy; line/all;
@@ -539,10 +539,10 @@ busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport
 # THE WEBSOCKET TRANSPORT (kind: transport), a MIN-3 image in the framed-duplex role (RFC 6455 over upgraded
 # HTTP/1.1), pulled at a pinned rev; the logic crate whose `PLUGIN` header the root admits. Uses the workspace's
 # patched tungstenite and draws its handshake SHA-1 and client frame masks through the host.
-busbar-transport-ws = { git = "https://github.com/GetBusbar/busbar-transport-ws", rev = "41a3c7b49e27711dc2f93c545bc3ad84d5623778" }
+busbar-transport-ws = { git = "https://github.com/GetBusbar/busbar-transport-ws", rev = "615fe800098b447e70344009eae3614d15c5f794" }
 # THE GRPC TRANSPORT (kind: transport), a MIN-3 image in the framed-messages role (gRPC over HTTP/2), pulled at
 # a pinned rev; the logic crate whose `PLUGIN` header the root admits. Rides hyper/h2 over the SDK's MemIo.
-busbar-transport-grpc = { git = "https://github.com/GetBusbar/busbar-transport-grpc", rev = "c53be272f8f0315a313a41ae5862181ff1977946" }
+busbar-transport-grpc = { git = "https://github.com/GetBusbar/busbar-transport-grpc", rev = "2c7c85a6a427ba48848cfa0408386a3425a104a2" }
 # THE MEMORY STORE (kind: store), pulled at a pinned rev: the logic crate the root links on its store
 # axis in every build (`[package.metadata.busbar.linked] store-memory`) and the plugin loader's `store`
 # both-ways fixture. The kernel names it under no name: its tests link the external testkit's R-FIX3
@@ -569,22 +569,22 @@ busbar-plane-tools = { git = "https://github.com/GetBusbar/busbar-plane-mcp", re
 # 580aefa (integration head) refuses an unknown section member by name and renders the unverified 401 in the
 # route's dialect (D311).
 # 37eb0d3 (decisions !142, on 005aba50, fixtures only): the jev cases declare plane-usage-unread (D330).
-busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "8db0ced9e06a2eee228a5bce82d18f321b2b1acd" }
+busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "03fb1e5fdfbd3266256da2eaccb833eac6a48c62" }
 # Published MIN-3 A2A implementation, linked through its PLUGIN header. c83fd75 (ARCH-E01 phase 2 over 31815b9),
 # 128 commits over 0332e5b (which it contains): its logic crate is busbar-plane-agents (PLANE-RENAME-NOUNS; the
 # alias a2a and identity busbar-plane-a2a stay former_names). It names busbar-contract and busbar-plugin-abi by
 # the github URL, which the [patch] below resolves to this tree's crates. The instance name stays `a2a`.
-busbar-plane-agents = { git = "https://github.com/GetBusbar/busbar-plane-a2a", rev = "ab1a1a81949314a47b8a21e44da69b764f959d8d" }
+busbar-plane-agents = { git = "https://github.com/GetBusbar/busbar-plane-a2a", rev = "bb8019ec73ded3f715d60636c02d92c03ec40989" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact. 632c0a4 adds the
 # xdialect deploy correction (upstream_model) to 8f49dba: its far-end words (openai_realtime, gemini_live:
 # A3-STREAMS-OWN-WORDS) and session.model membership refusal (PV-7) are unchanged.
-busbar-plane-streams = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "b5a9a53f0c59667fb9038bef25028230af625a15" }
+busbar-plane-streams = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "dce0231ed1ced8053dc6b02779c37c4deb606ae7" }
 # Its cdylib twin, at the SAME rev: the voice conformance harness builds it in THIS workspace
 # (`cargo build -p busbar-plane-streams-plugin`), so the dropped door is compiled against the host's
 # busbar-contract through the [patch] below, exactly as the linked row is. Built from the plane's own
 # lock it carried the plane repo's busbar pin, whose plane ops table is not the host's, and every
 # leg's dropped half was refused at load (TableSlots { door: 16, host: 17 }).
-busbar-plane-streams-plugin = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "b5a9a53f0c59667fb9038bef25028230af625a15" }
+busbar-plane-streams-plugin = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "dce0231ed1ced8053dc6b02779c37c4deb606ae7" }
 arc-swap = "1"
 foldhash = "0.2"
 async-trait = "0.1"
@@ -1052,3 +1052,11 @@ opt-level = "z" # cold: boot-time Ed25519 pinned-key validation only (QE-BOOT-KE
 # Cold YAML config path tracking (split off json feature; zero live request path use).
 [profile.release.package.serde_path_to_error]
 opt-level = "z" # cold: YAML config unknown-field path tracking at boot/reload only
+
+# Cold AG-UI event/schema types (zero hot data-plane request loops).
+[profile.release.package.agui-sdk]
+opt-level = "z" # cold: AG-UI event/schema serialization types off the hot path
+
+# Cold WebRTC SDP parser combinators (session negotiation only, zero RTP/SCTP media hot path).
+[profile.release.package.combine]
+opt-level = "z" # cold: str0m SDP parser combinators used only during session setup
