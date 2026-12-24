@@ -1083,13 +1083,6 @@ pub fn run_scenario(env: &Env, s: &Scenario, log: &mut dyn FnMut(&str)) -> Vec<C
         return vec![failed(s, "-", "scenario defines no cases".into())];
     }
     if env.drain {
-        if !matches!(s.name.as_str(), "llm-openai-hot" | "plane-mcp") {
-            return vec![failed(
-                s,
-                "-",
-                "--drain requires llm-openai-hot or plane-mcp".into(),
-            )];
-        }
         cases.truncate(1);
     }
     match plugins_skip(&s.plugins, env.plugins_dir.as_deref()) {
@@ -1289,7 +1282,7 @@ fn run_case(
                 proto: c.proto,
                 requests: main_reqs,
                 log: &log,
-                require_plane: s.name == "plane-mcp",
+                require_plane: s.name.starts_with("plane-"),
                 pressure: env.pressure,
             },
         ) {

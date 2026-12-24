@@ -73,8 +73,8 @@ USAGE:
   --suite        a suite of scenarios/suites.yaml (default: default)
   --scenario     run these scenarios instead of a suite (repeatable)
   --long         60 s load windows, 30 s post-load settle (default: short 4 s windows)
-  --drain        First workload of llm-openai-hot / plane-mcp: steady, burst, continuing-load recovery
-  --audit-pressure  One real OpenAI gateway at 80,000 arrivals/s, including 60 measured completion windows
+  --drain        First workload of a drain-capable scenario: steady, burst, continuing-load recovery
+  --audit-pressure  One real hot-path gateway at 80,000 arrivals/s, including 60 measured completion windows
   --out          where the JSON report goes (default: ./hammer-reports)
   --plugins-dir  plugin tarballs for scenarios that load dynamic plugins (else they are skipped)
   --busbar-sha   the busbar source commit, when the binary's build-info cannot say
@@ -184,8 +184,8 @@ fn parse() -> Result<Args, String> {
             other => return Err(format!("unknown argument {other}\n\n{USAGE}")),
         }
     }
-    if a.pressure && (a.drain || a.selftest || a.list || a.scenarios != ["llm-openai-hot"]) {
-        return Err("--audit-pressure requires only --scenario llm-openai-hot".into());
+    if a.pressure && (a.drain || a.selftest || a.list || a.scenarios.len() != 1) {
+        return Err("--audit-pressure requires exactly one --scenario".into());
     }
     Ok(a)
 }

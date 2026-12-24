@@ -586,7 +586,6 @@ fn response_sample(p: &Prepared, status: u16, body: &[u8]) -> String {
                 "internal" => Some("internal"),
                 "server_error" => Some("server_error"),
                 "upstream_error" => Some("upstream_error"),
-                "INVALID_AGENT_RESPONSE" => Some("invalid_agent_response"),
                 _ => None,
             })
             .unwrap_or("unclassified")
