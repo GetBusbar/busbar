@@ -327,13 +327,17 @@ impl SupportedDtls13CipherSuite for ChaCha13 {
     fn create_cipher(&self, key: &[u8]) -> Result<Box<dyn Cipher>, CryptoError> {
         Ok(Box::new(Aead::new(&aead::CHACHA20_POLY1305, key)?))
     }
+    /// dimpl leaves this no error to return, and a made-up mask (zeros above all) would send the
+    /// record's sequence number in the clear, so with no mask no record is made.
+    ///
+    /// # Panics
+    /// If `sn_key` is not the suite's 32 bytes (dimpl derives it at that length) or AWS-LC fails.
     fn encrypt_sn(&self, sn_key: &[u8], sample: &[u8; 16]) -> [u8; 16] {
+        let mask = aead::quic::HeaderProtectionKey::new(&aead::quic::CHACHA20, sn_key)
+            .and_then(|key| key.new_mask(sample))
+            .expect("the DTLS 1.3 record number mask");
         let mut out = [0_u8; 16];
-        if let Ok(hp) = aead::quic::HeaderProtectionKey::new(&aead::quic::CHACHA20, sn_key) {
-            if let Ok(mask) = hp.new_mask(sample) {
-                out[..5].copy_from_slice(&mask);
-            }
-        }
+        out[..mask.len()].copy_from_slice(&mask);
         out
     }
 }
