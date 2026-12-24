@@ -44,3 +44,101 @@ fn mapping_command_pin_counts_as_an_authenticity_root() {
         "mapping command.pin must count as an authenticity root: {out:?}"
     );
 }
+
+#[test]
+fn verify_duration_parser_accepts_valid_units_and_rejects_bad_inputs() {
+    assert_eq!(parse_verify_duration_ms("0s"), Ok(0));
+    assert_eq!(parse_verify_duration_ms("5s"), Ok(5_000));
+    assert_eq!(parse_verify_duration_ms("2m"), Ok(120_000));
+    assert_eq!(parse_verify_duration_ms("1h"), Ok(3_600_000));
+    assert_eq!(parse_verify_duration_ms("1d"), Ok(86_400_000));
+    for bad in ["", "5", "5ms", "-5s", "abc", "s", "999999999999999999d"] {
+        assert!(
+            parse_verify_duration_ms(bad).is_err(),
+            "expected error for `{bad}`"
+        );
+    }
+}
+
+#[test]
+fn verify_ttl_and_recovery_backoff_work_across_planes_and_reverify_ttl_alias_on_agents() {
+    let agents = crate::Plane {
+        term: "agents".into(),
+        protocols: vec!["a2a".into()],
+        members: vec!["/*".into()],
+        can_verify_manifest: Some(true),
+        ..crate::Plane::default()
+    };
+    let decisions_no_verify = crate::Plane {
+        term: "decisions".into(),
+        protocols: vec!["jev".into()],
+        members: vec!["/models/*".into()],
+        catalog: true,
+        can_verify_manifest: Some(false),
+        ..crate::Plane::default()
+    };
+    let decisions_with_verify = crate::Plane {
+        can_verify_manifest: Some(true),
+        ..decisions_no_verify.clone()
+    };
+
+    // Deprecated `reverify_ttl` on `agents.*` works, parses into verify_ttl_ms, strips from bag, and emits warning.
+    let cfg = crate::load::read(
+        "agents:\n  billing:\n    url: https://billing.example\n    reverify_ttl: 10s\n    recovery_backoff: 30s\n",
+    )
+    .expect("settles");
+    assert!(cfg.judge_planes(&[agents.clone()], &[]).is_empty());
+    let walks = cfg.walks(&agents);
+    assert_eq!(walks.members[0].verify_ttl_ms, Some(10_000));
+    assert_eq!(walks.members[0].recovery_backoff_ms, Some(30_000));
+    let bag = cfg.bag(&agents);
+    assert!(
+        !bag.contains("reverify_ttl"),
+        "bag must strip reverify_ttl: {bag}"
+    );
+    assert!(
+        !bag.contains("recovery_backoff"),
+        "bag must strip recovery_backoff: {bag}"
+    );
+    let warns = cfg.warnings(&[agents.clone()]);
+    assert!(
+        warns
+            .iter()
+            .any(|w| w.contains("reverify_ttl") && w.contains("deprecated")),
+        "expected deprecation warning: {warns:?}"
+    );
+
+    // Setting both `verify_ttl` and `reverify_ttl` on the same `agents.*` registration is refused.
+    let both = crate::load::read(
+        "agents:\n  billing:\n    url: https://billing.example\n    verify_ttl: 5s\n    reverify_ttl: 10s\n",
+    )
+    .expect("settles");
+    let refused = both.judge_planes(&[agents.clone()], &[]);
+    assert!(
+        refused
+            .iter()
+            .any(|r| r.contains("verify_ttl") && r.contains("reverify_ttl")),
+        "expected conflict refusal: {refused:?}"
+    );
+
+    // Plane lacking FB_VERIFY_MANIFEST refuses both `verify_ttl` and `trust.<term>.*`.
+    let h = "a".repeat(64);
+    let cat_cfg = crate::load::read(&format!(
+        "providers:\n  p1: {{ protocol: jev, base_url: https://risk.example }}\ndecisions:\n  models:\n    m1:\n      provider: p1\n      verify_ttl: 0s\ntrust:\n  decisions:\n    m1:\n      fingerprint: \"sha256:{h}\"\n"
+    ))
+    .expect("settles");
+    let refused_no_cap = cat_cfg.judge_planes(&[decisions_no_verify], &[]);
+    assert!(
+        refused_no_cap
+            .iter()
+            .any(|r| r.contains("FB_VERIFY_MANIFEST")),
+        "expected FB_VERIFY_MANIFEST refusal: {refused_no_cap:?}"
+    );
+    let ok_with_cap = cat_cfg.judge_planes(&[decisions_with_verify.clone()], &[]);
+    assert!(
+        ok_with_cap.is_empty(),
+        "expected admission with FB_VERIFY_MANIFEST: {ok_with_cap:?}"
+    );
+    let cat_walks = cat_cfg.walks(&decisions_with_verify);
+    assert_eq!(cat_walks.members[0].verify_ttl_ms, Some(0));
+}

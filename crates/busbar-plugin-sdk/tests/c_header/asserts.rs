@@ -317,6 +317,23 @@ pub fn generate() -> String {
         abi::plane::tag::D_ANSWER_SLAB.into(),
     );
     eq(
+        "BBC_PLANE_FB_VERIFY_MANIFEST",
+        abi::plane::FB_VERIFY_MANIFEST,
+    );
+    eq(
+        "BBC_PLANE_SIGHT_RAW_JSON",
+        abi::plane::SIGHT_RAW_JSON.into(),
+    );
+    eq("BBC_PLANE_SIGHT_STALE", abi::plane::SIGHT_STALE.into());
+    eq(
+        "BBC_PLANE_TAG_TR_MANIFEST_DOC",
+        abi::plane::tag::TR_MANIFEST_DOC.into(),
+    );
+    eq(
+        "BBC_PLANE_TAG_TR_MANIFEST_ITEM",
+        abi::plane::tag::TR_MANIFEST_ITEM.into(),
+    );
+    eq(
         "BBC_TRANSPORT_TAG_D_ANSWER_SLAB",
         abi::transport::tag::D_ANSWER_SLAB.into(),
     );
