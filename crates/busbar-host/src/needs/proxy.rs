@@ -100,63 +100,16 @@ impl Proxy {
         })
     }
 
-    /// `host:port` through this proxy, judged under `reach` as a direct dial judges it: the name, then every address
-    /// it resolves to here.
-    pub(super) async fn reach(
-        &self,
-        host: &str,
-        port: u16,
-        reach: Reach,
-        until: Instant,
-    ) -> Result<TcpStream, NotDialled> {
-        let by_name = BY_NAME.load(Ordering::Acquire);
-        let addrs = match judged(host, port, reach).await {
-            Err(NotDialled::Unresolved(_)) if by_name => Vec::new(),
-            judged => judged?,
-        };
-        if by_name {
-            let target = if host.contains(':') && !host.starts_with('[') {
-                format!("[{host}]:{port}")
-            } else {
-                format!("{host}:{port}")
-            };
-            return self.tunnel(&target, until).await;
-        }
-        each(&addrs, until, |addr, until| async move {
-            self.tunnel(&addr.to_string(), until).await
-        })
-        .await
+    impl_one! {
+        /// `host:port` through this proxy, judged under `reach` as a direct dial judges it: the name, then every address
+        /// it resolves to here.
+        pub(super) async fn reach(&self, host: &str, port: u16, reach: Reach, until: Instant,) -> Result<TcpStream, NotDialled> { let by_name = BY_NAME.load(Ordering::Acquire); let addrs = match judged(host, port, reach).await { Err(NotDialled::Unresolved(_)) if by_name => Vec::new(), judged => judged?, }; if by_name { let target = if host.contains(':') && !host.starts_with('[') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }; return self.tunnel(&target, until).await; } each(&addrs, until, |addr, until| async move { self.tunnel(&addr.to_string(), until).await }).await }
     }
 
-    /// A CONNECT tunnel to `target`: the proxy dialled (its name judged; it is the operator's, so it may be
-    /// private), the CONNECT sent, its answer's head read and judged 2xx.
-    async fn tunnel(&self, target: &str, until: Instant) -> Result<TcpStream, NotDialled> {
-        let failed = |why: &dyn std::fmt::Display| {
-            let (host, port) = (&self.host, self.port);
-            NotDialled::Failed(format!("the egress proxy {host}:{port}: {why}"))
-        };
-        let addrs = judged(&self.host, self.port, Reach::Private).await?;
-        let mut socket = connect(&addrs, until).await?;
-        let mut ask = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n");
-        if let Some(auth) = &self.auth {
-            ask.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
-        }
-        ask.push_str("\r\n");
-        let sent = socket.write_all(ask.as_bytes()).await;
-        sent.map_err(|e| failed(&e))?;
-        let mut head = Vec::new();
-        while !head.ends_with(b"\r\n\r\n") {
-            if head.len() >= CONNECT_HEAD_MAX {
-                return Err(failed(&"its CONNECT answer is too long"));
-            }
-            let byte = socket.read_u8().await;
-            head.push(byte.map_err(|e| failed(&e))?);
-        }
-        let status = connect_status(&head);
-        if !matches!(status, Some(200..=299)) {
-            return Err(failed(&format!("it answered CONNECT with {status:?}")));
-        }
-        Ok(socket)
+    impl_one! {
+        /// A CONNECT tunnel to `target`: the proxy dialled (its name judged; it is the operator's, so it may be
+        /// private), the CONNECT sent, its answer's head read and judged 2xx.
+        async fn tunnel(&self, target: &str, until: Instant) -> Result<TcpStream, NotDialled> { let failed = |why: &dyn std::fmt::Display| { let (host, port) = (&self.host, self.port); NotDialled::Failed(format!("the egress proxy {host}:{port}: {why}")) }; let addrs = judged(&self.host, self.port, Reach::Private).await?; let mut socket = connect(&addrs, until).await?; let mut ask = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n"); if let Some(auth) = &self.auth { ask.push_str(&format!("Proxy-Authorization: {auth}\r\n")); } ask.push_str("\r\n"); let sent = socket.write_all(ask.as_bytes()).await; sent.map_err(|e| failed(&e))?; let mut head = Vec::new(); while !head.ends_with(b"\r\n\r\n") { if head.len() >= CONNECT_HEAD_MAX { return Err(failed(&"its CONNECT answer is too long")); } let byte = socket.read_u8().await; head.push(byte.map_err(|e| failed(&e))?); } let status = connect_status(&head); if !matches!(status, Some(200..=299)) { return Err(failed(&format!("it answered CONNECT with {status:?}"))); } Ok(socket) }
     }
 }
 

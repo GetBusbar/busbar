@@ -59,8 +59,7 @@ proxy_resolution outbound proxy_resolution
 response_headers telemetry response_headers
 shutdown.deregister_delay shutdown deregister_delay";
 /// The `advanced:` keys that stopped being settings.
-const REMOVED: &str =
-    "rate_sweep_interval allow_destinations trusted_proxies forwarded_header \
+const REMOVED: &str = "rate_sweep_interval allow_destinations trusted_proxies forwarded_header \
     upstream_http1_only upstream_h2_prior_knowledge";
 
 impl_one! {

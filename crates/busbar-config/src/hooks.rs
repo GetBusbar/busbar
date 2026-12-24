@@ -93,31 +93,9 @@ impl_one! {
     }
 }
 
-/// The `private_reach` list written at `at`: exact origins, each once. A refusal never echoes the written value.
-pub(crate) fn private_reach(at: &str, def: &Value) -> Result<Vec<ReachOrigin>, String> {
-    let mut out: Vec<ReachOrigin> = Vec::new();
-    let Some(written) = def.get("private_reach").filter(|v| !v.is_null()) else {
-        return Ok(out);
-    };
-    let list = written.as_sequence().ok_or_else(|| {
-        format!("BUSBAR-3166: {at}.private_reach: expected a list of exact origins")
-    })?;
-    for (i, entry) in list.iter().enumerate() {
-        let read = entry
-            .as_str()
-            .ok_or("an entry is text")
-            .and_then(ReachOrigin::parse);
-        match read {
-            Ok(origin) if !out.contains(&origin) => out.push(origin),
-            Ok(_) => {
-                return Err(format!(
-                    "BUSBAR-3166: {at}.private_reach[{i}]: repeats an earlier origin"
-                ))
-            }
-            Err(why) => return Err(format!("BUSBAR-3166: {at}.private_reach[{i}]: {why}")),
-        }
-    }
-    Ok(out)
+impl_one! {
+    /// The `private_reach` list written at `at`: exact origins, each once. A refusal never echoes the written value.
+    pub(crate) fn private_reach(at: &str, def: &Value) -> Result<Vec<ReachOrigin>, String> { let mut out: Vec<ReachOrigin> = Vec::new(); let Some(written) = def.get("private_reach").filter(|v| !v.is_null()) else { return Ok(out); }; let list = written.as_sequence().ok_or_else(|| { format!("BUSBAR-3166: {at}.private_reach: expected a list of exact origins") })?; for (i, entry) in list.iter().enumerate() { let read = entry.as_str().ok_or("an entry is text").and_then(ReachOrigin::parse); match read { Ok(origin) if !out.contains(&origin) => out.push(origin), Ok(_) => { return Err(format!("BUSBAR-3166: {at}.private_reach[{i}]: repeats an earlier origin")) } Err(why) => return Err(format!("BUSBAR-3166: {at}.private_reach[{i}]: {why}")), } } Ok(out) }
 }
 
 const HOOK_KEYS: &str =

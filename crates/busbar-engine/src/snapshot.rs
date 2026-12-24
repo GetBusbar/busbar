@@ -265,36 +265,11 @@ impl BearerLease {
         (None, cached.clone())
     }
 
-    /// Current `Bearer <secret>` header value, or [`Lease::Revoked`] once two consecutive scheduled renewals fail.
-    /// One renewal runs at a time, on a thread of its own that always records its result: a caller that goes away
-    /// while the source hangs never hides the miss. Meanwhile the others are served the stale value.
-    pub async fn resolve_async(self: &Arc<Self>, member: &str) -> Lease {
-        let (fresh, stale) = self.fresh_or_stale();
-        if let Some(lease) = fresh {
-            return lease;
-        }
-        let turn = match Arc::clone(&self.refresh).try_lock_owned() {
-            Ok(turn) => turn,
-            Err(_) => match stale {
-                Some(val) => return Lease::Value(val),
-                None => Arc::clone(&self.refresh).lock_owned().await,
-            },
-        };
-        if let (Some(lease), _) = self.fresh_or_stale() {
-            return lease;
-        }
-        let (say, said) = tokio::sync::oneshot::channel();
-        let (lease, name) = (Arc::clone(self), member.to_owned());
-        let renewal = move || {
-            let now = lease.settle(&name, lease.read());
-            drop(turn);
-            let _gone = say.send(now);
-        };
-        let thread = std::thread::Builder::new().name("busbar-lease".to_owned());
-        if thread.spawn(renewal).is_err() {
-            return self.settle(member, None);
-        }
-        said.await.unwrap_or(Lease::Revoked)
+    impl_one! {
+        /// Current `Bearer <secret>` header value, or [`Lease::Revoked`] once two consecutive scheduled renewals fail.
+        /// One renewal runs at a time, on a thread of its own that always records its result: a caller that goes away
+        /// while the source hangs never hides the miss. Meanwhile the others are served the stale value.
+        pub async fn resolve_async(self: &Arc<Self>, member: &str) -> Lease { let (fresh, stale) = self.fresh_or_stale(); if let Some(lease) = fresh { return lease; } let turn = match Arc::clone(&self.refresh).try_lock_owned() { Ok(turn) => turn, Err(_) => match stale { Some(val) => return Lease::Value(val), None => Arc::clone(&self.refresh).lock_owned().await, }, }; if let (Some(lease), _) = self.fresh_or_stale() { return lease; } let (say, said) = tokio::sync::oneshot::channel(); let (lease, name) = (Arc::clone(self), member.to_owned()); let renewal = move || { let now = lease.settle(&name, lease.read()); drop(turn); let _gone = say.send(now); }; let thread = std::thread::Builder::new().name("busbar-lease".to_owned()); if thread.spawn(renewal).is_err() { return self.settle(member, None); } said.await.unwrap_or(Lease::Revoked) }
     }
 
     /// The source, read now.
@@ -304,31 +279,9 @@ impl BearerLease {
         Some(Secret(format!("Bearer {text}")))
     }
 
-    /// Records one renewal: a value starts a new lease; a miss keeps the cached value for one more, then drops it.
-    fn settle(&self, member: &str, resolved: Option<Secret>) -> Lease {
-        let now = std::time::Instant::now();
-        let mut guard = crate::lock_of(&self.state);
-        let (cached, checked, misses) = &mut *guard;
-        *checked = now;
-        if let Some(secret) = resolved {
-            self.fast.store(Some(Arc::new((secret.clone(), now))));
-            *cached = Some(secret.clone());
-            *misses = 0;
-            return Lease::Value(secret);
-        }
-        *misses = misses.saturating_add(1);
-        if let Some(secret) = cached.as_ref().filter(|_| *misses < 2) {
-            self.fast.store(Some(Arc::new((secret.clone(), now))));
-            return Lease::Value(secret.clone());
-        }
-        if cached.take().is_some() {
-            busbar_host::say!(
-                2,
-                " WARN busbar: BUSBAR-8027: member '{member}' upstream credential revoked at source; dropping cached credential"
-            );
-        }
-        self.fast.store(None);
-        Lease::Revoked
+    impl_one! {
+        /// Records one renewal: a value starts a new lease; a miss keeps the cached value for one more, then drops it.
+        fn settle(&self, member: &str, resolved: Option<Secret>) -> Lease { let now = std::time::Instant::now(); let mut guard = crate::lock_of(&self.state); let (cached, checked, misses) = &mut *guard; *checked = now; if let Some(secret) = resolved { self.fast.store(Some(Arc::new((secret.clone(), now)))); *cached = Some(secret.clone()); *misses = 0; return Lease::Value(secret); } *misses = misses.saturating_add(1); if let Some(secret) = cached.as_ref().filter(|_| *misses < 2) { self.fast.store(Some(Arc::new((secret.clone(), now)))); return Lease::Value(secret.clone()); } if cached.take().is_some() { busbar_host::say!(2, " WARN busbar: BUSBAR-8027: member '{member}' upstream credential revoked at source; dropping cached credential"); } self.fast.store(None); Lease::Revoked }
     }
 }
 
@@ -1543,160 +1496,10 @@ enum MinterKey<'s> {
     Authored(&'s str),
 }
 
-/// Each member's minting binding (by member index; `None` for a member that mints nothing), opened over `images` on
-/// `transport` with the outbound store's trust and optional [`crate::secrets::SecretCustody`].
-pub fn minters_with(
-    images: &[Image],
-    settled: &Settled,
-    snapshot: &Snapshot,
-    transport: &Arc<busbar_host::kinds::Transport>,
-    records: Option<&Arc<dyn busbar_host::needs::Records>>,
-    audit: Option<&busbar_host::needs::Opening>,
-    custody: Option<&crate::secrets::SecretCustody>,
-) -> Result<Vec<Option<Arc<Minter>>>, Refusal> {
-    let refused = judge_bindings(images, settled, snapshot);
-    if !refused.is_empty() {
-        return Err(Refusal::new(BOOT_FATAL, refused.join("; ")));
-    }
-    let outbound = Arc::new(settled.outbound.clone());
-    let mut opened: Vec<(MinterKey<'_>, Arc<Minter>)> = Vec::new();
-    let mut out = Vec::with_capacity(snapshot.members.len());
-    let open_minter = |spec: mint::Spec<'_>| {
-        Minter::open(
-            images,
-            spec,
-            Arc::clone(transport),
-            Arc::clone(&outbound),
-            audit,
-        )
-        .map(Arc::new)
-    };
-    for member in &snapshot.members {
-        let Some(style) = &member.mints else {
-            out.push(None);
-            continue;
-        };
-        let Some(provider) = member.backing(settled) else {
-            if let Some((name, module, config, word)) =
-                snapshot.authored.iter().find(|(n, _, _, _)| n == style)
-            {
-                if let Some((_, minter)) =
-                    opened.iter().find(|(k, _)| *k == MinterKey::Authored(name))
-                {
-                    out.push(Some(Arc::clone(minter)));
-                    continue;
-                }
-                let (bound_cfg, bound_secret) = match custody.and_then(|c| {
-                    mint::owner(
-                        images,
-                        name,
-                        word.as_deref().unwrap_or_default(),
-                        Some(module),
-                    )
-                    .ok()
-                    .map(|img| (c, img))
-                }) {
-                    Some((c, img)) => {
-                        let (rewritten, secrets, _) = c.bind_config(img, config)?;
-                        (Some(rewritten), secrets.into_iter().next())
-                    }
-                    None => (None, None),
-                };
-                let spec = mint::Spec {
-                    provider: &member.name,
-                    style: word.as_deref().unwrap_or_default(),
-                    credential: bound_secret,
-                    records: records.cloned(),
-                    name: Some(name),
-                    module: Some(module),
-                    config: Some(bound_cfg.as_deref().unwrap_or(config)),
-                    accept: Accept(settled.accept(&["identity-providers", name])),
-                    ..Default::default()
-                };
-                let minter = open_minter(spec)?;
-                opened.push((MinterKey::Authored(name), Arc::clone(&minter)));
-                out.push(Some(minter));
-            } else if let Some(connection) = member.connection.as_deref() {
-                let inst_name = format!("{}-{}-connection", snapshot.term, member.name);
-                let spec = mint::Spec {
-                    provider: &member.name,
-                    style,
-                    records: records.cloned(),
-                    settings: Some(connection),
-                    name: Some(&inst_name),
-                    accept: Accept(u8::from(member.accepts_plaintext)),
-                    ..Default::default()
-                };
-                out.push(Some(open_minter(spec)?));
-            } else {
-                out.push(None);
-            }
-            continue;
-        };
-        if let Some((_, minter)) = opened
-            .iter()
-            .find(|(k, _)| *k == MinterKey::Provider(&provider.name))
-        {
-            out.push(Some(Arc::clone(minter)));
-            continue;
-        }
-        let credential = match provider.api_key.as_ref() {
-            None | Some(CfgKey::None) => None,
-            Some(key) => match custody {
-                Some(c) => match c.resolve_key_coded_sync(key) {
-                    Ok(bytes) => bytes,
-                    Err((code, _)) if matches!(key, CfgKey::File(_) | CfgKey::Module { .. }) => {
-                        let m = match key {
-                            CfgKey::File(_) => "file",
-                            CfgKey::Module { module, .. } => module.as_str(),
-                            _ => "env",
-                        };
-                        let class = crate::secrets::SecretCustody::class_text(code);
-                        return Err(Refusal::new(
-                            CREDENTIAL_UNRESOLVED,
-                            format!("provider '{}' api_key (secret module '{m}') did not resolve: {class}", provider.name),
-                        ));
-                    }
-                    Err(_) => None,
-                },
-                None => secret_of(key),
-            },
-        };
-        let mut bound = Bound::of(snapshot, member, provider, style);
-        let mut authored_secret: Option<SecureVec> = None;
-        if let (Some(_), Some(c), Some(cfg)) = (bound.module, custody, bound.config.as_deref()) {
-            if let Ok(img) = mint::owner(images, &bound.name, &bound.style, bound.module) {
-                let (rewritten, secrets, _) = c.bind_config(img, cfg)?;
-                bound.config = Some(rewritten);
-                authored_secret = secrets.into_iter().next();
-            }
-        }
-        let spec = mint::Spec {
-            provider: &provider.name,
-            style: &bound.style,
-            credential: if bound.module.is_some() {
-                authored_secret
-            } else {
-                credential
-            },
-            token_url: provider.token_url.as_deref(),
-            scope: provider.scope.as_deref(),
-            records: records.cloned(),
-            settings: bound.settings,
-            name: Some(&bound.name),
-            module: bound.module,
-            config: bound.config.as_deref(),
-            accept: Accept(match bound.module {
-                Some(_) => settled.accept(&["identity-providers", &bound.name]),
-                None => provider.accept,
-            }),
-            private_reach: provider.token_private_reach.clone(),
-        };
-        let minter = open_minter(spec)?;
-        opened.push((MinterKey::Provider(&provider.name), Arc::clone(&minter)));
-        out.push(Some(minter));
-    }
-    Ok(out)
+impl_one! {
+    /// Each member's minting binding (by member index; `None` for a member that mints nothing), opened over `images` on
+    /// `transport` with the outbound store's trust and optional [`crate::secrets::SecretCustody`].
+    pub fn minters_with(images: &[Image], settled: &Settled, snapshot: &Snapshot, transport: &Arc<busbar_host::kinds::Transport>, records: Option<&Arc<dyn busbar_host::needs::Records>>, audit: Option<&busbar_host::needs::Opening>, custody: Option<&crate::secrets::SecretCustody>,) -> Result<Vec<Option<Arc<Minter>>>, Refusal> { let refused = judge_bindings(images, settled, snapshot); if !refused.is_empty() { return Err(Refusal::new(BOOT_FATAL, refused.join("; "))); } let outbound = Arc::new(settled.outbound.clone()); let mut opened: Vec<(MinterKey<'_>, Arc<Minter>)> = Vec::new(); let mut out = Vec::with_capacity(snapshot.members.len()); let open_minter = |spec: mint::Spec<'_>| { Minter::open(images, spec, Arc::clone(transport), Arc::clone(&outbound), audit,).map(Arc::new) }; for member in &snapshot.members { let Some(style) = &member.mints else { out.push(None); continue; }; let Some(provider) = member.backing(settled) else { if let Some((name, module, config, word)) = snapshot.authored.iter().find(|(n, _, _, _)| n == style) { if let Some((_, minter)) = opened.iter().find(|(k, _)| *k == MinterKey::Authored(name)) { out.push(Some(Arc::clone(minter))); continue; } let (bound_cfg, bound_secret) = match custody.and_then(|c| { mint::owner(images, name, word.as_deref().unwrap_or_default(), Some(module),).ok().map(|img| (c, img)) }) { Some((c, img)) => { let (rewritten, secrets, _) = c.bind_config(img, config)?; (Some(rewritten), secrets.into_iter().next()) } None => (None, None), }; let spec = mint::Spec { provider: &member.name, style: word.as_deref().unwrap_or_default(), credential: bound_secret, records: records.cloned(), name: Some(name), module: Some(module), config: Some(bound_cfg.as_deref().unwrap_or(config)), accept: Accept(settled.accept(&["identity-providers", name])),..Default::default() }; let minter = open_minter(spec)?; opened.push((MinterKey::Authored(name), Arc::clone(&minter))); out.push(Some(minter)); } else if let Some(connection) = member.connection.as_deref() { let inst_name = format!("{}-{}-connection", snapshot.term, member.name); let spec = mint::Spec { provider: &member.name, style, records: records.cloned(), settings: Some(connection), name: Some(&inst_name), accept: Accept(u8::from(member.accepts_plaintext)),..Default::default() }; out.push(Some(open_minter(spec)?)); } else { out.push(None); } continue; }; if let Some((_, minter)) = opened.iter().find(|(k, _)| *k == MinterKey::Provider(&provider.name)) { out.push(Some(Arc::clone(minter))); continue; } let credential = match provider.api_key.as_ref() { None | Some(CfgKey::None) => None, Some(key) => match custody { Some(c) => match c.resolve_key_coded_sync(key) { Ok(bytes) => bytes, Err((code, _)) if matches!(key, CfgKey::File(_) | CfgKey::Module { .. }) => { let m = match key { CfgKey::File(_) => "file", CfgKey::Module { module, .. } => module.as_str(), _ => "env", }; let class = crate::secrets::SecretCustody::class_text(code); return Err(Refusal::new(CREDENTIAL_UNRESOLVED, format!("provider '{}' api_key (secret module '{m}') did not resolve: {class}", provider.name),)); } Err(_) => None, }, None => secret_of(key), }, }; let mut bound = Bound::of(snapshot, member, provider, style); let mut authored_secret: Option<SecureVec> = None; if let (Some(_), Some(c), Some(cfg)) = (bound.module, custody, bound.config.as_deref()) { if let Ok(img) = mint::owner(images, &bound.name, &bound.style, bound.module) { let (rewritten, secrets, _) = c.bind_config(img, cfg)?; bound.config = Some(rewritten); authored_secret = secrets.into_iter().next(); } } let spec = mint::Spec { provider: &provider.name, style: &bound.style, credential: if bound.module.is_some() { authored_secret } else { credential }, token_url: provider.token_url.as_deref(), scope: provider.scope.as_deref(), records: records.cloned(), settings: bound.settings, name: Some(&bound.name), module: bound.module, config: bound.config.as_deref(), accept: Accept(match bound.module { Some(_) => settled.accept(&["identity-providers", &bound.name]), None => provider.accept, }), private_reach: provider.token_private_reach.clone(), }; let minter = open_minter(spec)?; opened.push((MinterKey::Provider(&provider.name), Arc::clone(&minter))); out.push(Some(minter)); } Ok(out) }
 }
 
 // Resolved outbound auth binding for one member (implicit style or authored `identity-providers` instance).

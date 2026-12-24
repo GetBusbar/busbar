@@ -218,37 +218,9 @@ async fn judged(host: &str, port: u16, reach: Reach) -> Result<Vec<SocketAddr>, 
     .await
 }
 
-/// [`judged`], a name that is no address resolved by `lookup`.
-async fn judged_by(
-    host: &str,
-    port: u16,
-    reach: Reach,
-    lookup: impl Future<Output = std::io::Result<Vec<SocketAddr>>>,
-) -> Result<Vec<SocketAddr>, NotDialled> {
-    if let Some(why) = refused_name(host, reach) {
-        return Err(refuse(host, why));
-    }
-    let stripped = host
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host);
-    let resolved = match stripped.parse::<IpAddr>() {
-        Ok(ip) => vec![SocketAddr::new(ip, port)],
-        Err(_) => lookup
-            .await
-            .map_err(|e| NotDialled::Unresolved(format!("cannot resolve {host}: {e}")))?,
-    };
-    if resolved.is_empty() {
-        let why = format!("{host} resolves to no address");
-        return Err(NotDialled::Unresolved(why));
-    }
-    match resolved
-        .iter()
-        .find_map(|addr| refused_address(addr.ip(), reach))
-    {
-        Some(why) => Err(refuse(host, why)),
-        None => Ok(resolved),
-    }
+impl_one! {
+    /// [`judged`], a name that is no address resolved by `lookup`.
+    async fn judged_by(host: &str, port: u16, reach: Reach, lookup: impl Future<Output = std::io::Result<Vec<SocketAddr>>>,) -> Result<Vec<SocketAddr>, NotDialled> { if let Some(why) = refused_name(host, reach) { return Err(refuse(host, why)); } let stripped = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(host); let resolved = match stripped.parse::<IpAddr>() { Ok(ip) => vec![SocketAddr::new(ip, port)], Err(_) => lookup.await.map_err(|e| NotDialled::Unresolved(format!("cannot resolve {host}: {e}")))?, }; if resolved.is_empty() { let why = format!("{host} resolves to no address"); return Err(NotDialled::Unresolved(why)); } match resolved.iter().find_map(|addr| refused_address(addr.ip(), reach)) { Some(why) => Err(refuse(host, why)), None => Ok(resolved), } }
 }
 
 /// Runs `dial` over `addrs` in turn until one answers. Each gets an equal share of what is left until `until`, so one
