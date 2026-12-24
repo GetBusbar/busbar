@@ -267,6 +267,8 @@ mod ref_hook;
 mod ref_secret;
 #[path = "fixtures/ref_status_fetch.rs"]
 mod ref_status_fetch;
+#[path = "store_crash_atomicity_case.rs"]
+mod store_crash_atomicity_case;
 
 /// Every `tests/*.rs` is wired: a module of this binary or a `[[test]]` target of the manifest
 /// (`autotests = false`, so an unwired file would never run).

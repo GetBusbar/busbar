@@ -112,6 +112,16 @@ fn a_bare_secret_field_is_found() {
     assert_eq!(found.len(), 2, "{found:?}");
 }
 
+#[test]
+fn a_bare_secret_field_inside_a_transparent_macro_is_found() {
+    let src = Source {
+        rel: "planted.rs".into(),
+        file: walk::parse_source("impl_one! { struct Cfg { api_key: String } }").expect("parses"),
+    };
+    let found = bare_secret_fields(&src);
+    assert_eq!(found.len(), 1, "{found:?}");
+}
+
 const SINK_PATHS: &[&str] = &["tracing", "log"];
 const SINK_MACROS: &[&str] = &[
     "println",

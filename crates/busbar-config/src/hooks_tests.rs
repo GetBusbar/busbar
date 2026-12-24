@@ -118,3 +118,84 @@ fn a_gates_keys_without_a_kind_are_refused_rather_than_read_as_a_tap() {
     }
     assert!(refused("prompt: ro").is_empty(), "a plain tap");
 }
+
+#[test]
+fn a_private_reach_that_is_not_a_list_of_exact_origins_is_refused() {
+    let settled = |reach: &str| {
+        crate::load::read(&format!(
+            "config_version: 1\nlisten: \"127.0.0.1:8080\"\nauth: {{chain: [anonymous]}}\nhooks:\n\
+             \x20 x: {{ module: webrequest, private_reach: {reach} }}\n"
+        ))
+        .expect("reads")
+    };
+    for (reach, at) in [
+        ("[\"10.0.0.0/8\"]", "hooks.x.private_reach[0]"),
+        ("[\"10.0.0.5\"]", "hooks.x.private_reach[0]"),
+        ("[\"https://10.0.0.5:*\"]", "hooks.x.private_reach[0]"),
+        (
+            "[\"https://ok\", \"https://h/path\"]",
+            "hooks.x.private_reach[1]",
+        ),
+        (
+            "[\"https://h\", \"https://H:443\"]",
+            "hooks.x.private_reach[1]",
+        ),
+        ("[5]", "hooks.x.private_reach[0]"),
+        ("\"https://h\"", "hooks.x.private_reach"),
+    ] {
+        let settled = settled(reach);
+        let refused = format!("BUSBAR-3166: {at}: ");
+        assert!(
+            settled.refusals.iter().any(|r| r.starts_with(&refused)),
+            "{reach}: {:?}",
+            settled.refusals
+        );
+        assert!(
+            settled.hooks()[0].private_reach.is_empty(),
+            "{reach}: a refused list grants nothing"
+        );
+    }
+    let settled = settled("[\"https://10.0.0.5:8443\", \"http://127.0.0.1:*\", \"tcp://db:5432\"]");
+    assert!(settled.refusals.is_empty(), "{:?}", settled.refusals);
+    let shown: Vec<String> = settled.hooks()[0]
+        .private_reach
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "https://10.0.0.5:8443",
+            "http://127.0.0.1:*",
+            "tcp://db:5432"
+        ]
+    );
+}
+
+#[test]
+fn a_provider_private_reach_reads_through_the_same_grammar() {
+    let provider = |reach: &str| {
+        crate::load::read(&format!(
+            "providers:\n  p:\n    base_url: \"https://a.example\"\n    api_key: none\n    \
+             private_reach: [{reach}]\n"
+        ))
+        .expect("reads")
+    };
+    for bad in [
+        "https://h/",
+        "https://10.0.0.0/8",
+        "http://10.0.0.5",
+        "10.0.0.5",
+    ] {
+        let refusals = provider(&format!("\"{bad}\"")).refusals;
+        assert!(
+            refusals
+                .iter()
+                .any(|r| r.starts_with("BUSBAR-3166: providers.p.private_reach[0]: ")),
+            "{bad}: {refusals:?}"
+        );
+    }
+    let ok = provider("\"https://idp.internal\"");
+    let reach = &ok.provider("p").expect("p").token_private_reach;
+    assert_eq!(reach.len(), 1, "{:?}", ok.refusals);
+}

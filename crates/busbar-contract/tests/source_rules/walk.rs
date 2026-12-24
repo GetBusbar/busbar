@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
+use syn::parse::Parser;
+use syn::visit::Visit;
+use syn::visit_mut::{self, VisitMut};
 
 /// The repository root.
 pub fn repo() -> PathBuf {
@@ -162,42 +165,143 @@ pub fn production(roots: &[&str]) -> Vec<Source> {
     parsed
 }
 
-/// A source file parsed, each `abi_struct!` invocation's structs read in place (the macro states
-fn parse_source(text: &str) -> syn::Result<syn::File> {
+/// A source file parsed, each `abi_struct!` and `impl_one!` invocation's contents read in place (the
+/// macros state plain items; left alone, syn keeps them as one opaque token run no rule looks into).
+pub fn parse_source(text: &str) -> syn::Result<syn::File> {
     let mut file = syn::parse_file(text)?;
-    splice_abi_structs(&mut file.items)?;
-    Ok(file)
+    let mut splice = Splice(Ok(()));
+    splice.visit_file_mut(&mut file);
+    splice.0.map(|()| file)
 }
 
-/// Replaces each `abi_struct! { .. }` among `items` (inline modules included) by the items it
-fn splice_abi_structs(items: &mut Vec<syn::Item>) -> syn::Result<()> {
-    let mut out = Vec::with_capacity(items.len());
-    for mut item in items.drain(..) {
-        match &mut item {
-            syn::Item::Macro(m)
-                if m.ident.is_none()
-                    && m.mac
-                        .path
-                        .segments
-                        .last()
-                        .is_some_and(|s| s.ident == "abi_struct") =>
-            {
-                let mut inner = syn::parse2::<syn::File>(m.mac.tokens.clone())?;
-                splice_abi_structs(&mut inner.items)?;
-                out.extend(inner.items);
-                continue;
-            }
-            syn::Item::Mod(m) => {
-                if let Some((_, inner)) = &mut m.content {
-                    splice_abi_structs(inner)?;
-                }
-            }
-            _ => {}
-        }
-        out.push(item);
+/// The macros whose tokens are the items they emit, unchanged.
+const TRANSPARENT: [&str; 2] = ["abi_struct", "impl_one"];
+
+fn transparent(attrs: &[syn::Attribute], mac: &syn::Macro) -> bool {
+    !is_cfg_test(attrs)
+        && mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|s| TRANSPARENT.iter().any(|name| s.ident == name))
+}
+
+fn all<T: syn::parse::Parse>(input: syn::parse::ParseStream) -> syn::Result<Vec<T>> {
+    let mut out = Vec::new();
+    while !input.is_empty() {
+        out.push(input.parse()?);
     }
-    *items = out;
-    Ok(())
+    Ok(out)
+}
+
+/// Replaces each transparent macro by what it holds, wherever items, members or statements sit
+/// (inline modules, function bodies and nested invocations included).
+struct Splice(syn::Result<()>);
+
+impl Splice {
+    fn within<T>(
+        &mut self,
+        list: &mut Vec<T>,
+        held: fn(&T) -> Option<&syn::Macro>,
+        parse: fn(syn::parse::ParseStream) -> syn::Result<Vec<T>>,
+    ) {
+        let mut out = Vec::with_capacity(list.len());
+        for one in list.drain(..) {
+            let Some(mac) = held(&one) else {
+                out.push(one);
+                continue;
+            };
+            match parse.parse2(mac.tokens.clone()) {
+                Ok(mut inner) => {
+                    self.within(&mut inner, held, parse);
+                    out.extend(inner);
+                }
+                Err(error) => self.0 = Err(error),
+            }
+        }
+        *list = out;
+    }
+
+    fn items(&mut self, items: &mut Vec<syn::Item>) {
+        fn held(item: &syn::Item) -> Option<&syn::Macro> {
+            match item {
+                syn::Item::Macro(m) if m.ident.is_none() && transparent(&m.attrs, &m.mac) => {
+                    Some(&m.mac)
+                }
+                _ => None,
+            }
+        }
+        self.within(items, held, all);
+    }
+}
+
+impl VisitMut for Splice {
+    fn visit_file_mut(&mut self, file: &mut syn::File) {
+        self.items(&mut file.items);
+        visit_mut::visit_file_mut(self, file);
+    }
+    fn visit_item_mod_mut(&mut self, m: &mut syn::ItemMod) {
+        if let Some((_, items)) = &mut m.content {
+            self.items(items);
+        }
+        visit_mut::visit_item_mod_mut(self, m);
+    }
+    fn visit_item_impl_mut(&mut self, i: &mut syn::ItemImpl) {
+        fn held(item: &syn::ImplItem) -> Option<&syn::Macro> {
+            match item {
+                syn::ImplItem::Macro(m) if transparent(&m.attrs, &m.mac) => Some(&m.mac),
+                _ => None,
+            }
+        }
+        self.within(&mut i.items, held, all);
+        visit_mut::visit_item_impl_mut(self, i);
+    }
+    fn visit_item_trait_mut(&mut self, t: &mut syn::ItemTrait) {
+        fn held(item: &syn::TraitItem) -> Option<&syn::Macro> {
+            match item {
+                syn::TraitItem::Macro(m) if transparent(&m.attrs, &m.mac) => Some(&m.mac),
+                _ => None,
+            }
+        }
+        self.within(&mut t.items, held, all);
+        visit_mut::visit_item_trait_mut(self, t);
+    }
+    fn visit_block_mut(&mut self, block: &mut syn::Block) {
+        fn held(stmt: &syn::Stmt) -> Option<&syn::Macro> {
+            match stmt {
+                syn::Stmt::Macro(m) if transparent(&m.attrs, &m.mac) => Some(&m.mac),
+                _ => None,
+            }
+        }
+        self.within(&mut block.stmts, held, syn::Block::parse_within);
+        visit_mut::visit_block_mut(self, block);
+    }
+}
+
+#[test]
+fn a_transparent_macro_is_read_wherever_it_sits() {
+    let file = parse_source(
+        "impl_one! { struct A { x: u8 } abi_struct! { struct B { x: u8 } } }\n\
+         mod m { busbar_engine::impl_one! { impl C { crate::impl_one! { fn d(&self) {} } } } }\n\
+         trait T { impl_one! { fn e(&self) {} } }\n\
+         fn f() { struct G; impl Drop for G { impl_one! { fn drop(&mut self) {} } } }\n\
+         #[cfg(test)] impl_one! { struct Hidden; }\n\
+         macro_rules! impl_one { ($($t:tt)*) => { $($t)* }; }\n",
+    )
+    .expect("parses");
+    struct Seen(Vec<String>);
+    impl<'ast> Visit<'ast> for Seen {
+        fn visit_item_struct(&mut self, s: &'ast syn::ItemStruct) {
+            self.0.push(s.ident.to_string());
+        }
+        fn visit_signature(&mut self, s: &'ast syn::Signature) {
+            self.0.push(s.ident.to_string());
+        }
+    }
+    let mut seen = Seen(Vec::new());
+    seen.visit_file(&file);
+    assert_eq!(seen.0, ["A", "B", "d", "e", "f", "G", "drop"]);
+    assert!(parse_source("impl_one! { struct }").is_err());
 }
 
 /// One named file, parsed. It must exist.
@@ -298,4 +402,43 @@ pub fn named_fields(item: &syn::Item) -> Vec<(String, &syn::Field)> {
         _ => {}
     }
     out
+}
+
+/// A rule over a deleted file can never fail, so every repository path a rule here names must exist.
+#[test]
+fn every_path_a_rule_names_exists() {
+    let mut rules = Vec::new();
+    rust_files(
+        &repo().join("crates/busbar-contract/tests/source_rules"),
+        &mut rules,
+    );
+    let mut named = 0;
+    let mut missing = Vec::new();
+    for rule in rules {
+        let text = std::fs::read_to_string(&rule).expect("a rule file");
+        let file = syn::parse_file(&text).expect("a rule file parses");
+        for token in tokens(&file) {
+            let TokenTree::Literal(literal) = token else {
+                continue;
+            };
+            let literal = literal.to_string();
+            let path = literal.trim_matches('"');
+            let whole = [".rs", ".md", ".toml", "/", "/src"]
+                .iter()
+                .any(|end| path.ends_with(end));
+            if !path.starts_with("crates/") || !whole || path.contains(['{', ' ', '\\']) {
+                continue;
+            }
+            named += 1;
+            if !repo().join(path).exists() {
+                missing.push(format!("{}: {path}", rule.display()));
+            }
+        }
+    }
+    assert!(named > 20, "found only {named} paths: the reader is broken");
+    assert!(
+        missing.is_empty(),
+        "these rules name files that are gone; point them at the live code or delete them:\n{}",
+        missing.join("\n")
+    );
 }
