@@ -54,19 +54,19 @@ impl std::fmt::Debug for Store {
 
 macro_rules! store_call {
     ($self:expr, $op:ident, $req:expr) => {
-        match &$self.bound {
+        match (&$self.bound, $self.blocking.then(tokio::runtime::Handle::try_current).and_then(Result::ok)) {
             // F_BLOCKING_FILE stores run on a dedicated spawn_blocking thread with a fresh Proxy::bind, never a tokio worker.
-            _ if $self.blocking => {
-                let (inst, req, rt) = (Arc::clone($self.proxy.instance()), $req, tokio::runtime::Handle::current());
-                let lane = move || s::Proxy::bind(Arc::clone(&inst)).map(|proxy| rt.block_on(async { proxy.$op(&mut Driver::new(&Host, caller_of(&inst)), req).await }));
-                let ran = tokio::task::spawn_blocking(lane).await.ok().flatten();
+            (_, Some(rt)) => {
+                let (inst, req, inner) = (Arc::clone($self.proxy.instance()), $req, rt.clone());
+                let lane = move || s::Proxy::bind(Arc::clone(&inst)).map(|proxy| inner.block_on(async { proxy.$op(&mut Driver::new(&Host, caller_of(&inst)), req).await }));
+                let ran = rt.spawn_blocking(lane).await.ok().flatten();
                 Self::judged(ran.ok_or_else(|| Failure::Unknown("the store lane failed".into()))?)?
             }
-            Some(bound) => {
+            (Some(bound), None) => {
                 let mut driver = Driver::new(bound, $self.caller());
                 Self::judged(Box::pin($self.proxy.$op(&mut driver, $req)).await)?
             }
-            None => {
+            (None, None) => {
                 let mut driver = Driver::new(&Host, $self.caller());
                 Self::judged(Box::pin($self.proxy.$op(&mut driver, $req)).await)?
             }
