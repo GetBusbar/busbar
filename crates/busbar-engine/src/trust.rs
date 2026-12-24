@@ -46,6 +46,11 @@ struct Party {
     last_checked_ms: Option<u64>,
     last_drift_ms: Option<u64>,
     drift_observations: u64,
+    configured_verify_ttl_ms: Option<u64>,
+    recovery_backoff_ms: u64,
+    last_probe_mono_ns: Option<u64>,
+    last_probe_failed_ms: Option<u64>,
+    stale: bool,
 }
 
 fn configured<'a>(declared: &'a Approval, item: &str) -> Option<&'a str> {
@@ -57,8 +62,10 @@ impl Party {
     impl_one! {
         fn approval(&self, item: &str) -> Option<&str> { match self.granted.get(item) { Some(decided) => decided.as_deref(), None => configured(&self.declared, item) } }
         fn pinned_as(&self, approval: &Approval) -> bool { declared_json(&self.declared) == declared_json(approval) }
-        fn due(&self, now_ms: u64) -> bool { self.last_checked_ms.is_none_or(|at| now_ms < at) }
+        fn due(&self, now_ms: u64) -> bool { self.due_with_mono(now_ms, None) }
         fn unapproved(&self) -> bool { self.pinned.is_none() || self.revoked || self.pending }
+        fn effective_verify_ttl_ms(&self) -> Option<u64> { self.configured_verify_ttl_ms.or_else(|| (self.pinned.is_some() || !self.declared.items.is_empty() || self.declared.root.is_some()).then_some(busbar_config::DEFAULT_VERIFY_TTL_MS)) }
+        fn due_with_mono(&self, now_ms: u64, now_mono_ns: Option<u64>) -> bool { if self.recovery_backoff_ms > 0 { if let Some(failed_at) = self.last_probe_failed_ms { if now_ms >= failed_at && now_ms.saturating_sub(failed_at) < self.recovery_backoff_ms { return false; } } } if self.stale { return true; } let Some(at) = self.last_checked_ms else { return true; }; if now_ms < at { return true; } let wall = now_ms.saturating_sub(at); let elapsed = match (self.last_probe_mono_ns, now_mono_ns) { (Some(p), Some(c)) if c < p => return true, (Some(p), Some(c)) => wall.max((c - p) / 1_000_000), _ => wall }; match self.effective_verify_ttl_ms() { Some(0) => true, Some(ttl) => elapsed >= ttl, None => false } }
     }
 
     fn state(&self) -> &'static str {
@@ -188,6 +195,16 @@ pub struct TrustBook {
     // Orders store writes: a decision and a flush never overlap, so an older row never lands over a newer one.
     writer: tokio::sync::Mutex<()>,
     unverified: Mutex<Unverified>,
+    // Per-party single-flight verification coalescing map.
+    inflight: Mutex<BTreeMap<String, Arc<tokio::sync::Notify>>>,
+}
+
+impl_one! {
+    /// Result of entering per-party single-flight verification coalescing.
+    pub enum VerifyFlight<'a> { Leader(VerifyFlightGuard<'a>), Wait(tokio::sync::futures::OwnedNotified) }
+    /// RAII guard for the single-flight verification leader; notifies all waiters on drop.
+    pub struct VerifyFlightGuard<'a> { inflight: &'a Mutex<BTreeMap<String, Arc<tokio::sync::Notify>>>, party: String, notify: Arc<tokio::sync::Notify> }
+    impl Drop for VerifyFlightGuard<'_> { fn drop(&mut self) { { let mut map = crate::lock_of(self.inflight); if map.get(&self.party).is_some_and(|cur| Arc::ptr_eq(cur, &self.notify)) { map.remove(&self.party); } } self.notify.notify_waiters(); } }
 }
 
 impl TrustBook {
@@ -264,6 +281,14 @@ impl TrustBook {
         pub fn has_entries(&self) -> bool { self.has_parties.load(Ordering::Acquire) }
         pub fn holds(&self, party: &str) -> bool { self.has_parties.load(Ordering::Acquire) && self.lock().contains_key(party) }
         pub fn sight(&self, party: &str, catalog: Option<[u8; 32]>, items: &[(&str, [u8; 32])]) -> bool { self.sight_at(party, catalog, items, now_ms()) }
+        pub fn due_with_mono(&self, party: &str, now_ms: u64, now_mono_ns: Option<u64>) -> bool { self.lock().get(party).is_some_and(|s| s.due_with_mono(now_ms, now_mono_ns)) }
+        pub fn is_stale(&self, party: &str) -> bool { self.lock().get(party).is_some_and(|s| s.stale) }
+        pub fn drift_observations(&self, party: &str) -> u64 { self.lock().get(party).map_or(0, |s| s.drift_observations) }
+        pub fn is_quarantined(&self, party: &str) -> bool { self.lock().get(party).is_some_and(|s| s.quarantined) }
+        pub fn set_verify_policies(&self, policies: &[(String, Option<u64>, Option<u64>)]) { let mut held = self.lock(); for (name, ttl_ms, backoff_ms) in policies { if let Some(p) = held.get_mut(name) { p.configured_verify_ttl_ms = *ttl_ms; p.recovery_backoff_ms = backoff_ms.unwrap_or(0); } } }
+        pub fn begin_verify_flight(&self, party: &str) -> VerifyFlight<'_> { let mut map = crate::lock_of(&self.inflight); if let Some(existing) = map.get(party) { return VerifyFlight::Wait(Arc::clone(existing).notified_owned()); } let notify = Arc::new(tokio::sync::Notify::new()); map.insert(party.to_owned(), Arc::clone(&notify)); VerifyFlight::Leader(VerifyFlightGuard { inflight: &self.inflight, party: party.to_owned(), notify }) }
+        pub fn mark_stale(&self, party: &str, now_ms: u64) -> bool { let mut parties = self.lock(); let Some(s) = parties.get_mut(party) else { return false; }; s.stale = true; s.last_probe_failed_ms = Some(now_ms); true }
+        pub fn record_probe_failure(&self, party: &str, now_ms: u64) { if let Some(s) = self.lock().get_mut(party) { s.stale = true; s.last_probe_failed_ms = Some(now_ms); } }
     }
 
     fn sight_at(
@@ -282,6 +307,10 @@ impl TrustBook {
         if let Some(catalog) = catalog {
             let hash = text(&catalog);
             s.last_checked_ms = Some(now_ms);
+            let mono = busbar_plugin_sdk::host_side::cached_mono_ns();
+            s.last_probe_mono_ns = (mono != 0).then_some(mono);
+            s.stale = false;
+            s.last_probe_failed_ms = None;
             let at_pin = s.pinned.as_deref() == Some(hash.as_str());
             s.last_seen = Some(hash);
             if s.pinned.is_some() {
@@ -378,6 +407,9 @@ impl TrustBook {
             return DISTRUST_NOT_APPROVED;
         }
         let Some(item) = item else {
+            if s.stale {
+                return DISTRUST_UNSIGHTED;
+            }
             return match (&s.pinned, &s.last_seen) {
                 (Some(_), _) => DISTRUST_NONE,
                 (None, None) => DISTRUST_UNSIGHTED,
@@ -752,8 +784,14 @@ enum Ask {
     },
 }
 
-/// One SIGHT: the party, its catalogue fingerprint, and its items' digests.
-type Sight = (String, Option<[u8; 32]>, Vec<(String, [u8; 32])>);
+impl_one! {
+    /// Canonicalizes `raw_json` according to RFC 8785 (JCS) and computes its SHA-256 digest.
+    pub fn jcs_canonical(raw_json: &[u8]) -> Result<String, &'static str> { let val = json::parse_value(raw_json).map_err(|_| "manifest is not valid JSON")?; let mut out = String::with_capacity(raw_json.len()); jcs_write_value(&val, &mut out)?; Ok(out) }
+    pub fn jcs_sha256(raw_json: &[u8]) -> Result<[u8; 32], &'static str> { Ok(busbar_crypto::sha256(jcs_canonical(raw_json)?.as_bytes())) }
+    fn jcs_write_str(s: &str, out: &mut String) { use std::fmt::Write as _; out.push('"'); for ch in s.chars() { match ch { '"' => out.push_str("\\\""), '\\' => out.push_str("\\\\"), '\u{08}' => out.push_str("\\b"), '\u{0c}' => out.push_str("\\f"), '\n' => out.push_str("\\n"), '\r' => out.push_str("\\r"), '\t' => out.push_str("\\t"), c if (c as u32) < 0x20 => { let _ = write!(out, "\\u{:04x}", c as u32); } c => out.push(c) } } out.push('"'); }
+    fn jcs_write_value(val: &json::Value, out: &mut String) -> Result<(), &'static str> { use std::fmt::Write as _; if val.is_null() { out.push_str("null"); } else if let Some(b) = val.as_bool() { out.push_str(if b { "true" } else { "false" }); } else if let Some(s) = val.as_str() { jcs_write_str(s, out); } else if let Some(arr) = val.as_array() { out.push('['); for (i, e) in arr.iter().enumerate() { if i > 0 { out.push(','); } jcs_write_value(e, out)?; } out.push(']'); } else if let Some(obj) = val.as_object() { let mut es: Vec<(&str, &json::Value)> = obj.iter().map(|(k, v)| (k.as_str(), v)).collect(); es.sort_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16())); out.push('{'); for (i, (k, v)) in es.into_iter().enumerate() { if i > 0 { out.push(','); } jcs_write_str(k, out); out.push(':'); jcs_write_value(v, out)?; } out.push('}'); } else if let Some(n) = val.as_i64() { let _ = write!(out, "{n}"); } else if let Some(n) = val.as_u64() { let _ = write!(out, "{n}"); } else if let Some(f) = val.as_f64() { if !f.is_finite() { return Err("non-finite JSON number"); } if f == 0.0 { out.push('0'); } else { out.push_str(&json::to_string(val).map_err(|_| "number serialization failed")?); } } else { return Err("unsupported JSON value"); } Ok(()) }
+    struct Sight { party: String, flags: u32, catalog: Option<[u8; 32]>, manifest_doc: Option<Vec<u8>>, items: Vec<(String, [u8; 32])>, manifest_items: Vec<(String, Vec<u8>)> }
+}
 
 /// The trust intents of plane answers (SIGHT, TRUST), held until core applies the sightings and answers the asks.
 #[derive(Default)]
@@ -762,24 +800,43 @@ pub(crate) struct Asked {
     asks: Vec<Ask>,
 }
 
+impl_one! {
+    fn apply_sight(book: &TrustBook, sight: Sight, member: Option<&str>) { let Sight { party, flags, mut catalog, manifest_doc, mut items, manifest_items } = sight; if member != Some(party.as_str()) { crate::pipeline::warn(&format!("a sighting named another party than the member sighted; not recorded party={party}")); return; } if flags & p::SIGHT_STALE != 0 { if !book.mark_stale(&party, now_ms()) { crate::pipeline::warn(&format!("a stale sighting was not recorded party={party}")); } return; } if let Some(raw_doc) = manifest_doc { match jcs_sha256(&raw_doc) { Ok(d) => catalog = Some(d), Err(why) => { crate::pipeline::warn(&format!("manifest document JCS failed; marking stale party={party} why={why}")); book.mark_stale(&party, now_ms()); return; } } } for (name, raw) in manifest_items { match jcs_sha256(&raw) { Ok(d) => items.push((name, d)), Err(why) => { crate::pipeline::warn(&format!("manifest item JCS failed; marking stale party={party} item={name} why={why}")); book.mark_stale(&party, now_ms()); return; } } } let refs: Vec<(&str, [u8; 32])> = items.iter().map(|(n, d)| (n.as_str(), *d)).collect(); if !book.sight(&party, catalog, &refs) { crate::pipeline::warn(&format!("a plane sighting was not recorded party={party}")); } }
+}
+
 impl Asked {
     /// Takes `item` when it is a trust intent; hands it back otherwise.
     pub(crate) fn take<'o>(&mut self, item: PlaneOut<'o>) -> Option<PlaneOut<'o>> {
         match item {
             PlaneOut::Sight {
                 party,
+                flags,
                 catalog,
+                manifest_doc,
                 items,
             } => {
-                let items = items
-                    .flatten()
-                    .filter(|rec| rec.tag == p::tag::TR_ITEM)
-                    .filter_map(|rec| {
-                        let (name, at) = rec.pair().ok()?;
-                        Some((name.to_owned(), at.try_into().ok()?))
-                    })
-                    .collect();
-                self.sights.push((party.to_owned(), catalog, items));
+                let (mut hashed, mut raw_items) = (Vec::new(), Vec::new());
+                for rec in items.flatten() {
+                    if rec.tag == p::tag::TR_ITEM {
+                        if let Ok((n, at)) = rec.pair() {
+                            if let Ok(d) = at.try_into() {
+                                hashed.push((n.to_owned(), d));
+                            }
+                        }
+                    } else if rec.tag == p::tag::TR_MANIFEST_ITEM {
+                        if let Ok((n, body)) = rec.pair() {
+                            raw_items.push((n.to_owned(), body.to_vec()));
+                        }
+                    }
+                }
+                self.sights.push(Sight {
+                    party: party.to_owned(),
+                    flags,
+                    catalog,
+                    manifest_doc: manifest_doc.map(|b| b.to_vec()),
+                    items: hashed,
+                    manifest_items: raw_items,
+                });
             }
             PlaneOut::Trust {
                 check,
@@ -814,14 +871,17 @@ impl Asked {
     }
 
     /// What a sighting's `end` stated of `upstream`, the member sighted: its sightings recorded when its reply was read
-    /// whole (`read`); nothing is left to answer.
+    /// whole (`read`), or when `SIGHT_STALE` was explicitly signalled; nothing is left to answer.
     pub(crate) fn ended(
         mut self,
         book: &TrustBook,
         upstream: &str,
         read: bool,
     ) -> Result<(), String> {
-        if read {
+        if !read {
+            self.sights.retain(|s| s.flags & p::SIGHT_STALE != 0);
+        }
+        if !self.sights.is_empty() || !self.asks.is_empty() {
             self.answer(book, Some(upstream))?;
         }
         Ok(())
@@ -833,18 +893,8 @@ impl Asked {
         book: &TrustBook,
         member: Option<&str>,
     ) -> Result<Option<Vec<u8>>, String> {
-        for (party, catalog, items) in self.sights.drain(..) {
-            if member != Some(party.as_str()) {
-                crate::pipeline::warn(&format!(
-                    "a sighting named another party than the member sighted; not recorded party={party}"
-                ));
-                continue;
-            }
-            let items: Vec<(&str, [u8; 32])> =
-                items.iter().map(|(n, d)| (n.as_str(), *d)).collect();
-            if !book.sight(&party, catalog, &items) {
-                crate::pipeline::warn(&format!("a plane sighting was not recorded party={party}"));
-            }
+        for sight in self.sights.drain(..) {
+            apply_sight(book, sight, member);
         }
         if self.asks.is_empty() {
             return Ok(None);

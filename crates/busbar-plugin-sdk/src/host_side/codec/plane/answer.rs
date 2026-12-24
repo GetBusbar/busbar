@@ -1471,19 +1471,42 @@ pub fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
             }
         }
         t::SIGHT => {
-            let (_, tail) = rec.pod_tail::<p::SightRec>()?;
+            let (hdr, tail) = rec.pod_tail::<p::SightRec>()?;
+            check(hdr._r == 0 && hdr.flags & !(p::SIGHT_RAW_JSON | p::SIGHT_STALE) == 0)?;
             let mut n = Nested::new(tail);
             let party = n.text(t::TR_PARTY, 1)?.ok_or(RecErr::Size)?;
+            let raw_json = hdr.flags & p::SIGHT_RAW_JSON != 0;
             let catalog = n.one(t::TR_CATALOG)?.map(digest).transpose()?;
+            let manifest_doc = if raw_json {
+                match n.one(t::TR_MANIFEST_DOC)? {
+                    Some(doc) => {
+                        check(!doc.is_empty())?;
+                        Some(doc)
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
             let items = n.rest();
             for item in items {
                 let item = item?;
-                check(item.tag == t::TR_ITEM)?;
-                digest(item.pair()?.1)?;
+                match item.tag {
+                    t::TR_ITEM => {
+                        digest(item.pair()?.1)?;
+                    }
+                    t::TR_MANIFEST_ITEM if raw_json => {
+                        let (name, body) = item.pair()?;
+                        check(!name.is_empty() && !body.is_empty())?;
+                    }
+                    _ => return Err(RecErr::Size),
+                }
             }
             PlaneOut::Sight {
                 party,
+                flags: hdr.flags,
                 catalog,
+                manifest_doc,
                 items,
             }
         }

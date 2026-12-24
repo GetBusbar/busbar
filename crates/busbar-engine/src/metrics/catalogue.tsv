@@ -85,3 +85,5 @@ busbar_login_attempts_total	counter	method,outcome	Credential submissions, by lo
 busbar_login_throttled_total	counter	method,limiter	Throttled credential submissions, by login method and limiter
 busbar_build_info	gauge	version	Build identity: always 1, labelled with the running version
 busbar_caller_credential_refused_total	counter	cause	Passthrough attempts refused for the caller's own upstream key, by cause: absent (no key on the carrier its passthrough member reads, refused before dialling) or refused (the key was not accepted by the upstream or the member's outbound auth)
+busbar_trust_verify_total	counter	plane,outcome	Counterparty manifest verification outcomes before dial, by plane and outcome (verified, drifted, quarantined, unverified)
+busbar_trust_verify_duration_seconds	histogram	plane	Duration of on-call counterparty manifest verification probes in seconds, by plane

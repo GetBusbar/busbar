@@ -1,0 +1,25 @@
+busbar-owner-ruling v1
+id: OWNER-VERIFY-MANIFEST-ABI-2026-12-24
+
+Approve additive plane revision 6 verify-on-call manifest sighting items
+across compiled-in and external plane plugins:
+
+1. Plane revision 6 (`plane.added`, `ADDITIONS_FP = 0xd55b129de6f6a26b`):
+   - Adds `FB_VERIFY_MANIFEST: u64 = 1 << 7` (`since = 6`; loader enforces
+     `M_PROBE` is declared alongside `FB_VERIFY_MANIFEST`).
+   - Adds `TR_MANIFEST_DOC = 0x020A` (`since = 6, absent = not_stated`) for
+     raw JSON manifest documents canonicalized via RFC 8785 JCS and hashed
+     with SHA-256 in Core.
+   - Adds `TR_MANIFEST_ITEM = 0x020B` (`since = 6, absent = not_stated`) for
+     named raw JSON manifest items canonicalized via RFC 8785 JCS and hashed
+     with SHA-256 in Core.
+   - Adds `SIGHT_RAW_JSON: u32 = 1` and `SIGHT_STALE: u32 = 2` (`since = 6`)
+     for `SightRec.flags`.
+
+2. Zero ABI break:
+   - `plane::FP` (`0x9901ca484715c01f`) and all other kind BASE fingerprints
+     and `GENERIC_FP` remain byte-identical.
+   - Floor remains `PLANE_MIN_REVISION = 1`; existing rev 1..5 plane plugins
+     continue loading unchanged.
+
+admits: 0abed6946d646682e36f75d990bbced080c2b0e4

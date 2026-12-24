@@ -106,6 +106,8 @@ pub struct PlaneDescribe {
     pub single_ask: bool,
     /// Opt-in flag (`D_ANSWER_SLAB`) enabling core 2.3 flat `ANSWER_SLAB` (`0x0063`) answers.
     pub answer_slab: bool,
+    /// Opt-in fact bit (`FB_VERIFY_MANIFEST`) declaring rev 6 verify-on-call manifest sighting support.
+    pub verify_manifest: bool,
     pub metric_labels: Vec<(Box<str>, Box<str>)>,
     pub unit_sums: Vec<UnitSumInfo>,
     /// Client headers readable by the plane; empty fails closed (no headers lent).
@@ -725,6 +727,10 @@ pub fn decode_describe(
     if facts & p::FB_PROBES != 0 && methods & p::M_PROBE == 0 {
         return Err(DescribeInvalid("describe.probes"));
     }
+    if facts & p::FB_VERIFY_MANIFEST != 0 && methods & p::M_PROBE == 0 {
+        return Err(DescribeInvalid("describe.verify_manifest"));
+    }
+    d.verify_manifest = facts & p::FB_VERIFY_MANIFEST != 0;
     d.usage_classes = usage_classes.into();
     if !d
         .legacy_classes
@@ -1611,6 +1617,9 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
 
     fn held_push(&self) -> bool {
         self.describe.held_push
+    }
+    fn verify_manifest(&self) -> bool {
+        self.describe.verify_manifest
     }
 
     fn refusal_envelope(&self, route: u32) -> bool {

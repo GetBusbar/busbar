@@ -46,7 +46,8 @@ pub use money::{
     RateCard, MAX_GROUP_DEPTH,
 };
 pub use planes::{
-    Approval, Breaker, Entry, Labels, Plane, RouteBlocks, StdioCommand, Walks, BREAKER, FAILOVER,
+    parse_verify_duration_ms, Approval, Breaker, Entry, Labels, Plane, RouteBlocks, StdioCommand,
+    Walks, BREAKER, DEFAULT_VERIFY_TTL_MS, FAILOVER,
 };
 pub use rules::unmappable;
 

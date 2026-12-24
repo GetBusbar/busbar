@@ -136,6 +136,9 @@ fn declared(images: &[Image]) -> (Vec<(&Image, busbar_config::Plane)>, Vec<Strin
                 member_keys,
                 strict_member_keys,
                 upstream_name_key,
+                can_verify_manifest: Some(
+                    declared.verify_manifest || (declared.has_probe && !declared.catalog),
+                ),
             };
             planes.push((image, plane));
         }

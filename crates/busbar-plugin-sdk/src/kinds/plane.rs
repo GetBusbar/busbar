@@ -874,6 +874,10 @@ crate::kind! {
                 FINISH_CLOSED = 0x0209, since = 4, absent = not_stated;
                 /// Opt-in describe flag (empty body): plane may emit core 2.3 `ANSWER_SLAB` (`0x0063`) answers.
                 D_ANSWER_SLAB = 0x01D1, since = 5, absent = not_stated;
+                /// Raw JSON manifest document emitted inside `SIGHT` (core canonicalizes via RFC 8785 JCS and hashes with SHA-256).
+                TR_MANIFEST_DOC = 0x020A, since = 6, absent = not_stated;
+                /// Named raw JSON manifest item emitted inside `SIGHT` (`PAIR(name, raw_json)`; core canonicalizes via RFC 8785 JCS and hashes with SHA-256).
+                TR_MANIFEST_ITEM = 0x020B, since = 6, absent = not_stated;
             }
             consts {
                 /// Forward want (`FACT_TEXT`): restrict walk candidates to members served by the named configured provider.
@@ -886,6 +890,12 @@ crate::kind! {
                 F_ASK_PENDING: u32 = 0x20F, since = 4;
                 /// `PlaneReq.flags`: `PlaneReq.identity` carries a `CANDIDATE_TARGET` record for single-ask inline upstream formatting.
                 RQ_INLINE_TARGET: u32 = 32, since = 4;
+                /// Describe fact bit: plane implements rev 6 verify-on-call manifest sighting via `probe(TGT_SIGHT)` and `SIGHT`.
+                FB_VERIFY_MANIFEST: u64 = 1 << 7, since = 6;
+                /// `SightRec.flags`: `SIGHT` tail carries raw JSON manifest records (`TR_MANIFEST_DOC` / `TR_MANIFEST_ITEM`) for core JCS + SHA-256 hashing.
+                SIGHT_RAW_JSON: u32 = 1, since = 6;
+                /// `SightRec.flags`: upstream sighting was unreachable or stale; core marks the counterparty stale without overwriting last-seen digests.
+                SIGHT_STALE: u32 = 2, since = 6;
             }
         }
         /// Handle an inbound client request (or recovery/line request); answer with local response, `FORWARD` + wants, or core intents.
@@ -973,6 +983,9 @@ crate::kind! {
             pub const CH_BODY_MAX: usize = 65_536;
             pub const F_ASK_PENDING_SINCE: u32 = ADDED_CONST_SINCE[3];
             pub const RQ_INLINE_TARGET_SINCE: u32 = ADDED_CONST_SINCE[4];
+            pub const FB_VERIFY_MANIFEST_SINCE: u32 = ADDED_CONST_SINCE[5];
+            pub const SIGHT_RAW_JSON_SINCE: u32 = ADDED_CONST_SINCE[6];
+            pub const SIGHT_STALE_SINCE: u32 = ADDED_CONST_SINCE[7];
 
             /// Emit `D_SINGLE_ASK` to opt into single-ask request (`RQ_INLINE_TARGET`) and
             /// coalesced response (`P_HEAD | P_BODY | P_END`) framing.
