@@ -6,7 +6,7 @@
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 
 use windows_sys::Win32::{
-    Foundation::{ERROR_NO_MORE_FILES, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree},
+    Foundation::{ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE, LocalFree},
     Security::{
         Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1},
         SECURITY_ATTRIBUTES,
@@ -23,8 +23,8 @@ use windows_sys::Win32::{
         },
         SystemInformation::GetSystemDirectoryW,
         Threading::{
-            GetProcessIdOfThread, OpenThread, ResumeThread, THREAD_QUERY_LIMITED_INFORMATION,
-            THREAD_SUSPEND_RESUME,
+            GetProcessId, GetProcessIdOfThread, OpenThread, ResumeThread,
+            THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
         },
     },
 };
@@ -126,8 +126,17 @@ impl Job {
         Ok(Job { handle })
     }
 
-    /// Assigns a `CREATE_SUSPENDED` process to this Job and resumes its unique primary thread.
+    /// Assigns a `CREATE_SUSPENDED` process to this Job and resumes its unique primary thread. `process` must be a
+    /// handle to the process `pid`: `INVALID_HANDLE_VALUE` is also this process's own pseudo-handle, and assigning
+    /// that would have closing the Job kill the host.
     pub fn contain(&self, process: RawHandle, pid: u32) -> Result<(), JobError> {
+        if process.is_null() || process == INVALID_HANDLE_VALUE {
+            return Err(JobError::Containment);
+        }
+        // SAFETY: Win32 validates `process` as a handle table index and answers 0 for one that is not a process.
+        if pid == 0 || unsafe { GetProcessId(process) } != pid {
+            return Err(JobError::Containment);
+        }
         // SAFETY: `self.handle` is an open Job handle; Win32 validates `process` as a handle table index.
         if unsafe { AssignProcessToJobObject(raw(&self.handle), process) } == 0 {
             return Err(JobError::Containment);
@@ -149,8 +158,8 @@ impl Job {
             // SAFETY: same open snapshot and initialized `entry`.
             present = unsafe { Thread32Next(raw(&snapshot), &mut entry) };
         }
-        // SAFETY: `GetLastError` reads this thread's last error with no preconditions.
-        if unsafe { GetLastError() } != ERROR_NO_MORE_FILES {
+        let ended = std::io::Error::last_os_error().raw_os_error();
+        if ended != Some(ERROR_NO_MORE_FILES as i32) {
             return Err(JobError::PrimaryThread);
         }
         let id = found.ok_or(JobError::PrimaryThread)?;
@@ -193,6 +202,11 @@ mod tests {
         let job = super::Job::kill_on_close().expect("job");
         assert_eq!(
             job.contain(std::ptr::null_mut(), 0),
+            Err(super::JobError::Containment)
+        );
+        // This process's own pseudo-handle: contained, the next line would end the test itself.
+        assert_eq!(
+            job.contain(super::INVALID_HANDLE_VALUE, std::process::id()),
             Err(super::JobError::Containment)
         );
         job.stop().expect("stop an empty job");

@@ -8954,6 +8954,10 @@ hooks:
     #[test]
     fn is_public_header_matches_legacy_classification_lengths_0_to_40() {
         fn legacy(name: &str) -> bool {
+            // Since the SDK's own fix, every `x-ratelimit-*` name, whatever other header shares its length.
+            if name.len() >= 16 && name.as_bytes()[..12].eq_ignore_ascii_case(b"x-ratelimit-") {
+                return true;
+            }
             match name.len() {
                 4 => {
                     name.eq_ignore_ascii_case("date")
@@ -8977,7 +8981,6 @@ hooks:
                 }
                 22 => name.eq_ignore_ascii_case("x-content-type-options"),
                 25 => name.eq_ignore_ascii_case("strict-transport-security"),
-                n if n >= 12 => name.as_bytes()[..12].eq_ignore_ascii_case(b"x-ratelimit-"),
                 _ => false,
             }
         }

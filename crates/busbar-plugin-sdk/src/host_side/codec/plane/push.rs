@@ -37,17 +37,23 @@ pub fn held_take(recs: &[u8]) -> Option<(&str, &[u8])> {
     Some((named, body))
 }
 
-/// A queued held push as core kept it: its first record's text (the PUSH_REF) and its BODY.
+/// A queued held push as core kept it: the text of the PUSH_REF it opens with and its first BODY. None unless every
+/// record is well framed.
 pub fn held_named_body(recs: &[u8]) -> Option<(&str, &[u8])> {
-    let named = Records::new(recs)
-        .next()
-        .and_then(Result::ok)
-        .and_then(|rec| rec.text().ok())?;
-    let body = Records::new(recs)
-        .map_while(Result::ok)
-        .find(|rec| rec.tag == plane::tag::BODY)?
-        .body;
-    Some((named, body))
+    let mut records = Records::new(recs);
+    let first = records.next()?.ok()?;
+    if first.tag != plane::tag::PUSH_REF {
+        return None;
+    }
+    let named = first.text().ok()?;
+    let mut body = None;
+    for rec in records {
+        let rec = rec.ok()?;
+        if rec.tag == plane::tag::BODY && body.is_none() {
+            body = Some(rec.body);
+        }
+    }
+    Some((named, body?))
 }
 
 /// A PUSH_TARGET set's records (after its PUSH_TRUST was taken out): method, address, task, headers.
@@ -60,8 +66,8 @@ pub struct PushSet<'r> {
 }
 
 /// The records of a PUSH_TARGET set: H_METHOD, PUSH_URL, PUSH_REF once each, PAIR headers (at most `headers_max`,
-/// named, at most `header_bytes_max` bytes framed), nothing else; the method 1..=16 upper-case letters, the task
-/// 1..=`task_max` bytes. `Err` is the host's Invalid.
+/// named, at most `header_bytes_max` bytes framed), nothing else; the method 1..=16 upper-case letters, the address
+/// not empty, the task 1..=`task_max` bytes. `Err` is the host's Invalid.
 pub fn read_set(
     recs: &[u8],
     headers_max: usize,
@@ -107,9 +113,12 @@ pub fn read_set(
     let task = task
         .filter(|t| !t.is_empty() && t.len() <= task_max)
         .ok_or(crate::host_side::codec::Invalid)?;
+    let url = url
+        .filter(|url| !url.is_empty())
+        .ok_or(crate::host_side::codec::Invalid)?;
     Ok(PushSet {
         method,
-        url: url.ok_or(crate::host_side::codec::Invalid)?,
+        url,
         task,
         headers,
     })

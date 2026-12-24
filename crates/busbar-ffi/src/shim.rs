@@ -175,6 +175,16 @@ unsafe fn enter<'e, M: Image>(inst: *const c_void) -> Option<&'e InstOf<M>> {
     unsafe { inst.cast::<InstOf<M>>().as_ref() }
 }
 
+/// The status of an entry that leaves no chain parked. NEED would have the host resume a token whose slot is gone, so
+/// it is FAULT.
+fn chainless(status: Status) -> Status {
+    if status == Status::NEED {
+        Status::FAULT
+    } else {
+        status
+    }
+}
+
 fn drive_new<M: Image>(
     table: &Slots<ChainBox<M::Reply, M::Inbox>>,
     mut cb: ChainBox<M::Reply, M::Inbox>,
@@ -184,7 +194,7 @@ fn drive_new<M: Image>(
         M::poll(ChainRef::new(&mut cb), None, &mut *out)
     }));
     match step {
-        Ok(Step::Ready(status)) => status,
+        Ok(Step::Ready(status)) => chainless(status),
         Ok(Step::Need) => publish(table, table.insert_raw(cb), Status::NEED, |token| {
             M::parked(token, out)
         }),
@@ -479,7 +489,7 @@ pub(crate) unsafe extern "C" fn open<M: Image>(
         };
         let chained = ChainBytes::of(config, &id);
         match M::open(h, config, chained, flags, &mut out) {
-            Opening::Done(status) => status,
+            Opening::Done(status) => chainless(status),
             Opening::Chain(fut, extra) => {
                 drive_new::<M>(M::global(), ChainBox::new(fut, id, extra), &mut out)
             }
@@ -515,7 +525,8 @@ pub(crate) unsafe extern "C" fn resume<M: Image>(
         let Some(cb) = chains.get_mut_raw(index, generation) else {
             return Status::FAULT;
         };
-        let results = ChainBytes::of(results, cb.id());
+        let step = cb.next_step();
+        let results = ChainBytes::of_step(results, cb.id(), step);
         let step = catch_unwind(AssertUnwindSafe(|| {
             M::poll(ChainRef::new(cb), Some(results), &mut out)
         }));
@@ -525,7 +536,7 @@ pub(crate) unsafe extern "C" fn resume<M: Image>(
             }),
             Ok(Step::Ready(status)) => {
                 drop(chains.remove_raw(index, generation));
-                status
+                chainless(status)
             }
             Ok(Step::Fault) | Err(_) => {
                 drop(chains.remove_raw(index, generation));

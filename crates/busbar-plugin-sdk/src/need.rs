@@ -347,7 +347,8 @@ pub mod api {
         },
     }
     pub enum RecordOut {
-        Value(Option<Vec<u8>>),
+        /// The value read, or `None`. Wiped on drop: a sealed record's value is a secret core opened.
+        Value(Option<SecureVec>),
         Won(bool),
         Done,
         List(Vec<(Vec<u8>, Vec<u8>)>),
@@ -1573,7 +1574,7 @@ pub mod api {
         let res = results.next(op::RECORD)?;
         Ok(match record {
             Record::Get { .. } | Record::GetSealed { .. } => {
-                RecordOut::Value((res.a == 1).then(|| res.data0.to_vec()))
+                RecordOut::Value((res.a == 1).then(|| SecureVec::from(res.data0)))
             }
             Record::Put { .. } | Record::PutSealed { .. } | Record::Del { .. } => RecordOut::Done,
             Record::Claim { .. } | Record::ClaimSealed { .. } => RecordOut::Won(res.a == 1),
@@ -2095,7 +2096,9 @@ pub mod api {
             ));
             let mut req = Req::Record(Record::Get { key: b"k" });
             let answer = record_answer(&mut req, &mut Results::at(bytes, 2, 9));
-            assert!(matches!(answer, Ok(RecordOut::Value(Some(ref v))) if v == b"value"));
+            assert!(
+                matches!(answer, Ok(RecordOut::Value(Some(ref v))) if v.as_slice() == b"value")
+            );
 
             let conn = Conn { id: 3, chain: 9 };
             let foreign = Conn { id: 4, chain: 8 };
@@ -2293,7 +2296,7 @@ pub mod api {
             let mut req = Req::Record(Record::GetSealed { key: b"reg/c1" });
             assert!(matches!(
                 record_answer(&mut req, &mut Results::at(bytes, 0, 9)),
-                Ok(RecordOut::Value(Some(ref v))) if v == b"client-secret"
+                Ok(RecordOut::Value(Some(ref v))) if v.as_slice() == b"client-secret"
             ));
             let mut req = Req::Record(Record::PutSealed {
                 key: b"reg/c1",

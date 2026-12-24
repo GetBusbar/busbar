@@ -842,12 +842,20 @@ pub fn tagged(name: &str, value: Value) -> Value {
 /// [`tagged`] for a tag a document wrote. The registry lives as long as the process, so a read adds
 /// no long name and none past the first 4,096; a registered one always reads.
 fn read_tagged<E: serde::de::Error>(name: &str, value: Value) -> Result<Value, E> {
-    let names = tag_names();
-    if (names.len() >= 4096 || name.len() > 256) && !names.contains(name) {
-        return Err(E::custom("too many or too long application tags"));
-    }
+    // Counted and added under one lock, so reads on other threads cannot pass the cap together.
+    let mut names = tag_names();
+    let index = match names.get_index_of(name) {
+        Some(index) => index,
+        None if names.len() >= 4096 || name.len() > 256 => {
+            return Err(E::custom("too many or too long application tags"));
+        }
+        None => names.insert_full(name.to_owned()).0,
+    };
     drop(names);
-    Ok(tagged(name, value))
+    Ok(Value::Tag(
+        APPLICATION_TAG_BASE + index as u64,
+        Box::new(value),
+    ))
 }
 
 /// The application tag on `value`, when it is a tagged node.
@@ -1134,11 +1142,11 @@ where
 {
     refuse_control_characters(text)?;
     let mut track = serde_path_to_error::Track::new();
-    let outer = HOPS.replace(Some(Hops::default()));
+    let mirror = Mirror::begin();
     let read = serde_saphyr::with_deserializer_from_str_with_options(text, options(), |de| {
         read(serde_path_to_error::Deserializer::new(de, &mut track))
     });
-    let hops = HOPS.replace(outer).and_then(|hops| hops.failed);
+    let hops = mirror.failed();
     read.map_err(|e| Error::from(e).at_path(track.path(), hops))
 }
 
@@ -1155,12 +1163,12 @@ where
     F: for<'t> FnOnce(TrackedValue<'t>) -> Result<R, Error>,
 {
     let mut track = serde_path_to_error::Track::new();
-    let outer = HOPS.replace(Some(Hops::default()));
+    let mirror = Mirror::begin();
     let read = read(serde_path_to_error::Deserializer::new(
         deserializer(value),
         &mut track,
     ));
-    let hops = HOPS.replace(outer).and_then(|hops| hops.failed);
+    let hops = mirror.failed();
     read.map_err(|e| e.at_path(track.path(), hops))
 }
 
@@ -1206,6 +1214,29 @@ struct Hops {
 
 thread_local! {
     static HOPS: std::cell::RefCell<Option<Hops>> = const { std::cell::RefCell::new(None) };
+}
+
+/// One tracked read's own [`HOPS`]; the hops of the read it is nested in come back on drop, on unwind too.
+struct Mirror {
+    outer: Option<Hops>,
+}
+
+impl Mirror {
+    fn begin() -> Self {
+        Mirror {
+            outer: HOPS.replace(Some(Hops::default())),
+        }
+    }
+    /// Ends the read: the hops to its first failure.
+    fn failed(self) -> Option<Vec<Hop>> {
+        HOPS.with_borrow_mut(|hops| hops.as_mut().and_then(|hops| hops.failed.take()))
+    }
+}
+
+impl Drop for Mirror {
+    fn drop(&mut self) {
+        HOPS.set(self.outer.take());
+    }
 }
 
 /// Run `read` one hop below the current node: `hop` is mirrored while it runs and, if it fails,
@@ -3575,3 +3606,7 @@ mod mapping_regressions {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "yaml_tests.rs"]
+mod side_tests;

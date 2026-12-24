@@ -444,19 +444,25 @@ pub enum CommitOpRead<'o> {
 }
 
 /// A COMMIT intent's ops, in order, handed to `f`: predicates (REC_PRED) only before the first write (REC_PUT,
-/// REC_DEL), every key at most `max_key` bytes (the records' own key bound, the host's). Anything else is `Err`,
-/// which the host answers R_INVALID; an empty COMMIT or one past `commit::MAX_OPS` ops is the caller's to refuse.
+/// REC_DEL), every key 1..=`max_key` bytes (the records' own key bound, the host's), no flag bit or reserved word
+/// the op does not define. Anything else is `Err`, which the host answers R_INVALID; an empty COMMIT or one past
+/// `commit::MAX_OPS` ops is the caller's to refuse.
 pub fn read_commit_ops<'o>(
     raw: &'o [u8],
     max_key: usize,
     f: &mut dyn FnMut(CommitOpRead<'o>),
 ) -> Result<(), crate::host_side::codec::Invalid> {
+    let key_ok = |len: usize| (1..=max_key).contains(&len);
     let split_key = |tail: &'o [u8], key_len: u32| -> Option<(&'o [u8], &'o [u8])> {
-        let at = usize::try_from(key_len).ok()?;
-        if at > max_key {
-            return None;
-        }
+        let at = usize::try_from(key_len).ok().filter(|&at| key_ok(at))?;
         tail.split_at_checked(at)
+    };
+    let known = |flags: u32, bits: u32| {
+        if flags & !(bits | commit::REC_CALLER) == 0 {
+            Ok(())
+        } else {
+            Err(crate::host_side::codec::Invalid)
+        }
     };
     let mut mutating = false;
     for rec in Records::new(raw) {
@@ -466,6 +472,7 @@ pub fn read_commit_ops<'o>(
                 let (head, tail) = rec
                     .pod_tail::<RecPredRec>()
                     .map_err(|_| crate::host_side::codec::Invalid)?;
+                known(head.flags, commit::PRED_MASK)?;
                 let (key, value) =
                     split_key(tail, head.key_len).ok_or(crate::host_side::codec::Invalid)?;
                 let caller = head.flags & commit::REC_CALLER != 0;
@@ -483,6 +490,7 @@ pub fn read_commit_ops<'o>(
                 let (head, tail) = rec
                     .pod_tail::<RecPutRec>()
                     .map_err(|_| crate::host_side::codec::Invalid)?;
+                known(head.flags, 0)?;
                 let (key, value) =
                     split_key(tail, head.key_len).ok_or(crate::host_side::codec::Invalid)?;
                 CommitOpRead::Put {
@@ -497,6 +505,10 @@ pub fn read_commit_ops<'o>(
                 let (head, key) = rec
                     .pod_tail::<RecDelRec>()
                     .map_err(|_| crate::host_side::codec::Invalid)?;
+                known(head.flags, 0)?;
+                if head._r != 0 || !key_ok(key.len()) {
+                    return Err(crate::host_side::codec::Invalid);
+                }
                 CommitOpRead::Del {
                     key,
                     caller: head.flags & commit::REC_CALLER != 0,

@@ -213,8 +213,9 @@ impl MemIo {
             let Some(entry) = self.tasks.get_mut(id).and_then(Option::as_mut) else {
                 continue;
             };
-            // Cleared before the poll, so a wake during it queues the task again.
-            entry.waker.queued.store(false, Ordering::Release);
+            // Cleared before the poll, so a wake during it queues the task again. A swap, not a store: a wake from
+            // another thread that still found the flag set is read here, so this poll sees what that thread wrote.
+            entry.waker.queued.swap(false, Ordering::AcqRel);
             let waker = Waker::from(entry.waker.clone());
             let mut cx = Context::from_waker(&waker);
             polls += 1;

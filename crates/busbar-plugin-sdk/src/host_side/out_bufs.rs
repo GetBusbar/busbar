@@ -129,13 +129,21 @@ impl HostOut {
     }
 
     // Lend the clean zeroed block via `OutLease::clean` for one plugin call, clamping the returned length to host cap.
+    // None: too many entries are nested on this thread; the block stays held here.
     pub(crate) fn lend<R>(&mut self, call: impl FnOnce(&mut OutLease) -> R) -> Option<R> {
         let mut held = self.buf.take()?;
         if held.len != 0 || held.high_water != 0 {
             held.clear();
         }
         let block = core::mem::take(&mut held.buf);
-        let mut lease = OutLease::clean(block, held.max_out)?;
+        let mut lease = match OutLease::clean(block, held.max_out) {
+            Ok(lease) => lease,
+            Err(block) => {
+                held.buf = block;
+                self.buf = Some(held);
+                return None;
+            }
+        };
         let answer = call(&mut lease);
         let (block, len) = lease.into_buf();
         held.buf = block;
@@ -161,6 +169,8 @@ impl HostOut {
         };
         let held = self.buf.as_mut()?;
         let end = held.len.checked_add(n)?;
+        // Whatever is read into it: a later growth moves it as a secret.
+        held.secret = true;
         held.raise(end);
         held.buf.get_mut(held.len..end)
     }
@@ -1443,3 +1453,7 @@ mod tests {
         assert!(shared_ops().0 >= before + 3, "one pop or more per class");
     }
 }
+
+#[cfg(test)]
+#[path = "out_bufs_tests.rs"]
+mod side_tests;

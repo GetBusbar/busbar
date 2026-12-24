@@ -106,6 +106,24 @@ mod tests {
             b""
         );
         assert!(super::set_extended(&file, b"not an acl").is_err());
+        // One entry: `everyone` (gid 12) may not delete the file.
+        let deny = b"!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:deny:delete\n";
+        super::set_extended(&file, deny).expect("set one entry");
+        let written = super::read_extended(&file, <[u8]>::to_vec).expect("read");
+        assert_eq!(
+            String::from_utf8_lossy(&written),
+            String::from_utf8_lossy(deny)
+        );
+        super::set_extended(&file, &written).expect("set what was read");
+        assert_eq!(
+            super::read_extended(&file, <[u8]>::to_vec).expect("read"),
+            written
+        );
+        super::set_extended(&file, b"").expect("clear");
+        assert_eq!(
+            super::read_extended(&file, <[u8]>::to_vec).expect("read"),
+            b""
+        );
         drop(file);
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }

@@ -356,6 +356,10 @@ impl Describe<'_> {
     ) -> &mut Self {
         self.write(|w| w.put_nested(tag, f))
     }
+    /// Fails the whole describe: an item that cannot be stated must not go missing.
+    pub(crate) fn refuse(&mut self) -> &mut Self {
+        self.write(|_| Err(Full))
+    }
     fn write(&mut self, f: impl FnOnce(&mut Out<'_>) -> Result<(), Full>) -> &mut Self {
         if !self.full && f(&mut self.out).is_err() {
             self.full = true;

@@ -238,7 +238,8 @@ fn free_shard_idx() -> usize {
     std::thread_local! {
         static SHARD: usize = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & (FREE_SHARDS - 1);
     }
-    SHARD.with(|&i| i)
+    // A slot freed while this thread's locals are being destroyed still goes back to a list; any shard serves.
+    SHARD.try_with(|&i| i).unwrap_or(0)
 }
 
 #[cfg(loom)]
@@ -721,19 +722,24 @@ pub(crate) unsafe fn drop_inst<P, S, R, X>(inst: *const c_void) {
         // SAFETY: `chains` is a valid initialized field of the uniquely owned `Inst`, dropped once first.
         unsafe { core::ptr::drop_in_place(chains) }
     }));
-    // SAFETY: `owned` is dropped once after all chain futures borrowing `plugin` have been dropped.
-    unsafe { core::ptr::drop_in_place(owned) };
-    if let Err(payload) = chains {
-        std::panic::resume_unwind(payload);
-    }
+    let owned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: `owned` is dropped once after all chain futures borrowing `plugin` have been dropped.
+        unsafe { core::ptr::drop_in_place(owned) }
+    }));
     // SAFETY: frees the original `Box<Inst>` allocation with matching layout without double-dropping fields.
     drop(unsafe { Box::from_raw(p.cast::<core::mem::MaybeUninit<Inst<P, S, R, X>>>()) });
+    // Only now, so a destructor's panic never leaks the allocation.
+    if let Err(payload) = chains.and(owned) {
+        std::panic::resume_unwind(payload);
+    }
 }
 
 /// Boxed async chain future paired with its `ChainId` and adapter state.
 pub struct ChainBox<R, X> {
     fut: Pin<Box<dyn Future<Output = R> + Send + 'static>>,
     id: ChainId,
+    /// 0 until the first resume, then one more at each: it bounds which results a `ChainBytes` may still read.
+    step: u64,
     extra: X,
 }
 
@@ -743,7 +749,17 @@ impl<R, X> ChainBox<R, X> {
         id: ChainId,
         extra: X,
     ) -> Self {
-        ChainBox { fut, id, extra }
+        ChainBox {
+            fut,
+            id,
+            step: 0,
+            extra,
+        }
+    }
+    /// Begins the step of one resume and returns its number.
+    pub(crate) fn next_step(&mut self) -> u64 {
+        self.step += 1;
+        self.step
     }
     pub(crate) fn id(&self) -> &ChainId {
         &self.id
@@ -774,7 +790,7 @@ impl<'c, R, X> ChainRef<'c, R, X> {
         ChainRef { cb }
     }
     pub fn poll(&mut self) -> Poll<R> {
-        let _current = CurrentGuard::enter(self.cb.id);
+        let _current = CurrentGuard::enter(self.cb.id, self.cb.step);
         let mut cx = Context::from_waker(Waker::noop());
         self.cb.fut.as_mut().poll(&mut cx)
     }
@@ -1118,14 +1134,14 @@ mod tests {
 
         let stash = ChainBytes::of(Bytes::new(&STASHED), &ids[0]);
         {
-            let _current = CurrentGuard::enter(ids[3]);
+            let _current = CurrentGuard::enter(ids[3], 0);
             let read = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| stash.to_vec()));
             assert!(
                 read.is_err(),
                 "the first chain's bytes are refused under the chain that holds its token now"
             );
         }
-        let _current = CurrentGuard::enter(ids[0]);
+        let _current = CurrentGuard::enter(ids[0], 0);
         assert_eq!(stash.to_vec(), b"stash", "and read under their own chain");
     }
 

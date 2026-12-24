@@ -6,11 +6,10 @@
 use crate::plane::{self as p, tag as t};
 use crate::records::{Rec, RecErr, Records, U32Rec};
 
-/// `RouteRec.methods` bitmask constants (`GET` = 1, `POST` = 1 << 2).
-pub const METHOD_GET: u32 = 1;
-pub const METHOD_POST: u32 = 1 << 2;
-const ROUTE_BITS: u32 =
-    p::ROUTE_CATALOG | p::ROUTE_ADMIN | p::ROUTE_LINE | p::ROUTE_RECOVERY | p::ROUTE_UPGRADE;
+/// `RouteRec.methods` bitmask constants.
+pub use crate::codes::route::{METHOD_GET, METHOD_POST};
+use crate::vocab::route1::ROUTE_ALL;
+
 /// D_MOUNT's grammar: `/` then one or more `/`-separated segments of RFC 3986 unreserved characters
 /// (`[A-Za-z0-9._~-]`), none empty, `.` or `..` (so the resource `<public_url><mount>` is a path no
 /// normalisation moves), no trailing `/`, at most 128 bytes.
@@ -131,7 +130,7 @@ pub fn route_media_ok(accepts: u32, flags: u32) -> bool {
 
 /// Validates `RouteRec` flag and method invariants; caller classes are checked by [`caller_rules`].
 pub fn route_rules(r: &p::RouteRec) -> Result<(), &'static str> {
-    if r.flags & !ROUTE_BITS != 0 || r.methods == 0 {
+    if r.flags & !ROUTE_ALL != 0 || r.methods == 0 {
         return Err("describe.route");
     }
     let alone = |bit: u32| r.flags & bit == 0 || r.flags == bit;

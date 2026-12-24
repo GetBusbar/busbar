@@ -10,7 +10,9 @@ use crate::hook::tag as htag;
 use crate::host::Host;
 use crate::need::ChainBytes;
 use crate::plugin::Describe;
-use crate::records::{FactRec, FactTextRec, Full, Out, Rec, RecErr, Records, Reply, Writer, tag};
+use crate::records::{
+    FactRec, FactTextRec, Full, Out, RawWrite, Rec, RecErr, Records, Reply, Writer, tag,
+};
 
 /// A decision point: where in a request core asks the hook.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -395,11 +397,21 @@ pub type OpinionIo = Verdicts<Reply>;
 #[doc(hidden)]
 pub trait Sink {
     fn w(&mut self) -> &mut impl Writer;
+    /// How many bytes the sink holds.
+    fn mark(&mut self) -> usize;
+    /// Drops, wiped, what was written past `mark`.
+    fn roll_back(&mut self, mark: usize);
 }
 
 impl Sink for &mut Out<'_> {
     fn w(&mut self) -> &mut impl Writer {
         &mut **self
+    }
+    fn mark(&mut self) -> usize {
+        RawWrite::written(&**self)
+    }
+    fn roll_back(&mut self, mark: usize) {
+        RawWrite::truncate(&mut **self, mark);
     }
 }
 
@@ -407,9 +419,25 @@ impl Sink for Reply {
     fn w(&mut self) -> &mut impl Writer {
         self
     }
+    fn mark(&mut self) -> usize {
+        RawWrite::written(self)
+    }
+    fn roll_back(&mut self, mark: usize) {
+        RawWrite::truncate(self, mark);
+    }
 }
 
 impl<W: Sink> Verdicts<W> {
+    /// A VERDICT and what it carries, or neither: a verb without its payload is another opinion.
+    fn whole(&mut self, write: impl FnOnce(&mut Self) -> Result<(), Full>) -> Result<(), Full> {
+        let mark = self.w.mark();
+        let wrote = write(self);
+        if wrote.is_err() {
+            self.w.roll_back(mark);
+        }
+        wrote
+    }
+
     fn verdict(&mut self, verb: u32, reject_status: u32) -> Result<(), Full> {
         let v = wire::Verdict {
             verb,
@@ -419,9 +447,11 @@ impl<W: Sink> Verdicts<W> {
     }
 
     fn order(&mut self, verb: u32, order: impl IntoIterator<Item = u32>) -> Result<(), Full> {
-        self.verdict(verb, 0)?;
-        self.w.w().put_u32s(htag::ORDER, |words| {
-            order.into_iter().try_for_each(|index| words.push(index))
+        self.whole(|v| {
+            v.verdict(verb, 0)?;
+            v.w.w().put_u32s(htag::ORDER, |words| {
+                order.into_iter().try_for_each(|index| words.push(index))
+            })
         })
     }
 
@@ -442,22 +472,28 @@ impl<W: Sink> Verdicts<W> {
 
     /// Route only to candidates carrying one of these tags.
     pub fn restrict<'t>(&mut self, tags: impl IntoIterator<Item = &'t str>) -> Result<(), Full> {
-        self.verdict(wire::VERB_RESTRICT, 0)?;
-        tags.into_iter()
-            .try_for_each(|t| self.w.w().put_text(htag::RESTRICT, t))
+        self.whole(|v| {
+            v.verdict(wire::VERB_RESTRICT, 0)?;
+            tags.into_iter()
+                .try_for_each(|t| v.w.w().put_text(htag::RESTRICT, t))
+        })
     }
 
     /// Refuse the request, with this HTTP status (core's default when `None`) and message.
     pub fn reject(&mut self, status: Option<u16>, message: &str) -> Result<(), Full> {
-        self.verdict(wire::VERB_REJECT, u32::from(status.unwrap_or(0)))?;
-        self.w.w().put_text(htag::MESSAGE, message)
+        self.whole(|v| {
+            v.verdict(wire::VERB_REJECT, u32::from(status.unwrap_or(0)))?;
+            v.w.w().put_text(htag::MESSAGE, message)
+        })
     }
 
     /// Replace the request body with `body`. At a send or output call (`stage::SEND`, `stage::OUTPUT`, hook revision
     /// 2) `body` is the content's wire bytes, sent or released exactly; only under `grant::RW`.
     pub fn rewrite(&mut self, body: &[u8]) -> Result<(), Full> {
-        self.verdict(wire::VERB_REWRITE, 0)?;
-        self.w.w().put(htag::REWRITE, body)
+        self.whole(|v| {
+            v.verdict(wire::VERB_REWRITE, 0)?;
+            v.w.w().put(htag::REWRITE, body)
+        })
     }
 
     /// Guardrails E11: one observation of the declared metric `id` (its D_METRIC position), `op` one of
@@ -633,3 +669,7 @@ mod tests {
         assert_eq!((obs.id, obs.op, obs.value), (1, metric_op::SET, 2.5));
     }
 }
+
+#[cfg(test)]
+#[path = "hook_adapter_tests.rs"]
+mod side_tests;

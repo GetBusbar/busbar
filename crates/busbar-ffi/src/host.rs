@@ -16,6 +16,11 @@ use crate::raw::{Bytes, Ctx, Host, KindCode, RawLent, RawOut, Status, TOKEN_SESS
 use crate::shim::bytes_have_finish_closed as has_finish_closed;
 use crate::vt::{Call, Entry, Kind};
 
+#[cfg(test)]
+#[cfg(not(loom))]
+#[path = "host_tests.rs"]
+mod side_tests;
+
 #[cfg(all(test, not(loom)))]
 mod fixed_loan_tests {
     use super::*;
@@ -434,8 +439,8 @@ struct Active {
     serial: u64,
     identity: usize,
     max_out: usize,
-    // Furthest byte exposed to the plugin (the whole lent window, or `usize::MAX` after growing into a pooled class) so
-    // `into_buf` wipes `[len, exposed)`: an entry may write its whole window and report fewer bytes.
+    // End of the writable window the plugin was given (`RawOut::cap`), so `into_buf` wipes `[len, exposed)`: an entry
+    // may write its whole window and report fewer bytes.
     exposed: usize,
     buf: ActiveBuffer,
 }
@@ -458,18 +463,20 @@ impl ActiveStack {
         }
     }
 
+    #[cfg(test)]
+    #[cfg(not(loom))]
     fn len(&self) -> usize {
         self.len
     }
 
     #[inline]
-    fn push(&mut self, active: Active) -> bool {
+    fn push(&mut self, active: Active) -> Result<(), Active> {
         let Some(entry) = self.entries.get_mut(self.len) else {
-            return false;
+            return Err(active);
         };
         *entry = Some(active);
         self.len += 1;
-        true
+        Ok(())
     }
 
     #[inline]
@@ -492,8 +499,12 @@ impl ActiveStack {
     }
 
     #[inline]
-    fn get(&self, serial: u64) -> Option<&Active> {
-        self.entries.get(self.index_of(serial)?)?.as_ref()
+    fn owned_mut(&mut self, serial: u64) -> Option<&mut Vec<u8>> {
+        let at = self.index_of(serial)?;
+        match &mut self.entries.get_mut(at)?.as_mut()?.buf {
+            ActiveBuffer::Owned(buf) => Some(buf),
+            ActiveBuffer::Fixed => None,
+        }
     }
 
     #[inline]
@@ -529,28 +540,32 @@ impl OutLease<'static> {
     /// Zeroes and leases `buf` for one entry, growing up to `max_out`. Returns `None` if `DEPTH` is reached.
     pub fn new(mut buf: Vec<u8>, max_out: usize) -> Option<Self> {
         buf.fill(0);
-        Self::clean(buf, max_out)
+        Self::clean(buf, max_out).ok()
     }
 
     /// Leases an already-zeroed `buf` without re-zeroing; writable window is clamped to `min(buf.len(), max_out)`.
-    pub fn clean(mut buf: Vec<u8>, max_out: usize) -> Option<Self> {
+    /// `Err` hands `buf` back untouched when `DEPTH` is reached.
+    pub fn clean(mut buf: Vec<u8>, max_out: usize) -> Result<Self, Vec<u8>> {
         let window = buf.len().min(max_out);
         let raw = RawOut::over(buf.get_mut(..window).unwrap_or(&mut []));
-        let serial = NEXT_LEASE.get().checked_add(1)?;
+        let Some(serial) = NEXT_LEASE.get().checked_add(1) else {
+            return Err(buf);
+        };
+        let active = Active {
+            serial,
+            identity: 0,
+            max_out,
+            exposed: window,
+            buf: ActiveBuffer::Owned(buf),
+        };
+        if let Err(refused) = ACTIVE.with_borrow_mut(|stack| stack.push(active)) {
+            return Err(match refused.buf {
+                ActiveBuffer::Owned(buf) => buf,
+                ActiveBuffer::Fixed => Vec::new(),
+            });
+        }
         NEXT_LEASE.set(serial);
-        let pushed = ACTIVE.with_borrow_mut(|stack| {
-            if stack.len() >= DEPTH {
-                return false;
-            }
-            stack.push(Active {
-                serial,
-                identity: 0,
-                max_out,
-                exposed: window,
-                buf: ActiveBuffer::Owned(buf),
-            })
-        });
-        pushed.then_some(OutLease {
+        Ok(OutLease {
             raw,
             serial,
             fixed: None,
@@ -581,7 +596,7 @@ impl OutLease<'static> {
                 buf: ActiveBuffer::Fixed,
             })
         });
-        if !pushed {
+        if pushed.is_err() {
             return None;
         }
         NEXT_LEASE.set(serial);
@@ -630,25 +645,19 @@ impl OutLease<'_> {
         &mut self.raw
     }
 
-    /// Passes the written `[0, len)` answer slice to `f`.
+    /// Passes the written `[0, len)` answer slice to `f`, which may lease and enter other entries: the buffer is out
+    /// of `ACTIVE` while `f` runs, so a second read of this same lease inside `f` sees no bytes.
     pub fn with_answer<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
         let len = self.raw.len();
         if let Some(buf) = &self.fixed {
             return f(buf.get(..len).unwrap_or(&[]));
         }
-        ACTIVE.with_borrow(|stack| {
-            let answer = stack
-                .get(self.serial)
-                .and_then(|active| match &active.buf {
-                    ActiveBuffer::Owned(buf) => buf.get(..len),
-                    ActiveBuffer::Fixed => None,
-                })
-                .unwrap_or(&[]);
-            f(answer)
-        })
+        let read = ReadAnswer::of(self.serial);
+        f(read.buf.get(..len).unwrap_or(&[]))
     }
 
-    /// Reclaims an owned buffer after wiping `[len, exposed)` so pooled blocks carry no trailing bytes.
+    /// Reclaims an owned buffer after wiping `[len, exposed)` so pooled blocks carry no trailing bytes. The length
+    /// returned never passes the buffer, whatever the plugin wrote.
     #[inline]
     pub fn into_buf(self) -> (Vec<u8>, usize) {
         let len = self.raw.len();
@@ -659,6 +668,7 @@ impl OutLease<'_> {
                 exposed,
                 ..
             }) => {
+                let len = len.min(buf.len());
                 let end = exposed.min(buf.len());
                 if let Some(tail) = buf.get_mut(len..end) {
                     tail.fill(0);
@@ -674,6 +684,35 @@ impl OutLease<'_> {
         };
         core::mem::forget(self);
         (buf, len)
+    }
+}
+
+/// An owned answer buffer out of `ACTIVE` for one read; put back on drop, on unwind too.
+struct ReadAnswer {
+    serial: u64,
+    buf: Vec<u8>,
+}
+
+impl ReadAnswer {
+    fn of(serial: u64) -> Self {
+        let buf = ACTIVE.with_borrow_mut(|stack| stack.owned_mut(serial).map(core::mem::take));
+        Self {
+            serial,
+            buf: buf.unwrap_or_default(),
+        }
+    }
+}
+
+impl Drop for ReadAnswer {
+    fn drop(&mut self) {
+        let _ = ACTIVE.try_with(|stack| {
+            if let Some(slot) = stack.borrow_mut().owned_mut(self.serial) {
+                core::mem::swap(slot, &mut self.buf);
+            }
+        });
+        // Empty once swapped back. Otherwise its lease is gone and nothing else wipes it.
+        self.buf.fill(0);
+        core::hint::black_box(&self.buf);
     }
 }
 
@@ -726,8 +765,10 @@ pub fn answer(raw: &mut RawOut, bytes: &[u8]) -> bool {
 /// and not left to the safe crate that builds the table: `table` serves both ids itself, and `HELD` keeps one
 /// reference to the owner of the span from before the OK until RELEASE.
 pub mod lend {
-    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use core::hash::BuildHasher as _;
+    use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
     use std::collections::HashMap;
+    use std::collections::hash_map::{Entry, RandomState};
     use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
     use crate::raw::{Ctx, Host, HostFns, RawOut, SERVICE_HOLD, SERVICE_RELEASE, Status};
@@ -790,11 +831,38 @@ pub mod lend {
                 .is_some_and(|end| end <= start.saturating_add(bytes.len()))
     }
 
-    /// One held blob: the owner reference that keeps it alive, and the span it was held for.
+    /// Live holds at most, over every plugin. Past it HOLD is REFUSED and the plane copies, so no plugin can pin
+    /// request snapshots without end.
+    pub const HOLDS_MAX: usize = 1 << 16;
+
+    static LIVE: AtomicUsize = AtomicUsize::new(0);
+
+    /// One held blob, counted in `LIVE`: the owner reference that keeps it alive, and the span it was held for.
     struct Held {
         _owner: Owner,
         addr: usize,
         len: usize,
+    }
+
+    impl Held {
+        /// None at [`HOLDS_MAX`].
+        fn new(owner: Owner, addr: usize, len: usize) -> Option<Held> {
+            LIVE.fetch_update(Relaxed, Relaxed, |live| {
+                (live < HOLDS_MAX).then_some(live + 1)
+            })
+            .ok()?;
+            Some(Held {
+                _owner: owner,
+                addr,
+                len,
+            })
+        }
+    }
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            LIVE.fetch_sub(1, Relaxed);
+        }
     }
 
     const SHARDS: usize = 64;
@@ -803,10 +871,25 @@ pub mod lend {
     static HELD: LazyLock<Vec<Mutex<HashMap<u64, Held>>>> =
         LazyLock::new(|| (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect());
     static NEXT: AtomicU64 = AtomicU64::new(1);
+    /// This process's secret handle key. The handle is what authorizes a RELEASE, and any safe plugin code can call
+    /// RELEASE, so a handle is a keyed hash of the count and never the count: knowing one tells nothing of another.
+    static KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 
     fn shard(handle: u64) -> &'static Mutex<HashMap<u64, Held>> {
         let at = usize::try_from(handle % SHARDS as u64).unwrap_or(0);
         &HELD[at]
+    }
+
+    /// Keeps `held` under a fresh handle that no live hold has.
+    fn keep(held: Held) -> u64 {
+        loop {
+            let handle = KEY.hash_one(NEXT.fetch_add(1, Relaxed));
+            let mut shard = shard(handle).lock().unwrap_or_else(PoisonError::into_inner);
+            if let Entry::Vacant(slot) = shard.entry(handle) {
+                slot.insert(held);
+                return handle;
+            }
+        }
     }
 
     /// How many holds are live (tests, and a gauge's reading).
@@ -816,32 +899,29 @@ pub mod lend {
             .sum()
     }
 
-    /// HOLD: OK + the handle when blob 0 lies inside `owner`, the current offer; otherwise REFUSED; a call without a
-    /// blob or an answer block without room for the handle is FAULT.
+    /// HOLD: OK + the handle when blob 0 lies inside `owner`, the current offer, and fewer than [`HOLDS_MAX`] holds
+    /// are live; otherwise REFUSED; a call without a blob or an answer block without room for the handle is FAULT.
+    /// The blob is the plugin's word, so only its address range is judged and no byte of it is read.
     fn hold(owner: Option<Owner>, call: &Call<'_>, out: &mut RawOut) -> Status {
         let Some(blob) = call.blobs().first() else {
             return Status::FAULT;
         };
-        let bytes = blob.get();
-        let (addr, len) = (bytes.as_ptr().addr(), bytes.len());
-        let Some(owner) = owner.filter(|owner| within(&**owner, addr, len)) else {
+        let (addr, len) = blob.span();
+        let Some(held) = owner
+            .filter(|owner| within(&**owner, addr, len))
+            .and_then(|owner| Held::new(owner, addr, len))
+        else {
             return Status::REFUSED;
         };
-        let handle = NEXT.fetch_add(1, Relaxed);
+        let handle = keep(held);
         if !super::answer(out, &handle.to_le_bytes()) {
+            let gone = shard(handle)
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&handle);
+            drop(gone);
             return Status::FAULT;
         }
-        shard(handle)
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                handle,
-                Held {
-                    _owner: owner,
-                    addr,
-                    len,
-                },
-            );
         Status::OK
     }
 
@@ -856,8 +936,7 @@ pub mod lend {
         let (Some(handle), Some(blob)) = (handle, call.blobs().first()) else {
             return Status::FAULT;
         };
-        let bytes = blob.get();
-        let (addr, len) = (bytes.as_ptr().addr(), bytes.len());
+        let (addr, len) = blob.span();
         let mut held = shard(handle).lock().unwrap_or_else(PoisonError::into_inner);
         match held.get(&handle) {
             Some(entry) if entry.addr == addr && entry.len == len => {
@@ -884,30 +963,32 @@ pub fn grow(raw: &mut RawOut, need: usize) -> bool {
         let Some(want) = len.checked_add(need) else {
             return false;
         };
-        if want > top.max_out {
+        // No allocation passes `isize::MAX`: asking for one would panic inside the plugin's callback.
+        let max_out = top.max_out.min(isize::MAX as usize);
+        if want > max_out {
             return false;
         }
         let ActiveBuffer::Owned(buf) = &mut top.buf else {
             return true;
         };
-        top.exposed = top.exposed.max(want);
+        if want <= top.exposed {
+            return true;
+        }
         if want <= buf.len() {
+            top.exposed = window_of(want, buf.len(), max_out);
+            raw.repoint(buf.get_mut(..top.exposed).unwrap_or(&mut []));
             return true;
         }
         let recycler = RECYCLER.get();
-        let mut next = grown_block(recycler, want, buf.len(), top.max_out);
+        let mut next = grown_block(recycler, want, buf.len(), max_out);
         GROWN.set(GROWN.get().wrapping_add(1));
-        top.exposed = if next.len() <= POOLED_MAX {
-            usize::MAX
-        } else {
-            want
-        };
+        top.exposed = window_of(want, next.len(), max_out);
         if let (Some(dst), Some(src)) = (next.get_mut(..len), buf.get(..len)) {
             crate::raw::copy_secret_bytes(dst, src);
         }
         buf.fill(0);
         core::hint::black_box(&*buf);
-        raw.repoint(&mut next);
+        raw.repoint(next.get_mut(..top.exposed).unwrap_or(&mut []));
         let outgrown = core::mem::replace(buf, next);
         if let Some(recycler) = recycler {
             (recycler.give)(outgrown);
@@ -919,8 +1000,20 @@ pub fn grow(raw: &mut RawOut, need: usize) -> bool {
 /// Output buffer size classes (4 KiB, 64 KiB, 1 MiB, 16 MiB).
 pub const CLASSES: [usize; 4] = [4 << 10, 64 << 10, 1 << 20, 16 << 20];
 
-// Largest pooled class (1 MiB); larger allocations are not pooled and only tail-wipe `[len, exposed)`.
+// Largest pooled class (1 MiB); larger allocations are not pooled.
 const POOLED_MAX: usize = CLASSES[2];
+
+// How much of a `block`-byte buffer the plugin may write once `want` bytes fit: all of a pooled class; of a larger
+// block, `want` rounded up to 64 KiB (the next `grow` widens it in place). `into_buf` wipes what was writable, so
+// the untouched rest of a large block is never faulted in.
+fn window_of(want: usize, block: usize, max_out: usize) -> usize {
+    let window = if block <= POOLED_MAX {
+        block
+    } else {
+        want.next_multiple_of(CLASSES[1])
+    };
+    window.min(block).min(max_out)
+}
 
 fn grown_block(
     recycler: Option<&BlockRecycler>,
@@ -1008,6 +1101,14 @@ impl Arena {
     pub fn drain(&mut self) -> &mut [u8] {
         let len = core::mem::take(&mut self.len);
         self.store.get_mut(..len).unwrap_or(&mut [])
+    }
+}
+
+impl Drop for Arena {
+    fn drop(&mut self) {
+        let used = self.drain();
+        used.fill(0);
+        core::hint::black_box(&*used);
     }
 }
 
@@ -1397,6 +1498,13 @@ impl<K: Kind> Chain<'_, K> {
     /// Resumes the chain with `results`, retaining them until the next resume returns or the chain
     /// retires; the previous step's results are zeroed and freed once this resume returns.
     pub fn resume(&mut self, results: Vec<u8>, lease: &mut OutLease) -> Resumed<K> {
+        let mut bufs = ChainBufs::new();
+        bufs.push(results);
+        self.resume_with(bufs, lease)
+    }
+
+    /// [`Self::resume`] with buffer 0 of `results`, such as a pooled block ([`ChainBufs::lend_block`]).
+    pub fn resume_with(&mut self, results: ChainBufs, lease: &mut OutLease) -> Resumed<K> {
         let (header, inst, host) = self.parts();
         let Some(resume) = header.entries().2 else {
             self.tok = 0;
@@ -1405,9 +1513,8 @@ impl<K: Kind> Chain<'_, K> {
         if self.tok == 0 {
             return Resumed::Done(Status::FAULT, None);
         }
-        let prior = core::mem::take(&mut self.results);
-        let at = self.results.push(results);
-        let blobs = [self.results.get(at)];
+        let prior = core::mem::replace(&mut self.results, results);
+        let blobs = [self.results.get(0)];
         let call = Call::new(0, &[], &[], &blobs).on(self.tok);
         // SAFETY: `resume` belongs to `header`, `inst` is null or live, `&mut self` grants exclusive token
         // access, start arguments stay in `_args`, and `prior` outlives the poll that replaces its handle.
@@ -1456,7 +1563,8 @@ impl Admitted {
         describe_header(self.header(), host, lease)
     }
 
-    /// Opens an instance of kind `K` with `config` and `flags`.
+    /// Opens an instance of kind `K` with `config` and `flags`. An image of another kind is FAULT and never entered:
+    /// the instance it opened would have no handle to close it.
     pub fn open<K: Kind>(
         &self,
         host: &'static Host,
@@ -1464,6 +1572,9 @@ impl Admitted {
         flags: u32,
         lease: &mut OutLease,
     ) -> OpenAnswer<K> {
+        if !self.is::<K>() {
+            return OpenAnswer::Done(Status::FAULT, None);
+        }
         let Some(open) = self.header().entries().1 else {
             return OpenAnswer::Done(Status::FAULT, None);
         };

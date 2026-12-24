@@ -446,14 +446,12 @@ pub fn is_public_header(name: &str) -> bool {
         (14, b'c') => name.eq_ignore_ascii_case("content-length"),
         (15, b'a') => name.eq_ignore_ascii_case("accept-encoding"),
         (17, b't') => name.eq_ignore_ascii_case("transfer-encoding"),
-        (21, b'x') => {
-            name.eq_ignore_ascii_case("x-busbar-route-policy")
-                || name.eq_ignore_ascii_case("x-busbar-route-target")
-        }
-        (22, b'x') => name.eq_ignore_ascii_case("x-content-type-options"),
         (25, b's') => name.eq_ignore_ascii_case("strict-transport-security"),
-        (n, b'x') if n >= 16 && !matches!(n, 17 | 21 | 22 | 25) => {
+        (n, b'x') if n >= 16 => {
             b[..12].eq_ignore_ascii_case(b"x-ratelimit-")
+                || name.eq_ignore_ascii_case("x-busbar-route-policy")
+                || name.eq_ignore_ascii_case("x-busbar-route-target")
+                || name.eq_ignore_ascii_case("x-content-type-options")
         }
         _ => false,
     }

@@ -78,9 +78,14 @@ pub fn security(file: &File) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Validates that all self-relative descriptor component spans (SIDs, ACLs, ACEs) lie within `bytes`.
+/// Validates that all self-relative descriptor component spans (SIDs, ACLs, ACEs) lie within `bytes`, and that a
+/// DACL stated present is there: present at offset 0 is a NULL DACL, which grants everyone full access.
 pub fn valid_descriptor(bytes: &[u8]) -> bool {
-    if bytes.len() < 20 || bytes[0] != 1 || u16::from_le_bytes([bytes[2], bytes[3]]) & 0x8000 == 0 {
+    if bytes.len() < 20 || bytes[0] != 1 {
+        return false;
+    }
+    let control = u16::from_le_bytes([bytes[2], bytes[3]]);
+    if control & 0x8000 == 0 || (control & SE_DACL_PRESENT != 0 && bytes[16..20] == [0; 4]) {
         return false;
     }
     [(4, true), (8, true), (12, false), (16, false)]
@@ -181,8 +186,8 @@ pub fn set_security(file: &File, descriptor: &[u8]) -> io::Result<()> {
             unsafe { pointer.add(offset).cast() }
         }
     };
-    // Passing a null label SACL synthesizes `SE_SACL_PRESENT`; skip `LABEL_SECURITY_INFORMATION` when absent.
-    let label = if control & SE_SACL_PRESENT != 0 {
+    // A null label SACL clears the file's integrity label and synthesizes `SE_SACL_PRESENT`: set only one that is there.
+    let label = if control & SE_SACL_PRESENT != 0 && offsets[2] != 0 {
         LABEL_SECURITY_INFORMATION
     } else {
         0
@@ -333,6 +338,13 @@ mod tests {
         absent[2] &= !4;
         absent[16..20].fill(0);
         super::set_security(&file, &absent).expect("set");
+        assert_eq!(super::security(&file).expect("security"), before);
+        // Stated present and not there: a NULL DACL, everyone's full access.
+        let mut null = before.clone();
+        null[2] |= 4;
+        null[16..20].fill(0);
+        assert!(!super::valid_descriptor(&null));
+        assert!(super::set_security(&file, &null).is_err());
         assert_eq!(super::security(&file).expect("security"), before);
         drop(file);
         std::fs::remove_file(&path).expect("cleanup");

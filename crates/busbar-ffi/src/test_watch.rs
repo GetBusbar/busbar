@@ -43,6 +43,8 @@ pub struct Block {
 #[derive(Debug)]
 pub struct Watch {
     armed: AtomicBool,
+    // Allocator calls now between their look at `armed` and their last write to a counter.
+    in_flight: AtomicUsize,
     here_only: AtomicBool,
     canary: Mutex<&'static [u8]>,
     count: AtomicUsize,
@@ -77,6 +79,7 @@ impl Watch {
     pub const fn new() -> Self {
         Self {
             armed: AtomicBool::new(false),
+            in_flight: AtomicUsize::new(0),
             here_only: AtomicBool::new(false),
             canary: Mutex::new(&[]),
             count: AtomicUsize::new(0),
@@ -110,6 +113,10 @@ impl Watch {
     }
 
     fn scope(&self, canary: &'static [u8], here: bool, f: impl FnOnce()) -> Freed {
+        assert!(
+            canary.len() <= CARRY + 1,
+            "a canary longer than the sweep carries over could be missed"
+        );
         let _scope = SCOPE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -137,6 +144,10 @@ impl Watch {
         impl Drop for Disarm<'_> {
             fn drop(&mut self) {
                 self.0.armed.store(false, Ordering::SeqCst);
+                // Another thread's call that saw the scope armed still counts in it, never in the next one.
+                while self.0.in_flight.load(Ordering::SeqCst) != 0 {
+                    std::thread::yield_now();
+                }
                 self.0
                     .block_at
                     .store(std::ptr::null_mut(), Ordering::SeqCst);
@@ -169,8 +180,16 @@ impl Watch {
             && (!self.here_only.load(Ordering::SeqCst) || HERE.try_with(Cell::get).unwrap_or(false))
     }
 
+    /// Whether a scope is armed; while the guard lives, that scope does not end.
+    fn enter(&self) -> Option<InFlight<'_>> {
+        self.in_flight.fetch_add(1, Ordering::SeqCst);
+        let entered = InFlight(self);
+        self.armed.load(Ordering::SeqCst).then_some(entered)
+    }
+
     fn allocated(&self, size: usize) {
-        if self.counting() {
+        let entered = self.enter();
+        if entered.is_some() && self.counting() {
             self.allocs.fetch_add(1, Ordering::SeqCst);
             self.alloc_bytes.fetch_add(size, Ordering::SeqCst);
             self.largest.fetch_max(size, Ordering::SeqCst);
@@ -209,7 +228,16 @@ impl Watch {
     }
 }
 
-const CARRY: usize = 255;
+struct InFlight<'a>(&'a Watch);
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Bytes of one copy looked at again with the next: one less than the longest canary a scope takes.
+const CARRY: usize = 4095;
 
 // Scans `len` bytes at `address` via OS copy (stack buffers only) to avoid UB on uninitialized memory.
 fn sweep(address: usize, len: usize, canary: &[u8]) -> (bool, bool) {
@@ -278,7 +306,7 @@ unsafe impl GlobalAlloc for Watch {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        if self.armed.load(Ordering::SeqCst) {
+        if let Some(_in_flight) = self.enter() {
             let entered = SCANNING.try_with(|s| !s.replace(true)).unwrap_or(false);
             if entered {
                 // The block is live until the forward below; its bytes are copied out by the OS (`sweep`).
@@ -318,5 +346,12 @@ mod tests {
         let wiped = core::hint::black_box([0u8; 64]);
         let read = super::sweep(wiped.as_ptr().addr(), wiped.len(), b"canary");
         assert_eq!(read, (false, false), "a block that was read and is zero");
+        // A canary of hundreds of bytes, over the end of the first copy.
+        let canary: Vec<u8> = (0..600u32).map(|at| (at % 251) as u8 + 1).collect();
+        let mut block = vec![0u8; 3 * 4096];
+        let at = super::CARRY + 4096 - canary.len() / 2;
+        block[at..at + canary.len()].copy_from_slice(&canary);
+        let read = super::sweep(block.as_ptr().addr(), block.len(), &canary);
+        assert_eq!(read, (true, true), "a canary that straddles two copies");
     }
 }

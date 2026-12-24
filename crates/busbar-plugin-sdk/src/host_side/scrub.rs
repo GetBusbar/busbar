@@ -60,8 +60,9 @@ impl Snap {
 
 /// Leftmost-longest matcher storing only needle indices and hash-bucket offsets (zero secret copies).
 ///
-/// Needles are bucketed by 4-byte window tier (`4..=32` bytes), longest first within each bucket,
-/// so shared short prefixes do not collide in one bucket. All index arrays are zeroized on drop.
+/// Needles are bucketed by 4-byte window tier (`4..=32` bytes), so shared short prefixes do not collide in one
+/// bucket. Within a bucket they are in byte order, so needles that share a longer prefix (tokens with one common
+/// header) are searched by halves and not one by one. All index arrays are zeroized on drop.
 struct Index {
     tiers: [Tier; TIERS],
     top: usize,
@@ -71,7 +72,41 @@ struct Index {
 struct Tier {
     starts: Box<[u32]>,
     order: Box<[u32]>,
+    /// By position in `order`: 1 + the position of the longest other needle of the bucket that is a prefix of this
+    /// one, or 0.
+    prefix: Box<[u32]>,
     shift: u32,
+}
+
+impl Tier {
+    /// The length of the longest needle in bucket `b` that `rest` starts with.
+    fn longest(&self, needles: &[Arc<Needle>], b: usize, rest: &[u8]) -> Option<usize> {
+        let (start, end) = (self.starts[b] as usize, self.starts[b + 1] as usize);
+        let needle = |at: usize| -> &[u8] { &needles[self.order[at] as usize] };
+        let after = self.order[start..end].partition_point(|&i| {
+            #[cfg(test)]
+            tests::compared();
+            needles[i as usize][..] <= *rest
+        });
+        if after == 0 {
+            return None;
+        }
+        // In byte order every needle `rest` starts with is a prefix of the last one not past `rest`, or that one.
+        let mut at = start + after;
+        let shared = needle(at - 1)
+            .iter()
+            .zip(rest)
+            .take_while(|(a, b)| a == b)
+            .count();
+        while at != 0 {
+            let len = needle(at - 1).len();
+            if len <= shared {
+                return Some(len);
+            }
+            at = self.prefix[at - 1] as usize;
+        }
+        None
+    }
 }
 
 const WINDOW_MAX: usize = 32;
@@ -138,16 +173,25 @@ impl Index {
                 fill[b] += 1;
             }
             fill.zeroize();
+            let mut prefix: Box<[u32]> = vec![0; counts[t]].into_boxed_slice();
             for bounds in starts.windows(2) {
-                let group = &mut order[bounds[0] as usize..bounds[1] as usize];
-                if group.len() > 1 {
-                    // Stable: equal lengths keep needle order (the buffer it may take holds indices only).
-                    group.sort_by_key(|&i| core::cmp::Reverse(needles[i as usize].len()));
+                let (start, end) = (bounds[0] as usize, bounds[1] as usize);
+                // Moves indices only, never a needle's bytes.
+                order[start..end]
+                    .sort_unstable_by(|&a, &b| needles[a as usize][..].cmp(&needles[b as usize]));
+                for at in start + 1..end {
+                    let needle: &[u8] = &needles[order[at] as usize];
+                    let mut up = at;
+                    while up != 0 && !needle.starts_with(&needles[order[up - 1] as usize]) {
+                        up = prefix[up - 1] as usize;
+                    }
+                    prefix[at] = up as u32;
                 }
             }
             *tier = Tier {
                 starts,
                 order,
+                prefix,
                 shift,
             };
         }
@@ -174,13 +218,8 @@ impl Index {
                     continue;
                 }
                 let b = (hash >> tier.shift) as usize;
-                for &i in &tier.order[tier.starts[b] as usize..tier.starts[b + 1] as usize] {
-                    let needle: &[u8] = &needles[i as usize];
-                    #[cfg(test)]
-                    tests::compared();
-                    if rest.starts_with(needle) {
-                        return Some((at, at + needle.len()));
-                    }
+                if let Some(len) = tier.longest(needles, b, rest) {
+                    return Some((at, at + len));
                 }
             }
             at += 1;
@@ -194,6 +233,7 @@ impl Drop for Index {
         for tier in &mut self.tiers {
             tier.starts.zeroize();
             tier.order.zeroize();
+            tier.prefix.zeroize();
         }
     }
 }
@@ -1311,7 +1351,7 @@ mod tests {
     }
 
     /// The candidates one `holds` scan of `text` compares, on this thread.
-    fn compares_of(s: &Scrub, text: &str) -> usize {
+    pub(super) fn compares_of(s: &Scrub, text: &str) -> usize {
         COMPARES.with(|c| c.set(0));
         let _ = s.holds(text);
         COMPARES.with(core::cell::Cell::get)
@@ -1410,3 +1450,7 @@ mod tests {
         assert_eq!(READER_FREES.load(Ordering::Relaxed), 0);
     }
 }
+
+#[cfg(test)]
+#[path = "scrub_tests.rs"]
+mod side_tests;
