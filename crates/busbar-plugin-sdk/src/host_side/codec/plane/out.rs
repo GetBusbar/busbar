@@ -204,7 +204,9 @@ pub enum PlaneOut<'o> {
     },
     Sight {
         party: &'o str,
+        flags: u32,
         catalog: Option<[u8; 32]>,
+        manifest_doc: Option<&'o [u8]>,
         items: Records<'o>,
     },
     Trust {

@@ -530,6 +530,7 @@ impl Serving {
         let plaintext_refused_ms = snapshot.members.iter().map(|_| AtomicU64::new(0)).collect();
         let label = crate::audit::instance_of(&snapshot.term);
         let trust = Arc::new(crate::trust::TrustBook::labelled(label, &snapshot.parties));
+        trust.set_verify_policies(&snapshot.verify_policies);
         Self {
             snapshot,
             plane,
@@ -1337,6 +1338,8 @@ impl Node {
             // Reuse the live trust book across generations under one lock so concurrent rulings are never lost.
             old.trust
                 .readmit_kept(&serving.snapshot.parties, &staged.rows, read_at);
+            old.trust
+                .set_verify_policies(&serving.snapshot.verify_policies);
             serving.trust = Arc::clone(&old.trust);
             serving.works = Arc::clone(&old.works);
             // Sessions detached before the reload hear the signals sent after it.

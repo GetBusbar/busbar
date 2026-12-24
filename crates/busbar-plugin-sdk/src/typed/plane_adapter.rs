@@ -371,11 +371,13 @@ sink! {
     fn judge(check: u32, class: u32, flags: u32, dest: &str) |w| w.put_pod_tail(tag::JUDGE, &wire::JudgeRec { check, class, flags, _r: 0 }, dest.as_bytes());
     /// TRUST (TRUST_* op) with its staged `tr_party` / `tr_item` tail.
     fn trust(check: u32, op: u32, tail: &Staged) |w| w.put_pod_tail(tag::TRUST, &wire::TrustRec { check, op }, tail.0.as_bytes());
-    /// SIGHT with its staged `tr_party` / `tr_catalog` / `tr_item` tail.
+    /// SIGHT with its staged `tr_party` / `tr_catalog` / `tr_item` / `tr_manifest_*` tail.
     fn sight(flags: u32, tail: &Staged) |w| w.put_pod_tail(tag::SIGHT, &wire::SightRec { flags, _r: 0 }, tail.0.as_bytes());
     fn tr_party(party: &str) |w| w.put_text(tag::TR_PARTY, party);
     fn tr_item(name: &str, value: &[u8]) |w| w.put_pair(tag::TR_ITEM, name, value);
     fn tr_catalog(digest: &[u8]) |w| w.put(tag::TR_CATALOG, digest);
+    fn tr_manifest_doc(raw_json: &[u8]) |w| w.put(tag::TR_MANIFEST_DOC, raw_json);
+    fn tr_manifest_item(name: &str, raw_json: &[u8]) |w| w.put_pair(tag::TR_MANIFEST_ITEM, name, raw_json);
     /// HANDLE: the session id this request acts on.
     fn handle(id: &str) |w| w.put_text(tag::HANDLE, id);
     /// DETACH: outlive the client response for `ttl_s`, registered under `key`.
@@ -1217,11 +1219,53 @@ pub fn describe<T: Plane>(d: &mut Describe<'_>) {
 }
 
 /// What `typed::plane` re-exports: the views, sinks, reader, describe items and commit words a plane names.
+/// Builder for a rev 6 `SIGHT` record carrying raw JSON manifests (`TR_MANIFEST_DOC` / `TR_MANIFEST_ITEM`)
+/// or stale markers (`SIGHT_STALE`).
+pub struct SightWriter {
+    flags: u32,
+    tail: Staged,
+}
+
+impl SightWriter {
+    /// Start a sighting record for `party`.
+    pub fn new(party: &str) -> Result<Self, Full> {
+        let mut tail = Staged::new();
+        tail.tr_party(party)?;
+        Ok(Self { flags: 0, tail })
+    }
+
+    /// Emit a raw JSON manifest document (`TR_MANIFEST_DOC`) for core RFC 8785 JCS + SHA-256 hashing.
+    pub fn manifest_json(&mut self, raw_json: &[u8]) -> Result<&mut Self, Full> {
+        self.flags |= wire::SIGHT_RAW_JSON;
+        self.tail.tr_manifest_doc(raw_json)?;
+        Ok(self)
+    }
+
+    /// Emit a named raw JSON manifest item (`TR_MANIFEST_ITEM`) for core RFC 8785 JCS + SHA-256 hashing.
+    pub fn manifest_item_json(&mut self, name: &str, raw_json: &[u8]) -> Result<&mut Self, Full> {
+        self.flags |= wire::SIGHT_RAW_JSON;
+        self.tail.tr_manifest_item(name, raw_json)?;
+        Ok(self)
+    }
+
+    /// Mark the sighting as stale/unreachable (`SIGHT_STALE`).
+    pub fn mark_stale(&mut self) -> &mut Self {
+        self.flags |= wire::SIGHT_STALE;
+        self
+    }
+
+    /// Emit the completed `SIGHT` record into `out`.
+    pub fn finish<S: Sink>(self, out: &mut S) -> Result<(), Full> {
+        out.sight(self.flags, &self.tail)
+    }
+}
+
 pub mod surface {
     pub use super::Screened;
     pub use super::{
         APPLIED, Answer, AnswerErr, Answers, Arg, Body, CONFLICT, Held, IssuedCredential, Items,
-        Out, PRED_ABSENT, PRED_EQUALS, PRED_PRESENT, Piece, REC_CALLER, Req, Sink, Staged, Target,
+        Out, PRED_ABSENT, PRED_EQUALS, PRED_PRESENT, Piece, REC_CALLER, Req, SightWriter, Sink,
+        Staged, Target,
     };
     pub use crate::fail::Fail;
     pub use crate::plane::{CandidateParams, CandidateTarget};

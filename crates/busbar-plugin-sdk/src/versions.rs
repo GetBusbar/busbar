@@ -56,7 +56,8 @@ pub const EXPORT_REVISION: u32 = 1;
 /// and the single-ask plane contract items D_SINGLE_ASK, UP_BODY_UNCHANGED, CL_BODY_UNCHANGED, CANDIDATE_TARGET,
 /// FINISH_CLOSED, and RQ_INLINE_TARGET (owner ruling OWNER-SINGLE-ASK-ABI-2026-12-21).
 /// Plane revision 5: D_ANSWER_SLAB (owner ruling OWNER-ANSWERSLAB-ABI-2026-12-22).
-pub const PLANE_REVISION: u32 = 5;
+/// Plane revision 6: FB_VERIFY_MANIFEST, TR_MANIFEST_DOC, TR_MANIFEST_ITEM, SIGHT_RAW_JSON, SIGHT_STALE.
+pub const PLANE_REVISION: u32 = 6;
 /// Transport revision 2: D_ANSWER_SLAB (owner ruling OWNER-ANSWERSLAB-ABI-2026-12-22).
 pub const TRANSPORT_REVISION: u32 = 2;
 
@@ -838,21 +839,31 @@ mod tests {
             assert!(added_of(kind).is_empty(), "{}", kind.word());
             assert!(additions_of(kind, revision_of(kind)).is_empty());
         }
-        // The plane is at revision 5: UP_ORIGIN_PATH (since 2), W_PROVIDER (since 3),
-        // F_MEMBER_REFUSAL / CH_WATCH / F_ASK_PENDING / single-ask tags (since 4), and
-        // D_ANSWER_SLAB (since 5, OWNER-ANSWERSLAB-ABI-2026-12-22).
+        // The plane is at revision 6: UP_ORIGIN_PATH (since 2), W_PROVIDER (since 3),
+        // F_MEMBER_REFUSAL / CH_WATCH / F_ASK_PENDING / single-ask tags (since 4),
+        // D_ANSWER_SLAB (since 5), and verify-on-call manifest items (since 6).
         let origin = Added {
             tag: crate::plane::tag::UP_ORIGIN_PATH,
             since: 2,
             absent: Absent::NotStated,
         };
-        assert_eq!(revision_of(KindCode::Plane), 5);
+        assert_eq!(revision_of(KindCode::Plane), 6);
         assert_eq!(crate::plane::W_PROVIDER_SINCE, 3);
         assert_eq!(crate::plane::F_MEMBER_REFUSAL_SINCE, 4);
         assert_eq!(crate::plane::CH_WATCH_SINCE, 4);
         assert_eq!(crate::plane::F_ASK_PENDING_SINCE, 4);
         assert_eq!(crate::plane::RQ_INLINE_TARGET_SINCE, 4);
-        for (revision, states) in [(1, false), (2, false), (3, true), (4, true), (5, true)] {
+        assert_eq!(crate::plane::FB_VERIFY_MANIFEST_SINCE, 6);
+        assert_eq!(crate::plane::SIGHT_RAW_JSON_SINCE, 6);
+        assert_eq!(crate::plane::SIGHT_STALE_SINCE, 6);
+        for (revision, states) in [
+            (1, false),
+            (2, false),
+            (3, true),
+            (4, true),
+            (5, true),
+            (6, true),
+        ] {
             let at = additions_of(KindCode::Plane, revision);
             assert_eq!(at.revision(), revision);
             assert_eq!(at.revision() >= crate::plane::W_PROVIDER_SINCE, states);
@@ -868,6 +879,10 @@ mod tests {
             assert_eq!(
                 at.revision() >= crate::plane::RQ_INLINE_TARGET_SINCE,
                 revision >= 4
+            );
+            assert_eq!(
+                at.revision() >= crate::plane::FB_VERIFY_MANIFEST_SINCE,
+                revision >= 6
             );
         }
         // Auth is at revision 2 (H-OUTBOUND-AUTHZ): L_CHALLENGE and L_PRIOR_GRANT reach an image built at 2 and never
@@ -939,6 +954,16 @@ mod tests {
                 since: 5,
                 absent: Absent::NotStated,
             },
+            Added {
+                tag: crate::plane::tag::TR_MANIFEST_DOC,
+                since: 6,
+                absent: Absent::NotStated,
+            },
+            Added {
+                tag: crate::plane::tag::TR_MANIFEST_ITEM,
+                since: 6,
+                absent: Absent::NotStated,
+            },
         ];
         assert_eq!(added_of(KindCode::Plane), &single_ask_added);
         let at_1 = additions_of(KindCode::Plane, 1);
@@ -954,8 +979,13 @@ mod tests {
         assert!(at_4.knows(crate::plane::tag::FINISH_CLOSED));
         assert!(!at_4.knows(crate::plane::tag::D_ANSWER_SLAB));
         let at_5 = additions_of(KindCode::Plane, 5);
-        assert_eq!(at_5.iter().collect::<Vec<_>>(), single_ask_added);
+        assert_eq!(at_5.iter().collect::<Vec<_>>(), single_ask_added[..7]);
         assert!(at_5.knows(crate::plane::tag::D_ANSWER_SLAB));
+        assert!(!at_5.knows(crate::plane::tag::TR_MANIFEST_DOC));
+        let at_6 = additions_of(KindCode::Plane, 6);
+        assert_eq!(at_6.iter().collect::<Vec<_>>(), single_ask_added);
+        assert!(at_6.knows(crate::plane::tag::TR_MANIFEST_DOC));
+        assert!(at_6.knows(crate::plane::tag::TR_MANIFEST_ITEM));
         let tr_slab = Added {
             tag: crate::transport::tag::D_ANSWER_SLAB,
             since: 2,

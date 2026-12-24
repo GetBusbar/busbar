@@ -32,6 +32,9 @@ pub struct Plane {
     pub strict_member_keys: bool,
     /// Optional member property key marked `"x-busbar-role": "upstream-name"` in `D_SCHEMA`.
     pub upstream_name_key: Option<String>,
+    /// Whether the plane can verify manifests on call (`FB_VERIFY_MANIFEST`, or rev 1..5 `M_PROBE` sighting plane).
+    /// `None` in synthetic unit fixtures; `Some(false)` refuses `verify_ttl` and `trust.<term>.*`.
+    pub can_verify_manifest: Option<bool>,
 }
 
 /// One stdio member's child command (`command: { argv, cwd, env }`).
@@ -81,6 +84,10 @@ pub struct Entry {
     pub params: Vec<(String, String)>,
     /// Hook names attached directly to this member entry (`hooks: [...]`).
     pub hooks: Vec<String>,
+    /// On-call manifest verification TTL in milliseconds (`verify_ttl`, or deprecated `reverify_ttl` on `agents`).
+    pub verify_ttl_ms: Option<u64>,
+    /// Recovery backoff in milliseconds (`recovery_backoff`) throttling probe retries after failure/quarantine.
+    pub recovery_backoff_ms: Option<u64>,
 }
 
 impl std::fmt::Debug for Entry {
@@ -153,33 +160,20 @@ pub struct Walks {
 }
 
 /// Core's section-level words (stripped from a plane block before the plane opens).
-/// The member keys core consumes before a plane reads its block (D_UPSTREAM_PATH): the provider reference and the
-/// connection words.
+/// The member keys core consumes before a plane reads its block (D_UPSTREAM_PATH): the provider reference,
+/// the connection words, and core verify-on-call policy keys.
 const MEMBER_WORDS: &str = "provider protocol base_url api_key url command tls auth \
-    upstream_credentials allow_private";
+    upstream_credentials allow_private verify_ttl recovery_backoff";
 
-pub(crate) fn hook_names_of(value: Option<&Value>) -> Vec<String> {
-    let mut out = Vec::new();
-    let push_seq = |seq: &[Value], out: &mut Vec<String>| {
-        for item in seq {
-            if let Some(name) = item.as_str().or_else(|| item.str_of("name")) {
-                out.push(name.to_owned());
-            }
-        }
-    };
-    let Some(val) = value else { return out };
-    if let Some(seq) = val.as_sequence() {
-        push_seq(seq, &mut out);
-    } else if let Some(map) = val.as_mapping() {
-        for (_, v) in map {
-            if let Some(seq) = v.as_sequence() {
-                push_seq(seq, &mut out);
-            } else if let Some(name) = v.as_str() {
-                out.push(name.to_owned());
-            }
-        }
-    }
-    out
+/// Default on-call verification TTL (`5s`) applied to pinned/approved counterparties when `verify_ttl` is omitted.
+pub const DEFAULT_VERIFY_TTL_MS: u64 = 5_000;
+
+impl_one! {
+    /// Parses a `<n><s|m|h|d>` duration string into milliseconds (`0s` = 0 ms, verify on every call).
+    pub fn parse_verify_duration_ms(raw: &str) -> Result<u64, &'static str> { let t = raw.trim(); if t.len() < 2 { return Err("expected `<n><s|m|h|d>`"); } let (d, u) = t.split_at(t.len() - 1); if d.is_empty() || !d.bytes().all(|b| b.is_ascii_digit()) { return Err("expected non-negative integer followed by s, m, h, or d"); } let n: u64 = d.parse().map_err(|_| "duration overflows u64")?; let f: u64 = match u { "s" => 1_000, "m" => 60_000, "h" => 3_600_000, "d" => 86_400_000, _ => return Err("duration unit must be s, m, h, or d") }; n.checked_mul(f).ok_or("duration in ms overflows u64") }
+    fn judge_verify_fields(plane: &Plane, term: &str, at: &str, member: &Value, lines: &mut Vec<String>) { let v_ttl = member.get("verify_ttl").filter(|v| !v.is_null()); let r_ttl = (plane.term == "agents").then(|| member.get("reverify_ttl").filter(|v| !v.is_null())).flatten(); if v_ttl.is_some() && r_ttl.is_some() { lines.push(coded(SECTION_INVALID, format!("`{at}` sets both `verify_ttl` and deprecated alias `reverify_ttl`; keep only `verify_ttl`"))); } for (f, val) in [("verify_ttl", v_ttl), ("reverify_ttl", r_ttl), ("recovery_backoff", member.get("recovery_backoff").filter(|v| !v.is_null()))] { let Some(val) = val else { continue }; if f != "recovery_backoff" && plane.can_verify_manifest == Some(false) { lines.push(coded(SECTION_INVALID, format!("`{at}.{f}`: plane `{term}` does not declare `FB_VERIFY_MANIFEST` and cannot verify upstream manifests"))); continue; } match val.as_str() { Some(raw) => { if let Err(why) = parse_verify_duration_ms(raw) { lines.push(coded(SECTION_INVALID, format!("`{at}.{f}`: invalid duration `{raw}` ({why})"))); } } None => lines.push(coded(SECTION_INVALID, format!("`{at}.{f}` must be a duration string in `<n><s|m|h|d>` format"))) } } }
+    pub(crate) fn hook_names_of(value: Option<&Value>) -> Vec<String> { let mut out = Vec::new(); let push_seq = |seq: &[Value], out: &mut Vec<String>| { for item in seq { if let Some(name) = item.as_str().or_else(|| item.str_of("name")) { out.push(name.to_owned()); } } }; let Some(val) = value else { return out }; if let Some(seq) = val.as_sequence() { push_seq(seq, &mut out); } else if let Some(map) = val.as_mapping() { for (_, v) in map { if let Some(seq) = v.as_sequence() { push_seq(seq, &mut out); } else if let Some(name) = v.as_str() { out.push(name.to_owned()); } } } out }
+    fn warn_reverify_ttl(plane: &Plane, pointer: &str, name: &Value, entry: &Value, out: &mut Vec<String>) { if plane.term == "agents" && entry.get("reverify_ttl").is_some_and(|v| !v.is_null()) { if let Some(name) = name.as_str() { let path = pointer.trim_start_matches('/').trim_end_matches("/*").replace('/', "."); out.push(format!("warning: {}.{path}.{name}.reverify_ttl is deprecated; rename it to `{}.{path}.{name}.verify_ttl`", plane.term, plane.term)); } } }
 }
 const WEIGHTED: &str = "weighted";
 const SET_HOOKS_INVALID: u16 = 3111;
@@ -360,6 +354,10 @@ fn judge_trust(
             ));
             continue;
         };
+        if plane.can_verify_manifest == Some(false) {
+            out.push(coded(SECTION_INVALID, format!("`trust.{term}`: plane `{term}` does not declare `FB_VERIFY_MANIFEST` and cannot verify upstream manifests")));
+            continue;
+        }
         let block = doc.get(term);
         let member = |name: &str| {
             let mut all = plane
@@ -450,25 +448,10 @@ fn judge_trust(
     }
 }
 
-/// Parses an inline secret reference (`{ env: NAME }`, `{ file: PATH }`, `{ module: env|file, settings: ... }`, or literal text).
-fn secret_ref(value: &Value) -> Option<crate::Key> {
-    if let Some(s) = value.as_str() {
-        if s == "none" || s.trim().is_empty() {
-            return None;
-        }
-        return Some(crate::Key::Text(s.to_owned()));
-    }
-    value.as_mapping()?;
-    crate::load::env_or_file(value).or_else(|| crate::load::parse_module_key(value))
-}
-
-fn bad_unit(loc: &str, unit: &str, all_list: &str) -> String {
-    coded(
-        RATE_CARD_INVALID,
-        format!(
-            "{loc}: `{unit}` is not a unit any admitted plane ledgers; the units are: {all_list}"
-        ),
-    )
+impl_one! {
+    /// Parses an inline secret reference (`{ env: NAME }`, `{ file: PATH }`, `{ module: env|file, settings: ... }`, or literal text).
+    fn secret_ref(value: &Value) -> Option<crate::Key> { if let Some(s) = value.as_str() { return (s != "none" && !s.trim().is_empty()).then(|| crate::Key::Text(s.to_owned())); } value.as_mapping()?; crate::load::env_or_file(value).or_else(|| crate::load::parse_module_key(value)) }
+    fn bad_unit(loc: &str, unit: &str, all_list: &str) -> String { coded(RATE_CARD_INVALID, format!("{loc}: `{unit}` is not a unit any admitted plane ledgers; the units are: {all_list}")) }
 }
 
 impl_one! {
@@ -780,8 +763,10 @@ impl Settled {
                             })
                             .flatten();
                         words.retain(|(k, _)| {
-                            k.as_str()
-                                .is_none_or(|k| !MEMBER_WORDS.split(' ').any(|w| w == k))
+                            k.as_str().is_none_or(|k| {
+                                !MEMBER_WORDS.split(' ').any(|w| w == k)
+                                    && !(plane.term == "agents" && k == "reverify_ttl")
+                            })
                         });
                         if let Some(proto) = resolved_proto {
                             words.insert_key(Value::Text("protocol".into()), Value::Text(proto));
@@ -803,7 +788,12 @@ impl Settled {
         out
     }
 
-    fn parse_member(name: &str, entry: &Value, upstream_name_key: Option<&str>) -> Entry {
+    fn parse_member(
+        plane_term: &str,
+        name: &str,
+        entry: &Value,
+        upstream_name_key: Option<&str>,
+    ) -> Entry {
         let text = |key: &str| entry.str_of(key).map(str::to_owned);
         let auth = entry.get("auth");
         let bearer = auth.and_then(|a| a.get("bearer")).and_then(secret_ref);
@@ -855,6 +845,7 @@ impl Settled {
         for (k, v) in entry.pairs() {
             let Some(k) = k.as_str() else { continue };
             if MEMBER_WORDS.split(' ').any(|w| w == k)
+                || (plane_term == "agents" && k == "reverify_ttl")
                 || matches!(
                     k,
                     "insecure_transport"
@@ -876,6 +867,17 @@ impl Settled {
                 params.push((k.to_owned(), val));
             }
         }
+        let verify_ttl_ms = entry
+            .str_of("verify_ttl")
+            .or_else(|| {
+                (plane_term == "agents")
+                    .then(|| entry.str_of("reverify_ttl"))
+                    .flatten()
+            })
+            .and_then(|r| parse_verify_duration_ms(r).ok());
+        let recovery_backoff_ms = entry
+            .str_of("recovery_backoff")
+            .and_then(|r| parse_verify_duration_ms(r).ok());
         Entry {
             name: name.to_owned(),
             provider: text("provider"),
@@ -895,6 +897,8 @@ impl Settled {
             protocol: text("protocol"),
             params,
             hooks: hook_names_of(entry.get("hooks")),
+            verify_ttl_ms,
+            recovery_backoff_ms,
         }
     }
 
@@ -915,6 +919,7 @@ impl Settled {
             for (name, entry) in parent(&block, pointer).into_iter().flatten() {
                 if let Some(name) = name.as_str() {
                     out.members.push(Self::parse_member(
+                        &plane.term,
                         name,
                         entry,
                         plane.upstream_name_key.as_deref(),
@@ -1080,10 +1085,11 @@ impl Settled {
         for plane in planes {
             let block = self.written(&doc, plane);
             for pointer in &plane.members {
-                for (_, entry) in parent(&block, pointer).into_iter().flatten() {
+                for (name, entry) in parent(&block, pointer).into_iter().flatten() {
                     if let Some(p) = entry.str_of("provider") {
                         referenced_providers.push(p.to_owned());
                     }
+                    warn_reverify_ttl(plane, pointer, name, entry, &mut out);
                 }
             }
         }
@@ -1332,6 +1338,7 @@ impl Settled {
                     if let Err(why) = crate::outbound::provider(&at, member) {
                         lines.push(coded(SECTION_INVALID, why.text));
                     }
+                    judge_verify_fields(plane, term, &at, member, &mut lines);
                     // Judge upstream registration secret references (`auth.bearer`, `auth.api_key.secret`,
                     // `auth.token_exchange.subject_token`, `command.env`, `tls.client_identity`) at validate & boot.
                     if let Some(auth) = member.get("auth") {
@@ -1556,6 +1563,7 @@ mod tests {
             member_keys: Vec::new(),
             strict_member_keys: false,
             upstream_name_key: None,
+            can_verify_manifest: None,
         }
     }
 
@@ -1587,6 +1595,7 @@ mod tests {
             member_keys: Vec::new(),
             strict_member_keys: false,
             upstream_name_key: Some("upstream_model".into()),
+            can_verify_manifest: None,
         }
     }
 

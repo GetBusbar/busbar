@@ -127,7 +127,9 @@ fn a_sighting_binds_only_the_member_in_hand() {
     let mut asked = Asked::default();
     let rest = asked.take(PlaneOut::Sight {
         party: "other",
+        flags: 0,
         catalog: None,
+        manifest_doc: None,
         items: Records::new(items.as_bytes()),
     });
     assert!(rest.is_none());
@@ -521,7 +523,9 @@ fn a_sighting_stated_at_the_end_is_recorded_only_for_a_reply_read_whole() {
         let mut asked = Asked::default();
         let rest = asked.take(PlaneOut::Sight {
             party: "billing",
+            flags: 0,
             catalog: Some([1; 32]),
+            manifest_doc: None,
             items: Records::new(items.as_bytes()),
         });
         assert!(rest.is_none());
@@ -793,4 +797,135 @@ fn cached_wall_ms_tracks_wall_clock() {
     busbar_plugin_sdk::host_side::clear_mono_cache();
     let after = cached_wall_ms();
     assert!(after >= cached.saturating_sub(250));
+}
+
+#[test]
+fn jcs_canonical_and_sha256_normalize_key_order_and_whitespace() {
+    let a = br#"{ "z" : 1 , "a" : [ true , false , null , { "b" : "hi\n" , "a" : 0 } ] }"#;
+    let b = br#"{"a":[true,false,null,{"a":0,"b":"hi\n"}],"z":1}"#;
+    let canon_a = jcs_canonical(a).expect("valid json");
+    let canon_b = jcs_canonical(b).expect("valid json");
+    assert_eq!(canon_a, canon_b);
+    assert_eq!(jcs_sha256(a).expect("hash"), jcs_sha256(b).expect("hash"));
+    assert!(jcs_canonical(b"not-json").is_err());
+}
+
+#[test]
+fn verify_ttl_expiry_zero_every_call_monotonic_guard_and_recovery_backoff() {
+    let pin = digest_text(1);
+    let book = TrustBook::labelled("decisions", &[("m1".to_owned(), approval(Some(&pin)))]);
+    book.sight_at("m1", Some([1; 32]), &[], 1_000);
+    // Default TTL for pinned counterparty is 5s (5_000 ms).
+    assert!(!book.due("m1", 5_999));
+    assert!(book.due("m1", 6_000));
+
+    // Explicit `0s` means due on every call even at the same timestamp.
+    book.set_verify_policies(&[("m1".to_owned(), Some(0), None)]);
+    assert!(book.due("m1", 1_000));
+
+    // Explicit `recovery_backoff: 30s` throttles re-probes after a probe failure while failing closed.
+    book.set_verify_policies(&[("m1".to_owned(), Some(5_000), Some(30_000))]);
+    book.record_probe_failure("m1", 10_000);
+    assert!(book.is_stale("m1"));
+    assert_eq!(book.destination("m1"), DISTRUST_UNSIGHTED);
+    assert!(!book.due("m1", 20_000), "throttled inside recovery_backoff");
+    assert!(book.due("m1", 40_000), "due again after recovery_backoff");
+}
+
+#[test]
+fn asked_hashes_raw_manifest_doc_and_handles_sight_stale() {
+    let raw_doc = br#"{ "b": 2, "a": 1 }"#;
+    let digest = jcs_sha256(raw_doc).expect("hash");
+    let pin = text(&digest);
+    let book = TrustBook::labelled("decisions", &[("m1".to_owned(), approval(Some(&pin)))]);
+    book.rule("m1", None, Ruling::Approve, None)
+        .expect("approve");
+
+    let mut asked = Asked::default();
+    assert!(asked
+        .take(PlaneOut::Sight {
+            party: "m1",
+            flags: p::SIGHT_RAW_JSON,
+            catalog: None,
+            manifest_doc: Some(raw_doc),
+            items: Records::new(&[]),
+        })
+        .is_none());
+    asked.ended(&book, "m1", true).expect("ended");
+    assert_eq!(book.destination("m1"), DISTRUST_NONE);
+
+    // SIGHT_STALE marks stale even when `read == false`, without overwriting last_seen.
+    let mut stale_asked = Asked::default();
+    assert!(stale_asked
+        .take(PlaneOut::Sight {
+            party: "m1",
+            flags: p::SIGHT_STALE,
+            catalog: None,
+            manifest_doc: None,
+            items: Records::new(&[]),
+        })
+        .is_none());
+    stale_asked.ended(&book, "m1", false).expect("ended");
+    assert!(book.is_stale("m1"));
+    assert_eq!(book.destination("m1"), DISTRUST_UNSIGHTED);
+    assert_eq!(book.state("m1").1, Some(digest));
+}
+
+#[test]
+fn single_flight_coalesces_concurrent_verify_waiters() {
+    let book = Arc::new(TrustBook::labelled(
+        "decisions",
+        &[("m1".to_owned(), approval(None))],
+    ));
+    run(async {
+        let leader = match book.begin_verify_flight("m1") {
+            VerifyFlight::Leader(g) => g,
+            VerifyFlight::Wait(_) => panic!("first caller must be leader"),
+        };
+        let waiter1 = match book.begin_verify_flight("m1") {
+            VerifyFlight::Wait(n) => n,
+            VerifyFlight::Leader(_) => panic!("second caller must wait"),
+        };
+        let waiter2 = match book.begin_verify_flight("m1") {
+            VerifyFlight::Wait(n) => n,
+            VerifyFlight::Leader(_) => panic!("third caller must wait"),
+        };
+        drop(leader);
+        waiter1.await;
+        waiter2.await;
+        // After leader drops, a new caller becomes leader again.
+        assert!(matches!(
+            book.begin_verify_flight("m1"),
+            VerifyFlight::Leader(_)
+        ));
+    });
+}
+
+#[test]
+fn neutral_connect_required_body_includes_connect_url_when_present() {
+    let with_url = crate::exchange::connect_required_body(Some(
+        "https://gateway.example/auth/connect?state=abc",
+    ));
+    let parsed = json::parse_value(with_url.as_bytes()).expect("valid json");
+    assert_eq!(
+        parsed
+            .get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(|v| v.as_str()),
+        Some("connect_required")
+    );
+    assert_eq!(
+        parsed
+            .get("error")
+            .and_then(|e| e.get("connect_url"))
+            .and_then(|v| v.as_str()),
+        Some("https://gateway.example/auth/connect?state=abc")
+    );
+
+    let without_url = crate::exchange::connect_required_body(None);
+    let parsed_no = json::parse_value(without_url.as_bytes()).expect("valid json");
+    assert!(parsed_no
+        .get("error")
+        .and_then(|e| e.get("connect_url"))
+        .is_none());
 }

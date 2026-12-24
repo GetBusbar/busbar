@@ -247,6 +247,8 @@ pub struct Declared {
     pub kinds: Vec<String>,
     pub public_url_path: Option<String>,
     pub adopts: Vec<String>,
+    pub verify_manifest: bool,
+    pub has_probe: bool,
 }
 
 impl Image {
@@ -317,6 +319,20 @@ impl Image {
                 }
                 (KindCode::Plane, pt::D_GROUP_PATH) => {
                     out.groups.extend(rec.text().ok().map(str::to_owned));
+                }
+                (KindCode::Plane, g::D_FACTS) => {
+                    if let Ok(bits) = rec.pod::<busbar_plugin_sdk::records::U64Rec>() {
+                        if bits.value & busbar_plugin_sdk::plane::FB_VERIFY_MANIFEST != 0 {
+                            out.verify_manifest = true;
+                        }
+                    }
+                }
+                (KindCode::Plane, g::D_METHODS) => {
+                    if let Ok(bits) = rec.pod::<busbar_plugin_sdk::records::U64Rec>() {
+                        if bits.value & busbar_plugin_sdk::plane::M_PROBE != 0 {
+                            out.has_probe = true;
+                        }
+                    }
                 }
                 (KindCode::Hook, ht::D_WORD) => {
                     out.words.extend(rec.text().ok().map(str::to_owned));

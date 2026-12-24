@@ -1615,6 +1615,7 @@ fn failover_timeout_secs_validation_rejects_zero_and_above_day_ceiling() {
         member_keys: Vec::new(),
         strict_member_keys: false,
         upstream_name_key: None,
+        can_verify_manifest: None,
     };
     for bad in [0u64, 86_401, u64::MAX] {
         let yaml = format!(
@@ -1663,6 +1664,7 @@ fn failover_timeout_secs_validation_rejects_non_integer_and_emits_busbar_3106() 
         member_keys: Vec::new(),
         strict_member_keys: false,
         upstream_name_key: None,
+        can_verify_manifest: None,
     };
     for bad in ["-5", "\"10\"", "1.5", "true"] {
         let yaml = format!(

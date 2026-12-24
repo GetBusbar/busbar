@@ -309,16 +309,22 @@ fn the_rc1_plane_additions_share_one_revision_after_the_pre_growth_freeze() {
 /// Plane revision 5 adds D_ANSWER_SLAB while preserving revisions 2..=4 and the plane BASE fingerprint.
 #[test]
 fn plane_revision_4_adds_f_ask_pending_and_keeps_revisions_2_and_3() {
-    assert_eq!(versions::revision_of(KindCode::Plane), 5);
+    assert_eq!(versions::revision_of(KindCode::Plane), 6);
     let added = read("include/busbar/plane.added.h");
     let lines: Vec<&str> = added.lines().collect();
     for want in [
+        "#define BBC_PLANE_FB_VERIFY_MANIFEST ((uint64_t)0x80ull)",
+        "#define BBC_PLANE_FB_VERIFY_MANIFEST_SINCE \"6\"",
         "#define BBC_PLANE_F_ASK_PENDING ((uint32_t)0x20Fu)",
         "#define BBC_PLANE_F_ASK_PENDING_SINCE \"4\"",
         "#define BBC_PLANE_F_MEMBER_REFUSAL ((uint32_t)0x20Eu)",
         "#define BBC_PLANE_F_MEMBER_REFUSAL_SINCE \"4\"",
         "#define BBC_PLANE_RQ_INLINE_TARGET ((uint32_t)0x20u)",
         "#define BBC_PLANE_RQ_INLINE_TARGET_SINCE \"4\"",
+        "#define BBC_PLANE_SIGHT_RAW_JSON ((uint32_t)0x1u)",
+        "#define BBC_PLANE_SIGHT_RAW_JSON_SINCE \"6\"",
+        "#define BBC_PLANE_SIGHT_STALE ((uint32_t)0x2u)",
+        "#define BBC_PLANE_SIGHT_STALE_SINCE \"6\"",
         "#define BBC_PLANE_TAG_CANDIDATE_TARGET ((uint16_t)0x0208u)",
         "#define BBC_PLANE_TAG_CANDIDATE_TARGET_SINCE \"4;not_stated\"",
         "#define BBC_PLANE_TAG_CL_BODY_UNCHANGED ((uint16_t)0x0207u)",
@@ -329,6 +335,10 @@ fn plane_revision_4_adds_f_ask_pending_and_keeps_revisions_2_and_3() {
         "#define BBC_PLANE_TAG_D_SINGLE_ASK_SINCE \"4;not_stated\"",
         "#define BBC_PLANE_TAG_FINISH_CLOSED ((uint16_t)0x0209u)",
         "#define BBC_PLANE_TAG_FINISH_CLOSED_SINCE \"4;not_stated\"",
+        "#define BBC_PLANE_TAG_TR_MANIFEST_DOC ((uint16_t)0x020Au)",
+        "#define BBC_PLANE_TAG_TR_MANIFEST_DOC_SINCE \"6;not_stated\"",
+        "#define BBC_PLANE_TAG_TR_MANIFEST_ITEM ((uint16_t)0x020Bu)",
+        "#define BBC_PLANE_TAG_TR_MANIFEST_ITEM_SINCE \"6;not_stated\"",
         "#define BBC_PLANE_TAG_UP_BODY_UNCHANGED ((uint16_t)0x0206u)",
         "#define BBC_PLANE_TAG_UP_BODY_UNCHANGED_SINCE \"4;not_stated\"",
         "#define BBC_PLANE_TAG_UP_ORIGIN_PATH ((uint16_t)0x0205u)",
@@ -345,7 +355,7 @@ fn plane_revision_4_adds_f_ask_pending_and_keeps_revisions_2_and_3() {
         "the plane BASE section is untouched"
     );
     let line = format!(
-        "plane.added revision=5 floor=1 minor=0 0x{:016x}",
+        "plane.added revision=6 floor=1 minor=0 0x{:016x}",
         abi::plane::ADDITIONS_FP
     );
     for name in ["abi.frozen", "abi.pin"] {

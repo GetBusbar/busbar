@@ -344,6 +344,8 @@ pub struct Snapshot {
     pub admin_config: Vec<(u32, u32)>,
     /// The trust book's counterparties and their configured approvals ([`crate::trust`]).
     pub parties: Vec<(String, busbar_config::Approval)>,
+    /// Per-counterparty verify-on-call policy `(party, verify_ttl_ms, recovery_backoff_ms)`.
+    pub verify_policies: Vec<(String, Option<u64>, Option<u64>)>,
     /// Declared head-field entry-span rules (`D_HEAD_SPAN`), in describe order.
     pub head_spans: Vec<HeadSpan>,
     /// Operator-declared `outbound.block_private_addresses == false` policy.
@@ -962,23 +964,24 @@ impl Snapshot {
             }
             None => sets,
         };
-        // The trust book's counterparties: each registration of a plane the catalog does not serve, with its
-        // `trust.<term>` approval (none: nothing approved).
-        let parties = if catalog {
-            Vec::new()
-        } else {
-            let approvals = settled.approvals(term);
-            members
+        // The trust book's counterparties: every non-catalog registration, plus any catalog member
+        // (pools, decisions, streams) that sets `verify_ttl` or has a `trust.<term>.<name>` entry.
+        let approvals = settled.approvals(term);
+        let mut parties = Vec::new();
+        let mut verify_policies = Vec::new();
+        for m in &members {
+            let approval = approvals
                 .iter()
-                .map(|m| {
-                    let approval = approvals.iter().find(|(name, _)| *name == m.name);
-                    (
-                        m.name.clone(),
-                        approval.map(|(_, a)| a.clone()).unwrap_or_default(),
-                    )
-                })
-                .collect()
-        };
+                .find(|(name, _)| *name == m.name)
+                .map(|(_, a)| a.clone());
+            let entry = walks.members.iter().find(|e| e.name == m.name);
+            let verify_ttl_ms = entry.and_then(|e| e.verify_ttl_ms);
+            let recovery_backoff_ms = entry.and_then(|e| e.recovery_backoff_ms);
+            if !catalog || approval.is_some() || verify_ttl_ms.is_some() {
+                parties.push((m.upstream.clone(), approval.unwrap_or_default()));
+                verify_policies.push((m.upstream.clone(), verify_ttl_ms, recovery_backoff_ms));
+            }
+        }
         // Entries whose `auth:` names an authored `identity-providers` instance bind to that instance directly.
         let mut authored: Vec<(String, String, String, Option<String>)> = Vec::new();
         for member in &members {
@@ -1071,6 +1074,7 @@ impl Snapshot {
             admin,
             line_route,
             parties,
+            verify_policies,
             head_spans,
             outbound_allow_private: settled.outbound.allow_private,
             caller_carriers,

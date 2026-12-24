@@ -282,6 +282,10 @@ pub trait PlanePort: Send + Sync + 'static {
     fn held_push(&self) -> bool {
         false
     }
+    /// Whether this plane declared `FB_VERIFY_MANIFEST` (rev 6 verify-on-call manifest sighting).
+    fn verify_manifest(&self) -> bool {
+        false
+    }
     fn admin_openapi(&self) -> Option<&str>;
     /// Quarantines the image and audits `plugin_fault` when core detects a protocol contract violation.
     fn charge(&self, reason: busbar_plugin_sdk::fail::FaultReason);
