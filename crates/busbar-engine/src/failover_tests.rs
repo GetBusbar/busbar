@@ -1257,6 +1257,13 @@ enum Action {
         header: (&'static str, &'static str),
         body: Vec<u8>,
     },
+    /// Read the complete HTTP/1.1 request, flush headers immediately, sleep `delay`, then write body.
+    RespondDelayedBody {
+        status: u16,
+        retry_after: Option<u32>,
+        delay: Duration,
+        body: Vec<u8>,
+    },
 }
 
 struct MockServer {
@@ -1482,6 +1489,31 @@ fn handle_conn(
                 {
                     return;
                 }
+                return;
+            }
+            Action::RespondDelayedBody {
+                status,
+                retry_after,
+                delay,
+                body,
+            } => {
+                if !read_exact_more(&mut stream, &mut buf, body_len) {
+                    return;
+                }
+                hits.fetch_add(1, Ordering::AcqRel);
+                let ra = retry_after
+                    .map(|s| format!("retry-after: {s}\r\n"))
+                    .unwrap_or_default();
+                let resp = format!(
+                    "HTTP/1.1 {status} Status\r\n{ra}content-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                if stream.write_all(resp.as_bytes()).is_err() || stream.flush().is_err() {
+                    return;
+                }
+                thread::sleep(delay);
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
                 return;
             }
         }
@@ -2509,3 +2541,414 @@ fn active_health_probe_delivers_429_503_529_to_plane_without_interception() {
 
 #[path = "failover_audit_tests.rs"]
 mod audit_w1;
+
+#[test]
+fn attempt_timeout_ms_bounds_hanging_upstream_and_fails_over_in_flight() {
+    for pool in [
+        "member_timeout",
+        "pool_timeout",
+        "override_timeout",
+        "multi_member_timeout",
+    ] {
+        let primary = MockServer::start(Vec::new(), Action::ReadAndHang);
+        let fallback = ok_fallback();
+        let catalog = format!(
+            "primary_p:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:{}\"\n\
+             fallback_p:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:{}\"\n",
+            primary.port, fallback.port
+        );
+        let cfg = "\
+config_version: 1
+providers:
+  primary_p:
+    api_key: none
+    insecure_transport:
+      accept: [plaintext]
+      reason: \"loopback test mock\"
+    allow_private: true
+  fallback_p:
+    api_key: none
+    insecure_transport:
+      accept: [plaintext]
+      reason: \"loopback test mock\"
+    allow_private: true
+pools:
+  models:
+    m-hang:
+      provider: primary_p
+      attempt_timeout_ms: 150
+    m-plain:
+      provider: primary_p
+    m-slow:
+      provider: primary_p
+      attempt_timeout_ms: 10000
+    m-fallback:
+      provider: fallback_p
+  backup:
+    members:
+      - { model: m-fallback }
+  member_timeout:
+    members:
+      - { model: m-hang }
+    breaker:
+      trip: { consecutive_n: 1 }
+    on_exhausted:
+      fallback_pool: backup
+  pool_timeout:
+    attempt_timeout_ms: 150
+    members:
+      - { model: m-plain }
+    breaker:
+      trip: { consecutive_n: 1 }
+    on_exhausted:
+      fallback_pool: backup
+  override_timeout:
+    members:
+      - { model: m-slow, attempt_timeout_ms: 150 }
+    breaker:
+      trip: { consecutive_n: 1 }
+    on_exhausted:
+      fallback_pool: backup
+  multi_member_timeout:
+    members:
+      - { model: m-hang }
+      - { model: m-fallback }
+    breaker:
+      trip: { consecutive_n: 1 }
+";
+        let settled = busbar_config::load::read_with(cfg, &catalog, "providers.yaml".into())
+            .expect("settles");
+        let plane_img = admit(
+            Linked {
+                alias: "engine-fixture-llm",
+                plugin: &llm_plane::PLUGIN,
+            },
+            11,
+        )
+        .expect("llm fixture admitted");
+        let plane =
+            Plane::open(&plane_img, "pools", b"{}", None, Accept::default()).expect("plane opens");
+        let snapshot =
+            Snapshot::compile(&settled, None, plane.describe()).expect("snapshot compiles");
+        let serving = Serving::new(snapshot, plane, open_http_transport());
+        let (chain, _) = Chain::open(&[], &[Member::Anonymous], None, None, &|_| 0).expect("chain");
+        // Global head_timeout is 3 s so an ignored 150 ms attempt_timeout_ms fails quickly on RED.
+        let node = Node::new(vec![serving])
+            .authenticating(chain)
+            .upstream_timeout(Duration::from_secs(3));
+        node.rebind(&[Binding {
+            member: "anonymous".to_owned(),
+            role: "*".to_owned(),
+            grants: vec![("allowed_pools".to_owned(), vec!["*".to_owned()])],
+            group: None,
+            admin_scope: None,
+        }]);
+
+        let req = post_request("/v1/messages", pool, br#"{"op":"hang"}"#);
+        let started = std::time::Instant::now();
+        let out1 = serve_once(&node, &req);
+        let elapsed = started.elapsed();
+
+        assert_eq!(primary.hits(), 1, "pool {pool}: primary must be attempted");
+        assert_eq!(
+            fallback.hits(),
+            1,
+            "pool {pool}: explicit attempt_timeout_ms expiry must fail over in-flight to next member/fallback"
+        );
+        assert_eq!(
+            out1.status, 200,
+            "pool {pool}: in-flight failover must return 200"
+        );
+        assert_eq!(
+            out1.body, b"from-fallback",
+            "pool {pool}: in-flight failover body"
+        );
+        assert!(
+            elapsed < Duration::from_millis(1500),
+            "pool {pool}: attempt_timeout_ms=150 must bound pre-header wait (took {elapsed:?})"
+        );
+
+        // The timed-out attempt tripped the lane breaker so the next request skips primary.
+        let out2 = serve_once(&node, &req);
+        assert_eq!(
+            primary.hits(),
+            1,
+            "pool {pool}: tripped primary must be skipped"
+        );
+        assert_eq!(
+            fallback.hits(),
+            2,
+            "pool {pool}: fallback must serve after trip"
+        );
+        assert_eq!(out2.status, 200, "pool {pool}: fallback must return 200");
+        assert_eq!(out2.body, b"from-fallback", "pool {pool}: fallback body");
+    }
+
+    // Solo pool with no fallback member still returns 504 within attempt_timeout_ms.
+    let solo = MockServer::start(Vec::new(), Action::ReadAndHang);
+    let catalog = format!(
+        "solo_p:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:{}\"\n",
+        solo.port
+    );
+    let cfg = "\
+config_version: 1
+providers:
+  solo_p:
+    api_key: none
+    insecure_transport:
+      accept: [plaintext]
+      reason: \"loopback test mock\"
+    allow_private: true
+pools:
+  models:
+    m-solo:
+      provider: solo_p
+      attempt_timeout_ms: 150
+  solo_pool:
+    members:
+      - { model: m-solo }
+";
+    let settled =
+        busbar_config::load::read_with(cfg, &catalog, "providers.yaml".into()).expect("settles");
+    let plane_img = admit(
+        Linked {
+            alias: "engine-fixture-llm",
+            plugin: &llm_plane::PLUGIN,
+        },
+        11,
+    )
+    .expect("llm fixture admitted");
+    let plane =
+        Plane::open(&plane_img, "pools", b"{}", None, Accept::default()).expect("plane opens");
+    let snapshot = Snapshot::compile(&settled, None, plane.describe()).expect("snapshot compiles");
+    let serving = Serving::new(snapshot, plane, open_http_transport());
+    let (chain, _) = Chain::open(&[], &[Member::Anonymous], None, None, &|_| 0).expect("chain");
+    let node = Node::new(vec![serving])
+        .authenticating(chain)
+        .upstream_timeout(Duration::from_secs(3));
+    node.rebind(&[Binding {
+        member: "anonymous".to_owned(),
+        role: "*".to_owned(),
+        grants: vec![("allowed_pools".to_owned(), vec!["*".to_owned()])],
+        group: None,
+        admin_scope: None,
+    }]);
+    let req = post_request("/v1/messages", "solo_pool", br#"{"op":"hang"}"#);
+    let started = std::time::Instant::now();
+    let out = serve_once(&node, &req);
+    assert_eq!(solo.hits(), 1);
+    assert_eq!(out.status, 504, "exhausted attempt_timeout_ms returns 504");
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "solo attempt_timeout_ms=150 must bound pre-header wait"
+    );
+}
+
+#[test]
+fn attempt_timeout_ms_enforced_on_second_hop_and_fails_over_to_third() {
+    let first_err = MockServer::start(
+        Vec::new(),
+        Action::Respond {
+            status: 503,
+            retry_after: None,
+            body: b"overloaded".to_vec(),
+            keep_alive: false,
+        },
+    );
+    let second_hang = MockServer::start(Vec::new(), Action::ReadAndHang);
+    let third_ok = ok_fallback();
+    let catalog = format!(
+        "p1:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:{}\"\n\
+         p2:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:{}\"\n\
+         p3:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:{}\"\n",
+        first_err.port, second_hang.port, third_ok.port
+    );
+    let cfg = "\
+config_version: 1
+providers:
+  p1:
+    api_key: none
+    insecure_transport:
+      accept: [plaintext]
+      reason: \"loopback test mock\"
+    allow_private: true
+  p2:
+    api_key: none
+    insecure_transport:
+      accept: [plaintext]
+      reason: \"loopback test mock\"
+    allow_private: true
+  p3:
+    api_key: none
+    insecure_transport:
+      accept: [plaintext]
+      reason: \"loopback test mock\"
+    allow_private: true
+pools:
+  models:
+    m-err:
+      provider: p1
+    m-hang:
+      provider: p2
+      attempt_timeout_ms: 150
+    m-ok:
+      provider: p3
+  three_hop:
+    members:
+      - m-err
+      - m-hang
+      - m-ok
+    failover:
+      max_hops: 3
+      timeout_secs: 10
+";
+    let settled =
+        busbar_config::load::read_with(cfg, &catalog, "providers.yaml".into()).expect("settles");
+    let plane_img = admit(
+        Linked {
+            alias: "engine-fixture-llm",
+            plugin: &llm_plane::PLUGIN,
+        },
+        11,
+    )
+    .expect("llm fixture admitted");
+    let plane =
+        Plane::open(&plane_img, "pools", b"{}", None, Accept::default()).expect("plane opens");
+    let snapshot = Snapshot::compile(&settled, None, plane.describe()).expect("snapshot compiles");
+    let serving = Serving::new(snapshot, plane, open_http_transport());
+    let (chain, _) = Chain::open(&[], &[Member::Anonymous], None, None, &|_| 0).expect("chain");
+    let node = Node::new(vec![serving])
+        .authenticating(chain)
+        .upstream_timeout(Duration::from_secs(3));
+    node.rebind(&[Binding {
+        member: "anonymous".to_owned(),
+        role: "*".to_owned(),
+        grants: vec![("allowed_pools".to_owned(), vec!["*".to_owned()])],
+        group: None,
+        admin_scope: None,
+    }]);
+
+    let req = post_request("/v1/messages", "three_hop", br#"{"op":"three_hop"}"#);
+    let started = std::time::Instant::now();
+    let out = serve_once(&node, &req);
+    let elapsed = started.elapsed();
+
+    assert_eq!(first_err.hits(), 1, "hop 1 must hit m-err");
+    assert_eq!(second_hang.hits(), 1, "hop 2 must hit m-hang");
+    assert_eq!(
+        third_ok.hits(),
+        1,
+        "hop 2 attempt_timeout_ms expiry must fail over to hop 3"
+    );
+    assert_eq!(out.status, 200);
+    assert_eq!(out.body, b"from-fallback");
+    assert!(
+        elapsed < Duration::from_millis(1500),
+        "second-hop attempt_timeout_ms=150 must bound pre-header wait (took {elapsed:?})"
+    );
+}
+
+#[test]
+fn attempt_timeout_ms_does_not_cut_slow_body_or_retryable_error_body() {
+    let slow_ok = MockServer::start(
+        Vec::new(),
+        Action::RespondDelayedBody {
+            status: 200,
+            retry_after: None,
+            delay: Duration::from_millis(300),
+            body: b"slow-ok-body".to_vec(),
+        },
+    );
+    let slow_502 = MockServer::start(
+        Vec::new(),
+        Action::RespondDelayedBody {
+            status: 502,
+            retry_after: None,
+            delay: Duration::from_millis(300),
+            body: b"slow-502-error-body".to_vec(),
+        },
+    );
+    let catalog = format!(
+        "ok_p:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:{}\"\n\
+         err_p:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:{}\"\n",
+        slow_ok.port, slow_502.port
+    );
+    let cfg = "\
+config_version: 1
+providers:
+  ok_p:
+    api_key: none
+    insecure_transport:
+      accept: [plaintext]
+      reason: \"loopback test mock\"
+    allow_private: true
+  err_p:
+    api_key: none
+    insecure_transport:
+      accept: [plaintext]
+      reason: \"loopback test mock\"
+    allow_private: true
+pools:
+  models:
+    m-slow-ok:
+      provider: ok_p
+      attempt_timeout_ms: 150
+    m-slow-502:
+      provider: err_p
+      attempt_timeout_ms: 150
+  slow_ok_pool:
+    members:
+      - { model: m-slow-ok }
+  slow_err_pool:
+    members:
+      - { model: m-slow-502 }
+";
+    let settled =
+        busbar_config::load::read_with(cfg, &catalog, "providers.yaml".into()).expect("settles");
+    let plane_img = admit(
+        Linked {
+            alias: "engine-fixture-llm",
+            plugin: &llm_plane::PLUGIN,
+        },
+        11,
+    )
+    .expect("llm fixture admitted");
+    let plane =
+        Plane::open(&plane_img, "pools", b"{}", None, Accept::default()).expect("plane opens");
+    let snapshot = Snapshot::compile(&settled, None, plane.describe()).expect("snapshot compiles");
+    let serving = Serving::new(snapshot, plane, open_http_transport());
+    let (chain, _) = Chain::open(&[], &[Member::Anonymous], None, None, &|_| 0).expect("chain");
+    let node = Node::new(vec![serving])
+        .authenticating(chain)
+        .upstream_timeout(Duration::from_secs(3));
+    node.rebind(&[Binding {
+        member: "anonymous".to_owned(),
+        role: "*".to_owned(),
+        grants: vec![("allowed_pools".to_owned(), vec!["*".to_owned()])],
+        group: None,
+        admin_scope: None,
+    }]);
+
+    // 200 OK headers arrive immediately, body takes 300 ms (> 150 ms attempt_timeout_ms).
+    let ok_req = post_request("/v1/messages", "slow_ok_pool", br#"{"op":"slow_ok"}"#);
+    let ok_out = serve_once(&node, &ok_req);
+    assert_eq!(slow_ok.hits(), 1);
+    assert_eq!(ok_out.status, 200);
+    assert_eq!(
+        ok_out.body, b"slow-ok-body",
+        "attempt_timeout_ms must not cut a 200 body after headers arrive"
+    );
+
+    // Retryable 502 headers arrive immediately, error body takes 300 ms (> 150 ms attempt_timeout_ms).
+    let err_req = post_request("/v1/messages", "slow_err_pool", br#"{"op":"slow_502"}"#);
+    let err_out = serve_once(&node, &err_req);
+    assert_eq!(slow_502.hits(), 1);
+    assert_eq!(
+        err_out.status, 502,
+        "attempt_timeout_ms must stop applying once retryable error headers arrive (must not become 504)"
+    );
+    assert_eq!(
+        err_out.body, b"slow-502-error-body",
+        "retryable error body must be delivered intact after headers arrive within attempt_timeout_ms"
+    );
+}

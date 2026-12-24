@@ -25,8 +25,8 @@ const KINDS: [Kind; 7] = [
     Kind::Transport,
 ];
 
-fn open_until(cell: &BreakerCell) -> u64 {
-    match cell.state() {
+fn open_until(cell: &BreakerCell, now: u64) -> u64 {
+    match cell.state(now) {
         BreakerState::Open { until } => until,
         other => panic!("the cell is not open: {other:?}"),
     }
@@ -49,7 +49,7 @@ fn trip(cell: &BreakerCell, cfg: &BreakerCfg, now: u64) -> u64 {
         cell.record_failure(now, cfg, None, WAIT_CAP),
         FailureEffect::Tripped
     );
-    let until = open_until(cell);
+    let until = open_until(cell, now);
     assert!(until > now, "a trip arms a cooldown");
     assert_eq!(
         cell.acquire(until - 1),
@@ -69,7 +69,7 @@ fn a_cell_trips_and_recovers_standalone() {
 
     // Once the cooldown has passed, exactly one caller wins the half-open probe.
     assert!(matches!(cell.acquire(until), ProbeAdmit::ProbeWon(_)));
-    assert_eq!(cell.state(), BreakerState::HalfOpen);
+    assert_eq!(cell.state(until), BreakerState::HalfOpen);
     assert_eq!(
         cell.acquire(until),
         ProbeAdmit::Denied(DeniedBy::ProbeInFlight)
@@ -80,7 +80,7 @@ fn a_cell_trips_and_recovers_standalone() {
         cell.record_success(until),
         "a probe's success closes the cell"
     );
-    assert_eq!(cell.state(), BreakerState::Closed);
+    assert_eq!(cell.state(until), BreakerState::Closed);
     assert_eq!(cell.streak(), 0);
     assert_eq!(cell.acquire(until), ProbeAdmit::ReadyNoProbe);
 
@@ -93,7 +93,7 @@ fn a_cell_trips_and_recovers_standalone() {
         cell.record_failure(until, &cfg, None, WAIT_CAP),
         FailureEffect::Reopened
     );
-    let reopened = open_until(&cell);
+    let reopened = open_until(&cell, until);
     assert!(
         reopened - until > tripped_for,
         "a failed probe reopens with a longer cooldown: {} s after a {tripped_for} s one",
@@ -173,7 +173,7 @@ fn the_first_cooldown_is_the_base_and_each_failed_probe_doubles_it() {
                 FailureEffect::Reopened,
                 "{kind}: probe {probe} fails"
             );
-            until = open_until(&cell);
+            until = open_until(&cell, now);
             nominal = nominal.saturating_mul(2).min(cfg.max_cooldown_secs);
             assert_cooldown(
                 until - now,
@@ -226,5 +226,5 @@ fn only_the_probes_owner_releases_it() {
         "a stale release frees nothing"
     );
     assert!(cell.record_success(until));
-    assert_eq!(cell.state(), BreakerState::Closed);
+    assert_eq!(cell.state(until), BreakerState::Closed);
 }

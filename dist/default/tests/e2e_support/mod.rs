@@ -746,8 +746,7 @@ impl Deployment {
     }
 
     /// The image `variable` names, dropped in as a signed archive under the fixture publisher.
-    /// With the variable unset the distribution is taken to link the image: a node that neither
-    /// links it nor is given it refuses to boot, and the test fails there.
+    /// An absent variable is a provisioning failure; this fixture requires the real image.
     pub fn staged_image(self, kind: &str, variable: &str) -> Deployment {
         self.staged_under(kind, variable, false)
     }
@@ -762,9 +761,9 @@ impl Deployment {
 
     fn staged_under(mut self, kind: &str, variable: &str, release: bool) -> Deployment {
         crate::common::needs_dropped_in_plugins(variable);
-        let Some(path) = std::env::var_os(variable) else {
-            return self;
-        };
+        let path = std::env::var_os(variable).unwrap_or_else(|| {
+            panic!("{variable} is unset: stage the actual {kind} plugin with test-libs (TEST_LIBS_BUNDLE=1 for the bundle/root suite)")
+        });
         let library = PathBuf::from(path);
         assert!(
             library.is_absolute() && library.is_file(),

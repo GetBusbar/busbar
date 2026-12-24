@@ -236,6 +236,106 @@ fn a_commit_never_splits_a_staged_run_and_keeps_its_bounds() {
 }
 
 #[test]
+fn a_backlog_of_sized_bodies_commits_by_whole_segments_and_reads_back() {
+    // A served request's line is about 690 bytes behind its 160-byte frame header.
+    const BODY: usize = 690;
+    let (ledger, held) = kept("whole-segments");
+    for _ in 0..1_024 {
+        assert!(ledger.state().chain.stage(run_of(&[BODY])).is_some());
+    }
+    let first = ledger.state().chain.group().len();
+    assert!(first >= 256, "one commit carries only {first} lines");
+    let journal = ledger.wal.get().expect("a journal");
+    let (_, bytes) = journal.limits();
+    assert!(
+        bytes >= 3 * 256 * (BODY + HEADER),
+        "a commit's {bytes} bytes do not hold several segments"
+    );
+
+    let before = lock(&held).generation;
+    assert!(crate::journal::fixture::run(ledger.flush()));
+    assert_eq!(journal.sequence(), 1_024);
+    let commits = lock(&held).generation - before;
+    assert!(commits <= 4, "{commits} commits for four segments");
+
+    // A page of 64 positions over a segment's end reads two whole segments in one answer.
+    let page = crate::journal::fixture::run(journal.frames_at(225, 64)).expect("the page reads");
+    assert_eq!(page.len(), 64);
+    assert!(page.iter().all(|frame| frame.body.len() == BODY));
+}
+
+#[test]
+fn actual_access_lines_group_under_the_shipped_store_bound_and_read_back() {
+    let (ledger, held) = kept("access-lines-store-bound");
+    let mut expected = Vec::new();
+    {
+        let chain = &mut ledger.state().chain;
+        for request_id in 1..=1_024 {
+            let sealed = Sealed {
+                unit: Unit {
+                    request_id,
+                    instance: "models".into(),
+                    key: Some("vk_test".to_owned()),
+                    group: Some("eng".to_owned()),
+                    named: Some(Arc::from("chat")),
+                    member: Some(Arc::from("gpt-4")),
+                    provider: Some(Arc::from("openai")),
+                    arrived_ms: 1_700_000_000_123,
+                    status: 200,
+                    total_us: 9_876,
+                    attempts: 1,
+                    body_bytes: 512,
+                    classes: vec![("input_tokens".into(), 100), ("output_tokens".into(), 250)],
+                    ..Unit::default()
+                },
+                fee_count: 2,
+                ..Sealed::default()
+            };
+            let (seq, hash) = chain
+                .link_unit(&sealed, ledger.node, 1_700_000_000_200)
+                .expect("access line queued");
+            let line = chain.line(seq).expect("access line held");
+            expected.push((seq, hash, line.rendered_text()));
+        }
+        assert!(chain.group().len() >= 3 * 256, "several full segments fit");
+        assert!(
+            chain
+                .pending
+                .iter()
+                .take(512)
+                .map(|(_, _, body)| body.len())
+                .sum::<usize>()
+                > 256 << 10,
+            "the cross-segment read must exceed the former answer ceiling"
+        );
+    }
+    let journal = ledger.wal.get().expect("a journal");
+    assert_eq!(journal.store().store().commit_out(), 1 << 20);
+    let before = lock(&held).generation;
+    assert!(crate::journal::fixture::run(ledger.flush()));
+    assert_eq!(journal.sequence(), 1_024);
+    assert!(
+        lock(&held).generation - before <= 4,
+        "whole segments commit together"
+    );
+
+    let page = crate::journal::fixture::run(journal.frames_at(225, 64))
+        .expect("two whole segments fit the answer");
+    assert_eq!(page.len(), 64);
+    for (frame, (seq, hash, text)) in page.iter().zip(&expected[224..288]) {
+        let line = line_from_body(&frame.body, frame.node_seq).expect("actual access body decodes");
+        assert_eq!((line.seq, line.hash), (*seq, *hash));
+        assert_eq!(line.rendered_text().as_ref(), text.as_ref());
+    }
+    let all = crate::journal::fixture::run(journal.frames()).expect("all committed frames verify");
+    assert_eq!(all.len(), expected.len());
+    for (frame, (seq, hash, _)) in all.iter().zip(expected) {
+        let line = line_from_body(&frame.body, frame.node_seq).expect("access body decodes");
+        assert_eq!((line.seq, line.hash), (seq, hash));
+    }
+}
+
+#[test]
 fn a_confirm_dropped_at_its_deadline_loses_nothing() {
     let (ledger, held) = kept("confirm-dropped");
     link(&ledger);
@@ -411,6 +511,11 @@ fn fused_link_unit_matches_unit_content_and_publish_byte_for_byte() {
         let mut ref_frame = ref_w.finish();
         ref_frame.extend_from_slice(&ref_content);
 
+        assert_eq!(
+            unit_bytes(&sealed.unit),
+            HEADER + ref_frame.len(),
+            "case {idx}: queued byte accounting"
+        );
         chain.link_unit(&sealed, node, linked_ms);
         let got = chain.lines.back().expect("linked line");
         assert_eq!(got.hash, ref_line.hash, "case {idx}: hash mismatch");
@@ -782,4 +887,220 @@ fn request_threads_only_queue_and_a_full_queue_refuses() {
     assert_eq!(ledger.state().chain.seq, queued as u64, "none is dropped");
     assert!(crate::journal::fixture::run(ledger.flush()));
     assert!(ledger.admit(None, false).is_ok(), "the commit makes room");
+}
+
+#[test]
+fn drain_snapshot_counts_taken_frames_until_the_commit_returns() {
+    let (ledger, held) = kept("drain-observation");
+    link(&ledger);
+    let (arrived, go) = lock(&held).hold();
+    let ended = flushing(&ledger);
+    arrived.recv_timeout(SOON).expect("commit is blocked");
+    let before = ledger.audit_drain();
+    go.send(()).expect("release the commit");
+    ended.recv_timeout(SOON).expect("commit finished");
+    let after = ledger.audit_drain();
+    assert!(before.contains(r#""durable":true,"committed":0,"staged":1,"#));
+    assert!(before.contains(r#""pending":1,"#));
+    assert!(!before.contains(r#""pending_bytes":0,"#));
+    assert!(after.contains(r#""committed":1,"staged":1,"#));
+    assert!(after.contains(r#""pending":0,"pending_bytes":0,"#));
+    assert!(after.contains(r#""batches":1,"commit_errors":0,"dropped":0,"committed_requests":0}"#));
+    assert_eq!(
+        ledger.audit_drain(),
+        after,
+        "reading must not stamp or flush"
+    );
+}
+
+#[test]
+fn active_admissions_reserve_journal_frames_until_their_holds_end() {
+    let (ledger, _held) = kept("active-journal-reservations");
+    ledger.set_notary_live_for_test(true);
+    let mut holds = Vec::new();
+    for _ in 0..HELD_MOST.0 {
+        match ledger.admit(None, false) {
+            Ok(hold) => holds.push(hold),
+            Err(over) => {
+                assert!(over.stalled);
+                break;
+            }
+        }
+    }
+    assert!(
+        holds.len() < HELD_MOST.0,
+        "active requests bypass journal admission"
+    );
+    assert!(ledger.admit(None, false).is_err());
+    holds.pop();
+    assert!(
+        ledger.admit(None, false).is_ok(),
+        "abandoned admission releases its frame"
+    );
+    let owned = holds
+        .pop()
+        .expect("an admission")
+        .into_owned(Arc::clone(&ledger));
+    let replacement = ledger.admit(None, false).expect("the other released frame");
+    assert!(
+        ledger.admit(None, false).is_err(),
+        "owned hold keeps its frame"
+    );
+    drop(owned);
+    assert!(ledger.admit(None, false).is_ok());
+    drop(replacement);
+}
+
+#[test]
+fn queued_journal_bytes_close_admission_before_served_evidence_is_lost() {
+    let (ledger, _held) = kept("queued-journal-bytes");
+    ledger.set_notary_live_for_test(true);
+    let mut accepted = 0;
+    for _ in 0..256 {
+        let Ok(hold) = ledger.admit(None, false) else {
+            break;
+        };
+        ledger.seal(Unit {
+            key: Some("k".repeat(256 * 1024)),
+            status: 200,
+            ..Unit::default()
+        });
+        drop(hold);
+        accepted += 1;
+    }
+    assert!(accepted < 256, "queued bytes are invisible to admission");
+    assert!(ledger.admit(None, false).is_err());
+    ledger.flush_intake();
+    assert_eq!(
+        ledger.state().chain.seq,
+        accepted,
+        "all accepted evidence survives sealing"
+    );
+    assert!(crate::journal::fixture::run(ledger.flush()));
+    assert!(
+        ledger.admit(None, false).is_ok(),
+        "persistence releases bytes"
+    );
+}
+
+#[test]
+fn queued_byte_accounting_matches_fractional_and_large_usage_quantities() {
+    for micros in [0, 1, 10, 100_001, 1_000_000, 1_000_010, u64::MAX] {
+        let mut chain = Chain::default();
+        let sealed = Sealed {
+            unit: Unit {
+                classes: vec![("usage".into(), micros)],
+                ..Unit::default()
+            },
+            ..Sealed::default()
+        };
+        chain.link_unit(&sealed, 7, 1_000);
+        let body = &chain.pending.back().expect("line").2;
+        assert_eq!(unit_bytes(&sealed.unit), HEADER + body.len(), "{micros}");
+    }
+}
+
+fn successful_request(ledger: &Ledger, attempts: u32) {
+    ledger.seal(Unit {
+        instance: "llm".into(),
+        status: 200,
+        attempts,
+        ..Unit::default()
+    });
+}
+
+fn assert_committed_requests(ledger: &Ledger, count: u64) {
+    let snapshot = ledger.audit_drain();
+    assert!(
+        snapshot.contains(&format!("\"committed_requests\":{count},")),
+        "{snapshot}"
+    );
+}
+
+#[test]
+fn committed_requests_exclude_controls_unsuccessful_and_admin_units() {
+    let (ledger, _) = kept("committed-request-kinds");
+    let deployment = super::super::keyset::ephemeral().expect("deployment key");
+    let notary = DelegatedSigner::generate().expect("notary key");
+    approve_signer(&deployment).expect("approve deployment");
+    approve_signer(&notary).expect("approve notary");
+    {
+        let mut state = ledger.state();
+        let (_, line) = state
+            .chain
+            .link_cert(&deployment, &notary, ledger.node, 1_000)
+            .expect("certificate");
+        state.chain.push(line);
+    }
+    successful_request(&ledger, 3); // Three upstream attempts still make one request unit.
+    ledger.seal(Unit {
+        instance: "llm".into(),
+        status: 204,
+        ..Unit::default()
+    });
+    for (instance, status, end) in [
+        ("llm", 503, End::Completed),
+        ("llm", 302, End::Completed),
+        ("llm", 0, End::Completed),
+        ("llm", 200, End::Failed),
+        ("llm", 200, End::CallerGone),
+        ("llm", 200, End::Refused("limit")),
+        (super::super::ADMIN, 200, End::Completed),
+    ] {
+        ledger.seal(Unit {
+            instance: instance.into(),
+            status,
+            end,
+            ..Unit::default()
+        });
+    }
+    {
+        let mut state = ledger.state();
+        state.chain.journal(Arc::from([1u8]), 0, PendingHead::None);
+        state.chain.stage(run_of(&[8])).expect("control staged");
+        state
+            .chain
+            .stage(vec![(Class::Transaction, 0, vec![0; 8])])
+            .expect("raw control staged");
+    }
+    assert_committed_requests(&ledger, 0);
+    assert!(crate::journal::fixture::run(ledger.flush()));
+    assert_committed_requests(&ledger, 2);
+    assert!(crate::journal::fixture::run(ledger.flush()));
+    assert_committed_requests(&ledger, 2);
+}
+
+#[test]
+fn committed_requests_wait_for_acknowledgment_and_count_retries_once() {
+    let (ledger, held) = kept("committed-request-retry");
+    successful_request(&ledger, 1);
+    // The store applies the frame but loses every reply; no acknowledgment yet.
+    lock(&held).lose = 3;
+    assert!(!crate::journal::fixture::run(ledger.flush()));
+    assert_committed_requests(&ledger, 0);
+    successful_request(&ledger, 1);
+    // Readback acknowledges the first frame; the next tip read fails.
+    lock(&held).reads.extend([false, true]);
+    assert!(!crate::journal::fixture::run(ledger.flush()));
+    assert_committed_requests(&ledger, 1);
+    assert!(crate::journal::fixture::run(ledger.flush()));
+    assert_committed_requests(&ledger, 2);
+    assert!(crate::journal::fixture::run(ledger.flush()));
+    assert_committed_requests(&ledger, 2);
+}
+
+#[test]
+fn committed_requests_keep_metadata_when_taken_batch_is_returned() {
+    let (ledger, _) = kept("committed-request-return");
+    successful_request(&ledger, 1);
+    {
+        let taken = Taken::new(&ledger);
+        assert_eq!(taken.rows.pending.len(), 1);
+        assert_committed_requests(&ledger, 0);
+        successful_request(&ledger, 1);
+        // Dropping an unfinished driver returns its frames before later arrivals.
+    }
+    assert_committed_requests(&ledger, 0);
+    assert!(crate::journal::fixture::run(ledger.flush()));
+    assert_committed_requests(&ledger, 2);
 }

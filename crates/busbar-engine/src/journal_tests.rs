@@ -6,6 +6,27 @@
 use super::*;
 
 #[test]
+fn an_undersized_store_is_refused_at_admission() {
+    let (opened, held) = fixture::bounded_store("journal-undersized", false);
+    assert!(matches!(opened, Err(ref why) if why.contains("CommitBoundTooSmall")));
+    assert_eq!(lock(&held).opens, 0, "admission precedes plugin open");
+    assert!(lock(&held).rows.is_empty());
+    assert_eq!(lock(&held).generation, 0);
+}
+
+#[test]
+fn the_minimum_store_bound_still_opens_and_roundtrips() {
+    let (store, _held) = fixture::bounded_store("journal-minimum", true);
+    let store = store.expect("minimum admitted");
+    assert_eq!(store.store().commit_out(), 256 << 10);
+    let journal = fixture::run(Journal::open(store, 7)).expect("minimum admitted");
+    let entries = [(Class::Access, 1, b"access".as_slice())];
+    assert_eq!(fixture::run(journal.append(&entries, &[])), Ok(1));
+    let frames = fixture::run(journal.frames()).expect("minimum reads its writes");
+    assert_eq!(frames[0].body, b"access");
+}
+
+#[test]
 fn a_frame_is_rc1s_header_and_body() {
     let frame = Frame::link(Class::Transaction, 7, 1, 2, b"body".to_vec(), [0; 32]);
     let bytes = frame.encode().expect("encodes");

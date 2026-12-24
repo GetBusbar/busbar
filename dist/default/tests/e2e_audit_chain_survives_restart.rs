@@ -24,9 +24,11 @@ const ADMIN_TOKEN: &str = "audit-chain-restart-admin";
 const NODE_ID: &str = "audit-restart";
 const BOOT: Duration = Duration::from_secs(30);
 
-fn fixture_dir() -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("busbar-audit-chain-restart-{}", std::process::id()));
+fn fixture_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "busbar-audit-chain-restart-{label}-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("plugins")).unwrap();
     std::fs::write(dir.join("providers.yaml"), "{}\n").unwrap();
@@ -112,7 +114,15 @@ impl Node {
             .arg(self.child.id().to_string())
             .status();
         let deadline = Instant::now() + BOOT;
-        while self.child.try_wait().expect("try_wait").is_none() {
+        loop {
+            if let Some(status) = self.child.try_wait().expect("try_wait") {
+                assert!(
+                    status.success(),
+                    "the graceful drain failed ({status}):\n{}",
+                    self.text()
+                );
+                break;
+            }
             assert!(
                 Instant::now() < deadline,
                 "busbar did not stop:\n{}",
@@ -220,7 +230,7 @@ fn audited_act(
 
 #[test]
 fn a_restart_continues_the_nodes_one_audit_chain() {
-    let dir = fixture_dir();
+    let dir = fixture_dir("continues");
     let (data, admin_port) = (common::boot::free_port(), common::boot::free_port());
     common::fresh_namespace::stage(&dir);
     let selection = common::fresh_namespace::selection(&dir).expect("the staged Store selection");
@@ -268,4 +278,137 @@ fn a_restart_continues_the_nodes_one_audit_chain() {
         );
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Send a uniquely identified operation, or redeliver exactly that operation after restart.
+/// The replay header proves the durable idempotency claim was recovered by the new process.
+fn keyed_reload(port: u16, id: &str, replay: bool) -> String {
+    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    rt.block_on(async {
+        let answer = reqwest::Client::builder()
+            .timeout(BOOT)
+            .build()
+            .expect("client")
+            .post(format!(
+                "http://127.0.0.1:{port}/api/v1/admin/config/reload"
+            ))
+            .header(
+                reqwest::header::AUTHORIZATION,
+                format!("Bearer {ADMIN_TOKEN}"),
+            )
+            .header("x-request-id", id)
+            .header("idempotency-key", id)
+            .send()
+            .await
+            .expect("keyed reload");
+        let status = answer.status();
+        let replayed = answer
+            .headers()
+            .get("idempotent-replayed")
+            .is_some_and(|value| value == "true");
+        let body = answer.text().await.expect("reload body");
+        assert!(status.is_success(), "reload {id}: {status}: {body}");
+        assert_eq!(replayed, replay, "reload {id}: {body}");
+        body
+    })
+}
+
+fn assert_exact_reload_ids(rows: &[(u64, String, String, json::Value)], ids: &[String]) {
+    let reloads: Vec<_> = rows
+        .iter()
+        .filter(|row| row.3["action"].as_str() == Some("config.reload"))
+        .collect();
+    assert_eq!(
+        reloads.len(),
+        ids.len(),
+        "no missing or additional reload rows: {rows:?}"
+    );
+    for id in ids {
+        let matching: Vec<_> = reloads
+            .iter()
+            .filter(|row| row.3["client_request_id"].as_str() == Some(id.as_str()))
+            .collect();
+        assert_eq!(
+            matching.len(),
+            1,
+            "operation {id} persisted exactly once: {rows:?}"
+        );
+        assert_eq!(matching[0].3["outcome"].as_str(), Some("applied"));
+        assert_eq!(matching[0].3["idempotency_key"].as_str(), Some(id.as_str()));
+    }
+    for (at, row) in rows.iter().enumerate() {
+        assert_eq!(
+            row.0,
+            at as u64 + 1,
+            "no sequence gap or duplicate: {rows:?}"
+        );
+        assert!(!row.2.is_empty(), "a persisted row has its hash");
+        let previous = if at == 0 { "" } else { rows[at - 1].2.as_str() };
+        assert_eq!(
+            row.1, previous,
+            "the persisted chain remains linked: {rows:?}"
+        );
+    }
+}
+
+#[test]
+fn drained_audit_operations_survive_two_restarts_and_redelivery_exactly_once() {
+    let dir = fixture_dir("redelivery");
+    let (data, admin_port) = (common::boot::free_port(), common::boot::free_port());
+    common::fresh_namespace::stage(&dir);
+    let selection = common::fresh_namespace::selection(&dir).expect("the staged Store selection");
+    let store = json::parse_value(selection.to_string().as_bytes()).expect("Store selection JSON");
+    write_config(&dir, data, admin_port, &store);
+
+    let ids: Vec<_> = (0..8).map(|i| format!("audit-drain-{i}")).collect();
+    let first = Node::boot(&dir, "first");
+    let mut answers = Vec::new();
+    for id in &ids[..4] {
+        answers.push(keyed_reload(admin_port, id, false));
+    }
+    // No /audit read or polling before SIGTERM: only the writer and graceful drain can persist
+    // these rows. A fresh process must recover the actual Store, not the old process's cache.
+    let first_log = first.stop();
+    let second = Node::boot(&dir, "second");
+    let held = chain(admin_port);
+    assert_exact_reload_ids(&held, &ids[..4]);
+    for (id, answer) in ids[..4].iter().zip(&answers) {
+        assert_eq!(
+            &keyed_reload(admin_port, id, true),
+            answer,
+            "restart replays the original response for {id}: {first_log}"
+        );
+    }
+    assert_eq!(
+        chain(admin_port),
+        held,
+        "redelivery must not append duplicate audit rows"
+    );
+    for id in &ids[4..] {
+        answers.push(keyed_reload(admin_port, id, false));
+    }
+    let second_log = second.stop();
+
+    let third = Node::boot(&dir, "third");
+    let recovered = chain(admin_port);
+    assert_exact_reload_ids(&recovered, &ids);
+    assert_eq!(
+        &recovered[..held.len()],
+        &held,
+        "already persisted rows remain unchanged after another drain: {second_log}"
+    );
+    for (id, answer) in ids.iter().zip(&answers) {
+        assert_eq!(
+            &keyed_reload(admin_port, id, true),
+            answer,
+            "both generations of claims replay after the second restart: {id}"
+        );
+    }
+    assert_eq!(
+        chain(admin_port),
+        recovered,
+        "repeated recovery and redelivery neither lose nor duplicate audit rows"
+    );
+    third.stop();
+    std::fs::remove_dir_all(dir).expect("remove fixture");
 }

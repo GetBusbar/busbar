@@ -875,12 +875,11 @@ fn asked_hashes_raw_manifest_doc_and_handles_sight_stale() {
 
 #[test]
 fn single_flight_coalesces_concurrent_verify_waiters() {
-    use crate::journal::fixture::run;
     let book = Arc::new(TrustBook::labelled(
         "decisions",
         &[("m1".to_owned(), approval(None))],
     ));
-    run(async {
+    crate::journal::fixture::run(async {
         let leader = match book.begin_verify_flight("m1") {
             VerifyFlight::Leader(g) => g,
             VerifyFlight::Wait(_) => panic!("first caller must be leader"),
