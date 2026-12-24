@@ -269,8 +269,8 @@ impl Drop for HostOut {
     }
 }
 
-/// Global byte cap across all shared free queues (1 MiB; 16 MiB blocks are never retained).
-pub const SHARED_RETENTION_CAP: usize = 1 << 20;
+/// Global byte cap across all shared free queues (256 KiB; 1 MiB and 16 MiB blocks are not retained).
+pub const SHARED_RETENTION_CAP: usize = 256 << 10;
 
 /// Sizing parameters for [`BufQueues`].
 #[derive(Clone, Copy, Debug)]

@@ -668,11 +668,13 @@ impl OutLease<'_> {
                 exposed,
                 ..
             }) => {
-                let len = len.min(buf.len());
-                let end = exposed.min(buf.len());
-                if let Some(tail) = buf.get_mut(len..end) {
-                    tail.fill(0);
-                    core::hint::black_box(&*tail);
+                let (len, end) = (len.min(buf.len()), exposed.min(buf.len()));
+                if let Some(t) = buf.get_mut(len..end)
+                    && let (c, r) = t.as_chunks::<8>()
+                    && (c.iter().any(|w| u64::from_ne_bytes(*w) != 0) || r.iter().any(|&b| b != 0))
+                {
+                    t.fill(0);
+                    core::hint::black_box(&*t);
                 }
                 (buf, len)
             }

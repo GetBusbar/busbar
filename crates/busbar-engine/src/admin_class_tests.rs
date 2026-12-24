@@ -20,6 +20,7 @@ fn admin(id: u32, methods: u32, pattern: &str) -> Route {
         media_listen: None,
         span: None,
         pattern: pattern.into(),
+        ..Route::default()
     }
 }
 

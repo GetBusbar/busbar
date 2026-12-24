@@ -482,9 +482,9 @@ ffi_one! {
     /// Bytes moved through FFI protected byte-copy/shift helpers on this thread (test observation only).
     #[cfg(any(test, feature = "test-support"))] #[must_use] pub fn secret_copied_bytes() -> usize { SECRET_COPIED.with(Cell::get) }
     #[cfg(any(test, feature = "test-support"))] pub fn reset_secret_copied_bytes() { SECRET_COPIED.with(|c| c.set(0)); }
-    #[inline(never)] fn copy_secret_uninit(dst: &mut [core::mem::MaybeUninit<u8>], src: &[u8]) { note_secret_copied(dst.len().min(src.len())); for (slot, &byte) in dst.iter_mut().zip(src) { slot.write(core::hint::black_box(byte)); } }
-    #[cfg(feature = "host")] #[inline(never)] pub(crate) fn copy_secret_bytes(dst: &mut [u8], src: &[u8]) { note_secret_copied(dst.len().min(src.len())); for (to, &byte) in dst.iter_mut().zip(src) { *to = core::hint::black_box(byte); } }
-    #[inline(never)] fn shift_secret_front(buf: &mut [u8], prefix: usize, end: usize) { note_secret_copied(end.saturating_sub(prefix)); for at in prefix..end { buf[at - prefix] = core::hint::black_box(buf[at]); } }
+    #[inline(never)] fn copy_secret_uninit(dst: &mut [core::mem::MaybeUninit<u8>], src: &[u8]) { let n = dst.len().min(src.len()); note_secret_copied(n); let (dc, dr) = dst[..n].as_chunks_mut::<8>(); let (sc, sr) = src[..n].as_chunks::<8>(); for (d, s) in dc.iter_mut().zip(sc) { let w = core::hint::black_box(u64::from_ne_bytes(*s)).to_ne_bytes(); d.write_copy_of_slice(&w); } for (slot, &byte) in dr.iter_mut().zip(sr) { slot.write(core::hint::black_box(byte)); } }
+    #[cfg(feature = "host")] #[inline(never)] pub(crate) fn copy_secret_bytes(dst: &mut [u8], src: &[u8]) { let n = dst.len().min(src.len()); note_secret_copied(n); let (dc, dr) = dst[..n].as_chunks_mut::<8>(); let (sc, sr) = src[..n].as_chunks::<8>(); for (d, s) in dc.iter_mut().zip(sc) { *d = core::hint::black_box(u64::from_ne_bytes(*s)).to_ne_bytes(); } for (to, &byte) in dr.iter_mut().zip(sr) { *to = core::hint::black_box(byte); } }
+    #[inline(never)] fn shift_secret_front(buf: &mut [u8], prefix: usize, end: usize) { note_secret_copied(end.saturating_sub(prefix)); if prefix >= 8 { let mut at = prefix; while at + 8 <= end { if let Ok(src) = <[u8; 8]>::try_from(&buf[at..at + 8]) { let w = core::hint::black_box(u64::from_ne_bytes(src)).to_ne_bytes(); buf[at - prefix..at - prefix + 8].copy_from_slice(&w); } at += 8; } for i in at..end { buf[i - prefix] = core::hint::black_box(buf[i]); } } else { for at in prefix..end { buf[at - prefix] = core::hint::black_box(buf[at]); } } }
 }
 
 impl<'e> Ctx<'e> {

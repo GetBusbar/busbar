@@ -60,7 +60,8 @@ fn plane_drain_step_yields_between_intake_blocks() {
     let ledger = Ledger::new(Vec::new(), Vec::new());
     ledger.attach_journal_store(store).expect("attach");
     ledger.notary_live.store(true, Ordering::Release);
-    for i in 0..600u64 {
+    let total = 2 * INTAKE_BLOCK_CAP + 24;
+    for i in 0..total as u64 {
         ledger.seal(Unit {
             instance: "plane-mcp".into(),
             status: 200,
@@ -80,18 +81,18 @@ fn plane_drain_step_yields_between_intake_blocks() {
     );
     assert_eq!(
         ledger.intake_len.load(Ordering::Acquire),
-        600 - INTAKE_BLOCK_CAP,
+        total - INTAKE_BLOCK_CAP,
         "a plane drain turn must persist a block before sealing the entire backlog"
     );
     assert_eq!(
         ledger.plane_audit.2.load(Ordering::Acquire),
-        600 - INTAKE_BLOCK_CAP
+        total - INTAKE_BLOCK_CAP
     );
     // A later arrival stays behind the detached remainder across cooperative turns.
     ledger.seal(Unit {
         instance: "plane-mcp".into(),
         status: 200,
-        request_id: 601,
+        request_id: total as u64 + 1,
         arrived_ms: now_ms(),
         plane_audits: vec![(
             busbar_plugin_sdk::plane::AUDIT_APPLIED,
@@ -113,10 +114,10 @@ fn plane_drain_step_yields_between_intake_blocks() {
     // Full synchronous flushing must include both the old snapshot and new shard arrivals.
     crate::journal::fixture::run(ledger.drain_intake());
     assert!(ledger.plane_rows_drained());
-    let rows = ledger.audit_from("", 0, 700).expect("audit");
-    assert_eq!(rows.len(), 601);
+    let rows = ledger.audit_from("", 0, total + 100).expect("audit");
+    assert_eq!(rows.len(), total + 1);
     assert!(rows.last().expect("last row").2.contains("later-tool"));
-    assert_eq!(ledger.state().seq, 601);
+    assert_eq!(ledger.state().seq, total as u64 + 1);
 }
 
 #[test]
@@ -203,7 +204,8 @@ fn notary_intake_returns_with_continuous_arrivals() {
 fn intake_bytes_follow_partial_drains_and_later_arrivals() {
     let ledger = Ledger::new(Vec::new(), Vec::new());
     ledger.notary_live.store(true, Ordering::Release);
-    let sizes: Vec<usize> = (1..=600)
+    let total = 2 * INTAKE_BLOCK_CAP + 24;
+    let sizes: Vec<usize> = (1..=total as u64)
         .map(|request_id| {
             let unit = Unit {
                 instance: "llm".into(),
@@ -232,7 +234,7 @@ fn intake_bytes_follow_partial_drains_and_later_arrivals() {
     let later = Unit {
         instance: "llm".into(),
         status: 200,
-        request_id: 601,
+        request_id: total as u64 + 1,
         key: Some("later arrival".into()),
         ..Unit::default()
     };
@@ -247,11 +249,11 @@ fn intake_bytes_follow_partial_drains_and_later_arrivals() {
         ledger.intake_bytes.load(Ordering::Acquire),
         sizes[2 * INTAKE_BLOCK_CAP..].iter().sum::<usize>() + later_bytes
     );
-    assert_eq!(ledger.flush_intake_blocks(1), 600 - 2 * INTAKE_BLOCK_CAP);
+    assert_eq!(ledger.flush_intake_blocks(1), total - 2 * INTAKE_BLOCK_CAP);
     assert_eq!(ledger.intake_bytes.load(Ordering::Acquire), later_bytes);
     assert_eq!(ledger.intake_len.load(Ordering::Acquire), 1);
     assert_eq!(ledger.flush_intake_blocks(1), 1);
     assert_eq!(ledger.intake_bytes.load(Ordering::Acquire), 0);
     assert_eq!(ledger.intake_len.load(Ordering::Acquire), 0);
-    assert_eq!(ledger.state().seq, 601);
+    assert_eq!(ledger.state().seq, total as u64 + 1);
 }

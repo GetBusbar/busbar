@@ -16,7 +16,9 @@ use busbar_plugin_sdk::auth::tag::D_OUTBOUND_STYLE as OUTBOUND_STYLE;
 use busbar_plugin_sdk::json;
 use busbar_plugin_sdk::plane::{tag as pt, HeadRouteRec, RouteAdmissionRec, RouteCallerRec};
 use busbar_plugin_sdk::plane::{RouteHeaderRec, RouteRec, CALLER_SIGNED, MONEY_UNIT};
-use busbar_plugin_sdk::plane::{ROUTE_ADMIN, ROUTE_LINE, ROUTE_RECOVERY, SCOPE_WALK};
+use busbar_plugin_sdk::plane::{
+    ROUTE_ADMIN, ROUTE_CATALOG, ROUTE_LINE, ROUTE_RECOVERY, ROUTE_UPGRADE, SCOPE_WALK,
+};
 use busbar_plugin_sdk::records::{tag as g, Records, U32Rec, U64Rec};
 use busbar_plugin_sdk::secure::SecureVec;
 use busbar_plugin_sdk::yaml::{self, prelude::*};
@@ -50,6 +52,8 @@ pub struct Route {
     pub media_listen: Option<std::net::IpAddr>,
     /// Declared entry span name (`D_ROUTE_SPAN`), when present.
     pub span: Option<String>,
+    pub route_has_upgrade: bool,
+    pub route_can_flat: bool,
     pub pattern: String,
 }
 
@@ -210,6 +214,7 @@ pub struct Secret(pub String);
 impl_one! {
     /// Wiped as a [`SecureVec`] is.
     impl Drop for Secret { fn drop(&mut self) { drop(SecureVec::from(std::mem::take(&mut self.0).into_bytes())); } }
+    fn precompute_route_flags(routes: &mut [Route]) { for i in 0..routes.len() { let id = routes[i].id; let up = routes.iter().any(|r| r.id == id && r.flags & ROUTE_UPGRADE != 0); routes[i].route_has_upgrade = up; routes[i].route_can_flat = !up && routes[i].flags & (ROUTE_LINE | ROUTE_CATALOG | ROUTE_ADMIN | ROUTE_RECOVERY | ROUTE_UPGRADE) == 0; } }
 }
 
 /// A registration bearer with `auth.cache_max_s`: re-read from its source once the lease elapses, and dropped
@@ -706,6 +711,7 @@ impl Snapshot {
             .collect();
         let line_route: Option<Route> = routes.iter().find(|r| r.flags & ROUTE_LINE != 0).cloned();
         routes.retain(|r| r.flags & (ROUTE_ADMIN | ROUTE_LINE) == 0);
+        precompute_route_flags(&mut routes);
         use crate::frozen_customer_text as f;
         let fallback = busbar_config::Plane {
             term: LEGACY_TERM.to_owned(),
@@ -2194,6 +2200,7 @@ mod tests {
             media_listen: None,
             span: None,
             pattern: pattern.into(),
+            ..Route::default()
         };
         let snapshot = Snapshot {
             routes: vec![

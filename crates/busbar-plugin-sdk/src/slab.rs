@@ -423,6 +423,11 @@ pub mod known_header {
             _ => NONE,
         }
     }
+
+    #[inline]
+    pub const fn is_public(id: u16) -> bool {
+        id >= HOST && id <= X_BUSBAR_ROUTE_TARGET
+    }
 }
 
 /// Strict allowlist of non-secret public HTTP headers permitted below `secret_at` (Q24 custody).
@@ -784,7 +789,11 @@ impl<'a> SlabBuilder<'a> {
     #[inline]
     pub fn pair(&mut self, name: &'a str, value: &'a [u8], extra_flags: u16) -> &mut Self {
         let known_id = known_header::from_str(name);
-        let public = is_public_header(name);
+        let public = if known_id != known_header::NONE {
+            known_header::is_public(known_id)
+        } else {
+            is_public_header(name)
+        };
         let mut f = extra_flags & !pair_flags::PUBLIC;
         if public {
             f |= pair_flags::PUBLIC;
@@ -801,7 +810,7 @@ impl<'a> SlabBuilder<'a> {
 
     #[inline]
     pub fn pair_known(&mut self, known_id: u16, value: &'a [u8], extra_flags: u16) -> &mut Self {
-        let public = known_header::as_str(known_id).is_some_and(is_public_header);
+        let public = known_header::is_public(known_id);
         let mut f = extra_flags & !pair_flags::PUBLIC;
         if public {
             f |= pair_flags::PUBLIC;
@@ -1038,72 +1047,78 @@ impl<'a> SlabBuilder<'a> {
         let parts_iter = || self.parts[..self.parts_len].iter().chain(&self.parts_spill);
         let pairs_iter = || self.pairs[..self.pairs_len].iter().chain(&self.pairs_spill);
 
-        let add = |acc: &mut usize, n: usize| -> Result<Span, Full> {
-            let off = *acc;
-            *acc = acc.checked_add(n).ok_or(Full)?;
-            Ok(Span {
-                off: u32::try_from(off).map_err(|_| Full)?,
-                len: u32::try_from(n).map_err(|_| Full)?,
-            })
-        };
-
-        // Pass 1: measure `[0..text_len)`, `[text_len..secret_at)`, `[secret_at..arena_len)`.
-        let mut text_len = 0usize;
-        let path_span = if self.flags & flags::HAS_PATH != 0 {
-            add(&mut text_len, self.path.len())?
+        // Pass 1: single pass over each list to measure text, public binary, and secret extents.
+        let (mut text_len, path_span) = if self.flags & flags::HAS_PATH != 0 {
+            let n = self.path.len();
+            (
+                n,
+                Span {
+                    off: 0,
+                    len: u32::try_from(n).map_err(|_| Full)?,
+                },
+            )
         } else {
-            Span::EMPTY
+            (0, Span::EMPTY)
         };
         for f in facts_iter() {
             if let FactVal::Text(s) = f.val {
-                let _ = add(&mut text_len, s.len())?;
+                text_len = text_len.checked_add(s.len()).ok_or(Full)?;
             }
         }
         for u in usage_iter() {
-            let _ = add(&mut text_len, u.name.len())?;
+            text_len = text_len.checked_add(u.name.len()).ok_or(Full)?;
+        }
+
+        let has_body = self.flags & (flags::BODY | flags::UP_BODY | flags::T_BODY) != 0;
+        let mut bin_len = if has_body && !self.body_secret {
+            self.body.len()
+        } else {
+            0
+        };
+        let mut sec_len = if has_body && self.body_secret {
+            self.body.len()
+        } else {
+            0
+        };
+        for p in parts_iter() {
+            if p.has_span {
+                if p.secret {
+                    sec_len = sec_len.checked_add(p.bytes.len()).ok_or(Full)?;
+                } else {
+                    bin_len = bin_len.checked_add(p.bytes.len()).ok_or(Full)?;
+                }
+            }
         }
         for p in pairs_iter() {
             if !p.name.is_empty() {
-                let _ = add(&mut text_len, p.name.len())?;
+                text_len = text_len.checked_add(p.name.len()).ok_or(Full)?;
             }
-            if p.flags & pair_flags::PUBLIC != 0 && p.flags & pair_flags::UTF8 != 0 {
-                let _ = add(&mut text_len, p.value.len())?;
-            }
-        }
-
-        let mut bin_cur = text_len;
-        let mut body_span = Span::EMPTY;
-        let has_body = self.flags & (flags::BODY | flags::UP_BODY | flags::T_BODY) != 0;
-        if has_body && !self.body_secret {
-            body_span = add(&mut bin_cur, self.body.len())?;
-        }
-        for p in parts_iter() {
-            if p.has_span && !p.secret {
-                let _ = add(&mut bin_cur, p.bytes.len())?;
-            }
-        }
-        for p in pairs_iter() {
-            if p.flags & pair_flags::PUBLIC != 0 && p.flags & pair_flags::UTF8 == 0 {
-                let _ = add(&mut bin_cur, p.value.len())?;
+            if p.flags & pair_flags::PUBLIC != 0 {
+                if p.flags & pair_flags::UTF8 != 0 {
+                    text_len = text_len.checked_add(p.value.len()).ok_or(Full)?;
+                } else {
+                    bin_len = bin_len.checked_add(p.value.len()).ok_or(Full)?;
+                }
+            } else {
+                sec_len = sec_len.checked_add(p.value.len()).ok_or(Full)?;
             }
         }
 
-        let secret_at = bin_cur;
-        let mut sec_cur = secret_at;
-        if has_body && self.body_secret {
-            body_span = add(&mut sec_cur, self.body.len())?;
-        }
-        for p in parts_iter() {
-            if p.has_span && p.secret {
-                let _ = add(&mut sec_cur, p.bytes.len())?;
+        let secret_at = text_len.checked_add(bin_len).ok_or(Full)?;
+        let arena_len = secret_at.checked_add(sec_len).ok_or(Full)?;
+        let body_span = if has_body {
+            let off = if self.body_secret {
+                secret_at
+            } else {
+                text_len
+            };
+            Span {
+                off: u32::try_from(off).map_err(|_| Full)?,
+                len: u32::try_from(self.body.len()).map_err(|_| Full)?,
             }
-        }
-        for p in pairs_iter() {
-            if p.flags & pair_flags::PUBLIC == 0 {
-                let _ = add(&mut sec_cur, p.value.len())?;
-            }
-        }
-        let arena_len = sec_cur;
+        } else {
+            Span::EMPTY
+        };
 
         let lists_at = size_of::<AnswerSlab>();
         let lists_bytes = n_facts
@@ -2229,7 +2244,11 @@ fn check_pair(h: &AnswerSlab, p: &PairSlot, text: &str) -> Result<(), RecErr> {
     } else {
         let _ = check_span(p.value, h.arena_len)?;
     }
-    let public_allowed = is_public_header(name);
+    let public_allowed = if p.known_id != known_header::NONE {
+        known_header::is_public(p.known_id)
+    } else {
+        is_public_header(name)
+    };
     if p.flags & pair_flags::PUBLIC != 0 {
         if !public_allowed {
             return Err(RecErr::Size);

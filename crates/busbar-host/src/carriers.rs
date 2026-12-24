@@ -600,7 +600,7 @@ impl_one! {
     // The last close returns the body leases only; pooled buffers and idle upstreams wait for `spawn_idle_reaper`.
     impl Drop for ConnGuard { fn drop(&mut self) { let next = self.active.get().saturating_sub(1); self.active.set(next); if next == 0 { flush_leases(); self.drained.notify_waiters(); } } }
     fn spawn_stop_mirror(mut stopped: watch::Receiver<bool>, local_stop: LocalStop) -> tokio::sync::oneshot::Receiver<()> { let (done_tx, done_rx) = tokio::sync::oneshot::channel(); tokio::task::spawn_local(async move { let _ = stopped.wait_for(|s| *s).await; local_stop.trigger(); let _ = done_tx.send(()); }); done_rx }
-    fn spawn_idle_reaper(local_stop: LocalStop) -> tokio::task::JoinHandle<()> { tokio::task::spawn_local(async move { let (mut last, mut tick) = (WORKER_ACTIVITY.with(Cell::get), tokio::time::interval(WORKER_IDLE_REAP)); tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay); tick.tick().await; loop { tokio::select! { biased; () = local_stop.wait() => return, _ = tick.tick() => { let cur = WORKER_ACTIVITY.with(Cell::get); if cur == last { release_worker_idle(); } else { last = cur; } } } } }) }
+    fn spawn_idle_reaper(local_stop: LocalStop) -> tokio::task::JoinHandle<()> { tokio::task::spawn_local(async move { let (mut last, mut idle_ticks, mut tick) = (WORKER_ACTIVITY.with(Cell::get), 0u8, tokio::time::interval(WORKER_IDLE_REAP)); tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay); tick.tick().await; loop { tokio::select! { biased; () = local_stop.wait() => return, _ = tick.tick() => { let cur = WORKER_ACTIVITY.with(Cell::get); if cur == last { idle_ticks = idle_ticks.saturating_add(1); release_worker_idle(); if idle_ticks == 2 { busbar_plugin_sdk::host_side::BufQueues::flush_shared(); } } else { last = cur; idle_ticks = 0; } } } } }) }
 }
 
 impl_one! {
@@ -1221,9 +1221,9 @@ impl Answer<'_> {
 }
 
 impl_one! {
-    struct WipeStack([u8; 1024], usize);
-    impl Drop for WipeStack { fn drop(&mut self) { wipe_bytes(&mut self.0[..self.1]); } }
-    fn try_write_vectored_plain(tcp: &TcpStream, iov: &[std::io::IoSlice<'_>], all_payload: bool) -> Result<usize, String> { let res = if iov.len() == 1 { tcp.try_write(iov[0].as_ref()) } else if all_payload { let total: usize = iov.iter().map(|s| s.len()).sum(); if total <= 1024 { let mut stack = WipeStack([0u8; 1024], total); let mut at = 0; for slice in iov { let b = slice.as_ref(); stack.0[at..at + b.len()].copy_from_slice(b); at += b.len(); } tcp.try_write(&stack.0[..total]) } else { tcp.try_write_vectored(iov) } } else { tcp.try_write_vectored(iov) }; match res { Ok(0) => Err("write: zero bytes".into()), Ok(n) => Ok(n), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(0), Err(e) => Err(format!("write: {e}")) } }
+    struct WipeStack<const N: usize>([u8; N], usize);
+    impl<const N: usize> Drop for WipeStack<N> { fn drop(&mut self) { wipe_bytes(&mut self.0[..self.1]); } }
+    fn try_write_vectored_plain(tcp: &TcpStream, iov: &[std::io::IoSlice<'_>], all_payload: bool) -> Result<usize, String> { let res = if iov.len() == 1 { tcp.try_write(iov[0].as_ref()) } else { let total: usize = iov.iter().map(|s| s.len()).sum(); if total <= 4096 { let mut stack = WipeStack([0u8; 4096], total); let mut at = 0; for slice in iov { let b = slice.as_ref(); if all_payload { stack.0[at..at + b.len()].copy_from_slice(b); } else { busbar_plugin_sdk::secure::copy_bytes(&mut stack.0[at..at + b.len()], b); } at += b.len(); } tcp.try_write(&stack.0[..total]) } else { tcp.try_write_vectored(iov) } }; match res { Ok(0) => Err("write: zero bytes".into()), Ok(n) => Ok(n), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(0), Err(e) => Err(format!("write: {e}")) } }
     fn call_stamped<T>(parts: &[&[u8]], stamped: &[u8], f: impl FnOnce(&[&[u8]]) -> T) -> T { if parts.len() <= 4 { let mut adj: [&[u8]; 4] = [&[]; 4]; adj[0] = stamped; adj[1..parts.len()].copy_from_slice(&parts[1..]); f(&adj[..parts.len()]) } else { let mut adj = Vec::with_capacity(parts.len()); adj.push(stamped); adj.extend_from_slice(&parts[1..]); f(&adj) } }
     /// Stamps security response headers onto `parts[0]` when `pieces` includes `E_HEAD`, calling `f` with the slice.
     fn with_stamped_head<T>(security: &PreparedSecurity, tls: bool, pieces: u32, parts: &[&[u8]], f: impl FnOnce(&[&[u8]]) -> T) -> T {
@@ -2525,7 +2525,7 @@ impl_one! {
 
 /// Idle keep-alive limits per `(transport, host, port, tls, reach)` key on one worker.
 const CACHE_PER_KEY: usize = 1024;
-const CACHE_MAX: usize = 1024;
+const CACHE_MAX: usize = 128;
 const CACHE_EMPTY_MAX: usize = 32;
 const CACHE_SWEEP_INTERVAL: Duration = Duration::from_secs(1);
 const CACHE_SWEEP_BUDGET: usize = 16;
