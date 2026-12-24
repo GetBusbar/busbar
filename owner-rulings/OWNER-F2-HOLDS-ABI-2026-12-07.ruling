@@ -19,8 +19,10 @@ admits: 2f11014377ac6a26f473e0a459953e982c995b7d
 admits: 5215ec763b65b592ed95789d44fc0094d6e281fa
 admits: 5e55346c69d3315f5a310a9eb10559e7dda64df0
 admits: 24ab793a39fdb409c019da935748585238eef5b3
+admits: a13567cd6e091a30d8bbd363c552aedfc0d9274c
+admits: 791b32cc5406c63158e6049ba47f5107a8d02b27
 
-I approve each of the commits above, and only them, as the change it made to the frozen plugin interface or its guard. These are every commit on dev (at da88826d53) that changes an abi-frozen guarded path without an Owner-Ruling trailer naming a ruling I signed or a grandfathered one, except 311d027b75 (ruled by OWNER-ABI-HARDEN-2026-12-02). Each commit, exactly what it changed:
+I approve each of the commits above, and only them, as the change it made to the frozen plugin interface or its guard. The first eighteen are every commit on dev (at da88826d53) that changes an abi-frozen guarded path without an Owner-Ruling trailer naming a ruling I signed or a grandfathered one, except 311d027b75 (ruled by OWNER-ABI-HARDEN-2026-12-02); the last two are the trailerless merges that changed owner-rulings/ on dev after it. Each commit, exactly what it changed:
 
 - e7c675ffac (27 Nov, trailer SDK-REBASIS-RC2, never registered): the rc.2 interface freeze itself. It adds abi.frozen and abi.pin (every fingerprint the FNV of its canonical section), rewrites the released lines pins/*.pin on that basis, and changes the freeze and pin tests, fp.rs, kind.rs, versions.rs, the C header asserts and the abi-frozen rule and its tests to match.
 - 1fab48e52d (28 Nov): fp.rs renames the expected generic name BBC_GENERIC_D_ERRORS to BBC_GENERIC_TAG_D_ERRORS; tests/fingerprint.rs compares the release triple without a pre-release suffix. No fingerprint changes.
@@ -40,5 +42,7 @@ I approve each of the commits above, and only them, as the change it made to the
 - 5215ec763b (2 Dec, trailer PM6-COMMON-R6.15-2026-12-01T21:10-PST, never registered): plane revision 5 adds the fact F_ASK_PENDING 0x20F (since 5); plane.added revision 4 0xb20ff60a678147a6 -> revision 5 0xaf25a518b432794b.
 - 5e55346c69 (3 Dec): moves F_ASK_PENDING into plane revision 4 (since 5 -> 4; PLANE_REVISION back to 4); plane.added revision 5 0xaf25a518b432794b -> revision 4 0xfb4d6b30149546a8, which is the plane line on dev: revision 4 = CH_WATCH, F_MEMBER_REFUSAL and F_ASK_PENDING.
 - 24ab793a39 (6 Dec): adds owner-rulings/OWNER-CORE-2-2-2026-12-05.ruling.sig, my signature over that ruling, and nothing else.
+- a13567cd6e (8 Dec, merge of !3704): combines owner-rulings/ from its two sides, which neither parent had: OWNER-ABI-HARDEN-2026-12-02 (.ruling and .sig) and its README lines from the merged branch, with OWNER-CORE-2-2-2026-12-05 (.ruling and .sig) from dev. Every file is byte-equal to one side's; the guard and test changes it carries in are 9cbe96b071 and ccc9061dc1, ruled by OWNER-ABI-HARDEN-2026-12-02.
+- 791b32cc54 (8 Dec, merge of !3972): combines owner-rulings/ from its two sides, which neither parent had: this ruling's statement, then unsigned, from the merged branch, with OWNER-ABI-HARDEN-2026-12-02 (.ruling and .sig) and its README lines from dev. Every file is byte-equal to one side's.
 
 All of it is additive over the released lines: every floor stays 1, no struct, entry or released-kind layout changes, and an image built below a revision cannot state what that revision added, so every released plugin keeps its wire behaviour. This list is closed: it admits no other commit, no wildcard and no later state of these paths. The trailers SDK-REBASIS-RC2, ABI-CHANGE-IS-ROUTINE and PM6-COMMON-R6.15-2026-12-01T21:10-PST name no ruling of mine, are never registered, and admit nothing. This statement also rules its own registry entry.
