@@ -334,14 +334,15 @@ impl Image {
         accept: Accept,
         migration: Option<Arc<StoreMigrationAdmission>>,
     ) -> Result<Opened, Refusal> {
-        if self.kind != ops.kind {
+        let OpenOps { kind, check, open } = ops;
+        if self.kind != kind {
             return Err(self.refused(name, "it is another kind of plugin".into()));
         }
         self.on_runtime(name, async {
             let (frozen, _) = self
-                .checked_inner(ops.kind, name, config, accept, Some(opening), ops.check)
+                .checked_inner(kind, name, config, accept, Some(opening), check)
                 .await?;
-            let bound = match ops.kind {
+            let bound = match kind {
                 KindCode::Transport => None,
                 _ => opening.map(|opening| opening.bound(name, frozen.clone()).accepting(accept)),
             };
@@ -350,8 +351,7 @@ impl Image {
                 busbar_plugin_sdk::host_side::scrub::fail_text(&scrub, &text).into_owned()
             };
             let (lease, id) = lease_slot(self.kind, name, &scrub);
-            let opened =
-                (ops.open)(self, name, config, bound.as_ref(), id, migration.clone()).await;
+            let opened = open(self, name, config, bound.as_ref(), id, migration.clone()).await;
             if let Some(count) = migration.as_ref().and_then(|a| a.first_refused()) {
                 let _denied = MigrationScope::deny();
                 drop(opened);

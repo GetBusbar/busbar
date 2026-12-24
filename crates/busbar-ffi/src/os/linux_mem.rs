@@ -53,8 +53,7 @@ mod tests {
         buf
     }
 
-    #[test]
-    fn excludes_relro_writable_dirty_and_anonymous_mappings() {
+    fn check_excludes_relro_writable_dirty_and_anonymous_mappings() {
         let elf = synthetic_elf();
         let excluded = excluded_elf_ranges(&elf, 4096).expect("valid elf");
         assert!(excluded.contains(&(0x6000, 0x8000)));
@@ -92,6 +91,7 @@ Swap:                  0 kB
 
     #[test]
     fn bolt_far_phoff_and_shared_boundary_page_trims_text_mapping() {
+        check_excludes_relro_writable_dirty_and_anonymous_mappings();
         // Simulate 13c BOLT ELF layout: e_phoff = 858_488 (> 8 KiB) and .text (r-xp, ends at
         // 0x22f2000) sharing 1 boundary page (0x22f1000..0x22f2000) with RW/RELRO.
         let phoff: usize = 858_488;
@@ -130,10 +130,11 @@ Swap:                  0 kB
             vec![(0x1000_0000, 0x99_a000)],
             "r-xp .text must trim the shared 0x22f1000 boundary page instead of dropping all 9,832 KiB"
         );
+        check_mid_mapping_exclusion_splits_clean_range();
+        check_shared_lib_allowlist_and_boundary_trim();
     }
 
-    #[test]
-    fn mid_mapping_exclusion_splits_clean_range() {
+    fn check_mid_mapping_exclusion_splits_clean_range() {
         let smaps = "\
 20000000-20005000 r--p 00000000 fd:01 77 /usr/bin/busbar
 Private_Dirty:         0 kB
@@ -144,8 +145,7 @@ Swap:                  0 kB
         assert_eq!(got, vec![(0x2000_0000, 0x2000), (0x2000_3000, 0x2000)]);
     }
 
-    #[test]
-    fn shared_lib_allowlist_and_boundary_trim() {
+    fn check_shared_lib_allowlist_and_boundary_trim() {
         assert!(is_eligible_shared_lib("/lib/x86_64-linux-gnu/libc.so.6"));
         assert!(is_eligible_shared_lib(
             "/usr/lib/aarch64-linux-gnu/libm.so.6"
