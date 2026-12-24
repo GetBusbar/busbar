@@ -281,7 +281,7 @@ impl BearerLease {
 
     impl_one! {
         /// Records one renewal: a value starts a new lease; a miss keeps the cached value for one more, then drops it.
-        fn settle(&self, member: &str, resolved: Option<Secret>) -> Lease { let now = std::time::Instant::now(); let mut guard = crate::lock_of(&self.state); let (cached, checked, misses) = &mut *guard; *checked = now; if let Some(secret) = resolved { self.fast.store(Some(Arc::new((secret.clone(), now)))); *cached = Some(secret.clone()); *misses = 0; return Lease::Value(secret); } *misses = misses.saturating_add(1); if let Some(secret) = cached.as_ref().filter(|_| *misses < 2) { self.fast.store(Some(Arc::new((secret.clone(), now)))); return Lease::Value(secret.clone()); } if cached.take().is_some() { busbar_host::say!(2, " WARN busbar: BUSBAR-8027: member '{member}' upstream credential revoked at source; dropping cached credential"); } self.fast.store(None); Lease::Revoked }
+        fn settle(&self, member: &str, resolved: Option<Secret>) -> Lease { let now = std::time::Instant::now(); let mut guard = crate::lock_of(&self.state); let (cached, checked, misses) = &mut *guard; *checked = now; if let Some(secret) = resolved { self.fast.store(Some(Arc::new((secret.clone(), now)))); *cached = Some(secret.clone()); *misses = 0; return Lease::Value(secret); } *misses = misses.saturating_add(1); if let Some(secret) = cached.as_ref().filter(|_| *misses < 2) { self.fast.store(Some(Arc::new((secret.clone(), now)))); return Lease::Value(secret.clone()); }; if cached.take().is_some() { busbar_host::say!(2, " WARN busbar: BUSBAR-8027: member '{member}' upstream credential revoked at source; dropping cached credential"); } self.fast.store(None); Lease::Revoked }
     }
 }
 
