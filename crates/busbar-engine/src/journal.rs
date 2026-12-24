@@ -25,7 +25,7 @@ const HEAD_MAGIC: &[u8; 8] = b"BBJHEAD1";
 const OWNER_MAGIC: &[u8; 8] = b"BBJOWN01";
 const APPEND_MAX: usize = 256;
 /// The most frames one commit carries: a backlog is committed several segments at a time.
-const COMMIT_MAX: usize = 4 * APPEND_MAX;
+const COMMIT_MAX: usize = 16 * APPEND_MAX;
 
 /// On-disk journal frame record class (`#[repr(u8)]` wire discriminant).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
