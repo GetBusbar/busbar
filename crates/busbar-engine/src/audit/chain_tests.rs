@@ -115,10 +115,9 @@ fn a_frame_stays_pending_until_its_commit_answers() {
     let (arrived, go) = lock(&held).hold();
     let ended = flushing(&ledger);
     arrived.recv_timeout(SOON).expect("the commit arrives");
-    assert_eq!(
-        ledger.state().chain.pending.len(),
-        1,
-        "a flush dropped now would lose the frame"
+    assert!(
+        ledger.state().chain.pending.is_empty(),
+        "the writer takes the rows it commits off the ledger lock"
     );
     go.send(()).expect("the commit waits");
     ended.recv_timeout(SOON).expect("the flush ends");
@@ -668,4 +667,119 @@ fn link_unit_constant_blocks_recompute_identically() {
         (parsed2.seq, parsed2.hash, parsed2.prev_hash),
         (seq2, hash2, hash1)
     );
+}
+
+/// When the first of a test's refused requests arrived; each next one arrives a millisecond later.
+const REFUSED_FROM: u64 = 1_700_000_000_000;
+
+/// A client's retry: refused while the audit journal is at capacity, it leaves the way every request does.
+fn retry(ledger: &Ledger, refused: &std::sync::atomic::AtomicU64) {
+    if ledger.admit(None, false).is_err_and(|over| over.stalled) {
+        ledger.seal(Unit {
+            arrived_ms: REFUSED_FROM + refused.fetch_add(1, Ordering::AcqRel),
+            instance: "llm".into(),
+            status: 503,
+            end: End::Refused("durability_unavailable"),
+            ..Unit::default()
+        });
+    }
+}
+
+#[test]
+fn a_full_journal_reopens_while_refused_clients_keep_retrying() {
+    let (ledger, held) = kept("gate-reopens");
+    ledger.set_notary_live_for_test(true);
+    // The journal is filled to its gate: one served request over seven eighths of its bound.
+    for _ in 0..HELD_MOST.0 / 8 * 7 {
+        assert!(ledger.state().chain.stage(run_of(&[0])).is_some());
+    }
+    ledger.seal(Unit {
+        status: 200,
+        ..Unit::default()
+    });
+    ledger.flush_intake();
+    assert!(
+        ledger.admit(None, false).is_err_and(|over| over.stalled),
+        "the gate shuts"
+    );
+    // Every client retries at once, then faster than each commit drains.
+    let refused = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    for _ in 0..HELD_MOST.0 / 8 {
+        retry(&ledger, &refused);
+    }
+    let (clients, count) = (Arc::clone(&ledger), Arc::clone(&refused));
+    lock(&held).on_commit = Some(Box::new(move |_| {
+        for _ in 0..256 {
+            retry(&clients, &count);
+        }
+        None
+    }));
+    assert!(crate::journal::fixture::run(ledger.flush()));
+    ledger.flush_intake();
+    assert!(
+        ledger.admit(None, false).is_ok(),
+        "refused requests hold the gate shut"
+    );
+    assert!(crate::journal::fixture::run(ledger.flush()));
+    lock(&held).on_commit = None;
+
+    // One chained row stands for them all, after the served request's.
+    let sent = refused.load(Ordering::Acquire);
+    assert!(sent >= 8_192);
+    let journal = ledger.wal.get().expect("a journal");
+    let last = |journal: &Journal| {
+        let frames = crate::journal::fixture::run(journal.frames_at(journal.sequence(), 1));
+        let frame = frames.expect("frames").pop().expect("the last frame");
+        line_from_body(&frame.body, frame.node_seq).expect("an audit line")
+    };
+    let row = last(journal);
+    assert_eq!(row.seq, 2, "one row, not one for each refusal");
+    let served = ledger.state().chain.line(1).map(|line| line.hash);
+    assert_eq!(Some(row.prev_hash), served);
+    let text = row.rendered_text();
+    for told in [
+        format!(r#""class":"durability_unavailable","quantity":"{sent}""#),
+        format!(r#""wall_ms":"{REFUSED_FROM}""#),
+        format!(r#""total_us":"{}""#, (sent - 1) * 1_000),
+        r#""status":"503""#.to_owned(),
+    ] {
+        assert!(text.contains(&told), "{told} is not in {text}");
+    }
+
+    // Work already sent upstream keeps a row of its own when its billing is refused.
+    ledger.seal(Unit {
+        status: 503,
+        attempts: 1,
+        end: End::Refused("durability_unavailable"),
+        ..Unit::default()
+    });
+    ledger.flush_intake();
+    assert!(crate::journal::fixture::run(ledger.flush()));
+    let own = last(journal).rendered_text();
+    assert!(own.contains(r#""attempts_total":"1""#), "{own}");
+    assert!(!own.contains("durability_unavailable"), "{own}");
+}
+
+#[test]
+fn request_threads_only_queue_and_a_full_queue_refuses() {
+    let (ledger, _held) = kept("queue-only");
+    ledger.set_notary_live_for_test(true);
+    let mut queued = 0;
+    while ledger.admit(None, false).is_ok() {
+        ledger.seal(Unit {
+            status: 200,
+            ..Unit::default()
+        });
+        queued += 1;
+        assert_eq!(
+            ledger.state().chain.seq,
+            0,
+            "a request thread linked the queue at {queued}"
+        );
+        assert!(queued < HELD_MOST.0, "the queue has no bound");
+    }
+    ledger.flush_intake();
+    assert_eq!(ledger.state().chain.seq, queued as u64, "none is dropped");
+    assert!(crate::journal::fixture::run(ledger.flush()));
+    assert!(ledger.admit(None, false).is_ok(), "the commit makes room");
 }

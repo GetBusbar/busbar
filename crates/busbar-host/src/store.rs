@@ -33,11 +33,15 @@ pub enum Failure {
     Corrupt,
 }
 
+/// The largest commit request: the biggest block the buffer queues keep.
+const COMMIT_OUT: usize = 1 << 20;
+
 /// Opened store plugin instance.
 pub struct Store {
     proxy: s::Proxy,
     info: Info,
     max_out: usize,
+    commit_out: usize,
     bound: Option<Bound>,
     settled_config: Option<Vec<u8>>,
     // `F_BLOCKING_FILE` stores execute on `spawn_blocking` to avoid stalling tokio workers.
@@ -137,10 +141,13 @@ impl Store {
             ));
         }
         let max_out = proxy.instance().max_out.min(OUT_MAX);
+        // A commit grows with the backlog, to a quarter of what the store reads back in one answer.
+        let commit_out = (proxy.instance().max_out / 4).min(COMMIT_OUT).max(max_out);
         Ok(Arc::new(Self {
             proxy,
             info,
             max_out,
+            commit_out,
             bound,
             settled_config,
             blocking: facts & s::F_BLOCKING_FILE != 0,
@@ -152,20 +159,13 @@ impl Store {
         /// Migrated/settled settings JSON emitted during `open`, if any.
         #[must_use]
         pub fn settled_config(&self) -> Option<&[u8]> { self.settled_config.as_deref() }
-        pub fn max_out(&self) -> usize { self.max_out }
+        /// The most bytes one commit's request holds.
+        pub fn commit_out(&self) -> usize { self.commit_out }
     }
 
     impl_one! { fn caller(&self) -> Caller<'_> { caller_of(self.proxy.instance()) } }
 
-    fn request(
-        &self,
-        encode: impl FnOnce(&mut HostOut) -> Result<(), busbar_plugin_sdk::records::Full>,
-    ) -> Result<HostOut, Failure> {
-        let mut req = BufQueues::global().acquire(self.max_out);
-        encode(&mut req)
-            .map_err(|_| Failure::Refused(busbar_plugin_sdk::fail::refused::R_INVALID))?;
-        Ok(req)
-    }
+    impl_one! { fn request(max_out: usize, encode: impl FnOnce(&mut HostOut) -> Result<(), busbar_plugin_sdk::records::Full>) -> Result<HostOut, Failure> { let mut req = BufQueues::global().acquire(max_out); encode(&mut req).map_err(|_| Failure::Refused(busbar_plugin_sdk::fail::refused::R_INVALID))?; Ok(req) } }
 
     fn judged(
         answer: Result<OwnedAnswer, busbar_plugin_sdk::fail::CallError>,
@@ -194,39 +194,18 @@ impl Store {
         time: Option<TimeGuard>,
     ) -> Result<ReadOut, Failure> {
         let dataset = self.info.dataset;
-        let req = self.request(|w| {
+        let req = Self::request(self.max_out, |w| {
             codec::encode_read(w, dataset, time, addresses.iter().map(|(n, k)| (*n, *k)))
         })?;
         let owned = store_call!(self, read, req);
         codec::decode_read(&owned.answer(), addresses.len()).map_err(|_| Failure::Corrupt)
     }
 
-    /// Ordered range scan over a namespace.
-    pub async fn scan(&self, request: &ScanRequest<'_>) -> Result<ScanOut, Failure> {
-        let req = self.request(|w| codec::encode_scan(w, request))?;
-        let owned = store_call!(self, scan, req);
-        codec::decode_scan(&owned.answer(), request).map_err(|_| Failure::Corrupt)
-    }
-
-    /// Atomic conditional commit of `predicates` and `mutations`.
-    pub async fn commit(
-        &self,
-        head: &CandidateHead,
-        predicates: &[Condition<'_>],
-        mutations: &[Mutation<'_>],
-    ) -> Result<Verdict, Failure> {
-        let req = self.request(|w| {
-            codec::encode_candidate(
-                w,
-                head,
-                std::iter::empty(),
-                predicates.iter().copied(),
-                mutations.iter().copied(),
-                &[],
-            )
-        })?;
-        let owned = store_call!(self, commit, req);
-        codec::decode_commit_verdict(&owned.answer()).map_err(|_| Failure::Corrupt)
+    impl_one! {
+        /// Ordered range scan over a namespace.
+        pub async fn scan(&self, request: &ScanRequest<'_>) -> Result<ScanOut, Failure> { let req = Self::request(self.max_out, |w| codec::encode_scan(w, request))?; let owned = store_call!(self, scan, req); codec::decode_scan(&owned.answer(), request).map_err(|_| Failure::Corrupt) }
+        /// Atomic conditional commit of `predicates` and `mutations`.
+        pub async fn commit(&self, head: &CandidateHead, predicates: &[Condition<'_>], mutations: &[Mutation<'_>]) -> Result<Verdict, Failure> { let req = Self::request(self.commit_out, |w| codec::encode_candidate(w, head, std::iter::empty(), predicates.iter().copied(), mutations.iter().copied(), &[]))?; let owned = store_call!(self, commit, req); codec::decode_commit_verdict(&owned.answer()).map_err(|_| Failure::Corrupt) }
     }
 
     /// Reads the store's authoritative UTC clock.

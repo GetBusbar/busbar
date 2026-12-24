@@ -69,7 +69,8 @@ fn put<'a>(scope: &'a Scope, schema: &'a str, key: &'a [u8], value: &'a [u8]) ->
 }
 
 const RECORDS_MAX: usize = 1_024;
-const INTAKE_MAX: usize = 4_096;
+/// The refusal a caller is given while the audit journal, the plane audit queue or billing cannot keep evidence.
+const DURABILITY: &str = "durability_unavailable";
 const LIMIT_DEFAULT: usize = 200;
 const LIMIT_MAX: usize = 1000;
 const NANOS_PER_MINOR: u128 = 10_000_000;
@@ -281,8 +282,11 @@ impl_one! {
     type MeterUnit<'a> = (&'a Sealed, &'a [(String, u64)], Option<(u64, [u8; 20])>, u64);
     type Priced = (u32, Option<(Vec<u128>, u128)>, Option<(u64, [u8; 20])>, Vec<(String, u64)>); type PriceBooks<'a> = (&'a [Group], &'a [Arc<prices::Entry>], &'a prices::Book, &'a [(String, RateCard)]); type IntakeItem = (Unit, u64, usize, Option<Priced>); type PreparedUnit = (Unit, u64, Priced, bool); type PlaneAudit = (Mutex<PlaneAuditQueue>, std::sync::Condvar, AtomicUsize);
     #[derive(Debug, Default)] struct IntakeBufs { detached: Vec<(usize, Vec<IntakeItem>)>, prepared: Vec<PreparedUnit>, meter: money::MeterBatch }
-    #[derive(Debug, Default)] struct IntakeQueue { blocks: VecDeque<Vec<IntakeItem>>, spares: Vec<Vec<IntakeItem>> }
-    impl IntakeQueue { fn push(&mut self, item: IntakeItem) { if self.blocks.back().is_none_or(|b| b.len() >= INTAKE_BLOCK_CAP) { let block = self.spares.pop().unwrap_or_else(|| Vec::with_capacity(INTAKE_BLOCK_CAP)); self.blocks.push_back(block); }; if let Some(back) = self.blocks.back_mut() { back.push(item); } } fn detach(&mut self, shard: usize, dst: &mut Vec<(usize, Vec<IntakeItem>)>) -> usize { let mut taken = 0usize; while let Some(block) = self.blocks.pop_front() { taken += block.len(); if !block.is_empty() { dst.push((shard, block)); } else { self.recycle(block); } } taken } fn recycle(&mut self, mut block: Vec<IntakeItem>) { block.clear(); if self.spares.len() < INTAKE_SPARE_BLOCKS && block.capacity() == INTAKE_BLOCK_CAP { self.spares.push(block); } } }
+    #[derive(Debug, Default)] struct IntakeQueue { blocks: VecDeque<Vec<IntakeItem>>, spares: Vec<Vec<IntakeItem>>, refused: Refusals }
+    /// Durability refusals counted instead of queued: a row for each would keep the full journal that caused them full.
+    #[derive(Clone, Copy, Debug, Default)] struct Refusals { count: u64, first_ms: u64, last_ms: u64 }
+    impl Refusals { fn add(&mut self, more: Self) { if self.count == 0 { self.first_ms = more.first_ms; } self.first_ms = self.first_ms.min(more.first_ms); self.last_ms = self.last_ms.max(more.last_ms); self.count = self.count.saturating_add(more.count); } }
+    impl IntakeQueue { fn push(&mut self, item: IntakeItem) { if self.blocks.back().is_none_or(|b| b.len() >= INTAKE_BLOCK_CAP) { let block = self.spares.pop().unwrap_or_else(|| Vec::with_capacity(INTAKE_BLOCK_CAP)); self.blocks.push_back(block); }; if let Some(back) = self.blocks.back_mut() { back.push(item); } } fn detach(&mut self, shard: usize, dst: &mut Vec<(usize, Vec<IntakeItem>)>) { while let Some(block) = self.blocks.pop_front() { if !block.is_empty() { dst.push((shard, block)); } else { self.recycle(block); } } } fn recycle(&mut self, mut block: Vec<IntakeItem>) { block.clear(); if self.spares.len() < INTAKE_SPARE_BLOCKS && block.capacity() == INTAKE_BLOCK_CAP { self.spares.push(block); } } }
     #[repr(align(128))] #[derive(Debug, Default)] struct IntakeShard(Mutex<IntakeQueue>);
     #[derive(Debug)] struct IntakeShards(Box<[IntakeShard]>);
     impl Default for IntakeShards { fn default() -> Self { Self((0..busbar_host::carriers::workers().max(1)).map(|_| IntakeShard::default()).collect()) } }
@@ -422,6 +426,10 @@ pub struct Ledger {
     audit_headless: AtomicBool,
     // The uncommitted audit journal is near its bound: Admit refuses work until a commit makes room.
     journal_full: AtomicBool,
+    // Uncommitted rows of a durable chain; with `intake_len`, what Admit holds to the journal's bound.
+    chain_rows: AtomicUsize,
+    // Refusals counted on the intake shards and not yet in a chained row.
+    refused: AtomicU64,
     rates_dirty: AtomicBool,
     latch: money::Latch,
     money_terminal: AtomicBool,
@@ -861,6 +869,9 @@ impl Ledger {
         pub(crate) fn try_reserve_plane_row(&self) -> Result<bool, ()> { if !self.notary_live.load(Ordering::Acquire) || !self.journal_has_store() { return Ok(false); } try_add_plane_slots(&self.plane_audit.2, 1).then_some(true).ok_or(()) }
         pub(crate) fn release_plane_slots(&self, n: usize) { sub_plane_slots(&self.plane_audit.2, n); }
         pub(crate) fn record_plane_audit_overflow(&self, n: usize) { if n > 0 { let mut q = lock(&self.plane_audit.0); q.unpersisted_overflow = q.unpersisted_overflow.saturating_add(n); } }
+        fn uncommitted(&self) -> usize { self.intake_len.load(Ordering::Acquire).saturating_add(self.chain_rows.load(Ordering::Acquire)) }
+        // An eighth of the bound is kept for what is already admitted.
+        fn journal_shut(&self) -> bool { self.journal_full.load(Ordering::Acquire) || self.uncommitted() > chain::HELD_MOST.0 / 8 * 7 }
         pub fn money_unavailable(&self) -> bool { self.money_terminal.load(Ordering::Acquire) || self.latch.is_stalled() }
         pub fn admit(&self, group: Option<&str>, money: bool) -> Result<Hold<'_>, Refused> { self.admit_with_slots(group, None, None, money, 0) }
         pub fn admit_for(&self, group: Option<&str>, member_set: Option<&str>, money: bool) -> Result<Hold<'_>, Refused> { self.admit_with_slots(group, None, member_set, money, 0) }
@@ -882,7 +893,7 @@ impl Ledger {
     fn admit_core( &self, (group, instance, member_set): (Option<&str>, Option<&str>, Option<&str>), candidates_override: Option<&[&str]>, arrived_ms: Option<u64>, (money, defer_est): (bool, bool), charges: Option<&[String]>, already_reserved: usize, ) -> Result<Hold<'_>, Refused> { let mut hold = Hold { ledger: self, held: Vec::new(), reserved: Vec::new(), pinned: Vec::new(), admit_sec: 0, floor: 0, attached: false, pricing: None, charges: None, admitted: Vec::new(), plane_reserved: 0, }; let fail = |metric, text, disabled, stalled, unpriced| { Err(Refused { metric, text, retry_s: None, disabled, stalled, unit_budget: false, unpriced, }) }; if money { if self.money_terminal.load(Ordering::Acquire) { return fail(Metric::Budget, "money writer stopped; billing durability unavailable".into(), false, true, false); }
             if self.latch.is_stalled() { return fail(Metric::Budget, "money has not been committed within the stall limit".into(), false, true, false); } }
         if already_reserved == 0 && self.plane_audit.2.load(Ordering::Acquire) >= PLANE_ROWS_MAX && self.notary_live.load(Ordering::Acquire) && self.journal_has_store() { return fail( Metric::Requests, "plane audit evidence queue is at capacity; durability unavailable".into(), false, true, false, ); }
-        if self.journal_full.load(Ordering::Acquire) { return fail(Metric::Requests, "audit journal is at capacity; durability unavailable".into(), false, true, false); }; if group.is_none() { return Ok(hold); } hold.charges = charges.map(<[String]>::to_vec); let tree = self.tree(); let groups = chain(&tree.groups, group); if let Some(missing) = group.filter(|_| groups.is_empty()) { return fail( Metric::Budget, format!("Your quota configuration is incomplete (group '{missing}' is not configured). Please contact your administrator."), false, false, false, ); }
+        if self.journal_shut() { return fail(Metric::Requests, "audit journal is at capacity; durability unavailable".into(), false, true, false); }; if group.is_none() { return Ok(hold); } hold.charges = charges.map(<[String]>::to_vec); let tree = self.tree(); let groups = chain(&tree.groups, group); if let Some(missing) = group.filter(|_| groups.is_empty()) { return fail( Metric::Budget, format!("Your quota configuration is incomplete (group '{missing}' is not configured). Please contact your administrator."), false, false, false, ); }
             if let Some(g) = groups.iter().find(|g| tree.frozen.contains(&g.name)) { return fail( Metric::Requests, format!("Your API key does not currently have access to this resource (group '{}' is disabled).", g.name), true, false, false, ); }
             if groups.iter().all(|g| g.limits.is_empty()) { return Ok(hold); } let snap_g = read(&self.pricing); let (staged, book, mut state) = ( money.then(|| lock(&self.staged)), money.then(|| read(&self.prices)), self.state(), ); if money { let ts = arrived_ms.filter(|&t| t != 0).map_or_else(now_ms, |t| t.min(now_ms())); self.last_admit_ms.fetch_max(ts, Ordering::AcqRel); }; let snap = Arc::clone(&snap_g); drop(snap_g); let chain = groups; let wall_now = now_ms() / 1000; let now = effective_win_now(arrived_ms, wall_now); hold.admit_sec = now;
         let has_money_budget = money && chain.iter().any(|g| g.limits.iter().any(|l| l.metric == Metric::Budget && l.unit.is_none() && limit_matches(l, member_set))); let arrival_entry = if money { arrived_ms.filter(|&t| t != 0).and_then(|t| Self::entry_at(staged.as_deref()?, book.as_deref()?, t)) } else { None }; hold.pricing = Some((Arc::clone(&snap), arrival_entry.cloned())); let active_expected = if arrival_entry.is_some() { arrived_ms.filter(|&t| t != 0).map_or(snap.expected.as_slice(), |t| snap.expected_at(t)) } else { snap.expected.as_slice() }; let estimate_of = |word: &str| -> u128 { active_expected .iter() .filter(|(inst, class, _)| { charges.is_none_or(|a| a.iter().any(|n| n == class)) && instance.is_none_or(|i| inst.is_empty() || inst == i) && (class == word || snap.sums .iter() .any(|s| (inst.is_empty() || s.instance == *inst) && s.name == word && s.classes.iter().any(|c| c == class))) }) .map(|(_, _, n)| u128::from(*n) * MICROS) .sum() }; let money_est = if has_money_budget { let active_cards = arrival_entry.map_or(SheetSource::Slice(&snap.cards), |e| SheetSource::Map(&e.cards)); if defer_est { instance.and_then(|t| active_cards.get(t)).map_or(Ok(0), |s| if s.invalid_fees { Err(format!("rate card for `{}` has invalid authored fees", instance.unwrap_or(""))) } else { Ok(s.fee_minor.saturating_mul(NANOS_PER_MINOR)) }) } else { let candidates: Option<Vec<&str>> = if let Some(ov) = candidates_override { Some(ov.to_vec()) } else { member_set.and_then(|ms| snap.set_members.iter().find(|(inst, s, _)| s == ms && instance.is_none_or(|i| inst.is_empty() || inst == i)).map(|(_, _, v)| v.iter().map(String::as_str).collect())) }; money_estimate_of(active_cards, instance, active_expected, candidates.as_deref(), charges) } } else { Ok(0) }; let over_cap = |used: u128, held: u128, est: u128, cap: u128| { let base = used.saturating_add(held); if est > 0 { base.saturating_add(est) > cap } else { base >= cap } }; for g in &chain {
@@ -1047,38 +1058,17 @@ impl Ledger {
         fn intake_shard(&self) -> &Mutex<IntakeQueue> { static NEXT: AtomicUsize = AtomicUsize::new(0); thread_local! { static IDX: usize = NEXT.fetch_add(1, Ordering::Relaxed); } &self.intake.0[IDX.with(|&i| i) % self.intake.0.len()].0 }
     }
 
-    /// Drains all per-worker fixed-capacity intake blocks into `state`, sealing each block in place
-    /// and recycling up to 2 spares per shard.
-    pub(super) fn flush_intake(&self) {
-        if self.intake_len.load(Ordering::Acquire) == 0
-            && !self.intake_draining.load(Ordering::Acquire)
-        {
-            return;
-        }
-        let mut bufs = lock(&self.intake_drain);
-        self.intake_draining.store(true, Ordering::Release);
-        let _reset = DrainReset(&self.intake_draining);
-        let IntakeBufs {
-            detached,
-            prepared,
-            meter,
-        } = &mut *bufs;
-        detached.clear();
-        for (idx, shard) in self.intake.0.iter().enumerate() {
-            let taken = lock(&shard.0).detach(idx, detached);
-            if taken > 0 {
-                self.intake_len.fetch_sub(taken, Ordering::AcqRel);
-            }
-        }
-        for (idx, mut block) in detached.drain(..) {
-            self.seal_block(&mut block, prepared, meter);
-            lock(&self.intake.0[idx].0).recycle(block);
-        }
-        if detached.capacity() > 64 {
-            detached.shrink_to(16);
-        }
-        if prepared.capacity() > INTAKE_BLOCK_CAP {
-            prepared.shrink_to(INTAKE_BLOCK_CAP);
+    impl_one! {
+        /// Drains all per-worker fixed-capacity intake blocks into `state`, sealing each block in place and recycling up to 2 spares per shard.
+        pub(super) fn flush_intake(&self) {
+            if self.intake_len.load(Ordering::Acquire) == 0 && !self.intake_draining.load(Ordering::Acquire) && self.refused.load(Ordering::Acquire) == 0 { return; }
+            let mut bufs = lock(&self.intake_drain); self.intake_draining.store(true, Ordering::Release); let _reset = DrainReset(&self.intake_draining);
+            let IntakeBufs { detached, prepared, meter } = &mut *bufs; detached.clear();
+            for (idx, shard) in self.intake.0.iter().enumerate() { lock(&shard.0).detach(idx, detached); }
+            // A block counts as queued until it is sealed, so a backlog moving to the chain never opens the gate.
+            for (idx, mut block) in detached.drain(..) { let sealed = block.len(); self.seal_block(&mut block, prepared, meter); self.intake_len.fetch_sub(sealed, Ordering::AcqRel); lock(&self.intake.0[idx].0).recycle(block); }
+            if detached.capacity() > 64 { detached.shrink_to(16); }; if prepared.capacity() > INTAKE_BLOCK_CAP { prepared.shrink_to(INTAKE_BLOCK_CAP); }
+            self.seal_refusals();
         }
     }
 
@@ -1477,10 +1467,15 @@ impl Ledger {
         #[must_use]
         pub fn has_cards(&self) -> bool { self.has_cards.load(Ordering::Acquire) }
         fn seal_one(&self, unit: Unit, linked_ms: u64) { let (mut single, mut prepared, mut meter) = (vec![(unit, linked_ms, 0, None)], Vec::with_capacity(1), money::MeterBatch::default()); self.seal_block(&mut single, &mut prepared, &mut meter); }
+        // The writer's one chained row for the refusals counted since its last, once the journal has room: how many (its quantity), the first and last time (`wall_ms`, `total_us`) and the reason (its class).
+        fn seal_refusals(&self) { if self.refused.load(Ordering::Acquire) == 0 || self.journal_shut() { return; } let mut all = Refusals::default(); for shard in &self.intake.0 { let told = std::mem::take(&mut lock(&shard.0).refused); if told.count > 0 { all.add(told); } } self.refused.fetch_sub(all.count, Ordering::AcqRel); if all.count == 0 { return; } let unit = Unit { arrived_ms: all.first_ms, total_us: all.last_ms.saturating_sub(all.first_ms).saturating_mul(1000), status: 503, end: End::Refused(DURABILITY), classes: vec![(Cow::Borrowed(DURABILITY), all.count.saturating_mul(1_000_000))], ..Unit::default() }; let mut state = self.state(); if state.chain.link_unit(&Sealed { unit, ..Sealed::default() }, self.node, all.last_ms).is_some() { self.export_tip(&state.chain); } else { self.count_refusals(all); } self.note_room(&state.chain); }
+        fn count_refusals(&self, more: Refusals) { let mut shard = lock(self.intake_shard()); shard.refused.add(more); self.refused.fetch_add(more.count, Ordering::AcqRel); }
+        // A refusal that did no work and gets no row of its own: counted when the journal's own state caused it, dropped (as the chain drops lines) past the hard bound.
+        fn rowless(&self, unit: &Unit, sealed_ms: u64) -> bool { if unit.attempts != 0 || !unit.classes.is_empty() || !unit.plane_audits.is_empty() || !matches!(unit.end, End::Refused(_)) { return false; }; if unit.end == End::Refused(DURABILITY) { self.count_refusals(Refusals { count: 1, first_ms: if unit.arrived_ms != 0 { unit.arrived_ms } else { sealed_ms }, last_ms: sealed_ms }); } else if self.uncommitted() >= chain::HELD_MOST.0 && self.notary_live.load(Ordering::Acquire) { crate::metrics::count("busbar_audit_pending_dropped_total", &[], 1); } else { return false; }; if unit.instance != ADMIN { crate::metrics::count("busbar_plane_requests_total", &[("plane", unit.instance.as_ref()), ("ingress_protocol", unit.ingress_protocol.as_deref().unwrap_or("http")), (crate::frozen_customer_text::METRIC_LABEL_GROUP, unit.named.as_deref().unwrap_or("none")), ("outcome", "refused")], 1); } true }
         /// Audit (step 10): the unit is priced and sealed.
         pub fn seal(&self, unit: Unit) { self.seal_with_slots(unit, 0); }
         /// Audit (step 10) transferring `held_slots` pre-reserved plane-audit slots atomically into intake.
-        pub(crate) fn seal_with_slots(&self, unit: Unit, held_slots: usize) { if self.audit_headless.load(Ordering::Relaxed) { self.release_plane_slots(held_slots); return; } let linked_ms = if unit.arrived_ms != 0 { unit.arrived_ms.saturating_add(unit.total_us / 1000) } else { now_ms() }; if !self.notary_live.load(Ordering::Acquire) { self.release_plane_slots(held_slots); self.seal_one(unit, linked_ms); return; } let needed = if self.journal_has_store() { unit.plane_audits.len() } else { 0 }; let accounted = if needed == 0 { self.release_plane_slots(held_slots); Some(0) } else if needed <= held_slots { self.release_plane_slots(held_slots - needed); lock(&self.plane_audit.0).pending_intake_rows += needed; Some(needed) } else if try_add_plane_slots(&self.plane_audit.2, needed - held_slots) { lock(&self.plane_audit.0).pending_intake_rows += needed; Some(needed) } else { self.release_plane_slots(held_slots); None }; let Some(accounted) = accounted else { self.seal_one(unit, linked_ms); return; }; let (unit, priced) = self.count_live(unit, linked_ms); let next_len = { let mut q = lock(self.intake_shard()); q.push((unit, linked_ms, accounted, priced)); self.intake_len.fetch_add(1, Ordering::AcqRel) + 1 }; if next_len >= INTAKE_MAX { self.flush_intake(); } else if next_len == 256 || (accounted > 0 && next_len == 64) { self.intake_notify.notify_one(); } }
+        pub(crate) fn seal_with_slots(&self, unit: Unit, held_slots: usize) { if self.audit_headless.load(Ordering::Relaxed) { self.release_plane_slots(held_slots); return; } let sealed_ms = if unit.arrived_ms != 0 { unit.arrived_ms.saturating_add(unit.total_us / 1000) } else { now_ms() }; let rowless = self.rowless(&unit, sealed_ms); if rowless { self.release_plane_slots(held_slots); return; }; if !self.notary_live.load(Ordering::Acquire) { self.release_plane_slots(held_slots); self.seal_one(unit, sealed_ms); return; } let needed = if self.journal_has_store() { unit.plane_audits.len() } else { 0 }; let accounted = if needed == 0 { self.release_plane_slots(held_slots); Some(0) } else if needed <= held_slots { self.release_plane_slots(held_slots - needed); lock(&self.plane_audit.0).pending_intake_rows += needed; Some(needed) } else if try_add_plane_slots(&self.plane_audit.2, needed - held_slots) { lock(&self.plane_audit.0).pending_intake_rows += needed; Some(needed) } else { self.release_plane_slots(held_slots); None }; let Some(accounted) = accounted else { self.seal_one(unit, sealed_ms); return; }; let (unit, priced) = self.count_live(unit, sealed_ms); let next_len = { let mut q = lock(self.intake_shard()); q.push((unit, sealed_ms, accounted, priced)); self.intake_len.fetch_add(1, Ordering::AcqRel) + 1 }; if next_len.is_multiple_of(INTAKE_BLOCK_CAP) || (accounted > 0 && next_len == 64) { self.intake_notify.notify_one(); } }
     }
 
     /// `GET /records?wait=<1..=30>`: waits up to `wait_secs` for a matching sealed record to appear.
