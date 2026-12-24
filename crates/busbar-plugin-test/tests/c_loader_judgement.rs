@@ -9,7 +9,7 @@ use busbar_contract::json;
 use busbar_plugin_loader::boot::{listener_settings, Uses};
 use busbar_plugin_loader::instance::plane_sections::{plane_sections, InstanceNameRefusal};
 use busbar_plugin_loader::settings_schema::validate_secret_fields;
-use busbar_plugin_sdk::fail::{CallError, Fail};
+use busbar_plugin_sdk::fail::{CallError, Fail, FaultReason};
 use busbar_plugin_sdk::host::Host;
 use busbar_plugin_sdk::need::ChainBytes;
 use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
@@ -18,6 +18,7 @@ use busbar_plugin_sdk::types::{Bytes, KindCode};
 use busbar_plugin_test::suites::harness::{Harness, OpenError};
 use busbar_plugin_test::{call_cx, FakeNeeds};
 use busbar_ports::hook::{HookCall, HookView};
+use busbar_ports::plane::PlaneIn;
 use busbar_ports::PortError;
 
 use crate::ref_secret;
@@ -144,6 +145,101 @@ fn a_malformed_kind_answer_counts_against_the_instance() {
         "{answer:?}"
     );
     assert_eq!(faults(), 1, "the refused answer is charged once");
+}
+
+/// A plane whose `request` writes a whole local answer but neither keeps a session nor says it closed one.
+mod tokenless_plane {
+    use super::*;
+    use busbar_plugin_sdk::plane::{self, tag, PlaneReq, Target};
+    use busbar_plugin_sdk::records::Writer as _;
+
+    pub struct Fixture;
+    impl Open for Fixture {
+        async fn open(_: &'static Host, _: ChainBytes) -> Result<Self, Fail> {
+            Ok(Self)
+        }
+        fn check(_: &Host, _: &[u8], _: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+        fn describe(d: &mut Describe<'_>) {
+            d.schema(r#"{"type":"object"}"#);
+        }
+    }
+    impl busbar_plugin_sdk::Plane for Fixture {
+        type Session = ();
+        fn request(
+            &self,
+            _: &Host,
+            _: &PlaneReq<'_>,
+            _: Bytes<'_>,
+            out: &mut Out<'_>,
+        ) -> Result<(), Fail> {
+            let respond = plane::Respond {
+                status: 200,
+                flags: 0,
+            };
+            out.put_pod(tag::RESPOND, &respond)?;
+            out.put(tag::BODY, b"local")?;
+            out.put(tag::END, b"")?;
+            out.mark_session_closed();
+            Ok(())
+        }
+        fn upstream(
+            &self,
+            _: &Host,
+            _: &mut (),
+            _: &Target<'_>,
+            _: &mut Out<'_>,
+        ) -> Result<(), Fail> {
+            Ok(())
+        }
+        fn piece(
+            &self,
+            _: &Host,
+            _: &mut (),
+            _: u32,
+            _: u32,
+            _: u32,
+            _: Bytes<'_>,
+            _: &mut Out<'_>,
+        ) -> Result<(), Fail> {
+            Ok(())
+        }
+        fn end(&self, _: &Host, _: (), _: &mut Out<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+    }
+    busbar_plugin_sdk::plugin!(Plane, Fixture, name: "fixture-tokenless-plane");
+}
+
+#[test]
+fn an_opener_answer_that_disagrees_with_its_token_delivers_nothing() {
+    let h = Harness::admit(tokenless_plane::PLUGIN.plugin(), FakeNeeds::new())
+        .expect("the fixture is admitted");
+    let port = h.open_plane("judged-tokenless", b"{}").expect("opens");
+    let request = PlaneIn {
+        route: 1,
+        flags: 0,
+        auth: 0,
+        method: "POST",
+        path: "/v1/op",
+        query: "",
+        headers: &[],
+        identity: &[],
+        request_id: 1,
+        carrier: 0,
+        work: "",
+        ticket_record: &[],
+    };
+    let mut delivered = 0usize;
+    let answer = port
+        .request(&request, b"", &mut |_| delivered += 1)
+        .map(drop);
+    assert_eq!(
+        answer,
+        Err(PortError::Call(CallError::Fault(FaultReason::Panic)))
+    );
+    assert_eq!(delivered, 0, "a refused answer has no effect");
 }
 
 /// One auth fixture per describe item an admission must refuse.
