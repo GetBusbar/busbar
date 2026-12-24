@@ -188,100 +188,96 @@ fn boot_1_5_5(dir: &Path, upstream: &Scripted) -> common::chat_spend::Gateway {
     common::chat_spend::Gateway::spawn(dir, &config, &providers, data, admin, &[])
 }
 
-/// The proofs, named under the target so a run filtered by `e2e_route_headers` selects them.
-mod e2e_route_headers {
-    use super::*;
+// The proofs, named under the target so a run filtered by `e2e_route_headers` selects them.
+#[test]
+fn off_by_default_a_served_call_carries_neither_route_header() {
+    let upstream = Scripted::start(200, &chat_answer(3, 1));
+    let (node, open, _) = node("route-hdr-default", &upstream, None);
+    let served = post_json(node.data, "/v1/chat/completions", &open.token, &chat(MODEL));
+    assert_eq!(served.status, 200, "the call is served: {}", served.text());
+    carries_neither(&served, "a served call on the default configuration");
+}
 
-    #[test]
-    fn off_by_default_a_served_call_carries_neither_route_header() {
-        let upstream = Scripted::start(200, &chat_answer(3, 1));
-        let (node, open, _) = node("route-hdr-default", &upstream, None);
-        let served = post_json(node.data, "/v1/chat/completions", &open.token, &chat(MODEL));
-        assert_eq!(served.status, 200, "the call is served: {}", served.text());
-        carries_neither(&served, "a served call on the default configuration");
-    }
+#[test]
+fn opted_in_a_served_call_names_its_route_and_member_and_a_403_names_neither() {
+    let upstream = Scripted::start(200, &chat_answer(3, 1));
+    let (node, open, scoped) = node("route-hdr-on", &upstream, Some("{ route_policy: true }"));
 
-    #[test]
-    fn opted_in_a_served_call_names_its_route_and_member_and_a_403_names_neither() {
-        let upstream = Scripted::start(200, &chat_answer(3, 1));
-        let (node, open, scoped) = node("route-hdr-on", &upstream, Some("{ route_policy: true }"));
+    let served = post_json(node.data, "/v1/chat/completions", &open.token, &chat(MODEL));
+    assert_eq!(served.status, 200, "the call is served: {}", served.text());
+    carries_both(&served, MODEL);
 
-        let served = post_json(node.data, "/v1/chat/completions", &open.token, &chat(MODEL));
-        assert_eq!(served.status, 200, "the call is served: {}", served.text());
-        carries_both(&served, MODEL);
+    let posts = upstream.posts("chat/completions");
+    let refused = post_json(
+        node.data,
+        "/v1/chat/completions",
+        &scoped.token,
+        &chat(MODEL),
+    );
+    assert_eq!(
+        refused.status,
+        403,
+        "a key not granted the model is refused: {}",
+        refused.text()
+    );
+    assert_eq!(
+        upstream.posts("chat/completions"),
+        posts,
+        "the refused call reached no member"
+    );
+    carries_neither(&refused, "a 403 refused before routing");
+}
 
-        let posts = upstream.posts("chat/completions");
-        let refused = post_json(
-            node.data,
-            "/v1/chat/completions",
-            &scoped.token,
-            &chat(MODEL),
-        );
-        assert_eq!(
-            refused.status,
-            403,
-            "a key not granted the model is refused: {}",
-            refused.text()
-        );
-        assert_eq!(
-            upstream.posts("chat/completions"),
-            posts,
-            "the refused call reached no member"
-        );
-        carries_neither(&refused, "a 403 refused before routing");
-    }
+#[test]
+fn a_1_5_5_deployment_that_turned_them_on_boots_migrated_with_the_setting_kept() {
+    let upstream = Scripted::start(200, &chat_answer(3, 1));
+    let dir = workdir("migrated");
+    let mut gateway = boot_1_5_5(&dir, &upstream);
+    gateway
+        .ready()
+        .unwrap_or_else(|log| panic!("the 1.5.5 deployment boots migrated; log:\n{log}"));
 
-    #[test]
-    fn a_1_5_5_deployment_that_turned_them_on_boots_migrated_with_the_setting_kept() {
-        let upstream = Scripted::start(200, &chat_answer(3, 1));
-        let dir = workdir("migrated");
-        let mut gateway = boot_1_5_5(&dir, &upstream);
-        gateway
-            .ready()
-            .unwrap_or_else(|log| panic!("the 1.5.5 deployment boots migrated; log:\n{log}"));
+    let migrated = std::fs::read_to_string(dir.join("config.yaml")).expect("config.yaml");
+    let doc: Yaml = busbar_contract::yaml::from_str(&migrated).expect("the migrated YAML");
+    assert!(
+        doc.get("config_version").is_some(),
+        "the first boot stamped the migrated document:\n{migrated}"
+    );
+    let kept = ["advanced", "telemetry"].into_iter().any(|section| {
+        doc.at(section)
+            .at("response_headers")
+            .at("route_policy")
+            .as_bool()
+            == Some(true)
+    });
+    assert!(
+        kept,
+        "the upgrade carries route_policy: true, never drops it:\n{migrated}"
+    );
 
-        let migrated = std::fs::read_to_string(dir.join("config.yaml")).expect("config.yaml");
-        let doc: Yaml = busbar_contract::yaml::from_str(&migrated).expect("the migrated YAML");
-        assert!(
-            doc.get("config_version").is_some(),
-            "the first boot stamped the migrated document:\n{migrated}"
-        );
-        let kept = ["advanced", "telemetry"].into_iter().any(|section| {
-            doc.at(section)
-                .at("response_headers")
-                .at("route_policy")
-                .as_bool()
-                == Some(true)
-        });
-        assert!(
-            kept,
-            "the upgrade carries route_policy: true, never drops it:\n{migrated}"
-        );
-
-        let (status, minted) = gateway.admin(
-            "POST",
-            "/api/v1/admin/keys",
-            Some(r#"{"name":"route-hdr-migrated","allowed_pools":["test-model"]}"#),
-        );
-        assert!(status < 300, "mint a key: {status} {minted}");
-        let token = minted
-            .split("\"token\":\"")
-            .nth(1)
-            .and_then(|rest| rest.split('"').next())
-            .unwrap_or_else(|| panic!("the admin API mints a key: {minted}"));
-        let served = post_json(
-            gateway.data,
-            "/v1/chat/completions",
-            token,
-            &chat("test-model"),
-        );
-        assert_eq!(
-            served.status,
-            200,
-            "the migrated deployment serves: {}\nlog:\n{}",
-            served.text(),
-            gateway.log()
-        );
-        carries_both(&served, "test-model");
-    }
+    let (status, minted) = gateway.admin(
+        "POST",
+        "/api/v1/admin/keys",
+        Some(r#"{"name":"route-hdr-migrated","allowed_pools":["test-model"]}"#),
+    );
+    assert!(status < 300, "mint a key: {status} {minted}");
+    let token = minted
+        .split("\"token\":\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or_else(|| panic!("the admin API mints a key: {minted}"));
+    let served = post_json(
+        gateway.data,
+        "/v1/chat/completions",
+        token,
+        &chat("test-model"),
+    );
+    assert_eq!(
+        served.status,
+        200,
+        "the migrated deployment serves: {}\nlog:\n{}",
+        served.text(),
+        gateway.log()
+    );
+    carries_both(&served, "test-model");
 }

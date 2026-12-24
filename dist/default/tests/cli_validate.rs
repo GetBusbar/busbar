@@ -1834,7 +1834,7 @@ fn validate_says_each_retired_launch_variable_once_and_goes_on() {
     let (code, stderr) = run(&all);
     assert_eq!(code, 0, "a 1.5.5 launcher still starts: {stderr}");
     let banner = "BUSBAR-3029";
-    let notices: Vec<&str> = stderr.lines().filter(|l| l.contains(&banner)).collect();
+    let notices: Vec<&str> = stderr.lines().filter(|l| l.contains(banner)).collect();
     assert_eq!(
         notices.len(),
         retired.len(),
@@ -1860,14 +1860,14 @@ fn validate_says_each_retired_launch_variable_once_and_goes_on() {
     let (code, stderr) = run(&[]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        !stderr.contains(&banner),
+        !stderr.contains(banner),
         "nothing set, nothing reported: {stderr}"
     );
 
     let (code, stderr) = run(&[("BUSBAR_PROVIDERS", "")]);
     assert_eq!(code, 0, "{stderr}");
     assert!(
-        !stderr.contains(&banner),
+        !stderr.contains(banner),
         "an empty BUSBAR_PROVIDERS selected nothing, so it is not reported: {stderr}"
     );
     let _ = std::fs::remove_dir_all(&dir);

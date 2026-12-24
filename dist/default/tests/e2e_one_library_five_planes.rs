@@ -31,8 +31,7 @@
 ))]
 
 use crate::common;
-#[path = "e2e_support/signed_card.rs"]
-mod signed_card;
+use crate::e2e_support::xdialect::signed_card;
 
 use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};

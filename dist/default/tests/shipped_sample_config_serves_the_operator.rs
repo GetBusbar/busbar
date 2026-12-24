@@ -13,8 +13,7 @@
 
 #![cfg(unix)]
 
-#[path = "common/boot.rs"]
-mod boot;
+use crate::common::boot;
 
 use std::io::{Read, Write};
 use std::net::TcpStream;

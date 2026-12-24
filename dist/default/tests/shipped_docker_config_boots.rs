@@ -9,8 +9,7 @@
 
 #![cfg(unix)]
 
-#[path = "common/boot.rs"]
-mod boot;
+use crate::common::boot;
 
 use std::path::PathBuf;
 use std::process::Command;

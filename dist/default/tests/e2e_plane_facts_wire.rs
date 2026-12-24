@@ -976,746 +976,739 @@ fn a2a_message(node: &Node, key: &Key, text: &str) {
 // The cases, under the file's own name so the card's filter selects them.
 // ------------------------------------------------------------------------------------------------
 
-mod e2e_plane_facts_wire {
-    use super::*;
+/// Case 1, the money: per member, per provider and per key, exact and integer.
+#[test]
+fn case1_usage_is_reported_per_member_and_sums_exactly_to_the_key() {
+    let east = Scripted::start(
+        200,
+        &chat_answer(EAST.prompt_tokens, EAST.completion_tokens),
+    );
+    let west = Scripted::start(
+        200,
+        &chat_answer(WEST.prompt_tokens, WEST.completion_tokens),
+    );
+    let node = priced_duo("facts-money", &east, &west).boot();
+    let key = node.mint(&json!({ "name": "facts-money", "allowed_pools": ["*"] }));
+    send_traffic(&node, &key);
+    let (east_calls, west_calls) = served(&east, &west);
+    let calls = east_calls + west_calls;
+    let usage = usage_after(&node, &key, calls);
 
-    /// Case 1, the money: per member, per provider and per key, exact and integer.
-    #[test]
-    fn case1_usage_is_reported_per_member_and_sums_exactly_to_the_key() {
-        let east = Scripted::start(
-            200,
-            &chat_answer(EAST.prompt_tokens, EAST.completion_tokens),
-        );
-        let west = Scripted::start(
-            200,
-            &chat_answer(WEST.prompt_tokens, WEST.completion_tokens),
-        );
-        let node = priced_duo("facts-money", &east, &west).boot();
-        let key = node.mint(&json!({ "name": "facts-money", "allowed_pools": ["*"] }));
-        send_traffic(&node, &key);
-        let (east_calls, west_calls) = served(&east, &west);
-        let calls = east_calls + west_calls;
-        let usage = usage_after(&node, &key, calls);
+    let want = [expected(&EAST, east_calls), expected(&WEST, west_calls)];
+    assert_eq!(
+        members_match(&usage, &want),
+        Ok(()),
+        "the member rows are the exact per-member usage"
+    );
+    // The check is able to fail: the two members' spends (and classes) swapped are refused.
+    let swapped = [
+        Expected {
+            member: EAST.model,
+            provider: EAST.provider,
+            ..want[1].clone()
+        },
+        Expected {
+            member: WEST.model,
+            provider: WEST.provider,
+            ..want[0].clone()
+        },
+    ];
+    assert_ne!(
+        want[0].spend, want[1].spend,
+        "the fixture prices the members apart"
+    );
+    assert!(
+        members_match(&usage, &swapped).is_err(),
+        "the member check accepts the two members' spends swapped: {usage}"
+    );
 
-        let want = [expected(&EAST, east_calls), expected(&WEST, west_calls)];
-        assert_eq!(
-            members_match(&usage, &want),
-            Ok(()),
-            "the member rows are the exact per-member usage"
-        );
-        // The check is able to fail: the two members' spends (and classes) swapped are refused.
-        let swapped = [
-            Expected {
-                member: EAST.model,
-                provider: EAST.provider,
-                ..want[1].clone()
-            },
-            Expected {
-                member: WEST.model,
-                provider: WEST.provider,
-                ..want[0].clone()
-            },
-        ];
-        assert_ne!(
-            want[0].spend, want[1].spend,
-            "the fixture prices the members apart"
-        );
-        assert!(
-            members_match(&usage, &swapped).is_err(),
-            "the member check accepts the two members' spends swapped: {usage}"
-        );
-
-        // A reader totals spend by model and by provider from the member rows alone.
-        let mut by_model: BTreeMap<String, u128> = BTreeMap::new();
-        let mut by_provider: BTreeMap<String, u128> = BTreeMap::new();
-        for row in usage["by_member"].as_array().expect("member rows") {
-            let spend = whole(&row["spend_micros"]).expect("a whole member spend");
-            *by_model
-                .entry(row["member"].as_str().expect("a member").to_owned())
-                .or_default() += spend;
-            *by_provider
-                .entry(row["provider"].as_str().expect("a provider").to_owned())
-                .or_default() += spend;
-        }
-        let member_sum: u128 = by_model.values().sum();
-        assert_eq!(member_sum, by_provider.values().sum::<u128>(), "{usage}");
-        assert_eq!(
-            by_provider.get(EAST.provider),
-            Some(&want[0].spend),
-            "{usage}"
-        );
-        assert_eq!(
-            by_provider.get(WEST.provider),
-            Some(&want[1].spend),
-            "{usage}"
-        );
-
-        // Sum over members = the key's spend = the total, each an integer of the ledger's unit.
-        let key_row = usage["by_key"]
-            .as_array()
-            .and_then(|rows| rows.iter().find(|row| row["id"] == key.id.as_str()))
-            .expect("the key's row");
-        let total = want[0].spend + want[1].spend;
-        assert_eq!(whole(&key_row["spend_micros"]), Some(total), "{usage}");
-        assert_eq!(
-            member_sum, total,
-            "the members sum to the key's spend: {usage}"
-        );
-        assert_eq!(
-            whole(&usage["total"]["spend_micros"]),
-            Some(total),
-            "{usage}"
-        );
-        assert_eq!(
-            whole(&usage["total"]["requests"]),
-            Some(calls as u128),
-            "{usage}"
-        );
+    // A reader totals spend by model and by provider from the member rows alone.
+    let mut by_model: BTreeMap<String, u128> = BTreeMap::new();
+    let mut by_provider: BTreeMap<String, u128> = BTreeMap::new();
+    for row in usage["by_member"].as_array().expect("member rows") {
+        let spend = whole(&row["spend_micros"]).expect("a whole member spend");
+        *by_model
+            .entry(row["member"].as_str().expect("a member").to_owned())
+            .or_default() += spend;
+        *by_provider
+            .entry(row["provider"].as_str().expect("a provider").to_owned())
+            .or_default() += spend;
     }
+    let member_sum: u128 = by_model.values().sum();
+    assert_eq!(member_sum, by_provider.values().sum::<u128>(), "{usage}");
+    assert_eq!(
+        by_provider.get(EAST.provider),
+        Some(&want[0].spend),
+        "{usage}"
+    );
+    assert_eq!(
+        by_provider.get(WEST.provider),
+        Some(&want[1].spend),
+        "{usage}"
+    );
 
-    /// Case 1, the facts: each member row holds the plane's label facts that are constant over
-    /// the row (those core fills from the serving member), as the plane declares them (its
-    /// `/kinds` row's `record_attributes`), in a fact map core does not name (D394).
-    #[test]
-    fn case1_member_rows_hold_the_planes_label_facts() {
-        let east = Scripted::start(
-            200,
-            &chat_answer(EAST.prompt_tokens, EAST.completion_tokens),
-        );
-        let west = Scripted::start(
-            200,
-            &chat_answer(WEST.prompt_tokens, WEST.completion_tokens),
-        );
-        let node = priced_duo("facts-labels", &east, &west).boot();
-        let key = node.mint(&json!({ "name": "facts-labels", "allowed_pools": ["*"] }));
-        send_traffic(&node, &key);
-        let (east_calls, west_calls) = served(&east, &west);
-        let usage = usage_after(&node, &key, east_calls + west_calls);
+    // Sum over members = the key's spend = the total, each an integer of the ledger's unit.
+    let key_row = usage["by_key"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == key.id.as_str()))
+        .expect("the key's row");
+    let total = want[0].spend + want[1].spend;
+    assert_eq!(whole(&key_row["spend_micros"]), Some(total), "{usage}");
+    assert_eq!(
+        member_sum, total,
+        "the members sum to the key's spend: {usage}"
+    );
+    assert_eq!(
+        whole(&usage["total"]["spend_micros"]),
+        Some(total),
+        "{usage}"
+    );
+    assert_eq!(
+        whole(&usage["total"]["requests"]),
+        Some(calls as u128),
+        "{usage}"
+    );
+}
 
-        let (kind_row, _) = plane_of(&node, llm_root_term());
-        let facts = declared_facts(&kind_row);
-        assert!(
-            !facts.is_empty(),
-            "the llm plane declares its label facts at describe (D_FACT_KEY, FK_LABEL), yet its \
-             `/kinds` row states none in `record_attributes` (ARCH-E14): {kind_row}"
-        );
-        // D394: a member row sums units, so it holds only the facts constant over it: those core
-        // fills from the member that served the unit (`source: served`). A fact filled from what
-        // the request named (`source: named`) is per unit and stays on `/records`.
-        let served = facts_of_source(&kind_row, "served");
-        let named = facts_of_source(&kind_row, "named");
+/// Case 1, the facts: each member row holds the plane's label facts that are constant over
+/// the row (those core fills from the serving member), as the plane declares them (its
+/// `/kinds` row's `record_attributes`), in a fact map core does not name (D394).
+#[test]
+fn case1_member_rows_hold_the_planes_label_facts() {
+    let east = Scripted::start(
+        200,
+        &chat_answer(EAST.prompt_tokens, EAST.completion_tokens),
+    );
+    let west = Scripted::start(
+        200,
+        &chat_answer(WEST.prompt_tokens, WEST.completion_tokens),
+    );
+    let node = priced_duo("facts-labels", &east, &west).boot();
+    let key = node.mint(&json!({ "name": "facts-labels", "allowed_pools": ["*"] }));
+    send_traffic(&node, &key);
+    let (east_calls, west_calls) = served(&east, &west);
+    let usage = usage_after(&node, &key, east_calls + west_calls);
+
+    let (kind_row, _) = plane_of(&node, llm_root_term());
+    let facts = declared_facts(&kind_row);
+    assert!(
+        !facts.is_empty(),
+        "the llm plane declares its label facts at describe (D_FACT_KEY, FK_LABEL), yet its \
+         `/kinds` row states none in `record_attributes` (ARCH-E14): {kind_row}"
+    );
+    // D394: a member row sums units, so it holds only the facts constant over it: those core
+    // fills from the member that served the unit (`source: served`). A fact filled from what
+    // the request named (`source: named`) is per unit and stays on `/records`.
+    let served = facts_of_source(&kind_row, "served");
+    let named = facts_of_source(&kind_row, "named");
+    assert_eq!(
+        served.union(&named).cloned().collect::<BTreeSet<_>>(),
+        facts,
+        "every declared fact states where core fills it from (`source`: served or named): \
+         {kind_row}"
+    );
+    assert!(
+        !served.is_empty(),
+        "the llm plane declares a fact core fills from the serving member: {kind_row}"
+    );
+    for row in usage["by_member"].as_array().expect("member rows") {
+        let attributes = row["attributes"].as_object().unwrap_or_else(|| {
+            panic!(
+                "member row `{}` holds no plane facts (`attributes`) (ARCH-E09): {row}",
+                row["member"]
+            )
+        });
+        let held: BTreeSet<String> = attributes.iter().map(|(name, _)| name.to_owned()).collect();
         assert_eq!(
-            served.union(&named).cloned().collect::<BTreeSet<_>>(),
-            facts,
-            "every declared fact states where core fills it from (`source`: served or named): \
-             {kind_row}"
+            held, served,
+            "member row `{}` holds exactly the plane's declared served facts: {row}",
+            row["member"]
         );
-        assert!(
-            !served.is_empty(),
-            "the llm plane declares a fact core fills from the serving member: {kind_row}"
-        );
-        for row in usage["by_member"].as_array().expect("member rows") {
-            let attributes = row["attributes"].as_object().unwrap_or_else(|| {
-                panic!(
-                    "member row `{}` holds no plane facts (`attributes`) (ARCH-E09): {row}",
-                    row["member"]
-                )
-            });
-            let held: BTreeSet<String> =
-                attributes.iter().map(|(name, _)| name.to_owned()).collect();
-            assert_eq!(
-                held, served,
-                "member row `{}` holds exactly the plane's declared served facts: {row}",
+        for fact in &named {
+            assert!(
+                !attributes.contains_key(fact),
+                "member row `{}` holds per-unit fact `{fact}`, which no row sum has one \
+                 value of (D394): {row}",
                 row["member"]
             );
-            for fact in &named {
-                assert!(
-                    !attributes.contains_key(fact),
-                    "member row `{}` holds per-unit fact `{fact}`, which no row sum has one \
-                     value of (D394): {row}",
-                    row["member"]
-                );
-            }
-            for fact in &served {
-                assert_eq!(
-                    attributes[fact], row["member"],
-                    "a served fact of a member row is the member that served it, copied opaque: \
-                     {row}"
-                );
-            }
+        }
+        for fact in &served {
+            assert_eq!(
+                attributes[fact], row["member"],
+                "a served fact of a member row is the member that served it, copied opaque: \
+                 {row}"
+            );
         }
     }
+}
 
-    /// Case 2: no plane word is a member core names in the usage answer.
-    #[test]
-    fn case2_no_plane_word_is_a_member_core_names_in_the_usage_answer() {
-        let east = Scripted::start(
-            200,
-            &chat_answer(EAST.prompt_tokens, EAST.completion_tokens),
-        );
-        let west = Scripted::start(
-            200,
-            &chat_answer(WEST.prompt_tokens, WEST.completion_tokens),
-        );
-        let node = priced_duo("facts-words", &east, &west).boot();
-        let key = node.mint(&json!({ "name": "facts-words", "allowed_pools": ["*"] }));
-        send_traffic(&node, &key);
-        let (east_calls, west_calls) = served(&east, &west);
-        let usage = usage_after(&node, &key, east_calls + west_calls);
+/// Case 2: no plane word is a member core names in the usage answer.
+#[test]
+fn case2_no_plane_word_is_a_member_core_names_in_the_usage_answer() {
+    let east = Scripted::start(
+        200,
+        &chat_answer(EAST.prompt_tokens, EAST.completion_tokens),
+    );
+    let west = Scripted::start(
+        200,
+        &chat_answer(WEST.prompt_tokens, WEST.completion_tokens),
+    );
+    let node = priced_duo("facts-words", &east, &west).boot();
+    let key = node.mint(&json!({ "name": "facts-words", "allowed_pools": ["*"] }));
+    send_traffic(&node, &key);
+    let (east_calls, west_calls) = served(&east, &west);
+    let usage = usage_after(&node, &key, east_calls + west_calls);
 
-        let (kind_row, describe) = plane_of(&node, llm_root_term());
-        let words = vocabulary(&kind_row, &describe);
+    let (kind_row, describe) = plane_of(&node, llm_root_term());
+    let words = vocabulary(&kind_row, &describe);
+    assert!(
+        !words.nouns.is_empty() && !words.names.is_empty(),
+        "the plane's describe read states its words (root term, kinds, classes): {describe}"
+    );
+    let mut found = Vec::new();
+    plane_words(&usage, &words, "", &mut found);
+    assert!(
+        found.is_empty(),
+        "core names plane words in the usage answer, outside any plane-declared class or fact \
+         map: {found:?}\nthe plane's words: nouns {:?}, names {:?}\n{usage}",
+        words.nouns,
+        words.names
+    );
+}
+
+/// PLG-WEB-request-log-file ("Append every request line as JSONL"), through the real binary and the
+/// dropped-in file exporter: three served requests leave exactly three lines in requests.jsonl,
+/// each one JSON object; two more requests leave exactly five, the first three lines' bytes an
+/// unchanged prefix.
+#[test]
+fn case3_the_request_log_file_appends_one_json_line_per_request_and_keeps_the_earlier_lines() {
+    const FILE_IMAGE: &str = "BUSBAR_TEST_EXPORT_FILE_CDYLIB";
+    crate::common::needs_dropped_in_plugins(FILE_IMAGE);
+    assert!(
+        std::env::var_os(FILE_IMAGE).is_some(),
+        "{FILE_IMAGE} names the dropped-in file exporter (busbar-ci-checks test-libs row export-file)"
+    );
+    let out = std::env::temp_dir().join(format!(
+        "busbar-e2e-request-log-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos())
+    ));
+    std::fs::create_dir_all(&out).expect("the export directory");
+    let path = out.join("requests.jsonl");
+    let east = Scripted::start(
+        200,
+        &chat_answer(EAST.prompt_tokens, EAST.completion_tokens),
+    );
+    let west = Scripted::start(
+        200,
+        &chat_answer(WEST.prompt_tokens, WEST.completion_tokens),
+    );
+    let node = priced_duo("request-log-append", &east, &west)
+        .staged_release_image("export", FILE_IMAGE)
+        .section(&format!(
+            "export:\n  req-file: {{ module: request-log-file, settings: {{ path: \"{}\" }} }}\n",
+            path.display()
+        ))
+        .boot();
+    let key = node.mint(&json!({ "name": "request-log-append", "allowed_pools": ["*"] }));
+    let serve = |n: usize| {
+        for _ in 0..n {
+            let reply = post_json(
+                node.data,
+                "/v1/chat/completions",
+                &key.token,
+                &chat(EAST.model),
+            );
+            assert_eq!(reply.status, 200, "the call is served: {}", reply.text());
+        }
+    };
+    // The file once it holds `lines` lines (and no more arrive within a short settle).
+    let holding = |lines: usize| -> Vec<u8> {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let bytes = std::fs::read(&path).unwrap_or_default();
+            let count = bytes.iter().filter(|b| **b == b'\n').count();
+            assert!(
+                count <= lines,
+                "more lines than requests ({count} > {lines}) in {}",
+                path.display()
+            );
+            if count == lines {
+                std::thread::sleep(Duration::from_millis(300));
+                let settled = std::fs::read(&path).unwrap_or_default();
+                assert_eq!(
+                    settled, bytes,
+                    "no further line arrives for {lines} requests"
+                );
+                return bytes;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the request-log-file exporter wrote {count} of {lines} lines to {}",
+                path.display()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    serve(3);
+    let first = holding(3);
+    serve(2);
+    let second = holding(5);
+    let _ = std::fs::remove_dir_all(&out);
+    assert!(
+        second.starts_with(&first),
+        "the first batch's lines are an unchanged prefix of the file"
+    );
+    let text = String::from_utf8(second).expect("the file is UTF-8");
+    assert!(text.ends_with('\n'), "every record ends its line");
+    for line in text.lines() {
+        let record = busbar_contract::json::parse_value(line.as_bytes())
+            .unwrap_or_else(|e| panic!("each line is one JSON value ({e:?}): {line}"));
         assert!(
-            !words.nouns.is_empty() && !words.names.is_empty(),
-            "the plane's describe read states its words (root term, kinds, classes): {describe}"
-        );
-        let mut found = Vec::new();
-        plane_words(&usage, &words, "", &mut found);
-        assert!(
-            found.is_empty(),
-            "core names plane words in the usage answer, outside any plane-declared class or fact \
-             map: {found:?}\nthe plane's words: nouns {:?}, names {:?}\n{usage}",
-            words.nouns,
-            words.names
+            record.as_object().is_some(),
+            "each line is one JSON object: {line}"
         );
     }
+}
 
-    /// PLG-WEB-request-log-file ("Append every request line as JSONL"), through the real binary and the
-    /// dropped-in file exporter: three served requests leave exactly three lines in requests.jsonl,
-    /// each one JSON object; two more requests leave exactly five, the first three lines' bytes an
-    /// unchanged prefix.
-    #[test]
-    fn case3_the_request_log_file_appends_one_json_line_per_request_and_keeps_the_earlier_lines() {
-        const FILE_IMAGE: &str = "BUSBAR_TEST_EXPORT_FILE_CDYLIB";
-        crate::common::needs_dropped_in_plugins(FILE_IMAGE);
-        assert!(
-            std::env::var_os(FILE_IMAGE).is_some(),
-            "{FILE_IMAGE} names the dropped-in file exporter (busbar-ci-checks test-libs row export-file)"
-        );
-        let out = std::env::temp_dir().join(format!(
-            "busbar-e2e-request-log-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |since| since.as_nanos())
-        ));
-        std::fs::create_dir_all(&out).expect("the export directory");
-        let path = out.join("requests.jsonl");
-        let east = Scripted::start(
-            200,
-            &chat_answer(EAST.prompt_tokens, EAST.completion_tokens),
-        );
-        let west = Scripted::start(
-            200,
-            &chat_answer(WEST.prompt_tokens, WEST.completion_tokens),
-        );
-        let node = priced_duo("request-log-append", &east, &west)
-            .staged_release_image("export", FILE_IMAGE)
-            .section(&format!(
-                "export:\n  req-file: {{ module: request-log-file, settings: {{ path: \"{}\" }} }}\n",
+/// PLG-WEB-request-log-file ("Append every request line as JSONL") across two runs of the real
+/// binary with the dropped-in file exporter: three served requests leave exactly their three
+/// lines; the process stops (SIGTERM) and starts again on the same config, and two more served
+/// requests leave exactly five. The first run's bytes are an unchanged prefix, and the five
+/// lines' `correlation_id`s are the five answers' `x-request-id`s, in the order they were served:
+/// none dropped, none duplicated, none reordered.
+#[test]
+fn case3_the_request_log_file_keeps_the_earlier_runs_lines_and_appends_each_request_in_order() {
+    const FILE_IMAGE: &str = "BUSBAR_TEST_EXPORT_FILE_CDYLIB";
+    crate::common::needs_dropped_in_plugins(FILE_IMAGE);
+    assert!(
+        std::env::var_os(FILE_IMAGE).is_some(),
+        "{FILE_IMAGE} names the dropped-in file exporter (busbar-ci-checks test-libs row export-file)"
+    );
+    let out = std::env::temp_dir().join(format!(
+        "busbar-e2e-request-log-runs-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos())
+    ));
+    std::fs::create_dir_all(&out).expect("the export directory");
+    let path = out.join("requests.jsonl");
+    let east = Scripted::start(
+        200,
+        &chat_answer(EAST.prompt_tokens, EAST.completion_tokens),
+    );
+    let west = Scripted::start(
+        200,
+        &chat_answer(WEST.prompt_tokens, WEST.completion_tokens),
+    );
+    let mut node = priced_duo("request-log-runs", &east, &west)
+        .staged_release_image("export", FILE_IMAGE)
+        .section(&format!(
+            "export:\n  req-file: {{ module: request-log-file, settings: {{ path: \"{}\" }} }}\n",
+            path.display()
+        ))
+        .boot();
+    // Each served request's `x-request-id`, in the order served.
+    let mut answered: Vec<String> = Vec::new();
+    let mut serve = |node: &Node, token: &str, n: usize| {
+        for _ in 0..n {
+            let reply = post_json(node.data, "/v1/chat/completions", token, &chat(EAST.model));
+            assert_eq!(reply.status, 200, "the call is served: {}", reply.text());
+            let id = reply
+                .header("x-request-id")
+                .unwrap_or_else(|| panic!("a served answer carries x-request-id: {reply:?}"))
+                .to_owned();
+            answered.push(id);
+        }
+    };
+    // The file once it holds `lines` lines (and no more arrive within a short settle).
+    let holding = |lines: usize| -> Vec<u8> {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let bytes = std::fs::read(&path).unwrap_or_default();
+            let count = bytes.iter().filter(|b| **b == b'\n').count();
+            assert!(
+                count <= lines,
+                "more lines than requests ({count} > {lines}) in {}",
                 path.display()
-            ))
-            .boot();
-        let key = node.mint(&json!({ "name": "request-log-append", "allowed_pools": ["*"] }));
-        let serve = |n: usize| {
-            for _ in 0..n {
-                let reply = post_json(
-                    node.data,
-                    "/v1/chat/completions",
-                    &key.token,
-                    &chat(EAST.model),
+            );
+            if count == lines {
+                std::thread::sleep(Duration::from_millis(500));
+                let settled = std::fs::read(&path).unwrap_or_default();
+                assert_eq!(
+                    settled, bytes,
+                    "no further line arrives for {lines} requests"
                 );
-                assert_eq!(reply.status, 200, "the call is served: {}", reply.text());
+                return bytes;
             }
-        };
-        // The file once it holds `lines` lines (and no more arrive within a short settle).
-        let holding = |lines: usize| -> Vec<u8> {
-            let deadline = Instant::now() + WAIT;
-            loop {
-                let bytes = std::fs::read(&path).unwrap_or_default();
-                let count = bytes.iter().filter(|b| **b == b'\n').count();
-                assert!(
-                    count <= lines,
-                    "more lines than requests ({count} > {lines}) in {}",
-                    path.display()
-                );
-                if count == lines {
-                    std::thread::sleep(Duration::from_millis(300));
-                    let settled = std::fs::read(&path).unwrap_or_default();
-                    assert_eq!(
-                        settled, bytes,
-                        "no further line arrives for {lines} requests"
-                    );
-                    return bytes;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "the request-log-file exporter wrote {count} of {lines} lines to {}",
-                    path.display()
-                );
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        };
-        serve(3);
-        let first = holding(3);
-        serve(2);
-        let second = holding(5);
-        let _ = std::fs::remove_dir_all(&out);
-        assert!(
-            second.starts_with(&first),
-            "the first batch's lines are an unchanged prefix of the file"
-        );
-        let text = String::from_utf8(second).expect("the file is UTF-8");
-        assert!(text.ends_with('\n'), "every record ends its line");
-        for line in text.lines() {
+            assert!(
+                Instant::now() < deadline,
+                "the request-log-file exporter wrote {count} of {lines} lines to {}",
+                path.display()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+
+    let first_key = node.mint(&json!({ "name": "request-log-run-1", "allowed_pools": ["*"] }));
+    serve(&node, first_key.token.as_str(), 3);
+    let first = holding(3);
+
+    // The first run ends; the second starts on the same config and the same file. The
+    // in-memory Store ends with the process, so the second run's caller holds a key minted there.
+    node.terminate();
+    assert!(
+        node.exited_within(Duration::from_secs(30)).is_some(),
+        "the first run stops on SIGTERM"
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap_or_default(),
+        first,
+        "stopping the first run leaves its three lines as they were"
+    );
+    node.reboot();
+    let second_key = node.mint(&json!({ "name": "request-log-run-2", "allowed_pools": ["*"] }));
+    serve(&node, second_key.token.as_str(), 2);
+    let second = holding(5);
+    let _ = std::fs::remove_dir_all(&out);
+
+    assert!(
+        second.starts_with(&first),
+        "the first run's lines are an unchanged prefix of the file after the second run"
+    );
+    let text = String::from_utf8(second).expect("the file is UTF-8");
+    assert!(text.ends_with('\n'), "every record ends its line");
+    let written: Vec<String> = text
+        .lines()
+        .map(|line| {
             let record = busbar_contract::json::parse_value(line.as_bytes())
                 .unwrap_or_else(|e| panic!("each line is one JSON value ({e:?}): {line}"));
             assert!(
                 record.as_object().is_some(),
                 "each line is one JSON object: {line}"
             );
+            record["correlation_id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("each line carries its correlation_id: {line}"))
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(
+        written, answered,
+        "the file holds one line per served request, across both runs, in the order served \
+         (correlation_id = the answer's x-request-id)"
+    );
+}
+
+/// Case 3: the export record of a dropped-in file exporter carries the unit's facts and class
+/// counts, opaque, equal to its ledger line's.
+#[test]
+fn case3_a_file_export_record_carries_the_ledger_lines_facts_and_class_counts() {
+    const FILE_IMAGE: &str = "BUSBAR_TEST_EXPORT_FILE_CDYLIB";
+    crate::common::needs_dropped_in_plugins(FILE_IMAGE);
+    assert!(
+        std::env::var_os(FILE_IMAGE).is_some(),
+        "{FILE_IMAGE} names the dropped-in file exporter (busbar-ci-checks test-libs row export-file); \
+         the default distribution does not link it"
+    );
+    let out = std::env::temp_dir().join(format!(
+        "busbar-e2e-facts-export-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos())
+    ));
+    std::fs::create_dir_all(&out).expect("the export directory");
+    let path = out.join("requests.jsonl");
+
+    let east = Scripted::start(
+        200,
+        &chat_answer(EAST.prompt_tokens, EAST.completion_tokens),
+    );
+    let west = Scripted::start(
+        200,
+        &chat_answer(WEST.prompt_tokens, WEST.completion_tokens),
+    );
+    let node = priced_duo("facts-export", &east, &west)
+        .staged_release_image("export", FILE_IMAGE)
+        .section(&format!(
+            "export:\n  req-file: {{ module: request-log-file, settings: {{ path: \"{}\" }} }}\n",
+            path.display()
+        ))
+        .boot();
+    let key = node.mint(&json!({ "name": "facts-export", "allowed_pools": ["*"] }));
+    let reply = post_json(
+        node.data,
+        "/v1/chat/completions",
+        &key.token,
+        &chat(EAST.model),
+    );
+    assert_eq!(reply.status, 200, "the call is served: {}", reply.text());
+
+    // The ledger line: the unit's sealed record, its facts and its class counts.
+    let deadline = Instant::now() + WAIT;
+    let record = loop {
+        let page = admin_json(
+            &node,
+            &format!("/api/v1/admin/records?key={}&limit=1000", key.id),
+        );
+        if let Some(record) = page["items"].as_array().and_then(|items| items.first()) {
+            break record.clone();
         }
-    }
-
-    /// PLG-WEB-request-log-file ("Append every request line as JSONL") across two runs of the real
-    /// binary with the dropped-in file exporter: three served requests leave exactly their three
-    /// lines; the process stops (SIGTERM) and starts again on the same config, and two more served
-    /// requests leave exactly five. The first run's bytes are an unchanged prefix, and the five
-    /// lines' `correlation_id`s are the five answers' `x-request-id`s, in the order they were served:
-    /// none dropped, none duplicated, none reordered.
-    #[test]
-    fn case3_the_request_log_file_keeps_the_earlier_runs_lines_and_appends_each_request_in_order() {
-        const FILE_IMAGE: &str = "BUSBAR_TEST_EXPORT_FILE_CDYLIB";
-        crate::common::needs_dropped_in_plugins(FILE_IMAGE);
-        assert!(
-            std::env::var_os(FILE_IMAGE).is_some(),
-            "{FILE_IMAGE} names the dropped-in file exporter (busbar-ci-checks test-libs row export-file)"
-        );
-        let out = std::env::temp_dir().join(format!(
-            "busbar-e2e-request-log-runs-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |since| since.as_nanos())
-        ));
-        std::fs::create_dir_all(&out).expect("the export directory");
-        let path = out.join("requests.jsonl");
-        let east = Scripted::start(
-            200,
-            &chat_answer(EAST.prompt_tokens, EAST.completion_tokens),
-        );
-        let west = Scripted::start(
-            200,
-            &chat_answer(WEST.prompt_tokens, WEST.completion_tokens),
-        );
-        let mut node = priced_duo("request-log-runs", &east, &west)
-            .staged_release_image("export", FILE_IMAGE)
-            .section(&format!(
-                "export:\n  req-file: {{ module: request-log-file, settings: {{ path: \"{}\" }} }}\n",
-                path.display()
-            ))
-            .boot();
-        // Each served request's `x-request-id`, in the order served.
-        let mut answered: Vec<String> = Vec::new();
-        let mut serve = |node: &Node, token: &str, n: usize| {
-            for _ in 0..n {
-                let reply = post_json(node.data, "/v1/chat/completions", token, &chat(EAST.model));
-                assert_eq!(reply.status, 200, "the call is served: {}", reply.text());
-                let id = reply
-                    .header("x-request-id")
-                    .unwrap_or_else(|| panic!("a served answer carries x-request-id: {reply:?}"))
-                    .to_owned();
-                answered.push(id);
-            }
-        };
-        // The file once it holds `lines` lines (and no more arrive within a short settle).
-        let holding = |lines: usize| -> Vec<u8> {
-            let deadline = Instant::now() + WAIT;
-            loop {
-                let bytes = std::fs::read(&path).unwrap_or_default();
-                let count = bytes.iter().filter(|b| **b == b'\n').count();
-                assert!(
-                    count <= lines,
-                    "more lines than requests ({count} > {lines}) in {}",
-                    path.display()
-                );
-                if count == lines {
-                    std::thread::sleep(Duration::from_millis(500));
-                    let settled = std::fs::read(&path).unwrap_or_default();
-                    assert_eq!(
-                        settled, bytes,
-                        "no further line arrives for {lines} requests"
-                    );
-                    return bytes;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "the request-log-file exporter wrote {count} of {lines} lines to {}",
-                    path.display()
-                );
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        };
-
-        let first_key = node.mint(&json!({ "name": "request-log-run-1", "allowed_pools": ["*"] }));
-        serve(&node, first_key.token.as_str(), 3);
-        let first = holding(3);
-
-        // The first run ends; the second starts on the same config and the same file. The
-        // in-memory Store ends with the process, so the second run's caller holds a key minted there.
-        node.terminate();
-        assert!(
-            node.exited_within(Duration::from_secs(30)).is_some(),
-            "the first run stops on SIGTERM"
-        );
-        assert_eq!(
-            std::fs::read(&path).unwrap_or_default(),
-            first,
-            "stopping the first run leaves its three lines as they were"
-        );
-        node.reboot();
-        let second_key = node.mint(&json!({ "name": "request-log-run-2", "allowed_pools": ["*"] }));
-        serve(&node, second_key.token.as_str(), 2);
-        let second = holding(5);
-        let _ = std::fs::remove_dir_all(&out);
-
-        assert!(
-            second.starts_with(&first),
-            "the first run's lines are an unchanged prefix of the file after the second run"
-        );
-        let text = String::from_utf8(second).expect("the file is UTF-8");
-        assert!(text.ends_with('\n'), "every record ends its line");
-        let written: Vec<String> = text
+        assert!(Instant::now() < deadline, "the unit never settled: {page}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    // The export record the file exporter wrote for it.
+    let line = loop {
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        if let Some(line) = text
             .lines()
-            .map(|line| {
-                let record = busbar_contract::json::parse_value(line.as_bytes())
-                    .unwrap_or_else(|e| panic!("each line is one JSON value ({e:?}): {line}"));
-                assert!(
-                    record.as_object().is_some(),
-                    "each line is one JSON object: {line}"
-                );
-                record["correlation_id"]
-                    .as_str()
-                    .unwrap_or_else(|| panic!("each line carries its correlation_id: {line}"))
-                    .to_owned()
-            })
-            .collect();
-        assert_eq!(
-            written, answered,
-            "the file holds one line per served request, across both runs, in the order served \
-             (correlation_id = the answer's x-request-id)"
-        );
-    }
-
-    /// Case 3: the export record of a dropped-in file exporter carries the unit's facts and class
-    /// counts, opaque, equal to its ledger line's.
-    #[test]
-    fn case3_a_file_export_record_carries_the_ledger_lines_facts_and_class_counts() {
-        const FILE_IMAGE: &str = "BUSBAR_TEST_EXPORT_FILE_CDYLIB";
-        crate::common::needs_dropped_in_plugins(FILE_IMAGE);
+            .find_map(|line| busbar_contract::json::parse_value(line.as_bytes()).ok())
+        {
+            break line;
+        }
         assert!(
-            std::env::var_os(FILE_IMAGE).is_some(),
-            "{FILE_IMAGE} names the dropped-in file exporter (busbar-ci-checks test-libs row export-file); \
-             the default distribution does not link it"
+            Instant::now() < deadline,
+            "the dropped-in `request-log-file` exporter (default streams: logs) wrote no record \
+             to {} for the served unit within the wait: the logs stream delivered nothing (ARCH-E13)",
+            path.display()
         );
-        let out = std::env::temp_dir().join(format!(
-            "busbar-e2e-facts-export-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |since| since.as_nanos())
-        ));
-        std::fs::create_dir_all(&out).expect("the export directory");
-        let path = out.join("requests.jsonl");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let _ = std::fs::remove_dir_all(&out);
 
-        let east = Scripted::start(
-            200,
-            &chat_answer(EAST.prompt_tokens, EAST.completion_tokens),
-        );
-        let west = Scripted::start(
-            200,
-            &chat_answer(WEST.prompt_tokens, WEST.completion_tokens),
-        );
-        let node = priced_duo("facts-export", &east, &west)
-            .staged_release_image("export", FILE_IMAGE)
-            .section(&format!(
-                "export:\n  req-file: {{ module: request-log-file, settings: {{ path: \"{}\" }} }}\n",
-                path.display()
-            ))
-            .boot();
-        let key = node.mint(&json!({ "name": "facts-export", "allowed_pools": ["*"] }));
-        let reply = post_json(
-            node.data,
-            "/v1/chat/completions",
-            &key.token,
-            &chat(EAST.model),
-        );
-        assert_eq!(reply.status, 200, "the call is served: {}", reply.text());
-
-        // The ledger line: the unit's sealed record, its facts and its class counts.
-        let deadline = Instant::now() + WAIT;
-        let record = loop {
-            let page = admin_json(
-                &node,
-                &format!("/api/v1/admin/records?key={}&limit=1000", key.id),
-            );
-            if let Some(record) = page["items"].as_array().and_then(|items| items.first()) {
-                break record.clone();
-            }
-            assert!(Instant::now() < deadline, "the unit never settled: {page}");
-            std::thread::sleep(Duration::from_millis(50));
-        };
-        // The export record the file exporter wrote for it.
-        let line = loop {
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
-            if let Some(line) = text
-                .lines()
-                .find_map(|line| busbar_contract::json::parse_value(line.as_bytes()).ok())
-            {
-                break line;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the dropped-in `request-log-file` exporter (default streams: logs) wrote no record \
-                 to {} for the served unit within the wait: the logs stream delivered nothing (ARCH-E13)",
-                path.display()
-            );
-            std::thread::sleep(Duration::from_millis(100));
-        };
-        let _ = std::fs::remove_dir_all(&out);
-
-        let (kind_row, _) = plane_of(&node, llm_root_term());
-        let facts = declared_facts(&kind_row);
-        let sealed: BTreeSet<String> = record["attributes"]
-            .as_object()
-            .map(|attributes| attributes.iter().map(|(name, _)| name.to_owned()).collect())
-            .unwrap_or_default();
-        assert!(
-            !facts.is_empty() && sealed == facts,
-            "the ledger line holds the plane's declared label facts as its attributes (declared \
-             {facts:?}, sealed {sealed:?}; ARCH-E14 for the declaration, ARCH-E09 for the line): \
+    let (kind_row, _) = plane_of(&node, llm_root_term());
+    let facts = declared_facts(&kind_row);
+    let sealed: BTreeSet<String> = record["attributes"]
+        .as_object()
+        .map(|attributes| attributes.iter().map(|(name, _)| name.to_owned()).collect())
+        .unwrap_or_default();
+    assert!(
+        !facts.is_empty() && sealed == facts,
+        "the ledger line holds the plane's declared label facts as its attributes (declared \
+         {facts:?}, sealed {sealed:?}; ARCH-E14 for the declaration, ARCH-E09 for the line): \
+         {record}"
+    );
+    assert_eq!(
+        line["attributes"], record["attributes"],
+        "the export record carries the ledger line's facts, opaque (ARCH-E13): export {line}, \
+         ledger {record}"
+    );
+    let ledger_classes = record["usage"]["classes"]
+        .as_object()
+        .unwrap_or_else(|| panic!("the ledger line states its class counts: {record}"));
+    let exported = line["usage"]["classes"].as_object().unwrap_or_else(|| {
+        panic!(
+            "the export record carries no class counts (ARCH-E13): export {line}, ledger \
              {record}"
-        );
-        assert_eq!(
-            line["attributes"], record["attributes"],
-            "the export record carries the ledger line's facts, opaque (ARCH-E13): export {line}, \
-             ledger {record}"
-        );
-        let ledger_classes = record["usage"]["classes"]
-            .as_object()
-            .unwrap_or_else(|| panic!("the ledger line states its class counts: {record}"));
-        let exported = line["usage"]["classes"].as_object().unwrap_or_else(|| {
-            panic!(
-                "the export record carries no class counts (ARCH-E13): export {line}, ledger \
-                 {record}"
-            )
-        });
-        let as_counts = |classes: &busbar_contract::json::Map| -> BTreeMap<String, Option<u128>> {
-            classes
-                .iter()
-                .map(|(class, count)| (class.to_owned(), whole(count)))
-                .collect()
-        };
-        assert_eq!(
-            as_counts(exported),
-            as_counts(ledger_classes),
-            "the export record's class counts are the ledger line's: export {line}, ledger {record}"
-        );
-    }
-
-    /// Case 4, MCP: two callers' tool calls sit on the node's one audit chain, which verifies.
-    #[test]
-    fn case4_two_callers_tool_calls_sit_on_the_nodes_one_chain() {
-        let server = ToolServer::start();
-        let node = Deployment::new("facts-mcp")
-            .section(&mcp_section(&server))
-            .boot();
-        let connected = node.operator(
-            "POST",
-            &format!("/api/v1/admin/tools/{MCP_SERVER}/connect"),
-            None,
-        );
-        assert_eq!(
-            connected.status,
-            200,
-            "the operator's connect answers: {}",
-            connected.text()
-        );
-        let audience = format!("http://127.0.0.1:{}/mcp", node.data);
-        let mint = |name: &str| {
-            node.mint(&json!({ "name": name, "allowed_tools": ["*"], "audience": audience }))
-        };
-        let (a, b) = (mint("facts-mcp-a"), mint("facts-mcp-b"));
-        for (key, label) in [(&a, "a1"), (&b, "b1"), (&a, "a2"), (&b, "b2")] {
-            tool_call(&node, key, label);
-        }
-        assert_eq!(
-            server.calls.load(Ordering::SeqCst),
-            4,
-            "each call reached the tool server once"
-        );
-        one_chain(&node, &a, &b, "MCP tool calls");
-    }
-
-    /// PLN-UpCarrier: the MCP plane's upstream exchange is really carried to its member. One caller's
-    /// `tools/call` through the real binary reaches the HTTPS tool server as exactly one HTTP/1.1
-    /// `POST /mcp` carrying that call (`tools/call`, the caller's argument), without the caller's
-    /// key, and the member's answer reaches the caller. Nothing but the plane's carrier dials the
-    /// member: the caller only ever spoke to the node.
-    #[test]
-    fn a_tool_call_reaches_the_member_over_the_planes_upstream_carrier() {
-        let server = ToolServer::start();
-        let node = Deployment::new("upcarrier-mcp")
-            .section(&mcp_section(&server))
-            .boot();
-        let connected = node.operator(
-            "POST",
-            &format!("/api/v1/admin/tools/{MCP_SERVER}/connect"),
-            None,
-        );
-        assert_eq!(
-            connected.status,
-            200,
-            "the operator's connect answers: {}",
-            connected.text()
-        );
-        let audience = format!("http://127.0.0.1:{}/mcp", node.data);
-        let key = node.mint(
-            &json!({ "name": "upcarrier-mcp", "allowed_tools": ["*"], "audience": audience }),
-        );
-        let before = server
-            .seen
-            .lock()
-            .expect("the tool server's requests")
-            .len();
-        let label = "carried-through-the-plane";
-        tool_call(&node, &key, label);
-        assert_eq!(
-            server.calls.load(Ordering::SeqCst),
-            1,
-            "the call reached the tool server once"
-        );
-        let after: Vec<(String, Vec<u8>)> =
-            server.seen.lock().expect("the tool server's requests")[before..].to_vec();
-        let carried: Vec<&(String, Vec<u8>)> = after
+        )
+    });
+    let as_counts = |classes: &busbar_contract::json::Map| -> BTreeMap<String, Option<u128>> {
+        classes
             .iter()
-            .filter(|(_, body)| {
-                busbar_contract::json::parse_value(body).is_ok_and(|request| {
-                    request.get("method").and_then(Value::as_str) == Some("tools/call")
-                })
+            .map(|(class, count)| (class.to_owned(), whole(count)))
+            .collect()
+    };
+    assert_eq!(
+        as_counts(exported),
+        as_counts(ledger_classes),
+        "the export record's class counts are the ledger line's: export {line}, ledger {record}"
+    );
+}
+
+/// Case 4, MCP: two callers' tool calls sit on the node's one audit chain, which verifies.
+#[test]
+fn case4_two_callers_tool_calls_sit_on_the_nodes_one_chain() {
+    let server = ToolServer::start();
+    let node = Deployment::new("facts-mcp")
+        .section(&mcp_section(&server))
+        .boot();
+    let connected = node.operator(
+        "POST",
+        &format!("/api/v1/admin/tools/{MCP_SERVER}/connect"),
+        None,
+    );
+    assert_eq!(
+        connected.status,
+        200,
+        "the operator's connect answers: {}",
+        connected.text()
+    );
+    let audience = format!("http://127.0.0.1:{}/mcp", node.data);
+    let mint = |name: &str| {
+        node.mint(&json!({ "name": name, "allowed_tools": ["*"], "audience": audience }))
+    };
+    let (a, b) = (mint("facts-mcp-a"), mint("facts-mcp-b"));
+    for (key, label) in [(&a, "a1"), (&b, "b1"), (&a, "a2"), (&b, "b2")] {
+        tool_call(&node, key, label);
+    }
+    assert_eq!(
+        server.calls.load(Ordering::SeqCst),
+        4,
+        "each call reached the tool server once"
+    );
+    one_chain(&node, &a, &b, "MCP tool calls");
+}
+
+/// PLN-UpCarrier: the MCP plane's upstream exchange is really carried to its member. One caller's
+/// `tools/call` through the real binary reaches the HTTPS tool server as exactly one HTTP/1.1
+/// `POST /mcp` carrying that call (`tools/call`, the caller's argument), without the caller's
+/// key, and the member's answer reaches the caller. Nothing but the plane's carrier dials the
+/// member: the caller only ever spoke to the node.
+#[test]
+fn a_tool_call_reaches_the_member_over_the_planes_upstream_carrier() {
+    let server = ToolServer::start();
+    let node = Deployment::new("upcarrier-mcp")
+        .section(&mcp_section(&server))
+        .boot();
+    let connected = node.operator(
+        "POST",
+        &format!("/api/v1/admin/tools/{MCP_SERVER}/connect"),
+        None,
+    );
+    assert_eq!(
+        connected.status,
+        200,
+        "the operator's connect answers: {}",
+        connected.text()
+    );
+    let audience = format!("http://127.0.0.1:{}/mcp", node.data);
+    let key = node
+        .mint(&json!({ "name": "upcarrier-mcp", "allowed_tools": ["*"], "audience": audience }));
+    let before = server
+        .seen
+        .lock()
+        .expect("the tool server's requests")
+        .len();
+    let label = "carried-through-the-plane";
+    tool_call(&node, &key, label);
+    assert_eq!(
+        server.calls.load(Ordering::SeqCst),
+        1,
+        "the call reached the tool server once"
+    );
+    let after: Vec<(String, Vec<u8>)> =
+        server.seen.lock().expect("the tool server's requests")[before..].to_vec();
+    let carried: Vec<&(String, Vec<u8>)> = after
+        .iter()
+        .filter(|(_, body)| {
+            busbar_contract::json::parse_value(body).is_ok_and(|request| {
+                request.get("method").and_then(Value::as_str) == Some("tools/call")
             })
-            .collect();
-        assert_eq!(
-            carried.len(),
-            1,
-            "exactly one tools/call reached the member: {after:?}"
-        );
-        let (head, body) = carried[0];
-        assert!(
-            head.starts_with("POST /mcp HTTP/1.1\r\n"),
-            "the member was dialled over HTTP/1.1 at its registered path: {head}"
-        );
-        assert!(
-            !head.contains(&key.token),
-            "the caller's key never crosses to the member: {head}"
-        );
-        let request: Value =
-            busbar_contract::json::parse_value(body).expect("the carried call is JSON");
-        assert_eq!(
-            busbar_contract::json::pointer(&request, "/params/arguments/label")
-                .and_then(Value::as_str),
-            Some(label),
-            "the carried call is the caller's: {request}"
-        );
-    }
+        })
+        .collect();
+    assert_eq!(
+        carried.len(),
+        1,
+        "exactly one tools/call reached the member: {after:?}"
+    );
+    let (head, body) = carried[0];
+    assert!(
+        head.starts_with("POST /mcp HTTP/1.1\r\n"),
+        "the member was dialled over HTTP/1.1 at its registered path: {head}"
+    );
+    assert!(
+        !head.contains(&key.token),
+        "the caller's key never crosses to the member: {head}"
+    );
+    let request: Value =
+        busbar_contract::json::parse_value(body).expect("the carried call is JSON");
+    assert_eq!(
+        busbar_contract::json::pointer(&request, "/params/arguments/label").and_then(Value::as_str),
+        Some(label),
+        "the carried call is the caller's: {request}"
+    );
+}
 
-    /// Case 4, A2A: two callers' tasks sit on the node's one audit chain, which verifies.
-    #[test]
-    fn case4_two_callers_a2a_tasks_sit_on_the_nodes_one_chain() {
-        let agent = Agent::start();
-        let node = Deployment::new("facts-a2a")
-            .section(&format!(
-                "agents:\n  format: 2\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test agent\" }}\n  \
-                 agents:\n    {AGENT}:\n      \
-                 url: \"http://127.0.0.1:{port}/a2a\"\n      allow_private: true\n      \
-                 pin: jws_issuer_key\n",
-                port = agent.port,
-            ))
-            .section(&signed_card::trust_section(AGENT, &signed_card::root_of(&signed_card::key(1))))
-            .boot();
-        let connected = node.operator(
-            "POST",
-            &format!("/api/v1/admin/agents/{AGENT}/connect"),
-            None,
-        );
-        assert_eq!(
-            connected.status,
-            200,
-            "connect reports: {}",
-            connected.text()
-        );
-        let report: Value =
-            busbar_contract::json::parse_value(&connected.body).expect("connect's JSON");
-        let fingerprint = report["fingerprint"]
-            .as_str()
-            .unwrap_or_else(|| panic!("connect reports the card's fingerprint: {report}"))
-            .to_owned();
-        let approved = node.operator(
-            "POST",
-            &format!("/api/v1/admin/agents/{AGENT}/approve"),
-            Some(&json!({ "fingerprint": fingerprint })),
-        );
-        assert_eq!(
-            approved.status,
-            200,
-            "the reported card is approved: {}",
-            approved.text()
-        );
-        let audience = format!("http://127.0.0.1:{}/a2a", node.data);
-        let mint = |name: &str| {
-            node.mint(&json!({ "name": name, "allowed_agents": ["*"], "audience": audience }))
-        };
-        let (a, b) = (mint("facts-a2a-a"), mint("facts-a2a-b"));
-        for (key, text) in [(&a, "a1"), (&b, "b1"), (&a, "a2"), (&b, "b2")] {
-            a2a_message(&node, key, text);
-        }
-        assert_eq!(
-            agent.tasks.load(Ordering::SeqCst),
-            4,
-            "each message made one task"
-        );
-        one_chain(&node, &a, &b, "A2A tasks");
+/// Case 4, A2A: two callers' tasks sit on the node's one audit chain, which verifies.
+#[test]
+fn case4_two_callers_a2a_tasks_sit_on_the_nodes_one_chain() {
+    let agent = Agent::start();
+    let node = Deployment::new("facts-a2a")
+        .section(&format!(
+            "agents:\n  format: 2\n  insecure_transport: {{ accept: plaintext, reason: \"loopback test agent\" }}\n  \
+             agents:\n    {AGENT}:\n      \
+             url: \"http://127.0.0.1:{port}/a2a\"\n      allow_private: true\n      \
+             pin: jws_issuer_key\n",
+            port = agent.port,
+        ))
+        .section(&signed_card::trust_section(AGENT, &signed_card::root_of(&signed_card::key(1))))
+        .boot();
+    let connected = node.operator(
+        "POST",
+        &format!("/api/v1/admin/agents/{AGENT}/connect"),
+        None,
+    );
+    assert_eq!(
+        connected.status,
+        200,
+        "connect reports: {}",
+        connected.text()
+    );
+    let report: Value =
+        busbar_contract::json::parse_value(&connected.body).expect("connect's JSON");
+    let fingerprint = report["fingerprint"]
+        .as_str()
+        .unwrap_or_else(|| panic!("connect reports the card's fingerprint: {report}"))
+        .to_owned();
+    let approved = node.operator(
+        "POST",
+        &format!("/api/v1/admin/agents/{AGENT}/approve"),
+        Some(&json!({ "fingerprint": fingerprint })),
+    );
+    assert_eq!(
+        approved.status,
+        200,
+        "the reported card is approved: {}",
+        approved.text()
+    );
+    let audience = format!("http://127.0.0.1:{}/a2a", node.data);
+    let mint = |name: &str| {
+        node.mint(&json!({ "name": name, "allowed_agents": ["*"], "audience": audience }))
+    };
+    let (a, b) = (mint("facts-a2a-a"), mint("facts-a2a-b"));
+    for (key, text) in [(&a, "a1"), (&b, "b1"), (&a, "a2"), (&b, "b2")] {
+        a2a_message(&node, key, text);
     }
+    assert_eq!(
+        agent.tasks.load(Ordering::SeqCst),
+        4,
+        "each message made one task"
+    );
+    one_chain(&node, &a, &b, "A2A tasks");
+}
 
-    /// Case 5: the admin document lists the audit and the records event streams the relay pulls.
-    #[test]
-    fn case5_openapi_lists_the_audit_and_records_event_streams() {
-        let node = Deployment::new("facts-openapi").boot();
-        let document = admin_json(&node, "/api/v1/admin/openapi.json");
-        let paths = document["paths"]
-            .as_object()
-            .unwrap_or_else(|| panic!("the admin document lists its paths: {document}"));
-        let streams = |base: &str| -> Vec<String> {
-            paths
-                .iter()
-                .filter(|(path, _)| *path == base || path.starts_with(&format!("{base}/")))
-                .filter(|(_, item)| {
-                    item["get"]["responses"]
-                        .as_object()
-                        .into_iter()
-                        .flatten()
-                        .any(|(_, answer)| answer["content"].get("text/event-stream").is_some())
-                })
-                .map(|(path, _)| path.to_string())
-                .collect()
-        };
-        let audit = streams("/api/v1/admin/audit");
-        let records = streams("/api/v1/admin/records");
-        assert!(
-            !audit.is_empty() && !records.is_empty(),
-            "the relay pulls the engine's `/audit` and `/records` event streams \
-             (docs/console/relay.md:34), yet the admin document lists audit streams {audit:?} and \
-             records streams {records:?} (ARCH-E14)"
-        );
-    }
+/// Case 5: the admin document lists the audit and the records event streams the relay pulls.
+#[test]
+fn case5_openapi_lists_the_audit_and_records_event_streams() {
+    let node = Deployment::new("facts-openapi").boot();
+    let document = admin_json(&node, "/api/v1/admin/openapi.json");
+    let paths = document["paths"]
+        .as_object()
+        .unwrap_or_else(|| panic!("the admin document lists its paths: {document}"));
+    let streams = |base: &str| -> Vec<String> {
+        paths
+            .iter()
+            .filter(|(path, _)| *path == base || path.starts_with(&format!("{base}/")))
+            .filter(|(_, item)| {
+                item["get"]["responses"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .any(|(_, answer)| answer["content"].get("text/event-stream").is_some())
+            })
+            .map(|(path, _)| path.to_string())
+            .collect()
+    };
+    let audit = streams("/api/v1/admin/audit");
+    let records = streams("/api/v1/admin/records");
+    assert!(
+        !audit.is_empty() && !records.is_empty(),
+        "the relay pulls the engine's `/audit` and `/records` event streams \
+         (docs/console/relay.md:34), yet the admin document lists audit streams {audit:?} and \
+         records streams {records:?} (ARCH-E14)"
+    );
 }

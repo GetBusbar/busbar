@@ -97,9 +97,7 @@ fn audit(node: &Node, action: &str) -> Vec<Value> {
     reply.json()["items"]
         .as_array()
         .unwrap_or_else(|| panic!("an audit page has items: {}", reply.text()))
-        .iter()
-        .cloned()
-        .collect()
+        .to_vec()
 }
 
 /// The audit rows of `action` once there is at least one, waited for up to `within`.

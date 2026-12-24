@@ -149,76 +149,72 @@ fn openai_ids(body: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The proofs, named under the target so a run filtered by `e2e_decisions_models` selects them.
-mod e2e_decisions_models {
-    use super::*;
+// The proofs, named under the target so a run filtered by `e2e_decisions_models` selects them.
+#[test]
+fn a_key_granted_only_a_decisions_model_reads_the_jev_model_metadata_list() {
+    let upstream = Scripted::start(200, &chat_answer(1, 1));
+    let node = node("models-decisions", &upstream, true);
+    let key = node.mint(&json!({ "name": "decisions-only", "allowed_decisions": [DECISION] }));
 
-    #[test]
-    fn a_key_granted_only_a_decisions_model_reads_the_jev_model_metadata_list() {
-        let upstream = Scripted::start(200, &chat_answer(1, 1));
-        let node = node("models-decisions", &upstream, true);
-        let key = node.mint(&json!({ "name": "decisions-only", "allowed_decisions": [DECISION] }));
+    let reply = models(&node, &key.token);
+    let body = reply.json();
+    assert_eq!(
+        model_metadata_list(&body),
+        vec![DECISION.to_owned()],
+        "the key lists its one decisions model: {body}"
+    );
+    assert_eq!(
+        body,
+        json!({ "models": [{
+            "name": DECISION,
+            "description": DESCRIPTION,
+            "release_date": RELEASE_DATE,
+        }] }),
+        "the model's catalog entry, nothing else"
+    );
+    assert_eq!(upstream.posts(""), 0, "a listing reaches no far end");
+}
 
-        let reply = models(&node, &key.token);
-        let body = reply.json();
-        assert_eq!(
-            model_metadata_list(&body),
-            vec![DECISION.to_owned()],
-            "the key lists its one decisions model: {body}"
-        );
-        assert_eq!(
-            body,
-            json!({ "models": [{
-                "name": DECISION,
-                "description": DESCRIPTION,
-                "release_date": RELEASE_DATE,
-            }] }),
-            "the model's catalog entry, nothing else"
-        );
-        assert_eq!(upstream.posts(""), 0, "a listing reaches no far end");
-    }
+#[test]
+fn a_key_granted_only_an_llm_pool_reads_the_openai_envelope_as_before() {
+    let upstream = Scripted::start(200, &chat_answer(1, 1));
+    let both = node("models-llm-both", &upstream, true);
+    let alone = node("models-llm-alone", &upstream, false);
+    let grant = json!({ "name": "llm-only", "allowed_pools": [POOL] });
+    let with_decisions = models(&both, &both.mint(&grant).token);
+    let without = models(&alone, &alone.mint(&grant).token);
 
-    #[test]
-    fn a_key_granted_only_an_llm_pool_reads_the_openai_envelope_as_before() {
-        let upstream = Scripted::start(200, &chat_answer(1, 1));
-        let both = node("models-llm-both", &upstream, true);
-        let alone = node("models-llm-alone", &upstream, false);
-        let grant = json!({ "name": "llm-only", "allowed_pools": [POOL] });
-        let with_decisions = models(&both, &both.mint(&grant).token);
-        let without = models(&alone, &alone.mint(&grant).token);
+    let ids = openai_ids(&with_decisions.json());
+    assert!(
+        ids.iter().any(|id| id == POOL),
+        "the key lists its granted pool: {ids:?}"
+    );
+    assert!(
+        !ids.iter().any(|id| id == DECISION),
+        "the key lists no decisions model it was not granted: {ids:?}"
+    );
+    assert_eq!(
+        with_decisions.text(),
+        without.text(),
+        "a second plane declaring the path changes nothing an LLM-only key reads"
+    );
+}
 
-        let ids = openai_ids(&with_decisions.json());
+#[test]
+fn a_key_granted_both_reads_the_openai_envelope_listing_both() {
+    let upstream = Scripted::start(200, &chat_answer(1, 1));
+    let node = node("models-both", &upstream, true);
+    let key = node.mint(&json!({
+        "name": "both",
+        "allowed_pools": [POOL],
+        "allowed_decisions": [DECISION],
+    }));
+
+    let ids = openai_ids(&models(&node, &key.token).json());
+    for name in [POOL, DECISION] {
         assert!(
-            ids.iter().any(|id| id == POOL),
-            "the key lists its granted pool: {ids:?}"
+            ids.iter().any(|id| id == name),
+            "the key lists `{name}`: {ids:?}"
         );
-        assert!(
-            !ids.iter().any(|id| id == DECISION),
-            "the key lists no decisions model it was not granted: {ids:?}"
-        );
-        assert_eq!(
-            with_decisions.text(),
-            without.text(),
-            "a second plane declaring the path changes nothing an LLM-only key reads"
-        );
-    }
-
-    #[test]
-    fn a_key_granted_both_reads_the_openai_envelope_listing_both() {
-        let upstream = Scripted::start(200, &chat_answer(1, 1));
-        let node = node("models-both", &upstream, true);
-        let key = node.mint(&json!({
-            "name": "both",
-            "allowed_pools": [POOL],
-            "allowed_decisions": [DECISION],
-        }));
-
-        let ids = openai_ids(&models(&node, &key.token).json());
-        for name in [POOL, DECISION] {
-            assert!(
-                ids.iter().any(|id| id == name),
-                "the key lists `{name}`: {ids:?}"
-            );
-        }
     }
 }

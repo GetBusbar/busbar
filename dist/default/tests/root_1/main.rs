@@ -11,6 +11,9 @@ mod common;
 #[path = "../e2e_support/mod.rs"]
 mod e2e_support;
 
+#[path = "../fixtures/open_body_tls.rs"]
+mod open_body_tls;
+
 #[cfg(unix)]
 #[path = "../realtime_calls/mod.rs"]
 mod realtime_calls;

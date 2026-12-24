@@ -5,8 +5,7 @@
 //! The TLS peer verifies the chain with its own key and controls when the caller can upgrade.
 
 use crate::e2e_support;
-#[path = "fixtures/open_body_tls.rs"]
-mod open_body_tls;
+use crate::open_body_tls;
 
 use std::net::SocketAddr;
 use std::time::Duration;

@@ -471,198 +471,194 @@ fn assert_refused_at_mcp(node: &Node, reply: &Reply, what: &str) {
     assert_eq!(reply.header_names(), nobody.header_names(), "{what}");
 }
 
-/// The cases live under the target's own name, so the target's name selects every one of them.
-mod e2e_mcp_audience {
-    use super::*;
-
-    #[test]
-    fn the_stamped_document_binds_the_audience_on_routes_2_3_and_4_and_restarts() {
-        let node = boot("routes");
-        let doc: Yaml = busbar_contract::yaml::from_str(&node.written).expect("the written YAML");
-        for id in AUDIENCE_ROUTES {
-            assert_eq!(
-                route_audience(&doc, id),
-                Some(node.audience()),
-                "route {id} carries the plane's audience:\n{}",
-                node.written
-            );
-        }
-        // The restart wrote nothing new: the document is the one the first boot settled.
-        let rewritten = std::fs::read_to_string(node.dir.join("config.yaml")).expect("config.yaml");
-        let after: Yaml = busbar_contract::yaml::from_str(&rewritten).expect("the restarted YAML");
-        for id in AUDIENCE_ROUTES {
-            assert_eq!(
-                route_audience(&after, id),
-                Some(node.audience()),
-                "route {id}"
-            );
-        }
-    }
-
-    /// RFC 9728 §2: the protected-resource document names the authorization servers the plane's
-    /// `resource.authorization_servers` configures, so a client the 401 challenge sent there can find one.
-    #[test]
-    fn the_protected_resource_document_names_the_configured_authorization_servers() {
-        let node = boot("prm-servers");
-        let metadata = send(
-            node.gateway.data,
-            "GET",
-            "/.well-known/oauth-protected-resource/mcp",
-            &[],
-            b"",
-        );
-        assert_eq!(metadata.status, 200, "{}", metadata.text());
-        let doc = metadata.json();
+// The cases live under the target's own name, so the target's name selects every one of them.
+#[test]
+fn the_stamped_document_binds_the_audience_on_routes_2_3_and_4_and_restarts() {
+    let node = boot("routes");
+    let doc: Yaml = busbar_contract::yaml::from_str(&node.written).expect("the written YAML");
+    for id in AUDIENCE_ROUTES {
         assert_eq!(
-            doc["resource"].as_str(),
-            Some(node.audience().as_str()),
-            "{}",
-            metadata.text()
-        );
-        let admin = format!("http://127.0.0.1:{}", node.gateway.admin);
-        assert_eq!(
-            doc["authorization_servers"][0].as_str(),
-            Some(admin.as_str()),
-            "the configured authorization server is named: {}",
-            metadata.text()
-        );
-    }
-
-    #[test]
-    fn a_key_minted_for_the_mcp_audience_is_admitted_at_mcp_and_served_a_tool_call() {
-        let node = boot("mcp-right");
-        let doc: Yaml = busbar_contract::yaml::from_str(&node.written).expect("the written YAML");
-        assert_eq!(
-            doc.get("trust")
-                .and_then(|trust| trust.get("tools"))
-                .and_then(|tools| tools.get(SERVER))
-                .and_then(|server| server.get("items"))
-                .and_then(|items| items.get(TOOL))
-                .and_then(Yaml::as_str),
-            Some(ping_digest().as_str()),
-            "the approval is filed in core's trust:\n{}",
+            route_audience(&doc, id),
+            Some(node.audience()),
+            "route {id} carries the plane's audience:\n{}",
             node.written
         );
-        let token = node.mint(&spec("e2e-mcp", Some(node.audience())));
-
-        let reply = post_json(node.gateway.data, "/mcp", &token, INITIALIZE);
-        assert!(
-            reply.admitted(),
-            "a key minted for the plane's audience: answered {} {}",
-            reply.status,
-            reply.text()
-        );
+    }
+    // The restart wrote nothing new: the document is the one the first boot settled.
+    let rewritten = std::fs::read_to_string(node.dir.join("config.yaml")).expect("config.yaml");
+    let after: Yaml = busbar_contract::yaml::from_str(&rewritten).expect("the restarted YAML");
+    for id in AUDIENCE_ROUTES {
         assert_eq!(
-            reply.header("www-authenticate"),
-            None,
-            "an admitted caller is not challenged"
+            route_audience(&after, id),
+            Some(node.audience()),
+            "route {id}"
         );
+    }
+}
 
-        let name = format!("{SERVER}_{TOOL}");
-        let authorization = e2e_support::bearer(&token);
-        let body = json!({
-            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": {
-                "name": name,
-                "arguments": { "label": "written" },
-                "_meta": {
-                    "io.modelcontextprotocol/protocolVersion": PROTOCOL,
-                    "io.modelcontextprotocol/clientCapabilities": {},
-                },
+/// RFC 9728 §2: the protected-resource document names the authorization servers the plane's
+/// `resource.authorization_servers` configures, so a client the 401 challenge sent there can find one.
+#[test]
+fn the_protected_resource_document_names_the_configured_authorization_servers() {
+    let node = boot("prm-servers");
+    let metadata = send(
+        node.gateway.data,
+        "GET",
+        "/.well-known/oauth-protected-resource/mcp",
+        &[],
+        b"",
+    );
+    assert_eq!(metadata.status, 200, "{}", metadata.text());
+    let doc = metadata.json();
+    assert_eq!(
+        doc["resource"].as_str(),
+        Some(node.audience().as_str()),
+        "{}",
+        metadata.text()
+    );
+    let admin = format!("http://127.0.0.1:{}", node.gateway.admin);
+    assert_eq!(
+        doc["authorization_servers"][0].as_str(),
+        Some(admin.as_str()),
+        "the configured authorization server is named: {}",
+        metadata.text()
+    );
+}
+
+#[test]
+fn a_key_minted_for_the_mcp_audience_is_admitted_at_mcp_and_served_a_tool_call() {
+    let node = boot("mcp-right");
+    let doc: Yaml = busbar_contract::yaml::from_str(&node.written).expect("the written YAML");
+    assert_eq!(
+        doc.get("trust")
+            .and_then(|trust| trust.get("tools"))
+            .and_then(|tools| tools.get(SERVER))
+            .and_then(|server| server.get("items"))
+            .and_then(|items| items.get(TOOL))
+            .and_then(Yaml::as_str),
+        Some(ping_digest().as_str()),
+        "the approval is filed in core's trust:\n{}",
+        node.written
+    );
+    let token = node.mint(&spec("e2e-mcp", Some(node.audience())));
+
+    let reply = post_json(node.gateway.data, "/mcp", &token, INITIALIZE);
+    assert!(
+        reply.admitted(),
+        "a key minted for the plane's audience: answered {} {}",
+        reply.status,
+        reply.text()
+    );
+    assert_eq!(
+        reply.header("www-authenticate"),
+        None,
+        "an admitted caller is not challenged"
+    );
+
+    let name = format!("{SERVER}_{TOOL}");
+    let authorization = e2e_support::bearer(&token);
+    let body = json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {
+            "name": name,
+            "arguments": { "label": "written" },
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": PROTOCOL,
+                "io.modelcontextprotocol/clientCapabilities": {},
             },
-        })
-        .to_string();
-        let before = node.tools.calls();
-        let called = send(
-            node.gateway.data,
-            "POST",
-            "/mcp",
-            &[
-                ("Authorization", authorization.as_str()),
-                ("Content-Type", "application/json"),
-                ("mcp-method", "tools/call"),
-                ("mcp-protocol-version", PROTOCOL),
-                ("Mcp-Name", name.as_str()),
-            ],
-            body.as_bytes(),
-        );
-        assert_eq!(
-            called.status,
-            200,
-            "the registration serves a tool call: {}\n{}",
-            called.text(),
-            node.gateway.log()
-        );
-        assert!(
-            called.text().contains("ping: written"),
-            "the tool server's answer came back: {}",
-            called.text()
-        );
-        assert_eq!(
-            node.tools.calls(),
-            before + 1,
-            "the call reached the moved registration's tool server exactly once"
-        );
-    }
+        },
+    })
+    .to_string();
+    let before = node.tools.calls();
+    let called = send(
+        node.gateway.data,
+        "POST",
+        "/mcp",
+        &[
+            ("Authorization", authorization.as_str()),
+            ("Content-Type", "application/json"),
+            ("mcp-method", "tools/call"),
+            ("mcp-protocol-version", PROTOCOL),
+            ("Mcp-Name", name.as_str()),
+        ],
+        body.as_bytes(),
+    );
+    assert_eq!(
+        called.status,
+        200,
+        "the registration serves a tool call: {}\n{}",
+        called.text(),
+        node.gateway.log()
+    );
+    assert!(
+        called.text().contains("ping: written"),
+        "the tool server's answer came back: {}",
+        called.text()
+    );
+    assert_eq!(
+        node.tools.calls(),
+        before + 1,
+        "the call reached the moved registration's tool server exactly once"
+    );
+}
 
-    #[test]
-    fn a_key_minted_for_no_audience_is_refused_at_mcp() {
-        let node = boot("mcp-plain");
-        let token = node.mint(&spec("e2e-plain", None));
+#[test]
+fn a_key_minted_for_no_audience_is_refused_at_mcp() {
+    let node = boot("mcp-plain");
+    let token = node.mint(&spec("e2e-plain", None));
 
-        let reply = post_json(node.gateway.data, "/mcp", &token, INITIALIZE);
+    let reply = post_json(node.gateway.data, "/mcp", &token, INITIALIZE);
 
-        assert_refused_at_mcp(&node, &reply, "a key minted for the data plane");
-    }
+    assert_refused_at_mcp(&node, &reply, "a key minted for the data plane");
+}
 
-    #[test]
-    fn a_key_minted_for_another_resource_is_refused_at_mcp() {
-        let node = boot("mcp-other");
-        // Another resource of the same origin, one path segment away: equality, never a prefix.
-        let token = node.mint(&spec(
-            "e2e-other",
-            Some(format!(
-                "http://127.0.0.1:{}/mcp-staging",
-                node.gateway.data
-            )),
-        ));
+#[test]
+fn a_key_minted_for_another_resource_is_refused_at_mcp() {
+    let node = boot("mcp-other");
+    // Another resource of the same origin, one path segment away: equality, never a prefix.
+    let token = node.mint(&spec(
+        "e2e-other",
+        Some(format!(
+            "http://127.0.0.1:{}/mcp-staging",
+            node.gateway.data
+        )),
+    ));
 
-        let reply = post_json(node.gateway.data, "/mcp", &token, INITIALIZE);
+    let reply = post_json(node.gateway.data, "/mcp", &token, INITIALIZE);
 
-        assert_refused_at_mcp(&node, &reply, "a key minted for another resource");
-    }
+    assert_refused_at_mcp(&node, &reply, "a key minted for another resource");
+}
 
-    #[test]
-    fn a_key_minted_for_the_mcp_audience_is_refused_on_the_llm_plane() {
-        let node = boot("mcp-elsewhere");
-        let token = node.mint(&spec("e2e-mcp", Some(node.audience())));
+#[test]
+fn a_key_minted_for_the_mcp_audience_is_refused_on_the_llm_plane() {
+    let node = boot("mcp-elsewhere");
+    let token = node.mint(&spec("e2e-mcp", Some(node.audience())));
 
-        let reply = post_json(node.gateway.data, "/v1/chat/completions", &token, CHAT_BODY);
+    let reply = post_json(node.gateway.data, "/v1/chat/completions", &token, CHAT_BODY);
 
-        assert!(
-            reply.is_the_unverified_answer(),
-            "an MCP key on a plane that binds no audience: answered {} {}",
-            reply.status,
-            reply.text()
-        );
-        assert_eq!(
-            reply.header("www-authenticate"),
-            Some("Bearer error=\"invalid_token\""),
-            "RFC 6750 §3.1: a presented token that is rejected"
-        );
-        assert_eq!(
-            node.chat.posts("chat/completions"),
-            0,
-            "a refused request reached the provider"
-        );
-        // The same node serves the same request to a key minted for this plane.
-        let plain = node.mint(&spec("e2e-plain", None));
-        let served = post_json(node.gateway.data, "/v1/chat/completions", &plain, CHAT_BODY);
-        assert_eq!(
-            served.status,
-            200,
-            "the data plane's own key: {}",
-            served.text()
-        );
-    }
+    assert!(
+        reply.is_the_unverified_answer(),
+        "an MCP key on a plane that binds no audience: answered {} {}",
+        reply.status,
+        reply.text()
+    );
+    assert_eq!(
+        reply.header("www-authenticate"),
+        Some("Bearer error=\"invalid_token\""),
+        "RFC 6750 §3.1: a presented token that is rejected"
+    );
+    assert_eq!(
+        node.chat.posts("chat/completions"),
+        0,
+        "a refused request reached the provider"
+    );
+    // The same node serves the same request to a key minted for this plane.
+    let plain = node.mint(&spec("e2e-plain", None));
+    let served = post_json(node.gateway.data, "/v1/chat/completions", &plain, CHAT_BODY);
+    assert_eq!(
+        served.status,
+        200,
+        "the data plane's own key: {}",
+        served.text()
+    );
 }

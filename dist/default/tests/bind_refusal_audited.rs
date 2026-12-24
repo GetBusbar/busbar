@@ -266,9 +266,7 @@ fn a_private_webhook_refusal_is_one_audit_record() {
             let items: Vec<json::Value> = page["items"]
                 .as_array()
                 .expect("the page lists items")
-                .iter()
-                .cloned()
-                .collect();
+                .to_vec();
             if items.iter().any(|i| i["action"] == "egress.dial_refused") {
                 break items;
             }

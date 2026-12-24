@@ -1202,9 +1202,7 @@ impl Node {
         reply.json()["items"]
             .as_array()
             .unwrap_or_else(|| panic!("a records page has items: {}", reply.text()))
-            .iter()
-            .cloned()
-            .collect()
+            .to_vec()
     }
 
     /// The key's records once it has at least `count` of them: a unit's record is sealed after

@@ -746,417 +746,413 @@ fn read_window(node: &Node, from: u64, to: u64) -> verifier::Window {
     }
 }
 
-/// The claims, one test each, under the file's own name so the card's filter selects them.
-mod e2e_audit_and_egress_promised {
-    use super::*;
+// The claims, one test each, under the file's own name so the card's filter selects them.
+#[test]
+fn c19_a_third_party_verifies_every_audit_record_from_the_three_reads() {
+    let upstream = Scripted::start(200, &chat_answer(3, 2));
+    let node = served_llm("c19-audit", &upstream.url(""), PLAIN_POOL).boot();
+    let served_key = mint(&node, "c19-served", &[POOL]);
+    let refused_key = mint(&node, "c19-refused", &["a-pool-no-request-names"]);
 
-    #[test]
-    fn c19_a_third_party_verifies_every_audit_record_from_the_three_reads() {
-        let upstream = Scripted::start(200, &chat_answer(3, 2));
-        let node = served_llm("c19-audit", &upstream.url(""), PLAIN_POOL).boot();
-        let served_key = mint(&node, "c19-served", &[POOL]);
-        let refused_key = mint(&node, "c19-refused", &["a-pool-no-request-names"]);
+    let served = post_json(
+        node.data,
+        "/v1/chat/completions",
+        &served_key.token,
+        &chat(POOL, "hi"),
+    );
+    assert_eq!(served.status, 200, "the served call: {}", served.text());
+    let refused = post_json(
+        node.data,
+        "/v1/chat/completions",
+        &refused_key.token,
+        &chat(POOL, "hi"),
+    );
+    assert_eq!(refused.status, 403, "the refused call: {}", refused.text());
 
-        let served = post_json(
-            node.data,
-            "/v1/chat/completions",
-            &served_key.token,
-            &chat(POOL, "hi"),
-        );
-        assert_eq!(served.status, 200, "the served call: {}", served.text());
-        let refused = post_json(
-            node.data,
-            "/v1/chat/completions",
-            &refused_key.token,
-            &chat(POOL, "hi"),
-        );
-        assert_eq!(refused.status, 403, "the refused call: {}", refused.text());
+    let fields = verifier::link_v1_fields();
+    let keys = verifier::published_keys(&admin_json(&node, "/api/v1/admin/audit/keys"))
+        .unwrap_or_else(|why| panic!("the published keys: {why}"));
 
-        let fields = verifier::link_v1_fields();
-        let keys = verifier::published_keys(&admin_json(&node, "/api/v1/admin/audit/keys"))
-            .unwrap_or_else(|why| panic!("the published keys: {why}"));
-
-        // A unit's line is sealed after its answer, and a line is vouched for once a page stamp
-        // covers it; the node stamps on its own cadence, so the reads are repeated until every line
-        // up to the tip verifies and the served unit's line is among them, or the wait runs out.
-        let deadline = Instant::now() + WAIT;
-        let (tip, window, lines) = loop {
-            let head = admin_json(&node, "/api/v1/admin/audit/head");
-            let attempt = match head["head"]["seq"].as_u64() {
-                None => Err(format!("the chain has no tip yet: {head}")),
-                Some(tip) => {
-                    let window = read_window(&node, 1, tip);
-                    verifier::verify(&fields, &keys, &window, 1, tip).and_then(|lines| {
-                        // The served unit is on the verified chain (ONE-PATH step 6): the data
-                        // line whose subject is the served key.
-                        if lines.values().any(|line| served_line(line, &served_key)) {
-                            Ok((head, window, lines))
-                        } else {
-                            Err(format!(
-                                "the chain verifies but the served unit's line is not on it: {:?}",
-                                lines.values().collect::<Vec<_>>()
-                            ))
-                        }
-                    })
-                }
-            };
-            match attempt {
-                Ok(verified) => break verified,
-                Err(why) => {
-                    assert!(
-                        Instant::now() < deadline,
-                        "a third party cannot verify the audit chain from the three reads: {why}"
-                    );
-                    std::thread::sleep(Duration::from_millis(50));
-                }
+    // A unit's line is sealed after its answer, and a line is vouched for once a page stamp
+    // covers it; the node stamps on its own cadence, so the reads are repeated until every line
+    // up to the tip verifies and the served unit's line is among them, or the wait runs out.
+    let deadline = Instant::now() + WAIT;
+    let (tip, window, lines) = loop {
+        let head = admin_json(&node, "/api/v1/admin/audit/head");
+        let attempt = match head["head"]["seq"].as_u64() {
+            None => Err(format!("the chain has no tip yet: {head}")),
+            Some(tip) => {
+                let window = read_window(&node, 1, tip);
+                verifier::verify(&fields, &keys, &window, 1, tip).and_then(|lines| {
+                    // The served unit is on the verified chain (ONE-PATH step 6): the data
+                    // line whose subject is the served key.
+                    if lines.values().any(|line| served_line(line, &served_key)) {
+                        Ok((head, window, lines))
+                    } else {
+                        Err(format!(
+                            "the chain verifies but the served unit's line is not on it: {:?}",
+                            lines.values().collect::<Vec<_>>()
+                        ))
+                    }
+                })
             }
         };
-
-        // The tip the head read names is the last verified line, and the next position follows it.
-        let tip_seq = tip["head"]["seq"].as_u64().expect("the tip's position");
-        assert_eq!(
-            tip["next_seq"].as_u64(),
-            Some(tip_seq + 1),
-            "the head names the next position after its tip: {tip}"
-        );
-        assert_eq!(
-            lines[&tip_seq]["hash"], tip["head"]["hash"],
-            "the head read's tip is the chain's last line"
-        );
-        // ONE BYTE CHANGED IN A RECORD fails: the fingerprint no longer recomputes.
-        let mut tampered = window.clone();
-        let at = tampered
-            .records
-            .iter()
-            .position(|line| line["recipe"] == verifier::LINK_V1)
-            .expect("a link line to change");
-        let mut op_class = tampered.records[at]["op_class"]
-            .as_str()
-            .expect("a line's op_class")
-            .as_bytes()
-            .to_vec();
-        assert!(!op_class.is_empty(), "a line's op_class is not empty");
-        op_class[0] ^= 0x01;
-        tampered.records[at]["op_class"] =
-            Value::from(String::from_utf8(op_class).expect("still text").as_str());
-        let why = verifier::verify(&fields, &keys, &tampered, 1, tip_seq)
-            .expect_err("a record with one byte changed is refused");
-        assert!(why.contains("does not recompute"), "{why}");
-
-        // ONE BYTE CHANGED IN A STAMP'S SIGNATURE fails: the page is no longer vouched for.
-        let mut forged = window.clone();
-        let at = forged
-            .stamps
-            .iter()
-            .position(|stamp| stamp["kind"] != "break")
-            .expect("a page stamp to change");
-        let mut signature = forged.stamps[at]["signature"]
-            .as_str()
-            .expect("a stamp's signature")
-            .as_bytes()
-            .to_vec();
-        signature[0] = if signature[0] == b'0' { b'1' } else { b'0' };
-        forged.stamps[at]["signature"] =
-            Value::from(String::from_utf8(signature).expect("still hex").as_str());
-        let why = verifier::verify(&fields, &keys, &forged, 1, tip_seq)
-            .expect_err("a stamp with one byte of its signature changed is refused");
-        assert!(why.contains("does not verify"), "{why}");
-
-        // THE LEDGER CHECKPOINT half: every checkpoint the node serves states it is signed and that
-        // its body re-hashes (the signature's bytes are never served).
-        let checkpoints = admin_json(&node, "/api/v1/admin/ledger/checkpoints");
-        for checkpoint in checkpoints["checkpoints"]
-            .as_array()
-            .unwrap_or_else(|| panic!("the checkpoint read lists checkpoints: {checkpoints}"))
-        {
-            assert_eq!(
-                checkpoint["signed"], true,
-                "a sealed checkpoint is signed: {checkpoint}"
-            );
-            assert_eq!(
-                checkpoint["body_hash_verifies"], true,
-                "a sealed checkpoint re-hashes: {checkpoint}"
-            );
+        match attempt {
+            Ok(verified) => break verified,
+            Err(why) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "a third party cannot verify the audit chain from the three reads: {why}"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
+    };
 
-        // THE RECORD READ BACK states what was answered: `status` is the answer's HTTP status
-        // (`docs/audit-link-v1.md`: "`status`, `ttft_us` and `total_us` are the answer's HTTP status
-        // and timing in microseconds; 0 means none or not measured"). The served call was answered
-        // 200, so its verified line says 200.
-        let line = lines
-            .values()
-            .find(|line| served_line(line, &served_key))
-            .expect("the served unit's verified line");
+    // The tip the head read names is the last verified line, and the next position follows it.
+    let tip_seq = tip["head"]["seq"].as_u64().expect("the tip's position");
+    assert_eq!(
+        tip["next_seq"].as_u64(),
+        Some(tip_seq + 1),
+        "the head names the next position after its tip: {tip}"
+    );
+    assert_eq!(
+        lines[&tip_seq]["hash"], tip["head"]["hash"],
+        "the head read's tip is the chain's last line"
+    );
+    // ONE BYTE CHANGED IN A RECORD fails: the fingerprint no longer recomputes.
+    let mut tampered = window.clone();
+    let at = tampered
+        .records
+        .iter()
+        .position(|line| line["recipe"] == verifier::LINK_V1)
+        .expect("a link line to change");
+    let mut op_class = tampered.records[at]["op_class"]
+        .as_str()
+        .expect("a line's op_class")
+        .as_bytes()
+        .to_vec();
+    assert!(!op_class.is_empty(), "a line's op_class is not empty");
+    op_class[0] ^= 0x01;
+    tampered.records[at]["op_class"] =
+        Value::from(String::from_utf8(op_class).expect("still text").as_str());
+    let why = verifier::verify(&fields, &keys, &tampered, 1, tip_seq)
+        .expect_err("a record with one byte changed is refused");
+    assert!(why.contains("does not recompute"), "{why}");
+
+    // ONE BYTE CHANGED IN A STAMP'S SIGNATURE fails: the page is no longer vouched for.
+    let mut forged = window.clone();
+    let at = forged
+        .stamps
+        .iter()
+        .position(|stamp| stamp["kind"] != "break")
+        .expect("a page stamp to change");
+    let mut signature = forged.stamps[at]["signature"]
+        .as_str()
+        .expect("a stamp's signature")
+        .as_bytes()
+        .to_vec();
+    signature[0] = if signature[0] == b'0' { b'1' } else { b'0' };
+    forged.stamps[at]["signature"] =
+        Value::from(String::from_utf8(signature).expect("still hex").as_str());
+    let why = verifier::verify(&fields, &keys, &forged, 1, tip_seq)
+        .expect_err("a stamp with one byte of its signature changed is refused");
+    assert!(why.contains("does not verify"), "{why}");
+
+    // THE LEDGER CHECKPOINT half: every checkpoint the node serves states it is signed and that
+    // its body re-hashes (the signature's bytes are never served).
+    let checkpoints = admin_json(&node, "/api/v1/admin/ledger/checkpoints");
+    for checkpoint in checkpoints["checkpoints"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the checkpoint read lists checkpoints: {checkpoints}"))
+    {
         assert_eq!(
-            line["status"], "200",
-            "the served unit's audit line states the 200 it was answered: {line}"
+            checkpoint["signed"], true,
+            "a sealed checkpoint is signed: {checkpoint}"
+        );
+        assert_eq!(
+            checkpoint["body_hash_verifies"], true,
+            "a sealed checkpoint re-hashes: {checkpoint}"
         );
     }
 
-    /// The served unit's line: a link line of the data class whose subject is the served key.
-    fn served_line(line: &Value, key: &e2e_support::Key) -> bool {
-        line["recipe"] == verifier::LINK_V1
-            && line["op_class"] == "data"
-            && line["subject_value"] == key.id.as_str()
-    }
+    // THE RECORD READ BACK states what was answered: `status` is the answer's HTTP status
+    // (`docs/audit-link-v1.md`: "`status`, `ttft_us` and `total_us` are the answer's HTTP status
+    // and timing in microseconds; 0 means none or not measured"). The served call was answered
+    // 200, so its verified line says 200.
+    let line = lines
+        .values()
+        .find(|line| served_line(line, &served_key))
+        .expect("the served unit's verified line");
+    assert_eq!(
+        line["status"], "200",
+        "the served unit's audit line states the 200 it was answered: {line}"
+    );
+}
 
-    // ------------------------------------------------------------------------------------------------
-    // C57
-    // ------------------------------------------------------------------------------------------------
+/// The served unit's line: a link line of the data class whose subject is the served key.
+fn served_line(line: &Value, key: &e2e_support::Key) -> bool {
+    line["recipe"] == verifier::LINK_V1
+        && line["op_class"] == "data"
+        && line["subject_value"] == key.id.as_str()
+}
 
-    /// `GET /verify`: 200, and `ok` with no finding, the identity holding, no discrepancy, and the
-    /// checkpoint count `/ledger/checkpoints` lists.
-    fn verifies_clean(node: &Node, when: &str) {
-        let verified = admin_json(node, "/api/v1/admin/verify");
-        assert_eq!(
-            verified["ok"], true,
-            "{when}: ledger verification: {verified}"
-        );
-        assert_eq!(
-            verified["findings"]
-                .as_array()
-                .map(|findings| findings.len()),
-            Some(0),
-            "{when}: no finding: {verified}"
-        );
-        assert_eq!(verified["identity_holds"], true, "{when}: {verified}");
-        assert_eq!(
-            verified["discrepancies"].as_u64(),
-            Some(0),
-            "{when}: {verified}"
-        );
-        let listed = admin_json(node, "/api/v1/admin/ledger/checkpoints");
-        let count = listed["checkpoints"]
+// ------------------------------------------------------------------------------------------------
+// C57
+// ------------------------------------------------------------------------------------------------
+
+/// `GET /verify`: 200, and `ok` with no finding, the identity holding, no discrepancy, and the
+/// checkpoint count `/ledger/checkpoints` lists.
+fn verifies_clean(node: &Node, when: &str) {
+    let verified = admin_json(node, "/api/v1/admin/verify");
+    assert_eq!(
+        verified["ok"], true,
+        "{when}: ledger verification: {verified}"
+    );
+    assert_eq!(
+        verified["findings"]
             .as_array()
-            .unwrap_or_else(|| panic!("{when}: the checkpoint read lists checkpoints: {listed}"))
-            .len() as u64;
-        assert_eq!(
-            verified["checkpoints"].as_u64(),
-            Some(count),
-            "{when}: verification counts the checkpoints the node lists: {verified} / {listed}"
-        );
-        if count == 0 {
-            assert!(
-                verified["since"].is_null(),
-                "{when}: with no checkpoint nothing is measured against one: {verified}"
-            );
-        }
-    }
-
-    #[test]
-    fn c57_ledger_verification_answers_ok_on_an_untouched_store_and_after_traffic() {
-        let upstream = Scripted::start(200, &chat_answer(3, 2));
-        let node = served_llm("c57-verify", &upstream.url(""), PLAIN_POOL).boot();
-
-        verifies_clean(&node, "an untouched store");
-
-        let key = mint(&node, "c57-served", &[POOL]);
-        let served = post_json(
-            node.data,
-            "/v1/chat/completions",
-            &key.token,
-            &chat(POOL, "hi"),
-        );
-        assert_eq!(served.status, 200, "the served call: {}", served.text());
-        node.settled(&key, 1);
-
-        verifies_clean(&node, "after one served call");
-    }
-
-    // ------------------------------------------------------------------------------------------------
-    // C31
-    // ------------------------------------------------------------------------------------------------
-
-    #[test]
-    fn c31_a_provider_redirect_is_a_failure_and_its_target_is_never_dialled() {
-        let target = FarEnd::start(json_answer(200, &chat_answer(3, 2).to_string()));
-        let provider = FarEnd::start(redirect_to(&target.url("/v1/chat/completions")));
-        let node = served_llm("c31-provider", &provider.url(""), PLAIN_POOL).boot();
-        let key = mint(&node, "c31-provider", &[POOL]);
-
-        let reply = post_json(
-            node.data,
-            "/v1/chat/completions",
-            &key.token,
-            &chat(POOL, "hi"),
-        );
-
+            .map(|findings| findings.len()),
+        Some(0),
+        "{when}: no finding: {verified}"
+    );
+    assert_eq!(verified["identity_holds"], true, "{when}: {verified}");
+    assert_eq!(
+        verified["discrepancies"].as_u64(),
+        Some(0),
+        "{when}: {verified}"
+    );
+    let listed = admin_json(node, "/api/v1/admin/ledger/checkpoints");
+    let count = listed["checkpoints"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{when}: the checkpoint read lists checkpoints: {listed}"))
+        .len() as u64;
+    assert_eq!(
+        verified["checkpoints"].as_u64(),
+        Some(count),
+        "{when}: verification counts the checkpoints the node lists: {verified} / {listed}"
+    );
+    if count == 0 {
         assert!(
-            !provider.requests().is_empty(),
-            "the provider was dialled and answered the redirect"
-        );
-        assert_eq!(
-            target.connections(),
-            0,
-            "the redirect target was dialled: the redirect was followed"
-        );
-        // "treat the response as a failure": the caller is answered a failure, not the redirect.
-        assert!(
-            reply.status >= 400,
-            "a provider's redirect is a failure, never relayed as the answer: {} (location: {:?}) {}",
-            reply.status,
-            reply.header("location"),
-            reply.text()
-        );
-        assert_eq!(
-            reply.header("location"),
-            None,
-            "the redirect target is not handed to the caller either"
+            verified["since"].is_null(),
+            "{when}: with no checkpoint nothing is measured against one: {verified}"
         );
     }
+}
 
-    #[test]
-    fn c31_a_hook_redirect_is_a_failure_and_its_target_is_never_dialled() {
-        let upstream = Scripted::start(200, &chat_answer(3, 2));
-        let target = FarEnd::start(json_answer(200, r#"{"abstain":true}"#));
-        let hook = FarEnd::start(redirect_to(&target.url("/decide")));
-        let node = served_llm(
-            "c31-hook",
-            &upstream.url(""),
-            &format!("  hooks: [gate]\n{PLAIN_POOL}"),
-        )
+#[test]
+fn c57_ledger_verification_answers_ok_on_an_untouched_store_and_after_traffic() {
+    let upstream = Scripted::start(200, &chat_answer(3, 2));
+    let node = served_llm("c57-verify", &upstream.url(""), PLAIN_POOL).boot();
+
+    verifies_clean(&node, "an untouched store");
+
+    let key = mint(&node, "c57-served", &[POOL]);
+    let served = post_json(
+        node.data,
+        "/v1/chat/completions",
+        &key.token,
+        &chat(POOL, "hi"),
+    );
+    assert_eq!(served.status, 200, "the served call: {}", served.text());
+    node.settled(&key, 1);
+
+    verifies_clean(&node, "after one served call");
+}
+
+// ------------------------------------------------------------------------------------------------
+// C31
+// ------------------------------------------------------------------------------------------------
+
+#[test]
+fn c31_a_provider_redirect_is_a_failure_and_its_target_is_never_dialled() {
+    let target = FarEnd::start(json_answer(200, &chat_answer(3, 2).to_string()));
+    let provider = FarEnd::start(redirect_to(&target.url("/v1/chat/completions")));
+    let node = served_llm("c31-provider", &provider.url(""), PLAIN_POOL).boot();
+    let key = mint(&node, "c31-provider", &[POOL]);
+
+    let reply = post_json(
+        node.data,
+        "/v1/chat/completions",
+        &key.token,
+        &chat(POOL, "hi"),
+    );
+
+    assert!(
+        !provider.requests().is_empty(),
+        "the provider was dialled and answered the redirect"
+    );
+    assert_eq!(
+        target.connections(),
+        0,
+        "the redirect target was dialled: the redirect was followed"
+    );
+    // "treat the response as a failure": the caller is answered a failure, not the redirect.
+    assert!(
+        reply.status >= 400,
+        "a provider's redirect is a failure, never relayed as the answer: {} (location: {:?}) {}",
+        reply.status,
+        reply.header("location"),
+        reply.text()
+    );
+    assert_eq!(
+        reply.header("location"),
+        None,
+        "the redirect target is not handed to the caller either"
+    );
+}
+
+#[test]
+fn c31_a_hook_redirect_is_a_failure_and_its_target_is_never_dialled() {
+    let upstream = Scripted::start(200, &chat_answer(3, 2));
+    let target = FarEnd::start(json_answer(200, r#"{"abstain":true}"#));
+    let hook = FarEnd::start(redirect_to(&target.url("/decide")));
+    let node = served_llm(
+        "c31-hook",
+        &upstream.url(""),
+        &format!("  hooks: [gate]\n{PLAIN_POOL}"),
+    )
+    .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
+    .section(&format!(
+        "hooks:\n{}",
+        webrequest_gate("gate", &hook.url("/decide"), "")
+    ))
+    .boot();
+    let key = mint(&node, "c31-hook", &[POOL]);
+
+    let reply = post_json(
+        node.data,
+        "/v1/chat/completions",
+        &key.token,
+        &chat(POOL, "hi"),
+    );
+
+    assert!(
+        !hook.requests().is_empty(),
+        "the hook was asked and answered the redirect"
+    );
+    assert!(
+        !(200..400).contains(&reply.status),
+        "a hook's redirect is a failure (on_error: reject refuses the call): {} {}",
+        reply.status,
+        reply.text()
+    );
+    assert_eq!(
+        upstream.posts("chat/completions"),
+        0,
+        "a call whose gate failed reached the provider"
+    );
+    assert_eq!(
+        target.connections(),
+        0,
+        "the redirect target was dialled: the hook's redirect was followed"
+    );
+}
+
+// ------------------------------------------------------------------------------------------------
+// C32
+// ------------------------------------------------------------------------------------------------
+
+#[test]
+fn c32_a_hook_payload_holds_no_secret_and_no_prompt_without_its_grant() {
+    let upstream = Scripted::start(200, &chat_answer(3, 2));
+    let abstain = json_answer(200, r#"{"abstain":true}"#);
+    let open = FarEnd::start(abstain.clone());
+    let granted = FarEnd::start(abstain);
+    let node = Deployment::new("c32-hook-payload")
+        .keyless_provider("mock", "openai", &upstream.url(""))
+        // Keyed, over loopback plaintext under the `pools:` acceptance: its credential is
+        // resolved and, as docs/configuration.md:2124 admits, presented in clear only under
+        // that acceptance.
+        .provider("shut", "openai", &upstream.url(""))
+        .env("MOCK_KEY", PROVIDER_CREDENTIAL)
+        .section(&format!(
+            "pools:\n  models:\n    test-model:\n      provider: mock\n    locked-model:\n      \
+             provider: shut\n{LLM_PLAINTEXT}  hooks: [open, granted]\n{PLAIN_POOL}  \
+             locked:\n    members:\n      - {{ model: locked-model }}\n",
+        ))
         .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
         .section(&format!(
-            "hooks:\n{}",
-            webrequest_gate("gate", &hook.url("/decide"), "")
+            "hooks:\n{}{}",
+            webrequest_gate("open", &open.url("/decide"), ""),
+            webrequest_gate(
+                "granted",
+                &granted.url("/decide"),
+                "    prompt: ro\n    user: ro\n"
+            )
         ))
         .boot();
-        let key = mint(&node, "c31-hook", &[POOL]);
+    let key = mint(&node, "c32-caller", &[POOL, "locked"]);
 
-        let reply = post_json(
-            node.data,
-            "/v1/chat/completions",
-            &key.token,
-            &chat(POOL, "hi"),
-        );
+    let served = post_json(
+        node.data,
+        "/v1/chat/completions",
+        &key.token,
+        &chat(POOL, PROMPT_WITNESS),
+    );
+    assert_eq!(served.status, 200, "the served call: {}", served.text());
+    // The keyed member's unit, so a provider credential is resolved while its hooks are asked.
+    // docs/configuration.md:2124: "A credential sent in clear to a loopback address is admitted
+    // only under that acceptance (`accept: plaintext`)": this deployment carries it, so it serves.
+    let locked = post_json(
+        node.data,
+        "/v1/chat/completions",
+        &key.token,
+        &chat("locked", PROMPT_WITNESS),
+    );
+    assert_eq!(
+        locked.status,
+        200,
+        "a keyed loopback member under `accept: plaintext` is admitted: {}",
+        locked.text()
+    );
 
-        assert!(
-            !hook.requests().is_empty(),
-            "the hook was asked and answered the redirect"
-        );
-        assert!(
-            !(200..400).contains(&reply.status),
-            "a hook's redirect is a failure (on_error: reject refuses the call): {} {}",
-            reply.status,
-            reply.text()
-        );
-        assert_eq!(
-            upstream.posts("chat/completions"),
-            0,
-            "a call whose gate failed reached the provider"
-        );
-        assert_eq!(
-            target.connections(),
-            0,
-            "the redirect target was dialled: the hook's redirect was followed"
-        );
-    }
+    let (open_sent, granted_sent) = (open.requests(), granted.requests());
+    assert!(!open_sent.is_empty(), "the ungranted hook was asked");
+    assert!(!granted_sent.is_empty(), "the granted hook was asked");
 
-    // ------------------------------------------------------------------------------------------------
-    // C32
-    // ------------------------------------------------------------------------------------------------
-
-    #[test]
-    fn c32_a_hook_payload_holds_no_secret_and_no_prompt_without_its_grant() {
-        let upstream = Scripted::start(200, &chat_answer(3, 2));
-        let abstain = json_answer(200, r#"{"abstain":true}"#);
-        let open = FarEnd::start(abstain.clone());
-        let granted = FarEnd::start(abstain);
-        let node = Deployment::new("c32-hook-payload")
-            .keyless_provider("mock", "openai", &upstream.url(""))
-            // Keyed, over loopback plaintext under the `pools:` acceptance: its credential is
-            // resolved and, as docs/configuration.md:2124 admits, presented in clear only under
-            // that acceptance.
-            .provider("shut", "openai", &upstream.url(""))
-            .env("MOCK_KEY", PROVIDER_CREDENTIAL)
-            .section(&format!(
-                "pools:\n  models:\n    test-model:\n      provider: mock\n    locked-model:\n      \
-                 provider: shut\n{LLM_PLAINTEXT}  hooks: [open, granted]\n{PLAIN_POOL}  \
-                 locked:\n    members:\n      - {{ model: locked-model }}\n",
-            ))
-            .staged_image("hook", WEBREQUEST_HOOK_IMAGE)
-            .section(&format!(
-                "hooks:\n{}{}",
-                webrequest_gate("open", &open.url("/decide"), ""),
-                webrequest_gate(
-                    "granted",
-                    &granted.url("/decide"),
-                    "    prompt: ro\n    user: ro\n"
-                )
-            ))
-            .boot();
-        let key = mint(&node, "c32-caller", &[POOL, "locked"]);
-
-        let served = post_json(
-            node.data,
-            "/v1/chat/completions",
-            &key.token,
-            &chat(POOL, PROMPT_WITNESS),
-        );
-        assert_eq!(served.status, 200, "the served call: {}", served.text());
-        // The keyed member's unit, so a provider credential is resolved while its hooks are asked.
-        // docs/configuration.md:2124: "A credential sent in clear to a loopback address is admitted
-        // only under that acceptance (`accept: plaintext`)": this deployment carries it, so it serves.
-        let locked = post_json(
-            node.data,
-            "/v1/chat/completions",
-            &key.token,
-            &chat("locked", PROMPT_WITNESS),
-        );
-        assert_eq!(
-            locked.status,
-            200,
-            "a keyed loopback member under `accept: plaintext` is admitted: {}",
-            locked.text()
-        );
-
-        let (open_sent, granted_sent) = (open.requests(), granted.requests());
-        assert!(!open_sent.is_empty(), "the ungranted hook was asked");
-        assert!(!granted_sent.is_empty(), "the granted hook was asked");
-
-        for (hook, sent) in [("open", &open_sent), ("granted", &granted_sent)] {
-            for payload in sent {
-                let shown = String::from_utf8_lossy(payload);
-                assert_eq!(
-                    secret_run_in(payload, key.token.as_bytes()),
-                    None,
-                    "the caller's key is in the {hook} hook's payload:\n{shown}"
-                );
-                assert_eq!(
-                    secret_run_in(payload, PROVIDER_CREDENTIAL.as_bytes()),
-                    None,
-                    "the provider credential is in the {hook} hook's payload:\n{shown}"
-                );
-            }
+    for (hook, sent) in [("open", &open_sent), ("granted", &granted_sent)] {
+        for payload in sent {
+            let shown = String::from_utf8_lossy(payload);
+            assert_eq!(
+                secret_run_in(payload, key.token.as_bytes()),
+                None,
+                "the caller's key is in the {hook} hook's payload:\n{shown}"
+            );
+            assert_eq!(
+                secret_run_in(payload, PROVIDER_CREDENTIAL.as_bytes()),
+                None,
+                "the provider credential is in the {hook} hook's payload:\n{shown}"
+            );
         }
-        for payload in &open_sent {
-            assert!(
-                !payload
-                    .windows(PROMPT_WITNESS.len())
-                    .any(|w| w == PROMPT_WITNESS.as_bytes()),
-                "a hook without the prompt grant was sent the prompt:\n{}",
+    }
+    for payload in &open_sent {
+        assert!(
+            !payload
+                .windows(PROMPT_WITNESS.len())
+                .any(|w| w == PROMPT_WITNESS.as_bytes()),
+            "a hook without the prompt grant was sent the prompt:\n{}",
+            String::from_utf8_lossy(payload)
+        );
+        // docs/hooks.md:234-239: "never caller identity" unless `user: ro` (the key's id/name).
+        for witness in [key.id.as_bytes(), b"c32-caller".as_slice()] {
+            assert_eq!(
+                secret_run_in(payload, witness),
+                None,
+                "a hook without the user grant was sent the caller's identity:\n{}",
                 String::from_utf8_lossy(payload)
             );
-            // docs/hooks.md:234-239: "never caller identity" unless `user: ro` (the key's id/name).
-            for witness in [key.id.as_bytes(), b"c32-caller".as_slice()] {
-                assert_eq!(
-                    secret_run_in(payload, witness),
-                    None,
-                    "a hook without the user grant was sent the caller's identity:\n{}",
-                    String::from_utf8_lossy(payload)
-                );
-            }
         }
-        // The control: the same far end reads a whole payload, and the grant is what adds the prompt.
-        assert!(
-            granted_sent.iter().any(|payload| payload
-                .windows(PROMPT_WITNESS.len())
-                .any(|w| w == PROMPT_WITNESS.as_bytes())),
-            "the hook granted `prompt: ro` was never sent the prompt: {:?}",
-            granted_sent
-                .iter()
-                .map(|payload| String::from_utf8_lossy(payload).into_owned())
-                .collect::<Vec<_>>()
-        );
     }
+    // The control: the same far end reads a whole payload, and the grant is what adds the prompt.
+    assert!(
+        granted_sent.iter().any(|payload| payload
+            .windows(PROMPT_WITNESS.len())
+            .any(|w| w == PROMPT_WITNESS.as_bytes())),
+        "the hook granted `prompt: ro` was never sent the prompt: {:?}",
+        granted_sent
+            .iter()
+            .map(|payload| String::from_utf8_lossy(payload).into_owned())
+            .collect::<Vec<_>>()
+    );
 }

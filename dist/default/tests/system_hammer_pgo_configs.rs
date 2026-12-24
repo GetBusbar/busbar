@@ -29,8 +29,7 @@
     linked_section_streams
 ))]
 
-#[path = "common/boot.rs"]
-mod boot;
+use crate::common::boot;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

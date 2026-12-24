@@ -234,9 +234,7 @@ fn items(page: &Value) -> Vec<Value> {
     page["items"]
         .as_array()
         .unwrap_or_else(|| panic!("a page has items: {page}"))
-        .iter()
-        .cloned()
-        .collect()
+        .to_vec()
 }
 
 fn seq(value: &Value) -> u64 {
@@ -671,7 +669,10 @@ fn fix1_openapi_schemas_and_texts_match_the_wire() {
     }
 
     let rotate = &op("PostKeysIdRotate")["responses"]["400"]["description"];
-    assert!(!says(rotate, "expires_in"), "a rotate takes no expiry: {rotate}");
+    assert!(
+        !says(rotate, "expires_in"),
+        "a rotate takes no expiry: {rotate}"
+    );
 }
 
 /// Every operation documents the refusals, the preconditions and the replay answers it serves.

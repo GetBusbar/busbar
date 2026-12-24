@@ -20,10 +20,7 @@
 
 #![cfg(unix)]
 
-#[path = "common/boot.rs"]
-mod boot;
-#[path = "common/upstream.rs"]
-mod upstream;
+use crate::common::{boot, upstream};
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
