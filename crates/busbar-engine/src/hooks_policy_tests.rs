@@ -21,6 +21,8 @@ use busbar_plugin_sdk::Hook;
 use crate::hooks::{HookMeta, HookReject, HookRuntime, Rewrites, RouteView};
 
 /// What each hook call was shown: `(the hook's `as`, its point, its stage, its content)`.
+static SIGNAL_VIEWS: Mutex<Vec<(String, Vec<u8>)>> = Mutex::new(Vec::new());
+
 static CALLS: Mutex<Vec<(String, u32, u64, String)>> = Mutex::new(Vec::new());
 
 /// The calls made so far of the hooks whose `as` starts with `of`.
@@ -102,6 +104,9 @@ impl Open for Judge {
 
 impl Hook for Judge {
     fn on(&self, _h: &Host, point: u32, view: Bytes<'_>, out: &mut Out<'_>) -> Result<(), Fail> {
+        if self.named.starts_with("shape_") {
+            crate::lock_of(&SIGNAL_VIEWS).push((self.named.clone(), view.get().to_vec()));
+        }
         let (mut stage, mut content) = (0, String::new());
         for rec in Records::new(view.get()).flatten() {
             match rec.tag {
@@ -416,4 +421,86 @@ fn a_tap_sees_the_request_once_and_the_outcome_once_and_content_only_when_grante
         [(0, "{\"q\":1}".to_owned()), outcome.clone()]
     );
     assert_eq!(shown("tap_no"), [(0, String::new()), outcome]);
+}
+
+#[test]
+fn requested_shape_signals_project_without_widening_content_or_identity_grants() {
+    use crate::hooks::ProjectFact;
+    use busbar_plugin_sdk::fail::fact::{PJ_END_USER, PJ_STREAM, PJ_TEXT_COMPLETE, PJ_TOTAL_CHARS};
+    for (name, grant, prompt, user) in [
+        ("shape_none", "", false, false),
+        ("shape_prompt", "prompt: ro,", true, false),
+        ("shape_user", "user: ro,", false, true),
+    ] {
+        let hooks = opened(&gate(
+            name,
+            "pass",
+            &format!(
+                "phase: [request], {grant} signals: [total_chars, stream, request_text_complete]"
+            ),
+        ))
+        .expect("opens");
+        assert!(
+            hooks.has_project_work(&[name]),
+            "signals must request projection"
+        );
+        assert!(
+            !hooks.has_project_work(&[]),
+            "unattached hook requests nothing"
+        );
+        let facts = [
+            (PJ_TOTAL_CHARS, ProjectFact::U(42)),
+            (PJ_STREAM, ProjectFact::U(1)),
+            (PJ_TEXT_COMPLETE, ProjectFact::U(1)),
+            (PJ_END_USER, ProjectFact::Text("private-end-user".into())),
+        ];
+        let fields = [
+            ("end_user".into(), "private-field-user".into()),
+            (
+                "request_text_complete".into(),
+                "private-completeness".into(),
+            ),
+        ];
+        let view = RouteView {
+            candidates: &[],
+            signals: &[],
+            content: Some((b"private-prompt", None)),
+            project_facts: &facts,
+            project_fields: &fields,
+            child: None,
+            group: None,
+            skip_gates: None,
+            identity: Some(("private-key-id", "private-key-name")),
+            order: &[],
+        };
+        run(hooks.rank_route((None, &[name]), &view, &mut Vec::new())).expect("rank");
+        let views = crate::lock_of(&SIGNAL_VIEWS);
+        let raw = &views
+            .iter()
+            .find(|(n, _)| n == name)
+            .expect("view captured")
+            .1;
+        let has = |text: &str| raw.windows(text.len()).any(|part| part == text.as_bytes());
+        let facts: Vec<_> = Records::new(raw)
+            .flatten()
+            .filter(|r| r.tag == g::FACT)
+            .filter_map(|r| r.pod::<FactRec>().ok().map(|f| (f.key, f.value)))
+            .collect();
+        assert!(facts.contains(&(PJ_TOTAL_CHARS, 42)));
+        assert!(facts.contains(&(PJ_STREAM, 1)));
+        assert_eq!(facts.contains(&(PJ_TEXT_COMPLETE, 1)), prompt);
+        for text in ["private-prompt", "private-completeness"] {
+            assert_eq!(has(text), prompt, "{name}: {text}");
+        }
+        for text in [
+            "private-end-user",
+            "private-field-user",
+            "private-key-id",
+            "private-key-name",
+        ] {
+            assert_eq!(has(text), user, "{name}: {text}");
+        }
+    }
+    let hooks = opened(&gate("no_signals", "pass", "phase: [request]")).expect("opens");
+    assert!(!hooks.has_project_work(&["no_signals"]));
 }
