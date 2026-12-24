@@ -660,7 +660,7 @@ impl Ledger {
 
     impl_one! {
         async fn flush(&self) -> bool {
-            let at = { let chain = &mut self.state().chain; if self.wal.get().is_none() { chain.pending_bytes = 0; chain.pending.clear(); chain.pending_heads.clear(); } if chain.held() == 0 { return true; } chain.rows };
+            let at = { let chain = &mut self.state().chain; if self.wal.get().is_none() { chain.pending_bytes = 0; chain.pending.clear(); chain.pending_heads.clear(); }; if chain.held() == 0 { return true; } chain.rows };
             if let Err(why) = self.confirm(at).await { warn(&format!("the audit journal could not commit {} frame(s); they are kept for the next commit: {why}", self.state().chain.pending.len())); return false; } true
         }
         // Group-commits frames through `at` under a single driver, off the ledger lock; what no commit took is pending again when the driver ends or is dropped, so caller timeouts lose none.
