@@ -160,7 +160,7 @@ impl Node {
                 .as_array()
                 .unwrap_or_else(|| panic!("a records page has items: {}", reply.text()));
             if !items.is_empty() {
-                return items.iter().cloned().collect();
+                return items.to_vec();
             }
             assert!(Instant::now() < deadline, "no unit was ever sealed");
             std::thread::sleep(Duration::from_millis(50));

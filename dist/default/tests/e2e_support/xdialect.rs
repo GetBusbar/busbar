@@ -5389,11 +5389,7 @@ impl<'t> Matrix<'t> {
                 );
                 let got: Vec<Value> = json::parse_value(&reply.body)
                     .ok()
-                    .and_then(|page| {
-                        page["items"]
-                            .as_array()
-                            .map(|items| items.iter().cloned().collect())
-                    })
+                    .and_then(|page| page["items"].as_array().map(|items| items.to_vec()))
                     .unwrap_or_default();
                 if audited(&got, action, unit) || Instant::now() >= deadline {
                     rows.extend(got);

@@ -569,7 +569,7 @@ fn the_streaming_plane_serves_realtime_protected_resource_metadata_with_its_audi
     let methods = metadata["bearer_methods_supported"]
         .as_array()
         .unwrap_or_else(|| panic!("the metadata states its bearer methods: {metadata}"));
-    assert_eq!(methods.iter().count(), 1, "{metadata}");
+    assert_eq!(methods.len(), 1, "{metadata}");
     assert_eq!(
         methods.iter().next().and_then(|m| m.as_str()),
         Some("header"),

@@ -57,9 +57,7 @@ fn audit(node: &Node, action: &str) -> Vec<Value> {
     reply.json()["items"]
         .as_array()
         .unwrap_or_else(|| panic!("an audit page has items: {}", reply.text()))
-        .iter()
-        .cloned()
-        .collect()
+        .to_vec()
 }
 
 /// The audit rows of `action` once there are at least `count` of them.
@@ -78,174 +76,169 @@ fn audited(node: &Node, action: &str, count: usize) -> Vec<Value> {
     }
 }
 
-mod e2e_provider_plaintext_loopback {
-    use super::*;
-
-    #[test]
-    fn the_accepting_entry_is_served_and_its_credential_in_clear_audited() {
-        let mock = Scripted::start(200, &chat_answer(3, 2));
-        let node = node("pv2-served", &mock, true);
-        // At load: one row for the accepting connection, with the words it accepts.
-        let accepted = audited(&node, "config.insecure_transport_accepted", 1);
-        let connection: Vec<&Value> = accepted
-            .iter()
-            .filter(|row| {
-                row["resource"]
-                    .as_str()
-                    .is_some_and(|r| r.starts_with("provider:open:"))
-            })
-            .collect();
-        assert_eq!(
-            connection.len(),
-            1,
-            "one row for providers.open (provider:open:accept=plaintext): {accepted:?}"
-        );
-        assert_eq!(
-            connection[0]["resource"].as_str(),
-            Some("provider:open:accept=plaintext"),
-            "the row names the provider and the words it accepts"
-        );
-        assert!(
-            !accepted.iter().any(|row| row["resource"]
+#[test]
+fn the_accepting_entry_is_served_and_its_credential_in_clear_audited() {
+    let mock = Scripted::start(200, &chat_answer(3, 2));
+    let node = node("pv2-served", &mock, true);
+    // At load: one row for the accepting connection, with the words it accepts.
+    let accepted = audited(&node, "config.insecure_transport_accepted", 1);
+    let connection: Vec<&Value> = accepted
+        .iter()
+        .filter(|row| {
+            row["resource"]
                 .as_str()
-                .is_some_and(|r| r.starts_with("provider:shut:"))),
-            "the entry stating no acceptance has no row: {accepted:?}"
-        );
-        let key = node.mint(&json!({ "name": "pv2-served", "allowed_pools": ["via-open"] }));
+                .is_some_and(|r| r.starts_with("provider:open:"))
+        })
+        .collect();
+    assert_eq!(
+        connection.len(),
+        1,
+        "one row for providers.open (provider:open:accept=plaintext): {accepted:?}"
+    );
+    assert_eq!(
+        connection[0]["resource"].as_str(),
+        Some("provider:open:accept=plaintext"),
+        "the row names the provider and the words it accepts"
+    );
+    assert!(
+        !accepted.iter().any(|row| row["resource"]
+            .as_str()
+            .is_some_and(|r| r.starts_with("provider:shut:"))),
+        "the entry stating no acceptance has no row: {accepted:?}"
+    );
+    let key = node.mint(&json!({ "name": "pv2-served", "allowed_pools": ["via-open"] }));
 
-        let served = chat(&node, &key.token, "via-open");
-        assert_eq!(
-            served.status,
-            200,
-            "the entry accepting plaintext to its loopback mock is served: {}",
-            served.text()
-        );
-        assert_eq!(
-            mock.posts("chat/completions"),
-            1,
-            "the mock was dialled once"
-        );
-        let admitted = audited(&node, "egress.credential_in_clear_admitted", 1);
-        assert_eq!(
-            admitted.len(),
-            1,
-            "one admitted credential-in-clear dial: {admitted:?}"
-        );
-        assert!(
-            audit(&node, "egress.insecure_transport_refused").is_empty(),
-            "nothing was refused"
-        );
-    }
+    let served = chat(&node, &key.token, "via-open");
+    assert_eq!(
+        served.status,
+        200,
+        "the entry accepting plaintext to its loopback mock is served: {}",
+        served.text()
+    );
+    assert_eq!(
+        mock.posts("chat/completions"),
+        1,
+        "the mock was dialled once"
+    );
+    let admitted = audited(&node, "egress.credential_in_clear_admitted", 1);
+    assert_eq!(
+        admitted.len(),
+        1,
+        "one admitted credential-in-clear dial: {admitted:?}"
+    );
+    assert!(
+        audit(&node, "egress.insecure_transport_refused").is_empty(),
+        "nothing was refused"
+    );
+}
 
-    #[test]
-    fn the_other_entry_at_the_same_mock_is_refused_and_not_dialled() {
-        let mock = Scripted::start(200, &chat_answer(3, 2));
-        let node = node("pv2-other", &mock, true);
-        let key = node.mint(&json!({ "name": "pv2-other", "allowed_pools": ["via-shut"] }));
+#[test]
+fn the_other_entry_at_the_same_mock_is_refused_and_not_dialled() {
+    let mock = Scripted::start(200, &chat_answer(3, 2));
+    let node = node("pv2-other", &mock, true);
+    let key = node.mint(&json!({ "name": "pv2-other", "allowed_pools": ["via-shut"] }));
 
-        let refused = chat(&node, &key.token, "via-shut");
+    let refused = chat(&node, &key.token, "via-shut");
+    assert_ne!(
+        refused.status,
+        200,
+        "an entry stating no acceptance is not covered by another entry's: {}",
+        refused.text()
+    );
+    let rows = audited(&node, "egress.insecure_transport_refused", 1);
+    assert!(!rows.is_empty(), "the refused dial is audited");
+    assert_eq!(mock.posts("chat/completions"), 0, "nothing was dialled");
+    assert!(
+        audit(&node, "egress.credential_in_clear_admitted").is_empty(),
+        "no credential rode in clear"
+    );
+}
+
+#[test]
+fn with_no_acceptance_anywhere_both_entries_are_refused() {
+    let mock = Scripted::start(200, &chat_answer(3, 2));
+    let node = node("pv2-none", &mock, false);
+    assert!(
+        !audit(&node, "config.insecure_transport_accepted")
+            .iter()
+            .any(|row| row["resource"]
+                .as_str()
+                .is_some_and(|r| r.starts_with("provider:"))),
+        "no connection accepts anything"
+    );
+    let key = node.mint(&json!({ "name": "pv2-none", "allowed_pools": ["via-open", "via-shut"] }));
+    for pool in ["via-open", "via-shut"] {
+        let refused = chat(&node, &key.token, pool);
         assert_ne!(
             refused.status,
             200,
-            "an entry stating no acceptance is not covered by another entry's: {}",
+            "{pool}: no acceptance covers a plaintext dial: {}",
             refused.text()
         );
-        let rows = audited(&node, "egress.insecure_transport_refused", 1);
-        assert!(!rows.is_empty(), "the refused dial is audited");
-        assert_eq!(mock.posts("chat/completions"), 0, "nothing was dialled");
-        assert!(
-            audit(&node, "egress.credential_in_clear_admitted").is_empty(),
-            "no credential rode in clear"
-        );
     }
+    let rows = audited(&node, "egress.insecure_transport_refused", 2);
+    assert!(rows.len() >= 2, "both refused dials are audited: {rows:?}");
+    assert_eq!(mock.posts("chat/completions"), 0, "nothing was dialled");
+    assert!(
+        audit(&node, "egress.credential_in_clear_admitted").is_empty(),
+        "no credential rode in clear"
+    );
+}
 
-    #[test]
-    fn with_no_acceptance_anywhere_both_entries_are_refused() {
-        let mock = Scripted::start(200, &chat_answer(3, 2));
-        let node = node("pv2-none", &mock, false);
-        assert!(
-            !audit(&node, "config.insecure_transport_accepted")
-                .iter()
-                .any(|row| row["resource"]
-                    .as_str()
-                    .is_some_and(|r| r.starts_with("provider:"))),
-            "no connection accepts anything"
-        );
-        let key =
-            node.mint(&json!({ "name": "pv2-none", "allowed_pools": ["via-open", "via-shut"] }));
-        for pool in ["via-open", "via-shut"] {
-            let refused = chat(&node, &key.token, pool);
-            assert_ne!(
-                refused.status,
-                200,
-                "{pool}: no acceptance covers a plaintext dial: {}",
-                refused.text()
-            );
-        }
-        let rows = audited(&node, "egress.insecure_transport_refused", 2);
-        assert!(rows.len() >= 2, "both refused dials are audited: {rows:?}");
-        assert_eq!(mock.posts("chat/completions"), 0, "nothing was dialled");
-        assert!(
-            audit(&node, "egress.credential_in_clear_admitted").is_empty(),
-            "no credential rode in clear"
-        );
+/// CFG-providers.<name>.auth ("The default for providers.<name>.auth is Catalog value", and the
+/// key overrides it): two keyed openai entries at the same loopback mock, each accepting
+/// plaintext, their catalog rows stating no `auth`. `open` sets `auth: api-key` in config.yaml;
+/// `shut` sets nothing. The engine observes the setting: `open`'s upstream request carries the
+/// key as `api-key: <key>` and no `authorization`, while `shut`'s carries the catalog default,
+/// `Authorization: Bearer <key>`, and no `api-key`.
+#[test]
+fn a_providers_auth_set_in_config_yaml_is_the_style_its_upstream_request_carries() {
+    let mock = Scripted::start(200, &chat_answer(3, 2));
+    let node = Deployment::new("pv2-auth-style")
+        .provider("open", "openai", &mock.url(""))
+        .provider("shut", "openai", &mock.url(""))
+        .provider_key("open", ACCEPT_PLAINTEXT)
+        .provider_key("open", "auth: api-key")
+        .provider_key("shut", ACCEPT_PLAINTEXT)
+        .section(POOLS)
+        .boot();
+    let key =
+        node.mint(&json!({ "name": "pv2-auth-style", "allowed_pools": ["via-open", "via-shut"] }));
+    for pool in ["via-open", "via-shut"] {
+        let served = chat(&node, &key.token, pool);
+        assert_eq!(served.status, 200, "{pool} is served: {}", served.text());
     }
-
-    /// CFG-providers.<name>.auth ("The default for providers.<name>.auth is Catalog value", and the
-    /// key overrides it): two keyed openai entries at the same loopback mock, each accepting
-    /// plaintext, their catalog rows stating no `auth`. `open` sets `auth: api-key` in config.yaml;
-    /// `shut` sets nothing. The engine observes the setting: `open`'s upstream request carries the
-    /// key as `api-key: <key>` and no `authorization`, while `shut`'s carries the catalog default,
-    /// `Authorization: Bearer <key>`, and no `api-key`.
-    #[test]
-    fn a_providers_auth_set_in_config_yaml_is_the_style_its_upstream_request_carries() {
-        let mock = Scripted::start(200, &chat_answer(3, 2));
-        let node = Deployment::new("pv2-auth-style")
-            .provider("open", "openai", &mock.url(""))
-            .provider("shut", "openai", &mock.url(""))
-            .provider_key("open", ACCEPT_PLAINTEXT)
-            .provider_key("open", "auth: api-key")
-            .provider_key("shut", ACCEPT_PLAINTEXT)
-            .section(POOLS)
-            .boot();
-        let key = node
-            .mint(&json!({ "name": "pv2-auth-style", "allowed_pools": ["via-open", "via-shut"] }));
-        for pool in ["via-open", "via-shut"] {
-            let served = chat(&node, &key.token, pool);
-            assert_eq!(served.status, 200, "{pool} is served: {}", served.text());
-        }
-        let heads = mock.post_heads("chat/completions");
-        assert_eq!(heads.len(), 2, "one upstream request per pool: {heads:?}");
-        let field = |head: &str, name: &str| -> Option<String> {
-            head.lines().skip(1).find_map(|line| {
-                let (field, value) = line.split_once(':')?;
-                field
-                    .trim()
-                    .eq_ignore_ascii_case(name)
-                    .then(|| value.trim().to_owned())
-            })
-        };
-        // The mock's port is shared: the two requests arrive in the order the pools were called.
-        let (open, shut) = (&heads[0], &heads[1]);
-        assert_eq!(
-            field(open.as_str(), "api-key").as_deref(),
-            Some("k"),
-            "providers.open.auth: api-key sends the key as `api-key`: {open}"
-        );
-        assert_eq!(
-            field(open.as_str(), "authorization"),
-            None,
-            "providers.open.auth: api-key sends no bearer: {open}"
-        );
-        assert_eq!(
-            field(shut.as_str(), "authorization").as_deref(),
-            Some("Bearer k"),
-            "an entry stating no auth takes the catalog default, a bearer: {shut}"
-        );
-        assert_eq!(
-            field(shut.as_str(), "api-key"),
-            None,
-            "an entry stating no auth sends no `api-key`: {shut}"
-        );
-    }
+    let heads = mock.post_heads("chat/completions");
+    assert_eq!(heads.len(), 2, "one upstream request per pool: {heads:?}");
+    let field = |head: &str, name: &str| -> Option<String> {
+        head.lines().skip(1).find_map(|line| {
+            let (field, value) = line.split_once(':')?;
+            field
+                .trim()
+                .eq_ignore_ascii_case(name)
+                .then(|| value.trim().to_owned())
+        })
+    };
+    // The mock's port is shared: the two requests arrive in the order the pools were called.
+    let (open, shut) = (&heads[0], &heads[1]);
+    assert_eq!(
+        field(open.as_str(), "api-key").as_deref(),
+        Some("k"),
+        "providers.open.auth: api-key sends the key as `api-key`: {open}"
+    );
+    assert_eq!(
+        field(open.as_str(), "authorization"),
+        None,
+        "providers.open.auth: api-key sends no bearer: {open}"
+    );
+    assert_eq!(
+        field(shut.as_str(), "authorization").as_deref(),
+        Some("Bearer k"),
+        "an entry stating no auth takes the catalog default, a bearer: {shut}"
+    );
+    assert_eq!(
+        field(shut.as_str(), "api-key"),
+        None,
+        "an entry stating no auth sends no `api-key`: {shut}"
+    );
 }

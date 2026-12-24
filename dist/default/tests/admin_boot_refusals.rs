@@ -27,10 +27,7 @@
 
 #![cfg(unix)]
 
-#[path = "common/boot.rs"]
-mod boot;
-#[path = "common/llm_card.rs"]
-mod llm_card;
+use crate::common::{boot, llm_card};
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

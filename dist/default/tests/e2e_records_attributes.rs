@@ -143,162 +143,157 @@ fn subject(record: &Value) -> String {
         .to_owned()
 }
 
-mod e2e_records_attributes {
-    use super::*;
+/// An llm unit's record names no `model` or `pool` member: the plane declares both as record
+/// attributes, and the record carries them, opaque, under `attributes`.
+#[test]
+fn an_llm_record_carries_model_and_pool_as_the_planes_declared_attributes() {
+    let (_upstream, node, key) = served_node("records-attrs");
 
-    /// An llm unit's record names no `model` or `pool` member: the plane declares both as record
-    /// attributes, and the record carries them, opaque, under `attributes`.
-    #[test]
-    fn an_llm_record_carries_model_and_pool_as_the_planes_declared_attributes() {
-        let (_upstream, node, key) = served_node("records-attrs");
-
-        let kind_row = llm_kind_row(&node);
-        let facts = declared(&kind_row);
+    let kind_row = llm_kind_row(&node);
+    let facts = declared(&kind_row);
+    assert_eq!(
+        facts,
+        BTreeSet::from(["model".to_owned(), "pool".to_owned()]),
+        "the llm plane declares `model` and `pool` as the facts its records carry: {kind_row}"
+    );
+    for name in &facts {
         assert_eq!(
-            facts,
-            BTreeSet::from(["model".to_owned(), "pool".to_owned()]),
-            "the llm plane declares `model` and `pool` as the facts its records carry: {kind_row}"
-        );
-        for name in &facts {
-            assert_eq!(
-                kind_row["record_attributes"]["properties"][name]["type"], "string",
-                "a record attribute is the plane's text: {kind_row}"
-            );
-        }
-
-        let records = records(&node, &key);
-        assert_eq!(records.len(), DIRECT + THROUGH_POOL, "{records:?}");
-        let mut through_pool = 0;
-        for record in &records {
-            for core_named in ["model", "pool"] {
-                assert!(
-                    record.get(core_named).is_none(),
-                    "a record has no core `{core_named}` member (D.6): {record}"
-                );
-            }
-            assert!(
-                record["provider"].is_str() || record["provider"].is_null(),
-                "`provider` stays a core member (the providers library, D.4): {record}"
-            );
-            let attributes = record["attributes"]
-                .as_object()
-                .unwrap_or_else(|| panic!("a record states its attributes: {record}"));
-            let held: BTreeSet<String> =
-                attributes.iter().map(|(name, _)| name.to_owned()).collect();
-            assert!(
-                held.is_subset(&facts) && held.contains("model"),
-                "a record carries only the declared attributes, `model` always: {record}"
-            );
-            assert_eq!(
-                attributes["model"].as_str(),
-                Some(subject(record).as_str()),
-                "`model` is the member that served the unit, the subject of its lane: {record}"
-            );
-            if attributes.get("pool").and_then(Value::as_str) == Some(POOL) {
-                through_pool += 1;
-            }
-        }
-        assert!(
-            through_pool >= THROUGH_POOL,
-            "every call named at the pool carries it as its `pool` attribute: {records:?}"
+            kind_row["record_attributes"]["properties"][name]["type"], "string",
+            "a record attribute is the plane's text: {kind_row}"
         );
     }
 
-    /// The generic `attr.<name>=` filter selects exactly the records whose attribute holds the
-    /// value (the rows the old `model=` filter selected: the lane's subject); an undeclared
-    /// attribute and the removed named filter are refused, never read as no filter.
-    #[test]
-    fn the_attribute_filter_selects_the_rows_the_attributes_hold() {
-        let (_upstream, node, key) = served_node("records-attr-filter");
-        let records = records(&node, &key);
-        let all = seqs(&node, &key, "");
-        assert_eq!(all.len(), records.len(), "{records:?}");
+    let records = records(&node, &key);
+    assert_eq!(records.len(), DIRECT + THROUGH_POOL, "{records:?}");
+    let mut through_pool = 0;
+    for record in &records {
+        for core_named in ["model", "pool"] {
+            assert!(
+                record.get(core_named).is_none(),
+                "a record has no core `{core_named}` member (D.6): {record}"
+            );
+        }
+        assert!(
+            record["provider"].is_str() || record["provider"].is_null(),
+            "`provider` stays a core member (the providers library, D.4): {record}"
+        );
+        let attributes = record["attributes"]
+            .as_object()
+            .unwrap_or_else(|| panic!("a record states its attributes: {record}"));
+        let held: BTreeSet<String> = attributes.iter().map(|(name, _)| name.to_owned()).collect();
+        assert!(
+            held.is_subset(&facts) && held.contains("model"),
+            "a record carries only the declared attributes, `model` always: {record}"
+        );
+        assert_eq!(
+            attributes["model"].as_str(),
+            Some(subject(record).as_str()),
+            "`model` is the member that served the unit, the subject of its lane: {record}"
+        );
+        if attributes.get("pool").and_then(Value::as_str) == Some(POOL) {
+            through_pool += 1;
+        }
+    }
+    assert!(
+        through_pool >= THROUGH_POOL,
+        "every call named at the pool carries it as its `pool` attribute: {records:?}"
+    );
+}
 
-        let holding = |name: &str, value: &str| -> BTreeSet<String> {
-            records
-                .iter()
-                .filter(|record| record["attributes"][name].as_str() == Some(value))
-                .map(|record| record["seq"].as_str().expect("a seq").to_owned())
-                .collect()
-        };
-        let by_subject: BTreeSet<String> = records
+/// The generic `attr.<name>=` filter selects exactly the records whose attribute holds the
+/// value (the rows the old `model=` filter selected: the lane's subject); an undeclared
+/// attribute and the removed named filter are refused, never read as no filter.
+#[test]
+fn the_attribute_filter_selects_the_rows_the_attributes_hold() {
+    let (_upstream, node, key) = served_node("records-attr-filter");
+    let records = records(&node, &key);
+    let all = seqs(&node, &key, "");
+    assert_eq!(all.len(), records.len(), "{records:?}");
+
+    let holding = |name: &str, value: &str| -> BTreeSet<String> {
+        records
             .iter()
-            .filter(|record| subject(record) == MODEL)
+            .filter(|record| record["attributes"][name].as_str() == Some(value))
             .map(|record| record["seq"].as_str().expect("a seq").to_owned())
-            .collect();
-        assert_eq!(
-            by_subject.len(),
-            DIRECT + THROUGH_POOL,
-            "the one model served every call: {records:?}"
-        );
-        let by_model = seqs(&node, &key, &format!("attr.model={MODEL}"));
-        assert_eq!(by_model, holding("model", MODEL), "{records:?}");
-        assert_eq!(
-            by_model, by_subject,
-            "`attr.model=` selects the rows the old `model=` filter did (the lane's subject)"
-        );
-        let by_pool = seqs(&node, &key, &format!("attr.pool={POOL}"));
-        assert_eq!(by_pool, holding("pool", POOL), "{records:?}");
-        assert!(by_pool.len() >= THROUGH_POOL, "{records:?}");
-        assert!(
-            seqs(&node, &key, "attr.model=no-such-model").is_empty(),
-            "an attribute filter no record holds selects nothing"
-        );
+            .collect()
+    };
+    let by_subject: BTreeSet<String> = records
+        .iter()
+        .filter(|record| subject(record) == MODEL)
+        .map(|record| record["seq"].as_str().expect("a seq").to_owned())
+        .collect();
+    assert_eq!(
+        by_subject.len(),
+        DIRECT + THROUGH_POOL,
+        "the one model served every call: {records:?}"
+    );
+    let by_model = seqs(&node, &key, &format!("attr.model={MODEL}"));
+    assert_eq!(by_model, holding("model", MODEL), "{records:?}");
+    assert_eq!(
+        by_model, by_subject,
+        "`attr.model=` selects the rows the old `model=` filter did (the lane's subject)"
+    );
+    let by_pool = seqs(&node, &key, &format!("attr.pool={POOL}"));
+    assert_eq!(by_pool, holding("pool", POOL), "{records:?}");
+    assert!(by_pool.len() >= THROUGH_POOL, "{records:?}");
+    assert!(
+        seqs(&node, &key, "attr.model=no-such-model").is_empty(),
+        "an attribute filter no record holds selects nothing"
+    );
 
-        for refused in ["attr.nonesuch=x", "model=test-model", "pool=e2e", "attr.=x"] {
-            let (status, body) = admin(
-                &node,
-                &format!("/api/v1/admin/records?key={}&{refused}", key.id),
-            );
-            let code = body["error"]["code"]
-                .as_str()
-                .or_else(|| body["code"].as_str());
-            assert_eq!(
-                (status, code),
-                (400, Some("invalid_request")),
-                "`{refused}` is refused, never read as no filter: {body}"
-            );
-        }
-    }
-
-    /// The served admin document describes the same wire: `UnitRecord` declares no `model` or
-    /// `pool` member, and `GET /records` declares no `model` filter.
-    #[test]
-    fn the_served_document_names_no_model_or_pool_on_the_records_wire() {
-        let upstream = Scripted::start(200, &chat_answer(1, 1));
-        let node = llm("records-doc", &upstream).boot();
-        let document = admin_ok(&node, "/api/v1/admin/openapi.json");
-        let record = &document["components"]["schemas"]["UnitRecord"];
-        assert!(record.is_object(), "the document declares UnitRecord");
-        for name in ["model", "pool"] {
-            assert!(
-                record["properties"].get(name).is_none(),
-                "UnitRecord declares no `{name}` member: {record}"
-            );
-            assert!(
-                !record["required"]
-                    .as_array()
-                    .is_some_and(|required| required.iter().any(|r| r == name)),
-                "UnitRecord requires no `{name}` member: {record}"
-            );
-        }
-        assert!(
-            record["properties"]["provider"].is_object()
-                && record["properties"]["attributes"].is_object(),
-            "UnitRecord keeps `provider` and `attributes`: {record}"
+    for refused in ["attr.nonesuch=x", "model=test-model", "pool=e2e", "attr.=x"] {
+        let (status, body) = admin(
+            &node,
+            &format!("/api/v1/admin/records?key={}&{refused}", key.id),
         );
-        let parameters = document["paths"]["/api/v1/admin/records"]["get"]["parameters"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        assert!(!parameters.is_empty(), "GET /records declares its query");
-        let names: Vec<&str> = parameters
-            .iter()
-            .filter_map(|parameter| parameter["name"].as_str())
-            .collect();
-        assert!(
-            !names.contains(&"model") && !names.contains(&"pool"),
-            "GET /records declares no named plane filter: {names:?}"
+        let code = body["error"]["code"]
+            .as_str()
+            .or_else(|| body["code"].as_str());
+        assert_eq!(
+            (status, code),
+            (400, Some("invalid_request")),
+            "`{refused}` is refused, never read as no filter: {body}"
         );
     }
+}
+
+/// The served admin document describes the same wire: `UnitRecord` declares no `model` or
+/// `pool` member, and `GET /records` declares no `model` filter.
+#[test]
+fn the_served_document_names_no_model_or_pool_on_the_records_wire() {
+    let upstream = Scripted::start(200, &chat_answer(1, 1));
+    let node = llm("records-doc", &upstream).boot();
+    let document = admin_ok(&node, "/api/v1/admin/openapi.json");
+    let record = &document["components"]["schemas"]["UnitRecord"];
+    assert!(record.is_object(), "the document declares UnitRecord");
+    for name in ["model", "pool"] {
+        assert!(
+            record["properties"].get(name).is_none(),
+            "UnitRecord declares no `{name}` member: {record}"
+        );
+        assert!(
+            !record["required"]
+                .as_array()
+                .is_some_and(|required| required.iter().any(|r| r == name)),
+            "UnitRecord requires no `{name}` member: {record}"
+        );
+    }
+    assert!(
+        record["properties"]["provider"].is_object()
+            && record["properties"]["attributes"].is_object(),
+        "UnitRecord keeps `provider` and `attributes`: {record}"
+    );
+    let parameters = document["paths"]["/api/v1/admin/records"]["get"]["parameters"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(!parameters.is_empty(), "GET /records declares its query");
+    let names: Vec<&str> = parameters
+        .iter()
+        .filter_map(|parameter| parameter["name"].as_str())
+        .collect();
+    assert!(
+        !names.contains(&"model") && !names.contains(&"pool"),
+        "GET /records declares no named plane filter: {names:?}"
+    );
 }

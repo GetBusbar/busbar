@@ -273,9 +273,7 @@ fn items(page: &Value) -> Vec<Value> {
     page["items"]
         .as_array()
         .unwrap_or_else(|| panic!("a page has items: {page}"))
-        .iter()
-        .cloned()
-        .collect()
+        .to_vec()
 }
 
 fn words(value: &Value) -> Vec<String> {
@@ -320,9 +318,7 @@ fn listing(node: &Node) -> Listing {
             let listed = described["runtime"]["plane"]["data_routes"]
                 .as_array()
                 .unwrap_or_else(|| panic!("a plane instance lists its routes: {described}"))
-                .iter()
-                .cloned()
-                .collect::<Vec<Value>>();
+                .to_vec();
             for route in listed {
                 let path = route["path"]
                     .as_str()

@@ -26,8 +26,7 @@
 
 #![cfg(all(unix, feature = "crossing-witness"))]
 
-#[path = "common/boot.rs"]
-mod boot;
+use crate::common::boot;
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};

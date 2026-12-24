@@ -150,144 +150,140 @@ fn message_posts(received: &Received) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
-/// The proofs, named under the target so a run filtered by `e2e_x_api_key_caller` selects them.
-mod e2e_x_api_key_caller {
-    use super::*;
+// The proofs, named under the target so a run filtered by `e2e_x_api_key_caller` selects them.
+#[test]
+fn a_key_beside_unread_sdk_credential_fields_is_served_on_messages_and_the_catalog() {
+    let (far_end, received) = anthropic_far_end();
+    let (node, open, _) = node("xkey-served", far_end);
 
-    #[test]
-    fn a_key_beside_unread_sdk_credential_fields_is_served_on_messages_and_the_catalog() {
-        let (far_end, received) = anthropic_far_end();
-        let (node, open, _) = node("xkey-served", far_end);
+    let served = sdk(
+        &node,
+        "POST",
+        "/v1/messages",
+        Some(&open.token),
+        &message(GRANTED_POOL),
+    );
+    assert_eq!(
+        served.status,
+        200,
+        "POST /v1/messages beside x-api-key and Cookie is served: {}",
+        served.text()
+    );
+    assert_eq!(served.json()["content"][0]["text"], "served");
 
-        let served = sdk(
-            &node,
-            "POST",
-            "/v1/messages",
-            Some(&open.token),
-            &message(GRANTED_POOL),
-        );
-        assert_eq!(
-            served.status,
-            200,
-            "POST /v1/messages beside x-api-key and Cookie is served: {}",
-            served.text()
-        );
-        assert_eq!(served.json()["content"][0]["text"], "served");
+    let models = sdk(&node, "GET", "/v1/models", Some(&open.token), &[]);
+    assert_eq!(
+        models.status,
+        200,
+        "GET /v1/models beside x-api-key and Cookie lists the catalog: {}",
+        models.text()
+    );
+    assert!(
+        models.text().contains(GRANTED_POOL),
+        "the listing names the model: {}",
+        models.text()
+    );
 
-        let models = sdk(&node, "GET", "/v1/models", Some(&open.token), &[]);
-        assert_eq!(
-            models.status,
-            200,
-            "GET /v1/models beside x-api-key and Cookie lists the catalog: {}",
-            models.text()
-        );
-        assert!(
-            models.text().contains(GRANTED_POOL),
-            "the listing names the model: {}",
-            models.text()
-        );
+    let one = sdk(
+        &node,
+        "GET",
+        &format!("/v1/models/{GRANTED_POOL}"),
+        Some(&open.token),
+        &[],
+    );
+    assert_eq!(
+        one.status,
+        200,
+        "GET /v1/models/{GRANTED_POOL} beside x-api-key and Cookie finds it: {}",
+        one.text()
+    );
 
-        let one = sdk(
-            &node,
-            "GET",
-            &format!("/v1/models/{GRANTED_POOL}"),
-            Some(&open.token),
-            &[],
-        );
-        assert_eq!(
-            one.status,
-            200,
-            "GET /v1/models/{GRANTED_POOL} beside x-api-key and Cookie finds it: {}",
-            one.text()
-        );
-
-        let posts = message_posts(&received);
-        assert_eq!(
-            posts.len(),
-            1,
-            "the one served message reached the far end once"
-        );
-        assert!(
-            posts[0].0.lines().any(|line| {
-                line.split_once(':').is_some_and(|(name, value)| {
-                    name.trim().eq_ignore_ascii_case("x-api-key") && value.trim() == PROVIDER_KEY
-                })
-            }),
-            "the far end is dialled with the provider's credential"
-        );
-        for (head, body) in received.lock().expect("the requests").iter() {
-            let body = String::from_utf8_lossy(body);
-            for secret in [open.token.as_str(), "xkey-caller-cookie"] {
-                assert!(
-                    !head.contains(secret) && !body.contains(secret),
-                    "no caller credential ever reaches a far end"
-                );
-            }
+    let posts = message_posts(&received);
+    assert_eq!(
+        posts.len(),
+        1,
+        "the one served message reached the far end once"
+    );
+    assert!(
+        posts[0].0.lines().any(|line| {
+            line.split_once(':').is_some_and(|(name, value)| {
+                name.trim().eq_ignore_ascii_case("x-api-key") && value.trim() == PROVIDER_KEY
+            })
+        }),
+        "the far end is dialled with the provider's credential"
+    );
+    for (head, body) in received.lock().expect("the requests").iter() {
+        let body = String::from_utf8_lossy(body);
+        for secret in [open.token.as_str(), "xkey-caller-cookie"] {
+            assert!(
+                !head.contains(secret) && !body.contains(secret),
+                "no caller credential ever reaches a far end"
+            );
         }
     }
+}
 
-    #[test]
-    fn no_credential_is_the_unverified_answer_and_an_ungranted_model_is_refused_403() {
-        let (far_end, received) = anthropic_far_end();
-        let (node, _, scoped) = node("xkey-refused", far_end);
+#[test]
+fn no_credential_is_the_unverified_answer_and_an_ungranted_model_is_refused_403() {
+    let (far_end, received) = anthropic_far_end();
+    let (node, _, scoped) = node("xkey-refused", far_end);
 
-        for (method, path, body) in [
-            ("POST", "/v1/messages", message(GRANTED_POOL)),
-            ("GET", "/v1/models", Vec::new()),
-            ("GET", "/v1/models/xkey-granted", Vec::new()),
-        ] {
-            let none = sdk(&node, method, path, None, &body);
-            assert!(
-                none.is_the_unverified_answer(),
-                "{method} {path} with no credential: {} {}",
-                none.status,
-                none.text()
-            );
-            let forged = sdk(
-                &node,
-                method,
-                path,
-                Some("bbk_not-a-key-anyone-issued"),
-                &body,
-            );
-            assert!(
-                forged.is_the_unverified_answer(),
-                "{method} {path} with a key nobody issued: {} {}",
-                forged.status,
-                forged.text()
-            );
-        }
-
-        let refused = sdk(
-            &node,
-            "POST",
-            "/v1/messages",
-            Some(&scoped.token),
-            &message(OTHER_POOL),
+    for (method, path, body) in [
+        ("POST", "/v1/messages", message(GRANTED_POOL)),
+        ("GET", "/v1/models", Vec::new()),
+        ("GET", "/v1/models/xkey-granted", Vec::new()),
+    ] {
+        let none = sdk(&node, method, path, None, &body);
+        assert!(
+            none.is_the_unverified_answer(),
+            "{method} {path} with no credential: {} {}",
+            none.status,
+            none.text()
         );
-        assert_eq!(
-            refused.status,
-            403,
-            "a key not granted the model is refused: {}",
-            refused.text()
+        let forged = sdk(
+            &node,
+            method,
+            path,
+            Some("bbk_not-a-key-anyone-issued"),
+            &body,
         );
         assert!(
-            message_posts(&received).is_empty(),
-            "no refused request reached the far end"
-        );
-
-        let granted = sdk(
-            &node,
-            "POST",
-            "/v1/messages",
-            Some(&scoped.token),
-            &message(GRANTED_POOL),
-        );
-        assert_eq!(
-            granted.status,
-            200,
-            "the same scoped key is served on its granted model: {}",
-            granted.text()
+            forged.is_the_unverified_answer(),
+            "{method} {path} with a key nobody issued: {} {}",
+            forged.status,
+            forged.text()
         );
     }
+
+    let refused = sdk(
+        &node,
+        "POST",
+        "/v1/messages",
+        Some(&scoped.token),
+        &message(OTHER_POOL),
+    );
+    assert_eq!(
+        refused.status,
+        403,
+        "a key not granted the model is refused: {}",
+        refused.text()
+    );
+    assert!(
+        message_posts(&received).is_empty(),
+        "no refused request reached the far end"
+    );
+
+    let granted = sdk(
+        &node,
+        "POST",
+        "/v1/messages",
+        Some(&scoped.token),
+        &message(GRANTED_POOL),
+    );
+    assert_eq!(
+        granted.status,
+        200,
+        "the same scoped key is served on its granted model: {}",
+        granted.text()
+    );
 }

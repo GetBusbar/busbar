@@ -20,8 +20,7 @@
 
 use crate::common;
 use crate::e2e_support;
-#[path = "fixtures/open_body_tls.rs"]
-mod open_body_tls;
+use crate::open_body_tls;
 
 use std::io::Read;
 use std::net::TcpListener;
