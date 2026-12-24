@@ -157,31 +157,10 @@ impl ImagesBuilder {
             .filter(|(t, _)| *t == tag::D_ERRORS)
             .map(|(_, b)| b.as_slice())
             .collect();
-        let errors: &'static ErrorBook =
-            match decode_errors(&bodies, || crate::scan::error_identity(stamp_name)) {
-                Some(ErrorBook::None) => &ErrorBook::None,
-                Some(book) => Box::leak(Box::new(book)),
-                None => &ErrorBook::Refused,
-            };
-        let declared: Vec<(u64, u64)> = described
-            .items
-            .iter()
-            .filter(|(t, _)| *t == tag::D_CEILING)
-            .filter_map(|(t, b)| {
-                let rec = busbar_plugin_sdk::records::Rec { tag: *t, body: b };
-                rec.pod::<CeilingRec>().ok().map(|c| (c.method, c.micros))
-            })
-            .collect();
-        let blocking = described.kind == KindCode::Store
-            && described.facts & busbar_plugin_sdk::kinds::store::store::F_BLOCKING_FILE != 0;
-        let row = crate::watchdog::ceiling_row(&declared, blocking).map_err(|have| Refusal {
-            code: RefusalCode::DescribeInvalid,
-            field: "describe.ceiling",
-            plugin: Some(Box::from(identity)),
-            have,
-            want: "one CeilingRec per kind method bit 0..=55 or CEIL_OPEN".to_owned(),
-            link: None,
-        })?;
+        // Every refusal comes before the error book: a book is kept for the life of the process.
+        let row = described_ceilings(identity, &described)?;
+        let errors = decode_errors(&bodies, || crate::scan::error_identity(stamp_name))
+            .unwrap_or(&ErrorBook::Refused);
         for clamp in &row.clamped {
             tracing::warn!(
                 plugin = identity,
@@ -689,11 +668,13 @@ impl Registry {
         self.images.resolve_module(module)
     }
 
-    pub(crate) fn keep_settled(&self, name: &str, settled: Settled) {
-        self.settled
+    /// Identity of the open instance `(kind, name)`, as last applied.
+    pub(crate) fn applied_identity(&self, kind: KindCode, name: &str) -> Option<Box<str>> {
+        self.applied
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(Box::from(name), settled);
+            .get(&(kind, Box::from(name)))
+            .map(|applied| applied.identity.clone())
     }
 
     pub(crate) fn judge_check_answer(
@@ -814,6 +795,7 @@ impl Registry {
                 &needs,
                 &refs,
                 Some(Arc::clone(&seal)),
+                opened.settled,
             );
             Ok(StoreHandle {
                 backend: Arc::new(adapter),
@@ -851,7 +833,7 @@ impl Registry {
             let ledger = self.ledger_door(KindCode::Secret, spec.name, &opened.described);
             let proxy = crate::call::kinds::secret::Proxy::bind(opened.instance)
                 .ok_or_else(not_this_kind)?;
-            self.remember(&spec, KindCode::Secret, &needs, &refs, None);
+            self.remember(&spec, KindCode::Secret, &needs, &refs, None, opened.settled);
             let port: Arc<dyn SecretPort> = Arc::new(
                 crate::adapters::secret::SecretAdapter::new(
                     proxy,
@@ -921,7 +903,7 @@ impl Registry {
                     busbar_plugin_sdk::fail::FaultReason::BadRecords(e),
                 ))
             })?;
-            self.remember(&spec, KindCode::Auth, &needs, &refs, None);
+            self.remember(&spec, KindCode::Auth, &needs, &refs, None, opened.settled);
             let port: Arc<dyn AuthPort> = Arc::new(adapter.recording(metrics).ledgering(ledger));
             Ok(AuthOpening {
                 port,
@@ -986,7 +968,7 @@ impl Registry {
                 .map_or(0, |p| p.mask);
             let metrics = metric_sink(KindCode::Hook, spec.name, &opened.described.metrics)?;
             let ledger = self.ledger_door(KindCode::Hook, spec.name, &opened.described);
-            self.remember(&spec, KindCode::Hook, &needs, &refs, None);
+            self.remember(&spec, KindCode::Hook, &needs, &refs, None, opened.settled);
             let port: Arc<dyn HookPort> = Arc::new(
                 crate::adapters::hook::HookAdapter::new(
                     proxy,
@@ -1049,7 +1031,7 @@ impl Registry {
                 &opened.answer.answer(),
             )
             .map_err(OpenError::Call)?;
-            self.remember(&spec, KindCode::Export, &needs, &refs, None);
+            self.remember(&spec, KindCode::Export, &needs, &refs, None, opened.settled);
             let port: Arc<dyn ExportPort> = Arc::new(adapter.recording(metrics).ledgering(ledger));
             Ok(port)
         })
@@ -1118,7 +1100,7 @@ impl Registry {
                 )));
             }
             let metrics = metric_sink(KindCode::Plane, spec.name, &opened.described.metrics)?;
-            self.remember(&spec, KindCode::Plane, &needs, &refs, None);
+            self.remember(&spec, KindCode::Plane, &needs, &refs, None, opened.settled);
             let port: Arc<dyn PlanePort> = Arc::new(
                 crate::adapters::plane::PlaneAdapter::new(
                     proxy,
@@ -1215,7 +1197,14 @@ impl Registry {
             )
             .map_err(crate::answer::open_error)?
             .with_declares(declares);
-            self.remember(&spec, KindCode::Transport, &needs, &refs, None);
+            self.remember(
+                &spec,
+                KindCode::Transport,
+                &needs,
+                &refs,
+                None,
+                opened.settled,
+            );
             let port: Arc<dyn TransportPort> = Arc::new(adapter);
             Ok(port)
         })
@@ -1504,14 +1493,23 @@ impl Registry {
             .map(|(identity, _, _)| identity.to_owned())
     }
 
-    pub(crate) fn remember<N: Needs>(
+    /// Record a fully built instance: its applied config, and what its open settled for the write-back.
+    /// Called once the adapter exists, so a failed open leaves neither behind.
+    fn remember<N: Needs>(
         &self,
         s: &InstanceSpec<'_>,
         kind: KindCode,
         needs: &Arc<N>,
         refs: &Arc<dyn RefSource>,
         seal: Option<StoreSeal>,
+        settled: Option<Settled>,
     ) {
+        if let Some(settled) = settled {
+            self.settled
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(Box::from(s.name), settled);
+        }
         let mut applied = self.applied.lock().unwrap_or_else(PoisonError::into_inner);
         let key = (kind, Box::from(s.name));
         let version = applied.get(&key).map_or(0, |a| a.version);
@@ -1942,9 +1940,9 @@ impl ErrorBook {
 fn decode_errors<'a>(
     bodies: &[&[u8]],
     identity: impl FnOnce() -> Result<&'a str, crate::scan::IdentityFault>,
-) -> Option<ErrorBook> {
+) -> Option<&'static ErrorBook> {
     let body = match bodies {
-        [] => return Some(ErrorBook::None),
+        [] => return Some(&ErrorBook::None),
         [one] => *one,
         _ => return None,
     };
@@ -1959,11 +1957,27 @@ fn decode_errors<'a>(
         }
         numbers.push(n);
     }
-    let name = identity().ok()?;
-    Some(ErrorBook::Declared {
-        identity: Box::leak(name.to_owned().into_boxed_str()),
+    Some(declared_book(identity().ok()?, numbers))
+}
+
+/// The process's one [`ErrorBook`] for `(identity, numbers)`, leaked on its first declaration only, so
+/// admitting the same image again on a reload keeps nothing new.
+fn declared_book(identity: &str, numbers: Vec<u16>) -> &'static ErrorBook {
+    static BOOKS: Mutex<Vec<&'static ErrorBook>> = Mutex::new(Vec::new());
+    let mut books = BOOKS.lock().unwrap_or_else(PoisonError::into_inner);
+    let held = books.iter().copied().find(|book| {
+        matches!(book, ErrorBook::Declared { identity: name, numbers: held }
+            if *name == identity && *held == numbers.as_slice())
+    });
+    if let Some(book) = held {
+        return book;
+    }
+    let book: &'static ErrorBook = Box::leak(Box::new(ErrorBook::Declared {
+        identity: Box::leak(identity.to_owned().into_boxed_str()),
         numbers: Box::leak(numbers.into_boxed_slice()),
-    })
+    }));
+    books.push(book);
+    book
 }
 
 fn name_conflict<'a, W: Iterator<Item = &'a str>>(
@@ -2815,8 +2829,8 @@ pub(crate) fn settle_probe(slot: u32, epoch: u32, won: u64, probed: Probed) {
     }
 }
 
-pub(crate) fn probe_won(slot: u32) -> u64 {
-    ACTIVE.get().map_or(0, |table| table.probe_won(slot))
+pub(crate) fn claim_probe(slot: u32, epoch: u32) -> Option<u64> {
+    ACTIVE.get()?.claim_probe(slot, epoch)
 }
 
 pub(crate) fn answered(slot: u32, epoch: u32, streak: bool) {
@@ -3035,27 +3049,36 @@ pub(crate) fn describe_with(
 
 #[cfg(any(unix, windows))]
 pub(crate) fn inspect_checks(identity: &str, described: &Described) -> Result<(), Refusal> {
+    described_ceilings(identity, described).map(drop)
+}
+
+/// The image's watchdog ceilings from its `D_CEILING` items; a malformed item refuses the image.
+fn described_ceilings(
+    identity: &str,
+    described: &Described,
+) -> Result<crate::watchdog::Row, Refusal> {
+    let refused = |have: String| Refusal {
+        code: RefusalCode::DescribeInvalid,
+        field: "describe.ceiling",
+        plugin: Some(Box::from(identity)),
+        have,
+        want: "one CeilingRec per kind method bit 0..=55 or CEIL_OPEN".to_owned(),
+        link: None,
+    };
     let declared: Vec<(u64, u64)> = described
         .items
         .iter()
         .filter(|(t, _)| *t == tag::D_CEILING)
-        .filter_map(|(t, b)| {
-            let rec = busbar_plugin_sdk::records::Rec { tag: *t, body: b };
-            rec.pod::<CeilingRec>().ok().map(|c| (c.method, c.micros))
+        .map(|(t, b)| {
+            busbar_plugin_sdk::records::Rec { tag: *t, body: b }
+                .pod::<CeilingRec>()
+                .map(|c| (c.method, c.micros))
+                .map_err(|_| refused("a body that is not one CeilingRec".to_owned()))
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     let blocking = described.kind == KindCode::Store
         && described.facts & busbar_plugin_sdk::kinds::store::store::F_BLOCKING_FILE != 0;
-    crate::watchdog::ceiling_row(&declared, blocking)
-        .map(drop)
-        .map_err(|have| Refusal {
-            code: RefusalCode::DescribeInvalid,
-            field: "describe.ceiling",
-            plugin: Some(Box::from(identity)),
-            have,
-            want: "one CeilingRec per kind method bit 0..=55 or CEIL_OPEN".to_owned(),
-            link: None,
-        })
+    crate::watchdog::ceiling_row(&declared, blocking).map_err(refused)
 }
 
 impl Registry {

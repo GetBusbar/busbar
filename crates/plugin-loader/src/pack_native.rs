@@ -37,7 +37,7 @@ pub fn identity(bytes: &[u8]) -> Result<(String, String, Vec<String>), String> {
     let stamp = crate::sign::native_stamp(bytes)?.ok_or("native image has no stamp")?;
     let name = crate::scan::text(&stamp.name).to_owned();
     let version = crate::scan::text(&stamp.version).to_owned();
-    let (names, ()) = inspect(bytes, &name, |_| Ok(()))?;
+    let (names, ()) = inspect(bytes, &stamp, &name, |_| Ok(()))?;
     Ok((name, version, names))
 }
 
@@ -68,7 +68,9 @@ pub fn complete(
     {
         return Err("pack identity assertion disagrees with the native image stamp".into());
     }
-    let (names, statement) = inspect(bytes, name, |opened| stated(opened, &stamp, kind, name))?;
+    let (names, statement) = inspect(bytes, &stamp, name, |opened| {
+        stated(opened, &stamp, kind, name)
+    })?;
     if names.iter().filter(|word| **word == manifest.alias).count() != 1 {
         return Err("--alias must occur exactly once in the native header's former_names".into());
     }
@@ -145,6 +147,7 @@ enum Undescribed {
 #[cfg(any(unix, windows))]
 fn inspect<T>(
     bytes: &[u8],
+    stamp: &busbar_plugin_sdk::stamp::Stamp,
     name: &str,
     then: impl FnOnce(&busbar_ffi::loader::Opened) -> Result<T, Undescribed>,
 ) -> Result<(Vec<String>, T), String> {
@@ -161,12 +164,9 @@ fn inspect<T>(
         .opened
         .as_ref()
         .ok_or("native pack inspection is closed")?;
-    // Verify the loaded header stamp matches the exact bytes scanned from the image.
-    let stamped = bytes
-        .windows(crate::scan::STAMP_SIZE)
-        .find(|window| window.starts_with(&busbar_plugin_sdk::stamp::STAMP_MAGIC))
-        .ok_or("native stamp disappeared from immutable image bytes")?;
-    if opened.stamp().0.as_slice() != stamped {
+    // The loaded header must state the stamp the scan validated. The magic alone may occur elsewhere in
+    // the image, so the first match of it is no proof.
+    if opened.stamp().0 != crate::admit::stamp_bytes(stamp) {
         return Err("native header stamp differs from the image stamp".into());
     }
     let words = opened
@@ -209,6 +209,7 @@ enum Unopened {}
 #[cfg(not(any(unix, windows)))]
 fn inspect<T>(
     _bytes: &[u8],
+    _stamp: &busbar_plugin_sdk::stamp::Stamp,
     _name: &str,
     _then: impl FnOnce(&Unopened) -> Result<T, Undescribed>,
 ) -> Result<(Vec<String>, T), String> {

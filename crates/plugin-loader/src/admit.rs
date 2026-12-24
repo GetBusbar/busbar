@@ -768,7 +768,7 @@ fn printable_names(names: &str) -> String {
 }
 
 #[cfg(any(unix, windows))]
-fn stamp_bytes(s: &Stamp) -> [u8; scan::STAMP_SIZE] {
+pub(crate) fn stamp_bytes(s: &Stamp) -> [u8; scan::STAMP_SIZE] {
     let mut b = [0u8; scan::STAMP_SIZE];
     let mut put = |at: usize, src: &[u8]| b[at..at + src.len()].copy_from_slice(src);
     put(0, &s.magic);

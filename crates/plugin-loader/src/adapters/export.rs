@@ -302,9 +302,30 @@ impl<N: Needs> ExportAdapter<N> {
         &self.proxy
     }
 
+    /// Judge a parsed answer: `decode` an OK one and keep what it recorded, or report its failure. A
+    /// malformed answer is charged to the instance.
+    fn judged<'o, T>(
+        &self,
+        a: &Answer<'o>,
+        content: bool,
+        key: busbar_ports::ledger::LedgerKey,
+        decode: impl FnOnce(&Answer<'o>) -> Result<T, RecErr>,
+    ) -> Result<T, PortError> {
+        let judged = if a.is_ok() {
+            decode(a)
+                .map_err(bad_records)
+                .and_then(|value| super::accepted(a, self.sinks(key), value))
+        } else {
+            Err(self.failed(a, content))
+        };
+        judged.map_err(|e| super::charged(self.proxy.instance(), e))
+    }
+
     /// Build `PortError` from a `REFUSED`/`FAILED` answer; content-stream errors drop plugin text.
     fn failed(&self, a: &Answer<'_>, content: bool) -> PortError {
-        let (code, raw) = a.fail().unwrap_or((0, ""));
+        let Some((code, raw)) = a.fail() else {
+            return PortError::Call(CallError::Fault(FaultReason::MissingFail));
+        };
         let (text, error): (Box<str>, _) = if content {
             (CONTENT_FAILED.into(), None)
         } else {
@@ -387,15 +408,11 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
                 )
                 .await
                 .map_err(PortError::Call)?;
-            let a = owned.answer();
-            if !a.is_ok() {
-                return Err(self.failed(&a, stream == STREAM_CONTENT));
-            }
-            let (accepted, append, custody) =
-                decode_delivered(&a, self.described.confirm).map_err(bad_records)?;
-            let result =
-                delivered_from(accepted, append, custody, self.dest_count).map_err(bad_records)?;
-            super::accepted(&a, self.sinks(cx.ledger), result)
+            let content = stream == STREAM_CONTENT;
+            self.judged(&owned.answer(), content, cx.ledger, |a| {
+                let (accepted, append, custody) = decode_delivered(a, self.described.confirm)?;
+                delivered_from(accepted, append, custody, self.dest_count)
+            })
         })
     }
 
@@ -452,7 +469,11 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
             let a = owned.answer();
             if !a.is_ok() {
                 // Not durable: the caller keeps the batch. Only the code is kept; no plugin text reaches a record.
-                let (code, _) = a.fail().unwrap_or((0, ""));
+                let Some((code, _)) = a.fail() else {
+                    return Err(AuditError::Port(PortError::Call(
+                        inst.charge(FaultReason::MissingFail),
+                    )));
+                };
                 let not = if a.status == Status::REFUSED {
                     NotDurable::Refused { code }
                 } else {
@@ -463,10 +484,10 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
                 };
                 return Ok(AuditAnswer::NotDurable(not));
             }
-            let reply = decode_audit_reply(&a).map_err(|e| AuditError::Port(bad_records(e)))?;
-            let answer = audit_answer(batch, reply, self.dest_count)
-                .map_err(|e| AuditError::Port(bad_records(e)))?;
-            super::accepted(&a, self.sinks(cx.ledger), answer).map_err(AuditError::Port)
+            self.judged(&a, false, cx.ledger, |a| {
+                audit_answer(batch, decode_audit_reply(a)?, self.dest_count)
+            })
+            .map_err(AuditError::Port)
         })
     }
 
@@ -505,19 +526,13 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
                 .confirm(&mut drv, crate::call::at(&cx), req, delivery)
                 .await
                 .map_err(PortError::Call)?;
-            let answer = owned.answer();
-            if !answer.is_ok() {
-                return Err(self.failed(&answer, true));
-            }
-            let custody = decode_confirmed(&answer).map_err(bad_records)?;
-            super::accepted(
-                &answer,
-                self.sinks(cx.ledger),
-                Custody {
+            self.judged(&owned.answer(), true, cx.ledger, |a| {
+                let custody = decode_confirmed(a)?;
+                Ok(Custody {
                     level: custody.level,
                     recheck_s: custody.recheck_s,
-                },
-            )
+                })
+            })
         })
     }
 
@@ -534,12 +549,9 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
                 .proxy
                 .render(out, Mono::NONE, scope, args.bytes())
                 .map_err(PortError::Call)?;
-            if !a.is_ok() {
-                return Err(self.failed(&a, false));
-            }
-            let (content_type, body) = rendered(a.records()).map_err(bad_records)?;
             // A render is made for no request (an exposition scrape): its rows are unattributed.
-            super::accepted(&a, self.sinks(busbar_ports::ledger::LedgerKey::NONE), ())?;
+            let key = busbar_ports::ledger::LedgerKey::NONE;
+            let (content_type, body) = self.judged(&a, false, key, |a| rendered(a.records()))?;
             sink(content_type, body);
             Ok(())
         })

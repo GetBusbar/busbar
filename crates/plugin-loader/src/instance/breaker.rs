@@ -252,7 +252,9 @@ impl SlotTable {
         }
         if let Some(word) = word {
             let value = watch::word(word);
-            let closes = moved.then(|| breaker.opened.load(Ordering::Relaxed));
+            // Only a hang that itself opened a serving slot may close it on return. A slot already open
+            // for faults, or a hung recovery probe, recovers through its cooldown.
+            let closes = tripped.then(|| breaker.opened.load(Ordering::Relaxed));
             self.tend_locked(slot, epoch, (value != 0).then_some((word, value)), closes);
         }
     }
@@ -378,6 +380,9 @@ impl SlotTable {
         }
         if state == HealthState::Open {
             breaker.opened.fetch_add(1, Ordering::Relaxed);
+            // Answers seen before this opening say nothing about the recovery probe that follows it.
+            breaker.answered.store(0, Ordering::Relaxed);
+            breaker.ripe.store(0, Ordering::Relaxed);
         }
         let cooldown_until = breaker.cell.cooldown_until();
         match state {
@@ -445,11 +450,15 @@ impl SlotTable {
     /// Snapshot of the breaker for `slot`.
     pub fn breaker(&self, slot: u32) -> Option<BreakerView> {
         let e = self.entry(slot)?;
-        let (cell, rec, breaker) = (
-            e.cell.load_full()?,
-            e.record.load_full()?,
-            e.breaker.load_full()?,
-        );
+        // A lease stores its cell last and clears it first, so an unchanged cell around the other two
+        // loads proves that all three belong to one lease.
+        let (cell, rec, breaker) = loop {
+            let cell = e.cell.load_full()?;
+            let (rec, breaker) = (e.record.load_full(), e.breaker.load_full());
+            if Arc::ptr_eq(&cell, &e.cell.load_full()?) {
+                break (cell, rec?, breaker?);
+            }
+        };
         let st = cell.state(cell.epoch())?;
         let state = match st {
             SlotCell::LIVE | SlotCell::FAULTED => "closed",
@@ -675,10 +684,13 @@ impl SlotTable {
         due
     }
 
-    pub(crate) fn probe_won(&self, slot: u32) -> u64 {
-        self.entry(slot)
-            .and_then(|e| e.breaker.load_full())
-            .map_or(0, |breaker| breaker.cell.probe_epoch())
+    /// Claim the armed recovery probe and return its generation. Both happen under the cold mutex, so
+    /// a probe re-armed by a later tick is never taken for the claimed one.
+    pub(crate) fn claim_probe(&self, slot: u32, epoch: u32) -> Option<u64> {
+        let _cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
+        let e = self.entry(slot)?;
+        let (cell, breaker) = (e.cell.load_full()?, e.breaker.load_full()?);
+        cell.claim_probe(epoch).then(|| breaker.cell.probe_epoch())
     }
 
     /// Settle recovery probe generation `won`; stale generations are ignored so a late settlement
@@ -820,6 +832,14 @@ impl SlotTable {
         };
         if cell.state(epoch) == Some(out) {
             breaker.answered.fetch_add(1, Ordering::Relaxed);
+            // The slot opened between the check and the count: take the streak answer back.
+            if streak && cell.state(epoch) == Some(SlotCell::OPEN) {
+                let _ = breaker.answered.fetch_update(
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                    |pending| pending.checked_sub(1),
+                );
+            }
         }
     }
 

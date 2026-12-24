@@ -74,9 +74,40 @@ fn record_answer(
     sinks: Sinks<'_>,
 ) -> Result<(), busbar_plugin_sdk::fail::FaultReason> {
     // Metrics are checked first and kept last, so a refused answer leaves neither a row nor a sample.
-    record_metrics(answer, None)?;
+    // `record_metrics` checks every record before it keeps one, so a separate check is only needed
+    // when no metrics sink will do it, or when a ledger is written before that sink.
+    if sinks.metrics.is_none() || sinks.ledger.is_some() {
+        record_metrics(answer, None)?;
+    }
     record_ledger(answer, sinks.ledger, sinks.key)?;
-    record_metrics(answer, sinks.metrics)
+    match sinks.metrics {
+        Some(sink) => record_metrics(answer, Some(sink)),
+        None => Ok(()),
+    }
+}
+
+/// The fault a malformed kind record is charged as.
+fn record_fault(e: busbar_plugin_sdk::records::RecErr) -> busbar_plugin_sdk::fail::FaultReason {
+    use busbar_plugin_sdk::fail::FaultReason;
+    match e {
+        busbar_plugin_sdk::records::RecErr::Unknown(tag) => FaultReason::UnknownTag(tag),
+        e => FaultReason::BadRecords(e),
+    }
+}
+
+/// Charge a fault found while judging a parsed answer to its instance, so the answer the call layer
+/// counted as a success neither clears a fault streak nor closes a probing breaker. Only for errors
+/// raised after the call returned an answer: the call layer already charged its own.
+fn charged(
+    inst: &busbar_plugin_sdk::host_side::driver::Instance,
+    error: busbar_ports::PortError,
+) -> busbar_ports::PortError {
+    use busbar_plugin_sdk::fail::CallError;
+    use busbar_ports::PortError;
+    match error {
+        PortError::Call(CallError::Fault(reason)) => PortError::Call(inst.charge(reason)),
+        error => error,
+    }
 }
 
 fn accepted<T>(

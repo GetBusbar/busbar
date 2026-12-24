@@ -23,6 +23,8 @@ use busbar_contract::spans::{self, resolve_pointer, Resolved};
 use busbar_plugin_sdk::fail::refused;
 use busbar_plugin_sdk::need::egress;
 use busbar_plugin_sdk::records::tag;
+use busbar_plugin_sdk::secret::SUGAR_ROLE_FILL;
+use busbar_plugin_sdk::types::KindCode;
 use busbar_ports::binder::{BindError, NetworkEndpoint, RefSource};
 use busbar_ports::codec::endpoint_paths::{pointer_tokens, EndpointPath, Purpose};
 
@@ -417,14 +419,52 @@ pub(crate) struct Bind<'a> {
 }
 
 enum Written {
-    Resolved(SecureVec),
+    /// A value the binder already resolved, with [`Registry::written_source_names_reach`] of its reference.
+    Resolved(SecureVec, Option<bool>),
     Handle(u32),
 }
 
 impl Registry {
-    fn names_no_reach(&self, module: &str) -> bool {
-        self.resolve_module(module)
-            .is_some_and(|(identity, _, _)| !self.images.may_name_operator_reach(identity))
+    /// Whether the secret source `module` (a configured instance, a module or a shorthand word) may
+    /// authorize operator private reach. `None` when no admitted image answers to it.
+    fn source_names_reach(&self, module: &str) -> Option<bool> {
+        // A reference routes to the exact configured instance name first.
+        let instance = self.applied_identity(KindCode::Secret, module);
+        let identity = instance
+            .as_deref()
+            .and_then(|identity| self.resolve_module(identity))
+            .or_else(|| self.resolve_module(module))
+            .map(|(identity, _, _)| identity)
+            .or_else(|| {
+                self.sugars()
+                    .iter()
+                    .find(|sugar| &*sugar.word == module)
+                    .map(|sugar| &*sugar.identity)
+            })?;
+        Some(self.images.may_name_operator_reach(identity))
+    }
+
+    /// [`Self::source_names_reach`] of the source an operator-written reference names: canonical
+    /// `{module, settings}`, a core template, or a declared shorthand `{word: value}`.
+    fn written_source_names_reach(&self, reference: SecureJsonView<'_>) -> Option<bool> {
+        if let Some(module) = reference.get("module") {
+            return self.source_names_reach(module.as_text()?.expose());
+        }
+        if let Some(template) = reference.get("template") {
+            if let Some(source) = template.get("source") {
+                return self.source_names_reach(source.get("module")?.as_text()?.expose());
+            }
+            let fill = self
+                .sugars()
+                .iter()
+                .find(|sugar| sugar.role == SUGAR_ROLE_FILL)?;
+            return self.source_names_reach(&fill.word);
+        }
+        let mut members = reference.members();
+        let (Some((word, _)), None) = (members.next(), members.next()) else {
+            return None;
+        };
+        self.source_names_reach(word.expose())
     }
 
     /// Enforce private-reach endpoint authorization at CHECK before freezing endpoints.
@@ -497,7 +537,8 @@ impl Registry {
                     if secret.iter().chain(&refs_at).any(|p| names(p, &at)) {
                         let mut value = SecureVec::new();
                         if decode_json_string(raw, &mut value).is_some() {
-                            written.push((pointer, Written::Resolved(value)));
+                            let reach = self.written_source_names_reach(node);
+                            written.push((pointer, Written::Resolved(value, reach)));
                         }
                     }
                 } else if let Some(handle) = secret_handle(raw) {
@@ -510,20 +551,29 @@ impl Registry {
             if open.is_empty() {
                 break;
             }
+            // Dropped-in secret plugins cannot authorize operator private reach, however their value
+            // arrived. A source no admitted image answers to authorizes nothing either; a dry run
+            // without secrets reports it as not judged.
             let value = match reference {
-                Written::Resolved(value) => value,
+                Written::Resolved(value, Some(true)) => value,
+                Written::Resolved(_, None) if deferring => {
+                    deferred.push(pointer);
+                    continue;
+                }
+                Written::Resolved(..) => continue,
                 Written::Handle(handle) => {
                     let reference = self
                         .binder
                         .secret(id, handle)
                         .ok_or_else(|| unresolvable(s.name, &pointer))?;
-                    // Dropped-in secret plugins cannot authorize operator private reach.
-                    if reference.is_none()
-                        || reference
-                            .source_module()
-                            .is_some_and(|m| self.names_no_reach(m))
-                    {
+                    // The explicit `none` names no source.
+                    let Some(source) = reference.source_module() else {
                         continue;
+                    };
+                    match self.source_names_reach(source) {
+                        Some(true) => {}
+                        None if deferring => {}
+                        _ => continue,
                     }
                     let binding = COMPARISON_BINDING
                         .checked_add(handle)

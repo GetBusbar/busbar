@@ -91,17 +91,19 @@ impl_one! {
         Ok(true)
     }
 
-    /// Atomically flushes the verdict file from the watchdog thread whenever crossings advance.
+    /// Atomically flushes the verdict file from the watchdog thread whenever the verdict changes. The whole
+    /// verdict is compared: a call is counted before it is scanned, so its leak can follow its count.
     pub fn tick() {
-        static WRITTEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+        static WRITTEN: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
         let (Some(crossings), Some(path)) = (ARMED.get(), std::env::var_os(VERDICT_ENV)) else { return; };
-        let now = crossings.crossings();
-        if WRITTEN.load(std::sync::atomic::Ordering::Relaxed) == now { return; }
+        let mut last = WRITTEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = Verdict::of(crossings).to_text();
+        if *last == now { return; }
         let path = std::path::PathBuf::from(path);
         let mut staged = path.clone().into_os_string();
         staged.push(".part");
-        let written = std::fs::write(&staged, Verdict::of(crossings).to_text()).and_then(|()| std::fs::rename(&staged, &path));
-        if written.is_ok() { WRITTEN.store(now, std::sync::atomic::Ordering::Relaxed); }
+        let written = std::fs::write(&staged, &now).and_then(|()| std::fs::rename(&staged, &path));
+        if written.is_ok() { *last = now; }
     }
 }
 

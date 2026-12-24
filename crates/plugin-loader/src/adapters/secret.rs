@@ -111,14 +111,8 @@ impl<N: Needs> SecretPort for SecretAdapter<N> {
                 .map_err(PortError::Call)?;
             let answer = owned.answer();
             let error = self.errors.resolve(answer.fail_error(), &self.latch);
-            match decode_accepted(&inst.scrub, &answer, error, self.sinks(cx.ledger)) {
-                Ok(answer) => Ok(answer),
-                // Charge malformed answers through the instance's single fault path.
-                Err(PortError::Call(CallError::Fault(reason))) => {
-                    Err(PortError::Call(inst.charge(reason)))
-                }
-                Err(e) => Err(e),
-            }
+            decode_accepted(&inst.scrub, &answer, error, self.sinks(cx.ledger))
+                .map_err(|e| super::charged(inst, e))
         })
     }
 }

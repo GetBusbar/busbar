@@ -95,6 +95,15 @@ impl<N: Needs> HookAdapter<N> {
         answer: &Answer<'_>,
         key: busbar_ports::ledger::LedgerKey,
     ) -> Result<HookAnswer, PortError> {
+        self.judge(answer, key)
+            .map_err(|e| super::charged(self.proxy.instance(), e))
+    }
+
+    fn judge(
+        &self,
+        answer: &Answer<'_>,
+        key: busbar_ports::ledger::LedgerKey,
+    ) -> Result<HookAnswer, PortError> {
         let inst = self.proxy.instance();
         let status = answer.status;
         if status == Status::OK {
@@ -102,7 +111,10 @@ impl<N: Needs> HookAdapter<N> {
             let out = decode_ok(answer, &inst.scrub, None)
                 .map_err(|e| PortError::Call(CallError::Fault(e)))?;
             super::record_ledger(answer, self.ledger.as_deref(), key)
-                .and_then(|()| super::record_metrics(answer, self.metrics.as_deref()))
+                .and_then(|()| match self.metrics.as_deref() {
+                    Some(sink) => record_metrics(answer, sink),
+                    None => Ok(()),
+                })
                 .map_err(|e| PortError::Call(CallError::Fault(e)))?;
             return Ok(out);
         }
@@ -187,13 +199,6 @@ fn view_too_big() -> PortError {
     }
 }
 
-fn fault(e: RecErr) -> FaultReason {
-    match e {
-        RecErr::Unknown(t) => FaultReason::UnknownTag(t),
-        e => FaultReason::BadRecords(e),
-    }
-}
-
 /// Record all `METRIC` observations from an OK answer into `sink` (all-or-nothing, zero-alloc labels).
 pub fn record_metrics(answer: &Answer<'_>, sink: &InstanceMetrics) -> Result<(), FaultReason> {
     decode_metrics(answer, &mut |m| sink.record_wire(m))
@@ -205,7 +210,7 @@ pub(crate) fn decode_ok(
     scrub: &Scrub,
     sink: Option<&InstanceMetrics>,
 ) -> Result<HookAnswer, FaultReason> {
-    let (out, has_metrics) = decode_fields(answer.records(), scrub).map_err(fault)?;
+    let (out, has_metrics) = decode_fields(answer.records(), scrub).map_err(super::record_fault)?;
     if has_metrics {
         match sink {
             Some(sink) => record_metrics(answer, sink)?,

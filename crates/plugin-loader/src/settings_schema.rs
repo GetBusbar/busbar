@@ -58,25 +58,48 @@ pub fn public_settings_of_statement(
     Ok(public)
 }
 
-struct Resolution<'a> {
-    defs: &'a serde_json::Map<String, serde_json::Value>,
-    definitions: &'a serde_json::Map<String, serde_json::Value>,
-    resolving: HashSet<String>,
-
-    memo: HashMap<(serde_json::Value, u32), serde_json::Map<String, serde_json::Value>>,
-    scanned: HashSet<(serde_json::Value, Position, u32)>,
+/// One schema with its `$ref` and `allOf` merged in, and how many levels below it that merge read.
+#[derive(Clone)]
+struct Effective {
+    merged: serde_json::Map<String, serde_json::Value>,
+    levels: u32,
 }
 
+struct Resolution<'a> {
+    root: &'a serde_json::Value,
+    resolving: HashSet<String>,
+
+    memo: HashMap<serde_json::Value, Effective>,
+    /// Each schema already accepted, with the deepest level it was accepted at per position.
+    scanned: HashMap<serde_json::Value, Vec<(Position, u32)>>,
+}
+
+const MAX_RESOLVE_DEPTH: u32 = 64;
+
 impl<'a> Resolution<'a> {
-    /// The `$ref` target in the table its own prefix names (`#/$defs/` or `#/definitions/`).
-    /// `Some(None)` is a local reference whose name is missing; `None` is not a local table reference.
+    /// The target of a document-local `$ref`: an RFC 6901 pointer from the root (`~1` is `/`, `~0` is
+    /// `~`). `Some(None)` is a local reference to nothing; `None` is not a local pointer.
     fn target(&self, reference: &str) -> Option<Option<&'a serde_json::Value>> {
-        if let Some(name) = reference.strip_prefix("#/$defs/") {
-            return Some(self.defs.get(name));
+        let pointer = reference.strip_prefix('#')?;
+        (pointer.is_empty() || pointer.starts_with('/')).then(|| self.root.pointer(pointer))
+    }
+
+    /// Whether `schema` was accepted at `at`, no shallower than `depth`: accepted there, it is
+    /// accepted at every shallower level too.
+    fn accepted(&self, schema: &serde_json::Value, at: Position, depth: u32) -> bool {
+        self.scanned.get(schema).is_some_and(|seen| {
+            seen.iter()
+                .any(|(position, deepest)| *position == at && *deepest >= depth)
+        })
+    }
+
+    fn accept(&mut self, schema: &serde_json::Value, at: Position, depth: u32) {
+        match self.scanned.get_mut(schema) {
+            Some(seen) => seen.push((at, depth)),
+            None => {
+                self.scanned.insert(schema.clone(), vec![(at, depth)]);
+            }
         }
-        reference
-            .strip_prefix("#/definitions/")
-            .map(|name| self.definitions.get(name))
     }
 
     fn effective(
@@ -84,7 +107,11 @@ impl<'a> Resolution<'a> {
         schema: &serde_json::Value,
         depth: u32,
     ) -> Result<serde_json::Map<String, serde_json::Value>, String> {
-        const MAX_RESOLVE_DEPTH: u32 = 64;
+        self.resolve(schema, depth)
+            .map(|effective| effective.merged)
+    }
+
+    fn resolve(&mut self, schema: &serde_json::Value, depth: u32) -> Result<Effective, String> {
         if depth > MAX_RESOLVE_DEPTH {
             return Err(format!(
                 "settings_schema nests deeper than {MAX_RESOLVE_DEPTH} levels while resolving \
@@ -92,14 +119,20 @@ impl<'a> Resolution<'a> {
              validated"
             ));
         }
-        let key = (schema.clone(), depth);
-        if let Some(effective) = self.memo.get(&key) {
-            return Ok(effective.clone());
+        // The merge does not depend on the depth, only whether it stays within the limit does.
+        if let Some(effective) = self.memo.get(schema) {
+            if depth + effective.levels <= MAX_RESOLVE_DEPTH {
+                return Ok(effective.clone());
+            }
         }
         let Some(obj) = schema.as_object() else {
-            return Ok(serde_json::Map::new());
+            return Ok(Effective {
+                merged: serde_json::Map::new(),
+                levels: 0,
+            });
         };
         let mut merged = obj.clone();
+        let mut levels = 0;
         if let Some(r) = obj.get("$ref").and_then(|v| v.as_str()) {
             if let Some(target) = self.target(r) {
                 if !self.resolving.insert(r.to_string()) {
@@ -107,9 +140,10 @@ impl<'a> Resolution<'a> {
                 }
                 let target =
                     target.ok_or_else(|| format!("settings_schema has a dangling $ref: '{r}'"))?;
-                let base = self.effective(target, depth + 1)?;
+                let base = self.resolve(target, depth + 1)?;
                 self.resolving.remove(r);
-                merged = base;
+                levels = base.levels + 1;
+                merged = base.merged;
                 for (k, v) in obj {
                     if k != "$ref" {
                         merged.insert(k.clone(), v.clone());
@@ -119,7 +153,9 @@ impl<'a> Resolution<'a> {
         }
         if let Some(all_of) = merged.get("allOf").and_then(|v| v.as_array()).cloned() {
             for sub in &all_of {
-                let sub_eff = self.effective(sub, depth + 1)?;
+                let sub = self.resolve(sub, depth + 1)?;
+                levels = levels.max(sub.levels + 1);
+                let sub_eff = sub.merged;
                 if let Some(sub_props) = sub_eff.get("properties").and_then(|v| v.as_object()) {
                     let props = merged
                         .entry("properties")
@@ -138,8 +174,9 @@ impl<'a> Resolution<'a> {
             }
         }
 
-        self.memo.insert(key, merged.clone());
-        Ok(merged)
+        let effective = Effective { merged, levels };
+        self.memo.insert(schema.clone(), effective.clone());
+        Ok(effective)
     }
 }
 
@@ -204,22 +241,12 @@ fn check_public(
 ///      error too — the mitigation against a third-party plugin silently shipping a plaintext-
 ///      credential field with no marker at all.
 pub fn validate_secret_fields(root: &serde_json::Value) -> Result<(), String> {
-    let empty = serde_json::Map::new();
-    let defs = root
-        .get("$defs")
-        .and_then(|v| v.as_object())
-        .unwrap_or(&empty);
-    let definitions = root
-        .get("definitions")
-        .and_then(|v| v.as_object())
-        .unwrap_or(&empty);
     let public = busbar_contract::settings_public::public_settings(root);
     let mut resolution = Resolution {
-        defs,
-        definitions,
+        root,
         resolving: HashSet::new(),
         memo: HashMap::new(),
-        scanned: HashSet::new(),
+        scanned: HashMap::new(),
     };
     fn scan(
         schema: &serde_json::Value,
@@ -236,8 +263,7 @@ pub fn validate_secret_fields(root: &serde_json::Value) -> Result<(), String> {
             ));
         }
 
-        let key = (schema.clone(), at, depth);
-        if resolution.scanned.contains(&key) {
+        if resolution.accepted(schema, at, depth) {
             return Ok(());
         }
         let eff = resolution.effective(schema, depth)?;
@@ -351,14 +377,15 @@ pub fn validate_secret_fields(root: &serde_json::Value) -> Result<(), String> {
                 }
             }
         }
-        for keyword in ["patternProperties", "dependentSchemas"] {
+        // Draft-07 `dependencies` holds schemas beside property-name arrays; only the schemas are walked.
+        for keyword in ["patternProperties", "dependentSchemas", "dependencies"] {
             if let Some(map) = eff.get(keyword).and_then(|v| v.as_object()) {
-                for sub in map.values() {
+                for sub in map.values().filter(|sub| !sub.is_array()) {
                     scan(sub, resolution, public, Position::Nested, depth + 1)?;
                 }
             }
         }
-        resolution.scanned.insert(key);
+        resolution.accept(schema, at, depth);
         Ok(())
     }
     scan(root, &mut resolution, &public, Position::Root, 0)?;
