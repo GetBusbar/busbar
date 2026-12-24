@@ -123,6 +123,9 @@ pub struct Member {
     pub params: Vec<(String, String)>,
     /// Hook names attached directly to this member entry (`hooks: [...]`).
     pub hooks: Vec<String>,
+    /// The carrier a call that names this member presents its own upstream key on, when the member is `passthrough` (its own
+    /// word or the block's default); an empty field refuses every such call.
+    pub caller: Option<Caller>,
 }
 
 impl Member {
@@ -171,6 +174,8 @@ pub struct Set {
     pub weights: Vec<u64>,
     /// Per-member numeric capacities (parallel to `members`, e.g. `context_max`).
     pub capacities: Vec<Vec<(String, u64)>>,
+    /// Per-member tier and tags (parallel to `members`).
+    pub labels: Vec<busbar_config::Labels>,
     /// Optional routing strategy word (e.g. `cheapest`, `fastest`, `least_busy`, `usage`).
     pub strategy: Option<String>,
     /// Optional fallback member-set name (`on_exhausted.fallback`).
@@ -189,7 +194,7 @@ pub struct Set {
 }
 
 /// Header field carrying a passthrough set's caller-supplied upstream key.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Caller {
     pub field: String,
     pub bearer: bool,
@@ -817,12 +822,8 @@ impl Snapshot {
                     connection: entry.connection.clone(),
                     connect_callback: entry.connect_callback.clone(),
                     tls,
-                    accepts_plaintext: entry.accepts_plaintext
-                        || plane_plaintext
-                        || settled.upgraded,
-                    private_reach: entry.allow_private
-                        || settled.upgraded
-                        || settled.outbound.allow_private,
+                    accepts_plaintext: entry.accepts_plaintext || plane_plaintext,
+                    private_reach: entry.allow_private || settled.outbound.allow_private,
                     ..Self::base_inline(entry, spec, max_requests)
                 });
                 continue;
@@ -941,17 +942,14 @@ impl Snapshot {
                 max_requests,
                 max_concurrent: entry.max_concurrent,
                 tls,
-                accepts_plaintext: provider.accepts_plaintext
-                    || (settled.accept(&[term]) & 1 != 0)
-                    || settled.upgraded,
+                accepts_plaintext: provider.accepts_plaintext || (settled.accept(&[term]) & 1 != 0),
                 upstream_name: entry.upstream_name.clone(),
-                private_reach: provider.private_reach
-                    || settled.upgraded
-                    || settled.outbound.allow_private,
+                private_reach: provider.private_reach || settled.outbound.allow_private,
                 provider_json: project_provider(&provider.extra, &schema_keys),
                 command: None,
                 params: entry.params.clone(),
                 hooks: entry.hooks.clone(),
+                caller: None,
             });
         }
         let sets = walks
@@ -963,6 +961,7 @@ impl Snapshot {
                 let mut idx_list = Vec::new();
                 let mut weights = Vec::new();
                 let mut capacities = Vec::new();
+                let mut labels = Vec::new();
                 for (m_idx, n) in listed.iter().enumerate() {
                     if let Some(pos) = members.iter().position(|m: &Member| m.name == *n) {
                         idx_list.push(pos);
@@ -972,6 +971,13 @@ impl Snapshot {
                             .unwrap_or((1, Vec::new()));
                         weights.push(w);
                         capacities.push(caps);
+                        let of_set = walks.set_labels.get(set_idx);
+                        labels.push(
+                            of_set
+                                .and_then(|l| l.get(m_idx))
+                                .cloned()
+                                .unwrap_or_default(),
+                        );
                     }
                 }
                 Set {
@@ -979,6 +985,7 @@ impl Snapshot {
                     members: idx_list,
                     weights,
                     capacities,
+                    labels,
                     strategy: walks.set_strategies.get(set_idx).cloned().flatten(),
                     fallback: walks.set_fallback.get(set_idx).cloned().flatten(),
                     explicit_weights: walks.set_explicit_weights.get(set_idx) == Some(&true),
@@ -998,10 +1005,11 @@ impl Snapshot {
             })
             .collect::<Vec<Set>>();
         // Passthrough sets (BYOK): each fixed to the one carrier its callers present their own key on.
-        let sets = if spec.is_some() {
-            crate::byok::assemble(settled, term, sets, &members, &carriers)?
-        } else {
-            sets
+        let sets = match spec {
+            Some(plane) => {
+                crate::byok::assemble(settled, plane, &routes, sets, &mut members, &carriers)?
+            }
+            None => sets,
         };
         // The trust book's counterparties: each registration of a plane the catalog does not serve, with its
         // `trust.<term>` approval (none: nothing approved).
@@ -1159,6 +1167,8 @@ impl Snapshot {
     impl_one! {
         /// The walk `name` names: a member set first (the group the operator named wins), else one member.
         pub fn walk(&self, name: &str) -> Option<Walk<'_>> { if let Some(set) = self.sets.iter().find(|s| s.name == name) { return Some(Walk::Set(set)); } self.members.iter().position(|m| m.name == name).map(Walk::Member) }
+        /// The carrier the callers of `walk` present their own upstream key on, when it takes one: Busbar's key is then never sent.
+        pub(crate) fn caller_of<'s>(&'s self, walk: Walk<'s>) -> Option<&'s Caller> { match walk { Walk::Set(set) => set.caller.as_ref(), Walk::Member(at) => self.members.get(at)?.caller.as_ref() } }
     }
 
     impl_one! {
@@ -1316,11 +1326,10 @@ impl_one! { fn key_matches(allowed: &[(String, bool)], key: &str) -> bool { allo
 #[must_use]
 pub fn judge_providers(images: &[Image], settled: &Settled) -> Vec<String> {
     let mut refusals = Vec::new();
-    if settled.upgraded
-        || !settled
-            .providers
-            .iter()
-            .any(|p| !p.extra.is_empty() && !p.protocol.is_empty())
+    if !settled
+        .providers
+        .iter()
+        .any(|p| !p.extra.is_empty() && !p.protocol.is_empty())
     {
         return refusals;
     }
@@ -1610,60 +1619,28 @@ pub fn minters_with(
             out.push(Some(Arc::clone(minter)));
             continue;
         }
-        let mut legacy_keyfile_defer = false;
         let credential = match provider.api_key.as_ref() {
             None | Some(CfgKey::None) => None,
-            Some(key) => match (settled.upgraded && style == "jwt-bearer", key) {
-                (true, CfgKey::Env(var)) => match std::env::var(var) {
-                    Ok(val) if !val.trim_start().starts_with('{') => {
-                        let ok = !val.is_empty()
-                            && !val.chars().any(char::is_control)
-                            && std::fs::metadata(&val).is_ok_and(|m| m.is_file());
-                        if !ok {
-                            return Err(Refusal::new(
-                                BOOT_FATAL,
-                                format!("CONFIG: `auth.{}-outbound`: `/credential` was not converted to an existing key file", provider.name),
-                            ));
-                        }
-                        let fk = CfgKey::File(std::path::PathBuf::from(&val));
-                        match custody.map(|c| c.resolve_key_coded_sync(&fk)) {
-                            Some(Ok(bytes)) => bytes,
-                            Some(Err(_)) => {
-                                legacy_keyfile_defer = true;
-                                None
-                            }
-                            None => resolve_secret(&fk, None),
-                        }
+            Some(key) => match custody {
+                Some(c) => match c.resolve_key_coded_sync(key) {
+                    Ok(bytes) => bytes,
+                    Err((code, _)) if matches!(key, CfgKey::File(_) | CfgKey::Module { .. }) => {
+                        let m = match key {
+                            CfgKey::File(_) => "file",
+                            CfgKey::Module { module, .. } => module.as_str(),
+                            _ => "env",
+                        };
+                        let class = crate::secrets::SecretCustody::class_text(code);
+                        return Err(Refusal::new(
+                            8020,
+                            format!("provider '{}' api_key (secret module '{m}') did not resolve: {class}", provider.name),
+                        ));
                     }
-                    _ => resolve_secret(key, custody),
+                    Err(_) => None,
                 },
-                _ => match custody {
-                    Some(c) => match c.resolve_key_coded_sync(key) {
-                        Ok(bytes) => bytes,
-                        Err((code, _))
-                            if matches!(key, CfgKey::File(_) | CfgKey::Module { .. }) =>
-                        {
-                            let m = match key {
-                                CfgKey::File(_) => "file",
-                                CfgKey::Module { module, .. } => module.as_str(),
-                                _ => "env",
-                            };
-                            let class = crate::secrets::SecretCustody::class_text(code);
-                            return Err(Refusal::new(
-                                8020,
-                                format!("provider '{}' api_key (secret module '{m}') did not resolve: {class}", provider.name),
-                            ));
-                        }
-                        Err(_) => None,
-                    },
-                    None => resolve_secret(key, None),
-                },
+                None => resolve_secret(key, None),
             },
         };
-        if legacy_keyfile_defer {
-            out.push(None);
-            continue;
-        }
         let mut bound = Bound::of(snapshot, member, provider, style);
         let mut authored_secret: Option<SecureVec> = None;
         if let (Some(_), Some(c), Some(cfg)) = (bound.module, custody, bound.config.as_deref()) {
@@ -1875,18 +1852,6 @@ pub fn judge_styled(images: &[busbar_host::Image], settled: &Settled) -> Vec<Str
         let unresolved =
             |why: &str| format!("{name}: /credential: the secret reference at /credential {why}");
         let value = secret_of(key);
-        // Upgraded jwt-bearer env vars naming a key file path are converted at first boot, not refused here.
-        if settled.upgraded && word == "jwt-bearer" {
-            if let busbar_config::Key::Env(_) = key {
-                let is_json = value
-                    .as_ref()
-                    .and_then(|v| std::str::from_utf8(v.as_slice()).ok())
-                    .is_some_and(|s| s.trim_start().starts_with('{'));
-                if !is_json {
-                    continue;
-                }
-            }
-        }
         if declares(
             image,
             busbar_plugin_sdk::auth::tag::D_JUDGE_CREDENTIAL,
@@ -2685,6 +2650,7 @@ mod binding_tests {
             bearer_lease: None,
             mints: None,
             connection: None,
+            caller: None,
             connect_callback: None,
             probe: None,
             max_requests: None,

@@ -32,10 +32,6 @@ config: |
     chain: [keys]
     admin_auth: [admin-tokens]
     signing_key: { file: "{WORK}/signing.key" }
-    # Every login is a begin and a submission from one loopback source: the default 30 a minute
-    # per source would answer 429 within a second.
-    login_limits:
-      per_source: { max_submissions_per_minute: 1000000 }
     role_bindings:
       corp-ldap:
         eng: { group: team }

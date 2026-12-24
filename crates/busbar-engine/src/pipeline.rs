@@ -1285,6 +1285,7 @@ impl Node {
             principal: None,
             line: None,
             head_timeout: self.upstream_timeout_duration(),
+            cap: None,
         };
         let caller = (&grants, Some("admin"), &[][..]);
         let mut captured = AdminCapture::default();
@@ -1805,7 +1806,7 @@ impl Node {
     }
 
     impl_one! {
-        async fn serve_admitted_fast(&self, request: &Request, out: &mut DynOut<'_>, snap: &WorkerSnap, (serving, route, principal, key_entry): FastAdmit<'_>) { let id = self.next_request_id(); let is_anon = matches!(principal, Principal::Anonymous); let grants = self.fast_grants(snap, &principal, key_entry.as_deref(), (serving, route), is_anon); let identity_key = identity_key(&principal); let caller = (&*grants, subject_str(&principal), &[][..]); let (key, group) = self.fast_meter_scope(snap, &principal, key_entry.as_deref(), identity_key.as_deref(), is_anon); let meter = crate::exchange::Meter { ledger: &self.ledger, key, group, keys: Some(&self.keys), held: match &principal { Principal::Key { held, .. } => Some((held, &[][..])), Principal::Delegate { held, ids, .. } => Some((held, ids.as_slice())), _ => None }, operator: false, route_headers: self.route_headers.load(Ordering::Acquire), minted_via: None, ticket_record: &[], node: Some(self), principal: Some(&principal), line: None, head_timeout: self.upstream_timeout_duration() }; pin!(crate::exchange::run_dyn(serving, route, request, id, caller, meter, out.reborrow())).await; if out.has_pending() { flush(out).await; } }
+        async fn serve_admitted_fast(&self, request: &Request, out: &mut DynOut<'_>, snap: &WorkerSnap, (serving, route, principal, key_entry): FastAdmit<'_>) { let id = self.next_request_id(); let is_anon = matches!(principal, Principal::Anonymous); let grants = self.fast_grants(snap, &principal, key_entry.as_deref(), (serving, route), is_anon); let identity_key = identity_key(&principal); let caller = (&*grants, subject_str(&principal), &[][..]); let (key, group) = self.fast_meter_scope(snap, &principal, key_entry.as_deref(), identity_key.as_deref(), is_anon); let meter = crate::exchange::Meter { ledger: &self.ledger, key, group, keys: Some(&self.keys), held: match &principal { Principal::Key { held, .. } => Some((held, &[][..])), Principal::Delegate { held, ids, .. } => Some((held, ids.as_slice())), _ => None }, operator: false, route_headers: self.route_headers.load(Ordering::Acquire), minted_via: None, ticket_record: &[], node: Some(self), principal: Some(&principal), line: None, head_timeout: self.upstream_timeout_duration(), cap: None }; pin!(crate::exchange::run_dyn(serving, route, request, id, caller, meter, out.reborrow())).await; if out.has_pending() { flush(out).await; } }
         fn fast_grants<'a>(&self, snap: &'a WorkerSnap, principal: &Principal, key_entry: Option<&'a crate::authn::KeyEntry>, (serving, route): (&Serving, &Route), is_anon: bool) -> Cow<'a, Grants> { if is_anon { return Cow::Borrowed(&snap.anon.grants); } match principal { Principal::Key { admin: None, .. } => key_entry.map_or_else(|| Cow::Owned(Grants::default()), |e| Cow::Borrowed(&e.grants)), Principal::Delegate { id, scopes, .. } => Cow::Owned(self.delegated(id, scopes, serving, route)), _ => self.grants(&snap.bindings.rows, principal) } }
         fn fast_meter_scope<'a>(&self, snap: &'a WorkerSnap, principal: &'a Principal, key_entry: Option<&'a crate::authn::KeyEntry>, identity_key: Option<&'a str>, is_anon: bool) -> (Option<&'a str>, Option<&'a str>) { if is_anon { return (None, snap.anon.group.as_deref()); } match principal { Principal::Key { id, .. } | Principal::Delegate { id, .. } => (Some(id.as_str()), key_entry.and_then(|e| e.key.group.as_deref())), Principal::Identity { provider, roles, .. } => (Some(identity_key.unwrap_or(provider)), bound_group((&snap.bindings.rows, &snap.bindings.groups), provider, roles)), Principal::Anonymous => (None, None) } }
         /// Synchronous fast-path admission for normal data-plane routes (no door, core endpoints, catalog, plugin auth, or errors).
@@ -2233,6 +2234,7 @@ impl Node {
                     principal: Some(&principal),
                     line: None,
                     head_timeout: self.upstream_timeout_duration(),
+                    cap: None,
                 };
                 pin!(crate::exchange::run_dyn(
                     serving,
@@ -3127,6 +3129,7 @@ mod tests {
             members: vec![10, 20, 30],
             weights: vec![1, 3, 2],
             capacities: Vec::new(),
+            labels: Vec::new(),
             strategy: None,
             fallback: None,
             explicit_weights: true,

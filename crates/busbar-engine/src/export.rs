@@ -599,6 +599,12 @@ fn check_meta(cfg: &ExportConfig, meta: &ExportMeta, audit: Option<&str>) -> Res
 }
 
 impl ExportHub {
+    impl_one! {
+        /// The lines of the instances skipped under their `uninstalled` acceptance: no admitted image answers to their module.
+        #[must_use]
+        pub fn skipped(images: &[Image], settled: &Settled) -> Vec<String> { settled.skipped_exports(|module| find_export_image(images, module).is_some()) }
+    }
+
     /// `--validate` check over configured `export.<name>` instances against admitted images.
     #[must_use]
     pub fn check(images: &[Image], settled: &Settled) -> Vec<String> {

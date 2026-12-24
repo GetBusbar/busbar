@@ -3,7 +3,7 @@
 
 //! Parsing of `outbound.tls`, per-provider `tls:`, and `telemetry.response_headers`.
 
-use crate::load::{refuse, DocExt as _};
+use crate::load::{refuse, DocExt as _, Key};
 use std::sync::Arc;
 
 use busbar_host::carriers::SecurityHeaders;
@@ -16,16 +16,17 @@ fn source(at: &str, value: &Value) -> Result<String, Refusal> {
     if let Some(text) = value.as_str() {
         return Ok(text.to_owned());
     }
-    if let Some(path) = value.str_of("file") {
-        return std::fs::read_to_string(path)
-            .map_err(|e| refuse(format!("{at}: cannot read {path}: {e}")));
+    match crate::load::env_or_file(value) {
+        Some(Key::File(path)) => crate::load::read_secret_file(&path).ok_or_else(|| {
+            let path = path.display();
+            refuse(format!("{at}: cannot read {path}: it must be a readable regular file of UTF-8 text, at most 16 MiB"))
+        }),
+        Some(Key::Env(name)) => std::env::var(&name)
+            .map_err(|_| refuse(format!("{at}: the environment variable {name} is not set"))),
+        _ => Err(refuse(format!(
+            "{at}: a PEM source is inline text, {{file: PATH}} or {{env: NAME}}"
+        ))),
     }
-    if let Some(name) = value.str_of("env") {
-        return std::env::var(name)
-            .map_err(|_| refuse(format!("{at}: the environment variable {name} is not set")));
-    }
-    let why = format!("{at}: a PEM source is inline text, {{file: PATH}} or {{env: NAME}}");
-    Err(refuse(why))
 }
 
 /// The items of a one-or-many value (absent and null: none).
@@ -175,13 +176,14 @@ pub(crate) fn read(doc: &Value) -> Result<Outbound, Refusal> {
     Ok(out)
 }
 
-/// A provider entry's own `tls:` block (`trust:` an operator CA for this upstream, `pin_spki:` its key pins), on top
+/// The `tls:` block of the provider entry or registration written at `at` (`trust:` an operator CA for this
+/// upstream, `pin_spki:` its key pins), on top
 /// of the outbound store.
-pub(crate) fn provider(name: &str, entry: &Value) -> Result<Option<Trust>, Refusal> {
+pub(crate) fn provider(at: &str, entry: &Value) -> Result<Option<Trust>, Refusal> {
     let Some(tls) = entry.get("tls").filter(|tls| !matches!(tls, Value::Null)) else {
         return Ok(None);
     };
-    let at = format!("providers.{name}.tls");
+    let at = format!("{at}.tls");
     Ok(Some(Trust {
         roots: Roots::Bundled,
         anchors: sources(&format!("{at}.trust"), tls.get("trust"))?,
@@ -201,11 +203,8 @@ impl_one! {
 
 /// Parses `telemetry.response_headers` HSTS and `nosniff` settings (default: HSTS 1 year over TLS, `nosniff` on).
 pub(crate) fn security_headers(doc: &Value) -> Result<SecurityHeaders, Refusal> {
-    let Some(rh) = ["telemetry", "advanced"]
-        .iter()
-        .find_map(|root| doc.get(root).and_then(|r| r.get("response_headers")))
-        .filter(|v| !v.is_null())
-    else {
+    let stated = doc.path("telemetry", "response_headers");
+    let Some(rh) = stated.filter(|v| !v.is_null()) else {
         return Ok(SecurityHeaders::default());
     };
     let nosniff = match rh.get("content_type_options").filter(|v| !v.is_null()) {
@@ -267,13 +266,9 @@ fn parse_hsts(v: &Value) -> Result<Option<Arc<str>>, Refusal> {
 }
 
 fn response_header(doc: &Value, name: &str) -> bool {
-    ["telemetry", "advanced"].iter().any(|root| {
-        doc.get(root)
-            .and_then(|r| r.get("response_headers"))
-            .and_then(|h| h.get(name))
-            .and_then(Value::as_bool)
-            == Some(true)
-    })
+    // An old `advanced.response_headers` key was carried here, never over a value written here (`strict::carried`).
+    let headers = doc.path("telemetry", "response_headers");
+    headers.and_then(|h| h.bool_of(name)) == Some(true)
 }
 
 #[cfg(test)]

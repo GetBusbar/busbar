@@ -54,7 +54,7 @@ fn follow_log(settled: &busbar_config::Settled) {
 
 fn settle(argv: &Argv) -> Result<(std::path::PathBuf, busbar_config::Settled), Refusal> {
     let path = busbar_config::locate(argv.config.as_deref());
-    let settled = busbar_config::load_as(&path, argv.providers.as_deref(), argv.config_only)?;
+    let settled = busbar_config::load_as(&path, argv.providers.as_deref())?;
     Ok((path, settled))
 }
 
@@ -93,7 +93,7 @@ impl_one! {
     /// The plane's instance name (rc1's `instance_name`, its image's alias): the scope of its stored records and
     /// RECORD NEEDs, and how its open and CHECK name it.
     fn instance(plane: &busbar_config::Plane) -> &str { busbar_engine::audit::instance_of(&plane.term) }
-    fn is_written(settled: &busbar_config::Settled, plane: &busbar_config::Plane) -> bool { settled.writes(&plane.term) || plane.adopts.iter().any(|k| settled.writes(k)) || (plane.legacy && settled.upgraded && !settled.providers.is_empty()) }
+    fn is_written(settled: &busbar_config::Settled, plane: &busbar_config::Plane) -> bool { settled.writes(&plane.term) || plane.adopts.iter().any(|k| settled.writes(k)) }
     /// rc1's refusal list: the coded head line, then one `  - ` line per refusal.
     fn listed(code: u16, items: &[String]) -> String { let mut out = format!("[error] {}", Refusal::new(code, "config validation failed")); for item in items { out.push_str("\n  - "); out.push_str(item); } out }
     /// The transport acceptance an identity provider's block states (`identity-providers.<name>.insecure_transport`).
@@ -152,6 +152,7 @@ fn judge_config(
     let mut refusals = settled.judge_planes(specs, words);
     refusals.extend(settled.judge_rate_cards(specs, &priced(images)));
     refusals.extend(settled.judge_bindings(specs));
+    refusals.extend(busbar_engine::byok::judge_grants(settled, specs));
     refusals.extend(busbar_admin::judge(settled));
     let ops = busbar_host::image::dir::operator_modules(images);
     let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
@@ -606,7 +607,12 @@ fn validate_inner(built_in: &[Linked], argv: &Argv) -> Result<String, Refused> {
         path.display(),
         settled.providers_path.display(),
     );
-    for line in reach.into_iter().chain(settled.advisories(&specs)) {
+    let skipped = busbar_engine::export::ExportHub::skipped(&images, &settled);
+    for line in reach
+        .into_iter()
+        .chain(settled.advisories(&specs))
+        .chain(skipped)
+    {
         let _ = writeln!(report, "  {line}");
     }
     let crypto = crypto_line(busbar_crypto::BACKEND, busbar_crypto::supports);
@@ -997,6 +1003,7 @@ fn prepare(
     let (planes, words) = declared(&images);
     let specs: Vec<busbar_config::Plane> = planes.iter().map(|(_, plane)| plane.clone()).collect();
     for line in settled.advisories(&specs) { log("WARN", &line); }
+    for line in busbar_engine::export::ExportHub::skipped(&images, &settled) { log("WARN", &line); }
     for line in settled.listener_notes() { log("WARN", &line); }
     said_then(&settled, &images);
     let mut refusals = judge_config(&images, &settled, &specs, &words);
@@ -1241,19 +1248,19 @@ fn prepare(
     }));
     // Verify external disk stability before store settings write-back.
     if (!booted_from_overlay || !overlay_supplied_prov) && !argv.config_only && config_path.is_file() {
-        let unchanged = busbar_config::load_as(&config_path, argv.providers.as_deref(), false).is_ok_and(|re| (booted_from_overlay || re.source.0 == disk_boot_source) && re.providers_source.0 == settled.providers_source.0);
+        let unchanged = busbar_config::load_as(&config_path, argv.providers.as_deref()).is_ok_and(|re| (booted_from_overlay || re.source.0 == disk_boot_source) && re.providers_source.0 == settled.providers_source.0);
         if !unchanged { return Err(boot_fatal("config.yaml or providers.yaml changed on disk during boot; retry").into()); }
     }
     let mut wrote_store: Option<String> = None;
     let same_store_anchor = hop_guards.is_empty() && (!booted_from_overlay || busbar_config::load::same_section(&disk_boot_source, &settled.source.0, "store"));
-    if !argv.config_only && same_store_anchor { if let Some(bag) = store.as_ref().and_then(|s| s.store().settled_config()) { wrote_store = busbar_config::stamp::write_back_store_settings(&config_path, bag, Some(disk_boot_source.as_str()))?; } }
+    if !argv.config_only && same_store_anchor { if let Some(bag) = store.as_ref().and_then(|s| s.store().settled_config()) { use busbar_config::stamp::WriteBack; match busbar_config::stamp::write_back_store_settings(&config_path, bag, Some(disk_boot_source.as_str()))? { WriteBack::Written(text) => wrote_store = Some(text), WriteBack::Skipped(why) => log("WARN", &format!("the settings the store settled were not written to {}: {why}", config_path.display())), WriteBack::Unchanged => {} } } }
     if let Some(written) = wrote_store {
-        let post = busbar_config::load_as(&config_path, argv.providers.as_deref(), false).map_err(|r| boot_fatal(format!("config.yaml unreadable after store write-back: {r}")))?;
+        let post = busbar_config::load_as(&config_path, argv.providers.as_deref()).map_err(|r| boot_fatal(format!("config.yaml unreadable after store write-back: {r}")))?;
         if post.providers_source.0 != disk_boot_prov || std::fs::read_to_string(&config_path).ok().as_ref() != Some(&written) {
             return Err(boot_fatal("config.yaml or providers catalog changed concurrently during store write-back; retry").into());
         }
         disk_boot_source.clone_from(&post.source.0);
-        if !booted_from_overlay { settled.source = post.source; }
+        if !booted_from_overlay { settled.adopt_source(&post); }
         if !overlay_supplied_prov {
             if booted_from_overlay { live_overlay_providers = Some(post.providers_source.0.clone()); }
             settled.providers_source = post.providers_source;
@@ -1303,7 +1310,7 @@ fn prepare(
     // Re-verify Store transition source revisions and disk config stability before advancing boot generation.
     verify_hop_guards(&hop_guards, &disk_boot_source)?;
     if (!booted_from_overlay || !overlay_supplied_prov) && !argv.config_only && config_path.is_file() {
-        let re = busbar_config::load_as(&config_path, argv.providers.as_deref(), false).map_err(|r| boot_fatal(format!("config.yaml changed during boot: {r}")))?;
+        let re = busbar_config::load_as(&config_path, argv.providers.as_deref()).map_err(|r| boot_fatal(format!("config.yaml changed during boot: {r}")))?;
         if (!booted_from_overlay && re.source.0 != disk_boot_source) || re.providers_source.0 != settled.providers_source.0 { return Err(boot_fatal("config.yaml or providers.yaml changed on disk during boot; retry").into()); }
     }
     let mut staged_tx = if !hop_guards.is_empty() { store.as_ref().map(|s| busbar_admin::begin_store_transition(s, node.ledger().node_num())).transpose().map_err(boot_fatal)? } else { None };

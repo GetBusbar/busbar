@@ -370,7 +370,7 @@ fn legacy_columns_from_images(images: &[Image]) -> LegacyColumns {
 /// Returns a coded [`ConfigRefusal`] when `config_path` is unstamped, the store plugin is missing
 /// or refused, `auth.signing_key` cannot be resolved, or the R0 import refuses.
 pub fn migrate_store(config_path: &Path) -> Result<Option<Report>, ConfigRefusal> {
-    let (settled, _) = busbar_config::load::load_as_with_catalog(config_path, None, false)?;
+    let (settled, _) = busbar_config::load::load_as_with_catalog(config_path, None)?;
     let (module, raw_settings) = settled.store();
     if module == "memory" {
         return Ok(None);

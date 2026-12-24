@@ -168,7 +168,25 @@ impl Limit {
 impl_one! {
     fn parse_scope_field(v: &Value) -> Result<Option<String>, String> { let alias = crate::frozen_customer_text::METRIC_LABEL_GROUP; let read = |k: &str| match v.get(k).filter(|x| !x.is_null()) { None => Ok(None), Some(x) => x.as_str().filter(|s| !s.is_empty()).map(Some).ok_or_else(|| format!("`member_set`/`{alias}` must be a non-empty string")) }; match (read("member_set")?, read(alias)?) { (Some(a), Some(b)) if a != b => Err(format!("`member_set` and `{alias}` conflict")), (a, b) => Ok(a.or(b).map(str::to_owned)) } }
     pub(crate) fn judge_group_sets(doc: &Value, known_sets: &[&str], out: &mut Vec<String>) { for (name, entry) in doc.map_of("groups").into_iter().flatten() { let Some(name) = name.as_str() else { continue }; let child = entry.get("child_default").and_then(|c| c.seq_of("limits")); for limit in entry.seq_of("limits").into_iter().flatten().chain(child.into_iter().flatten()) { if let Ok(Some(ref set)) = parse_scope_field(limit) { if !known_sets.contains(&set.as_str()) { let msg = format!("groups.{name}.limits: unknown member_set `{set}`"); if !out.contains(&msg) { out.push(msg); } } } } } }
-    pub(crate) fn judge_groups(doc: &Value, out: &mut Vec<String>) { let bad = |v: &Value| !v.is_null() && v.as_str().and_then(Per::parse).is_none(); let Some(groups) = doc.map_of("groups") else { if doc.get("groups").is_some_and(|v| !v.is_null()) { out.push("groups: expected a mapping".to_owned()); } return; }; let check_limits = |label: &str, val: Option<&Value>, out: &mut Vec<String>| { let Some(v) = val.filter(|v| !v.is_null()) else { return; }; let Some(seq) = v.as_sequence() else { out.push(format!("{label}: expected a sequence")); return; }; for limit in seq { let Some(map) = limit.as_mapping() else { out.push(format!("{label}: each limit must be a mapping")); continue; }; out.extend(limit.get("per").is_some_and(bad).then(|| format!("{label}: invalid `per` (expected minute, hour, day, month, or total)"))); out.extend(parse_scope_field(limit).err().map(|why| format!("{label}: {why}"))); if limit.get("of").is_some_and(|v| !v.is_null() && v.as_str().filter(|s| !s.is_empty()).is_none()) { out.push(format!("{label}: `of` must be a non-empty string")); } let (mut metric_count, mut bad_amt) = (0usize, false); for (k, val) in map { let Some(w) = k.as_str() else { continue }; let is_builtin_or_amt = METRICS[..4].iter().any(|&(_, mw)| mw == w) || w == "amount"; let is_metric = if is_builtin_or_amt { !val.is_null() } else { !limit_meta(w) }; if is_metric { metric_count += 1; if val.as_u64().is_none() { bad_amt = true; } } } if metric_count == 0 { out.push(format!("{label}: entry names no metric")); } else if metric_count > 1 { out.push(format!("{label}: an entry names more than one metric; write one entry per limit")); }; if limit.get("amount").is_some_and(|v| !v.is_null()) && limit.str_of("of").filter(|s| !s.is_empty()).is_none() { out.push(format!("{label}: `amount` requires a non-empty `of`")); }; if bad_amt { out.push(format!("{label}: limit amount must be a non-negative integer")); } } }; for (name, entry) in groups { let Some(name) = name.as_str() else { out.push("groups: a group name must be text; quote numeric names".to_owned()); continue }; if !entry.is_null() && !entry.is_mapping() { out.push(format!("groups.{name}: expected a mapping")); continue; }; if entry.get("enabled").is_some_and(|v| !v.is_null() && v.as_bool().is_none()) { out.push(format!("groups.{name}: invalid `enabled` (expected boolean)")); }; if let Some(pv) = entry.get("parent").filter(|v| !v.is_null()) { if let Some(first_parent) = pv.as_str().filter(|s| !s.is_empty()) { let (mut cur, mut seen) = (Some(first_parent), vec![name]); while let Some(p) = cur { if seen.contains(&p) { out.push(format!("groups.{name}: parent cycle through `{p}`")); break; } let Some((_, p_entry)) = groups.iter().find(|(k, _)| k.as_str() == Some(p)) else { out.push(format!("groups.{name}: parent `{p}` does not exist")); break; }; seen.push(p); if seen.len() > MAX_GROUP_DEPTH { out.push(format!("groups.{name}: parent chain exceeds maximum depth of {MAX_GROUP_DEPTH}")); break; } cur = p_entry.str_of("parent").filter(|s| !s.is_empty()); } } else { out.push(format!("groups.{name}: invalid `parent` (expected non-empty string)")); } } check_limits(&format!("groups.{name}.limits"), entry.get("limits"), out); if let Some(cd) = entry.get("child_default").filter(|v| !v.is_null()) { if !cd.is_mapping() { out.push(format!("groups.{name}.child_default: expected a mapping")); } else { check_limits(&format!("groups.{name}.child_default.limits"), cd.get("limits"), out); } } } }
+    pub(crate) fn judge_groups(doc: &Value, out: &mut Vec<String>) { let bad = |v: &Value| !v.is_null() && v.as_str().and_then(Per::parse).is_none(); let Some(groups) = doc.map_of("groups") else { if doc.get("groups").is_some_and(|v| !v.is_null()) { out.push("groups: expected a mapping".to_owned()); } return; }; let check_limits = |label: &str, val: Option<&Value>, out: &mut Vec<String>| { let Some(v) = val.filter(|v| !v.is_null()) else { return; }; let Some(seq) = v.as_sequence() else { out.push(format!("{label}: expected a sequence")); return; }; for limit in seq { let Some(map) = limit.as_mapping() else { out.push(format!("{label}: each limit must be a mapping")); continue; }; out.extend(limit_refusals(limit).into_iter().map(|why| format!("{label}: {why}"))); out.extend(limit.get("per").is_some_and(bad).then(|| format!("{label}: invalid `per` (expected minute, hour, day, month, or total)"))); out.extend(parse_scope_field(limit).err().map(|why| format!("{label}: {why}"))); if limit.get("of").is_some_and(|v| !v.is_null() && v.as_str().filter(|s| !s.is_empty()).is_none()) { out.push(format!("{label}: `of` must be a non-empty string")); } let (mut metric_count, mut bad_amt) = (0usize, false); for (k, val) in map { let Some(w) = k.as_str() else { continue }; let is_builtin_or_amt = METRICS[..4].iter().any(|&(_, mw)| mw == w) || w == "amount"; let is_metric = if is_builtin_or_amt { !val.is_null() } else { !limit_meta(w) }; if is_metric { metric_count += 1; if val.as_u64().is_none() { bad_amt = true; } } } if metric_count == 0 { out.push(format!("{label}: entry names no metric")); } else if metric_count > 1 { out.push(format!("{label}: an entry names more than one metric; write one entry per limit")); }; if limit.get("amount").is_some_and(|v| !v.is_null()) && limit.str_of("of").filter(|s| !s.is_empty()).is_none() { out.push(format!("{label}: `amount` requires a non-empty `of`")); }; if bad_amt { out.push(format!("{label}: limit amount must be a non-negative integer")); } } }; for (name, entry) in groups { let Some(name) = name.as_str() else { out.push("groups: a group name must be text; quote numeric names".to_owned()); continue }; if !entry.is_null() && !entry.is_mapping() { out.push(format!("groups.{name}: expected a mapping")); continue; }; if entry.get("enabled").is_some_and(|v| !v.is_null() && v.as_bool().is_none()) { out.push(format!("groups.{name}: invalid `enabled` (expected boolean)")); }; if let Some(pv) = entry.get("parent").filter(|v| !v.is_null()) { if let Some(first_parent) = pv.as_str().filter(|s| !s.is_empty()) { let (mut cur, mut seen) = (Some(first_parent), vec![name]); while let Some(p) = cur { if seen.contains(&p) { out.push(format!("groups.{name}: parent cycle through `{p}`")); break; } let Some((_, p_entry)) = groups.iter().find(|(k, _)| k.as_str() == Some(p)) else { out.push(format!("groups.{name}: parent `{p}` does not exist")); break; }; seen.push(p); if seen.len() > MAX_GROUP_DEPTH { out.push(format!("groups.{name}: parent chain exceeds maximum depth of {MAX_GROUP_DEPTH}")); break; } cur = p_entry.str_of("parent").filter(|s| !s.is_empty()); } } else { out.push(format!("groups.{name}: invalid `parent` (expected non-empty string)")); } } check_limits(&format!("groups.{name}.limits"), entry.get("limits"), out); if let Some(cd) = entry.get("child_default").filter(|v| !v.is_null()) { if !cd.is_mapping() { out.push(format!("groups.{name}.child_default: expected a mapping")); } else { check_limits(&format!("groups.{name}.child_default.limits"), cd.get("limits"), out); } } } }
+}
+
+impl_one! {
+    /// Why the `groups:` limit `limit` would not do what it says: a window it lacks or cannot have, or an exhaustion policy this
+    /// release does not act on.
+    fn limit_refusals(limit: &Value) -> Vec<&'static str> {
+        let stated = |key: &str| limit.get(key).filter(|v| !v.is_null()).is_some();
+        let of = limit.str_of("of");
+        let concurrent = stated("concurrent") || of == Some("concurrent");
+        let budget = stated("budget") || matches!(of, Some("usd" | "cost"));
+        let rows = [
+            (!concurrent && !stated("per"), "a windowed limit needs `per` (minute, hour, day, month, or `total` for a lifetime cap)"),
+            (concurrent && stated("per"), "`concurrent` counts requests in flight and takes no `per`"),
+            (limit.get("on_exhaustion").is_some_and(|v| v.as_str() != Some("finish") || !budget), "`on_exhaustion` takes only `finish`, on a `budget` limit; leave it out to cut a session"),
+            (stated("downgrade_to") || (stated("on_exhaust") && limit.str_of("on_exhaust") != Some("block")), "`on_exhaust` other than `block`, and `downgrade_to`, are not available in this release: an exhausted budget refuses. Remove them (`on_exhaustion: finish` lets a live session finish)"),
+        ];
+        rows.into_iter().filter(|(bad, _)| *bad).map(|(_, why)| why).collect()
+    }
 }
 
 fn parse_per_field(v: &Value) -> Option<Option<Per>> {
@@ -224,7 +242,7 @@ impl Settled {
 
     /// Like [`Settled::rate_card`], freezing omitted `declared` plane classes at `0` for 1.5.5 legacy lanes while keeping invalid authored rates and omitted 1.6.0 classes unpriced.
     pub fn rate_card_with_declared(&self, term: &str, legacy: bool, declared: &[&str]) -> RateCard {
-        read_rate_card(&self.source.0, term, legacy, declared)
+        rate_card_of(&self.document(), term, legacy, declared)
     }
 
     /// Whether the plane `term` explicitly configures a `rate_card` or `fees` block (or legacy root pricing).
@@ -249,7 +267,7 @@ impl Settled {
 
     /// The `groups:` entries, in config order, each with the limits it states.
     pub fn limit_groups(&self) -> Vec<Group> {
-        parse_limit_groups(&self.source.0)
+        limit_groups_of(&self.document())
     }
 
     /// `audit.seal_every`: notary stamp cadence in milliseconds (1..=1000, default 1).
@@ -261,7 +279,7 @@ impl Settled {
 
     /// The `groups:` entries stating `enabled: false` (frozen: every request through one is refused).
     pub fn frozen_groups(&self) -> Vec<String> {
-        parse_frozen_groups(&self.source.0)
+        frozen_groups_of(&self.document())
     }
 }
 
@@ -314,8 +332,8 @@ impl Priced {
 }
 
 impl_one! {
-    /// [`Settled::rate_card_with_declared`] of the document `text`.
-    fn read_rate_card(text: &str, term: &str, legacy: bool, declared: &[&str]) -> RateCard { let Ok(doc) = document(text) else { return RateCard::default(); }; let (block, root) = (doc.get(term), legacy.then_some(&doc)); let rates = block.and_then(|b| b.get("rate_card")).or_else(|| root.and_then(|d| d.get("rate_card"))); let mut rate_card = RateCard::default(); for (lane, entry) in rates.and_then(Value::as_mapping).into_iter().flatten() { let Some(lane) = lane.as_str() else { continue }; let (units, is_legacy) = match entry.get("units") { Some(u) => { let clean = entry.as_mapping().is_some_and(|m| m.iter().all(|(k, _)| k.as_str() == Some("units"))); (clean.then_some(u), false) } None => { let ok_legacy = legacy && entry.as_mapping().is_some_and(|m| !m.is_empty() && m.iter().all(|(k, _)| k.as_str().and_then(|s| s.strip_suffix("_utok")).is_some_and(|base| !base.is_empty() && (declared.is_empty() || declared.contains(&base))))); (ok_legacy.then_some(entry), ok_legacy) } }; let Some(pairs) = units.and_then(Value::as_mapping) else { rate_card.lanes.push((lane.to_owned(), Vec::new())); continue; }; let mut authored = Vec::new(); let mut rates: Vec<(String, u128)> = pairs.iter().filter_map(|(c, r)| { let name = c.as_str().and_then(|s| if is_legacy { s.strip_suffix("_utok") } else { Some(s) })?; if authored.contains(&name) { return None; } authored.push(name); Some((name.to_owned(), u128::from(nanos(r)?))) }).collect(); if is_legacy { lift_1_5_5(&mut rates, &authored); for &class in declared { if !matches!(class, "per_request" | "per_session") && !authored.contains(&class) && !rates.iter().any(|(c, _)| c == class) { rates.push((class.to_owned(), 0)); } } } rate_card.lanes.push((lane.to_owned(), rates)); } let fees = block.and_then(|b| b.get("fees")); let fee = fees.and_then(|f| f.get("per_request")).or_else(|| root.and_then(|d| d.get("per_request_fee"))); let sess = fees.and_then(|f| f.get("per_session")); let mut bad_fee = fees.is_some_and(|f| f.as_mapping().is_none_or(|m| m.iter().any(|(k, _)| !matches!(k.as_str(), Some("per_request" | "per_session"))))); let mut take = |v: Option<&Value>| match v { None => 0, Some(v) => valid_fee(v).map_or_else(|| { bad_fee = true; 0 }, u128::from) }; rate_card.fee_minor = take(fee); rate_card.session_fee_minor = take(sess); rate_card.invalid_fees = bad_fee; rate_card }
+    /// [`Settled::rate_card_with_declared`] of the document `doc`.
+    fn rate_card_of(doc: &Value, term: &str, legacy: bool, declared: &[&str]) -> RateCard { let (block, root) = (doc.get(term), legacy.then_some(doc)); let rates = block.and_then(|b| b.get("rate_card")).or_else(|| root.and_then(|d| d.get("rate_card"))); let mut rate_card = RateCard::default(); for (lane, entry) in rates.and_then(Value::as_mapping).into_iter().flatten() { let Some(lane) = lane.as_str() else { continue }; let (units, is_legacy) = match entry.get("units") { Some(u) => { let clean = entry.as_mapping().is_some_and(|m| m.iter().all(|(k, _)| k.as_str() == Some("units"))); (clean.then_some(u), false) } None => { let ok_legacy = legacy && entry.as_mapping().is_some_and(|m| !m.is_empty() && m.iter().all(|(k, _)| k.as_str().and_then(|s| s.strip_suffix("_utok")).is_some_and(|base| !base.is_empty() && (declared.is_empty() || declared.contains(&base))))); (ok_legacy.then_some(entry), ok_legacy) } }; let Some(pairs) = units.and_then(Value::as_mapping) else { rate_card.lanes.push((lane.to_owned(), Vec::new())); continue; }; let mut authored = Vec::new(); let mut rates: Vec<(String, u128)> = pairs.iter().filter_map(|(c, r)| { let name = c.as_str().and_then(|s| if is_legacy { s.strip_suffix("_utok") } else { Some(s) })?; if authored.contains(&name) { return None; } authored.push(name); Some((name.to_owned(), u128::from(nanos(r)?))) }).collect(); if is_legacy { lift_1_5_5(&mut rates, &authored); for &class in declared { if !matches!(class, "per_request" | "per_session") && !authored.contains(&class) && !rates.iter().any(|(c, _)| c == class) { rates.push((class.to_owned(), 0)); } } } rate_card.lanes.push((lane.to_owned(), rates)); } let fees = block.and_then(|b| b.get("fees")); let fee = fees.and_then(|f| f.get("per_request")).or_else(|| root.and_then(|d| d.get("per_request_fee"))); let sess = fees.and_then(|f| f.get("per_session")); let mut bad_fee = fees.is_some_and(|f| f.as_mapping().is_none_or(|m| m.iter().any(|(k, _)| !matches!(k.as_str(), Some("per_request" | "per_session"))))); let mut take = |v: Option<&Value>| match v { None => 0, Some(v) => valid_fee(v).map_or_else(|| { bad_fee = true; 0 }, u128::from) }; rate_card.fee_minor = take(fee); rate_card.session_fee_minor = take(sess); rate_card.invalid_fees = bad_fee; rate_card }
 }
 
 /// A 1.5.5 lane (`<class>_utok` per token, no `units:`) as 1.5.5 billed it: zero or absent `cache_write`
@@ -352,9 +370,10 @@ fn lift_1_5_5(rates: &mut Vec<(String, u128)>, authored: &[&str]) {
 
 /// [`Settled::frozen_groups`] of the config document `text`.
 pub fn parse_frozen_groups(text: &str) -> Vec<String> {
-    let Ok(doc) = document(text) else {
-        return Vec::new();
-    };
+    document(text).map_or_else(|_| Vec::new(), |doc| frozen_groups_of(&doc))
+}
+
+fn frozen_groups_of(doc: &Value) -> Vec<String> {
     doc.map_of("groups")
         .into_iter()
         .flatten()
@@ -378,9 +397,10 @@ pub fn limit_word(key: &str) -> bool {
 
 /// [`Settled::limit_groups`] of the config document `text`.
 pub fn parse_limit_groups(text: &str) -> Vec<Group> {
-    let Ok(doc) = document(text) else {
-        return Vec::new();
-    };
+    document(text).map_or_else(|_| Vec::new(), |doc| limit_groups_of(&doc))
+}
+
+fn limit_groups_of(doc: &Value) -> Vec<Group> {
     let mut out = Vec::new();
     for (name, entry) in doc.map_of("groups").into_iter().flatten() {
         let Some(name) = name.as_str() else { continue };
@@ -437,8 +457,9 @@ mod tests {
 
     #[test]
     fn a_card_prices_each_lane_in_nano_units_and_states_its_fee() {
-        let card = read_rate_card(
-            "pools:\n  rate_card:\n    m: { units: { input: 2000, output: 0.5 } }\n  fees: { per_request: 1 }\n",
+        let card = rate_card_of(
+            &document("pools:\n  rate_card:\n    m: { units: { input: 2000, output: 0.5 } }\n  fees: { per_request: 1 }\n")
+                .expect("yaml"),
             "pools",
             true,
             &[],

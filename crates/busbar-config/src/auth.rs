@@ -7,7 +7,7 @@ use crate::load::DocExt as _;
 use busbar_host::errors::Refusal;
 use busbar_plugin_sdk::yaml::prelude::*;
 
-use crate::load::{document, json, Settled};
+use crate::load::{json, Settled};
 use crate::Plane;
 
 const ROLE_BINDING_INVALID: u16 = 3114;
@@ -116,7 +116,7 @@ impl Settled {
     /// [`crate::Key::None`]: a reference this core cannot resolve, which refuses boot and reload. An inline value is
     /// refused at load ([`crate::rules`]) and is never a key.
     pub fn signing_key(&self) -> Option<crate::Key> {
-        let doc = document(&self.source.0).ok()?;
+        let doc = self.document();
         let stated = doc.get("auth")?.get("signing_key")?;
         if stated.is_null() || stated.as_str() == Some("none") {
             return None;
@@ -152,7 +152,7 @@ impl Settled {
                 .and_then(Value::as_sequence)
                 .into_iter()
                 .flatten()
-                .filter_map(Value::as_str);
+                .filter_map(chain_word);
             words.map(|word| member(word, providers)).collect()
         };
         let mut data = chain("chain");
@@ -217,7 +217,7 @@ impl Settled {
     pub fn judge_mint_path(&self, operator_modules: &[&str]) -> Vec<String> {
         let doc = self.document();
         let written = doc.at_seq("auth", "admin_auth");
-        if written.is_some_and(|names| names.iter().all(|n| n.as_str().is_none())) {
+        if written.is_some_and(|names| names.iter().all(|n| chain_word(n).is_none())) {
             return vec![Refusal::new(
                 CHAIN_INVALID,
                 "auth.admin_auth is empty, so no admin credential would be admitted",
@@ -229,6 +229,15 @@ impl Settled {
             return Vec::new();
         }
         let default_op = operator_modules.first().copied().unwrap_or("operator");
+        let bindings = self.bindings();
+        let named = self.verb_bindings();
+        let granted = |name: &str| {
+            let mut of_member = bindings.iter().filter(|b| b.member == name);
+            let mints = |(m, _, verbs): &(String, String, Vec<String>)| {
+                m == name && verbs.iter().any(|v| v == "post_keys")
+            };
+            of_member.any(|b| b.admin_scope.as_deref() == Some("full")) || named.iter().any(mints)
+        };
         let usable = chains.admin.iter().any(|member| {
             let Member::Provider { name, module, .. } = member else {
                 return false;
@@ -239,7 +248,8 @@ impl Settled {
                 stated("settings").is_some_and(|s| !s.pairs().is_empty())
                     || stated("token").is_some_and(|t| !t.is_null())
             } else {
-                stated("max_admin_scope").and_then(Value::as_str) == Some("full")
+                let ceiling = stated("max_admin_scope").and_then(Value::as_str);
+                ceiling.map(str::trim) == Some("full") && granted(name)
             }
         });
         if usable {
@@ -274,7 +284,7 @@ impl Settled {
             .into_iter()
             .flatten()
             .filter_map(|(name, entry)| {
-                let scope = match entry.str_of("max_admin_scope") {
+                let scope = match entry.str_of("max_admin_scope").map(str::trim) {
                     Some("full") => "full",
                     _ => "read-only",
                 };
@@ -391,6 +401,42 @@ impl Settled {
     }
 }
 
+impl_one! {
+    /// The word a chain entry names its member by: its text, or the one key of `{module: WORD}`.
+    fn chain_word(entry: &Value) -> Option<&str> { entry.as_str().or_else(|| match entry.as_mapping()?.as_slice() { [(key, word)] if key.as_str() == Some("module") => word.as_str(), _ => None }) }
+    /// Refuses a chain that is no list, and every entry of one that names no member: none is silently skipped.
+    pub(crate) fn judge_shapes(doc: &Value, out: &mut Vec<String>) {
+        let mut refuse = |text: String| out.push(Refusal::new(CHAIN_INVALID, text).to_string());
+        for key in ["chain", "admin_auth"] {
+            let Some(chain) = doc.path("auth", key).filter(|v| !v.is_null()) else { continue; };
+            if !chain.is_sequence() { refuse(format!("auth.{key} must be a list of identity provider names")); }
+            for (at, _) in chain.items().iter().enumerate().filter(|(_, e)| chain_word(e).is_none()) { refuse(format!("auth.{key}[{at}] names no identity provider: write its name as text")); }
+        }
+    }
+    /// Refuses a role binding core would read as another one: a role that is not text, or a group `groups:` does not define.
+    fn judge_roles(doc: &Value, out: &mut Vec<String>) {
+        let mut refuse = |text: String| out.push(Refusal::new(ROLE_BINDING_INVALID, text).to_string());
+        for (module, roles) in doc.at_map("auth", "role_bindings").into_iter().flatten() {
+            let module = module.as_str().unwrap_or_default();
+            for (role, binding) in roles.pairs() {
+                let Some(role) = role.as_str() else { refuse(format!("role_bindings.{module} has a role name that is not text; quote it")); continue; };
+                let group = binding.str_of("group").map(str::trim).filter(|g| !g.is_empty() && doc.path("groups", g).is_none());
+                if let Some(group) = group { refuse(format!("role_bindings.{module}.{role} names group '{group}', which does not exist: define it under `groups:`")); }
+            }
+        }
+    }
+    /// Refuses an enabled delegated mint with no lifetime or nobody to use it, and more than two verify-only keys.
+    fn judge_delegation(doc: &Value, out: &mut Vec<String>) {
+        let auth = |key: &str| doc.path("auth", key).filter(|v| !v.is_null());
+        if let Some(mint) = auth("policy").and_then(|p| p.get("delegated_mint")).filter(|m| m.bool_of("enabled") == Some(true)) {
+            if mint.get("max_ttl").is_none() { out.push("auth.policy.delegated_mint.max_ttl is required when `enabled: true`".into()); }
+            let named = |v: &Value| !v.items().is_empty() || !v.pairs().is_empty();
+            if !mint.get("principals").into_iter().flat_map(|p| p.pairs()).any(|(_, who)| named(who)) { out.push("auth.policy.delegated_mint.principals names nobody, so nobody could delegate: list `groups`, `labels` or `ids`".into()); }
+        }
+        if auth("signing_keys_verify_only").is_some_and(|old| !old.is_sequence() || old.items().len() > 2) { out.push("auth.signing_keys_verify_only must be a list of at most two secret references".into()); }
+    }
+}
+
 /// The chain member `word` names: a built-in, else its `identity-providers` entry (or the module itself).
 fn member(word: &str, providers: Option<&Value>) -> Member {
     match word {
@@ -453,16 +499,7 @@ fn member(word: &str, providers: Option<&Value>) -> Member {
 /// resolved text, or the reference as written when it does not resolve (the plugin refuses it at open). Any other
 /// value is written as it is.
 fn reference(value: &Value, out: &mut String) {
-    let env = value.str_of("env");
-    let file = value.str_of("file");
-    let resolved = match (env, file) {
-        (Some(var), _) => std::env::var(var).ok(),
-        (None, Some(path)) => std::fs::read_to_string(path)
-            .ok()
-            .map(|text| text.trim_end_matches(['\n', '\r']).to_owned()),
-        (None, None) => None,
-    };
-    match resolved {
+    match crate::load::env_or_file(value).and_then(|key| key.value()) {
         Some(text) => json(&Value::Text(text), out),
         None => json(value, out),
     }
@@ -565,7 +602,7 @@ impl Settled {
 
     /// Returns the authored `identity-providers.<name>` entry, if defined.
     pub fn identity_provider(&self, name: &str) -> Option<Member> {
-        let doc = document(&self.source.0).ok()?;
+        let doc = self.document();
         let providers = doc.get("identity-providers");
         providers?.get(name)?;
         Some(member(name, providers))
@@ -648,7 +685,7 @@ impl Settled {
             teams: teams.collect(),
             binding_modes: texts(policy.and_then(|p| p.get("binding_modes"))),
             ceilings,
-            public_url: doc.str_of("public_url").map(str::to_owned),
+            public_url: self.public_url(),
         }
     }
 }
@@ -679,6 +716,8 @@ pub(crate) fn judge_durations(doc: &Value, out: &mut Vec<String>) {
     if let Some(policy) = at("auth.policy") {
         judge_policy(policy, out);
     }
+    judge_delegation(doc, out);
+    judge_roles(doc, out);
 }
 
 impl_one! {
@@ -882,7 +921,7 @@ mod tests {
             format!("{operator}auth:\n  chain: [keys]\n"),
             format!("{operator}auth:\n  chain: [keys]\n  admin_auth: [root]\n"),
             "identity-providers:\n  corp: { module: oidc, max_admin_scope: full }\nauth:\n  chain: [keys]\n  \
-             admin_auth: [corp]\n"
+             admin_auth: [corp]\n  role_bindings:\n    corp: { admins: { admin_scope: full } }\n"
                 .to_owned(),
         ] {
             assert!(judge(&accepted).is_empty(), "{accepted}");

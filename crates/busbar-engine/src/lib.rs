@@ -23,7 +23,7 @@ opaque_debug!(audit::Ledger => "Ledger(..)", authn::Keys => "Keys(..)", trust::T
 pub mod atrest;
 pub mod audit;
 pub mod authn;
-mod byok;
+pub mod byok;
 #[cfg(test)]
 #[path = "byok_tests.rs"]
 mod byok_tests;
@@ -78,6 +78,8 @@ pub(crate) fn lock_of<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T
 mod admin_class_tests;
 #[cfg(test)]
 mod failover_tests;
+#[cfg(test)]
+mod hooks_policy_tests;
 #[cfg(test)]
 mod hooks_tests;
 #[cfg(test)]

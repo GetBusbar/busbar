@@ -20,7 +20,7 @@ request whose caller was verified to a key, on a route that opens no unit (a lis
 moves no money), writes exactly one such line too: its principal, the status it was answered, no
 usage, no fee and no billing evidence. Nothing ledgered it, so nothing is counted for it. Answered
 with a refusal, an authenticated caller's line states that refusal, never a completed request. That
-line never waits for its commit, even under `advanced.wait_for_commit`. An unverified or public
+line never waits for its commit. An unverified or public
 answer writes no line of its own, and a door rejection (such as a `401` refusal of an unverified
 caller) is counted only. It is linked to its
 predecessor by a fingerprint and carries no signature of its own. Authorship is proven for a whole

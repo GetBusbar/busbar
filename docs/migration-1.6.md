@@ -366,8 +366,8 @@ from the launcher when convenient. An empty `BUSBAR_PROVIDERS` counts as unset.
 | `BUSBAR_PROVIDERS` | read as the catalog path, as 1.5.5 did, unless `--providers` names one | `providers_file:` or `--providers` |
 | `BUSBAR_WORKER_THREADS` | chooses the data worker count, as 1.5.5 did: it wins over the key | `advanced.worker_threads` |
 | `TOKIO_WORKER_THREADS` | chooses the data worker count when the key is unset, as 1.5.5 did | `advanced.worker_threads` |
-| `BUSBAR_UPSTREAM_HTTP1_ONLY` | applied over the key, as 1.5.5 did (`0` or empty off) | `outbound.http1_only` |
-| `BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE` | applied over the key, as 1.5.5 did (`0` or empty off) | `outbound.h2_prior_knowledge` |
+| `BUSBAR_UPSTREAM_HTTP1_ONLY` | not read: the HTTP transport chooses the protocol | none in this release |
+| `BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE` | not read: the HTTP transport chooses the protocol | none in this release |
 
 The data worker count is chosen as in 1.5.5: `BUSBAR_WORKER_THREADS`, then `advanced.worker_threads`
 (1 or more; at most 128 run, as in 1.5.5), then `TOKIO_WORKER_THREADS`; a variable that is not a positive integer is said once
@@ -1142,16 +1142,14 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   so once at start; it is not refused. `BUSBAR_WORKER_THREADS` still wins over the key and
   `TOKIO_WORKER_THREADS` still stands in for an unset key, as in 1.5.5. Without any of them, one
   data worker runs per CPU core the process may use.
-- Operator settings left `advanced` for their own sections: `advanced.upstream_http1_only` and
-  `advanced.upstream_h2_prior_knowledge` (1.5.5 keys) are `outbound.http1_only` and
-  `outbound.h2_prior_knowledge`; `advanced.response_headers.server_timing` (1.5.5) is
-  `telemetry.response_headers.server_timing`; `advanced.tls`,
-  `advanced.proxy_resolution` and `advanced.block_private_addresses` are under `outbound`,
-  `advanced.trusted_proxies` and `advanced.forwarded_header` are `client_address.trusted_proxies`
-  and `client_address.header`, and `advanced.shutdown.deregister_delay` is
-  `shutdown.deregister_delay`, whose default is now none (v1.5.5 had no interval). A configuration
-  carrying an old key loads and behaves the same: the value is carried to the new home (a new key
+- Operator settings left `advanced` for their own sections: `advanced.response_headers` is
+  `telemetry.response_headers`; `advanced.tls` and `advanced.block_private_addresses` are under `outbound`; and
+  `advanced.shutdown.deregister_delay` is `shutdown.deregister_delay`, whose default is now none (v1.5.5 had no
+  interval). A configuration carrying one loads and behaves the same: the value is carried to the new home (a new key
   also written wins), one warning line names the move, and the old key is never written back.
+- `advanced.upstream_http1_only`, `advanced.upstream_h2_prior_knowledge`, `advanced.proxy_resolution`,
+  `advanced.trusted_proxies` and `advanced.forwarded_header` are not settings of this release: an old configuration
+  carrying one loads, ignores it and says so in one warning line.
 
 #### Plane names in integrations
 
@@ -2116,8 +2114,8 @@ config mutability explicit and **durable by default**.
 | `BUSBAR_PROVIDERS` | `providers_file:` (top-level; relative to config.yaml; default `providers.yaml` next to it), or the `--providers <path>` flag. |
 | `BUSBAR_CONFIG_OVERLAY` | `config.overlay.file` |
 | `BUSBAR_WORKER_THREADS` | `advanced.worker_threads` |
-| `BUSBAR_UPSTREAM_HTTP1_ONLY` | `advanced.upstream_http1_only` |
-| `BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE` | `advanced.upstream_h2_prior_knowledge` |
+| `BUSBAR_UPSTREAM_HTTP1_ONLY` | none in this release: the HTTP transport chooses the protocol |
+| `BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE` | none in this release: the HTTP transport chooses the protocol |
 
 `BUSBAR_CONFIG` (which locates config.yaml), secret `{ env: NAME }` references, `RUST_LOG`, and
 `TOKIO_WORKER_THREADS` (a standard tokio fallback) are unchanged.

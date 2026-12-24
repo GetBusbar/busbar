@@ -24,7 +24,7 @@ crates/busbar-artifact-verifier/src/tarball.rs	6
 crates/busbar-config/src/auth.rs	12
 crates/busbar-config/src/exports.rs	2
 crates/busbar-config/src/hooks.rs	7
-crates/busbar-config/src/load.rs	21
+crates/busbar-config/src/load.rs	20
 crates/busbar-config/src/money.rs	10
 crates/busbar-config/src/outbound.rs	8
 crates/busbar-config/src/planes.rs	22

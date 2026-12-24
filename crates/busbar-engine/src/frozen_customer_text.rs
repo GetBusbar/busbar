@@ -7,6 +7,7 @@
 pub const HEADER_API_KEY: &str = "x-api-key";
 pub const HEADER_GOOG_API_KEY: &str = "x-goog-api-key";
 pub const HEADER_RETIRED_ADMIN: &str = "x-admin-token";
+pub const HEADER_PROOF: &str = "dpop";
 
 pub const WELL_KNOWN_AUTH_SERVER: &str = "/.well-known/oauth-authorization-server";
 pub const WELL_KNOWN_PROTECTED_RESOURCE: &str = "/.well-known/oauth-protected-resource";

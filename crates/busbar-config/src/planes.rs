@@ -113,6 +113,13 @@ pub struct Approval {
 /// Per-member routing parameters in a member set: `(weight, capacities)`.
 pub type SetMemberParams = (u64, Vec<(String, u64)>);
 
+/// The operator's labels on one member of a member set (`tier:`, `tags:`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Labels {
+    pub tier: Option<String>,
+    pub tags: Vec<String>,
+}
+
 /// A lane's circuit breaker: `(consecutive_n, base_cooldown_secs, max_cooldown_secs)`.
 pub type Breaker = (u64, u64, u64);
 /// The documented breaker defaults: each field a set does not write, and a member walked alone.
@@ -128,6 +135,8 @@ pub struct Walks {
     pub sets: Vec<(String, Vec<String>)>,
     /// Per set (parallel to `sets`): `(weight, capacities)` for each listed member.
     pub set_params: Vec<Vec<SetMemberParams>>,
+    /// Per set (parallel to `sets`): the tier and tags of each listed member, which a gate restricts and ranks by.
+    pub set_labels: Vec<Vec<Labels>>,
     /// Per set (parallel to `sets`): optional strategy/policy word (e.g. `cheapest`, `fastest`).
     pub set_strategies: Vec<Option<String>>,
     /// Per set (parallel to `sets`): optional `on_exhausted.fallback` set name.
@@ -380,14 +389,10 @@ fn judge_trust(
             ));
             continue;
         }
-        let ne = |v: Option<&Value>| match v {
-            Some(Value::Array(a)) => !a.is_empty(),
-            Some(Value::Text(s)) => !s.trim().is_empty(),
-            Some(Value::Map(m)) => !m.is_empty(),
-            _ => false,
+        // Judged on the block as it is read, so either pin spelling counts and so does the provider catalog's.
+        let has_tls_root = |tls: Option<&busbar_host::tls::Trust>| {
+            tls.is_some_and(|t| !t.pins.is_empty() || !t.anchors.is_empty())
         };
-        let has_tls_root =
-            |tls: Option<&Value>| tls.is_some_and(|t| ne(t.get("pin_spki")) || ne(t.get("trust")));
         let outbound_rooted = |m: &Value| {
             let named = m.str_of("provider");
             let entry = providers.iter().find(|p| Some(p.name.as_str()) == named);
@@ -401,11 +406,9 @@ fn judge_trust(
             let (name, approval) = **entry;
             let items = approval.map_of("items");
             let m = member(name);
-            let provider_tls = m
-                .and_then(|m| m.get("provider"))
-                .and_then(Value::as_str)
-                .and_then(|p| doc.get("providers").and_then(|ps| ps.get(p)))
-                .and_then(|p| p.get("tls"));
+            let named = m.and_then(|m| m.str_of("provider"));
+            let provider = providers.iter().find(|p| Some(p.name.as_str()) == named);
+            let own_tls = m.and_then(|m| crate::outbound::provider(name, m).ok().flatten());
             let program = m.and_then(|m| m.get("command")).and_then(|c| c.get("pin"));
             let has_program_pin = program.is_some_and(|p| {
                 if let Some(s) = p.as_str() {
@@ -431,8 +434,8 @@ fn judge_trust(
             });
             items.is_some_and(|items| !items.is_empty())
                 && approval.get("root").is_none_or(Value::is_null)
-                && !has_tls_root(m.and_then(|m| m.get("tls")))
-                && !has_tls_root(provider_tls)
+                && !has_tls_root(own_tls.as_ref())
+                && !has_tls_root(provider.and_then(|p| p.tls.as_ref()))
                 && outbound.base.anchors.is_empty()
                 && !m.is_some_and(outbound_rooted)
                 && !has_program_pin
@@ -559,8 +562,13 @@ impl_one! {
     fn hook_shape(code: u16, at: &str, block: &Value) -> Option<String> { let list = |v: &Value| v.as_sequence().is_some_and(|s| s.iter().all(|i| i.as_str().or_else(|| i.str_of("name")).is_some())); let ok = block.get("hooks").is_none_or(|v| v.is_null() || list(v) || v.as_mapping().is_some_and(|m| m.iter().all(|(_, v)| v.is_null() || v.as_str().is_some() || list(v)))); (!ok).then(|| coded(code, format!("{at}.hooks: expected a list of hook names or a stage map of lists"))) }
     /// The refusals of a member's `command:` whose `argv` or `env` holds a value that is not text (never echoed), which [`StdioCommand`] would drop.
     fn command_shape(at: &str, member: &Value) -> Vec<String> { let Some(command) = member.get("command") else { return Vec::new(); }; let mut bad = Vec::new(); if let Some(argv) = command.get("argv") { if !argv.is_sequence() { bad.push("argv must be a list of text".to_owned()); } bad.extend(argv.items().iter().enumerate().filter(|(_, v)| v.as_str().is_none()).map(|(i, _)| format!("argv[{i}] must be text; quote numbers"))); }; if let Some(env) = command.get("env").filter(|v| !v.is_null()) { if !env.is_mapping() { bad.push("env must map names to text".to_owned()); } bad.extend(env.pairs().iter().filter(|(k, v)| k.as_str().is_none() || v.as_str().is_none()).map(|(k, _)| format!("env.{} must be text", k.as_str().unwrap_or("<a name that is not text>")))); } bad.iter().map(|why| coded(SECTION_INVALID, format!("{at}.command.{why}"))).collect() }
-    /// The refusals of a set's `weights:` values that are no whole number of at least 1.
-    fn bad_weights(set: &str, entry: &Value) -> Vec<String> { entry.map_of("weights").into_iter().flatten().filter(|(_, w)| w.as_u64().is_none_or(|w| w == 0)).map(|(name, _)| coded(MEMBER_SET_MEMBERS_INVALID, format!("member set '{set}' member '{}' weight must be >= 1", name.as_str().unwrap_or_default()))).collect() }
+    /// The refusal of member `name`'s weight `w` (its own `weight:` or its `weights:` entry) when it is no whole number from 1 to `u32::MAX`.
+    fn bad_weight(set: &str, name: &str, w: &Value) -> Option<String> { let got = w.as_u64(); if got.is_some_and(|w| (1..=u64::from(u32::MAX)).contains(&w)) { return None; } let got = if got == Some(0) { "(got 0)" } else { "as a whole number, at most 4294967295" }; Some(coded(MEMBER_SET_MEMBERS_INVALID, format!("member set '{set}' member '{name}' weight must be >= 1 {got}"))) }
+    fn bad_weights(set: &str, entry: &Value) -> Vec<String> { entry.map_of("weights").into_iter().flatten().filter_map(|(name, w)| bad_weight(set, name.as_str().unwrap_or_default(), w)).collect() }
+    /// The refusal of an `upstream_credentials` value written `at` that is none of its three words, which would be read as `own`.
+    fn bad_mode(at: &str, block: &Value) -> Option<String> { let mode = block.get(CREDENTIALS).filter(|m| !m.is_null())?; (!matches!(mode.as_str(), Some("own" | "passthrough" | "connection"))).then(|| coded(SECTION_INVALID, format!("`{at}.{CREDENTIALS}` must be `own`, `passthrough` or `connection`"))) }
+    /// The refusals of a member set entry's `tier:` and `tags:` a gate could not read.
+    fn bad_labels(set: &str, name: &str, member: &Value) -> Vec<String> { let stated = |key: &str| member.get(key).filter(|v| !v.is_null()); let rows = [(stated("tier").is_some_and(|t| t.as_str().is_none()), "tier must be text"), (stated("tags").is_some_and(|t| !crate::load::all_text(t)), "tags must be a list of text")]; rows.into_iter().filter(|(bad, _)| *bad).map(|(_, why)| coded(MEMBER_SET_MEMBERS_INVALID, format!("member set '{set}' member '{name}' {why}"))).collect() }
     fn bad_hook(at: &str, hook: &str) -> String { coded(HOOK_INVALID, format!("{at}.hooks: names `{hook}`, which is not defined in the top-level `hooks:` map. Define it there, or remove the reference.")) }
 }
 
@@ -907,7 +915,7 @@ impl Settled {
                 let (Some(set), Some(listed)) = (set.as_str(), entry.seq_of("members")) else {
                     continue;
                 };
-                let (mut names, mut params) = (Vec::new(), Vec::new());
+                let (mut names, mut params, mut labels) = (Vec::new(), Vec::new(), Vec::new());
                 let set_weights = entry.map_of("weights");
                 for member in listed {
                     let Some(name) = member
@@ -940,6 +948,11 @@ impl Settled {
                         Some((k.to_owned(), v.as_u64()?))
                     });
                     params.push((weight, caps.collect()));
+                    let tags = member.seq_of("tags").into_iter().flatten();
+                    labels.push(Labels {
+                        tier: member.str_of("tier").map(str::to_owned),
+                        tags: tags.filter_map(Value::as_str).map(str::to_owned).collect(),
+                    });
                 }
                 let strat = ["strategy", "policy", "routing"]
                     .into_iter()
@@ -953,6 +966,7 @@ impl Settled {
                 });
                 out.sets.push((set.to_owned(), names));
                 out.set_params.push(params);
+                out.set_labels.push(labels);
                 out.set_strategies.push(strat);
                 out.set_fallback.push(fb);
                 out.set_explicit_weights
@@ -963,6 +977,21 @@ impl Settled {
             }
         }
         out
+    }
+
+    impl_one! {
+        /// The members of `plane` a call by their own name takes upstream on the caller's key (`upstream_credentials: passthrough`,
+        /// their own word, else the block's default), and whether the word is their own.
+        pub fn passthrough_members(&self, plane: &Plane) -> Vec<(String, bool)> {
+            let (doc, passes, mut out) = (self.document(), |word: &str| word == "passthrough", Vec::new());
+            let default = doc.get(plane.term.as_str()).and_then(|b| b.str_of(CREDENTIALS)).is_some_and(passes);
+            let block = self.written(&doc, plane);
+            for (name, member) in plane.members.iter().filter_map(|pointer| parent(&block, pointer)).flatten() {
+                let own = member.str_of(CREDENTIALS);
+                out.extend(name.as_str().filter(|_| own.map_or(default, passes)).map(|name| (name.to_owned(), own.is_some())));
+            }
+            out
+        }
     }
 
     /// The member sets the planes' blocks write (an entry whose `members` is a list).
@@ -1063,7 +1092,9 @@ impl Settled {
             }
         }
         out.extend(inert_limits(&doc));
-        out.extend(crate::exports::judge(&doc, &mut Vec::new()));
+        out.extend(
+            crate::strict::carried(&crate::load::document(&self.source.0).unwrap_or(Value::Null)).1,
+        );
         out
     }
 
@@ -1189,7 +1220,12 @@ impl Settled {
                 let loc = format!("groups.{gname}.{path}");
                 for entry in entries.into_iter().flatten() {
                     let of = entry.str_of("of");
-                    let of = of.filter(|o| !matches!(*o, "usd" | "cost" | "requests") && !unit(o));
+                    // `amount` counts any built-in metric its `of` names; a `budget` is of money, requests or a unit.
+                    let counted =
+                        |o: &str| entry.get("amount").is_some() && crate::Metric::of(o).is_some();
+                    let of = of.filter(|o| {
+                        !matches!(*o, "usd" | "cost" | "requests") && !counted(o) && !unit(o)
+                    });
                     let keys = entry.pairs().iter().filter_map(|(k, _)| k.as_str());
                     let keys = keys.filter(|k| !crate::money::limit_word(k) && !unit(k));
                     let bad = of.into_iter().chain(keys);
@@ -1216,8 +1252,23 @@ impl Settled {
         let mut reached: Vec<&Provider> = Vec::new();
         for plane in planes {
             let term = plane.term.as_str();
+            if doc.path(term, "usage_observations").is_some() {
+                out.push(coded(3171, format!("`{term}.usage_observations` is reserved and not supported in 1.6.0: usage is recorded by the plane. Remove it")));
+            }
             if let Some(routes) = doc.at_map(term, "routes") {
                 for (rk, rv) in routes {
+                    let listen = rv.path("media", "listen").filter(|v| !v.is_null());
+                    let bare = |v: &Value| {
+                        v.as_str()
+                            .is_some_and(|s| s.trim().parse::<std::net::IpAddr>().is_ok())
+                    };
+                    if listen.is_some_and(|v| !bare(v)) {
+                        let rid = rk.as_u64().map_or_else(
+                            || rk.as_str().unwrap_or_default().to_owned(),
+                            |n| n.to_string(),
+                        );
+                        out.push(coded(SECTION_INVALID, format!("{term}.routes.{rid}.media.listen must be an IP address with no port")));
+                    }
                     if let Some(ai) = rv.get("auth_instances").filter(|v| !v.is_null()) {
                         let bad = match ai.as_sequence() {
                             Some(seq) if !seq.is_empty() => seq
@@ -1251,11 +1302,22 @@ impl Settled {
                     .trim_start_matches('/')
                     .trim_end_matches("/*")
                     .replace('/', ".");
+                let mut seen: Vec<&str> = Vec::new();
                 for (name, member) in parent(&block, pointer).into_iter().flatten() {
                     let Some(name) = name.as_str() else {
                         continue;
                     };
                     let at = format!("{term}.{path}.{name}");
+                    // A legacy root block adopted into this one may restate a name: neither definition may win silently.
+                    if seen.contains(&name) {
+                        lines.push(coded(SECTION_INVALID, format!("`{at}` is defined twice (here and under the root `{path}:`); keep one")));
+                    }
+                    seen.push(name);
+                    lines.extend(bad_mode(&at, member));
+                    let accepted = member.get("insecure_transport").filter(|v| !v.is_null());
+                    let judged =
+                        |v| crate::rules::acceptance_at(&format!("{at}.insecure_transport"), v);
+                    lines.extend(accepted.and_then(|v| judged(v).err()));
                     lines.extend(hook_shape(HOOK_INVALID, &at, member));
                     lines.extend(command_shape(&at, member));
                     for hook in hooks(member) {
@@ -1357,7 +1419,9 @@ impl Settled {
                     }
                 }
             }
-            if !plane.catalog {
+            if plane.catalog {
+                lines.extend(section.and_then(|b| bad_mode(term, b)));
+            } else {
                 lines.extend(section_default(&doc, term));
             }
             for pointer in group_pointers(plane) {
@@ -1386,19 +1450,11 @@ impl Settled {
                         ));
                     }
                     for member in listed {
-                        if member.u64_of("weight") == Some(0) {
-                            let name = member
-                                .get(member_noun)
-                                .or_else(|| member.get("name"))
-                                .and_then(Value::as_str)
-                                .unwrap_or_default();
-                            lines.push(coded(
-                                MEMBER_SET_MEMBERS_INVALID,
-                                format!(
-                                    "member set '{set}' member '{name}' weight must be >= 1 (got 0)"
-                                ),
-                            ));
-                        }
+                        let name = member.get(member_noun).or_else(|| member.get("name"));
+                        let name = name.and_then(Value::as_str).unwrap_or_default();
+                        let weight = member.get("weight").filter(|w| !w.is_null());
+                        lines.extend(weight.and_then(|w| bad_weight(set, name, w)));
+                        lines.extend(bad_labels(set, name, member));
                         if plane.strict_member_keys {
                             const CORE_MEMBER_KEYS: [&str; 5] =
                                 ["name", "weight", "tier", "tags", "attempt_timeout_ms"];
@@ -1428,6 +1484,7 @@ impl Settled {
                         }
                     }
                     lines.extend(bad_weights(set, entry));
+                    lines.extend(bad_mode(&format!("{term}.{set}"), entry));
                     let at = format!("member set '{set}'");
                     lines.extend(hook_shape(SET_HOOKS_INVALID, &at, entry));
                     for hook in hooks(entry) {

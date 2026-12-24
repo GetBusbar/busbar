@@ -910,6 +910,10 @@ impl Ledger {
         /// `GET /groups/{name}/usage` (compatibility wrapper for tests).
         pub fn group_usage(&self, name: &str) -> Option<String> { self.try_group_usage(name).ok().flatten() }
         pub fn unpriced(&self, instance: &str, name: &str) -> bool { self.has_cards.load(Ordering::Acquire) && self.pricing_snap().cards.iter().find(|(i, _)| i == instance).is_some_and(|(_, s)| !s.lanes.is_empty() && s.lane(name).is_none()) }
+        /// Whether `unit`'s usage so far is priced past `nanos` nano-units; usage without a price costs nothing.
+        pub(crate) fn spent_past(&self, unit: &Unit, nanos: u128) -> bool { price_with(&self.pricing_snap().cards, unit).1.is_some_and(|(_, total)| total > nanos) }
+        /// What a call of one of `candidates` on `instance` is expected to cost, in nano-units: its plane's `expected_units` at the dearest rate, 0 when none is priced.
+        pub(crate) fn expected_cost(&self, instance: &str, candidates: &[&str], charges: Option<&[String]>) -> u128 { let snap = self.pricing_snap(); money_estimate_of(SheetSource::Slice(&snap.cards), Some(instance), snap.expected_at(now_ms()), Some(candidates), charges).unwrap_or(0) }
         pub fn seal_admin(&self, status: u16) { self.seal(Unit { arrived_ms: now_ms(), instance: Cow::Borrowed(ADMIN), status, ..Unit::default() }); }
         pub fn record_position_checked(&self, cursor: &str) -> Result<u64, RecordErr> { let bad = || RecordErr::Malformed("the cursor is malformed"); let (node, next) = cursor.strip_prefix("rc1.").and_then(|c| c.split_once('.')).ok_or_else(bad)?; let node = u64::from_str_radix(node, 16).map_err(|_| bad())?; let next = next.parse().map_err(|_| bad())?; if node != self.node { return Err(RecordErr::Mismatch { cursor_node_id: format!("node_{node:016x}") }); } Ok(next) }
         pub fn record_position(&self, cursor: &str) -> Result<u64, (&'static str, &'static str)> { self.record_position_checked(cursor).map_err(|e| e.as_static_pair()) }

@@ -348,7 +348,7 @@ Metrics, `/stats` and the signals to alert on are documented in
 
 Each request hands its audit line to its own core's outbox. One flusher commits every core's lines
 to the store as a group, every `advanced.usage_flush_interval_ms` (see
-[`advanced.wait_for_commit`](configuration.md#advancedwait_for_commit)).
+[`advanced.wait_for_commit`](configuration.md#advancedwait_for_commit), not available in this release).
 
 **What you see when it cannot commit** (store unreachable, disk full, the journal's custody failed):
 

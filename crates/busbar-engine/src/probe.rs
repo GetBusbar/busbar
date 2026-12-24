@@ -69,8 +69,9 @@ async fn prober_loop(node: &Node) {
             schedule.clear();
             for (plane, serving) in servings.iter().enumerate() {
                 for (at, member) in serving.snapshot.members.iter().enumerate() {
-                    if let Some(every) = member.probe {
-                        schedule.insert((plane, at), now + every);
+                    // An interval past the clock's range is never due.
+                    if let Some(first) = member.probe.and_then(|every| now.checked_add(every)) {
+                        schedule.insert((plane, at), first);
                     }
                 }
             }
@@ -88,9 +89,8 @@ async fn prober_loop(node: &Node) {
                 continue;
             };
             due.push((plane, at));
-            *next += every;
-            while *next <= now {
-                *next += every;
+            while let Some(later) = next.checked_add(every).filter(|_| *next <= now) {
+                *next = later;
             }
         }
         // Side by side, so one stalled member never delays another's verdict.
