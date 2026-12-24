@@ -209,3 +209,11 @@ fn civil_days_round_trip_across_eras() {
     let leap = DateTime { second: 60, ..t };
     assert!(!leap.is_valid(false) && leap.is_valid(true));
 }
+
+/// The month before March of the first year there is saturates; it never overflows.
+#[test]
+fn the_first_year_saturates() {
+    for month in [1, 2, 3, 12] {
+        assert!(days_from_civil(i64::MIN, month, 1) < 0);
+    }
+}

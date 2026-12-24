@@ -768,3 +768,84 @@ mod host_codec_tests {
         assert!(validate_slab(&raw).is_err());
     }
 }
+
+#[test]
+fn every_ratelimit_header_is_public_whatever_its_length() {
+    for name in [
+        "x-ratelimit-limit",
+        "x-ratelimit-reset",
+        "X-RateLimit-Remaining",
+        "x-ratelimit-remaini",
+        "x-ratelimit-limit-tokens",
+        "x-ratelimit-limit-request",
+        "x-busbar-route-policy",
+        "x-content-type-options",
+    ] {
+        assert!(is_public_header(name), "{name}");
+    }
+    for name in [
+        "x-api-key-of-tenant",
+        "x-ratelimits-secret",
+        "x-auth-token-value-x",
+    ] {
+        assert!(!is_public_header(name), "{name}");
+    }
+}
+
+/// Once the slab's header ended the upstream exchange, no extension record may add to it: it would be delivered
+/// after the end.
+#[cfg(all(feature = "host", feature = "answer-slab"))]
+#[test]
+fn an_ended_upstream_exchange_takes_no_more_records() {
+    use crate::fail::FaultReason;
+    use crate::host_side::codec::plane::answer::{Call, Silent, decode_answer, misplaced};
+    use crate::host_side::codec::plane::usage::Declaration;
+    use crate::plane as p;
+
+    let judge = |call: Call, op: u16, bits: u32, ext: &Reply| -> Result<(), FaultReason> {
+        let n = Records::new(ext.as_bytes()).count();
+        let mut slab = SlabBuilder::new(op);
+        slab.flag(bits)
+            .ext_records(u16::try_from(n).expect("few"), ext.as_bytes());
+        let mut reply = Reply::new();
+        slab.finish_raw(&mut reply).expect("slab");
+        decode_answer(
+            call,
+            false,
+            Declaration::legacy()
+                .with_answer_slab(true)
+                .with_single_ask(true),
+            Records::new(reply.as_bytes()),
+            &mut |_| {},
+            &mut Silent,
+        )
+    };
+    let mut pair = Reply::new();
+    pair.put_pair(g::PAIR, "x-late", b"v").expect("fits");
+    let mut carrier = Reply::new();
+    let default = p::UpCarrier {
+        carrier: p::CARRIER_DEFAULT,
+        outbound: 0,
+    };
+    carrier.put_pod(p::tag::UP_CARRIER, &default).expect("fits");
+    let inline = flags::FORWARD | flags::UP_END;
+    for (ext, tag) in [(&pair, g::PAIR), (&carrier, p::tag::UP_CARRIER)] {
+        for end in [flags::UP_END, flags::UP_CUT] {
+            assert_eq!(
+                judge(Call::Upstream, op::PLANE_UPSTREAM, end, ext),
+                Err(misplaced(tag))
+            );
+        }
+        assert_eq!(judge(Call::Upstream, op::PLANE_UPSTREAM, 0, ext), Ok(()));
+        assert_eq!(
+            judge(Call::Request, op::PLANE_REQUEST, inline, ext),
+            Err(misplaced(tag))
+        );
+    }
+    // In a piece's answer a PAIR is the client's.
+    let piece = Call::Piece(p::FROM_UPSTREAM);
+    assert_eq!(
+        judge(piece, op::PLANE_PIECE_UPSTREAM, flags::UP_END, &pair),
+        Ok(())
+    );
+}

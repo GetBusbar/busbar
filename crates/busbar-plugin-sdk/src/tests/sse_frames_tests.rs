@@ -216,3 +216,27 @@ fn line_spans_are_pinned_before_the_crate_swap() {
     assert_eq!(sse_line_spans(b""), Vec::<(usize, usize)>::new());
     assert_eq!(sse_lines(":c\ndata: x\r\n"), vec![":c", "data: x"]);
 }
+
+/// One large frame's storage goes back once it is consumed; storage of the kept size stays.
+#[test]
+fn storage_a_large_frame_needed_is_given_back() {
+    let mut frames = SseFrames::new();
+    let mut large = b"data: ".to_vec();
+    large.resize(4 * SSE_KEPT, b'x');
+    large.extend_from_slice(b"\n\n");
+    frames.push(&large);
+    assert_eq!(frames.next_frame().map(<[u8]>::len), Some(large.len()));
+    assert!(frames.next_frame().is_none());
+    frames.push(b"data: a\n\nda");
+    assert!(
+        frames.buf.capacity() <= SSE_KEPT,
+        "{}",
+        frames.buf.capacity()
+    );
+    assert_eq!(frames.next_frame(), Some(&b"data: a\n\n"[..]));
+    let kept = frames.buf.capacity();
+    frames.push(b"t");
+    frames.push(b"a: b\n\n");
+    assert_eq!(frames.next_frame(), Some(&b"data: b\n\n"[..]));
+    assert!(frames.buf.capacity() >= kept);
+}

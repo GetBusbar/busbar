@@ -996,3 +996,41 @@ mod reach {
         );
     }
 }
+
+#[test]
+fn all_of_this_network_is_internal() {
+    for host in [
+        "0.0.0.0",
+        "0.0.0.1",
+        "0.255.255.255",
+        "::ffff:0.1.2.3",
+        "0.1.2.3.",
+    ] {
+        assert!(host_is_private_or_loopback(host), "{host}");
+    }
+    assert!(!host_is_private_or_loopback("1.0.0.1"));
+}
+
+#[test]
+fn network_brackets_match_and_hold_only_ipv6() {
+    let v6 = IpNet::parse("2001:db8::/32").unwrap();
+    for spelled in ["[2001:db8::]/32", "[2001:db8::/32]", " [2001:DB8::]/32. "] {
+        assert_eq!(IpNet::parse(spelled), Ok(v6), "{spelled}");
+    }
+    assert!(IpNet::parse("[::1]").is_ok());
+    for spelled in [
+        "[2001:db8::/32",
+        "2001:db8::]/32",
+        "[[2001:db8::]]/32",
+        "[192.0.2.0]/24",
+        "192.0.2.0]/24",
+        "[192.0.2.1]",
+    ] {
+        assert_eq!(
+            IpNet::parse(spelled),
+            Err(IpNetError::NotNetwork),
+            "{spelled}"
+        );
+    }
+    assert_eq!(IpNet::read("[::1]:443"), Ok(None), "a host and port");
+}

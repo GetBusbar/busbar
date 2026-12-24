@@ -733,3 +733,79 @@ fn run_usage_that_names_no_run_or_no_whole_digest_is_refused() {
     let w = run_usage_body(&[(tag::WK_REF, &[0xff, 0xfe]), (tag::RU_EVIDENCE, &[7; 32])]);
     assert!(decode_run_usage(w.as_bytes()).is_err(), "a run id is text");
 }
+
+/// A COMMIT op's key is 1..=`max_key` bytes whichever op it is, and no op has a bit it does not define.
+#[test]
+fn every_commit_op_bounds_its_key_and_its_flags() {
+    use super::walk::read_commit_ops;
+    use crate::records::{RecDelRec, RecPredRec, RecPutRec, commit};
+    const MAX: usize = 4;
+    let op = |tag: u16, flags: u32, reserved: u32, key: &[u8]| {
+        let key_len = u32::try_from(key.len()).expect("short");
+        let mut w = Reply::new();
+        match tag {
+            generic::REC_PRED => w.put_pod_tail(tag, &RecPredRec { flags, key_len }, key),
+            generic::REC_PUT => {
+                let head = RecPutRec {
+                    flags,
+                    key_len,
+                    ttl_s: 0,
+                };
+                w.put_pod_tail(tag, &head, key)
+            }
+            _ => w.put_pod_tail(
+                tag,
+                &RecDelRec {
+                    flags,
+                    _r: reserved,
+                },
+                key,
+            ),
+        }
+        .expect("fits");
+        let mut seen = 0;
+        read_commit_ops(w.as_bytes(), MAX, &mut |_| seen += 1).map(|()| seen)
+    };
+    for (tag, kind) in [
+        (generic::REC_PRED, commit::PRED_PRESENT),
+        (generic::REC_PUT, 0),
+        (generic::REC_DEL, 0),
+    ] {
+        assert_eq!(op(tag, kind, 0, b"key4").ok(), Some(1), "{tag:#06x}");
+        assert_eq!(op(tag, kind | commit::REC_CALLER, 0, b"k").ok(), Some(1));
+        assert!(op(tag, kind, 0, b"key-5").is_err(), "{tag:#06x}: too long");
+        assert!(op(tag, kind, 0, b"").is_err(), "{tag:#06x}: no key");
+        assert!(op(tag, kind | 0x200, 0, b"k").is_err(), "{tag:#06x}: a bit");
+    }
+    assert!(op(generic::REC_DEL, 0, 1, b"k").is_err(), "a reserved word");
+}
+
+#[test]
+fn a_held_push_opens_with_its_reference_and_is_whole() {
+    use super::push::{held_named_body, read_set};
+    let push = |first: u16| {
+        let mut w = Reply::new();
+        w.put_text(first, "ref/task").expect("fits");
+        w.put(tag::BODY, b"body").expect("fits");
+        w
+    };
+    let whole = push(tag::PUSH_REF);
+    assert_eq!(
+        held_named_body(whole.as_bytes()),
+        Some(("ref/task", &b"body"[..]))
+    );
+    assert_eq!(held_named_body(push(generic::H_METHOD).as_bytes()), None);
+    let mut torn = whole.as_bytes().to_vec();
+    torn.extend_from_slice(&[1, 2, 3]);
+    assert_eq!(held_named_body(&torn), None, "a torn record after the BODY");
+
+    let set = |url: &str| {
+        let mut w = Reply::new();
+        w.put_text(generic::H_METHOD, "POST").expect("fits");
+        w.put_text(tag::PUSH_URL, url).expect("fits");
+        w.put_text(tag::PUSH_REF, "task").expect("fits");
+        read_set(w.as_bytes(), 4, 256, 64).is_ok()
+    };
+    assert!(set("https://example.com/push"));
+    assert!(!set(""), "an address is not empty");
+}
