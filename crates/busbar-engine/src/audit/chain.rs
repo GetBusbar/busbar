@@ -35,7 +35,7 @@ const RING: u64 = 1024;
 const SCAN_POSITIONS: u64 = 64;
 const CUT_BATCH: u64 = 512;
 const RETAIN_TAIL: u64 = 512;
-const HELD_MOST: (usize, usize) = (65_536, 64 * 1024 * 1024);
+pub(super) const HELD_MOST: (usize, usize) = (65_536, 64 * 1024 * 1024);
 const RENEW_EVERY: Duration = Duration::from_millis(super::restart::LEASE_TTL_MS / 3);
 const BOOT_FATAL: u16 = 9007;
 
@@ -99,6 +99,8 @@ pub(super) struct Chain {
     // Aligned 1:1 with `pending` so `confirm()` folds audit heads without reparsing frames.
     pending_heads: VecDeque<PendingHead>,
     pending_bytes: usize,
+    // Frames and bytes the commit driver took ([`Taken`]): still held against `HELD_MOST`.
+    taken: (usize, usize),
     // Pending positions committed together with their successor so staged runs are never split.
     joined: BTreeSet<u64>,
     limits: (usize, usize),
@@ -363,9 +365,11 @@ impl Chain {
     impl_one! {
         // Bounded by `HELD_MOST` so a prolonged store outage cannot OOM the process.
         fn journal(&mut self, body: Arc<[u8]>, at_ms: u64, head: PendingHead) -> u64 { let add = body.len() + HEADER; while !self.durable && !self.pending.is_empty() && self.full(1, add) { self.unqueue(); } if self.durable && self.full(1, add) { crate::metrics::count("busbar_audit_pending_dropped_total", &[], 1); if !std::mem::replace(&mut self.dropping, true) { warn("audit: the uncommitted journal is full; audit lines are dropped until it commits"); } return 0; } self.dropping = false; self.pending_bytes += add; self.pending.push_back((Class::Transaction, at_ms / 1000, body)); self.pending_heads.push_back(head); self.row() }
-        fn full(&self, frames: usize, bytes: usize) -> bool { self.pending.len() + frames > HELD_MOST.0 || self.pending_bytes.saturating_add(bytes) > HELD_MOST.1 }
+        fn held(&self) -> usize { self.taken.0 + self.pending.len() }
+        fn full(&self, frames: usize, bytes: usize) -> bool { self.held() + frames > HELD_MOST.0 || self.taken.1.saturating_add(self.pending_bytes).saturating_add(bytes) > HELD_MOST.1 }
         fn unqueue(&mut self) { if let Some((_, _, body)) = self.pending.pop_front() { self.pending_bytes = self.pending_bytes.saturating_sub(body.len() + HEADER); self.pending_heads.pop_front(); } }
         pub(super) fn stage(&mut self, run: Vec<(Class, u64, Vec<u8>)>) -> Option<u64> { let (frames, bytes) = (run.len(), bytes_of(&run)); if frames == 0 || self.sealed || frames > self.limits.0 || bytes > self.limits.1 || self.full(frames, bytes) { return None; } let last = self.rows + u64::try_from(frames).ok()?; self.joined.extend(self.rows + 1..last); self.rows = last; self.pending_bytes += bytes; for (c, w, b) in run { self.pending.push_back((c, w, Arc::from(b))); self.pending_heads.push_back(if c == Class::Transaction { PendingHead::Raw } else { PendingHead::None }); } Some(last) }
+        fn swap_pending(&mut self, with: &mut Self) { use std::mem::swap; swap(&mut self.pending, &mut with.pending); swap(&mut self.pending_heads, &mut with.pending_heads); swap(&mut self.joined, &mut with.joined); swap(&mut self.pending_bytes, &mut with.pending_bytes); }
         fn group_len(&self) -> usize { let (mut bytes, mut whole) = (0, 0); let first = self.rows.saturating_sub(self.pending.len() as u64) + 1; for ((n, (_, _, body)), at) in self.pending.iter().enumerate().zip(first..) { bytes += body.len() + HEADER; if n > 0 && (n >= self.limits.0 || bytes > self.limits.1) { break; }; if !self.joined.contains(&at) { whole = n + 1; } } whole }
         fn group_with_heads(&self, node: u64, run: &mut Vec<(Class, u64, Arc<[u8]>)>) -> (Vec<crate::journal::Row>, Option<super::heads::Current>) { let whole = self.group_len(); run.clear(); run.reserve(whole); let mut fold = super::heads::Fold::new(self.heads.as_ref()); for (i, entry) in self.pending.iter().take(whole).enumerate() { match self.pending_heads.get(i).copied().unwrap_or(PendingHead::Raw) { PendingHead::None => {} PendingHead::Known(head) => fold.record_head(node, head), PendingHead::Raw => { if entry.0 == Class::Transaction { if let Some((_, head)) = super::heads::head_of(&entry.2).filter(|(of, _)| *of == node) { fold.record(head); } } } } run.push(entry.clone()); } fold.finish(node, self.heads.as_ref()).map_or((Vec::new(), None), |(rows, next)| (rows, Some(next))) }
     }
@@ -496,6 +500,17 @@ impl_one! {
     async fn plane_drain_task(node: Arc<Node>) { let ledger = node.ledger(); while !ledger.finishing.load(Ordering::Acquire) { let notified = ledger.plane_notify.notified(); tokio::pin!(notified); notified.as_mut().enable(); if !ledger.has_plane_rows() { tokio::select! { () = notified => {} () = carriers::sleep(Duration::from_millis(25)) => {} } continue; } let (ok, count) = ledger.drain_plane_step().await; if !ok || count == 0 { carriers::sleep(Duration::from_millis(5)).await; } } }
 }
 
+impl_one! {
+    /// Every pending frame, taken off the ledger by swap for one driver to commit (a chain of those frames alone, with the heads they fold onto). They still count as held.
+    struct Taken<'l> { ledger: &'l Ledger, rows: Chain }
+    impl<'l> Taken<'l> {
+        fn new(ledger: &'l Ledger) -> Self { let (mut state, mut rows) = (ledger.state(), Chain::default()); let chain = &mut state.chain; (rows.rows, rows.limits, rows.heads) = (chain.rows, chain.limits, chain.heads.take()); rows.swap_pending(chain); chain.taken = (rows.pending.len(), rows.pending_bytes); drop(state); Self { ledger, rows } }
+        fn committed(&mut self, frames: usize) { for _ in 0..frames { self.rows.unqueue(); } let mut state = self.ledger.state(); state.chain.taken = (self.rows.pending.len(), self.rows.pending_bytes); self.ledger.note_room(&state.chain); }
+    }
+    // What no commit took goes back before the frames queued since.
+    impl Drop for Taken<'_> { fn drop(&mut self) { let (mut state, rows) = (self.ledger.state(), &mut self.rows); let chain = &mut state.chain; (chain.heads, chain.taken) = (rows.heads.take(), (0, 0)); if !rows.pending.is_empty() { rows.swap_pending(chain); chain.pending.append(&mut rows.pending); chain.pending_heads.append(&mut rows.pending_heads); chain.joined.append(&mut rows.joined); chain.pending_bytes += rows.pending_bytes; } self.ledger.note_room(chain); } }
+}
+
 impl Ledger {
     /// Binds deployment/notary keys and starts the background notary and money tasks.
     pub fn notarize(
@@ -545,7 +560,7 @@ impl Ledger {
                             tokio::task::yield_now().await;
                         }
                         let stamped = ledger.seal_page("live");
-                        let flushed = ledger.flush().await;
+                        let flushed = ledger.flush_sealing().await;
                         let cut_done = ledger.cut().await;
                         settled = stamped && flushed && cut_done;
                     }
@@ -631,89 +646,34 @@ impl Ledger {
 
     impl_one! {
         // Admission stops an eighth before the bound, so what is already admitted still has its lines kept.
-        pub(super) fn note_room(&self, chain: &Chain) { self.journal_full.store(chain.durable && chain.full(HELD_MOST.0 / 8, HELD_MOST.1 / 8), Ordering::Release); }
+        pub(super) fn note_room(&self, chain: &Chain) { self.chain_rows.store(if chain.durable { chain.held() } else { 0 }, Ordering::Release); self.journal_full.store(chain.durable && chain.full(HELD_MOST.0 / 8, HELD_MOST.1 / 8), Ordering::Release); }
+        // Commits the backlog while units that end meanwhile are still sealed, so a slow store stalls no metering.
+        async fn flush_sealing(&self) -> bool { let flush = self.flush(); tokio::pin!(flush); loop { tokio::select! { flushed = &mut flush => return flushed, () = self.intake_notify.notified() => self.flush_intake() } } }
         pub(super) fn stamp(&self) { let _ = self.seal_page("live"); }
         // Signs the one-shot `final` page after data-plane drain; no further stamps are signed after it.
         fn stamp_final(&self) -> bool { self.seal_page("final") }
     }
 
     impl_one! {
-        fn notary_idle(&self) -> bool { if self.intake_len.load(Ordering::Acquire) != 0 || self.intake_draining.load(Ordering::Acquire) || self.plane_audit.2.load(Ordering::Acquire) != 0 { return false; } let chain = &self.state().chain; (chain.sealed || chain.seq <= chain.stamped) && chain.pending.is_empty() }
+        fn notary_idle(&self) -> bool { if self.intake_len.load(Ordering::Acquire) != 0 || self.refused.load(Ordering::Acquire) != 0 || self.intake_draining.load(Ordering::Acquire) || self.plane_audit.2.load(Ordering::Acquire) != 0 { return false; } let chain = &self.state().chain; (chain.sealed || chain.seq <= chain.stamped) && chain.held() == 0 }
     }
 
-    async fn flush(&self) -> bool {
-        if self.wal.get().is_none() {
-            let chain = &mut self.state().chain;
-            chain.pending_bytes = 0;
-            chain.pending.clear();
-            chain.pending_heads.clear();
-            return true;
+    impl_one! {
+        async fn flush(&self) -> bool {
+            let at = { let chain = &mut self.state().chain; if self.wal.get().is_none() { chain.pending_bytes = 0; chain.pending.clear(); chain.pending_heads.clear(); } if chain.held() == 0 { return true; } chain.rows };
+            if let Err(why) = self.confirm(at).await { warn(&format!("the audit journal could not commit {} frame(s); they are kept for the next commit: {why}", self.state().chain.pending.len())); return false; } true
         }
-        let at = {
-            let chain = &self.state().chain;
-            if chain.pending.is_empty() {
-                return true;
+        // Group-commits frames through `at` under a single driver, off the ledger lock; what no commit took is pending again when the driver ends or is dropped, so caller timeouts lose none.
+        pub(super) async fn confirm(&self, at: u64) -> Result<(), String> {
+            let journal = self.wal.get().ok_or("this node keeps no journal")?; if journal.sequence() >= at { return Ok(()); } let mut stale = journal.driver().await; let (mut run, mut taken) = (Vec::new(), Taken::new(self));
+            while journal.sequence() < at {
+                if *stale { taken.rows.heads = super::heads::reload(journal.store(), self.node).await?; let mut state = self.state(); state.chain.cut_tails.clear(); state.chain.cut_tails_from = 0; *stale = false; }
+                let (rows, next) = taken.rows.group_with_heads(self.node, &mut run); let held = journal.append(&run, &rows).await?; taken.committed(held);
+                // A short answer: an earlier commit applied unseen, with its own heads, so the store's tip is the next condition.
+                if held < run.len() { *stale = true; } else if next.is_some() { taken.rows.heads = next; } tokio::task::yield_now().await;
             }
-            chain.rows
-        };
-        if let Err(why) = self.confirm(at).await {
-            warn(&format!(
-                "the audit journal could not commit {} frame(s); they are kept for the next commit: {why}",
-                self.state().chain.pending.len()
-            ));
-            return false;
+            Ok(())
         }
-        true
-    }
-
-    // Group-commits pending frames through `at` under a single driver; frames stay queued until commit answers so caller timeouts lose none.
-    pub(super) async fn confirm(&self, at: u64) -> Result<(), String> {
-        let journal = self.wal.get().ok_or("this node keeps no journal")?;
-        if journal.sequence() >= at {
-            return Ok(());
-        }
-        let mut stale = journal.driver().await;
-        let mut run = Vec::new();
-        while journal.sequence() < at {
-            if *stale {
-                let tip = super::heads::reload(journal.store(), self.node).await?;
-                let mut state = self.state();
-                state.chain.heads = tip;
-                state.chain.cut_tails.clear();
-                state.chain.cut_tails_from = 0;
-                *stale = false;
-            }
-            let (rows, next) = self.state().chain.group_with_heads(self.node, &mut run);
-            let held = journal.append(&run, &rows).await?;
-            {
-                let mut state = self.state();
-                for _ in 0..held {
-                    state.chain.unqueue();
-                }
-                self.note_room(&state.chain);
-                let (pending_cap, shrink_to) = if journal.ephemeral() {
-                    (256, 64)
-                } else {
-                    (1024, 256)
-                };
-                if state.chain.pending.is_empty() && state.chain.pending.capacity() > pending_cap {
-                    state.chain.pending.shrink_to(shrink_to);
-                    state.chain.pending_heads.shrink_to(shrink_to);
-                }
-                state
-                    .chain
-                    .joined
-                    .retain(|joined| *joined > journal.sequence());
-                if held < run.len() {
-                    // An earlier commit applied unseen, with its own heads: the store's tip is the next condition.
-                    *stale = true;
-                } else if next.is_some() {
-                    state.chain.heads = next;
-                }
-            }
-            tokio::task::yield_now().await;
-        }
-        Ok(())
     }
 
     // On Ephemeral stores, trims journal positions below the newest stamped line while keeping `RETAIN_TAIL`.
