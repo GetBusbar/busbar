@@ -617,6 +617,7 @@ fn a_flag_wins_over_the_environment_which_wins_over_the_default() {
     assert_ne!(crate::locate(None), PathBuf::from("/from/env.yaml"));
 }
 
+#[cfg(test)]
 #[test]
 fn the_worker_count_is_the_first_variable_then_the_file_then_the_second() {
     let (first, second) = ("BUSBAR_WORKER_THREADS", "TOKIO_WORKER_THREADS");

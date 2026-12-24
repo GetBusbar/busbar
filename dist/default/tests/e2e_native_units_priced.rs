@@ -227,9 +227,10 @@ fn current_card_spend(tag: &str, ttl_rates: &str) -> Result<i64, busbar_contract
 #[test]
 fn omitted_ttl_rates_allow_chat_but_usage_refuses_an_incomplete_total() {
     let conflict = current_card_spend("silent-class", "").expect_err("usage must return 409");
-    assert_eq!(conflict["code"].as_str(), Some("BUSBAR-8107"));
+    assert_eq!(conflict["code"].as_str(), Some("BUSBAR-8111"));
     let error = &conflict["error"];
-    assert_eq!(error["reason"].as_str(), Some("unpriced_class"));
+    assert_eq!(error["code"].as_str(), Some("unpriced_class"));
+    assert_eq!(error["reason"].as_str(), Some("unpriced"));
     // Either partition may be the first unpriced counter the ledger visits.
     let message = error["message"].as_str().expect("conflict message");
     assert!(

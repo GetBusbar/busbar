@@ -80,6 +80,7 @@ pub fn plan(
     hook_defaults(doc, &mut report);
     migrate_breaker_trip_mode(doc, &mut report);
     migrate_legacy_limits(doc, &mut report);
+    strip_zero_worker_threads(doc, &mut report);
     warn_legacy_unimplemented(doc, &mut report);
     Ok(report)
 }
@@ -472,6 +473,30 @@ fn migrate_legacy_limits(doc: &mut Value, report: &mut Vec<String>) {
                 "limits.{key}: kept as written, but 1.6.0 does not enforce this 1.5.5 limit"
             ));
         }
+    }
+}
+
+/// Removes 1.5.5 `advanced.worker_threads: 0` (1.5.5 treated 0 as one per core; 1.6.0 refuses 0
+/// and runs one per core when omitted).
+fn strip_zero_worker_threads(doc: &mut Value, report: &mut Vec<String>) {
+    let Some(advanced) = doc
+        .as_mapping_mut()
+        .and_then(|root| root.get_key_mut("advanced"))
+        .and_then(Value::as_mapping_mut)
+    else {
+        return;
+    };
+    if advanced
+        .get_key("worker_threads")
+        .is_some_and(|v| v.as_u64() == Some(0))
+    {
+        advanced.remove_key("worker_threads");
+        report.push(
+            "advanced.worker_threads: 0 removed (1.5.5 ignored it and ran the default worker \
+             count; 1.6.0 refuses 0); the default count, one data worker per CPU core the process \
+             may use, runs as before"
+                .to_owned(),
+        );
     }
 }
 

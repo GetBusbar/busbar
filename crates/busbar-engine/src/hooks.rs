@@ -418,13 +418,9 @@ impl HookRuntime {
             .holding_all(secrets)
             .trusting(trust)
             .reaching(def.private_reach.clone());
-        let hook = Hook::open(
-            img,
-            &def.name,
-            bound_json.as_bytes(),
-            &held,
-            Accept(def.accept),
-        )?;
+        let (name, accept) = (&def.name, Accept(def.accept));
+        let hook = Hook::open(img, name, bound_json.as_bytes(), &held, accept)
+            .map_err(|r| Refusal::new(r.code, format!("hooks.{name}: {}", r.text)))?;
         let sink = crate::metrics::HookMetrics::of(&def.name, &hook.meta().metrics);
         let hook = Arc::new(hook.recording(sink));
         Ok(BoundHook {
