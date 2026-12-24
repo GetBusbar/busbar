@@ -11,6 +11,9 @@ use std::process::Command;
 #[path = "../../../tools/ci-checks/src/git_history.rs"]
 mod git_history;
 
+#[path = "support/fetch_lock.rs"]
+mod fetch_lock;
+
 use quote::ToTokens;
 
 const PIN: &str = "ci/crypto-api.pin";
@@ -339,7 +342,9 @@ fn anchor_pin() -> Option<String> {
         fetch.push("--depth=1");
     }
     fetch.extend(["origin", refspec.as_str()]);
-    // Another test target may be fetching into the same shallow clone at once (its shallow lock).
+    // Another test target may be fetching into the same shallow clone at once (its shallow lock):
+    // the pin tests take turns; anything else is waited out.
+    let _one_at_a_time = fetch_lock::hold(&root());
     let mut fetched = git(&fetch);
     for _ in 0..4 {
         if fetched.is_ok() {

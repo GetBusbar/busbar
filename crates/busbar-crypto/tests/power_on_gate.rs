@@ -6,16 +6,116 @@
 //! can reach the backend holds its caller at `crate::power_on::gate()` as its first statement; the
 //! few that cannot are named here, each with its reason.
 
-const SOURCES: [(&str, &str); 3] = [
-    ("src/lib.rs", include_str!("../src/lib.rs")),
-    ("src/tls.rs", include_str!("../src/tls.rs")),
-    ("src/tls/tickets.rs", include_str!("../src/tls/tickets.rs")),
+use std::collections::BTreeMap;
+use std::path::Path;
+
+/// Source files no shipped build compiles, each with what it is. They reach the backend through the
+/// facade alone: naming the backend crate in one fails the scan.
+const TEST_ONLY: [(&str, &str); 3] = [
+    ("src/conformance.rs", "the `conformance` feature's suite"),
+    ("src/testing.rs", "the `test-support` feature"),
+    (
+        "src/testing/cert.rs",
+        "the `test-support` feature's certificates",
+    ),
 ];
+
+/// Every other `.rs` file under `src/` but the unit tests (`*_tests.rs`), by its path from the
+/// crate: a new facade file is scanned without being listed.
+fn sources() -> BTreeMap<String, String> {
+    fn walk(dir: &Path, out: &mut BTreeMap<String, String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let file = path.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap();
+                let file = file.to_str().unwrap().replace('\\', "/");
+                if !file.ends_with("_tests.rs") {
+                    out.insert(file, std::fs::read_to_string(&path).unwrap());
+                }
+            }
+        }
+    }
+    let mut all = BTreeMap::new();
+    walk(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut all);
+    for (file, what) in TEST_ONLY {
+        let source = all
+            .remove(file)
+            .unwrap_or_else(|| panic!("{file} ({what}) is listed as test-only but is not there"));
+        assert!(
+            !source.contains("use busbar_crypto_backend"),
+            "{file} ({what}) reaches the backend beside the facade"
+        );
+    }
+    all
+}
 
 /// Functions that reach no backend primitive, so need no gate, each keyed by the exact
 /// `{file}: {module path}::{name}` the scan reads, so that a function of the same name in another
 /// file or module that does reach the backend is still caught.
-const UNGATED: [(&str, &str); 8] = [
+const UNGATED: [(&str, &str); 27] = [
+    ("src/dtls.rs: der", "reads a minted certificate's DER"),
+    ("src/dtls.rs: handle", "reads a minted certificate's handle"),
+    ("src/power_on.rs: start", "starts the self-test"),
+    ("src/power_on.rs: passed", "waits for the self-test itself"),
+    ("src/signer.rs: as_str", "a constant string"),
+    (
+        "src/signer.rs: signing_key",
+        "borrows a key made behind the gate",
+    ),
+    (
+        "src/verification.rs: is_unavailable",
+        "matches an error value",
+    ),
+    (
+        "src/verification.rs: new",
+        "borrows the caller's authority check",
+    ),
+    (
+        "src/verification.rs: unrestricted",
+        "borrows a constant authority check",
+    ),
+    (
+        "src/tls/write_progress.rs: output_plan",
+        "constant storage limits",
+    ),
+    (
+        "src/tls/write_progress.rs: configure_client",
+        "sets storage limits on a config",
+    ),
+    (
+        "src/tls/write_progress.rs: configure_server",
+        "sets storage limits on a config",
+    ),
+    (
+        "src/tls/write_progress.rs: client_plan",
+        "reads a config's storage limits",
+    ),
+    (
+        "src/tls/write_progress.rs: server_plan",
+        "reads a config's storage limits",
+    ),
+    (
+        "src/tls/write_progress.rs: enable",
+        "turns on a session's output counters",
+    ),
+    (
+        "src/tls/write_progress.rs: output_backing_bytes",
+        "adds two storage limits",
+    ),
+    (
+        "src/tls/write_progress.rs: output_retired",
+        "acts on an established session, whose config was made behind the gate",
+    ),
+    (
+        "src/tls/write_progress.rs: queue_key_update_answer",
+        "acts on an established session, whose config was made behind the gate",
+    ),
+    (
+        "src/tls/write_progress.rs: snapshot",
+        "reads a session's output counters",
+    ),
     ("src/lib.rs: module_version", "a constant string"),
     ("src/lib.rs: supports", "a table of algorithm names"),
     (
@@ -59,7 +159,8 @@ fn opened_module(line: &str) -> Option<String> {
 
 /// Every `pub fn` with a body of its own (rustfmt layout: the signature's last line ends in `{`),
 /// named by its inline module path (`work::digest`; a file's top level adds nothing), and whether
-/// its first line is the gate. A module opens at `mod <name> {` and closes at the `}` with its
+/// its first statement is the gate, alone or first in a `#[cfg(..)]` block that opens the body (the
+/// feature that makes it reach the backend). A module opens at `mod <name> {` and closes at the `}` with its
 /// indentation.
 fn functions(source: &str) -> Vec<(String, bool)> {
     let lines: Vec<&str> = source.lines().collect();
@@ -88,9 +189,12 @@ fn functions(source: &str) -> Vec<(String, bool)> {
             while j < lines.len() {
                 let l = lines[j].trim_end();
                 if l.ends_with('{') {
-                    let gated = lines
-                        .get(j + 1)
-                        .is_some_and(|next| next.trim() == "crate::power_on::gate();");
+                    let mut body = lines[j + 1..].iter().map(|next| next.trim());
+                    let mut first = body.next();
+                    if first.is_some_and(|l| l.starts_with("#[cfg(")) && body.next() == Some("{") {
+                        first = body.next();
+                    }
+                    let gated = first == Some("crate::power_on::gate();");
                     out.push((path, gated));
                     break;
                 }
@@ -129,7 +233,8 @@ fn missing(file: &str, source: &str) -> (Vec<String>, usize) {
 fn every_facade_entry_to_the_backend_waits_for_the_power_on_self_test() {
     let mut all = Vec::new();
     let mut seen = 0;
-    for (file, source) in SOURCES {
+    let sources = sources();
+    for (file, source) in &sources {
         let (missing, found) = missing(file, source);
         all.extend(missing);
         seen += found;
@@ -142,7 +247,7 @@ fn every_facade_entry_to_the_backend_waits_for_the_power_on_self_test() {
     );
     for (key, _) in UNGATED {
         let (file, path) = key.split_once(": ").unwrap();
-        let source = SOURCES.iter().find(|(f, _)| *f == file).unwrap().1;
+        let source = &sources[file];
         assert!(
             functions(source).iter().any(|(p, _)| p == path),
             "{key} is listed as needing no gate but the scan finds no such function"
@@ -158,6 +263,27 @@ fn the_scan_tells_a_gated_function_from_an_ungated_one() {
         functions(source),
         vec![("a".to_owned(), true), ("b".to_owned(), false)]
     );
+    let source = "pub fn c() {\n    #[cfg(feature = \"x\")]\n    {\n        crate::power_on::gate();\n    }\n}\n\
+                  pub fn d() {\n    #[cfg(feature = \"x\")]\n    {\n        b::x();\n        crate::power_on::gate();\n    }\n}\n";
+    assert_eq!(
+        functions(source),
+        vec![("c".to_owned(), true), ("d".to_owned(), false)]
+    );
+}
+
+/// The files the scan once left out, each of which reaches the backend.
+#[test]
+fn the_scan_reads_every_facade_file() {
+    let sources = sources();
+    for file in [
+        "src/dtls.rs",
+        "src/lib.rs",
+        "src/signer.rs",
+        "src/tls/tickets.rs",
+        "src/verification.rs",
+    ] {
+        assert!(sources.contains_key(file), "{file} is not scanned");
+    }
 }
 
 /// The exemption `src/lib.rs: work::bytes` covers only the counter: a `pub fn bytes` in another
