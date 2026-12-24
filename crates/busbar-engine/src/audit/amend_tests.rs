@@ -258,9 +258,16 @@ fn a_read_whose_answer_is_lost_is_unconfirmed_and_stays_on_the_chain_once() {
 #[test]
 fn a_batch_the_journal_refuses_is_unconfirmed_and_leaves_no_hole() {
     let (ledger, _held) = super::super::chain::tests::kept("amend-refused");
-    // More frames than one commit carries.
-    assert_eq!(lend(&ledger, &["a"; 300]), Err(Unconfirmed));
+    // Refuse one indivisible run beyond this store's actual commit limit. The
+    // shipped stores now fit more than 300 frames; a fixed count stopped testing
+    // refusal when the host began honoring their declared output capacity.
+    let journal = ledger.wal.get().expect("a journal");
+    let (frames, _) = journal.limits();
+    let oversized = vec!["a"; frames + 1];
+    assert_eq!(lend(&ledger, &oversized), Err(Unconfirmed));
+    assert_eq!(journal.sequence(), 0, "a refused run committed nothing");
     assert_eq!(ledger.state().amendments.last, 0);
+    assert!(ledger.state().chain.pending.is_empty());
     assert_eq!(lend(&ledger, &["b"]), Ok(()));
     journaled(&ledger, 1);
 }

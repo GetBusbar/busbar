@@ -107,6 +107,13 @@ impl Store {
         recoverable_allowed: bool,
     ) -> Result<Arc<Self>, Refusal> {
         let refuse = |why: String| Refusal::new(PLUGIN_REFUSED, why);
+        let declared_out =
+            crate::instance::out_bound(image.kind, image.describe_cached().unwrap_or_default());
+        if declared_out < OUT_MAX {
+            return Err(refuse(format!(
+                "native journal admission refused: CommitBoundTooSmall: store declares {declared_out} bytes; at least {OUT_MAX} required"
+            )));
+        }
         let (_, facts) = image.masks();
         if facts & s::FB_ATOMIC_COMMIT == 0 {
             return Err(refuse(format!(

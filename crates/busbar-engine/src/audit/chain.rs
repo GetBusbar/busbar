@@ -80,7 +80,7 @@ impl Stamp {
 
 impl_one! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum PendingHead { None, Known(super::heads::Head), Raw }
+    enum PendingHead { None, Known(super::heads::Head, bool), Raw }
 }
 
 #[derive(Debug, Default)]
@@ -106,6 +106,11 @@ pub(super) struct Chain {
     limits: (usize, usize),
     durable: bool,
     dropping: bool,
+    dropped: u64,
+    batches: u64,
+    // Acknowledged successful non-admin request units since this boot, excluding control frames.
+    committed_requests: u64,
+    commit_errors: u64,
     spans: VecDeque<(u64, u64, u64)>,
     journal_base: u64,
     cut_tails: VecDeque<Tail>,
@@ -357,21 +362,21 @@ impl Chain {
             let mut line = Line { seq, at: 0, prev_hash: prev, hash, wall, text: None, body: Arc::from([]) };
             self.frame.clear(); self.frame.text(body::LINK_TAG).text(LINK_V1).num(seq).bytes(&prev).bytes(&line.hash).num(linked_ms); self.frame.extend(self.scratch.as_slice());
             let body: Arc<[u8]> = Arc::from(self.frame.as_slice()); line.body = Arc::clone(&body);
-            let head = PendingHead::Known(super::heads::Head { node, seq: line.seq, hash: line.hash, wall: line.wall });
+            let head = PendingHead::Known(super::heads::Head { node, seq: line.seq, hash: line.hash, wall: line.wall }, unit.instance != ADMIN && unit.end == End::Completed && (200..300).contains(&unit.status));
             line.at = self.journal(body, linked_ms, head); if line.at == 0 { return None; } let linked = (line.seq, line.hash); self.push(line); Some(linked)
         }
     }
 
     impl_one! {
         // Bounded by `HELD_MOST` so a prolonged store outage cannot OOM the process.
-        fn journal(&mut self, body: Arc<[u8]>, at_ms: u64, head: PendingHead) -> u64 { let add = body.len() + HEADER; while !self.durable && !self.pending.is_empty() && self.full(1, add) { self.unqueue(); } if self.durable && self.full(1, add) { crate::metrics::count("busbar_audit_pending_dropped_total", &[], 1); if !std::mem::replace(&mut self.dropping, true) { warn("audit: the uncommitted journal is full; audit lines are dropped until it commits"); } return 0; } self.dropping = false; self.pending_bytes += add; self.pending.push_back((Class::Transaction, at_ms / 1000, body)); self.pending_heads.push_back(head); self.row() }
+        fn journal(&mut self, body: Arc<[u8]>, at_ms: u64, head: PendingHead) -> u64 { let add = body.len() + HEADER; while !self.durable && !self.pending.is_empty() && self.full(1, add) { self.unqueue(); } if self.durable && self.full(1, add) { self.dropped = self.dropped.saturating_add(1); crate::metrics::count("busbar_audit_pending_dropped_total", &[], 1); if !std::mem::replace(&mut self.dropping, true) { warn("audit: the uncommitted journal is full; audit lines are dropped until it commits"); } return 0; } self.dropping = false; self.pending_bytes += add; self.pending.push_back((Class::Transaction, at_ms / 1000, body)); self.pending_heads.push_back(head); self.row() }
         fn held(&self) -> usize { self.taken.0 + self.pending.len() }
         fn full(&self, frames: usize, bytes: usize) -> bool { self.held() + frames > HELD_MOST.0 || self.taken.1.saturating_add(self.pending_bytes).saturating_add(bytes) > HELD_MOST.1 }
-        fn unqueue(&mut self) { if let Some((_, _, body)) = self.pending.pop_front() { self.pending_bytes = self.pending_bytes.saturating_sub(body.len() + HEADER); self.pending_heads.pop_front(); } }
+        fn unqueue(&mut self) -> bool { if let Some((_, _, body)) = self.pending.pop_front() { self.pending_bytes = self.pending_bytes.saturating_sub(body.len() + HEADER); matches!(self.pending_heads.pop_front(), Some(PendingHead::Known(_, true))) } else { false } }
         pub(super) fn stage(&mut self, run: Vec<(Class, u64, Vec<u8>)>) -> Option<u64> { let (frames, bytes) = (run.len(), bytes_of(&run)); if frames == 0 || self.sealed || frames > self.limits.0 || bytes > self.limits.1 || self.full(frames, bytes) { return None; } let last = self.rows + u64::try_from(frames).ok()?; self.joined.extend(self.rows + 1..last); self.rows = last; self.pending_bytes += bytes; for (c, w, b) in run { self.pending.push_back((c, w, Arc::from(b))); self.pending_heads.push_back(if c == Class::Transaction { PendingHead::Raw } else { PendingHead::None }); } Some(last) }
         fn swap_pending(&mut self, with: &mut Self) { use std::mem::swap; swap(&mut self.pending, &mut with.pending); swap(&mut self.pending_heads, &mut with.pending_heads); swap(&mut self.joined, &mut with.joined); swap(&mut self.pending_bytes, &mut with.pending_bytes); }
         fn group_len(&self) -> usize { let (mut bytes, mut whole) = (0, 0); let first = self.rows.saturating_sub(self.pending.len() as u64) + 1; for ((n, (_, _, body)), at) in self.pending.iter().enumerate().zip(first..) { bytes += body.len() + HEADER; if n > 0 && (n >= self.limits.0 || bytes > self.limits.1) { break; }; if !self.joined.contains(&at) { whole = n + 1; } } whole }
-        fn group_with_heads(&self, node: u64, run: &mut Vec<(Class, u64, Arc<[u8]>)>) -> (Vec<crate::journal::Row>, Option<super::heads::Current>) { let whole = self.group_len(); run.clear(); run.reserve(whole); let mut fold = super::heads::Fold::new(self.heads.as_ref()); for (i, entry) in self.pending.iter().take(whole).enumerate() { match self.pending_heads.get(i).copied().unwrap_or(PendingHead::Raw) { PendingHead::None => {} PendingHead::Known(head) => fold.record_head(node, head), PendingHead::Raw => { if entry.0 == Class::Transaction { if let Some((_, head)) = super::heads::head_of(&entry.2).filter(|(of, _)| *of == node) { fold.record(head); } } } } run.push(entry.clone()); } fold.finish(node, self.heads.as_ref()).map_or((Vec::new(), None), |(rows, next)| (rows, Some(next))) }
+        fn group_with_heads(&self, node: u64, run: &mut Vec<(Class, u64, Arc<[u8]>)>) -> (Vec<crate::journal::Row>, Option<super::heads::Current>) { let whole = self.group_len(); run.clear(); run.reserve(whole); let mut fold = super::heads::Fold::new(self.heads.as_ref()); for (i, entry) in self.pending.iter().take(whole).enumerate() { match self.pending_heads.get(i).copied().unwrap_or(PendingHead::Raw) { PendingHead::None => {} PendingHead::Known(head, _) => fold.record_head(node, head), PendingHead::Raw => { if entry.0 == Class::Transaction { if let Some((_, head)) = super::heads::head_of(&entry.2).filter(|(of, _)| *of == node) { fold.record(head); } } } } run.push(entry.clone()); } fold.finish(node, self.heads.as_ref()).map_or((Vec::new(), None), |(rows, next)| (rows, Some(next))) }
     }
 
     #[cfg(test)]
@@ -430,13 +435,15 @@ impl Chain {
         self.pending_bytes += body.len() + HEADER;
         self.pending
             .push_back((Class::Transaction, linked_ms / 1000, Arc::clone(&body)));
-        self.pending_heads
-            .push_back(PendingHead::Known(super::heads::Head {
+        self.pending_heads.push_back(PendingHead::Known(
+            super::heads::Head {
                 node,
                 seq,
                 hash,
                 wall: linked_ms / 1000,
-            }));
+            },
+            false,
+        ));
         let text: Arc<str> = Arc::from(text);
         let cert = Cert {
             at,
@@ -505,150 +512,25 @@ impl_one! {
     struct Taken<'l> { ledger: &'l Ledger, rows: Chain }
     impl<'l> Taken<'l> {
         fn new(ledger: &'l Ledger) -> Self { let (mut state, mut rows) = (ledger.state(), Chain::default()); let chain = &mut state.chain; (rows.rows, rows.limits, rows.heads) = (chain.rows, chain.limits, chain.heads.take()); rows.swap_pending(chain); chain.taken = (rows.pending.len(), rows.pending_bytes); drop(state); Self { ledger, rows } }
-        fn committed(&mut self, frames: usize) { for _ in 0..frames { self.rows.unqueue(); } let mut state = self.ledger.state(); state.chain.taken = (self.rows.pending.len(), self.rows.pending_bytes); self.ledger.note_room(&state.chain); }
+        fn committed(&mut self, frames: usize) { let mut requests = 0u64; for _ in 0..frames { requests += u64::from(self.rows.unqueue()); } let mut state = self.ledger.state(); state.chain.committed_requests = state.chain.committed_requests.saturating_add(requests); state.chain.batches = state.chain.batches.saturating_add(1); state.chain.taken = (self.rows.pending.len(), self.rows.pending_bytes); self.ledger.note_room(&state.chain); }
     }
     // What no commit took goes back before the frames queued since.
     impl Drop for Taken<'_> { fn drop(&mut self) { let (mut state, rows) = (self.ledger.state(), &mut self.rows); let chain = &mut state.chain; (chain.heads, chain.taken) = (rows.heads.take(), (0, 0)); if !rows.pending.is_empty() { rows.swap_pending(chain); chain.pending.append(&mut rows.pending); chain.pending_heads.append(&mut rows.pending_heads); chain.joined.append(&mut rows.joined); chain.pending_bytes += rows.pending_bytes; } self.ledger.note_room(chain); } }
 }
 
 impl Ledger {
-    /// Binds deployment/notary keys and starts the background notary and money tasks.
-    pub fn notarize(
-        node: &Arc<Node>,
-        every_ms: u64,
-        at_rest_key: Option<busbar_plugin_sdk::secure::SecureVec>,
-    ) -> Result<Running, Refusal> {
-        let every_ms = every_ms.clamp(1, 1000);
-        // The store is asked on the notary's own runtime; boot waits for the bind's answer before it serves.
-        let (bound, answer) = std::sync::mpsc::channel();
-        let (opened, opening) = std::sync::mpsc::channel();
-        let (drained, finished) = std::sync::mpsc::channel();
-        if !node.ledger().cursor_key_configured() {
-            if let Some(k) = at_rest_key.as_deref() {
-                let dk = busbar_crypto::sha256_parts(&[b"busbar.audit.cursor.v2\0", k]);
-                node.ledger().set_cursor_keys(Some(&[dk]));
-            }
-        }
-        *lock(&node.ledger().drained) = Some(finished);
-        let (node, mnode, m_drained) = (Arc::clone(node), Arc::clone(node), drained.clone());
-        let notary_run = carriers::background("busbar-notary", move || {
-            let pnode = Arc::clone(&node);
-            let plane_drain = plane_drain_task(pnode);
-            let task = async move {
-                let bind = bind(&node, every_ms, at_rest_key.as_deref()).await;
-                let ok = bind.is_ok();
-                let _ = bound.send(bind);
-                if !ok {
-                    return;
-                }
-                node.ledger().notary_live.store(true, Ordering::Release);
-                node.ledger().seal_predecessors().await;
-                let (every, mut renewed, mut settled) = (
-                    Duration::from_millis(every_ms),
-                    std::time::Instant::now(),
-                    false,
-                );
-                while !node.ledger().finishing.load(Ordering::Acquire) {
-                    tokio::select! {
-                        () = carriers::sleep(every) => {}
-                        () = node.ledger().intake_notify.notified() => {}
-                    }
-                    let ledger = node.ledger();
-                    if !settled || !ledger.notary_idle() {
-                        ledger.flush_intake();
-                        if ledger.has_plane_rows() {
-                            tokio::task::yield_now().await;
-                        }
-                        let stamped = ledger.seal_page("live");
-                        let flushed = ledger.flush_sealing().await;
-                        let cut_done = ledger.cut().await;
-                        settled = stamped && flushed && cut_done;
-                    }
-                    if renewed.elapsed() >= RENEW_EVERY {
-                        renewed = std::time::Instant::now();
-                        ledger.registry_step(false).await;
-                    }
-                    tokio::task::yield_now().await;
-                }
-                node.ledger().plane_notify.notify_waiters();
-                // Drain all queued plane audit rows while progress continues; fail shutdown if evidence remains.
-                let mut last_progress = std::time::Instant::now();
-                let max_deadline = last_progress + Duration::from_secs(60);
-                while !node.ledger().plane_rows_drained()
-                    && last_progress.elapsed() < Duration::from_secs(8)
-                    && std::time::Instant::now() < max_deadline
-                {
-                    let (ok, count) = node.ledger().drain_intake_step().await;
-                    if count > 0 {
-                        last_progress = std::time::Instant::now();
-                    }
-                    if !ok || count == 0 {
-                        carriers::sleep(Duration::from_millis(50)).await;
-                    }
-                }
-                let mut notary_res = Ok(());
-                if !node.ledger().plane_rows_drained() {
-                    let msg = "shutdown ended with unpersisted plane audit rows".to_owned();
-                    warn(&msg);
-                    notary_res = Err(msg);
-                }
-                let _ = node.ledger().flush().await;
-                let stamped = node.ledger().stamp_final() || {
-                    let _ = node.ledger().flush().await;
-                    node.ledger().stamp_final()
-                };
-                if stamped && node.ledger().flush().await {
-                    node.ledger().registry_step(true).await;
-                } else if notary_res.is_ok() {
-                    notary_res =
-                        Err("shutdown ended with unpersisted audit chain frames".to_owned());
-                }
-                node.ledger().notary_live.store(false, Ordering::Release);
-                let _ = drained.send(notary_res);
-            };
-            vec![
-                Box::pin(task) as std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>,
-                Box::pin(plane_drain),
-            ]
-        })?;
-        // Money runs on its own thread so heavy audit sealing or cutting never stalls billing commits.
-        let money_run = match carriers::background("busbar-money", move || {
-            vec![Box::pin(money_task(mnode, every_ms, opened, m_drained))
-                as std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>]
-        }) {
-            Ok(run) => run,
-            Err(err) => {
-                notary_run.stop();
-                return Err(err);
-            }
-        };
-        let running = notary_run.merge(money_run);
-        let ended = |what: &str| {
-            Refusal::new(
-                BOOT_FATAL,
-                format!("{what}: its thread ended before it was ready"),
-            )
-        };
-        let bound = answer
-            .recv()
-            .unwrap_or_else(|_| Err(ended("the audit notary")));
-        let money = opening
-            .recv()
-            .unwrap_or_else(|_| Err(ended("the money writer")));
-        match bound.and(money) {
-            Ok(()) => Ok(running),
-            Err(refusal) => {
-                running.stop();
-                Err(refusal)
-            }
-        }
+    impl_one! {
+        /// Binds deployment/notary keys and starts the background notary and money tasks.
+        pub fn notarize(node: &Arc<Node>, every_ms: u64, at_rest_key: Option<busbar_plugin_sdk::secure::SecureVec>) -> Result<Running, Refusal> { let every_ms = every_ms.clamp(1, 1000); let (bound, answer) = std::sync::mpsc::channel(); let (opened, opening) = std::sync::mpsc::channel(); let (drained, finished) = std::sync::mpsc::channel(); if !node.ledger().cursor_key_configured() { if let Some(k) = at_rest_key.as_deref() { let dk = busbar_crypto::sha256_parts(&[b"busbar.audit.cursor.v2\0", k]); node.ledger().set_cursor_keys(Some(&[dk])); } } *lock(&node.ledger().drained) = Some(finished); let (node, mnode, m_drained) = (Arc::clone(node), Arc::clone(node), drained.clone()); let notary_run = carriers::background("busbar-notary", move || { let pnode = Arc::clone(&node); let plane_drain = plane_drain_task(pnode); let task = async move { let bind = bind(&node, every_ms, at_rest_key.as_deref()).await; let ok = bind.is_ok(); let _ = bound.send(bind); if !ok { return; } node.ledger().notary_live.store(true, Ordering::Release); node.ledger().seal_predecessors().await; let (every, mut renewed, mut settled) = (Duration::from_millis(every_ms), std::time::Instant::now(), false); while !node.ledger().finishing.load(Ordering::Acquire) { tokio::select! { () = carriers::sleep(every) => {} () = node.ledger().intake_notify.notified() => {} } let ledger = node.ledger(); if !settled || !ledger.notary_idle() { ledger.flush_intake_async().await; if ledger.has_plane_rows() { tokio::task::yield_now().await; } let stamped = ledger.seal_queued_page("live"); let flushed = ledger.flush_sealing().await; let cut_done = ledger.cut().await; settled = stamped && flushed && cut_done; }
+                if renewed.elapsed() >= RENEW_EVERY { renewed = std::time::Instant::now(); ledger.registry_step(false).await; } tokio::task::yield_now().await; } node.ledger().plane_notify.notify_waiters(); let mut last_progress = std::time::Instant::now(); let max_deadline = last_progress + Duration::from_secs(60); while !node.ledger().plane_rows_drained() && last_progress.elapsed() < Duration::from_secs(8) && std::time::Instant::now() < max_deadline { let (ok, count) = node.ledger().drain_intake_step().await; if count > 0 { last_progress = std::time::Instant::now(); }
+                if !ok || count == 0 { carriers::sleep(Duration::from_millis(50)).await; } } let mut notary_res = Ok(()); if !node.ledger().plane_rows_drained() { let msg = "shutdown ended with unpersisted plane audit rows".to_owned(); warn(&msg); notary_res = Err(msg); } let _ = node.ledger().flush().await; let stamped = node.ledger().stamp_final() || { let _ = node.ledger().flush().await; node.ledger().stamp_final() }; if stamped && node.ledger().flush().await { node.ledger().registry_step(true).await; } else if notary_res.is_ok() { notary_res = Err("shutdown ended with unpersisted audit chain frames".to_owned()); } node.ledger().notary_live.store(false, Ordering::Release); let _ = drained.send(notary_res); }; vec![Box::pin(task) as std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>, Box::pin(plane_drain)] })?; let money_run = match carriers::background("busbar-money", move || { vec![Box::pin(money_task(mnode, every_ms, opened, m_drained)) as std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>] }) { Ok(run) => run, Err(err) => { notary_run.stop(); return Err(err); } }; let running = notary_run.merge(money_run); let ended = |what: &str| Refusal::new(BOOT_FATAL, format!("{what}: its thread ended before it was ready")); let bound = answer.recv().unwrap_or_else(|_| Err(ended("the audit notary"))); let money = opening.recv().unwrap_or_else(|_| Err(ended("the money writer"))); match bound.and(money) { Ok(()) => Ok(running), Err(refusal) => { running.stop(); Err(refusal) } } }
     }
 
     impl_one! {
         // Admission stops an eighth before the bound, so what is already admitted still has its lines kept.
-        pub(super) fn note_room(&self, chain: &Chain) { self.chain_rows.store(if chain.durable { chain.held() } else { 0 }, Ordering::Release); self.journal_full.store(chain.durable && chain.full(HELD_MOST.0 / 8, HELD_MOST.1 / 8), Ordering::Release); }
+        pub(super) fn note_room(&self, chain: &Chain) { self.chain_rows.store(if chain.durable { chain.held() } else { 0 }, Ordering::Release); self.chain_bytes.store(if chain.durable { chain.taken.1.saturating_add(chain.pending_bytes) } else { 0 }, Ordering::Release); self.journal_full.store(chain.durable && chain.full(HELD_MOST.0 / 8, HELD_MOST.1 / 8), Ordering::Release); }
         // Commits the backlog while units that end meanwhile are still sealed, so a slow store stalls no metering.
-        async fn flush_sealing(&self) -> bool { let flush = self.flush(); tokio::pin!(flush); loop { tokio::select! { flushed = &mut flush => return flushed, () = self.intake_notify.notified() => self.flush_intake() } } }
+        async fn flush_sealing(&self) -> bool { let flush = self.flush(); tokio::pin!(flush); loop { tokio::select! { biased; flushed = &mut flush => return flushed, () = self.intake_notify.notified() => { self.flush_intake_blocks(1); if self.intake_len.load(Ordering::Acquire) != 0 { self.intake_notify.notify_one(); } tokio::task::yield_now().await; } } } }
         pub(super) fn stamp(&self) { let _ = self.seal_page("live"); }
         // Signs the one-shot `final` page after data-plane drain; no further stamps are signed after it.
         fn stamp_final(&self) -> bool { self.seal_page("final") }
@@ -668,7 +550,7 @@ impl Ledger {
             let journal = self.wal.get().ok_or("this node keeps no journal")?; if journal.sequence() >= at { return Ok(()); } let mut stale = journal.driver().await; let (mut run, mut taken) = (Vec::new(), Taken::new(self));
             while journal.sequence() < at {
                 if *stale { taken.rows.heads = super::heads::reload(journal.store(), self.node).await?; let mut state = self.state(); state.chain.cut_tails.clear(); state.chain.cut_tails_from = 0; *stale = false; }
-                let (rows, next) = taken.rows.group_with_heads(self.node, &mut run); let held = journal.append(&run, &rows).await?; taken.committed(held);
+                let (rows, next) = taken.rows.group_with_heads(self.node, &mut run); let held = journal.append(&run, &rows).await.inspect_err(|_| { let mut state = self.state(); state.chain.commit_errors = state.chain.commit_errors.saturating_add(1); })?; taken.committed(held);
                 // A short answer: an earlier commit applied unseen, with its own heads, so the store's tip is the next condition.
                 if held < run.len() { *stale = true; } else if next.is_some() { taken.rows.heads = next; } tokio::task::yield_now().await;
             }
@@ -948,6 +830,10 @@ impl Ledger {
 
     fn seal_page(&self, kind: &'static str) -> bool {
         self.flush_intake();
+        self.seal_queued_page(kind)
+    }
+
+    fn seal_queued_page(&self, kind: &'static str) -> bool {
         let Some(keys) = self.notary.get() else {
             return true;
         };
@@ -1010,6 +896,59 @@ impl Ledger {
         /// Paginated `GET /audit/keys` response for deployment verifying keys.
         pub fn audit_keys_page(&self, limit: usize, after: Option<&str>) -> String { let mut all: Vec<(String, String)> = self.notary.get().map(|keys| { let p = keys.deployment.public_key(); (p.key_id.to_string(), format!(r#"{{"key_id":{},"algorithm":"{ED25519}","public_key":"{}"}}"#, quote(&p.key_id), hex(&p.bytes))) }).into_iter().collect(); all.sort_by(|a, b| a.0.cmp(&b.0)); let mut page: Vec<_> = all.into_iter().filter(|(id, _)| after.is_none_or(|a| id.as_str() > a)).take(limit.saturating_add(1)).collect(); let more = page.len() > limit; if more { page.truncate(limit); } let next = page.last().filter(|_| more).map(|(id, _)| format!(r#""k1.audit-keys..{}""#, hex(id.as_bytes()))); let items: Vec<&str> = page.iter().map(|(_, j)| j.as_str()).collect(); format!(r#"{{"recipe":"{DIGEST_V7}","signature_domain":"{RECORD_SIGNED}","algorithm":"{ED25519}","items":[{}],"next_cursor":{}}}"#, items.join(","), next.as_deref().unwrap_or("null")) }
         pub fn audit_keys(&self) -> String { self.audit_keys_page(200, None) }
+    }
+
+    /// Read-only writer progress. Never stamp or flush to satisfy a sample.
+    /// Sample the plane and journal locks separately, outside the ledger lock.
+    pub fn audit_drain(&self) -> String {
+        let (
+            plane_committed,
+            overflow,
+            plane_intake,
+            plane_queued,
+            plane_in_flight,
+            plane_active_drains,
+        ) = {
+            let queue = lock(&self.plane_audit.0);
+            (
+                queue.committed_rows,
+                queue.unpersisted_overflow,
+                queue.pending_intake_rows,
+                queue.queued.len(),
+                queue.in_flight_rows,
+                queue.active_drains,
+            )
+        };
+        let (plane_writer_active, plane_store_active) = self.journal.plane_writer_activity();
+        let committed = self.wal.get().map_or(0, |wal| wal.sequence());
+        let intake = self.intake_len.load(Ordering::Acquire);
+        let plane = self.plane_audit.2.load(Ordering::Acquire);
+        let (
+            durable,
+            staged,
+            pending,
+            pending_bytes,
+            batches,
+            committed_requests,
+            commit_errors,
+            dropped,
+        ) = {
+            let state = self.state();
+            let c = &state.chain;
+            (
+                c.durable && self.wal.get().is_some(),
+                c.rows,
+                c.held(),
+                c.pending_bytes.saturating_add(c.taken.1),
+                c.batches,
+                c.committed_requests,
+                c.commit_errors,
+                c.dropped.saturating_add(overflow as u64),
+            )
+        };
+        format!(
+            r#"{{"durable":{durable},"committed":{committed},"staged":{staged},"intake":{intake},"pending":{pending},"pending_bytes":{pending_bytes},"plane":{plane},"plane_committed":{plane_committed},"plane_intake":{plane_intake},"plane_queued":{plane_queued},"plane_in_flight":{plane_in_flight},"plane_active_drains":{plane_active_drains},"plane_writer_active":{plane_writer_active},"plane_store_active":{plane_store_active},"batches":{batches},"committed_requests":{committed_requests},"commit_errors":{commit_errors},"dropped":{dropped}}}"#
+        )
     }
 
     /// Renders `GET /audit/head`: the chain tip and next sequence position.
@@ -1481,6 +1420,92 @@ fn ended(end: End) -> (&'static str, Option<&'static str>, &'static str) {
         ),
         End::CallerGone => ("Aborted(Kernel { reason: ClientGone })", None, "Partial"),
     }
+}
+
+// Exact v1 frame size without allocating or encoding the completed unit on its request thread.
+// Keep this in step with link_unit; the golden encoder tests check every variable field.
+pub(super) fn unit_bytes(unit: &super::Unit) -> usize {
+    struct Size(usize);
+    impl Size {
+        fn nums(&mut self, n: usize) {
+            self.0 = self.0.saturating_add(8 * n);
+        }
+        fn text(&mut self, len: usize) {
+            self.0 = self.0.saturating_add(4).saturating_add(len);
+        }
+    }
+    let mut w = Size(HEADER);
+    w.text(body::LINK_TAG.len());
+    w.text(LINK_V1.len());
+    w.nums(1);
+    w.text(32);
+    w.text(32);
+    w.nums(1);
+    let (outcome, step, finish) = ended(unit.end);
+    w.text(if unit.key.is_some() {
+        "principal".len()
+    } else {
+        "arrival".len()
+    });
+    w.text(unit.key.as_ref().map_or(0, String::len));
+    w.nums(2);
+    w.text(if unit.instance == ADMIN { 5 } else { 4 });
+    w.nums(1);
+    if unit.member.is_some()
+        || (!unit.instance.is_empty() && unit.attempts == 0 && unit.end == End::Completed)
+    {
+        w.text(
+            unit.instance
+                .len()
+                .saturating_add(1)
+                .saturating_add(unit.member.as_ref().map_or(0, |m| m.len())),
+        );
+    }
+    w.nums(6);
+    w.text("request".len());
+    w.text(outcome.len());
+    w.nums(1);
+    if let Some(step) = step {
+        w.text(step.len());
+    }
+    w.text(finish.len());
+    w.nums(1);
+    w.text(1);
+    w.nums(2);
+    for (class, micros) in &unit.classes {
+        w.text(class.len());
+        let whole = micros / 1_000_000;
+        let mut digits = usize::try_from(whole.checked_ilog10().unwrap_or(0)).unwrap_or(0) + 1;
+        let mut frac = micros % 1_000_000;
+        if frac != 0 {
+            let mut places = 6;
+            while frac.is_multiple_of(10) {
+                frac /= 10;
+                places -= 1;
+            }
+            digits += 1 + places;
+        }
+        w.text(digits);
+        w.nums(2);
+    }
+    w.nums(3);
+    w.text(0);
+    w.nums(11);
+    w.text(
+        unit.group
+            .as_ref()
+            .map_or(0, String::len)
+            .saturating_add(unit.named.as_ref().map_or(0, |n| n.len()))
+            .saturating_add(unit.provider.as_ref().map_or(0, |p| p.len()))
+            .saturating_add(2),
+    );
+    w.text(16);
+    w.nums(7);
+    let (state, reason) = delivery(unit);
+    w.text(state.len());
+    w.text(reason.map_or(0, str::len));
+    w.nums(1);
+    w.0
 }
 
 // Golden reference encoder for one-pass `Chain::link_unit` tests.

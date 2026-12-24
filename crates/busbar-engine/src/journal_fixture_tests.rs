@@ -32,6 +32,7 @@ type CommitHook = Box<dyn FnMut(&[Vec<u8>]) -> Option<Result<u32, Fail>> + Send>
 /// What one store holds, and what it is told to do next.
 #[derive(Default)]
 pub(crate) struct Kept {
+    pub(crate) opens: usize,
     pub(crate) rows: BTreeMap<([u8; 16], Vec<u8>), Vec<u8>>,
     pub(crate) generation: u64,
     pub(crate) page_cap: Option<usize>,
@@ -64,16 +65,20 @@ pub(crate) type Held = Arc<Mutex<Kept>>;
 
 static ALL: Mutex<BTreeMap<Vec<u8>, Held>> = Mutex::new(BTreeMap::new());
 
-struct Fixture(Held);
+struct Fixture<const MAX_OUT: u64 = { 16 << 20 }>(Held);
 
 fn down() -> Fail {
     Fail::failed_because(failed::F_UNAVAILABLE, "the fixture store was told to fail")
 }
 
-impl Open for Fixture {
+impl<const MAX_OUT: u64> Open for Fixture<MAX_OUT> {
     async fn open(_h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
         let held = config.with(|id| lock(&ALL).get(id).cloned());
-        held.map(Self).ok_or_else(down)
+        held.map(|held| {
+            lock(&held).opens += 1;
+            Self(held)
+        })
+        .ok_or_else(down)
     }
 
     fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
@@ -82,11 +87,12 @@ impl Open for Fixture {
 
     fn describe(d: &mut Describe<'_>) {
         d.schema(r#"{"type":"object"}"#);
+        d.max_out(MAX_OUT);
         d.facts(wire::FB_EPHEMERAL | wire::FB_ATOMIC_COMMIT);
     }
 }
 
-impl Fixture {
+impl<const MAX_OUT: u64> Fixture<MAX_OUT> {
     fn evaluate(&self, request: &[u8]) -> Result<u32, Fail> {
         let commit = decode_commit(Records::new(request)).map_err(|_| down())?;
         let mut kept = lock(&self.0);
@@ -137,7 +143,7 @@ impl Fixture {
     }
 }
 
-impl Store for Fixture {
+impl<const MAX_OUT: u64> Store for Fixture<MAX_OUT> {
     async fn read(&self, _h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
         let mut kept = lock(&self.0);
         if let Some(hook) = kept.on_read.as_mut() {
@@ -305,20 +311,50 @@ impl Store for Fixture {
 
 busbar_plugin_sdk::plugin!(Store, Fixture, name: "engine-fixture-store");
 
+mod undersized {
+    busbar_plugin_sdk::plugin!(Store, super::Fixture<{ (256 << 10) - 1 }>, name: "engine-undersized-store");
+}
+
+mod minimum {
+    busbar_plugin_sdk::plugin!(Store, super::Fixture<{ 256 << 10 }>, name: "engine-minimum-store");
+}
+
 /// A fresh empty store named `id` (one name per test), and its rows.
 pub(crate) fn store(id: &str) -> (Arc<CoreStore>, Held) {
+    let (opened, held) = store_with(id, &PLUGIN);
+    (opened.expect("the fixture opens"), held)
+}
+
+pub(crate) fn bounded_store(id: &str, admitted: bool) -> (Result<Arc<CoreStore>, String>, Held) {
+    store_with(
+        id,
+        if admitted {
+            &minimum::PLUGIN
+        } else {
+            &undersized::PLUGIN
+        },
+    )
+}
+
+fn store_with(
+    id: &str,
+    plugin: &'static busbar_plugin_sdk::ffi::LinkedPlugin,
+) -> (Result<Arc<CoreStore>, String>, Held) {
     let settings = format!(r#"{{"id":"{id}"}}"#);
     let held = Held::default();
     lock(&ALL).insert(settings.clone().into_bytes(), Arc::clone(&held));
     let linked = busbar_host::Linked {
         alias: "engine-fixture-store",
-        plugin: &PLUGIN,
+        plugin,
     };
     let image = busbar_host::admit(linked, 0).expect("the fixture is admitted");
     let accept = busbar_host::egress::Accept::default();
     let opened = busbar_host::store::Store::open(&image, settings.as_bytes(), accept);
-    let store = CoreStore::new(opened.expect("the fixture opens")).expect("a writer");
-    (Arc::new(store), held)
+    let store = opened
+        .map_err(|why| why.to_string())
+        .and_then(|opened| CoreStore::new(opened).map_err(|why| format!("{why:?}")))
+        .map(Arc::new);
+    (store, held)
 }
 
 /// `task` run to its end on a runtime of its own.

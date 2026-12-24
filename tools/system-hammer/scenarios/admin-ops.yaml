@@ -54,10 +54,12 @@ providers: |
 setup:
   - mint_key: { as: KEY, group: bench, allow: [pools] }
 cases:
-  - name: admin alone (list/mint mix, 40/s; the admin API rate-limits a closed loop with 429)
+  # CRUD is 60/min per principal. Keep reads at 40/s, with 0.4 mutations/s;
+  # the probe uses the same offered rate and cannot exhaust the budget first.
+  - name: admin alone (40/s reads and mints, 0.4 mutations/s)
     shape: { open: 40, connections: 8 }
     requests:
-      - { listener: admin, method: GET, path: /api/v1/admin/keys, weight: 4 }
+      - { listener: admin, method: GET, path: /api/v1/admin/keys, weight: 99 }
       - { listener: admin, method: POST, path: /api/v1/admin/keys, expect: 201, headers: { content-type: application/json }, body: '{"name":"hammer-bg","group":"bench","allowed_pools":["*"]}', weight: 1 }
   - name: openai>openai with admin ops beside it
     shape: { closed: 32 }
@@ -69,7 +71,7 @@ cases:
     background:
       shape: { open: 50, connections: 8 }
       requests:
-        - { listener: admin, method: GET, path: /api/v1/admin/keys, weight: 4 }
+        - { listener: admin, method: GET, path: /api/v1/admin/keys, weight: 99 }
         - { listener: admin, method: POST, path: /api/v1/admin/keys, expect: 201, headers: { content-type: application/json }, body: '{"name":"hammer-bg","group":"bench","allowed_pools":["*"]}', weight: 1 }
   - name: stats endpoint (GET /stats)
     shape: { closed: 8 }

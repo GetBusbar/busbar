@@ -480,3 +480,28 @@ fn oidc_product_pin_matches_current_engine_green_tag() {
         "busbar-auth-oidc tracks engine-green (45a6613c2874fcf2510793436b05e35e997c4840)"
     );
 }
+
+#[test]
+fn bundle_consumers_require_every_product_and_the_native_listener_fixture() {
+    let all: Vec<_> = PRODUCTS
+        .iter()
+        .map(|row| row.variable)
+        .chain(std::iter::once(NATIVE_LISTENER_VARIABLE))
+        .map(|name| (name.to_owned(), std::path::PathBuf::from("fixture")))
+        .collect();
+    assert!(require_bundle_env(&all).is_ok());
+    for (missing, _) in &all {
+        let partial: Vec<_> = all
+            .iter()
+            .filter(|(name, _)| name != missing)
+            .cloned()
+            .collect();
+        let err = require_bundle_env(&partial).expect_err("missing required bundle fixture");
+        assert!(err.contains(missing), "{err}");
+        assert!(err.contains("TEST_LIBS_BUNDLE=1"), "{err}");
+    }
+    assert!(
+        require_bundle_env(&[]).is_err(),
+        "an engine-only manifest is not bundle evidence"
+    );
+}

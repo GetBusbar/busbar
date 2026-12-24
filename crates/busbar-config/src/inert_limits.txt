@@ -1,0 +1,7 @@
+# The `limits:` keys 1.5.5 and earlier read that 1.6.0 accepts and does not act on, one per line.
+idle_conn_timeout_secs
+idle_conns_per_host
+max_idle_per_host
+pool_idle_timeout_secs
+pool_max_idle_per_host
+hard_down_cooldown_secs

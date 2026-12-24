@@ -1,0 +1,52 @@
+name: plane-passthrough
+group: planes
+description: Passthrough plane direct route through an instrumented dynamic plugin. Needs the passthrough plugin tarball (--plugins-dir).
+plugins: [busbar-plane-passthrough]
+config: |
+  config_version: 1
+  listen: "{LISTEN}"
+  admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
+  public_url: "http://{LISTEN}"
+  store: { module: memory }
+  plugins:
+    enabled: true
+    dir: "{WORK}/plugins"
+    trust: { allow_unsigned: true }
+  identity-providers:
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+    keys: { module: keys }
+  auth:
+    chain: [keys]
+    admin_auth: [admin-tokens]
+    signing_key: { file: "{WORK}/signing.key" }
+  groups:
+    bench:
+      limits:
+        - { requests: 1000000000, per: minute }
+  outbound:
+    block_private_addresses: false
+  providers:
+    backend: { api_key: none }
+  passthrough:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    upstreams:
+      direct: { match: /passthrough/*, provider: backend, strip_prefix: /passthrough }
+providers: |
+  backend: { protocol: passthrough, base_url: "{MOCK}" }
+setup:
+  - mint_key: { as: KEY, group: bench, allow: [passthrough] }
+cases:
+  - name: direct route
+    shape: { closed: 32 }
+    requests:
+      - path: /passthrough/__echo
+        headers: { authorization: "Bearer {KEY}", content-type: application/octet-stream }
+        body: passthrough-training
+        contains: ok
+    direct:
+      listener: mock
+      path: /__echo
+      body: passthrough-training

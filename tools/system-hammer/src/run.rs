@@ -4,6 +4,7 @@
 //! (through the gateway and straight to the mock), a warmed-up load window with RSS sampling and
 //! CPU accounting, and a post-load RSS reading.
 
+use crate::capacity;
 use crate::driver::{self, pct_us, Outcome, Plan, Proto, Shape};
 use crate::gateway::{self, BootSpec, Gateway};
 use crate::mock::Mock;
@@ -57,6 +58,8 @@ pub struct Env {
     pub mock_threads: usize,
     pub rt: tokio::runtime::Runtime,
     pub keep_work: bool,
+    pub drain: bool,
+    pub pressure: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -98,6 +101,7 @@ pub struct BackgroundResult {
     pub ok: u64,
     pub latency_us: Pcts,
     pub errors: BTreeMap<String, u64>,
+    pub status_samples: BTreeMap<u16, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -116,8 +120,15 @@ pub struct CaseResult {
     pub body_total: u64,
     pub body_miss: u64,
     pub errors: BTreeMap<String, u64>,
+    pub status_samples: BTreeMap<u16, String>,
+    /// The gateway ran out of room ([`capacity`]): the case failed and the run ends with it.
+    pub saturated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drain: Option<crate::drain::Report>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure_drain: Option<crate::failure_drain::Evidence>,
     /// Under load, microseconds.
     pub latency_us: Pcts,
     /// Time to first body chunk under load (streamed answers), microseconds.
@@ -952,6 +963,18 @@ fn reqs(
     Ok((l, out))
 }
 
+/// A latency probe uses one connection without changing an open workload's
+/// offered rate (admin mutation budgets apply during probes too).
+fn probe_shape(shape: Shape) -> Shape {
+    match shape {
+        Shape::Open { rate, .. } => Shape::Open {
+            rate,
+            connections: 1,
+        },
+        Shape::Closed { .. } => Shape::Closed { concurrency: 1 },
+    }
+}
+
 fn plan(
     addr: SocketAddr,
     proto: Proto,
@@ -1058,6 +1081,9 @@ pub fn run_scenario(env: &Env, s: &Scenario, log: &mut dyn FnMut(&str)) -> Vec<C
 
     if cases.is_empty() {
         return vec![failed(s, "-", "scenario defines no cases".into())];
+    }
+    if env.drain {
+        cases.truncate(1);
     }
     match plugins_skip(&s.plugins, env.plugins_dir.as_deref()) {
         Ok(Some(why)) => return vec![skipped(s, why)],
@@ -1216,9 +1242,9 @@ pub fn run_scenario(env: &Env, s: &Scenario, log: &mut dyn FnMut(&str)) -> Vec<C
     for c in &cases {
         log(&format!("  case {}", c.name));
         let r = run_case(env, s, c, &vars, &mut gw, &mock, &sampler, origin, idle);
-        let dead = r.status == "failed";
+        let (dead, full) = (r.status == "failed", r.saturated);
         results.push(r);
-        if dead && !gw.alive() {
+        if full || (dead && !gw.alive()) {
             break;
         }
     }
@@ -1245,19 +1271,99 @@ fn run_case(
         Err(e) => return failed(s, &c.name, e),
     };
     let target = addr_of(listener, gwa, mock.addr);
+    if env.drain {
+        let log = gw.log_path();
+        let report = match crate::drain::run(
+            &env.rt,
+            crate::drain::Spec {
+                target,
+                admin: gw.admin,
+                bearer: &vars["ADMIN_BEARER"],
+                proto: c.proto,
+                requests: main_reqs,
+                log: &log,
+                require_plane: s.name.starts_with("plane-"),
+                pressure: env.pressure,
+            },
+        ) {
+            Ok(report) => report,
+            Err(error) => {
+                let saturated = error.contains("capacity 503");
+                return CaseResult {
+                    saturated,
+                    ..failed(s, &c.name, error)
+                };
+            }
+        };
+        let ok = report.continuous.ok + report.burst.ok;
+        let mut errors = report.continuous.errors.clone();
+        let mut status_samples = report.continuous.status_samples.clone();
+        for (&status, sample) in &report.burst.status_samples {
+            status_samples
+                .entry(status)
+                .or_insert_with(|| sample.clone());
+        }
+        for (cause, count) in &report.burst.errors {
+            *errors.entry(cause.clone()).or_default() += count;
+        }
+        return CaseResult {
+            scenario: s.name.clone(),
+            group: s.group.clone(),
+            case: c.name.clone(),
+            status: if report.failures.is_empty() {
+                "ok"
+            } else {
+                "failed"
+            }
+            .into(),
+            note: (!report.failures.is_empty()).then(|| report.failures.join("; ")),
+            shape: if report.pressure {
+                "100/s continuous + 80000/s open-loop pressure".into()
+            } else {
+                format!("100/s continuous + c={} burst", report.burst_concurrency)
+            },
+            proto: format!("{:?}", c.proto).to_lowercase(),
+            ok,
+            rps: ok as f64 / report.duration() as f64,
+            body_total: report.continuous.body_total + report.burst.body_total,
+            body_miss: report.continuous.body_miss + report.burst.body_miss,
+            errors,
+            status_samples,
+            saturated: report.saturated,
+            windows_rps: report.continuous.windows_rps.clone(),
+            drain: Some(report),
+            ..Default::default()
+        };
+    }
     let shape = c.shape.shape();
     let hits_before = mock.stats.snapshot();
     let case_from = origin.elapsed();
 
+    let failure_observer =
+        crate::failure_drain::Observer::start(gw.admin, vars["ADMIN_BEARER"].clone());
     // c=1 probes: through the gateway, then straight to the mock.
-    let (probe, _) = env.rt.block_on(driver::run(plan(
-        target,
-        c.proto,
-        main_reqs.clone(),
-        Shape::Closed { concurrency: 1 },
-        0.2,
-        w.probe_s,
-    )));
+    let (probe, probe_error) = env.rt.block_on(driver::run_observed(
+        plan(
+            target,
+            c.proto,
+            main_reqs.clone(),
+            probe_shape(shape),
+            0.2,
+            w.probe_s,
+        ),
+        Some(failure_observer.signal()),
+    ));
+    if let Some(why) = capacity::saturated(&[&probe.errors], &gw.log_path()) {
+        let failure_drain = failure_observer.finish(probe.status_samples.contains_key(&503));
+        return CaseResult {
+            errors: probe.errors,
+            status_samples: probe.status_samples,
+            first_error: probe_error,
+            failure_drain,
+            saturated: true,
+            ..failed(s, &c.name, why)
+        };
+    }
     let direct = match &c.direct {
         Some(d) => match reqs(std::slice::from_ref(d), vars) {
             Ok((_, dreq)) => Some(
@@ -1304,15 +1410,23 @@ fn run_case(
             let b = (procstat::read(pid), procstat::self_cpu_ns());
             (a, b)
         });
+    let main_failure = failure_observer.signal();
+    let bg_failure = failure_observer.signal();
     let ((out, first_error), bg_out) = env.rt.block_on(async move {
         let bgf = async move {
             match bg {
-                Some(p) => Some(driver::run(p).await.0),
+                Some(p) => Some(driver::run_observed(p, Some(bg_failure)).await.0),
                 None => None,
             }
         };
-        tokio::join!(driver::run(main), bgf)
+        tokio::join!(driver::run_observed(main, Some(main_failure)), bgf)
     });
+    let saw_503 = probe.status_samples.contains_key(&503)
+        || out.status_samples.contains_key(&503)
+        || bg_out
+            .as_ref()
+            .is_some_and(|out| out.status_samples.contains_key(&503));
+    let failure_drain = failure_observer.finish(saw_503);
     // A sampler thread that failed means CPU was not measured, not that it was zero.
     let (cpu_a, cpu_b) = match cpu {
         Ok(cpu) => cpu.join().map_or((None, None), |(a, b)| (Some(a), Some(b))),
@@ -1385,9 +1499,31 @@ fn run_case(
             .map_or((0, 0), |b| (b.body_miss, b.body_total)),
     ]);
     let bg_dead = dead_background(bg_out.as_ref());
-    let status = case_status(alive && bg_dead.is_none(), out.ok, total_body_miss);
+    let errors = merged_errors(&out, &probe, direct.as_ref());
+    let mut status_samples = out.status_samples.clone();
+    for phase in [Some(&probe), direct.as_ref(), bg_out.as_ref()]
+        .into_iter()
+        .flatten()
+    {
+        for (&status, sample) in &phase.status_samples {
+            status_samples
+                .entry(status)
+                .or_insert_with(|| sample.clone());
+        }
+    }
+    let mut causes = vec![&errors];
+    causes.extend(bg_out.as_ref().map(|b| &b.errors));
+    let full = capacity::saturated(&causes, &gw.log_path());
+    let saturated = full.is_some();
+    let status = case_status(
+        alive && !saturated && bg_dead.is_none(),
+        out.ok,
+        total_body_miss,
+    );
     let note = if !alive {
         Some(format!("gateway died:\n{}", gw.log_tail(15)))
+    } else if saturated {
+        full
     } else if out.ok == 0 {
         Some("no request succeeded".to_string())
     } else if bg_dead.is_some() {
@@ -1412,8 +1548,12 @@ fn run_case(
         ok: out.ok,
         body_total: total_body_total,
         body_miss: total_body_miss,
-        errors: merged_errors(&out, &probe, direct.as_ref()),
+        errors,
+        status_samples,
+        saturated,
+        drain: None,
         first_error,
+        failure_drain,
         latency_us: Pcts::of(&out.latency),
         first_byte_us: Pcts::of(&out.first_byte),
         probe_gateway_us: Pcts::of(&probe.latency),
@@ -1439,6 +1579,7 @@ fn run_case(
             ok: b.ok,
             latency_us: Pcts::of(&b.latency),
             errors: b.errors.clone(),
+            status_samples: b.status_samples,
         }),
         mock_hits: Value::from(hits),
     }
@@ -1504,6 +1645,50 @@ fn work_var(p: &Path) -> String {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn an_open_workload_probe_keeps_its_offered_rate() {
+        let Shape::Open { rate, connections } = probe_shape(Shape::Open {
+            rate: 40.0,
+            connections: 8,
+        }) else {
+            panic!("an open probe stays open")
+        };
+        assert_eq!((rate, connections), (40.0, 1));
+        assert!(matches!(
+            probe_shape(Shape::Closed { concurrency: 128 }),
+            Shape::Closed { concurrency: 1 }
+        ));
+    }
+
+    #[test]
+    fn admin_fixture_traffic_fits_the_real_mutation_budget() {
+        let scenario = scenario::load(&scenario::scenarios_dir(), "admin-ops").unwrap();
+        let check = |shape: Shape, requests: &[ReqSpec]| {
+            let Shape::Open { rate, .. } = shape else {
+                panic!("admin mutations need an offered rate")
+            };
+            let total: u32 = requests.iter().map(|r| r.weight).sum();
+            let mutations: u32 = requests
+                .iter()
+                .filter(|r| r.method != "GET")
+                .map(|r| r.weight)
+                .sum();
+            assert!(
+                mutations > 0,
+                "the fixture must still exercise real mutations"
+            );
+            // Reserve half of the real 60/min CRUD budget for setup and adjacent cases.
+            assert!(rate * 60.0 * f64::from(mutations) / f64::from(total) <= 30.0);
+            assert!(requests
+                .iter()
+                .filter(|r| r.method == "POST")
+                .all(|r| r.expect == 201));
+        };
+        check(scenario.cases[0].shape.shape(), &scenario.cases[0].requests);
+        let bg = scenario.cases[1].background.as_ref().unwrap();
+        check(bg.shape.shape(), &bg.requests);
+    }
 
     /// A Windows work dir (`C:\b\work\auth`) filled into a double-quoted YAML scalar would read
     /// `\b` as a backspace and `\w` as a bad escape; `{WORK}` must carry forward slashes.
@@ -1634,11 +1819,13 @@ mod tests {
 
     fn outcome(ok: u64, errors: &[(&str, u64)]) -> Outcome {
         Outcome {
+            status_samples: BTreeMap::new(),
             latency: driver::hist(),
             first_byte: driver::hist(),
             ok,
             errors: errors.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect(),
             windows: Vec::new(),
+            completed_windows: Vec::new(),
             measured: Duration::ZERO,
             body_total: 0,
             body_miss: 0,

@@ -908,6 +908,7 @@ fn make_set(name: &str, members: Vec<usize>) -> Set {
         breaker: busbar_config::BREAKER,
         failover: busbar_config::FAILOVER,
         caller: None,
+        hedge: None,
         hooks: Vec::new(),
     }
 }
@@ -1615,6 +1616,7 @@ fn failover_timeout_secs_validation_rejects_zero_and_above_day_ceiling() {
         member_keys: Vec::new(),
         strict_member_keys: false,
         upstream_name_key: None,
+        trip_only: false,
         can_verify_manifest: None,
     };
     for bad in [0u64, 86_401, u64::MAX] {
@@ -1664,6 +1666,7 @@ fn failover_timeout_secs_validation_rejects_non_integer_and_emits_busbar_3106() 
         member_keys: Vec::new(),
         strict_member_keys: false,
         upstream_name_key: None,
+        trip_only: false,
         can_verify_manifest: None,
     };
     for bad in ["-5", "\"10\"", "1.5", "true"] {
@@ -1701,7 +1704,10 @@ fn breaker_honors_upstream_retry_after_floor_and_refunds_failed_budget() {
     member.max_requests = Some(1);
     let mut set = make_set("pool", vec![0]);
     // Trip threshold 3 > 1, max_cooldown 30s < 90s: Retry-After must still bench lane for >= 90s.
-    set.breaker = (3, 15, 30);
+    set.breaker = busbar_config::Breaker {
+        max_cooldown_secs: 30,
+        ..busbar_config::BREAKER
+    };
     let breaker = set.breaker;
     let node = build_node(build_serving(vec![member], vec![set], true));
 
@@ -1767,7 +1773,10 @@ fn breaker_honors_upstream_retry_after_floor_and_refunds_failed_budget() {
         body,
     );
     let mut set = make_set("pool", vec![0, 1]);
-    set.breaker = (3, 15, 30);
+    set.breaker = busbar_config::Breaker {
+        max_cooldown_secs: 30,
+        ..busbar_config::BREAKER
+    };
     let node = build_node(build_serving(
         vec![
             loopback_member("primary", limited.port),

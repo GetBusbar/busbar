@@ -2640,3 +2640,40 @@ fn a_connection_closed_past_the_cap_is_counted() {
     drop(held);
     running.stop();
 }
+
+#[test]
+fn idle_reaper_releases_buffers_returned_by_cached_upstreams_in_one_pass() {
+    let transport = crate::instance::test_stub::opened("idle-buffer-reclamation");
+    let rt = crate::rt::current_thread().expect("runtime");
+    rt.block_on(async {
+        release_worker_idle();
+        let (mut up, _peer) = tests::stub_upstream(&transport).await;
+        up.ended = true;
+        clear_wiped(&mut up.out);
+        up.chunk = WipedVec(vec![42; UPSTREAM_READ]);
+        up.chunk_hwm = UPSTREAM_READ;
+        let key = cache_ref(
+            &transport,
+            "localhost",
+            80,
+            None,
+            crate::egress::Reach::Public,
+        );
+        assert!(up.reusable());
+        UPSTREAM_CACHE.with(|cache| cache.borrow_mut().put(key, up));
+
+        release_worker_idle();
+
+        let retained = READ_STASH.with(|stash| stash.borrow().len());
+        let mut up = UPSTREAM_CACHE
+            .with(|cache| cache.borrow_mut().take(key))
+            .expect("idle buffer reclamation preserves a live keep-alive socket");
+        assert!(up.reusable());
+        assert!(up.chunk.is_empty());
+        assert!(Upstream::wire_open(&mut up.tcp));
+        assert_eq!(
+            retained, 0,
+            "the same idle pass must empty returned read buffers"
+        );
+    });
+}

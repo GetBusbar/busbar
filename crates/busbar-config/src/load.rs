@@ -198,12 +198,15 @@ pub struct Provider {
     pub style: Option<String>,
     pub token_url: Option<String>,
     pub scope: Option<String>,
+    pub subject: Option<String>,
     pub accepts_plaintext: bool,
     /// `Accept` bitmask (`1` = plaintext, `2` = unverified TLS) from `insecure_transport.accept`.
     pub accept: u8,
     pub acceptance_refused: Option<String>,
     /// Active health probe interval in seconds when `health.mode: active`.
     pub probe_secs: Option<u64>,
+    /// Active health probe timeout in seconds (`health.timeout_secs`), when stated.
+    pub probe_timeout_secs: Option<u64>,
     pub tls: Option<busbar_host::tls::Trust>,
     /// True only when explicitly authorized (`allow_private: true`) to reach private/loopback addresses.
     pub private_reach: bool,
@@ -270,6 +273,14 @@ impl Settled {
         pub(crate) fn document(&self) -> std::sync::Arc<Value> { std::sync::Arc::clone(&self.doc.0) }
         /// Takes over `other`'s config text (the file as it reads after a store write-back).
         pub fn adopt_source(&mut self, other: &Self) { self.source.clone_from(&other.source); self.doc.clone_from(&other.doc); }
+    }
+
+    /// Top-level `health.default_probe_timeout_secs`, when stated.
+    #[must_use]
+    pub fn default_probe_timeout_secs(&self) -> Option<u64> {
+        self.document()
+            .at_u64("health", "default_probe_timeout_secs")
+            .map(|s| s.max(1))
     }
 
     /// Maps each string-named entry of top-level map `term`, in document order, skipping `None`s.
@@ -715,6 +726,7 @@ fn library(
         provider.style = text("auth").or(provider.style.take());
         provider.token_url = text("token_url").or(provider.token_url.take());
         provider.scope = text("scope").or(provider.scope.take());
+        provider.subject = text("subject").or(provider.subject.take());
         // Only a plaintext acceptance accepts plaintext; a null or malformed one is refused, never read as one.
         if let Some(value) = entry.get("insecure_transport").filter(|_| from_config) {
             let at = format!("providers.{name}.insecure_transport");
@@ -733,6 +745,9 @@ fn library(
                 *secs = health.u64_of("interval_secs").unwrap_or(*secs);
                 provider.probe_secs = active.then_some((*secs).max(1));
             }
+            if let Some(raw_timeout) = health.get("timeout_secs").filter(|v| !v.is_null()) {
+                provider.probe_timeout_secs = raw_timeout.as_u64().filter(|t| *t >= 1);
+            }
         }
         // Read by nothing here: whose key goes upstream is the member's, the set's or the section's to say.
         let whose = entry.get("upstream_credentials").filter(|v| !v.is_null());
@@ -740,7 +755,7 @@ fn library(
             refusals.push(format!("providers.{name}.upstream_credentials is not a provider's setting; write it on the member, its member set or the section"));
         }
         const CORE_PROVIDER_KEYS: &str = "protocol base_url url api_key auth token_url scope \
-            insecure_transport tls health allow_private private_reach upstream_credentials";
+            subject insecure_transport tls health allow_private private_reach upstream_credentials";
         for (k, v) in entry.pairs() {
             if let Some(k) = k
                 .as_str()
@@ -779,7 +794,8 @@ impl_one! {
     /// The JSON map `stated` with each entry of `new` written over it (a numeric code is its text).
     fn merged(stated: &str, new: &Value) -> Value { let Ok(Value::Map(mut out)) = yaml::from_str::<Value>(stated) else { return new.clone(); }; for (code, class) in new.pairs() { let code = code.as_u64().map_or_else(|| code.clone(), |n| Value::Text(n.to_string())); out.insert_key(code, class.clone()); } Value::Map(out) }
     /// Refuses a `health:` block the prober would read as another one: an unknown key or mode, or an interval past the clock's range.
-    fn judge_health(at: &str, health: &Value, out: &mut Vec<String>) { if !health.is_mapping() { out.push(format!("{at} must be a mapping")); } crate::rules::unknown_keys(Some(health), "mode interval_secs timeout_secs unhealthy_threshold healthy_threshold", at, out); let stated = |key: &str| health.get(key).filter(|v| !v.is_null()); if stated("mode").is_some_and(|m| !matches!(m.as_str(), Some("active" | "passive" | "none"))) { out.push(format!("{at}.mode must be `active`, `passive` or `none`")); } let most = crate::rules::MAX_DURATION_SECS; if stated("interval_secs").is_some_and(|v| v.as_u64().is_none_or(|secs| secs > most)) { out.push(coded(3117, format!("{at}.interval_secs must be a whole number of at most {most} s (30 years)"))); } }
+    fn judge_health(at: &str, health: &Value, out: &mut Vec<String>) { if !health.is_mapping() { out.push(format!("{at} must be a mapping")); } crate::rules::unknown_keys(Some(health), "mode interval_secs timeout_secs unhealthy_threshold healthy_threshold", at, out); let stated = |key: &str| health.get(key).filter(|v| !v.is_null()); if stated("mode").is_some_and(|m| !matches!(m.as_str(), Some("active" | "passive" | "none"))) { out.push(format!("{at}.mode must be `active`, `passive` or `none`")); }
+    if stated("timeout_secs").is_some_and(|v| v.as_u64().is_none_or(|t| t < 1)) { out.push(format!("{at}.timeout_secs: expected a positive integer >= 1")); } let most = crate::rules::MAX_DURATION_SECS; if stated("interval_secs").is_some_and(|v| v.as_u64().is_none_or(|secs| secs > most)) { out.push(coded(3117, format!("{at}.interval_secs must be a whole number of at most {most} s (30 years)"))); } }
 }
 
 /// `shutdown.deregister_delay` as written (whole seconds, `<n>ms` or `<n><s|m|h|d>`), when it reads and is at most 300 s.

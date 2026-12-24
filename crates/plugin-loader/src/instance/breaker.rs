@@ -79,7 +79,7 @@ impl PluginBreaker {
 
     /// Force the cell open; if a recovery probe was in flight, escalate one rung.
     pub(crate) fn force_open(&self, now: u64) {
-        if self.cell.state() == BreakerState::HalfOpen {
+        if self.cell.state(now) == BreakerState::HalfOpen {
             self.cell
                 .record_failure(now, &self.cfg.load(), None, WAIT_CAP);
         } else {
@@ -249,7 +249,7 @@ impl SlotTable {
                 }
                 Some(SlotCell::OPEN) => {
                     // Escalate if an in-flight probe hung; ignore other stuck calls on an already-open slot.
-                    if word.is_some() && breaker.cell.state() == BreakerState::HalfOpen {
+                    if word.is_some() && breaker.cell.state(now) == BreakerState::HalfOpen {
                         breaker.force_open(now);
                         moved = true;
                     }
@@ -735,14 +735,14 @@ impl SlotTable {
             Probed::Faulted => {
                 // Unreported host fault left HalfOpen intact; release probe so the next tick retries.
                 if cell.state(epoch) == Some(SlotCell::OPEN)
-                    && breaker.cell.state() == BreakerState::HalfOpen
+                    && breaker.cell.state(now) == BreakerState::HalfOpen
                 {
                     breaker.cell.release_probe_owned(won);
                 }
             }
             Probed::NoVerdict => breaker.cell.release_probe_owned(won),
             Probed::Failed => {
-                if breaker.cell.state() != BreakerState::HalfOpen {
+                if breaker.cell.state(now) != BreakerState::HalfOpen {
                     return;
                 }
                 breaker
@@ -927,7 +927,7 @@ impl SlotTable {
         breaker.ripe.store(0, Ordering::Relaxed);
         match cell.state(epoch) {
             Some(SlotCell::FAULTED) => Self::streak_cleared_locked(epoch, cell, breaker, now),
-            Some(SlotCell::OPEN) if breaker.cell.state() == BreakerState::HalfOpen => {
+            Some(SlotCell::OPEN) if breaker.cell.state(now) == BreakerState::HalfOpen => {
                 self.probe_answered_locked(epoch, cell, rec, breaker, Probed::Served, now);
             }
             _ => {}

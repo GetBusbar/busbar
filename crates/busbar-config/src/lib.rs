@@ -46,13 +46,20 @@ pub use money::{
     RateCard, MAX_GROUP_DEPTH,
 };
 pub use planes::{
-    parse_verify_duration_ms, Approval, Breaker, Entry, Labels, Plane, RouteBlocks, StdioCommand,
-    Walks, BREAKER, DEFAULT_RECOVERY_BACKOFF_MS, DEFAULT_VERIFY_TTL_MS, FAILOVER,
+    parse_verify_duration_ms, Approval, Breaker, BreakerTripMode, Entry, Hedge, Labels, Plane,
+    RouteBlocks, StdioCommand, Walks, BREAKER, DEFAULT_RECOVERY_BACKOFF_MS, DEFAULT_VERIFY_TTL_MS,
+    FAILOVER, HEDGE_MAX_BODY_BYTES, HEDGE_MAX_EXTRA,
 };
 pub use rules::unmappable;
 
 #[cfg(test)]
+mod breaker_parity_tests;
+#[cfg(test)]
 mod cards_tests;
+#[cfg(test)]
+mod config_parity_tests;
+#[cfg(test)]
+mod hedge_tests;
 #[cfg(test)]
 mod hooks_tests;
 #[cfg(test)]

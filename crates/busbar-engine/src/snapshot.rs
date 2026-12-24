@@ -99,10 +99,14 @@ pub struct Member {
     pub connect_callback: Option<String>,
     /// Active health probe interval when `health: {mode: active}` and not keyless (`api_key: none` is never probed).
     pub probe: Option<std::time::Duration>,
+    /// Active health probe timeout (`health.timeout_secs`), when configured.
+    pub probe_timeout: Option<std::time::Duration>,
     /// Its lifetime request budget (`max_requests`), when it states a non-negative one.
     pub max_requests: Option<u64>,
     /// Its configured concurrency cap (`max_concurrent`), when stated.
     pub max_concurrent: Option<u64>,
+    /// Per-attempt time-to-response-headers cap (`attempt_timeout_ms`), when stated on this member.
+    pub attempt_timeout: Option<std::time::Duration>,
     /// The client config an `https` member is dialled with: the outbound store's trust for its host, its provider
     /// entry's (or its registration's) own `tls:` on top. `None` for `http`.
     pub tls: Option<busbar_host::tls::Client>,
@@ -186,6 +190,8 @@ pub struct Set {
     /// The carrier its callers present their own upstream key on, for a set whose members are
     /// `upstream_credentials: passthrough` (fixed at assembly; `None` for every other set).
     pub caller: Option<Caller>,
+    /// Optional request-hedging policy (`failover.hedge`) for this member set.
+    pub hedge: Option<std::sync::Arc<busbar_config::Hedge>>,
     /// Hook names attached directly to this member set (`hooks: [...]`).
     pub hooks: Vec<String>,
 }
@@ -412,6 +418,7 @@ impl Snapshot {
             upstream: entry.name.clone(),
             max_requests,
             max_concurrent: entry.max_concurrent,
+            attempt_timeout: entry.attempt_timeout_ms.map(Duration::from_millis),
             upstream_name: entry.upstream_name.clone(),
             provider_json: "{}".to_owned(),
             params: entry.params.clone(),
@@ -505,59 +512,52 @@ impl Snapshot {
                             _ => {}
                         }
                     }
-                    if let Some(field) = field {
-                        if !rts.is_empty() {
-                            head_spans.push(HeadSpan {
-                                field,
-                                prefix,
-                                span,
-                                routes: rts,
-                            });
-                        }
+                    if let Some(field) = field.filter(|_| !rts.is_empty()) {
+                        head_spans.push(HeadSpan {
+                            field,
+                            prefix,
+                            span,
+                            routes: rts,
+                        });
                     }
                 }
                 pt::D_REFUSAL_ENVELOPE => {
                     enveloped.extend(rec.pod::<RouteHeaderRec>().map(|r| r.route))
                 }
                 pt::D_CHECKED_KIND => {
-                    if let Ok(kind) = rec.text() {
-                        if !kind.is_empty() {
-                            kinds.push((0, kind.to_owned()));
-                        }
+                    if let Some(kind) = rec.text().ok().filter(|kind| !kind.is_empty()) {
+                        kinds.push((0, kind.to_owned()));
                     }
                 }
                 pt::D_ROUTE_ADMISSION => {
                     if let Ok((admission, kind)) = rec.pod_tail::<RouteAdmissionRec>() {
-                        if let Ok(kind) = std::str::from_utf8(kind) {
-                            if !kind.is_empty() {
-                                kinds.push((admission.route, kind.to_owned()));
-                            }
+                        if let Some(kind) = std::str::from_utf8(kind)
+                            .ok()
+                            .filter(|kind| !kind.is_empty())
+                        {
+                            kinds.push((admission.route, kind.to_owned()));
                         }
                         admissions.push(admission);
                     }
                 }
                 pt::D_ROUTE_CHARGES => {
-                    let Some((head, mut tail)) = rec.body.split_at_checked(4) else {
-                        return Err(Refusal::new(
-                            BOOT_FATAL,
-                            "malformed D_ROUTE_CHARGES record: missing route id",
-                        ));
-                    };
+                    let malformed = |why| Refusal::new(BOOT_FATAL, why);
+                    let (head, mut tail) = rec.body.split_at_checked(4).ok_or_else(|| {
+                        malformed("malformed D_ROUTE_CHARGES record: missing route id".to_owned())
+                    })?;
                     let id = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
+                    let bad_class = |why| {
+                        malformed(format!(
+                            "malformed D_ROUTE_CHARGES record for route {id}: {why} class name"
+                        ))
+                    };
                     let mut names = Vec::new();
                     while let Some((&len, rest)) = tail.split_first() {
-                        let Some((name, after)) = rest.split_at_checked(usize::from(len)) else {
-                            return Err(Refusal::new(
-                                BOOT_FATAL,
-                                format!("malformed D_ROUTE_CHARGES record for route {id}: truncated class name"),
-                            ));
-                        };
-                        let Ok(text) = std::str::from_utf8(name) else {
-                            return Err(Refusal::new(
-                                BOOT_FATAL,
-                                format!("malformed D_ROUTE_CHARGES record for route {id}: invalid UTF-8 class name"),
-                            ));
-                        };
+                        let (name, after) = rest
+                            .split_at_checked(usize::from(len))
+                            .ok_or_else(|| bad_class("truncated"))?;
+                        let text =
+                            std::str::from_utf8(name).map_err(|_| bad_class("invalid UTF-8"))?;
                         names.push(text.to_owned());
                         tail = after;
                     }
@@ -568,9 +568,7 @@ impl Snapshot {
                         mount = Some(text.to_owned());
                     }
                 }
-                pt::D_PUBLIC_URL_PATH => {
-                    has_public_url = true;
-                }
+                pt::D_PUBLIC_URL_PATH => has_public_url = true,
                 pt::D_PROTOCOL_CALLER_CARRIER => {
                     use busbar_plugin_sdk::auth::{tag as at, CarrierRec, CF_HEADER};
                     if let Ok((head, tail)) = rec.pod_tail::<CarrierRec>() {
@@ -725,6 +723,9 @@ impl Snapshot {
         let mut names: Vec<&str> = entries.iter().map(|m| m.name.as_str()).collect();
         names.sort();
         let mut members = Vec::with_capacity(entries.len());
+        let default_probe_timeout = settled
+            .default_probe_timeout_secs()
+            .map(std::time::Duration::from_secs);
         let mut clients: Vec<(&str, busbar_host::tls::Client)> = Vec::new();
         let section = if legacy {
             crate::frozen_customer_text::LEGACY_ADOPT_ROOT
@@ -866,7 +867,6 @@ impl Snapshot {
                 None => None,
             };
             members.push(Member {
-                name: entry.name.clone(),
                 provider: provider.name.clone(),
                 provider_backed: true,
                 protocol: provider.protocol.clone(),
@@ -884,7 +884,6 @@ impl Snapshot {
                 authority: origin.authority,
                 prefix: origin.prefix,
                 credential: credential.map(|key| Secret(format!("Bearer {key}"))),
-                bearer_lease: None,
                 mints,
                 connection: entry.connection.clone(),
                 connect_callback: entry.connect_callback.clone(),
@@ -892,17 +891,15 @@ impl Snapshot {
                     .probe_secs
                     .filter(|_| provider.api_key != Some(busbar_config::Key::None))
                     .map(std::time::Duration::from_secs),
-                max_requests,
-                max_concurrent: entry.max_concurrent,
+                probe_timeout: provider
+                    .probe_timeout_secs
+                    .map(std::time::Duration::from_secs)
+                    .or(default_probe_timeout),
                 tls,
                 accepts_plaintext: provider.accepts_plaintext || plane_plaintext,
-                upstream_name: entry.upstream_name.clone(),
                 private_reach: provider.private_reach || settled.outbound.allow_private,
                 provider_json: project_provider(&provider.extra, &schema_keys),
-                command: None,
-                params: entry.params.clone(),
-                hooks: entry.hooks.clone(),
-                caller: None,
+                ..Self::base_inline(entry, spec, max_requests)
             });
         }
         let sets = walks
@@ -953,6 +950,11 @@ impl Snapshot {
                         .copied()
                         .unwrap_or(busbar_config::FAILOVER),
                     caller: None,
+                    hedge: walks
+                        .set_hedge
+                        .get(set_idx)
+                        .and_then(Option::clone)
+                        .map(std::sync::Arc::new),
                     hooks: walks.set_hooks.get(set_idx).cloned().unwrap_or_default(),
                 }
             })
@@ -1281,11 +1283,13 @@ impl_one! { fn key_matches(allowed: &[(String, bool)], key: &str) -> bool { allo
 #[must_use]
 pub fn judge_providers(images: &[Image], settled: &Settled) -> Vec<String> {
     let mut refusals = Vec::new();
-    if !settled
-        .providers
-        .iter()
-        .any(|p| !p.extra.is_empty() && !p.protocol.is_empty())
-    {
+    let providers = || {
+        settled
+            .providers
+            .iter()
+            .filter(|p| !p.extra.is_empty() && !p.protocol.is_empty())
+    };
+    if providers().next().is_none() {
         return refusals;
     }
     let mut style_keys: Vec<String> = vec!["command".into(), "resource".into()];
@@ -1293,14 +1297,12 @@ pub fn judge_providers(images: &[Image], settled: &Settled) -> Vec<String> {
         .iter()
         .filter(|i| i.kind == busbar_plugin_sdk::ffi::KindCode::Auth)
     {
-        for rec in img.describe().into_iter().flat_map(|b| {
-            Records::new(&b)
-                .flatten()
-                .filter(|r| r.tag == g::D_SCHEMA)
-                .map(|r| r.body.to_vec())
-                .collect::<Vec<_>>()
-        }) {
-            if let Some(props) = json::parse_value(&rec)
+        let Ok(bytes) = img.describe() else { continue };
+        for rec in Records::new(&bytes)
+            .flatten()
+            .filter(|r| r.tag == g::D_SCHEMA)
+        {
+            if let Some(props) = json::parse_value(rec.body)
                 .ok()
                 .and_then(|d| d.get("properties").cloned())
             {
@@ -1317,11 +1319,7 @@ pub fn judge_providers(images: &[Image], settled: &Settled) -> Vec<String> {
             }
         }
     }
-    for p in settled
-        .providers
-        .iter()
-        .filter(|p| !p.extra.is_empty() && !p.protocol.is_empty())
-    {
+    for p in providers() {
         let Some(img) = images
             .iter()
             .find(|i| i.is_plane() && i.declared().protocols.iter().any(|w| w == &p.protocol))
@@ -1503,7 +1501,7 @@ enum MinterKey<'s> {
 impl_one! {
     /// Each member's minting binding (by member index; `None` for a member that mints nothing), opened over `images` on
     /// `transport` with the outbound store's trust and optional [`crate::secrets::SecretCustody`].
-    pub fn minters_with(images: &[Image], settled: &Settled, snapshot: &Snapshot, transport: &Arc<busbar_host::kinds::Transport>, records: Option<&Arc<dyn busbar_host::needs::Records>>, audit: Option<&busbar_host::needs::Opening>, custody: Option<&crate::secrets::SecretCustody>,) -> Result<Vec<Option<Arc<Minter>>>, Refusal> { let refused = judge_bindings(images, settled, snapshot); if !refused.is_empty() { return Err(Refusal::new(BOOT_FATAL, refused.join("; "))); } let outbound = Arc::new(settled.outbound.clone()); let mut opened: Vec<(MinterKey<'_>, Arc<Minter>)> = Vec::new(); let mut out = Vec::with_capacity(snapshot.members.len()); let open_minter = |spec: mint::Spec<'_>| { Minter::open(images, spec, Arc::clone(transport), Arc::clone(&outbound), audit,).map(Arc::new) }; for member in &snapshot.members { let Some(style) = &member.mints else { out.push(None); continue; }; let Some(provider) = member.backing(settled) else { if let Some((name, module, config, word)) = snapshot.authored.iter().find(|(n, _, _, _)| n == style) { if let Some((_, minter)) = opened.iter().find(|(k, _)| *k == MinterKey::Authored(name)) { out.push(Some(Arc::clone(minter))); continue; } let (bound_cfg, bound_secret) = match custody.and_then(|c| { mint::owner(images, name, word.as_deref().unwrap_or_default(), Some(module),).ok().map(|img| (c, img)) }) { Some((c, img)) => { let (rewritten, secrets, _) = c.bind_config(img, config)?; (Some(rewritten), secrets.into_iter().next()) } None => (None, None), }; let spec = mint::Spec { provider: &member.name, style: word.as_deref().unwrap_or_default(), credential: bound_secret, records: records.cloned(), name: Some(name), module: Some(module), config: Some(bound_cfg.as_deref().unwrap_or(config)), accept: Accept(settled.accept(&["identity-providers", name])),..Default::default() }; let minter = open_minter(spec)?; opened.push((MinterKey::Authored(name), Arc::clone(&minter))); out.push(Some(minter)); } else if let Some(connection) = member.connection.as_deref() { let inst_name = format!("{}-{}-connection", snapshot.term, member.name); let spec = mint::Spec { provider: &member.name, style, records: records.cloned(), settings: Some(connection), name: Some(&inst_name), accept: Accept(u8::from(member.accepts_plaintext)),..Default::default() }; out.push(Some(open_minter(spec)?)); } else { out.push(None); } continue; }; if let Some((_, minter)) = opened.iter().find(|(k, _)| *k == MinterKey::Provider(&provider.name)) { out.push(Some(Arc::clone(minter))); continue; } let credential = match provider.api_key.as_ref() { None | Some(CfgKey::None) => None, Some(key) => match custody { Some(c) => match c.resolve_key_coded_sync(key) { Ok(bytes) => bytes, Err((code, _)) if matches!(key, CfgKey::File(_) | CfgKey::Module { .. }) => { let m = match key { CfgKey::File(_) => "file", CfgKey::Module { module, .. } => module.as_str(), _ => "env", }; let class = crate::secrets::SecretCustody::class_text(code); return Err(Refusal::new(CREDENTIAL_UNRESOLVED, format!("provider '{}' api_key (secret module '{m}') did not resolve: {class}", provider.name),)); } Err(_) => None, }, None => secret_of(key), }, }; let mut bound = Bound::of(snapshot, member, provider, style); let mut authored_secret: Option<SecureVec> = None; if let (Some(_), Some(c), Some(cfg)) = (bound.module, custody, bound.config.as_deref()) { if let Ok(img) = mint::owner(images, &bound.name, &bound.style, bound.module) { let (rewritten, secrets, _) = c.bind_config(img, cfg)?; bound.config = Some(rewritten); authored_secret = secrets.into_iter().next(); } } let spec = mint::Spec { provider: &provider.name, style: &bound.style, credential: if bound.module.is_some() { authored_secret } else { credential }, token_url: provider.token_url.as_deref(), scope: provider.scope.as_deref(), records: records.cloned(), settings: bound.settings, name: Some(&bound.name), module: bound.module, config: bound.config.as_deref(), accept: Accept(match bound.module { Some(_) => settled.accept(&["identity-providers", &bound.name]), None => provider.accept, }), private_reach: provider.token_private_reach.clone(), }; let minter = open_minter(spec)?; opened.push((MinterKey::Provider(&provider.name), Arc::clone(&minter))); out.push(Some(minter)); } Ok(out) }
+    pub fn minters_with(images: &[Image], settled: &Settled, snapshot: &Snapshot, transport: &Arc<busbar_host::kinds::Transport>, records: Option<&Arc<dyn busbar_host::needs::Records>>, audit: Option<&busbar_host::needs::Opening>, custody: Option<&crate::secrets::SecretCustody>,) -> Result<Vec<Option<Arc<Minter>>>, Refusal> { let refused = judge_bindings(images, settled, snapshot); if !refused.is_empty() { return Err(Refusal::new(BOOT_FATAL, refused.join("; "))); } let outbound = Arc::new(settled.outbound.clone()); let mut opened: Vec<(MinterKey<'_>, Arc<Minter>)> = Vec::new(); let mut out = Vec::with_capacity(snapshot.members.len()); let open_minter = |spec: mint::Spec<'_>| { Minter::open(images, spec, Arc::clone(transport), Arc::clone(&outbound), audit,).map(Arc::new) }; for member in &snapshot.members { let Some(style) = &member.mints else { out.push(None); continue; }; let Some(provider) = member.backing(settled) else { if let Some((name, module, config, word)) = snapshot.authored.iter().find(|(n, _, _, _)| n == style) { if let Some((_, minter)) = opened.iter().find(|(k, _)| *k == MinterKey::Authored(name)) { out.push(Some(Arc::clone(minter))); continue; } let (bound_cfg, bound_secret) = match custody.and_then(|c| { mint::owner(images, name, word.as_deref().unwrap_or_default(), Some(module),).ok().map(|img| (c, img)) }) { Some((c, img)) => { let (rewritten, secrets, _) = c.bind_config(img, config)?; (Some(rewritten), secrets.into_iter().next()) } None => (None, None), }; let spec = mint::Spec { provider: &member.name, style: word.as_deref().unwrap_or_default(), credential: bound_secret, records: records.cloned(), name: Some(name), module: Some(module), config: Some(bound_cfg.as_deref().unwrap_or(config)), accept: Accept(settled.accept(&["identity-providers", name])),..Default::default() }; let minter = open_minter(spec)?; opened.push((MinterKey::Authored(name), Arc::clone(&minter))); out.push(Some(minter)); } else if let Some(connection) = member.connection.as_deref() { let inst_name = format!("{}-{}-connection", snapshot.term, member.name); let spec = mint::Spec { provider: &member.name, style, records: records.cloned(), settings: Some(connection), name: Some(&inst_name), accept: Accept(u8::from(member.accepts_plaintext)),..Default::default() }; out.push(Some(open_minter(spec)?)); } else { out.push(None); } continue; }; if let Some((_, minter)) = opened.iter().find(|(k, _)| *k == MinterKey::Provider(&provider.name)) { out.push(Some(Arc::clone(minter))); continue; } let credential = match provider.api_key.as_ref() { None | Some(CfgKey::None) => None, Some(key) => match custody { Some(c) => match c.resolve_key_coded_sync(key) { Ok(bytes) => bytes, Err((code, _)) if matches!(key, CfgKey::File(_) | CfgKey::Module { .. }) => { let m = match key { CfgKey::File(_) => "file", CfgKey::Module { module, .. } => module.as_str(), _ => "env", }; let class = crate::secrets::SecretCustody::class_text(code); return Err(Refusal::new(CREDENTIAL_UNRESOLVED, format!("provider '{}' api_key (secret module '{m}') did not resolve: {class}", provider.name),)); } Err(_) => None, }, None => secret_of(key), }, }; let mut bound = Bound::of(snapshot, member, provider, style); let mut authored_secret: Option<SecureVec> = None; if let (Some(_), Some(c), Some(cfg)) = (bound.module, custody, bound.config.as_deref()) { if let Ok(img) = mint::owner(images, &bound.name, &bound.style, bound.module) { let (rewritten, secrets, _) = c.bind_config(img, cfg)?; bound.config = Some(rewritten); authored_secret = secrets.into_iter().next(); } } let spec = mint::Spec { provider: &provider.name, style: &bound.style, credential: if bound.module.is_some() { authored_secret } else { credential }, token_url: provider.token_url.as_deref(), scope: provider.scope.as_deref(), subject: provider.subject.as_deref(), records: records.cloned(), settings: bound.settings, name: Some(&bound.name), module: bound.module, config: bound.config.as_deref(), accept: Accept(match bound.module { Some(_) => settled.accept(&["identity-providers", &bound.name]), None => provider.accept, }), private_reach: provider.token_private_reach.clone(), }; let minter = open_minter(spec)?; opened.push((MinterKey::Provider(&provider.name), Arc::clone(&minter))); out.push(Some(minter)); } Ok(out) }
 }
 
 // Resolved outbound auth binding for one member (implicit style or authored `identity-providers` instance).
@@ -1638,11 +1636,12 @@ pub fn judge_styled(images: &[busbar_host::Image], settled: &Settled) -> Vec<Str
             .api_key
             .as_ref()
             .filter(|key| **key != busbar_config::Key::None);
-        let config = busbar_host::mint::implicit_config(
+        let config = busbar_host::mint::implicit_config_with_subject(
             word,
             key.is_some(),
             provider.token_url.as_deref(),
             provider.scope.as_deref(),
+            provider.subject.as_deref(),
             None,
         );
         let refused = |error: &busbar_host::kinds::Declined| {
@@ -1944,6 +1943,11 @@ pub(crate) fn declared_config(
 }
 
 impl Snapshot {
+    impl_one! {
+        /// The longest member `at` may take to its response headers in `walk`: its set entry's cap, else its set's, else its own.
+        pub fn attempt_timeout(&self, walk: Walk<'_>, at: usize) -> Option<Duration> { let of_set = match walk { Walk::Set(set) => set.members.iter().position(|&m| m == at).and_then(|p| set.labels.get(p)?.attempt_timeout_ms).map(Duration::from_millis), Walk::Member(_) => None }; of_set.or_else(|| self.members.get(at)?.attempt_timeout) }
+    }
+
     /// Whether the plane holds its admin verb `method` on `path` to the config budget.
     pub fn holds_to_config(&self, method: &str, path: &str) -> bool {
         let (Some(route), Some(bit)) = (self.admin_route(method, path), method_bit(method)) else {
@@ -2487,8 +2491,10 @@ mod binding_tests {
             caller: None,
             connect_callback: None,
             probe: None,
+            probe_timeout: None,
             max_requests: None,
             max_concurrent: None,
+            attempt_timeout: None,
             tls: None,
             accepts_plaintext,
             upstream_name: None,

@@ -877,9 +877,9 @@ Reserved diagnostic for cyclic `on_exhausted` fallback chains. Currently unemitt
 - **Since:** 1.6.0
 - **Slug:** `config-member-set-breaker-invalid`
 
-Reserved diagnostic for out-of-range `breaker:` settings. Currently unemitted by `busbar-config`: `breaker.trip.consecutive_n` and `breaker.base_cooldown_secs` are clamped to a minimum of `1` at load (defaults: `3`, `15`, `120`), and sliding-window `error_rate` fields are not evaluated by the runtime breaker.
+A member set's `breaker:` block has an invalid or out-of-range setting: `base_cooldown_secs` or `max_cooldown_secs` less than `1`, `max_cooldown_secs < base_cooldown_secs`, non-boolean `soft_cooldown`, an unknown `trip.mode` (must be `consecutive` or `error_rate`), `trip.consecutive_n`, `trip.window_secs`, or `trip.min_requests` less than `1`, or `trip.threshold` outside `(0.0, 1.0]`.
 
-**What to do:** Set `breaker.trip.consecutive_n`, `breaker.base_cooldown_secs`, and `breaker.max_cooldown_secs` to positive integers with `max_cooldown_secs >= base_cooldown_secs`; see docs/circuit-breaker.md.
+**What to do:** Fix the named field under `<section>.<set>.breaker:` (positive integers for counts and cooldowns, `max_cooldown_secs >= base_cooldown_secs`, `threshold` in `(0.0, 1.0]`, and `mode` set to `consecutive` or `error_rate`); see docs/circuit-breaker.md.
 
 <a id="config-member-set-hooks-invalid"></a>
 ### BUSBAR-3111 — A member set's hook list is invalid

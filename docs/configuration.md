@@ -723,7 +723,7 @@ Active health probing sends periodic probe requests per lane on a shared backgro
 |---|---|---|---|
 | `mode` | string | `none` | Only `active` schedules background probing (probes every lane of the provider on each interval). `none` disables probing (pure passive health from organic traffic). `dead` (dead-only re-probing) is not implemented and behaves the same as `none`. |
 | `interval_secs` | integer | `30` | Seconds between active probes. Values below `1` are clamped to `1`. |
-| `timeout_secs` | integer | `5` (fixed) | Not currently configurable per provider: the prober enforces a fixed 5-second timeout (`PROBE_TIMEOUT` in `crates/busbar-engine/src/probe.rs`). |
+| `timeout_secs` | integer | `5` (or `health.default_probe_timeout_secs`) | Per-provider active probe timeout in seconds. Values below `1` are refused. Falls back to `health.default_probe_timeout_secs` when omitted, then `5` seconds (`PROBE_TIMEOUT`). |
 
 ```yaml
 anthropic:
@@ -1385,7 +1385,7 @@ pools:
 | `model` | string | **yes** | n/a | Name of a model in `models`. Must be a configured model; a missing model is a startup error. |
 | `weight` | integer | no | `1` | Relative selection share under smooth weighted round-robin (SWRR), computed over the currently healthy/usable members. Must be ≥ 1. `0` is a startup error. |
 | `context_max` | integer | no | none | This member's maximum context window (tokens), declared to the plane that owns it; core does not exclude members by it (see [context-length failover](#context-length-failover)). |
-| `attempt_timeout_ms` | integer | no | none | Accepted on member objects for schema compatibility, but per-member `attempt_timeout_ms` overrides are not currently enforced by the engine. Pre-header waits are bounded by the pool's remaining `failover.timeout_secs` budget and `limits.upstream_request_timeout_secs`. See [Per-attempt timeouts](#per-attempt-timeouts-attempt_timeout_ms). |
+| `attempt_timeout_ms` | integer | no | none | Per-attempt time-to-response-headers cap in milliseconds (>= 1; `0` or a non-integer is a startup error). Precedence: pool member object -> pool-level -> model/member default. Covers credential lookup, dial, send, and waiting for response headers; stops applying once headers arrive (never cuts a streaming body or a retryable error body). On expiry, records a transient breaker failure and immediately fails over to the next member in the pool (or returns `504` if exhausted). See [Per-attempt timeouts](#per-attempt-timeouts-attempt_timeout_ms). |
 | `reasoning` | bool | no | the model's value | Per-pool override of the model-level `reasoning` capability flag (member wins), so the same lane can allow thinking in a research pool and refuse it in a latency-critical one. See [Cross-protocol reasoning](#cross-protocol-reasoning-reasoning). |
 | `tier` | string | no | none | Operator-declared routing tier label (e.g. `"primary"`, `"overflow"`, `"large"`, `"small"`). Inert for plain weighted pools (no hooks). Exposed to gate hooks as the `tier` field on each candidate. See [Pool `hooks`](#pool-hooks-ordering-and-gates). |
 | `tags` | list<string> | no | `[]` | Free-form string labels (e.g. `["opus", "large-context"]`). The `restrict` gate verb intersects the candidate set against these tags (compliance pinning). Exposed to gate hooks for tag-based candidate selection. Inert for plain weighted pools. |
@@ -1402,7 +1402,11 @@ A pool spanning members that use different underlying protocols produces a start
 
 #### Per-attempt timeouts (`attempt_timeout_ms`)
 
-`attempt_timeout_ms` is accepted in member configuration for schema compatibility, but per-model and per-member `attempt_timeout_ms` overrides are not currently enforced by `busbar-engine`. Core itself enforces a fixed 10 s connect/TLS handshake timeout, `limits.upstream_request_timeout_secs` after initial send until response headers arrive, and the request's remaining [`failover.timeout_secs`](#failover) budget across credential lookup, dial, send, and response headers.
+`attempt_timeout_ms` caps a single attempt's time to upstream response headers (in milliseconds; `0` or a non-integer value is a startup error; omit or set `null` to disable). It may be set at three levels with precedence **pool member object -> pool-level -> model/member default**, so the same model can use a generous timeout in a batch pool and a tight timeout in a latency-critical pool.
+
+Each attempt's pre-header wait is bounded by the tighter of `attempt_timeout_ms`, `limits.upstream_request_timeout_secs`, and the pool's remaining [`failover.timeout_secs`](#failover) budget across credential lookup, dial, send, and response headers on exchange 0. Once response headers arrive, `attempt_timeout_ms` stops applying so it never cuts a streaming response body, a retryable error body (e.g. `429`/`503`), or follow-up exchanges in the same session.
+
+When an explicit `attempt_timeout_ms` expires before response headers arrive, `busbar-engine` records a transient breaker failure on that lane and immediately fails over to the next member in the pool (or `on_exhausted.fallback_pool`) within the remaining `failover.timeout_secs` budget. If no further member can serve, the request returns `504`.
 
 ---
 
@@ -1511,7 +1515,7 @@ with a pool's own value differently, by TYPE:
 | `prompt` | `no` \| `ro` \| `rw` | `no` | Prompt-content grant: `ro` sends the prompt read-only; `rw` additionally allows a `rewrite` reply. `rw` on a tap is a startup error. |
 | `user` | `no` \| `ro` | `no` | Caller-identity grant: governance key id/name (never the secret) + the body's end-user field. |
 | `priority` | integer | `0` | The order gates run in, lowest first; equal ones keep the document's order. |
-| `signals` | list<string> | `[]` | The projection signals this hook reads: `request_text_complete`, `total_chars`, `stream`. Any other name is refused. |
+| `signals` | list<string> | `[]` | Requests projection for `request_text_complete`, `total_chars`, or `stream`. Shapes require no grant; `request_text_complete` still requires `prompt: ro`/`rw`, and identity still requires `user: ro`. Any other name is refused. |
 | `expose_message` | bool | `false` | Whether this gate's `reject` message reaches the caller. Off, a refusal is stated in Busbar's words only (`the request was refused by policy`, at the gate's status). On, the message is sanitized, capped at 300 characters and appended to that text (`the request was refused by policy: <message>`); a message naming a plugin error code is dropped. |
 
 The per-member `tier` and `tags` fields documented in [Members and weights](#members-and-weights)
@@ -1557,12 +1561,16 @@ pools:
 
 | Field | Type | Default | Effective behavior | Notes |
 |---|---|---|---|---|
-| `trip.consecutive_n` | integer | `3` | Floored at `1` if `0` is written | Number of consecutive failures required to trip the lane open (`BREAKER.0 = 3` in `crates/busbar-config/src/planes.rs`). |
-| `base_cooldown_secs` | integer | `15` | Floored at `1` if `0` is written | Initial cooldown duration in seconds on the first trip after a healthy period. Subsequent consecutive trips double this duration. |
-| `max_cooldown_secs` | integer | `120` | Floored at `1` at runtime | Maximum cooldown duration in seconds (`min(base * 2^trips_since_recovery, max(max_cooldown_secs, 1))`). |
-| `trip.mode`, `trip.window_secs`, `trip.threshold`, `trip.min_requests` | legacy | not evaluated | Ignored by the runtime breaker | Sliding-window `error_rate` tripping is not evaluated by `busbar-engine`; the engine always trips on `consecutive_n` consecutive failures. |
+| `trip.mode` | string | `consecutive` (`error_rate` if `threshold`, `window_secs`, or `min_requests` is set) | `consecutive` or `error_rate` | Unknown values are refused at load with `BUSBAR-3110`. |
+| `trip.consecutive_n` | integer | `3` | Must be `>= 1` (`BUSBAR-3110` otherwise) | Number of consecutive failures required to trip the lane open in `consecutive` mode. |
+| `trip.window_secs` | integer | `30` | Must be `>= 1` (`BUSBAR-3110` otherwise) | Sliding window length in seconds for `error_rate` mode. |
+| `trip.threshold` | number | `0.5` | Must be finite in `(0.0, 1.0]` (`BUSBAR-3110` otherwise) | Error fraction at or above which the lane trips in `error_rate` mode. |
+| `trip.min_requests` | integer | `5` | Must be `>= 1` (`BUSBAR-3110` otherwise) | Minimum outcomes in `window_secs` before `error_rate` mode can trip. |
+| `base_cooldown_secs` | integer | `15` | Must be `>= 1` (`BUSBAR-3110` otherwise) | Initial cooldown duration in seconds on the first trip or first soft cooldown. Subsequent failures double this duration. |
+| `max_cooldown_secs` | integer | `120` | Must be `>= base_cooldown_secs` (`BUSBAR-3110` otherwise) | Maximum cooldown duration in seconds (`min(base * 2^n, max_cooldown_secs)`). |
+| `soft_cooldown` | boolean | `true` for multi-member sets (unless the plane declares `FB_TRIP_ONLY`), `false` otherwise | Explicit `true` or `false` overrides default | Benches a failing lane below the trip threshold without tripping it open; reported as `breaker_state: "cooling"` in `/stats`. |
 
-**Cooldown details.** When `streak >= consecutive_n` and no cooldown is active, cooldown is deterministic exponential backoff: `min(base_cooldown_secs * 2^trips_since_recovery, max(max_cooldown_secs, 1))` (shift capped at 20). The lane breaker applies no random jitter. When an upstream returns a valid `Retry-After` header (delta-seconds or HTTP-date), Busbar honors it as a per-lane cooldown bounded by `limits.max_honored_retry_after_secs` (default `86400` s) without altering the upstream's wire `Retry-After` header on replayed errors.
+**Cooldown details.** Cooldown is deterministic exponential backoff with no random jitter: tripped lanes use `min(base_cooldown_secs * 2^trips_since_recovery, max_cooldown_secs)` and soft-cooldown lanes scale by streak `min(base_cooldown_secs * 2^(streak - 1), max_cooldown_secs)` (shift capped at 20). When an upstream returns a valid `Retry-After` header (delta-seconds or HTTP-date), Busbar honors it as a per-lane cooldown bounded by `limits.max_honored_retry_after_secs` (default `86400` s) without altering the upstream's wire `Retry-After` header on replayed errors.
 
 **Recovery.** When `cooldown_until_ms` elapses, the lane becomes eligible for selection again. `/healthz`, `/readyz`, and `/stats` reads are side-effect-free. A succeeding attempt or active health probe resets `streak`, `cooldown_until_ms`, and `trips_since_recovery` to `0`; a failing attempt re-arms the cooldown via compare-and-swap at the next doubled duration.
 

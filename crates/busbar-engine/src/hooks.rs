@@ -148,6 +148,7 @@ struct BoundHook {
     on_error: HookOnError,
     fallback: Option<String>,
     keep_on_empty: bool,
+    project_signals: bool,
     timeout: Duration,
     grant: HookGrant,
     user: bool,
@@ -167,7 +168,7 @@ impl_one! {
     fn serves(bound: &BoundHook, point: u32) -> bool { bound.hook.meta().points & (1 << point) != 0 }
     fn rewrites(bound: &BoundHook) -> bool { bound.grant == HookGrant::Rw && serves(bound, h::POINT_REWRITE) }
     /// The linked strategy hook `hook` as the word `word` asks it: shapes only, and its failure leaves the order as it was.
-    fn strategy(word: &str, hook: &Arc<Hook>) -> BoundHook { BoundHook { name: word.to_owned(), hook: Arc::clone(hook), on_error: HookOnError::FailOpen, fallback: None, keep_on_empty: true, timeout: Duration::from_secs(2), grant: HookGrant::None, user: false, output_overlap_bytes: 0, expose_message: false, global: false, groups: Vec::new(), child_dispatch: None, word: true, tap: None } }
+    fn strategy(word: &str, hook: &Arc<Hook>) -> BoundHook { BoundHook { name: word.to_owned(), hook: Arc::clone(hook), on_error: HookOnError::FailOpen, fallback: None, keep_on_empty: true, project_signals: false, timeout: Duration::from_secs(2), grant: HookGrant::None, user: false, output_overlap_bytes: 0, expose_message: false, global: false, groups: Vec::new(), child_dispatch: None, word: true, tap: None } }
     /// Whether `next` can decide wherever `gate` (bound at `stages`) does, under its own grants.
     fn stands_in(gate: &BoundHook, stages: &[HookStage], next: &BoundHook) -> bool { let sends = stages.contains(&HookStage::Send); (!serves(gate, h::POINT_ROUTE) || serves(next, h::POINT_ROUTE)) && (!rewrites(gate) || rewrites(next)) && (!sends || next.grant != HookGrant::None) }
 }
@@ -429,6 +430,7 @@ impl HookRuntime {
             on_error: def.on_error,
             fallback: def.fallback.clone(),
             keep_on_empty: def.keep_on_empty,
+            project_signals: def.project_signals,
             timeout: Duration::from_millis(def.timeout_ms),
             grant: def.grant,
             user: def.user,
@@ -447,7 +449,7 @@ impl HookRuntime {
         pub fn has_route_work(&self, strategy: Option<&str>, attached: &[&str]) -> bool { self.route_gates.iter().chain(&self.route_taps).any(|b| is_active(b, attached)) || strategy.is_some_and(|w| self.word_hooks.contains_key(w)) || attached.iter().any(|&w| self.word_hooks.contains_key(w)) }
         /// Whether any route gate (global, section, or any entry/set) requests request-body projection (`RQ_PROJECT`).
         #[must_use]
-        pub fn has_project_work(&self, attached: &[&str]) -> bool { self.route_gates.iter().chain(&self.route_taps).any(|b| is_active(b, attached) && b.grant != HookGrant::None) }
+        pub fn has_project_work(&self, attached: &[&str]) -> bool { self.route_gates.iter().chain(&self.route_taps).any(|b| is_active(b, attached) && (b.grant != HookGrant::None || b.project_signals)) }
         /// Whether a request-stage gate that `attached` or a fallback chain may ask is granted `user: ro`.
         pub(crate) fn wants_user(&self, attached: &[&str]) -> bool { self.gates.values().any(|b| b.user) && self.route_gates.iter().any(|b| is_active(b, attached)) }
         #[must_use]

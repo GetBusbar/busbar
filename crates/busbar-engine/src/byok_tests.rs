@@ -103,6 +103,7 @@ fn set(name: &str, members: &[usize], fallback: Option<&str>) -> Set {
         breaker: busbar_config::BREAKER,
         failover: busbar_config::FAILOVER,
         caller: None,
+        hedge: None,
         hooks: Vec::new(),
     }
 }

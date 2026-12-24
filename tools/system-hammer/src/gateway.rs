@@ -296,9 +296,13 @@ impl Gateway {
         matches!(self.child.try_wait(), Ok(None))
     }
 
+    pub fn log_path(&self) -> PathBuf {
+        self.work.join("busbar.log")
+    }
+
     pub fn log_tail(&self, lines: usize) -> String {
         let read = (|| -> std::io::Result<String> {
-            let mut file = std::fs::File::open(self.work.join("busbar.log"))?;
+            let mut file = std::fs::File::open(self.log_path())?;
             let end = file.seek(SeekFrom::End(0))?;
             let begin = end.saturating_sub(64 * 1024);
             file.seek(SeekFrom::Start(begin))?;
@@ -449,6 +453,19 @@ fn call_until(
     body: &[u8],
     deadline: Instant,
 ) -> Result<Resp, String> {
+    call_bounded(addr, method, path, headers, body, deadline, usize::MAX)
+}
+
+/// A diagnostic caller can bound both wall time and retained response bytes.
+pub(crate) fn call_bounded(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    deadline: Instant,
+    response_limit: usize,
+) -> Result<Resp, String> {
     let remaining = || {
         deadline
             .checked_duration_since(Instant::now())
@@ -486,6 +503,9 @@ fn call_until(
         let n = socket.read(&mut block).map_err(|e| e.to_string())?;
         if n == 0 {
             break;
+        }
+        if raw.len().saturating_add(n) > response_limit {
+            return Err("setup HTTP response exceeded limit".into());
         }
         raw.extend_from_slice(&block[..n]);
     }
@@ -594,6 +614,40 @@ mod tests {
             refused,
             "boot took another process's /healthz answer as its child's"
         );
+    }
+
+    #[test]
+    fn diagnostic_call_bounds_response_and_wall_time() {
+        for slow in [false, true] {
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = server.local_addr().unwrap();
+            let thread = std::thread::spawn(move || {
+                let (mut socket, _) = server.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                let mut request = [0u8; 1024];
+                let _ = socket.read(&mut request);
+                if slow {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                let _ = socket.write_all(&[b'x'; 4096]);
+            });
+            let start = Instant::now();
+            let reply = call_bounded(
+                address,
+                "GET",
+                "/",
+                &[],
+                &[],
+                start + Duration::from_millis(50),
+                64,
+            );
+            let elapsed = start.elapsed();
+            thread.join().unwrap();
+            assert!(reply.is_err());
+            assert!(elapsed < Duration::from_secs(1), "bounded diagnostic hung");
+        }
     }
 
     #[test]

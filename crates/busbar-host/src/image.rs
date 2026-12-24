@@ -27,6 +27,9 @@ pub static HOST: Host = busbar_plugin_sdk::host_side::host::<crate::crypto::Core
 /// Maximum answer buffer size for a single plugin entry call.
 pub const OUT_MAX: usize = 256 * 1024;
 
+/// Maximum store answer: a store's declared `max_out` is held to it, and one that declares none keeps `OUT_MAX`.
+pub const STORE_OUT_MAX: usize = 4 << 20;
+
 pub(crate) const PLUGIN_REFUSED: u16 = 9007;
 
 /// FIPS admission tier (`fips_verified`, `known_non_fips`, or `unverified`) and optional operator notice.
@@ -247,6 +250,7 @@ pub struct Declared {
     pub kinds: Vec<String>,
     pub public_url_path: Option<String>,
     pub adopts: Vec<String>,
+    pub trip_only: bool,
     pub verify_manifest: bool,
     pub has_probe: bool,
 }
@@ -273,6 +277,13 @@ impl Image {
                 }
                 (KindCode::Plane, pt::D_PROVIDER_SCHEMA) => out.catalog = true,
                 (KindCode::Plane, pt::D_LEGACY_CLASS) => out.legacy = true,
+                (KindCode::Plane, g::D_FACTS) => {
+                    if let Ok(m) = rec.pod::<busbar_plugin_sdk::records::MaskRec>() {
+                        out.trip_only = (m.mask & busbar_plugin_sdk::plane::FB_TRIP_ONLY) != 0;
+                        out.verify_manifest |=
+                            (m.mask & busbar_plugin_sdk::plane::FB_VERIFY_MANIFEST) != 0;
+                    }
+                }
                 (KindCode::Plane, pt::D_ADOPTS_ROOT) => {
                     if let Some(from) = rec
                         .nested()
@@ -319,13 +330,6 @@ impl Image {
                 }
                 (KindCode::Plane, pt::D_GROUP_PATH) => {
                     out.groups.extend(rec.text().ok().map(str::to_owned));
-                }
-                (KindCode::Plane, g::D_FACTS) => {
-                    if let Ok(bits) = rec.pod::<busbar_plugin_sdk::records::U64Rec>() {
-                        if bits.value & busbar_plugin_sdk::plane::FB_VERIFY_MANIFEST != 0 {
-                            out.verify_manifest = true;
-                        }
-                    }
                 }
                 (KindCode::Plane, g::D_METHODS) => {
                     if let Ok(bits) = rec.pod::<busbar_plugin_sdk::records::U64Rec>() {

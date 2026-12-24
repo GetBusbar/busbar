@@ -306,3 +306,28 @@ fn fix1_a_refused_admin_tick_is_an_error() {
     let ticked = runtime.block_on(plane.admin_tick());
     assert!(ticked.is_err(), "{ticked:?}");
 }
+
+#[test]
+fn only_a_stores_declared_max_out_raises_its_bound_and_only_so_far() {
+    use crate::image::STORE_OUT_MAX;
+    use crate::instance::out_bound;
+    use busbar_plugin_sdk::records::{U64Rec, Writer as _};
+
+    let declares = |bytes: u64| {
+        let mut items = BufQueues::global().acquire(OUT_MAX);
+        items
+            .put_pod(generic::D_MAX_OUT, &U64Rec { value: bytes })
+            .expect("fits");
+        items
+    };
+    let of = |kind, bytes| out_bound(kind, declares(bytes).bytes());
+    assert_eq!(of(KindCode::Store, 16 << 20), STORE_OUT_MAX);
+    assert_eq!(of(KindCode::Store, u64::MAX), STORE_OUT_MAX);
+    assert_eq!(of(KindCode::Store, 512 << 10), 512 << 10);
+    assert_eq!(of(KindCode::Store, 4 << 10), 4 << 10);
+    assert_eq!(of(KindCode::Store, 0), 0);
+    assert_eq!(of(KindCode::Store, (OUT_MAX - 1) as u64), OUT_MAX - 1);
+    assert_eq!(of(KindCode::Store, OUT_MAX as u64), OUT_MAX);
+    assert_eq!(out_bound(KindCode::Store, &[]), OUT_MAX);
+    assert_eq!(of(KindCode::Plane, 16 << 20), OUT_MAX);
+}

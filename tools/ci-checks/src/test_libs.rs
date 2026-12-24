@@ -954,6 +954,20 @@ pub(crate) fn test_libs(root: &Path) -> Outcome {
     Ok(findings)
 }
 
+/// Refuse an engine-only fixture manifest when the consumer runs bundle tests.
+fn require_bundle_env(entries: &[(String, PathBuf)]) -> Result<(), String> {
+    let missing: Vec<_> = PRODUCTS
+        .iter()
+        .map(|row| row.variable)
+        .chain(std::iter::once(NATIVE_LISTENER_VARIABLE))
+        .filter(|variable| !entries.iter().any(|(name, _)| name.as_str() == *variable))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(format!("{ENV}: bundle test images missing: {}; provision test-libs with TEST_LIBS_BUNDLE=1 before running the root suite", missing.join(", ")))
+}
+
 /// `with-test-libs <command>...`: run the command with the env file's variables; its status is ours.
 pub(crate) fn with_test_libs(args: &[String]) -> Result<i32, String> {
     let (program, rest) = args
@@ -963,9 +977,13 @@ pub(crate) fn with_test_libs(args: &[String]) -> Result<i32, String> {
         std::env::current_dir().map_err(|error| format!("the current directory: {error}"))?;
     let text = std::fs::read_to_string(base.join(ENV))
         .map_err(|error| format!("{ENV}: {error} (the test-libs job writes it)"))?;
+    let entries = read_env(&text, &base)?;
+    if provisions_bundle(|name| std::env::var(name).ok()) {
+        require_bundle_env(&entries)?;
+    }
     let status = Command::new(program)
         .args(rest)
-        .envs(read_env(&text, &base)?)
+        .envs(entries)
         .status()
         .map_err(|error| format!("{program}: {error}"))?;
     Ok(status.code().unwrap_or(1))

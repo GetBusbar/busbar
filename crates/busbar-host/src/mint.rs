@@ -31,6 +31,7 @@ pub struct Spec<'a> {
     pub credential: Option<SecureVec>,
     pub token_url: Option<&'a str>,
     pub scope: Option<&'a str>,
+    pub subject: Option<&'a str>,
     pub records: Option<Arc<dyn crate::needs::Records>>,
     /// Opaque protocol-specific settings JSON passed in place of `token_url`/`scope`.
     pub settings: Option<&'a str>,
@@ -97,11 +98,12 @@ impl Minter {
             .map_err(|why| Refusal::new(PLUGIN_REFUSED, why))?;
         let config = spec.config.map_or_else(
             || {
-                implicit_config(
+                implicit_config_with_subject(
                     spec.style,
                     spec.credential.is_some(),
                     spec.token_url,
                     spec.scope,
+                    spec.subject,
                     spec.settings,
                 )
             },
@@ -392,20 +394,12 @@ pub fn implicit_config(
     scope: Option<&str>,
     stated: Option<&str>,
 ) -> String {
-    let mut settings = Vec::new();
-    for (key, value) in [("token_url", token_url), ("scope", scope)] {
-        if let Some(value) = value {
-            settings.push(format!("{}:{}", quote(key), quote(value)));
-        }
-    }
-    let credential = if credential {
-        format!(",\"credential\":{{\"$secret\":{CREDENTIAL}}}")
-    } else {
-        String::new()
-    };
-    let settings = stated.map_or_else(|| format!("{{{}}}", settings.join(",")), str::to_owned);
-    let style = quote(style);
-    format!("{{\"style\":{style}{credential},\"settings\":{settings}}}")
+    implicit_config_with_subject(style, credential, token_url, scope, None, stated)
+}
+
+impl_one! {
+    /// Like [`implicit_config`], also forwarding optional `subject` (for `jwt-bearer` `sub` claims).
+    pub fn implicit_config_with_subject( style: &str, credential: bool, token_url: Option<&str>, scope: Option<&str>, subject: Option<&str>, stated: Option<&str>, ) -> String { let mut settings = Vec::new(); for (key, value) in [ ("token_url", token_url), ("scope", scope), ("subject", subject), ] { if let Some(value) = value { settings.push(format!("{}:{}", quote(key), quote(value))); } } let credential = if credential { format!(",\"credential\":{{\"$secret\":{CREDENTIAL}}}") } else { String::new() }; let settings = stated.map_or_else(|| format!("{{{}}}", settings.join(",")), str::to_owned); let style = quote(style); format!("{{\"style\":{style}{credential},\"settings\":{settings}}}") }
 }
 
 /// Substitutes the `$secret` handle in `config` with JSON-escaped `value` inside a zeroizing `SecureVec`.
