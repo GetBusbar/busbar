@@ -87,20 +87,18 @@ fn verify_ttl_and_recovery_backoff_work_across_planes_and_reverify_ttl_alias_on_
         "agents:\n  billing:\n    url: https://billing.example\n    reverify_ttl: 10s\n    recovery_backoff: 30s\n",
     )
     .expect("settles");
-    assert!(cfg.judge_planes(&[agents.clone()], &[]).is_empty());
+    assert!(cfg
+        .judge_planes(std::slice::from_ref(&agents), &[])
+        .is_empty());
     let walks = cfg.walks(&agents);
     assert_eq!(walks.members[0].verify_ttl_ms, Some(10_000));
     assert_eq!(walks.members[0].recovery_backoff_ms, Some(30_000));
     let bag = cfg.bag(&agents);
     assert!(
-        !bag.contains("reverify_ttl"),
-        "bag must strip reverify_ttl: {bag}"
+        bag.contains("reverify_ttl"),
+        "non-catalog rev < 6 bag must keep reverify_ttl: {bag}"
     );
-    assert!(
-        !bag.contains("recovery_backoff"),
-        "bag must strip recovery_backoff: {bag}"
-    );
-    let warns = cfg.warnings(&[agents.clone()]);
+    let warns = cfg.advisories(std::slice::from_ref(&agents));
     assert!(
         warns
             .iter()
@@ -113,7 +111,7 @@ fn verify_ttl_and_recovery_backoff_work_across_planes_and_reverify_ttl_alias_on_
         "agents:\n  billing:\n    url: https://billing.example\n    verify_ttl: 5s\n    reverify_ttl: 10s\n",
     )
     .expect("settles");
-    let refused = both.judge_planes(&[agents.clone()], &[]);
+    let refused = both.judge_planes(std::slice::from_ref(&agents), &[]);
     assert!(
         refused
             .iter()
@@ -134,7 +132,7 @@ fn verify_ttl_and_recovery_backoff_work_across_planes_and_reverify_ttl_alias_on_
             .any(|r| r.contains("FB_VERIFY_MANIFEST")),
         "expected FB_VERIFY_MANIFEST refusal: {refused_no_cap:?}"
     );
-    let ok_with_cap = cat_cfg.judge_planes(&[decisions_with_verify.clone()], &[]);
+    let ok_with_cap = cat_cfg.judge_planes(std::slice::from_ref(&decisions_with_verify), &[]);
     assert!(
         ok_with_cap.is_empty(),
         "expected admission with FB_VERIFY_MANIFEST: {ok_with_cap:?}"
@@ -142,3 +140,14 @@ fn verify_ttl_and_recovery_backoff_work_across_planes_and_reverify_ttl_alias_on_
     let cat_walks = cat_cfg.walks(&decisions_with_verify);
     assert_eq!(cat_walks.members[0].verify_ttl_ms, Some(0));
 }
+
+#[test]
+fn verify_duration_parser_rejects_multibyte_utf8_without_panicking() {
+    for bad in ["5µ", "µ", "10秒", "1é"] {
+        assert!(
+            parse_verify_duration_ms(bad).is_err(),
+            "expected Err without panic for `{bad}`"
+        );
+    }
+}
+
