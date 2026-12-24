@@ -222,7 +222,8 @@ pub(crate) async fn run_dyn(
         return;
     }
     if served.is_ok() && client.error.is_none() && client.needs_output_gate() {
-        let _ = drain_output_gate(serving, serving.snapshot.term.as_str(), client).await;
+        let term = serving.snapshot.term.as_str();
+        let _ = Box::pin(drain_output_gate(serving, term, client)).await;
     }
     let clean = served.is_ok() && client.error.is_none();
     if !client.pending_runs.is_empty() || !clean {
@@ -230,7 +231,7 @@ pub(crate) async fn run_dyn(
     }
     if clean && client.error.is_none() {
         if !client.writes.is_empty() || !client.pending_emits.is_empty() {
-            client.settle().await;
+            Box::pin(client.settle()).await;
         }
     } else {
         client.clear_writes();
@@ -867,9 +868,9 @@ impl_one! {
         let (session, answer) = match plane.request_deferred(&mut buf, &req, &request.body) { Ok(pair) => pair, Err(why) => return PreparedExchange::Done(Err(why)) };
         let mut asks = Asks { lead, ..Asks::default() }; if let Err(why) = absorb_request(serving, answer, cand, &request.body, &mut asks, client) { return PreparedExchange::Done(Err(why)); }
         let Some(mut session) = session else { if client.error.is_none() && client.writes.is_empty() && client.pending_runs.is_empty() && asks.sess.signals.is_empty() && client.pending_signals.is_empty() && !client.needs_output_gate() { return PreparedExchange::Done(Ok(())); } return PreparedExchange::AfterRequest(Box::new(SlowAfter { session: None, buf, asks })); };
-        let has_upgrade = headers_slice.iter().any(|h| h.name.len() == 7 && h.name.get().eq_ignore_ascii_case("upgrade")) || snapshot.routes.iter().any(|r| r.id == route.id && r.flags & p::ROUTE_UPGRADE != 0);
+        let has_upgrade = route.route_has_upgrade || headers_slice.iter().any(|h| h.name.len() == 7 && h.name.get().eq_ignore_ascii_case("upgrade"));
         // Hooks that would see this walk need the boxed path; a runtime with none in its scope does not.
-        let can_flat = !serving.has_send_hooks && !serving.has_output_hooks && !serving.has_project_hooks && meter.line.is_none() && route.flags & (p::ROUTE_LINE | p::ROUTE_CATALOG | p::ROUTE_ADMIN | p::ROUTE_RECOVERY | p::ROUTE_UPGRADE) == 0 && !has_upgrade && asks.forward && asks.sticky.is_none() && !client.session_closed && !client.vetoed && client.error.is_none() && !asks.pending(client) && asks.sess.channels.is_empty() && asks.sess.signals.is_empty() && asks.sess.ch_ready.is_empty() && asks.sess.ex_msgs.is_empty() && asks.sess.wake_at.is_none() && !asks.sess.finish && asks.detach.is_none() && asks.rv_accept.is_none() && asks.needs.is_empty() && asks.upstream.is_none() && asks.provider.is_none() && !asks.sight && client.writes.is_empty() && client.pending_runs.is_empty() && client.pending_emits.is_empty() && client.pending_signals.is_empty();
+        let can_flat = !serving.has_send_hooks && !serving.has_output_hooks && !serving.has_project_hooks && meter.line.is_none() && route.route_can_flat && !has_upgrade && asks.forward && asks.sticky.is_none() && !client.session_closed && !client.vetoed && client.error.is_none() && !asks.pending(client) && asks.sess.channels.is_empty() && asks.sess.signals.is_empty() && asks.sess.ch_ready.is_empty() && asks.sess.ex_msgs.is_empty() && asks.sess.wake_at.is_none() && !asks.sess.finish && asks.detach.is_none() && asks.rv_accept.is_none() && asks.needs.is_empty() && asks.upstream.is_none() && asks.provider.is_none() && !asks.sight && client.writes.is_empty() && client.pending_runs.is_empty() && client.pending_emits.is_empty() && client.pending_signals.is_empty();
         if !can_flat { return PreparedExchange::AfterRequest(Box::new(SlowAfter { session: Some(session), buf, asks })); }
         let named = asks.member.take().or_else(|| match (&snapshot.members[..], &snapshot.sets[..]) { ([only], []) => Some(Cow::Borrowed(only.name.as_str())), _ => None });
         let walk = named.as_deref().and_then(|name| snapshot.walk(name).filter(|&w| snapshot.caller_of(w).is_none() && grants.permits(term, name) && !matches!(w, Walk::Set(set) if set.failover.0 == 0 || set.hedge.is_some())).filter(|&w| !serving.walk_is_hooked(w)));

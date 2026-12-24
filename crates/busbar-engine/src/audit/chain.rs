@@ -119,7 +119,6 @@ pub(super) struct Chain {
     scratch: Writer,
     frame: Writer,
     text_buf: String,
-    hash_buf: Vec<u8>,
 }
 
 #[derive(Debug)]
@@ -310,7 +309,7 @@ impl Chain {
                 node_seq: line.at,
                 fp: line.hash,
             });
-            let max_cached = ((RETAIN_TAIL + CUT_BATCH) as usize).saturating_mul(2);
+            let max_cached = (RETAIN_TAIL + CUT_BATCH) as usize;
             if self.cut_tails.len() > max_cached {
                 if let Some(evicted) = self.cut_tails.pop_front() {
                     self.cut_tails_from = evicted.node_seq.saturating_add(1);
@@ -338,27 +337,27 @@ impl Chain {
             const HASH_COUNT_ZERO: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 5, b'C', b'o', b'u', b'n', b't', 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0];
             const HASH_MID_ZEROS: [u8; 136] = { let mut a = [0u8; 136]; (a[55], a[71], a[87], a[103], a[119]) = (8, 8, 8, 8, 8); a };
             const HASH_ZERO32: [u8; 40] = { let mut a = [b'0'; 40]; let mut i = 0; while i < 7 { a[i] = 0; i += 1; } a[7] = 32; a };
-            fn frame(buf: &mut Vec<u8>, bytes: &[u8]) { buf.extend_from_slice(&length(bytes)); buf.extend_from_slice(bytes); }
-            fn put_text(w: &mut Writer, h: &mut Vec<u8>, s: &str) { w.text(s); frame(h, s.as_bytes()); }
-            fn put_num(w: &mut Writer, h: &mut Vec<u8>, n: u64) { w.num(n); frame(h, &n.to_be_bytes()); }
+            fn frame(h: &mut busbar_crypto::Sha256, bytes: &[u8]) { h.update(&length(bytes)); h.update(bytes); }
+            fn put_text(w: &mut Writer, h: &mut busbar_crypto::Sha256, s: &str) { w.text(s); frame(h, s.as_bytes()); }
+            fn put_num(w: &mut Writer, h: &mut busbar_crypto::Sha256, n: u64) { w.num(n); frame(h, &n.to_be_bytes()); }
             let (unit, (outcome, step, finish)) = (&sealed.unit, ended(sealed.unit.end));
             let ((tag, val), op_class, wall) = (unit.key.as_deref().map_or(("arrival", ""), |k| ("principal", k)), if unit.instance == ADMIN { "admin" } else { "data" }, unit.arrived_ms / 1000);
             let step_lower = match step { Some("Approve") => "approve", Some("Route") => "route", Some("Admit") => "admit", _ => "" };
-            self.scratch.clear(); self.hash_buf.clear(); if self.hash_buf.capacity() < 1024 { self.hash_buf.reserve(1024); }
-            let (w, h) = (&mut self.scratch, &mut self.hash_buf);
+            self.scratch.clear(); let mut hasher = busbar_crypto::Sha256::new();
+            let (w, h) = (&mut self.scratch, &mut hasher);
             for s in [tag, val] { put_text(w, h, s); } for n in [unit.request_id, 0] { put_num(w, h, n); } put_text(w, h, op_class);
             self.text_buf.clear(); let has_dest = if let Some(member) = &unit.member { self.text_buf.push_str(&unit.instance); self.text_buf.push('\u{1f}'); self.text_buf.push_str(member); true } else if !unit.instance.is_empty() && unit.attempts == 0 && unit.end == End::Completed { self.text_buf.push_str(&unit.instance); self.text_buf.push('\u{1f}'); true } else { false };
-            w.opt_text(has_dest.then_some(self.text_buf.as_str())); frame(h, self.text_buf.as_bytes()); w.extend(&SCRATCH_ZERO3); h.extend_from_slice(&HASH_ZERO_EMPTY2);
+            w.opt_text(has_dest.then_some(self.text_buf.as_str())); frame(h, self.text_buf.as_bytes()); w.extend(&SCRATCH_ZERO3); h.update(&HASH_ZERO_EMPTY2);
             for n in [wall, 0, node] { put_num(w, h, n); } for s in ["request", outcome] { put_text(w, h, s); } w.opt_text(step); frame(h, step_lower.as_bytes()); put_text(w, h, finish); put_num(w, h, 0); put_text(w, h, "0");
             for n in [0, u64::try_from(unit.classes.len()).unwrap_or(u64::MAX)] { put_num(w, h, n); }
-            for (class, micros) in &unit.classes { put_text(w, h, class); self.text_buf.clear(); write_decimal(&mut self.text_buf, u128::from(*micros), MICROS); put_text(w, h, &self.text_buf); w.extend(&SCRATCH_ZERO2); h.extend_from_slice(&HASH_COUNT_ZERO); }
-            for n in [0, u64::from(sealed.fee_count), 0] { put_num(w, h, n); } w.extend(&SCRATCH_EMPTY_ZERO10); h.extend_from_slice(&HASH_MID_ZEROS); put_num(w, h, unit.arrived_ms);
+            for (class, micros) in &unit.classes { put_text(w, h, class); self.text_buf.clear(); write_decimal(&mut self.text_buf, u128::from(*micros), MICROS); put_text(w, h, &self.text_buf); w.extend(&SCRATCH_ZERO2); h.update(&HASH_COUNT_ZERO); }
+            for n in [0, u64::from(sealed.fee_count), 0] { put_num(w, h, n); } w.extend(&SCRATCH_EMPTY_ZERO10); h.update(&HASH_MID_ZEROS); put_num(w, h, unit.arrived_ms);
             self.text_buf.clear(); self.text_buf.push_str(unit.group.as_deref().unwrap_or_default()); self.text_buf.push('\u{1f}'); self.text_buf.push_str(unit.named.as_deref().unwrap_or_default()); self.text_buf.push('\u{1f}'); self.text_buf.push_str(unit.provider.as_deref().unwrap_or_default());
-            put_text(w, h, &self.text_buf); w.extend(&SCRATCH_ZERO16); h.extend_from_slice(&HASH_ZERO32);
+            put_text(w, h, &self.text_buf); w.extend(&SCRATCH_ZERO16); h.update(&HASH_ZERO32);
             for n in [u64::from(unit.status), 0, unit.total_us, 0, u64::from(unit.attempts)] { put_num(w, h, n); }
             w.extend(&SCRATCH_ZERO2); let (state, reason) = delivery(unit); for s in [state, reason.unwrap_or_default()] { put_text(w, h, s); } put_num(w, h, unit.body_bytes);
             let (seq, prev) = (self.seq + 1, self.head); for raw in [&linked_ms.to_be_bytes()[..], &seq.to_be_bytes()[..], &prev[..]] { frame(h, raw); }
-            let hash = busbar_crypto::sha256(&self.hash_buf); if self.hash_buf.capacity() > 8192 { self.hash_buf.shrink_to(2048); }
+            let hash = hasher.finish();
             let mut line = Line { seq, at: 0, prev_hash: prev, hash, wall, text: None, body: Arc::from([]) };
             self.frame.clear(); self.frame.text(body::LINK_TAG).text(LINK_V1).num(seq).bytes(&prev).bytes(&line.hash).num(linked_ms); self.frame.extend(self.scratch.as_slice());
             let body: Arc<[u8]> = Arc::from(self.frame.as_slice()); line.body = Arc::clone(&body);
@@ -515,7 +514,7 @@ impl_one! {
         fn committed(&mut self, frames: usize) { let mut requests = 0u64; for _ in 0..frames { requests += u64::from(self.rows.unqueue()); } let mut state = self.ledger.state(); state.chain.committed_requests = state.chain.committed_requests.saturating_add(requests); state.chain.batches = state.chain.batches.saturating_add(1); state.chain.taken = (self.rows.pending.len(), self.rows.pending_bytes); self.ledger.note_room(&state.chain); }
     }
     // What no commit took goes back before the frames queued since.
-    impl Drop for Taken<'_> { fn drop(&mut self) { let (mut state, rows) = (self.ledger.state(), &mut self.rows); let chain = &mut state.chain; (chain.heads, chain.taken) = (rows.heads.take(), (0, 0)); if !rows.pending.is_empty() { rows.swap_pending(chain); chain.pending.append(&mut rows.pending); chain.pending_heads.append(&mut rows.pending_heads); chain.joined.append(&mut rows.joined); chain.pending_bytes += rows.pending_bytes; } self.ledger.note_room(chain); } }
+    impl Drop for Taken<'_> { fn drop(&mut self) { let (mut state, rows) = (self.ledger.state(), &mut self.rows); let chain = &mut state.chain; (chain.heads, chain.taken) = (rows.heads.take(), (0, 0)); if !rows.pending.is_empty() { rows.swap_pending(chain); chain.pending.append(&mut rows.pending); chain.pending_heads.append(&mut rows.pending_heads); chain.joined.append(&mut rows.joined); chain.pending_bytes += rows.pending_bytes; } else if chain.pending.is_empty() { if chain.pending.capacity() > 64 { chain.pending.shrink_to(16); } if chain.pending_heads.capacity() > 64 { chain.pending_heads.shrink_to(16); } } self.ledger.note_room(chain); } }
 }
 
 impl Ledger {
@@ -542,7 +541,7 @@ impl Ledger {
 
     impl_one! {
         async fn flush(&self) -> bool {
-            let at = { let chain = &mut self.state().chain; if self.wal.get().is_none() { chain.pending_bytes = 0; chain.pending.clear(); chain.pending_heads.clear(); }; if chain.held() == 0 { return true; } chain.rows };
+            let at = { let chain = &mut self.state().chain; if self.wal.get().is_none() { chain.pending_bytes = 0; chain.pending.clear(); chain.pending_heads.clear(); if chain.pending.capacity() > 64 { chain.pending.shrink_to(16); } if chain.pending_heads.capacity() > 64 { chain.pending_heads.shrink_to(16); } }; if chain.held() == 0 { return true; } chain.rows };
             if let Err(why) = self.confirm(at).await { warn(&format!("the audit journal could not commit {} frame(s); they are kept for the next commit: {why}", self.state().chain.pending.len())); return false; } true
         }
         // Group-commits frames through `at` under a single driver, off the ledger lock; what no commit took is pending again when the driver ends or is dropped, so caller timeouts lose none.
@@ -642,6 +641,10 @@ impl Ledger {
                     .is_some_and(|t| t.node_seq <= through)
                 {
                     state.chain.cut_tails.pop_front();
+                }
+                let cap = (RETAIN_TAIL + CUT_BATCH) as usize;
+                if state.chain.cut_tails.capacity() > cap * 2 {
+                    state.chain.cut_tails.shrink_to(cap);
                 }
                 if state.chain.cut_tails_from != 0 {
                     state.chain.cut_tails_from =

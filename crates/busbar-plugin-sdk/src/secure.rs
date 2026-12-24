@@ -418,28 +418,14 @@ pub(crate) fn wipe(s: &mut [u8]) {
     zeroize::optimization_barrier(&*s);
 }
 
-/// Byte-wise copy (`#[inline(never)]` + `black_box`) preventing `memcpy`/SIMD auto-vectorization
-/// that can stage secret bytes into caller-saved vector registers (e.g. aarch64 q0..q7 during lazy unwind).
-#[inline(never)]
-pub fn copy_bytes(into: &mut [u8], from: &[u8]) {
-    copied(into.len().min(from.len()));
-    for (to, byte) in into.iter_mut().zip(from) {
-        *to = std::hint::black_box(*byte);
-    }
-}
-
-/// Move `v[head..end]` to `v[..end - head]` one byte at a time (see [`copy_bytes`]). Front to back, so
-/// an overlapping move (`head < end - head`) reads each byte before it is overwritten.
-#[inline(never)]
-pub fn shift_front(v: &mut [u8], head: usize, end: usize) {
-    copied(end.saturating_sub(head));
-    for at in head..end {
-        v[at - head] = std::hint::black_box(v[at]);
-    }
-}
-
 macro_rules! sec_one { ($($i:item)*) => { $($i)* }; }
 sec_one! {
+    /// Word-wise GP-register copy (`#[inline(never)]` + `black_box(u64)`) preventing `memcpy`/SIMD
+    /// auto-vectorization that can stage secret bytes into caller-saved vector registers (e.g. aarch64 q0..q7).
+    #[inline(never)] pub fn copy_bytes(into: &mut [u8], from: &[u8]) { let n = into.len().min(from.len()); copied(n); let (dc, dr) = into[..n].as_chunks_mut::<8>(); let (sc, sr) = from[..n].as_chunks::<8>(); for (d, s) in dc.iter_mut().zip(sc) { *d = std::hint::black_box(u64::from_ne_bytes(*s)).to_ne_bytes(); } for (to, &byte) in dr.iter_mut().zip(sr) { *to = std::hint::black_box(byte); } }
+    /// Move `v[head..end]` to `v[..end - head]` using GP-register word copies when non-overlapping
+    /// (`head >= 8`) and byte-wise otherwise (see [`copy_bytes`]).
+    #[inline(never)] pub fn shift_front(v: &mut [u8], head: usize, end: usize) { copied(end.saturating_sub(head)); if head >= 8 { let mut at = head; while at + 8 <= end { if let Ok(src) = <[u8; 8]>::try_from(&v[at..at + 8]) { let w = std::hint::black_box(u64::from_ne_bytes(src)).to_ne_bytes(); v[at - head..at - head + 8].copy_from_slice(&w); } at += 8; } for i in at..end { v[i - head] = std::hint::black_box(v[i]); } } else { for at in head..end { v[at - head] = std::hint::black_box(v[at]); } } }
     #[cfg(any(test, feature = "test-support"))] thread_local! { static COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
     #[cfg(any(test, feature = "test-support"))] fn copied(n: usize) { COPIED.with(|c| c.set(c.get().saturating_add(n))); }
     #[cfg(not(any(test, feature = "test-support")))] const fn copied(_: usize) {}
