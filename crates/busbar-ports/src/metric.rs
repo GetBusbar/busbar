@@ -18,6 +18,7 @@ pub const KIND_LABEL: &str = "kind";
 pub const INSTANCE_LABEL: &str = "instance";
 
 pub const MAX_LABEL_SETS: usize = 256;
+pub const MAX_UNDECLARED_IDS: usize = 256;
 const MAX_LABEL_KEYS: usize = 8;
 pub const LABEL_VALUE_MAX: usize = 64;
 const CARDINALITY_REASON: &str = "plugin_metric_cardinality";
@@ -134,49 +135,13 @@ struct Samples {
     capped: bool,
 }
 
-/// Exact audit deduplication over u32 ids. Each high word starts sparse and
-/// switches to an 8 KiB bitmap once its sorted low words would use as much.
+/// Bounded audit deduplication over undeclared `u32` metric ids.
 #[derive(Default)]
-struct UndeclaredIds(BTreeMap<u16, IdPage>);
-
-enum IdPage {
-    Sparse(Vec<u16>),
-    Dense(Box<[u64; 1024]>),
-}
+struct UndeclaredIds(HashSet<u32>);
 
 impl UndeclaredIds {
     fn insert(&mut self, id: u32) -> bool {
-        let high = (id >> 16) as u16;
-        let low = id as u16;
-        let page = self
-            .0
-            .entry(high)
-            .or_insert_with(|| IdPage::Sparse(Vec::new()));
-        let slot = usize::from(low) / 64;
-        let mask = 1 << (low % 64);
-        match page {
-            IdPage::Dense(bits) => {
-                let first = bits[slot] & mask == 0;
-                bits[slot] |= mask;
-                first
-            }
-            IdPage::Sparse(words) => {
-                let Err(index) = words.binary_search(&low) else {
-                    return false;
-                };
-                if words.len() < 4096 {
-                    words.insert(index, low);
-                } else {
-                    let mut bits = Box::new([0; 1024]);
-                    for &word in words.iter() {
-                        bits[usize::from(word) / 64] |= 1 << (word % 64);
-                    }
-                    bits[slot] |= mask;
-                    *page = IdPage::Dense(bits);
-                }
-                true
-            }
-        }
+        self.0.len() < MAX_UNDECLARED_IDS && self.0.insert(id)
     }
 }
 
