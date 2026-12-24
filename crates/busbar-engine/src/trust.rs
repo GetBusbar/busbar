@@ -198,8 +198,11 @@ pub struct TrustBook {
     writer: tokio::sync::Mutex<()>,
     unverified: Mutex<Unverified>,
     // Per-party single-flight verification coalescing map: `(Notify, state)` where 0=in-flight, 1=ok, 2=failed/dropped.
-    inflight: Mutex<BTreeMap<String, (Arc<tokio::sync::Notify>, Arc<AtomicU8>)>>,
+    inflight: InflightMap,
 }
+
+type InflightEntry = (Arc<tokio::sync::Notify>, Arc<AtomicU8>);
+type InflightMap = Mutex<BTreeMap<String, InflightEntry>>;
 
 impl_one! {
     /// Result of entering per-party single-flight verification coalescing.
@@ -208,7 +211,7 @@ impl_one! {
     pub struct VerifyFlightWaiter { notified: std::pin::Pin<Box<tokio::sync::futures::OwnedNotified>>, state: Arc<AtomicU8> }
     impl std::future::Future for VerifyFlightWaiter { type Output = bool; fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<bool> { self.notified.as_mut().poll(cx).map(|()| self.state.load(Ordering::Acquire) == 1) } }
     /// RAII guard for the single-flight verification leader; notifies all waiters on drop (marking failed if not completed).
-    pub struct VerifyFlightGuard<'a> { inflight: &'a Mutex<BTreeMap<String, (Arc<tokio::sync::Notify>, Arc<AtomicU8>)>>, party: String, notify: Arc<tokio::sync::Notify>, state: Arc<AtomicU8> }
+    pub struct VerifyFlightGuard<'a> { inflight: &'a InflightMap, party: String, notify: Arc<tokio::sync::Notify>, state: Arc<AtomicU8> }
     impl VerifyFlightGuard<'_> { pub fn complete(self) { self.state.store(1, Ordering::Release); } }
     impl Drop for VerifyFlightGuard<'_> { fn drop(&mut self) { let _ = self.state.compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire); { let mut map = crate::lock_of(self.inflight); if map.get(&self.party).is_some_and(|cur| Arc::ptr_eq(&cur.0, &self.notify)) { map.remove(&self.party); } } self.notify.notify_waiters(); } }
 }
@@ -723,6 +726,7 @@ impl Asked {
     impl_one! {
         /// Whether anything is held.
         pub(crate) fn pending(&self) -> bool { !self.sights.is_empty() || !self.asks.is_empty() }
+        #[cfg(test)]
         pub(crate) fn ended(self, book: &TrustBook, upstream: &str, read: bool) -> Result<(), String> { self.ended_for(book, (upstream, upstream), read, None) }
         pub(crate) fn ended_for(mut self, book: &TrustBook, member: (&str, &str), read: bool, started_ms: Option<u64>) -> Result<(), String> { if !read { self.sights.retain(|s| s.flags & p::SIGHT_STALE != 0); }
             if !self.sights.is_empty() || !self.asks.is_empty() { self.answer_for(book, Some(member), started_ms)?; } Ok(()) }
