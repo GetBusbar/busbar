@@ -53,7 +53,8 @@ mod tests {
         buf
     }
 
-    fn check_excludes_relro_writable_dirty_and_anonymous_mappings() {
+    #[test]
+    fn excludes_relro_writable_dirty_and_anonymous_mappings() {
         let elf = synthetic_elf();
         let excluded = excluded_elf_ranges(&elf, 4096).expect("valid elf");
         assert!(excluded.contains(&(0x6000, 0x8000)));
@@ -87,11 +88,20 @@ Swap:                  0 kB
 ";
         let got = collect_clean_ranges(smaps, "/usr/bin/busbar", &excluded, 4096);
         assert_eq!(got, vec![(0x100000, 0x2000), (0x102000, 0x4000)]);
+        check_mid_mapping_exclusion_splits_clean_range();
+        check_shared_lib_allowlist_and_boundary_trim();
+        #[cfg(target_os = "linux")]
+        {
+            let advised = release_boot_pages();
+            assert!(
+                advised > 0,
+                "expected clean executable/RO pages to be advised"
+            );
+        }
     }
 
     #[test]
     fn bolt_far_phoff_and_shared_boundary_page_trims_text_mapping() {
-        check_excludes_relro_writable_dirty_and_anonymous_mappings();
         // Simulate 13c BOLT ELF layout: e_phoff = 858_488 (> 8 KiB) and .text (r-xp, ends at
         // 0x22f2000) sharing 1 boundary page (0x22f1000..0x22f2000) with RW/RELRO.
         let phoff: usize = 858_488;
@@ -130,8 +140,6 @@ Swap:                  0 kB
             vec![(0x1000_0000, 0x99_a000)],
             "r-xp .text must trim the shared 0x22f1000 boundary page instead of dropping all 9,832 KiB"
         );
-        check_mid_mapping_exclusion_splits_clean_range();
-        check_shared_lib_allowlist_and_boundary_trim();
     }
 
     fn check_mid_mapping_exclusion_splits_clean_range() {
@@ -174,15 +182,5 @@ Swap:                  0 kB
             4096,
         );
         assert_eq!(got, vec![(0x7f00_0000, 0x3000)]);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn release_boot_pages_runs_safely_on_current_linux_process() {
-        let advised = release_boot_pages();
-        assert!(
-            advised > 0,
-            "expected clean executable/RO pages to be advised"
-        );
     }
 }
