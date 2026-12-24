@@ -240,3 +240,55 @@ async fn a_renewal_outlives_the_request_that_started_it() {
     assert_eq!(missed, [1, 2], "each renewal is counted");
     assert!(crate::lock_of(&lease.state).0.is_none(), "revoked");
 }
+
+/// An outbound auth whose CHECK refuses every binding with no token endpoint.
+struct Picky;
+
+impl Open for Picky {
+    async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+        Ok(Self)
+    }
+    fn check(_h: &Host, config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+        if config.windows(9).any(|w| w == b"token_url") {
+            return Ok(());
+        }
+        Err(Fail::refused_because(refused::R_INVALID, "no endpoint"))
+    }
+    fn describe(d: &mut Describe<'_>) {
+        d.schema(r#"{"type":"object"}"#);
+        d.methods(busbar_plugin_sdk::auth::M_OUTBOUND);
+        d.item_text(OUTBOUND_STYLE, "fixture-picky");
+    }
+}
+
+impl busbar_plugin_sdk::Auth for Picky {}
+
+mod picky_fx {
+    use super::*;
+    busbar_plugin_sdk::plugin!(Auth, Picky, name: "engine-fixture-picky");
+}
+
+#[test]
+fn validate_reports_a_styled_binding_its_plugin_refuses() {
+    let linked = busbar_host::Linked {
+        alias: "engine-fixture-picky",
+        plugin: &picky_fx::PLUGIN,
+    };
+    let images = [busbar_host::admit(linked, 0).expect("the fixture is admitted")];
+    let judged = |extra: &str| {
+        let settled = busbar_config::load::read(&format!(
+            "config_version: 1\nproviders:\n  up:\n    protocol: alpha\n    \
+             base_url: \"https://up.example\"\n    auth: fixture-picky\n{extra}"
+        ))
+        .expect("settles");
+        judge_styled(&images, &settled)
+    };
+    let refused = judged("");
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert!(
+        refused[0].contains("provider 'up'") && refused[0].contains("no endpoint"),
+        "{refused:?}"
+    );
+    let fine = judged("    token_url: \"https://idp.example/token\"\n");
+    assert_eq!(fine, Vec::<String>::new());
+}
