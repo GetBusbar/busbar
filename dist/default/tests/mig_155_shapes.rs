@@ -217,16 +217,15 @@ fn a_1_5_5_config_with_no_auth_block_boots_with_the_open_chain_and_the_1_5_5_rea
         dir.join("config.yaml"),
         format!(
             "listen: 127.0.0.1:{data}\nstore:\n  module: memory\nproviders:\n  open:\n    \
-             api_key: none\nmodels:\n  gpt-4o-mini:\n    provider: open\n"
+             api_key: none\n    \
+             insecure_transport: {{ accept: plaintext, reason: \"loopback test mock\" }}\n\
+             models:\n  gpt-4o-mini:\n    provider: open\n"
         ),
     )
     .unwrap();
     std::fs::write(
         dir.join("providers.yaml"),
-        format!(
-            "open:\n  protocol: openai\n  base_url: http://127.0.0.1:{upstream}\n  \
-             insecure_transport: {{ accept: plaintext, reason: \"loopback test mock\" }}\n"
-        ),
+        format!("open:\n  protocol: openai\n  base_url: http://127.0.0.1:{upstream}\n"),
     )
     .unwrap();
     let log = dir.join("node.log");
@@ -506,15 +505,17 @@ fn a_1_5_5_empty_chain_boots_open_with_the_1_5_5_reach_and_in_a_1_6_document_is_
     let data = common::boot::free_port();
     std::fs::write(
         dir.join("config.yaml"),
-        EMPTY_CHAIN_1_5_5.replace("{DATA_PORT}", &data.to_string()),
+        EMPTY_CHAIN_1_5_5
+            .replace("{DATA_PORT}", &data.to_string())
+            .replace(
+                "api_key: none",
+                "api_key: none\n    insecure_transport: { accept: plaintext, reason: \"loopback test mock\" }",
+            ),
     )
     .unwrap();
     std::fs::write(
         dir.join("providers.yaml"),
-        format!(
-            "open:\n  protocol: openai\n  base_url: http://127.0.0.1:{upstream}\n  \
-             insecure_transport: {{ accept: plaintext, reason: \"loopback test mock\" }}\n"
-        ),
+        format!("open:\n  protocol: openai\n  base_url: http://127.0.0.1:{upstream}\n"),
     )
     .unwrap();
     let log = dir.join("node.log");

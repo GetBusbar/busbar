@@ -35,7 +35,9 @@ fn stop(node: &mut Node) {
 fn boot(tag: &str) -> Node {
     let agent_port = closed_port();
     realtime(
-        Deployment::new(tag).public_url_override(BEFORE),
+        Deployment::new(tag)
+            .chain("[anonymous]")
+            .public_url_override(BEFORE),
         &format!("http://127.0.0.1:{}", closed_port()),
     )
     .section(&format!(
