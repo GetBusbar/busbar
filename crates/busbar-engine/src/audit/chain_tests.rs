@@ -905,7 +905,7 @@ fn drain_snapshot_counts_taken_frames_until_the_commit_returns() {
     assert!(!before.contains(r#""pending_bytes":0,"#));
     assert!(after.contains(r#""committed":1,"staged":1,"#));
     assert!(after.contains(r#""pending":0,"pending_bytes":0,"#));
-    assert!(after.contains(r#""batches":1,"commit_errors":0,"dropped":0,"committed_requests":0}"#));
+    assert!(after.contains(r#""batches":1,"committed_requests":0,"commit_errors":0,"dropped":0}"#));
     assert_eq!(
         ledger.audit_drain(),
         after,
