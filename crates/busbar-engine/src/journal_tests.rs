@@ -238,3 +238,20 @@ fn a_backlog_commits_many_segments_at_once_in_the_same_row_format() {
     let sent: Vec<&[u8]> = batch.iter().map(|(_, _, body)| body.as_slice()).collect();
     assert_eq!(bodies, sent);
 }
+
+#[test]
+fn a_large_backlog_commits_above_four_segments_in_one_append() {
+    let (store, held) = fixture::store("journal-large-backlog");
+    let journal = fixture::run(Journal::open(Arc::clone(&store), 9)).expect("open");
+    let batch: Vec<(Class, u64, [u8; 8])> = (0..2_048u64)
+        .map(|n| (Class::Transaction, n, n.to_be_bytes()))
+        .collect();
+    let before = lock(&held).generation;
+    assert_eq!(fixture::run(journal.append(&batch, &[])), Ok(2_048));
+    assert_eq!(lock(&held).generation, before + 1, "one atomic commit");
+    let reopened = fixture::run(Journal::open(store, 9)).expect("reopen");
+    assert_eq!(
+        fixture::run(reopened.frames()).expect("verify").len(),
+        2_048
+    );
+}
