@@ -4,18 +4,21 @@
 //! Host NEED handlers (`Host` for deny-all CHECK, `Bound`/`Opening` for live instances) and SSRF-guarded dialing.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 pub(crate) mod conn;
+pub mod proxy;
 
 use tokio::net::TcpStream;
 
 use busbar_plugin_sdk::host_side::needs::{ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, Needs};
 use busbar_plugin_sdk::host_side::needs::{OpenNeed, RecordNeed, TlsMode};
 use busbar_plugin_sdk::host_side::Caller;
-use busbar_plugin_sdk::net::{self, IpNet, ReachOrigin};
+use busbar_plugin_sdk::net::{self, ReachOrigin};
 use busbar_plugin_sdk::records::{tag as g, Records as Pieces, Reply, U32Rec, U64Rec, Writer as _};
 use busbar_plugin_sdk::secure::SecureVec;
 
@@ -52,6 +55,8 @@ impl Needs for Host {
 type BlockedHosts = (Vec<String>, Vec<IpAddr>);
 
 static EXTRA_BLOCKED: RwLock<BlockedHosts> = RwLock::new((Vec::new(), Vec::new()));
+/// Counts the changes of [`EXTRA_BLOCKED`]: a pooled connection judged under an older list is not reused.
+static BLOCKED_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
     static CANDIDATE_BLOCKED: std::cell::RefCell<Option<Arc<BlockedHosts>>> =
@@ -99,10 +104,18 @@ pub fn with_candidate_blocked_hosts<T>(hosts: Vec<String>, f: impl FnOnce() -> T
 
 /// Installs operator-configured `security.blocked_metadata_hosts` into the process-wide egress guard.
 pub fn set_blocked_metadata_hosts(hosts: Vec<String>) {
-    *EXTRA_BLOCKED
+    let hosts = compile_blocked_hosts(hosts);
+    let mut held = EXTRA_BLOCKED
         .write()
-        .unwrap_or_else(PoisonError::into_inner) = compile_blocked_hosts(hosts);
+        .unwrap_or_else(PoisonError::into_inner);
+    if *held != hosts {
+        *held = hosts;
+        BLOCKED_GENERATION.fetch_add(1, Ordering::Release);
+    }
 }
+
+// The generation of the blocked-hosts list now in force.
+impl_one! { pub(crate) fn blocked_generation() -> u64 { BLOCKED_GENERATION.load(Ordering::Acquire) } }
 
 fn read_blocked<R>(f: impl FnOnce(&BlockedHosts) -> R) -> R {
     match snapshot_candidate_blocked() {
@@ -152,13 +165,6 @@ pub fn refused_address(ip: IpAddr, reach: Reach) -> Option<&'static str> {
     (!ok && net::ip_is_internal(&ip)).then_some(PRIVATE)
 }
 
-const EXTRA_METADATA_HOSTS: &[&str] = &[
-    "metadata",
-    "metadata.goog",
-    "metadata.azure.com",
-    "metadata.azure.internal",
-];
-
 fn refused_name(host: &str, reach: Reach) -> Option<&'static str> {
     if host.contains('%') {
         return Some("IPv6 zone identifiers are refused");
@@ -166,12 +172,7 @@ fn refused_name(host: &str, reach: Reach) -> Option<&'static str> {
     let Ok(name) = net::judged_host(host) else {
         return Some("it names no host the guard can read");
     };
-    if net::METADATA_HOSTS.contains(&name.as_str())
-        || EXTRA_METADATA_HOSTS
-            .iter()
-            .any(|m| name.eq_ignore_ascii_case(m))
-        || is_extra_blocked(&name)
-    {
+    if net::METADATA_HOSTS.contains(&name.as_str()) || is_extra_blocked(&name) {
         return Some(METADATA);
     }
     let literal = net::host_ip(&name);
@@ -184,56 +185,120 @@ fn refused_name(host: &str, reach: Reach) -> Option<&'static str> {
     }
 }
 
+/// Why a destination was not dialled.
+#[derive(Debug)]
+pub(crate) enum NotDialled {
+    /// The guard refused it.
+    Refused(String),
+    /// Its name does not resolve here.
+    Unresolved(String),
+    /// An address did not answer in its time.
+    Late(String),
+    /// It could not be connected to.
+    Failed(String),
+}
+
+impl NotDialled {
+    impl_one! { pub(crate) fn need(&self) -> NeedErr { match self { Self::Refused(_) => NeedErr::Denied, Self::Late(_) => NeedErr::Timeout, Self::Unresolved(_) | Self::Failed(_) => NeedErr::Unavailable, } } }
+}
+
+impl_one! { impl std::fmt::Display for NotDialled { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { let (Self::Refused(why) | Self::Unresolved(why) | Self::Late(why) | Self::Failed(why)) = self; f.write_str(why) } } }
+
+impl_one! { impl From<NotDialled> for DialError { fn from(why: NotDialled) -> Self { match why { NotDialled::Refused(why) => Self::Refused(why), other => Self::Unreachable(other.to_string()), } } } }
+
+// The guard's refusal of `host`, audited.
+impl_one! { fn refuse(host: &str, why: &str) -> NotDialled { let reason = if why == METADATA { "metadata" } else { "internal" }; audit_refused(host, reason); NotDialled::Refused(format!("egress to {host} is refused: {why}")) } }
+
 // Validates hostname before DNS resolution and rejects the destination if any resolved IP is disallowed under `reach`.
-async fn judged(host: &str, port: u16, reach: Reach) -> Result<Vec<SocketAddr>, String> {
-    let refused = |why: &str| Err(format!("egress to {host} is refused: {why}"));
+async fn judged(host: &str, port: u16, reach: Reach) -> Result<Vec<SocketAddr>, NotDialled> {
+    judged_by(host, port, reach, async {
+        let found = tokio::net::lookup_host((host, port)).await;
+        found.map(Iterator::collect)
+    })
+    .await
+}
+
+/// [`judged`], a name that is no address resolved by `lookup`.
+async fn judged_by(
+    host: &str,
+    port: u16,
+    reach: Reach,
+    lookup: impl Future<Output = std::io::Result<Vec<SocketAddr>>>,
+) -> Result<Vec<SocketAddr>, NotDialled> {
     if let Some(why) = refused_name(host, reach) {
-        return refused(why);
+        return Err(refuse(host, why));
     }
     let stripped = host
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(host);
-    if let Ok(ip) = stripped.parse::<IpAddr>() {
-        return match refused_address(ip, reach) {
-            Some(why) => refused(why),
-            None => Ok(vec![SocketAddr::new(ip, port)]),
-        };
-    }
-    let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|e| format!("cannot resolve {host}: {e}"))?
-        .collect();
+    let resolved = match stripped.parse::<IpAddr>() {
+        Ok(ip) => vec![SocketAddr::new(ip, port)],
+        Err(_) => lookup
+            .await
+            .map_err(|e| NotDialled::Unresolved(format!("cannot resolve {host}: {e}")))?,
+    };
     if resolved.is_empty() {
-        return Err(format!("{host} resolves to no address"));
+        let why = format!("{host} resolves to no address");
+        return Err(NotDialled::Unresolved(why));
     }
     match resolved
         .iter()
         .find_map(|addr| refused_address(addr.ip(), reach))
     {
-        Some(why) => refused(why),
+        Some(why) => Err(refuse(host, why)),
         None => Ok(resolved),
     }
 }
 
-// The NEED error of a failed judge or dial: a guard refusal is DENIED, anything else UNAVAILABLE.
-impl_one! { fn dial_err(why: &str) -> NeedErr { if why.contains("is refused") { NeedErr::Denied } else { NeedErr::Unavailable } } }
-
-/// Dials `host:port` under `reach`: the name is judged before resolution and every resolved address after it.
-pub(crate) async fn judged_dial(host: &str, port: u16, reach: Reach) -> Result<TcpStream, String> {
-    let addrs = judged(host, port, reach).await?;
-    let mut why = format!("{host} resolves to no address");
-    for addr in addrs {
-        match TcpStream::connect(addr).await {
-            Ok(tcp) => {
-                let _ = tcp.set_nodelay(true);
-                keepalive(&tcp);
-                return Ok(tcp);
-            }
-            Err(e) => why = format!("cannot connect to {addr}: {e}"),
+/// Runs `dial` over `addrs` in turn until one answers. Each gets an equal share of what is left until `until`, so one
+/// that never answers does not spend it all.
+async fn each<F: Future<Output = Result<TcpStream, NotDialled>>>(
+    addrs: &[SocketAddr],
+    until: Instant,
+    dial: impl Fn(SocketAddr, Instant) -> F,
+) -> Result<TcpStream, NotDialled> {
+    let mut last = NotDialled::Unresolved("no address to dial".into());
+    for (at, &addr) in addrs.iter().enumerate() {
+        let untried = u32::try_from(addrs.len() - at).unwrap_or(u32::MAX);
+        let now = Instant::now();
+        let share = until.saturating_duration_since(now) / untried;
+        match tokio::time::timeout(share, dial(addr, now + share)).await {
+            Ok(Ok(tcp)) => return Ok(tcp),
+            Ok(Err(why)) => last = why,
+            Err(_) => last = NotDialled::Late(format!("{addr} did not answer in time")),
         }
     }
-    Err(why)
+    Err(last)
+}
+
+/// A TCP connection to the first of `addrs` that answers by `until`.
+pub(crate) async fn connect(addrs: &[SocketAddr], until: Instant) -> Result<TcpStream, NotDialled> {
+    each(addrs, until, |addr, _| async move {
+        let tcp = TcpStream::connect(addr)
+            .await
+            .map_err(|e| NotDialled::Failed(format!("cannot connect to {addr}: {e}")))?;
+        let _ = tcp.set_nodelay(true);
+        keepalive(&tcp);
+        Ok(tcp)
+    })
+    .await
+}
+
+/// Dials `host:port` under `reach` by `until`, straight or through the egress proxy its scheme (`tls`) selects: the
+/// name is judged before resolution and every resolved address after it.
+pub(crate) async fn judged_dial(
+    host: &str,
+    port: u16,
+    reach: Reach,
+    tls: bool,
+    until: Instant,
+) -> Result<TcpStream, NotDialled> {
+    let hop = proxy::Proxy::to(tls, host, port, &proxy::process_env)?;
+    if let Some(hop) = hop {
+        return hop.reach(host, port, reach, until).await;
+    }
+    connect(&judged(host, port, reach).await?, until).await
 }
 
 // Detect blackholed peers within ~60s (keepalive 30s idle / 10s interval x3, plus Linux TCP_USER_TIMEOUT 30s).
@@ -250,6 +315,8 @@ pub const CREDENTIAL: u32 = 1;
 const FETCH_BODY_MAX: u64 = 1 << 20;
 const FETCH_BODY_CAP: u64 = 128 << 20;
 const FETCH_DEADLINE: Duration = Duration::from_secs(30);
+/// The longest a FETCH waits for the answer's next byte.
+const FETCH_QUIET: Duration = Duration::from_secs(30);
 
 /// Per-instance NEED handler answering scoped `SECRET`, `RECORD`, `DIRECTORY`, `FETCH`, and connection NEEDs.
 pub struct Bound {
@@ -266,8 +333,6 @@ pub struct Bound {
     cert_handles: Arc<HashMap<u32, SecureVec>>,
     unix_paths: Arc<[Box<str>]>,
     private_reach: Arc<[ReachOrigin]>,
-    dial_audit: Arc<std::sync::OnceLock<DialAudit>>,
-    dial_audited: Audited,
 }
 
 impl Bound {
@@ -411,132 +476,6 @@ pub trait Records: Send + Sync {
     ) -> Answer<'a, (bool, u32)>;
 }
 
-/// The most bytes a proxy's CONNECT answer head may take.
-const CONNECT_HEAD_MAX: usize = 8 * 1024;
-
-/// The HTTP proxy an `https` FETCH to `host` goes through (`HTTPS_PROXY`/`https_proxy`, unless `NO_PROXY`/
-/// `no_proxy` exempts the host): its host, port and `Proxy-Authorization` value. `Err` for a proxy setting that
-/// does not parse (no FETCH is sent then, never around it).
-fn proxy_for(host: &str) -> Result<Option<(String, u16, Option<String>)>, ()> {
-    let env = |upper: &str, lower: &str| {
-        std::env::var(upper)
-            .ok()
-            .or_else(|| std::env::var(lower).ok())
-            .filter(|v| !v.trim().is_empty())
-    };
-    let Some(url) = env("HTTPS_PROXY", "https_proxy") else {
-        return Ok(None);
-    };
-    if exempt(&env("NO_PROXY", "no_proxy").unwrap_or_default(), host) {
-        return Ok(None);
-    }
-    let url = url.trim();
-    let rest = match url.split_once("://") {
-        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => rest,
-        Some(_) => return Err(()),
-        None => url,
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let (userinfo, hostport) = match authority.rsplit_once('@') {
-        Some((userinfo, hostport)) => (Some(userinfo), hostport),
-        None => (None, authority),
-    };
-    let (name, port) = split_host_port(hostport).ok_or(())?;
-    let port: u16 = port.map_or(Ok(80), str::parse).map_err(|_| ())?;
-    if name.is_empty() {
-        return Err(());
-    }
-    let auth = userinfo.map(|userinfo| {
-        let decoded = busbar_plugin_sdk::codec::percent_decode_lossy(userinfo.as_bytes(), false);
-        format!(
-            "Basic {}",
-            busbar_plugin_sdk::codec::base64_encode(&decoded)
-        )
-    });
-    Ok(Some((name.to_owned(), port, auth)))
-}
-
-/// Whether a `NO_PROXY` list exempts `host`: `*`, the host itself, a domain it is under (`example.com` or
-/// `.example.com`), or an IP address or CIDR block holding it.
-fn exempt(list: &str, host: &str) -> bool {
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    let ip = host.parse::<IpAddr>().ok();
-    list.split(',')
-        .map(str::trim)
-        .filter(|e| !e.is_empty())
-        .any(|entry| {
-            if entry == "*" {
-                return true;
-            }
-            if let (Some(ip), Some((net, bits))) = (ip, entry.split_once('/')) {
-                let (Ok(net), Ok(bits)) = (net.parse::<IpAddr>(), bits.parse::<u8>()) else {
-                    return false;
-                };
-                let same = ip.is_ipv4() == net.is_ipv4() && bits <= IpNet::full(ip);
-                return same && IpNet::masked(ip, bits) == IpNet::masked(net, bits);
-            }
-            let entry = entry.trim_start_matches('[').trim_end_matches(']');
-            let domain = entry.trim_start_matches('.');
-            host.eq_ignore_ascii_case(domain)
-                || (host.len() > domain.len()
-                    && host
-                        .get(host.len() - domain.len() - 1..)
-                        .and_then(|tail| tail.strip_prefix('.'))
-                        .is_some_and(|tail| tail.eq_ignore_ascii_case(domain)))
-        })
-}
-
-/// A CONNECT tunnel to `host:port` through the proxy: the proxy dialled (its name judged; it is the operator's),
-/// the CONNECT sent, its answer head read and judged 2xx.
-async fn tunnel(
-    (name, at, auth): &(String, u16, Option<String>),
-    host: &str,
-    port: u16,
-) -> Result<TcpStream, NeedErr> {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    let mut socket = judged_dial(name, *at, Reach::Private)
-        .await
-        .map_err(|_| NeedErr::Unavailable)?;
-    let target = if host.contains(':') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    };
-    let mut ask = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n");
-    if let Some(auth) = auth {
-        ask.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
-    }
-    ask.push_str("\r\n");
-    socket
-        .write_all(ask.as_bytes())
-        .await
-        .map_err(|_| NeedErr::Unavailable)?;
-    let mut head = Vec::new();
-    let mut byte = [0u8; 1];
-    while !head.ends_with(b"\r\n\r\n") {
-        if head.len() >= CONNECT_HEAD_MAX {
-            return Err(NeedErr::Unavailable);
-        }
-        let n = socket
-            .read(&mut byte)
-            .await
-            .map_err(|_| NeedErr::Unavailable)?;
-        if n == 0 {
-            return Err(NeedErr::Unavailable);
-        }
-        head.extend_from_slice(&byte);
-    }
-    let status = head
-        .split(|b| *b == b' ')
-        .nth(1)
-        .and_then(|code| std::str::from_utf8(code).ok())
-        .and_then(|code| code.parse::<u16>().ok());
-    match status {
-        Some(200..=299) => Ok(socket),
-        _ => Err(NeedErr::Unavailable),
-    }
-}
-
 /// `host`, `host:port`, `[v6]` or `[v6]:port` split into its host (brackets off) and its port text, as written;
 /// `None` for a bracket that does not close.
 fn split_host_port(hostport: &str) -> Option<(&str, Option<&str>)> {
@@ -619,48 +558,36 @@ pub async fn fetch(
     outbound: &Outbound,
     f: Fetch<'_>,
 ) -> Result<Fetched, NeedErr> {
-    fetch_with(transport, outbound, None, f).await
+    fetch_with(transport, outbound, (None, FETCH_QUIET), f).await
 }
 
 async fn fetch_with(
     transport: &Transport,
     outbound: &Outbound,
-    trust_override: Option<&Trust>,
+    (trust_override, quiet): (Option<&Trust>, Duration),
     f: Fetch<'_>,
 ) -> Result<Fetched, NeedErr> {
     let (is_https, host, port, authority, target) =
         parse_fetch_url(f.url, f.plaintext).ok_or(NeedErr::Denied)?;
-    if refused_name(host, f.reach).is_some() {
-        return Err(NeedErr::Denied);
+    if let Some(why) = refused_name(host, f.reach) {
+        return Err(refuse(host, why).need());
     }
-    let dialled = if is_https {
+    let client = if is_https {
         let trust = match trust_override {
             Some(t) => t.clone(),
             None => outbound.trust(host),
         };
         let client = crate::tls::Client::cached(&trust, conn::trust_digest(&trust));
-        let client = client.map_err(|_| NeedErr::Tls)?;
-        let proxy = proxy_for(host).map_err(|()| NeedErr::Unavailable)?;
-        match &proxy {
-            // Through the operator's proxy: the destination is judged here as a direct dial judges it (name, then
-            // every address), then reached only through the tunnel.
-            Some(hop) => {
-                let resolved = judged(host, port, f.reach).await;
-                let resolved = resolved.map_err(|why| dial_err(&why))?;
-                let pinned = resolved.first().ok_or(NeedErr::Denied)?.ip().to_string();
-                let socket = tunnel(hop, &pinned, port).await?;
-                Upstream::over(transport, host, socket, Some(&client), None).await
-            }
-            None => {
-                Upstream::dial_judged(transport, host, port, Some(&client), f.reach, None).await
-            }
-        }
+        Some(client.map_err(|_| NeedErr::Tls)?)
     } else {
-        Upstream::dial_judged(transport, host, port, None, f.reach, None).await
+        None
     };
+    let tls = client.as_ref();
+    let dialled = Upstream::dial_judged(transport, host, port, tls, f.reach, None).await;
     let mut up = dialled.map_err(|e| match e {
         DialError::Untrusted(_) => NeedErr::Tls,
-        DialError::Unreachable(why) => dial_err(&why),
+        DialError::Refused(_) => NeedErr::Denied,
+        DialError::Unreachable(_) => NeedErr::Unavailable,
     })?;
     let mut head = Reply::new();
     let scheme = if is_https { "https" } else { "http" };
@@ -687,11 +614,14 @@ async fn fetch_with(
     };
     let max = usize::try_from(max).unwrap_or(usize::MAX);
     let (mut status, mut fields, mut body) = (0u32, Vec::new(), SecureVec::default());
-    let (mut over, status_only) = (false, f.status_only);
+    let (mut over, mut ended, status_only) = (false, false, f.status_only);
+    let mut late = tokio::time::Instant::now() + quiet;
     loop {
-        let more = up
-            .read(&mut |event: Event<'_>| match event {
-                Event::Head { head, .. } => {
+        let had = (status, body.len());
+        let read = up
+            .read_until(Some(late), &mut |event: Event<'_>| match event {
+                Event::Head { head, end, .. } => {
+                    ended |= end;
                     for rec in head.flatten() {
                         if rec.tag == g::H_STATUS {
                             status = rec.pod::<U32Rec>().map_or(0, |s| s.value);
@@ -709,16 +639,25 @@ async fn fetch_with(
                         body.extend_from_slice(bytes);
                     }
                 }
+                Event::End(_) => ended = true,
                 _ => {}
             })
             .await
             .map_err(|_| NeedErr::Unavailable)?;
+        let more = read.ok_or(NeedErr::Timeout)?;
+        if had != (status, body.len()) {
+            late = tokio::time::Instant::now() + quiet;
+        }
         if over {
             return Err(NeedErr::Limit);
         }
         if !more || (status_only && status != 0) {
             break;
         }
+    }
+    // Reset, or closed before its end: what came of the body is not the answer.
+    if !ended && !status_only {
+        return Err(NeedErr::Unavailable);
     }
     let status = u16::try_from(status)
         .ok()
@@ -749,7 +688,10 @@ impl Bound {
                 plaintext,
                 &self.private_reach,
             )
-            .ok_or(NeedErr::Denied)?,
+            .ok_or_else(|| {
+                audit_refused(host, "undeclared");
+                NeedErr::Denied
+            })?,
             self.outbound.allow_private,
             n.egress,
         );
@@ -764,18 +706,8 @@ impl Bound {
             plaintext,
         };
         let transport = self.transport.as_deref().ok_or(NeedErr::Denied)?;
-        let fetched = fetch_with(transport, &self.outbound, trust_override, asked)
-            .await
-            .inspect_err(|e| {
-                if matches!(e, NeedErr::Denied) {
-                    let why = if refused_name(host, reach) == Some(METADATA) {
-                        "metadata"
-                    } else {
-                        "internal"
-                    };
-                    self.audit_dial_refusal(host, why);
-                }
-            })?;
+        let how = (trust_override, FETCH_QUIET);
+        let fetched = fetch_with(transport, &self.outbound, how, asked).await?;
         res.set(u64::from(fetched.status), 0);
         res.put0(&fetched.body)?;
         for (name, value) in &fetched.fields {
@@ -783,17 +715,21 @@ impl Bound {
         }
         Ok(())
     }
-
-    fn audit_dial_refusal(&self, host: &str, reason: &str) {
-        if let Some(audit) = self.dial_audit.get() {
-            if audit_due(&self.dial_audited, host) {
-                audit(host, reason);
-            }
-        }
-    }
 }
 
-fn audit_due(audited: &Audited, key: &str) -> bool {
+/// Every dial of the process is judged by one guard, so its refusals have one audit sink and one window.
+static DIAL_AUDIT: RwLock<Option<Arc<DialAudit>>> = RwLock::new(None);
+static DIAL_AUDITED: AuditTable = Mutex::new(Vec::new());
+
+impl_one! {
+    /// A refused outbound dial (`egress.dial_refused`) is audited through `audit` from now on: its host, and why.
+    pub fn audit_dials(audit: DialAudit) { let mut held = DIAL_AUDIT.write().unwrap_or_else(PoisonError::into_inner); *held = Some(Arc::new(audit)); }
+}
+
+// Audits a refused dial of `host`, at most once a minute per host and reason.
+impl_one! { pub(crate) fn audit_refused(host: &str, reason: &str) { let audit = DIAL_AUDIT.read().unwrap_or_else(PoisonError::into_inner).clone(); if let Some(audit) = audit { if audit_due(&DIAL_AUDITED, &format!("{host} {reason}")) { audit(host, reason); } } } }
+
+fn audit_due(audited: &AuditTable, key: &str) -> bool {
     let mut table = crate::lock_of(audited);
     let now = Instant::now();
     match table.iter_mut().find(|(k, _)| &**k == key) {
@@ -944,7 +880,8 @@ impl Needs for Bound {
     }
 }
 
-type Audited = Arc<std::sync::Mutex<Vec<(Box<str>, Instant)>>>;
+type AuditTable = Mutex<Vec<(Box<str>, Instant)>>;
+type Audited = Arc<AuditTable>;
 
 /// Shared NEED environment passed into plugin `open` chains and cloned into per-instance [`Bound`] handlers.
 #[derive(Clone)]
@@ -959,8 +896,6 @@ pub struct Opening {
     pub(crate) private_reach: Vec<ReachOrigin>,
     audit: Arc<std::sync::OnceLock<ReachAudit>>,
     audited: Audited,
-    dial_audit: Arc<std::sync::OnceLock<DialAudit>>,
-    dial_audited: Audited,
 }
 
 pub type ReachAudit = Box<dyn Fn(&str, &str) + Send + Sync>;
@@ -1000,8 +935,6 @@ impl Opening {
             private_reach: Vec::new(),
             audit: Arc::default(),
             audited: Arc::default(),
-            dial_audit: Arc::default(),
-            dial_audited: Arc::default(),
         }
     }
 
@@ -1012,8 +945,6 @@ impl Opening {
         /// A refused private-reach check (BUSBAR-3164) of every open over these answers, and their clones, is audited
         /// through `audit` from now on (set once: boot sets it when the node holds its ledger).
         pub fn auditing(&self, audit: ReachAudit) { let _ = self.audit.set(audit); }
-        /// A refused outbound dial (`egress.dial_refused`) is audited through `audit` from now on.
-        pub fn auditing_dial(&self, audit: DialAudit) { let _ = self.dial_audit.set(audit); }
         /// These answers, operator trust-anchor handles (`{"$trust": n}`) bound for this instance.
         #[must_use]
         pub fn trusting(mut self, trust_handles: HashMap<u32, Trust>) -> Self { self.trust_handles = trust_handles; self }
@@ -1024,8 +955,6 @@ impl Opening {
     pub fn auditing_as(mut self, from: &Opening) -> Self {
         self.audit = Arc::clone(&from.audit);
         self.audited = Arc::clone(&from.audited);
-        self.dial_audit = Arc::clone(&from.dial_audit);
-        self.dial_audited = Arc::clone(&from.dial_audited);
         self
     }
 
@@ -1069,8 +998,6 @@ impl Opening {
             cert_handles: Arc::default(),
             unix_paths: Arc::from([]),
             private_reach: Arc::from(self.private_reach.as_slice()),
-            dial_audit: Arc::clone(&self.dial_audit),
-            dial_audited: Arc::clone(&self.dial_audited),
         }
     }
 }

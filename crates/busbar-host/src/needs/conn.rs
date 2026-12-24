@@ -23,7 +23,7 @@ use tokio::net::UnixStream;
 use tokio_rustls::client::TlsStream;
 
 use crate::egress::{lifts, Endpoint, Reach};
-use crate::needs::{dial_err, judged, split_host_port};
+use crate::needs::{audit_refused, blocked_generation, connect, judged, split_host_port};
 use crate::tls::{self, ClientOpts, Outbound, Trust};
 
 const MAX_CONNS_PER_CHAIN: usize = 8;
@@ -101,6 +101,8 @@ pub(crate) struct CacheKey {
     tls: TlsPhase,
     trust_digest: [u8; 32],
     cert_digest: [u8; 32],
+    /// The blocked-hosts list its address was judged under: a changed list reuses nothing dialled before it.
+    blocked: u64,
 }
 
 pub(crate) struct HeldConn {
@@ -336,17 +338,21 @@ impl ConnCache {
         if n.egress > egress::LOOPBACK_ALLOWED {
             return Err(NeedErr::Denied);
         }
+        let (host, port_text) = split_host_port(n.dest).ok_or(NeedErr::Invalid)?;
+        let refuse = |reason: &str| {
+            audit_refused(host, reason);
+            NeedErr::Denied
+        };
         let bits = tls_bits(n.tls);
         if n.egress == egress::OPEN_WEB && bits == need_flag::TLS_NONE {
-            return Err(NeedErr::Denied);
+            return Err(refuse("plaintext"));
         }
         if matches!(
             transport_verdict(policy.accept, bits, n.dest),
             Verdict::Refuse
         ) {
-            return Err(NeedErr::Denied);
+            return Err(refuse("plaintext"));
         }
-        let (host, port_text) = split_host_port(n.dest).ok_or(NeedErr::Invalid)?;
         let parsed = port_text.and_then(|p| p.parse::<u16>().ok());
         let port: u16 = parsed.filter(|p| *p > 0).ok_or(NeedErr::Invalid)?;
         if host.is_empty() {
@@ -354,7 +360,7 @@ impl ConnCache {
         }
         let flags = bits | (n.egress << need_flag::EGRESS_SHIFT);
         let endpoint = Endpoint::of(op::OPEN, flags, n.dest).ok_or(NeedErr::Invalid)?;
-        let reach = open_reach(policy, n.egress, &endpoint)?;
+        let reach = open_reach(policy, n.egress, &endpoint).map_err(|_| refuse("undeclared"))?;
         let (sni, alpn, trust_h, cert_h) = tls_parts(n.tls);
         let effective_sni = if sni.is_empty() { host } else { sni };
         if !matches!(n.tls, TlsMode::None) && !sni.is_empty() {
@@ -387,6 +393,7 @@ impl ConnCache {
             tls: probe_phase,
             trust_digest: mat.trust_digest,
             cert_digest: mat.cert_digest,
+            blocked: blocked_generation(),
         };
         if let Some(reused) = self.pop_idle(&key) {
             let fl = open_flag::REUSED
@@ -403,24 +410,9 @@ impl ConnCache {
         let addrs = tokio::time::timeout(budget, judged(host, port, reach))
             .await
             .map_err(|_| NeedErr::Timeout)?
-            .map_err(|why| dial_err(&why))?;
+            .map_err(|why| why.need())?;
         let until = Instant::now() + step_budget(cx, CONNECT_TIMEOUT)?;
-        let mut dialled = Err(NeedErr::Unavailable);
-        for (at, addr) in addrs.iter().enumerate() {
-            // Each address gets an equal share of what is left, so one that never answers does not spend it all.
-            let untried = u32::try_from(addrs.len() - at).unwrap_or(u32::MAX);
-            let share = until.saturating_duration_since(Instant::now()) / untried;
-            match tokio::time::timeout(share, TcpStream::connect(addr)).await {
-                Ok(Ok(tcp)) => {
-                    let _ = tcp.set_nodelay(true);
-                    dialled = Ok(tcp);
-                    break;
-                }
-                Ok(Err(_)) => dialled = Err(NeedErr::Unavailable),
-                Err(_) => dialled = Err(NeedErr::Timeout),
-            }
-        }
-        let tcp = dialled?;
+        let tcp = connect(&addrs, until).await.map_err(|why| why.need())?;
         let clear_left = matches!(n.tls, TlsMode::Inband { .. }).then_some(CLEAR_MAX);
         let (stream, out_alpn, out_flags) = match n.tls {
             TlsMode::None | TlsMode::Inband { .. } => (ConnStream::Plain(tcp), Box::from(""), 0),
@@ -489,6 +481,7 @@ impl ConnCache {
                 tls: TlsPhase::None,
                 trust_digest: [0u8; 32],
                 cert_digest: [0u8; 32],
+                blocked: 0,
             };
             if let Some(reused) = self.pop_idle(&key) {
                 let held = HeldConn {
@@ -699,7 +692,7 @@ mod tests {
         assert!(
             judged("10.0.0.5", 6379, reach)
                 .await
-                .is_err_and(|why| why.contains("is refused")),
+                .is_err_and(|why| why.to_string().contains("is refused")),
             "private IP must be refused without private_reach consent"
         );
 

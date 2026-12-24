@@ -420,13 +420,17 @@ pub fn bind(
             format!("cannot bind listen address '{text}': {why}"),
         )
     };
-    let addr = text
-        .to_socket_addrs()
-        .map_err(|e| refuse(e.to_string()))?
-        .next()
-        .ok_or_else(|| refuse("it names no address".into()))?;
+    let addrs = text.to_socket_addrs().map_err(|e| refuse(e.to_string()))?;
     let target_workers = if cfg!(unix) { workers.max(1) } else { 1 };
-    let bound = socket(addr).map_err(|e| refuse(e.to_string()))?;
+    // As `TcpListener::bind` does: the first address that binds, else the last one's error.
+    let mut bound = Err("it names no address".to_owned());
+    for addr in addrs {
+        bound = socket(addr).map_err(|e| e.to_string());
+        if bound.is_ok() {
+            break;
+        }
+    }
+    let bound = bound.map_err(refuse)?;
     let addr = bound.local_addr().map_err(|e| refuse(e.to_string()))?;
     Ok(Listener {
         addr,
@@ -598,7 +602,7 @@ impl_one! {
 
 impl_one! {
     fn accept_driver(doors: Share, txs: Vec<tokio::sync::mpsc::Sender<Accepted>>, active_counts: Arc<[AtomicUsize]>, mut accept_stopped: watch::Receiver<bool>, ready: std::sync::mpsc::Sender<Result<(), String>>) { let Ok(runtime) = crate::rt::current_thread().map_err(|e| { let _ = ready.send(Err(format!("cannot start accept runtime: {e}"))); }) else { return; }; tokio::task::LocalSet::new().block_on(&runtime, async move { let mut handles: Vec<tokio::task::JoinHandle<()>> = Vec::with_capacity(doors.len()); for (socket, door) in doors { let Ok(listener) = TcpListener::from_std(socket).map_err(|e| { let _ = ready.send(Err(format!("cannot register listener socket: {e}"))); }) else { for h in handles { h.abort(); let _ = h.await; } return; }; handles.push(tokio::task::spawn_local(accept_handoff(listener, door, txs.clone(), Arc::clone(&active_counts), accept_stopped.clone()))); } drop(txs); let _ = ready.send(Ok(())); let _ = accept_stopped.wait_for(|s| *s).await; for h in handles { h.abort(); let _ = h.await; } }); }
-    async fn accept_handoff(listener: TcpListener, door: Door, txs: Vec<tokio::sync::mpsc::Sender<Accepted>>, active_counts: Arc<[AtomicUsize]>, mut accept_stopped: watch::Receiver<bool>) { let (n_workers, mut rr, mut backoff) = (txs.len(), 0usize, Duration::ZERO); loop { let res = tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, res = listener.accept() => res }; match res { Ok((stream, peer)) => { let Some(slot) = Slot::take(&door.gate) else { drop(stream); door.gate.refused.fetch_add(1, Ordering::AcqRel); backoff = (backoff * 2).clamp(BACKOFF_FIRST, BACKOFF_CAP); let at = listener.local_addr().map(|a| a.to_string()).unwrap_or_default(); crate::console(2, format_args!(" WARN busbar: listen: a connection past the listener's cap was closed unanswered; accepting again after the backoff listen={at} peer={peer} max_conns={} backoff_ms={}", door.gate.max, backoff.as_millis())); tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, () = tokio::time::sleep(backoff) => {} } continue; }; backoff = Duration::ZERO; let Ok(stream) = stream.into_std() else { continue; }; let (mut best, mut best_load) = (rr % n_workers, active_counts[rr % n_workers].load(Ordering::Relaxed)); for step in 1..n_workers { let idx = (rr + step) % n_workers; let load = active_counts[idx].load(Ordering::Relaxed); if load < best_load { best = idx; best_load = load; } } rr = rr.wrapping_add(1); let mut pending = Some(Accepted { stream, peer, accepted_at: cached_now(), door: door.clone(), slot, count_guard: None }); for step in 0..n_workers { let Some(mut acc) = pending.take() else { break }; let idx = (best + step) % n_workers; active_counts[idx].fetch_add(1, Ordering::Relaxed); acc.count_guard = Some(CountDrop(Arc::clone(&active_counts), idx)); match txs[idx].try_send(acc) { Ok(()) => break, Err(tokio::sync::mpsc::error::TrySendError::Full(mut back)) => { back.count_guard = None; pending = Some(back); } Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => return } }; if let Some(mut acc) = pending { active_counts[best].fetch_add(1, Ordering::Relaxed); acc.count_guard = Some(CountDrop(Arc::clone(&active_counts), best)); tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, res = txs[best].send(acc) => if res.is_err() { return; } } } } Err(e) if e.kind() == std::io::ErrorKind::ConnectionAborted => {} Err(_) => { backoff = (backoff * 2).clamp(BACKOFF_FIRST, BACKOFF_CAP); tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, () = tokio::time::sleep(backoff) => {} } } } } }
+    async fn accept_handoff(listener: TcpListener, door: Door, txs: Vec<tokio::sync::mpsc::Sender<Accepted>>, active_counts: Arc<[AtomicUsize]>, mut accept_stopped: watch::Receiver<bool>) { let (n_workers, mut rr, mut backoff, mut told) = (txs.len(), 0usize, Duration::ZERO, None); loop { let res = tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, res = listener.accept() => res }; match res { Ok((stream, peer)) => { let Some(slot) = Slot::take(&door.gate) else { drop(stream); LISTENER_REFUSED.fetch_add(1, Ordering::AcqRel); backoff = (backoff * 2).clamp(BACKOFF_FIRST, BACKOFF_CAP); let at = listener.local_addr().map(|a| a.to_string()).unwrap_or_default(); crate::console(2, format_args!(" WARN busbar: listen: a connection past the listener's cap was closed unanswered; accepting again after the backoff listen={at} peer={peer} max_conns={} backoff_ms={}", door.gate.max, backoff.as_millis())); tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, () = tokio::time::sleep(backoff) => {} } continue; }; backoff = Duration::ZERO; let Ok(stream) = stream.into_std() else { continue; }; let (mut best, mut best_load) = (rr % n_workers, active_counts[rr % n_workers].load(Ordering::Relaxed)); for step in 1..n_workers { let idx = (rr + step) % n_workers; let load = active_counts[idx].load(Ordering::Relaxed); if load < best_load { best = idx; best_load = load; } } rr = rr.wrapping_add(1); let mut pending = Some(Accepted { stream, peer, accepted_at: cached_now(), door: door.clone(), slot, count_guard: None }); for step in 0..n_workers { let Some(mut acc) = pending.take() else { break }; let idx = (best + step) % n_workers; active_counts[idx].fetch_add(1, Ordering::Relaxed); acc.count_guard = Some(CountDrop(Arc::clone(&active_counts), idx)); match txs[idx].try_send(acc) { Ok(()) => break, Err(tokio::sync::mpsc::error::TrySendError::Full(mut back)) => { back.count_guard = None; pending = Some(back); } Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => return } }; if let Some(mut acc) = pending { active_counts[best].fetch_add(1, Ordering::Relaxed); acc.count_guard = Some(CountDrop(Arc::clone(&active_counts), best)); tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, res = txs[best].send(acc) => if res.is_err() { return; } } } } Err(e) if e.kind() == std::io::ErrorKind::ConnectionAborted => {} Err(e) => { accept_failed(&listener, &e, &mut told); backoff = (backoff * 2).clamp(BACKOFF_FIRST, BACKOFF_CAP); tokio::select! { biased; _ = accept_stopped.wait_for(|s| *s) => return, () = tokio::time::sleep(backoff) => {} } } } } }
     fn worker_handoff<E: Exchange>(mut rx: tokio::sync::mpsc::Receiver<Accepted>, _worker_idx: usize, _active_counts: Arc<[AtomicUsize]>, exchange: Arc<E>, stopped: watch::Receiver<bool>, listeners_open: Arc<AtomicUsize>, ready: std::sync::mpsc::Sender<Result<(), String>>) { let mut ready = Some(ready); let Ok(runtime) = crate::rt::current_thread().map_err(|e| { listeners_open.fetch_sub(1, Ordering::Release); if let Some(tx) = ready.take() { let _ = tx.send(Err(format!("cannot start a worker runtime: {e}"))); } }) else { return; }; tokio::task::LocalSet::new().block_on(&runtime, async move { let (active, drained, local_stop) = (Rc::new(Cell::new(0usize)), Rc::new(Notify::new()), LocalStop::new()); let (stop_done, idle_reaper) = (spawn_stop_mirror(stopped, local_stop.clone()), spawn_idle_reaper(local_stop.clone())); let handoff = { let (active, drained, local_stop, listeners_open) = (Rc::clone(&active), Rc::clone(&drained), local_stop.clone(), Arc::clone(&listeners_open)); tokio::task::spawn_local(async move { while let Some(acc) = rx.recv().await { let Ok(stream) = TcpStream::from_std(acc.stream) else { continue; }; active.set(active.get() + 1); let (guard, cd, ex, stop) = (ConnGuard { active: Rc::clone(&active), drained: Rc::clone(&drained) }, acc.count_guard, Arc::clone(&exchange), local_stop.clone()); tokio::task::spawn_local(async move { let _cd = cd; conn(stream, acc.peer, acc.accepted_at, acc.door, (acc.slot, guard), ex, stop).await; }); } listeners_open.fetch_sub(1, Ordering::Release); }) }; if let Some(tx) = ready.take() { let _ = tx.send(Ok(())); } let _ = stop_done.await; let _ = handoff.await; idle_reaper.abort(); let _ = idle_reaper.await; drained_or_cut(&active, &drained).await; }); }
     /// Waits for the open connections to end: at most 20 s, and not past one more stop signal.
     async fn drained_or_cut(active: &Cell<usize>, drained: &Notify) { let mut cut = DRAIN_CUT.subscribe(); let ended = async { while active.get() > 0 { drained.notified().await; } }; tokio::select! { () = ended => {} _ = cut.wait_for(|cut| *cut) => {} () = tokio::time::sleep(Duration::from_secs(20)) => {} } }
@@ -676,6 +680,20 @@ fn worker<E: Exchange>(
     });
 }
 
+/// The connections every listener of the process closed past its cap.
+static LISTENER_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+impl_one! {
+    /// How many connections the listeners closed unanswered past their caps (`busbar_listener_cap_refusals_total`).
+    pub fn listener_cap_refusals() -> u64 { LISTENER_REFUSED.load(Ordering::Acquire) }
+}
+
+/// How often one listener says that it cannot accept.
+const ACCEPT_TOLD_EVERY: Duration = Duration::from_secs(10);
+
+// Says that `listener` cannot accept (out of descriptors, mostly): its clients hang until it can.
+impl_one! { fn accept_failed(listener: &TcpListener, e: &std::io::Error, told: &mut Option<Instant>) { if told.is_some_and(|at| at.elapsed() < ACCEPT_TOLD_EVERY) { return; } *told = Some(Instant::now()); let at = listener.local_addr().map(|a| a.to_string()); let at = at.unwrap_or_default(); crate::console(2, format_args!(" WARN busbar: listen: cannot accept connections, retrying listen={at} error={e}")); } }
+
 async fn accept<E: Exchange>(
     listener: TcpListener,
     door: Door,
@@ -685,7 +703,7 @@ async fn accept<E: Exchange>(
     active: Rc<Cell<usize>>,
     drained: Rc<Notify>,
 ) {
-    let mut backoff = Duration::ZERO;
+    let (mut backoff, mut told) = (Duration::ZERO, None);
     loop {
         let accepted = tokio::select! {
             biased;
@@ -696,7 +714,7 @@ async fn accept<E: Exchange>(
             Ok((stream, peer)) => {
                 let Some(slot) = Slot::take(&door.gate) else {
                     drop(stream);
-                    door.gate.refused.fetch_add(1, Ordering::AcqRel);
+                    LISTENER_REFUSED.fetch_add(1, Ordering::AcqRel);
                     backoff = (backoff * 2).clamp(BACKOFF_FIRST, BACKOFF_CAP);
                     let at = listener
                         .local_addr()
@@ -728,7 +746,8 @@ async fn accept<E: Exchange>(
                 ));
             }
             Err(e) if e.kind() == std::io::ErrorKind::ConnectionAborted => {}
-            Err(_) => {
+            Err(e) => {
+                accept_failed(&listener, &e, &mut told);
                 backoff = (backoff * 2).clamp(BACKOFF_FIRST, BACKOFF_CAP);
                 tokio::time::sleep(backoff).await;
             }
@@ -755,8 +774,6 @@ const BACKOFF_CAP: Duration = Duration::from_millis(250);
 #[derive(Debug)]
 struct Gate {
     live: AtomicUsize,
-    /// The connections closed past the cap, counted each.
-    refused: AtomicU64,
     max: usize,
 }
 
@@ -771,7 +788,6 @@ impl Default for Gate {
         };
         Self {
             live: AtomicUsize::new(0),
-            refused: AtomicU64::new(0),
             max: read().unwrap_or(usize::MAX),
         }
     }
@@ -831,6 +847,8 @@ struct Inbox {
     body_floor_grace: Option<Duration>,
     body_min_bps: Option<usize>,
     body_timed_out: bool,
+    /// The streams whose bodies came too late, dropped from `open`: each is owed its refusal.
+    expired: Vec<u64>,
 }
 
 impl Inbox {
@@ -867,27 +885,18 @@ impl Inbox {
         fn recycle(&mut self, request: impl Into<WipedRequest>) { note_worker_activity(); let mut r = request.into(); r.0.budget_charge.release(); r.clear(); if self.spare.is_none() && r.0.head.capacity() <= 8 * 1024 { (r.0.over, r.0.budget_exhausted) = (false, false); self.spare = Some(r); } }
     }
 
-    fn next_body_deadline(&self, read_timeout: Duration) -> Option<tokio::time::Instant> {
-        let (_, bps, grace, max_dur) = self.body_floor_params();
-        if self.open.is_empty() {
-            return None;
-        }
-        let (now_std, now_tk) = (cached_now(), cached_tokio_now());
-        self.open
-            .iter()
-            .map(|o| {
-                let mut due = o.last_body + read_timeout;
-                if bps > 0 {
-                    let ns = (o.received as u128).saturating_mul(1_000_000_000) / (bps as u128);
-                    let floor = Duration::from_nanos(u64::try_from(ns).unwrap_or(u64::MAX))
-                        .max(grace)
-                        .min(max_dur);
-                    due = due.min(o.started + floor + Duration::from_millis(1));
-                }
-                now_tk + due.saturating_duration_since(now_std)
-            })
-            .min()
-    }
+    // When `open` is late: its next piece overdue, or its bytes under the throughput floor.
+    impl_one! { fn body_due(&self, open: &OpenReq, read_timeout: Duration) -> Instant { let (_, bps, grace, max_dur) = self.body_floor_params(); let due = open.last_body + read_timeout; if bps == 0 { return due; } let ns = (open.received as u128).saturating_mul(1_000_000_000) / (bps as u128); let floor = Duration::from_nanos(u64::try_from(ns).unwrap_or(u64::MAX)).max(grace).min(max_dur); due.min(open.started + floor + Duration::from_millis(1)) } }
+
+    impl_one! { fn next_body_deadline(&self, read_timeout: Duration) -> Option<tokio::time::Instant> { let due = self.open.iter().map(|o| self.body_due(o, read_timeout)); due.min().map(tokio::time::Instant::from_std) } }
+
+    // Drops every open request that is late.
+    impl_one! { fn expire(&mut self, read_timeout: Duration) { let now = cached_now(); let late = |i: &Self| { let mut open = i.open.iter(); open.position(|o| i.body_due(o, read_timeout) <= now) }; while let Some(at) = late(self) { self.drop_late(at); } } }
+
+    impl_one! { fn drop_late(&mut self, at: usize) { let late = self.open.swap_remove(at).req; self.open_body_bytes = self.open_body_bytes.saturating_sub(late.0.body.len()); self.expired.push(late.0.stream); self.body_timed_out = true; } }
+
+    // Nothing was read for `by`: no body is late for it.
+    impl_one! { fn pause(&mut self, by: Duration) { for open in &mut self.open { open.started += by; open.last_body += by; } } }
 
     fn take_inner(&mut self, event: Event<'_>, now: &mut Option<Instant>) {
         match event {
@@ -932,12 +941,7 @@ impl Inbox {
                     }
                     self.open[at].received = self.open[at].received.saturating_add(bytes.len());
                     if !self.body_floor_ok(&self.open[at], t) {
-                        let dropped = self.open.swap_remove(at);
-                        self.open_body_bytes = self
-                            .open_body_bytes
-                            .saturating_sub(dropped.req.0.body.len());
-                        self.body_timed_out = true;
-                        return;
+                        return self.drop_late(at);
                     }
                     if self.open[at].req.0.budget_exhausted {
                         return;
@@ -950,10 +954,12 @@ impl Inbox {
                         .open_body_bytes
                         .saturating_add(self.accounting.held.get());
                     let budget = self.budget.unwrap_or(&GLOBAL_BODY_BUDGET);
-                    let over = open.req.0.over
-                        || open.req.0.body.len().saturating_add(bytes.len()) > cap
-                        || total_body.saturating_add(bytes.len()) > cap;
+                    let over =
+                        open.req.0.over || open.req.0.body.len().saturating_add(bytes.len()) > cap;
+                    // One connection holds what one source may: past it the request waits for room, it is not too large.
+                    let crowded = total_body.saturating_add(bytes.len()) > cap.max(PEER_BODY_MAX);
                     if !over
+                        && !crowded
                         && open.req.0.budget_charge.charge(
                             budget,
                             self.budget_reserve,
@@ -1042,7 +1048,12 @@ impl Inbox {
                     self.take_inner(Event::End(stream), now);
                 }
             }
-            Event::Trailers { .. } | Event::Opened(_) | Event::Upgrade(_) | Event::Leftover(_) => {}
+            Event::Trailers { .. }
+            | Event::Opened(_)
+            | Event::Upgrade(_)
+            | Event::Leftover(_)
+            | Event::Full(_)
+            | Event::Writable(_) => {}
         }
     }
 }
@@ -1188,6 +1199,7 @@ impl Answer<'_> {
         let Some(ws) = self.ws.as_deref_mut() else {
             return;
         };
+        note_worker_activity();
         let buf = ws.msg_chunk.get(..n).unwrap_or_default();
         let (session, out, wake) = (&mut *self.session, &mut *self.out, &mut self.wake);
         if feed_chunks(&mut ws.msg_input, buf, |slice| {
@@ -1329,6 +1341,7 @@ impl Respond for Answer<'_> {
         async fn flush(&mut self) -> Result<(), String> {
             let Some(due) = self.write_timeout else { return Err("client write failed".into()); };
             if self.out.is_empty() && self.batch_started.is_none() { return Ok(()); }
+            if self.upgraded { note_worker_activity(); }
             if self.batch_started.is_none() && !due.is_zero() { if let Some(sent) = try_write_now(self.tcp, self.out) { if sent.is_err() { self.write_timeout = None; } return sent; } }
             // A concurrent read may cancel a flush. Resuming it must not restart the clock.
             let now = cached_now();
@@ -1457,6 +1470,26 @@ async fn linger(mut carrier: TcpStream) {
     if carrier.shutdown().await.is_ok() {
         let _ = tokio::io::copy(&mut carrier, &mut tokio::io::sink()).await;
     }
+}
+
+/// The longest an ordinary close waits for the peer's own, and the longest it waits for the peer's next byte.
+const LINGER: Duration = Duration::from_secs(30);
+const LINGER_IDLE: Duration = Duration::from_secs(5);
+
+/// Ends a connection from this side: a FIN, then what the peer still sends is read and dropped until it closes too.
+/// A socket closed over unread input answers with a RST that can destroy the answer just written.
+async fn hang_up<S: AsyncRead + AsyncWrite + Unpin>(tcp: &mut S, due: Duration) {
+    let gone = async {
+        if tcp.shutdown().await.is_err() {
+            return;
+        }
+        let mut dropped = WipedVec(vec![0u8; 1024]);
+        while matches!(
+            within(LINGER_IDLE, tcp.read(&mut dropped)).await,
+            Some(Ok(1..))
+        ) {}
+    };
+    let _ = within(due.min(LINGER), gone).await;
 }
 
 /// Server TLS stream wrapper that flushes control records rustls queues during reads
@@ -1699,13 +1732,18 @@ async fn serve_conn<E: Exchange>(
         InputBuf::default(),
         WipedVec(vec![0u8; READ_INITIAL]),
         true,
-        Vec::new(),
+        WipedVec::default(),
     );
     let stop_wait = stopped.wait();
     tokio::pin!(stop_wait);
-    loop {
-        if stopped.is_stopped() || inbox.body_timed_out {
+    'conn: loop {
+        // A drain waits for a request whose body is still arriving; its deadlines go on.
+        if stopped.is_stopped() && inbox.open.is_empty() && inbox.expired.is_empty() {
             return;
+        }
+        if let Some(late) = inbox.expired.pop() {
+            let how = (is_tls, security, limits.write_timeout);
+            return refuse_late((&mut tcp, &mut session, &mut *out), late, how).await;
         }
         let deadline = if inbox.open.is_empty() {
             head_due
@@ -1714,18 +1752,22 @@ async fn serve_conn<E: Exchange>(
         };
         let read = tokio::select! {
             biased;
-            () = &mut stop_wait => return,
+            () = &mut stop_wait, if !stopped.is_stopped() => continue,
             res = read_or_wake(&mut tcp, &mut chunk, wake, deadline, &mut sleep) => res,
         };
         let read = match read {
-            ReadStep::Deadline => return,
+            ReadStep::Deadline if inbox.open.is_empty() => return,
+            ReadStep::Deadline => {
+                inbox.expire(read_timeout);
+                continue;
+            }
             ReadStep::Wake => {
                 let flow = match session.timer(&mut out, &mut |e| inbox.take(e)) {
                     Ok(flow) => flow,
                     Err(e) => return warn("timer", &e),
                 };
                 if inbox.body_timed_out {
-                    return;
+                    continue;
                 }
                 inbox.clear_head_due(&mut head_due);
                 wake = run_settle!(flow);
@@ -1744,7 +1786,7 @@ async fn serve_conn<E: Exchange>(
             let _ = write_batch(&mut tcp, &mut out, limits.write_timeout).await;
             return;
         }
-        let mut h1_prefix = Vec::new();
+        let mut h1_prefix = WipedVec::default();
         if first_read {
             let raw = chunk.get(..n).unwrap_or_default();
             let h2_init = if is_tls {
@@ -1753,7 +1795,7 @@ async fn serve_conn<E: Exchange>(
             } else if preface.is_empty() && raw.starts_with(H2_PREFACE) {
                 Some(raw)
             } else if !preface.is_empty() || H2_PREFACE.starts_with(raw) {
-                preface.extend_from_slice(raw);
+                append_wiped(&mut preface, raw);
                 if preface.len() < H2_PREFACE.len() && H2_PREFACE.starts_with(&preface) {
                     continue;
                 }
@@ -1782,7 +1824,7 @@ async fn serve_conn<E: Exchange>(
         let incoming = if h1_prefix.is_empty() {
             chunk.get(..n).unwrap_or_default()
         } else {
-            &h1_prefix
+            h1_prefix.as_slice()
         };
         let mut off = match input.stage(incoming) {
             Ok(off) => off,
@@ -1800,7 +1842,7 @@ async fn serve_conn<E: Exchange>(
                 Err(e) => return warn("ingest", &e),
             };
             if inbox.body_timed_out {
-                return;
+                continue 'conn;
             }
             inbox.clear_head_due(&mut head_due);
             let taken = flow.taken.min(slice.len());
@@ -1814,6 +1856,31 @@ async fn serve_conn<E: Exchange>(
             }
         }
         grow_read_buf(&mut chunk, n);
+    }
+}
+
+/// A request whose body came too late (its next piece, or its rate) is refused 408, and its connection ends.
+async fn refuse_late(
+    (tcp, session, out): (&mut ConnStream, &mut Session, &mut Vec<u8>),
+    stream: u64,
+    (tls, security, due): (bool, &PreparedSecurity, Duration),
+) {
+    let mut head = Reply::new();
+    let put = head
+        .put_pod(g::H_STATUS, &U32Rec { value: 408, _r: 0 })
+        .and_then(|()| head.put_pair(g::PAIR, "content-length", b"0"));
+    if put.is_err() {
+        return;
+    }
+    let (pieces, parts) = (t::E_HEAD | t::E_END, [head.as_bytes(), &[][..]]);
+    let framed = with_stamped_head(security, tls, pieces, &parts, |parts| {
+        session.emit(stream, pieces, 0, parts, out, &mut |_| {})
+    });
+    if let Err(why) = framed {
+        return warn("refusal", &why);
+    }
+    if write_batch(tcp, out, due).await.is_ok() {
+        hang_up(tcp, due).await;
     }
 }
 
@@ -1831,13 +1898,62 @@ struct H2Shared {
     /// The peer closed the connection's read side: no stream of it has a caller left to wait for.
     rd_closed: bool,
     reset_streams: BTreeSet<u64>,
+    /// The streams whose queue the transport holds full (STREAM_FULL): their answers wait for STREAM_WRITABLE.
+    full: BTreeSet<u64>,
+    /// A stream left `full`: the answers that wait look again.
+    freed: bool,
+    /// When a stream last had bytes to write.
+    progress: tokio::time::Instant,
 }
 
 impl H2Shared {
     impl_one! {
         fn drain_credits(&mut self, inbox: &mut Inbox) { for (stream, credit) in inbox.credits.drain(..) { let flow = self.session.consumed(stream, credit, &mut self.out); self.note(flow); } }
-        fn note(&mut self, flow: Flow) { self.close |= flow.close; self.wake = sooner(self.wake, flow.wake); }
-        fn control(&mut self, stream: u64, piece: u32, arg: u32) { match self.session.emit(stream, piece, arg, &[], &mut self.out, &mut |_| {}) { Ok(flow) => self.note(flow), Err(_) => self.close = true } }
+        fn note(&mut self, flow: Flow) { self.close |= flow.close; self.wake = sooner(self.wake, flow.wake); if flow.stream_at.is_some() { self.progress = cached_tokio_now(); } }
+        fn control(&mut self, stream: u64, piece: u32, arg: u32) { if self.emit(stream, piece, arg, &[]).is_err() { self.close = true; } }
+        /// The session's WAKE_AT has passed.
+        fn wake_due(&self) -> bool { let now = busbar_plugin_sdk::host_side::refresh_mono_ns(); self.wake.is_some_and(|at| at <= now) }
+    }
+
+    /// Emits on `stream`: whether the driver has something to do for it.
+    fn emit(
+        &mut self,
+        stream: u64,
+        pieces: u32,
+        arg: u32,
+        parts: &[&[u8]],
+    ) -> Result<bool, String> {
+        let (full, freed, out) = (&mut self.full, &mut self.freed, &mut self.out.0);
+        let on = &mut |event: Event<'_>| match event {
+            Event::Full(s) => {
+                full.insert(s);
+            }
+            Event::Writable(s) => *freed |= full.remove(&s),
+            _ => {}
+        };
+        let flow = self.session.emit(stream, pieces, arg, parts, out, on)?;
+        self.note(flow);
+        Ok(!self.out.is_empty() || self.freed || flow.wake.is_some())
+    }
+
+    /// One session call whose events `inbox` takes: the input bytes it took. A stream that is writable again, or
+    /// over, leaves `full`.
+    fn feed(
+        &mut self,
+        inbox: &mut Inbox,
+        call: impl FnOnce(&mut Session, &mut Vec<u8>, &mut dyn FnMut(Event<'_>)) -> Result<Flow, String>,
+    ) -> Result<usize, String> {
+        let (full, freed, mut now) = (&mut self.full, &mut self.freed, None);
+        let on = &mut |event: Event<'_>| {
+            if let Event::Writable(s) | Event::Reset(s) = &event {
+                *freed |= full.remove(s);
+            }
+            inbox.take_inner(event, &mut now);
+        };
+        let flow = call(&mut self.session, &mut self.out.0, on)?;
+        self.drain_credits(inbox);
+        self.note(flow);
+        Ok(flow.taken)
     }
     impl_one! { fn closed_for(&self, stream: u64) -> Result<(), String> { if self.write_err || self.reset_streams.contains(&stream) { Err("connection closed".to_owned()) } else { Ok(()) } } }
 }
@@ -1854,6 +1970,9 @@ struct H2Answer {
     security: Rc<PreparedSecurity>,
     flush_notify: Rc<Notify>,
     flushed_notify: Rc<Notify>,
+    write_timeout: Duration,
+    /// Since when this answer waits for its stream to be writable.
+    stalled: Option<Instant>,
 }
 
 impl Respond for H2Answer {
@@ -1863,12 +1982,14 @@ impl Respond for H2Answer {
     }
 
     impl_one! {
-        fn emit_stamped(&mut self, pieces: u32, arg: u32, parts: &[&[u8]], head_stamped: bool) -> Result<(), String> { let run_emit = |effective: &[&[u8]]| { let st = &mut *self.shared.borrow_mut(); st.closed_for(self.stream)?; let flow = st.session.emit(self.stream, pieces, arg, effective, &mut st.out, &mut |_| {})?; st.note(flow); Ok::<bool, String>(!st.out.is_empty()) }; let has_out = if head_stamped { run_emit(parts)? } else { with_stamped_head(&self.security, self.tls, pieces, parts, run_emit)? }; if has_out { self.flush_notify.notify_one(); } Ok(()) }
-        fn has_pending(&self) -> bool { !self.shared.borrow().out.is_empty() }
+        fn emit_stamped(&mut self, pieces: u32, arg: u32, parts: &[&[u8]], head_stamped: bool) -> Result<(), String> { let run_emit = |effective: &[&[u8]]| { let mut st = self.shared.borrow_mut(); st.closed_for(self.stream)?; st.emit(self.stream, pieces, arg, effective) }; let owed = if head_stamped { run_emit(parts)? } else { with_stamped_head(&self.security, self.tls, pieces, parts, run_emit)? }; if owed { self.flush_notify.notify_one(); } Ok(()) }
+        fn has_pending(&self) -> bool { let st = self.shared.borrow(); !st.out.is_empty() || st.full.contains(&self.stream) }
         fn is_gone(&self) -> bool { let st = self.shared.borrow(); st.rd_closed || st.closed_for(self.stream).is_err() }
         fn cut(&mut self) { let mut st = self.shared.borrow_mut(); if st.closed_for(self.stream).is_ok() { st.control(self.stream, t::E_RESET, 0); } drop(st); self.flush_notify.notify_one(); }
     }
 
+    /// Done once what was framed is on the wire and the stream takes more. A peer that keeps its stream full past the
+    /// write timeout loses that stream.
     async fn flush(&mut self) -> Result<(), String> {
         let target = {
             let st = self.shared.borrow();
@@ -1879,15 +2000,38 @@ impl Respond for H2Answer {
             let wait = self.flushed_notify.notified();
             tokio::pin!(wait);
             wait.as_mut().enable();
-            {
+            let left = {
                 let st = self.shared.borrow();
                 st.closed_for(self.stream)?;
-                if st.flushed_gen >= target {
+                if st.full.contains(&self.stream) {
+                    // A concurrent read may cancel a flush. Resuming it must not restart the clock.
+                    let now = cached_now();
+                    let since = *self.stalled.get_or_insert(now);
+                    let waited = now.saturating_duration_since(since);
+                    Some(self.write_timeout.saturating_sub(waited))
+                } else if st.flushed_gen >= target {
+                    self.stalled = None;
                     return Ok(());
+                } else {
+                    self.stalled = None;
+                    None
+                }
+            };
+            self.flush_notify.notify_one();
+            let Some(left) = left else {
+                wait.await;
+                continue;
+            };
+            if within(left, wait).await.is_none() {
+                let mut st = self.shared.borrow_mut();
+                if st.full.remove(&self.stream) {
+                    st.control(self.stream, t::E_RESET, t::RESET_STALLED);
+                    st.reset_streams.insert(self.stream);
+                    drop(st);
+                    self.flush_notify.notify_one();
+                    return Err("client write timed out".into());
                 }
             }
-            self.flush_notify.notify_one();
-            wait.await;
         }
     }
 }
@@ -1919,6 +2063,9 @@ async fn serve_conn_h2<E: Exchange>(
         write_err: false,
         rd_closed: false,
         reset_streams: BTreeSet::new(),
+        full: BTreeSet::new(),
+        freed: false,
+        progress: cached_tokio_now(),
     }));
     let (flush_notify, flushed_notify, done_notify) = (
         Rc::new(Notify::new()),
@@ -1986,33 +2133,45 @@ async fn serve_conn_h2<E: Exchange>(
                 security: Rc::clone(&security),
                 flush_notify: Rc::clone(&flush_notify),
                 flushed_notify: Rc::clone(&flushed_notify),
+                write_timeout: limits.write_timeout,
+                stalled: None,
             };
+            let served = Rc::new(Cell::new(false));
+            let returned = Rc::clone(&served);
             let guard = H2Drop(move || {
-                s_drop.borrow_mut().reset_streams.remove(&stream);
+                let mut st = s_drop.borrow_mut();
+                // A handler that unwound answers no more: its caller is told now, not at its own timeout.
+                if !returned.get() && st.closed_for(stream).is_ok() {
+                    st.control(stream, t::E_RESET, 0);
+                }
+                st.reset_streams.remove(&stream);
+                drop(st);
                 t_drop.borrow_mut().remove(&stream);
                 held.set(held.get().saturating_sub(body_len));
+                note_worker_activity();
                 d.notify_one();
             });
             active_tasks.borrow_mut().insert(stream);
             drop(tokio::task::spawn_local(async move {
                 let _g = guard;
                 ex.serve(&request.0, &mut answer).await;
+                served.set(true);
                 drop(request);
                 let _ = answer.flush().await;
             }));
         }
     };
     let ingest = |inbox: &mut Inbox, input: &mut InputBuf, buf: &[u8]| -> Result<(), String> {
-        let mut now = None;
         feed_chunks(input, buf, |slice| {
-            let st = &mut *shared.borrow_mut();
-            let flow = st
-                .session
-                .ingest(slice, &mut st.out, &mut |e| inbox.take_inner(e, &mut now))?;
-            st.drain_credits(inbox);
-            st.note(flow);
-            Ok(flow.taken)
+            let mut st = shared.borrow_mut();
+            st.feed(inbox, |session, out, on| session.ingest(slice, out, on))
         })
+    };
+    let run_timer = |inbox: &mut Inbox| -> Result<(), String> {
+        let mut st = shared.borrow_mut();
+        st.wake = None;
+        st.feed(inbox, |session, out, on| session.timer(out, on))
+            .map(drop)
     };
     shared.borrow_mut().drain_credits(&mut inbox);
     if let Some(first) = initial {
@@ -2023,8 +2182,15 @@ async fn serve_conn_h2<E: Exchange>(
     }
     spawn_ready(&mut inbox);
     loop {
-        if inbox.body_timed_out {
-            break;
+        {
+            let mut st = shared.borrow_mut();
+            // A body that came too late ends its own stream, never the others'.
+            for late in inbox.expired.drain(..) {
+                st.control(late, t::E_RESET, 0);
+            }
+            if std::mem::take(&mut st.freed) {
+                flushed_notify.notify_waiters();
+            }
         }
         if !draining && stopped.is_stopped() {
             // GOAWAY: streams already sent are still answered, so reading goes on until they are.
@@ -2038,35 +2204,59 @@ async fn serve_conn_h2<E: Exchange>(
                 std::mem::swap(&mut st.out, &mut write_buf);
                 st.taken_gen
             };
+            let began = Instant::now();
             if write_batch(&mut wr, &mut write_buf, limits.write_timeout)
                 .await
                 .is_err()
             {
                 break;
             }
+            // Nothing was read meanwhile: an upload is not late for it, nor is a stream the peer had no chance to take.
+            inbox.pause(began.elapsed());
             if write_buf.capacity() > 16 * 1024 {
                 write_buf = WipedVec(Vec::with_capacity(2048));
             }
-            shared.borrow_mut().flushed_gen = batch;
+            let mut st = shared.borrow_mut();
+            st.flushed_gen = batch;
+            st.progress += began.elapsed();
+            drop(st);
             flushed_notify.notify_waiters();
             continue;
         }
         spawn_ready(&mut inbox);
-        if (draining || rd_eof || shared.borrow().close)
-            && active_tasks.borrow().is_empty()
-            && inbox.done.is_empty()
-        {
-            let _ = within(limits.write_timeout, wr.shutdown()).await;
-            return;
+        let (over, unsent) = {
+            let st = shared.borrow();
+            (st.close, st.session.open_streams())
+        };
+        let answered = active_tasks.borrow().is_empty() && inbox.done.is_empty();
+        if rd_eof && !over && shared.borrow().wake_due() {
+            // No read runs the timer any more, and the transport still has work.
+            if let Err(e) = run_timer(&mut inbox) {
+                warn("timer", &e);
+                break;
+            }
+            tokio::task::yield_now().await;
+            continue;
+        }
+        // A drain waits for the bodies still arriving and for every answer's last byte. A peer that closed its side
+        // sends no more window, so what the transport still holds then is never sent.
+        let drained = draining && inbox.open.is_empty() && unsent == 0;
+        if answered && (over || rd_eof || drained) {
+            return hang_up(&mut rd.unsplit(wr), limits.write_timeout).await;
         }
         inbox.clear_head_due(&mut head_due);
-        let deadline = h2_next_deadline(
+        // A stream not yet sent to its end keeps the connection active, while the peer takes some of it.
+        let stalled = (answered && inbox.open.is_empty() && unsent > 0)
+            .then(|| shared.borrow().progress.checked_add(limits.write_timeout))
+            .flatten();
+        let due = h2_next_deadline(
             head_due,
             &mut idle_due,
-            active_tasks.borrow().len(),
+            active_tasks.borrow().len() + unsent,
             &inbox,
             limits.read_timeout,
         );
+        let deadline = sooner(due, stalled);
         let can_read = !rd_eof && inbox.done.len() < H2_MAX_CONCURRENT;
         let cur_wake = shared.borrow().wake;
         let wait_done = !active_tasks.borrow().is_empty() || !inbox.done.is_empty();
@@ -2077,17 +2267,17 @@ async fn serve_conn_h2<E: Exchange>(
             () = done_notify.notified(), if wait_done => spawn_ready(&mut inbox),
             read = read_or_wake(&mut rd, &mut chunk, cur_wake, deadline, &mut sleep), if can_read => {
                 let read = match read {
-                    ReadStep::Deadline => break,
+                    ReadStep::Deadline => {
+                        let now = cached_tokio_now();
+                        let passed = |due: Option<tokio::time::Instant>| due.is_some_and(|d| d <= now);
+                        if passed(head_due.or(idle_due)) || passed(stalled) {
+                            break;
+                        }
+                        inbox.expire(limits.read_timeout);
+                        continue;
+                    }
                     ReadStep::Wake => {
-                        let res = {
-                            let st = &mut *shared.borrow_mut();
-                            st.wake = None;
-                            st.session.timer(&mut st.out, &mut |e| inbox.take(e)).map(|f| {
-                                st.drain_credits(&mut inbox);
-                                st.note(f);
-                            })
-                        };
-                        if let Err(e) = res {
+                        if let Err(e) = run_timer(&mut inbox) {
                             warn("timer", &e);
                             break;
                         }
@@ -2099,10 +2289,12 @@ async fn serve_conn_h2<E: Exchange>(
                 let Ok(n) = read else { break };
                 if n == 0 {
                     rd_eof = true;
-                    let st = &mut *shared.borrow_mut();
+                    let mut st = shared.borrow_mut();
                     st.rd_closed = true;
-                    let _ = st.session.ingest(&[], &mut st.out, &mut |e| inbox.take(e));
-                    st.drain_credits(&mut inbox);
+                    let ended = st.feed(&mut inbox, |session, out, on| session.ingest(&[], out, on));
+                    if ended.is_err() {
+                        st.close = true;
+                    }
                 } else if let Err(e) = ingest(&mut inbox, &mut input, chunk.get(..n).unwrap_or_default()) {
                     warn("ingest", &e);
                     break;
@@ -2114,6 +2306,9 @@ async fn serve_conn_h2<E: Exchange>(
     drop((rd, wr));
     shared.borrow_mut().write_err = true;
     flushed_notify.notify_waiters();
+    // What was still arriving, or never began, holds its body budget no longer than the connection.
+    inbox.open.clear();
+    inbox.done.clear();
     while !active_tasks.borrow().is_empty() {
         done_notify.notified().await;
     }
@@ -2183,7 +2378,7 @@ async fn settle<E: Exchange>(
         }
     }
     if close {
-        let _ = within(due, tcp.shutdown()).await;
+        hang_up(tcp, due).await;
         return None;
     }
     Some((wake, answered))
@@ -2238,12 +2433,14 @@ pub enum DialError {
     Unreachable(String),
     /// Certificate rejected by configured trust policy.
     Untrusted(String),
+    /// The destination guard refused it.
+    Refused(String),
 }
 
 impl std::fmt::Display for DialError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unreachable(why) | Self::Untrusted(why) => f.write_str(why),
+            Self::Unreachable(why) | Self::Untrusted(why) | Self::Refused(why) => f.write_str(why),
         }
     }
 }
@@ -2289,6 +2486,30 @@ pub struct Upstream {
     sleep: Timer,
     /// Decoded events buffered across `flush_out` awaits so `read_events` is cancellation-safe under `select!`.
     pending_events: Vec<UpEvent>,
+    /// The write that failed after `pending_events` were read: told once they are handed over.
+    failed: Option<String>,
+    /// While a flush is owed: when the peer last took a byte of it.
+    flushing: Option<Instant>,
+    /// The blocked-hosts list its address was judged under.
+    blocked: u64,
+}
+
+/// An upstream's wire that fails once it took no byte for `due`; `since` is when it last did.
+struct Paced<'a, S> {
+    wire: &'a mut S,
+    since: &'a mut Instant,
+    due: Duration,
+    sleep: &'a mut Timer,
+    late: bool,
+}
+
+impl_one! {
+    impl<S> Paced<'_, S> { fn paced<T>(&mut self, cx: &mut Context<'_>, step: Poll<std::io::Result<T>>) -> Poll<std::io::Result<T>> { if step.is_pending() { self.sleep.as_mut().reset((*self.since + self.due).into()); if self.sleep.as_mut().poll(cx).is_ready() { self.late = true; return Poll::Ready(Err(std::io::ErrorKind::TimedOut.into())); } } step } }
+    impl<S: AsyncWrite + Unpin> AsyncWrite for Paced<'_, S> {
+        fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> { let wrote = Pin::new(&mut *self.wire).poll_write(cx, buf); if matches!(wrote, Poll::Ready(Ok(1..))) { *self.since = Instant::now(); } self.paced(cx, wrote) }
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> { let flushed = Pin::new(&mut *self.wire).poll_flush(cx); self.paced(cx, flushed) }
+        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> { Pin::new(&mut *self.wire).poll_shutdown(cx) }
+    }
 }
 
 /// Idle keep-alive limits per `(transport, host, port, tls, reach)` key on one worker.
@@ -2299,7 +2520,7 @@ const CACHE_SWEEP_INTERVAL: Duration = Duration::from_secs(1);
 const CACHE_SWEEP_BUDGET: usize = 16;
 const CACHE_IDLE_TTL: Duration = Duration::from_secs(10);
 const UPSTREAM_READ: usize = 4 * 1024;
-/// The longest one upstream write batch may take to drain.
+/// The longest an upstream may take no byte of a write.
 const UP_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 type CacheKey = (usize, String, u16, u64, crate::egress::Reach);
@@ -2399,6 +2620,11 @@ pub enum UpEvent {
     Reset,
 }
 
+impl_one! {
+    /// Keeps `event` owned in `events`.
+    fn up_events(event: Event<'_>, events: &mut Vec<UpEvent>) { match event { Event::Head { end, head, .. } => events.push(UpEvent::Head { end, head: head.rest().to_vec() }), Event::Whole { end, head, body, .. } => { events.push(UpEvent::Head { end: false, head: head.rest().to_vec() }); if !body.is_empty() { events.push(UpEvent::Body { flags: 0, bytes: body.to_vec() }); }; if end { events.push(UpEvent::End); } } Event::Body { flags, bytes, .. } => events.push(UpEvent::Body { flags, bytes: bytes.to_vec() }), Event::Trailers { pairs, .. } => events.push(UpEvent::Trailers(pairs.rest().to_vec())), Event::End(_) => events.push(UpEvent::End), Event::Reset(_) => events.push(UpEvent::Reset), Event::Opened(_) | Event::Upgrade(_) | Event::Leftover(_) | Event::Full(_) | Event::Writable(_) => {} } }
+}
+
 impl Upstream {
     impl_one! {
         /// Checks out a cached keep-alive connection on this worker, or dials a fresh one judged under `reach`.
@@ -2415,9 +2641,10 @@ impl Upstream {
 
     impl_one! {
         /// Whether this connection completed its exchange cleanly and can carry another request.
-        pub fn reusable(&self) -> bool { !self.closed && self.ended && self.input.is_empty() && self.out.is_empty() }
-        /// Reusable, and its peer has not closed it while idle (a FIN, a TLS close_notify or a stray byte ends it).
-        fn idle_alive(&mut self) -> bool { self.reusable() && Self::wire_open(&mut self.tcp) }
+        pub fn reusable(&self) -> bool { !self.closed && self.ended && self.input.is_empty() && self.out.is_empty() && self.flushing.is_none() }
+        /// Reusable, judged under the blocked-hosts list in force, and its peer has not closed it while idle (a FIN, a TLS
+        /// close_notify or a stray byte ends it).
+        fn idle_alive(&mut self) -> bool { self.reusable() && self.blocked == crate::needs::blocked_generation() && Self::wire_open(&mut self.tcp) }
         /// One non-blocking read finds nothing waiting: the peer still holds the connection open.
         fn wire_open<W: AsyncRead + Unpin + ?Sized>(wire: &mut W) -> bool { Pin::new(wire).poll_read(&mut Context::from_waker(std::task::Waker::noop()), &mut tokio::io::ReadBuf::new(&mut [0u8; 1])).is_pending() }
         fn apply_flow(&mut self, flow: Flow) { self.wake = sooner(self.wake, flow.wake); self.closed |= flow.close || flow.no_new; self.wrote_any |= flow.wrote_stream; if !self.wrote_any { self.req_at = self.req_at.or(flow.stream_at); } }
@@ -2438,14 +2665,17 @@ impl Upstream {
         proto: Option<&str>,
     ) -> Result<Self, DialError> {
         // Bound dial + TLS handshake so a blackholed upstream cannot exhaust the full request timeout.
+        let until = Instant::now() + Duration::from_secs(10);
+        let blocked = crate::needs::blocked_generation();
         let dial = async {
-            let socket = crate::needs::judged_dial(host, port, reach).await?;
+            let socket = crate::needs::judged_dial(host, port, reach, tls.is_some(), until).await?;
             Self::over(transport, host, socket, tls, proto).await
         };
         let late = |_| DialError::Unreachable("connect and TLS handshake took over 10 s".into());
-        tokio::time::timeout(Duration::from_secs(10), dial)
+        let up = tokio::time::timeout_at(until.into(), dial)
             .await
-            .map_err(late)?
+            .map_err(late)??;
+        Ok(Self { blocked, ..up })
     }
 
     /// A client session over `socket`, secured with `tls` against `host`.
@@ -2505,22 +2735,62 @@ impl Upstream {
             wake: flow.wake,
             sleep: new_timer(),
             pending_events: Vec::new(),
+            failed: None,
+            flushing: None,
+            blocked: crate::needs::blocked_generation(),
         })
     }
+
+    /// Drains `out` (the TLS flush included); a peer that takes no byte of it for `due` closes the connection. A
+    /// cancelled call leaves the flush owed, its clock running.
+    async fn flush_within(&mut self, due: Duration) -> Result<(), String> {
+        if self.out.is_empty() && self.flushing.is_none() {
+            return Ok(());
+        }
+        let (held, mut sent) = (self.out.len(), None);
+        if held > 0 {
+            let track = Some((&mut self.req_at, &mut self.wrote_any));
+            sent = try_write_now_to(&mut self.tcp, &mut self.out, track);
+        }
+        if sent.is_none() {
+            if self.out.len() < held {
+                self.flushing = Some(Instant::now());
+            }
+            let track = Some((&mut self.req_at, &mut self.wrote_any));
+            let mut wire = Paced {
+                wire: &mut self.tcp,
+                since: self.flushing.get_or_insert_with(Instant::now),
+                due,
+                sleep: &mut self.sleep,
+                late: false,
+            };
+            let wrote = write_pending_to(&mut wire, &mut self.out, track).await;
+            sent = Some(if wire.late {
+                Err("upstream write timed out".into())
+            } else {
+                wrote
+            });
+        }
+        self.flushing = None;
+        sent.unwrap_or(Ok(())).inspect_err(|_| self.closed = true)
+    }
+
+    // What the upstream said before a write that failed is handed over first, the failure at the next call.
+    impl_one! { async fn events_step(&mut self, deadline: Option<tokio::time::Instant>) -> Result<Option<(bool, Vec<UpEvent>)>, String> { if !self.pending_events.is_empty() { let more = !self.ended && (!self.closed || self.failed.is_some()); return Ok(Some((more, std::mem::take(&mut self.pending_events)))); }; if let Some(why) = self.failed.take() { return Err(why); } self.flush_out().await?; let mut events = Vec::new(); let more = self.read_step(deadline, &mut |event| up_events(event, &mut events)).await?; self.pending_events = events; if let Err(why) = self.flush_out().await { if self.pending_events.is_empty() { return Err(why); } self.failed = Some(why); let events = std::mem::take(&mut self.pending_events); return Ok(Some((!self.ended, events))); } Ok(more.map(|more| (more, std::mem::take(&mut self.pending_events)))) } }
 
     impl_one! {
         fn emit_open_sync(&mut self, bits: u32, parts: &[&[u8]]) -> Result<bool, String> { (self.ended, self.stream, self.wrote_any, self.req_at) = (false, 0, false, None); let mut opened = None; let flow = if let UpstreamWire::Plain(tcp) = &self.tcp { if self.out.is_empty() { self.session.emit_direct(0, bits, 0, parts, &mut self.out, |iov, all_payload| try_write_vectored_plain(tcp, iov, all_payload), &mut |e| { if let Event::Opened(stream) = e { opened = Some(stream); } }).inspect_err(|_| self.closed = true)? } else { self.session.emit(0, bits, 0, parts, &mut self.out, &mut |e| { if let Event::Opened(stream) = e { opened = Some(stream); } })? } } else { self.session.emit(0, bits, 0, parts, &mut self.out, &mut |e| { if let Event::Opened(stream) = e { opened = Some(stream); } })? }; self.apply_flow(flow); self.stream = opened.ok_or("the upstream dial opened no stream")?; Ok(self.out.is_empty()) }
         /// Synchronously frames and directly writes one coalesced request (`HEAD | [BODY |] END`); returns `Ok(true)` if fully sent, `Ok(false)` if `flush_pending()` must drain remaining bytes.
         pub fn try_send_now(&mut self, head: &[u8], body: &[u8]) -> Result<bool, String> { if body.is_empty() { self.emit_open_sync(t::E_HEAD | t::E_END, &[head, &[]]) } else { self.emit_open_sync(t::E_HEAD | t::E_BODY | t::E_END, &[head, body, &[]]) } }
         /// Drains any unsent bytes left after [`Self::try_send_now`] returned `Ok(false)`.
-        pub async fn flush_pending(&mut self) -> Result<(), String> { if self.out.is_empty() { Ok(()) } else { self.flush_out().await } }
+        pub async fn flush_pending(&mut self) -> Result<(), String> { self.flush_out().await }
         async fn emit_open(&mut self, bits: u32, parts: &[&[u8]]) -> Result<(), String> { if self.emit_open_sync(bits, parts)? { Ok(()) } else { self.flush_out().await } }
         async fn emit_on(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> { let flow = self.session.emit(self.stream, pieces, arg, parts, &mut self.out, &mut |_| {})?; self.apply_flow(flow); self.flush_out().await }
         /// Reads once bounded by `deadline`, reusing this upstream's internal `Sleep` timer (`Ok(None)` on deadline).
         pub async fn read_until<F: FnMut(Event<'_>) + ?Sized>(&mut self, deadline: Option<tokio::time::Instant>, on: &mut F) -> Result<Option<bool>, String> { self.read_until_coalesced(deadline, false, on).await }
         /// Coalescing counterpart of [`Self::read_until`]: when `coalesce` is true, adjacent `Head + Body [+ End]`
         /// items for this stream arrive as a single [`Event::Whole`].
-        pub async fn read_until_coalesced<F: FnMut(Event<'_>) + ?Sized>(&mut self, deadline: Option<tokio::time::Instant>, coalesce: bool, on: &mut F) -> Result<Option<bool>, String> { let more = self.read_step_inner(deadline, coalesce, on).await?; if !self.out.is_empty() { self.flush_out().await?; } Ok(more) }
+        pub async fn read_until_coalesced<F: FnMut(Event<'_>) + ?Sized>(&mut self, deadline: Option<tokio::time::Instant>, coalesce: bool, on: &mut F) -> Result<Option<bool>, String> { let more = self.read_step_inner(deadline, coalesce, on).await?; self.flush_out().await?; Ok(more) }
     }
 
     impl_one! {
@@ -2533,8 +2803,6 @@ impl Upstream {
         /// Sends one request in a single coalesced `emit` (`HEAD | [BODY |] END`).
         pub async fn send(&mut self, head: &[u8], body: &[u8]) -> Result<(), String> { if body.is_empty() { self.emit_open(t::E_HEAD | t::E_END, &[head, &[]]).await } else { self.emit_open(t::E_HEAD | t::E_BODY | t::E_END, &[head, body, &[]]).await } }
         async fn flush_out(&mut self) -> Result<(), String> { self.flush_within(UP_WRITE_TIMEOUT).await }
-        /// Drains `out` (the TLS flush included) within `due`; a peer that stops reading for that long closes the connection.
-        async fn flush_within(&mut self, due: Duration) -> Result<(), String> { if self.out.is_empty() { return Ok(()); }; if let Some(res) = try_write_now_to(&mut self.tcp, &mut self.out, Some((&mut self.req_at, &mut self.wrote_any))) { return res.inspect_err(|_| self.closed = true); } within(due, write_pending_to(&mut self.tcp, &mut self.out, Some((&mut self.req_at, &mut self.wrote_any)))).await.unwrap_or_else(|| Err("upstream write timed out".into())).inspect_err(|_| self.closed = true) }
         /// Reads one chunk and returns owned [`UpEvent`]s without borrowing caller/relay state during the await.
         /// Cancellation-safe under `tokio::select!`: events are buffered on `self` before any write flush.
         pub async fn read_events(&mut self) -> Result<(bool, Vec<UpEvent>), String> { self.events_step(None).await.map(Option::unwrap_or_default) }
@@ -2544,12 +2812,11 @@ impl Upstream {
 
     impl_one! {
         /// Sends `E_CLOSE` with `reason` (CR_*) on stream 0 and closes the connection.
-        pub async fn close(&mut self, reason: u32) { let _ = self.session.emit(0, t::E_CLOSE, reason, &[], &mut self.out, &mut |_| {}); self.closed = true; let _ = self.flush_within(Duration::from_secs(1)).await; }
+        pub async fn close(&mut self, reason: u32) { let _ = self.session.emit(0, t::E_CLOSE, reason, &[], &mut self.out, &mut |_| {}); self.closed = true; let _ = within(Duration::from_secs(1), self.flush_within(Duration::from_secs(1))).await; }
         /// Resets the open upstream stream (`E_RESET`) without `E_END` (for `UP_CUT`).
-        pub async fn cut(&mut self) { if self.stream != 0 { let _ = self.session.emit(self.stream, t::E_RESET, 0, &[], &mut self.out, &mut |_| {}); } self.closed = true; let _ = self.flush_within(Duration::from_secs(1)).await; }
-        async fn events_step(&mut self, deadline: Option<tokio::time::Instant>) -> Result<Option<(bool, Vec<UpEvent>)>, String> { if !self.out.is_empty() { self.flush_out().await?; }; if !self.pending_events.is_empty() { return Ok(Some((!self.ended && !self.closed, std::mem::take(&mut self.pending_events)))); } let mut events = Vec::new(); let more = self.read_step(deadline, &mut |event| match event { Event::Head { end, head, .. } => events.push(UpEvent::Head { end, head: head.rest().to_vec() }), Event::Whole { end, head, body, .. } => { events.push(UpEvent::Head { end: false, head: head.rest().to_vec() }); if !body.is_empty() { events.push(UpEvent::Body { flags: 0, bytes: body.to_vec() }); }; if end { events.push(UpEvent::End); } } Event::Body { flags, bytes, .. } => events.push(UpEvent::Body { flags, bytes: bytes.to_vec() }), Event::Trailers { pairs, .. } => events.push(UpEvent::Trailers(pairs.rest().to_vec())), Event::End(_) => events.push(UpEvent::End), Event::Reset(_) => events.push(UpEvent::Reset), Event::Opened(_) | Event::Upgrade(_) | Event::Leftover(_) => {} }).await?; self.pending_events = events; if !self.out.is_empty() { self.flush_out().await?; } Ok(more.map(|more| (more, std::mem::take(&mut self.pending_events)))) }
+        pub async fn cut(&mut self) { if self.stream != 0 { let _ = self.session.emit(self.stream, t::E_RESET, 0, &[], &mut self.out, &mut |_| {}); } self.closed = true; let _ = within(Duration::from_secs(1), self.flush_within(Duration::from_secs(1))).await; }
         /// Reads once (or runs the session's `timer` once its WAKE_AT passes first) and hands the session's events to `on`. False once the answer ended or the far end closed.
-        pub async fn read<F: FnMut(Event<'_>) + ?Sized>(&mut self, on: &mut F) -> Result<bool, String> { let more = self.read_step(None, on).await?.unwrap_or(false); if !self.out.is_empty() { self.flush_out().await?; } Ok(more) }
+        pub async fn read<F: FnMut(Event<'_>) + ?Sized>(&mut self, on: &mut F) -> Result<bool, String> { let more = self.read_step(None, on).await?.unwrap_or(false); self.flush_out().await?; Ok(more) }
         async fn read_step<F: FnMut(Event<'_>) + ?Sized>(&mut self, deadline: Option<tokio::time::Instant>, on: &mut F) -> Result<Option<bool>, String> { self.read_step_inner(deadline, false, on).await }
         async fn read_step_inner<F: FnMut(Event<'_>) + ?Sized>(&mut self, deadline: Option<tokio::time::Instant>, coalesce: bool, on: &mut F) -> Result<Option<bool>, String> { if self.chunk.is_empty() { self.chunk = take_read_buf(); } let read = read_or_wake(&mut self.tcp, &mut self.chunk, self.wake, deadline, &mut self.sleep).await; let stream = self.stream; let (mut ended, mut reset) = (self.ended, false); let mut credits = 0u64; let mut seen = |event: Event<'_>| { match &event { Event::Body { stream: s, bytes, .. } if *s == stream => credits = credits.saturating_add(bytes.len() as u64), Event::Whole { stream: s, end, body, .. } if *s == stream => { credits = credits.saturating_add(body.len() as u64); if *end { ended = true; } } _ => {} } if matches!(event, Event::End(s) | Event::Reset(s) if s == stream) || matches!(event, Event::Head { stream: s, end: true, .. } if s == stream) { ended = true; } reset |= matches!(event, Event::Reset(s) if s == stream); on(event); }; let read = match read { ReadStep::Deadline => return Ok(None), ReadStep::Wake => { self.wake = None; let flow = self.session.timer(&mut self.out, &mut seen)?; self.ended = ended; self.closed |= reset; self.apply_flow(flow); return Ok(Some(!self.ended && !flow.close)); } ReadStep::Read(r) => r }; let n = read.map_err(|e| { self.closed = true; format!("read: {e}") })?; if n == 0 { self.closed = true; let flow = self.session.ingest(&[], &mut self.out, &mut seen)?; if !self.wrote_any { self.req_at = self.req_at.or(flow.stream_at); } self.ended = ended; return Ok(Some(false)); } self.chunk_hwm = self.chunk_hwm.max(n); let mut closed = false; let (session, out, wake) = (&mut self.session, &mut *self.out, &mut self.wake); let mut req_at = self.req_at; feed_chunks(&mut self.input, self.chunk.get(..n).unwrap_or_default(), |slice| { let flow = if coalesce { session.ingest_coalesced(slice, out, &mut seen)? } else { session.ingest(slice, out, &mut seen)? }; *wake = flow.wake; req_at = req_at.or(flow.stream_at); closed |= flow.close || flow.no_new; Ok::<usize, String>(flow.taken) })?; if !self.wrote_any { self.req_at = req_at; }; if n == self.chunk.len() && n < READ_LARGE && !(ended || closed || reset) { self.grow_chunk(); }; if credits > 0 { let flow = self.session.consumed(stream, credits, &mut self.out); self.apply_flow(flow); } self.ended = ended; self.closed |= closed || reset; Ok(Some(!self.ended)) }
     }
@@ -2677,10 +2944,13 @@ mod tests {
 
     #[test]
     fn upstream_cache_holds_full_concurrency_burst_without_evicting() {
-        let per_key = std::hint::black_box(CACHE_PER_KEY);
-        let max_idle = std::hint::black_box(CACHE_MAX);
-        assert!(per_key >= 32, "CACHE_PER_KEY must cover c=32 bursts");
-        assert!(max_idle >= 64, "CACHE_MAX must cover multi-upstream bursts");
+        let mut cache = UpstreamCache::new(|alive: &mut bool| *alive);
+        let key = |host| (1, host, 443, 0, crate::egress::Reach::Public);
+        for host in ["a.test", "b.test"].repeat(32) {
+            cache.put(key(host), true);
+        }
+        let taken = |host| std::iter::from_fn(|| cache.take(key(host))).count();
+        assert_eq!(["a.test", "b.test"].map(taken), [32, 32]);
     }
 
     #[test]
@@ -2769,7 +3039,9 @@ mod tests {
                 "upstream write timed out"
             );
             assert!(up.closed, "a timed out connection is closed");
-            assert!(!up.reusable(), "and never pooled");
+            up.ended = true;
+            clear_wiped(&mut up.out);
+            assert!(!up.reusable(), "and never pooled, its exchange over or not");
         });
     }
 

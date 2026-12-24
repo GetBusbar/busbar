@@ -1151,11 +1151,11 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   `TOKIO_WORKER_THREADS` still stands in for an unset key, as in 1.5.5. Without any of them, one
   data worker runs per CPU core the process may use.
 - Operator settings left `advanced` for their own sections: `advanced.response_headers` is
-  `telemetry.response_headers`; `advanced.tls` and `advanced.block_private_addresses` are under `outbound`; and
+  `telemetry.response_headers`; `advanced.tls`, `advanced.proxy_resolution` and `advanced.block_private_addresses` are under `outbound`; and
   `advanced.shutdown.deregister_delay` is `shutdown.deregister_delay`, whose default is now none (v1.5.5 had no
   interval). A configuration carrying one loads and behaves the same: the value is carried to the new home (a new key
   also written wins), one warning line names the move, and the old key is never written back.
-- `advanced.upstream_http1_only`, `advanced.upstream_h2_prior_knowledge`, `advanced.proxy_resolution`,
+- `advanced.upstream_http1_only`, `advanced.upstream_h2_prior_knowledge`,
   `advanced.trusted_proxies` and `advanced.forwarded_header` are not settings of this release: an old configuration
   carrying one loads, ignores it and says so in one warning line.
 

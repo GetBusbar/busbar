@@ -116,10 +116,11 @@ traffic there. **Mitigation, two layers:**
   `block_private_addresses` holds; a URL written in `config.yaml` is not consent (tests
   `private_is_refused_in_every_class_without_the_operators_reach` and
   `a_configured_open_web_target_keeps_its_class_and_is_refused_a_private_address`,
-  `crates/busbar-host/src/egress_tests.rs`). The egress proxy the operator configures is exempt:
+  `crates/busbar-host/src/egress_tests.rs`, and `every_address_a_name_resolves_to_is_judged`,
+  `crates/busbar-host/src/needs_tests.rs`). The egress proxy the operator configures is exempt:
   it is the operator's own and lends no reach to what is dialled through it.
 - The connector never follows a redirect (test `a_redirect_is_the_answer_and_is_not_followed`,
-  `crates/busbar-host/src/needs.rs`).
+  `crates/busbar-host/src/needs_tests.rs`).
 
 **Limit:** an export plugin's declared endpoint is judged when its `check` runs (`--validate` and boot).
 A plaintext destination without the instance's `insecure_transport` is refused as BUSBAR-3160, a cloud-metadata

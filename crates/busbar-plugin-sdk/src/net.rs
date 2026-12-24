@@ -80,12 +80,18 @@ pub use std::net::{
     AddrParseError, IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6,
 };
 
-/// Well-known cloud metadata and internal DNS names.
+/// Well-known cloud metadata and internal DNS names: the one list the check, the dial, a plane's judge and
+/// `--print-metadata-blocklist` read.
 pub const METADATA_HOSTS: &[&str] = &[
+    "metadata",
+    "metadata.goog",
     "metadata.google.internal",
     "metadata.internal",
+    "metadata.azure.com",
+    "metadata.azure.internal",
     "metadata.tencentyun.com",
     "metadata.platformequinix.com",
+    "metadata.packet.net",
     "instance-data",
     "instance-data.ec2.internal",
 ];

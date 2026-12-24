@@ -2498,17 +2498,17 @@ pending restart).
 ```yaml
 outbound:
   block_private_addresses: true     # the destination guard refuses private/loopback dials (global switch)
+  proxy_resolution: local           # who resolves a proxied name: local or proxy
   tls: { roots: bundled }           # the outbound TLS trust store, below
 ```
 
-Before 1.6.0 these were `advanced.block_private_addresses` and `advanced.tls`; an old key is carried here with
-one warning line (a value written here wins).
+Before 1.6.0 these were `advanced.block_private_addresses`, `advanced.proxy_resolution` and `advanced.tls`; an old
+key is carried here with one warning line (a value written here wins).
 
-**`http1_only`, `h2_prior_knowledge` and `proxy_resolution` are not available in this release.** The HTTP
-transport negotiates HTTP/2 or HTTP/1.1 by ALPN on TLS dials and speaks HTTP/1.1 on cleartext ones, and the
-engine resolves and judges every destination itself, proxied or not. Setting one to anything but its default is
-refused at load (BUSBAR-3171). `BUSBAR_UPSTREAM_HTTP1_ONLY` and `BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE` in a 1.5.5
-launcher are not read; one `BUSBAR-3029` line each says so.
+**`http1_only` and `h2_prior_knowledge` are not available in this release.** The HTTP transport negotiates
+HTTP/2 or HTTP/1.1 by ALPN on TLS dials and speaks HTTP/1.1 on cleartext ones. Setting one to anything but its
+default is refused at load (BUSBAR-3171). `BUSBAR_UPSTREAM_HTTP1_ONLY` and `BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE`
+in a 1.5.5 launcher are not read; one `BUSBAR-3029` line each says so.
 
 **`block_private_addresses`** (default `true`): the destination guard refuses outbound connections
 to a destination that is, or resolves to, a private, loopback, link-local or similar address (see
@@ -2516,6 +2516,21 @@ below). It is a **global** switch: with `false`, a request that can name a desti
 engine connect to services inside your network. Prefer per-registration private reach (a
 registration's or provider entry's own `allow_private: true`, or a plugin instance's `private_reach`), which
 opens only that entry's configured origin. Cloud-metadata addresses stay refused whatever this says.
+
+**`proxy_resolution`**: when outbound connections go through `HTTPS_PROXY` / `HTTP_PROXY` /
+`ALL_PROXY`, `local` (default) has the engine resolve the name, judge every address, and tell the
+proxy the judged address; `proxy` sends the name and, when the name does not resolve on the engine
+host, leaves the address check to the proxy. When to change it: split-horizon DNS where names
+resolve only at the proxy. **Risk with `proxy`:** the destination guard cannot judge an address it
+never sees. Any other value is refused.
+
+Provider and other upstream dials and every plugin or engine fetch go through the proxy, by a
+`CONNECT` tunnel for `https://` and `http://` targets alike. `HTTPS_PROXY` covers the first,
+`HTTP_PROXY` the second, `ALL_PROXY` what neither covers; each is read in lower case too, and an
+empty variable counts as unset. The proxy itself is an `http://` URL: with any other scheme every
+dial it covers fails, none goes around it. Loopback targets and what `NO_PROXY` lists (a host, a
+domain, `host:port`, an address, a CIDR block or `*`) are dialled directly, and so is a connection a
+plugin opens itself (a database, a directory).
 
 **Operator opt-out, scope of `block_private_addresses: false`.** The switch opens private reach in every
 egress class to hosts a runtime plugin chooses, not only to hosts you wrote. Leave it
@@ -2655,7 +2670,8 @@ stored overlay or document edit), never written back, one warning line each:
 | `advanced.trusted_proxies`, `advanced.forwarded_header` | Ignored: see [`client_address`](#client_address). |
 | `advanced.response_headers.server_timing` | Moved to [`telemetry.response_headers.server_timing`](#telemetryresponse_headers). |
 | `advanced.block_private_addresses` | Moved to [`outbound.block_private_addresses`](#outbound). |
-| `advanced.proxy_resolution`, `advanced.upstream_http1_only`, `advanced.upstream_h2_prior_knowledge` | Ignored: not settings of this release (see [`outbound`](#outbound)). |
+| `advanced.proxy_resolution` | Moved to [`outbound.proxy_resolution`](#outbound). |
+| `advanced.upstream_http1_only`, `advanced.upstream_h2_prior_knowledge` | Ignored: not settings of this release (see [`outbound`](#outbound)). |
 | `advanced.tls` | Moved to [`outbound.tls`](#advancedtls). |
 
 #### `advanced.wait_for_commit`
@@ -2878,6 +2894,8 @@ share a **256 MiB** process budget. Of that total, **32 MiB** is reserved for th
 piece is charged before it is queued; the charge remains until the request ends,
 including while its body is assembled and dispatched. Exhaustion refuses the
 stream with **503**; the configured per-request body limit still uses **413**.
+One source address, and so one connection, holds at most **64 MiB** of bodies (or one request's
+limit, if that is larger, on the connection): past it a request is refused with 503 too.
 The budget counts charged buffer bytes and excludes allocator overhead.
 
 Datagram claim doors share a process-wide maximum of **1,024 associations** and
@@ -2893,7 +2911,9 @@ the admin HTTP listener: at least **1 KiB/s** averaged over the read after a
 **10-second** grace period, plus a total read deadline derived from the current
 translation-body byte cap divided by 1 KiB/s. The inter-piece timeout still
 applies. Periodic small pieces cannot reset the total deadline or bypass the
-throughput floor; a violation refuses the request as deadline exceeded.
+throughput floor. A violation refuses that request alone: HTTP/1 answers **408** and closes the
+connection; HTTP/2 resets the request's stream, and the connection's other streams go on. Time in
+which the listener itself reads nothing (it is writing to the client) does not count.
 
 The native listener requires the first complete request headers within
 `limits.request_body_read_timeout_secs` (default **30 seconds**) of opening the connection.
@@ -2925,6 +2945,12 @@ peer that stops reading, or reads one byte at a time, loses the connection when
 the deadline passes: the transport is dropped directly (no protocol shutdown a
 stalled peer could block) and its connection slot is released. A drain close by
 core is bounded by the shorter of that deadline and the drain grace.
+
+On HTTP/2 a stream whose window the client keeps closed pauses its answer, and the read of the
+upstream behind it, instead of buffering it: at most about 256 KiB of an answer waits per stream. A
+stream still full after `limits.upstream_request_timeout_secs` is reset, and a connection left with
+nothing but undelivered answers closes once none of them has moved for that long.
+
 
 ### Held member notification streams
 

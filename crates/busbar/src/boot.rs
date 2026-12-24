@@ -699,6 +699,7 @@ fn said_at_start(settled: &busbar_config::Settled, images: &[Image]) {
     let extra = busbar_admin::blocked_hosts(&settled.source.0).unwrap_or_default();
     let blocked = busbar_admin::METADATA.len() + extra.len();
     busbar_host::needs::set_blocked_metadata_hosts(extra);
+    busbar_host::needs::proxy::set_resolves(settled.outbound.proxy_resolves);
     log(
         "INFO",
         &format!(
@@ -1025,6 +1026,7 @@ fn prepare(
         busbar_host::needs::set_blocked_metadata_hosts(extra);
         // Read from the file before the overlay was: the overlay's values are the ones in force.
         let new_log = overlaid.log() != settled.log();
+        busbar_host::needs::proxy::set_resolves(overlaid.outbound.proxy_resolves);
         (live_overlay_providers, live_overlay_root, settled) = (Some(catalog), overlay_root, overlaid);
         if log_flag.is_none() && new_log { follow_log(&settled); }
         let stated = std::mem::replace(&mut workers, data_workers(&settled));
@@ -1239,13 +1241,17 @@ fn prepare(
         }
     }));
     let dial_ledger = Arc::downgrade(&node);
-    opening.auditing_dial(Box::new(move |host, reason| {
+    busbar_host::needs::audit_dials(Box::new(move |host, reason| {
         if let Some(node) = dial_ledger.upgrade() {
             let resource = format!("dest:{host}:{reason}:suppressed=0");
             node.ledger()
                 .admin("egress.dial_refused", &resource, "rejected", "system");
         }
     }));
+    if let Some(posture) = busbar_host::needs::proxy::posture() {
+        log("INFO", &format!("BUSBAR-3149: outbound connections go through a proxy: {posture}"));
+        node.ledger().admin("config.egress_proxy", &posture, "applied", "system");
+    }
     // Verify external disk stability before store settings write-back.
     if (!booted_from_overlay || !overlay_supplied_prov) && !argv.config_only && config_path.is_file() {
         let unchanged = busbar_config::load_as(&config_path, argv.providers.as_deref()).is_ok_and(|re| (booted_from_overlay || re.source.0 == disk_boot_source) && re.providers_source.0 == settled.providers_source.0);

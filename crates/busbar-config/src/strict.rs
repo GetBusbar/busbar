@@ -49,18 +49,18 @@ plugins.breakers||a plugin instance's breaker is fixed and takes no settings
 pricing||price a plane under its own `rate_card` and `fees`
 advanced.wait_for_commit|false|an answer is released before its audit line is committed
 outbound.http1_only|false|the HTTP transport chooses the protocol
-outbound.h2_prior_knowledge|false|the HTTP transport chooses the protocol
-outbound.proxy_resolution|local|the engine resolves and judges every destination itself";
+outbound.h2_prior_knowledge|false|the HTTP transport chooses the protocol";
 
 /// The keys older documents wrote under `advanced:`, each with the block and key that took it over.
 const MOVED: &str = "\
 block_private_addresses outbound block_private_addresses
 tls outbound tls
+proxy_resolution outbound proxy_resolution
 response_headers telemetry response_headers
 shutdown.deregister_delay shutdown deregister_delay";
 /// The `advanced:` keys that stopped being settings.
 const REMOVED: &str =
-    "rate_sweep_interval allow_destinations trusted_proxies forwarded_header proxy_resolution \
+    "rate_sweep_interval allow_destinations trusted_proxies forwarded_header \
     upstream_http1_only upstream_h2_prior_knowledge";
 
 impl_one! {

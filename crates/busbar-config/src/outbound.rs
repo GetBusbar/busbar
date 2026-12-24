@@ -98,6 +98,16 @@ pub(crate) fn read(doc: &Value) -> Result<Outbound, Refusal> {
         return Ok(out);
     };
     out.allow_private = outbound.bool_of("block_private_addresses") == Some(false);
+    let resolution = outbound.get("proxy_resolution").filter(|v| !v.is_null());
+    out.proxy_resolves = match resolution.map(Value::as_str) {
+        None | Some(Some("local")) => false,
+        Some(Some("proxy")) => true,
+        Some(_) => {
+            return Err(refuse(
+                "outbound.proxy_resolution: must be `local` or `proxy`".into(),
+            ))
+        }
+    };
     let Some(tls) = outbound.get("tls").filter(|v| !v.is_null()) else {
         return Ok(out);
     };
