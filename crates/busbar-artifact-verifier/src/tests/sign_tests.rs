@@ -301,3 +301,101 @@ fn a_manifest_version_with_an_empty_identifier_is_refused() {
         assert_eq!(judged.is_ok(), valid, "{version}: {:?}", judged.err());
     }
 }
+
+/// On a FIPS backend with default posture (`plugins.trust.fips_strict: false`), a first-party
+/// release without a FIPS gate claim is ADMITTED by default (non-FIPS/unverified plugins load with
+/// loud callouts rather than hard refusal).
+#[test]
+fn on_a_fips_backend_an_unattested_first_party_seal_loads_by_default() {
+    use crate::release_trust::{
+        wire, KeysDoc, ReleaseKey, Role, Target, TargetsDoc, PLUGINS_ROLE, PLUGIN_TARGET,
+    };
+
+    const LIB: &[u8] = b"\x7fELF the plugin library";
+    const NOW: u64 = 1_767_225_600;
+    const EXPIRES: u64 = 4_102_444_800;
+
+    let root = SigningKey::from_bytes(&[1u8; 32]);
+    let signer = SigningKey::from_bytes(&[2u8; 32]);
+    let root_pub = ReleaseKey::Ed25519(root.verifying_key());
+    let signer_pub = ReleaseKey::Ed25519(signer.verifying_key());
+    let root_id = wire::key_id(&root_pub);
+    let signer_id = wire::key_id(&signer_pub);
+
+    let mut manifest = Manifest {
+        name: "busbar-store-alpha".into(),
+        alias: "alpha".into(),
+        kind: "store".into(),
+        version: "1.6.0".into(),
+        publisher: FIRST_PARTY_PUBLISHER.into(),
+        abi_version: 1,
+        sha256: sha256_hex(LIB),
+        ..Manifest::default()
+    };
+    let manifest_bytes = canonical_manifest_bytes(&manifest);
+    let manifest_sha = sha256_hex(&manifest_bytes);
+
+    let keys_doc = KeysDoc {
+        version: 1,
+        expires: EXPIRES,
+        keys: BTreeMap::from([(signer_id.clone(), signer_pub)]),
+        roles: BTreeMap::from([(
+            PLUGINS_ROLE.to_owned(),
+            Role {
+                keyids: vec![signer_id.clone()],
+                threshold: 1,
+            },
+        )]),
+        ..KeysDoc::default()
+    };
+    let keys_val = wire::keys_signed(&keys_doc);
+    let keys_sig = root
+        .sign(&wire::canonical(&keys_val).unwrap())
+        .to_bytes()
+        .to_vec();
+    let keys_env = wire::write_envelope(&keys_val, &[(root_id, keys_sig)]).unwrap();
+
+    let targets_doc = TargetsDoc {
+        role: PLUGINS_ROLE.to_owned(),
+        version: 1,
+        expires: EXPIRES,
+        targets: vec![Target {
+            name: manifest.name.clone(),
+            version: manifest.version.clone(),
+            target: PLUGIN_TARGET.to_owned(),
+            sha256: manifest_sha,
+            length: manifest_bytes.len() as u64,
+            attest: None,
+        }],
+    };
+    let targets_val = wire::targets_signed(&targets_doc);
+    let targets_sig = signer
+        .sign(&wire::canonical(&targets_val).unwrap())
+        .to_bytes()
+        .to_vec();
+    let targets_env = wire::write_envelope(&targets_val, &[(signer_id, targets_sig)]).unwrap();
+
+    manifest.signature = wire::write_seal(&keys_env, &targets_env).unwrap();
+
+    let policy = TrustPolicy {
+        first_party_keys: vec![FirstPartyKey::unnamed(root.verifying_key())],
+        release_clock: Some(NOW),
+        allow_untrusted: true,
+        ..TrustPolicy::default()
+    };
+    let expected = Verdict::Trusted {
+        publisher: FIRST_PARTY_PUBLISHER.into(),
+        first_party: true,
+    };
+
+    let judged = {
+        let _fips = FipsBackend::link();
+        evaluate(LIB, &manifest, &policy)
+    };
+    assert_eq!(
+        judged,
+        Ok(expected.clone()),
+        "default FIPS posture admits unattested first-party plugins with callouts"
+    );
+    assert_eq!(evaluate(LIB, &manifest, &policy), Ok(expected));
+}
