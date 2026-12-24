@@ -44,6 +44,8 @@ pub(crate) struct Kept {
     pub(crate) reads: VecDeque<bool>,
     /// Runs during every read.
     pub(crate) on_read: Option<Box<dyn FnMut() + Send>>,
+    /// Runs as every commit arrives.
+    pub(crate) on_commit: Option<Box<dyn FnMut() + Send>>,
     /// The next commit says it arrived, then waits.
     gate: Option<Gate>,
 }
@@ -87,6 +89,9 @@ impl Fixture {
     fn evaluate(&self, request: &[u8]) -> Result<u32, Fail> {
         let commit = decode_commit(Records::new(request)).map_err(|_| down())?;
         let mut kept = lock(&self.0);
+        if let Some(hook) = kept.on_commit.as_mut() {
+            hook();
+        }
         let apply = |kept: &mut Kept| {
             let held = commit.predicates.iter().all(|c| {
                 let row = kept.rows.get(&(c.namespace, c.key.to_vec()));
