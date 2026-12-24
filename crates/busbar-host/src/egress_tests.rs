@@ -249,13 +249,13 @@ fn private_is_refused_in_every_class_without_the_operators_reach() {
     let url = "https://10.0.0.9:8443/token";
     for class in CLASSES {
         let frozen = [fetch(class, "https://10.0.0.9:8443")];
-        let reach = |lifts: &[String]| {
+        let reach = |lifts: &[ReachOrigin]| {
             let reach = admitted_with_consent(&frozen, url, class, false, lifts);
             reach.expect("a declared endpoint")
         };
         let refused = |reach| crate::needs::refused_address(private, reach).is_some();
         assert!(refused(reach(&[])), "class {class}");
-        let lift = ["https://10.0.0.9:8443".to_owned()];
+        let lift = [ReachOrigin::parse("https://10.0.0.9:8443").expect("an exact origin")];
         assert!(!refused(reach(&lift)), "class {class}, consented");
     }
 }
