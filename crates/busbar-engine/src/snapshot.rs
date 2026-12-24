@@ -965,7 +965,7 @@ impl Snapshot {
             None => sets,
         };
         // The trust book's counterparties: every non-catalog registration, plus any catalog member
-        // (pools, decisions, streams) that sets `verify_ttl` or has a `trust.<term>.<name>` entry.
+        // that sets `verify_ttl` or has a `trust.<term>.<name>` entry.
         let approvals = settled.approvals(term);
         let mut parties = Vec::new();
         let mut verify_policies = Vec::new();
@@ -978,8 +978,8 @@ impl Snapshot {
             let verify_ttl_ms = entry.and_then(|e| e.verify_ttl_ms);
             let recovery_backoff_ms = entry.and_then(|e| e.recovery_backoff_ms);
             if !catalog || approval.is_some() || verify_ttl_ms.is_some() {
-                parties.push((m.upstream.clone(), approval.unwrap_or_default()));
-                verify_policies.push((m.upstream.clone(), verify_ttl_ms, recovery_backoff_ms));
+                parties.push((m.name.clone(), approval.unwrap_or_default()));
+                verify_policies.push((m.name.clone(), verify_ttl_ms, recovery_backoff_ms));
             }
         }
         // Entries whose `auth:` names an authored `identity-providers` instance bind to that instance directly.

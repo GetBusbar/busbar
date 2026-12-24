@@ -84,7 +84,7 @@ pub struct Entry {
     pub params: Vec<(String, String)>,
     /// Hook names attached directly to this member entry (`hooks: [...]`).
     pub hooks: Vec<String>,
-    /// On-call manifest verification TTL in milliseconds (`verify_ttl`, or deprecated `reverify_ttl` on `agents`).
+    /// On-call manifest verification TTL in milliseconds (`verify_ttl`, or deprecated `reverify_ttl`).
     pub verify_ttl_ms: Option<u64>,
     /// Recovery backoff in milliseconds (`recovery_backoff`) throttling probe retries after failure/quarantine.
     pub recovery_backoff_ms: Option<u64>,
@@ -160,20 +160,22 @@ pub struct Walks {
 }
 
 /// Core's section-level words (stripped from a plane block before the plane opens).
-/// The member keys core consumes before a plane reads its block (D_UPSTREAM_PATH): the provider reference,
-/// the connection words, and core verify-on-call policy keys.
+/// The member keys core consumes before a plane reads its block (D_UPSTREAM_PATH): the provider reference and the
+/// connection words.
 const MEMBER_WORDS: &str = "provider protocol base_url api_key url command tls auth \
-    upstream_credentials allow_private verify_ttl recovery_backoff";
+    upstream_credentials allow_private";
 
 /// Default on-call verification TTL (`5s`) applied to pinned/approved counterparties when `verify_ttl` is omitted.
 pub const DEFAULT_VERIFY_TTL_MS: u64 = 5_000;
+/// Default recovery backoff (`5s`) throttling re-probes after a probe failure when `recovery_backoff` is omitted.
+pub const DEFAULT_RECOVERY_BACKOFF_MS: u64 = 5_000;
 
 impl_one! {
     /// Parses a `<n><s|m|h|d>` duration string into milliseconds (`0s` = 0 ms, verify on every call).
-    pub fn parse_verify_duration_ms(raw: &str) -> Result<u64, &'static str> { let t = raw.trim(); if t.len() < 2 { return Err("expected `<n><s|m|h|d>`"); } let (d, u) = t.split_at(t.len() - 1); if d.is_empty() || !d.bytes().all(|b| b.is_ascii_digit()) { return Err("expected non-negative integer followed by s, m, h, or d"); } let n: u64 = d.parse().map_err(|_| "duration overflows u64")?; let f: u64 = match u { "s" => 1_000, "m" => 60_000, "h" => 3_600_000, "d" => 86_400_000, _ => return Err("duration unit must be s, m, h, or d") }; n.checked_mul(f).ok_or("duration in ms overflows u64") }
-    fn judge_verify_fields(plane: &Plane, term: &str, at: &str, member: &Value, lines: &mut Vec<String>) { let v_ttl = member.get("verify_ttl").filter(|v| !v.is_null()); let r_ttl = (plane.term == "agents").then(|| member.get("reverify_ttl").filter(|v| !v.is_null())).flatten(); if v_ttl.is_some() && r_ttl.is_some() { lines.push(coded(SECTION_INVALID, format!("`{at}` sets both `verify_ttl` and deprecated alias `reverify_ttl`; keep only `verify_ttl`"))); } for (f, val) in [("verify_ttl", v_ttl), ("reverify_ttl", r_ttl), ("recovery_backoff", member.get("recovery_backoff").filter(|v| !v.is_null()))] { let Some(val) = val else { continue }; if f != "recovery_backoff" && plane.can_verify_manifest == Some(false) { lines.push(coded(SECTION_INVALID, format!("`{at}.{f}`: plane `{term}` does not declare `FB_VERIFY_MANIFEST` and cannot verify upstream manifests"))); continue; } match val.as_str() { Some(raw) => { if let Err(why) = parse_verify_duration_ms(raw) { lines.push(coded(SECTION_INVALID, format!("`{at}.{f}`: invalid duration `{raw}` ({why})"))); } } None => lines.push(coded(SECTION_INVALID, format!("`{at}.{f}` must be a duration string in `<n><s|m|h|d>` format"))) } } }
+    pub fn parse_verify_duration_ms(raw: &str) -> Result<u64, &'static str> { let t = raw.trim(); let cut = t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len()); let (d, u) = t.split_at(cut); if d.is_empty() || u.is_empty() { return Err("expected `<n><s|m|h|d>`"); } let n: u64 = d.parse().map_err(|_| "duration overflows u64")?; let f: u64 = match u { "s" => 1_000, "m" => 60_000, "h" => 3_600_000, "d" => 86_400_000, _ => return Err("duration unit must be s, m, h, or d") }; n.checked_mul(f).ok_or("duration in ms overflows u64") }
+    fn judge_verify_fields(plane: &Plane, term: &str, at: &str, member: &Value, lines: &mut Vec<String>) { let v_ttl = member.get("verify_ttl").filter(|v| !v.is_null()); let r_ttl = member.get("reverify_ttl").filter(|v| !v.is_null()); if v_ttl.is_some() && r_ttl.is_some() { lines.push(coded(SECTION_INVALID, format!("`{at}` sets both `verify_ttl` and deprecated alias `reverify_ttl`; keep only `verify_ttl`"))); } for (f, val) in [("verify_ttl", v_ttl), ("reverify_ttl", r_ttl), ("recovery_backoff", member.get("recovery_backoff").filter(|v| !v.is_null()))] { let Some(val) = val else { continue }; if f != "recovery_backoff" && plane.can_verify_manifest == Some(false) { lines.push(coded(SECTION_INVALID, format!("`{at}.{f}`: plane `{term}` does not declare `FB_VERIFY_MANIFEST` and cannot verify upstream manifests"))); continue; } match val.as_str() { Some(raw) => { if let Err(why) = parse_verify_duration_ms(raw) { lines.push(coded(SECTION_INVALID, format!("`{at}.{f}`: invalid duration `{raw}` ({why})"))); } } None => lines.push(coded(SECTION_INVALID, format!("`{at}.{f}` must be a duration string in `<n><s|m|h|d>` format"))) } } }
     pub(crate) fn hook_names_of(value: Option<&Value>) -> Vec<String> { let mut out = Vec::new(); let push_seq = |seq: &[Value], out: &mut Vec<String>| { for item in seq { if let Some(name) = item.as_str().or_else(|| item.str_of("name")) { out.push(name.to_owned()); } } }; let Some(val) = value else { return out }; if let Some(seq) = val.as_sequence() { push_seq(seq, &mut out); } else if let Some(map) = val.as_mapping() { for (_, v) in map { if let Some(seq) = v.as_sequence() { push_seq(seq, &mut out); } else if let Some(name) = v.as_str() { out.push(name.to_owned()); } } } out }
-    fn warn_reverify_ttl(plane: &Plane, pointer: &str, name: &Value, entry: &Value, out: &mut Vec<String>) { if plane.term == "agents" && entry.get("reverify_ttl").is_some_and(|v| !v.is_null()) { if let Some(name) = name.as_str() { let path = pointer.trim_start_matches('/').trim_end_matches("/*").replace('/', "."); out.push(format!("warning: {}.{path}.{name}.reverify_ttl is deprecated; rename it to `{}.{path}.{name}.verify_ttl`", plane.term, plane.term)); } } }
+    fn warn_reverify_ttl(plane: &Plane, pointer: &str, name: &Value, entry: &Value, out: &mut Vec<String>) { if entry.get("reverify_ttl").is_some_and(|v| !v.is_null()) { if let Some(name) = name.as_str() { let path = pointer.trim_start_matches('/').trim_end_matches("/*").replace('/', "."); out.push(format!("warning: {}.{path}.{name}.reverify_ttl is deprecated; rename it to `{}.{path}.{name}.verify_ttl`", plane.term, plane.term)); } } }
 }
 const WEIGHTED: &str = "weighted";
 const SET_HOOKS_INVALID: u16 = 3111;
@@ -354,10 +356,6 @@ fn judge_trust(
             ));
             continue;
         };
-        if plane.can_verify_manifest == Some(false) {
-            out.push(coded(SECTION_INVALID, format!("`trust.{term}`: plane `{term}` does not declare `FB_VERIFY_MANIFEST` and cannot verify upstream manifests")));
-            continue;
-        }
         let block = doc.get(term);
         let member = |name: &str| {
             let mut all = plane
@@ -765,7 +763,8 @@ impl Settled {
                         words.retain(|(k, _)| {
                             k.as_str().is_none_or(|k| {
                                 !MEMBER_WORDS.split(' ').any(|w| w == k)
-                                    && !(plane.term == "agents" && k == "reverify_ttl")
+                                    && !(plane.catalog
+                                        && matches!(k, "verify_ttl" | "recovery_backoff"))
                             })
                         });
                         if let Some(proto) = resolved_proto {
@@ -845,10 +844,12 @@ impl Settled {
         for (k, v) in entry.pairs() {
             let Some(k) = k.as_str() else { continue };
             if MEMBER_WORDS.split(' ').any(|w| w == k)
-                || (plane_term == "agents" && k == "reverify_ttl")
                 || matches!(
                     k,
-                    "insecure_transport"
+                    "verify_ttl"
+                        | "reverify_ttl"
+                        | "recovery_backoff"
+                        | "insecure_transport"
                         | "hooks"
                         | "max_requests"
                         | "max_concurrent"
@@ -867,13 +868,10 @@ impl Settled {
                 params.push((k.to_owned(), val));
             }
         }
+        let _ = plane_term;
         let verify_ttl_ms = entry
             .str_of("verify_ttl")
-            .or_else(|| {
-                (plane_term == "agents")
-                    .then(|| entry.str_of("reverify_ttl"))
-                    .flatten()
-            })
+            .or_else(|| entry.str_of("reverify_ttl"))
             .and_then(|r| parse_verify_duration_ms(r).ok());
         let recovery_backoff_ms = entry
             .str_of("recovery_backoff")

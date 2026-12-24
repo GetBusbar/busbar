@@ -17,7 +17,7 @@ use busbar_host::errors::Refusal;
 
 use crate::pipeline::Node;
 
-const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_TICK: Duration = Duration::from_millis(200);
 const SIGHT_EVERY: Duration = Duration::from_secs(30);
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
@@ -128,27 +128,8 @@ async fn all(mut tasks: Tasks<'_>) {
     .await;
 }
 
-async fn sighter(node: &Node) {
-    let mut began = Instant::now();
-    loop {
-        carriers::sleep(SIGHT_EVERY.saturating_sub(began.elapsed())).await;
-        if node.is_stopping() {
-            return;
-        }
-        began = Instant::now();
-        let (servings, now) = (node.servings(), crate::trust::now_ms());
-        let mut sights: Tasks<'_> = Vec::new();
-        for serving in servings.iter() {
-            let members = serving.snapshot.members.iter();
-            for member in members.filter(|m| serving.trust.due(&m.upstream, now)) {
-                let sight = crate::exchange::probe(serving, member);
-                sights.push(Box::pin(async move {
-                    let _ = Box::pin(carriers::within(PROBE_TIMEOUT, sight)).await;
-                }));
-            }
-        }
-        all(sights).await;
-    }
+impl_one! {
+    async fn sighter(node: &Node) { let mut began = Instant::now(); loop { carriers::sleep(SIGHT_EVERY.saturating_sub(began.elapsed())).await; if node.is_stopping() { return; } began = Instant::now(); let (servings, now) = (node.servings(), crate::trust::now_ms()); let mut sights: Tasks<'_> = Vec::new(); for serving in servings.iter() { for member in serving.snapshot.members.iter().filter(|m| serving.trust.due(&m.name, now)) { let crate::trust::VerifyFlight::Leader(guard) = serving.trust.begin_verify_flight(&member.name) else { continue }; sights.push(Box::pin(async move { let before = serving.trust.sighting_seq(&member.name); let res = Box::pin(carriers::within(PROBE_TIMEOUT, crate::exchange::probe_sight(serving, member))).await; match res { Some(Ok(crate::exchange::ProbeOutcome::Declined)) => {} Some(Ok(crate::exchange::ProbeOutcome::Ok)) if serving.trust.sighting_seq(&member.name) > before => {} _ => serving.trust.record_probe_failure(&member.name, crate::trust::now_ms()) } guard.complete(); })); } } all(sights).await; } }
 }
 
 async fn sweeper(node: &Node) {

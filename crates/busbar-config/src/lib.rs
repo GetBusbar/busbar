@@ -47,7 +47,7 @@ pub use money::{
 };
 pub use planes::{
     parse_verify_duration_ms, Approval, Breaker, Entry, Labels, Plane, RouteBlocks, StdioCommand,
-    Walks, BREAKER, DEFAULT_VERIFY_TTL_MS, FAILOVER,
+    Walks, BREAKER, DEFAULT_RECOVERY_BACKOFF_MS, DEFAULT_VERIFY_TTL_MS, FAILOVER,
 };
 pub use rules::unmappable;
 

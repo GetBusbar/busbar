@@ -1881,7 +1881,7 @@ pub mod tests {
         // Plane revision 5 adds D_ANSWER_SLAB (since 5, OWNER-ANSWERSLAB-ABI-2026-12-22) on top of
         // revisions 2..=4 (UP_ORIGIN_PATH, W_PROVIDER, F_MEMBER_REFUSAL, CH_WATCH, F_ASK_PENDING,
         // and the single-ask tags).
-        assert_eq!(crate::plane::REVISION, 5);
+        assert_eq!(crate::plane::REVISION, 6);
         assert_eq!(
             (
                 crate::plane::F_ASK_PENDING,
@@ -1964,11 +1964,23 @@ pub mod tests {
                     since: 5,
                     absent: crate::versions::Absent::NotStated,
                 },
+                crate::versions::Added {
+                    tag: crate::plane::tag::TR_MANIFEST_DOC,
+                    since: 6,
+                    absent: crate::versions::Absent::NotStated,
+                },
+                crate::versions::Added {
+                    tag: crate::plane::tag::TR_MANIFEST_ITEM,
+                    since: 6,
+                    absent: crate::versions::Absent::NotStated,
+                },
             ]
         );
         assert_eq!(
             crate::plane::tag::ADDED_LIST,
-            &[0x0205_u16, 0x01D0, 0x0206, 0x0207, 0x0208, 0x0209, 0x01D1]
+            &[
+                0x0205_u16, 0x01D0, 0x0206, 0x0207, 0x0208, 0x0209, 0x01D1, 0x020A, 0x020B
+            ]
         );
         // Hook revision 2 (guardrails E2) adds the ADDED tag PRIOR_TAIL and the ADDED constants STAGE_SEND, the
         // send/output facts and their values (since 2).

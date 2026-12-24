@@ -824,6 +824,8 @@ fn verify_ttl_expiry_zero_every_call_monotonic_guard_and_recovery_backoff() {
     assert!(book.due("m1", 1_000));
 
     // Explicit `recovery_backoff: 30s` throttles re-probes after a probe failure while failing closed.
+    book.rule("m1", None, Ruling::Approve, Some(&pin))
+        .expect("approve");
     book.set_verify_policies(&[("m1".to_owned(), Some(5_000), Some(30_000))]);
     book.record_probe_failure("m1", 10_000);
     assert!(book.is_stale("m1"));
@@ -873,6 +875,7 @@ fn asked_hashes_raw_manifest_doc_and_handles_sight_stale() {
 
 #[test]
 fn single_flight_coalesces_concurrent_verify_waiters() {
+    use crate::journal::fixture::run;
     let book = Arc::new(TrustBook::labelled(
         "decisions",
         &[("m1".to_owned(), approval(None))],
@@ -891,14 +894,53 @@ fn single_flight_coalesces_concurrent_verify_waiters() {
             VerifyFlight::Leader(_) => panic!("third caller must wait"),
         };
         drop(leader);
-        waiter1.await;
-        waiter2.await;
-        // After leader drops, a new caller becomes leader again.
-        assert!(matches!(
-            book.begin_verify_flight("m1"),
-            VerifyFlight::Leader(_)
-        ));
+        assert!(
+            !waiter1.await && !waiter2.await,
+            "dropped leader without complete() must fail waiters closed"
+        );
+        // After leader drops, a new caller becomes leader and complete() resolves waiters to true.
+        let leader2 = match book.begin_verify_flight("m1") {
+            VerifyFlight::Leader(g) => g,
+            VerifyFlight::Wait(_) => panic!("new caller must be leader"),
+        };
+        let waiter3 = match book.begin_verify_flight("m1") {
+            VerifyFlight::Wait(w) => w,
+            VerifyFlight::Leader(_) => panic!("waiter must wait"),
+        };
+        leader2.complete();
+        assert!(waiter3.await, "completed leader must resolve waiter true");
     });
+}
+
+#[test]
+fn slow_probe_started_before_drift_cannot_lift_quarantine_and_catalog_wire_maps_to_name() {
+    let pin = digest_text(1);
+    let book = TrustBook::labelled("decisions", &[("m1".to_owned(), approval(Some(&pin)))]);
+    book.sight_at("m1", Some([1; 32]), &[], 100);
+    book.rule("m1", None, Ruling::Approve, Some(&pin))
+        .expect("approve");
+    // Drift at t=200 quarantines m1.
+    book.sight_at("m1", Some([2; 32]), &[], 200);
+    assert!(book.is_quarantined("m1"));
+    // A slow sighting started at t=150 (before drift) finishing at t=250 must not lift quarantine.
+    book.sight_at_started("m1", Some([1; 32]), &[], 250, 150);
+    assert!(book.is_quarantined("m1"));
+    // A sighting started at t=250 (after drift) lifts quarantine and maps wire `catalog-0` -> `m1`.
+    let mut asked = Asked::default();
+    assert!(asked
+        .take(PlaneOut::Sight {
+            party: "catalog-0",
+            flags: 0,
+            catalog: Some([1; 32]),
+            manifest_doc: None,
+            items: Records::new(&[]),
+        })
+        .is_none());
+    asked
+        .ended_for(&book, ("catalog-0", "m1"), true, Some(250))
+        .expect("ended_for");
+    assert!(!book.is_quarantined("m1"));
+    assert_eq!(book.destination("m1"), DISTRUST_NONE);
 }
 
 #[test]
@@ -928,4 +970,52 @@ fn neutral_connect_required_body_includes_connect_url_when_present() {
         .get("error")
         .and_then(|e| e.get("connect_url"))
         .is_none());
+}
+
+#[test]
+fn stale_or_demoted_item_approved_party_fails_closed() {
+    let item_digest = digest_text(7);
+    let mut app = Approval::default();
+    app.items.push(("tool_a".to_owned(), item_digest));
+    let book = TrustBook::labelled("mcp", &[("srv".to_owned(), app)]);
+    book.sight_at("srv", None, &[("tool_a", [7; 32])], 1_000);
+    assert_eq!(book.destination("srv"), DISTRUST_NONE);
+    assert_eq!(book.serves("srv", Some(("tool_a", None))), DISTRUST_NONE);
+
+    // Marking stale must fail closed on both party destination and item verdicts.
+    book.mark_stale("srv", 2_000);
+    assert_eq!(book.destination("srv"), DISTRUST_UNSIGHTED);
+    assert_eq!(
+        book.serves("srv", Some(("tool_a", None))),
+        DISTRUST_UNSIGHTED
+    );
+
+    // A fresh items-only sighting clears stale and refreshes TTL for an items-only party.
+    book.sight_at("srv", None, &[("tool_a", [7; 32])], 3_000);
+    assert!(!book.is_stale("srv"));
+    assert!(!book.due("srv", 4_000));
+    assert_eq!(book.destination("srv"), DISTRUST_NONE);
+
+    // Drift on the sole approved item demotes it and destination() must fail closed.
+    book.sight_at("srv", None, &[("tool_a", [9; 32])], 9_000);
+    assert_ne!(book.destination("srv"), DISTRUST_NONE);
+}
+
+#[test]
+fn jcs_canonical_formats_es6_numbers_and_rejects_duplicate_keys() {
+    assert_eq!(jcs_canonical(b"1.0").expect("1.0"), "1");
+    assert_eq!(jcs_canonical(b"1e0").expect("1e0"), "1");
+    assert_eq!(jcs_canonical(b"-0.0").expect("-0.0"), "0");
+    assert_eq!(jcs_canonical(b"4.50").expect("4.50"), "4.5");
+    assert_eq!(
+        jcs_canonical(b"1e20").expect("1e20"),
+        "100000000000000000000"
+    );
+    assert_eq!(jcs_canonical(b"1e21").expect("1e21"), "1e+21");
+    assert_eq!(jcs_canonical(b"0.000001").expect("1e-6"), "0.000001");
+    assert_eq!(jcs_canonical(b"0.0000001").expect("1e-7"), "1e-7");
+    assert!(
+        jcs_canonical(br#"{"a":1,"a":2}"#).is_err(),
+        "duplicate JSON keys must be rejected"
+    );
 }

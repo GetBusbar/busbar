@@ -537,6 +537,8 @@ pub struct Deployment {
     staged: bool,
     /// The data chain's members as flow YAML (`[keys]` unless a test names another).
     chain: String,
+    /// Whether to configure the core credential signing key (enabled by default).
+    signing_key: bool,
     /// The admin chain's members as flow YAML (`[admin-tokens]` unless a test names another).
     admin_auth: String,
     /// The `public_url` written instead of the loopback `http://` default (an `https` origin a
@@ -578,6 +580,7 @@ impl Deployment {
             env: Vec::new(),
             staged: false,
             chain: "[keys]".to_owned(),
+            signing_key: true,
             admin_auth: "[admin-tokens]".to_owned(),
             public_url_override: None,
             role_bindings: String::new(),
@@ -685,6 +688,13 @@ impl Deployment {
     /// The data chain's members, as flow YAML (`[anonymous]`, `[keys, anonymous]`, ...).
     pub fn chain(mut self, members: &str) -> Deployment {
         self.chain = members.to_owned();
+        self
+    }
+
+    /// Omit `auth.signing_key` for deployments that do not use core-issued credentials.
+    /// The data chain must not name `keys`; without custody, the core issuer stays dormant.
+    pub fn without_signing_key(mut self) -> Deployment {
+        self.signing_key = false;
         self
     }
 
@@ -900,7 +910,14 @@ impl Deployment {
 
     /// Write the deployment's `providers.yaml` and `config.yaml`; the path of `config.yaml`.
     fn write(&self) -> PathBuf {
-        let signing = common::chat_spend::signing_key(&self.dir);
+        let signing = if self.signing_key {
+            format!(
+                "  signing_key: {{ file: \"{}\" }}\n",
+                common::chat_spend::signing_key(&self.dir).display()
+            )
+        } else {
+            String::new()
+        };
         let mut catalog = String::new();
         let mut keyed = String::new();
         for (name, protocol, base_url) in &self.providers {
@@ -971,8 +988,7 @@ limits:
     settings: {{ sha256: "{ADMIN_TOKEN_SHA256}" }}
 {identities}auth:
   chain: {chain}
-  signing_key: {{ file: "{signing}" }}
-  admin_auth: {admin_auth}
+{signing}  admin_auth: {admin_auth}
 {role_bindings}{providers}{sections}"#,
                 data = self.data,
                 admin = self.admin,
@@ -992,7 +1008,7 @@ limits:
                 store = self.store,
                 public_url = self.public_url(),
                 identities = self.identities,
-                signing = signing.display(),
+                signing = signing,
                 sections = self.sections,
                 chain = self.chain,
                 admin_auth = self.admin_auth,

@@ -33,7 +33,8 @@ trust:
 - **Duration syntax:** `<n><s|m|h|d>` (for example `0s`, `5s`, `1m`, `2h`, `1d`).
 - **`0s`:** Verify on every call (still coalesced across concurrent callers).
 - **Default:** `5s` when a counterparty is pinned or approved under `trust.<term>.<name>` and `verify_ttl` is omitted.
-- **`recovery_backoff`:** Optional cooldown throttling re-probes after a probe failure or `SIGHT_STALE` response; requests continue to fail closed during the backoff window.
+- **Initial approval:** A configured `fingerprint` under `trust.<term>.<name>` starts in `pending` state and returns HTTP `403` until an operator approves the sighted digest via `POST /trust/{instance}/{name}/approve` (or an equivalent admin ruling).
+- **`recovery_backoff`:** Optional cooldown (default `5s`) throttling re-probes after a probe failure or `SIGHT_STALE` response; requests continue to fail closed during the backoff window.
 - **Deprecated alias on `agents.*`:** `reverify_ttl` is accepted on `agents.*` registrations as a deprecated alias for `verify_ttl` with a startup warning. Setting both `verify_ttl` and `reverify_ttl` on the same registration is refused at startup.
 - **Startup capability check:** Configuring `verify_ttl` or `trust.<term>.*` on a plane that lacks `FB_VERIFY_MANIFEST` (and is not a rev 1..5 non-catalog `M_PROBE` sighting plane) is refused at startup.
 

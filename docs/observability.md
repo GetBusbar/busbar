@@ -276,6 +276,8 @@ operator-chosen and not listed.
 | `busbar_telemetry_request_cells` | gauge | `state` | none | Request telemetry store cells, by state (reserved or observed) |
 | `busbar_telemetry_request_reserved_bytes` | gauge | none | bytes | Bytes reserved by the request telemetry store |
 | `busbar_translations_total` | counter | `from`, `to` | none | Cross-protocol translations, by source and target protocol |
+| `busbar_trust_verify_duration_seconds` | histogram | `plane` | seconds | Duration of on-call counterparty manifest verification probes in seconds, by plane |
+| `busbar_trust_verify_total` | counter | `plane`, `outcome` | none | Counterparty manifest verification outcomes before dial, by plane and outcome (verified, drifted, quarantined, unverified) |
 | `busbar_unit_refusals_total` | counter | `reason`, `instance` | none | Units that did not complete, by closed reason and plane instance |
 | `busbar_upstream_attempts_total` | counter | `pool`, `lane` | none | Upstream call attempts, by pool and lane |
 | `busbar_upstream_failures_total` | counter | `pool`, `lane`, `disposition` | none | Upstream failures, by pool, lane, and breaker disposition |

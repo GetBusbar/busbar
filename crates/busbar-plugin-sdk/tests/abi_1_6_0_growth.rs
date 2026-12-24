@@ -39,8 +39,8 @@ const CORE_2_2_FP: u64 = 0xc6e4_ff8c_d1b3_2340;
 /// Core 2.3's generic fingerprint (`fp::GENERIC_FP`), restated: the `generic.minor 3` revision line.
 const CORE_2_3_FP: u64 = 0xd42e_db20_86b0_4351;
 
-/// `abi.frozen`'s fingerprint (`fp::fp_text`, whitespace skipped) after OWNER-ANSWERSLAB-ABI-2026-12-22.
-const ABI_FROZEN_FP: u64 = 0x664e_aa5f_56ac_7261;
+/// `abi.frozen`'s fingerprint (`fp::fp_text`, whitespace skipped) after OWNER-VERIFY-MANIFEST-ABI-2026-12-24.
+const ABI_FROZEN_FP: u64 = 0x037e_70d7_d096_19e5;
 
 /// The lines core 2.1 adds to the generic section, and its second-number line at 2.0 and at 2.1.
 const CORE_2_1_ADDED: [&str; 1] = ["#define BBC_GENERIC_NEED_FLAG_REC_SEALED ((uint32_t)0x8u)"];

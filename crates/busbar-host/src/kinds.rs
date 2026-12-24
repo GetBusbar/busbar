@@ -561,6 +561,7 @@ pub struct Plane {
     label_facts: Vec<(u32, Box<str>)>,
     single_ask: bool,
     answer_slab: bool,
+    verify_manifest: bool,
 }
 
 impl Plane {
@@ -580,8 +581,13 @@ impl Plane {
         let additions = additions_of(KindCode::Plane, image.revision);
         let (mut want_keys, mut project_keys, mut label_facts) =
             (Vec::new(), Vec::new(), Vec::new());
-        let (mut content_type, mut output_content_type, mut single_ask, mut answer_slab) =
-            (None, None, false, false);
+        let (
+            mut content_type,
+            mut output_content_type,
+            mut single_ask,
+            mut answer_slab,
+            mut verify_manifest,
+        ) = (None, None, false, false, false);
         for rec in Records::new(&describe).flatten() {
             match rec.tag {
                 p::tag::D_SINGLE_ASK => {
@@ -625,6 +631,13 @@ impl Plane {
                         }
                     }
                 }
+                busbar_plugin_sdk::records::tag::D_FACTS => {
+                    if let Ok(bits) = rec.pod::<busbar_plugin_sdk::records::U64Rec>() {
+                        if bits.value & p::FB_VERIFY_MANIFEST != 0 {
+                            verify_manifest = true;
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -639,6 +652,7 @@ impl Plane {
             label_facts,
             single_ask,
             answer_slab,
+            verify_manifest,
         }))
     }
 
@@ -662,6 +676,9 @@ impl Plane {
         /// True when this plane declared `D_ANSWER_SLAB` (core 2.3 flat answers).
         #[must_use]
         pub fn answer_slab(&self) -> bool { self.answer_slab }
+        /// True when this plane declared `FB_VERIFY_MANIFEST` in `D_FACTS`.
+        #[must_use]
+        pub fn verify_manifest(&self) -> bool { self.verify_manifest }
         pub fn buffer() -> HostOut { BufQueues::global().acquire(OUT_MAX) }
     }
 }

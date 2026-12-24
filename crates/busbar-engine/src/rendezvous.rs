@@ -1285,6 +1285,7 @@ pub(crate) struct HeldServing {
     pub records: crate::records::Records,
     pub signals: Arc<crate::channel::SignalHub>,
     pub works: Arc<crate::pipeline::WorkBook>,
+    pub trust: Arc<crate::trust::TrustBook>,
     pub hooks: Option<Arc<crate::hooks::HookRuntime>>,
 }
 
@@ -2204,6 +2205,12 @@ async fn dial_http_up(
     let mut overflowed = false;
     let mut failed_err: Option<String> = None;
     let served = Box::pin(async {
+        if serving.trust.holds(&member.name)
+            && serving.trust.destination(&member.name) != p::DISTRUST_NONE
+        {
+            failed_err = Some("the counterparty is not trusted".to_owned());
+            return;
+        }
         let reach = member.egress_reach();
         let (tr, tls) = (&serving.transport, member.tls.as_ref());
         let dialed = Upstream::dial_judged(tr, &member.host, member.port, tls, reach, None).await;
