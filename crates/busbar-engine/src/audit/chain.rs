@@ -514,7 +514,7 @@ impl_one! {
         fn committed(&mut self, frames: usize) { let mut requests = 0u64; for _ in 0..frames { requests += u64::from(self.rows.unqueue()); } let mut state = self.ledger.state(); state.chain.committed_requests = state.chain.committed_requests.saturating_add(requests); state.chain.batches = state.chain.batches.saturating_add(1); state.chain.taken = (self.rows.pending.len(), self.rows.pending_bytes); self.ledger.note_room(&state.chain); }
     }
     // What no commit took goes back before the frames queued since.
-    impl Drop for Taken<'_> { fn drop(&mut self) { let (mut state, rows) = (self.ledger.state(), &mut self.rows); let chain = &mut state.chain; (chain.heads, chain.taken) = (rows.heads.take(), (0, 0)); if !rows.pending.is_empty() { rows.swap_pending(chain); chain.pending.append(&mut rows.pending); chain.pending_heads.append(&mut rows.pending_heads); chain.joined.append(&mut rows.joined); chain.pending_bytes += rows.pending_bytes; } else if chain.pending.is_empty() { if chain.pending.capacity() > 64 { chain.pending.shrink_to(16); } if chain.pending_heads.capacity() > 64 { chain.pending_heads.shrink_to(16); } } self.ledger.note_room(chain); } }
+    impl Drop for Taken<'_> { fn drop(&mut self) { let (mut state, rows) = (self.ledger.state(), &mut self.rows); let chain = &mut state.chain; (chain.heads, chain.taken) = (rows.heads.take(), (0, 0)); if !rows.pending.is_empty() { rows.swap_pending(chain); chain.pending.append(&mut rows.pending); chain.pending_heads.append(&mut rows.pending_heads); chain.joined.append(&mut rows.joined); chain.pending_bytes += rows.pending_bytes; } else if chain.pending.is_empty() { if chain.pending.capacity() > 64 { chain.pending.shrink_to(16); }; if chain.pending_heads.capacity() > 64 { chain.pending_heads.shrink_to(16); } } self.ledger.note_room(chain); } }
 }
 
 impl Ledger {
@@ -541,7 +541,7 @@ impl Ledger {
 
     impl_one! {
         async fn flush(&self) -> bool {
-            let at = { let chain = &mut self.state().chain; if self.wal.get().is_none() { chain.pending_bytes = 0; chain.pending.clear(); chain.pending_heads.clear(); if chain.pending.capacity() > 64 { chain.pending.shrink_to(16); } if chain.pending_heads.capacity() > 64 { chain.pending_heads.shrink_to(16); } }; if chain.held() == 0 { return true; } chain.rows };
+            let at = { let chain = &mut self.state().chain; if self.wal.get().is_none() { chain.pending_bytes = 0; chain.pending.clear(); chain.pending_heads.clear(); if chain.pending.capacity() > 64 { chain.pending.shrink_to(16); }; if chain.pending_heads.capacity() > 64 { chain.pending_heads.shrink_to(16); } }; if chain.held() == 0 { return true; } chain.rows };
             if let Err(why) = self.confirm(at).await { warn(&format!("the audit journal could not commit {} frame(s); they are kept for the next commit: {why}", self.state().chain.pending.len())); return false; } true
         }
         // Group-commits frames through `at` under a single driver, off the ledger lock; what no commit took is pending again when the driver ends or is dropped, so caller timeouts lose none.
