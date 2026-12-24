@@ -73,6 +73,9 @@ pub fn canonical_network_authority(raw: &str, default_port: Option<u16>) -> Opti
     Some(canonical.into_boxed_str())
 }
 
+mod reach;
+pub use reach::ReachOrigin;
+
 pub use std::net::{
     AddrParseError, IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6,
 };

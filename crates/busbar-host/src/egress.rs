@@ -7,7 +7,8 @@ use busbar_plugin_sdk::host_side::codec::check::{holds_any, SETTLED_TAGS};
 use busbar_plugin_sdk::host_side::{transport_verdict, Verdict};
 use busbar_plugin_sdk::json::{self, Value};
 use busbar_plugin_sdk::need::{egress, need_flag, op};
-use busbar_plugin_sdk::net::{canonical_network_authority, dest_holds_userinfo, IpAddr, Ipv6Addr};
+use busbar_plugin_sdk::net::{canonical_network_authority, dest_holds_userinfo};
+use busbar_plugin_sdk::net::{IpAddr, Ipv6Addr, ReachOrigin};
 use busbar_plugin_sdk::plugin::{ENDPOINTS_MAX, ENDPOINT_DEST_MAX};
 use busbar_plugin_sdk::records::{endpoint_purpose, tag, EndpointPathRec, FormatsRec, Records};
 use busbar_plugin_sdk::records::{FMT_CHECK_SETTLES, FMT_NARRATES};
@@ -101,53 +102,10 @@ pub enum Reach {
     Private,
 }
 
-/// Whether an instance's `private_reach` consent list covers canonical endpoint `dest`
-/// (`scheme://host:port` for FETCH, or `host:port` for OPEN).
-pub fn private_reach_covers(lifts: &[String], dest: &str) -> bool {
-    fn split(a: &str) -> (&str, Option<&str>) {
-        if let Some((h, r)) = a.strip_prefix('[').and_then(|v| v.split_once(']')) {
-            return (h, r.strip_prefix(':'));
-        }
-        match a.rsplit_once(':') {
-            Some((h, p)) if !h.contains(':') => (h, Some(p)),
-            _ => (a, None),
-        }
-    }
-    let (d_scheme, d_auth) = dest
-        .split_once("://")
-        .map_or((None, dest), |(s, a)| (Some(s), a));
-    let (d_host, d_port) = split(d_auth);
-    if d_host.is_empty() {
-        return false;
-    }
-    lifts
-        .iter()
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .any(|e| {
-            let (p_scheme, rest) = e.split_once("://").map_or((None, e), |(s, r)| {
-                (Some(s), r.split(['/', '?', '#']).next().unwrap_or_default())
-            });
-            let scheme_ok = match (d_scheme, p_scheme) {
-                (Some(d), Some(p)) => p.eq_ignore_ascii_case(d),
-                (_, None) => true,
-                (None, Some(_)) => false,
-            };
-            let (p_host, p_port) = split(rest);
-            let port_ok = match (p_scheme, p_port) {
-                (_, Some("*")) | (None, None) => true,
-                (_, Some(p)) => Some(p) == d_port,
-                (Some(ps), None) => {
-                    let def = ps
-                        .eq_ignore_ascii_case("https")
-                        .then_some("443")
-                        .or_else(|| ps.eq_ignore_ascii_case("http").then_some("80"));
-                    d_port.is_some() && d_port == def
-                }
-            };
-            scheme_ok && port_ok && crate::tls::matches(p_host, d_host)
-        })
+/// Whether an entry of an instance's `private_reach` consent list covers `endpoint`'s own origin.
+pub(crate) fn lifts(private_reach: &[ReachOrigin], endpoint: &Endpoint) -> bool {
+    ReachOrigin::of_endpoint(endpoint.op, endpoint.flags, &endpoint.dest)
+        .is_some_and(|dialled| private_reach.iter().any(|entry| entry.covers(&dialled)))
 }
 
 // Evaluates allowed [`Reach`] for a FETCH without plaintext or `private_reach` lifts.
@@ -159,7 +117,7 @@ pub fn admitted_with_consent(
     url: &str,
     class: u32,
     plaintext: bool,
-    private_reach: &[String],
+    private_reach: &[ReachOrigin],
 ) -> Option<Reach> {
     if class > egress::LOOPBACK_ALLOWED {
         return None;
@@ -180,7 +138,7 @@ pub fn admitted_with_consent(
                 && Endpoint::of(op::FETCH, need_flag::TLS_REQUIRED | class_bits, url)
                     .is_some_and(|e| frozen.contains(&e)))
     };
-    let lifted = if private_reach_covers(private_reach, &endpoint.dest) {
+    let lifted = if lifts(private_reach, &endpoint) {
         Reach::Private
     } else {
         Reach::Public
@@ -203,6 +161,7 @@ pub(crate) struct Check<'a> {
     pub config: &'a [u8],
     pub describe: &'a [u8],
     pub defer: bool,
+    pub private_reach: &'a [ReachOrigin],
 }
 
 /// Validates a `CHECK` answer's endpoints against transport acceptance and operator-reach policy, returning frozen endpoints.
@@ -270,6 +229,16 @@ pub(crate) fn judged(
     if out.len() > ENDPOINTS_MAX {
         return Err(format!(
             "{name}: CHECK network authority is missing, repeated or contradictory"
+        ));
+    }
+    let undeclared =
+        |entry: &&ReachOrigin| !out.iter().any(|e| lifts(std::slice::from_ref(*entry), e));
+    if let Some(entry) = c.private_reach.iter().find(undeclared) {
+        return Err(format!(
+            "BUSBAR-3166: {name} (module {}) sets private_reach entry `{entry}`, which is not an origin the \
+             instance declares at check; private_reach lifts only a declared FETCH or OPEN origin, so remove the \
+             entry or configure the instance so it declares that origin",
+            c.module
         ));
     }
     Ok((out.into_boxed_slice(), lines))

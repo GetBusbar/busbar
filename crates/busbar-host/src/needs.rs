@@ -15,7 +15,7 @@ use tokio::net::TcpStream;
 use busbar_plugin_sdk::host_side::needs::{ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, Needs};
 use busbar_plugin_sdk::host_side::needs::{OpenNeed, RecordNeed, TlsMode};
 use busbar_plugin_sdk::host_side::Caller;
-use busbar_plugin_sdk::net::{self, IpNet};
+use busbar_plugin_sdk::net::{self, IpNet, ReachOrigin};
 use busbar_plugin_sdk::records::{tag as g, Records as Pieces, Reply, U32Rec, U64Rec, Writer as _};
 use busbar_plugin_sdk::secure::SecureVec;
 
@@ -265,7 +265,7 @@ pub struct Bound {
     trust_handles: Arc<HashMap<u32, Trust>>,
     cert_handles: Arc<HashMap<u32, SecureVec>>,
     unix_paths: Arc<[Box<str>]>,
-    private_reach: Arc<[String]>,
+    private_reach: Arc<[ReachOrigin]>,
     dial_audit: Arc<std::sync::OnceLock<DialAudit>>,
     dial_audited: Audited,
 }
@@ -956,7 +956,7 @@ pub struct Opening {
     conns: Arc<conn::ConnCache>,
     pub(crate) secrets: Vec<SecureVec>,
     pub(crate) trust_handles: HashMap<u32, Trust>,
-    pub(crate) private_reach: Vec<String>,
+    pub(crate) private_reach: Vec<ReachOrigin>,
     audit: Arc<std::sync::OnceLock<ReachAudit>>,
     audited: Audited,
     dial_audit: Arc<std::sync::OnceLock<DialAudit>>,
@@ -1050,7 +1050,7 @@ impl Opening {
     impl_one! {
         /// These answers, operator `private_reach` consent entries for this instance.
         #[must_use]
-        pub fn reaching(mut self, private_reach: Vec<String>) -> Self { self.private_reach = private_reach; self }
+        pub fn reaching(mut self, private_reach: Vec<ReachOrigin>) -> Self { self.private_reach = private_reach; self }
     }
 
     /// The NEED answers of the instance `name`, whose CHECK froze `frozen`.

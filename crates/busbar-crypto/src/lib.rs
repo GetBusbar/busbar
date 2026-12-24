@@ -235,7 +235,7 @@ pub fn self_test() -> Result<(), Error> {
 
 // ---- Hashes -------------------------------------------------------------------------------------
 
-/// Digest work counters for the CI work budget (`work_budget.rs`): calls and bytes hashed, process-wide.
+/// Digest work counters for tests: calls and bytes hashed, process-wide.
 /// Test support only: without the feature every function is an empty inline.
 pub mod work {
     #[cfg(feature = "test-support")]

@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use busbar_host::errors::Refusal;
+use busbar_plugin_sdk::net::ReachOrigin;
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 pub const ENV: &str = "BUSBAR_CONFIG";
@@ -206,7 +207,7 @@ pub struct Provider {
     pub tls: Option<busbar_host::tls::Trust>,
     /// True only when explicitly authorized (`allow_private: true`) to reach private/loopback addresses.
     pub private_reach: bool,
-    pub token_private_reach: Vec<String>,
+    pub token_private_reach: Vec<ReachOrigin>,
     pub extra: std::collections::BTreeMap<String, String>,
 }
 
@@ -697,13 +698,10 @@ fn library(
         let base_url = text("base_url").or_else(|| text("url"));
         provider.base_url = base_url.unwrap_or(std::mem::take(&mut provider.base_url));
         provider.private_reach |= from_config && entry.bool_of("allow_private") == Some(true);
-        let reach = entry.seq_of("private_reach").filter(|_| from_config);
-        for (i, item) in reach.into_iter().flatten().enumerate() {
-            let s = item.as_str().map(str::trim).unwrap_or("");
-            if private_origin(s) {
-                provider.token_private_reach.push(s.to_owned());
-            } else {
-                refusals.push(format!("providers.{name}.private_reach[{i}]: invalid entry (must be https:// or loopback-IP http:// origin)"));
+        if from_config {
+            match crate::hooks::private_reach(&format!("providers.{name}"), entry) {
+                Ok(reach) => provider.token_private_reach.extend(reach),
+                Err(why) => refusals.push(why),
             }
         }
         provider.style = text("auth").or(provider.style.take());
@@ -753,34 +751,6 @@ fn library(
         }
     }
     Ok((out, refusals))
-}
-
-/// A `private_reach` entry: an `https://` origin, or an `http://` one on a loopback IP.
-fn private_origin(s: &str) -> bool {
-    let port_ok = |p: &str| p.parse::<u16>().is_ok_and(|n| n > 0);
-    let https = s.strip_prefix("https://").map(|r| (false, r));
-    let Some((is_http, rest)) = https.or_else(|| s.strip_prefix("http://").map(|r| (true, r)))
-    else {
-        return false;
-    };
-    let auth = rest.strip_suffix('/').unwrap_or(rest);
-    let host = if let Some((h, t)) = auth.strip_prefix('[').and_then(|v| v.split_once(']')) {
-        (h.parse::<std::net::Ipv6Addr>().is_ok()
-            && (t.is_empty() || t.strip_prefix(':').is_some_and(port_ok)))
-        .then_some(h)
-    } else if auth.contains(['[', ']', '@', '*', '/', '?', '#']) {
-        None
-    } else {
-        match auth.split_once(':') {
-            Some((h, p)) => (!h.is_empty() && port_ok(p)).then_some(h),
-            None => (!auth.is_empty()).then_some(auth),
-        }
-    };
-    host.is_some_and(|h| {
-        !is_http
-            || h.parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
-    })
 }
 
 /// `shutdown.deregister_delay` as written (whole seconds, `<n>ms` or `<n><s|m|h|d>`), when it reads and is at most 300 s.

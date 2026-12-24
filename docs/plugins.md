@@ -540,7 +540,7 @@ or place the annotation on an integer alternative. The keyword accepts null only
 opaque settings are unaffected. The profile does not replace lifecycle checks for relationships
 between fields or deployment-wide constraints.
 
-The canonical implementation is `crates/plugin-loader/src/integer_token.rs`. Its validator
+The canonical implementation is `crates/busbar-plugin-sdk/src/json/schema/compile.rs`. Its validator
 compiles the declared profile. Tests pair the profile with the real lifecycle parser using original JSON bytes, before
 any normalization.
 

@@ -12,12 +12,12 @@ Report anything this model misses per [SECURITY.md](SECURITY.md).
 
 Busbar is a single binary that sits between your applications and the services they call: LLM
 providers first, and in 1.6.0 also MCP tool servers, A2A agents, decision services and streaming
-endpoints. The binary is a thin **kernel** (crates `busbar-kernel*`, `busbar-contract`,
-`busbar-core-connector`, `busbar-core-admin`, `busbar-core-oauth2`) that hosts **plugins** of seven
+endpoints. The binary is a thin **kernel** (crates `busbar`, `busbar-host`, `busbar-config`,
+`busbar-engine`, `busbar-admin`) that hosts **plugins** of seven
 kinds: store, secret, auth, hook, export, **plane** (a family of protocols: llm, mcp, a2a, decisions,
 streaming) and **transport** (how bytes move). Every plugin, whether compiled into the binary or
 dropped into the plugins directory, talks to the kernel over the same `repr(C)` memory ABI and is
-loaded and validated by the same code (`crates/plugin-loader/src/admit.rs`). The kernel holds
+loaded and validated by the same code (`crates/busbar-host/src/image.rs`). The kernel holds
 the credentials, enforces authentication, routing, failover, rate and budget governance and TLS, and
 owns every outbound connection through one connector. Busbar has **no hosted tier**; it dials only
 destinations your configuration names (providers, tool servers, agents, identity providers, hook and
@@ -76,14 +76,14 @@ audit history with the process; a successful write does not make it crash-durabl
 - **The deployment keyset**, used for audit page stamps and checkpoint signatures. The production
   binding obtains it through the configured Store's identity owner and confirms its Bootstrap
   record (`crates/busbar-engine/src/audit/keyset.rs`). The production path
-  chooses `LiveSigner::Delegated`: a fresh per-boot key that the deployment key certifies with a
+  uses a delegated signer: a fresh per-boot key that the deployment key certifies with a
   node-bound `audit.notary_delegation.v1` line (see T12); there is no remote key custody. The durability builder does not open the legacy
   `data_dir` (`crates/busbar-engine/src/audit.rs`). Protect key custody separately from
   audit storage; control of both permits history to be re-signed.
 - **Admin credentials** (admin tokens, the admin-plane mTLS client certificates).
 - **Trust approvals** (the tool and agent fingerprints an operator approved; see T11).
 - **Plugin verification authorities**: named release roots embedded at build time and the scoped
-  publisher keys the operator configures (`crates/plugin-loader/src/sign.rs`). Release roots,
+  publisher keys the operator configures (`crates/busbar-artifact-verifier/src/sign.rs`). Release roots,
   delegated release keys, audit keys and TLS trust anchors have separate roles.
 - **Backend identity** (which upstream served a request; leaking it is a fingerprinting aid).
 - **Availability** (the gateway and its circuit-breaker state).
@@ -103,7 +103,7 @@ traffic there. **Mitigation, two layers:**
   opens, if the plugin declares it as an endpoint (the bundled OAuth plugin does): a cloud-metadata
   host is refused, and plain `http` is accepted only to a loopback host with
   `providers.<name>.insecure_transport`; the connector judges every dial again
-  (`crates/plugin-loader/src/instance.rs`, `crates/busbar-config/src/rules.rs`).
+  (`crates/busbar-host/src/egress.rs`, `crates/busbar-config/src/rules.rs`).
 - **At connect**, the destination guard in the connector judges every dial whatever dialled it
   (`crates/busbar-host/src/egress.rs`): the name before resolution, then **every** address
   it resolved to; one refused address refuses the whole answer, and the connector dials exactly the
@@ -124,7 +124,7 @@ traffic there. **Mitigation, two layers:**
 **Limit:** an export plugin's declared endpoint is judged when its `check` runs (`--validate` and boot).
 A plaintext destination without the instance's `insecure_transport` is refused as BUSBAR-3160, a cloud-metadata
 host as BUSBAR-3132, and a private-reach endpoint the operator did not write as BUSBAR-3164; each refuses the
-configuration naming the instance (`crates/plugin-loader/src/instance.rs`, `judge_endpoints`;
+configuration naming the instance (`crates/busbar-host/src/egress.rs`, `judged`;
 `crates/busbar/src/boot.rs`). A private or loopback address that only the dial can
 see (an open-web destination, or a name that resolves to one) is not judged then: each delivery is refused at
 the dial as BUSBAR-5051, and the exporter stays enabled with its breaker open. Plugin fetch refuses plain `http`
@@ -164,11 +164,12 @@ Dynamic client registration is always on while the authorization server is on.
 
 ### T3: Credential leakage (boundaries 1, 2, 6)
 A key must never reach a log, a host it is not for, or any client but the one it is issued to.
-**Mitigation:** secrets are held as
-`Secret<T>`, whose `Debug` and `Display` print `[REDACTED]`
-(`crates/busbar-contract/src/redacted.rs`); the per-attempt type carrying a provider key and the
-credential and virtual-key records have hand-written redacting `Debug` impls
-(`crates/busbar-engine/src/exchange.rs`, `crates/busbar-contract/src/records.rs`).
+**Mitigation:** secrets are held in
+types whose `Debug` never prints the value and whose bytes are wiped on drop (`SecureString`,
+`crates/busbar-config/src/auth.rs`; `Secret`, `crates/busbar-engine/src/snapshot.rs`; `SecureVec`,
+`crates/busbar-plugin-sdk/src/secure.rs`); a provider entry, a provider key and an
+issued credential have hand-written redacting `Debug` impls
+(`crates/busbar-config/src/load.rs`, `crates/busbar-engine/src/authn.rs`).
 OAuth mint failures report only the token endpoint's status and its OAuth `error` code (a plain word
 of at most 64 characters), never the rest of the reply, the assertion or the secret
 (`busbar-auth-oauth` plugin, `auth-oauth/src/token.rs`). Credential-type headers from the caller
@@ -216,9 +217,9 @@ The public device authorization endpoint is on the data listener (`crates/busbar
 ### T6: Routing confusion, breaker-state leakage and over-spend (boundary 1, availability)
 A request must not be mis-routed, and one caller's failures must not corrupt another's routing.
 **Mitigation:** circuit-breaker cells are per (pool, destination)
-(`crates/busbar-kernel-breaker/src/lib.rs`); a hostile `Retry-After` is clamped (default ceiling
-86,400 s, `crates/busbar-config/src/rules.rs`) with saturating arithmetic
-(`crates/busbar-kernel-breaker/src/cell.rs`). The request budget is a compare-and-swap loop.
+(`LaneStats`, `crates/busbar-engine/src/pipeline.rs`); a hostile `Retry-After` is clamped (default ceiling
+86,400 s, `limits.max_honored_retry_after_secs`, `crates/busbar-config/src/launch.rs`) with saturating arithmetic
+(`crates/busbar-engine/src/pipeline.rs`). The request budget is a compare-and-swap loop.
 Usage is stored as exact counts (millionths of a unit, and whole requests) with the price period each was earned in; rate cards are stored as dated history. A caller's spend is derived from these, not read from a stored balance, and on each node is checked against the cap under the same held locks as the charge made at admission. Apart from the configured prices, fees and budgets, two figures in the store are money: on any store but the in-memory one, the spend credit granted to the nodes per budget and window, in the budget's minor units; and the overshoot in micro-units on the audit row of a session that outruns an `on_exhaustion: finish` budget (`crates/busbar-engine/src/audit/money.rs`).
 
 **Limits:** a clamped `Retry-After` can still park a destination for up to the ceiling.
@@ -306,7 +307,7 @@ code-execution foothold. **Mitigation:**
   keys cannot admit code. `allow_untrusted`, default false, permits unsigned or unknown-publisher
   code with an unverified audit/admin verdict. Invalid known-publisher signatures, altered bytes,
   out-of-scope names and authenticated revocations are hard refusals regardless of that flag
-  (`crates/plugin-loader/src/sign.rs`). Signature provenance grants no runtime egress privilege.
+  (`crates/busbar-artifact-verifier/src/sign.rs`). Signature provenance grants no runtime egress privilege.
 - **Version floors.** `plugins.min_versions` requires trusted proof at or above an explicit floor.
   Every trusted publisher, configured ones as well as Busbar, also gets an automatic per-name
   high-water mark: an older validly signed release of a plugin this deployment has loaded is
@@ -327,12 +328,13 @@ code-execution foothold. **Mitigation:**
   fails): on unix a 0600 file made read-only before the load, in a 0700 directory; on Windows an
   exclusively created file pinned read-only, in a directory that takes its parent's access rights
   (there is no 0600 equivalent),
-  and never loads a pre-existing file (`crates/plugin-loader/src/stage.rs`).
+  and never loads a pre-existing file (`crates/busbar-host/src/image/stage.rs`).
 - **Strict ABI admission.** A plugin built for a newer interface than the engine's, or for another
   major version, is refused; one built for an earlier minor version or revision that this release
   still supports is accepted, and is never sent what it does not know; a
-  1.5.5 JSON-contract plugin is refused with a message naming the rebuild. The door's magic, version,
-  table slot count and size are checked before any call (`crates/plugin-loader/src/admit.rs`).
+  1.5.5 JSON-contract plugin is refused with a message naming the rebuild. The header's required fields
+  (`crates/busbar-ffi/src/image.rs`) and the stamp's magic, format, size, contract versions, layout
+  fingerprints and target (`crates/busbar-host/src/image.rs`) are checked before any call.
 - **Plugin fetch** (`plugins.fetch`) runs only when plugins are enabled, never under `--validate`;
   it requires https on every host, refuses redirects and metadata hosts, caps the download, checks
   an optional sha256 pin before writing, and the result still passes the signature check above
@@ -358,7 +360,7 @@ or process isolation for plugins in 1.6.0.
 A plugin that authenticates to something (a store, an identity provider, a webhook, a provider)
 needs a credential, and a plugin may be code someone else wrote. **Mitigation in this tree:** a
 setting a plugin declares secret is taken out of its settings and handed to the plugin's `open` call
-as bytes that are wiped after the call (`crates/plugin-loader/src/boot.rs`); a settings value that
+as bytes that are wiped after the call (`crates/busbar-engine/src/secrets.rs`); a settings value that
 fails to decode is reported without quoting it. A central canary harness measures where a canary
 credential crosses the ABI (`dist/default/tests/abi_crossings.rs`).
 

@@ -1071,7 +1071,7 @@ fn note_retired_word(who: &str, refusals: &RetiredRefusals, recs: Records<'_>) {
     }
 }
 
-/// One pass over a plane answer's records (`perf/work-budget.toml`: one per plane answer).
+/// One pass over a plane answer's records (one per plane answer).
 #[inline]
 fn tally_walk() {
     busbar_contract::work_count::tally(busbar_contract::work_count::Work::PlaneAnswerWalk);

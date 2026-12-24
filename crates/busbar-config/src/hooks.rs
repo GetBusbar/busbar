@@ -4,6 +4,7 @@
 //! Hook configuration parsing: top-level `hooks:` registry and per-plane attachments.
 
 use crate::load::{settings_of, DocExt as _, Settled};
+use busbar_plugin_sdk::net::ReachOrigin;
 use busbar_plugin_sdk::yaml::prelude::*;
 
 /// Failure policy when a hook faults or times out.
@@ -60,7 +61,7 @@ pub struct HookDef {
     pub global: bool,
     pub groups: Vec<String>,
     pub expose_message: bool,
-    pub private_reach: Vec<String>,
+    pub private_reach: Vec<ReachOrigin>,
     pub accept: u8,
     pub child_dispatch: Option<HookChildDispatch>,
 }
@@ -107,6 +108,33 @@ fn parse_child_dispatch(v: &Value) -> Option<HookChildDispatch> {
     })
 }
 
+/// The `private_reach` list written at `at`: exact origins, each once. A refusal never echoes the written value.
+pub(crate) fn private_reach(at: &str, def: &Value) -> Result<Vec<ReachOrigin>, String> {
+    let mut out: Vec<ReachOrigin> = Vec::new();
+    let Some(written) = def.get("private_reach").filter(|v| !v.is_null()) else {
+        return Ok(out);
+    };
+    let list = written.as_sequence().ok_or_else(|| {
+        format!("BUSBAR-3166: {at}.private_reach: expected a list of exact origins")
+    })?;
+    for (i, entry) in list.iter().enumerate() {
+        let read = entry
+            .as_str()
+            .ok_or("an entry is text")
+            .and_then(ReachOrigin::parse);
+        match read {
+            Ok(origin) if !out.contains(&origin) => out.push(origin),
+            Ok(_) => {
+                return Err(format!(
+                    "BUSBAR-3166: {at}.private_reach[{i}]: repeats an earlier origin"
+                ))
+            }
+            Err(why) => return Err(format!("BUSBAR-3166: {at}.private_reach[{i}]: {why}")),
+        }
+    }
+    Ok(out)
+}
+
 const HOOK_KEYS: &str =
     "module plugin settings kind mode tap phase phases stage stages prompt grant content \
     user on_error on_empty timeout_ms priority signals output_overlap_bytes expose_message \
@@ -126,6 +154,7 @@ impl_one! {
         for (name, def) in doc.map_of("hooks").into_iter().flatten() {
             let at = format!("hooks.{}", name.as_str().unwrap_or_default());
             crate::rules::unknown_keys(Some(def), HOOK_KEYS, &at, out);
+            out.extend(private_reach(&at, def).err());
             if STAGE_KEYS.into_iter().filter(|k| def.get(*k).is_some()).count() > 1 { out.push(format!("{at}: name only one of {}", STAGE_KEYS.join(", "))); }
             if def.get("groups").filter(|v| !v.is_null()).is_some_and(|g| g.as_sequence().is_none_or(|s| s.iter().any(|v| v.as_str().is_none_or(str::is_empty)))) { out.push(format!("{at}.groups: expected a list of group names")); }
             for word in stage_words(def) { if word.as_str().and_then(stage_of).is_none() { out.push(format!("{at}.phase: unknown stage, expected one of {STAGES}")); } }
@@ -149,7 +178,7 @@ impl_one! {
         let output_overlap_bytes = def.u64_of("output_overlap_bytes").and_then(|v| usize::try_from(v).ok()).unwrap_or(16 * 1024);
         let (global, expose_message) = (def.bool_of("global").unwrap_or(false), def.bool_of("expose_message").unwrap_or(false));
         let list = |k| def.seq_of(k).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
-        let (groups, private_reach) = (list("groups"), list("private_reach"));
+        let (groups, private_reach) = (list("groups"), private_reach("", def).unwrap_or_default());
         let accept = def.get("insecure_transport").filter(|v| !v.is_null()).and_then(|v| crate::rules::acceptance_at("", v).ok()).unwrap_or(0);
         let child_dispatch = def.get("child_dispatch").filter(|v| !v.is_null()).and_then(parse_child_dispatch);
         HookDef { name: name.to_owned(), module, settings_json, on_error, timeout_ms, grant, output_overlap_bytes, stages, tap, global, groups, expose_message, private_reach, accept, child_dispatch }

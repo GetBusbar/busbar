@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::errors::{quote, Refusal};
 use busbar_plugin_sdk::ffi::KindCode;
+use busbar_plugin_sdk::net::ReachOrigin;
 use busbar_plugin_sdk::records::Records;
 use busbar_plugin_sdk::secure::SecureVec;
 
@@ -39,7 +40,7 @@ pub struct Spec<'a> {
     pub module: Option<&'a str>,
     pub config: Option<&'a str>,
     pub accept: crate::egress::Accept,
-    pub private_reach: Vec<String>,
+    pub private_reach: Vec<ReachOrigin>,
 }
 
 /// When the held lines are due a refresh, when they expire, and the lines.

@@ -61,13 +61,6 @@ pub fn pointer_tokens(text: &str) -> Option<Box<[Box<str>]>> {
         .collect()
 }
 
-fn overlaps(a: &[Box<str>], b: &[Box<str>]) -> bool {
-    a.len() == b.len()
-        && a.iter()
-            .zip(b)
-            .all(|(a, b)| a == b || &**a == "*" || &**b == "*")
-}
-
 fn nested_or_same(a: &[Box<str>], b: &[Box<str>]) -> bool {
     a.iter()
         .zip(b)
@@ -91,7 +84,8 @@ fn well_formed(pointer: &str, tokens: &[Box<str>]) -> bool {
 }
 
 /// Decodes and validates all `D_ENDPOINT_PATH` items in describe order, rejecting malformed
-/// pointers, overlapping endpoint paths, excess items, or overlaps with `D_TRUST_PATH`.
+/// pointers (a `D_TRUST_PATH` one included), overlapping endpoint paths, excess items, and an endpoint
+/// path at, above or under a `D_TRUST_PATH` position (binding replaces that whole node with a handle).
 pub fn decode_endpoint_paths<'a>(
     items: impl IntoIterator<Item = (u16, &'a [u8])> + Clone,
 ) -> Result<Box<[EndpointPath]>, RecErr> {
@@ -99,8 +93,11 @@ pub fn decode_endpoint_paths<'a>(
         .clone()
         .into_iter()
         .filter(|(t, _)| *t == generic::D_TRUST_PATH)
-        .filter_map(|(_, b)| core::str::from_utf8(b).ok().and_then(pointer_tokens))
-        .collect();
+        .map(|(_, b)| {
+            let pointer = core::str::from_utf8(b).map_err(|_| RecErr::Utf8)?;
+            pointer_tokens(pointer).ok_or(RecErr::Size)
+        })
+        .collect::<Result<_, _>>()?;
     let mut out: Vec<EndpointPath> = Vec::new();
     for (item, body) in items {
         if item != generic::D_ENDPOINT_PATH {
@@ -120,7 +117,7 @@ pub fn decode_endpoint_paths<'a>(
             || out
                 .iter()
                 .any(|prior| nested_or_same(&prior.tokens, &decoded))
-            || trust.iter().any(|t| overlaps(t, &decoded))
+            || trust.iter().any(|t| nested_or_same(t, &decoded))
         {
             return Err(RecErr::Size);
         }
@@ -132,3 +129,7 @@ pub fn decode_endpoint_paths<'a>(
     }
     Ok(out.into())
 }
+
+#[cfg(test)]
+#[path = "endpoint_paths_tests.rs"]
+mod tests;

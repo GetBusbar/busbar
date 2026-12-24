@@ -2236,7 +2236,7 @@ pub(crate) fn judge_private_reach(
     let origins: Vec<ReachOrigin> = declared
         .iter()
         .filter_map(|ep| NetworkEndpoint::new(ep.op, ep.flags, &ep.dest))
-        .filter_map(|ep| ReachOrigin::of_endpoint(&ep))
+        .filter_map(|ep| ep.origin())
         .collect();
     match reach
         .iter()

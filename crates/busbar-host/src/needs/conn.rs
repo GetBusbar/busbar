@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use busbar_plugin_sdk::host_side::needs::{ConnId, NeedErr, NeedOut, OpenNeed, TlsMode};
 use busbar_plugin_sdk::host_side::{transport_verdict, Accept, Caller, Verdict};
 use busbar_plugin_sdk::need::{egress, need_flag, op, open_flag};
+use busbar_plugin_sdk::net::ReachOrigin;
 use busbar_plugin_sdk::secure::SecureVec;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
@@ -21,7 +22,7 @@ use tokio::net::TcpStream;
 use tokio::net::UnixStream;
 use tokio_rustls::client::TlsStream;
 
-use crate::egress::{private_reach_covers, Endpoint, Reach};
+use crate::egress::{lifts, Endpoint, Reach};
 use crate::needs::{dial_err, judged, split_host_port};
 use crate::tls::{self, ClientOpts, Outbound, Trust};
 
@@ -149,12 +150,11 @@ pub(crate) struct OpenPolicy<'a> {
     pub(crate) trust_handles: &'a HashMap<u32, Trust>,
     pub(crate) cert_handles: &'a HashMap<u32, SecureVec>,
     pub(crate) unix_paths: &'a [Box<str>],
-    pub(crate) private_reach: &'a [String],
+    pub(crate) private_reach: &'a [ReachOrigin],
 }
 
-fn open_reach(p: &OpenPolicy<'_>, class: u32, ep: &Endpoint, tls: bool) -> Result<Reach, NeedErr> {
-    let dest = format!("{}://{}", if tls { "tls" } else { "tcp" }, ep.dest);
-    let c = private_reach_covers(p.private_reach, &dest);
+fn open_reach(p: &OpenPolicy<'_>, class: u32, ep: &Endpoint) -> Result<Reach, NeedErr> {
+    let c = lifts(p.private_reach, ep);
     let global = p.outbound.allow_private && matches!(class, egress::DEFAULT | egress::PROVIDER);
     match class {
         egress::OPERATOR_INFRASTRUCTURE if p.frozen.contains(ep) => {
@@ -354,7 +354,7 @@ impl ConnCache {
         }
         let flags = bits | (n.egress << need_flag::EGRESS_SHIFT);
         let endpoint = Endpoint::of(op::OPEN, flags, n.dest).ok_or(NeedErr::Invalid)?;
-        let reach = open_reach(policy, n.egress, &endpoint, !matches!(n.tls, TlsMode::None))?;
+        let reach = open_reach(policy, n.egress, &endpoint)?;
         let (sni, alpn, trust_h, cert_h) = tls_parts(n.tls);
         let effective_sni = if sni.is_empty() { host } else { sni };
         if !matches!(n.tls, TlsMode::None) && !sni.is_empty() {
@@ -667,6 +667,10 @@ impl ConnCache {
 mod tests {
     use super::*;
 
+    fn origin(written: &str) -> ReachOrigin {
+        ReachOrigin::parse(written).expect("an exact origin")
+    }
+
     fn open_ep(egress_class: u32, dest: &str) -> Endpoint {
         let flags = need_flag::TLS_NONE | (egress_class << need_flag::EGRESS_SHIFT);
         Endpoint::of(op::OPEN, flags, dest).expect("valid OPEN endpoint")
@@ -689,7 +693,7 @@ mod tests {
             unix_paths: &[],
             private_reach: &[],
         };
-        let reach = open_reach(&no_consent, egress::OPERATOR_INFRASTRUCTURE, &ep, false)
+        let reach = open_reach(&no_consent, egress::OPERATOR_INFRASTRUCTURE, &ep)
             .expect("frozen endpoint judged");
         assert_eq!(reach, Reach::Public);
         assert!(
@@ -699,28 +703,30 @@ mod tests {
             "private IP must be refused without private_reach consent"
         );
 
-        let wrong_port = ["10.0.0.5:6380".to_owned()];
+        let wrong_port = [origin("tcp://10.0.0.5:6380")];
         let wrong_policy = OpenPolicy {
             private_reach: &wrong_port,
             ..no_consent
         };
         assert_eq!(
-            open_reach(&wrong_policy, egress::OPERATOR_INFRASTRUCTURE, &ep, false),
+            open_reach(&wrong_policy, egress::OPERATOR_INFRASTRUCTURE, &ep),
             Ok(Reach::Public)
         );
-        // `tls://` consent must NOT authorize plaintext OPEN, only TLS OPEN.
-        let tls_only = ["tls://10.0.0.5:6379".to_owned()];
-        let tls_policy = OpenPolicy {
-            private_reach: &tls_only,
+        // An `https://` consent covers fetches only: neither a plaintext nor a TLS OPEN.
+        let web_only = [origin("https://10.0.0.5:6379")];
+        let web_policy = OpenPolicy {
+            private_reach: &web_only,
             ..no_consent
         };
         assert_eq!(
-            open_reach(&tls_policy, egress::OPERATOR_INFRASTRUCTURE, &ep, false),
+            open_reach(&web_policy, egress::OPERATOR_INFRASTRUCTURE, &ep),
             Ok(Reach::Public)
         );
+        let tls_ep = Endpoint::of(op::OPEN, need_flag::TLS_REQUIRED, "10.0.0.5:6379")
+            .expect("valid TLS OPEN endpoint");
         assert_eq!(
-            open_reach(&tls_policy, egress::OPERATOR_INFRASTRUCTURE, &ep, true),
-            Ok(Reach::Private)
+            open_reach(&web_policy, egress::DEFAULT, &tls_ep),
+            Ok(Reach::Public)
         );
         // `OPEN_WEB` does NOT inherit global `outbound.allow_private`.
         let allow_global = Outbound {
@@ -732,16 +738,16 @@ mod tests {
             ..no_consent
         };
         assert_eq!(
-            open_reach(&global_policy, egress::OPEN_WEB, &ep, true),
+            open_reach(&global_policy, egress::OPEN_WEB, &ep),
             Ok(Reach::Public)
         );
 
-        let consent = ["10.0.0.5:6379".to_owned()];
+        let consent = [origin("tcp://10.0.0.5:6379")];
         let consented = OpenPolicy {
             private_reach: &consent,
             ..no_consent
         };
-        let reach = open_reach(&consented, egress::OPERATOR_INFRASTRUCTURE, &ep, false)
+        let reach = open_reach(&consented, egress::OPERATOR_INFRASTRUCTURE, &ep)
             .expect("consented endpoint judged");
         assert_eq!(reach, Reach::Private);
         assert!(
@@ -751,12 +757,7 @@ mod tests {
 
         let unfrozen = open_ep(egress::OPERATOR_INFRASTRUCTURE, "10.0.0.6:6379");
         assert_eq!(
-            open_reach(
-                &consented,
-                egress::OPERATOR_INFRASTRUCTURE,
-                &unfrozen,
-                false
-            ),
+            open_reach(&consented, egress::OPERATOR_INFRASTRUCTURE, &unfrozen),
             Err(NeedErr::Denied)
         );
     }
@@ -778,17 +779,16 @@ mod tests {
             unix_paths: &[],
             private_reach: &[],
         };
-        let reach = open_reach(&no_consent, egress::LOOPBACK_ALLOWED, &ep, false).expect("frozen");
+        let reach = open_reach(&no_consent, egress::LOOPBACK_ALLOWED, &ep).expect("frozen");
         assert_eq!(reach, Reach::Loopback);
         assert!(judged("10.0.0.5", 6379, reach).await.is_err());
 
-        let consent = ["10.0.0.0/8".to_owned()];
+        let consent = [origin("tcp://10.0.0.5:6379")];
         let consented = OpenPolicy {
             private_reach: &consent,
             ..no_consent
         };
-        let reach =
-            open_reach(&consented, egress::LOOPBACK_ALLOWED, &ep, false).expect("consented");
+        let reach = open_reach(&consented, egress::LOOPBACK_ALLOWED, &ep).expect("consented");
         assert_eq!(reach, Reach::Private);
         assert!(judged("10.0.0.5", 6379, reach).await.is_ok());
     }
