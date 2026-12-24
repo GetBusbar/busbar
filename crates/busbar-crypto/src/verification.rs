@@ -107,13 +107,16 @@ impl<'a> Context<'a> {
 
     /// SHA-256 with provider failures and before/after authority preserved.
     pub fn sha256(&self, bytes: &[u8]) -> Result<[u8; 32], Failure> {
+        crate::power_on::gate();
         self.guarded(Operation::Sha256, || {
+            crate::work::digest(bytes.len());
             backend::sha256_checked(bytes).map_err(map)
         })
     }
 
     /// Validate an Ed25519 public point.
     pub fn validate_ed25519(&self, bytes: &[u8; 32]) -> Result<(), Failure> {
+        crate::power_on::gate();
         self.guarded(Operation::Ed25519Validate, || {
             ed25519::validate_public_key(bytes)
         })
@@ -121,6 +124,7 @@ impl<'a> Context<'a> {
 
     /// Import an Ed25519 key without caching permission for subsequent operations.
     pub fn import_ed25519(&self, bytes: &[u8; 32]) -> Result<ed25519::VerifyingKey, Failure> {
+        crate::power_on::gate();
         self.guarded(Operation::Ed25519Import, || {
             let key = ed25519::VerifyingKey::from_bytes(bytes)?;
             if key.is_weak() {
@@ -139,6 +143,7 @@ impl<'a> Context<'a> {
         message: &[u8],
         signature: &[u8; 64],
     ) -> Result<(), Failure> {
+        crate::power_on::gate();
         self.guarded(Operation::Ed25519Verify, || {
             key.verify_strict(message, signature)
         })
@@ -146,6 +151,7 @@ impl<'a> Context<'a> {
 
     /// Validate an exact uncompressed P-256 point using the selected backend.
     pub fn validate_p256(&self, key: &[u8; 65]) -> Result<(), Failure> {
+        crate::power_on::gate();
         self.guarded(Operation::P256Validate, || {
             backend::ecdsa_p256::validate_public_key(key).map_err(map)
         })
@@ -158,6 +164,7 @@ impl<'a> Context<'a> {
         message: &[u8],
         signature: &[u8],
     ) -> Result<(), Failure> {
+        crate::power_on::gate();
         self.guarded(Operation::P256Verify, || {
             crate::ecdsa_p256::verify_asn1(key, message, signature)
         })

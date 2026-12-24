@@ -44,6 +44,7 @@ impl PublicKey {
     /// The key `bytes` under `alg`, with its key id.
     #[must_use]
     pub fn new(alg: SigAlg, bytes: &[u8]) -> Self {
+        crate::power_on::gate();
         let d = sha256(bytes);
         let mut key_id = String::with_capacity(16);
         for b in &d[..8] {
@@ -122,6 +123,7 @@ pub struct LocalSigner {
 impl LocalSigner {
     /// The signer whose Ed25519 seed is `seed`.
     pub fn from_seed(seed: &[u8; 32]) -> Result<Self, Error> {
+        crate::power_on::gate();
         let key = ed25519::SigningKey::from_seed(seed)?;
         let public = PublicKey::new(SigAlg::Ed25519, &key.verifying_key().to_bytes());
         Ok(Self { key, public })
@@ -155,6 +157,7 @@ impl DelegatedSigner {
     /// Generate a key through the linked backend. The backend wipes its temporary seed on both
     /// success and failure and wipes the retained seed when the key is dropped.
     pub fn generate() -> Result<Self, Error> {
+        crate::power_on::gate();
         let key = ed25519::SigningKey::generate()?;
         let public = PublicKey::new(SigAlg::Ed25519, &key.verifying_key().to_bytes());
         Ok(Self {
@@ -184,6 +187,7 @@ impl Signer for DelegatedSigner {
 /// Verify a seam signature: `Err(Mismatch)` for a bad signature, `Err(Invalid)` for any encoding
 /// other than the fixed ones (including a high-S P-256 signature).
 pub fn verify(key: &PublicKey, msg: &[u8], sig: &[u8]) -> Result<(), Error> {
+    crate::power_on::gate();
     match key.alg {
         SigAlg::Ed25519 => {
             let pk: &[u8; 32] = key
@@ -215,6 +219,7 @@ pub fn verify(key: &PublicKey, msg: &[u8], sig: &[u8]) -> Result<(), Error> {
 
 /// Whether `signer` may sign under the linked backend.
 pub fn approve_signer(signer: &dyn Signer) -> Result<(), Error> {
+    crate::power_on::gate();
     let (external, attested) = match signer.boundary() {
         Boundary::ThisModule => (false, false),
         Boundary::External { attested } => (true, attested),
