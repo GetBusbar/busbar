@@ -891,7 +891,7 @@ crate::kind! {
                 /// `PlaneReq.flags`: `PlaneReq.identity` carries a `CANDIDATE_TARGET` record for single-ask inline upstream formatting.
                 RQ_INLINE_TARGET: u32 = 32, since = 4;
                 /// Describe fact bit: plane implements rev 6 verify-on-call manifest sighting via `probe(TGT_SIGHT)` and `SIGHT`.
-                FB_VERIFY_MANIFEST: u64 = 1 << 7, since = 6;
+                FB_VERIFY_MANIFEST: u64 = 0x80, since = 6;
                 /// `SightRec.flags`: `SIGHT` tail carries raw JSON manifest records (`TR_MANIFEST_DOC` / `TR_MANIFEST_ITEM`) for core JCS + SHA-256 hashing.
                 SIGHT_RAW_JSON: u32 = 1, since = 6;
                 /// `SightRec.flags`: upstream sighting was unreachable or stale; core marks the counterparty stale without overwriting last-seen digests.

@@ -5,7 +5,7 @@
 //! operator rulings/quarantines (`busbar.trust.v1`).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use busbar_config::Approval;
@@ -51,6 +51,7 @@ struct Party {
     last_probe_mono_ns: Option<u64>,
     last_probe_failed_ms: Option<u64>,
     stale: bool,
+    sighting_seq: u64,
 }
 
 fn configured<'a>(declared: &'a Approval, item: &str) -> Option<&'a str> {
@@ -64,7 +65,7 @@ impl Party {
         fn pinned_as(&self, approval: &Approval) -> bool { declared_json(&self.declared) == declared_json(approval) }
         fn due(&self, now_ms: u64) -> bool { self.due_with_mono(now_ms, None) }
         fn unapproved(&self) -> bool { self.pinned.is_none() || self.revoked || self.pending }
-        fn effective_verify_ttl_ms(&self) -> Option<u64> { self.configured_verify_ttl_ms.or_else(|| (self.pinned.is_some() || !self.declared.items.is_empty() || self.declared.root.is_some()).then_some(busbar_config::DEFAULT_VERIFY_TTL_MS)) }
+        fn effective_verify_ttl_ms(&self) -> Option<u64> { self.configured_verify_ttl_ms.or_else(|| (self.pinned.is_some() || !self.declared.items.is_empty()).then_some(busbar_config::DEFAULT_VERIFY_TTL_MS)) }
         fn due_with_mono(&self, now_ms: u64, now_mono_ns: Option<u64>) -> bool { if self.recovery_backoff_ms > 0 { if let Some(failed_at) = self.last_probe_failed_ms { if now_ms >= failed_at && now_ms.saturating_sub(failed_at) < self.recovery_backoff_ms { return false; } } } if self.stale { return true; } let Some(at) = self.last_checked_ms else { return true; }; if now_ms < at { return true; } let wall = now_ms.saturating_sub(at); let elapsed = match (self.last_probe_mono_ns, now_mono_ns) { (Some(p), Some(c)) if c < p => return true, (Some(p), Some(c)) => wall.max((c - p) / 1_000_000), _ => wall }; match self.effective_verify_ttl_ms() { Some(0) => true, Some(ttl) => elapsed >= ttl, None => false } }
     }
 
@@ -195,16 +196,20 @@ pub struct TrustBook {
     // Orders store writes: a decision and a flush never overlap, so an older row never lands over a newer one.
     writer: tokio::sync::Mutex<()>,
     unverified: Mutex<Unverified>,
-    // Per-party single-flight verification coalescing map.
-    inflight: Mutex<BTreeMap<String, Arc<tokio::sync::Notify>>>,
+    // Per-party single-flight verification coalescing map: `(Notify, state)` where 0=in-flight, 1=ok, 2=failed/dropped.
+    inflight: Mutex<BTreeMap<String, (Arc<tokio::sync::Notify>, Arc<AtomicU8>)>>,
 }
 
 impl_one! {
     /// Result of entering per-party single-flight verification coalescing.
-    pub enum VerifyFlight<'a> { Leader(VerifyFlightGuard<'a>), Wait(tokio::sync::futures::OwnedNotified) }
-    /// RAII guard for the single-flight verification leader; notifies all waiters on drop.
-    pub struct VerifyFlightGuard<'a> { inflight: &'a Mutex<BTreeMap<String, Arc<tokio::sync::Notify>>>, party: String, notify: Arc<tokio::sync::Notify> }
-    impl Drop for VerifyFlightGuard<'_> { fn drop(&mut self) { { let mut map = crate::lock_of(self.inflight); if map.get(&self.party).is_some_and(|cur| Arc::ptr_eq(cur, &self.notify)) { map.remove(&self.party); } } self.notify.notify_waiters(); } }
+    pub enum VerifyFlight<'a> { Leader(VerifyFlightGuard<'a>), Wait(VerifyFlightWaiter) }
+    /// Waiter handle for a coalesced verification flight; resolves to `true` iff the leader completed cleanly.
+    pub struct VerifyFlightWaiter { notified: std::pin::Pin<Box<tokio::sync::futures::OwnedNotified>>, state: Arc<AtomicU8> }
+    impl std::future::Future for VerifyFlightWaiter { type Output = bool; fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<bool> { self.notified.as_mut().poll(cx).map(|()| self.state.load(Ordering::Acquire) == 1) } }
+    /// RAII guard for the single-flight verification leader; notifies all waiters on drop (marking failed if not completed).
+    pub struct VerifyFlightGuard<'a> { inflight: &'a Mutex<BTreeMap<String, (Arc<tokio::sync::Notify>, Arc<AtomicU8>)>>, party: String, notify: Arc<tokio::sync::Notify>, state: Arc<AtomicU8> }
+    impl VerifyFlightGuard<'_> { pub fn complete(self) { self.state.store(1, Ordering::Release); } }
+    impl Drop for VerifyFlightGuard<'_> { fn drop(&mut self) { let _ = self.state.compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire); { let mut map = crate::lock_of(self.inflight); if map.get(&self.party).is_some_and(|cur| Arc::ptr_eq(&cur.0, &self.notify)) { map.remove(&self.party); } } self.notify.notify_waiters(); } }
 }
 
 impl TrustBook {
@@ -283,94 +288,19 @@ impl TrustBook {
         pub fn sight(&self, party: &str, catalog: Option<[u8; 32]>, items: &[(&str, [u8; 32])]) -> bool { self.sight_at(party, catalog, items, now_ms()) }
         pub fn due_with_mono(&self, party: &str, now_ms: u64, now_mono_ns: Option<u64>) -> bool { self.lock().get(party).is_some_and(|s| s.due_with_mono(now_ms, now_mono_ns)) }
         pub fn is_stale(&self, party: &str) -> bool { self.lock().get(party).is_some_and(|s| s.stale) }
+        pub fn has_explicit_verify_ttl(&self, party: &str) -> bool { self.lock().get(party).is_some_and(|s| s.configured_verify_ttl_ms.is_some()) }
+        pub fn sighting_seq(&self, party: &str) -> u64 { self.lock().get(party).map_or(0, |s| s.sighting_seq) }
         pub fn drift_observations(&self, party: &str) -> u64 { self.lock().get(party).map_or(0, |s| s.drift_observations) }
         pub fn is_quarantined(&self, party: &str) -> bool { self.lock().get(party).is_some_and(|s| s.quarantined) }
-        pub fn set_verify_policies(&self, policies: &[(String, Option<u64>, Option<u64>)]) { let mut held = self.lock(); for (name, ttl_ms, backoff_ms) in policies { if let Some(p) = held.get_mut(name) { p.configured_verify_ttl_ms = *ttl_ms; p.recovery_backoff_ms = backoff_ms.unwrap_or(0); } } }
-        pub fn begin_verify_flight(&self, party: &str) -> VerifyFlight<'_> { let mut map = crate::lock_of(&self.inflight); if let Some(existing) = map.get(party) { return VerifyFlight::Wait(Arc::clone(existing).notified_owned()); } let notify = Arc::new(tokio::sync::Notify::new()); map.insert(party.to_owned(), Arc::clone(&notify)); VerifyFlight::Leader(VerifyFlightGuard { inflight: &self.inflight, party: party.to_owned(), notify }) }
+        pub fn set_verify_policies(&self, policies: &[(String, Option<u64>, Option<u64>)]) { let mut held = self.lock(); for (name, ttl_ms, backoff_ms) in policies { if let Some(p) = held.get_mut(name) { p.configured_verify_ttl_ms = *ttl_ms; p.recovery_backoff_ms = backoff_ms.unwrap_or(busbar_config::DEFAULT_RECOVERY_BACKOFF_MS); } } }
+        pub fn begin_verify_flight(&self, party: &str) -> VerifyFlight<'_> { let mut map = crate::lock_of(&self.inflight); if let Some((notify, state)) = map.get(party) { let notified = Box::pin(Arc::clone(notify).notified_owned()); return VerifyFlight::Wait(VerifyFlightWaiter { notified, state: Arc::clone(state) }); } let (notify, state) = (Arc::new(tokio::sync::Notify::new()), Arc::new(AtomicU8::new(0))); map.insert(party.to_owned(), (Arc::clone(&notify), Arc::clone(&state))); VerifyFlight::Leader(VerifyFlightGuard { inflight: &self.inflight, party: party.to_owned(), notify, state }) }
         pub fn mark_stale(&self, party: &str, now_ms: u64) -> bool { let mut parties = self.lock(); let Some(s) = parties.get_mut(party) else { return false; }; s.stale = true; s.last_probe_failed_ms = Some(now_ms); true }
         pub fn record_probe_failure(&self, party: &str, now_ms: u64) { if let Some(s) = self.lock().get_mut(party) { s.stale = true; s.last_probe_failed_ms = Some(now_ms); } }
     }
 
-    fn sight_at(
-        &self,
-        party: &str,
-        catalog: Option<[u8; 32]>,
-        items: &[(&str, [u8; 32])],
-        now_ms: u64,
-    ) -> bool {
-        let mut parties = self.lock();
-        let Some(s) = parties.get_mut(party) else {
-            return false;
-        };
-        let mut owed = crate::lock_of(&self.owed);
-        let mut whole = true;
-        if let Some(catalog) = catalog {
-            let hash = text(&catalog);
-            s.last_checked_ms = Some(now_ms);
-            let mono = busbar_plugin_sdk::host_side::cached_mono_ns();
-            s.last_probe_mono_ns = (mono != 0).then_some(mono);
-            s.stale = false;
-            s.last_probe_failed_ms = None;
-            let at_pin = s.pinned.as_deref() == Some(hash.as_str());
-            s.last_seen = Some(hash);
-            if s.pinned.is_some() {
-                if s.pending && !s.quarantined {
-                    s.confirmed = at_pin;
-                } else if !at_pin {
-                    s.drift_observations += 1;
-                    s.last_drift_ms = Some(now_ms);
-                    if !s.quarantined {
-                        audit("trust_drift", party, "");
-                        let row = quarantine_json(&self.label, party, now_ms / 1_000);
-                        owed.insert(quarantine_key(&self.label, party), Some(row));
-                        s.epoch += 1;
-                    }
-                    s.quarantined = true;
-                } else if !s.quarantined || s.last_drift_ms.is_none_or(|at| at <= now_ms) {
-                    if s.quarantined {
-                        owed.insert(quarantine_key(&self.label, party), None);
-                        s.epoch += 1;
-                    }
-                    s.quarantined = false;
-                    s.confirmed = true;
-                }
-            }
-        }
-        for (item, seen) in items {
-            let known = s.items.contains_key(*item);
-            if item.len() > MAX_NAMED || (!known && s.items.len() >= MAX_ITEMS) {
-                whole = false;
-                continue;
-            }
-            let seen = text(seen);
-            let moved = s
-                .approval(item)
-                .filter(|at| *at != seen && !s.demoted.contains(*item))
-                .map(str::to_owned);
-            if let Some(at) = moved {
-                // Persist drift demotion as a ruling row until the next operator decision replaces it.
-                audit("trust_drift", party, item);
-                let fact = Fact {
-                    party: party.to_owned(),
-                    item: Some((*item).to_owned()),
-                    approved: Some(at),
-                    demoted: true,
-                    declared: s.declared.clone(),
-                };
-                let mut row =
-                    ruling_json(&self.label, &fact, Decider::Kernel, now_ms / 1_000, None);
-                // The row replaces the operator's approval at this key, so it says the approval was theirs.
-                if s.granted.contains_key(*item) {
-                    row.insert_str(row.len() - 1, r#","granted":true"#);
-                }
-                owed.insert(ruling_key(&self.label, party, Some(item)), Some(row));
-                s.demoted.insert((*item).to_owned());
-                s.epoch += 1;
-            }
-            s.items.insert((*item).to_owned(), seen);
-        }
-        self.has_owed.store(!owed.is_empty(), Ordering::Release);
-        whole
+    impl_one! {
+        fn sight_at(&self, party: &str, catalog: Option<[u8; 32]>, items: &[(&str, [u8; 32])], now_ms: u64) -> bool { self.sight_at_started(party, catalog, items, now_ms, now_ms) }
+        fn sight_at_started(&self, party: &str, catalog: Option<[u8; 32]>, items: &[(&str, [u8; 32])], now_ms: u64, started_ms: u64) -> bool { let mut parties = self.lock(); let Some(s) = parties.get_mut(party) else { return false; }; let mut owed = crate::lock_of(&self.owed); let mut whole = true; if let Some(catalog) = catalog { let hash = text(&catalog); s.last_checked_ms = Some(now_ms); let mono = busbar_plugin_sdk::host_side::cached_mono_ns(); s.last_probe_mono_ns = (mono != 0).then_some(mono); s.stale = false; s.last_probe_failed_ms = None; s.sighting_seq = s.sighting_seq.saturating_add(1); let at_pin = s.pinned.as_deref() == Some(hash.as_str()); s.last_seen = Some(hash); if s.pinned.is_some() { if s.pending && !s.quarantined { s.confirmed = at_pin; } else if !at_pin { s.drift_observations += 1; s.last_drift_ms = Some(now_ms); if !s.quarantined { audit("trust_drift", party, ""); let row = quarantine_json(&self.label, party, now_ms / 1_000); owed.insert(quarantine_key(&self.label, party), Some(row)); s.epoch += 1; } s.quarantined = true; } else if !s.quarantined || s.last_drift_ms.is_none_or(|at| at <= started_ms && at <= now_ms) { if s.quarantined { owed.insert(quarantine_key(&self.label, party), None); s.epoch += 1; } s.quarantined = false; s.confirmed = true; } } } else if !items.is_empty() && s.pinned.is_none() && (!s.declared.items.is_empty() || s.granted.values().any(Option::is_some)) { s.last_checked_ms = Some(now_ms); let mono = busbar_plugin_sdk::host_side::cached_mono_ns(); s.last_probe_mono_ns = (mono != 0).then_some(mono); s.stale = false; s.last_probe_failed_ms = None; s.sighting_seq = s.sighting_seq.saturating_add(1); } for (item, seen) in items { let known = s.items.contains_key(*item); if item.len() > MAX_NAMED || (!known && s.items.len() >= MAX_ITEMS) { whole = false; continue; } let seen = text(seen); let moved = s.approval(item).filter(|at| *at != seen && !s.demoted.contains(*item)).map(str::to_owned); if let Some(at) = moved { audit("trust_drift", party, item); s.drift_observations += 1; s.last_drift_ms = Some(now_ms); let fact = Fact { party: party.to_owned(), item: Some((*item).to_owned()), approved: Some(at), demoted: true, declared: s.declared.clone() }; let mut row = ruling_json(&self.label, &fact, Decider::Kernel, now_ms / 1_000, None); if s.granted.contains_key(*item) { row.insert_str(row.len() - 1, r#","granted":true"#); } owed.insert(ruling_key(&self.label, party, Some(item)), Some(row)); s.demoted.insert((*item).to_owned()); s.epoch += 1; } s.items.insert((*item).to_owned(), seen); } self.has_owed.store(!owed.is_empty(), Ordering::Release); whole }
     }
 
     impl_one! {
@@ -406,10 +336,10 @@ impl TrustBook {
         if s.revoked || s.pending {
             return DISTRUST_NOT_APPROVED;
         }
+        if s.stale {
+            return DISTRUST_UNSIGHTED;
+        }
         let Some(item) = item else {
-            if s.stale {
-                return DISTRUST_UNSIGHTED;
-            }
             return match (&s.pinned, &s.last_seen) {
                 (Some(_), _) => DISTRUST_NONE,
                 (None, None) => DISTRUST_UNSIGHTED,
@@ -435,29 +365,9 @@ impl TrustBook {
         }
     }
 
-    /// Verifies routing to `party`: `DISTRUST_NONE` when its catalogue or any item is approved.
-    pub fn destination(&self, party: &str) -> u32 {
-        if !self.has_parties.load(Ordering::Acquire) {
-            return DISTRUST_UNKNOWN;
-        }
-        let parties = self.lock();
-        let Some(s) = parties.get(party) else {
-            return DISTRUST_UNKNOWN;
-        };
-        // The counterparty as a whole, as a TRUST_SERVES judges it; an item approval routes to it too.
-        let item_approved = s.granted.values().any(Option::is_some)
-            || s.declared
-                .items
-                .iter()
-                .any(|(item, _)| !matches!(s.granted.get(item), Some(None)));
-        match Self::judge(s, None, None) {
-            DISTRUST_UNSIGHTED | DISTRUST_NOT_APPROVED
-                if item_approved && !s.revoked && !s.pending =>
-            {
-                DISTRUST_NONE
-            }
-            verdict => verdict,
-        }
+    impl_one! {
+        /// Verifies routing to `party`: `DISTRUST_NONE` when its catalogue or any non-demoted item is approved and not stale.
+        pub fn destination(&self, party: &str) -> u32 { if !self.has_parties.load(Ordering::Acquire) { return DISTRUST_UNKNOWN; } let parties = self.lock(); let Some(s) = parties.get(party) else { return DISTRUST_UNKNOWN; }; if s.stale { return DISTRUST_UNSIGHTED; } let item_approved = s.granted.iter().any(|(item, at)| at.is_some() && !s.demoted.contains(item)) || s.declared.items.iter().any(|(item, _)| !matches!(s.granted.get(item), Some(None)) && !s.demoted.contains(item)); match Self::judge(s, None, None) { DISTRUST_UNSIGHTED | DISTRUST_NOT_APPROVED if item_approved && !s.revoked && !s.pending => DISTRUST_NONE, DISTRUST_UNSIGHTED | DISTRUST_NOT_APPROVED if !s.demoted.is_empty() => DISTRUST_CHANGED, verdict => verdict } }
     }
 
     /// TRUST_STATE: the counterparty's verdict, its last catalogue hash and each item it holds a sighting, a ruling
@@ -785,11 +695,12 @@ enum Ask {
 }
 
 impl_one! {
-    /// Canonicalizes `raw_json` according to RFC 8785 (JCS) and computes its SHA-256 digest.
-    pub fn jcs_canonical(raw_json: &[u8]) -> Result<String, &'static str> { let val = json::parse_value(raw_json).map_err(|_| "manifest is not valid JSON")?; let mut out = String::with_capacity(raw_json.len()); jcs_write_value(&val, &mut out)?; Ok(out) }
+    /// Canonicalizes `raw_json` according to RFC 8785 (JCS) with strict duplicate-key rejection and ES6 binary64 numbers.
+    pub fn jcs_canonical(raw_json: &[u8]) -> Result<String, &'static str> { if !json::is_document(raw_json) { return Err("manifest is not a strict JSON document"); } let val = json::parse_value(raw_json).map_err(|_| "manifest is not valid JSON")?; let mut out = String::with_capacity(raw_json.len()); jcs_write_value(&val, &mut out)?; Ok(out) }
     pub fn jcs_sha256(raw_json: &[u8]) -> Result<[u8; 32], &'static str> { Ok(busbar_crypto::sha256(jcs_canonical(raw_json)?.as_bytes())) }
     fn jcs_write_str(s: &str, out: &mut String) { use std::fmt::Write as _; out.push('"'); for ch in s.chars() { match ch { '"' => out.push_str("\\\""), '\\' => out.push_str("\\\\"), '\u{08}' => out.push_str("\\b"), '\u{0c}' => out.push_str("\\f"), '\n' => out.push_str("\\n"), '\r' => out.push_str("\\r"), '\t' => out.push_str("\\t"), c if (c as u32) < 0x20 => { let _ = write!(out, "\\u{:04x}", c as u32); } c => out.push(c) } } out.push('"'); }
-    fn jcs_write_value(val: &json::Value, out: &mut String) -> Result<(), &'static str> { use std::fmt::Write as _; if val.is_null() { out.push_str("null"); } else if let Some(b) = val.as_bool() { out.push_str(if b { "true" } else { "false" }); } else if let Some(s) = val.as_str() { jcs_write_str(s, out); } else if let Some(arr) = val.as_array() { out.push('['); for (i, e) in arr.iter().enumerate() { if i > 0 { out.push(','); } jcs_write_value(e, out)?; } out.push(']'); } else if let Some(obj) = val.as_object() { let mut es: Vec<(&str, &json::Value)> = obj.iter().map(|(k, v)| (k.as_str(), v)).collect(); es.sort_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16())); out.push('{'); for (i, (k, v)) in es.into_iter().enumerate() { if i > 0 { out.push(','); } jcs_write_str(k, out); out.push(':'); jcs_write_value(v, out)?; } out.push('}'); } else if let Some(n) = val.as_i64() { let _ = write!(out, "{n}"); } else if let Some(n) = val.as_u64() { let _ = write!(out, "{n}"); } else if let Some(f) = val.as_f64() { if !f.is_finite() { return Err("non-finite JSON number"); } if f == 0.0 { out.push('0'); } else { out.push_str(&json::to_string(val).map_err(|_| "number serialization failed")?); } } else { return Err("unsupported JSON value"); } Ok(()) }
+    fn jcs_write_f64(f: f64, out: &mut String) -> Result<(), &'static str> { use std::fmt::Write as _; if !f.is_finite() { return Err("non-finite JSON number"); } if f == 0.0 { out.push('0'); return Ok(()); } if f < 0.0 { out.push('-'); } let exp_s = format!("{:e}", f.abs()); let (mant, exp_str) = exp_s.split_once('e').ok_or("number format")?; let exp: i32 = exp_str.parse().map_err(|_| "number exp")?; let digits: String = mant.bytes().filter(|&b| b != b'.').map(char::from).collect(); let s = digits.trim_end_matches('0'); let k = s.len() as i32; let n = exp + 1; if k <= n && n <= 21 { out.push_str(s); for _ in 0..(n - k) { out.push('0'); } } else if 0 < n && n <= 21 { let (hi, lo) = s.split_at(n as usize); out.push_str(hi); out.push('.'); out.push_str(lo); } else if -6 < n && n <= 0 { out.push_str("0."); for _ in 0..(-n) { out.push('0'); } out.push_str(s); } else { let sign = if n - 1 >= 0 { '+' } else { '-' }; if k == 1 { let _ = write!(out, "{s}e{sign}{}", (n - 1).abs()); } else { let (h, t) = s.split_at(1); let _ = write!(out, "{h}.{t}e{sign}{}", (n - 1).abs()); } } Ok(()) }
+    fn jcs_write_value(val: &json::Value, out: &mut String) -> Result<(), &'static str> { if val.is_null() { out.push_str("null"); } else if let Some(b) = val.as_bool() { out.push_str(if b { "true" } else { "false" }); } else if let Some(s) = val.as_str() { jcs_write_str(s, out); } else if let Some(arr) = val.as_array() { out.push('['); for (i, e) in arr.iter().enumerate() { if i > 0 { out.push(','); } jcs_write_value(e, out)?; } out.push(']'); } else if let Some(obj) = val.as_object() { let mut es: Vec<(&str, &json::Value)> = obj.iter().map(|(k, v)| (k.as_str(), v)).collect(); es.sort_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16())); out.push('{'); for (i, (k, v)) in es.into_iter().enumerate() { if i > 0 { out.push(','); } jcs_write_str(k, out); out.push(':'); jcs_write_value(v, out)?; } out.push('}'); } else if let Some(f) = val.as_f64() { jcs_write_f64(f, out)?; } else if let Some(n) = val.as_i64() { jcs_write_f64(n as f64, out)?; } else if let Some(n) = val.as_u64() { jcs_write_f64(n as f64, out)?; } else { return Err("unsupported JSON value"); } Ok(()) }
     struct Sight { party: String, flags: u32, catalog: Option<[u8; 32]>, manifest_doc: Option<Vec<u8>>, items: Vec<(String, [u8; 32])>, manifest_items: Vec<(String, Vec<u8>)> }
 }
 
@@ -801,154 +712,19 @@ pub(crate) struct Asked {
 }
 
 impl_one! {
-    fn apply_sight(book: &TrustBook, sight: Sight, member: Option<&str>) { let Sight { party, flags, mut catalog, manifest_doc, mut items, manifest_items } = sight; if member != Some(party.as_str()) { crate::pipeline::warn(&format!("a sighting named another party than the member sighted; not recorded party={party}")); return; } if flags & p::SIGHT_STALE != 0 { if !book.mark_stale(&party, now_ms()) { crate::pipeline::warn(&format!("a stale sighting was not recorded party={party}")); } return; } if let Some(raw_doc) = manifest_doc { match jcs_sha256(&raw_doc) { Ok(d) => catalog = Some(d), Err(why) => { crate::pipeline::warn(&format!("manifest document JCS failed; marking stale party={party} why={why}")); book.mark_stale(&party, now_ms()); return; } } } for (name, raw) in manifest_items { match jcs_sha256(&raw) { Ok(d) => items.push((name, d)), Err(why) => { crate::pipeline::warn(&format!("manifest item JCS failed; marking stale party={party} item={name} why={why}")); book.mark_stale(&party, now_ms()); return; } } } let refs: Vec<(&str, [u8; 32])> = items.iter().map(|(n, d)| (n.as_str(), *d)).collect(); if !book.sight(&party, catalog, &refs) { crate::pipeline::warn(&format!("a plane sighting was not recorded party={party}")); } }
+    fn apply_sight(book: &TrustBook, sight: Sight, member: Option<(&str, &str)>, started_ms: Option<u64>) { let Sight { party, flags, mut catalog, manifest_doc, mut items, manifest_items } = sight; let Some((_, canonical)) = member.filter(|(w, c)| *w == party || *c == party) else { crate::pipeline::warn(&format!("a sighting named another party than the member sighted; not recorded party={party}")); return; }; let now = now_ms(); if flags & p::SIGHT_STALE != 0 { if !book.mark_stale(canonical, now) { crate::pipeline::warn(&format!("a stale sighting was not recorded party={canonical}")); } return; } if let Some(raw_doc) = manifest_doc { match jcs_sha256(&raw_doc) { Ok(d) => catalog = Some(d), Err(why) => { crate::pipeline::warn(&format!("manifest document JCS failed; marking stale party={canonical} why={why}")); book.mark_stale(canonical, now); return; } } } for (name, raw) in manifest_items { match jcs_sha256(&raw) { Ok(d) => items.push((name, d)), Err(why) => { crate::pipeline::warn(&format!("manifest item JCS failed; marking stale party={canonical} item={name} why={why}")); book.mark_stale(canonical, now); return; } } } let refs: Vec<(&str, [u8; 32])> = items.iter().map(|(n, d)| (n.as_str(), *d)).collect(); if !book.sight_at_started(canonical, catalog, &refs, now, started_ms.unwrap_or(now)) { crate::pipeline::warn(&format!("a plane sighting was not recorded party={canonical}")); } }
 }
 
 impl Asked {
-    /// Takes `item` when it is a trust intent; hands it back otherwise.
-    pub(crate) fn take<'o>(&mut self, item: PlaneOut<'o>) -> Option<PlaneOut<'o>> {
-        match item {
-            PlaneOut::Sight {
-                party,
-                flags,
-                catalog,
-                manifest_doc,
-                items,
-            } => {
-                let (mut hashed, mut raw_items) = (Vec::new(), Vec::new());
-                for rec in items.flatten() {
-                    if rec.tag == p::tag::TR_ITEM {
-                        if let Ok((n, at)) = rec.pair() {
-                            if let Ok(d) = at.try_into() {
-                                hashed.push((n.to_owned(), d));
-                            }
-                        }
-                    } else if rec.tag == p::tag::TR_MANIFEST_ITEM {
-                        if let Ok((n, body)) = rec.pair() {
-                            raw_items.push((n.to_owned(), body.to_vec()));
-                        }
-                    }
-                }
-                self.sights.push(Sight {
-                    party: party.to_owned(),
-                    flags,
-                    catalog,
-                    manifest_doc: manifest_doc.map(|b| b.to_vec()),
-                    items: hashed,
-                    manifest_items: raw_items,
-                });
-            }
-            PlaneOut::Trust {
-                check,
-                op,
-                party,
-                item,
-            } => self.asks.push(Ask::Judge {
-                check,
-                op,
-                party: party.to_owned(),
-                item: item.map(|(name, at)| (name.to_owned(), at)),
-            }),
-            PlaneOut::TrustVerify {
-                check,
-                party,
-                payload,
-                signatures,
-            } => self.asks.push(Ask::Verify {
-                check,
-                party: party.to_owned(),
-                payload: payload.to_vec(),
-                signatures: signatures.to_vec(),
-            }),
-            other => return Some(other),
-        }
-        None
-    }
-
-    /// Whether anything is held.
-    pub(crate) fn pending(&self) -> bool {
-        !self.sights.is_empty() || !self.asks.is_empty()
-    }
-
-    /// What a sighting's `end` stated of `upstream`, the member sighted: its sightings recorded when its reply was read
-    /// whole (`read`), or when `SIGHT_STALE` was explicitly signalled; nothing is left to answer.
-    pub(crate) fn ended(
-        mut self,
-        book: &TrustBook,
-        upstream: &str,
-        read: bool,
-    ) -> Result<(), String> {
-        if !read {
-            self.sights.retain(|s| s.flags & p::SIGHT_STALE != 0);
-        }
-        if !self.sights.is_empty() || !self.asks.is_empty() {
-            self.answer(book, Some(upstream))?;
-        }
-        Ok(())
-    }
-
-    // Applies sightings (restricted to the actual fetched `member` upstream) and encodes `P_TRUST` answers in order.
-    pub(crate) fn answer(
-        &mut self,
-        book: &TrustBook,
-        member: Option<&str>,
-    ) -> Result<Option<Vec<u8>>, String> {
-        for sight in self.sights.drain(..) {
-            apply_sight(book, sight, member);
-        }
-        if self.asks.is_empty() {
-            return Ok(None);
-        }
-        let mut out = Reply::new();
-        for ask in self.asks.drain(..) {
-            let (check, verdict, catalog, states, named) = match ask {
-                Ask::Judge {
-                    check,
-                    op: TRUST_STATE,
-                    party,
-                    ..
-                } => {
-                    let (verdict, catalog, states) = book.state(&party);
-                    (check, verdict, catalog, states, String::new())
-                }
-                Ask::Judge {
-                    check, party, item, ..
-                } => {
-                    let item = item.as_ref().map(|(name, at)| (name.as_str(), *at));
-                    let verdict = book.serves(&party, item);
-                    (check, verdict, None, Vec::new(), String::new())
-                }
-                Ask::Verify {
-                    check,
-                    party,
-                    payload,
-                    signatures,
-                } => {
-                    let (verdict, named) = book.verify(&party, &payload, &signatures);
-                    (check, verdict, None, Vec::new(), named)
-                }
-            };
-            let items: Vec<TrustItem<'_>> = states
-                .iter()
-                .map(|(name, verdict, approved, sighted)| TrustItem {
-                    name,
-                    verdict: *verdict,
-                    approved: *approved,
-                    sighted: *sighted,
-                })
-                .collect();
-            // One TRUST_ANS per TRUST, in intent order: encoded one by one, as the encoder writes a list.
-            let answer = TrustAnswer {
-                check,
-                verdict,
-                catalog,
-                items: &items,
-                named: &named,
-            };
-            encode_trust_answers(&mut out, &[answer])
-                .map_err(|_| "the trust answers do not fit".to_owned())?;
-        }
-        Ok(Some(out.as_bytes().to_vec()))
+    impl_one! {
+        /// Whether anything is held.
+        pub(crate) fn pending(&self) -> bool { !self.sights.is_empty() || !self.asks.is_empty() }
+        pub(crate) fn ended(self, book: &TrustBook, upstream: &str, read: bool) -> Result<(), String> { self.ended_for(book, (upstream, upstream), read, None) }
+        pub(crate) fn ended_for(mut self, book: &TrustBook, member: (&str, &str), read: bool, started_ms: Option<u64>) -> Result<(), String> { if !read { self.sights.retain(|s| s.flags & p::SIGHT_STALE != 0); } if !self.sights.is_empty() || !self.asks.is_empty() { self.answer_for(book, Some(member), started_ms)?; } Ok(()) }
+        pub(crate) fn answer(&mut self, book: &TrustBook, member: Option<&str>) -> Result<Option<Vec<u8>>, String> { self.answer_for(book, member.map(|m| (m, m)), None) }
+        /// Takes `item` when it is a trust intent; hands it back otherwise.
+        pub(crate) fn take<'o>(&mut self, item: PlaneOut<'o>) -> Option<PlaneOut<'o>> { match item { PlaneOut::Sight { party, flags, catalog, manifest_doc, items } => { let (mut hashed, mut raw_items) = (Vec::new(), Vec::new()); for rec in items.flatten() { if rec.tag == p::tag::TR_ITEM { if let Ok((n, at)) = rec.pair() { if let Ok(d) = at.try_into() { hashed.push((n.to_owned(), d)); } } } else if rec.tag == p::tag::TR_MANIFEST_ITEM { if let Ok((n, body)) = rec.pair() { raw_items.push((n.to_owned(), body.to_vec())); } } } self.sights.push(Sight { party: party.to_owned(), flags, catalog, manifest_doc: manifest_doc.map(|b| b.to_vec()), items: hashed, manifest_items: raw_items }); } PlaneOut::Trust { check, op, party, item } => self.asks.push(Ask::Judge { check, op, party: party.to_owned(), item: item.map(|(n, at)| (n.to_owned(), at)) }), PlaneOut::TrustVerify { check, party, payload, signatures } => self.asks.push(Ask::Verify { check, party: party.to_owned(), payload: payload.to_vec(), signatures: signatures.to_vec() }), other => return Some(other) } None }
+        pub(crate) fn answer_for(&mut self, book: &TrustBook, member: Option<(&str, &str)>, started_ms: Option<u64>) -> Result<Option<Vec<u8>>, String> { for sight in self.sights.drain(..) { apply_sight(book, sight, member, started_ms); } if self.asks.is_empty() { return Ok(None); } let mut out = Reply::new(); for ask in self.asks.drain(..) { let (check, verdict, catalog, states, named) = match ask { Ask::Judge { check, op: TRUST_STATE, party, .. } => { let (v, c, st) = book.state(&party); (check, v, c, st, String::new()) } Ask::Judge { check, party, item, .. } => { let it = item.as_ref().map(|(n, at)| (n.as_str(), *at)); (check, book.serves(&party, it), None, Vec::new(), String::new()) } Ask::Verify { check, party, payload, signatures } => { let (v, nm) = book.verify(&party, &payload, &signatures); (check, v, None, Vec::new(), nm) } }; let items: Vec<TrustItem<'_>> = states.iter().map(|(name, verdict, approved, sighted)| TrustItem { name, verdict: *verdict, approved: *approved, sighted: *sighted }).collect(); let answer = TrustAnswer { check, verdict, catalog, items: &items, named: &named }; encode_trust_answers(&mut out, &[answer]).map_err(|_| "the trust answers do not fit".to_owned())?; } Ok(Some(out.as_bytes().to_vec())) }
     }
 }
 

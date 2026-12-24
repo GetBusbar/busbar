@@ -12,10 +12,10 @@ agents:
     url: https://billing.internal.example
     auth:
       connection:
-        authorization_url: https://idp.example/oauth/authorize
-        token_url: https://idp.example/oauth/token
+        authorization_endpoint: https://idp.example/oauth/authorize
+        token_endpoint: https://idp.example/oauth/token
         client_id: busbar-billing
-        client_secret: { env: BILLING_CLIENT_SECRET }
+        credential: { env: BILLING_CLIENT_SECRET }
         redirect_uri: https://gateway.example/auth/connect/callback
         scopes: [billing.read]
 ```
