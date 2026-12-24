@@ -350,18 +350,18 @@
 # D_ANSWER_SLAB opt-in, unified TransportOut::SlabHead across busbar-host and plugin-loader, Q24 custody,
 # unpacked flat H1 passthrough, and batched audit chain; zero *_one! packing macros in slab.rs, RC3 59959 / 60500.
 busbar	1815
-busbar-admin	9469
+busbar-admin	9467
 busbar-artifact-verifier	4761
 busbar-config	5541
 busbar-contract	16624
 busbar-crypto	3453
 busbar-crypto-backend	1797
-busbar-engine	33447
+busbar-engine	33483
 busbar-ffi	5059
-busbar-host	9810
+busbar-host	9827
 busbar-kernel-breaker	1736
 busbar-plugin-sdk	44574
 busbar-ports	2735
 busbar-seal	41
 plugin-loader	18872
-total	159734
+total	159785
