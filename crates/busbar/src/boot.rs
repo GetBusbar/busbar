@@ -1450,22 +1450,20 @@ fn serve(prepared: Prepared) -> Result<u8, Refused> {
                          tasks stay on the control runtime) runtimes={workers}"
                     ),
                 );
-                for listener in &listeners {
+                for l in &listeners {
                     let line = format!(
                         "data door listening through the connector listen={}",
-                        listener.addr()
+                        l.addr()
                     );
                     for _ in 0..workers {
                         log("DEBUG", &line);
                     }
                 }
-                for listener in &admin_listeners {
+                for l in &admin_listeners {
+                    let addr = l.addr();
                     log(
                         "DEBUG",
-                        &format!(
-                            "admin listening through the connector listen={}",
-                            listener.addr()
-                        ),
+                        &format!("admin listening through the connector listen={addr}"),
                     );
                 }
             }
@@ -1482,7 +1480,9 @@ fn serve(prepared: Prepared) -> Result<u8, Refused> {
                 )?);
             }
             running = Some(carriers::serve(listeners, Arc::clone(&node))?);
-            let _ = carriers::release_boot_pages();
+            if cfg!(target_os = "linux") && carriers::release_boot_pages() == 0 {
+                log("WARN", "post-boot page release advised 0 bytes");
+            }
             for addr in addrs {
                 log("INFO", &format!("busbar listening listen={addr}"));
             }
