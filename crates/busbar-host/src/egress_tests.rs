@@ -234,3 +234,40 @@ fn a_private_reach_entry_the_instance_does_not_declare_is_refused_at_check() {
         "{refused:?}"
     );
 }
+
+const CLASSES: [u32; 5] = [
+    egress::DEFAULT,
+    egress::PROVIDER,
+    egress::OPERATOR_INFRASTRUCTURE,
+    egress::OPEN_WEB,
+    egress::LOOPBACK_ALLOWED,
+];
+
+#[test]
+fn private_is_refused_in_every_class_without_the_operators_reach() {
+    let private: IpAddr = "10.0.0.9".parse().expect("an address");
+    let url = "https://10.0.0.9:8443/token";
+    for class in CLASSES {
+        let frozen = [fetch(class, "https://10.0.0.9:8443")];
+        let reach = |lifts: &[String]| {
+            let reach = admitted_with_consent(&frozen, url, class, false, lifts);
+            reach.expect("a declared endpoint")
+        };
+        let refused = |reach| crate::needs::refused_address(private, reach).is_some();
+        assert!(refused(reach(&[])), "class {class}");
+        let lift = ["https://10.0.0.9:8443".to_owned()];
+        assert!(!refused(reach(&lift)), "class {class}, consented");
+    }
+}
+
+#[test]
+fn a_configured_open_web_target_keeps_its_class_and_is_refused_a_private_address() {
+    let frozen = [fetch(egress::OPEN_WEB, "https://hooks.example.com")];
+    let url = "https://hooks.example.com/in";
+    let reach = admitted(&frozen, url, egress::OPEN_WEB).expect("admitted");
+    assert_eq!(reach, Reach::Public, "being written lifts nothing");
+    let private: IpAddr = "192.168.1.4".parse().expect("an address");
+    assert!(crate::needs::refused_address(private, reach).is_some());
+    let infrastructure = egress::OPERATOR_INFRASTRUCTURE;
+    assert_eq!(admitted(&frozen, url, infrastructure), None);
+}

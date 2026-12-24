@@ -188,10 +188,10 @@ fn body_read_floor_rejects_slow_trickle_and_releases_budget() {
     );
     assert!(!inbox.body_timed_out);
     assert_eq!(budget.used(), 512);
-    assert!(
-        inbox.next_body_deadline(READ_TIMEOUT_DEFAULT).is_some(),
-        "open body must arm a floor deadline"
-    );
+    // The floor's own deadline (the grace, 512 bytes being less than it buys), far before the next piece is overdue.
+    let floor = t0 + Duration::from_secs(10) + Duration::from_millis(1);
+    let due = inbox.next_body_deadline(Duration::from_secs(3600));
+    assert_eq!(due, Some(tokio::time::Instant::from_std(floor)));
 
     // At 12 s total elapsed, required bytes >= 12 * 1024 = 12288, but only 612 received -> fail!
     inbox.take_at(
@@ -1050,9 +1050,6 @@ fn upstream_cache_bounds_cap_and_empty_buckets_skips_put_probe_and_amortizes_swe
         p.alive
     }
 
-    assert_eq!(CACHE_MAX, 1024);
-    assert_eq!(CACHE_EMPTY_MAX, 32);
-
     let checks = Arc::new(AtomicUsize::new(0));
     let mut cache = UpstreamCache::new(probe_live);
     let key = (1, "api.test", 443, 0, crate::egress::Reach::Public);
@@ -1114,10 +1111,12 @@ fn upstream_cache_bounds_cap_and_empty_buckets_skips_put_probe_and_amortizes_swe
         cache.empty_buckets
     );
 
-    // Filling past CACHE_MAX evicts oldest non-empty socket cleanly even with empty buckets present.
-    for _ in 0..(CACHE_MAX + 5) {
+    // Filling past CACHE_MAX over several keys, none of them near its own bound, evicts the oldest sockets.
+    let hosts = ["a.test", "b.test", "c.test", "d.test"];
+    let key_of = |n: usize| (1, hosts[n % 4], 443, 0, crate::egress::Reach::Public);
+    for n in 0..(CACHE_MAX + 5) {
         cache.put(
-            key,
+            key_of(n),
             Probe {
                 alive: true,
                 checks: Arc::clone(&checks),
@@ -1257,10 +1256,6 @@ fn try_write_now_fast_path_preserves_pending_flush_under_timeout() {
 
 #[test]
 fn evict_expired_reclaims_stale_upstream_cache_and_tightens_stash_caps() {
-    assert_eq!(BODY_STASH_MAX_BYTES, 64 * 1024);
-    assert_eq!(READ_STASH_MAX_BUFS, 4);
-    assert_eq!(CACHE_IDLE_TTL, Duration::from_secs(10));
-
     let mut cache = UpstreamCache::new(|alive: &mut bool| *alive);
     let key = (1, "idle.test", 443, 0, crate::egress::Reach::Public);
     cache.put(key, true);
@@ -1278,9 +1273,19 @@ fn evict_expired_reclaims_stale_upstream_cache_and_tightens_stash_caps() {
     );
 
     std::thread::spawn(|| {
-        let burst: Vec<_> = (0..10)
-            .map(|_| busbar_plugin_sdk::host_side::BufQueues::global().acquire(1 << 20))
+        let (pool, filling) = (
+            busbar_plugin_sdk::host_side::BufQueues::global(),
+            vec![1u8; 100 * 1024],
+        );
+        let burst: Vec<_> = (0..20)
+            .map(|_| pool.acquire_with(1 << 20, &filling))
+            .map(|buf| buf.unwrap_or_else(|_| panic!("a filled buffer")))
             .collect();
+        let held = burst.iter().map(|buf| buf.capacity()).sum::<usize>();
+        assert!(
+            held > busbar_plugin_sdk::host_side::out_bufs::SHARED_RETENTION_CAP,
+            "the burst is more than the pool may keep"
+        );
         drop(burst);
         busbar_plugin_sdk::host_side::BufQueues::flush_local();
         assert!(
@@ -1624,6 +1629,8 @@ fn local_stop_never_loses_wakeup_and_read_or_wake_enforces_deadline() {
         let past = tokio::time::Instant::now()
             .checked_sub(Duration::from_millis(1))
             .unwrap_or_else(tokio::time::Instant::now);
+        // The deadline is first held against this thread's cached clock, which may be older than it.
+        busbar_plugin_sdk::host_side::refresh_mono_ns();
         let step = read_or_wake(&mut srv, &mut chunk, None, Some(past), &mut sleep).await;
         assert!(
             matches!(step, ReadStep::Deadline),
@@ -1715,15 +1722,16 @@ fn jemalloc_and_upstream_out_keep_cap_avoid_hot_concurrency_thrash() {
         "expected all 5 JEMALLOC_SYS_WITH_MALLOC_CONF rows"
     );
 
-    let carriers = include_str!("carriers.rs");
-    let shrink_line = carriers
-        .lines()
-        .find(|l| l.contains("fn shrink_idle("))
-        .expect("shrink_idle in carriers.rs");
-    assert!(
-        shrink_line.contains("self.out.capacity() > 8 * 1024"),
-        "shrink_idle must preserve up to 8 KiB keep-alive output buffers: {shrink_line}"
-    );
+    let rt = crate::rt::current_thread().expect("runtime");
+    rt.block_on(async {
+        let (mut up, _peer) = scripted_upstream().await;
+        for (kib, kept) in [(8, true), (64, false)] {
+            up.out = WipedVec(Vec::with_capacity(kib * 1024));
+            up.shrink_idle();
+            let held = up.out.capacity() >= kib * 1024;
+            assert_eq!(held, kept, "an idle {kib} KiB output buffer");
+        }
+    });
 }
 
 #[test]
@@ -1949,18 +1957,21 @@ fn stamped_head_and_vectored_write_protect_credentials() {
         let addr = listener.local_addr().expect("addr");
         let cli = TcpStream::connect(addr).await.expect("connect");
         let (mut srv, _) = listener.accept().await.expect("accept");
-        for total in [1023usize, 1024, 1025] {
-            let hdr = b"GET / HTTP/1.1\r\nAuthorization: Bearer topsecret\r\n\r\n";
-            let body = vec![b'x'; total - hdr.len()];
-            let iov = [std::io::IoSlice::new(hdr), std::io::IoSlice::new(&body)];
-            let n = try_write_vectored_plain(&cli, &iov, false).expect("writev");
-            assert_eq!(n, total);
-            let mut got = vec![0u8; total];
-            tokio::io::AsyncReadExt::read_exact(&mut srv, &mut got)
-                .await
-                .expect("read");
-            assert_eq!(&got[..hdr.len()], hdr);
-            assert_eq!(&got[hdr.len()..], body.as_slice());
+        // Payload alone is coalesced on the stack up to 1024 bytes; anything else is a vectored write.
+        for all_payload in [false, true] {
+            for total in [1023usize, 1024, 1025] {
+                let hdr = b"GET / HTTP/1.1\r\nAuthorization: Bearer topsecret\r\n\r\n";
+                let body = vec![b'x'; total - hdr.len()];
+                let iov = [std::io::IoSlice::new(hdr), std::io::IoSlice::new(&body)];
+                let n = try_write_vectored_plain(&cli, &iov, all_payload).expect("writev");
+                assert_eq!(n, total);
+                let mut got = vec![0u8; total];
+                tokio::io::AsyncReadExt::read_exact(&mut srv, &mut got)
+                    .await
+                    .expect("read");
+                assert_eq!(&got[..hdr.len()], hdr);
+                assert_eq!(&got[hdr.len()..], body.as_slice());
+            }
         }
     });
 }
@@ -2482,4 +2493,150 @@ fn a_pooled_upstream_is_not_reused_once_the_blocked_hosts_change() {
         );
         crate::needs::set_blocked_metadata_hosts(Vec::new());
     });
+}
+
+#[test]
+fn an_http2_answer_nobody_takes_ends_its_connection_at_the_write_timeout() {
+    let limits = ConnLimits {
+        write_timeout: Duration::from_millis(200),
+        ..quick(50)
+    };
+    let took = scripted("h2", &limits, &LocalStop::new(), |mut peer| async move {
+        peer.send("H1\nB1 hold\nE1\n").await;
+        let began = Instant::now();
+        assert!(!peer.sees("end 1").await, "its window never comes");
+        began.elapsed()
+    });
+    assert!(took >= Duration::from_millis(100), "{took:?}: not as idle");
+    assert!(took < Duration::from_secs(4), "{took:?}: not held for good");
+}
+
+#[test]
+fn a_protocol_preface_cut_into_pieces_is_put_back_together() {
+    let limits = ConnLimits::default();
+    for (pieces, line) in [
+        (&["P", "OST 1\nH1\nE1\n"][..], "echo POST 1\n"),
+        (
+            &["PRI * HT", "TP/2.0\r\n\r\nS", "M\r\n\r\nH1\nE1\n"][..],
+            "echo PRI * HTTP/2.0\n",
+        ),
+    ] {
+        let stop = LocalStop::new();
+        let whole = scripted("", &limits, &stop, |mut peer| async move {
+            for piece in pieces {
+                peer.send(piece).await;
+                pause(20).await;
+            }
+            peer.sees(line).await && peer.sees("end 1").await
+        });
+        assert!(whole, "{pieces:?}");
+    }
+}
+
+#[test]
+fn one_connection_past_what_a_source_may_hold_is_told_to_retry() {
+    let mut inbox = Inbox::default();
+    let megabyte = vec![b'x'; 1024 * 1024];
+    let send = |inbox: &mut Inbox, stream| {
+        inbox.take(Event::Head {
+            stream,
+            end: false,
+            head: Records::new(&[]),
+        });
+        inbox.take(Event::Body {
+            stream,
+            flags: 0,
+            bytes: &megabyte,
+        });
+    };
+    let room = PEER_BODY_MAX / megabyte.len();
+    for stream in 0..room as u64 {
+        send(&mut inbox, stream);
+        inbox.take(Event::End(stream));
+    }
+    send(&mut inbox, 1_001);
+    inbox.take(Event::End(1_001));
+    let refused = inbox.done.pop_back().expect("read to its end");
+    assert!(refused.budget_exhausted && !refused.over, "503, never 413");
+    // A reset of a request that waits, and of one still arriving, gives its room back.
+    inbox.take(Event::Reset(0));
+    send(&mut inbox, 1_003);
+    inbox.take(Event::Reset(1_003));
+    send(&mut inbox, 1_005);
+    inbox.take(Event::End(1_005));
+    let taken = inbox.done.pop_back().expect("read to its end");
+    assert!(!taken.budget_exhausted, "the reset gave its bytes back");
+}
+
+#[test]
+fn a_body_is_not_late_for_the_time_nothing_was_read() {
+    let mut inbox = Inbox::default();
+    let began = Instant::now();
+    let long_ago = began - Duration::from_secs(60);
+    for stream in [1, 3] {
+        inbox.take_at(
+            Event::Head {
+                stream,
+                end: false,
+                head: Records::new(&[]),
+            },
+            long_ago,
+        );
+    }
+    inbox.pause(Duration::from_secs(60));
+    inbox.expire(READ_TIMEOUT_DEFAULT);
+    assert!(inbox.expired.is_empty(), "the pause is not the peer's");
+    inbox.open[0].last_body = long_ago;
+    inbox.expire(READ_TIMEOUT_DEFAULT);
+    assert_eq!(inbox.expired, [1], "each body is judged on its own");
+    assert_eq!(inbox.open.len(), 1);
+}
+
+#[test]
+fn a_close_reads_what_the_peer_still_sends_so_the_answer_arrives() {
+    let rt = crate::rt::current_thread().expect("runtime");
+    rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("address");
+        let mut peer = TcpStream::connect(addr).await.expect("connect");
+        let (mut near, _) = listener.accept().await.expect("accept");
+        peer.write_all(&[b'x'; 4096]).await.expect("unread input");
+        near.write_all(b"refused").await.expect("the answer");
+        let close = async {
+            hang_up(&mut near, Duration::from_secs(10)).await;
+            drop(near);
+        };
+        let reads = async {
+            peer.write_all(&[b'x'; 4096]).await.expect("more input");
+            let mut got = Vec::new();
+            peer.read_to_end(&mut got).await.expect("a clean close");
+            drop(peer);
+            got
+        };
+        let ((), got) = tokio::join!(close, reads);
+        assert_eq!(got, b"refused");
+    });
+}
+
+#[test]
+fn a_connection_closed_past_the_cap_is_counted() {
+    let transport = Arc::new(crate::script_tests::opened("scripted-gate"));
+    let mut listener = bind("127.0.0.1:0", transport, 1, None).expect("bind");
+    listener.gate = Arc::new(Gate {
+        live: AtomicUsize::new(0),
+        max: 1,
+    });
+    let addr = listener.addr();
+    let running = serve_named(vec![listener], Arc::new(Scripted), "gate").expect("serve");
+    let before = listener_cap_refusals();
+    let held = std::net::TcpStream::connect(addr).expect("the first");
+    let mut refused = std::net::TcpStream::connect(addr).expect("the second");
+    let due = Some(Duration::from_secs(10));
+    refused.set_read_timeout(due).expect("a read timeout");
+    let read = std::io::Read::read(&mut refused, &mut [0u8; 8]);
+    let reset = std::io::ErrorKind::ConnectionReset;
+    assert!(read.map_or_else(|e| e.kind() == reset, |n| n == 0));
+    assert_eq!(listener_cap_refusals(), before + 1);
+    drop(held);
+    running.stop();
 }

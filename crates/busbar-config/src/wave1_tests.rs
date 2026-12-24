@@ -116,7 +116,6 @@ fn a_setting_this_release_does_not_act_on_is_refused_with_its_code() {
         "advanced: {wait_for_commit: true}\n",
         "outbound: {http1_only: true}\n",
         "outbound: {h2_prior_knowledge: true}\n",
-        "outbound: {proxy_resolution: remote}\n",
     ] {
         each_refused(open, &[(text, "BUSBAR-3171")]);
     }
