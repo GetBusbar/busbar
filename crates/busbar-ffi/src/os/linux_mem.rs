@@ -86,6 +86,48 @@ Swap:                  0 kB
         assert_eq!(got, vec![(0x100000, 0x2000), (0x102000, 0x4000)]);
     }
 
+    #[test]
+    fn bolt_far_phoff_and_shared_boundary_page_trims_text_mapping() {
+        // Simulate 13c BOLT ELF layout: e_phoff = 858_488 (> 8 KiB) and .text (r-xp, ends at
+        // 0x22f2000) sharing 1 boundary page (0x22f1000..0x22f2000) with RW/RELRO.
+        let phoff: usize = 858_488;
+        let mut buf = vec![0u8; phoff + 4 * 56];
+        buf[0..4].copy_from_slice(b"\x7fELF");
+        buf[4] = 2; // ELF64
+        buf[5] = 1; // little-endian
+        buf[32..40].copy_from_slice(&(phoff as u64).to_le_bytes()); // e_phoff
+        buf[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
+        buf[56..58].copy_from_slice(&4u16.to_le_bytes()); // e_phnum
+        let mut put_ph = |idx: usize, ptype: u32, pflags: u32, off: u64, filesz: u64| {
+            let at = phoff + idx * 56;
+            buf[at..at + 4].copy_from_slice(&ptype.to_le_bytes());
+            buf[at + 4..at + 8].copy_from_slice(&pflags.to_le_bytes());
+            buf[at + 8..at + 16].copy_from_slice(&off.to_le_bytes());
+            buf[at + 32..at + 40].copy_from_slice(&filesz.to_le_bytes());
+        };
+        put_ph(0, PT_LOAD, 4, 0x0000, 0x195_7000); // R (.rodata)
+        put_ph(1, PT_LOAD, 5, 0x195_7000, 0x99_b000); // RX (.text, ends at 0x22f2000)
+        put_ph(2, PT_LOAD, 6, 0x22f_1800, 0x1_0000); // RW (starts inside 0x22f1000)
+        put_ph(3, PT_GNU_RELRO, 4, 0x22f_1800, 0x8000); // RELRO (starts inside 0x22f1000)
+
+        let excluded = excluded_elf_ranges(&buf, 4096).expect("far e_phoff must parse");
+        assert!(excluded.contains(&(0x22f_1000, 0x230_2000)));
+        assert!(excluded.contains(&(0x22f_1000, 0x22f_a000)));
+
+        let smaps = "\
+10000000-1099b000 r-xp 01957000 fd:01 42 /usr/bin/busbar
+Private_Dirty:         0 kB
+Anonymous:             0 kB
+Swap:                  0 kB
+";
+        let got = collect_clean_ranges(smaps, "/usr/bin/busbar", &excluded, 4096);
+        assert_eq!(
+            got,
+            vec![(0x1000_0000, 0x99_a000)],
+            "r-xp .text must trim the shared 0x22f1000 boundary page instead of dropping all 9,832 KiB"
+        );
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn release_boot_pages_runs_safely_on_current_linux_process() {
