@@ -10,6 +10,59 @@ report is written, so a caller that trains on it (the release PGO and BOLT workl
 `release/pgo-workload.args`) cannot go green on a binary that refuses every scenario. A case
 SKIPPED for a missing input (`--plugins-dir`) is not a failure.
 
+A gateway that runs out of room fails the run at once, however many other requests succeeded. One 503 whose body
+says `is at capacity` (the audit journal, the plane audit evidence queue, the inbound cap), in the c=1 probe, the
+warmup, the load window or the background load, is counted as `capacity 503`, fails its case and ends the run: no
+further scenario boots, the report is written, and the exit status is 3. The gateway log is read too, for a full
+queue met by an answer already under way, which is cut without a 503.
+
+Reports and console output retain a diagnostic for each unexpected HTTP status, with a static
+route label and allowlisted error kind. Response bodies, query strings and unknown error values
+are never included. A later 502 therefore stays visible when a capacity 503 was the first failure.
+No failure tolerance changes: the sustained gate still rejects every
+unexpected response. Open-rate workloads keep their offered rate during the one-connection
+probe; `admin-ops` reserves mutation-budget headroom while continuing its normal read traffic.
+
+CI's `sustained-load` job uses `sustained-load.py` with the real default binary and the
+`production-mix` scenario. It requires a continuous 60-second measured window, progress in every
+second, at least 1,024 successful requests, checked response bodies, successful background admin
+traffic, and no request errors or capacity refusals. The report is bound to the binary digest and
+source commit. JSON, text, verdict and gateway logs are retained; temporary configuration and
+credentials are removed. This is a workload regression gate, not a throughput comparison or a
+proof of persistence across restart; journal commit/readback and restart tests cover durability.
+
+The same CI command then runs `--drain` separately for `llm-openai-hot` and `plane-mcp`.
+This selects the first OpenAI hot workload and MCP `tools/call`. Each keeps offering 100 requests/s
+for 55 seconds: 15 seconds steady, 10 seconds with an additional uncapped closed-loop burst
+(128 OpenAI or 32 MCP clients), then 30 seconds at the original nonzero offered rate. No quiet
+period or restart separates the burst from recovery. A separate thread samples
+`GET /api/v1/admin/audit/head?view=drain` once per second; every snapshot is in the JSON report.
+
+The drain gate requires journal commits and batches in every five-second interval, and MCP plane
+evidence commits in every interval too. Recovery must pass the end-of-burst `staged` journal
+position and its final five snapshots must each show at most 32 combined intake items, pending
+frames and plane reservations. These fixed limits do not grow with configured queue capacities.
+Missing, late, non-durable or malformed snapshots, any audit drop/commit error, stopped traffic,
+failed response/body assertion or capacity refusal fail the run. `durable` here means journal
+backing is active (the scenario uses the real memory store), not persistence across restart.
+
+### Audit pressure on a dedicated ARM64 host
+
+Before training, `pressure.py` starts one ordinary release gateway and one loopback OpenAI mock.
+The memory store keeps the journal active. Traffic continues at 100 requests/s for 109 seconds.
+After 15 seconds, 256 keep-alive clients offer a further 80,000 requests/s for 64 seconds.
+The central 60 seconds are fixed in advance. Each must have at least 75,000 successful, checked
+body completions. Scheduled arrivals and late completions cannot fill a missed window.
+Every five seconds in the same minute must have at least 375,000 newly acknowledged successful
+request records. The counter excludes stamps, controls, admin operations and unsuccessful requests.
+
+The two guard seconds at each end still count for errors and request accounting. Recovery lasts
+30 seconds under continuing traffic. A failed response, missing evidence, drop, failed commit,
+missed end watermark, or backlog above 32 in the last five samples fails the run. The sanitized
+receipt records the binary and source, response completions, commit progress, queue depth and
+errors. This is a writer-capacity test. The scored four-core comparison and instrumented PGO
+and BOLT workloads have separate qualification requirements.
+
 It is one of the two dev perf tools (owner decision 121): `busbar-plugin-bench` measures one plugin
 alone; this measures the product. The onthebench engine stays the source of the website numbers.
 

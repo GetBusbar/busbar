@@ -95,28 +95,33 @@ One important guard: a `context_length` mapping in `error_map` is **suppressed o
   <text paint-order="stroke" stroke="#111a2e" stroke-width="5" stroke-linejoin="round" x="632" y="220" text-anchor="middle" fill="#fca5a5" font-size="11">(doubled cooldown)</text>
 </svg>
 
-**Closed**: the lane is healthy and receives traffic. Failures increment the lane's consecutive failure streak (`streak`) and error counter (`err`). Sub-threshold failures (`streak < consecutive_n`) do not arm a cooldown; the lane stays eligible until the streak reaches `consecutive_n`.
+**Closed**: the lane is healthy and receives traffic. Failures increment the lane's consecutive failure streak (`streak`), error counter (`err`), and (when any pool using the lane is in `error_rate` mode) the sliding outcome window.
+
+**Cooling** (soft cooldown): when `soft_cooldown` is enabled (the default for multi-member sets on planes that do not declare `FB_TRIP_ONLY`), a sub-threshold failure benches the lane temporarily without tripping it open. Subsequent failures while cooling still count toward the trip threshold, and a failure after the soft cooldown expires escalates deterministically with the streak (`min(base_cooldown_secs * 2^(streak - 1), max_cooldown_secs)`). `/stats` reports this state as `breaker_state: "cooling"` with `usable: false`.
 
 **Open**: the lane is tripped and skipped during member selection until its cooldown expires (`now < cooldown_until_ms`). Requests during this period fail over to another member or fall through to the pool's `on_exhausted` handling.
 
-**HalfOpen**: when the cooldown expires (`now >= cooldown_until_ms`), the lane becomes eligible again for selection. `/healthz`, `/readyz`, and `/stats` reads are side-effect-free. If a subsequent attempt succeeds, the lane recovers to Closed (clearing `streak`, `cooldown_until_ms`, and the backoff counter). If it fails, a compare-and-swap on `cooldown_until_ms` returns the lane to Open with a doubled cooldown.
+**HalfOpen**: when the cooldown expires (`now >= cooldown_until_ms`), the lane becomes eligible again for selection for a single recovery probe. `/healthz`, `/readyz`, and `/stats` reads are side-effect-free. If the probe succeeds, the lane recovers to Closed (clearing `streak`, `cooldown_until_ms`, the outcome window, and the backoff counter). If it fails, the lane returns to Open with a doubled cooldown.
 
 ## Trip conditions
 
-Configure per pool with `breaker.trip`:
+Configure per pool with `breaker.trip`. Two trip modes are supported:
 
-The live engine evaluates **consecutive failures** (`consecutive_n`), defaulting to **3 consecutive failures** (`consecutive_n: 3`):
+- **`consecutive`** (default when `breaker:` is omitted or `trip.mode` is omitted with no error-rate fields): trips after `consecutive_n` consecutive failures (default `3`, must be `>= 1`).
+- **`error_rate`**: trips when at least `min_requests` outcomes (default `5`, must be `>= 1`) have been observed in the last `window_secs` seconds (default `30`, must be `>= 1`) and `errors / total >= threshold` (default `0.5`, must be in `(0.0, 1.0]`). If `trip.mode` is omitted but any of `threshold`, `window_secs`, or `min_requests` is written, `error_rate` is inferred for 1.5.5 compatibility.
 
 ```yaml
 breaker:
+  soft_cooldown: true     # default: true for multi-member sets (unless FB_TRIP_ONLY), false for single-member
   trip:
-    mode: consecutive
-    consecutive_n: 3    # default: trip after 3 consecutive failures (floored at 1)
+    mode: consecutive     # or: error_rate
+    consecutive_n: 3      # consecutive mode: trip after 3 consecutive failures (>= 1)
+    # window_secs: 30     # error_rate mode: sliding window in seconds (>= 1)
+    # threshold: 0.5      # error_rate mode: error fraction in (0.0, 1.0]
+    # min_requests: 5     # error_rate mode: minimum outcomes before evaluating (>= 1)
 ```
 
-When a pool omits `breaker:` or `breaker.trip.consecutive_n`, the default is `3` consecutive failures (`BREAKER = (3, 15, 120)` in `crates/busbar-config/src/planes.rs`). A value of `0` is floored to `1`.
-
-Note on `error_rate`: although legacy configuration schemas mention `trip.mode: error_rate` (`window_secs`, `threshold`, `min_requests`), the live engine breaker (`busbar-config::planes::breaker_of` and `busbar-engine::pipeline::LaneStats::record`) does not evaluate sliding-window error rates. Only `consecutive_n` controls when a lane trips.
+Invalid or out-of-range `breaker:` settings (including unknown `trip.mode` values, `0` counts or cooldowns, `max_cooldown_secs < base_cooldown_secs`, or `threshold` outside `(0.0, 1.0]`) are refused at load with `BUSBAR-3110`.
 
 ## Cooldown and backoff
 
@@ -142,7 +147,7 @@ Default cooldowns (when `breaker:` is omitted or fields are omitted): `base_cool
 **Auth and billing responses (`401`, `403`)**: in the live engine (`crates/busbar-engine/src/exchange.rs`), `401` and `403` responses on served attempts leave the lane **neutral** (`leave_lane_neutral`) rather than arming a 30-minute sticky hard-down cooldown. While `limits.hard_down_cooldown_secs` is still validated (`>= 1`) at config load, the lane breaker does not apply a separate sticky hard-down state.
 
 - **Passthrough credentials**: a `401`, `403`, or `429` on an attempt carrying the caller's own credential (passthrough / BYOK) is treated as the caller's fault (`callers_fault`), so the breaker records nothing and one caller's bad key or exhausted quota never benches a shared lane.
-- **`/stats` reporting**: `/stats` always reports `dead: false` and `dead_reason: ""` for lanes (it does not report `"upstream hard-down"`). When a lane is tripped, `/stats` shows `usable: false`, `breaker_state: "open"`, `availability: "breaker_open"`, a non-zero `cooldown_remaining_s`, and the current `streak`.
+- **`/stats` reporting**: `/stats` always reports `dead: false` and `dead_reason: ""` for lanes (it does not report `"upstream hard-down"`). When a lane is tripped, `/stats` shows `usable: false`, `breaker_state: "open"`, `availability: "breaker_open"`, a non-zero `cooldown_remaining_s`, and the current `streak`. When a lane is in a below-threshold soft cooldown, `/stats` shows `usable: false`, `breaker_state: "cooling"`, `availability: "breaker_open"`, and a non-zero `cooldown_remaining_s`.
 
 ## Not trusted is not an outage
 

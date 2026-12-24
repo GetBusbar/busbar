@@ -54,82 +54,8 @@ async fn ticks(node: Arc<Node>) {
     }
 }
 
-async fn prober_loop(node: &Node) {
-    let mut gen_ptr: usize = 0;
-    let mut schedule: BTreeMap<(usize, usize), Instant> = BTreeMap::new();
-    loop {
-        if node.is_stopping() {
-            return;
-        }
-        let servings = node.servings();
-        let ptr = Arc::as_ptr(&servings).addr();
-        let now = Instant::now();
-        if ptr != gen_ptr {
-            gen_ptr = ptr;
-            schedule.clear();
-            for (plane, serving) in servings.iter().enumerate() {
-                for (at, member) in serving.snapshot.members.iter().enumerate() {
-                    // An interval past the clock's range is never due.
-                    if let Some(first) = member.probe.and_then(|every| now.checked_add(every)) {
-                        schedule.insert((plane, at), first);
-                    }
-                }
-            }
-        }
-        let mut due = Vec::new();
-        for (&(plane, at), next) in &mut schedule {
-            if now < *next {
-                continue;
-            }
-            let Some(every) = servings
-                .get(plane)
-                .and_then(|s| s.snapshot.members.get(at))
-                .and_then(|m| m.probe)
-            else {
-                continue;
-            };
-            due.push((plane, at));
-            while let Some(later) = next.checked_add(every).filter(|_| *next <= now) {
-                *next = later;
-            }
-        }
-        // Side by side, so one stalled member never delays another's verdict.
-        let mut probes: Tasks<'_> = Vec::new();
-        for (plane, at) in due {
-            let Some(serving) = servings.get(plane) else {
-                continue;
-            };
-            let Some(member) = serving.snapshot.members.get(at) else {
-                continue;
-            };
-            let call = crate::exchange::probe(serving, member);
-            probes.push(Box::pin(async move {
-                let said = Box::pin(carriers::within(PROBE_TIMEOUT, call)).await;
-                serving.set_probe(at, matches!(said, Some(Ok(true))));
-            }));
-        }
-        all(probes).await;
-        carriers::sleep(PROBE_TICK).await;
-    }
-}
-
-type Tasks<'a> = Vec<Pin<Box<dyn Future<Output = ()> + 'a>>>;
-
-/// Runs `tasks` side by side until every one has ended.
-async fn all(mut tasks: Tasks<'_>) {
-    std::future::poll_fn(|cx| {
-        tasks.retain_mut(|task| task.as_mut().poll(cx).is_pending());
-        if tasks.is_empty() {
-            Poll::Ready(())
-        } else {
-            Poll::Pending
-        }
-    })
-    .await;
-}
-
 impl_one! {
-    async fn sighter(node: &Node) { let mut began = Instant::now(); loop { carriers::sleep(SIGHT_EVERY.saturating_sub(began.elapsed())).await; if node.is_stopping() { return; } began = Instant::now(); let (servings, now) = (node.servings(), crate::trust::now_ms()); let mut sights: Tasks<'_> = Vec::new(); for serving in servings.iter() { for member in serving.snapshot.members.iter().filter(|m| serving.trust.due(&m.name, now)) { let crate::trust::VerifyFlight::Leader(guard) = serving.trust.begin_verify_flight(&member.name) else { continue }; sights.push(Box::pin(async move { let before = serving.trust.sighting_seq(&member.name); let res = Box::pin(carriers::within(PROBE_TIMEOUT, crate::exchange::probe_sight(serving, member))).await; match res { Some(Ok(crate::exchange::ProbeOutcome::Declined)) => {} Some(Ok(crate::exchange::ProbeOutcome::Ok)) if serving.trust.sighting_seq(&member.name) > before => {} _ => serving.trust.record_probe_failure(&member.name, crate::trust::now_ms()) } guard.complete(); })); } } all(sights).await; } }
+    async fn prober_loop(node: &Node) { let mut gen_ptr: usize = 0; let mut schedule: BTreeMap<(usize, usize), Instant> = BTreeMap::new(); let mut in_flight: InFlight = Vec::new(); loop { if node.is_stopping() { return; } let servings = node.servings(); let ptr = Arc::as_ptr(&servings).addr(); let now = Instant::now(); if ptr != gen_ptr { gen_ptr = ptr; schedule.clear(); in_flight.clear(); for (plane, serving) in servings.iter().enumerate() { for (at, member) in serving.snapshot.members.iter().enumerate() {  if let Some(first) = member.probe.and_then(|every| now.checked_add(every)) { schedule.insert((plane, at), first); } } } } let mut due = Vec::new(); for (&(plane, at), next) in &mut schedule { if now < *next { continue; } let Some(every) = servings .get(plane) .and_then(|s| s.snapshot.members.get(at)) .and_then(|m| m.probe) else { continue; }; due.push((plane, at)); while let Some(later) = next.checked_add(every).filter(|_| *next <= now) { *next = later; } }  for (plane, at) in due { if in_flight.iter().any(|(key, _)| *key == (plane, at)) { continue; } let Some(timeout) = servings .get(plane) .and_then(|s| s.snapshot.members.get(at)) .map(|m| m.probe_timeout.unwrap_or(PROBE_TIMEOUT)) else { continue; }; let servings_ref = Arc::clone(&servings); in_flight.push(( (plane, at), Box::pin(async move { let Some(serving) = servings_ref.get(plane) else { return; }; let Some(member) = serving.snapshot.members.get(at) else { return; }; let call = crate::exchange::probe(serving, member); let said = Box::pin(carriers::within(timeout, call)).await; serving.set_probe(at, matches!(said, Some(Ok(true)))); }), )); } poll_for(PROBE_TICK, &mut in_flight).await; } }  async fn poll_for(dur: Duration, tasks: &mut InFlight) { let mut sleep = Box::pin(carriers::sleep(dur)); std::future::poll_fn(|cx| { tasks.retain_mut(|(_, task)| task.as_mut().poll(cx).is_pending()); if sleep.as_mut().poll(cx).is_ready() { Poll::Ready(()) } else { Poll::Pending } }) .await; } type InFlight = Vec<((usize, usize), Pin<Box<dyn Future<Output = ()>>>)>; type Tasks<'a> = Vec<Pin<Box<dyn Future<Output = ()> + 'a>>>;  async fn all(mut tasks: Tasks<'_>) { std::future::poll_fn(|cx| { tasks.retain_mut(|task| task.as_mut().poll(cx).is_pending()); if tasks.is_empty() { Poll::Ready(()) } else { Poll::Pending } }) .await; } async fn sighter(node: &Node) { let mut began = Instant::now(); loop { carriers::sleep(SIGHT_EVERY.saturating_sub(began.elapsed())).await; if node.is_stopping() { return; } began = Instant::now(); let (servings, now) = (node.servings(), crate::trust::now_ms()); let mut sights: Tasks<'_> = Vec::new(); for serving in servings.iter() { for member in serving.snapshot.members.iter().filter(|m| serving.trust.due(&m.name, now)) { let crate::trust::VerifyFlight::Leader(guard) = serving.trust.begin_verify_flight(&member.name) else { continue }; let timeout = member.probe_timeout.unwrap_or(PROBE_TIMEOUT).min(SIGHT_EVERY); sights.push(Box::pin(async move { let before = serving.trust.sighting_seq(&member.name); let res = Box::pin(carriers::within(timeout, crate::exchange::probe_sight(serving, member))).await; match res { Some(Ok(crate::exchange::ProbeOutcome::Declined)) => {} Some(Ok(crate::exchange::ProbeOutcome::Ok)) if serving.trust.sighting_seq(&member.name) > before => {} _ => if serving.plane.verify_manifest() { serving.trust.record_probe_failure(&member.name, crate::trust::now_ms()); } } guard.complete(); })); } } all(sights).await; } }
 }
 
 async fn sweeper(node: &Node) {

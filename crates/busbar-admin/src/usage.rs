@@ -40,6 +40,7 @@ pub(crate) async fn route(node: &Node, route: &str, request: &Request) -> Option
             };
             return Some(Answer::new(200, ledger.audit_keys_page(limit, cursor.as_deref())));
         }
+        "/audit/head" if query == "view=drain" => return Some(Answer::new(200, ledger.audit_drain())),
         "/audit/head" => return Some(Answer::new(200, ledger.audit_head())),
         "/audit/range" => {
             return Some(page_answer(

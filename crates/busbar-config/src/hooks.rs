@@ -65,6 +65,8 @@ pub struct HookDef {
     pub user: bool,
     /// The order gates run in, lowest first; equal ones keep the document's order.
     pub priority: i64,
+    /// Requested projection signals; this never grants content or identity access.
+    pub project_signals: bool,
     pub output_overlap_bytes: usize,
     pub stages: Vec<HookStage>,
     pub tap: bool,
@@ -198,7 +200,7 @@ impl_one! {
         let (groups, private_reach) = (list("groups"), private_reach("", def).unwrap_or_default());
         let accept = def.get("insecure_transport").filter(|v| !v.is_null()).and_then(|v| crate::rules::acceptance_at("", v).ok()).unwrap_or(0);
         let child_dispatch = stated(def, "child_dispatch").and_then(|v| parse_child_dispatch(v).ok());
-        HookDef { name: name.to_owned(), module, settings_json, on_error, fallback, keep_on_empty, timeout_ms, grant, user, priority, output_overlap_bytes, stages, tap, global, groups, expose_message, private_reach, accept, child_dispatch }
+        HookDef { name: name.to_owned(), project_signals: def.seq_of("signals").is_some_and(|s| !s.is_empty()), module, settings_json, on_error, fallback, keep_on_empty, timeout_ms, grant, user, priority, output_overlap_bytes, stages, tap, global, groups, expose_message, private_reach, accept, child_dispatch }
     }
 }
 

@@ -193,9 +193,10 @@ The backend also provides its clock and native bootstrap/inspection operations f
 startup migration.
 
 A store's declared output size (its describe `max_out`) is also the largest commit request core sends it:
-core cuts its journal commits to fit it. Declare at least 256 KiB, room for the fixed parts of a commit plus one
-record of the largest money record core writes. A store that declares less is refused when the journal opens at
-boot ("native journal admission refused: CommitBoundTooSmall"), instead of refusing every record later. The
+core cuts its journal commits to fit it. Whatever a store declares, core sends no request over 1 MiB and takes no
+answer over 4 MiB. Declare at least 256 KiB, room for the fixed parts of a commit plus one
+record of the largest money record core writes. A store that declares less is refused before its open or migration
+at boot ("native journal admission refused: CommitBoundTooSmall"), instead of refusing every record later. The
 store plugins this release ships declare 16 MiB.
 
 The glue is `plugin!(Store, <Type>)` in the logic crate and `export!` in the cdylib crate, tested with

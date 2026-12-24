@@ -114,9 +114,16 @@ pub struct Outcome {
     pub first_byte: Histogram<u64>,
     pub ok: u64,
     /// Failures by cause: `status 503`, `io`, `timeout`, `body`.
+    /// [`crate::capacity::ERROR`] is counted whenever it is met, the warmup included; the rest only in
+    /// the measured window.
     pub errors: BTreeMap<String, u64>,
+    /// First unexpected response per HTTP status: static route label and allowlisted error kind.
+    pub status_samples: BTreeMap<u16, String>,
     /// Successful requests per one-second window of the measured phase, by start.
     pub windows: Vec<u64>,
+    /// Successful body finishes per measured second, by actual completion time.
+    /// Warmup starts may finish here; finishes at or after the end are excluded.
+    pub completed_windows: Vec<u64>,
     pub measured: Duration,
     /// Bodies checked against `expect_contains` in the measured window, and those that missed.
     pub body_total: u64,
@@ -130,7 +137,9 @@ impl Outcome {
             first_byte: hist(),
             ok: 0,
             errors: BTreeMap::new(),
+            status_samples: BTreeMap::new(),
             windows: vec![0; windows],
+            completed_windows: vec![0; windows],
             measured: Duration::ZERO,
             body_total: 0,
             body_miss: 0,
@@ -151,6 +160,9 @@ impl Outcome {
         }
         self.body_total += o.body_total;
         self.body_miss += o.body_miss;
+        for (slot, completed) in self.completed_windows.iter_mut().zip(o.completed_windows) {
+            *slot += completed;
+        }
     }
 
     /// Merge a joined worker; a panicked worker is counted under `worker panic` rather than
@@ -161,9 +173,9 @@ impl Outcome {
                 self.merge(local);
                 None
             }
-            Err(e) => {
+            Err(_) => {
                 *self.errors.entry("worker panic".into()).or_insert(0) += 1;
-                Some(format!("worker panic: {e}"))
+                Some("worker panic".into())
             }
         }
     }
@@ -188,6 +200,7 @@ struct Local {
     ok: u64,
     errors: BTreeMap<String, u64>,
     windows: Vec<u32>,
+    completed_windows: Vec<u64>,
     body_total: u64,
     body_miss: u64,
 }
@@ -200,6 +213,7 @@ impl Local {
             ok: 0,
             errors: BTreeMap::new(),
             windows: vec![0; windows],
+            completed_windows: vec![0; windows],
             body_total: 0,
             body_miss: 0,
         }
@@ -523,9 +537,61 @@ struct Ctx {
     rate: f64,
     seq: AtomicU64,
     first_error: std::sync::OnceLock<String>,
+    failure_503: Option<crate::failure_drain::Signal>,
+    // Successful traffic pays nothing; an already observed status takes no lock
+    // or allocation. A 502 must remain visible when a 503 happened first.
+    status_samples: [std::sync::OnceLock<String>; 600],
     /// h2c: one connection slot per group of `h2_inflight` workers, the only place an h2c worker
     /// gets a connection from (a dead one is redialled once for its whole group).
     h2: Vec<tokio::sync::Mutex<Option<Sender>>>,
+}
+
+fn response_sample(p: &Prepared, status: u16, body: &[u8]) -> String {
+    let route = match p.uri.path() {
+        "/api/v1/admin/keys" => "admin_keys",
+        path if path.starts_with("/api/v1/admin/") => "admin",
+        path if path.starts_with("/v1/") => "v1",
+        path if path.starts_with("/v1beta/") => "v1beta",
+        _ => "other",
+    };
+    let method = match p.method.as_str() {
+        "GET" => "GET",
+        "POST" => "POST",
+        "PUT" => "PUT",
+        "PATCH" => "PATCH",
+        "DELETE" => "DELETE",
+        "HEAD" => "HEAD",
+        "OPTIONS" => "OPTIONS",
+        _ => "OTHER",
+    };
+    let kind = if status == 0 && p.begin.is_some() {
+        // Only the local form preflight can produce status zero. Do not copy its
+        // cookie, state, page or transport error into a diagnostic.
+        "login_form"
+    } else if crate::capacity::refused(status, Some(body)) {
+        "capacity"
+    } else {
+        let parsed =
+            serde_json::from_slice::<serde_json::Value>(&body[..body.len().min(4096)]).ok();
+        ["/error/reason", "/error/code", "/error/type", "/code"]
+            .iter()
+            .filter_map(|path| parsed.as_ref()?.pointer(path)?.as_str())
+            .find_map(|value| match value {
+                "unavailable" => Some("unavailable"),
+                "bad_gateway" => Some("bad_gateway"),
+                "rate_limited" => Some("rate_limited"),
+                "mutation_budget" => Some("mutation_budget"),
+                "durability_unavailable" => Some("durability_unavailable"),
+                "service_unavailable" => Some("service_unavailable"),
+                "internal" => Some("internal"),
+                "server_error" => Some("server_error"),
+                "upstream_error" => Some("upstream_error"),
+                "INVALID_AGENT_RESPONSE" => Some("invalid_agent_response"),
+                _ => None,
+            })
+            .unwrap_or("unclassified")
+    };
+    format!("{method} {route} -> status {status} ({kind})")
 }
 
 impl Ctx {
@@ -547,35 +613,35 @@ impl Ctx {
                 healthy = false;
                 Err("timeout".into())
             }
-            Ok(Err(e)) => {
+            Ok(Err(_)) => {
                 healthy = false;
-                self.note_error(|| format!("io: {e}"));
+                self.note_error(|| "io".into());
                 Err("io".into())
             }
             Ok(Ok(x)) if x.status != p.expect_status => {
                 let st = x.status;
-                if let Some(b) = &x.body {
-                    self.note_error(|| {
-                        format!(
-                            "status {st}: {}",
-                            String::from_utf8_lossy(&b[..b.len().min(400)])
-                        )
+                if let Some(sample) = self.status_samples.get(usize::from(st)) {
+                    sample.get_or_init(|| {
+                        if st == 503 {
+                            if let Some(signal) = &self.failure_503 {
+                                signal.notify();
+                            }
+                        }
+                        response_sample(p, st, x.body.as_deref().unwrap_or_default())
                     });
-                } else {
-                    self.note_error(|| format!("status {st}"));
                 }
-                Err(format!("status {st}"))
+                self.note_error(|| response_sample(p, st, x.body.as_deref().unwrap_or_default()));
+                Err(if crate::capacity::refused(st, x.body.as_deref()) {
+                    crate::capacity::ERROR.into()
+                } else {
+                    format!("status {st}")
+                })
             }
             Ok(Ok(x)) => {
                 if let (Some(b), Some(want)) = (&x.body, &p.expect_contains) {
                     checked = Some(memfind(b, want));
                     if checked == Some(false) {
-                        self.note_error(|| {
-                            format!(
-                                "body without expected marker: {}",
-                                String::from_utf8_lossy(&b[..b.len().min(400)])
-                            )
-                        });
+                        self.note_error(|| "response body missing expected fixture marker".into());
                         Err("body".into())
                     } else {
                         Ok(x)
@@ -585,7 +651,14 @@ impl Ctx {
                 }
             }
         };
-        if !in_window {
+        let full = matches!(&verdict, Err(what) if what == crate::capacity::ERROR);
+        if verdict.is_ok() && done >= ms && done < self.plan.end() {
+            let window = (done - ms).as_secs() as usize;
+            if let Some(slot) = local.completed_windows.get_mut(window) {
+                *slot += 1;
+            }
+        }
+        if !in_window && !full {
             return healthy;
         }
         if let Some(hit) = checked {
@@ -668,8 +741,8 @@ async fn worker(ctx: Arc<Ctx>, mut sender: Option<Sender>, group: usize) -> Loca
             };
             match got {
                 Ok(s) => sender = Some(s),
-                Err(e) => {
-                    ctx.note_error(|| format!("connect: {e}"));
+                Err(_) => {
+                    ctx.note_error(|| "connect".into());
                     if started >= ctx.plan.measure_start() {
                         local.error("connect".into());
                     }
@@ -693,6 +766,13 @@ async fn worker(ctx: Arc<Ctx>, mut sender: Option<Sender>, group: usize) -> Loca
 /// Run `plan` to completion on the current tokio runtime. Returns the merged outcome and the
 /// first error text seen (for diagnosis), if any.
 pub async fn run(plan: Plan) -> (Outcome, Option<String>) {
+    run_observed(plan, None).await
+}
+
+pub async fn run_observed(
+    plan: Plan,
+    failure_503: Option<crate::failure_drain::Signal>,
+) -> (Outcome, Option<String>) {
     let windows = (plan.measure.as_secs_f64().ceil() as usize).max(1);
     let (workers, rate) = match plan.shape {
         Shape::Closed { concurrency } => (concurrency.max(1), 0.0),
@@ -722,6 +802,8 @@ pub async fn run(plan: Plan) -> (Outcome, Option<String>) {
         rate,
         seq: AtomicU64::new(0),
         first_error: std::sync::OnceLock::new(),
+        failure_503,
+        status_samples: std::array::from_fn(|_| std::sync::OnceLock::new()),
         h2: (0..groups).map(|_| tokio::sync::Mutex::new(None)).collect(),
         plan,
     });
@@ -731,10 +813,8 @@ pub async fn run(plan: Plan) -> (Outcome, Option<String>) {
     let limit = ctx.plan.timeout;
     // A failed attempt is retried by its worker, but its reason is kept: when the attempts outlast the
     // plan, no worker sends anything and it is the only trace of why.
-    let opened = |got: std::io::Result<Sender>| {
-        got.map_err(|e| ctx.note_error(|| format!("connect: {e}")))
-            .ok()
-    };
+    let opened =
+        |got: std::io::Result<Sender>| got.map_err(|_| ctx.note_error(|| "connect".into())).ok();
     for i in 0..workers {
         let s = match ctx.plan.proto {
             Proto::H1 => opened(connect(ctx.plan.addr, Proto::H1, limit).await),
@@ -783,6 +863,12 @@ pub async fn run(plan: Plan) -> (Outcome, Option<String>) {
         }
     }
     out.measured = ctx.plan.measure;
+    out.status_samples = ctx
+        .status_samples
+        .iter()
+        .enumerate()
+        .filter_map(|(status, sample)| sample.get().map(|text| (status as u16, text.clone())))
+        .collect();
     let first = ctx.first_error.get().cloned();
     (out, first)
 }
@@ -856,6 +942,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn response_samples_only_emit_allowlisted_routes_and_error_kinds() {
+        for (path, body, expected) in [
+            (
+                "/v1/items?token=private-token",
+                r#"{"error":{"code":"bad_gateway","message":"private-customer"}}"#,
+                "GET v1 -> status 502 (bad_gateway)",
+            ),
+            (
+                "/private-customer?token=private-token",
+                r#"{"error":{"reason":"private-customer","code":"private-token"}}"#,
+                "GET other -> status 502 (unclassified)",
+            ),
+            (
+                "/api/v1/admin/keys?token=private-token",
+                r#"{"error":{"reason":"mutation_budget","message":"private-customer"}}"#,
+                "GET admin_keys -> status 502 (mutation_budget)",
+            ),
+        ] {
+            let p = plan(([127, 0, 0, 1], 9).into(), Proto::H1, path);
+            let prepared = prepare(&p).unwrap();
+            assert_eq!(
+                response_sample(&prepared[0], 502, body.as_bytes()),
+                expected
+            );
+        }
+    }
+
     /// `plan` as 10 arrivals that are all sent and measured however slow the machine is. The connections
     /// are opened after `start` is fixed, so on a loaded runner a closed loop can find its whole 100 ms
     /// window gone before the first send; an open loop sends every arrival scheduled in the window, late or
@@ -881,6 +995,8 @@ mod tests {
             rate: 0.0,
             seq: AtomicU64::new(0),
             first_error: std::sync::OnceLock::new(),
+            failure_503: None,
+            status_samples: std::array::from_fn(|_| std::sync::OnceLock::new()),
             h2: Vec::new(),
         }
     }
@@ -931,6 +1047,107 @@ mod tests {
         assert!(!sends(end, end), "an arrival at the end is not");
     }
 
+    #[test]
+    fn completion_windows_follow_body_completion_not_arrival_or_first_byte() {
+        let mut p = plan(([127, 0, 0, 1], 9).into(), Proto::H1, "/");
+        p.warmup = Duration::from_secs(1);
+        p.measure = Duration::from_millis(2500);
+        let ms = p.measure_start();
+        let reqs = prepare(&p).unwrap();
+        let c = ctx(p, reqs, 3);
+        let mut local = Local::new(3);
+        assert_eq!(local.completed_windows, [0, 0, 0]);
+        for (started, done) in [
+            (ms - Duration::from_millis(2), ms - Duration::from_millis(1)),
+            (ms - Duration::from_millis(1), ms),
+            (
+                ms + Duration::from_millis(100),
+                ms + Duration::from_millis(1100),
+            ),
+            (
+                ms + Duration::from_millis(100),
+                ms + Duration::from_millis(2499),
+            ),
+            (
+                ms + Duration::from_millis(100),
+                ms + Duration::from_millis(2500),
+            ),
+            (
+                ms + Duration::from_millis(100),
+                ms + Duration::from_millis(4500),
+            ),
+        ] {
+            c.record(
+                &mut local,
+                started,
+                done,
+                Ok(Ok(Exchange {
+                    status: 200,
+                    first_byte: Some(started),
+                    body: None,
+                })),
+                &c.reqs[0],
+            );
+        }
+        assert_eq!(
+            local.completed_windows,
+            [1, 1, 1],
+            "early and late completions are excluded, not clamped"
+        );
+        assert_eq!(
+            local.windows,
+            [4, 0, 0],
+            "arrival windows retain late completed requests"
+        );
+        assert_eq!(
+            local.ok, 4,
+            "warmup arrivals remain outside original totals"
+        );
+        assert_eq!(local.latency.len(), 4);
+    }
+
+    #[test]
+    fn failed_or_missing_body_completions_do_not_create_throughput() {
+        let p = plan(([127, 0, 0, 1], 9).into(), Proto::H1, "/");
+        let ms = p.measure_start();
+        let mut reqs = prepare(&p).unwrap();
+        reqs[0].expect_contains = Some(b"expected".to_vec());
+        let c = ctx(p, reqs, 1);
+        let mut local = Local::new(1);
+        for status in [200, 503] {
+            c.record(
+                &mut local,
+                ms,
+                ms + Duration::from_millis(1),
+                Ok(Ok(Exchange {
+                    status,
+                    first_byte: Some(ms),
+                    body: Some(b"wrong".to_vec()),
+                })),
+                &c.reqs[0],
+            );
+        }
+        assert_eq!(local.completed_windows, [0]);
+        assert_eq!(local.ok, 0);
+        let mut out = Outcome::new(1);
+        out.merge(local);
+        out.merge(Local::new(1)); // A worker with no completed exchanges contributes zero.
+        assert_eq!(out.completed_windows, [0]);
+    }
+
+    #[test]
+    fn worker_completion_windows_merge_independently_of_arrival_windows() {
+        let mut out = Outcome::new(3);
+        for (arrived, completed) in [([4, 0, 0], [0, 1, 2]), ([0, 5, 0], [1, 3, 0])] {
+            let mut worker = Local::new(3);
+            worker.windows = arrived.to_vec();
+            worker.completed_windows = completed.to_vec();
+            out.merge(worker);
+        }
+        assert_eq!(out.windows, [4, 5, 0]);
+        assert_eq!(out.completed_windows, [1, 4, 2]);
+    }
+
     /// A path that is not a URI path is refused with a diagnosis, never sent as `/` (and, over
     /// h2c, never without its authority).
     #[test]
@@ -958,6 +1175,59 @@ mod tests {
         let end = src.find(to).expect("field present");
         let start = src[..end].rfind(from).expect("previous field present");
         &src[start..end]
+    }
+
+    #[test]
+    fn audit_observer_runs_only_for_first_unexpected_503() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&calls);
+        let observer = crate::failure_drain::Observer::start_with(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            Err("fixture_unavailable")
+        });
+        let plan = plan("127.0.0.1:1".parse().unwrap(), Proto::H1, "/");
+        let mut reqs = prepare(&plan).expect("prepared");
+        let mut context = ctx(plan, Vec::new(), 1);
+        context.failure_503 = Some(observer.signal());
+        let mut local = Local::new(1);
+        let now = Instant::now();
+        reqs[0].expect_status = 503;
+        context.record(
+            &mut local,
+            now,
+            now,
+            Ok(Ok(Exchange {
+                status: 503,
+                first_byte: None,
+                body: Some(Vec::new()),
+            })),
+            &reqs[0],
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "an expected 503 is not a failure"
+        );
+        reqs[0].expect_status = 200;
+        for status in [200, 502, 503, 503] {
+            context.record(
+                &mut local,
+                now,
+                now,
+                Ok(Ok(Exchange {
+                    status,
+                    first_byte: None,
+                    body: Some(Vec::new()),
+                })),
+                &reqs[0],
+            );
+            if status != 503 {
+                assert_eq!(calls.load(Ordering::SeqCst), 0);
+            }
+        }
+        drop(context);
+        assert!(observer.finish(true).is_some());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     /// A `contains:` marker is checked on every answer with the expected status, but a miss is
@@ -1040,24 +1310,20 @@ mod tests {
     /// `note_error` closure, so an error storm does not allocate per response.
     #[test]
     fn note_error_text_built_lazily() {
-        let src = include_str!("driver.rs");
-        let prod = src.split("#[cfg(test)]").next().unwrap();
-        let mut rest = prod;
-        let mut seen = 0;
-        while let Some(i) = rest.find("from_utf8_lossy") {
-            let before = &rest[..i];
-            let open = before
-                .rfind("note_error(||")
-                .expect("from_utf8_lossy used outside a note_error closure");
-            assert!(
-                !before[open..].contains(';'),
-                "from_utf8_lossy evaluated eagerly before note_error: {}",
-                &before[open.saturating_sub(200)..]
-            );
-            seen += 1;
-            rest = &rest[i + 1..];
+        let c = ctx(
+            plan(([127, 0, 0, 1], 9).into(), Proto::H1, "/"),
+            Vec::new(),
+            1,
+        );
+        let built = AtomicUsize::new(0);
+        for _ in 0..100 {
+            c.note_error(|| {
+                built.fetch_add(1, Ordering::Relaxed);
+                "io".into()
+            });
         }
-        assert!(seen > 0, "expected error-text sites in driver.rs");
+        assert_eq!(built.load(Ordering::Relaxed), 1);
+        assert_eq!(c.first_error.get().map(String::as_str), Some("io"));
     }
 
     /// h2c keeps `ceil(workers / h2_inflight)` connections for the whole run: a stream that times
@@ -1290,9 +1556,13 @@ mod tests {
             "{:?} {first:?}",
             out.errors
         );
-        assert!(
-            first.unwrap().contains("login form"),
-            "the reason is reported"
+        assert_eq!(
+            first.as_deref(),
+            Some("POST other -> status 0 (login_form)")
+        );
+        assert_eq!(
+            out.status_samples[&0],
+            "POST other -> status 0 (login_form)"
         );
     }
 

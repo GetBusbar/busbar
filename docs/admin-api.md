@@ -600,6 +600,16 @@ The ledger views and audit-chain reads:
 | `GetAuditRange` | `GET /api/v1/admin/audit/range?from=&to=` | `read-only` |
 | `GetAuditKeys` | `GET /api/v1/admin/audit/keys` | `read-only` |
 
+`GET /api/v1/admin/audit/head?view=drain` samples writer progress without forcing a stamp or a flush. It returns counts only. Each queue is sampled independently, so compare successive samples from one node and boot.
+
+- `durable` means the journal is active, including for an ephemeral store. The store determines restart durability.
+- `staged` and `committed` give the last staged and confirmed journal positions. `pending` and `pending_bytes` include frames handed to the writer until confirmation. `intake` counts units awaiting sealing.
+- `committed_requests` counts successful non-admin requests acknowledged by the journal since boot. Each completed 2xx request contributes once, regardless of upstream attempts. Stamps, control frames and failed operations are excluded.
+- `plane` counts outstanding plane evidence slots, including reservations. `plane_committed` counts persisted plane rows during this boot.
+- `plane_intake`, `plane_queued`, and `plane_in_flight` count plane rows awaiting sealing, queued for delivery, and held by a drain. `plane_active_drains` counts active drain operations.
+- `plane_writer_active` is 1 while the writer processes a plane batch. `plane_store_active` is 1 during a store call, including local processing and lock acquisition. A single sample cannot distinguish a slow store from normal work.
+- `batches` counts confirmed append batches, `commit_errors` counts failed append calls, and `dropped` counts journal and plane overflow losses since boot.
+
 Every one is a read and takes exactly what `GET /api/v1/admin/usage` takes — the same credential,
 presented the same way. Money figures in these views come back as **decimal strings** (decimal
 integers, no fraction), not JSON numbers: the ledger keeps them in 128-bit integers; binary64

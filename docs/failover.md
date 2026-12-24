@@ -49,7 +49,9 @@ The practical implication: for workloads where mid-stream failure recovery matte
 
 ## Failover budget and exclusions
 
-Each request carries a per-request failover budget: a wall-clock deadline (`timeout_secs`) and a hop-count cap (`max_hops`), both configured per pool under `failover:`, plus an optional `exclusions` member blocklist. The field-by-field reference (types, defaults, and validation) lives in **[Configuration → `failover`](/docs/configuration/#failover)**; this page stays conceptual.
+Each request carries a per-request failover budget: a wall-clock deadline (`timeout_secs`) and a hop-count cap (`max_hops`), both configured per pool under `failover:`, plus an optional `exclusions` member blocklist and optional `hedge:` request-hedging policy. The field-by-field reference (types, defaults, and validation) lives in **[Configuration -> `failover`](/docs/configuration/#failover)**; this page stays conceptual.
+
+When `failover.hedge` is configured on a pool, Busbar dispatches up to `max_extra` parallel attempts (after `after_ms` or immediately on a configured `retry_on_status`), returns the first non-retryable response head, and cancels the remaining legs. Hedging is an explicit opt-in that duplicates requests -- including `POST` requests whose body fits within `max_body_bytes` -- so enable it only where duplicate upstream calls are acceptable. Extra hedged legs still acquire lane concurrency (`max_concurrent`) and budget (`max_requests`) slots, and half-open breaker probes are never hedged.
 
 `exclusions` is a per-pool member blocklist. A model listed in `exclusions` is never selected through the pool: not as the initial pick and not as a failover destination. A request to the pool can never land on it. The model itself stays fully routable by its own name, because direct routing bypasses pools entirely (a model under `pools.upstream_credentials: passthrough` still takes the caller's own key then, never Busbar's): `"model": "last-resort-model"` on `/v1/chat/completions`, or `POST /last-resort-model/v1/messages`. That is the point of excluding rather than removing: the member keeps its `/stats` row (an expensive last resort a human or a specific job can still invoke deliberately), while the pool's automatic selection never spends on it. Each `exclusions` entry must name a member of this pool.
 
@@ -57,13 +59,14 @@ Already-tried lanes are accumulated in an `excluded` set across hops for the lif
 
 ## Catching hangs
 
-Some providers fail by hanging: they accept the connection and never return response headers. Three separate deadlines guard this window:
+Some providers fail by hanging: they accept the connection and never return response headers. Four deadlines guard this window:
 
 - **Connect & TLS handshake (10 s):** fixed per-attempt dial/handshake deadline (`dial_judged`). Expires before any request byte is written, so Busbar penalizes the lane and fails over immediately.
+- **Per-attempt timeout (`attempt_timeout_ms`, optional):** operator opt-in cap (in milliseconds, >= 1) on a single attempt's time to response headers across credential lookup, dial, send, and waiting for headers. Precedence: pool member object -> pool-level -> model/member default. When an explicit `attempt_timeout_ms` expires before headers arrive, Busbar records a transient breaker failure on the lane and immediately fails over to the next member in the pool (or returns `504` if no member remains). Once headers arrive, `attempt_timeout_ms` stops applying so it never cuts a streaming body or a retryable error body.
 - **Response-head timeout (`limits.upstream_request_timeout_secs`, default `300` s):** starts after dial and initial request send complete, waiting for upstream response headers. If it expires after request bytes were written, Busbar records a breaker failure, stops the walk, and returns `504` rather than risking a duplicate generation on another member (RFC 9110 §9.2.2).
 - **Outer failover deadline (`failover.timeout_secs`, default `120` s):** wall-clock budget across credential lookup, dial, send, and response headers for all hops of a pool walk. If it expires **before** any request bytes are written, the walk stops with `503` without penalizing an unreached lane; if it expires **after** request bytes were written without a response head, Busbar records a breaker failure, stops the walk, and returns `504`.
 
-Note: although `attempt_timeout_ms` is accepted in member configuration for schema compatibility, per-model and per-member `attempt_timeout_ms` overrides are not currently enforced by the engine. None of these deadlines cuts a stream once response headers arrive: from then on only silence ends it, after 300 s without a body byte, or after `limits.upstream_request_timeout_secs` when that is longer. See the [configuration reference](https://getbusbar.com/docs/configuration/#per-attempt-timeouts-attempt_timeout_ms).
+None of these deadlines cuts a stream once response headers arrive: from then on only silence ends it, after 300 s without a body byte, or after `limits.upstream_request_timeout_secs` when that is longer. See the [configuration reference](https://getbusbar.com/docs/configuration/#per-attempt-timeouts-attempt_timeout_ms).
 
 ## Context-length failover
 

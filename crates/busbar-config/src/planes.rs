@@ -32,6 +32,8 @@ pub struct Plane {
     pub strict_member_keys: bool,
     /// Optional member property key marked `"x-busbar-role": "upstream-name"` in `D_SCHEMA`.
     pub upstream_name_key: Option<String>,
+    /// Whether the plane declares `FB_TRIP_ONLY` (no below-threshold soft cooldown by default).
+    pub trip_only: bool,
     /// Whether the plane can verify manifests on call (`FB_VERIFY_MANIFEST`, or rev 1..5 `M_PROBE` sighting plane).
     /// `None` in synthetic unit fixtures; `Some(false)` refuses `verify_ttl` and `trust.<term>.*`.
     pub can_verify_manifest: Option<bool>,
@@ -60,6 +62,8 @@ pub struct Entry {
     pub max_requests: Option<i64>,
     /// Per-member concurrency cap (`max_concurrent`), when stated.
     pub max_concurrent: Option<u64>,
+    /// Per-attempt time-to-response-headers cap (`attempt_timeout_ms`), when stated.
+    pub attempt_timeout_ms: Option<u64>,
     /// A registration's own `tls:` block (`trust`, `pin_spki`), on top of the outbound store.
     pub tls: Option<busbar_host::tls::Trust>,
     /// A registration's inline `auth: { bearer: <secret> }` credential, when stated.
@@ -120,19 +124,29 @@ pub struct Approval {
 /// Per-member routing parameters in a member set: `(weight, capacities)`.
 pub type SetMemberParams = (u64, Vec<(String, u64)>);
 
-/// The operator's labels on one member of a member set (`tier:`, `tags:`).
+/// The operator's words on one member of a member set (`tier:`, `tags:`, `attempt_timeout_ms:`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Labels {
     pub tier: Option<String>,
     pub tags: Vec<String>,
+    /// The member object's own `attempt_timeout_ms`, else its set's.
+    pub attempt_timeout_ms: Option<u64>,
 }
 
-/// A lane's circuit breaker: `(consecutive_n, base_cooldown_secs, max_cooldown_secs)`.
-pub type Breaker = (u64, u64, u64);
-/// The documented breaker defaults: each field a set does not write, and a member walked alone.
-pub const BREAKER: Breaker = (3, 15, 120);
-/// The documented failover budget defaults: `(max_hops, timeout_secs)`.
-pub const FAILOVER: (u64, u64) = (3, 120);
+/// Which signal trips a member set's circuit breaker.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BreakerTripMode {
+    /// Trip after `consecutive_n` failures in a row.
+    #[default]
+    Consecutive,
+    /// Trip when the sliding-window error fraction reaches `threshold` (with at least `min_requests`).
+    ErrorRate,
+}
+
+impl_one! {
+    /// A lane's circuit breaker configuration.
+    #[derive(Clone, Copy, Debug)] pub struct Breaker { pub consecutive_n: u64, pub trip_mode: BreakerTripMode, pub threshold: f64, pub window_secs: u64, pub min_requests: u64, pub base_cooldown_secs: u64, pub max_cooldown_secs: u64, pub soft_cooldown: bool, } impl PartialEq for Breaker { fn eq(&self, other: &Self) -> bool { self.consecutive_n == other.consecutive_n && self.trip_mode == other.trip_mode && self.threshold.to_bits() == other.threshold.to_bits() && self.window_secs == other.window_secs && self.min_requests == other.min_requests && self.base_cooldown_secs == other.base_cooldown_secs && self.max_cooldown_secs == other.max_cooldown_secs && self.soft_cooldown == other.soft_cooldown } } impl Eq for Breaker {} impl Default for Breaker { fn default() -> Self { BREAKER } }  pub const BREAKER: Breaker = Breaker { consecutive_n: 3, trip_mode: BreakerTripMode::Consecutive, threshold: 0.5, window_secs: 30, min_requests: 5, base_cooldown_secs: 15, max_cooldown_secs: 120, soft_cooldown: false, };  pub const FAILOVER: (u64, u64) = (3, 120);  pub const HEDGE_MAX_BODY_BYTES: usize = 1024 * 1024;  pub const HEDGE_MAX_EXTRA: u8 = 8;  #[derive(Clone, Debug, PartialEq, Eq)] pub struct Hedge {  pub after_ms: u64,  pub max_extra: u8,  pub retry_on_status: Vec<u16>,  pub max_body_bytes: usize, }
+}
 
 /// A plane's members and member sets ([`Settled::walks`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -155,9 +169,14 @@ pub struct Walks {
     pub set_breaker: Vec<Breaker>,
     /// Per set (parallel to `sets`): its failover budget, `(max_hops, timeout_secs)`.
     pub set_failover: Vec<(u64, u64)>,
+    /// Per set (parallel to `sets`): optional `failover.hedge` policy.
+    pub set_hedge: Vec<Option<Hedge>>,
     /// Per set (parallel to `sets`): hook names attached to this member set (`hooks: [...]`).
     pub set_hooks: Vec<Vec<String>>,
 }
+
+/// A member object's numbers that are not capacities.
+const NOT_CAPACITY: [&str; 2] = ["weight", "attempt_timeout_ms"];
 
 /// Core's section-level words (stripped from a plane block before the plane opens).
 /// The member keys core consumes before a plane reads its block (D_UPSTREAM_PATH): the provider reference and the
@@ -178,6 +197,7 @@ impl_one! {
     fn warn_reverify_ttl(plane: &Plane, pointer: &str, name: &Value, entry: &Value, out: &mut Vec<String>) { if entry.get("reverify_ttl").is_some_and(|v| !v.is_null()) { if let Some(name) = name.as_str() { let path = pointer.trim_start_matches('/').trim_end_matches("/*").replace('/', "."); out.push(format!("warning: {}.{path}.{name}.reverify_ttl is deprecated; rename it to `{}.{path}.{name}.verify_ttl`", plane.term, plane.term)); } } }
 }
 const WEIGHTED: &str = "weighted";
+const BREAKER_INVALID: u16 = 3110;
 const SET_HOOKS_INVALID: u16 = 3111;
 const MEMBER_SET_MEMBERS_INVALID: u16 = 3105;
 const HOOK_INVALID: u16 = 3112;
@@ -455,13 +475,24 @@ impl_one! {
 impl_one! {
     fn check_plane_fees(doc: &Value, section: &str, declared: &crate::Priced, _all_list: &str, out: &mut Vec<String>) { let plane_list = declared.things.join(", "); let bad = |loc: &str, why: &str| coded(RATE_CARD_INVALID, format!("{loc} {why}")); if let Some(fees) = doc.get(section).and_then(|b| b.get("fees")) { if let Some(m) = fees.as_mapping() { for (mk, v) in m { match mk.as_str() { Some(k @ ("per_request" | "per_session")) => { if crate::money::valid_fee(v).is_none() { out.push(bad(&format!("{section}.fees.{k}"), "must be a non-negative integer within i64::MAX")); } } Some(other) => out.push(bad(&format!("{section}.fees.{other}"), "is not a recognized fee key (expected per_request or per_session)")), None => out.push(bad(&format!("{section}.fees"), "keys must be strings")), } } } else { out.push(bad(&format!("{section}.fees"), "must be a mapping")); } }; if declared.legacy && doc.get("per_request_fee").is_some_and(|v| crate::money::valid_fee(v).is_none()) { out.push(bad("per_request_fee", "must be a non-negative integer within i64::MAX")); }; if let Some(exp) = doc.get(section).and_then(|b| b.get("expected_units")) { if let Some(m) = exp.as_mapping() { for (ek, ev) in m { let Some(k) = ek.as_str() else { out.push(bad(&format!("{section}.expected_units"), "keys must be strings")); continue; }; let loc = format!("{section}.expected_units.{k}"); if !declared.things.iter().any(|t| t == k) { out.push(bad_unit(&loc, k, &plane_list)); }; if crate::money::expected_count(ev).is_none() { out.push(bad(&loc, "must be a finite non-negative number")); } } } else { out.push(bad(&format!("{section}.expected_units"), "must be a mapping")); } } }
     fn check_lane_rates(section: &str, lane: &str, spec: &Value, declared: &crate::Priced, _all_list: &str, out: &mut Vec<String>) { let plane_list = declared.things.join(", "); let bad_rate = |loc: String| coded(RATE_CARD_INVALID, format!("{loc}: rate must be a non-negative exact nano-unit value (<= u64::MAX nanos)")); if let Some(u) = spec.get("units") { if let Some(m) = spec.as_mapping() { for (sk, _) in m { if sk.as_str() != Some("units") { let name = sk.as_str().unwrap_or("<non-string>"); out.push(coded(RATE_CARD_INVALID, format!("{section}.rate_card.{lane}.{name}: unexpected sibling key alongside `units`"))); } } }; let Some(units) = u.as_mapping() else { out.push(coded(RATE_CARD_INVALID, format!("{section}.rate_card.{lane}.units must be a mapping"))); return; }; let mut seen: Vec<&str> = Vec::new(); for (uk, rv) in units { let Some(unit) = uk.as_str() else { out.push(coded(RATE_CARD_INVALID, format!("{section}.rate_card.{lane}.units keys must be strings"))); continue; }; let loc = format!("{section}.rate_card.{lane}.units.{unit}"); if seen.contains(&unit) { out.push(coded(RATE_CARD_INVALID, format!("{loc}: duplicate unit `{unit}`"))); } else { seen.push(unit); }; if matches!(unit, "per_request" | "per_session") { out.push(coded(RATE_CARD_INVALID, format!("{loc}: `{unit}` is a fee key and must be configured under `{section}.fees`, not lane `units`"))); } else if !declared.things.iter().any(|t| t == unit) { out.push(bad_unit(&loc, unit, &plane_list)); }; if crate::money::nanos(rv).is_none() { out.push(bad_rate(loc)); } } } else if !declared.legacy { out.push(coded(RATE_CARD_INVALID, format!("{section}.rate_card.{lane} must define a `units` mapping"))); } else if let Some(pairs) = spec.as_mapping() { let mut seen: Vec<&str> = Vec::new(); for (uk, rv) in pairs { let Some(raw) = uk.as_str() else { out.push(coded(RATE_CARD_INVALID, format!("{section}.rate_card.{lane} keys must be strings"))); continue; }; let loc = format!("{section}.rate_card.{lane}.{raw}"); let Some(unit) = raw.strip_suffix("_utok").filter(|s| !s.is_empty()) else { out.push(coded(RATE_CARD_INVALID, format!("{loc}: legacy lane key must end in `_utok` or use `units:`"))); continue; }; if seen.contains(&unit) { out.push(coded(RATE_CARD_INVALID, format!("{loc}: duplicate unit `{unit}`"))); } else { seen.push(unit); }; if matches!(unit, "per_request" | "per_session") { out.push(coded(RATE_CARD_INVALID, format!("{loc}: `{unit}` is a fee key and must be configured under `{section}.fees`, not lane rates"))); } else if !declared.things.iter().any(|t| t == unit) { out.push(bad_unit(&loc, unit, &plane_list)); }; if crate::money::nanos(rv).is_none() { out.push(bad_rate(loc)); } } } else { out.push(coded(RATE_CARD_INVALID, format!("{section}.rate_card.{lane} must be a mapping"))); } }
-    /// `set`'s `breaker:`, [`BREAKER`] for each field it does not write.
-    fn breaker_of(set: &Value) -> Breaker { let trip = set.path("breaker", "trip").and_then(|t| t.u64_of("consecutive_n")); (trip.unwrap_or(BREAKER.0).max(1), set.at_u64("breaker", "base_cooldown_secs").unwrap_or(BREAKER.1).max(1), set.at_u64("breaker", "max_cooldown_secs").unwrap_or(BREAKER.2)) }
+    /// `set`'s `breaker:`, [`BREAKER`] for each field it does not write (`soft_cooldown` defaults to
+    /// `true` for multi-member sets on planes that do not state `FB_TRIP_ONLY`, and `false` otherwise).
+    fn breaker_of(set: &Value, member_count: usize, trip_only: bool) -> Breaker { let trip = set.path("breaker", "trip"); let has_error_rate_fields = trip.is_some_and(|t| { t.get("threshold").is_some_and(|v| !v.is_null()) || t.get("window_secs").is_some_and(|v| !v.is_null()) || t.get("min_requests").is_some_and(|v| !v.is_null()) }); let trip_mode = match trip.and_then(|t| t.str_of("mode")) { Some("error_rate") => BreakerTripMode::ErrorRate, Some("consecutive") => BreakerTripMode::Consecutive, None if has_error_rate_fields => BreakerTripMode::ErrorRate, _ => BreakerTripMode::Consecutive, }; let consecutive_n = trip .and_then(|t| t.u64_of("consecutive_n")) .unwrap_or(BREAKER.consecutive_n) .max(1); let threshold = trip .and_then(|t| t.get("threshold")) .and_then(ValueExt::as_f64) .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1.0) .unwrap_or(BREAKER.threshold); let window_secs = trip .and_then(|t| t.u64_of("window_secs")) .unwrap_or(BREAKER.window_secs) .max(1); let min_requests = trip .and_then(|t| t.u64_of("min_requests")) .unwrap_or(BREAKER.min_requests) .max(1); let base_cooldown_secs = set .at_u64("breaker", "base_cooldown_secs") .unwrap_or(BREAKER.base_cooldown_secs) .max(1); let max_cooldown_secs = set .at_u64("breaker", "max_cooldown_secs") .unwrap_or(BREAKER.max_cooldown_secs); let soft_cooldown = set .at_bool("breaker", "soft_cooldown") .unwrap_or(!trip_only && member_count > 1); Breaker { consecutive_n, trip_mode, threshold, window_secs, min_requests, base_cooldown_secs, max_cooldown_secs, soft_cooldown, } }  fn judge_breaker(noun: &str, set: &str, entry: &Value, out: &mut Vec<String>) { let Some(breaker) = entry.get("breaker").filter(|v| !v.is_null()) else { return; }; if !breaker.is_mapping() { out.push(coded( BREAKER_INVALID, format!("{noun} '{set}' breaker must be a mapping"), )); return; } let mut eff_base = Some(BREAKER.base_cooldown_secs); if let Some(v) = breaker.get("base_cooldown_secs").filter(|v| !v.is_null()) { match v.as_u64() { Some(n) if n >= 1 => eff_base = Some(n), _ => { eff_base = None; out.push(coded( BREAKER_INVALID, format!("{noun} '{set}' breaker base_cooldown_secs must be an integer >= 1"), )); } } } let mut eff_max = Some(BREAKER.max_cooldown_secs); if let Some(v) = breaker.get("max_cooldown_secs").filter(|v| !v.is_null()) { match v.as_u64() { Some(n) if n >= 1 => eff_max = Some(n), _ => { eff_max = None; out.push(coded( BREAKER_INVALID, format!("{noun} '{set}' breaker max_cooldown_secs must be an integer >= 1"), )); } } }
+    if let (Some(base), Some(max)) = (eff_base, eff_max) { if max < base { out.push(coded( BREAKER_INVALID, format!( "{noun} '{set}' breaker max_cooldown_secs ({max}) must be >= base_cooldown_secs ({base})" ), )); } }
+    if let Some(v) = breaker.get("soft_cooldown").filter(|v| !v.is_null()) { if v.as_bool().is_none() { out.push(coded( BREAKER_INVALID, format!("{noun} '{set}' breaker soft_cooldown must be a boolean"), )); } }
+    if let Some(trip) = breaker.get("trip").filter(|v| !v.is_null()) { if !trip.is_mapping() { out.push(coded( BREAKER_INVALID, format!("{noun} '{set}' breaker.trip must be a mapping"), )); return; }
+    if let Some(v) = trip.get("mode").filter(|v| !v.is_null()) { if !matches!(v.as_str(), Some("consecutive" | "error_rate")) { out.push(coded( BREAKER_INVALID, format!( "{noun} '{set}' breaker.trip.mode must be `consecutive` or `error_rate`" ), )); } }
+    if let Some(v) = trip.get("consecutive_n").filter(|v| !v.is_null()) { if !v.as_u64().is_some_and(|n| n >= 1) { out.push(coded( BREAKER_INVALID, format!("{noun} '{set}' breaker.trip.consecutive_n must be an integer >= 1"), )); } }
+    if let Some(v) = trip.get("threshold").filter(|v| !v.is_null()) { if !v .as_f64() .is_some_and(|t| t.is_finite() && t > 0.0 && t <= 1.0) { out.push(coded( BREAKER_INVALID, format!( "{noun} '{set}' breaker.trip.threshold must be a finite number in (0.0, 1.0]" ), )); } }
+    if let Some(v) = trip.get("window_secs").filter(|v| !v.is_null()) { if !v.as_u64().is_some_and(|n| n >= 1) { out.push(coded( BREAKER_INVALID, format!("{noun} '{set}' breaker.trip.window_secs must be an integer >= 1"), )); } }
+    if let Some(v) = trip.get("min_requests").filter(|v| !v.is_null()) { if !v.as_u64().is_some_and(|n| n >= 1) { out.push(coded( BREAKER_INVALID, format!("{noun} '{set}' breaker.trip.min_requests must be an integer >= 1"), )); } } } }
     /// `set`'s `failover:` budget, [`FAILOVER`] for each field it does not write.
     fn failover_of(set: &Value) -> (u64, u64) { (set.at_u64("failover", "max_hops").unwrap_or(FAILOVER.0).max(1), set.at_u64("failover", "timeout_secs").unwrap_or(FAILOVER.1).clamp(1, 86_400)) }
+    /// `set`'s optional `failover.hedge:` configuration, when present and valid.
+    fn hedge_of(set: &Value) -> Option<Hedge> { let h = set.path("failover", "hedge").filter(|v| v.is_mapping())?; let after_ms = h.u64_of("after_ms").filter(|&ms| ms >= 1)?; let max_extra = h.u64_of("max_extra").filter(|&n| n <= u64::from(HEDGE_MAX_EXTRA)).and_then(|n| u8::try_from(n).ok())?; let retry_on_status = h.seq_of("retry_on_status").into_iter().flatten().filter_map(Value::as_u64).filter(|s| (400..=599).contains(s)).filter_map(|s| u16::try_from(s).ok()).collect(); let max_body_bytes = h.u64_of("max_body_bytes").and_then(|n| usize::try_from(n).ok()).unwrap_or(HEDGE_MAX_BODY_BYTES); Some(Hedge { after_ms, max_extra, retry_on_status, max_body_bytes }) }
     fn pointer_noun<'a>(pointer: &'a str, fallback: &'a str) -> &'a str { let n = pointer.strip_suffix("/*").and_then(|p| p.rsplit('/').next()).filter(|s| !s.is_empty()).unwrap_or(fallback); n.strip_suffix('s').unwrap_or(n) }
     /// One advisory per `limits:` key that is still read for compatibility but that nothing in this release acts on.
-    fn inert_limits(doc: &Value) -> Vec<String> { let keys = "idle_conn_timeout_secs idle_conns_per_host max_idle_per_host hard_down_cooldown_secs"; keys.split(' ').filter(|k| doc.path("limits", k).is_some_and(|v| !v.is_null())).map(|k| format!("warning: limits.{k} is accepted for compatibility and has no effect")).collect() }
+    fn inert_limits(doc: &Value) -> Vec<String> { include_str!("inert_limits.txt").lines().filter(|k| !k.starts_with('#')).filter(|k| doc.path("limits", k).is_some_and(|v| !v.is_null())).map(|k| format!("warning: limits.{k} is accepted for compatibility and has no effect")).collect() }
     /// Whether the written list `names` holds `name`.
     fn lists(names: Option<&Vec<Value>>, name: &str) -> bool { names.is_some_and(|names| names.iter().any(|n| n.as_str() == Some(name))) }
 }
@@ -548,6 +579,10 @@ impl_one! {
     fn bad_weights(set: &str, entry: &Value) -> Vec<String> { entry.map_of("weights").into_iter().flatten().filter_map(|(name, w)| bad_weight(set, name.as_str().unwrap_or_default(), w)).collect() }
     /// The refusal of an `upstream_credentials` value written `at` that is none of its three words, which would be read as `own`.
     fn bad_mode(at: &str, block: &Value) -> Option<String> { let mode = block.get(CREDENTIALS).filter(|m| !m.is_null())?; (!matches!(mode.as_str(), Some("own" | "passthrough" | "connection"))).then(|| coded(SECTION_INVALID, format!("`{at}.{CREDENTIALS}` must be `own`, `passthrough` or `connection`"))) }
+    /// `block`'s `attempt_timeout_ms:`, when it is one.
+    fn attempt_timeout(block: &Value) -> Option<u64> { block.u64_of("attempt_timeout_ms").filter(|ms| *ms > 0) }
+    /// The refusal of a written `attempt_timeout_ms:` that is no whole number of at least 1; `at` leads the line.
+    fn bad_timeout(code: u16, at: &str, block: &Value) -> Option<String> { block.get("attempt_timeout_ms").filter(|v| !v.is_null() && attempt_timeout(block).is_none()).map(|_| coded(code, format!("{at}attempt_timeout_ms must be a positive integer (>= 1 ms)"))) }
     /// The refusals of a member set entry's `tier:` and `tags:` a gate could not read.
     fn bad_labels(set: &str, name: &str, member: &Value) -> Vec<String> { let stated = |key: &str| member.get(key).filter(|v| !v.is_null()); let rows = [(stated("tier").is_some_and(|t| t.as_str().is_none()), "tier must be text"), (stated("tags").is_some_and(|t| !crate::load::all_text(t)), "tags must be a list of text")]; rows.into_iter().filter(|(bad, _)| *bad).map(|(_, why)| coded(MEMBER_SET_MEMBERS_INVALID, format!("member set '{set}' member '{name}' {why}"))).collect() }
     fn bad_hook(at: &str, hook: &str) -> String { coded(HOOK_INVALID, format!("{at}.hooks: names `{hook}`, which is not defined in the top-level `hooks:` map. Define it there, or remove the reference.")) }
@@ -598,6 +633,10 @@ fn media_listen(at: &str, route: &Value) -> Result<Option<std::net::IpAddr>, Str
     ip.map(Some).ok_or_else(|| {
         format!("{at}.media.listen must be an IP address with no port: each media session binds a port of its own")
     })
+}
+
+impl_one! {
+    fn strip_bag_verify_words(plane: &Plane, words: &mut Vec<(Value, Value)>) { let has_mk = |name: &str| plane.member_keys.iter().any(|mk| mk == name); if !plane.member_keys.is_empty() && !has_mk("verify_ttl") && has_mk("reverify_ttl") { if let Some((_, val)) = words.iter().find(|(k, _)| k.as_str() == Some("verify_ttl")).cloned() { words.insert_key(Value::Text("reverify_ttl".into()), val); } } words.retain(|(k, _)| k.as_str().is_none_or(|k| !MEMBER_WORDS.split(' ').any(|w| w == k) && if matches!(k, "verify_ttl" | "recovery_backoff" | "reverify_ttl") { if !plane.member_keys.is_empty() { has_mk(k) } else { !(plane.catalog && matches!(k, "verify_ttl" | "recovery_backoff")) } } else { true })); }
 }
 
 impl Settled {
@@ -760,13 +799,7 @@ impl Settled {
                                     .filter(|p| !p.is_empty())
                             })
                             .flatten();
-                        words.retain(|(k, _)| {
-                            k.as_str().is_none_or(|k| {
-                                !MEMBER_WORDS.split(' ').any(|w| w == k)
-                                    && !(plane.catalog
-                                        && matches!(k, "verify_ttl" | "recovery_backoff"))
-                            })
-                        });
+                        strip_bag_verify_words(plane, words);
                         if let Some(proto) = resolved_proto {
                             words.insert_key(Value::Text("protocol".into()), Value::Text(proto));
                         }
@@ -883,6 +916,7 @@ impl Settled {
             command,
             max_requests: entry.get("max_requests").and_then(Value::as_i64),
             max_concurrent: entry.get("max_concurrent").and_then(Value::as_u64),
+            attempt_timeout_ms: attempt_timeout(entry),
             tls: crate::outbound::provider(name, entry).ok().flatten(),
             bearer,
             bearer_cache_max_s,
@@ -961,14 +995,26 @@ impl Settled {
                         .filter(|&w| w >= 1)
                         .unwrap_or(1);
                     let caps = member.pairs().iter().filter_map(|(k, v)| {
-                        let k = k.as_str().filter(|k| *k != "weight")?;
+                        let k = k.as_str().filter(|k| !NOT_CAPACITY.contains(k))?;
                         Some((k.to_owned(), v.as_u64()?))
                     });
                     params.push((weight, caps.collect()));
                     let tags = member.seq_of("tags").into_iter().flatten();
+                    let tier = member
+                        .str_of("tier")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            entry
+                                .str_of("tier")
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                        })
+                        .map(str::to_owned);
                     labels.push(Labels {
-                        tier: member.str_of("tier").map(str::to_owned),
+                        tier,
                         tags: tags.filter_map(Value::as_str).map(str::to_owned).collect(),
+                        attempt_timeout_ms: attempt_timeout(member).or(attempt_timeout(entry)),
                     });
                 }
                 let strat = ["strategy", "policy", "routing"]
@@ -981,6 +1027,7 @@ impl Settled {
                         .find_map(|k| v.str_of(k))
                         .map(str::to_owned)
                 });
+                let member_count = names.len();
                 out.sets.push((set.to_owned(), names));
                 out.set_params.push(params);
                 out.set_labels.push(labels);
@@ -988,8 +1035,10 @@ impl Settled {
                 out.set_fallback.push(fb);
                 out.set_explicit_weights
                     .push(set_weights.is_some() || listed.iter().any(ValueExt::is_mapping));
-                out.set_breaker.push(breaker_of(entry));
+                out.set_breaker
+                    .push(breaker_of(entry, member_count, plane.trip_only));
                 out.set_failover.push(failover_of(entry));
+                out.set_hedge.push(hedge_of(entry));
                 out.set_hooks.push(hook_names_of(entry.get("hooks")));
             }
         }
@@ -1032,88 +1081,12 @@ impl Settled {
         planes.iter().map(|p| self.walks(p).members.len()).sum()
     }
 
-    /// Collects non-fatal boot advisories (heterogeneous member-set protocols, unreferenced providers, skipped exports).
-    pub fn advisories(&self, planes: &[Plane]) -> Vec<String> {
-        let doc = self.document();
-        let mut out = Vec::new();
-        for plane in planes {
-            let set_word = plane.term.strip_suffix('s').unwrap_or(plane.term.as_str());
-            let block = self.written(&doc, plane);
-            for (set, entry) in block.pairs() {
-                let (Some(set), Some(members)) = (set.as_str(), entry.seq_of("members")) else {
-                    continue;
-                };
-                let mut protocols = std::collections::BTreeSet::new();
-                for pointer in &plane.members {
-                    let Some(path) = pointer.strip_suffix("/*") else {
-                        continue;
-                    };
-                    let word = path.rsplit('/').next().unwrap_or(path);
-                    let word = word.strip_suffix('s').unwrap_or(word);
-                    let named = parent(&block, pointer);
-                    for member in members {
-                        let keyed = member.str_of(word).or_else(|| member.str_of("name"));
-                        let Some(name) = member.as_str().or(keyed) else {
-                            continue;
-                        };
-                        let provider = named
-                            .into_iter()
-                            .flatten()
-                            .find(|(key, _)| key.as_str() == Some(name))
-                            .and_then(|(_, m)| m.str_of("provider"))
-                            .and_then(|provider| self.provider(provider));
-                        if let Some(provider) = provider.filter(|p| !p.protocol.is_empty()) {
-                            protocols.insert(provider.protocol.as_str());
-                        }
-                    }
-                }
-                if protocols.len() > 1 {
-                    let label = set_word.replace(' ', "_");
-                    let protocols: Vec<&str> = protocols.into_iter().collect();
-                    out.push(format!(
-                        "heterogeneous {set_word}: cross-protocol failover translates via the IR and may not \
-                         preserve all provider features {label}={set} protocols={}",
-                        protocols.join("+")
-                    ));
-                }
-            }
-        }
-        // Warn on any unreferenced `providers.<name>` entry whose protocol no admitted plane declares.
-        let mut referenced_providers: Vec<String> = Vec::new();
-        for plane in planes {
-            let block = self.written(&doc, plane);
-            for pointer in &plane.members {
-                for (name, entry) in parent(&block, pointer).into_iter().flatten() {
-                    if let Some(p) = entry.str_of("provider") {
-                        referenced_providers.push(p.to_owned());
-                    }
-                    warn_reverify_ttl(plane, pointer, name, entry, &mut out);
-                }
-            }
-        }
-        let declared_protocols: Vec<&str> = planes
-            .iter()
-            .flat_map(|p| p.protocols.iter().map(String::as_str))
-            .collect();
-        if !declared_protocols.is_empty() {
-            for provider in &self.providers {
-                let proto = provider.protocol.as_str();
-                if !proto.is_empty()
-                    && !declared_protocols.contains(&proto)
-                    && !referenced_providers.iter().any(|r| r == &provider.name)
-                {
-                    out.push(format!(
-                        "warning: providers.{} speaks protocol `{proto}`, which no admitted plane declares; it is inert",
-                        provider.name
-                    ));
-                }
-            }
-        }
-        out.extend(inert_limits(&doc));
-        out.extend(
-            crate::strict::carried(&crate::load::document(&self.source.0).unwrap_or(Value::Null)).1,
-        );
-        out
+    impl_one! {
+        /// Collects non-fatal boot advisories (heterogeneous member-set protocols, unreferenced providers, skipped exports).
+        pub fn advisories(&self, planes: &[Plane]) -> Vec<String> { let doc = self.document(); let mut out = Vec::new(); for plane in planes { let set_word = plane.term.strip_suffix('s').unwrap_or(plane.term.as_str()); let block = self.written(&doc, plane); for (set, entry) in block.pairs() { let (Some(set), Some(members)) = (set.as_str(), entry.seq_of("members")) else { continue; }; let mut protocols = std::collections::BTreeSet::new(); for pointer in &plane.members { let Some(path) = pointer.strip_suffix("/*") else { continue; }; let word = path.rsplit('/').next().unwrap_or(path); let word = word.strip_suffix('s').unwrap_or(word); let named = parent(&block, pointer); for member in members { let keyed = member.str_of(word).or_else(|| member.str_of("name")); let Some(name) = member.as_str().or(keyed) else { continue; }; let provider = named .into_iter() .flatten() .find(|(key, _)| key.as_str() == Some(name)) .and_then(|(_, m)| m.str_of("provider")) .and_then(|provider| self.provider(provider)); if let Some(provider) = provider.filter(|p| !p.protocol.is_empty()) { protocols.insert(provider.protocol.as_str()); } } }
+    if protocols.len() > 1 { let label = set_word.replace(' ', "_"); let protocols: Vec<&str> = protocols.into_iter().collect(); out.push(format!( "heterogeneous {set_word}: cross-protocol failover translates via the IR and may not \
+                         preserve all provider features {label}={set} protocols={}", protocols.join("+") )); } } }  let mut referenced_providers: Vec<String> = Vec::new(); for plane in planes { let block = self.written(&doc, plane); for pointer in &plane.members { for (name, entry) in parent(&block, pointer).into_iter().flatten() { if let Some(p) = entry.str_of("provider") { referenced_providers.push(p.to_owned()); } warn_reverify_ttl(plane, pointer, name, entry, &mut out); } } } let declared_protocols: Vec<&str> = planes .iter() .flat_map(|p| p.protocols.iter().map(String::as_str)) .collect(); if !declared_protocols.is_empty() { for provider in &self.providers { let proto = provider.protocol.as_str(); if !proto.is_empty() && !declared_protocols.contains(&proto) && !referenced_providers.iter().any(|r| r == &provider.name) { out.push(format!( "warning: providers.{} speaks protocol `{proto}`, which no admitted plane declares; it is inert", provider.name )); } } } let has_send_or_output_hooks = doc.map_of("hooks").is_some_and(|hooks| { hooks.iter().any(|(_, def)| { matches!( def.str_of("kind"), Some("send_gate" | "send_tap" | "output_gate" | "output_tap") ) }) }); for plane in planes { let walks = self.walks(plane); for (set_idx, (set_name, listed)) in walks.sets.iter().enumerate() { if !walks .set_hedge .get(set_idx) .and_then(Option::as_ref) .is_some_and(|h| h.max_extra > 0) { continue; }
+    if has_send_or_output_hooks { out.push(format!( "warning: {}.{set_name}: failover.hedge is skipped when send or output hooks are configured", plane.term )); } let raw_params = walks.set_params.get(set_idx); for (m_idx, m_name) in listed.iter().enumerate() { let has_caps = raw_params .and_then(|p| p.get(m_idx)) .is_some_and(|(_, caps)| !caps.is_empty()); let entry = walks.members.iter().find(|e| e.name == *m_name); let has_params = entry.is_some_and(|e| !e.params.is_empty()); let has_minted = entry .and_then(|e| e.provider.as_deref()) .and_then(|p| self.provider(p)) .is_some_and(|p| p.style.as_deref().is_some_and(|s| s != "bearer")); if has_caps || has_params || has_minted { out.push(format!( "warning: {}.{set_name}: failover.hedge is skipped for member `{m_name}` (uses numeric capacities, params, or minted credentials)", plane.term )); } } } } out.extend(inert_limits(&doc)); out.extend( crate::strict::carried(&crate::load::document(&self.source.0).unwrap_or(Value::Null)).1, ); out }
     }
 
     fn reference(
@@ -1368,6 +1341,7 @@ impl Settled {
                             ),
                         ));
                     }
+                    lines.extend(bad_timeout(SECTION_INVALID, &format!("{at}."), member));
                     let Some(provider) = member.str_of("provider") else {
                         continue;
                     };
@@ -1449,6 +1423,7 @@ impl Settled {
                             format!("{noun} '{set}' has no members"),
                         ));
                     }
+                    judge_breaker(noun, set, entry, &mut lines);
                     if entry
                         .path("failover", "timeout_secs")
                         .is_some_and(|r| !r.as_u64().is_some_and(|t| (1..=86_400).contains(&t)))
@@ -1458,12 +1433,29 @@ impl Settled {
                             format!("{noun} '{set}': failover.timeout_secs must be an integer 1..=86400"),
                         ));
                     }
+                    let at = format!("{noun} '{set}': ");
+                    lines.extend(bad_timeout(MEMBER_SET_MEMBERS_INVALID, &at, entry));
+                    if entry
+                        .get("tier")
+                        .filter(|v| !v.is_null())
+                        .is_some_and(|v| v.as_str().is_none_or(|s| s.trim().is_empty()))
+                    {
+                        lines.push(coded(
+                            MEMBER_SET_MEMBERS_INVALID,
+                            format!("{noun} '{set}': tier must be a non-empty string"),
+                        ));
+                    }
+                    if let Some(hedge) = entry.path("failover", "hedge").filter(|v| !v.is_null()) {
+                        crate::rules::judge_hedge(&format!("{noun} '{set}'"), hedge, &mut lines);
+                    }
                     for member in listed {
                         let name = member.get(member_noun).or_else(|| member.get("name"));
                         let name = name.and_then(Value::as_str).unwrap_or_default();
                         let weight = member.get("weight").filter(|w| !w.is_null());
                         lines.extend(weight.and_then(|w| bad_weight(set, name, w)));
                         lines.extend(bad_labels(set, name, member));
+                        let at = format!("member set '{set}' member '{name}' ");
+                        lines.extend(bad_timeout(MEMBER_SET_MEMBERS_INVALID, &at, member));
                         if plane.strict_member_keys {
                             const CORE_MEMBER_KEYS: [&str; 5] =
                                 ["name", "weight", "tier", "tags", "attempt_timeout_ms"];
@@ -1561,6 +1553,7 @@ mod tests {
             member_keys: Vec::new(),
             strict_member_keys: false,
             upstream_name_key: None,
+            trip_only: false,
             can_verify_manifest: None,
         }
     }
@@ -1569,7 +1562,17 @@ mod tests {
     fn omitted_and_partial_breaker_and_failover_fields_have_defaults() {
         let config = crate::load::read("decisions:\n  first: {members: [a]}\n  second:\n    members: [b]\n    breaker: {trip: {consecutive_n: 2}, max_cooldown_secs: 90}\n    failover: {timeout_secs: 12}\n").expect("settles");
         let walks = config.walks(&decisions());
-        assert_eq!(walks.set_breaker, [(3, 15, 120), (2, 15, 90)]);
+        assert_eq!(
+            walks.set_breaker,
+            [
+                BREAKER,
+                Breaker {
+                    consecutive_n: 2,
+                    max_cooldown_secs: 90,
+                    ..BREAKER
+                }
+            ]
+        );
         assert_eq!(walks.set_failover, [(3, 120), (3, 12)]);
     }
 
@@ -1593,6 +1596,7 @@ mod tests {
             member_keys: Vec::new(),
             strict_member_keys: false,
             upstream_name_key: Some("upstream_model".into()),
+            trip_only: false,
             can_verify_manifest: None,
         }
     }
@@ -1600,7 +1604,7 @@ mod tests {
     const PROVIDERS: &str =
         "providers:\n  mock: {protocol: anthropic, base_url: \"http://127.0.0.1:9\"}\n";
 
-    fn judged(text: &str) -> Vec<String> {
+    pub(super) fn judged(text: &str) -> Vec<String> {
         let settled = crate::load::read(&format!("{PROVIDERS}{text}")).expect("settles");
         settled.judge_planes(&[llm(), decisions()], &["cheapest".into()])
     }
@@ -2011,6 +2015,10 @@ mod tests {
         assert!(!advised.contains("upstream_request_timeout_secs"));
     }
 }
+
+#[cfg(test)]
+#[path = "attempt_timeout_tests.rs"]
+mod attempt_timeout_tests;
 
 #[cfg(test)]
 #[path = "trust_tests.rs"]

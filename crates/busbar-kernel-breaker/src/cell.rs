@@ -362,7 +362,7 @@ fn decode(state: u64, until: u64, now: u64) -> BreakerVerdict {
             if now >= until {
                 BreakerVerdict::Ready
             } else {
-                BreakerVerdict::Open { until }
+                BreakerVerdict::Cooling { until }
             }
         }
         ST_OPEN => {
@@ -378,11 +378,16 @@ fn decode(state: u64, until: u64, now: u64) -> BreakerVerdict {
     }
 }
 
-/// Public FSM state, independent of any pending soft cooldown detail beyond `until`.
+/// Public FSM state, distinguishing a closed cell in soft cooldown from a tripped open cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BreakerState {
     /// Admitting normally.
     Closed,
+    /// Closed, but temporarily benched in a soft cooldown (below trip threshold) until `until`.
+    Cooling {
+        /// The cooldown deadline, in Unix seconds.
+        until: u64,
+    },
     /// Suppressed until the cooldown deadline (Unix seconds).
     Open {
         /// The cooldown deadline, in Unix seconds.
@@ -394,31 +399,40 @@ pub enum BreakerState {
 
 impl BreakerState {
     /// The worse of two states, for a reading over several cells: open beats half-open beats
-    /// closed, and of two open cells the later deadline holds.
+    /// cooling beats closed, and of two open or two cooling cells the later deadline holds.
     #[must_use]
     pub fn worse(self, other: Self) -> Self {
         match (self, other) {
             (Self::Open { until: a }, Self::Open { until: b }) => Self::Open { until: a.max(b) },
             (open @ Self::Open { .. }, _) | (_, open @ Self::Open { .. }) => open,
             (Self::HalfOpen, _) | (_, Self::HalfOpen) => Self::HalfOpen,
+            (Self::Cooling { until: a }, Self::Cooling { until: b }) => {
+                Self::Cooling { until: a.max(b) }
+            }
+            (cooling @ Self::Cooling { .. }, _) | (_, cooling @ Self::Cooling { .. }) => cooling,
             (Self::Closed, Self::Closed) => Self::Closed,
         }
     }
 }
 
-/// The decoded breaker situation for one cell at an instant — the output of the single
+/// The decoded breaker situation for one cell at an instant -- the output of the single
 /// [`BreakerCell::verdict`] decoder. Read-only: `ProbeWinnable` reports that a probe COULD be won,
 /// it does not win one ([`BreakerCell::acquire`] owns that transition under its transition lock).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BreakerVerdict {
-    /// Closed and any pending soft cooldown has elapsed — admit without a probe.
+    /// Closed and any pending soft cooldown has elapsed -- admit without a probe.
     Ready,
-    /// Suppressed: Open (or Closed still inside a soft cooldown) whose deadline has not elapsed.
+    /// Closed, but benched in a below-threshold soft cooldown (or Retry-After wait) until `until`.
+    Cooling {
+        /// The cooldown deadline, in Unix seconds.
+        until: u64,
+    },
+    /// Suppressed: Open whose deadline has not elapsed.
     Open {
         /// The cooldown deadline, in Unix seconds.
         until: u64,
     },
-    /// A peer holds the single-flight recovery probe — not winnable right now.
+    /// A peer holds the single-flight recovery probe -- not winnable right now.
     HalfOpen,
     /// Expired-Open: a single-flight recovery probe could be won here (a mutating acquire is
     /// needed to actually win it).
@@ -505,14 +519,26 @@ impl BreakerCell {
         )
     }
 
-    /// The cell's current [`BreakerState`], for observability.
-    pub fn state(&self) -> BreakerState {
-        if self.published_closed_deadline.load(Ordering::Acquire) != u64::MAX {
-            return BreakerState::Closed;
+    /// The cell's current [`BreakerState`] at `now`, for observability.
+    pub fn state(&self, now: u64) -> BreakerState {
+        let until = self.published_closed_deadline.load(Ordering::Acquire);
+        if until != u64::MAX {
+            return if until > now {
+                BreakerState::Cooling { until }
+            } else {
+                BreakerState::Closed
+            };
         }
         let _tx = lock_recover(&self.transition_lock);
         match self.breaker_state.load(Ordering::Acquire) {
-            ST_CLOSED => BreakerState::Closed,
+            ST_CLOSED => {
+                let until = self.cooldown_until.load(Ordering::Acquire);
+                if until > now {
+                    BreakerState::Cooling { until }
+                } else {
+                    BreakerState::Closed
+                }
+            }
             ST_OPEN => BreakerState::Open {
                 until: self.cooldown_until.load(Ordering::Acquire),
             },
@@ -845,7 +871,13 @@ impl BreakerCell {
 
         lock_recover(&self.outcome_window).push(now_time, false);
         match self.breaker_state.load(Ordering::Acquire) {
-            ST_CLOSED => self.streak.store(0, Ordering::Release),
+            ST_CLOSED => {
+                self.streak.store(0, Ordering::Release);
+                if self.cooldown_until.load(Ordering::Acquire) <= now_time {
+                    self.cooldown_until.store(0, Ordering::Release);
+                    self.published_closed_deadline.store(0, Ordering::Release);
+                }
+            }
             ST_HALF_OPEN => {
                 self.close_locked();
                 return true;

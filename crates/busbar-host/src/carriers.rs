@@ -116,7 +116,8 @@ impl_one! {
     /// Drops clean, immutable, boot-only executable/RO pages of the running binary on Linux (no-op elsewhere).
     pub fn release_boot_pages() -> usize { busbar_plugin_sdk::ffi::os::release_boot_pages() }
     fn flush_leases() { let _ = WORKER_LEASE.try_with(|c| c.borrow_mut().flush()); let _ = PEER_LEASE.try_with(|c| c.borrow_mut().flush()); }
-    fn release_worker_idle() { flush_leases(); let _ = BODY_STASH.try_with(|c| c.borrow_mut().clear()); let _ = READ_STASH.try_with(|c| c.borrow_mut().clear()); busbar_plugin_sdk::host_side::BufQueues::flush_local(); let _ = UPSTREAM_CACHE.try_with(|c| { let mut cache = c.borrow_mut(); cache.evict_expired(Instant::now()); for (_, list) in &mut cache.buckets { for (up, _) in list { up.release_idle_bufs(); } } }); crate::needs::conn::sweep_all_idle(); }
+    // Releasing idle sessions returns buffers to worker caches; flush those caches last.
+    fn release_worker_idle() { let _ = UPSTREAM_CACHE.try_with(|c| { let mut cache = c.borrow_mut(); cache.evict_expired(Instant::now()); for (_, list) in &mut cache.buckets { for (up, _) in list { up.release_idle_bufs(); } } }); crate::needs::conn::sweep_all_idle(); flush_leases(); let _ = BODY_STASH.try_with(|c| c.borrow_mut().clear()); let _ = READ_STASH.try_with(|c| c.borrow_mut().clear()); busbar_plugin_sdk::host_side::BufQueues::flush_local(); }
     #[derive(Debug)] struct PeerBucket { bytes: AtomicUsize, conns: AtomicUsize }
     #[derive(Clone, Debug)] enum PeerCounter { Exact(Arc<AtomicUsize>), Bucket(&'static PeerBucket) }
     impl PeerCounter { fn counter(&self) -> &AtomicUsize { match self { Self::Exact(a) => a, Self::Bucket(b) => &b.bytes } } fn same(&self, other: &Self) -> bool { std::ptr::eq(self.counter(), other.counter()) } fn try_charge(&self, add: usize) -> bool { add == 0 || self.counter().fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| c.checked_add(add).filter(|&n| n <= PEER_BODY_MAX)).is_ok() } fn release(&self, sub: usize) { if sub > 0 { self.counter().fetch_sub(sub, Ordering::AcqRel); } } }
@@ -247,6 +248,8 @@ pub trait Respond {
         fn security_policy(&self) -> (Option<&str>, bool) { (None, false) }
         /// Frames `pieces`; skips `with_stamped_head` when `head_stamped` is already true.
         fn emit_stamped(&mut self, pieces: u32, arg: u32, parts: &[&[u8]], head_stamped: bool) -> Result<(), String> { let _ = head_stamped; self.emit(pieces, arg, parts) }
+        /// Resolves once the client disconnects or resets this stream (never resolves by default).
+        fn cancelled(&mut self) -> impl Future<Output = ()> { std::future::pending() }
     }
 }
 
@@ -1355,6 +1358,10 @@ impl Respond for Answer<'_> {
         fn upgrade(&mut self) -> bool { self.upgraded }
     }
 
+    impl_one! {
+        async fn cancelled(&mut self) { let close = self.close; match &mut *self.tcp { ConnStream::Plain(tcp) => { let mut buf = [0u8; 1]; match tcp.peek(&mut buf).await { Err(_) => {} Ok(0) if !close => {} Ok(_) => std::future::pending().await, } }   ConnStream::Tls(tls) => match tokio::io::AsyncBufReadExt::fill_buf(&mut tls.0).await { Err(_) => {} Ok(buf) if buf.is_empty() && !close => {} Ok(_) => std::future::pending().await, }, #[cfg(test)] ConnStream::Duplex(_) => std::future::pending().await, } }
+    }
+
     async fn message(&mut self) -> Msg {
         if !self.upgraded {
             return Msg::Gone;
@@ -1986,6 +1993,10 @@ impl Respond for H2Answer {
         fn has_pending(&self) -> bool { let st = self.shared.borrow(); !st.out.is_empty() || st.full.contains(&self.stream) }
         fn is_gone(&self) -> bool { let st = self.shared.borrow(); st.rd_closed || st.closed_for(self.stream).is_err() }
         fn cut(&mut self) { let mut st = self.shared.borrow_mut(); if st.closed_for(self.stream).is_ok() { st.control(self.stream, t::E_RESET, 0); } drop(st); self.flush_notify.notify_one(); }
+    }
+
+    impl_one! {
+        async fn cancelled(&mut self) { loop { let wait = self.flushed_notify.notified(); tokio::pin!(wait); wait.as_mut().enable(); if self.shared.borrow().closed_for(self.stream).is_err() { return; } wait.await; } }
     }
 
     /// Done once what was framed is on the wire and the stream takes more. A peer that keeps its stream full past the
@@ -3013,7 +3024,7 @@ mod tests {
     }
 
     /// A client session of the stub transport over a loopback socket, and the peer's end of it.
-    async fn stub_upstream(transport: &Transport) -> (Upstream, TcpStream) {
+    pub(super) async fn stub_upstream(transport: &Transport) -> (Upstream, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("address");
         let socket = TcpStream::connect(addr).await.expect("connect");

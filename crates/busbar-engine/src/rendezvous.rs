@@ -1088,16 +1088,7 @@ impl DatagramLeg {
                     flags,
                     bytes: body,
                 } => {
-                    let mut pflags = 0u32;
-                    if flags & t::MSG_TEXT != 0 {
-                        pflags |= p::P_TEXT;
-                    }
-                    if flags & t::MSG_BINARY != 0 {
-                        pflags |= p::P_BINARY;
-                    }
-                    if flags & t::MSG_FIN != 0 {
-                        pflags |= p::P_FIN;
-                    }
+                    let mut pflags = crate::exchange::msg_to_piece(flags);
                     if pflags == 0 {
                         pflags = p::P_BINARY | p::P_FIN;
                     }

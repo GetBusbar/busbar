@@ -25,10 +25,10 @@ use busbar_plugin_sdk::host_side::entry::{guard_fixed, MigrationScope, StoreMigr
 use busbar_plugin_sdk::host_side::watch::{self, ENTRY_CLOSE, ENTRY_OPEN};
 use busbar_plugin_sdk::host_side::{BufQueues, CallStack, Caller, InstanceLimits, Needs, Scrub};
 use busbar_plugin_sdk::plugin::OPEN_DRY_RUN;
-use busbar_plugin_sdk::records::{tag, MaskRec, Records};
+use busbar_plugin_sdk::records::{tag, MaskRec, Records, U64Rec};
 
 use crate::egress::{judged, Accept, Check, Endpoint};
-use crate::image::{Image, HOST, OUT_MAX, PLUGIN_REFUSED};
+use crate::image::{Image, HOST, OUT_MAX, PLUGIN_REFUSED, STORE_OUT_MAX};
 use crate::needs::{Host, Opening};
 
 const OPEN_DEADLINE: Duration = Duration::from_secs(30);
@@ -61,6 +61,8 @@ impl_one! {
     impl Drop for SlotLease { fn drop(&mut self) { for from in [SlotCell::LIVE, SlotCell::OPEN, SlotCell::STOPPED] { self.cell.shift(EPOCH, from, SlotCell::CLOSING); } let _gone = crate::lock_of(&SLOTS).remove(&self.slot); busbar_plugin_sdk::host_side::digest_streams::close_slot(self.slot); } }
     /// Leases a free slot, with the instance id it belongs to.
     fn lease_slot(kind: KindCode, name: &str, scrub: &Arc<Scrub>) -> (SlotLease, u64) { ensure_sinks(); let label = format!("{} `{name}`", crate::image::kind_str(kind)); let cell = Arc::new(SlotCell::new(EPOCH, &[HUNG_US; 64])); let mut slots = crate::lock_of(&SLOTS); let id = loop { let id = NEXT_ID.fetch_add(1, Ordering::Relaxed); if !slots.contains_key(&slot_of(id)) { break id; } }; slots.insert(slot_of(id), SlotEntry { cell: Arc::clone(&cell), scrub: Arc::clone(scrub), label, streak: 0, until_ms: 0, stuck: Vec::new() }); (SlotLease { slot: slot_of(id), cell }, id) }
+    /// A store's declared output bound capped by `STORE_OUT_MAX`; undeclared stores and other kinds keep `OUT_MAX`.
+    pub(crate) fn out_bound(kind: KindCode, items: &[u8]) -> usize { let declared = Records::new(items).flatten().find(|rec| rec.tag == tag::D_MAX_OUT).and_then(|rec| rec.pod::<U64Rec>().ok()); match declared { Some(most) if kind == KindCode::Store => usize::try_from(most.value).unwrap_or(STORE_OUT_MAX).min(STORE_OUT_MAX), _ => OUT_MAX } }
     fn slot_of(id: u64) -> u32 { SLOT_BASE + (id % u64::from((1 << 24) - SLOT_BASE)) as u32 }
     fn now_ms() -> u64 { u64::try_from(busbar_plugin_sdk::host_side::mono_epoch().elapsed().as_millis()).unwrap_or(u64::MAX) }
     // A sink may run while a dropped session unwinds, so a closed stderr must not panic (as `eprintln!` would).
@@ -318,7 +320,7 @@ impl Image {
     impl_one! {
         fn register_scrub(opening: Option<&Opening>) -> Arc<Scrub> { let scrub = Arc::new(Scrub::new()); if let Some(op) = opening { for (i, secret) in op.secrets.iter().enumerate() { if let Ok(handle) = u32::try_from(i + 1) { scrub.register(handle, &[secret.as_slice()]); } } } scrub }
         fn migration_refused(&self, name: &str, count: u64) -> Refusal { self.refused(name, format!("STORE: {count} recoverable credential(s) require `auth.signing_key` before migrating; configure `auth.signing_key` and boot again (nothing was written)")) }
-        fn build_parts(&self, name: &str, id: u64, scrub: Arc<Scrub>, lease: SlotLease) -> InstanceParts { let (methods, facts) = self.masks(); InstanceParts { image: Arc::new(Mapped::Linked), identity: Arc::from(self.name.as_str()), name: Arc::from(name), id, slot: lease.slot, cell: Arc::clone(&lease.cell), epoch: EPOCH, limits: InstanceLimits::default(), max_out: OUT_MAX, methods, facts, scrub, tether: Box::new(lease) } }
+        fn build_parts(&self, name: &str, id: u64, scrub: Arc<Scrub>, lease: SlotLease) -> InstanceParts { let (methods, facts) = self.masks(); let max_out = out_bound(self.kind, &self.describe().unwrap_or_default()); InstanceParts { image: Arc::new(Mapped::Linked), identity: Arc::from(self.name.as_str()), name: Arc::from(name), id, slot: lease.slot, cell: Arc::clone(&lease.cell), epoch: EPOCH, limits: InstanceLimits::default(), max_out, methods, facts, scrub, tether: Box::new(lease) } }
         fn extract_settled_cfg(answer: &busbar_plugin_sdk::host_side::OwnedAnswer) -> Option<Vec<u8>> { answer.answer().records().flatten().find(|r| r.tag == tag::CONFIG).map(|r| r.body.to_vec()) }
     }
 

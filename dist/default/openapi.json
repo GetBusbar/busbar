@@ -56947,6 +56947,17 @@
               "type": "integer",
               "x-busbar-integer-token": "unsigned"
             },
+            "soft_cooldown": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "trip": {
               "anyOf": [
                 {
@@ -57289,6 +57300,52 @@
                     "type": "string"
                   },
                   "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "hedge": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "after_ms": {
+                      "maximum": 86400000,
+                      "minimum": 1,
+                      "type": "integer",
+                      "x-busbar-integer-token": "unsigned"
+                    },
+                    "max_body_bytes": {
+                      "default": 1048576,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-busbar-integer-token": "unsigned"
+                    },
+                    "max_extra": {
+                      "maximum": 8,
+                      "minimum": 0,
+                      "type": "integer",
+                      "x-busbar-integer-token": "unsigned"
+                    },
+                    "retry_on_status": {
+                      "default": [],
+                      "items": {
+                        "maximum": 599,
+                        "minimum": 400,
+                        "type": "integer",
+                        "x-busbar-integer-token": "unsigned"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "after_ms",
+                    "max_extra"
+                  ],
+                  "type": "object"
                 },
                 {
                   "type": "null"

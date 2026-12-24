@@ -4,6 +4,7 @@
 //! report what it costs. A report, not a gate, except for the exit status: any FAILED case exits
 //! [`EXIT_CASE_FAILED`] after the report is written (the PGO/BOLT training workload must not pass on a
 //! binary that refuses every scenario; rehearsal 38643 job 142203 trained on 16 boot refusals and went green).
+//! A gateway that runs out of room (one capacity 503 is enough, [`capacity`]) fails its case and ends the run there.
 //!
 //! ```text
 //! cargo run -p busbar-system-hammer --release -- --bin <busbar> --suite default
@@ -15,7 +16,12 @@
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 
+mod capacity;
+#[cfg(test)]
+mod capacity_tests;
+mod drain;
 mod driver;
+mod failure_drain;
 mod gateway;
 mod idp_tokens;
 mod mock;
@@ -67,6 +73,8 @@ USAGE:
   --suite        a suite of scenarios/suites.yaml (default: default)
   --scenario     run these scenarios instead of a suite (repeatable)
   --long         60 s load windows, 30 s post-load settle (default: short 4 s windows)
+  --drain        First workload of llm-openai-hot / plane-mcp: steady, burst, continuing-load recovery
+  --audit-pressure  One real OpenAI gateway at 80,000 arrivals/s, including 60 measured completion windows
   --out          where the JSON report goes (default: ./hammer-reports)
   --plugins-dir  plugin tarballs for scenarios that load dynamic plugins (else they are skipped)
   --busbar-sha   the busbar source commit, when the binary's build-info cannot say
@@ -78,6 +86,8 @@ struct Args {
     suite: String,
     scenarios: Vec<String>,
     long: bool,
+    drain: bool,
+    pressure: bool,
     out: PathBuf,
     label: String,
     sha: Option<String>,
@@ -110,6 +120,8 @@ fn parse() -> Result<Args, String> {
         suite: "default".into(),
         scenarios: Vec::new(),
         long: false,
+        drain: false,
+        pressure: false,
         out: PathBuf::from("hammer-reports"),
         label: String::new(),
         sha: None,
@@ -137,6 +149,8 @@ fn parse() -> Result<Args, String> {
             "--suite" => a.suite = text(val()?)?,
             "--scenario" => a.scenarios.push(text(val()?)?),
             "--long" => a.long = true,
+            "--drain" => a.drain = true,
+            "--audit-pressure" => a.pressure = true,
             "--out" => a.out = PathBuf::from(val()?),
             "--label" => a.label = text(val()?)?,
             "--busbar-sha" => a.sha = Some(text(val()?)?),
@@ -169,6 +183,9 @@ fn parse() -> Result<Args, String> {
             }
             other => return Err(format!("unknown argument {other}\n\n{USAGE}")),
         }
+    }
+    if a.pressure && (a.drain || a.selftest || a.list || a.scenarios != ["llm-openai-hot"]) {
+        return Err("--audit-pressure requires only --scenario llm-openai-hot".into());
     }
     Ok(a)
 }
@@ -435,6 +452,8 @@ fn main() {
         mock_threads: a.mock_threads,
         rt,
         keep_work: a.keep_work,
+        drain: a.drain || a.pressure,
+        pressure: a.pressure,
     };
     let mut results = Vec::new();
     let mut ran: Vec<(Vec<String>, bool)> = Vec::new();
@@ -490,8 +509,21 @@ fn main() {
                     e.chars().take(300).collect::<String>()
                 );
             }
+            if let Some(evidence) = &r.failure_drain {
+                if let Ok(json) = serde_json::to_string(evidence) {
+                    eprintln!("    failure audit snapshot: {json}");
+                }
+            }
+            for sample in r.status_samples.values() {
+                eprintln!("    response sample: {sample}");
+            }
         }
+        let full = rs.iter().any(|r| r.saturated);
         results.extend(rs);
+        if full {
+            eprintln!("  the gateway ran out of room: no further scenario is run");
+            break;
+        }
     }
     if !a.keep_work {
         if let Err(e) = std::fs::remove_dir_all(&a.work) {

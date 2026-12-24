@@ -353,6 +353,14 @@ pub(crate) fn accept_backend_section_with(
     }
 }
 
+impl_one! {
+    /// Validates a member set's `failover.hedge` mapping (`after_ms >= 1`, `max_extra <= 8`, `retry_on_status` in `400..=599`).
+    pub(crate) fn judge_hedge(at: &str, value: &Value, out: &mut Vec<String>) { let Some(_) = value.as_mapping() else { out.push(coded( 3106, format!("{at}: failover.hedge must be a mapping"), )); return; }; unknown_keys( Some(value), "after_ms max_extra retry_on_status max_body_bytes", &format!("{at}: failover.hedge"), out, ); if !value .get("after_ms") .and_then(Value::as_u64) .is_some_and(|ms| (1..=86_400_000).contains(&ms)) { out.push(coded( 3106, format!("{at}: failover.hedge.after_ms must be an integer >= 1"), )); }
+    if !value .get("max_extra") .and_then(Value::as_u64) .is_some_and(|n| n <= u64::from(crate::HEDGE_MAX_EXTRA)) { out.push(coded( 3106, format!( "{at}: failover.hedge.max_extra must be an integer 0..={}", crate::HEDGE_MAX_EXTRA ), )); }
+    if let Some(statuses) = value.get("retry_on_status").filter(|v| !v.is_null()) { let valid = statuses.as_sequence().is_some_and(|seq| { seq.iter() .all(|item| item.as_u64().is_some_and(|s| (400..=599).contains(&s))) }); if !valid { out.push(coded( 3106, format!( "{at}: failover.hedge.retry_on_status must be a list of HTTP status codes in 400..=599" ), )); } }
+    if let Some(max_body) = value.get("max_body_bytes").filter(|v| !v.is_null()) { if max_body .as_u64() .and_then(|n| usize::try_from(n).ok()) .is_none() { out.push(coded( 3106, format!("{at}: failover.hedge.max_body_bytes must be a non-negative integer"), )); } } }
+}
+
 /// A top-level key neither core nor any admitted plane (`D_ROOT_TERM` / `D_ADOPTS_ROOT`) owns, in serde's words.
 pub(crate) fn judge_roots(doc: &Value, planes: &[crate::Plane], out: &mut Vec<String>) {
     judge_roots_with(doc, planes, busbar_host::crypto::CONFIG_SECTION, out);
@@ -812,18 +820,14 @@ fn budgets(doc: &Value, out: &mut Vec<String>) {
         .get("limits")
         .into_iter()
         .chain(doc.pairs().iter().filter_map(|(_, v)| v.get("limits")));
-    for limits in blocks {
-        let Some(table) = limits
+    for table in blocks.filter_map(|limits| {
+        limits
             .get("reasoning_effort_budgets")
             .filter(|t| t.is_mapping())
-        else {
-            continue;
-        };
+    }) {
         let mut b = DEFAULTS;
         for (rung, slot) in RUNGS.iter().zip(b.iter_mut()) {
-            if let Some(value) = table.get(*rung).and_then(ValueExt::as_u64) {
-                *slot = value;
-            }
+            *slot = table.u64_of(rung).unwrap_or(*slot);
         }
         let got = format!("{}/{}/{}/{}", b[0], b[1], b[2], b[3]);
         if b.contains(&0) {

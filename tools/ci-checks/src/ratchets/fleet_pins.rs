@@ -689,14 +689,13 @@ impl Fleet for Forge<'_> {
         let log_err = log
             .try_clone()
             .map_err(|error| format!("{}: {error}", log_path.display()))?;
-        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         println!(
             "fleet-compile: {}: cargo check --workspace --all-targets --all-features --keep-going --config {} (output: {})",
             pin.label(),
             patch_file.display(),
             log_path.display()
         );
-        let mut command = Command::new(cargo);
+        let mut command = Command::new("cargo");
         command
             .current_dir(dir)
             .args([

@@ -632,10 +632,11 @@ impl Plane {
                     }
                 }
                 busbar_plugin_sdk::records::tag::D_FACTS => {
-                    if let Ok(bits) = rec.pod::<busbar_plugin_sdk::records::U64Rec>() {
-                        if bits.value & p::FB_VERIFY_MANIFEST != 0 {
-                            verify_manifest = true;
-                        }
+                    if rec
+                        .pod::<busbar_plugin_sdk::records::U64Rec>()
+                        .is_ok_and(|b| b.value & p::FB_VERIFY_MANIFEST != 0)
+                    {
+                        verify_manifest = true;
                     }
                 }
                 _ => {}
@@ -662,23 +663,16 @@ impl Plane {
         pub fn describe(&self) -> Records<'_> { Records::new(&self.describe) }
         pub fn additions(&self) -> Additions { self.additions }
         pub fn want_keys(&self) -> &[Box<str>] { &self.want_keys }
-        #[must_use]
-        pub fn project_keys(&self) -> &[Box<str>] { &self.project_keys }
-        #[must_use]
-        pub fn content_type(&self) -> Option<&str> { self.content_type.as_deref() }
-        #[must_use]
-        pub fn output_content_type(&self) -> Option<&str> { self.output_content_type.as_deref() }
-        #[must_use]
-        pub fn label_facts(&self) -> &[(u32, Box<str>)] { &self.label_facts }
+        #[must_use] pub fn project_keys(&self) -> &[Box<str>] { &self.project_keys }
+        #[must_use] pub fn content_type(&self) -> Option<&str> { self.content_type.as_deref() }
+        #[must_use] pub fn output_content_type(&self) -> Option<&str> { self.output_content_type.as_deref() }
+        #[must_use] pub fn label_facts(&self) -> &[(u32, Box<str>)] { &self.label_facts }
         /// True when this plane declared `D_SINGLE_ASK` (supports `RQ_INLINE_TARGET` and coalesced `P_HEAD | P_BODY`).
-        #[must_use]
-        pub fn single_ask(&self) -> bool { self.single_ask }
+        #[must_use] pub fn single_ask(&self) -> bool { self.single_ask }
         /// True when this plane declared `D_ANSWER_SLAB` (core 2.3 flat answers).
-        #[must_use]
-        pub fn answer_slab(&self) -> bool { self.answer_slab }
+        #[must_use] pub fn answer_slab(&self) -> bool { self.answer_slab }
         /// True when this plane declared `FB_VERIFY_MANIFEST` in `D_FACTS`.
-        #[must_use]
-        pub fn verify_manifest(&self) -> bool { self.verify_manifest }
+        #[must_use] pub fn verify_manifest(&self) -> bool { self.verify_manifest }
         pub fn buffer() -> HostOut { BufQueues::global().acquire(OUT_MAX) }
     }
 }
